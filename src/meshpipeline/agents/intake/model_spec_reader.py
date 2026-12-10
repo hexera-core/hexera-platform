@@ -303,8 +303,6 @@ def _part_of(face_id: str) -> str:
 # the rules' draft
 # #
 
-#: the next best for a hex asked (NOTE-spec2): said on the card from the start
-HEX_WHY = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
 
 
 def _said(text: str, applied: str, status: str = "applied", why: str = "") -> dict:
@@ -328,7 +326,7 @@ def _deck_gap(before: Mapping[str, str], spec: Mapping) -> str:
     now = _deck_view(spec)
     pieces = [x for path, v in now.items() if before.get(path, "null") != v
               for x in MS.pieces_of(path, MS.get_at(spec, path))]
-    return MS.not_in_file(pieces)
+    return MS.not_in_file(pieces, spec)
 
 
 def _treat(spec: dict, named: set[str], ids: Iterable[str], treatment: str) -> None:
@@ -449,7 +447,9 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
             exc_ids = B.named(exc, faces) if exc else []
             named_any = bool(B.named(ask, faces))
             wants_hex = bool(_HEX.search(ask))
-            shell_w, solid_w = bool(_SHELL.search(head)), bool(_SOLID.search(head)) or wants_hex
+            # the general clause's own words: "shell everything except the bottom plate, keep it hex" - the hex is
+            # the exception's, the head is shells
+            shell_w, solid_w = bool(_SHELL.search(head)), bool(_SOLID.search(head)) or (wants_hex and not exc)
             if re.search(r"\b(?:bottom|base|top|lid|side|this|that|these|those)\b", low) and not named_any \
                     and (shell_w or solid_w or _LEAVE.search(ask)):
                 question = question or ("Which part do you mean by \"" + _text_of(ask) + "\"? Click it on the model "
@@ -669,10 +669,8 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                     next_best = next_best or ACROSS_WHY
             # NOTE-spec11: what this ask set that lives only in the deck is not "applied" until the file carries it
             next_best = next_best or (_deck_gap(deck_before, spec) if done else "")
-            if done and _HEX.search(ask) and any(v == "solid_hex" for v in MS.treatments(spec).values()):
-                # NOTE-spec2: no all-hex mesher yet - the next best is said now, not only after the run
-                spec["said"].append(_said(ask, "; ".join(done), "next_best", HEX_WHY))
-            elif done and next_best:
+            # (NOTE-spec4: a hex body is swept by the model route; where a spot will not sweep, the run says so)
+            if done and next_best:
                 spec["said"].append(_said(ask, "; ".join(done), "next_best", next_best))
             elif next_best:
                 spec["said"].append(_said(ask, "", "next_best", next_best))

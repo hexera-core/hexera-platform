@@ -86,8 +86,13 @@ SOL = {"modal": "SOL 103", "static": "SOL 101", "buckling": "SOL 105", "frequenc
 RULE_IN_FILE = "NOTE-spec11"
 #: the deck pieces a spec can ask for, as the card names them
 DECK_PIECES = ("bolts", "contact", "supports", "gravity", "forces", "loads", "analysis", "materials")
-#: the pieces the Nastran deck writer writes into the delivered file today
-DECK_WRITTEN: frozenset[str] = frozenset()
+#: the pieces the model route's deck writer (engines/model_route, model_deck) writes into the delivered file today -
+#: for a model it builds (builds_model): forces and contact are not written yet
+DECK_WRITTEN: frozenset[str] = frozenset({"bolts", "supports", "gravity", "analysis", "materials"})
+#: why a written piece is not in this model's file: the model route builds only a model with bolts, supports, loads or
+#: a hex body (builds_model); a plain shell or solid run delivers the mesh
+NOT_BUILT_WHY = ("not in the solver file: the analysis model is written when your model has bolts, supports or a "
+                 "load - the file holds the mesh only")
 #: why a piece is not in the file yet, in plain words (the card's "Not possible yet" reason)
 NOT_IN_FILE = {
     "bolts": "not in the solver file yet - it holds the mesh only, so these parts are not joined in it",
@@ -104,9 +109,21 @@ PIECE_WORDS = {"bolts": "the bolts", "contact": "the contact", "supports": "the 
                "forces": "the forces", "loads": "the loads", "analysis": "the analysis", "materials": "the materials"}
 
 
-def in_file(piece: str | None) -> bool:
-    """Whether the delivered solver file carries this deck piece (NOTE-spec11). None (not a deck piece) is True."""
-    return piece is None or piece in DECK_WRITTEN
+def builds_model(spec: Mapping | None) -> bool:
+    """Whether the run builds the analysis model (engines/model_route.wanted): a connection, a support, a load or a hex
+    body asked - only then are the deck's pieces written."""
+    if not isinstance(spec, Mapping):
+        return False
+    return bool(spec.get("connections") or spec.get("constraints") or spec.get("loads")
+                or "solid_hex" in treatments(spec).values())
+
+
+def in_file(piece: str | None, spec: Mapping | None = None) -> bool:
+    """Whether the delivered solver file carries this deck piece (NOTE-spec11): one the writer writes, in a model the
+    run builds (`spec` given; without it, only whether the writer writes it). None (not a deck piece) is True."""
+    if piece is None:
+        return True
+    return piece in DECK_WRITTEN and (spec is None or builds_model(spec))
 
 
 def pieces_of(path: str, value: Any = None) -> list[str]:
@@ -134,10 +151,12 @@ def pieces_of(path: str, value: Any = None) -> list[str]:
     return []
 
 
-def not_in_file(pieces: Iterable[str]) -> str:
+def not_in_file(pieces: Iterable[str], spec: Mapping | None = None) -> str:
     """The plain reason a row is not in the file yet ("" when every piece is written)."""
-    missing = [x for x in pieces if not in_file(x)]
-    return NOT_IN_FILE[missing[0]] if missing else ""
+    missing = [x for x in pieces if not in_file(x, spec)]
+    if not missing:
+        return ""
+    return NOT_IN_FILE[missing[0]] if missing[0] not in DECK_WRITTEN else NOT_BUILT_WHY
 
 
 def empty() -> dict:
@@ -797,7 +816,7 @@ def deck_lines(spec: Mapping, names: Mapping[str, str] | None = None) -> list[st
     out: list[str] = []
 
     def line(text: str, pieces: Iterable[str]) -> None:
-        out.append(text + ("" if not not_in_file(pieces) else NOT_IN_FILE_LINE))
+        out.append(text + ("" if not not_in_file(pieces, spec) else NOT_IN_FILE_LINE))
 
     bolts = [c for c in spec.get("connections") or [] if c.get("element") == "CBUSH"]
     if bolts:
@@ -822,9 +841,9 @@ def deck_lines(spec: Mapping, names: Mapping[str, str] | None = None) -> list[st
     return out
 
 
-def _deck_status(pieces: Iterable[str]) -> dict:
+def _deck_status(pieces: Iterable[str], spec: Mapping | None) -> dict:
     """NOTE-spec11: a row whose pieces are not all in the solver file is "not possible yet", saying so."""
-    why = not_in_file(pieces)
+    why = not_in_file(pieces, spec)
     return {"status": "not_possible", "why": why} if why else {}
 
 
@@ -832,6 +851,8 @@ def _deck_status(pieces: Iterable[str]) -> dict:
 ACROSS_FEATURE_WHY = ("kept in your model's settings; the mesher has no count for one feature yet, so the size there "
                       "comes from your other sizes")
 HEX_NEXT_BEST = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
+#: NOTE-spec4: a hex body is swept by the model route (engines/model_route) - bricks, first order
+HEX_ORDER_NEXT_BEST = "swept as 8-node bricks (CHEXA) - the hex mesh is first order"
 SHELL_ORDER_NEXT_BEST = "written as first-order shells (CQUAD4 / CTRIA3) - second-order shells are not written yet"
 SOLID_ORDER_NEXT_BEST = "meshed with 10-node tetrahedra - 4-node ones are too stiff to trust"
 LEAVE_OUT_ON_SOLID = "a solid mesh keeps every body - it is meshed with the rest"
@@ -844,16 +865,19 @@ def _without(rows: list, drop: Iterable[int]) -> list:
 
 def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, str] | None = None,
                  edited: Iterable[str] = (), centres: Mapping[str, list] | None = None,
-                 boxes: Mapping[str, list] | None = None) -> list[dict]:
+                 boxes: Mapping[str, list] | None = None, outcome: Mapping | None = None) -> list[dict]:
     """NOTE-spec5: the card's REQUIREMENT ROWS - every setting the spec holds, each as {target: {kind: model | body |
     bodies | face | feature, ids, name}, what (plain words), status (applied | next_best | not_possible) and why,
     source (said | clicked | proposed), key (the action), edit (how the card changes it), remove (the field without it),
     at_mm (where it is on the part), key_row (shown first; proposed rows go under More)}. A body setting shared by
     several bodies is one row. An ask the spec has no field for is a row too, "not possible yet", with its reason -
     never hidden. `edited`: the paths the user set on the card; `centres`: target id -> a point on it (mm); `boxes`:
-    target id -> its box [lo, hi] (mm), outlined on the part while the row is pointed at."""
+    target id -> its box [lo, hi] (mm), outlined on the part while the row is pointed at. `outcome`: what a run made
+    of the asks (model_spec_outcome.json "rows": {"bodies": {id: {"treatment", "status", "why"}}}) - a body's row
+    then says what was made, not what was planned."""
     if spec.get("brief"):
         return _brief_requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes)
+    made = dict((outcome or {}).get("bodies") or {})
     bodies_spec = spec.get("bodies") or {}
     order = [str(p.get("id")) for p in parts if p.get("id") and not str(p.get("id")).startswith("Feature_")]
     order += sorted((k for k in bodies_spec if k not in order), key=_order)
@@ -889,17 +913,17 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
     an = list(spec.get("analysis") or [])
     for a in an:
         add("model", [], f"{ANALYSIS_WORDS.get(a, a)} analysis ({SOL.get(a, a)})", "analysis", source=src("analysis"),
-            **_deck_status(["analysis"]), remove={"path": "analysis", "value": [x for x in an if x != a]})
+            **_deck_status(["analysis"], spec), remove={"path": "analysis", "value": [x for x in an if x != a]})
     for key, v in (spec.get("options") or {}).items():
         if key in OPTION_ACTIONS:
             name, a = OPTION_ACTIONS[key]
             add("model", [], a["row"](v), name, source="clicked" if f"options.{key}" in edits else "said",
-                **(_deck_status(pieces_of(f"options.{key}", v)) if key != "elements_across"
+                **(_deck_status(pieces_of(f"options.{key}", v), spec) if key != "elements_across"
                    else {"status": "next_best", "why": ACROSS_FEATURE_WHY}),
                 remove={"path": f"options.{key}", "value": None})
     loads = list(spec.get("loads") or [])
     for i, load in enumerate(loads):
-        add("model", [], load_line(load), "loads", source=src("loads"), **_deck_status(pieces_of("loads", [load])),
+        add("model", [], load_line(load), "loads", source=src("loads"), **_deck_status(pieces_of("loads", [load]), spec),
             remove={"path": "loads", "value": _without(loads, [i])})
     if spec.get("shell_elements"):
         add("model", [], "Quad shells" if spec["shell_elements"] == "quads" else "Triangle shells", "shell_elements",
@@ -915,7 +939,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         how = {"CBUSH": ", each bolt a CBUSH spring", "RBE2": ", each joint an RBE2",
                "MPC": ", tied"}.get(str(element), f", {element}" if element else "")
         add("model", [], f"{word} joins between touching parts: {n}{how}", "connections", source=src("connections"),
-            **_deck_status(pieces_of("connections", [conns[i] for i in idx])),
+            **_deck_status(pieces_of("connections", [conns[i] for i in idx]), spec),
             remove={"path": "connections", "value": _without(conns, idx)})
     cons = list(spec.get("constraints") or [])
     places = spec.get("places") or {}
@@ -940,13 +964,13 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         what = (f"Held ({dofs}) at one centre node, RBE2 to the bolts" if c.get("via") == "rbe2" and m
                 else f"Held ({dofs}) at each bolt" if m and m.group(1) == "bolts_of" else constraint_line(c, spec, nm))
         add(kind, [place], what, "constraints", source=src("constraints"), edit=ways, name=pname,
-            **_deck_status(["supports"]), remove={"path": "constraints", "value": _without(cons, [i])})
+            **_deck_status(["supports"], spec), remove={"path": "constraints", "value": _without(cons, [i])})
     # each body: one row per setting, shared settings once
     route = mesh_as(spec)
     shared: dict[tuple, dict] = {}
 
     def body(pid, key, what, value, *, status="applied", why="", source="said", edit=None):
-        k = (key, json.dumps(value, sort_keys=True, default=str), status, source)
+        k = (key, json.dumps(value, sort_keys=True, default=str), what, status, source)
         if k not in shared:
             shared[k] = {"ids": [], "what": what, "key": key, "status": status, "why": why, "source": source,
                          "edit": edit, "value": value}
@@ -958,9 +982,13 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         def own(f: str, pid: str = pid) -> str:
             return "clicked" if f"bodies.{pid}.{f}" in edits else "said"
         if t:
-            status, why = ("next_best", HEX_NEXT_BEST) if t == "solid_hex" else \
-                ("next_best", LEAVE_OUT_ON_SOLID) if t == "leave_out" and route == "solid" else ("applied", "")
-            what = {"shell": "Shell (mid-surface)", "solid": "3D solid", "solid_hex": "3D solid, hex asked",
+            # NOTE-spec4: hex is swept by the model route; a run that could not sweep says so in its outcome
+            status, why = (("next_best", LEAVE_OUT_ON_SOLID) if t == "leave_out" and route == "solid"
+                           else ("applied", ""))
+            got = made.get(pid) or {}
+            if got.get("status") in STATUSES and got.get("treatment") == t:
+                status, why = str(got["status"]), str(got.get("why") or "")
+            what = {"shell": "Shell (mid-surface)", "solid": "3D solid", "solid_hex": "3D solid, hex (swept bricks)",
                     "leave_out": "Left out of the mesh"}[t]
             body(pid, "treatment", what, t, status=status, why=why, source=own("treatment"),
                  edit={"kind": "treatment"})
@@ -971,21 +999,24 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         if b.get("material"):
             body(pid, "material", MATERIAL_WORDS.get(str(b["material"]), str(b["material"]).capitalize()),
                  b["material"], source=own("material"), edit={"kind": "material"},
-                 **_deck_status(pieces_of(f"bodies.{pid}.material", b["material"])))
+                 **_deck_status(pieces_of(f"bodies.{pid}.material", b["material"]), spec))
         if b.get("thickness_mm") is not None:
             body(pid, "thickness", f"Wall {_mm(b['thickness_mm'])}", b["thickness_mm"], source=own("thickness_mm"),
                  edit={"kind": "thickness"})
         o = b.get("element_order")
         if o in (1, 2):
             status, why = (("next_best", SHELL_ORDER_NEXT_BEST) if eff == "shell" and o == 2 else
-                           ("next_best", SOLID_ORDER_NEXT_BEST) if eff in ("solid", "solid_hex") and o == 1 else
+                           ("next_best", HEX_ORDER_NEXT_BEST) if eff == "solid_hex" and o == 2 else
+                           ("next_best", SOLID_ORDER_NEXT_BEST) if eff == "solid" and o == 1 else
                            ("applied", ""))
             body(pid, "element_order", "1st-order elements" if o == 1 else "2nd-order elements", o, status=status,
                  why=why, source=own("element_order"), edit={"kind": "order"})
         elif eff == "shell":
             body(pid, "element_order", "1st-order shells (CQUAD4 / CTRIA3)", 1, source="proposed",
                  edit={"kind": "order"})
-        elif eff in ("solid", "solid_hex"):
+        elif eff == "solid_hex":
+            body(pid, "element_order", "8-node bricks (CHEXA)", 1, source="proposed", edit={"kind": "order"})
+        elif eff == "solid":
             body(pid, "element_order", "10-node tetrahedra", 2, source="proposed", edit={"kind": "order"})
         if b.get("size_mm") is not None:
             body(pid, "size", f"Elements {_mm(b['size_mm'])}", b["size_mm"], source=own("size_mm"),
@@ -1034,15 +1065,15 @@ def _gap(spec: Mapping, sets: list[Mapping]) -> str:
         p, v = _path(str(s.get("path") or "")), s.get("value")
         if p[:1] == ["bodies"] and len(p) == 3:
             t = (spec.get("bodies") or {}).get(p[1], {}).get("treatment") or route
-            if p[2] == "treatment" and v == "solid_hex":
-                return HEX_NEXT_BEST
             if p[2] == "treatment" and v == "leave_out" and route == "solid":
                 return LEAVE_OUT_ON_SOLID
             if p[2] == "element_order" and v == 2 and t == "shell":
                 return SHELL_ORDER_NEXT_BEST
-            if p[2] == "element_order" and v == 1 and t in ("solid", "solid_hex"):
+            if p[2] == "element_order" and v == 1 and t == "solid":
                 return SOLID_ORDER_NEXT_BEST
-    return not_in_file(x for s in sets for x in pieces_of(str(s.get("path") or ""), s.get("value")))
+            if p[2] == "element_order" and v == 2 and t == "solid_hex":
+                return HEX_ORDER_NEXT_BEST
+    return not_in_file((x for s in sets for x in pieces_of(str(s.get("path") or ""), s.get("value"))), spec)
 
 
 def _brief_edit(spec: Mapping, sets: list[Mapping]) -> dict | None:
@@ -1102,7 +1133,7 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
         sets = list(r.get("set") or [])
         gap = _gap(spec, sets) if status == "applied" else ""
         if gap:
-            status, why = ("not_possible" if gap in NOT_IN_FILE.values() else "next_best"), gap
+            status, why = ("not_possible" if gap in (*NOT_IN_FILE.values(), NOT_BUILT_WHY) else "next_best"), gap
         if status == "applied" and not sets:
             status, why = "not_possible", NO_SETTING_WHY        # said to be done, but nothing does it: never faked
         if status in ("next_best", "not_possible") and not why:
@@ -1132,7 +1163,7 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
 
 def view(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, str] | None = None,
          edited: Iterable[str] = (), centres: Mapping[str, list] | None = None,
-         boxes: Mapping[str, list] | None = None) -> dict:
+         boxes: Mapping[str, list] | None = None, outcome: Mapping | None = None) -> dict:
     """The panel's rows. `parts`: the model's bodies in order ({"id", "name"}) - every body is listed, said or not, so
     the user sees what each will be."""
     bodies = spec.get("bodies") or {}
@@ -1153,7 +1184,8 @@ def view(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, st
                      "line": body_line(pid, b)})
     nm: dict[str, str] = {str(r["id"]): str(r["name"]) for r in rows}
     nm.update(names or {})
-    return {"rows": requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes),
+    return {"rows": requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes,
+                                 outcome=outcome),
             "bodies": rows,
             "faces": [{"id": k, **v} for k, v in (spec.get("faces") or {}).items()],
             "shell_elements": spec.get("shell_elements"),
@@ -1186,7 +1218,7 @@ def read(workspace: Any) -> dict | None:
     return clean(got) if isinstance(got, Mapping) else None
 
 
-__all__ = ["ACTIONS", "DECK_PIECES", "DECK_WRITTEN", "NOT_IN_FILE", "OPTION_ACTIONS", "in_file", "not_in_file", "pieces_of", "read_options", "requirements", "ANALYSES", "FILE", "RULE_EDITS", "RULE_SAID", "RULE_SPEC", "TREATMENTS", "analysis_line", "body_line",
+__all__ = ["ACTIONS", "DECK_PIECES", "builds_model", "DECK_WRITTEN", "NOT_IN_FILE", "OPTION_ACTIONS", "in_file", "not_in_file", "pieces_of", "read_options", "requirements", "ANALYSES", "FILE", "RULE_EDITS", "RULE_SAID", "RULE_SPEC", "TREATMENTS", "analysis_line", "body_line",
            "clean", "connection_line", "constraint_line", "deck_lines", "edits_overtaken", "empty", "face_sizes",
            "get_at", "kept_solid", "left_out", "load_line", "mesh_as", "per_body", "read", "said_anything", "set_at",
            "treatments", "view", "with_edits", "write"]

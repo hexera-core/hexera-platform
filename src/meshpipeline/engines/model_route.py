@@ -1,0 +1,332 @@
+# Responsibility: THE MODEL ROUTE (NOTE-spec1, NOTE-spec4): a model spec that asks for an analysis model - bolts,
+# supports, loads, or a body meshed as hex - is built by the model builder (engines/model_build.py): plate bodies as
+# projected shells, hex bodies swept (bricks, and tetrahedra + pyramids only where a spot will not sweep), every bolt a
+# zero-length CBUSH between two spiders, the supports, the gravity cases, and the Nastran / CalculiX / Abaqus decks of
+# each analysis. Delivered as the shell route delivers (shell.msh for the viewer, shell.bdf / shell.inp /
+# shell_abaqus.inp, shell_run.json), with the analysis decks beside them, and what became of each ask kept in
+# model_spec_outcome.json and said.
+# Boundaries: runs inside the shell run's own process (engines/shell_run.run hands over when wanted() says so).
+# Deterministic, no model, no store. One body that cannot be meshed as asked is mended there (the next best, said);
+# it never ends the run. CalculiX checks the decks when it is installed, after the files are written.
+# Collaborates with: contracts/model_spec.py (the spec), engines/model_spec.py (its adapter), engines/model_build.py,
+# engines/model_deck.py, engines/model_check.py, engines/body_treatment.py (solids_of, the outcome file),
+# engines/shell_run.py (the record and file names), engines/fea_driver.py (routes the run here).
+"""THE MODEL ROUTE: THE USER'S MODEL, BUILT AS AN ANALYSIS MODEL."""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+RULE = "NOTE-spec4"
+#: the analysis model and its decks (docs/RULES.md)
+RULE_DECK = "NOTE-spec12"
+FOLDER = "_model"
+#: the analysis decks offered beside the shell.* files: (the builder's key, the file in the workspace)
+DECKS = (("nastran_sol103", "model_sol103_modal.bdf"), ("nastran_sol101", "model_sol101_static.bdf"),
+         ("calculix_modal", "model_modal.inp"), ("calculix_static", "model_static.inp"),
+         ("abaqus_modal", "model_abaqus_modal.inp"), ("abaqus_static", "model_abaqus_static.inp"))
+#: which deck stands as shell.bdf / shell.inp / shell_abaqus.inp (the first analysis the spec asks)
+PRIMARY = {"modal": ("nastran_sol103", "calculix_modal", "abaqus_modal"),
+           "static": ("nastran_sol101", "calculix_static", "abaqus_static")}
+
+HEX_MADE = "{name}: swept hexahedra ({hexa:,} bricks, {penta:,} wedges; {share:.0%} bricks)."
+HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra joined by {pyr:,} pyramids "
+             "round the spots that do not sweep.")
+HEX_TETS = ("{name}: hex was asked, but no part of it sweeps ({why}): meshed with tetrahedra instead.")
+SHELL_SOLID = ("{name}: a shell was asked, but its mid-surface could not be meshed ({why}) - as a last fallback it "
+               "is meshed as a solid.")
+SHELL_MID = "{name}: not a plate of flat steps ({why}): meshed as a shell on its mid-surface."
+
+
+def wanted(spec: Mapping | None) -> bool:
+    """Whether the spec asks for what only the model builder makes: a connection, a support, a load, or a hex body."""
+    from meshpipeline.contracts import model_spec as MS
+
+    return MS.builds_model(spec)        # (NOTE-spec11: the card's "in the file" reads the same test)
+
+
+# -------------------------------------------------------------------------------------------------- the viewer
+
+def _skin(blocks: list) -> list[tuple[int, ...]]:
+    from meshpipeline.engines.plate_fallback import free_faces
+
+    got: dict[str, list] = {}
+    for bl in blocks:
+        got.setdefault(bl.kind, []).append(bl.conn)
+    return free_faces({k: np.vstack(v) for k, v in got.items()})
+
+
+def write_msh(path: Path, m, labels: Mapping[str, str]) -> list[dict]:
+    """The model for the viewer: gmsh MSH 2.2 in metres, one surface group per body - a shell body's quads and
+    triangles, a solid body's outer skin. Returns the faces as engines/shell_run.write_msh does."""
+    x = m.nodes / 1000.0
+    groups: list[tuple[str, str, bool, list, float | None, int]] = []
+    order: list[str] = []
+    for bl in m.blocks:
+        if bl.body not in order:
+            order.append(bl.body)
+    for body in order:
+        blocks = [bl for bl in m.blocks if bl.body == body]
+        if all(bl.kind in ("CQUAD4", "CTRIA3") for bl in blocks):
+            els = [tuple(int(n) for n in c) for bl in blocks for c in bl.conn]
+            walls = [float(m.props[bl.pid]["t"]) for bl in blocks for _c in bl.conn]
+            groups.append((body, f"Model_{body}", False, els, float(np.median(walls)) if walls else None,
+                           len(els)))
+        else:
+            n = sum(len(bl.conn) for bl in blocks)
+            groups.append((body, f"Model_{body}_solid", True, _skin(blocks), None, n))
+    used = sorted({n for g in groups for e in g[3] for n in e})
+    L = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$PhysicalNames", str(len(groups))]
+    L += [f'2 {k} "{g[1]}"' for k, g in enumerate(groups, 1)]
+    L += ["$EndPhysicalNames", "$Nodes", str(len(used))]
+    L += [f"{n} {x[n - 1][0]:.9g} {x[n - 1][1]:.9g} {x[n - 1][2]:.9g}" for n in used]
+    L.append("$EndNodes")
+    rows, eid = [], 0
+    for k, g in enumerate(groups, 1):
+        for e in g[3]:
+            eid += 1
+            rows.append(f"{eid} {3 if len(e) == 4 else 2} 2 {k} {k} " + " ".join(map(str, e)))
+    L += ["$Elements", str(len(rows)), *rows, "$EndElements"]
+    path.write_text("\n".join(L) + "\n")
+    return [{"tag": k, "name": g[1], "elements": int(g[5]), "wall_mm": g[4], "part": g[0],
+             "part_name": labels.get(g[0], g[0]), **({"solid": True} if g[2] else {})}
+            for k, g in enumerate(groups, 1)]
+
+
+# ------------------------------------------------------------------------------------------------- the outcome
+
+def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
+    """What became of each ask: {"bodies": {id: {"treatment", "status", "why", "made"}}, "connections", "constraints",
+    "loads"} and the lines to say (the next bests, and what the model holds)."""
+    from meshpipeline.contracts import model_spec as MS
+
+    asked = MS.treatments(spec)
+    labels = dict(rec.get("labels") or {})
+    out: dict = {"bodies": {}}
+    told: list[str] = []
+    for pid, br in (rec.get("bodies") or {}).items():
+        name = labels.get(pid, pid)
+        t = asked.get(pid)
+        mesh = str(br.get("mesh") or "")
+        row = {"treatment": t, "status": "applied", "why": "", "made": mesh or br.get("treatment")}
+        if t == "solid_hex":
+            if mesh == "swept hexahedra":
+                told.append(HEX_MADE.format(name=name, hexa=int(br.get("hexa") or 0), penta=int(br.get("penta") or 0),
+                                            share=float(br.get("hex_share") or 0)))
+            elif "fallback" in mesh and not br.get("fallback"):
+                row.update(status="next_best", why="hex where it sweeps, tetrahedra + pyramids round the rest")
+                told.append(HEX_LOCAL.format(name=name, hexa=int(br.get("hexa") or 0), tets=int(br.get("tetra") or 0),
+                                             pyr=int(br.get("pyramids") or 0)))
+            else:
+                why = str(br.get("fallback") or "no prism part")[:160]
+                row.update(status="next_best", why=f"meshed with tetrahedra: {why}")
+                told.append(HEX_TETS.format(name=name, why=why))
+        elif t == "shell" and br.get("shell_not_projected"):
+            row.update(status="next_best", why=str(br["shell_not_projected"]))
+            told.append(SHELL_SOLID.format(name=name, why=str(br["shell_not_projected"])))
+        elif t == "shell" and br.get("mid_surface"):
+            told.append(SHELL_MID.format(name=name, why=str(br["mid_surface"])))
+        elif t == "leave_out":
+            row["made"] = "left out"
+        if br.get("material_not_known"):
+            told.append(f"{name}: {br['material_not_known']}.")
+        out["bodies"][pid] = row
+    bolts = rec.get("bolts") or {}
+    made, skipped = len(bolts.get("made") or []), len(bolts.get("skipped") or [])
+    if spec.get("connections"):
+        out["connections"] = {"status": "applied" if made and not skipped else "next_best" if made else "not_possible",
+                              "made": made, "skipped": skipped,
+                              "why": "" if not skipped else f"{skipped} joint(s) found no mesh nodes round a hole"}
+        if made:
+            kinds = sorted({str(x.get("spider") or "RBE2") for x in bolts.get("made") or []})
+            told.append(f"{made} bolts as zero-length CBUSH between two {' / '.join(kinds)} spiders"
+                        + (f" ({skipped} left out: no mesh nodes round the hole)" if skipped else "") + ".")
+            if any("default" in str(x.get("source") or "") for x in bolts.get("stiffness") or []):
+                # NOTE-spec12: a default stiffness is said, never passed off as the customer's
+                told.append("Bolt stiffness is our default from each bolt's size and plates (a handbook estimate): "
+                            "put in your own values if you have them.")
+        else:
+            out["connections"]["why"] = "no coaxial holes where the bodies meet"
+            told.append("No bolt joint found: no coaxial holes where the bodies meet - the bodies are not joined.")
+    cons = (rec.get("constraints") or {}).get("constraints") or []
+    if spec.get("constraints"):
+        out["constraints"] = [{"at": c.get("at"), "status": "applied" if c.get("made") else "not_possible",
+                               "why": c.get("why") or "", "how": c.get("how") or ""} for c in cons]
+        places = spec.get("places") or {}
+        for c in cons:
+            feature = str(c.get("at") or "").split(":", 1)[-1]
+            where = str((places.get(feature) or {}).get("name") or feature)
+            told.append(f"Held at {where}: {c.get('how')} ({c.get('holes')} holes)." if c.get("made")
+                        else f"Not held at {where}: {c.get('why')}.")
+    if spec.get("loads"):
+        out["loads"] = {"status": "applied", "cases": len(rec.get("grav_cases") or [])}
+    return out, told
+
+
+# --------------------------------------------------------------------------------------------------- the run
+
+def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "", spec: Mapping | None = None,
+        solve: bool = True) -> dict:
+    """The model the spec asks for, delivered as a shell run is (module docstring). Writes engines/shell_run.RECORD;
+    returns the record. Never raises."""
+    from meshpipeline.engines import body_treatment as BT
+    from meshpipeline.engines import model_build as MB
+    from meshpipeline.engines import model_check as MC
+    from meshpipeline.engines import shell_progress as PROG
+    from meshpipeline.engines import shell_run as SR
+
+    ws = Path(ws)
+    started = time.time()
+    PROG.start(ws)
+    rec: dict = {"made": False, "mm_per_unit": float(mm_per_unit), "bodies_route": RULE, "model_route": True}
+    told: list[str] = []
+    out = ws / FOLDER
+    out.mkdir(parents=True, exist_ok=True)
+    spec = dict(spec or {})
+    m = built = decks = None
+    try:
+        PROG.step("midsurface", "Reading the bodies: plates, holes and bolt joints")
+        solids = MB.scaled(BT.solids_of(step, mm_per_unit), float(mm_per_unit))
+        ids = [f"Part_{k + 1}" for k in range(len(solids))]
+        PROG.step("shell_thick", "Meshing each body as your model says")
+        m, built = MB.build(None, out / "work", names=ids, spec_raw=spec, title=str(source or "Hexera model")[:60],
+                            solids=solids)
+        labels = dict(built.get("labels") or {})
+        from meshpipeline.engines.shell_delivery import part_names
+
+        cad = part_names(ws)
+        labels = {k: (v if v != k else cad.get(k, k)) for k, v in labels.items()}
+        built["labels"] = labels
+        built["grav_cases"] = [lab for lab, _v in m.grav]
+        PROG.step("writing", "Writing the analysis decks")
+        decks = MB.write_decks(m, built, out)
+        for key, name in DECKS:
+            if key in decks:
+                shutil.copyfile(out / decks[key]["file"], ws / name)
+        first = next((a for a in built.get("analysis") or [] if a in PRIMARY), "modal")
+        for key, name in zip(PRIMARY[first], ("shell.bdf", "shell.inp", "shell_abaqus.inp"), strict=True):
+            if key in decks:
+                shutil.copyfile(out / decks[key]["file"], ws / name)
+        faces = write_msh(ws / SR.MSH, m, labels)
+        (ws / "shell.json").write_text(json.dumps({"mids": [{"id": f["name"], "body": f["part"]} for f in faces]},
+                                                  indent=1))
+        counts = m.count()
+        n_el = int(sum(v for k, v in counts.items() if k.startswith(("C", "S")) and k not in ("CBUSH",)))
+        shell_el = int(counts.get("CQUAD4", 0) + counts.get("CTRIA3", 0))
+        x = m.nodes
+        walls = sorted({round(float(p["t"]), 3) for p in m.props.values() if p["kind"] == "PSHELL"})
+        result, told = outcome(spec, built)
+        hexa = int(counts.get("CHEXA", 0))
+        rec.update(made=all((ws / f).exists() for f in ("shell.bdf", "shell.inp", "shell_abaqus.inp", SR.MSH)),
+                   nodes=len(x), elements=n_el, quads=int(counts.get("CQUAD4", 0)),
+                   trias=int(counts.get("CTRIA3", 0)), walls_mm=walls, faces=faces,
+                   parts=[{"id": f["part"], "name": f["part_name"], "cad_name": f["part_name"] != f["part"],
+                           "elements": f["elements"], "mids": [f["name"]], "properties": [], "tags": [f["tag"]]}
+                          for f in faces],
+                   bounds_m=[float(v) for v in (*(x.min(axis=0) / 1000), *(x.max(axis=0) / 1000))],
+                   quality=None, counts=counts, units="mm-t-s (the decks)",
+                   exports={k: {"file": n} for k, n in DECKS if k in (decks or {})},
+                   kept_solid={"regions": 0, "bodies": [b for b, r in built["bodies"].items()
+                                                         if r.get("mesh") and "shell" not in r["mesh"]],
+                               "counts": {"shell_elements": shell_el, "solid_elements": n_el - shell_el,
+                                          "overlap_elements": 0}},
+                   model={k: built.get(k) for k in ("joints_found", "bolt_circles", "constraints", "cad_volume_mm3",
+                                                    "filled_cross_holes_mm3", "analysis", "modes", "fmax_hz")},
+                   bodies_made={k: {kk: v.get(kk) for kk in ("treatment", "mesh", "hexa", "penta", "tetra",
+                                                               "pyramids", "hex_share", "quads", "trias",
+                                                               "thickness_mm", "material", "fallback", "seeded",
+                                                               "mid_surface", "shell_not_projected")
+                                    if v.get(kk) is not None} for k, v in built["bodies"].items()},
+                   spec_outcome=result, treatments=_treatments(built), hexa=hexa)
+        rec["words"] = words(rec, told)
+        rec["spec_told"] = told
+        (out / "model_record.json").write_text(json.dumps(built, indent=1, default=_plain))
+    except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered; the reason is kept
+        logger.warning("model route: no model (%s: %s)", type(exc).__name__, str(exc)[:300])
+        rec.update(made=False, why=f"the analysis model could not be built ({type(exc).__name__}: {str(exc)[:160]})")
+        rec["words"] = SR.words(rec)
+    rec["seconds"] = round(time.time() - started, 1)
+    (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
+    _keep_outcome(ws, rec, told)
+    if rec.get("made") and solve and m is not None:
+        # the decks checked in CalculiX where it is installed: after the files, so a stop here loses nothing
+        try:
+            rec["checks"] = summary(MC.check(m, built, decks, out, run=True))
+            (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
+        except Exception as exc:  # noqa: BLE001 - the model is delivered; the check is said missing
+            rec["checks"] = {"why": f"not checked ({type(exc).__name__})"}
+    if rec.get("made"):
+        # the decks are in the workspace and the checks' numbers in the record: the builder's folder and the solver's
+        # results (a few hundred MB on a 40k-element model) are not kept
+        shutil.rmtree(out, ignore_errors=True)
+    return rec
+
+
+def _treatments(built: Mapping) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {"shell": [], "solid": [], "out": []}
+    for pid, r in (built.get("bodies") or {}).items():
+        mesh = str(r.get("mesh") or "")
+        out["shell" if "shell" in mesh else "out" if r.get("treatment") == "leave_out" or not mesh else "solid"].append(
+            pid)
+    return out
+
+
+def words(rec: Mapping, told: list[str]) -> str:
+    c = rec.get("counts") or {}
+    parts = [f"{v:,} {k}" for k, v in c.items() if k in ("CQUAD4", "CTRIA3", "CHEXA", "CPENTA", "CTETRA", "CPYRAM")]
+    head = (f"Analysis model: {int(rec.get('elements') or 0):,} elements ({', '.join(parts)}), "
+            f"{int(c.get('CBUSH', 0)):,} CBUSH bolts, {int(c.get('RBE2', 0) + c.get('RBE3', 0)):,} spiders. "
+            "Files: Nastran .bdf (SOL 103 and SOL 101), CalculiX and Abaqus .inp, in mm-t-s.")
+    return " ".join([head, *told]).strip()
+
+
+def summary(checks: Mapping) -> dict:
+    """The checks' numbers the result keeps."""
+    out = {k: checks.get(k) for k in ("mass_kg", "mass_vs_cad", "mass_vs_cad_less_filled_holes", "connectivity",
+                                      "solids_not_positive")}
+    ff = checks.get("ccx_free_free") or {}
+    out["free_free"] = {k: ff.get(k) for k in ("ran", "rigid_modes", "first_elastic_hz", "errors")}
+    mo = checks.get("ccx_modal") or {}
+    out["modal_hz"] = (mo.get("frequencies_hz") or [])[:20]
+    st = checks.get("ccx_static") or {}
+    out["static"] = {k: st.get(k) for k in ("reactions_n", "weight_n", "reaction_vs_weight", "errors")}
+    out["nastran_missing"] = (checks.get("nastran_sol103") or checks.get("nastran_sol101") or {}).get("missing")
+    return out
+
+
+def _keep_outcome(ws: Path, rec: Mapping, told: list[str]) -> None:
+    """model_spec_outcome.json (engines/body_treatment.OUTCOME_FILE): the lines said, and each ask's status."""
+    from meshpipeline.engines.body_treatment import OUTCOME_FILE
+
+    try:
+        Path(ws, OUTCOME_FILE).write_text(json.dumps({"told": told, "made": bool(rec.get("made")),
+                                                      "treatments": rec.get("treatments"),
+                                                      "rows": rec.get("spec_outcome") or {}}, indent=1,
+                                                     default=_plain))
+        if told:
+            from meshpipeline.contracts.user_notes import record_remark
+
+            record_remark(ws, "From your model: " + " ".join(told), by="model_spec", whole=True)
+    except Exception as exc:  # noqa: BLE001 - the model is the result; the lines are a courtesy
+        logger.info("model route: the outcome lines were not kept (%s)", type(exc).__name__)
+
+
+def _plain(v):
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (np.floating,)):
+        return float(v)
+    return str(v)
+
+
+__all__ = ["DECKS", "FOLDER", "RULE", "outcome", "run", "wanted", "write_msh"]

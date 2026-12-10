@@ -3128,10 +3128,39 @@ def _env_end(name: str) -> float | None:
     return end if end == end else None
 
 
+#: SHMESH-new2: REPEATABLE - fewer choices hang on the wall clock. Inside repeatable() the mesh's limit is REPEATABLE_S
+#: (a backstop for a hang, far past any real mesh) whatever the runner's outer stop, so the choices made against the
+#: time left (a guard trial within GUARD_START of it, the quality passes' share of it) go the long way; the quad
+#: mesher's tries are stopped by their own CPU seconds (shell_quadqs.CPU_CLOCK). The satellite look-alike's side wall
+#: came out 6,846 quads / 232 triangles on a quiet machine and 2,679 / 1,080 on a busy one. NOT YET ENOUGH: through
+#: the whole route its bottom plate still comes out 75% or 94% bricks run to run (alone, 3 of 3 the same). A face stuck
+#: in gmsh is still caught (FACE_WATCH: its recovery levels; the forks' stall watch)
+REPEATABLE_S = 2 * 3600.0
+_REPEATABLE = [False]
+
+
+@contextlib.contextmanager
+def repeatable(seconds: float = REPEATABLE_S):
+    """SHMESH-new2: the shell meshes made inside lean less on the wall clock - the run's outer stop is not read (the limit
+    is `seconds`), and the quad mesher's forked tries stop on the CPU seconds they used, one thread each, not on the
+    wall clock (on a busy machine the satellite look-alike's side wall's first try was cut at 118 wall seconds and the
+    wall came out coarser: 2,679 quads and 1,080 triangles against 6,846 and 232 on a quiet one)."""
+    global MESH_DEADLINE_S
+    old = (MESH_DEADLINE_S, _REPEATABLE[0], SQQ.CPU_CLOCK[0])
+    MESH_DEADLINE_S, _REPEATABLE[0], SQQ.CPU_CLOCK[0] = float(seconds), True, True
+    try:
+        yield
+    finally:
+        MESH_DEADLINE_S, _REPEATABLE[0], SQQ.CPU_CLOCK[0] = old
+
+
 def _deadline_s() -> float:
     """SHMESH-31g: the seconds this shell mesh may take from now - MESH_DEADLINE_S, or less where the run's outer stop
-    (SHELL_END_ENV) comes sooner (never under 1 s). SHMESH-21e moves it out once the work is priced (_priced_total)."""
+    (SHELL_END_ENV) comes sooner (never under 1 s). SHMESH-21e moves it out once the work is priced (_priced_total).
+    SHMESH-new2: inside repeatable(), MESH_DEADLINE_S whatever the outer stop."""
     allowed = float(MESH_DEADLINE_S)
+    if _REPEATABLE[0]:
+        return allowed
     end = _env_end(SHELL_END_ENV)
     if end is not None:
         allowed = min(allowed, end - time.time() - END_MARGIN_S)
@@ -3219,7 +3248,7 @@ def _priced_total(price: float, base: float, since_s: float) -> tuple[float, boo
     if MESH_DEADLINE_S <= 0 or price <= max(float(base), float(MESH_DEADLINE_S)):
         return float(base), False
     total, capped = float(price), False
-    cap = _env_end(SHELL_CAP_ENV)
+    cap = None if _REPEATABLE[0] else _env_end(SHELL_CAP_ENV)
     if cap is not None and cap - time.time() - END_MARGIN_S + since_s < total:
         total, capped = cap - time.time() - END_MARGIN_S + since_s, True
     return max(float(base), total), capped

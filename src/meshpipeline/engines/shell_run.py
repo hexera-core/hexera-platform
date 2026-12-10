@@ -967,6 +967,10 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
     ws = Path(workspace)
     from meshpipeline.contracts import model_spec as SPEC
     spec = SPEC.read(ws)
+    from meshpipeline.engines import model_route as MR
+    if MR.wanted(spec):
+        # NOTE-spec4: bolts, supports, loads or a hex body: the analysis model the spec asks for (engines/model_route)
+        return MR.run(ws, step, mm_per_unit=mm_per_unit, source=source, spec=spec)
     if spec is not None and (SPEC.kept_solid(spec) or SPEC.left_out(spec)):
         # NOTE-spec4: the user's model keeps some bodies 3D or leaves some out: the shells and the solid bodies in one
         # model (engines/body_treatment); a spec that says neither leaves this run as it is

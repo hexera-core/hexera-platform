@@ -66,9 +66,9 @@ def test_the_satellite_spec_read_verbatim():
     said = spec["said"]
     # NOTE-spec11: an ask that sets bolts, supports, loads or the analysis is applied only when the file carries it
     in_deck = [s for s in said if s["status"] != "applied" and "solver file" in s["why"]]
-    assert len(said) == 6 and len(in_deck) + [s["status"] for s in said].count("applied") == 5
+    assert len(said) == 6 and len(in_deck) + [s["status"] for s in said].count("applied") == 6
     hexed = next(s for s in said if "hex" in s["text"])
-    assert hexed["status"] == "next_best" and "10-node tetrahedra" in hexed["why"]       # told from the start
+    assert hexed["status"] == "applied" and "hex" in hexed["applied_as"]    # swept by the model route (NOTE-spec4)
     assert any("RBE2" in s["applied_as"] and "two ways" in s["applied_as"] for s in said)
     assert spec["question"] == ""
     # survives the contract's own checks untouched
@@ -173,15 +173,20 @@ def test_requirement_rows_group_by_target_and_never_hide_an_ask():
     parts = [{"id": b["id"]} for b in facts["bodies"]]
     rows = MS.requirements(spec, parts=parts, centres=centres_of(facts), boxes=boxes_of(facts))
     bottom = next(b for b in facts["bodies"] if b["id"] == "Part_1")
-    assert next(r for r in rows if r["what"] == "3D solid, hex asked")["boxes_mm"] == [[
+    assert next(r for r in rows if r["what"] == "3D solid, hex (swept bricks)")["boxes_mm"] == [[
         [float(v) for v in bottom["box_mm"][0]], [float(v) for v in bottom["box_mm"][1]]]]   # outlined on the part
     by = {(r["target"]["name"], r["what"]): r for r in rows}
     assert rows[0]["target"]["kind"] == "model" and rows[0]["what"] == "Modal analysis (SOL 103)"
     assert by[("Whole model", "First 20 modes")]["source"] == "said"               # a registry kind, read generically
     mass = by[("Whole model", "Also add non-structural mass of 2 kg.")]
     assert mass["status"] == "not_possible" and mass["key"] is None and mass["why"] and mass["key_row"]
-    hexed = by[("Bottom plate", "3D solid, hex asked")]
-    assert hexed["status"] == "next_best" and "10-node" in hexed["why"] and hexed["at_mm"] == [6.0, 300.0, 300.0]
+    hexed = by[("Bottom plate", "3D solid, hex (swept bricks)")]
+    assert hexed["status"] == "applied" and hexed["at_mm"] == [6.0, 300.0, 300.0]
+    # a run that could not sweep says so: its outcome turns the row into the next best, with why
+    ran = MS.requirements(spec, parts=parts, outcome={"bodies": {"Part_1": {
+        "treatment": "solid_hex", "status": "next_best", "why": "hex where it sweeps, tetrahedra round the rest"}}})
+    after = next(r for r in ran if r["what"] == "3D solid, hex (swept bricks)")
+    assert after["status"] == "next_best" and "tetrahedra" in after["why"]
     shells = next(r for r in rows if r["what"] == "Shell (mid-surface)")
     assert shells["target"]["kind"] == "bodies" and shells["target"]["ids"] == [f"Part_{k}" for k in range(2, 7)]
     assert shells["edit"]["paths"] == [f"bodies.Part_{k}.treatment" for k in range(2, 7)]
@@ -192,7 +197,7 @@ def test_requirement_rows_group_by_target_and_never_hide_an_ask():
     assert support["edit"]["bolts"][0]["at"] == "bolts_of:Feature_7"
     proposed = [r for r in rows if r["source"] == "proposed"]
     assert proposed and not any(r["key_row"] for r in proposed if r["status"] == "applied")
-    assert {r["what"] for r in proposed} == {"10-node tetrahedra"}               # the bottom plate's order, unsaid
+    assert {r["what"] for r in proposed} == {"8-node bricks (CHEXA)"}            # the bottom plate's order, unsaid
     # an edit on the card is the user's own
     edited = MS.with_edits(spec, [{"path": "bodies.Part_3.material", "value": "steel"}])
     rows2 = MS.requirements(edited, parts=parts, edited=["bodies.Part_3.material"])
