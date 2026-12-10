@@ -65,18 +65,20 @@ def hex_grid(xs, ys, zs) -> VolumeMesh:
     return VolumeMesh(kind="cfd", m=m, patches=patches, source="grid")
 
 
-def test_a_box_picks_its_hexes_and_keeps_off_the_layer_cells():
+def test_a_box_picks_its_hexes_and_keeps_off_the_layer_cells(monkeypatch):
     v = hex_grid(np.arange(9.0), np.arange(9.0), np.arange(9.0))
     region = {"box": [[2, 2, 2], [6, 6, 6]]}
     assert len(LR.region_cells(v, region)) == 4 ** 3
     cells, why = LR.pick_cells(v, region, aspect=np.ones(v.n_cells))
-    assert len(cells) == 64 and why["not_a_plain_hex"] == 0
+    assert len(cells) == 64 and why["hexes"] == 64 and why["other_shapes"] == 0
     asp = np.ones(v.n_cells)
     asp[LR.region_cells(v, {"box": [[0, 0, 0], [8, 8, 2.6]]})] = 10.0           # a layer under the box's floor
     cells, why = LR.pick_cells(v, region, aspect=asp)
     _vol, cc = v.cell_geometry
-    assert len(cells) and cc[cells, 2].min() > 3.0                                # a ring above the layer kept
-    assert why["buffer_ring"] > 0
+    assert len(cells) and cc[cells, 2].min() > 2.6 and why["layer_cells"] == 16  # never a layer cell
+    monkeypatch.setattr(LR, "BUFFER_RINGS", 1)
+    cells, why = LR.pick_cells(v, region, aspect=asp)
+    assert len(cells) and cc[cells, 2].min() > 3.0 and why["buffer_ring"] > 0    # with a ring kept above it
 
 
 def test_near_a_patch_and_the_2to1_rule(monkeypatch):
@@ -109,6 +111,217 @@ def test_the_cell_set_file(tmp_path):
     p = LR.write_cell_set(tmp_path, np.array([3, 1, 2]))
     text = p.read_text()
     assert "class cellSet;" in text and "3\n(\n3\n1\n2\n)" in text
+
+
+def _as_mesh(s: LR.Split, patches_from: VolumeMesh) -> VolumeMesh:
+    n = int(s.base[-1] + s.nchild[-1])
+    m = {"points": s.points, "verts": s.verts, "start": np.r_[0, np.cumsum(s.size)[:-1]], "size": s.size,
+         "owner": s.owner, "neighbour": s.neighbour, "n_cells": n}
+    pats = [{"name": p["name"], "start": p["start"], "n": p["n"], "type": "wall"} for p in s.patches]
+    return VolumeMesh(kind="cfd", m=m, patches=pats, source="split")
+
+
+def _closed_and_upper(v: VolumeMesh) -> float:
+    """The worst open-cell share (|sum of outward face areas| / cell surface), after checking OpenFOAM's face order."""
+    own, nei = v.m["owner"], v.m["neighbour"]
+    assert (own[: len(nei)] < nei).all()
+    key = own[: len(nei)].astype(np.int64) * (v.n_cells + 1) + nei
+    assert (np.diff(key) > 0).all()                                     # upper-triangular order, no repeated pair
+    P, V, st, sz = v.m["points"], v.m["verts"], v.m["start"], v.m["size"]
+    S = np.zeros((v.n_cells, 3))
+    A = np.zeros(v.n_cells)
+    for f in range(len(own)):
+        q = P[V[st[f]: st[f] + sz[f]]]
+        a = 0.5 * np.cross(q, np.roll(q, -1, axis=0)).sum(axis=0)
+        S[own[f]] += a
+        A[own[f]] += np.linalg.norm(a)
+        if f < len(nei):
+            S[nei[f]] -= a
+            A[nei[f]] += np.linalg.norm(a)
+    for p in v.patches:                                                 # the patches tile the boundary faces
+        assert p["start"] >= len(nei)
+    return float((np.linalg.norm(S, axis=1) / A).max())
+
+
+def test_split_hexes_1_to_8_with_nothing_outside_moved():
+    v = hex_grid(np.arange(7.0), np.arange(6.0), np.arange(5.0))
+    cells, _why = LR.pick_cells(v, {"box": [[1, 1, 0], [4, 3, 2]]}, aspect=np.ones(v.n_cells))
+    assert len(cells) == 3 * 2 * 2
+    s = LR.split_cells(v, cells)
+    w = _as_mesh(s, v)
+    assert w.n_cells == v.n_cells + 7 * len(cells)
+    assert _closed_and_upper(w) < 1e-12
+    vol0, _ = v.cell_geometry
+    vol1, _ = w.cell_geometry
+    assert (vol1 > 0).all() and abs(vol1.sum() - vol0.sum()) < 1e-9
+    assert np.allclose(vol1[s.base[cells][:, None] + np.arange(8)], 0.125)          # 8 equal children
+    assert LR.frozen_check(v, w, cells)[2] == 0
+    assert len(s.edge_ring) > 0                                         # neighbours took split faces
+    assert sum(p["n"] for p in s.patches) == len(s.owner) - len(s.neighbour)
+    # a whole patch face under a split cell became 4
+    assert sum(p["n"] for p in w.patches) == sum(p["n"] for p in v.patches) + 3 * (3 * 2)
+
+
+def _tet_box(n=4, seed=0):
+    """A 6 mm cube of n^3 cubes, each cut into 6 tetrahedra along its main diagonal (Kuhn), inner points jittered."""
+    from itertools import permutations
+    g = np.stack(np.meshgrid(*(np.linspace(0, 6, n + 1),) * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+    rng = np.random.default_rng(seed)
+    inner = np.all((g > 0) & (g < 6), axis=1)
+    g[inner] += rng.uniform(-0.2, 0.2, (int(inner.sum()), 3))
+
+    def pid(i, j, k):
+        return (i * (n + 1) + j) * (n + 1) + k
+    tets = []
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):
+                for perm in permutations(range(3)):
+                    c = [i, j, k]
+                    q = [pid(*c)]
+                    for ax in perm:
+                        c[ax] += 1
+                        q.append(pid(*c))
+                    tets.append(q)
+    from meshpipeline.engines.volume_ai_mesh import from_tets
+    v = from_tets(g, np.array(tets))
+    v.kind = "cfd"
+    return v
+
+
+def test_split_tets_1_to_8_with_nothing_outside_moved():
+    v = _tet_box()
+    region = {"box": [[1.5, 1.5, 1.5], [4.5, 4.5, 4.5]]}
+    cells, why = LR.pick_cells(v, region, aspect=np.ones(v.n_cells))
+    assert len(cells) and why["tets_prisms"] == why["in_region"]
+    s = LR.split_cells(v, cells)
+    w = _as_mesh(s, v)
+    assert w.n_cells == v.n_cells + 7 * len(cells)
+    assert _closed_and_upper(w) < 1e-9
+    vol0, _ = v.cell_geometry
+    vol1, _ = w.cell_geometry
+    assert (vol1 > 0).all() and abs(vol1.sum() - vol0.sum()) < 1e-8 * vol0.sum()
+    kids = vol1[s.base[cells][:, None] + np.arange(8)]
+    assert np.allclose(kids.sum(axis=1), vol0[cells])                   # the children fill the parent
+    assert LR.frozen_check(v, w, cells)[2] == 0
+    # refining the whole box (wall faces split too) still closes
+    allc = np.arange(v.n_cells)
+    w2 = _as_mesh(LR.split_cells(v, allc), v)
+    assert _closed_and_upper(w2) < 1e-9 and w2.n_cells == 8 * v.n_cells
+
+
+def assemble(P, cells) -> VolumeMesh:
+    """An OpenFOAM-ordered mesh from cells given as outward faces (point-id lists); unmatched faces -> patch "wall"."""
+    seen: dict = {}
+    for c, faces in enumerate(cells):
+        for f in faces:
+            seen.setdefault(tuple(sorted(f)), []).append((c, list(f)))
+    inner, bnd = [], []
+    for lst in seen.values():
+        if len(lst) == 2:
+            (a, fa), (b, _fb) = sorted(lst)
+            inner.append((a, b, fa))
+        else:
+            bnd.append((lst[0][0], lst[0][1]))
+    inner.sort(key=lambda t: (t[0], t[1]))
+    bnd.sort()
+    faces = [f for _a, _b, f in inner] + [f for _c, f in bnd]
+    size = np.array([len(f) for f in faces])
+    m = {"points": np.asarray(P, float), "verts": np.array([x for f in faces for x in f]),
+         "start": np.r_[0, np.cumsum(size)[:-1]], "size": size,
+         "owner": np.array([a for a, _b, _f in inner] + [c for c, _f in bnd]),
+         "neighbour": np.array([b for _a, b, _f in inner]), "n_cells": len(cells)}
+    return VolumeMesh(kind="cfd", m=m, patches=[{"name": "wall", "start": len(inner), "n": len(bnd), "type": "wall"}],
+                      source="assembled")
+
+
+def _prism_slab(n=4, nz=3):
+    """An n x n square of right triangles (each square cut in 2), extruded nz layers of 1 mm; inner points jittered."""
+    rng = np.random.default_rng(1)
+    xy = np.stack(np.meshgrid(np.arange(n + 1.0), np.arange(n + 1.0), indexing="ij"), -1).reshape(-1, 2)
+    inner = np.all((xy > 0) & (xy < n), axis=1)
+    xy[inner] += rng.uniform(-0.15, 0.15, (int(inner.sum()), 2))
+    P = np.vstack([np.c_[xy, np.full(len(xy), float(k))] for k in range(nz + 1)])
+    npl = len(xy)
+    tris = []
+    for i in range(n):
+        for j in range(n):
+            a, b, c, d = i * (n + 1) + j, (i + 1) * (n + 1) + j, (i + 1) * (n + 1) + j + 1, i * (n + 1) + j + 1
+            tris += [(a, b, c), (a, c, d)]                                         # counter-clockwise seen from +z
+    cells = []
+    for k in range(nz):
+        for a, b, c in tris:
+            lo = [a + k * npl, b + k * npl, c + k * npl]
+            hi = [x + npl for x in lo]
+            faces = [lo[::-1], hi] + [[lo[t], lo[(t + 1) % 3], hi[(t + 1) % 3], hi[t]] for t in range(3)]
+            cells.append(faces)
+    return assemble(P, cells)
+
+
+def test_split_prisms_1_to_8_and_a_prism_next_to_split_tets():
+    v = _prism_slab()
+    assert LR.prism_cells(v).all()
+    assert _closed_and_upper(v) < 1e-12
+    cells, why = LR.pick_cells(v, {"box": [[0.9, 0.9, 0.9], [3.1, 3.1, 2.1]]}, aspect=np.ones(v.n_cells))
+    assert len(cells) and why["tets_prisms"] == why["in_region"]
+    s = LR.split_cells(v, cells)
+    w = _as_mesh(s, v)
+    assert w.n_cells == v.n_cells + 7 * len(cells) and _closed_and_upper(w) < 1e-9
+    vol0, _ = v.cell_geometry
+    vol1, _ = w.cell_geometry
+    assert (vol1 > 0).all() and abs(vol1.sum() - vol0.sum()) < 1e-9 * vol0.sum()
+    kids = vol1[s.base[cells][:, None] + np.arange(8)]
+    assert np.allclose(kids.sum(axis=1), vol0[cells])
+    none = np.zeros(v.n_cells, bool)
+    elsewhere, ring_changed, _same, _shift = LR.changed_elsewhere(v, w, cells, s.edge_ring, s.base, none)
+    assert elsewhere == 0 and ring_changed == 0 and len(s.edge_ring)
+    # everything at once, wall faces too
+    w2 = _as_mesh(LR.split_cells(v, np.arange(v.n_cells)), v)
+    assert _closed_and_upper(w2) < 1e-9 and w2.n_cells == 8 * v.n_cells
+
+
+def test_changed_elsewhere_counts_a_moved_far_cell_but_not_the_ring():
+    v = _tet_box()
+    cells, _why = LR.pick_cells(v, {"box": [[2.5, 2.5, 2.5], [3.5, 3.5, 3.5]]}, aspect=np.ones(v.n_cells))
+    s = LR.split_cells(v, cells)
+    w = _as_mesh(s, v)
+    none = np.zeros(v.n_cells, bool)
+    assert LR.changed_elsewhere(v, w, cells, s.edge_ring, s.base, none)[:2] == (0, 0)
+    corner = int(np.argmin(np.linalg.norm(w.points, axis=1)))                # the (0,0,0) corner: far from the box
+    w.m["points"] = w.points.copy()
+    w.m["points"][corner] += 0.05
+    w.__dict__.pop("cell_geometry", None)
+    far, ring_changed, _same, _shift = LR.changed_elsewhere(v, w, cells, s.edge_ring, s.base, none)
+    assert far > 0 and ring_changed == 0
+
+
+def test_checkmesh_with_an_error_gives_no_verdict():
+    got = LR.parse_check("Create time\n\n--> FOAM FATAL IO ERROR: \ncannot find file \"system/fvSchemes\"\nfile: x\n", 1)
+    assert got["failed"] is None and "FOAM FATAL" in got["error"] and got["error"].startswith("exit 1")
+
+
+def test_write_split_and_read_back(tmp_path):
+    from meshpipeline.engines.volume_ai_mesh import from_polymesh
+    v = hex_grid(np.arange(4.0), np.arange(4.0), np.arange(4.0))
+    src = tmp_path / "src"
+    (src / "constant" / "polyMesh").mkdir(parents=True)
+    blocks = "".join(f"    {p['name']}\n    {{\n        type            wall;\n        inGroups        List<word> 1(wall);"
+                     f"\n        nFaces          {p['n']};\n        startFace       {p['start']};\n    }}\n"
+                     for p in v.patches)
+    (src / "constant" / "polyMesh" / "boundary").write_text(
+        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class polyBoundaryMesh;\n    object boundary;\n}\n\n"
+        f"{len(v.patches)}\n(\n{blocks})\n")
+    (src / "constant" / "polyMesh" / "layerCells.json").write_text('{"first": 20, "count": 7, "samples": {"21": [0]}}')
+    cells = np.array([0, 13])
+    s = LR.split_cells(v, cells)
+    LR.write_split(src, tmp_path / "out", s, unit_mm=1000.0)
+    w = from_polymesh(tmp_path / "out", unit_mm=1000.0)
+    assert w is not None and w.n_cells == v.n_cells + 14
+    assert [p["n"] for p in w.patches] == [p["n"] for p in s.patches]
+    assert np.allclose(w.points, s.points)
+    import json
+    rec = json.loads((tmp_path / "out" / "constant" / "polyMesh" / "layerCells.json").read_text())
+    assert rec["first"] == 34 and "35" in rec["samples"]
 
 
 def test_refine_never_raises(tmp_path):
