@@ -485,6 +485,23 @@ def test_junction_rows_resplit_a_far_side_to_the_lines_count_and_relay_the_row_b
     assert not no.ok or "far side resplit" not in no.note, no.note
 
 
+def test_a_three_sided_area_is_laid_as_three_blocks_meeting_in_the_middle():
+    from scipy.spatial import Delaunay
+    flat = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    for nh, trias in ((6, 0), (7, 1)):
+        pts = ([(float(i), 0.0) for i in range(7)] + [(0.0, float(j)) for j in range(1, 7)]
+               + [(6.0 - 6.0 * i / nh, 6.0 * i / nh) for i in range(1, nh)]
+               + [(x + 0.5, y + 0.5) for x in range(5) for y in range(5) if x + y < 4])
+        xy = np.asarray(pts)
+        tri = Delaunay(xy).simplices
+        k = len(tri)
+        mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                         trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+        res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": list(range(k))})
+        assert res.ok and res.frozen_ok, (nh, res.note)
+        assert "three blocks" in res.note and res.after["trias"] == trias, (nh, res.note)
+
+
 def test_rows_round_a_closed_strip_keep_both_loops():
     from scipy.spatial import Delaunay
     rng = np.random.default_rng(5)

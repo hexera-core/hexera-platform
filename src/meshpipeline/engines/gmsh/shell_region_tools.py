@@ -675,8 +675,13 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
             return ToolResult(False, mesh, note="the four corners given are not four different nodes on the region's "
                                                 "edge")
         ci = sorted(nodes.index(v) for v in given)
+    elif len(lp.corners) == 3:
+        ci = sorted(lp.corners)
+        return _rows_tri(mesh, cad, reg, [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 3] - ci[k]) % L + 1)]
+                                          for k in range(3)], set(nodes))
     elif len(lp.corners) < 4:
-        return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four")
+        return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four "
+                                            "(or three: a Y of three blocks)")
     else:
         ci = _four_corners(mesh, reg, lp)
     sides = [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 4] - ci[k]) % L + 1)] for k in range(4)]
@@ -1397,7 +1402,63 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
     return best[2]
 
 
+def _lay_tri(sides, at, pts: list) -> tuple | str:
+    """A three-sided area as three four-sided blocks meeting at a middle point (the Y layout of an all-quad
+    triangle). Side k (corner k -> k+1, n_k elements) is cut c_k elements from its start; the block at corner k+1
+    has side k's tail, side k+1's head and the two legs from the middle, so plain rows need c_k + c_(k+2) = n_k: with
+    S = (n_0 + n_1 + n_2) / 2, c = (S - n_2, S - n_0, S - n_1), and leg k (middle -> cut k) carries c_(k+1). An odd
+    total leaves one block a count apart (its one forced triangle). sides: three chains in loop order. Returns
+    (quads, trias, info) or why not."""
+    n = [len(x) - 1 for x in sides]
+    best = None
+    bumps = ((0, 0, 0),) if sum(n) % 2 == 0 else ((1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0), (0, 0, -1))
+    for bump in bumps:
+        m = [n[k] + bump[k] for k in range(3)]
+        S = sum(m) // 2
+        cut = [S - m[2], S - m[0], S - m[1]]
+        if any(not 0 < cut[k] < n[k] for k in range(3)):
+            continue
+        n0 = len(pts)
+        Q = [np.asarray(at(sides[k][cut[k]]), dtype=float) for k in range(3)]
+        C = np.mean(Q, axis=0)
+        mid = ("ring", len(pts))
+        pts.append(C)
+        legs = []
+        for k in range(3):
+            c_ = cut[(k + 1) % 3]
+            base = len(pts)
+            pts.extend(C + (Q[k] - C) * i / c_ for i in range(1, c_))
+            legs.append([mid] + [("ring", base + i) for i in range(c_ - 1)] + [sides[k][cut[k]]])
+        quads, trias, ok = [], [], True
+        for k in range(3):
+            k1 = (k + 1) % 3
+            got = _lay_best([sides[k][cut[k]:], sides[k1][:cut[k1] + 1], legs[k1][::-1], legs[k]], at, pts,
+                            split=False)
+            if isinstance(got, str):
+                ok = False
+                break
+            quads += got[0]
+            trias += got[1]
+        if ok:
+            score = (_flat_past(at, quads, trias), len(trias))
+            if best is None or score < best[0]:
+                best = (score, list(pts[n0:]), (quads, trias, {
+                    "along": n[0], "across": 0, "fine": 0, "transition_rows": 0, "ratio": 1, "tri": n,
+                    "cells": {"11": 0, "42": 0, "31": 0, "21": len(trias)}}))
+        del pts[n0:]
+        if best is not None and best[0] == (0, 0):
+            break
+    if best is None:
+        return f"no Y layout fits a three-sided area with {n[0]}/{n[1]}/{n[2]} elements on its sides"
+    pts.extend(best[1])
+    return best[2]
+
+
 def _rows_note(info: dict) -> str:
+    if info.get("tri"):
+        n = info["tri"]
+        return (f"a three-sided area ({n[0]}/{n[1]}/{n[2]} elements) laid as three blocks of rows meeting at a middle "
+                f"point" + (f" with {info['cells']['21']} forced triangle(s)" if info["cells"]["21"] else ", all quads"))
     if info.get("split"):
         a, b, m = info["split"]
         return (f"both pairs of sides differed ({m[0]}/{m[2]}, {m[1]}/{m[3]}): cut across into two blocks - {a}; "
@@ -1437,6 +1498,30 @@ def _rows_transition(mesh, cad, reg: frozenset[int], sides: list[list[int]], fro
         res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
         res.note += f" (template rows: {why})"
         return res
+    out, new_ids, remap, P = fin
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                      on_cad_gap_mm=_gap(cad, P), note=f"{len(reg)} elements replaced by {_rows_note(info)}")
+
+
+def _rows_tri(mesh, cad, reg: frozenset[int], sides: list[list[int]], frozen: set[int]) -> ToolResult:
+    """Rows in a three-sided area: the Y layout (_lay_tri) laid flat, its edge kept."""
+    uv, tris = _flatten(mesh, reg)
+    pts: list = []
+    got = _lay_tri(sides, lambda k: pts[k[1]] if isinstance(k, tuple) else uv[k], pts)
+    if isinstance(got, str):
+        return ToolResult(False, mesh, note=got + "; nothing changed")
+    quads, trias, info = got
+    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
+    if cad is not None and len(P):
+        P = cad.project(P)
+    n0 = len(mesh.xyz)
+
+    def idx(key):
+        return n0 + key[1] if isinstance(key, tuple) else int(key)
+
+    fin, why = _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in quads], [[idx(k) for k in t] for t in trias])
+    if fin is None:
+        return ToolResult(False, mesh, note=f"three-sided rows: {why}; nothing changed")
     out, new_ids, remap, P = fin
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P), note=f"{len(reg)} elements replaced by {_rows_note(info)}")
@@ -1925,6 +2010,8 @@ JUNCTION_TRIES = 8
 #: junction_rows: how many edge nodes either side of where the old face boundary leaves the region the line's end
 #: may slide to
 JUNCTION_END_SLIDE = 2
+#: junction_rows: once a result stands, no further line count is tried after this many seconds
+JUNCTION_SECONDS = 90.0
 #: junction_rows: a part's corner turns at least this much (degrees, laid flat); fewer than two: a three-sided part
 JUNCTION_CORNER_DEG = 25.0
 
@@ -2002,6 +2089,18 @@ def _chain_corners(U: np.ndarray) -> tuple[int, int] | None:
         return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
 
     return max(itertools.combinations(sorted(cand), 2), key=area)
+
+
+def _chain_corner(U: np.ndarray) -> int | None:
+    """The one inside corner of a three-sided part's chain (its sharpest turn, laid flat), or None."""
+    best, bk = JUNCTION_CORNER_DEG, None
+    for k in range(1, len(U) - 1):
+        d1, d2 = U[k] - U[k - 1], U[k + 1] - U[k]
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        t = math.degrees(math.acos(max(-1.0, min(1.0, c))))
+        if t >= best:
+            best, bk = t, k
+    return bk
 
 
 def _part_cost(m: list[int]) -> float:
@@ -2171,7 +2270,11 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=f"no count along the line lets rows be laid on both sides ({shape})")
     best, tried = None, []
     lay_maps: dict = {}
+    import time
+    t0 = time.monotonic()
     for n in cand:
+        if best is not None and time.monotonic() - t0 > JUNCTION_SECONDS:
+            break
         # (the line's nodes: where the far side matching this count has its nodes, so the columns run straight)
         fr = []
         for k, (_ch, cc, U) in enumerate(parts):
@@ -2271,6 +2374,17 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                             note += " (it is the mesh's free edge)"
                         mine.append((0, quads_o, trias_o, Pl, note, drop, {("F", k, x): Fp[x] for x in range(len(Fp))},
                                      fz, past_o, _cells_in(g1[2])))
+            if cc is None:
+                c1 = _chain_corner(_U)
+                if c1 is not None:
+                    pts4: list = []
+
+                    def at4(key, pts=pts4):
+                        return pts[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_j(key)
+                    got = _lay_tri([ch[:c1 + 1], ch[c1:], line], at4, pts4)
+                    if not isinstance(got, str):
+                        mine.append((0, got[0], got[1], lifted(pts4), f"side {k + 1}: {_rows_note(got[2])}",
+                                     set(), {}, set(), _flat_past(at4, got[0], got[1]), 3))
             if cc is None or not mine or min(o[8] + 10 * len(o[2]) for o in mine) > 0:
                 loop = list(ch) + line[1:-1]
                 got = _gmsh_fill([[(x, at_j(x)) for x in loop]], None)
