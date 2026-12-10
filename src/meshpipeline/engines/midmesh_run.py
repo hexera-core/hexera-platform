@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -240,8 +241,10 @@ def write_midsurface(p, ws: Path) -> dict:
 
 
 #: MIDMESH-8: each master face is meshed alone first (the product's 2D algorithm and recombination, the run's size),
-#: in forked children PROBE_PAR at a time, each stopped after PROBE_S: a face that hangs or fails is swapped
-PROBE_S = 30.0
+#: in forked children PROBE_PAR at a time, each stopped after PROBE_S: a face that hangs or fails is swapped. Off
+#: unless HEXERA_MIDMESH_PROBE_S is set: on the air spring every face meshed alone (its two hangs happen only beside
+#: its neighbours) and the probe cost 43 s
+PROBE_S = float(os.environ.get("HEXERA_MIDMESH_PROBE_S", "0"))   # off by default: see MIDMESH-8 in RULES
 PROBE_PAR = 8
 
 
