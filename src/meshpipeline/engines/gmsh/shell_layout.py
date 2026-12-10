@@ -911,8 +911,8 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
                 if n_e in s and len(sides) == 4:
                     opp = sides[(j + 2) % 4]
                     if sum(_segments(xyz, ids["edges"][f"E{i}"], mm, tol) for i in opp) == got:
-                        why = (f"held to the count on the opposite side of F{fk} (rows across a four-sided face need "
-                               f"the same count on opposite sides)")
+                        why = (f"its run of rows (across F{fk}, opposite sides keep one count) was set to {got} by "
+                               f"another of the mesher's steps")
         add("sides", key, "count", want, got, got == want, default_why=why)
     # strips
     for key, w in plan["strips"].items():
