@@ -710,6 +710,10 @@ INVENTORY: list[Group] = [
         EnvVar("SHELL_AI_FIX_MAX_CALLS", "60", kind="int", help="the most model calls one run's tidy may make (answers replayed from the decision record are free)"),
     ]),
 
+    Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was. Off by default; off, every change re-meshes the whole part.", vars=[
+        EnvVar("FEA_LOCAL_REWORK", "off", help="off | on: a change run whose every note is a mark asking finer, coarser, a size or better shapes re-meshes only the marked area of the delivered solid mesh; anything else, or nothing made there, re-meshes the whole part as before"),
+    ]),
+
     Group("Verdict", note="Who decides pass, delivered with concerns or fail. Off by default while the measured-limits verdict runs in shadow beside the review-led one; the rules are docs/RULES.md VER-1..4.", vars=[
         EnvVar("VERDICT_BY_LIMITS", "false", kind="bool",
                help="true = only measured quality limits decide the verdict and the AI reviewer "

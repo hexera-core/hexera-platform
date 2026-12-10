@@ -40,7 +40,10 @@ def _block_task() -> str:
             "size_change_there is there, say it in those few words (for example 'about half the size the last "
             "mesh had there'). Speak of "
             "what you'll do in the new run, never of a mesh already made. Never say the mesh meets their brief, "
-            "passed or is fine: this is a change, not a review.\n")
+            "passed or is fine: this is a change, not a review. "
+            "If local_only is there, the change is made on the finished mesh at their marks only and every other "
+            "element is kept: then, and only then, say plainly that only the marked area is re-meshed and the rest "
+            "stays as it is.\n")
 
 
 def _block_exceptions() -> str:
@@ -102,6 +105,10 @@ _MARKS_UNUSED = re.compile(r"\b(?:couldn'?t|could not|can'?t|cannot|didn'?t|did 
                            r"(?:use|read|tie|place|find)\b[^.]{0,30}\bmarks?\b|\bmarks?\b[^.]{0,30}\b(?:weren'?t|were "
                            r"not|aren'?t|are not|isn'?t|is not|wasn'?t|was not|not) (?:used|tied|kept)", re.I)
 _MARK_AGAIN = re.compile(r"\b(?:mark|click|pick|select)\w*\b", re.I)
+#: VER-mark24: a promise that the rest of the mesh stays as it is (a hedge - "should stay" - is no promise)
+_REST_KEPT = re.compile(r"\b(?:the rest|everything else|all else|every other element)\b(?:(?!\bshould\b)[^.;]){0,25}?"
+                        r"\b(?:stays|will stay|remains|is kept|won'?t (?:change|move)|is unchanged|stays unchanged)\b"
+                        r"|\bnothing else (?:will )?(?:change|move)s?\b", re.I)
 _NOTHING_STARTED = re.compile(r"\b(?:nothing (?:has )?start|haven'?t started|didn'?t start|not started|no (?:new )?run)",
                               re.I)
 
@@ -124,6 +131,8 @@ def check(reply: str, facts: Mapping) -> str:
         return ""
     if not _NEW_RUN.search(text):
         return "no new run said"
+    if not facts.get("local_only") and _REST_KEPT.search(text):
+        return "promises the rest stays as it is when the whole part is meshed again"
     if facts.get("second_look") and not _SECOND_LOOK.search(text):
         return "a second look asked, not said"
     if facts.get("marks_not_on_the_part") and not _NOT_ON.search(text):

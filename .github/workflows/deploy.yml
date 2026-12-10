@@ -1671,6 +1671,10 @@ jobs:
       SHELL_FIXER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
       SHELL_FIXER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_MODEL_{0}', github.event.inputs.slug)] || '' }}
       SHELL_FIXER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      # THE FEA LOCAL CHANGE (VER-mark24), per PERSONAL environment only and off unless stated: repository variable
+      # FEA_LOCAL_REWORK_<SLUG> (on | off). The worker makes the change; the API's reply before the run says "the rest
+      # stays as it is" only when it is on. Shared dev and prod (no slug) never read one.
+      FEA_LOCAL_REWORK: ${{ github.event.inputs.slug != '' && vars[format('FEA_LOCAL_REWORK_{0}', github.event.inputs.slug)] || '' }}
       # The Anthropic key's Secret Manager CONTAINER NAME (never a value), from the repository variable
       # ANTHROPIC_API_KEY_SECRET_<SLUG> - set only once the container holds a version, since a worker
       # named a secret it cannot read refuses to start. Personal environments only for now (prod's

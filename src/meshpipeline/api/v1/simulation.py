@@ -787,7 +787,13 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
              "where": ", ".join(CR._plain(f) for f in m.faces[:3])}
             for m, a in zip(marks, asks, strict=False) if a is not None] if (own or differ) else []
     whole = CR.spot_whole_face(flags, marks, asks, payload={**payload, **({"mesh_engine": engine} if engine else {})})
-    facts = CR.ChangeFacts(each_mark=each, whole_face_only=whole,
+    # VER-mark24: the rest may be promised to stay as it is only when the change is made on the delivered mesh there
+    from meshpipeline.engines.fea_local_rework import will_be_local
+    local = (kind == CR.KIND_CHANGE and bool(faces) and not marks_lost
+             and will_be_local(purpose=str(payload.get("purpose") or ""), mesh_as=str(payload.get("mesh_as") or ""),
+                               input_kind=str(payload.get("input_kind") or ""), asks=asks,
+                               all_tied=all(m.tied for m in marks)))
+    facts = CR.ChangeFacts(each_mark=each, whole_face_only=whole, local_only=local,
         kind=kind, words=" ".join(str(comment or "").split())[:600], faces=faces, marks=len(flags),
         untied=[m.ordinal for m in marks if not m.tied] if faces else [],
         spots=CR.separate_spots(marks), one_place=CR.one_place_words(comment),

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import tempfile
@@ -31,8 +30,13 @@ QUALITY_LAYERS = 1
 _FACE = re.compile(r"^Face_(\d+)$")
 
 
+MODES = ("off", "on")
+
+
 def enabled() -> bool:
-    return str(os.environ.get(SETTING, "off")).strip().lower() == "on"
+    """FEA_LOCAL_REWORK (settings/inventory, off by default), read when asked: on | off. Anything else is off."""
+    from meshpipeline.settings.env import optional_env
+    return (optional_env(SETTING, "off") or "off").strip().lower() == "on"
 
 
 def local_asks(state: Mapping | None) -> list[dict] | None:
@@ -133,7 +137,7 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
     if len(np.unique(np.asarray(mesh.element_volume))) > 1:
         logger.info("fea local rework: an assembly (its joints are the full route's) - the part is re-meshed")
         return None
-    rows, made = [], 0
+    rows, made, n0 = [], 0, int(len(mesh.elements))
     for ask in asks:
         res = _one(RT, mesh, cad, ask)
         if res is None:
@@ -142,18 +146,22 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
             continue
         if res.ok:
             mesh, made = res.mesh, made + 1
+        swap = (res.measured or {}).get("elements")
         rows.append({"ordinal": ask["ordinal"], "kind": ask["kind"], "status": res.status if res.ok else
                      "not_done", "said": res.note, "rule": RULE, "local": True,
                      "measured": [{"what": k, "before": v[0], "after": v[1]}
                                   for k, v in (res.measured or {}).items()
                                   if isinstance(v, list | tuple) and len(v) == 2 and k != "elements"],
+                     # the elements taken out of the delivered mesh there and the ones put in their place
+                     **({"replaced": [int(swap[0]), int(swap[1])]} if res.ok and isinstance(swap, list | tuple)
+                        and len(swap) == 2 else {}),
                      "frozen_ok": bool(res.frozen_ok), "on_cad_gap_mm": res.on_cad_gap_mm})
     if not made:
         logger.info("fea local rework: no ask could be made locally - the part is re-meshed: %s",
                     "; ".join(r["said"] for r in rows)[:500])
         return None
     _write(ws, mesh, cad, plan or {}, rows)
-    return {"rows": rows, "elements": int(len(mesh.elements))}
+    return {"rows": rows, "elements": int(len(mesh.elements)), "elements_before": n0}
 
 
 def _write(ws: Path, mesh, cad, plan: Mapping, rows: list[dict]) -> None:
@@ -223,28 +231,168 @@ def _write(ws: Path, mesh, cad, plan: Mapping, rows: list[dict]) -> None:
     }, indent=1, default=float))
 
 
+# ------------------------------------------------------------------------------------------- the words ----
+#: what to try when a local change was not (fully) made: a bigger area gives the size room to change
+TRY_LARGER = "You can try marking a larger area, so the size has more room to change."
+TRY_AGAIN = "You can try marking the spot again, on the part itself."
+TRY_FINER_FOR_SHAPES = 'You can try "finer here": smaller elements fit a narrow strip better.'
+_NUM = r"([0-9][0-9.,]*)"
+
+
+def _num(s: str) -> str:
+    return s.rstrip(".,")
+
+
+def _plain_why(note: str, kind: str) -> tuple[str, str]:
+    """(one plain sentence for why the tool did not (fully) make the ask, what to try) from the tool's own note
+    (engines/gmsh/fea_region_tools): its numbers kept, its words, ids and exceptions never shown."""
+    t = " ".join(str(note or "").split())
+    worse = "coarser" if kind == "coarser" else "finer"
+    m = re.search(rf"stopped at {_NUM} mm, the \w+ size that keeps .*? at {_NUM} or better \({_NUM} mm would leave "
+                  rf"a worst element of {_NUM}\)", t)
+    if m:
+        got, kept, asked, w = (_num(x) for x in m.groups())
+        return (f"Stopped at {got} mm, not the {asked} mm asked: any {worse} and the element shapes would get worse "
+                f"(worst {w} at {asked} mm, against {kept} kept).", TRY_LARGER)
+    m = re.search(rf"every size from {_NUM} mm back towards {_NUM} mm leaves a worse worst element than .*?, {_NUM} "
+                  rf"\({_NUM} at the size asked\)", t)
+    if m:
+        asked, now, kept, w = (_num(x) for x in m.groups())
+        return (f"Every size between {now} mm and the {asked} mm asked would make the element shapes there worse "
+                f"(worst {w} at {asked} mm, against {kept} now), so this area was left as it was.", TRY_LARGER)
+    m = re.search(rf"reached {_NUM} mm there, not {_NUM} mm", t)
+    if m:
+        got, asked = (_num(x) for x in m.groups())
+        return (f"Reached about {got} mm, not the {asked} mm asked: the marked area is too small to change the size "
+                f"that far smoothly.", TRY_LARGER)
+    m = re.search(rf"the size there is {_NUM} mm, the {_NUM} mm asked was not reached", t)
+    if m:
+        got, asked = (_num(x) for x in m.groups())
+        return f"The size there stayed about {got} mm; the {asked} mm asked was not reached.", TRY_LARGER
+    m = re.search(rf"steps by up to {_NUM}x between neighbours at the region's edge \(it was {_NUM}x; the route's "
+                  rf"rule is {_NUM}x", t)
+    if m:
+        j, _was, rule = (_num(x) for x in m.groups())
+        return (f"At the edge of the area the element size now jumps by up to {j}x between neighbours (the usual "
+                f"limit is {rule}x).", TRY_LARGER)
+    m = re.search(rf"the CAD has a {_NUM} mm wide face here.*?narrower than the {_NUM} mm elements", t)
+    if m:
+        w, h = (_num(x) for x in m.groups())
+        return (f"The part has a {w} mm wide strip here, narrower than its {h} mm elements, so their shapes cannot "
+                f"get better without changing the part.", TRY_FINER_FOR_SHAPES)
+    if "on no element of the mesh" in t:
+        return "The mark is not on the mesh.", TRY_AGAIN
+    m = re.search(rf"{_NUM} new element\(s\) would be inside out", t)
+    if m:
+        return (f"It would have made {_num(m.group(1))} inside-out element(s), so this area was left as it was.",
+                TRY_LARGER)
+    m = re.search(rf"{_NUM} more element\(s\) would be past the route's limits", t)
+    if m:
+        return (f"It would have put {_num(m.group(1))} more element(s) past the quality limits, so this area was "
+                f"left as it was.", TRY_LARGER)
+    m = re.search(rf"the new surface would stand {_NUM} mm off the CAD.*?\(allowed {_NUM} mm\)", t)
+    if m:
+        off, allowed = (_num(x) for x in m.groups())
+        return (f"The new surface would sit {off} mm off the part's shape, more than the {allowed} mm allowed, so "
+                f"this area was left as it was.", TRY_LARGER)
+    m = re.search(rf"the worst element there would not be better \({_NUM} ->", t)
+    if m or "nothing better was made" in t or "better shapes were not made" in t:
+        lean = " The worst element there leans on the mesh round the area." if "kept mesh" in t else ""
+        now = f" (worst {_num(m.group(1))})" if m else ""
+        return f"No better shapes could be made there{now}, so this area was left as it was.{lean}", TRY_LARGER
+    if "would have changed" in t:
+        return "The change could not be kept inside the marked area, so this area was left as it was.", TRY_LARGER
+    if "node to node" in t:
+        return ("The new elements would not join the rest of the mesh cleanly, so this area was left as it was.",
+                TRY_LARGER)
+    return GENERIC, TRY_LARGER
+
+
+#: the reason when the tool's note names none this module reads (never the note itself)
+GENERIC = "The change could not be made there without making the mesh worse, so this area was left as it was."
+#: ...and for a mark made only in part
+GENERIC_PARTLY = "It was made only in part there: going further would have made the mesh worse."
+
+
+def _made_words(r: Mapping) -> str:
+    """The plain line for a mark the tool changed, from its measurement on the mesh written."""
+    m = {x.get("what"): x for x in r.get("measured") or [] if isinstance(x, Mapping)}
+    w, s = m.get("worst_shape") or {}, m.get("size_mm") or {}
+    if r.get("kind") == "quality" and w.get("before") is not None and w.get("after") is not None:
+        return f"Re-meshed there with better shapes: worst shape {float(w['before']):.2f} -> {float(w['after']):.2f}."
+    if s.get("before") and s.get("after"):
+        return f"Re-meshed there: elements about {float(s['before']):.3g} mm -> {float(s['after']):.3g} mm."
+    return "Re-meshed there."
+
+
 def rows_for_result(done: Mapping) -> list[dict]:
     """The marks' rows the result shows (engines/mark_rework.RESULTS), one per mark, said from what the tool measured
-    on the mesh written (the route's size measure, VER-mark21's): plain words first, the tool's full note kept."""
+    on the mesh written (the route's size measure, VER-mark21's), in plain words: what was made there, and when it was
+    not (fully) made, why in one sentence and what to try. The tool's own note stays in quality.json."""
     out = []
     for r in done.get("rows") or []:
-        m = {x.get("what"): x for x in r.get("measured") or []}
         st = str(r.get("status") or "not_done")
-        said = str(r.get("said") or "")
-        if st != "not_done":
-            w, s = m.get("worst_shape"), m.get("size_mm")
-            if r.get("kind") == "quality" and w and w.get("before") is not None and w.get("after") is not None:
-                lead = (f"re-meshed there with better shapes: the worst element there went from {w['before']:.2f} "
-                        f"to {w['after']:.2f} (1 is a perfect shape)")
-            elif s and s.get("before") and s.get("after"):
-                lead = f"re-meshed there: the elements there went from about {s['before']:.3g} mm to {s['after']:.3g} mm"
-            else:
-                lead = "re-meshed there"
-            said = lead + "; every other element is as it was" + (
-                "" if st == "done" else " - " + said.split(" - ", 1)[-1])
-        out.append({"ordinal": r.get("ordinal"), "kind": r.get("kind"), "status": st, "said": said,
-                    "measured": r.get("measured") or [], "rule": RULE, "detail": r.get("said")})
+        row = {"ordinal": r.get("ordinal"), "kind": r.get("kind"), "status": st, "measured": r.get("measured") or [],
+               "rule": RULE, "local": True, "said": _made_words(r) if st != "not_done" else ""}
+        if st != "done":
+            why, tip = _plain_why(str(r.get("said") or ""), str(r.get("kind") or ""))
+            if st == "partly" and why == GENERIC:
+                why = GENERIC_PARTLY
+            row.update(why=why, **{"try": tip})
+            if st == "not_done":
+                row["said"] = why
+        out.append(row)
     return out
+
+
+def summary(done: Mapping) -> str:
+    """VER-mark24: the one line for the whole change - "Only the marked area was re-meshed: N elements replaced, the
+    rest unchanged." ("" when nothing was replaced)."""
+    n = sum(int((r.get("replaced") or [0])[0] or 0) for r in done.get("rows") or [] if r.get("status") != "not_done")
+    return f"Only the marked area was re-meshed: {n:,} elements replaced, the rest unchanged." if n else ""
+
+
+def _mark_line(r: Mapping) -> str:
+    said = str(r.get("said") or "")
+    why = str(r.get("why") or "") if r.get("status") == "partly" else ""
+    return f"Mark {r.get('ordinal')}: " + (said[:1].lower() + said[1:] + (" " + why if why else "")).strip()
+
+
+def say_local(ws: Path, done: Mapping, plan: Mapping | None = None) -> None:
+    """The run's "elsewhere" measure and its remark for a local change: the rest is the delivered mesh, element for
+    element (the tool checked it), so the line says so with the count replaced and each mark's measured before -> after;
+    the plan's own per-place lines (said before the change was made) step aside. Never raises."""
+    try:
+        from meshpipeline.contracts.user_notes import drop_remark, record_remark
+        from meshpipeline.engines.mark_measure import write_elsewhere
+        line = summary(done)
+        if not line:
+            return
+        before, after = done.get("elements_before"), done.get("elements")
+        write_elsewhere(ws, {"measured": True, "moved": False, "elements": [before, after], "features": [],
+                             "said": line, "rule": RULE, "local": True})
+        for r in (plan or {}).get("finer") or []:
+            if isinstance(r, Mapping) and r.get("change") and r.get("id"):
+                drop_remark(ws, by=f"fea_finer:{r['id']}")
+        marks = [_mark_line(r) for r in rows_for_result(done)[:6]]
+        record_remark(ws, " ".join([line, *marks]), by="elsewhere")
+    except Exception:  # noqa: BLE001 - the lines as they were
+        logger.warning("fea local rework: the change's lines were not said", exc_info=True)
+
+
+def will_be_local(*, purpose: str, mesh_as: str = "", input_kind: str = "", asks=(), all_tied: bool = True) -> bool:
+    """Whether a change about to start will be made on the delivered mesh at the marks (the reply before the run may
+    then say the rest stays as it is): the setting on, a solid FEA part of one body, every mark tied to the part and
+    asking one of LOCAL_KINDS alone. The run still re-meshes the whole part when nothing can be made there (said by
+    the result, measured)."""
+    from meshpipeline.engines.fea_review import FEA_PURPOSE
+    if not enabled() or purpose != FEA_PURPOSE or not all_tied:
+        return False
+    if str(mesh_as or "").lower() in ("shell", "mixed", "surface") or input_kind not in ("", "solid-body"):
+        return False
+    asks = list(asks or ())
+    return bool(asks) and all(a is not None and getattr(a, "kind", None) in LOCAL_KINDS and not getattr(a, "also", ())
+                              for a in asks)
 
 
 def replace_rows(ws: Path, done: Mapping) -> None:
@@ -260,4 +408,5 @@ def replace_rows(ws: Path, done: Mapping) -> None:
         logger.warning("fea local rework: the marks' rows were not replaced", exc_info=True)
 
 
-__all__ = ["LOCAL_KINDS", "RULE", "SETTING", "enabled", "local_asks", "replace_rows", "rework", "rows_for_result"]
+__all__ = ["LOCAL_KINDS", "RULE", "SETTING", "TRY_LARGER", "enabled", "local_asks", "replace_rows", "rework",
+           "rows_for_result", "say_local", "summary", "will_be_local"]

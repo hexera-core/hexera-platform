@@ -115,7 +115,7 @@ def test_a_bend_is_planned_as_a_mapped_strip_and_meshed_as_rows_between_its_side
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         faces = _bracket(gmsh)
-        P = SF.plan(gmsh, faces, {t: 5.0 for t in faces}, fmin=2.5, high=7.5)
+        P = SF.plan(gmsh, faces, dict.fromkeys(faces, 5.0), fmin=2.5, high=7.5)
         bend = [t for t in faces if gmsh.model.getType(2, t) != "Plane"]
         assert list(P.mapped) == bend and P.steps[bend[0]] == "fillet/bend: mapped rows"
         assert all(P.steps[t] == "flat: quad mesher" for t in faces if t not in bend)
@@ -180,7 +180,7 @@ def test_a_slot_in_a_flat_plate_gets_a_ring_with_every_piece_counted_like_its_ho
         assert all(v % 2 == 0 for v in ring["counts"].values())
         assert sum(ring["counts"][c] for c in ring["hole"]) == sum(ring["counts"][c] for c in ring["ring"])
         # a second pass draws nothing more (the ring itself is never ringed again)
-        again, _w = SF.imprint_slots(gmsh, tag_of, {t: 5.0 for t in tag_of}, low=2.5, high=7.5)
+        again, _w = SF.imprint_slots(gmsh, tag_of, dict.fromkeys(tag_of, 5.0), low=2.5, high=7.5)
         assert again == []
     finally:
         gmsh.finalize()

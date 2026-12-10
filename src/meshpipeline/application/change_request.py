@@ -447,6 +447,11 @@ def minutes_of(started, ended) -> int | None:
 REST_OF_MESH = ("the rest of the mesh is meant to stay as it is, but the whole part is meshed again, so it can move a little; the result will measure it and say if it did")
 #: ...and the code sentence that says it
 REST_SAID = "The rest should stay as it is; I'll measure it and tell you if it moved."
+#: VER-mark24 (FEA_LOCAL_REWORK on, engines/fea_local_rework.will_be_local): the change is made on the delivered mesh at
+#: the marks, every other element kept as it was - the only time the rest may be promised to stay as it is
+REST_LOCAL = ("only the marked area is re-meshed, on the delivered mesh; every other element stays exactly as it is "
+              "(if nothing can be made there, the whole part is meshed again and the result says so)")
+REST_SAID_LOCAL = "Only the marked area is re-meshed; the rest stays as it is."
 @dataclass
 class ChangeFacts:
     """What the system really did with the request - the reply is written from this and checked against it."""
@@ -468,6 +473,12 @@ class ChangeFacts:
     each_mark: list[dict] = field(default_factory=list)
     #: VER-mark13: spots marked by a click that this route can only change as their whole face (the face's words)
     whole_face_only: list[str] = field(default_factory=list)
+    #: VER-mark24: the change will be made on the delivered mesh at the marks only (FEA_LOCAL_REWORK on)
+    local_only: bool = False
+
+    def rest(self) -> str:
+        """What is said of the rest of the mesh: kept as it is only when the change is made there alone."""
+        return REST_LOCAL if self.local_only else REST_OF_MESH
 
     def where(self) -> str:
         from meshpipeline.cad.face_map import plain_label
@@ -482,7 +493,7 @@ class ChangeFacts:
         out: dict[str, Any] = {
             "message": {"words": self.words, "faces_picked": [_plain(f) for f in self.faces]},
             "what_happens": {KIND_CHANGE: "a new run of the same part starts now, with their words as a requirement "
-                                          "on the faces they marked; " + REST_OF_MESH,
+                                          "on the faces they marked; " + self.rest(),
                              KIND_ASK: "nothing starts: no mark is on the part, so we ask them to mark the spot on "
                                        "the part again",
                              KIND_REVIEW: "a second look at the delivered mesh starts now, at the spots they marked; "
@@ -500,13 +511,13 @@ class ChangeFacts:
             # VER-mark1 / VER-mark3: each mark's own ask, on its own place - said mark by mark, never merged
             out["applied"] = [{"mark": m["mark"], "what": m["asked"], "where": m.get("where") or "the spot they marked",
                                "place": "they marked it on the model"} for m in self.each_mark]
-            out["rest_of_mesh"] = REST_OF_MESH
+            out["rest_of_mesh"] = self.rest()
             out["how"] = ("each mark's ask is aimed at that mark only; the result will say, mark by mark, what was "
                           "measured there before and after, and what moved elsewhere")
         elif self.kind == KIND_CHANGE and self.faces:
             out["applied"] = [{"what": "what their words ask", "where": self.where(),
                                "place": "they marked it on the model"}]
-            out["rest_of_mesh"] = REST_OF_MESH
+            out["rest_of_mesh"] = self.rest()
             if self.size_change:
                 out["size_change_there"] = self.size_change
         elif self.kind == KIND_CHANGE:
@@ -542,6 +553,8 @@ class ChangeFacts:
                                  "there and the result will say what it did")
         if self.last_run_minutes:
             out["last_run_took_minutes"] = self.last_run_minutes
+        if self.local_only and self.kind == KIND_CHANGE:
+            out["local_only"] = True
         out["plain_version_that_is_exactly_right"] = plain_reply(self)
         return out
 
@@ -585,16 +598,17 @@ def plain_reply(f: ChangeFacts) -> str:
                 "itself and send it again.")
     if f.kind == KIND_REVIEW:
         return _plain_review(f)
+    rest = REST_SAID_LOCAL if f.local_only else REST_SAID
     if f.each_mark:
         parts = [f"mark {m['mark']}: {m['asked']}" + (f" on {m['where']}" if m.get("where") else "")
                  for m in f.each_mark[:6]]
-        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". " + REST_SAID]
+        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". " + rest]
     elif f.faces and f.size_change:
         step = "coarser" if f.size_change == SIZE_STEP_COARSER else "finer"
         # CHAT-new2: what changes, never filler in front of it
-        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}. {REST_SAID}"]
+        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}. {rest}"]
     elif f.faces:
-        out = [f"I'll make that change on {f.where()} only. {REST_SAID}"]
+        out = [f"I'll make that change on {f.where()} only. {rest}"]
     else:
         out = ["I've kept that as a requirement of the new run, and the result will say what came of it."]
     if f.marks_lost:

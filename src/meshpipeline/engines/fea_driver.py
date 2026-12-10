@@ -1133,6 +1133,12 @@ async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, 
     built_remark(ws, record)
     # each changed mark's row from the tool's measurement on the files written, over the plan's row said before
     FLR.replace_rows(ws, done)
+    # the rest is the delivered mesh, element for element: said so, with the count replaced, once
+    try:
+        plan = json.loads((ws / P.PLAN_FILE).read_text())
+    except (OSError, ValueError):
+        plan = {}
+    FLR.say_local(ws, done, plan if isinstance(plan, dict) else {})
     TIMES.write(ws)
     await run.fence("deliver builder outcome")
     outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
