@@ -77,7 +77,9 @@ _OCC_CONFUSION = 1e-7
 #: Names a CAD exporter gives a body when nobody named it: no better than Part_k.
 _GENERIC_BODY = re.compile(
     r"^\s*(\d+|solid|body|part|compound|component|shape|assembly|product|unnamed|noname|default|"
-    r"open cascade.*|solidworks.*|feature|brep|mesh|item|object)\s*[#<(\[_\-\s]*\d*\s*[>)\]]?\s*$",
+    r"open cascade.*|solidworks.*|feature|brep|mesh|item|object|"
+    # (an exporter's file-level label, not a part: "Document" named a 3-body part's every body, 10 Dec)
+    r"document|untitled|new\s+part|new\s+body)\s*[#<(\[_\-\s]*\d*\s*[>)\]]?\s*$",
     re.IGNORECASE)
 
 
@@ -1125,7 +1127,7 @@ def rename_record(rec: dict, names: list[str]) -> dict:
     out["hot_spots"] = [{**h, "faces": [nm(f) for f in h.get("faces") or []]} for h in rec.get("hot_spots") or []]
     if isinstance(rec.get("thickness"), dict) and rec["thickness"].get("face"):
         out["thickness"] = {**rec["thickness"], "face": nm(rec["thickness"]["face"])}
-    for key in ("cusps", "micro", "fold_back", "suspects", "coincident", "bores", "relief", "contacts"):
+    for key in ("cusps", "micro", "fold_back", "suspects", "coincident", "bores", "relief", "contacts", "junctions"):
         if rec.get(key):
             out[key] = [{**c, "faces": [nm(f) for f in c.get("faces") or []],
                          **({"outer_faces": [nm(f) for f in c["outer_faces"]]} if c.get("outer_faces") else {}),

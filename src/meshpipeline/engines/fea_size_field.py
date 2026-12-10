@@ -390,6 +390,11 @@ class _Group:
     hi: np.ndarray | None = None
 
 
+#: the zone kinds held along the edge their two faces share: a capped corner, an edge the user asked finer (NOTE-xx), a
+#: junction (PLAN-fea-38)
+EDGE_KINDS = ("corner", "edge", "junction")
+
+
 def group_zones(zones: list[dict]) -> list[dict]:
     """The zones in groups of like size (GROUP_RATIO apart), each with its smallest size and largest
     reach - never coarser, never shorter than any zone in it asked. Face zones and edge zones (the
@@ -419,7 +424,7 @@ def group_zones(zones: list[dict]) -> list[dict]:
         reach = float(z.get("reach_m") or 0.0)
         rb = int(math.floor(math.log(reach / size) / math.log(REACH_RATIO))) if reach > 0 else -(10 ** 6)
         # (a capped corner, and an edge the user asked finer - NOTE-xx - are held along the edge two faces share)
-        key = (b, z.get("kind") in ("corner", "edge"), rb)
+        key = (b, z.get("kind") in EDGE_KINDS, rb)
         buckets.setdefault(key, []).append(z)
     out = []
     for (_b, edge, _rb), zs in sorted(buckets.items()):

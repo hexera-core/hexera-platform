@@ -121,6 +121,10 @@ def assembly_block(asm: Mapping) -> dict | None:
              "tie": "Bonded, tied: each part meshed on its own and tied where they touch (the parts could not be "
                     "fused into one mesh, or a pair is set not to be bonded)."}.get(mode, "")
     from meshpipeline.cad import fea_pairs as FP
+    from meshpipeline.engines.fea_plan import apart_words
+
+    # PLAN-fea-17: parts that touch nowhere are said as they are - separate pieces, not joined - never "bonded"
+    words = apart_words(asm) or words
 
     # PLAN-fea-19/20: every pair's type and every overlap's owner, as the run joined them
     pairs = [{"key": c.get("key"), "parts": c.get("parts"), "kind": c.get("kind"), "type": c.get("type"),

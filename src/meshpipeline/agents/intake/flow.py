@@ -950,6 +950,29 @@ def route_question(text: Any) -> bool:
                                       FLOW_KIND_QUESTION))
 
 
+#: the rule an answer to a route question is kept as a note by
+ROUTE_ASKS_RULE = "NOTE-29"
+#: NOTE-29: element-kind words a route answer may carry beside the ones the mesh reader knows
+_ORDER_WORDS = re.compile(r"\b(?:quadratic|linear|(?:first|second)[- ]order|\d+[- ]node)\b", re.I)
+
+
+def route_answer_asks_more(text: Any) -> bool:
+    """NOTE-29: whether an answer to a route question ALSO asks something of the mesh, beyond what to mesh the part as:
+    once the route words (FEA, CFD, shell, solid, structural, the analysis) and the word "mesh" are taken out of each
+    sentence, what is left still names the mesh (elements, sizes, edges, layers, finer...) and is not a plain yes or a
+    call for restraint. "FEA shell mesh of this part" asks nothing more; "Fine elements at the trailing edge" does."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    for clause in re.split(r"[.;!?\n]+", str(text or "")):
+        rest = MR._MESH_AS.sub(" ", clause)
+        rest = " ".join(re.sub(r"\bmesh\w*\b", " ", rest, flags=re.I).split())
+        if not rest:
+            continue
+        if _ORDER_WORDS.search(rest) or (MR._MESH_TERMS.search(rest) and not MR.asks_nothing(rest)):
+            return True
+    return False
+
+
 def with_conditions_sentence(messages, args: dict) -> dict:
     """CFDREQ-8: A SUMMARY REDONE IN THE MODEL'S OWN WORDS KEEPS THE CONDITIONS. The application's plan carries the
     conditions as one fixed sentence the run reads back (contracts/flow_conditions); a note at the plan card ("use

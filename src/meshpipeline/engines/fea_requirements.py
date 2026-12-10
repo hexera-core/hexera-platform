@@ -446,7 +446,7 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
         else:
             names = [str(f) for f in z.get("faces") or []]
             # a capped corner is held along the edge its two faces share (fea_size_field.group_zones' "edges")
-            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") == "corner" and len(names) >= 2
+            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") in ("corner", "junction") and len(names) >= 2
                    else set().union(*(nodes_of(n) for n in names)) if names else set())
             if not got:
                 continue

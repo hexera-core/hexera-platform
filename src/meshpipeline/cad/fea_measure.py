@@ -42,7 +42,9 @@ logger = logging.getLogger(__name__)
 #: 2 (21 Oct): a wall is read inside one body, past the model's floor, never across a taper,
 #: and only where a face's rays agree (cad/fea_features.wall_reach); 1 read the first
 #: surface any ray met.
-VERSION = 6
+VERSION = 7
+#: 7 (10 Dec): thin spots are local pieces, every face's rays its own stream, and the junctions are listed
+#: (cad/fea_features.THIN_PIECE, SAME_FACE_SAME_RAYS, junctions: PLAN-fea-37/37).
 #: 6 (6 Dec): a ray leaving through its own face under that face's tessellation error reads no wall
 #: (cad/fea_features.SELF_BAND).
 #: 3 (21 Oct): the record lists the CAD's cusps (cad_cusps, PLAN-fea-10).
@@ -65,6 +67,8 @@ SHAPE_WORDS = {"hole": "hole", "fillet": "fillet", "notch": "notch", "groove": "
 _TYPE_ORDER = {ff.SHARP_CORNER: 0, ff.NOTCH: 1, ff.FILLET: 2, ff.HOLE: 3}
 #: At most this many contacts are listed (the longest); `contact_count` says how many there are.
 MAX_CONTACTS = 200
+#: PLAN-fea-38: at most this many junctions are listed (the longest)
+MAX_JUNCTIONS = 200
 
 
 def listed(shapes) -> list:
@@ -1007,6 +1011,13 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
            "notes": notes, "seconds": round(time.time() - started, 2)}
     if bores:
         out["bores"] = bores
+    # PLAN-fea-38: where a thin member runs into a much thicker one (the faces of a relief detail are no member)
+    joins = [j for j in ff.junctions(s, pairs, {k: (face_wall(k), per[k][1]) for k in per})
+             if j["thin"] not in in_relief and j["thick"] not in in_relief]
+    if joins:
+        out["junctions"] = [{"faces": [s.names[j["thin"]], s.names[j["thick"]]], "wall_mm": _r(j["wall"]),
+                             "median_mm": _r(j["median"]), "thick_median_mm": _r(j["thick_median"]),
+                             "length_mm": _r(j["length"])} for j in joins[:MAX_JUNCTIONS]]
     if relief:
         out["relief"] = [{"faces": [s.names[k] for k in sorted(g["labels"])], "parent": s.names[g["parent"]],
                           "height_mm": _r(g["height"]), "raised": bool(g["raised"])} for g in relief]

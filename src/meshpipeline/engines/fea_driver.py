@@ -1331,7 +1331,7 @@ def prepare_assembly(ws: Path, record: dict, surface, *, connection: str, source
         if not len(tri) or not faces:
             continue
         pts = surface.xyz[np.unique(tri)]
-        diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+        diag = own_diag(pts)
         bases.append({"n": p, "id": A.part_id(p), "name": names[p - 1] if p - 1 < len(names) else "",
                       "diag_mm": round(diag, 6), "faces": sorted(faces, key=lambda f: int(f.rsplit("_", 1)[-1]))})
     record["part_bases"] = bases
@@ -1357,6 +1357,21 @@ def prepare_assembly(ws: Path, record: dict, surface, *, connection: str, source
         # PLAN-fea-35: which parts were fused together, each fuse's limit and time, and what was tied instead
         record["assembly_plan"]["join"] = sidecar["join"]
     return record
+
+
+def own_diag(pts) -> float:
+    """PLAN-fea-17: a part's size as the diagonal of its OWN box (along its principal directions), so two copies of a
+    part placed or turned differently get the same base size - the box along x, y and z made a blade turned 120
+    degrees 5% smaller than its twin."""
+    import numpy as np
+
+    p = np.asarray(pts, dtype=float).reshape(-1, 3)
+    if len(p) < 2:
+        return 0.0
+    q = p - p.mean(axis=0)
+    axes = np.linalg.svd(q, full_matrices=False)[2]
+    r = q @ axes.T
+    return float(np.linalg.norm(r.max(axis=0) - r.min(axis=0)))
 
 
 def join_decision(join: dict, asm: dict | None = None) -> dict:
@@ -1630,7 +1645,7 @@ FLOOR_STEPS = 14
 #: the stress raisers last (27 Oct): rounds (sized for their shape only), capped sharp corners (their
 #: stress never settles), walls and the parts' own sizes, then holes, fillets and notches.
 COARSEN_ORDER: tuple[tuple[str, ...], ...] = (("round", "relief"), ("corner",), ("wall", "wall_spot", "part"),
-                                              ("hole", "fillet", "notch"))
+                                              ("hole", "fillet", "notch", "junction"))
 
 
 def _group_floors(zone_list: list[dict], floors_done: dict[str, float], group) -> list[float]:
@@ -2295,6 +2310,17 @@ def reaim_factor(plan: dict, facts: dict) -> float | None:
     return (cells / est) ** REAIM_DAMP
 
 
+def _places(state, plan: Mapping) -> list[dict]:
+    """NOTE-30: the places the notes ask finer by their shape, against this plan's zones ([] with none)."""
+    from meshpipeline.engines import fea_place_words as FW
+    from meshpipeline.engines import mesh_requirements as MR
+    try:
+        return FW.placed(MR.notes_text(state or {}), plan.get("zones"))
+    except Exception:  # noqa: BLE001 - a line of words never stops a run
+        logger.debug("fea driver: places in the notes not read", exc_info=True)
+        return []
+
+
 def _requirements_of(plan: dict) -> dict | None:
     """The notes' requirement set the plan carries (NOTE-7), or None."""
     from meshpipeline.engines import mesh_requirements as MR
@@ -2314,6 +2340,9 @@ def _restate(record: dict, plan: dict) -> dict:
         plan["words"] = [*plan["words"], note]
     plan["decisions"] = P.decisions(record, plan)
     plan = _with_ai(plan)
+    # NOTE-30: the places the notes asked finer by their shape - found (and the size held there) or said not found
+    from meshpipeline.engines import fea_place_words as FW
+    plan["words"] = [*plan["words"], *FW.words(plan.get("places"))]
     # AI-fea-9: how the sizes in the notes were tied to the parts, and what was not applied
     plan["words"] = [*plan["words"], *PS.told(plan.get("part_sizes"), _requirements_of(plan))]
     if plan.get("requirements"):
@@ -3583,6 +3612,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             outcome = run.outcome(produced_deliverable=False, failure_marker=BUILD_FAILED)
             return False, BUILD_FAILED, outcome
         asm = record.get("assembly_plan") or {}
+        apart = P.apart_words(asm)
+        if apart:
+            # PLAN-fea-17: no part touches another - said as its own line, plainly, before any mesh is made
+            await _N.asay(publish, apart, op_id="fea:join:apart")
         if asm.get("join"):
             _cite(job_id, [join_decision(asm["join"], asm)])
             from meshpipeline.cad import assembly_join as AJ
@@ -3831,6 +3864,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     plan["words"] = [*(plan.get("words") or []), said["words"]]
                     plan["size_choice"] = said["inputs"] | {"value": said["value"]}
                 plan["part_sizes"] = part_sizes
+                plan["places"] = _places(state, plan)
                 if finer:
                     plan["finer"] = finer            # PLAN-fea-36: what came of each place asked finer
                 if asked.get("status") != "none":
@@ -3878,6 +3912,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                                beyond=chosen.get("beyond"), sizes=chosen.get("sizes"))
                 plan["limit"] = chosen["limit"]
                 plan["part_sizes"] = part_sizes
+                plan["places"] = _places(state, plan)
                 if finer:
                     plan["finer"] = finer
                 if asked.get("status") != "none":

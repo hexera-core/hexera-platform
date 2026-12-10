@@ -90,7 +90,10 @@ export function feaConfirmedCard(r) {
   const lines = [`- **FEA** · ${as} mesh`,
     `- ${size[1]} × ${size[2]} × ${size[3]} mm${unit && unit !== "millimetres" ? ` (file in ${unit})` : ""}`];
   const bodies = Number((r.match(/(\d+) bodies\./) || [])[1]) || 0;
-  const conn = (r.match(/Parts connected: (bonded|contact)/) || [])[1];
+  const apart = /Parts connected: not joined/.test(r);
+  const conn = apart ? "not touching - not joined"
+    : { bonded: "bonded where they touch", contact: "contact where they touch" }[
+      (r.match(/Parts connected: (bonded|contact)/) || [])[1]];
   const joints = (r.match(/Where the parts meet: (\d+) joints?/) || [])[1];
   if (bodies > 1 || conn) {
     const bits = [`${bodies || "Several"} parts`];
