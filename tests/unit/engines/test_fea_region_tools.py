@@ -271,6 +271,7 @@ def test_a_fill_that_misses_the_kept_faces_is_made_again_on_an_even_edge(loaded,
             return "the new elements do not meet the kept ones face to face (3 of 900 boundary triangles ...)"
         return real(m, c, rr, **kw)
     monkeypatch.setattr(RT, "_rebuild", flaky)
+    monkeypatch.setattr(RT, "_hold_at", lambda *a, **k: -1.0)               # the note of the retried fill itself
     res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 1.0})
     assert len(calls) >= 2 and calls[1] >= calls[0]
     assert res.ok and res.frozen_ok, res.note
@@ -310,3 +311,69 @@ def test_a_size_that_cannot_hold_the_shape_is_refused_after_the_nearest_step(loa
     res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 3.0})
     assert res.ok and res.status == "partly" and "stopped at" in res.note
     assert abs(asked[1] - h0) == min(abs(t - h0) for t in asked[1:]) and len(asked) == 1 + len(RT.STEP_BACK)
+
+
+def test_a_coarser_ask_keeps_the_meshs_worst_shape_not_the_areas(loaded):
+    """VER-mark28: finer or coarser, the shape a change must keep is the whole mesh's worst (never the area's own,
+    which refused coarser sizes on thin walls although the mesh's worst and its limits held)."""
+    mesh, _cad = loaded
+    rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.004).elements))
+    whole = float(RT._sj(mesh, np.arange(len(mesh.elements))).min())
+    assert RT._hold_at(mesh, rows, "coarser") == RT._hold_at(mesh, rows, "finer") == whole + RT.SHAPE_SLACK
+
+
+def test_a_finer_size_is_never_coarser_than_any_old_node_round_it(loaded):
+    """VER-mark28: the finer cap is the finest old node round a point, not their average (which let a small curved
+    face beside a large flat one get coarser elements, and the surface leave the CAD further)."""
+    mesh, _cad = loaded
+    ix = RT._Ix(mesh)
+    rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.006).elements))
+    sel = np.zeros(len(ix.C), bool)
+    sel[rows] = True
+    from meshpipeline.engines.fea_grading import node_sizes
+    hs, _e = node_sizes(ix.X, ix.C)
+    nodes = np.unique(ix.C[rows].ravel())
+    size = RT._sizing(ix, sel, 1.0, None, "finer")                     # a target far above every old size
+    capped = RT._surface_capped(ix, hs)
+    assert (capped <= hs).all()
+    on_surf = np.intersect1d(nodes, np.unique(ix.T.ravel()))
+    assert len(on_surf) and (capped[on_surf] < hs[on_surf]).any()       # surface nodes: their surface edges' size
+    assert (size(ix.X[nodes]) <= capped[nodes] * (1 + 1e-9)).all()
+
+
+def test_the_wall_is_measured_where_it_was_marked(loaded, monkeypatch):
+    """VER-mark28: n through a wall measures the wall at the core asked, not across the room round it."""
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.003)
+    reg = RT.with_room(mesh, core, 0.001)
+    seen = []
+    monkeypatch.setattr(RT, "wall_thickness", lambda m, r: seen.append(r) or None)
+    res = RT.apply_tool(mesh, cad, "n_through_wall", {"region": reg, "core": core, "n": 4})
+    assert not res.ok and seen[0] == core and seen[-1] == reg            # the core first; the area only when none
+
+
+def test_a_coarser_ask_keeps_the_size_of_finer_faces_its_room_reaches(loaded):
+    """VER-mark28: faces the mesh holds finer than the marked one (a bolt hole beside the plate marked) keep their
+    own size under a coarser ask; plain faces as coarse as the marked one are not held."""
+    from meshpipeline.engines.fea_grading import node_sizes
+    mesh, _cad = loaded
+    ix = RT._Ix(mesh)
+    rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.008).elements))
+    core_rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.003).elements))
+    on_r = np.zeros(len(ix.X), bool)
+    on_r[ix.C[rows].ravel()] = True
+    core_pts = ix.X[np.unique(ix.C[core_rows].ravel())]
+    hs, _e = node_sizes(ix.X, ix.C)
+    tp, _hp = RT._kept_faces(ix, on_r, core_pts, hs)
+    assert tp is None                                     # the fixture's faces are all alike: none held
+    in_r = on_r[ix.T].all(axis=1)
+    core_set = {tuple(p) for p in np.round(core_pts, 12).tolist()}
+    touched = {int(t) for t, tri in zip(ix.tag[in_r].tolist(), ix.T[in_r].tolist())
+               if any(tuple(np.round(ix.X[n], 12).tolist()) in core_set for n in tri)}
+    other = [t for t in np.unique(ix.tag[in_r]).tolist() if t not in touched]
+    assert other, "the test needs a face in the room that was not marked"
+    hs2 = hs.copy()
+    fine = np.unique(ix.T[in_r & (ix.tag == other[0])].ravel())
+    hs2[fine] /= 3.0                                      # that face now held finer, as a feature would be
+    tp, hp = RT._kept_faces(ix, on_r, core_pts, hs2)
+    assert tp is not None and len(hp) and float(hp.max()) <= float(hs2[fine].max()) + 1e-12

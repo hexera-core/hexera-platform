@@ -1055,6 +1055,55 @@ def _walk(X: np.ndarray, C: np.ndarray, nb: np.ndarray, t0: int, s: np.ndarray, 
 
 
 # ------------------------------------------------------------------------------------------------ the rebuild
+def _surface_capped(ix: _Ix, hs: np.ndarray) -> np.ndarray:
+    """VER-mark28: a surface node's size is at most its own surface edges' mean - its tets' edges into a coarser
+    inside overstate it, and on a small round (a bolt hole beside a plate) the finer cap then let the new chords sag
+    further off the CAD than the old ones."""
+    if not len(ix.T):
+        return hs
+    E = ix.T[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    L = np.linalg.norm(ix.X[E[:, 0]] - ix.X[E[:, 1]], axis=1)
+    s, c = np.zeros(len(ix.X)), np.zeros(len(ix.X))
+    np.add.at(s, E.ravel(), np.repeat(L, 2))
+    np.add.at(c, E.ravel(), 1.0)
+    on = c > 0
+    out = np.array(hs, float, copy=True)
+    out[on] = np.minimum(out[on], s[on] / c[on])
+    return out
+
+
+def _kept_faces(ix: _Ix, on_r: np.ndarray, core_pts: np.ndarray | None, hs: np.ndarray):
+    """VER-mark28: a coarser ask coarsens the CAD faces it was marked on and the plain faces round them; a face its
+    room reaches that the mesh holds finer than the marked one (a bolt hole's bore beside the plate marked: a
+    feature the route refined) keeps its own size - (a tree of their surface nodes, their sizes) or
+    (None, None). Without it the room took the target too and a hole beside the mark lost its ring."""
+    from scipy.spatial import cKDTree
+    if core_pts is None or not len(core_pts) or not len(ix.T):
+        return None, None
+    tri_r = on_r[ix.T].all(axis=1)
+    rt = np.flatnonzero(tri_r)
+    if not len(rt):
+        return None, None
+    nodes = np.unique(ix.T[rt].ravel())
+    d, i = cKDTree(core_pts).query(ix.X[nodes])
+    on_core = np.zeros(len(ix.X), bool)
+    on_core[nodes[d <= 1e-12]] = True
+    marked = np.unique(ix.tag[rt[on_core[ix.T[rt]].any(axis=1)]])
+    if not len(marked):
+        return None, None
+    h_marked = float(np.median(hs[np.unique(ix.T[rt[np.isin(ix.tag[rt], marked)]].ravel())]))
+    finer = [t for t in np.unique(ix.tag[rt]).tolist() if t not in set(marked.tolist())
+             and float(np.median(hs[np.unique(ix.T[rt[ix.tag[rt] == t]].ravel())])) < h_marked / GROWTH]
+    keep = rt[np.isin(ix.tag[rt], finer)]
+    if not len(keep):
+        return None, None
+    pn = np.unique(ix.T[keep].ravel())
+    pn = pn[~on_core[pn]]
+    if not len(pn):
+        return None, None
+    return cKDTree(ix.X[pn]), hs[pn]
+
+
 def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray | None, mode: str) -> Callable:
     """The size wanted at any point of the region: from the kept elements' own size at the region's edge, growing
     by GROWTH per layer, to `target` at the core ("finer": never coarser than either; "coarser": up to the target;
@@ -1070,6 +1119,7 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     on_r[ix.C[sel].ravel()] = True
     edge_nodes = np.flatnonzero(on_k & on_r)
     hs, _e = node_sizes(ix.X, ix.C)
+    hs = _surface_capped(ix, hs)
     g = GROWTH - 1.0
     tb = cKDTree(ix.X[edge_nodes]) if len(edge_nodes) else None
     hb = hs[edge_nodes] if len(edge_nodes) else np.zeros(0)
@@ -1082,12 +1132,19 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     rn = np.flatnonzero(on_r)
     to = cKDTree(ix.X[rn])
     ho = hs[rn]
+    tp, hp = _kept_faces(ix, on_r, core_pts, hs) if mode == "coarser" else (None, None)
 
     def old(P: np.ndarray) -> np.ndarray:
         d, i = to.query(P, k=min(6, len(rn)))
         d, i = np.atleast_2d(d), np.atleast_2d(i)
         w = 1.0 / np.maximum(d, 1e-12)
         return (w * ho[i]).sum(axis=1) / w.sum(axis=1)
+
+    def old_min(P: np.ndarray) -> np.ndarray:
+        # VER-mark28: the finest of the old nodes round a point - the averaged size let a finer ask put coarser
+        # elements than before on a small curved face beside a large flat one (the surface then left the CAD further)
+        i = np.atleast_2d(to.query(P, k=min(6, len(rn)))[1])
+        return ho[i].min(axis=1)
 
     def size(P: np.ndarray) -> np.ndarray:
         P = np.asarray(P, float).reshape(-1, 3)
@@ -1099,10 +1156,13 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
         else:
             h = np.full(len(P), float(target))
         if mode == "finer":
-            h = np.minimum(h, old(P))           # a finer ask never makes any spot coarser than it was
+            h = np.minimum(h, old_min(P))       # a finer ask never makes any spot coarser than it was
         if tb is not None:
             db, ib = tb.query(P)
             h = np.minimum(h, hb[ib] + g * db)  # graded from the kept elements round it
+        if tp is not None:
+            dp, ip = tp.query(P)
+            h = np.minimum(h, hp[ip] + g * dp)  # the faces not marked keep their own size, graded from them
         return np.maximum(h, 1e-9)
 
     return size
@@ -1704,8 +1764,8 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         return res
     # the size asked would leave a worse worst element than the mesh had there: the nearest size that holds it
     w_asked = _new_worst(res)
-    kept_w = hold if mode == "coarser" else hold - SHAPE_SLACK
-    whose = "the worst shape there" if mode == "coarser" else "the mesh's worst shape"
+    kept_w = hold - SHAPE_SLACK
+    whose = "the mesh's worst shape"
     # VER-mark28: the smallest step first - when even it does not hold the shape no larger one will (a size further
     # from the mesh's own only strays further), so the refusal comes after two tries, not after every size
     nearest = at(h0 + (target - h0) * STEP_BACK[-1], words)
@@ -1745,11 +1805,12 @@ def _sj(mesh, rows: np.ndarray) -> np.ndarray:
 
 
 def _hold_at(mesh, rows: np.ndarray, mode: str = "finer") -> float:
-    """The worst shape a change must keep. A coarser ask buys no accuracy, so it keeps the area's own worst shape; a
-    finer one (smaller elements on the same curves) keeps the whole mesh's worst - the mesh's worst never drops."""
+    """The worst shape a change must keep: the whole mesh's worst - it never drops. VER-mark28: a coarser ask keeps it
+    too (it used to keep the area's own worst, so a coarser size on a thin wall - where larger elements are naturally
+    flatter - was refused after minutes of tries although the mesh's worst and its limits held; the user's size wins
+    over our own minimums, and the note says how the area's worst moved). `mode` is kept for the callers."""
     whole = float(_sj(mesh, np.arange(len(mesh.elements))).min())
-    area = float(_sj(mesh, rows).min()) if len(rows) else whole
-    return area if mode == "coarser" else whole + SHAPE_SLACK   # SHAPE_SLACK is taken off again where it is compared
+    return whole + SHAPE_SLACK   # SHAPE_SLACK is taken off again where it is compared
 
 
 def _new_worst(res: ToolResult) -> float:
@@ -1918,7 +1979,9 @@ def _improve_quality(mesh, cad, args) -> ToolResult:
 
 def _n_through_wall(mesh, cad, args) -> ToolResult:
     n = int(args.get("n") or 3)
-    t = wall_thickness(mesh, args["region"])
+    # VER-mark28: measured where it was marked (the core), not across the room round it, which can reach a thicker
+    # wall (a 7.1 mm wall marked read 9 mm, so 11 through it came out coarser than the mesh there)
+    t = (wall_thickness(mesh, args["core"]) if args.get("core") else None) or wall_thickness(mesh, args["region"])
     if not t:
         return ToolResult(False, mesh, note="no wall was found at the region, so no size could be set from it")
     size = t / n
