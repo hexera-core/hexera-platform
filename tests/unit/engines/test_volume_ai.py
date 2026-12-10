@@ -104,6 +104,19 @@ def test_every_menu_tool_says_how_it_acts_today():
     assert "box" not in VD.schema(VD.FEA_TOOLS)["function"]["parameters"]["properties"]
 
 
+def test_one_ask_one_tool_a_local_tool_hides_the_whole_remesh():
+    fea = VD.menu_for("fea")
+    assert "remesh_size" in fea and "size_here" not in fea and "size_on_edges" not in fea
+    assert "better_quality_here" in fea and "n_through_wall" in fea
+    cfd = VD.menu_for("cfd")
+    for name in cfd:
+        assert VD.status_of(cfd, name)
+    if VD._is_local(VD.CFD_TOOLS["refine_box"]):
+        assert "wake_box" not in cfd and cfd["size_on_faces"]["directions"] == ["coarser"]
+    else:
+        assert "size_on_faces" in cfd and "directions" not in cfd["size_on_faces"]
+
+
 def _answer(payload: dict):
     call = SimpleNamespace(name="decide", arguments=json.dumps(payload))
     r = SimpleNamespace(ok=True, tool_calls=[call], assistant_text="", input_tokens=10, output_tokens=5,

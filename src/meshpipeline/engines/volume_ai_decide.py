@@ -58,9 +58,11 @@ FEA_TOOLS: dict[str, dict] = {
         "args": {"radius_mm": _RADIUS}},
     "remesh_size": {
         "description": f"Cut out the elements in the section (or a ball), keep the cut's boundary frozen, refill at "
-                       f"the size given; surface nodes stay on the CAD. [{BUILDING}]",
-        "use_when": "the size must change here and nowhere else",
-        "args": {"size_mm": _SIZE, "radius_mm": _RADIUS}},
+                       f"the size given (or the factor of the size there now); surface nodes stay on the CAD. "
+                       f"[{BUILDING}]",
+        "use_when": "a hole, fillet, notch, curved face or edge row needs smaller (or larger) elements; a stress "
+                    "raiser is no finer than round it",
+        "args": {"size_mm": _SIZE, "factor": _FACTOR, "radius_mm": _RADIUS}},
     "improve_quality": {
         "description": f"Cut out and refill the elements in the section for shape alone, outside frozen. [{BUILDING}]",
         "use_when": "poor elements that moving nodes cannot mend (slivers locked between faces)",
@@ -107,8 +109,45 @@ CFD_TOOLS: dict[str, dict] = {
 }
 
 
+#: what each tool's change is (the asks a person makes with a mark): a tool that re-meshes the whole part is offered
+#: only for the asks no local tool (built or being built) serves, so one ask has one tool and the model's choice
+#: cannot wobble between a whole re-mesh and a local edit of the same change
+SERVES: dict[str, dict[str, set[str]]] = {
+    "fea": {"size_here": {"finer", "coarser"}, "size_on_edges": {"finer"}, "better_quality_here": {"quality"},
+            "remesh_size": {"finer", "coarser"}, "improve_quality": {"quality_refill"},
+            "n_through_wall": {"through"}},
+    "cfd": {"size_on_faces": {"finer", "coarser"}, "wake_box": {"volume_finer"}, "layers_here": {"layers"},
+            "better_quality_here": {"quality"}, "refine_box": {"volume_finer", "finer"}},
+}
+
+
+def _is_local(spec: dict) -> bool:
+    d = str(spec.get("description", ""))
+    return any(s.split(" (")[0] in d for s in (LOCAL, BUILDING))
+
+
 def menu_for(kind: str) -> dict:
-    return FEA_TOOLS if kind == "fea" else CFD_TOOLS
+    """The menu the model sees: every local tool; a whole re-mesh tool only for the asks no local tool serves (with
+    its direction narrowed to those), or not at all."""
+    full = FEA_TOOLS if kind == "fea" else CFD_TOOLS
+    serves = SERVES["fea" if kind == "fea" else "cfd"]
+    covered = set().union(*(serves.get(n, set()) for n, s in full.items() if _is_local(s)))
+    out: dict[str, dict] = {}
+    for name, spec in full.items():
+        if _is_local(spec):
+            out[name] = spec
+            continue
+        left = serves.get(name, set()) - covered
+        if not left:
+            continue
+        if left != serves.get(name, set()) and "direction" in (spec.get("args") or {}):
+            only = sorted(left & {"finer", "coarser"})
+            spec = {**spec, "directions": only,
+                    "description": spec["description"] + f" Offered here only to go {' or '.join(only)}: a local "
+                    "tool does the rest.",
+                    "args": {**spec["args"], "direction": {"type": "str", "about": " | ".join(only)}}}
+        out[name] = spec
+    return out
 
 
 def status_of(menu: dict, tool: str) -> str:
@@ -216,8 +255,9 @@ async def decide(*, kind: str, sec, summary: list[str], picture: bytes, geometry
     raw = {k: v for k, v in raw.items() if k != "box"}
     clean, problems = SD.validate(raw, menu, sec, set())
     if clean.get("tool") and "direction" in (clean.get("args") or {}):
-        if str(clean["args"]["direction"]).strip().lower() not in ("finer", "coarser", "size"):
-            problems.append("direction must be finer, coarser or size")
+        allowed = menu.get(clean["tool"], {}).get("directions") or ("finer", "coarser", "size")
+        if str(clean["args"]["direction"]).strip().lower() not in allowed:
+            problems.append(f"direction must be one of {', '.join(allowed)}")
     if problems:
         d = _fallback("; ".join(problems))
         d.problems, d.raw = problems, text
