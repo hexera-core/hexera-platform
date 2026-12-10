@@ -464,10 +464,10 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
         assert res.ok and res.frozen_ok and ("whole panel" in res.note or "hole zone" in res.note), res.note
         assert res.after["trias"] == 0 and ("1 ring(s)" in res.note or "one ring" in res.note), res.note
         assert res.limits_after["past"] <= res.limits_before["past"], res.note
-        # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - or from the box of the panel's rows it
-        # sits in (6 x 6, as a hand-made mesh would), never from a far loop)
+        # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements: a bolt hole's 10 - or from the box of
+        # the panel's rows it sits in, never from a far loop)
         rim_n = _rim_n(res.note)
-        assert 12 <= rim_n <= 24, res.note
+        assert 10 <= rim_n <= 24, res.note
         conn = RT._conn(res.mesh)
         ne = RT._node_elems(conn)
         tch = set(res.touched)
@@ -892,6 +892,42 @@ def test_the_users_washer_width_wins():
     rim, outer, _w = _washer_of(res, c)
     X = res.mesh.xyz[:, :2]
     assert abs(float(np.mean(np.linalg.norm(X[outer] - c, axis=1) - np.linalg.norm(X[rim] - c, axis=1))) - 0.5) < 0.05
+
+
+def test_the_washer_count_and_width_follow_the_hole_size():
+    # (pi x diameter / cell, even; at least 10 round a bolt hole, 18 round a hole 25 mm or more across)
+    assert RT._washer_count(13.0, 4.0) == 12 and RT._washer_count(3.0, 1.0) == 10 and RT._washer_count(8.2, 1.0) == 26
+    assert RT._washer_count(28.0, 9.4) == 18 and RT._washer_count(50.0, 8.6) == 20
+    # (one ring: a quarter of a bolt hole's diameter - outer diameter 1.5 x the hole's -, a cell round a bigger one,
+    # never under 0.6 of a cell; two layers: one to one and a half cells all told, never thin layers by big cells)
+    assert RT._washer_width(13.0, 4.0) == 3.25 and RT._washer_width(50.0, 8.6) == 8.6
+    assert RT._washer_width(2.0, 4.0) == 0.6 * 4.0
+    assert RT._washer_width(13.0, 4.0, 2) == 4.0 and RT._washer_width(50.0, 8.6, 2) == 1.5 * 8.6
+
+
+def test_a_washer_in_two_even_layers_and_one_where_two_would_be_too_thin():
+    c = np.array([12.5, 7.5])
+    mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.625, 20)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "washer_layers": 2})
+    assert res.ok and res.frozen_ok and "in 2 even layer(s)" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"] and len(res.mesh.trias) == 0, res.note
+    X = res.mesh.xyz[:, :2]
+    rim, mid, washer = _washer_of(res, c)
+    rm, ri = np.linalg.norm(X[mid] - c, axis=1), np.linalg.norm(X[rim] - c, axis=1)
+    # (the inner layer: even width, on the rim nodes' radial lines; both layers the same count)
+    assert rm.std() < 0.02 * rm.mean() and len(rim) % 2 == 0 and len(washer) == len(rim), res.note
+    da = np.angle(np.exp(1j * (np.arctan2(*(X[mid] - c).T[::-1]) - np.arctan2(*(X[rim] - c).T[::-1]))))
+    assert np.abs(np.degrees(da)).max() < 2.0
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    outer_layer = {e for v in mid for e in ne[v]} - washer
+    assert len(outer_layer) == len(rim), res.note
+    ro = [np.linalg.norm(X[v] - c) for e in outer_layer for v in conn[e] if v not in mid]
+    assert abs((np.mean(ro) - rm.mean()) - (rm.mean() - ri.mean())) < 0.05 * (np.mean(ro) - ri.mean())
+    # (two layers that would be thinner than 1:3 - 0.2 mm each here: one layer, and the note says so)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 2, "ring_width_mm": 0.2})
+    assert res.ok and "in 1 even layer(s)" in res.note and "one washer layer, not the two asked" in res.note, res.note
 
 
 def test_every_hole_of_the_panel_gets_its_washer_on_the_same_grid():
