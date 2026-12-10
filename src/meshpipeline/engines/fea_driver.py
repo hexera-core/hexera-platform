@@ -1117,6 +1117,28 @@ def kept_plans(state) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
+def carried_choices(ws: Path, state: Mapping | None, ai: dict, record: Mapping) -> dict:
+    """AI-fea-10: on a change run (notes with `change_of`), the previous job's AI zone and feature choices kept over this
+    run's answer (fea_ai.carried), read from its delivered plan (mark_measure.previous_plan); `ai` as it was on any
+    other run or when the previous plan cannot be read. Never raises."""
+    from meshpipeline.engines import mark_measure as MM
+    job = MM.change_job_of(state)
+    if not job:
+        return ai
+    try:
+        prev = MM.previous_plan(ws, job)
+        if not prev:
+            logger.info("fea ai: the plan of %s (the mesh the change was asked on) was not read - this run's own "
+                        "choices", job)
+            return ai
+        zone_ids = {str(z.get("id")) for z in P.zones(record) if z.get("id")}
+        feats = {str(k) for k in (((prev.get("ai") or {}).get("decision") or {}).get("features") or {})}
+        return FA.carried(ai, prev.get("ai"), zone_ids=zone_ids, feature_ids=feats)
+    except Exception:  # noqa: BLE001 - nothing carried: this run's own choices
+        logger.info("fea ai: the previous choices of %s were not carried", job, exc_info=True)
+        return ai
+
+
 def marked_notes(state: Mapping | None) -> bool:
     """Whether the run's notes carry a mark (a spot or a face marked on a delivered mesh, application/change_request)."""
     return any(isinstance(n, Mapping) and n.get("mark") for n in (state or {}).get("user_notes") or [])
@@ -3690,6 +3712,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     ai = await FA.decide(record, FA.with_rules_asks(state or {}, asked), P.zones(record),
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
                          wait_s=ai_wait_s(run), kept=plan_step_ai(state))
+    # AI-fea-10: a change on a delivered mesh keeps the AI's choices that mesh was built with (the holes it refined
+    # stay refined); what the person asked is applied by the rules on top
+    ai = carried_choices(ws, state, ai, record)
     # what the AI did with the user's notes, kept for the result's "From your notes" line
     # - only when the rules decided none of the notes' asks (NOTE-13; a strictness is theirs too, NOTE-14): beside the
     # rules' own lines a model's sentence could only say them again, or wrongly (A6, round 12)

@@ -53,6 +53,98 @@ def previous_mesh(ws: Path, job_id: str) -> Path | None:
         return None
 
 
+#: the previous job's plan, read from its delivered case bundle (engines/gmsh/spec: gmsh_case.tar.gz)
+PLAN = "fea_plan.json"
+BUNDLE = "gmsh_case.tar.gz"
+#: the most of a bundle read to find the plan in it (compressed bytes; a bundle streamed in recipe order has the decks
+#: first) and the largest bundle downloaded whole when it cannot be streamed
+PLAN_READ_MAX = 768 * 1024 * 1024
+PLAN_FILE_MAX = 32 * 1024 * 1024
+
+
+def _plan_from_tar(fileobj) -> dict | None:
+    import json
+    import tarfile
+
+    with tarfile.open(fileobj=fileobj, mode="r|gz") as tar:
+        for m in tar:
+            if m.isfile() and m.name.rsplit("/", 1)[-1] == PLAN and m.size <= PLAN_FILE_MAX:
+                f = tar.extractfile(m)
+                got = json.loads(f.read().decode("utf-8")) if f is not None else None
+                return got if isinstance(got, dict) else None
+    return None
+
+
+class _Capped:
+    """A stream that ends after `cap` bytes."""
+
+    def __init__(self, raw, cap: int):
+        self.raw, self.left = raw, int(cap)
+
+    def read(self, n: int = -1) -> bytes:
+        if self.left <= 0:
+            return b""
+        n = self.left if n is None or n < 0 else min(n, self.left)
+        b = self.raw.read(n)
+        self.left -= len(b)
+        return b
+
+
+def previous_plan(ws: Path, job_id: str) -> dict | None:
+    """AI-fea-10: the fea_plan.json the job a change was asked on (`job_id`) was meshed from, read out of its delivered
+    case bundle (streamed and left as soon as the plan is read; else downloaded whole when small enough) and kept beside
+    its mesh in the workspace; None when it cannot be had (never raises)."""
+    import json
+
+    if not job_id:
+        return None
+    d = Path(ws) / PREV_DIR / str(job_id)[:64]
+    if (d / PLAN).is_file():
+        try:
+            got = json.loads((d / PLAN).read_text())
+            return got if isinstance(got, dict) else None
+        except (OSError, ValueError):
+            return None
+    key = f"jobs/{job_id}/{BUNDLE}"
+    got = None
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        store = get_object_store()
+        try:
+            import urllib.request
+            from datetime import timedelta
+
+            url = store.create_download_url(object_key=key, expires_in=timedelta(minutes=15))
+            with urllib.request.urlopen(url, timeout=60) as resp:  # noqa: S310 - the store's own signed URL
+                got = _plan_from_tar(_Capped(resp, PLAN_READ_MAX))
+        except Exception as exc:  # noqa: BLE001 - not streamable here: whole, when small enough
+            logger.info("mark measure: the bundle of %s was not streamed (%s)", job_id, type(exc).__name__)
+            if int(store.stat_object(object_key=key).size_bytes or 0) <= PLAN_READ_MAX:
+                import tempfile
+
+                with tempfile.TemporaryDirectory(prefix="prev_plan_") as tmp:
+                    dest = Path(tmp) / BUNDLE
+                    store.download_file(object_key=key, destination=dest)
+                    with dest.open("rb") as fh:
+                        got = _plan_from_tar(fh)
+        if got is not None:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / PLAN).write_text(json.dumps(got))
+        return got
+    except Exception as exc:  # noqa: BLE001 - no previous plan: the run's own choices stand, said
+        logger.info("mark measure: the previous plan of %s was not read (%s)", job_id, type(exc).__name__)
+        return None
+
+
+def change_job_of(state: Mapping | None) -> str:
+    """The job a change on this run was asked on, from the run's notes (application/change_request `change_of`); ""."""
+    for n in (state or {}).get("user_notes") or []:
+        if isinstance(n, Mapping) and n.get("change_of"):
+            return str(n["change_of"])
+    return ""
+
+
 _CACHE: dict[str, dict] = {}
 
 
