@@ -876,3 +876,14 @@ def test_a_box_takes_the_panels_size_and_four_corners_are_found():
                      + [(5.0, y) for y in range(3, 6)] + [(x, 6.0) for x in range(5, 0, -1)]
                      + [(0.0, y) for y in range(6, 0, -1)], dtype=float)
     assert RT._panel_corners(ell) is None                # (an L: not four-sided)
+
+
+def test_a_round_panel_runs_round_its_middle_hole():
+    a = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+    O = np.column_stack([10 * np.cos(a), 10 * np.sin(a)])
+    uv = {i: np.array([4 * np.cos(t), 4 * np.sin(t)]) for i, t in enumerate(a[::2])}
+    uv |= {100 + i: np.array([7 + 0.8 * np.cos(t), 0.8 * np.sin(t)]) for i, t in enumerate(a[::5])}
+    hub, bolt = list(range(20)), [100 + i for i in range(8)]
+    assert RT._panel_corners(O) is None
+    assert RT._panel_hub(O, [bolt, hub], uv) is hub         # (the big loop round the middle, not a bolt hole)
+    assert RT._panel_hub(O, [bolt], uv) is None             # (no loop round the middle: no ring panel)
