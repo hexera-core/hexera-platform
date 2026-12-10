@@ -252,7 +252,8 @@ def test_rule_1_passing_every_limit_beats_a_better_shaped_mesh_that_misses_one(t
 
 
 def test_rule_2_fewer_failed_checks_first(tmp_path):
-    two = dict(OK, max_non_ortho=70.0, skew_fraction=0.01)
+    # (non-orthogonality fails past the verdict's own 70 since VER-new2; 70.0 itself passes)
+    two = dict(OK, max_non_ortho=72.0, skew_fraction=0.01)
     one = dict(OK, max_non_ortho=80.0)
     assert _delivered(_cand_state(tmp_path, [two, one])) == 2
 

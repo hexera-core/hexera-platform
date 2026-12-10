@@ -755,14 +755,16 @@ def fea_submission(messages, *, engine: str, engine_params: dict) -> dict:
     load or material is stated; every face is a named group for the user's solver. The user's own
     specific words are quoted, so they are kept as notes word for word."""
     from meshpipeline.application import purpose_map as pm
-    from meshpipeline.application.shell_check import declared_shell, shell_summary
+    from meshpipeline.application.shell_check import KEPT_SOLID_PLAN, declared_kept_solid, declared_shell, shell_summary
 
     part = fea_part_words(messages)
     analysis = analysis_said(messages) or "static"
     label = pm.ANALYSIS_LABELS.get(analysis, "Static stress")
     soon = analysis not in pm.V1_ANALYSES
     what, where = _part_phrase(part, "the assembly" if part["bodies"] > 1 else "the part")
-    mesh = (f"The mesh is {shell_summary(messages)}." if declared_shell(messages) else
+    # NOTE-spec7: a shell of a solid part says, in one sentence, that what cannot be a shell stays solid and is named
+    kept = f" {KEPT_SOLID_PLAN}" if declared_kept_solid(messages) else ""
+    mesh = (f"The mesh is {shell_summary(messages)}.{kept}" if declared_shell(messages) else
             "The mesh is a solid mesh of second-order 10-node elements (element_order 2) with every face kept as "
             "a named group.")
     analysis_words = (f"{label} analysis (coming soon - meshed as for static stress)" if soon

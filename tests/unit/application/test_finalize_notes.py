@@ -228,7 +228,7 @@ async def test_no_words_to_read_runs_on_the_yes_as_before(monkeypatch):
 async def test_the_card_carries_the_approval_question_while_the_plan_waits(monkeypatch):
     from meshpipeline.api.v1 import chat
     monkeypatch.setattr(PM, "view", lambda s, owner_id="": None)
-    monkeypatch.setattr(chat, "build_brief", lambda s, part_matches=None: {"purpose": "structural"})
+    monkeypatch.setattr(chat, "build_brief", lambda s, part_matches=None, stage_plan=None: {"purpose": "structural"})
     live = ap.create(owner_id="a", session_id=SID, selection_id="s", token_id="t", canonical={}, fingerprint="f",
                      payload={}, summary="s", proposal_revision="r", proposal_msg_count=1)
     waiting = SimpleNamespace(id=SID, request_txt="x", job_id=None, intake_gate={"approval": live})

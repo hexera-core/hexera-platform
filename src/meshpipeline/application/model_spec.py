@@ -16,6 +16,7 @@ with the edits on top (contracts/model_spec.with_edits).
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import logging
@@ -232,9 +233,28 @@ def _facts(session_id: str) -> dict | None:
     return facts_of(check, model)
 
 
-def _fea(session: Any, check: Mapping | None) -> bool:
+#: NOTE-spec9: a flow job's brief is read too (sizes, boundary layers, cells across a passage); before, only the FEA
+#: route's words reached the reader and a CFD brief typed in the console was never read into the run
+RULE_FLOW_BRIEF = "NOTE-spec9"
+#: NOTE-spec10: the words said up to "go" are read at the run's start, waited for there with no clock, and a reading
+#: that fails is said on the run - the approval only marks them (it once waited 90 s and went on without them, unsaid)
+RULE_READ_AT_RUN = "NOTE-spec10"
+ROUTE_FEA, ROUTE_FLOW = "fea", "flow"
+#: what the run says while it reads the words, and when it could not (the console's own words for the reading)
+READING_WORDS = "Reading your notes…"
+UNREAD_WORDS = ("Your latest words could not be read into your model, so this run goes with the reading made before "
+                "them. Say them again after the run if they are missing from the mesh.")
+
+
+def _route(session: Any, check: Mapping | None) -> str:
+    """"fea" or "flow" once the user's words settle the purpose, else "" (the thermal stage has no spec)."""
     from meshpipeline.application import fea_check
-    return fea_check.stage_route(dict(check or {}), getattr(session, "messages", None)) == fea_check.STAGE_FEA
+    got = fea_check.stage_route(dict(check or {}), getattr(session, "messages", None))
+    return {fea_check.STAGE_FEA: ROUTE_FEA, fea_check.STAGE_FLOW: ROUTE_FLOW}.get(got, "")
+
+
+def _fea(session: Any, check: Mapping | None) -> bool:
+    return _route(session, check) == ROUTE_FEA
 
 
 def key_of(words: list[dict], facts: Mapping | None) -> str:
@@ -323,12 +343,12 @@ def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None)
     """Read the user's words as they stand into the spec (the model once per change of the words or the facts), drop
     the edits the newer words overtook (NOTE-spec3), keep it, and answer the panel - with `ask`: the one question, the
     first time it comes up. Blocking (call it off the event loop). Never raises."""
-    from meshpipeline.agents.intake import model_spec_reader as R
     from meshpipeline.application.geometry_check import read_check
     sid = str(getattr(session, "id", "") or "")
     try:
         check = read_check(sid)
-        if not _fea(session, check):
+        route = _route(session, check)
+        if not route:
             return {"status": "none"}
         facts = _facts(sid)
         if facts is None:
@@ -338,25 +358,100 @@ def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None)
         record = load(sid)
         if record.get("key") == key:
             return _view(record, facts, status="ready")
-        if use_model is None:
-            from meshpipeline.engines.fea_ai import FEA_AI
-            use_model = bool(FEA_AI)
-        got = R.read_sync(words, facts, session_id=sid, owner_id=owner_id or str(getattr(session, "owner_id", "")),
-                          use_model=use_model)
-        edits = MS.edits_overtaken(record.get("edits") or [], record.get("read"), got)
-        asked = list(record.get("asked") or [])
-        question = str(got.get("question") or "")
-        ask = question if question and question not in asked else ""
-        if ask:
-            asked.append(ask)
-        record = {"key": key, "read": got, "edits": edits, "asked": asked[-20:], "at": time.time()}
-        save(sid, record)
+        record, ask = _read_into(sid, record, words, facts, key, route=route,
+                                 owner_id=owner_id or str(getattr(session, "owner_id", "")), use_model=use_model)
         out = _view(record, facts, status="ready")
         return {**out, **({"ask": ask} if ask else {})}
     except Exception as exc:  # noqa: BLE001 - nothing read; the panel shows what it had
         logger.warning("model spec: the words were not read (%s: %s) - session=%s", type(exc).__name__,
                        str(exc)[:200], sid)
-        return {"status": "none"}
+        return {"status": "none", "failed": True}
+
+
+def _read_into(sid: str, record: Mapping, words: list[dict], facts: Mapping, key: str, *, route: str,
+               owner_id: str, use_model: bool | None) -> tuple[dict, str]:
+    """Read `words` into the spec and keep it (the edits the newer words overtook dropped, NOTE-spec3): (the record
+    kept, the one question when it is new). Blocking; raises what the store raises."""
+    from meshpipeline.agents.intake import model_spec_reader as R
+    if use_model is None:
+        from meshpipeline.engines.fea_ai import FEA_AI
+        use_model = bool(FEA_AI)
+    got = R.read_sync(words, facts, session_id=sid, owner_id=owner_id, use_model=use_model)
+    edits = MS.edits_overtaken(record.get("edits") or [], record.get("read"), got)
+    asked = list(record.get("asked") or [])
+    question = str(got.get("question") or "")
+    ask = question if question and question not in asked else ""
+    if ask:
+        asked.append(ask)
+    out = {"key": key, "read": got, "edits": edits, "asked": asked[-20:], "at": time.time(), "route": route}
+    save(sid, out)
+    return out, ask
+
+
+def mark_for_run(session: Any, *, owner_id: str = "") -> str:
+    """NOTE-spec10, AT "GO": the words as they stand are kept for the run to read at its start (no model call here, so
+    the approval never waits on a reading nor goes on without it). "current" when they are read already, "marked" when
+    the run is to read them, "" when there is nothing to read (no route with a spec, the parts not measured). Never
+    raises."""
+    from meshpipeline.application.geometry_check import read_check
+    sid = str(getattr(session, "id", "") or "")
+    try:
+        route = _route(session, read_check(sid))
+        facts = _facts(sid) if route else None
+        if facts is None:
+            return ""
+        words = words_of(session)
+        key = key_of(words, facts)
+        record = load(sid)
+        if record.get("key") == key:
+            return "current"
+        record["for_run"] = {"key": key, "words": words, "route": route, "at": time.time(),
+                             "owner_id": owner_id or str(getattr(session, "owner_id", "") or "")}
+        save(sid, record)
+        return "marked"
+    except Exception as exc:  # noqa: BLE001 - the run reads what it can find
+        logger.warning("model spec: the words were not kept for the run (%s: %s) - session=%s", type(exc).__name__,
+                       str(exc)[:200], sid)
+        return ""
+
+
+def read_for_run(session_id: str, *, use_model: bool | None = None) -> str:
+    """NOTE-spec10, AT THE RUN'S START: read the words kept at "go" when no reading of them landed since - waited for
+    with no clock (a big part's brief takes minutes). "" when there was nothing to read, "read" when read now, "failed"
+    when the reading could not be made (the run goes with the reading before, and says so). Blocking. Never raises."""
+    try:
+        record = load(session_id)
+        pend = record.get("for_run")
+        if not isinstance(pend, Mapping):
+            return ""
+        record.pop("for_run", None)
+        if record.get("key") == pend.get("key"):
+            save(session_id, record)
+            return ""
+        facts = _facts(session_id)
+        words = [dict(w) for w in pend.get("words") or [] if isinstance(w, Mapping)]
+        if facts is None or not words:
+            save(session_id, record)
+            return ""
+        _read_into(session_id, record, words, facts, key_of(words, facts), route=str(pend.get("route") or ROUTE_FEA),
+                   owner_id=str(pend.get("owner_id") or ""), use_model=use_model)
+        return "read"
+    except Exception as exc:  # noqa: BLE001 - said on the run by the caller
+        logger.warning("model spec: the words kept for the run were not read (%s: %s) - session=%s",
+                       type(exc).__name__, str(exc)[:200], session_id)
+        return "failed"
+
+
+def for_flow_run(spec: Mapping | None) -> dict | None:
+    """NOTE-spec9: what a flow run takes from the spec - the mesh asks (options) and the brief's quotes for them; the
+    FEA rows (bodies, connections, supports, loads, analyses) belong to no flow mesh. None when it asks nothing. Pure."""
+    if not isinstance(spec, Mapping) or not spec.get("options"):
+        return None
+    out = MS.empty()
+    out["options"] = copy.deepcopy(dict(spec["options"]))
+    if spec.get("brief"):
+        out["brief"] = copy.deepcopy(list(spec["brief"]))
+    return out
 
 
 def _edit_ok(path: str, value: Any) -> bool:
@@ -379,6 +474,51 @@ def edit(session: Any, edits: list[Mapping]) -> dict | None:
     return view(session)
 
 
+def treatments_edited(session_id: str) -> bool:
+    """Whether the user set a body's shell / solid on the "Your model" card themselves (an edit of a treatment)."""
+    try:
+        edits = load(session_id).get("edits") or []
+    except Exception:  # noqa: BLE001 - unread: no edit known
+        return False
+    return any(str(e.get("path") or "").endswith(".treatment") for e in edits if isinstance(e, Mapping))
+
+
+def run_mesh_as(spec: Mapping | None, settled: str, *, edited: bool, texts: Sequence[str] = ()) -> str:
+    """NOTE-spec7: SHELL OR SOLID FOR THE RUN, from the stage's settled choice (`settled`, shell_check.confirmed_choice)
+    and the model spec. The spec's reading moves the run only where the user's words or clicks back it: a shell the
+    spec reads stands when some of the user's words ask for a shell (`texts`) or the card was edited; a spec that
+    reads every body solid turns a shell the words asked for into a solid only when the card was edited (a reading
+    that made every body solid from "shell every panel, keep thick regions solid" meshed a shell ask as a solid,
+    9 Dec). Pure."""
+    from meshpipeline.application import purpose_map as pm
+
+    said = MS.mesh_as(spec)
+    if not said:
+        return settled
+    if said == pm.MESH_SHELL:
+        asked = edited or any(pm.mesh_as_of(t).value == pm.MESH_SHELL
+                              or (pm.mesh_as_of(t).unsure and pm._SHELL_WORDS.search(str(t or ""))) for t in texts)
+        return pm.MESH_SHELL if asked or settled in (pm.MESH_SHELL, pm.MESH_MIXED) else settled
+    if settled in (pm.MESH_SHELL, pm.MESH_MIXED) and not edited:
+        return settled
+    return said
+
+
+def for_shell_run(spec: Mapping | None) -> dict | None:
+    """The spec a shell run obeys when the words asked for a shell but the reading kept no body a shell (run_mesh_as
+    held the shell): the body treatments dropped - a shell of every body that can be one, the rest kept solid by the
+    run - everything else as read. Pure."""
+    if spec is None:
+        return None
+    out = copy.deepcopy(dict(spec))
+    if MS.mesh_as(out) == "shell":
+        return out
+    for row in (out.get("bodies") or {}).values():
+        if isinstance(row, dict):
+            row.pop("treatment", None)
+    return out
+
+
 def for_run(session_id: str) -> dict | None:
     """The spec the run obeys: the reading with the edits on top, or None when it says nothing (NOTE-9). Never raises."""
     try:
@@ -386,11 +526,14 @@ def for_run(session_id: str) -> dict | None:
         if not record:
             return None
         spec = spec_of(record, _facts(session_id))
+        if record.get("route") == ROUTE_FLOW:
+            return for_flow_run(spec)
         return spec if MS.said_anything(spec) else None
     except Exception as exc:  # noqa: BLE001 - the run as before
         logger.warning("model spec: not handed to the run (%s) - session=%s", type(exc).__name__, session_id)
         return None
 
 
-__all__ = ["RULE", "SPEC_FILE", "edit", "facts_of", "for_run", "key_of", "load", "neighbours", "read_now", "save",
-           "spec_of", "view", "words_of"]
+__all__ = ["READING_WORDS", "RULE", "RULE_FLOW_BRIEF", "RULE_READ_AT_RUN", "SPEC_FILE", "UNREAD_WORDS", "edit",
+           "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "neighbours",
+           "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]

@@ -42,6 +42,7 @@ from meshpipeline.cad.fork_map import LATE, fork_map
 from meshpipeline.cad.fork_map import workers as fork_workers
 from meshpipeline.cad.shell_words import num as _num
 from meshpipeline.cad.shell_words import short_wall_words
+from meshpipeline.settings.env import optional_env
 
 logger = logging.getLogger(__name__)
 
@@ -6661,7 +6662,7 @@ _READ_ONCE: dict = {}
 
 
 def _rr_on() -> bool:
-    return os.environ.get(REREAD_ENV) == "1"
+    return optional_env("HEXERA_SHELL_REREAD", "") == "1"
 
 
 def _rr_begin(shape, mm: float, names) -> None:

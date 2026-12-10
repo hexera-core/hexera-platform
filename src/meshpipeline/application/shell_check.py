@@ -342,6 +342,8 @@ def summarise(record: dict, drawn: dict | None = None) -> dict:
             "left_out": {k: v for k, v in lo.items() if k != "regions"},
             # MIXED-15: the shell run will keep the thick regions as solid in the same mesh (MIXED-12)
             "keeps_thick": _keeps_thick(record),
+            # NOTE-spec8: the bodies with no plate the shell run of an assembly keeps as solid beside the shells
+            "keeps_bodies": _keeps_bodies(record),
             # SHELL-23: the walls that are a shell only because the user asked (short for their thickness): the
             # stage says one line of advice from these rows, in the unit it shows
             "short_walls": [{k: r.get(k) for k in ("body", "sheet", "thickness_mm", "span_mm", "width_mm", "span_walls",
@@ -351,6 +353,51 @@ def summarise(record: dict, drawn: dict | None = None) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ the stage
+
+
+def _keeps_bodies(record: dict) -> list[str]:
+    """NOTE-spec8: the bodies with no plate a shell run of this assembly keeps as solid beside the shells
+    (engines/shell_run.solid_bodies_to_keep), by the names the record gives them."""
+    from meshpipeline.engines import shell_run
+
+    return list(shell_run.solid_bodies_to_keep(record)) if shell_run.KEEP_SOLID_BODIES else []
+
+
+#: NOTE-spec8: what the stage and the plan say of the bodies a shell run keeps solid
+KEPT_BODIES_WORDS = "{names} {verb} kept as solid elements in the same mesh: no wall of {them} is a plate."
+
+
+def _names_of(names: list[str]) -> str:
+    names = [str(n) for n in names]
+    if len(names) <= 3:
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{len(names)} parts ({', '.join(names[:3])} and more)"
+
+
+def kept_bodies_words(names: list[str]) -> str:
+    """NOTE-spec8: one sentence naming the bodies kept solid ("" when none)."""
+    if not names:
+        return ""
+    many = len(names) > 1
+    return KEPT_BODIES_WORDS.format(names=_names_of(names), verb="are" if many else "is", them="them" if many else "it")
+
+
+def _kept_and_left(summary: dict) -> tuple[str, str]:
+    """(the sentence for the bodies the run keeps solid, the sentence for what else a shell has no elements for) -
+    each "" when there is none. The left-out sentence counts only what is really left out (its share recomputed)."""
+    from meshpipeline.cad.shell_words import kept_words, left_out_words
+
+    kept = [str(b) for b in summary.get("keeps_bodies") or []]
+    regions = list(summary.get("solid_regions") or [])
+    rest = [r for r in regions if not (r.get("whole") and str(r.get("body")) in kept)]
+    lo = dict(summary.get("left_out") or {})
+    if kept:
+        shares = [r.get("volume_share") for r in rest]
+        lo.update(whole=[w for w in lo.get("whole") or [] if str(w) not in kept],
+                  thick=sum(1 for r in rest if not r.get("whole")),
+                  volume_share=sum(float(s) for s in shares) if rest and all(s is not None for s in shares) else None)
+    left = (kept_words if summary.get("keeps_thick") else left_out_words)({**lo, "regions": rest}) if rest else ""
+    return kept_bodies_words(kept), left
 
 
 def _keeps_thick(record: dict) -> bool:
@@ -434,7 +481,13 @@ def not_shelled(summary: dict | None) -> list[dict]:
     out: list[dict] = []
     lo = s.get("left_out") or {}
     kept = bool(s.get("keeps_thick"))           # MIXED-15: kept as solid, not left out
-    if lo and s.get("solid_regions"):
+    bodies_kept = {str(b) for b in s.get("keeps_bodies") or []}     # NOTE-spec8: whole bodies kept solid
+    if lo and s.get("solid_regions") and bodies_kept:
+        kept_line, left_line = _kept_and_left(s)
+        words = " ".join(w for w in (kept_line, left_line) if w)
+        out.append({"id": "", "kind": "solid_head", "at_mm": None, "faces": [], "words": words,
+                    "short": kept_line if not left_line else f"{kept_line} {left_line.split('. ')[0]}."})
+    elif lo and s.get("solid_regions"):
         out.append({"id": "", "kind": "solid_head", "at_mm": None, "faces": [],
                     "words": (kept_words if kept else left_out_words)({**lo, "regions": s["solid_regions"]}),
                     "short": (kept_short if kept else left_out_short)({**lo, "regions": s["solid_regions"]})})
@@ -442,6 +495,14 @@ def not_shelled(summary: dict | None) -> list[dict]:
         who = reg.get("body") if many else "The part"
         name = reg.get("body") if many else "Whole part"
         sized = _sized(reg)
+        if reg.get("whole") and str(reg.get("body")) in bodies_kept:
+            detail = _solid_detail(s, reg.get("body"))
+            words = f"{reg.get('body')} is kept as solid elements in the same mesh: no wall of it is a plate" + (
+                f": {detail}." if detail else ".")
+            short = f"{name} · {solid_short(detail) or 'no plate'} · kept as solid"
+            out.append({"id": f"S{k}", "kind": "solid", "words": words, "short": short, "at_mm": reg.get("at_mm"),
+                        "faces": list(reg.get("faces") or []), "kept": True})
+            continue
         if reg.get("whole"):
             words = (f"{reg.get('body')} is not in this shell mesh: no wall of it is a plate." if many
                      else "The whole part is not in this shell mesh: no wall of it is a plate.")
@@ -534,14 +595,16 @@ def shell_view(status: dict | None, facts: dict | None, said: dict | None = None
     if mesh_as == pm.MESH_SHELL and isinstance(summary, dict) and summary.get("left_out") \
             and summary.get("solid_regions"):
         # SHSTAGE-9: what this shell mesh has no elements for is said where the user reads the choice, and settled
-        # with it (the declaration carries it to the request card and the run)
-        from meshpipeline.cad.shell_words import kept_words, left_out_words
-
-        # MIXED-15: a part the run will keep whole says so, and what happens if the join fails
-        left = (kept_words if summary.get("keeps_thick") else left_out_words)(
-            {**summary["left_out"], "regions": summary["solid_regions"]})
+        # with it (the declaration carries it to the request card and the run). MIXED-15: a part the run will keep
+        # whole says so, and what happens if the join fails; NOTE-spec8: so does a body with no plate the run keeps
+        # solid beside the shells
+        kept_line, left = _kept_and_left(summary)
+        left = " ".join(w for w in (kept_line, left) if w)
         why = f"{left} {why}".strip()
         settle_why = f"{SAID_SHELL} {left}"
+    elif mesh_as == pm.MESH_SHELL and state != READY and cad:
+        # NOTE-spec7: settled before the mid-surface is measured - the one sentence that says what is kept solid
+        settle_why = f"{SAID_SHELL} {KEPT_SOLID_PLAN}"
     out: dict = {"question": QUESTION, "state": state, "said": pm.MESH_SHELL, "said_words": SAID_SHELL,
            "mesh_as": mesh_as, "label": SHELL_LABEL if mesh_as == pm.MESH_SHELL else SOLID_LABEL, "reason": why,
            "measuring_words": MEASURING_WORDS if state == MEASURING and mesh_as == pm.MESH_SHELL else ""}
@@ -763,6 +826,24 @@ def declaration_words(settled: dict | None) -> str:
     return f"{head} {why}".strip()
 
 
+#: NOTE-spec7: the one sentence a shell of a solid part says before it runs, in the plan and the settled declaration
+#: (while the mid-surface is still being measured): what cannot be a shell is kept solid, and the result names it
+KEPT_SOLID_PLAN = ("Walls too thick for a shell, and parts with no plate in them, are kept as solid elements in the "
+                   "same mesh where they can be joined to the shells; the result says which parts are shells and "
+                   "which are solid.")
+
+
+def declared_kept_solid(messages) -> bool:
+    """Whether the latest geometry declaration settled a shell of a SOLID part (SHELL_HEAD; never a surface file, which
+    has no thick region to keep)."""
+    from meshpipeline.application.geometry_confirmation import _is_declaration
+
+    for m in reversed(list(messages or [])):
+        if isinstance(m, dict) and _is_declaration(m):
+            return SHELL_HEAD in str(m.get("content") or "")
+    return False
+
+
 def declared_shell(messages) -> bool:
     """Whether the conversation's latest geometry declaration settled a SHELL (plates only, no tetrahedra): a part
     meshed as a shell or a surface file (SURF-6) - never shell + solid, which has tetrahedra in its thick regions."""
@@ -887,6 +968,12 @@ def confirmed_choice(session_id: str, notes=None) -> tuple[str, str]:
     texts = [str(n.get("text") or "") for n in notes or [] if isinstance(n, dict)]
     for text in reversed(texts):
         reading = pm.mesh_as_of(text)
+        if not reading.value and reading.unsure:
+            # NOTE-spec7: words the table cannot read alone (both kinds, a word taken back) are read by the model here
+            # too - before, a note naming both was "nothing said" at the run and the part went solid with no word
+            from meshpipeline.application import mesh_as
+
+            reading = mesh_as.read_mesh_as_sync(text, session_id=session_id)
         if reading.value:
             if reading.value != pm.MESH_SHELL:
                 return pm.MESH_SOLID, ""
