@@ -27,10 +27,13 @@ RULE = "AILOOP-12"
 
 #: rings round a hole nobody asked for more of (the washer)
 RINGS_WANTED = 1
+#: ... though two EVEN concentric layers (widths within this ratio) are one washer of two layers, not a stack
+#: (the commercial meshers' bolt-hole washer; allowed until the founder decides one or two)
+EVEN_LAYERS = 1.33
 #: a ring is looked for out to this many layers
 MAX_LAYERS = 6
 #: the washer's cell size over the mean size of the first row outside it: in proportion between these
-WASHER_SIZE_LO = 0.6
+WASHER_SIZE_LO = 0.45          # (a commercial mesher's bolt-hole washers read 0.48-0.58 against the panel round them)
 WASHER_SIZE_HI = 1.3
 #: the washer's mean cell aspect (along the rim over across it, or the other way) at most this
 WASHER_ASPECT = 1.6
@@ -147,6 +150,8 @@ class WasherLook:
     stray: list[int] = field(default_factory=list)         # other knots within SETTLE_ROWS rows outside the rings
     depth_spread: float | None = None     # (max - min) / median of the ring's width round the hole
     round_spread: float | None = None     # radius spread / mean of the ring's outer nodes (round holes only)
+    layer_ratio: float | None = None      # two layers: the wider one's width over the narrower one's
+    even_two: bool = False                # two EVEN concentric layers: one washer of two layers (allowed)
     transition: list[int] = field(default_factory=list)    # 2:1 cells within BAND_ROWS rows outside the rings
     ring_elements: list[list[int]] = field(default_factory=list)
     box_layer: list[int] = field(default_factory=list)     # the layer from the washer out to its box, if any
@@ -188,6 +193,12 @@ class WasherLook:
         if "transition" in self.flags:
             out.append(f"{len(self.transition)} 2:1 transition cells within {BAND_ROWS} rows of the washer")
         return out
+
+
+def _gap(X, inner, outer) -> float:
+    """Mean distance from each node of the outer loop to the nearest node of the inner loop (a layer's width)."""
+    A, B = X[sorted(inner)], X[sorted(outer)]
+    return float(np.mean(np.min(np.linalg.norm(B[:, None, :] - A[None, :, :], axis=2), axis=1)))
 
 
 def _spread(X, nodes, centre) -> float:
@@ -315,7 +326,24 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
                         if r >= TRANSITION_JUMP:
                             trans.add(e)
         w.transition = sorted(trans)
-        if w.rings > want:
+        # two EVEN concentric layers (about the same width) are one washer of two layers - the commercial meshers'
+        # bolt-hole washer, allowed until the founder decides; its proportion is that of the two layers together
+        if len(rings) == 2 and not asked:
+            d0, d1 = _gap(X, loops[0], loops[1]), _gap(X, loops[1], loops[2])
+            w.layer_ratio = round(max(d0, d1) / max(min(d0, d1), 1e-300), 3)
+            if w.layer_ratio <= EVEN_LAYERS:
+                w.even_two = True
+                L1s = loops[1]
+                t1 = [float(np.linalg.norm(X[a] - X[b])) for e in layers[0] for a, b in
+                      zip(conn[e], list(conn[e][1:]) + [conn[e][0]], strict=True) if a in L1s and b in L1s]
+                if t1:
+                    t, across = float(np.mean(t1)), d0 + d1
+                    # (thin layers read as one washer, thick ones each on its own: the nearer to square)
+                    w.aspect = round(min(w.aspect or 1e9, max(t, across) / max(min(t, across), 1e-300)), 3)
+                    if first_row:
+                        w.size_ratio = round(math.sqrt(t * across) / max(float(np.median(size[first_row])), 1e-300),
+                                             3)
+        if w.rings > want and not w.even_two:
             w.flags.append("extra_rings")
         if ((w.size_ratio is not None and not WASHER_SIZE_LO <= w.size_ratio <= WASHER_SIZE_HI)
                 or (w.aspect is not None and w.aspect > WASHER_ASPECT) or w.twisted):

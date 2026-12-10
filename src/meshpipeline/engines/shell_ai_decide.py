@@ -26,6 +26,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -89,13 +90,15 @@ def themes_for(region) -> tuple[str, ...]:
 
 def reference_sheets(themes: tuple[str, ...] | None = None) -> list[bytes]:
     """The sheets for `themes` (all when None) from examples.json; an older set (sheet_*.png only) whole."""
+    # (a lab may point at its own set - e.g. with real reference meshes that never go in the repo)
+    ex = Path(os.environ.get("SHELL_AI_EXAMPLES_DIR") or EXAMPLES_DIR)
     try:
-        meta = json.loads((EXAMPLES_DIR / "examples.json").read_text(encoding="utf-8"))
+        meta = json.loads((ex / "examples.json").read_text(encoding="utf-8"))
         sheets = meta.get("sheets") if isinstance(meta, dict) else None
         if sheets:
             want = [t for t in THEMES if t in sheets and (themes is None or t in themes)]
-            return [(EXAMPLES_DIR / sheets[t]).read_bytes() for t in want]
-        return [p.read_bytes() for p in sorted(EXAMPLES_DIR.glob("sheet_*.png"))]
+            return [(ex / sheets[t]).read_bytes() for t in want]
+        return [p.read_bytes() for p in sorted(ex.glob("sheet_*.png"))]
     except (OSError, ValueError):
         return []
 

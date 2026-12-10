@@ -147,8 +147,8 @@ ARG_USE_WHEN: dict[str, str] = {
     "o_grid": "keep true (the grid zone, then box-in-box: the founder's standard for a hole); false only to rebuild "
               "plain rings",
     "zone": "keep true; false only to skip the grid zone and go straight to box-in-box",
-    "set_hole_rings.rings": "1: one washer ring; more only when the user asked for more (a stack of rings is a "
-                            "defect)",
+    "set_hole_rings.rings": "1: one washer (its one or two even layers are washer_layers); more only when the "
+                            "user asked for more (a stack of rings is a defect)",
     "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool first "
                       "redoes both faces together as junction_rows does, else face part by face part, and keeps the "
                       "line as a mesh line",
@@ -525,14 +525,23 @@ REGULAR_SLACK = 0.005
 
 
 def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
-    """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for, adds 2:1 cells next
-    to a washer, or lowers a panel's regular-node share is never kept, however it measures."""
+    """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for (one ring or two EVEN
+    layers are both right; uneven or 3+ stacked rings are not), fans a ring out to a square box, leaves a washer not
+    concentric, adds 2:1 cells next to a washer, or lowers a panel's regular-node share is never kept."""
     so, sn = f_old.summary, f_new.summary
     rings_old = so.get("ring_counts") or {}
     extra = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_new.holes if "extra_rings" in h.look}
     added = [k for k, n in (sn.get("ring_counts") or {}).items() if n > rings_old.get(k, 0) and k in extra]
     if added:
-        return f"it adds a ring round {len(added)} hole{'s' if len(added) != 1 else ''} (one washer ring is the standard)"
+        return (f"it adds a ring round {len(added)} hole{'s' if len(added) != 1 else ''} (one ring or two even layers is "
+                "the standard)")
+    for key, words in (("holes_fanned_box", "fans a ring out to a square box"),
+                       ("holes_not_concentric", "leaves a washer that is not concentric")):
+        cent = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_old.holes if h.label in so.get(key, [])}
+        new_bad = [h for h in f_new.holes if h.label in sn.get(key, [])
+                   and "@" + ",".join(f"{c:.2f}" for c in h.centre) not in cent]
+        if new_bad:
+            return f"it {words} ({', '.join(h.label for h in new_bad[:3])})"
     t_old, t_new = so.get("washer_transition_cells", 0), sn.get("washer_transition_cells", 0)
     if t_new > t_old:
         return f"it adds 2:1 transition cells next to a washer ({t_old} -> {t_new})"
@@ -665,6 +674,14 @@ def panel_tool(name: str, spec: dict) -> bool:
         bool(isinstance(args, dict) and "whole_panel" in args)
 
 
+#: how the model chooses the washer's layers (the founder's decision: the AI's call per hole)
+WASHER_LAYERS_ABOUT = ("the washer's even concentric layers: 2 on a bolt / fastener hole where a load goes through and "
+                       "there is room (washer outer dia about 1.5 x the hole; each layer about 0.13 x dia on 12-20 mm "
+                       "holes, about one cell on bigger ones); 1 where room is short (near an edge, a feature line or "
+                       "another hole), on a hole with no fastener (lightening / access), or where two layers would "
+                       "make cells thinner than about 1:3. Say why in one short reason.")
+
+
 def one_ring_menu(menu: dict, asked: int | None) -> dict:
     """AILOOP-12: set_hole_rings is offered for ONE ring (the washer) - more only when the user asked for more."""
     spec = menu.get("set_hole_rings")
@@ -673,10 +690,15 @@ def one_ring_menu(menu: dict, asked: int | None) -> dict:
     top = max(1, int(asked or 1))
     a = dict(spec["args"]["rings"])
     a.update(range=f"1-{top}", default=1,
-             about="rings round the hole: 1, the washer" + (f" (the user asked for {top})" if top > 1 else
-                                                           " - a stack of rings is a defect"))
+             about="rings round the hole: 1, the washer (one ring or two even layers: washer_layers)"
+             + (f" (the user asked for {top})" if top > 1 else " - a stack of rings is a defect"))
     a.pop("use_when", None)
-    return {**menu, "set_hole_rings": {**spec, "args": {**spec["args"], "rings": a}}}
+    args = {**spec["args"], "rings": a}
+    if "washer_layers" not in args:
+        # (the founder's decision: one ring or two EVEN concentric layers is the AI's call per hole; a tool that does
+        # not know the argument yet ignores it)
+        args["washer_layers"] = {"type": "int", "range": "1-2", "default": 1, "about": WASHER_LAYERS_ABOUT}
+    return {**menu, "set_hole_rings": {**spec, "args": args}}
 #: edits after which the band round the redone area is looked at next
 BAND_TOOLS = ("set_hole_rings", "junction_rows")
 #: areas the finder ranks on top of the usual ones when it looks for the band round a just-fixed hole or junction

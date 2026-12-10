@@ -224,10 +224,43 @@ def test_the_menu_offers_one_ring_unless_more_were_asked():
 
 def test_an_edit_that_adds_rings_or_knots_is_refused():
     from meshpipeline.engines import shell_ai_loop as L
-    one, three = F.find(boxed_washer()), F.find(boxed_washer(rings=3))
+    one, three = F.find(boxed_washer(R=4.6)), F.find(boxed_washer(rings=3, R=4.6))
     assert "adds a ring" in L.look_refusal(one, three)
     assert L.look_refusal(three, one) == ""
     xs = [2.0 * i for i in range(13)]
     clean, knotty = F.find(grid(xs, xs)), F.find(grid(xs, xs, split={(3, 3), (8, 8)}))
     assert "regular nodes" in L.look_refusal(clean, knotty)
     assert L.look_refusal(knotty, clean) == ""
+
+
+def test_two_even_concentric_layers_are_one_washer():
+    # (the founder's decision: one ring or two EVEN layers is the AI's call per hole; both are right)
+    f = F.find(boxed_washer(R=4.6, radii=[3.8, 3.0]))
+    w = f.washers["H1"]
+    assert w.rings == 2 and w.even_two and w.layer_ratio <= LK.EVEN_LAYERS
+    assert "extra_rings" not in w.flags and "washer" not in w.flags and not f.summary["holes_too_many_rings"]
+
+
+def test_uneven_layers_and_three_rings_are_still_a_stack():
+    uneven = F.find(boxed_washer(R=4.6, radii=[3.3, 3.0])).washers["H1"]
+    assert uneven.rings == 2 and not uneven.even_two and "extra_rings" in uneven.flags
+    three = F.find(boxed_washer(rings=3, R=4.6)).washers["H1"]
+    assert three.rings == 3 and "extra_rings" in three.flags
+
+
+def test_the_keep_step_takes_one_or_two_even_layers_and_refuses_the_rest():
+    from meshpipeline.engines import shell_ai_loop as L
+    one = F.find(boxed_washer(R=4.6))
+    assert L.look_refusal(one, F.find(boxed_washer(R=4.6, radii=[3.8, 3.0]))) == ""
+    assert "adds a ring" in L.look_refusal(one, F.find(boxed_washer(R=4.6, radii=[3.3, 3.0])))
+    assert "adds a ring" in L.look_refusal(one, F.find(boxed_washer(rings=3, R=4.6)))
+    assert "square box" in L.look_refusal(one, F.find(boxed_washer(radii=[3.2, 2.2])))
+    assert "not concentric" in L.look_refusal(one, F.find(boxed_washer()))
+
+
+def test_the_menu_offers_one_or_two_washer_layers():
+    from meshpipeline.engines import shell_ai_loop as L
+    menu = {"set_hole_rings": {"args": {"rings": {"type": "int", "range": "1-4"}}}}
+    a = L.one_ring_menu(menu, None)["set_hole_rings"]["args"]
+    assert a["rings"]["range"] == "1-1" and a["washer_layers"]["range"] == "1-2"
+    assert "fastener" in a["washer_layers"]["about"]
