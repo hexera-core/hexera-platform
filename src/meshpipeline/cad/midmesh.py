@@ -835,6 +835,53 @@ def skin(p: Plan):
     return c
 
 
+def mid_faces(p: Plan) -> tuple[object, dict]:
+    """The mid-surface as CAD faces, for tools that put new nodes on it: each master face offset half its wall toward
+    its partner (OCC's simple offset: the face's own surface and edges moved along its normal; exact for an even wall,
+    the mean for a tapered one). Bands and bridges (whose middle is a line where walls cross) are not offset: near a
+    junction the offset faces stop short of, or run past, the crossing by up to half a wall. Returns (compound,
+    {"faces", "skipped": [face ids]})."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.BRepOffset import BRepOffset_MakeSimpleOffset
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.TopoDS import TopoDS_Compound
+
+    b = BRep_Builder()
+    comp = TopoDS_Compound()
+    b.MakeCompound(comp)
+    pr = Probes(p)
+    made, skipped = 0, []
+    for k in sorted(p.master):
+        try:
+            ts = [t for a_, b_, t in p.pairs if k in (a_, b_)]
+            half = 0.5 * float(np.mean(ts)) / p.mm
+            ad = BRepAdaptor_Surface(p.faces[k], True)
+            u = 0.5 * (ad.FirstUParameter() + ad.LastUParameter())
+            v = 0.5 * (ad.FirstVParameter() + ad.LastVParameter())
+            props = BRepLProp_SLProps(ad, u, v, 1, 1e-9)
+            if not props.IsNormalDefined():
+                raise ValueError("no normal")
+            n = np.array(props.Normal().Coord())
+            if p.faces[k].Orientation() == TopAbs_REVERSED:
+                n = -n
+            x = np.array(ad.Value(u, v).Coord())
+            _d, foot = pr.dist_set(x, p.partners.get(k, set()), surface=True)
+            if foot is None:
+                raise ValueError("partner not read")
+            sign = 1.0 if float(np.dot(np.asarray(foot) - x, n)) > 0 else -1.0
+            mk = BRepOffset_MakeSimpleOffset(p.faces[k], sign * half)
+            mk.Perform()
+            if not mk.IsDone():
+                raise ValueError("offset not made")
+            b.Add(comp, mk.GetResultShape())
+            made += 1
+        except Exception:  # noqa: BLE001, S112 - that face is told, the rest are written
+            skipped.append(k)
+    return comp, {"faces": made, "skipped": skipped}
+
+
 # ------------------------------------------------------------------------------------------------ the node move
 @dataclass
 class Moved:

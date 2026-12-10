@@ -185,12 +185,57 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         rec["made"] = bool(srec.get("made")) and "error" not in got and "checks" in got
         rec["why"] = srec.get("why") if not srec.get("made") else got.get("error")
         rec["surface"] = {k: srec.get(k) for k in ("elements", "quads", "trias", "open_edges", "free_edges", "mesh_s")}
+        if rec["made"]:
+            rec["midsurface"] = write_midsurface(p, ws)
     except Exception as exc:  # noqa: BLE001 - said in the record
         logger.exception("midmesh: run failed")
         rec["why"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     rec["seconds"] = round(time.time() - started, 1)
     (ws / RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
     return rec
+
+
+#: the surface route's own midsurface.brep is the skin the mesh was made on (half a wall off the mid-mesh): kept as
+SKIN_MESHED = "skin_meshed.brep"
+#: the mid-mesh's nodes read against the offset faces at most this many of them (a sample, evenly spread)
+GAP_SAMPLES = 600
+
+
+def write_midsurface(p, ws: Path) -> dict:
+    """ws/midsurface.brep = the master faces offset half a wall (cad/midmesh.mid_faces), so tools that put new nodes
+    on "the mid-surface" (engines/gmsh/shell_region_tools.load_run) use the surface the mid-mesh lies on; the skin
+    the surface route wrote there is kept as SKIN_MESHED. Returns what was written and how far the mid-mesh's own
+    nodes lie from it (mm: median, 99th percentile, max over a sample)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import midmesh as mm
+
+    out: dict = {}
+    mid = ws / "midsurface.brep"
+    if mid.exists():
+        mid.replace(ws / SKIN_MESHED)
+    comp, made = mm.mid_faces(p)
+    BRepTools.Write_s(comp, str(mid))
+    out.update(made)
+    try:
+        xyz = np.load(ws / MESHES)["xyz"] / p.mm
+        pick = xyz[np.linspace(0, len(xyz) - 1, min(GAP_SAMPLES, len(xyz))).astype(int)]
+        gaps = []
+        for x in pick:
+            ds = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, x))).Vertex(), comp)
+            if ds.IsDone() and ds.NbSolution() > 0:
+                gaps.append(float(ds.Value()) * p.mm)
+        if gaps:
+            g = np.asarray(gaps)
+            out["node_gap_mm"] = {"median": round(float(np.median(g)), 4),
+                                  "p99": round(float(np.percentile(g, 99)), 4), "max": round(float(g.max()), 4),
+                                  "read": len(g)}
+    except Exception as exc:  # noqa: BLE001 - the file is written; the measure is said missing
+        out["node_gap_mm"] = f"not read: {type(exc).__name__}"
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
