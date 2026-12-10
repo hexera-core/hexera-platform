@@ -783,11 +783,20 @@ def _four_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
     """The loop's four corners for rows: of its sharp turns, the four whose flat-map quadrilateral is largest (a
     staircase edge's inner steps are passed over); positions in lp.nodes, in loop order."""
     import itertools
-    cand = lp.corners[:10]
+    cand = list(lp.corners)
     if len(cand) <= 4:
         return sorted(cand)
     uv, _t = _flatten(mesh, reg)
     U = np.asarray([uv[v] for v in lp.nodes])
+    if len(cand) > CORNER_CANDIDATES:
+        # (the sharpest turns laid flat, wherever they sit round the loop - not the first ones met)
+        n_ = len(U)
+
+        def turn(i):
+            d1, d2 = U[i] - U[(i - 1) % n_], U[(i + 1) % n_] - U[i]
+            c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+            return math.acos(max(-1.0, min(1.0, c)))
+        cand = sorted(cand, key=turn, reverse=True)[:CORNER_CANDIDATES]
 
     def area(ix):
         P = U[list(ix)]
@@ -805,6 +814,8 @@ CORNER_MIN_DEG = 25.0
 FOUR_SIDED_MAX = 3000
 #: four_sided_area: a layer that leaves a side bent may take up to this many more layers to straighten it
 FOUR_SIDED_LOOKAHEAD = 2
+#: rows: the region's four corners are picked from this many of its sharpest turns
+CORNER_CANDIDATES = 12
 #: rows: the longer of two unequal opposite sides has at most this many times the shorter's count per row across
 ROW_RATIO_MAX = 3
 
