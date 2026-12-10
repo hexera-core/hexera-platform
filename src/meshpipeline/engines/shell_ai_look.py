@@ -255,6 +255,13 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
         stray = sorted(v for v in band_nodes - inner
                        if irregular[v] and v not in all_corners and all(int(patch[e]) in pats for e in node_el[v]))
         w.stray = stray
+        if box_layer and stray:
+            # (a "box" with knots round it is no box: its layer is a second ring, and its corners are knots)
+            box_layer, w.box_layer = False, []
+            w.rings = len(layers)
+            w.ring_elements = [list(x) for x in layers]
+            w.stray = stray = sorted(set(stray) | set(corners))
+            w.corners = []
         stray3 = {v for v in stray if len(node_el[v]) == 3}
         zone = band                          # (the washer against the rows round it is the size ratio's job)
         trans = set()
@@ -289,7 +296,7 @@ def washer_tints(w: WasherLook, conn, node_el) -> dict[str, list[int]]:
     if "washer" in w.flags and w.ring_elements:
         t["washer"] = list(w.ring_elements[0])
     if "unboxed" in w.flags:
-        bs = set(w.band) | {e for L in w.ring_elements for e in L}
+        bs = set(w.band)                     # (the rings keep their own tints)
         t["unboxed"] = sorted({e for v in w.stray for e in node_el[v] if e in bs})
     if "transition" in w.flags:
         t["transition"] = list(w.transition)
