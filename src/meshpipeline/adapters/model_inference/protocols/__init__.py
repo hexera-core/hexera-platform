@@ -49,6 +49,17 @@ class _ProviderFailure(Exception):
     """
 
 
+class _PolicyRefusal(Exception):
+    """A target answered, and the answer was a policy refusal (Anthropic's stop_reason "refusal",
+    after any server-side fallback model declined too).
+
+    Its own sibling because it classifies as neither of the two above: router._classify turns it
+    into FailureCategory.POLICY_REJECTION, which is not retryable and never fails over - the same
+    request on the same or another model buys the same refusal. Any partial output that preceded
+    the refusal is discarded rather than handed on as a complete answer.
+    """
+
+
 @runtime_checkable
 class WireProtocol(Protocol):
 
@@ -72,6 +83,7 @@ def _registry() -> dict[str, WireProtocol]:
     # (for WireProtocol and _EmptyResponse), so naming them up there would have the seam and its
     # implementations importing each other; and asking "who speaks what" would drag in every
     # protocol's SDK-facing helpers whether or not the caller's provider speaks that protocol.
+    from meshpipeline.adapters.model_inference.protocols.anthropic import AnthropicMessages
     from meshpipeline.adapters.model_inference.protocols.chat_completions import ChatCompletions
     from meshpipeline.adapters.model_inference.protocols.responses import Responses
     chat = ChatCompletions()
@@ -81,7 +93,11 @@ def _registry() -> dict[str, WireProtocol]:
     # which fails later, more confusingly, and only after the tokens are paid for. Every shipped
     # route now resolves to "openai", so this entry is the live path; chat serves the two
     # providers a deployment can still point a role back at.
-    return {"deepinfra": chat, "deepseek": chat, "openai": Responses()}
+    # `anthropic` speaks the third protocol the header above anticipated: the Messages API, through
+    # the official SDK. Its module imports the SDK only when a call is made, so registering it
+    # costs a deployment that never points a role at anthropic nothing.
+    return {"deepinfra": chat, "deepseek": chat, "openai": Responses(),
+            "anthropic": AnthropicMessages()}
 
 
 _CACHE: dict[str, WireProtocol] | None = None

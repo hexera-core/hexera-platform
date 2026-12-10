@@ -73,6 +73,30 @@ tool-calling roles reason and call tools in the same request. The API rejects `t
 recorded, and then dropped from the request with a warning. They are not deleted because a route
 pointed back at DeepSeek or DeepInfra still honours every one of them.
 
+### Anthropic (Claude): supported, unused by the shipped routes
+
+Any role can run on Claude by settings alone: set `<ROLE>_PROVIDER=anthropic` and
+`<ROLE>_MODEL=claude-opus-5-5` (for example `BUILDER_PROVIDER=anthropic`,
+`BUILDER_MODEL=claude-opus-5-5`), and set `ANTHROPIC_API_KEY`. Nothing else changes for that role.
+
+| Key | Default | Notes |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | *(blank)* | **Secret.** Required only when a route resolves to `anthropic`. |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | override only to reach a proxy in front of the Claude API |
+| `ANTHROPIC_FALLBACKS` | `default` | `default`: when Claude declines a request on safety grounds, the API answers it on the model Anthropic recommends, in the same call. `off`: the refusal fails the round. |
+| `INTAKE_EFFORT` | `low` | how hard Claude thinks for that role: `low`, `medium`, `high`, `xhigh` or `max` |
+| `BUILDER_EFFORT` | `high` | |
+| `VISUAL_REVIEWER_EFFORT` | `medium` | |
+| `SEARCH_SUMMARIZER_EFFORT` | `low` | |
+| `PLANNER_EFFORT` | `high` | |
+
+Claude is served over the **Messages** API through the official `anthropic` SDK. It takes no
+`temperature`, `top_p` or `top_k`, so the sampling settings below are dropped from its requests
+with a warning, exactly as on OpenAI. Its thinking cannot be turned off; the `*_EFFORT` settings
+are how deep it goes (they are read only for a role served by Claude). A role that forces a tool
+gets the tool offered with a plain instruction to call it, and the call is asked for again if it
+did not happen, because Claude does not accept a forced tool choice.
+
 ### DeepSeek and DeepInfra: supported, unused by the shipped routes
 
 Both remain fully supported: point a role's `<ROLE>_PROVIDER` at either and its key becomes
@@ -642,12 +666,22 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (345 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (355 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
 | `OPENAI_API_KEY` | template | app | yes |
 | `OPENAI_BASE_URL` | template | app |  |
+| `ANTHROPIC_API_KEY` | template | app | yes |
+| `ANTHROPIC_BASE_URL` | template | app |  |
+| `ANTHROPIC_FALLBACKS` | template | app |  |
+| `ANTHROPIC_THINKING_DISPLAY` | internal | app |  |
+| `ANTHROPIC_THINKING_HEADROOM_TOKENS` | internal | app |  |
+| `BUILDER_EFFORT` | template | app |  |
+| `INTAKE_EFFORT` | template | app |  |
+| `PLANNER_EFFORT` | template | app |  |
+| `SEARCH_SUMMARIZER_EFFORT` | template | app |  |
+| `VISUAL_REVIEWER_EFFORT` | template | app |  |
 | `DEEPSEEK_API_KEY` | template | app | yes |
 | `DEEPSEEK_BASE_URL` | template | app |  |
 | `DEEPINFRA_API_KEY` | template | app | yes |
@@ -991,5 +1025,7 @@ Every supported setting (345 entries). `template` settings are the ones `.env.ex
 | `PLANNER_STANDBY_MODEL` | template | app |  |
 | `PLANNER_STANDBY_PROVIDER` | template | app |  |
 | `PLANNER_TIMEOUT` | template | app |  |
+
+<!-- END GENERATED SETTINGS ROSTER -->
 
 <!-- END GENERATED SETTINGS ROSTER -->

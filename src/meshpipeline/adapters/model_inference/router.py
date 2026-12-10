@@ -15,6 +15,7 @@ from meshpipeline.adapters.model_inference.call_kwargs import SamplingSpec, spec
 from meshpipeline.adapters.model_inference.failure_markers import marker_for
 from meshpipeline.adapters.model_inference.protocols import (
     _EmptyResponse,
+    _PolicyRefusal,
     _ProviderFailure,
     protocol_for,
 )
@@ -64,6 +65,10 @@ def _classify(exc: BaseException) -> FailureCategory:
         return FailureCategory.SERVICE_UNAVAILABLE
     if isinstance(exc, _EmptyResponse):
         return FailureCategory.EMPTY_RESPONSE
+    # A model that declined on policy grounds (after any server-side fallback also declined).
+    # Terminal and never failed over: asking again, or asking a standby, buys the same refusal.
+    if isinstance(exc, _PolicyRefusal):
+        return FailureCategory.POLICY_REJECTION
     return classify(exc)
 
 
@@ -265,7 +270,8 @@ async def call_summarizer_model(messages: Conversation, job_id: str = "") -> Mod
 # adds no per-role setting, sampling branch or marker vocabulary. What it does NOT skip is pricing: the
 # per-file and per-wave caps are only as good as the meter, so an unpriced key is refused before dialling.
 _PROPOSE_ROLE = "repair_v4_propose"
-_PROPOSE_SPEC = SamplingSpec(max_tokens=REPAIR_V4_PROPOSE_MAX_OUTPUT_TOKENS, thinking_off=True)
+_PROPOSE_SPEC = SamplingSpec(max_tokens=REPAIR_V4_PROPOSE_MAX_OUTPUT_TOKENS, thinking_off=True,
+                             hard_max_tokens=True)
 #: one attempt of a repair_v4_propose round, and the whole round (both attempts and the backoff), in seconds
 PROPOSE_ATTEMPT_TIMEOUT_S = 120.0
 PROPOSE_ROUND_DEADLINE_S = 300.0
