@@ -21,6 +21,12 @@ that was judged fine, or whose attempts are spent, is not offered again (by its 
 on element numbering). It stops when nothing is flagged, when the time budget is spent, or when a full pass kept
 nothing. Every kept edit lowers the whole mesh's badness, so the loop cannot cycle.
 
+AILOOP-9 THE PLAN. Before any local decision, one look at the whole part (three labelled views and the summary): the
+big problems and the order to work on the areas; each local decision is given that plan.
+
+AILOOP-10 SET ASIDE, SAID. An area the model calls a mid-surface defect is listed for the mid-surface stage and costs
+no tool call; an area that needs a tool we lack is listed with the action wanted.
+
 AILOOP-7 THE RECORD. One log per run: the summaries before and after, and per attempt the region, its pictures,
 the decision (and whether the model, the record or the code made it), the tool's own words, every check with its
 numbers, the second look, and keep or undo. The decisions are also written as decision-record entries (rule,

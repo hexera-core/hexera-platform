@@ -246,3 +246,19 @@ def test_a_tear_is_a_slit_not_a_hole():
     assert [h.kind for h in f.holes] == ["slit"] and f.holes[0].label == "S1"
     assert f.summary["holes"] == 0 and f.summary["slits"] == ["S1"]
     assert "slits" in F.summary_words(f.summary)
+
+
+def test_one_region_per_hole_however_many_flagged_spots_touch_it():
+    m = grid(16, 16, split={(6, 7), (9, 8), (7, 9), (8, 6)}, drop={(7, 7), (8, 7), (7, 8), (8, 8)})
+    f = F.find(m)
+    holes = [r for r in f.regions if r.kind == "hole"]
+    assert len(holes) == 1 and holes[0].holes == ["H1"]
+    assert sum(1 for r in f.regions if "H1" in r.holes) == 1
+
+
+def test_a_narrow_strip_between_feature_lines_is_one_region_along_its_length():
+    m = grid(40, 3, split={(5, 1), (30, 1)})
+    labels = ["strip"] * m.n_elements
+    f = F.find(m, labels=labels)
+    assert len(f.regions) == 1 and f.regions[0].kind in ("strip", "panel")
+    assert len(f.regions[0].elements) == m.n_elements
