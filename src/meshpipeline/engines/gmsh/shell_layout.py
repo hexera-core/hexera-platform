@@ -683,18 +683,47 @@ def hold_sides(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = frozen
         if not cs:
             note("sides", eid, "count", "not possible", "this edge is not in the mesh (no such edge, or left out)")
             continue
-        if set(cs) & set(pinned):
-            note("sides", eid, "count", "not possible", "a ring cut by this edge holds its count")
+        # (rows across four-sided faces need one count on opposite sides: the count goes to every side of the run)
+        run = _run_of(_NOW["index"], int(eid[1:]))
+        sides_c = [sorted({c for i in s for c in curves_on(gmsh, f"E{i}")}) for s in run]
+        sides_c = [s for s in sides_c if s] or [cs]
+        if any(set(s) & set(pinned) for s in sides_c):
+            note("sides", eid, "count", "not possible", "a hole's ring or box on its run of rows holds its count")
             continue
-        n = max(want, 2 * len(cs))
+        n = max(want, 2 * max(len(s) for s in sides_c))
         n += n % 2
-        L = [float(gmsh.model.occ.getMass(1, c)) for c in cs]
-        ks = _spread(n, L, even=True)
-        for c, m in zip(cs, ks, strict=True):
-            hold[int(c)] = int(m)
-        if sum(ks) != want:
+        for s in sides_c:
+            L = [float(gmsh.model.occ.getMass(1, c)) for c in s]
+            for c, m in zip(s, _spread(n, L, even=True), strict=True):
+                hold[int(c)] = int(m)
+        if n != want:
             note("sides", eid, "count", "changed",
-                 "made even on each piece: the quad mesher needs an even count on every curve it shares", value=sum(ks))
+                 "made even on each piece: the quad mesher needs an even count on every curve it shares", value=n)
+
+
+def _run_of(idx: dict | None, e: int) -> list[list[int]]:
+    """The sides (edge numbers) one count runs along from edge e: across each four-sided face to its opposite side,
+    and on (the run of rows a count on e sets)."""
+    if idx is None:
+        return [[e]]
+    out: list[list[int]] = []
+    seen: set[int] = set()
+    todo = [[e]]
+    while todo:
+        s = todo.pop()
+        if set(s) & seen:
+            continue
+        seen |= set(s)
+        out.append(list(s))
+        for i in s:
+            for fk in idx["edges"][i - 1]["faces"]:
+                sides = idx["faces"][fk - 1]["sides"] or []
+                if len(sides) != 4:
+                    continue
+                for j, side in enumerate(sides):
+                    if i in side:
+                        todo.append(list(sides[(j + 2) % 4]))
+    return out
 
 
 def _spread(total: int, lengths: list[float], even: bool) -> list[int]:

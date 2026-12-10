@@ -178,3 +178,37 @@ def test_judge_weighs_plan_after_hard_gates():
     b = {**base, "plan_met": 1}
     assert SA._judge_better(a, b) == "more of the layout plan kept"
     assert SA._judge_better({**a, "solver_past": 2}, b) is None
+
+
+def _washer(n=12, rows=3, R=9.0, r=5.0):
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    z = np.zeros(3)
+    return ST.Washer(face=1, owner=0, hole=[1], centre=z, normal=np.array([0.0, 0.0, 1.0]),
+                     xaxis=np.array([1.0, 0.0, 0.0]), r=r, R=R, n=n, rows=rows, out_mm=2 * math.pi * R / n,
+                     info={"layout": "H1"})
+
+
+def test_a_wished_washer_short_of_room_keeps_the_rings_that_fit():
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    w = _washer()
+    lay = (12, 1, 1.5, [], False, ())
+    room = ST._wish_room(w, lay, 6.8, 50.0, [w], 1.0)       # 1.8 room: rows no thinner than 2.618/3 -> 2 fit
+    assert room == pytest.approx(6.8) and w.R == pytest.approx(6.8) and w.rows == 2
+    assert "room for 2 rings only" in w.info["layout_rows"]
+
+
+def test_a_wished_washer_with_no_room_goes_back_to_the_mesher_s_own():
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    w = _washer()
+    lay = (16, 1, 1.4, [], False, ())
+    ST._wish_room(w, lay, 5.2, 50.0, [w], 1.0)              # under WASHER_SHRUNK: the default washer back
+    assert (w.n, w.rows) == (16, 1) and w.R == pytest.approx(7.0)
+    assert "the mesher's own washer" in w.info["layout_back"]
+    SL._NOW["plan"] = {"holes": {"H1": {"rings": 3}}, "strips": {}, "sides": {}, "faces": {}}
+    SL.reset_notes()
+    SL.washer_after("H1", w.info, w)
+    got = SL.take_notes()
+    assert got and got[0]["status"] == "not possible"

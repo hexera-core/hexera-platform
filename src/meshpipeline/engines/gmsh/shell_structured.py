@@ -1367,6 +1367,8 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 info["layout_default"] = (cnt, rows, ratio, radii, kept, plain if (radii or kept) else ())
                 cnt, rows, ratio = SL.washer_wish(wish[0], wish[1], r * mm, cnt, rows, ratio)
                 radii, kept, info["layout"] = [], False, wish[0]
+                for k_ in ("one_ring", "rings_under_shortest_edge"):
+                    info.pop(k_, None)          # (the bolt check's word on its rings: the wish stands in for it)
             xa = first - centre
             xa = xa - float(xa @ n) * n
             xa /= max(float(np.linalg.norm(xa)), 1e-300)
