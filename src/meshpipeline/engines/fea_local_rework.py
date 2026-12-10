@@ -58,7 +58,7 @@ def quality_only(asks: list[dict] | None) -> bool:
     """VER-mark31: every mark of the change asks better quality - made on the delivered mesh whatever FEA_LOCAL_REWORK
     says: a whole re-mesh for it made the inside again and improved nothing (c04, 10 Dec: 117,146 -> 117,766 elements,
     the worst at the mark still 0.56, "no change measured")."""
-    return bool(asks) and all(a.get("kind") == "quality" for a in asks)
+    return bool(asks) and all(a.get("kind") == "quality" for a in asks or ())
 
 
 def local_asks(state: Mapping | None) -> list[dict] | None:

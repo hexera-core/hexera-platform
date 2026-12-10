@@ -340,7 +340,7 @@ def analysis_said(messages: Iterable[Any]) -> str:
 
 def _fea_confirmed(messages: Iterable[Any]) -> bool:
     from meshpipeline.application.geometry_confirmation import fea_declared
-    return fea_declared([m for m in messages or () if isinstance(m, Mapping)])
+    return fea_declared([dict(m) for m in messages or () if isinstance(m, Mapping)])
 
 
 #: NOTE-xx: the analysis a go typed at "What will you analyze?" takes - the one the submission falls back to

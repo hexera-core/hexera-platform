@@ -532,7 +532,7 @@ def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bou
     its volumes), so the base field holds there instead. Far from the coarser faces every size is the one it was.
     Returns the field (None when none of the faces is in the model); the size cap (Mesh.MeshSizeMax) is raised to the
     coarsest asked."""
-    laws = []
+    laws: list = []
     under: list[int] = []
     top = base
     for g in coarse:

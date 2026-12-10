@@ -511,7 +511,7 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         r_spot = 0.0
     # VER-shmark7: a spot that lists a face the mid-surface has no face for (a hole's wall, collapsed to its rim) is
     # about that hole - snapped to it from further out
-    wall = bool(mids) and any(str(f) not in {x for fs in mids.values() for x in fs} for f in m.get("faces") or ())
+    wall = bool(mids) and any(str(f) not in {x for fs in (mids or {}).values() for x in fs} for f in m.get("faces") or ())
     snap = max(r_mark, 0.5 * (here or 0.0)) * (3.0 if wall else 1.0)
     hole = hole_at(mesh, centre, snap) if not region else None
     measured = here
