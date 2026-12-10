@@ -222,7 +222,7 @@ class FaceMap:
         return {e: self._face[e] for e in els}
 
     def names(self, elements) -> list:
-        return sorted({x for x in self.of(elements).values()}, key=str)
+        return sorted(set(self.of(elements).values()), key=str)
 
     def meet(self, elements) -> bool:
         """Two faces meet inside the area: an element edge inside it with elements of both faces on it."""
