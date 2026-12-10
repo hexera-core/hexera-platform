@@ -231,3 +231,61 @@ def test_the_top_level_count_is_bounded_like_every_other():
     """The count is the remote's word wherever it is written."""
     cap = 2 * int(polcfg.CELL_HARD_LIMIT) * crc.RESULT_ARCHIVE_BYTES_PER_MEASURED_CELL
     assert crc.result_extraction_limits({"cells": 10 ** 12}).max_archive_bytes == cap
+
+
+# ---------------------------------------------------------------------------------------------
+# Job e98d484a, 2026-12-10: the numbers below are that run's own, from the result document it
+# uploaded and the error that refused it. A 69,313,632-cell body-fitted plate, rc=0, conformal,
+# "Mesh OK." on both regions, 4.8 h of n2-highmem-32 - discarded because the per-file cap stood
+# at its generic 1 GiB floor while the mesh's own count sat unread in `report.snap.snapped_cells`.
+PLATE_E98D484A = {
+    "rc": 0,
+    "outcome": "ok",
+    "returned_bytes": {"raw": 44_280_598_536, "largest": 8_161_647_277, "fea": False},
+    "report": {
+        "snap": {"finished": True, "illegal": 4_371_696, "snapped_cells": 69_313_632,
+                 "layer_cells": None, "why": ""},
+        "regions": {"fluid": {"checkmesh_ok": True,
+                              "checkmesh_why": "Mesh OK: cells:            35253389"},
+                    "solid": {"checkmesh_ok": True,
+                              "checkmesh_why": "Mesh OK: cells:            34060243"}},
+        "conformal": {"faces": [7_928_859, 7_928_859], "conformal": True},
+    },
+}
+PLATE_ARCHIVE_BYTES = 9_212_005_645      # output.tar.gz as uploaded
+PLATE_REFUSED_MEMBER = 2_564_845_486     # VTK/fluid/cr_ws_zo2qkj7p_0/internal.vtu
+
+
+def test_a_body_fitted_mesh_is_not_refused_on_the_way_home(monkeypatch):
+    monkeypatch.setattr(polcfg, "CELL_HARD_LIMIT", 400_000_000)
+    lim = crc.result_extraction_limits(PLATE_E98D484A)
+    # the member that actually refused this mesh, and the two other bounds that would have
+    assert lim.max_file_bytes >= PLATE_REFUSED_MEMBER
+    assert lim.max_file_bytes >= PLATE_E98D484A["returned_bytes"]["largest"]
+    assert lim.max_total_uncompressed_bytes >= PLATE_E98D484A["returned_bytes"]["raw"]
+    assert lim.max_archive_bytes >= PLATE_ARCHIVE_BYTES
+    # and it is the mesh's OWN count doing it, not a bumped floor
+    assert lim.max_file_bytes == 69_313_632 * crc.RESULT_FILE_BYTES_PER_MEASURED_CELL
+    assert lim.max_file_bytes > default_limits().max_file_bytes
+
+
+def test_a_body_fitted_count_is_bounded_like_every_other_remote_claim(monkeypatch):
+    monkeypatch.setattr(polcfg, "CELL_HARD_LIMIT", 8_000_000)
+    huge = crc.result_extraction_limits({"report": {"snap": {"snapped_cells": 10 ** 12}}})
+    assert huge.max_file_bytes == 2 * 8_000_000 * crc.RESULT_FILE_BYTES_PER_MEASURED_CELL
+    base = default_limits()
+    for junk in ({"report": None}, {"report": {}}, {"report": {"snap": None}},
+                 {"report": {"snap": {"snapped_cells": None}}},
+                 {"report": {"snap": {"snapped_cells": "lots"}}},
+                 {"report": {"snap": {"snapped_cells": -7}}}, {"report": []}, {}):
+        assert crc.result_extraction_limits(junk).max_file_bytes == base.max_file_bytes, junk
+
+
+def test_the_other_shapes_still_win_when_they_are_present(monkeypatch):
+    # a result that reports BOTH must not be read off the weaker one
+    monkeypatch.setattr(polcfg, "CELL_HARD_LIMIT", 400_000_000)
+    both = dict(PLATE_E98D484A, quality={"cells": 12_345})
+    assert crc.result_extraction_limits(both).max_file_bytes == (
+        12_345 * crc.RESULT_FILE_BYTES_PER_MEASURED_CELL
+        if 12_345 * crc.RESULT_FILE_BYTES_PER_MEASURED_CELL > default_limits().max_file_bytes
+        else default_limits().max_file_bytes)

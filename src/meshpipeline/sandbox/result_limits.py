@@ -114,6 +114,43 @@ def _region_cells(result: dict | None) -> int:
     return total
 
 
+def _bodyfit_report_cells(result: dict | None) -> int:
+    """The cell count a BODY-FITTED result reports, or 0.
+
+    THE SAME DEFECT A THIRD TIME, ON THE ENGINE THAT PRODUCES THE BIGGEST WORKSPACES THERE ARE.
+    The two readers above each record a live run whose ceiling fell back to its floor because the
+    count was in a shape nobody read. Body-fitted has a third shape: nothing at the top, no
+    `quality` block, no top-level `regions` - the count is `report.snap.snapped_cells`, and in
+    `report.regions[*].checkmesh_why` only as text inside a checkMesh summary.
+
+    Measured on job e98d484a, 2026-12-10. A 69,313,632-cell two-region plate meshed for 4.8 h on
+    an n2-highmem-32, came home with rc=0, a conformal interface of 7,928,859 faces either side
+    and "Mesh OK." on both regions - and was thrown away on extraction:
+
+        WorkspaceExtractionError: archive entry 'VTK/fluid/cr_ws_zo2qkj7p_0/internal.vtu' is
+        2564845486 bytes, over the 1073741824 per-file cap
+
+    1,073,741,824 is `default_limits().max_file_bytes` with the count unread. At 69,313,632 cells
+    the cap is 27,725,452,800 - TWENTY-FIVE TIMES the rejected member - and the mesher's own
+    `returned_bytes` said what it had sent: largest 8,161,647,277, raw 44,280,598,536, both inside
+    the cell-derived ceilings and both outside the generic ones. So the extraction could never
+    have succeeded, and the classifier turned rc=0 into
+    `[CLOUD_RUN_RESULT_UNCOLLECTED] ... gate=finalize section=MESH`, which bought the identical
+    mesh again on a fresh VM, up to attempt 5.
+
+    Same bound as the other two paths: the count is the remote's word, and the caller clamps it.
+    """
+    report = (result or {}).get("report") if isinstance(result, dict) else None
+    if not isinstance(report, dict):
+        return 0
+    snap = report.get("snap")
+    if not isinstance(snap, dict):
+        return 0
+    try:
+        return max(0, int(snap.get("snapped_cells") or 0))
+    except (TypeError, ValueError):
+        return 0
+
 def result_extraction_limits(result: dict | None = None, *, cell_hard_limit: int | None = None):
     """The extraction limits for a RETURNED mesh workspace: the generic limits, with the archive
     ceiling sized from the cell budget - CELL_HARD_LIMIT cells at RESULT_BYTES_PER_CELL (800 MB
@@ -141,7 +178,8 @@ def result_extraction_limits(result: dict | None = None, *, cell_hard_limit: int
         cells = max(0, int((q or {}).get("cells") or 0)) if isinstance(q, dict) else 0
     except (TypeError, ValueError):
         cells = 0
-    cells = cells or _reported_cells(result) or _region_cells(result)
+    cells = (cells or _reported_cells(result) or _region_cells(result)
+             or _bodyfit_report_cells(result))
     # the count is the remote's word: bounded, so no document can lift the limits without end
     cells = min(cells, 2 * hard)
     archive = max(base.max_archive_bytes, by_budget, cells * RESULT_ARCHIVE_BYTES_PER_MEASURED_CELL)
