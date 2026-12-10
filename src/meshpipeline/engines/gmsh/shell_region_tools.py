@@ -5694,7 +5694,7 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
                     if not math.isfinite(al):
                         continue
                     past = _flat_past(at2, quads, trias)
-                    looks.append(((len(trias), al + max(0.0, grow - MARK_STEP) + 0.5 * past + off), list(P), quads,
+                    looks.append(((len(trias), al + max(0.0, grow - MARK_STEP) + 0.5 * past + MARK_OFF_COST * off), list(P), quads,
                                   trias, n_fix, (ns, nr, len(wid))))
     if not looks:
         return "no grid with rows out to the block's edge lays out without a fold"
@@ -5748,6 +5748,8 @@ def _grid_counts(n_raw: float, a: int, b: int, t: int = 1) -> list[int]:
 #: a spot's grid reaches at least this many of its own cells from the spot's middle (a coarser grid needs a wider
 #: block: its one 2:1 row takes half the block's count)
 MARK_GRID_CORE = 3.0
+#: a grid's cells off the size asked weigh this much a factor e against its look
+MARK_OFF_COST = 2.0
 #: a size change up to this ratio is taken in ONE transition row (2:1 cells)
 MARK_ONE_ROW = 2.2
 #: ... that row about this share of the two sizes' sum high (its cells near square on both sides)

@@ -181,3 +181,26 @@ def test_ring_band_widths_fill_the_depth_and_grow_by_one_ratio():
     step, wid = best
     assert abs(sum(wid) - 4.0) < 1e-6 and step < 1.6
     assert all(b / a <= step + 1e-9 for a, b in zip(wid, wid[1:], strict=False))
+
+
+def test_better_quality_lays_a_triangle_patch_in_rows_and_says_how():
+    # VER-shmark5: rows first; kept only when the area it changed has fewer triangles and knots
+    mesh = RT._consistent(_plate(12, 10, tri_block=((4, 8), (3, 7))))
+    change = {"marks": [_mark("quality", centre=(6.0, 5.0, 0.0), r_mm=1.5)], "other_notes": 0}
+    new, info = SM.local(mesh, None, change, None)
+    assert info["route"] == "local", info
+    m = info["marks"][0]
+    assert m["how"] == "rows" and m["laid"] in SM.LAID_IN_ROWS
+    assert len(new.trias) < len(mesh.trias)
+
+
+def test_a_spot_asked_finer_on_a_panel_is_a_grid_with_2_to_1_rows_and_no_triangles():
+    mesh = RT._consistent(_plate(24, 24, tri_block=((0, 0), (0, 0))))
+    change = {"marks": [_mark("finer", centre=(12.0, 12.0, 0.0), r_mm=1.0)], "other_notes": 0}
+    new, info = SM.local(mesh, None, change, None)
+    assert info["route"] == "local", info
+    assert info["marks"][0]["laid"] == "grid", info["marks"][0]
+    assert len(new.trias) == 0
+    fx = SM.facts(mesh, new, change, route="local", region=info["region"])
+    before, after = fx["marks"][0]["size_mm"]
+    assert after < 0.8 * before and fx["changed_outside"] == 0

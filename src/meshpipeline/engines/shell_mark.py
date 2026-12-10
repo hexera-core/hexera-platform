@@ -513,30 +513,18 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         reg_r = RT.grow(mesh, RT.region_from_elements(reg), 1).elements
         before = _badness(mesh, reg_r)
         lb = RT._limits(mesh)["past"]
-        got = _apply(mesh, cad, "smooth", {"region": reg_r, "iterations": 10})
-        best = (before, lb, mesh, list(reg_r), "")
-        if got.ok:
-            touched = list(got.touched) or list(reg_r)
-            b1 = _badness(got.mesh, touched)
-            if (RT._limits(got.mesh)["past"], b1) < (best[1], best[0]):
-                best = (b1, RT._limits(got.mesh)["past"], got.mesh, list(reg_r), "evened out")
-        got = _apply(mesh, cad, "remesh_sized", {"region": reg_r, "size_mm": float(here or 1.0)})
-        if got.ok:
-            sm = _apply(got.mesh, cad, "smooth", {"region": list(got.touched), "iterations": 10})
-            cand = sm.mesh if sm.ok else got.mesh
-            touched = list(sm.touched) if sm.ok and sm.touched else list(got.touched)
-            b2 = _badness(cand, touched)
-            if (RT._limits(cand)["past"], b2) < (best[1], best[0]):
-                best = (b2, RT._limits(cand)["past"], cand, list(reg_r), "filled again and evened out")
-        if best[2] is mesh:
-            # (nothing measured better: the mesh kept as it was there and said - meshing the whole part again would
-            # change everything else and could not promise better shapes at the mark)
+        got, how = _quality_steps(mesh, cad, reg_r, centre, hole)
+        if got is None:
+            # (nothing laid there had fewer triangles and knots: the mesh kept as it was there and said - meshing the
+            # whole part again would change everything else and could not promise better shapes at the mark)
             info.update(ok=True, how="kept", region=[], badness=[round(before, 2), round(before, 2)],
                         note="the shapes there are already as good as this mesh allows; nothing was changed")
             return mesh, info
-        info.update(ok=True, how=best[4], region=best[3], badness=[round(before, 2), round(best[0], 2)],
-                    past=[lb, best[1]], size_mm=measured, measured_mm=measured)
-        return best[2], info
+        new_ids, gone = RT.changed_elements(mesh, got.mesh)
+        info.update(ok=True, how=how, region=gone, badness=[round(before, 2), round(_badness(got.mesh, new_ids), 2)],
+                    past=[lb, RT._limits(got.mesh)["past"]], size_mm=measured, measured_mm=measured, note=got.note,
+                    laid=got.facts.get("laid") or ("rows" if how in QUALITY_ROWS else "free"))
+        return got.mesh, info
     if hole is not None:
         base = float(hole["spacing_mm"])
         h, src = resolve(ask, base)
@@ -586,6 +574,12 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
                                                  "centre_mm": [float(x) for x in centre], "core_mm": r_spot or None})
         if not got.ok:
             last = got.note
+            if "off the mid-surface" in got.note and measured and h > 1.2 * float(measured):
+                # (VER-shmark5: coarser cells on a curved surface stand off it: as coarse as the curve there allows -
+                # the size taken halfway back (geometric) towards what stood, the same area tried again)
+                h = math.sqrt(h * float(measured))
+                info.update(size_mm=round(h, 4), curve_held=True)
+                continue
             widen *= 1.4
             reach *= 1.4
             continue
@@ -606,6 +600,8 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
             widen *= 1.4
             reach *= 1.4
             continue
+        if info.get("curve_held"):
+            got.note += "; the size kept as coarse as the curve there allows (coarser would stand off the surface)"
         info.update(ok=True, region=gone, note=got.note, grading=round(g, 3), core=len(core), laid=laid)
         return got.mesh, info
     if best is not None and best[0] <= STEP_SOFT:
@@ -616,6 +612,45 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         return got.mesh, info
     info["note"] = last or "the area round the mark could not be redone"
     return mesh, info
+
+
+#: VER-shmark5: "better quality here" - the steps tried in turn (rows first, a hole's zone, smoothing last); the first
+#: that leaves fewer triangles + knots in the area it changed is kept
+QUALITY_ROWS = ("rows", "strip rows", "junction rows", "hole zone")
+
+
+def _quality_steps(mesh, cad, reg, centre, hole) -> tuple[Any, str]:
+    """VER-shmark5: the first step that lowers triangles + knots where it changed the mesh: (its ToolResult, how it was
+    laid), or (None, "") when none does."""
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    steps: list[tuple[str, str, dict]] = []
+    ids = sorted(int(e) for e in reg)
+    C = centres(mesh)
+    seed = ids[int(np.argmin(np.linalg.norm(C[ids] - np.asarray(centre, dtype=float), axis=1)))]
+    fs = RT.four_sided_area(mesh, cad, pick=RT.region_from_elements(ids), seed_element=seed)
+    if not isinstance(fs, str):
+        steps.append(("rows", "remesh_rows", {"region": fs.region, "corners": list(fs.corners)}))
+    steps.append(("strip rows", "strip_rows", {"point_xyz": [float(x) for x in centre]}))
+    steps.append(("junction rows", "junction_rows", {"region": ids}))
+    if hole is not None:
+        steps.append(("hole zone", "set_hole_rings", {"hole": [int(hole["nodes"][0])], "rings": 2}))
+    steps.append(("evened out", "smooth", {"region": ids, "iterations": 10}))
+    for how, name, args in steps:
+        got = _apply(mesh, cad, name, args)
+        if not got.ok or got.mesh is mesh:
+            continue
+        new_ids, gone = RT.changed_elements(mesh, got.mesh)
+        if not new_ids:
+            continue
+        if how == "evened out":
+            # (smoothing moves nodes only: kept when the shapes there come out better, no more past the limits)
+            if (RT._limits(got.mesh)["past"], _badness(got.mesh, new_ids)) < (RT._limits(mesh)["past"],
+                                                                               _badness(mesh, gone)):
+                return got, how
+            continue
+        if RT._flaws_of(got.mesh, new_ids) < RT._flaws_of(mesh, gone):
+            return got, how
+    return None, ""
 
 
 #: VER-shmark5: how a mark tool may have laid its area in rows (a hole zone, a grid with 2:1 rows, rows): its knots are
