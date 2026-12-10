@@ -2012,7 +2012,7 @@ LINE_SNAP_SHARE = 1.0
 #: junction_rows: line counts tried, cheapest first, before the tool gives up
 JUNCTION_TRIES = 6
 #: junction_rows: combinations per line count built in full (the rest are ranked out on their flat layout)
-JUNCTION_BUILDS = 2
+JUNCTION_BUILDS = 3
 #: junction_rows: how many edge nodes either side of where the old face boundary leaves the region the line's end
 #: may slide to
 JUNCTION_END_SLIDE = 2
@@ -2276,6 +2276,7 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=f"no count along the line lets rows be laid on both sides ({shape})")
     best, tried = None, []
     gap_was = _elem_gap(mesh, cad, sorted(reg))
+    past_was = _past_of(mesh, sorted(reg))
     lay_maps: dict = {}
     import time
     t0 = time.monotonic()
@@ -2400,11 +2401,15 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
 
                     def rk(x):
                         return ("ring", x[1]) if isinstance(x, tuple) and x[0] == "new" else x
-                    mine.append((1, [[rk(x) for x in q] for q in Qk], [[rk(x) for x in t] for t in Tk],
-                                 lifted([np.asarray(u, dtype=float) for u in new_uv]),
+                    nuv = [np.asarray(u, dtype=float) for u in new_uv]
+
+                    def at5(key, nuv=nuv):
+                        return nuv[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_j(key)
+                    Qr, Tr = [[rk(x) for x in q] for q in Qk], [[rk(x) for x in t] for t in Tk]
+                    mine.append((1, Qr, Tr, lifted(nuv),
                                  f"side {k + 1}: " + ("three-sided, " if cc is None else "")
                                  + f"filled free with the line fixed ({len(Qk)} quads, {len(Tk)} triangles)",
-                                 set(), {}, set(), 0, 0))
+                                 set(), {}, set(), _flat_past(at5, Qr, Tr), 0))
             if not mine:
                 bad = bad or f"side {k + 1} could not be filled"
                 break
@@ -2414,8 +2419,9 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
             continue
         import itertools
         n0, nJ = len(X), len(Jp)
-        combos = sorted(itertools.product(*opts), key=lambda cb: (sum(c[8] for c in cb), sum(len(c[2]) for c in cb),
-                                                                   sum(c[0] for c in cb), sum(c[9] for c in cb)))
+        combos = sorted(itertools.product(*opts), key=lambda cb: (sum(c[8] for c in cb) > past_was,
+                                                                   sum(len(c[2]) for c in cb), sum(c[0] for c in cb),
+                                                                   sum(c[9] for c in cb), sum(c[8] for c in cb)))
         for combo in combos[:JUNCTION_BUILDS]:
             quads, trias, P_all, notes, drop, fixed, fz = [], [], [], [], set(reg), {}, set()
             for _rank, _Q, _T, _P, _note, dr, fx, fzo, _past, _c in combo:
@@ -2446,16 +2452,23 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                 tried.append(f"{n}: {why_f}")
                 continue
             past = _past_of(fin[0], fin[1])
+            if past > past_was and (best is None or len(trias) < best[0][2]):
+                # (apply_tool mends the new elements' inside nodes before it judges the limits: judge as it will)
+                mended = _mend(fin[0], cad, fin[1])
+                past_m = _past_of(mended, fin[1])
+                if past_m < past:
+                    fin, past = (mended,) + tuple(fin[1:]), past_m
             # (a result standing further off the mid-surface than apply_tool's gap rule allows is ranked last)
             Xo, co = fin[0].xyz, _conn(fin[0])
             hn = float(np.mean([np.linalg.norm(Xo[co[e][x]] - Xo[co[e][x - 1]]) for e in fin[1]
                                 for x in range(len(co[e]))]))
             off = _elem_gap(fin[0], cad, fin[1]) > min(GAP_REFUSE * hn, max(GAP_KEEP * gap_was, GAP_SMALL * hn))
-            score = (off, past, len(trias), sum(c[0] for c in combo), sum(c[9] for c in combo), len(drop),
-                     abs(n - n_size))
+            # (within the limits the old elements kept, fewest triangles first: quads as much as possible)
+            score = (off, past > past_was, len(trias), sum(c[0] for c in combo), sum(c[9] for c in combo), past,
+                     len(drop), abs(n - n_size))
             if best is None or score < best[0]:
                 best = (score, n, fin, notes, drop, fz, combo)
-        if best is not None and best[0][:4] == (False, 0, 0, 0):
+        if best is not None and best[0][:5] == (False, False, 0, 0, 0):
             break
     if best is None:
         return ToolResult(False, mesh, note=f"junction rows: no count along the line could be laid ({shape}; tried "
