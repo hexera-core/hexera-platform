@@ -2028,12 +2028,14 @@ LINE_SNAP_SHARE = 1.0
 #: junction_rows: line counts tried, cheapest first, before the tool gives up
 JUNCTION_TRIES = 6
 #: junction_rows: combinations per line count built in full (the rest are ranked out on their flat layout)
-JUNCTION_BUILDS = 3
+JUNCTION_BUILDS = 2
 #: junction_rows: how many edge nodes either side of where the old face boundary leaves the region the line's end
 #: may slide to
 JUNCTION_END_SLIDE = 2
 #: junction_rows: once a result stands, no further line count is tried after this many seconds
 JUNCTION_SECONDS = 90.0
+#: junction_rows: no further line count is tried after this many seconds, result or not
+JUNCTION_SECONDS_MAX = 240.0
 #: junction_rows: a part's corner turns at least this much (degrees, laid flat); fewer than two: a three-sided part
 JUNCTION_CORNER_DEG = 25.0
 
@@ -2430,7 +2432,8 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
     import time
     t0 = time.monotonic()
     for n in cand:
-        if best is not None and time.monotonic() - t0 > JUNCTION_SECONDS:
+        if time.monotonic() - t0 > (JUNCTION_SECONDS if best is not None else JUNCTION_SECONDS_MAX):
+            tried.append("further counts not tried (time)")
             break
         # (the line's nodes: where the far side matching this count has its nodes, so the columns run straight)
         fr = []
