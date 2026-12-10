@@ -311,6 +311,67 @@ def pin_process_environment(engine: str) -> dict[str, str]:
     return pinned
 
 
+
+def _cgroup_text(path: str) -> str:
+    from pathlib import Path as _P
+    try:
+        return _P(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def job_cpu_quota(fallback: int = 0) -> int:
+    """The CPUs the job was CONFIGURED with, or `fallback` when nothing sets a quota.
+
+    Distinct from `job_cpus`, which falls back to the affinity mask and then the host's core
+    count. A rank count must never come from the host: Cloud Run hands the process a wide mask
+    and then throttles it, so `os.cpu_count()` read as a budget ran `-np 5` on a 4-vCPU job and
+    `-np 10` on an 8-vCPU one, every rank oversubscribed, with `--oversubscribe` hiding it rather
+    than failing. `snappy_ranks` wants None here when there is no quota so it can fall through to
+    a PINNED number instead of guessing.
+
+    Moved here from `engines/snappy/native` so the body-fitted route reads the same quota the
+    same way rather than keeping a second copy to go stale.
+    """
+    raw = _cgroup_text("/sys/fs/cgroup/cpu.max")              # v2: "<quota> <period>" or "max ..."
+    if raw:
+        parts = raw.split()
+        if len(parts) == 2 and parts[0] != "max":
+            try:
+                return max(1, int(float(parts[0]) / float(parts[1])))
+            except (ValueError, ZeroDivisionError):
+                pass
+    quota = _cgroup_text("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")      # v1
+    period = _cgroup_text("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+    try:
+        q, per = int(quota), int(period)
+        if q > 0 and per > 0:
+            return max(1, q // per)
+    except ValueError:
+        pass
+    return fallback
+
+
+def job_memory_bytes() -> int:
+    """The memory the job may use, or 0 when nothing limits it.
+
+    Why a rank count needs this at all: every snappyHexMesh rank carries its own copy of the
+    surface and of its mesh partition, so total memory grows with the rank count. CPU was the
+    wrong budget - doubling the machine doubled the ranks and left memory-per-rank flat, which is
+    why a 16 GiB job was OOM-killed at the same stage an 8 GiB one was.
+    """
+    for path in ("/sys/fs/cgroup/memory.max",                       # v2
+                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"):    # v1
+        raw = _cgroup_text(path)
+        if raw and raw != "max":
+            try:
+                v = int(raw)
+                if 0 < v < (1 << 62):      # v1 reports a sentinel near 2**63 when unlimited
+                    return v
+            except ValueError:
+                pass
+    return 0
+
 def snappy_ranks(cpu_quota: int | None, memory_bytes: int, *, hard_max: int = 12,
                  gib_per_rank: float = 3.0, host_cpus: int | None = None) -> tuple[int, str]:
     """snappy's MPI rank count and, in words, what set it.
@@ -607,6 +668,7 @@ __all__ = [
     "GMSH_RANDOM_SEED", "GMSH_THREADS", "MESH_CFMESH_THREADS", "MESH_DETERMINISTIC",
     "MESH_SNAPPY_RANKS", "MESH_THREADS", "SNAPPY_DECOMPOSITION", "STAMP_FILE", "comparable",
     "drain_process_notes", "native_environment", "note_setting", "note_time_limit",
+    "job_cpu_quota", "job_memory_bytes",
     "CONJUGATE_LAYERS", "conjugate_layers",
     "pin_process_environment", "read_stamp", "recording", "snappy_ranks", "stamp", "threads_for",
     "tool_versions", "workspace_hashes", "write_stamp",

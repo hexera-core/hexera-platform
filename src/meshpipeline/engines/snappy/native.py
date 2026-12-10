@@ -138,7 +138,8 @@ def _rank_count(*, hard_max: int = 12, gib_per_rank: float = 3.0) -> int:
     # so it comes from the job's configuration (its CPU quota, or a pinned value), never from
     # the host it lands on; memory may only lower it, and the stamp says when it did.
     from meshpipeline.engines import determinism as det
-    ranks, basis = det.snappy_ranks(_container_cpus(0) or None, _container_mem_bytes(),
+    ranks, basis = det.snappy_ranks(det.job_cpu_quota(0) or None,
+                                    det.job_memory_bytes(),
                                     hard_max=hard_max, gib_per_rank=gib_per_rank,
                                     host_cpus=os.cpu_count())
     det.note_setting("snappy_ranks", ranks, basis)

@@ -634,3 +634,30 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             # box to get the merge distance it then refuses to write at 6 digits, and that refusal
             # fires on a geometry as ordinary as a unit cube.
             "mergeTolerance 1e-8;\n")
+
+
+def decompose_par(ranks: int) -> str:
+    """The decomposition the MESH stages run under, read by both decomposePar and redistributePar.
+
+    `scotch`, which is the OPPOSITE of what the solve needs, and the reason it is safe here is
+    worth writing down. A conjugate SOLVE must use `simple` with a matched `n`: a face on
+    `fluid_to_solid` and its partner on `solid_to_fluid` have to land on the same rank, or the
+    mapped-patch map becomes a distributed all-to-all search - measured as the difference between
+    a run that never finished an iteration and one that takes 15.4 s. None of that applies to
+    MESHING, because the mapped patches do not EXIST until `splitMeshRegions` makes them, and the
+    split runs after the mesh is back together on one core. So the only thing this decomposition
+    has to do is put an equal number of cells on each rank.
+
+    It must balance CELLS and not space. The refinement is local to the plan's fine box, so a
+    coordinate split of the background is already wrong before the first halving and gets worse
+    with every one. Measured on a shrunken copy of the real chain with `simple; n (8 1 1)`:
+    snappy reported `unbalance:1.94`, which caps an 8-rank speedup near 4.1x however well the
+    stage itself scales. `redistributePar` reads this same dictionary after the last halving, so a
+    cell-counting method re-levels the mesh immediately before the snap - the stage that holds
+    most of the wall clock.
+    """
+    if int(ranks) < 2:
+        raise ValueError(f"a decomposition needs at least 2 subdomains, got {ranks!r}")
+    return (HEAD.format(cls="dictionary", loc="system", obj="decomposeParDict") +
+            f"numberOfSubdomains {int(ranks)};\n"
+            "method          scotch;\n")

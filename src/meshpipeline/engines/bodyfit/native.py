@@ -44,12 +44,45 @@ no `regionProperties` and cannot silently fall back to anything.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from meshpipeline.engines.bodyfit.plan import Plan
 
 #: The OpenFOAM environment a stage needs before any tool is on PATH at all.
 BASHRC = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
+
+#: The files a COMPLETE OpenFOAM polyMesh has. A reconstruction that was interrupted exits 0 and
+#: leaves some of them missing, and the next stage is `splitMeshRegions`, which would then build
+#: the delivered regions out of a partial mesh. The sibling snappy route keeps the same list for
+#: the same reason (`engines/snappy/parallel_stages.REQUIRED_POLYMESH`); it is a fact about
+#: OpenFOAM rather than about either engine.
+REQUIRED_POLYMESH = ("points", "faces", "owner", "neighbour", "boundary")
+
+
+def mesh_ranks() -> tuple[int, str]:
+    """How many MPI ranks the refinement and the snap get, and in words what set it.
+
+    THE SAME RULE THE SIBLING SNAPPY ROUTE ALREADY USES, deliberately, because that one is
+    measured: `determinism.snappy_ranks` takes a PINNED value first, else the job's CPU quota
+    capped at 12, else MESH_THREADS - and then lets memory LOWER it at about 3 GiB a rank,
+    saying so when it does. Both halves matter here.
+
+    Never the host's core count. This engine reports `deterministic: True`, and a rank count read
+    from the machine would make the delivered mesh a property of whichever VM the run landed on.
+    The quota is what the job was CONFIGURED with, so it is the same on every run of that job.
+
+    And memory, not CPU, is the real bound: every snappyHexMesh rank carries its own copy of the
+    surface and of its mesh partition. The plan for the real plate already asks for 131 GiB of a
+    256 GiB machine, so a rank count chosen off 32 cores alone would spend the rest of the box on
+    copies of the surface and be OOM-killed in the snap - which is exactly how the sibling route
+    learned this.
+    """
+    from meshpipeline.engines import determinism as det
+    ranks, basis = det.snappy_ranks(det.job_cpu_quota(0) or None, det.job_memory_bytes())
+    det.note_setting("bodyfit_ranks", ranks, basis)
+    det.note_setting("bodyfit_decomposition",
+                     det.SNAPPY_DECOMPOSITION if ranks >= 2 else "serial")
+    return ranks, basis
 
 
 @dataclass(frozen=True)
@@ -61,6 +94,7 @@ class Stage:
     dict_name: str = ""          # key into the dicts this stage consumes, written to system/
     dict_text: str = ""
     log: str = ""
+    ranks: int = 0               # 0 = one core; >0 = under mpirun, -parallel
 
     def log_name(self) -> str:
         return self.log or f"log.{self.name}"
@@ -75,7 +109,8 @@ def stages(plan: Plan, *, solid_zone: str,
            layers: int = 0,
            layer_zones: tuple[str, ...] = (),
            layer_final_fraction: float | None = None,
-           layer_min_fraction: float | None = None) -> list[Stage]:
+           layer_min_fraction: float | None = None,
+           ranks: int = 0) -> list[Stage]:
     """The whole chain for one plan, in order, with every dictionary already rendered.
 
     `zoned` is a sequence of (surface file, zone name) pairs, one per material that is NOT the
@@ -230,8 +265,67 @@ def stages(plan: Plan, *, solid_zone: str,
         out.append(Stage(f"checkMesh.{region}",
                          ("checkMesh", "-constant", "-region", region),
                          log=f"log.checkMesh.{region}"))
-    return out
+    return _parallelise(out, ranks)
 
+
+
+#: The stage that puts the mesh back together on one core, and the name the runner watches for so
+#: it can drop the decomposed copy before the export stages need the disk.
+RECONSTRUCT_STAGE = "reconstructParMesh"
+
+
+def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
+    """WHAT IT DOES. Everything from blockMesh up to and including the snap runs under mpirun; the
+    mesh is then reconstructed and EVERYTHING AFTER THE SNAP IS UNCHANGED, on one core, exactly as
+    it was. That line is where it is for two measured reasons, not for caution:
+
+      - `runner` reads `constant/polyMesh/cellZones` immediately after the zones stage. Under
+        parallel that file lives in `processor*/constant/polyMesh/`, so the read would find
+        nothing - and `runner`'s own comment records what an empty `report["zones"]` already cost:
+        every delivery published a cell count of None, and the review's interior-export guard
+        priced the mesh at 0 cells and exported a second copy of every cell on a refused mesh.
+      - `splitMeshRegions -cellZonesOnly` is what creates the mapped interface patches, and the
+        measured rule for those is that a face and its partner must not be split across ranks.
+        Keeping the split serial makes that true by construction rather than by decomposition.
+
+    So the expensive part is parallel and the delicate part is not. Job e98d484a spent at least
+    4.2 h of its 5.0 h at or after the snap and about 45 min on the refinement.
+
+    WHAT IS NOT PARALLELISED AND WHY. `blockMesh` builds the background before there is anything to
+    decompose. `surfaceFeatureExtract` reads an STL and writes edges; it never opens the mesh.
+    `redistributePar` goes immediately BEFORE the snap because the refinement is local to the
+    plan's fine box, so whatever balance the first decomposition had is gone by the last halving -
+    measured at `unbalance:1.94` on a shrunken copy of this chain, which alone caps an 8-rank
+    speedup near 4.1x.
+
+    `ranks` below 2 returns the chain untouched, so the serial route stays byte-identical.
+    """
+    from meshpipeline.engines.bodyfit import dicts  # local, as `stages` imports it
+
+    if int(ranks) < 2:
+        return chain
+    snap_at = next((i for i, s in enumerate(chain) if s.name == "snappyHexMesh"), -1)
+    if snap_at < 1 or chain[0].name != "blockMesh":
+        # a chain shaped differently from the one this was written against is not one to guess at
+        return chain
+
+    out: list[Stage] = [chain[0]]
+    out.append(Stage("decomposePar", ("decomposePar", "-force"),
+                     "decomposeParDict", dicts.decompose_par(ranks),
+                     log="log.decomposePar"))
+    for st in chain[1:snap_at + 1]:
+        tool = st.argv[0] if st.argv else ""
+        if st.name == "snappyHexMesh":
+            out.append(Stage("redistributePar", ("redistributePar", "-overwrite"),
+                             log="log.redistributePar", ranks=ranks))
+            out.append(replace(st, ranks=ranks))
+        elif tool in ("topoSet", "refineMesh"):
+            out.append(replace(st, ranks=ranks))
+        else:
+            out.append(st)
+    out.append(Stage(RECONSTRUCT_STAGE, ("reconstructParMesh", "-constant"),
+                     log="log.reconstructParMesh"))
+    return out + list(chain[snap_at + 1:])
 
 # --------------------------------------------------------------------- reading the verdicts --
 _SNAPPED = re.compile(r"Snapped mesh\s*:\s*cells:(\d+)")

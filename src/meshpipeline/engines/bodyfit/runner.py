@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -120,6 +121,26 @@ def read_report(workspace) -> dict:
     except (OSError, ValueError):
         return {}
 
+
+
+def _argv_for(st) -> tuple[str, ...]:
+    """The command a stage actually runs: itself, or itself under mpirun.
+
+    `--oversubscribe` so a machine with fewer cores than `native.MESH_RANKS` runs the stage slowly
+    instead of refusing to start for want of slots, which keeps the rank count a property of the
+    plan and not of the VM - the same reason `OMP_NUM_THREADS` is pinned rather than read from the
+    host. `--allow-run-as-root` because the mesh image runs as root and OpenMPI otherwise aborts
+    before the tool is reached; it is a no-op for any other user.
+
+    `-parallel` goes LAST, after the tool's own flags, because OpenFOAM parses its arguments in
+    order and a flag after `-parallel` is still the tool's to read - but putting `-parallel` first
+    would have it read as the value of whatever preceded it.
+    """
+    ranks = int(getattr(st, "ranks", 0) or 0)
+    if ranks < 2:
+        return st.argv
+    return (("mpirun", "-np", str(ranks), "--oversubscribe", "--allow-run-as-root")
+            + tuple(st.argv) + ("-parallel",))
 
 def _run(case: Path, argv: tuple[str, ...], log: str, *, bashrc: str,
          timeout: int | None) -> tuple[int, str]:
@@ -305,7 +326,12 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     point, point_facts = outside_point(plan, fluid_tri)
     report["geometry"] = point_facts
 
+    _ranks, _ranks_why = N.mesh_ranks()
+    report["ranks"] = {"ranks": _ranks, "why": _ranks_why}
+    logger.info("bodyfit: the refinement and the snap run on %d rank(s) - %s",
+                _ranks, _ranks_why)
     chain = N.stages(plan, solid_zone=solid_zone, inside_solid=point, zoned=zoned,
+                     ranks=_ranks,
                      depth_planes=plan.depth_planes or None,
                      castellate=bool(staged.get("castellate") or False),
                      layers=layers, layer_zones=layer_zones)
@@ -321,7 +347,8 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(st.dict_text)
         _t0 = time.monotonic()
-        rc, text = _run(ws, st.argv, st.log_name(), bashrc=bashrc, timeout=timeout)
+        rc, text = _run(ws, _argv_for(st), st.log_name(), bashrc=bashrc,
+                        timeout=timeout)
         _secs = round(time.monotonic() - _t0, 1)
         logs[st.name] = text
         if st.name == ZONES_STAGE:
@@ -347,6 +374,28 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         # these 23 stages with no clock on any of them - so the only way to learn
         # where the five hours went was to watch a second run from the outside and
         # guess from RSS. One float a stage removes that.
+        if st.name == N.RECONSTRUCT_STAGE and rc == 0:
+            # THE DISK, NOT TIDINESS. The plan priced this workspace at 118 GiB and the VM it
+            # picked has 257 GB, so holding the decomposed copy alongside the reconstructed
+            # one through the export stages is most of the disk for no use. Dropped here,
+            # the peak lasts only as long as the reconstruct itself. Done in Python rather
+            # than as an `rm -rf processor*` stage so the path cannot be anything but this
+            # workspace, whatever the shell would have made of the glob.
+            # PROVE IT IS WHOLE BEFORE DROPPING THE ONLY OTHER COPY. reconstructParMesh that
+            # was interrupted exits 0 with some of the polyMesh missing, and the very next
+            # stage is splitMeshRegions, which would build the delivered regions out of a
+            # partial mesh. The decomposed copy is the only way back, so it is checked first
+            # and kept on failure.
+            _pm = ws / "constant" / "polyMesh"
+            _missing = [f for f in N.REQUIRED_POLYMESH if not (_pm / f).exists()]
+            if _missing:
+                return {"rc": -3, "timed_out": False,
+                        "log_tail": f"[BODYFIT] {st.name} exited 0 but constant/polyMesh is "
+                                    f"missing {_missing}, so the mesh is not whole. The "
+                                    f"decomposed copy has been kept."}
+            for pdir in sorted(ws.glob("processor*")):
+                if pdir.is_dir():
+                    shutil.rmtree(pdir, ignore_errors=True)
         report["stages"].append({"name": st.name, "argv": list(st.argv), "rc": rc,
                                  "log": st.log_name(), "seconds": _secs})
         report["seconds"][st.name] = _secs
