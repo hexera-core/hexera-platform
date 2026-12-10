@@ -249,3 +249,21 @@ def test_said_rings_reach_the_hole(said, d, want, by):
     _x, _q, _t, _f, info = SFW.lay_first_washers(X, Q, T, np.zeros(len(Q) + len(T), dtype=np.int64), said=said)
     row = info["per_hole"][0]
     assert row["by"] == by and (row["layers"] == want or row.get("why"))
+
+
+def test_the_models_reading_of_washers_comes_first():
+    import json
+
+    from meshpipeline.engines import mesh_requirements as MR
+
+    assert "holes" in MR.tool()["function"]["parameters"]["required"]
+    notes = "Two rings on the bolt holes please. Washers about 6 mm."
+    raw = {"holes": [{"what": "rings", "value": 2, "unit": "none", "where": "bolt",
+                      "quote": "Two rings on the bolt holes please."},
+                     {"what": "washer_width", "value": 6, "unit": "mm", "where": "all", "quote": "Washers about 6 mm."}]}
+    req, _d, _o = MR.check(json.dumps(raw), notes)
+    assert (req["kind"]["hole_rings"], req["kind"]["hole_rings_where"], req["kind"]["washer_mm"]) == (2, "bolt", 6.0)
+    # a number the user never wrote is not applied
+    raw["holes"][0]["value"] = 1
+    req, _d, _o = MR.check(json.dumps({"holes": raw["holes"][:1]}), "Two rings on the bolt holes please.")
+    assert req["kind"].get("hole_rings") in (None, 2)      # (dropped; the phrase fallback reads the line itself)

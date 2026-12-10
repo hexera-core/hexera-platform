@@ -268,6 +268,10 @@ words for it, copied exactly (one line or phrase, as short as holds the whole re
   "shell", "solid", "mid-surface" (what to mesh the part AS) is "elsewhere". A solver's element name at the head of
   a quality line ("QUAD4: skew angle > 30", "CTRIA3 min angle 20") only names the elements the limit is for (its
   shape): it asks for no element kind or order.
+- holes: the washers round holes on a shell (SHMESH-191). what: rings (the quad rings round each hole: "1 ring round
+  each hole" -> 1, "two rings on the bolt holes" -> 2, "washers with 2 layers" -> 2; value the count) or washer_width
+  (how wide the washer round a hole is: "6 mm washers" -> 6, unit as written). where: "all" (every hole) or "bolt"
+  (bolt, fastener, screw or rivet holes only).
 - limits: element QUALITY limits. measure: aspect_ratio; warpage (warp angle, degrees); jacobian (0 to 1); skew
   (degrees); taper; min_angle and max_angle (corner angles, degrees); non_orthogonality (degrees, CFD cells:
   "non-ortho under 65", "maxNonOrtho 70"); skewness (CFD cells: "max skewness 4"); determinant (CFD cell
@@ -330,7 +334,7 @@ def tool() -> dict:
         "description": "The mesh requirements written in the user's notes, each with the quote it was read from.",
         "parameters": {
             "type": "object", "additionalProperties": False,
-            "required": ["stated_unit", "sizes", "counts", "layers", "local", "physics", "element_kind", "limits",
+            "required": ["stated_unit", "sizes", "counts", "layers", "local", "physics", "element_kind", "holes", "limits",
                          "other", "controls", "strictness", "applies_to"],
             "properties": {
                 "stated_unit": {"type": "string", "enum": [*UNITS_MM, "none"]},
@@ -361,6 +365,13 @@ def tool() -> dict:
                     "type": "object", "additionalProperties": False, "required": ["what", "value", "quote"],
                     "properties": {"what": {"type": "string", "enum": list(KINDS)}, "value": {"type": "number"},
                                    "quote": q}}},
+                "holes": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["what", "value", "unit", "where", "quote"],
+                    "properties": {"what": {"type": "string", "enum": ["rings", "washer_width"]},
+                                   "value": {"type": "number"},
+                                   "unit": {"type": "string", "enum": [*UNITS_MM, "none"]},
+                                   "where": {"type": "string", "enum": ["all", "bolt"]}, "quote": q}}},
                 "limits": {"type": "array", "items": {
                     "type": "object", "additionalProperties": False,
                     "required": ["measure", "shape", "direction", "target", "allowed_percent", "outer", "has_outer",
@@ -938,6 +949,11 @@ _WASHER_WIDTH = [
     re.compile(r"(\d+(?:[.,]\d+)?)\s*(mm|cm|in)\s+(?:wide\s+)?washers?", re.I),
 ]
 _RING_WORDS = {"one": 1, "single": 1, "1": 1, "two": 2, "double": 2, "2": 2}
+
+
+def _RING_WORDS_N(quote: str) -> list[int]:  # noqa: N802 - a table's reader
+    """The ring counts a quote spells in words ("two rings"), as numbers."""
+    return [_RING_WORDS[w] for w in re.findall(r"[a-z]+", quote.lower()) if w in _RING_WORDS]
 
 
 def hole_words(notes: str) -> dict:
@@ -1759,7 +1775,28 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
             out["kind"]["shell"] = want
             covered.append(rescued)
             row("quads_only" if want == "quads" else "triangles_only", rescued, kind_words(want, rescued))
-    hw = hole_words(notes)
+    hw: dict = {}
+    for e in order(_rows_of(raw, "holes")):
+        # SHMESH-191: the model's reading of the washers round holes - each number in the user's own quote
+        got = quoted(e)
+        if got is None:
+            continue
+        quote_h, nums = got
+        v = _f(e.get("value"))
+        if v is None or not _in_quote(v, nums + [float(n) for n in _RING_WORDS_N(quote_h)]):
+            dropped.append(f'"{_short(quote_h)}": its number is not in your words, not applied')
+            continue
+        if e.get("what") == "rings" and int(v) in (1, 2) and float(v) == int(v):
+            hw["rings"], hw["where"] = int(v), ("bolt" if e.get("where") == "bolt" else "all")
+            hw.setdefault("quotes", {})["rings"] = quote_h
+        elif e.get("what") == "washer_width" and v > 0:
+            mm_ = v * UNITS_MM.get(str(e.get("unit") or "mm"), 1.0)
+            if SIZE_RANGE_MM[0] <= mm_ <= SIZE_RANGE_MM[1]:
+                hw["washer_mm"] = mm_
+                hw.setdefault("quotes", {})["washer_mm"] = quote_h
+    if not hw:
+        # (the fixed phrases: the fallback when the model read none - it is off, down, or put the line elsewhere)
+        hw = hole_words(notes)
     if hw:
         # SHMESH-191: the washers round holes - a ring count and a width, from the user's own line (fixed phrases)
         if "rings" in hw:
