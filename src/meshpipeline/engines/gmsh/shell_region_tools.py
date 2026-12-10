@@ -693,7 +693,7 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
                 sides = [s[::-1] for s in sides[::-1]]
                 k1 = [s[0] for s in sides].index(given[0])
                 sides = sides[k1:] + sides[:k1]
-        got = _rows_resplit(mesh, cad, reg, sides, which)
+        got = _rows_resplit(mesh, cad, reg, sides, which, args.get("relay_rows", 1))
         if isinstance(got, ToolResult):
             return got
         pre = f"no side resplit ({got}); "
@@ -1308,17 +1308,19 @@ def _flat_past(pts_of, quads, trias) -> int:
     return n
 
 
-def _lay_best(sides, at, pts: list, split: bool = True) -> tuple | str:
+def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1) -> tuple | str:
     """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
     else the one with the fewest past them. Its new points are appended to pts; returns its result or why none.
-    When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split)."""
+    When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split). t_first: layouts that
+    spread the change over at least this many rows are tried first (a count change spread over 2-3 rows)."""
     m = [len(x) - 1 for x in sides]
     if split and m[0] != m[2] and m[1] != m[3]:
         return _lay_split(sides, at, pts)
     n0 = len(pts)
     best = None
     why = ""
-    for t_min, lim, mid, sp in ROW_LAYOUTS:
+    order = sorted(ROW_LAYOUTS, key=lambda L: L[0] < t_first) if t_first > 1 else ROW_LAYOUTS
+    for t_min, lim, mid, sp in order:
         del pts[n0:]
         got = _lay_rows(sides, at, pts, t_min, lim, mid, sp)
         if isinstance(got, str):
@@ -1470,14 +1472,58 @@ def _beyond(conn, ee, ne, reg: frozenset[int], side: list[int]):
     return None
 
 
-def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which) -> ToolResult | str:
-    """may_resplit_side: one side's node count changed so the rows come out plain (or one triangle fewer); the single
-    element row beyond that side is laid again as one template row so the mesh stays conforming. Returns the result,
-    or why no side was resplit."""
+#: may_resplit_side: the most element rows beyond the resplit side that may be relaid (relay_rows)
+RELAY_ROWS_MAX = 3
+
+
+def _beyond_rows(conn, ee, ne, reg: frozenset[int], side: list[int], rows: int):
+    """_beyond taken `rows` rows deep (fewer where the mesh edge or an unclean row comes first): (elements, its four
+    sides [near = side, end, far, end] in loop order, rows taken); ([], None, 0) at the mesh's free edge; None when
+    not even one clean row lies there."""
+    nb = _beyond(conn, ee, ne, reg, side)
+    if nb is None or not nb[0]:
+        return None if nb is None else ([], None, 0)
+    lay, nsides = nb
+    got = set(lay)
+    far = nsides[2]
+    taken = 1
+    for _ in range(1, max(1, int(rows))):
+        nx = _beyond(conn, ee, ne, frozenset(reg | got), far)
+        if nx is None or not nx[0]:
+            break
+        blk = got | set(nx[0])
+        lp = _cycle(conn, blk)
+        if lp is None:
+            break
+        f2 = nx[1][2]
+        sd = None
+        for c3, c4 in ((f2[0], f2[-1]), (f2[-1], f2[0])):
+            sd = _sides_of(lp, [side[0], side[-1], c3, c4])
+            if sd is not None and sd[0] in (list(side), list(side)[::-1]) and len(sd[2]) == len(f2):
+                break
+            sd = None
+        if sd is None:
+            break
+        if sd[0] != list(side):
+            sd = [x[::-1] for x in sd[::-1]]
+            k0 = [x[0] for x in sd].index(side[0])
+            sd = sd[k0:] + sd[:k0]
+        got, nsides, far, taken = blk, sd, nx[1][2], taken + 1
+    return sorted(got), nsides, taken
+
+
+def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which, relay: int = 1
+                  ) -> ToolResult | str:
+    """may_resplit_side: one side's node count changed so the rows come out plain (or one triangle fewer); the
+    element rows beyond that side (`relay` of them, 1-3) are laid again so the mesh stays conforming - the count
+    change taken there by template rows, spread over those rows. The area and the rows beyond are each laid flat on
+    their own (a fold across a bend between them is avoided); the resplit side's new nodes are placed in 3D along the
+    old side, on the surface. Returns the result, or why no side was resplit."""
     conn = _conn(mesh)
     X = mesh.xyz
     ee, ne = _edge_elems(conn), _node_elems(conn)
     m = [len(s) - 1 for s in sides]
+    relay = max(1, min(RELAY_ROWS_MAX, int(relay or 1)))
     if isinstance(which, str) or which is True:
         cand = [0, 1, 2, 3]
         if isinstance(which, str) and which == "long":
@@ -1493,12 +1539,12 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which)
             return "may_resplit_side must be a side 0-3, a point, \"any\" or \"long\""
         cand = [int(np.argmin([np.linalg.norm(X[s] - p, axis=1).min() for s in sides]))]
     base = _row_cost(m)
-    best = None
+    opts = []
     for k in cand:
-        nb = _beyond(conn, ee, ne, reg, sides[k])
+        nb = _beyond_rows(conn, ee, ne, reg, sides[k], relay)
         if nb is None:
             continue
-        lay, nsides = nb
+        lay, nsides, taken = nb
         m_far = len(nsides[2]) - 1 if nsides else None
         hi = 3 * max(m[(k + 2) % 4], m[k], m_far or 0) + 2
         for n in range(1, hi + 1):
@@ -1509,62 +1555,89 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which)
             c = _row_cost(m2)
             if nsides:
                 f_, g_ = max(n, m_far), min(n, m_far)
-                if _row_counts(f_, g_, 1) is None:
+                if _row_counts(f_, g_, taken) is None:
                     continue
-                c += 100.0 * ((n + m_far) % 2) + 3.0 * abs(n - m_far)
-            if c < base and (best is None or c < best[0]):
-                best = (c, k, n, lay, nsides)
-    if best is None:
+                c += 100.0 * ((n + m_far) % 2) + 3.0 * abs(n - m_far) / taken
+            if c < base:
+                opts.append((c, k, n, lay, nsides, taken))
+    if not opts:
         return "no side change makes the rows plainer"
-    _c, k, n, lay, nsides = best
-    big = frozenset(reg | set(lay))
-    uv, tris = _flatten(mesh, big)
+    opts.sort(key=lambda o: o[0])
+    why = ""
+    for _c, k, n, lay, nsides, taken in opts[:4]:
+        got = _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken)
+        if isinstance(got, ToolResult):
+            return got
+        why = why or got
+    return why
+
+
+def _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken) -> ToolResult | str:
+    """One resplit tried: side k to n elements, the rows beyond (lay, nsides) relaid."""
+    X = mesh.xyz
     S = sides[k]
-    Su = np.asarray([uv[v] for v in S])
+    uv, tris = _flatten(mesh, reg)
     o = sides[(k + 2) % 4]
     if n == len(o) - 1:
         fr = 1.0 - _arc(np.asarray([uv[v] for v in o]))[::-1]   # (the opposite side's spacing: columns run straight)
     else:
         fr = np.linspace(0.0, 1.0, n + 1)
-    pts: list = [_along(Su, _arc(Su), float(s)) for s in fr[1:-1]]
-    new_side = [S[0]] + [("ring", i) for i in range(len(pts))] + [S[-1]]
-    n_side = len(pts)
-
-    def at(key):
-        return pts[key[1]] if isinstance(key, tuple) else uv[key]
-
-    rs = list(sides)
-    rs[k] = new_side
-    got = _lay_best(rs, at, pts)
-    if isinstance(got, str):
-        return got
-    quads, trias, info = got
-    extra = ""
+    S3 = X[S]
+    Sp = np.asarray([_along(S3, _arc(S3), float(s)) for s in fr[1:-1]]).reshape(-1, 3)
+    if cad is not None and len(Sp):
+        Sp = cad.project(Sp)
+    new_side = [S[0]] + [("S", i) for i in range(len(Sp))] + [S[-1]]
+    maps = [(uv, tris, _unlift(mesh, uv, tris, Sp) if len(Sp) else np.zeros((0, 2)))]
     if nsides:
-        got2 = _lay_best([new_side] + nsides[1:], at, pts)
-        if isinstance(got2, str):
-            return "the row beyond: " + got2
-        quads, trias = quads + got2[0], trias + got2[1]
-        extra = (f"; the row beyond it ({len(lay)} elements) relaid, {len(nsides[2]) - 1} -> {n} elements"
-                 + (" with a template" if got2[2]["transition_rows"] else ""))
-    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2))
-    if cad is not None and len(P):
-        P = cad.project(P)
-    n0 = len(mesh.xyz)
+        uv2, tris2 = _flatten(mesh, frozenset(lay))
+        maps.append((uv2, tris2, _unlift(mesh, uv2, tris2, Sp) if len(Sp) else np.zeros((0, 2))))
+    blocks = [[new_side if j == k else sides[j] for j in range(4)]]
+    if nsides:
+        blocks.append([new_side] + nsides[1:])
+    quads, trias, P_all, infos = [], [], [], []
+    n0, nS = len(X), len(Sp)
+    off = nS
+    for bi, (sd, (uvb, trb, Suv)) in enumerate(zip(blocks, maps, strict=True)):
+        pts: list = []
 
-    def idx(key):
-        return n0 + key[1] if isinstance(key, tuple) else int(key)
+        def at(key, uvb=uvb, Suv=Suv, pts=pts):
+            if isinstance(key, tuple):
+                return Suv[key[1]] if key[0] == "S" else pts[key[1]]
+            return uvb[key]
 
-    fin, why = _finish(mesh, cad, big, P, [[idx(x) for x in q] for q in quads], [[idx(x) for x in t] for t in trias],
-                       n_fixed=n_side)
+        got = _lay_best(sd, at, pts, t_first=taken if bi else 1)
+        if isinstance(got, str):
+            return ("the rows beyond: " if bi else "") + got
+        P = _lift(mesh, uvb, trb, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
+        if cad is not None and len(P):
+            P = cad.project(P)
+
+        def idx(key, base=off):
+            if isinstance(key, tuple):
+                return n0 + key[1] if key[0] == "S" else n0 + base + key[1]
+            return int(key)
+        quads += [[idx(x) for x in q] for q in got[0]]
+        trias += [[idx(x) for x in t] for t in got[1]]
+        P_all.append(P)
+        off += len(P)
+        infos.append(got[2])
+    P = np.vstack([Sp.reshape(-1, 3)] + P_all)
+    big = frozenset(reg | set(lay))
+    fin, why = _finish(mesh, cad, big, P, quads, trias, n_fixed=nS)
     if fin is None:
         return why
     out, new_ids, remap, P = fin
     frozen = {v for j, s in enumerate(sides) if j != k for v in s} | {v for s in (nsides or [])[1:] for v in s}
+    extra = ""
+    if nsides:
+        rows = "the row beyond it" if taken == 1 else f"the {taken} rows beyond it"
+        tr = infos[1]["transition_rows"]
+        extra = (f"; {rows} ({len(lay)} elements) relaid, {len(nsides[2]) - 1} -> {n} elements"
+                 + ((" with a template" if taken == 1 else f" with templates spread over {tr} row(s)") if tr else ""))
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
-                      note=f"{len(reg)} elements replaced by {_rows_note(info)}; side {k} resplit {m[k]} -> {n} "
-                           f"elements" + (extra or " (it is the mesh's free edge)"))
+                      note=f"{len(reg)} elements replaced by {_rows_note(infos[0])}; side {k} resplit {len(sides[k]) - 1} -> "
+                           f"{n} elements" + (extra or " (it is the mesh's free edge)"))
 
 
 # ------------------------------------------------------------------------------------------------ strips
@@ -1691,7 +1764,7 @@ def _strip_rows(mesh, cad, args) -> ToolResult:
     if which is not None and which is not False:
         if which == "long" and m[0] == m[2] and m[1] != m[3]:
             which = "any"
-        got = _rows_resplit(mesh, cad, strip, sides, which)
+        got = _rows_resplit(mesh, cad, strip, sides, which, args.get("relay_rows", 1))
         if isinstance(got, ToolResult):
             got.note = pre + f"strip of {len(strip)} elements: " + got.note
             got.regions = [Region(strip)]
@@ -2050,29 +2123,30 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         if bad:
             why = bad
             continue
+        P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
+        if len(P):
+            P = cad.project(P)
+        P = np.vstack([Jp.reshape(-1, 3), P])
+        n0, nJ = len(X), len(Jp)
+
+        def idx(key, n0=n0, nJ=nJ):
+            if isinstance(key, tuple):
+                return n0 + key[1] if key[0] == "J" else n0 + nJ + key[1]
+            return int(key)
+
+        fin, why_f = _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in quads],
+                             [[idx(k) for k in t] for t in trias], n_fixed=nJ)
+        if fin is None:
+            why = f"{n} elements along the line: {why_f}"
+            continue
         score = (past, len(trias))
         if best is None or score < best[0]:
-            best = (score, n, Jp, list(pts), quads, trias, notes)
+            best = (score, n, fin, notes)
         if score == (0, 0) or (past == 0 and n == cand[0]):
             break
     if best is None:
         return ToolResult(False, mesh, note=f"junction rows: {why}; nothing changed")
-    _s, n, Jp, pts, quads, trias, notes = best
-    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
-    if len(P):
-        P = cad.project(P)
-    P = np.vstack([Jp.reshape(-1, 3), P])
-    n0, nJ = len(X), len(Jp)
-
-    def idx(key):
-        if isinstance(key, tuple):
-            return n0 + key[1] if key[0] == "J" else n0 + nJ + key[1]
-        return int(key)
-
-    fin, why = _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in quads], [[idx(k) for k in t] for t in trias],
-                       n_fixed=nJ)
-    if fin is None:
-        return ToolResult(False, mesh, note=f"junction rows: {why}; nothing changed")
+    _s, n, fin, notes = best
     out, new_ids, remap, P = fin
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
                       on_cad_gap_mm=_gap(cad, P),
@@ -2852,6 +2926,9 @@ REGION_TOOLS: dict[str, dict] = {
                                                "corners[k] -> corners[k+1]; a point: the side nearest it; \"any\": "
                                                "its choice; \"long\": one of the two long sides) and relay the one "
                                                "row beyond it, so the rows come out plain"},
+                 "relay_rows": {"type": "int", "default": 1, "range": "1-3",
+                                "about": "with may_resplit_side: how many element rows beyond the resplit side may be "
+                                         "relaid, so the count change is spread over them (2-3: a gentler change)"},
                  "cross_features": {"type": "bool", "default": False,
                                     "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _remesh_rows},
@@ -2868,7 +2945,10 @@ REGION_TOOLS: dict[str, dict] = {
                  "rows": {"type": "int | None", "default": None, "range": "1-20",
                           "about": "rows across (a closed band only; an open strip's frozen ends set it)"},
                  "may_resplit_side": {"type": "\"long\" | \"any\" | int | [x, y, z] | None", "default": "long",
-                                      "about": "which side may change its node count (None: none)"}},
+                                      "about": "which side may change its node count (None: none)"},
+                 "relay_rows": {"type": "int", "default": 1, "range": "1-3",
+                                "about": "with may_resplit_side: how many element rows beyond the resplit side may be "
+                                         "relaid, so the count change is spread over them (2-3: a gentler change)"}},
         "own_face": True,
         "run": _strip_rows},
     "junction_rows": {

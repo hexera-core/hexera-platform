@@ -321,6 +321,11 @@ def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
     assert res.ok and res.frozen_ok, res.note
     assert "resplit 12 -> 4" in res.note and "row beyond" in res.note, res.note
     assert res.after["trias"] == 0 and len(res.mesh.quads) == 12 + 4 * 2 + 4 * 4   # (row below kept, 3:1 row, rows)
+    # (relay_rows=2: the change spread over the two rows below - fewer cells past the taper limit than in one row)
+    two = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0],
+                                                    "relay_rows": 2, "allow_more_past": True})
+    assert two.ok and two.frozen_ok and "the 2 rows beyond it" in two.note, two.note
+    assert two.after["trias"] == 0 and two.limits_after["past"] < res.limits_after["past"], two.note
     odd, ids = _block(5, 4, 2)                       # (an odd edge count and a free bottom edge: 5 -> 4, plain rows)
     r2 = RT.apply_tool(odd, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
     assert r2.ok and r2.frozen_ok and r2.after == {"quads": 8, "trias": 0}, r2.note
