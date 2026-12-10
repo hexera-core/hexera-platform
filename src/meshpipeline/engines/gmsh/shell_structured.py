@@ -2473,7 +2473,7 @@ ONE_RING_THIN = 0.6
 #: ONE_ROW_CORNER box segments) takes that row as its ring - the hand-made washer in a box of two or three cells.
 #: OFF until the cuts from the box corners split the hole itself (no ring circle): on a plate of 6.5 mm holes the
 #: hole stayed one curve, the quarters came out wrong and the grid was refused (edges of 7.8 mm)
-ONE_ROW_HOLES = False
+ONE_ROW_HOLES = True
 ONE_ROW_CORNER = 1.5
 ONE_RING_ROW_COST = 1.0
 #: ... the ring's spacing at the rim aimed inside this share of the face size (cells about the size round them; a
@@ -4679,7 +4679,12 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                     if w.corners:
                         continue            # (a square ring is drawn in its box after the grid)
                     if p is not None and p[2] <= 1.0 + 1e-9:
-                        continue            # (SHMESH-190: the ring is the one row from the hole to its box)
+                        # (SHMESH-190: the ring is the one row from the hole to its box - each box corner joined to
+                        # the hole at the frame's diagonal, the line run on into the hole so the hole is cut in four)
+                        for cp, dg in zip(cs, _diagonals(u, v), strict=True):
+                            out.append((1, occ.addLine(occ.addPoint(*cp),
+                                                       occ.addPoint(*[float(x) for x in w.centre + 0.5 * w.r * dg]))))
+                        continue
                     R = p[2] * w.r if p is not None else w.R
                     xa = starts[id(w)] if p is not None else w.xaxis
                     out.append((1, occ.addCircle(*[float(x) for x in w.centre], float(R),
@@ -4818,7 +4823,18 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                     on_ring = [c for c in (trial[i_] for i_ in near_r.tolist())
                                if np.all(np.abs(np.linalg.norm(smp[c] - w.centre, axis=1) - R) <= 1e-4 * R)]
                     if p is not None and p[2] <= 1.0 + 1e-9:
-                        pass                # (SHMESH-190: no ring circle - the cuts end on the hole itself)
+                        # (SHMESH-190: no ring circle - the cuts from the box corners end on the hole itself, which
+                        # must come out in its quarters)
+                        on_hole = [c for c in trial if np.all(np.abs(np.linalg.norm(smp[c] - w.centre, axis=1) - w.r)
+                                                              <= CIRCLE_TOL * w.r)]
+                        # (five where the hole's own seam sits inside a quarter: the hole is drawn again from a
+                        # corner cut once the rings are built, SHMESH-48l2)
+                        if len(on_hole) not in (4, 5):
+                            small = True
+                            if not any(x.startswith("a hole") for x in causes):
+                                c_ = w.centre * mm
+                                causes.append(f"a hole came out in {len(on_hole)} pieces, not its quarters, round the "
+                                              f"{2 * w.r * mm:.3g} mm hole at ({c_[0]:.0f}, {c_[1]:.0f}, {c_[2]:.0f}) mm")
                     elif len(on_ring) != (4 if p is not None else 1):
                         small = True
                         if not any(x.startswith("a ring") for x in causes):
@@ -4966,8 +4982,9 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                     b_in = min(cu_ - bx_[0], bx_[1] - cu_, cv_ - bx_[2], bx_[3] - cv_)
                     b_out = max(math.hypot(x_ - cu_, y_ - cv_) for x_ in bx_[:2] for y_ in bx_[2:])
                     s_box = 0.5 * ((bx_[1] - bx_[0]) + (bx_[3] - bx_[2])) / max(p[0] // 4, 1)
-                    k_rb = _one_ring_rows(R, b_in, b_out, s_box, e_lo=EDGE_MARGIN * float(low_mm or 0.0) / mm,
-                                          e_hi=0.98 * float(high_mm) / mm if high_mm is not None else math.inf)[0]
+                    k_rb = 1 if p[2] <= 1.0 + 1e-9 else _one_ring_rows(
+                        R, b_in, b_out, s_box, e_lo=EDGE_MARGIN * float(low_mm or 0.0) / mm,
+                        e_hi=0.98 * float(high_mm) / mm if high_mm is not None else math.inf)[0]
                     w.info["one_ring_box"] = {"count": int(p[0]), "box_side": int(p[0] // 4), "rows_to_box": k_rb,
                                               "box_mm": [round((bx_[1] - bx_[0]) * mm, 2),
                                                          round((bx_[3] - bx_[2]) * mm, 2)]}

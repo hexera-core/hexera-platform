@@ -201,6 +201,8 @@ BLOCKS_IN_WHOLE = True
 #: SHMESH-190: a node where three or more of the grid's cut lines meet is never relaxed or mended away (one regular
 #: node shared by the box and the strips); the other nodes along the cut lines move in the face as before
 CROSSINGS_PINNED = True
+#: ... and a node along a straight cut line moves only along it (relaxed off it, a washer box's side bowed out)
+CUT_LINES_SLIDE = True
 STRETCH_MAX = 5.0
 #: SHMESH-101: under the user's aspect target, a mapped strip one element across is stretched along it to
 #: STRIP_AIM_SHARE of that target (not ASPECT_SHARE = 0.9 of it): its quads measured past the target on skewed and
@@ -8390,7 +8392,24 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             # rows too far) is meshed free on the next pass
             bad: set[int] = set()
             free_of: dict[int, set[int]] = {}   # (SHMESH-51f: a grid freed beside a free face: that face's sewn face)
+            # (SHMESH-190: a grid along a one-row washer's hole that is still to be drawn again from its corner cuts
+            # (SHMESH-49c) carries the CAD's seam as one more node on that quarter - the pass is made again with the
+            # hole drawn from a cut; that grid is not freed for it)
+            drawn_c = [np.asarray(c, dtype=float) for c, _e in hole_before]
+            reseat_ = [w for w in gridded if ST.RESEAT and redraw_now is not None and w.R <= w.r * (1 + 1e-6)
+                       and not any(float(np.linalg.norm(c - w.centre)) <= 0.25 * w.r for c in drawn_c)]
+
+            def on_reseat(t_: int) -> bool:
+                for _d, c_ in gmsh.model.getBoundary([(2, t_)], oriented=False):
+                    lo_, hi_ = gmsh.model.getParametrizationBounds(1, abs(int(c_)))
+                    m_ = np.asarray(gmsh.model.getValue(1, abs(int(c_)), [0.5 * (lo_[0] + hi_[0])]), dtype=float)
+                    if any(abs(float(np.linalg.norm(m_ - w.centre)) - w.r) <= ST.CIRCLE_TOL * w.r for w in reseat_):
+                        return True
+                return False
+
             for t in sorted(grids):
+                if reseat_ and on_reseat(t):
+                    continue
                 types, _tags, conns = gmsh.model.mesh.getElements(2, t)
                 for et, conn in zip(types, conns, strict=True):
                     if et != 3:
@@ -8698,6 +8717,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     node_edge[v] = -1
                     on_line[v] = False
                     vertex_edges.pop(int(v), None)
+                ends_ = [abs(int(p_)) for _d, p_ in gmsh.model.getBoundary([(1, cv)], oriented=False)]
+                if CUT_LINES_SLIDE and len(ends_) == 2 and gmsh.model.getType(1, cv) == "Line":
+                    # SHMESH-190: a straight cut's inner nodes slide along it (its row stays straight)
+                    inner_, _c, _p = gmsh.model.mesh.getNodes(1, cv, includeBoundary=False)
+                    at_ = [v for v in index[np.asarray(inner_, dtype=np.int64)].tolist() if v not in on_cad]
+                    on_line[at_] = True
+                    line_a[at_] = np.asarray(gmsh.model.getValue(0, ends_[0], []), dtype=float) * mm
+                    line_b[at_] = np.asarray(gmsh.model.getValue(0, ends_[1], []), dtype=float) * mm
             if CROSSINGS_PINNED:
                 # SHMESH-190: where three or more cut lines meet (a washer box's corner, a strip line crossing another)
                 # the node stays: relaxed, it bent both lines through it (a box corner made at 45 degrees read a

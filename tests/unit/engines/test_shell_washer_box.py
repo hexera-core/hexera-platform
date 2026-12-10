@@ -31,9 +31,9 @@ def test_one_ring_box_is_one_ring_of_4k_with_box_sides_of_k(d):
     assert (math.sqrt(2) * b - R) / rows_out <= 0.98 * HI + 1e-9              # corner row
 
 
-def test_a_small_hole_takes_one_row_from_hole_to_box_with_the_smallest_k(monkeypatch):
+def test_a_small_hole_takes_one_row_from_hole_to_box_with_the_smallest_k():
     # a 6.5 mm hole at 3 mm: rim 12 (1.7 mm), box of 3 segments, one row 2 mm deep mid-side and under 4.5 at the corner
-    monkeypatch.setattr(ST, "ONE_ROW_HOLES", True)
+    assert ST.ONE_ROW_HOLES
     n, rows, ratio, b = ST._one_ring_box(3.25, H, LO, HI)
     assert (n, rows, ratio) == (12, 1, 1.0)
     seg = 2 * b / 3
@@ -119,3 +119,26 @@ def test_box_corners_stay_on_the_straight_lines_to_the_edges(tmp_path):
     for v in corners.tolist():
         assert np.min(np.abs(cols - xyz[v, 0])) <= 0.02, xyz[v]
         assert np.min(np.abs(rows - xyz[v, 1])) <= 0.02, xyz[v]
+
+
+def test_a_small_hole_is_one_row_of_quads_out_to_a_straight_box(tmp_path):
+    # a 6.5 mm hole at 3 mm: the corner cuts split the hole in four, every quad on the rim reaches the box in one row,
+    # and the box's sides stay straight (a user whose Jacobian line is 0.55: the box's corner quads read 0.586)
+    from tests.unit.engines.test_shell_structured import _plate_with_holes
+
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    brep, rec = _plate_with_holes(tmp_path, [(30.0, 25.0, 6.5)], size=(60.0, 50.0, 2.0))
+    req = _requirements(H)
+    req["limits"] = [{"measure": "jacobian", "shape": "any", "op": ">=", "target": 0.55, "share": 0.01}]
+    mesh, _applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=req)
+    xyz, Q = np.asarray(mesh.xyz), np.asarray(mesh.quads)
+    assert len(mesh.trias) == 0
+    d = xyz[:, :2] - np.array([30.0, 25.0])
+    rim = np.flatnonzero(np.abs(np.linalg.norm(d, axis=1) - 3.25) < 0.05)
+    assert len(rim) == 12
+    on_rim = Q[np.isin(Q, rim).any(axis=1)]
+    assert len(on_rim) == 12
+    outer = np.setdiff1d(np.unique(on_rim), rim)
+    cheb = np.abs(d[outer]).max(axis=1)
+    assert len(outer) == 12 and float(cheb.max() - cheb.min()) <= 0.02       # all on one square: the box
