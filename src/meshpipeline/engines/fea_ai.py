@@ -583,6 +583,10 @@ def without_refines(ai: Mapping) -> dict:
     return {**ai, "decision": d, "refines_dropped": dropped}
 
 
+#: AI-fea-10 (docs/RULES.md): a change on a delivered mesh keeps the AI's choices that mesh was built with (`carried`)
+CARRIED_RULE = "AI-fea-10"
+
+
 def carried(ai: Mapping, previous: Mapping | None, *, zone_ids: set[str] | None = None,
             feature_ids: set[str] | None = None) -> dict:
     """AI-fea-10: a CHANGE on a delivered mesh keeps the AI's choices that mesh was built with. The change run's brief
