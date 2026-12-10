@@ -928,8 +928,15 @@ async def _settle_stated_flow(inbound: InboundMessage, db, *, messages: list, re
     from meshpipeline.application import purpose_map as pm
 
     said = [{"role": "user", "content": inbound.content}]
+    # RENDER FIRST (10 Dec): the question is a plain sentence, so its answer may be as short as "through it" or
+    # "around" - read beside the question, and handed on as the full words it stands for
+    asked = next((str(m.get("content") or "") for m in reversed(messages[:-1])
+                  if isinstance(m, dict) and m.get("role") == "assistant"), "")
+    short = fk.answer_reading(inbound.content) if any(q in asked for q in flow.FLOW_KIND_ASKED) else None
     if fk.words_reading(inbound.content).tier != "said":
-        return None
+        if short is None or short.tier != "said":
+            return None
+        said = [{"role": "user", "content": flow.FLOW_KIND_CHOICES[0 if short.kind == fk.INTERNAL else 1][1]}]
     reading = pm.reading_for(messages)
     if flow.latest_declaration(messages) or reading.route not in (pm.ROUTE_FLOW, pm.ROUTE_ELECTRONICS):
         return None

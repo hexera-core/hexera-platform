@@ -1,4 +1,4 @@
-# Responsibility: Verify the flow-kind question asked beside the open stage (the part still undecided once named) shows its two buttons, and that a press sets the stage's "The fluid flows" and "The file is" before Proceed - and Proceed sends what was answered.
+# Responsibility: Verify the flow-kind question asked beside the open stage (the part still undecided once named) is one plain sentence in an open chat (render first, 10 Dec), that the screen waits for the answer, and that a typed answer sets the stage's "The fluid flows" and "The file is" - and the screen then goes on with what was answered.
 # Boundaries: the page the user is served, with its own composer and stage; only the network is stood in for (the check, the skin, the chat reply as the server gives it).
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from conftest import assert_clean
 pytestmark = pytest.mark.ui
 
 SESSION = "flow-kind-ask"
+QUESTION = "Is the flow through it or around it?"
 
 
 def _skin() -> dict:
@@ -39,7 +40,7 @@ def _check() -> dict:
                          "unit": "mm", "unit_basis": "file_declared", "scale_to_m": 0.001}}
 
 
-def test_a_press_on_the_flow_kind_question_sets_the_stage_before_proceed(live):
+def test_the_flow_kind_question_is_a_sentence_and_a_typed_answer_sets_the_screen(live):
     from meshpipeline.application.geometry_hold import HOLD_REPLY
     chat_reply = {"session_id": SESSION, "reply": HOLD_REPLY, "choices": [], "done": False,
                   "stage_flow": {"flow": "internal", "input_kind": "fluid-domain"}}
@@ -60,34 +61,24 @@ def test_a_press_on_the_flow_kind_question_sets_the_stage_before_proceed(live):
       const { set } = await import('/static/js/core/state.js');
       set.sessionId('__S__');
       const C = await import('/static/js/shell/composer.js');
+      C.enableInput();                   // as after an upload
       C.watchGeometryCheck('__S__');
     })()""".replace("__SKIN__", json.dumps(_skin())).replace("__CHECK__", json.dumps(_check()))
        .replace("__REPLY__", json.dumps(chat_reply)).replace("__S__", SESSION), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}']", timeout=90, what="the geometry stage to open")
-    live.wait_for("[...document.querySelectorAll('.qc-btn')].some(b => b.textContent === 'Through the inside')",
-                  timeout=30, what="the flow-kind question's buttons")
-    before = live.evaluate(f"""(() => {{
-      const root = document.getElementById('gstage-{SESSION}');
-      return {{flow: root.querySelector('.gc-flow').value, kind: root.querySelector('.gc-kind').value,
-               buttons: [...document.querySelectorAll('.qc-btn')].map(b => b.textContent)}};
-    }})()""")
-    assert before == {"flow": "external", "kind": "solid-body",
-                      "buttons": ["Through the inside", "Around the outside"]}, before
+    # RENDER FIRST (Areen, 10 Dec): "CFD" alone - the question is one plain sentence in the chat, no buttons, the chat
+    # open; the screen waits for the answer and does not go on with a guess
+    live.wait_for(f"document.getElementById('cc').innerText.includes({json.dumps(QUESTION)})", timeout=30,
+                  what="the flow-kind question in the chat")
+    live.settle(3)
+    before = live.evaluate("""(() => ({buttons: document.querySelectorAll('.qc-btn').length,
+      input: document.getElementById('chat-input').disabled, confirmed: window.__confirmed}))()""")
+    assert before == {"buttons": 0, "input": False, "confirmed": None}, before
 
-    live.evaluate("""(() => { [...document.querySelectorAll('.qc-btn')].find(b => b.textContent === 'Through the inside').click(); })()""")
-    live.wait_for(f"document.getElementById('gstage-{SESSION}').querySelector('.gc-flow').value === 'internal'",
-                  timeout=30, what="the stage's flow to take the answer")
-    after = live.evaluate(f"""(() => {{
-      const root = document.getElementById('gstage-{SESSION}');
-      return {{sent: window.__sent, kind: root.querySelector('.gc-kind').value,
-               intHidden: root.querySelector('.gc-int').hidden, extHidden: root.querySelector('.gc-ext').hidden}};
-    }})()""")
-    assert after["sent"] == ["The flow goes through the inside"], after
-    assert after["kind"] == "fluid-domain" and after["intHidden"] is False and after["extHidden"] is True, after
-
-    # Proceed confirms what was answered
-    live.evaluate(f"""(() => {{ document.querySelector('#gstage-{SESSION} .gc-proceed').click(); }})()""")
-    live.wait_for("window.__confirmed !== null", timeout=30, what="the confirmation to be sent")
+    # the user types the answer in their own words; the reply picks the screen, which then goes on by itself
+    live.evaluate("(async () => { const c = await import('/static/js/shell/composer.js'); await c.say('through it'); })()")
+    live.wait_for("window.__confirmed !== null", timeout=30, what="the screen to go on once answered")
+    assert live.evaluate("window.__sent") == ["through it"]
     body = live.evaluate("window.__confirmed")
     assert body["flow"] == "internal" and body["input_kind"] == "fluid-domain", body
     assert_clean(live, "the flow-kind question beside the stage")

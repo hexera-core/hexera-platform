@@ -483,12 +483,15 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     };
     pick(".gc-kind", (said || {}).input_kind);
     pick(".gc-flow", (said || {}).flow);
-    delete box.dataset.wait;             // the flow the chat asked about is answered: the stage goes on by itself
+    box.dataset.answered = "1"; delete box.dataset.wait;   // answered in the chat: the screen goes on by itself
   }
 
   if (d.go) goOnByItself(box);
   return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming,
-    waitForAnswer: () => { box.dataset.wait = "1"; } };
+    // RENDER FIRST: the screen goes on by itself only once the part is named ("naming") and the chat has its answer
+    // to the one question asked there ("ask"; answered, `preset` lets it go)
+    hold: (why) => { if (!(why === "ask" && box.dataset.answered)) box.dataset.wait = why; },
+    goOn: () => { if (box.dataset.wait === "naming") delete box.dataset.wait; } };
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */

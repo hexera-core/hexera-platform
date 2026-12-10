@@ -790,7 +790,10 @@ def test_every_application_step_has_one_fixed_line():
     assert flow.step_of("A short answer.\n\n" + pm.ANALYSIS_QUESTION) == (ANS, A)
     assert flow.step_of("A short answer.\n\n" + pm.DOMAIN_QUESTION) == (ANS, PC)
     assert flow.step_of(flow.FLOW_KIND_QUESTION) == (FK,)
-    assert [c["label"] for c in pm.choices_for(flow.FLOW_KIND_QUESTION)] == ["Through the inside", "Around the outside"]
+    # render first (10 Dec): through or around is one plain sentence, no buttons; the old wording still reads as asked
+    assert flow.FLOW_KIND_QUESTION == "Is the flow through it or around it?"
+    assert pm.choices_for(flow.FLOW_KIND_QUESTION) == []
+    assert flow.step_of("Is the flow through the inside or around the outside?") == (FK,)
     assert pm.choices_for("A short answer.\n\n" + pm.ANALYSIS_QUESTION) == pm.choices_for(pm.ANALYSIS_QUESTION)
 
 
