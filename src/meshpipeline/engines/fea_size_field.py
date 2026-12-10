@@ -405,6 +405,9 @@ class _Group:
     #: distance to the box stands in - never more, so the size there is never coarser than the rule)
     lo: np.ndarray | None = None
     hi: np.ndarray | None = None
+    #: VER-mark30: a place asked finer on a delivered mesh sizes nothing past where its law reaches this (the size the
+    #: mesh had there): beyond it every size is the rules' own
+    top: float | None = None
 
 
 #: the zone kinds held along the edge their two faces share: a capped corner, an edge the user asked finer (NOTE-xx), a
@@ -423,12 +426,18 @@ def group_zones(zones: list[dict]) -> list[dict]:
     buckets: dict[tuple[int, bool, int], list[dict]] = {}
     spots: dict[tuple[int, str], list[dict]] = {}
     parts: list[dict] = []
+    coarser: list[dict] = []
     for z in zones:
         size = float(z["size_m"])
         if size <= 0 or not math.isfinite(size):
             continue
         if z.get("kind") == "part":
             parts.append(z)
+            continue
+        if (z.get("coarser") or z.get("graded_to_m")) and z.get("kind") in ("area", "mark_spot"):
+            # VER-mark29: a place the user asked coarser is a group of its own (never merged with a rules' zone of
+            # like size): the adapters hold it on its faces by that ask
+            coarser.append(z)
             continue
         b = int(math.floor(math.log(size) / math.log(GROUP_RATIO)))
         if z.get("kind") in ("wall_spot", "mark_spot"):     # (VER-mark13: a marked spot is a ball on its face)
@@ -465,6 +474,11 @@ def group_zones(zones: list[dict]) -> list[dict]:
         out.append({"size": min(float(z["size_m"]) for z in zs),
                     "reach": max(float(z.get("reach_m") or 0.0) for z in zs), "edge": False, "faces": [face],
                     "edges": [], "balls": balls, "ball_sizes": [float(z["size_m"]) for z in zs], "links": links})
+    for z in coarser:
+        # (VER-mark30: a place asked finer on a delivered mesh grades back to the size it had there, `graded_to`)
+        out.append({"size": float(z["size_m"]), "reach": float(z.get("reach_m") or 0.0), "edge": False,
+                    "faces": sorted({str(f) for f in z.get("faces") or []}, key=_face_key), "edges": [],
+                    **({"coarser": True} if z.get("coarser") else {"graded_to": float(z["graded_to_m"])})})
     # PLAN-fea-17: AN ASSEMBLY PART'S BASE holds THROUGH THE PART (a ceiling inside its volume, not only
     # on its faces), growing only outside it; one group per part, never merged with another part's
     for z in parts:
@@ -665,7 +679,7 @@ class SizeField:
                     if not len(idx):
                         continue
                     dist, lo, hi = self._compact(idx)
-                    out.append(_Group(g["size"], g["reach"], dist, None, lo=lo, hi=hi))
+                    out.append(_Group(g["size"], g["reach"], dist, None, lo=lo, hi=hi, top=g.get("graded_to")))
         # finest first, so the size found so far rules out the most measuring (sizes() prunes by it)
         return sorted(out, key=lambda grp: grp.size)
 
@@ -825,6 +839,8 @@ class SizeField:
                     past = np.maximum(past, g.balls(q) if ball is None else ball)
                 hg = np.full(len(p), np.inf)
                 hg[look] = g.size + g1 * np.maximum(0.0, past)
+                if g.top is not None:
+                    hg[hg > g.top] = np.inf
                 h = np.minimum(h, hg)
                 need = np.minimum(need, hg)
                 if hf is not None:
@@ -855,6 +871,8 @@ class SizeField:
                 # a thin spot: past its wall's reach from the face, or past its balls, whichever is more
                 past = np.maximum(past, g.balls(p))
             hg = g.size + g1 * np.maximum(0.0, past)
+            if g.top is not None:
+                hg = np.where(hg > g.top, np.inf, hg)
             h = np.minimum(h, hg)
             need = np.minimum(need, hg if deep is None else np.where(deep, np.inf, hg))
             if hf is not None and not g.inside:

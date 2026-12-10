@@ -337,10 +337,13 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     # what each field can be at its lowest, entity by entity (MESH-6, reach_restricted)
     bounds: list[dict] = []
     coarse: list[dict] = []
+    graded_faces: set[int] = set()
     for g in group_zones(plan.get("zones") or []):
         size = float(g["size"])
-        if size > base * (1.0 + COARSE_MARGIN) and not g.get("part") and not g["edge"]:
-            # VER-mark15: faces the user asked coarser than the base (below; a spot asked coarser is its whole face)
+        if (size > base * (1.0 + COARSE_MARGIN) or g.get("coarser")) and not g.get("part") and not g["edge"]:
+            # VER-mark15: faces the user asked coarser than the base (below; a spot asked coarser is its whole face);
+            # VER-mark29: or asked coarser at all - a face the rules round it held at 8 mm asked "coarser" for 16 mm
+            # under an 18.4 mm base was a finer-than-base zone under the Min of every field, and kept its 8 mm (c1)
             coarse.append(g)
             continue
         if size >= base:
@@ -439,16 +442,24 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
                 gmsh.model.mesh.field.setNumber(dist, "Sampling", n)
                 dists.append((dist, 2, part, n))
         reach = float(g["reach"])
+        # VER-mark30: a place asked finer on a delivered mesh grades back to the size it had there, then sizes nothing
+        top = min(float(g["graded_to"]), base) if g.get("graded_to") else base
         for dist, dim, src, n_s in dists:
             th = gmsh.model.mesh.field.add("Threshold")
             gmsh.model.mesh.field.setNumber(th, "InField", dist)
             gmsh.model.mesh.field.setNumber(th, "SizeMin", size)
-            gmsh.model.mesh.field.setNumber(th, "SizeMax", base)
+            gmsh.model.mesh.field.setNumber(th, "SizeMax", top)
             gmsh.model.mesh.field.setNumber(th, "DistMin", reach)
-            gmsh.model.mesh.field.setNumber(th, "DistMax", reach + (base - size) / max(g1, 1e-6))
+            gmsh.model.mesh.field.setNumber(th, "DistMax", reach + (top - size) / max(g1, 1e-6))
+            if top < base:
+                gmsh.model.mesh.field.setNumber(th, "StopAtDistMax", 1)
             ids.append(th)
             bounds.append({"field": th, "dim": dim, "tags": list(src), "size": size, "reach": reach,
-                           "dist_max": reach + (base - size) / max(g1, 1e-6), "sampling": int(n_s)})
+                           "dist_max": reach + (top - size) / max(g1, 1e-6), "sampling": int(n_s)})
+        if g.get("graded_to") and not g["edge"]:
+            graded_faces.update(t for f in g["faces"] for t in tags_of(f))
+    if graded_faces:
+        _neighbours_off_boundary(gmsh, graded_faces, plan.get("zones") or [], tags_of)
     if short and short.get("edges"):
         from meshpipeline.engines.gmsh import fea_short as SHORT
 
@@ -466,6 +477,27 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     m = gmsh.model.mesh.field.add("Min")
     gmsh.model.mesh.field.setNumbers(m, "FieldsList", ids)
     return m
+
+
+def _neighbours_off_boundary(gmsh, graded: set[int], zones: list, tags_of) -> list[int]:
+    """VER-mark30 (c08, 10 Dec): the faces beside a face asked finer on a delivered mesh take their size from the
+    fields, not from their edges - gmsh's size-from-boundary carried the fine edge across each neighbour face (a hole
+    wall asked 0.56 mm: the faces round it finer too, 117,146 -> 917,244 elements). A neighbour that is itself a zone's
+    face keeps it. Returns the faces changed. Never raises."""
+    try:
+        own = {t for z in zones if isinstance(z, dict) for f in z.get("faces") or [] for t in tags_of(f)}
+        near: set[int] = set()
+        for s in graded:
+            for _d, c in gmsh.model.getBoundary([(2, s)], oriented=False):
+                up, _down = gmsh.model.getAdjacencies(1, abs(c))
+                near.update(int(t) for t in up)
+        out = sorted(near - graded - own)
+        for s in out:
+            gmsh.model.mesh.setSizeFromBoundary(2, s, 0)
+        return out
+    except Exception as exc:  # noqa: BLE001 - the neighbours sized from their edges, as before
+        print(f"[GMSH-FEA] the faces beside a finer face kept their edge sizing ({exc})", file=sys.stderr)
+        return []
 
 
 def _band(gmsh, a, b, h_a: float, h_b: float, base: float, g1: float) -> list[int]:
@@ -501,6 +533,7 @@ def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bou
     Returns the field (None when none of the faces is in the model); the size cap (Mesh.MeshSizeMax) is raised to the
     coarsest asked."""
     laws = []
+    under: list[int] = []
     top = base
     for g in coarse:
         tags = list(dict.fromkeys(t for f in g["faces"] for t in tags_of(f)))
@@ -513,24 +546,43 @@ def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bou
             gmsh.model.mesh.field.setNumber(dist, "Sampling", n)
             th = gmsh.model.mesh.field.add("Threshold")
             for key, val in (("InField", dist), ("SizeMin", size), ("SizeMax", base), ("DistMin", reach),
-                             ("DistMax", reach + (size - base) / max(g1, 1e-6))):
+                             ("DistMax", reach + abs(size - base) / max(g1, 1e-6))):
                 gmsh.model.mesh.field.setNumber(th, key, float(val))
-            laws.append(th)
+            # VER-mark29: a face asked coarser to a size still under the base grows to the base off it like any zone
+            (under if size < base else laws).append(th)
         top = max(top, size)
-    if not laws:
+    if not laws and not under:
         return None
     for b in bounds:
         if b.get("constant") is not None:
             gmsh.model.mesh.field.setNumber(int(b["field"]), "VOut", NO_SIZE)
     # every Threshold (a thin spot's too: its Max with the balls then gives no size past the Threshold's reach)
     for f in gmsh.model.mesh.field.list():
-        if gmsh.model.mesh.field.getType(f) == "Threshold" and int(f) not in laws:
+        if gmsh.model.mesh.field.getType(f) == "Threshold" and int(f) not in laws and int(f) not in under:
             gmsh.model.mesh.field.setNumber(int(f), "StopAtDistMax", 1)
     gmsh.option.setNumber("Mesh.MeshSizeMax", float(top))
-    if len(laws) == 1:
-        return laws[0]
-    wide = gmsh.model.mesh.field.add("Max")
-    gmsh.model.mesh.field.setNumbers(wide, "FieldsList", laws)
+    if not under:
+        if len(laws) == 1:
+            return laws[0]
+        wide = gmsh.model.mesh.field.add("Max")
+        gmsh.model.mesh.field.setNumbers(wide, "FieldsList", laws)
+        return wide
+    # the laws over the base give the base far off (their Max); those under it give no size past their reach when
+    # laws over the base exist (else the base far off is theirs), and the smaller of the two holds near them
+    if not laws:
+        if len(under) == 1:
+            return under[0]
+        wide = gmsh.model.mesh.field.add("Min")
+        gmsh.model.mesh.field.setNumbers(wide, "FieldsList", under)
+        return wide
+    for th in under:
+        gmsh.model.mesh.field.setNumber(int(th), "StopAtDistMax", 1)
+    over = laws[0]
+    if len(laws) > 1:
+        over = gmsh.model.mesh.field.add("Max")
+        gmsh.model.mesh.field.setNumbers(over, "FieldsList", laws)
+    wide = gmsh.model.mesh.field.add("Min")
+    gmsh.model.mesh.field.setNumbers(wide, "FieldsList", [over, *under])
     return wide
 
 
@@ -548,7 +600,7 @@ def _off_coarse(gmsh, ids: list[int], zones: list[dict], base: float, tags_of) -
     Only the USER'S coarser places (a picked face, a marked spot: zones carrying `user`) - a rules' zone above the base
     (a hole's wall size) never takes the other sizes off its face."""
     faces = {int(t) for z in zones if isinstance(z, dict) and z.get("user") and z.get("kind") in ("area", "mark_spot")
-             and float(z.get("size_m") or 0.0) > base * (1.0 + COARSE_MARGIN)
+             and (float(z.get("size_m") or 0.0) > base * (1.0 + COARSE_MARGIN) or z.get("coarser"))
              for f in z.get("faces") or [] for t in tags_of(f)}
     if not faces or not ids or not COARSE_WINS_ON_ITS_FACE:
         return ids

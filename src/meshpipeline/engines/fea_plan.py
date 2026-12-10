@@ -834,8 +834,30 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
         out.append({"id": f"{tag}{str(k).rsplit('_', 1)[-1]}", "kind": "area", "faces": [str(f) for f in v["faces"]],
                     "size_m": _r(mid), "reach_m": _r(AREA_REACH * mid), "user": k, "user_min_m": lo,
                     "user_max_m": hi, "rule_size_m": _r(mid), "rule": "PLAN-fea-32",
-                    **({"relative": True} if relative(v) else {})})
+                    **({"relative": True} if relative(v) else {}),
+                    # VER-mark29: asked coarser - held on its faces by that ask even below the base (the base is the
+                    # coarsest far from any rule; a face held finer by the rules round it is coarsened to the ask)
+                    **({"coarser": True} if v.get("scale") is not None and float(v["scale"]) > 1.0 else {}),
+                    **_graded_to(v, mid)})
     return out
+
+
+#: VER-mark30: the rule that grades a place asked finer on a delivered mesh back to the size it had there
+RULE_GRADED_BACK = "VER-mark30"
+
+
+def _graded_to(v: Mapping, mid: float) -> dict:
+    """VER-mark30: A PLACE ASKED FINER ON A DELIVERED MESH GRADES BACK TO THE SIZE IT HAD THERE, not to the base. Its
+    size grew off it at the plan's rate all the way to the part's base, so it ran finer than every size round it out
+    to tens of millimetres: a 14 mm hole wall asked finer (1.12 -> 0.56 mm) took the part from 117,146 to 917,244
+    elements, its neighbour faces finer and the worst shape 0.19 -> 0.078 (c08, 10 Dec). Graded back to the mesh's own
+    size there it reaches only a few element layers; past that every size is the one the rules give. {} when the ask is
+    not a finer change of a delivered mesh with that size known."""
+    there = v.get("there_m")
+    if not (v.get("change_of") and v.get("scale") is not None and float(v["scale"]) < 1.0 and there):
+        return {}
+    there = float(there)
+    return {"graded_to_m": _r(there)} if there > mid * (1.0 + 1e-9) else {}
 
 
 def relative(want: Mapping | None) -> bool:

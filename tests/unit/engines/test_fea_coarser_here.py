@@ -82,7 +82,21 @@ def test_a_face_asked_coarser_than_the_base_is_coarser_and_the_rest_is_as_it_was
     assert after["middle"] == pytest.approx(before["middle"], rel=0.2)  # and the middle at the base
 
 
-def _side(g, mode: str) -> dict:
+def test_an_area_asked_coarser_is_marked_so_and_keeps_its_own_group():
+    """VER-mark29: the plan marks the area asked coarser; the size groups never merge it with a rules' zone."""
+    from meshpipeline.engines.fea_size_field import group_zones
+    sizes = {"Pick_1": {"faces": ["Face_2"], "min_m": 0.016, "max_m": 0.016, "scale": 2.0, "change_of": "run1"}}
+    area = next(z for z in P.user_sized([], sizes) if z.get("user") == "Pick_1")
+    assert area["coarser"] is True
+    finer = {"Pick_1": {**sizes["Pick_1"], "min_m": 0.004, "max_m": 0.004, "scale": 0.5}}
+    assert "coarser" not in next(z for z in P.user_sized([], finer) if z.get("user") == "Pick_1")
+    rule = {"id": "W1", "kind": "wall", "faces": ["Face_1"], "size_m": 0.016, "reach_m": 0.0}
+    groups = group_zones([rule, area])
+    assert [g.get("coarser", False) for g in groups] == [False, True]
+    assert groups[1]["faces"] == ["Face_2"]
+
+
+def _side(g, mode: str, *, size: float = 0.04, coarser: bool = False) -> dict:
     """VER-mark22: a 30 mm tall side face asked coarser between a top and a bottom face whose wall sizes (5 mm,
     reaching 10 mm) cover all of it - the c3 part's Face 2 (dev, 10 Dec)."""
     from meshpipeline.engines.gmsh import fea_adapter as FA
@@ -94,8 +108,8 @@ def _side(g, mode: str) -> dict:
     bottom = next(t for t, b in box.items() if b[5] < 1e-4)
     zones = [{"id": "W1", "kind": "wall", "faces": [f"Face_{top}"], "size_m": 0.005, "reach_m": 0.01},
              {"id": "W2", "kind": "wall", "faces": [f"Face_{bottom}"], "size_m": 0.005, "reach_m": 0.01},
-             {"id": "UP1", "kind": "area", "faces": [f"Face_{side}"], "size_m": 0.04, "reach_m": 0.0,
-              "user": "Pick_1"}]
+             {"id": "UP1", "kind": "area", "faces": [f"Face_{side}"], "size_m": size, "reach_m": 0.0,
+              "user": "Pick_1", **({"coarser": True} if coarser else {})}]
     was = FA.COARSE_WINS_ON_ITS_FACE
     FA.COARSE_WINS_ON_ITS_FACE = mode
     try:
@@ -126,6 +140,18 @@ def test_a_face_asked_coarser_is_not_held_by_the_wall_sizes_of_the_faces_beside_
     assert held["side"] < 0.009                                  # before: the walls' 5 mm held it
     assert freed["side"] > 1.5 * held["side"]                    # now: coarser, as asked
     assert freed["top"] == pytest.approx(held["top"], rel=0.2)   # the faces beside it keep their size
+
+
+def test_a_face_asked_coarser_to_a_size_still_under_the_base_gets_it(g):
+    """VER-mark29 (c1, dev 10 Dec): the side face held at the walls' 5 mm, asked coarser to 12 mm under a 20 mm base,
+    was a finer-than-base zone under the Min and kept its size; asked coarser, it is held at the ask."""
+    plain = _side(g, "all", size=0.012)
+    g.clear()
+    g.model.add("again")
+    asked = _side(g, "all", size=0.012, coarser=True)
+    assert plain["side"] < 0.009                                 # the old reading: no change
+    assert 0.009 < asked["side"] < 0.016                         # about the 12 mm asked
+    assert asked["top"] == pytest.approx(plain["top"], rel=0.2)  # the faces beside it keep their size
 
 
 def test_a_rules_zone_above_the_base_takes_nothing_off_its_face(g):
