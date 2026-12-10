@@ -158,6 +158,68 @@ def test_plate_with_hole_keeps_its_hole():
     assert len(mm.hole_loops(p)) == 1
 
 
+def test_a_face_that_hung_the_mesher_is_meshed_from_the_other_side_and_bridged():
+    # MIDMESH-9: a plate of two halves (two faces a side); one master face hangs the mesher: its partner takes its
+    # place, the step between the two sides is bridged, the hung face is never put back, and it is found by centre/area
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.GProp import GProp_GProps
+
+    a =BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(50, 40, 3)).Shape()
+    b = BRepPrimAPI_MakeBox(gp_Pnt(50, 0, 0), gp_Pnt(100, 40, 3)).Shape()
+    p = _plan(BRepAlgoAPI_Fuse(a, b).Shape())
+    assert len(p.master) == 2 and p.bridges == 0
+    k = min(p.master)
+    g = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(p.faces[k], g)
+    c = g.CentreOfMass()
+    assert mm.face_at(p, (c.X(), c.Y(), c.Z() + 0.5), g.Mass() * 1.02) == k
+    other = next(iter(p.partners[k]))
+    assert mm.set_aside(p, {k}) == [k]
+    assert k not in p.master and other in p.master and len(p.master) == 2
+    assert p.bridges == 1 and p.counts["hung_swapped"] == 1
+    assert mm.set_aside(p, {other}) == []            # its partner hung too: the hung face is not put back
+    assert other in p.master
+
+
+def _gap(shape, xyz) -> float:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    ds = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*xyz)).Vertex(), shape)
+    return float(ds.Value())
+
+
+@pytest.mark.parametrize("strips", [True, False])
+def test_the_mid_faces_meet_at_the_tee_crossing(monkeypatch, strips):
+    # MIDMESH-10: the T's mid-planes cross at x = 100, z = 2.5: the offset faces stop short of it (the plate's tops by
+    # half the rib, the rib by half the plate); the strips carry them there
+    from tests import shell_fixtures as sx
+
+    monkeypatch.setattr(mm, "JUNCTION_STRIPS", strips)
+    p = _plan(sx.t_joint(5.0, 4.0))
+    comp, made = mm.mid_faces(p)
+    if strips:
+        assert made["strips"] >= 2
+        assert _gap(comp, (100.0, 50.0, 2.5)) < 0.05
+        assert _gap(comp, (101.0, 50.0, 2.5)) < 0.05 or _gap(comp, (99.0, 50.0, 2.5)) < 0.05
+        assert _gap(comp, (100.0, 50.0, 4.0)) < 0.05          # the rib's sheet down to the plate's middle
+    else:
+        assert made["strips"] == 0 and _gap(comp, (100.0, 50.0, 2.5)) > 1.0
+
+
+def test_the_mid_faces_of_an_angle_meet_at_its_corner():
+    from tests import shell_fixtures as sx
+
+    p = _plan(sx.l_angle(4.0, 4.0))
+    comp, _made = mm.mid_faces(p)
+    assert _gap(comp, (2.0, 40.0, 2.0)) < 0.05
+    assert _gap(comp, (2.0, 40.0, 3.0)) < 0.05 and _gap(comp, (3.0, 40.0, 2.0)) < 0.05
+
+
 def test_a_node_on_the_plate_moves_half_the_wall_in_and_reads_the_wall():
     from tests import shell_fixtures as sx
 

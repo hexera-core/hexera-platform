@@ -136,6 +136,25 @@ def _small(q: dict) -> dict:
     return keep
 
 
+#: MIDMESH-9: A FACE THAT HANGS THE MESHER ONCE IS SET ASIDE AT ONCE. A master face gmsh holds past SHMESH-71's
+#: watchdog before the first whole mesh stops the skin mesh there; it gives its place to its partner (the wall's other
+#: side: the same mid-surface) and the skin is meshed again - at most HUNG_ROUNDS times, then the mesher leaves out
+#: what still hangs. Its watchdog ladder is off in this route (HUNG_LADDER: no rung): a face it cannot swap is left
+#: out at its first trip, said. The air spring: two B-spline faces under its cut-out, each meshed alone, hung beside
+#: their neighbours 7-8 times (~290 s) and left a floating strip; on some runs a rung hung past the 15-minute cap
+HUNG_ROUNDS = 3
+HUNG_LADDER: tuple = ()
+
+
+class _Hung(BaseException):
+    """MIDMESH-9: gmsh hung on skin face `face` (index into the plan's faces): the skin mesh is stopped (a
+    BaseException: the surface route's own Exception catches never swallow it)."""
+
+    def __init__(self, face: int, centre, area: float) -> None:
+        super().__init__(face)
+        self.face, self.centre, self.area = face, centre, area
+
+
 def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, requirements: dict | None = None,
         target: dict | None = None, size_mm: float | None = None) -> dict:
     """The mid-mesh of the part in `path` into `workspace`. Returns midmesh.json's record."""
@@ -159,10 +178,13 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
             return rec
         from OCP.BRepTools import BRepTools
 
-        BRepTools.Write_s(mm.skin(p), str(ws / SKIN))
+        from meshpipeline.engines.gmsh import shell_adapter as SA
+
         size = float(size_mm or ((requirements or {}).get("sizes") or {}).get("global_mm") or 2.0 * p.t_med)
         got: dict = {}
         orig_name, orig_read, orig_two = shell_run.name_parts, sm.read, surface_run.TWO_SKINS
+        orig_child, orig_ladder = SA._mesh_shell_child, SA.FACE_LADDER
+        whole = [False]
 
         def hooked(mesh, ws_):
             try:
@@ -177,12 +199,51 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
                 k["hole_max_mm"] = p.t_med        # a punched hole is no narrower than the wall: never filled
             return orig_read(*a, **k)
 
+        def child(*a, **k):
+            # MIDMESH-9: a master face gmsh hangs on before the first whole mesh is swapped to its partner at once
+            back = orig_child(*a, **k)
+            if back[0] == "ok":
+                whole[0] = True
+            elif back[0] == "trip" and not whole[0]:
+                try:
+                    c_, a_ = back[1][1][:2]
+                    f = mm.face_at(p, c_, float(a_))
+                except Exception:  # noqa: BLE001 - not found: the mesher leaves it out
+                    f = None
+                if f is not None and f in p.master and f < p.n0 and f not in p.hung:
+                    raise _Hung(f, c_, float(a_))
+            return back
+
+        hung: list[dict] = []
         shell_run.name_parts, sm.read, surface_run.TWO_SKINS = hooked, read, False
+        SA._mesh_shell_child, SA.FACE_LADDER = child, HUNG_LADDER
         try:
-            srec = surface_run.run(ws, ws / SKIN, mm_per_unit=mm_per_unit, thickness_mm=p.t_med, said_shell=True,
-                                   requirements=requirements, target=target)
+            for _round in range(HUNG_ROUNDS + 1):
+                BRepTools.Write_s(mm.skin(p), str(ws / SKIN))
+                whole[0] = False
+                got.clear()
+                t_r = time.time()
+                try:
+                    srec = surface_run.run(ws, ws / SKIN, mm_per_unit=mm_per_unit, thickness_mm=p.t_med,
+                                           said_shell=True, requirements=requirements, target=target)
+                except _Hung as h:
+                    swapped = mm.set_aside(p, {h.face})
+                    hung.append({"face": h.face + 1, "area_mm2": round(h.area * p.mm ** 2, 1),
+                                 "centre_mm": [round(float(v) * p.mm, 1) for v in h.centre],
+                                 "swapped": bool(swapped), "lost_s": round(time.time() - t_r, 1)})
+                    logger.warning("midmesh: gmsh hung on Face_%d (%.0f mm2) beside its neighbours: %s (MIDMESH-9)",
+                                   h.face + 1, h.area * p.mm ** 2,
+                                   "meshed from the wall's other side" if swapped else "left out")
+                    if _round == HUNG_ROUNDS - 1:
+                        SA._mesh_shell_child = orig_child      # (the last round: the mesher leaves out what hangs)
+                    continue
+                break
         finally:
             shell_run.name_parts, sm.read, surface_run.TWO_SKINS = orig_name, orig_read, orig_two
+            SA._mesh_shell_child, SA.FACE_LADDER = orig_child, orig_ladder
+        if hung:
+            rec["hung"] = hung
+            rec["plan"] = p.summary()
         rec.update(got)
         rec["made"] = bool(srec.get("made")) and "error" not in got and "checks" in got
         rec["why"] = srec.get("why") if not srec.get("made") else got.get("error")

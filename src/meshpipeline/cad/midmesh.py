@@ -472,6 +472,12 @@ class Plan:
     bands: dict[int, set[int]] = field(default_factory=dict)
     bridges: int = 0
     walls: dict[int, int] = field(default_factory=dict)
+    #: (MIDMESH-9: what _junctions needs to be run again after a swap: the neighbours, the sample step, the part's own
+    #: face count - faces past it are bridges; and the faces that hung the mesher, never put on the skin again)
+    nb: dict[int, dict[int, float]] = field(default_factory=dict)
+    step: float = 0.0
+    n0: int = 0
+    hung: set[int] = field(default_factory=set)
 
     def summary(self) -> dict:
         n_slave = len({k for p in self.pairs for k in p[:2]} - self.master)
@@ -629,6 +635,76 @@ def _swap_unmeshable(faces: list, master: set[int], partners: dict[int, set[int]
                  "other side (MIDMESH-8)")
 
 
+#: MIDMESH-9: a face the mesher hung on is found again by its centre within MATCH_WALLS walls (the sewn surface's face
+#: is the skin's own, its centre moved by the sewing at most a stitch) and its area within MATCH_AREA of the face's
+MATCH_WALLS = 2.0
+MATCH_AREA = 0.25
+
+
+def face_at(p: Plan, centre, area: float) -> int | None:
+    """MIDMESH-9: the skin face (a master face, a band or a bridge) the mesher named by its centre and area (the
+    file's own units, as the shell mesher reads them), or None when none matches."""
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    c = np.asarray(centre, dtype=float)
+    best, best_d = None, math.inf
+    for k in sorted(p.master | set(p.bands)):
+        a_k = float(p.areas[k])
+        if a_k <= 0 or abs(a_k - float(area)) > MATCH_AREA * max(a_k, float(area)):
+            continue
+        g = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(p.faces[k], g)
+        q = g.CentreOfMass()
+        d = float(np.linalg.norm(np.array([q.X(), q.Y(), q.Z()]) - c))
+        if d < best_d:
+            best, best_d = k, d
+    tol = MATCH_WALLS * p.t_med / p.mm
+    if best is not None and best_d <= tol:
+        return best
+    # (a face the sewing split: the skin face its centre lies on, or nearest it)
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    v = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, c))).Vertex()
+    best, best_d = None, math.inf
+    for k in sorted(p.master | set(p.bands)):
+        ds = BRepExtrema_DistShapeShape(v, p.faces[k])
+        if ds.IsDone() and ds.NbSolution() > 0 and float(ds.Value()) < best_d:
+            best, best_d = k, float(ds.Value())
+    return best if best is not None and best_d <= tol else None
+
+
+def set_aside(p: Plan, hung: set[int]) -> list[int]:
+    """MIDMESH-9: master faces the mesher hung on (beside their neighbours: each meshes alone) give their place on the
+    skin to their partners, once and for all (a hung face is never put back), when swap_to_partner() says so; the
+    junctions are bridged again (the swap is a step of one wall across: MIDMESH-5's bridges join it). Returns the
+    faces swapped; the others stay (the mesher leaves them out, said)."""
+    p.hung |= set(hung)
+    swapped = []
+    for k in sorted(hung):
+        if k not in p.master or k >= p.n0:
+            continue
+        ps = p.partners.get(k, set())
+        clean = not (ps & p.hung) and all(
+            p.partners.get(o, set()) <= (p.hung | (set(p.partners) - p.master)) for o in ps)
+        if swap_to_partner(SwapFacts(master_meshes=False, partner_meshes=bool(ps), partner_alone=clean)):
+            p.master.discard(k)
+            p.master |= ps
+            swapped.append(k)
+    if swapped:
+        del p.faces[p.n0:]
+        del p.areas[p.n0:]
+        p.bands, p.bridges = {}, 0
+        p.counts.pop("bridges", None)
+        _junctions(p, p.nb, p.step)
+        p.counts["hung_swapped"] = p.counts.get("hung_swapped", 0) + len(swapped)
+        p.notes.append(f"{len(swapped)} master face(s) hung the mesher beside their neighbours: meshed from the wall's "
+                       "other side (MIDMESH-9)")
+    return swapped
+
+
 def plan(shape, *, mm_per_unit: float, meshes=None) -> Plan:
     """MIDMESH-1/2/7 for a part (a solid or loose skins): pairs, the master side, rims and faces left out."""
     from meshpipeline.cad import two_skins as ts
@@ -690,7 +766,8 @@ def plan(shape, *, mm_per_unit: float, meshes=None) -> Plan:
     if meshes is not None:
         _swap_unmeshable(faces, master, partners, lambda fs, ids: meshes(fs, ids, t), notes, counts)
     p_ = Plan(faces=faces, mm=mm, t_med=t, pairs=pairs, partners=partners, master=master, rims=unpaired_narrow,
-              left=set(got.left), adjacency=adj, areas=areas, counts=counts, notes=notes)
+              left=set(got.left), adjacency=adj, areas=areas, counts=counts, notes=notes, nb=nb, step=step,
+              n0=len(faces))
     _junctions(p_, nb, step)
     p_.solid = shape if _solids(shape) else None
     if got.left:
@@ -819,6 +896,7 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
     tree = cKDTree(allp)
     reach = ADJ_WALLS * p.t_med / p.mm
     made = 0
+    made_at: list[np.ndarray] = []
     for g in sorted(slave):
         own = wall[g]
         for e in _edges_of(p.faces[g]):
@@ -830,7 +908,10 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
             if float(np.max(d)) > reach:
                 continue
             labs = {int(alll[j]) for j in i}
-            if not any((k in bands) or (k in p.master and wall.get(k) != own) for k in labs):
+            # (MIDMESH-9: a master face of the same wall beside a slave face - the wall's sides swap there, as after a
+            # face the mesher hung on gave its place to its partner - is a step of one wall across: bridged too)
+            mine = p.partners.get(g, set())
+            if not any((k in bands) or (k in p.master and (wall.get(k) != own or k not in mine)) for k in labs):
                 continue
             # the partner master's edge across the wall
             cands: list[tuple[int, object]] = []
@@ -854,6 +935,11 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
                 p.notes.append(f"a junction of Face_{g + 1} could not be bridged (MIDMESH-5)")
                 continue
             anchors = {best[1]} | set().union(*(master_of(k) for k in labs))
+            # (one step of a wall across is met from both its slave faces: it is bridged once)
+            mid = _edge_samples(e).mean(axis=0) * 0.5 + _edge_samples(best[2]).mean(axis=0) * 0.5
+            if any(float(np.linalg.norm(mid - m_)) <= reach for m_ in made_at):
+                continue
+            made_at.append(mid)
             p.faces.append(f)
             p.areas.append(_area(f))
             bands[len(p.faces) - 1] = anchors
@@ -880,9 +966,10 @@ def skin(p: Plan):
 def mid_faces(p: Plan) -> tuple[object, dict]:
     """The mid-surface as CAD faces, for tools that put new nodes on it: each master face offset half its wall toward
     its partner (OCC's simple offset: the face's own surface and edges moved along its normal; exact for an even wall,
-    the mean for a tapered one). Bands and bridges (whose middle is a line where walls cross) are not offset: near a
-    junction the offset faces stop short of, or run past, the crossing by up to half a wall. Returns (compound,
-    {"faces", "skipped": [face ids]})."""
+    the mean for a tapered one). Bands and bridges (whose middle is a line where walls cross) are not offset; where an
+    offset face stops short of the crossing (a T's foot, a fillet band, an L meshed on its inside) MIDMESH-10's strips
+    carry it there (junction_strips); where it runs past (an L meshed on its outside) it is left so. Returns (compound,
+    {"faces", "skipped": [face ids], "strips"})."""
     from OCP.BRep import BRep_Builder
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepLProp import BRepLProp_SLProps
@@ -895,6 +982,7 @@ def mid_faces(p: Plan) -> tuple[object, dict]:
     b.MakeCompound(comp)
     pr = Probes(p)
     made, skipped = 0, []
+    side: dict[int, tuple[float, float]] = {}
     for k in sorted(p.master):
         try:
             ts = [t for a_, b_, t in p.pairs if k in (a_, b_)]
@@ -918,10 +1006,105 @@ def mid_faces(p: Plan) -> tuple[object, dict]:
             if not mk.IsDone():
                 raise ValueError("offset not made")
             b.Add(comp, mk.GetResultShape())
+            side[k] = (sign, half)
             made += 1
         except Exception:  # noqa: BLE001, S112 - that face is told, the rest are written
             skipped.append(k)
-    return comp, {"faces": made, "skipped": skipped}
+    strips = junction_strips(p, pr, side) if JUNCTION_STRIPS else []
+    for f in strips:
+        b.Add(comp, f)
+    return comp, {"faces": made, "skipped": skipped, "strips": len(strips)}
+
+
+#: MIDMESH-10: THE SHEETS MEET AT THE JUNCTION. A master face's offset edge that stops short of where its wall's middle
+#: crosses the next wall's (a T's foot, a fillet band, a bridge, an L meshed on its inside) is carried there by a ruled
+#: strip from the offset edge to the crossing line (the points the junction nodes move to, _junction_point). A strip
+#: narrower than STRIP_MIN of the wall is not made; nor one whose crossing lies over the face itself (an L meshed on its
+#: outside: the offset runs past)
+JUNCTION_STRIPS = True
+STRIP_MIN = 0.05
+#: ... each edge read at points STRIP_STEP walls apart (STRIP_PTS_MIN..STRIP_PTS_MAX of them)
+STRIP_STEP = 0.5
+STRIP_PTS_MIN = 9
+STRIP_PTS_MAX = 80
+
+
+def _points_edge(pts: np.ndarray):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.GeomAPI import GeomAPI_PointsToBSpline
+    from OCP.gp import gp_Pnt
+    from OCP.TColgp import TColgp_Array1OfPnt
+
+    arr = TColgp_Array1OfPnt(1, len(pts))
+    for i, q in enumerate(pts, start=1):
+        arr.SetValue(i, gp_Pnt(*map(float, q)))
+    return BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(arr, 3, 8).Curve()).Edge()
+
+
+def junction_strips(p: Plan, pr: Probes, side: dict[int, tuple[float, float]]) -> list:
+    """MIDMESH-10: the ruled strips carrying offset master faces (`side`: face -> (sign, half-wall) of its offset) to
+    the junction crossings: along each band or bridge a master face borders, and along each edge two master faces
+    share at a turn (an L's corner)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepFill import BRepFill
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+
+    t = p.t_med / p.mm
+    reach = ADJ_WALLS * t
+    # what each master face meets: (the face beyond, the anchors whose middles cross there)
+    meets: dict[int, list[tuple[int, set[int]]]] = {}
+    for u, anchors in p.bands.items():
+        for a in anchors:
+            if a in side:
+                meets.setdefault(a, []).append((u, set(anchors)))
+    for (i, j) in p.adjacency:
+        if i in side and j in side and j not in p.partners.get(i, set()):
+            meets.setdefault(i, []).append((j, {i, j}))
+            meets.setdefault(j, []).append((i, {i, j}))
+    out = []
+    for a, beyond in sorted(meets.items()):
+        sign, half = side[a]
+        for e in _edges_of(p.faces[a]):
+            try:
+                ln = float(GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(e)))
+                k = int(min(STRIP_PTS_MAX, max(STRIP_PTS_MIN, math.ceil(ln / (STRIP_STEP * t)) + 1)))
+                s = _edge_samples(e, k)
+            except Exception:  # noqa: BLE001, S112 - an edge without a curve
+                continue
+            for u, anchors in beyond:
+                if any(pr[u].near(x)[0] > reach for x in s[:: max(1, k // 5)]):
+                    continue
+                o, c = [], []
+                for x in s:
+                    nv = pr[a].normal(None, x)
+                    got = _junction_point(pr, x, anchors)
+                    if nv is None or got is None:
+                        break
+                    o.append(x + sign * half * nv)
+                    c.append(got[0])
+                if len(o) < len(s):
+                    continue
+                o_, c_ = np.asarray(o), np.asarray(c)
+                gap = np.linalg.norm(c_ - o_, axis=1)
+                if float(gap.mean()) < STRIP_MIN * t:
+                    continue
+                if u in side:
+                    # (an L's corner: the faces must turn there, and each face carried only toward the crossing)
+                    na, nb = pr[a].normal(None, s[k // 2]), pr[u].normal(None, s[k // 2])
+                    if na is None or nb is None or same_direction(_turn_deg(na, nb)) or same_direction(
+                            _turn_deg(na, -nb)):
+                        continue
+                # (the crossing lies over the face itself: the offset already runs past it)
+                q = c_[k // 2] - sign * half * (pr[a].normal(None, s[k // 2]))
+                d_on, _f, uv = pr[a].near(q)
+                if uv is not None and d_on <= STRIP_MIN * t:
+                    continue
+                try:
+                    f = BRepFill.Face_s(_points_edge(o_), _points_edge(c_))
+                except Exception:  # noqa: BLE001, S112 - that strip is not made
+                    continue
+                out.append(f)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ the node move
