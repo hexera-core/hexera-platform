@@ -14,7 +14,10 @@
 import { esc, fmtBytes } from "../core/format.js";
 import { getSurface } from "../api/endpoints.js";
 import { headers } from "../api/client.js";
-import { acceptMesh, sendChange } from "./dispute.js";
+import { acceptMesh } from "./dispute.js";
+import { bindChanges, changesHtml, placeWords } from "./changes.js";
+// a boundary named in plain words, as a line starts: "The part", "The inlet" - never "wall" or "walls_3"
+const placeLine = (patch) => { const w = placeWords(patch); return w.charAt(0).toUpperCase() + w.slice(1); };
 import { VIEWER_FALLBACK } from "./config.js";
 // which conversation this run came from: the scope the way up is remembered against
 import { get as getState } from "../core/state.js";
@@ -52,7 +55,6 @@ const HEAT_HINT='Click a face to see its numbers · Drag still rotates';
 const MEASURE_HINT='Click two points on the part · Drag still rotates';
 // the page's own controls laid over the canvas: a click on one is never a click on the part
 const ON_CANVAS_UI='.v-pin,.v-legend,.v-probe,.v-heatctl,.vt,.v-ov,.v-picked,.v-mlabel';
-const _SEL_COLS=['#e8613c','#f2c744','#3fa650','#3f7fd9','#b455c8','#38c2c2'];
 
 /* the reviewer's full reasoning, whole and folded away - it used to be cut at 600 characters */
 function reasonDetails(text){
@@ -113,7 +115,7 @@ const upStore = (job) => upScope(job, getState.runOrigin(job));
 
 /* A REVISED MESH TAKES THE OLD ONE'S PLACE: each open view lends its camera, and the run that
    revised it opens on that camera, the old view going as it opens (openViewer opts.replaces). */
-const _views={},_carried={};
+const _views={},_carried={},_openOpts={};
 /** The camera of the open view of `job`, or null. */
 export function viewCamera(job){const v=_views[job];return v?v.camera():null;}
 
@@ -153,27 +155,13 @@ export async function openViewer(job,anchorEl,opts){
       <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
         <div class="rp-spots-host" id="v-spots-${job}"></div></div>
       <div class="v-thermal" id="v-thermal-${job}"></div>
-      <div class="v-sec v-review">
-        <div class="v-sec-h">Changes</div>
-        <div class="v-row">
-          <button class="v-btn" id="v-selbtn-${job}">Mark region</button>
-          <button class="v-btn v-quiet" id="v-clearbtn-${job}" disabled>Clear marks</button>
-          <span class="v-brush" title="the size of a marked region - scales with your zoom">Brush size
-            <input type="range" id="v-brush-${job}" min="2" max="30" value="8" aria-label="region size">
-            <span id="v-brushlbl-${job}"></span></span>
-        </div>
-        <textarea class="v-ask" id="v-ask-${job}" rows="2" maxlength="2000" placeholder="What should change here?" aria-label="What should change here?"></textarea>
-        <div class="v-row v-act">
-          <button class="v-btn primary" id="v-submit-${job}" disabled>Send change</button>
-        </div>
-        <p class="v-cost" id="v-prog-${job}" role="status" hidden></p>
-      </div></div>
+      ${changesHtml(job)}</div>
     <div class="v-canvas" id="v-canvas-${job}">
       <div class="v-loading" id="v-load-${job}"><svg class="v-spin" viewBox="0 0 24 24" aria-hidden="true"><circle class="sp-arm" cx="12" cy="12" r="7.2"/><path class="sp-hd" d="M19.20 8.16L22.40 14.56L16.00 14.56Z"/><path class="sp-hd" d="M4.80 15.84L1.60 9.44L8.00 9.44Z"/></svg><div>Loading mesh…</div></div>
       ${viewerToolsHtml(job,upAxis)}
       <div class="v-hint" id="v-hint-${job}">${MOUSE_HINT}</div>
-      <div class="v-count" id="v-count-${job}"></div></div>
-    <div class="v-flags" id="v-flags-${job}" style="display:none"></div>`;
+      <div class="v-count" id="v-count-${job}"></div></div>`;
+  _openOpts[job]=opts;
   // each Download click asks the API for a fresh link, so one read long after the page loaded -
   // or a large file's retry - never meets an expired one
   bindFreshDownloads(box);
@@ -278,7 +266,8 @@ function initViewer(job,surf,uiCfg){
   /* one IMMUTABLE actor per patch - real polygon cells */
   const entries=[];let totalFaces=0;
   const _PATCH_COLS=patchColours();
-  (surf.patches||[]).forEach((p,i)=>{
+  // one patch as an actor in the part's look (also the old mesh a change replaced, for Before / After)
+  function patchActor(p,i){
     let pts,polys,nCells;
     if(p.polys_b64){pts=b64f32(p.points_b64);polys=b64u32(p.polys_b64);
       // Count the polygons ACTUALLY in this connectivity array. face_count is the
@@ -305,6 +294,9 @@ function initViewer(job,surf,uiCfg){
     // into the car; with back faces culled the near side vanished and the viewer drew the inside of
     // the body (a car read as an open tray). The depth test does the hiding instead.
     if(pr.setBackfaceCulling)pr.setBackfaceCulling(false);
+    return {actor,pd,pts,polys,nCells};}
+  (surf.patches||[]).forEach((p,i)=>{
+    const {actor,pd,pts,polys,nCells}=patchActor(p,i);
     ren.addActor(actor);
     const b=pd.getBounds();
     entries.push({actor,pd,patch:p.name,polys,pts,nCells,offsets:null,
@@ -466,17 +458,12 @@ function initViewer(job,surf,uiCfg){
      Cell painting was scrapped: on a 235k-cell mesh a drag selects hundreds
      of cells only to be collapsed into {centroid, span} for the reviewer
      anyway. A marker IS that payload - it scales to any cell count. */
-  const selBtn=document.getElementById('v-selbtn-'+job);
-  const clearBtn=document.getElementById('v-clearbtn-'+job);
-  const submitBtn=document.getElementById('v-submit-'+job);
-  const flagsEl=document.getElementById('v-flags-'+job);
-  const askEl=document.getElementById('v-ask-'+job);let busy=false;
   const hintEl=document.getElementById('v-hint-'+job);
   const sizeEl=document.getElementById('v-brush-'+job);
-  const sizeLbl=document.getElementById('v-brushlbl-'+job);
   const units=surf.mesh_units||'m';
-  const flags=[];              // {x,y,z,span,patch,note,col,actors:[..],el}
-  let markMode=false,downXY=null,_colorSeq=0,_lastR=0;
+  // the Changes box (viewer/changes.js): picked faces, marked spots, Send; bound once the scene helpers exist
+  let chg=null,downXY=null;
+  const pointing=()=>!!(chg&&chg.mode());
   // THE TOOLBAR'S STATE, declared before the frame loop below reads it: the toolbar itself, the
   // two-point measurement, the axes in the corner, and the colour bar a snapshot can carry
   let tb=null,measuring=false,measureLabel=null,axesOn=true,barSpec=null,onMetric=null,heatApi=null;
@@ -713,7 +700,6 @@ function initViewer(job,surf,uiCfg){
     pd.getPolys().setData(Uint32Array.from(polys));
     return pd;}
 
-  function hex2rgb(h){return [parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)];}
 
   function fmtR(r){return lengthWords(r,units);}
   // region size scales with the CURRENT view - a fraction of the visible
@@ -723,16 +709,6 @@ function initViewer(job,surf,uiCfg){
     const dist=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||diag;
     const viewH=2*dist*Math.tan(cam.getViewAngle()*Math.PI/360);
     return viewH*(+sizeEl.value)/200;}
-  sizeEl.oninput=()=>{sizeLbl.textContent=fmtR(worldR());};
-
-  function setMarkMode(on){
-    if(on&&measuring&&tb)tb.close();     // marking and measuring both take the click: one at a time
-    markMode=on;selBtn.classList.toggle('armed',on);
-    selBtn.textContent=on?'Marking… (click the mesh)':'Mark region';
-    host.style.cursor=on?'crosshair':'';
-    hintEl.textContent=on?'Click a spot on the mesh to mark it · Drag still rotates'
-                         :(activeMetric?HEAT_HINT:MOUSE_HINT);}
-  selBtn.onclick=()=>setMarkMode(!markMode);
 
   function pickCell(e,cb){
     const rect=host.getBoundingClientRect(),size=apiRW.getSize();
@@ -786,43 +762,11 @@ function initViewer(job,surf,uiCfg){
     pd.getPoints().setData(pts,3);
     pd.getLines().setData(lines);
     return pd;}
-  function editNote(f){f._editing=true;renderFlags();}
-
-  function placeMarker(en,cid){
-    if(flags.length>=MAX_FLAGS){
-      hintEl.textContent=`marker limit reached (${MAX_FLAGS}) - remove one to add another`;
-      return;}
-    const rr=worldR();
-    const col=_SEL_COLS[_colorSeq++%_SEL_COLS.length];   // fresh colour per mark
-    const c=cellCenter(en,cid),rgb=hex2rgb(col),nrm=cellNormal(en,cid);
-    const _nrm=nrm;
-    const actors=[];
-    [[ringPd(c,nrm,rr),1.0],[spherePd(c[0],c[1],c[2],rr*0.09),1.0]].forEach(([pd,op])=>{
-      const mp=vtk.Rendering.Core.vtkMapper.newInstance();mp.setInputData(pd);
-      const ac=vtk.Rendering.Core.vtkActor.newInstance();
-      ac.setMapper(mp);ac.setPickable(false);
-      const pp=ac.getProperty();
-      pp.setColor(rgb[0]/255,rgb[1]/255,rgb[2]/255);
-      pp.setOpacity(op);pp.setAmbient(1.0);pp.setDiffuse(0.0);pp.setLighting(false);
-      ren.addActor(ac);actors.push(ac);});
-    const el=document.createElement('div');el.className='v-pin';
-    el.style.background=col;
-    host.appendChild(el);
-    const f={x:c[0],y:c[1],z:c[2],nrm:_nrm,span:rr*SPAN_F,patch:en.patch,
-             note:'',col:col,actors:actors,el:el};
-    el.onclick=ev=>{ev.stopPropagation();editNote(f);};
-    f.off=overlay.anchor(el,()=>[f.x,f.y,f.z],{normal:()=>f.nrm||null});
-    flags.push(f);
-    rw.render();renderFlags();}
-
-  /* The flags place themselves, as overlay anchors on the panel's one loop. A flag's DEPTH CUE
+  /* The marks place themselves, as overlay anchors on the panel's one loop (viewer/changes.js). A mark's DEPTH CUE
      is the overlay's: the pin is HTML and cannot be occluded by the mesh, so a mark whose surface
      normal points away from the camera is dimmed rather than drawn as a near one. What is left
-     here is the work that is not a single point - the size readout, the axes gizmo and the
-     two-ended measure line. */
+     here is the work that is not a single point - the axes gizmo and the two-ended measure line. */
   overlay.each((aspect,rect)=>{
-    const rr=worldR();
-    if(!_lastR||Math.abs(rr-_lastR)>_lastR*0.02){_lastR=rr;sizeLbl.textContent=fmtR(rr);}
     if(axesOn)drawAxes(axesEl,cam);
     // the measured line, over the part, with its distance at the middle
     if(mlineEl){const two=measureLabel&&measurePts.length===2;
@@ -834,69 +778,22 @@ function initViewer(job,surf,uiCfg){
         ln.setAttribute('x1',a[0]);ln.setAttribute('y1',a[1]);ln.setAttribute('x2',b[0]);ln.setAttribute('y2',b[1]);
         measureLabel.style.left=((a[0]+b[0])/2)+'px';measureLabel.style.top=((a[1]+b[1])/2)+'px';}}});
 
-  // a click (not a drag) while armed places a marker - the camera still
-  // orbits. Capture phase: the vtk interactor stops propagation of pointer
-  // events, so bubble listeners on the container never fire.
+  // the press a click starts from, for the toolbar's and the heatmap's own clicks below
   host.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY];},true);
-  host.addEventListener('pointerup',e=>{
-    if(!markMode||!downXY)return;
-    if(e.target&&e.target.closest&&e.target.closest(ON_CANVAS_UI))return;
-    if(Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>6)return;
-    pickCell(e,placeMarker);},true);
 
-  function renderFlags(){flagsEl.style.display=flags.length?'':'none';
-    clearBtn.disabled=!flags.length;
-    // ONE button, Send change: marks, words, or both go; nothing at all keeps it off
-    syncSend();
-    flagsEl.innerHTML=flags.length?'<b>Marked regions</b>':'';
-    flags.forEach((f,i)=>{
-      if(f.el){f.el.textContent=String(i+1);
-        f.el.title=f.note||'click to add a note';}
-      const d=document.createElement('div');d.className='v-flag';
-      d.innerHTML=`<span class="v-chip" style="background:${f.col}">${i+1}</span>`
-        +`<div class="f-body"><div class="f-title">Region ${i+1} · ${esc(f.patch)}</div>`
-        +`<div class="f-meta">radius ≈ ${esc(fmtR(f.span/SPAN_F))}</div>`
-        +(f._editing
-            ?`<textarea class="f-edit" rows="2" maxlength="480"
-                 placeholder="What looks wrong here?">${esc(f.note||'')}</textarea>`
-            :(f.note?`<div class="f-note">${esc(f.note)}</div>`
-                    :'<div class="f-note empty">Add a note describing the issue…</div>'))
-        +'</div>'
-        +'<span class="fx fx-edit" title="edit note">✎</span>'
-        +'<span class="fx fx-del" title="remove">✕</span>';
-      const emptyNote=d.querySelector('.f-note.empty');
-      if(emptyNote)emptyNote.onclick=()=>editNote(f);
-      const [editEl,delEl]=d.querySelectorAll('.fx');
-      editEl.onclick=()=>editNote(f);
-      d.querySelector('.f-note')?.addEventListener('click',()=>editNote(f));
-      const ta=d.querySelector('.f-edit');
-      if(ta){
-        const save=()=>{f.note=ta.value.trim().slice(0,480);f._editing=false;renderFlags();};
-        ta.addEventListener('blur',save);
-        ta.addEventListener('keydown',ev=>{
-          if(ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();save();}
-          if(ev.key==='Escape'){f._editing=false;renderFlags();}});
-        setTimeout(()=>{ta.focus();ta.selectionStart=ta.value.length;},0);}
-      delEl.onclick=()=>{f.actors.forEach(a=>ren.removeActor(a));
-        if(f.off)f.off();
-        if(f.el)f.el.remove();
-        flags.splice(i,1);rw.render();renderFlags();};
-      flagsEl.appendChild(d);});}
-
-  clearBtn.onclick=()=>{flags.forEach(f=>{f.actors.forEach(a=>ren.removeActor(a));
-      if(f.off)f.off();
-      if(f.el)f.el.remove();});
-    flags.length=0;rw.render();renderFlags();};
-
-  // SEND CHANGE: the marks and the words go to the back end as they stand. While a new run works
-  // the box and the button are held; this mesh stays on screen and usable, marks and all.
-  function syncSend(){submitBtn.disabled=busy||!(flags.length||askEl.value.trim());}
-  askEl.addEventListener('input',syncSend);
-  submitBtn.onclick=()=>{if(submitBtn.disabled)return;
-    sendChange(job,flags.map(f=>({x:f.x,y:f.y,z:f.z,span:f.span,patch:f.patch,note:f.note,
-      ...(f.nrm?{normal:Array.from(f.nrm)}:{})})),askEl.value.trim(),
-      {busy:on=>{busy=!!on;askEl.disabled=busy;syncSend();}});};
-  syncSend();
+  /* THE CHANGES BOX (viewer/changes.js): picked faces and marked spots, what to do at each, Send and Cancel, and on a
+     mesh a change delivered, the changed places ringed. It is handed this view's scene; it owns its own clicks. */
+  chg=bindChanges({job,box:document.getElementById('viewer-'+job),host,ren,rw,cam,overlay,entries,pickCell,
+    cellCenter,cellNormal,ringPd,spherePd,worldR,fmtR,units,maxFlags:MAX_FLAGS,spanF:SPAN_F,ignore:ON_CANVAS_UI,
+    noFaces:!!surf.thermal,opts:_openOpts[job]||{},
+    // marking and measuring both take the click: one at a time
+    onArm:()=>{if(measuring&&tb)tb.close();},
+    hint:t=>{hintEl.textContent=t||(activeMetric?HEAT_HINT:MOUSE_HINT);},
+    settle:()=>{clampCam();ren.resetCameraClippingRange();rw.render();},
+    buildBefore:old=>(old.patches||[]).map((p,i)=>patchActor(p,i).actor)});
+  document.addEventListener('keydown',e=>{
+    if(e.key!=='Escape'||!host.isConnected)return;
+    if(chg.escape(e))e.preventDefault();});
   // the camera this view holds, for a revised mesh to open on
   _views[job]={camera:()=>({position:cam.getPosition().slice(),focal:cam.getFocalPoint().slice(),
     up:cam.getViewUp().slice(),angle:cam.getViewAngle(),scale:cam.getParallelScale(),
@@ -1048,7 +945,7 @@ function initViewer(job,surf,uiCfg){
       const d=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||1e-12;
       return stats?stats.typ*(apiRW.getSize()[1]/(2*Math.tan(cam.getViewAngle()*Math.PI/360)))/d:null;},
     fitDist:()=>_fitDist,stats:stats,diag:diag,size:()=>apiRW.getSize(),
-    markers:()=>flags.length,up:()=>cam.getViewUp().slice(),
+    markers:()=>chg?chg.count():0,up:()=>cam.getViewUp().slice(),
     upAxis:()=>upSel?upSel.value:'+z',setUp:axis=>setUp(axis),
     view:()=>({focal:cam.getFocalPoint().slice(),position:cam.getPosition().slice(),
                dir:cam.getDirectionOfProjection().slice()}),
@@ -1472,7 +1369,7 @@ function initViewer(job,surf,uiCfg){
         +S.list.map(a=>`<button class="v-area" type="button" data-index="${a.index}" aria-pressed="${a.index===selArea}" `
             +`title="Go to area ${a.index+1}">`
           +`<span class="ar-i">${a.index+1}</span>`
-          +`<span class="ar-b"><span class="ar-t"><span class="ar-p">${esc(a.patch)}</span>`
+          +`<span class="ar-b"><span class="ar-t"><span class="ar-p">${esc(placeLine(a.patch))}</span>`
             +(a.hint?`<span class="ar-w"> · ${esc(a.hint)}</span>`:'')+`</span>`
             +`<span class="ar-c">${count(a)}</span></span>`
           +`<span class="ar-v">${esc(fmtWorst(m,a.worst))}</span></button>`).join('')
@@ -1554,7 +1451,7 @@ function initViewer(job,surf,uiCfg){
         // a press or a scroll on the scale is not the start of an orbit or a zoom
         shield(legend);
         host.appendChild(legend);}
-      if(!markMode&&!measuring)hintEl.textContent=rp?HEAT_HINT:MOUSE_HINT;
+      if(!pointing()&&!measuring)hintEl.textContent=rp?HEAT_HINT:MOUSE_HINT;
       // the colour bar a snapshot can carry: the same name, stops and limit as the one on screen
       barSpec=rp?{label:M[m].label.replace(/^./,c=>c.toUpperCase()),stops:rp.stops,
         ticks:[[1,fmt(m,rp.hi)]].concat(rp.open?[]:[[rp.limitFrac,fmt(m,M[m].limit)+' limit',true]])
@@ -1578,12 +1475,11 @@ function initViewer(job,surf,uiCfg){
        the spot, which is the existing dispute path: the reviewer re-inspects there and the mesh
        is rebuilt. The reason is a reading of the cell's shape and place, and says "likely". */
     function why(cf,role){
-      const at=/inlet|outlet|port/i.test(role||'')?'at a port mouth, ':'';
-      if(cf>6)return at+'a polyhedral cell where refinement levels meet - the mesher splits hexes at a level change and the split faces sit askew';
-      if(cf===5)return at+'a boundary-layer prism squeezed where the surface curves or folds';
-      if(cf===6)return at+'a hex distorted while snapping to the curved surface here';
-      return at+'an irregular cell';}
-    const shapeOf=cf=>cf===6?'hex':cf===5?'prism':cf===4?'tet':'polyhedron';
+      const at=/inlet|outlet|port/i.test(role||'')?'at an opening, ':'';
+      if(cf>6)return at+'cells are split where a finer size meets a coarser one, and the split cells sit at an angle';
+      if(cf===5)return at+'a thin wall-layer cell squeezed where the surface bends';
+      if(cf===6)return at+'a cell bent while it was fitted to the curved surface here';
+      return at+'an oddly shaped cell';}
     function probeActs(onMark){
       probeEl.innerHTML+=`<div class="acts">`
         +(onMark?`<button class="v-btn" data-a="mark">Mark this spot</button>`:'')
@@ -1602,17 +1498,16 @@ function initViewer(job,surf,uiCfg){
                  values:Object.fromEntries(have.map(m=>[m,flip(m,en.q[m][cid])]))};
       const rows=have.map(m=>probeRow(m,en.q[m][cid])).join('');
       probeEl=document.createElement('div');probeEl.className='v-probe';
-      probeEl.innerHTML=`<div class="pk">${esc(en.patch)} · face ${cid.toLocaleString()}</div>`
+      probeEl.innerHTML=`<div class="pk">On ${esc(placeWords(en.patch))}</div>`
         +`<div class="pr-rows">${rows}</div>`
-        +(cf!=null?`<div class="pr-cell">cell behind it: ${cf}-face ${shapeOf(cf)}</div>`:'')
         +(over.length&&cf!=null?`<div class="why">likely: ${esc(why(cf,role))}</div>`:'');
-      probeActs(()=>placeMarker(en,cid));}
+      probeActs(()=>chg.addSpot(en,cid));}
     // one reading: what it is, its value, and where it sits against the gate's bar
     function probeRow(m,v){const md=M[m],bad=v>md.limit;
       return `<div class="pr"><span class="pr-k">${esc(md.label)}</span><span class="pr-v">${esc(fmt(m,v))}</span>`
-        +`<span class="pr-s ${bad?'over':'ok'}">${bad?pastWord(m):insideWord(m)} the ${esc(fmt(m,md.limit))} limit</span></div>`;}
+        +(Number.isFinite(md.limit)?`<span class="pr-s ${bad?'over':'ok'}">${bad?pastWord(m):insideWord(m)} the ${esc(fmt(m,md.limit))} limit</span>`:'<span class="pr-s"></span>')+'</div>';}
     host.addEventListener('pointerup',e=>{
-      if(markMode||measuring||!activeMetric||!downXY)return;
+      if(pointing()||measuring||!activeMetric||!downXY)return;
       if(e.target&&e.target.closest&&e.target.closest(ON_CANVAS_UI))return;
       if(Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>6)return;
       pickCell(e,(en,cid)=>showProbe(en,cid));},true);
@@ -1635,7 +1530,7 @@ function initViewer(job,surf,uiCfg){
       probe:(patch,cid)=>{const en=entries.find(t=>t.patch===patch);if(en)showProbe(en,cid);return lastProbe;},
       last:()=>lastProbe,legend:()=>!!legend,
       extras:()=>ren.getActors().filter(a=>!entries.some(en=>en.actor===a)
-        &&!flags.some(f=>f.actors.includes(a))).length,
+        &&!(chg&&chg.owns(a))).length,
       edges:()=>{const pp=entries[0].actor.getProperty();return {on:!!pp.getEdgeVisibility(),color:pp.getEdgeColor()};},
       colorOf:(patch,cid)=>{const en=entries.find(t=>t.patch===patch);if(!en)return null;
         const sc=en.pd.getCellData().getScalars();if(!sc||!en.actor.getMapper().getScalarVisibility())return null;
@@ -1731,9 +1626,9 @@ function initViewer(job,surf,uiCfg){
     const MEASURE_COL=_SEL;
     function setMeasuring(on){
       measuring=on;
-      if(on&&markMode)setMarkMode(false);
-      host.style.cursor=on||markMode?'crosshair':'';
-      hintEl.textContent=on?MEASURE_HINT:(markMode?hintEl.textContent:(activeMetric?HEAT_HINT:MOUSE_HINT));}
+      if(on&&pointing())chg.stop();
+      host.style.cursor=on||pointing()?'crosshair':'';
+      hintEl.textContent=on?MEASURE_HINT:(pointing()?hintEl.textContent:(activeMetric?HEAT_HINT:MOUSE_HINT));}
     function fmtLen(d){
       const nice=v=>Number(v.toPrecision(4)).toLocaleString(undefined,{maximumFractionDigits:6});
       if(units==='m'&&d<1)return nice(d*1000)+' mm';
@@ -1795,7 +1690,7 @@ function initViewer(job,surf,uiCfg){
     // a click on the part (not a drag) measures while Measure is open; with no tool armed and no
     // colour on, it picks the part it lands on
     host.addEventListener('pointerup',e=>{
-      if(!downXY||markMode)return;
+      if(!downXY||pointing())return;
       if(e.target&&e.target.closest&&e.target.closest(ON_CANVAS_UI))return;
       if(Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>6)return;
       if(measuring){measureAt(e.clientX,e.clientY);return;}

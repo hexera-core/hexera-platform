@@ -13,7 +13,7 @@
  * loads this module, and this module is the only thing index.html loads.
  */
 import { apiFetch, setNotifier, useIdentity } from "./api/client.js";
-import { finalizePartMatches, getChatHistory, getJob, getPartMatches, getPartModel,
+import { cancelJob, finalizePartMatches, getChatHistory, getJob, getPartMatches, getPartModel,
   getPartPicture, pickPartMatch } from "./api/endpoints.js";
 import { dispatch, resultSurface } from "./core/events.js";
 import { beginRun, get as getState, isTerminalStatus, set as setState, waitingCopy }
@@ -31,7 +31,7 @@ import { configureComposer, continueSession, disableInput, enableInput, holdForR
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
-import { configureDispute, revisionEnded, revisionOf, revisionStep } from "./viewer/dispute.js";
+import { configureDispute, revisionEnded, revisionMarks, revisionOf, revisionStep } from "./viewer/dispute.js";
 import { offerReview, openParked } from "./review/review.js";
 import { openGeometryStage } from "./viewer/geometry_stage.js";
 import { dropPartsHost, endIntake, partsHost } from "./viewer/intake_view.js";
@@ -136,8 +136,8 @@ configureStream({
 
 /* A FINISHED RUN'S CONVERSATION TAKES THE NEXT WORD: a question about the mesh, a change, or the same run again. One
    wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
-const NEXT_PROMPT = "Run it again, or tell me what to change…";
-const NEW_SESSION_PROMPT = "Upload a geometry file to start a new session…";
+const NEXT_PROMPT = "Ask for a change, or upload a new part";
+const NEW_SESSION_PROMPT = "Upload a new part to start again";
 function openForNext() {
   enableInput();
   setPlaceholder(NEXT_PROMPT);
@@ -182,7 +182,7 @@ setResultHandler((data, anchor) => {
   const surface = resultSurface(data);
   // A REVISION'S MESH TAKES THE REVISED ONE'S PLACE, on its camera; a revision that delivered no
   // mesh leaves the revised one where it is, usable again
-  const replaces = revisionOf(job);
+  const replaces = revisionOf(job), changes = revisionMarks(job);
   revisionEnded(job);
   // "REPAIR CAD ONLY": the repaired part IS the result. It takes the stage the way a delivered mesh does, and there
   // is no mesh to open.
@@ -204,12 +204,13 @@ setResultHandler((data, anchor) => {
           ? (data.concerns || []) : null,
         // WORD-tmp1: a typed ask the mesh did not meet is said as that, never as "Passed with notes."
         asks: data.reviewOutcome === "asks_not_met" ? (data.asks || { missed: 1, total: 0 }) : null,
-        notes: data.notes || [], replaces });
+        notes: data.notes || [], replaces, changes, markResults: data.markResults || null });
   } else if (surface === "unreviewed") {
     openViewer(job, anchor,
       { metrics: { attempts: data.attempts, pass: false }, files: data.files || [],
         createdAt: data.createdAt, endedAt: data.endedAt,
-        unreviewed: true, findings: data.findings || [], reasoning: data.reasoning || "", replaces });
+        unreviewed: true, findings: data.findings || [], reasoning: data.reasoning || "", replaces,
+        changes, markResults: data.markResults || null });
   } else {
     // A TERMINAL failure - no valid mesh was ever produced. Any mesh file left in the workspace
     // is structurally INVALID; showing it as "your mesh" would be a lie, and the outcome message
@@ -234,12 +235,14 @@ setResultHandler((data, anchor) => {
 /* what "start a new run" means: one definition, used by three callers. `origin` is the
    conversation the run belongs to: the page's own session for a run the chat started, the
    disputed run's conversation for a re-review. */
-function attachJob(id, { replayHistory = false, message = "", origin = getState.sessionId() } = {}) {
+function attachJob(id, { replayHistory = false, message = "", origin = getState.sessionId(), change = false } = {}) {
   // THE INTAKE'S VIEWER GOES as the mesher starts: the run's own view takes over from here
   endIntake();
   if (message) Stage.chat("assistant", message);
   // THE CONVERSATION STAYS: the box joins it, under the message that started the run
   openBox(id, { sessionId: origin });
+  // A CHANGE TO A DELIVERED MESH: its one progress box says that is what it is building
+  if (change) Stage.changeRun();
   // WHERE THE RUN LIVES IN THE URL. The console routes runs at /runs/<id>; ui/index.html has no
   // routes and keeps the query string it has always used. Neither global set means the second
   // branch, which is today's behaviour byte for byte.
@@ -249,7 +252,8 @@ function attachJob(id, { replayHistory = false, message = "", origin = getState.
       routed ? "/runs/" + id : location.pathname + "?job=" + id);
   } catch { /* ignore */ }
   Stage.showCancel();
-  holdForRun();
+  // a change keeps the chat box's own words: the run's box and the line on the mesh already say what is going on
+  holdForRun({ keepPrompt: change });
   startStream(replayHistory ? 0 : undefined);
 }
 
@@ -327,14 +331,28 @@ configureDispute({
   // its "run again" must never reach that other geometry's session.
   // (a change names the conversation its run belongs to; when it does not, the disputed run's)
   onRerun: (id, message, disputedJobId, sessionId) => attachJob(id,
-    { message, origin: sessionId || getState.runOrigin(disputedJobId) }),
+    { message, origin: sessionId || getState.runOrigin(disputedJobId), change: true }),
   say: (text) => Stage.chat("assistant", text),
+  // what the user asked, in the chat as their own message
+  tell: (text) => Stage.chat("user", text),
 });
 
 /* what "stop this run" means: ask first, then the API. The ending arrives through the stream and
    the poller like every other, so a cancelled run renders through the one terminal path. */
-setCancelHandler(() => confirmCancel(getState.jobId(),
+setCancelHandler(() => Stage.isChangeRun() ? stopChange() : confirmCancel(getState.jobId(),
   { onError: (msg) => Stage.chat("assistant", msg) }));
+
+/* A CHANGE TO A DELIVERED MESH stops at once from its box's one "Cancel change": nothing is lost (the mesh it changes
+   is still on screen, as it was, with the marks), so there is no second question. */
+async function stopChange() {
+  const b = document.getElementById("proc-cancel");
+  if (b) { b.disabled = true; b.textContent = "Cancelling…"; }
+  try { await cancelJob(getState.jobId(), ""); }
+  catch {
+    Stage.chat("assistant", "I couldn't stop the change just now. Please try again in a moment.");
+    if (b) { b.disabled = false; b.textContent = "Cancel change"; }
+  }
+}
 
 /* global keyboard affordances */
 document.addEventListener("keydown", (e) => {

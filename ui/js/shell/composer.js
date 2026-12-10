@@ -82,10 +82,10 @@ export function promptForRun(text) {
   setPlaceholder(text);
   return true;
 }
-export function holdForRun() {
+export function holdForRun({ keepPrompt = false } = {}) {
   clearNewRunOffer();
   disableInput();
-  setPlaceholder(RUN_GOING);
+  if (!keepPrompt) setPlaceholder(RUN_GOING);
 }
 
 /** THE FILE A RUN MESHES, named by the server. The label was only ever filled by this page's own
