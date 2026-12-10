@@ -816,7 +816,8 @@ def _engine_line(fr: FinalResult) -> str:
     if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
         # LAD-cfd-tmp3: the name only when the mesh has a cube core; otherwise what it is (cell_census.engine_words)
         from meshpipeline.engines import cell_census as CC
-        return f"Engine: {CC.engine_words(name, cen, layered=True)}"
+        vol = size.get("cell_census_volume_pct") if isinstance(size.get("cell_census_volume_pct"), Mapping) else None
+        return f"Engine: {CC.engine_words(name, cen, layered=True, volume=vol)}"
     return f"Engine: {name}"
 
 
