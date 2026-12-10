@@ -270,6 +270,18 @@ INVENTORY: list[Group] = [
         EnvVar("OPENAI_API_KEY", "", required=True, secret=True, help="real key from platform.openai.com"),
         EnvVar("OPENAI_BASE_URL", "https://api.openai.com/v1", help="override only to reach an OpenAI-compatible gateway"),
     ]),
+    Group("LLM: Anthropic (supported, unused by the shipped routes)", note="Selectable per role: set a role's *_PROVIDER=anthropic and *_MODEL=claude-opus-5-5 and this key becomes required. Claude takes no temperature, top_p or top_k (they are dropped, never sent) and cannot turn thinking off; how hard it thinks is the role's *_EFFORT below. Leave the key blank if no role points here.", vars=[
+        EnvVar("ANTHROPIC_API_KEY", "", secret=True, help="required only when a route resolves to the anthropic provider; a key from platform.claude.com"),
+        EnvVar("ANTHROPIC_BASE_URL", "https://api.anthropic.com", help="override only to reach a proxy in front of the Claude API"),
+        EnvVar("ANTHROPIC_FALLBACKS", "default", help="what happens when Claude declines a request on safety grounds: default (the API answers it on the model Anthropic recommends for that kind of refusal, in the same call) or off (the refusal fails the round)"),
+        EnvVar("ANTHROPIC_THINKING_DISPLAY", "omitted", exposure="internal", help="omitted (Claude's thinking comes back empty) or summarized (readable summaries feed the live reasoning trace, and also ride in the agents' kept conversation, because thinking must be sent back unchanged)"),
+        EnvVar("ANTHROPIC_THINKING_HEADROOM_TOKENS", "16000", kind="int", exposure="internal", help="tokens added to a role's output ceiling on a Claude call, because thinking cannot be turned off and counts against that ceiling; the repair proposer's hard ceiling is never raised"),
+        EnvVar("INTAKE_EFFORT", "low", help="how hard Claude thinks for intake: low, medium, high, xhigh or max; read only when intake is served by anthropic"),
+        EnvVar("BUILDER_EFFORT", "high", help="the same for the builder"),
+        EnvVar("VISUAL_REVIEWER_EFFORT", "medium", help="the same for the visual reviewer"),
+        EnvVar("SEARCH_SUMMARIZER_EFFORT", "low", help="the same for the search summarizer"),
+        EnvVar("PLANNER_EFFORT", "high", help="the same for the planner"),
+    ]),
     Group("LLM: DeepSeek (supported, unused by the shipped routes)", note="Selectable, not selected: point a role's *_PROVIDER at deepseek and this key becomes required. Leave it blank if none is.", vars=[
         EnvVar("DEEPSEEK_API_KEY", "", secret=True, help="required only when a route resolves to the deepseek provider"),
         EnvVar("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),

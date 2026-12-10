@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 # the neutral conversation vocabulary
@@ -29,6 +29,10 @@ Message = dict[str, Any]
                   "function": {"name", "arguments"}}
     tool_call_id: (tool) which call this result answers
     name:         (tool) the tool that produced it
+    provider_replay: (assistant, optional) the reply exactly as the provider returned it, OPAQUE to
+                  everything but the protocol that wrote it (ModelRoundResult.provider_replay).
+                  Present only when the serving protocol needs its own reply sent back verbatim
+                  on later turns; every other protocol ignores and never sends it.
 
 A dict rather than a frozen TypedDict on purpose: it is a wire record that agents compose
 incrementally and the capture layer serialises verbatim.
@@ -115,6 +119,16 @@ class ModelRoundResult:
     """Of cache_write_tokens, those written at the 30-minute TTL; the remainder is priced at the 12-hour rate."""
     provider: ProviderAttemptInfo = ProviderAttemptInfo()
     failure_marker: str = ""
+    provider_replay: dict[str, Any] | None = field(default=None, compare=False, hash=False)
+    """The reply as the provider returned it, for the protocol that produced it to send back
+    VERBATIM on the next turn of the same conversation. OPAQUE: nothing outside that protocol reads
+    it, and it is None for every protocol that does not need it (chat completions, Responses).
+
+    Anthropic needs it because Claude's thinking blocks are signed and bound to the conversation:
+    they must be replayed unchanged, so an assistant turn rebuilt from `assistant_text` and
+    `tool_calls` alone would lose them. assistant_turn() carries it onto the conversation as
+    `provider_replay`. Additive and excluded from equality, so no existing comparison changes; like
+    `reasoning_text` it is transport only and the decision cache never keeps it."""
 
     @property
     def ok(self) -> bool:
@@ -160,6 +174,8 @@ def assistant_turn(reply: ModelReply) -> Message:
         turn["tool_calls"] = [{"id": c.id, "type": "function",
                                "function": {"name": c.name, "arguments": c.arguments}}
                               for c in reply.tool_calls]
+    if reply.provider_replay:
+        turn["provider_replay"] = reply.provider_replay
     return turn
 
 

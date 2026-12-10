@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import copy
 import functools
 import json
 import logging
@@ -524,6 +525,29 @@ class _Periodic(Exception):
         self.face = face
         self.kin = kin      # re-make every sewn face on the same surface with it (SHMESH-11b)
         self.loop = loop    # gmsh read the face's 1D mesh as not a closed loop (SHMESH-11c)
+
+
+#: SHMESH-165: the quad route refused for a face gmsh "cannot mesh as a periodic surface" re-makes that face (and its
+#: surface's other faces) as B-splines and meshes the part again, instead of falling back to today's mesh for the part
+QUAD_PERIODIC_RESPLINE = True
+
+
+def _periodic_named(done: dict, tag_of: dict[int, int]) -> int | None:
+    """SHMESH-165: the sewn face (0-based) the quad route's record names as "Impossible to mesh periodic surface N"
+    (N a gmsh face of this model), else None."""
+    import json
+    import re
+
+    try:
+        text = json.dumps({k: done.get(k) for k in ("why", "detail", "crash_faces", "stops") if k in done},
+                          default=str)
+    except (TypeError, ValueError):
+        return None
+    for m in re.finditer(r"periodic surface (\d+)", text):
+        t = int(m.group(1))
+        if t in tag_of:
+            return int(tag_of[t])
+    return None
 
 
 class _UnderLow(Exception):
@@ -2790,6 +2814,239 @@ def _quality_passes(out: tuple[ShellMesh, dict], requirements: dict | None, *, b
     return mesh2, applied2
 
 
+#: SHMESH-176: THE FINISHED MESHES ARE JUDGED, NOT A PROXY. SHMESH-149's guard chose between the feature mesh and the
+#: plain one before the quality passes had run, by its limit lines and an irregular-node ratio: on lv_boss the feature
+#: mesh (0.9% triangles) was thrown away in 4 of 6 runs for one sliver at a hole's rim and a 2.7% mesh delivered; on
+#: bracket_slots a feature mesh with more triangles, 5 of them in knots, passed it. Now each candidate - the feature
+#: mesh, the plain one (SR.plain), and the better of those again with the band repair off (SHMESH-164b) where the band
+#: offered the repair any quad - is made whole and finished (the quality passes), and the one the eye reads better is
+#: kept (_judge_better): the hard gates first (valid, every hole on its CAD line; fewer past the solver's own limits;
+#: nothing past the user's outer limits unless the other is past one too), then fewer triangles, fewer triangles in
+#: knots, fewer irregular inside nodes, fewer elements past the outer limits. Off: SHMESH-149's guard, as before
+JUDGE_FINISHED = True
+#: ... triangle counts within JUDGE_TRI_TIE, or JUDGE_TRI_TIE_SHARE of the elements (the larger), are a tie
+JUDGE_TRI_TIE = 2
+JUDGE_TRI_TIE_SHARE = 0.001
+#: ... irregular inside nodes per 100 elements within JUDGE_IRR_TIE are a tie
+JUDGE_IRR_TIE = 0.05
+#: SHMESH-177: WHAT THE EYE SEES FIRST IS THE LAYOUT, THEN THE TRIANGLES. After the hard gates: a candidate whose
+#: elements are off the plain plan's (the mesh made without the feature steps, else the first) by more than
+#: JUDGE_EL_RATIO either way is refused against one within it - the old tie rule's 1.3. Over: lg_groove_mid's feature
+#: mesh, 1.54 times, its flat panels paved in rings out from the holes; under: #435's steps on la_tray_bs_sk, 0.74
+#: times, one row across each fillet where the plan has three. Then, while the triangle counts differ by at most
+#: JUDGE_TRI_BIG (or JUDGE_TRI_BIG_SHARE of the elements), the one with straighter rows (SF.row_figures: the share of
+#: four-quad nodes whose rows bend, apart by more than JUDGE_ROWS_TIE points and JUDGE_ROWS_RATIO times: sl_ribs_mid's
+#: #435 mesh, 20% against 30%, its panels in rows and its bolt circles cleaner), then the one closer to the part's
+#: symmetry - only where it keeps the symmetry well (at most JUDGE_SYM_GOOD % of nodes off) and the other is off by
+#: JUDGE_SYM_TIE points more (two meshes 50% and 77% off read alike: the share is noise until one is near
+#: symmetric). Past that the triangles, knots and irregular nodes as SHMESH-176 has them. The pick is made over all
+#: candidates at once, in the order made (each against the best so far)
+JUDGE_EL_RATIO = 1.3
+JUDGE_TRI_BIG = 8
+JUDGE_TRI_BIG_SHARE = 0.002
+JUDGE_ROWS_TIE = 8.0
+JUDGE_ROWS_RATIO = 1.4
+JUDGE_SYM_GOOD = 25.0
+JUDGE_SYM_TIE = 10.0
+#: ... a further candidate starts only while the time left in the part's limit covers JUDGE_TIME times what the first
+#: candidate took (the part's outer stop is a safety net, never the judge: every lab part has the room)
+JUDGE_TIME = 1.3
+#: (set while mesh_shell judges: the forked runs leave the feature guard to it)
+_JUDGING: list = [False]
+
+
+def _finished(brep, record, *, mm_per_unit, log, target, correction, requirements, allowed) -> tuple[ShellMesh, dict]:
+    """SHMESH-176: one candidate made whole (mesh_shell's forked runs) and finished (SHMESH-100's quality passes)."""
+    out = _mesh_shell_watched(brep, record, mm_per_unit=mm_per_unit, log=log, target=target, correction=correction,
+                              requirements=requirements, allowed=allowed)
+    # SHMESH-100: the time left under the run's limit goes to the figures past their limits
+    return _quality_passes(out, requirements, brep=brep, mm_per_unit=mm_per_unit,
+                           mids={m["id"]: m for m in (record or {}).get("mids") or []})
+
+
+def _mend_finished(got: tuple[ShellMesh, dict], requirements: dict | None) -> tuple[ShellMesh, dict]:
+    """SHMESH-176: a finished mesh's triangles past a limit mended where they lie (shell_repair.mend_spots), the mesh
+    measured again as the quality passes measure it, and the places told."""
+    import dataclasses
+
+    from meshpipeline.engines import shell_repair as REP
+    from meshpipeline.engines.gmsh import shell_quality_passes as QP
+
+    mesh, applied = got
+    if not (REP.MEND_SPOTS and requirements and len(mesh.trias)):
+        return got
+    try:
+        nq = len(mesh.quads)
+        Q, T, qf, tf, src, spots = REP.mend_spots(mesh.xyz, mesh.quads, mesh.trias, list(mesh.mid[:nq]),
+                                                  list(mesh.mid[nq:]), SR.limits_in_force(requirements))
+        if not spots:
+            return got
+        idx = np.asarray(src, dtype=np.int64)
+        def pick(a):
+            return None if a is None else np.asarray(a)[idx]
+
+        back: dict[int, list[int]] = {}
+        for new_i, old_i in enumerate(src):
+            back.setdefault(int(old_i), []).append(new_i)
+        groups = {k: np.asarray(sorted({n_ for o_ in np.asarray(v).tolist() for n_ in back.get(int(o_), [])}),
+                                dtype=np.int64) for k, v in (mesh.groups or {}).items()}
+        mended = dataclasses.replace(mesh, quads=Q, trias=T, wall=pick(mesh.wall), mid=qf + tf,
+                                     part=[mesh.part[i] for i in src], groups=groups, varies=pick(mesh.varies),
+                                     zoffs=pick(mesh.zoffs), notes=list(mesh.notes))
+        state = QP._measure(mended, applied, requirements)
+        was = QP._measure(mesh, applied, requirements)["q"]
+
+        def solver_n(q_: dict) -> int:
+            return int(sum(int(v) for v in (q_.get("nastran_past") or {}).values()))
+
+        if (was.get("valid", True) and not state["q"].get("valid", True)) or solver_n(state["q"]) > solver_n(was):
+            logger.info("shell mesh: the spot mend was refused (it left the mesh worse on validity or the solver)")
+            return got
+        out = copy.deepcopy(applied)
+        q = out.setdefault("quality", {})
+        q.update(state["q"])
+        sizing = out.get("sizing") or {}
+        q["per_face"] = shell_quality.per_face(mended, sizing.get("low_mm"), sizing.get("high_mm"),
+                                               aims=SR.limits_in_force(requirements).aims)
+        if state["rep"] is not None:
+            out["requirements"] = state["rep"]
+        q["spots_mended"] = {"rule": "SHMESH-176", "n": len(spots), "at_mm": spots[:20]}
+        mended.notes.append(f"{len(spots)} element(s) past a limit were mended where they lay (cut again with the "
+                            f"element beside them) at {', '.join(str(s) for s in spots[:5])} mm (SHMESH-176).")
+        return mended, out
+    except Exception as exc:  # noqa: BLE001 - a mend never costs the mesh: the mesh as finished stands
+        logger.info("shell mesh: the spot mend failed (%s)", exc)
+        return got
+
+
+def _judge_figures(mesh: ShellMesh, applied: dict, requirements: dict | None) -> dict:
+    """SHMESH-176: a finished candidate's gates (invalid, past the solver's limits, past the user's outer limits) and
+    what the eye sees of it (SF.look_figures at the user's global size)."""
+    invalid, solver = _past(applied)
+    rows = (applied.get("requirements") or {}).get("rows") or []
+    outer = sum(int(r.get("beyond") or 0) for r in rows if str(r.get("field", "")).startswith("limit:"))
+    size = ((requirements or {}).get("sizes") or {}).get("global_mm")
+    return {"invalid": int(invalid), "solver_past": int(solver), "outer_past": int(outer),
+            **SF.look_figures(mesh, float(size) if size else None)}
+
+
+def _judge_better(a: dict, b: dict) -> str | None:
+    """SHMESH-176: why finished candidate `a` reads better than `b` (their _judge_figures), or None."""
+    if a["invalid"] != b["invalid"]:
+        return "a valid mesh, every hole on its CAD line" if a["invalid"] < b["invalid"] else None
+    if a["solver_past"] != b["solver_past"]:
+        return "fewer elements past the solver's own limits" if a["solver_past"] < b["solver_past"] else None
+    if (a["outer_past"] > 0) != (b["outer_past"] > 0):
+        return "nothing past your outer limits" if not a["outer_past"] else None
+    # SHMESH-177: the same sizes asked of both: one with far more elements than the plain plan has lost its layout
+    def off_plan(f: dict) -> bool:
+        r = float(f.get("plan_ratio") or 1.0)
+        return r > JUDGE_EL_RATIO or r * JUDGE_EL_RATIO < 1.0
+
+    if off_plan(a) != off_plan(b):
+        return None if off_plan(a) else (f"the elements the sizes plan (the other has {float(b['plan_ratio']):.2f} "
+                                         f"times the plain mesh's)")
+    # SHMESH-177: straight rows and a symmetric part's symmetry come before a small triangle difference
+    big = max(float(JUDGE_TRI_BIG), JUDGE_TRI_BIG_SHARE * max(a["elements"], b["elements"]))
+    if abs(a["trias"] - b["trias"]) <= big:
+        ra, rb = a.get("rows_bent_pct"), b.get("rows_bent_pct")
+        if (ra is not None and rb is not None and abs(ra - rb) > JUDGE_ROWS_TIE
+                and max(ra, rb) > JUDGE_ROWS_RATIO * min(ra, rb)):
+            return "straighter rows" if ra < rb else None
+        sa, sb = a.get("sym_off_pct"), b.get("sym_off_pct")
+        if (sa is not None and sb is not None and min(sa, sb) <= JUDGE_SYM_GOOD
+                and abs(sa - sb) > JUDGE_SYM_TIE):
+            return "closer to the part's symmetry" if sa < sb else None
+    tie = max(float(JUDGE_TRI_TIE), JUDGE_TRI_TIE_SHARE * max(a["elements"], b["elements"]))
+    if abs(a["trias"] - b["trias"]) > tie:
+        return "fewer triangles" if a["trias"] < b["trias"] else None
+    if a["knots"] != b["knots"]:
+        return "fewer triangles in knots" if a["knots"] < b["knots"] else None
+    if abs(a["irregular_per100"] - b["irregular_per100"]) > JUDGE_IRR_TIE:
+        return "fewer irregular nodes" if a["irregular_per100"] < b["irregular_per100"] else None
+    if a["trias"] != b["trias"]:
+        return "fewer triangles" if a["trias"] < b["trias"] else None
+    if a["outer_past"] != b["outer_past"]:
+        return "fewer elements past your outer limits" if a["outer_past"] < b["outer_past"] else None
+    return None
+
+
+def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, requirements: dict, **kw
+            ) -> tuple[ShellMesh, dict]:
+    """SHMESH-176: the finished feature mesh `first` (made in `took` seconds) set against the finished plain one, and
+    the better of them against itself made with the band repair off; the one the eye reads better is kept, and every
+    candidate's figures recorded (quality.judge)."""
+    from meshpipeline.engines import shell_repair as REP
+
+    cf = ((first[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
+    rec: dict[str, Any] = {"rule": "SHMESH-176", "candidates": [], "not_made": []}
+    # (each candidate: its name, the mesh, its figures, and how it is made - requirements, band repair, #435's steps)
+    cands: list[tuple[str, tuple, dict, tuple]] = []
+    plain_name = "without the feature steps"
+
+    def add(name: str, got: tuple, how: tuple) -> None:
+        got = _mend_finished(got, requirements)
+        fig = _judge_figures(got[0], got[1], requirements)
+        cands.append((name, got, fig, how))
+        rec["candidates"].append({"mesh": name, **fig, "mended": int(
+            ((got[1].get("quality") or {}).get("spots_mended") or {}).get("n") or 0)})
+
+    def pick() -> tuple[int, str | None]:
+        # (SHMESH-177: every candidate's elements against the plain plan's; the pick made over all of them in the order
+        # made, so a late candidate is set against the best so far by the same rules)
+        ref = next((c[2]["elements"] for c in cands if c[0] == plain_name), cands[0][2]["elements"])
+        for c, r in zip(cands, rec["candidates"]):
+            c[2]["plan_ratio"] = r["plan_ratio"] = round(float(c[2]["elements"]) / max(float(ref), 1.0), 3)
+        b, why = 0, None
+        for i in range(1, len(cands)):
+            w = _judge_better(cands[i][2], cands[b][2])
+            if w:
+                b, why = i, w
+        return b, why
+
+    def another(name: str, how: tuple) -> None:
+        global FORCE_CLASSIC
+        left = float(_CLOCK["t0"]) + float(_CLOCK["allowed"]) - time.monotonic() - TIME_MARGIN_S
+        if left < JUDGE_TIME * took:
+            rec["not_made"].append({"mesh": name, "why": "no time left in the part's limit for a whole mesh more"})
+            return
+        req, band, classic = how
+        band_was, classic_was = REP.REPAIR_BAND, FORCE_CLASSIC
+        _CLOCK.update(t0=time.monotonic(), base=left, allowed=left)
+        REP.REPAIR_BAND = band
+        FORCE_CLASSIC = classic
+        try:
+            got = _finished(brep, record, requirements=req, allowed=left, **kw)
+        except Exception as exc:  # noqa: BLE001 - a candidate not made: the ones made stand
+            rec["not_made"].append({"mesh": name, "why": f"{type(exc).__name__}: {str(exc)[:160]}"})
+            return
+        finally:
+            REP.REPAIR_BAND, FORCE_CLASSIC = band_was, classic_was
+        add(name, got, how)
+
+    band_on = bool(REP.REPAIR_BAND)
+    add("with the feature steps" if cf.get("features_tried") else "as made", first,
+        (requirements, band_on, bool(FORCE_CLASSIC)))
+    if cf.get("features_tried"):
+        another(plain_name, (SR.plain(requirements), band_on, bool(FORCE_CLASSIC)))
+    if CLASSIC_CHECK and not FORCE_CLASSIC:
+        # (SHMESH-36's mesh made with #435's steps alone, finished too: on lv_opening it has no triangle in a knot
+        # where the feature mesh has 11)
+        another("#435's steps", (requirements, band_on, True))
+    name_b, got_b, _fig, how_b = cands[pick()[0]]
+    offered = int(((got_b[1].get("quality") or {}).get("repaired") or {}).get("band_offered") or 0)
+    if band_on and offered:
+        another(name_b + ", band repair off", (how_b[0], False, how_b[2]))
+    best, why = pick()
+    rec["kept"] = cands[best][0]
+    rec["why"] = why or ("the first candidate reads as well or better" if len(cands) > 1 else "one candidate")
+    if not rec["not_made"]:
+        del rec["not_made"]
+    out = cands[best][1]
+    out[1].setdefault("quality", {})["judge"] = rec
+    return out
+
+
 def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                target: dict | None = None, correction: float = 1.0,
                requirements: dict | None = None) -> tuple[ShellMesh, dict]:
@@ -2815,6 +3072,8 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     _FEAT_TRIED[0] = False
     _FEAT_OFF_NOW[0] = False            # (SHMESH-149: per part run)
     _SLOT_WHY[0] = {}
+    _CUT_WHY[0] = {}
+    _LIG_WHY[0] = {}
     _WHOLE_WHY[0] = None
     import multiprocessing as mp
     import tempfile
@@ -2830,12 +3089,15 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     # SHMESH-21b: the whole meshes the forked runs make are kept in hand here; the best is delivered at the stop
     with tempfile.TemporaryDirectory(prefix="shell_best_") as bdir:
         _SO_FAR.update(dir=bdir if BEST_SO_FAR else None, mine=None, file=None, label="the first path", t0=time.time())
+        _JUDGING[0] = bool(JUDGE_FINISHED and FEATURE_GUARD and requirements)
         try:
-            out = _mesh_shell_watched(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
-                                      correction=correction, requirements=requirements, allowed=allowed)
-            # SHMESH-100: the time left under the run's limit goes to the figures past their limits
-            out = _quality_passes(out, requirements, brep=brep, mm_per_unit=mm_per_unit,
-                                  mids={m["id"]: m for m in (record or {}).get("mids") or []})
+            kw_ = {"mm_per_unit": mm_per_unit, "log": log, "target": target, "correction": correction}
+            t_j = time.monotonic()
+            out = _finished(brep, record, requirements=requirements, allowed=allowed, **kw_)
+            if _JUDGING[0]:
+                # SHMESH-176: the finished candidates judged by what the eye sees
+                out = _judged(out, brep, record, took=time.monotonic() - t_j, requirements=requirements,
+                              **{**kw_, "log": None})
             out[1].setdefault("quality", {})["clock"] = _clock_view()
             if _CLOCK.get("first_s") and int(_CLOCK.get("built") or 0) >= RATE_MIN_ELEMENTS:
                 # (SHMESH-21e: this part's measured rate prices its next mesh in this run)
@@ -2849,6 +3111,7 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
             got[1].setdefault("quality", {})["clock"] = _clock_view()
             return got
         finally:
+            _JUDGING[0] = False
             _SO_FAR.update(dir=None, mine=None, file=None, label="the first path")
             _CLOCK.update(t0=None, base=None, allowed=None, outer=None)
 
@@ -4388,7 +4651,8 @@ def _mesh_shell_timed(brep: Path | str, record: dict, *, mm_per_unit: float = 1.
     mesh, applied, past_n = _yield_both(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
                                         correction=correction, requirements=requirements)
     standing = _standing(applied, past_n)
-    if not (requirements and CLASSIC_CHECK and (standing[0] or standing[2])):
+    if not (requirements and CLASSIC_CHECK and (standing[0] or standing[2])) or _JUDGING[0]:
+        # (SHMESH-176: while mesh_shell judges, #435's mesh is one of its finished candidates instead)
         _record_short_edge(brep, mm_per_unit, mesh, applied)
         return mesh, applied
     this = _candidate("this PR's steps (SHMESH-27..35)", mesh, applied, past_n)
@@ -4656,6 +4920,9 @@ RIM_CHECK = True
 RIM_SAMPLES_MIN = 4
 RIM_SAMPLES_MAX = 24
 RIM_SAMPLES_PER_MM = 1.0
+#: (SHMESH-168: each free curve's points for the check of a rim's line and size)
+RIM_TRUE_SAMPLES_MIN = 33
+RIM_TRUE_SAMPLES_MAX = 400
 
 
 def _stated(mesh: ShellMesh, rows: list[dict], facts: list[dict], mm: float) -> dict:
@@ -4688,10 +4955,17 @@ def _stated(mesh: ShellMesh, rows: list[dict], facts: list[dict], mm: float) -> 
     return out
 
 
+#: SHMESH-161: a chain of free curves that does not close (a crack the mesh sews shut) is checked as a rim too
+RIM_OPEN_CHAINS = False
+
+
 def _rim_loops(gmsh, mm: float) -> list[dict]:
     """SHMESH-146: the model's free loops - its curves on one face only, joined at shared points - each as
     {"points": (n, 3) mm along its curves, "faces": the faces its curves bound}. A seam (a curve its one face runs
-    twice: a cylinder's) and a curve of no length (a cone's apex) are no rims."""
+    twice: a cylinder's) and a curve of no length (a cone's apex) are no rims. SHMESH-161: nor a chain of free curves
+    that does not close on itself (RIM_OPEN_CHAINS off) - a crack between faces that touch, which the mesh sews shut
+    (la_air_sk: one such chain on its end wall made every mesh "lose a hole", and the whole clean quad route was refused
+    for it); a hole's rim and a sheet's edge always close."""
     free = []
     for _d, c in gmsh.model.getEntities(1):
         up = gmsh.model.getAdjacencies(1, c)[0]
@@ -4716,17 +4990,32 @@ def _rim_loops(gmsh, mm: float) -> list[dict]:
                 parent[root(c)] = root(at_point[p])
             else:
                 at_point[p] = c
+    ends: dict[int, dict[int, int]] = {}
+    for c in free:
+        pts_ = [int(p) for p in gmsh.model.getAdjacencies(1, c)[1]]
+        if len(pts_) == 1:
+            pts_ = pts_ * 2
+        for p in pts_:
+            e_ = ends.setdefault(root(c), {})
+            e_[p] = e_.get(p, 0) + 1
+    open_ = {r_ for r_, e_ in ends.items() if any(k_ % 2 for k_ in e_.values())} if not RIM_OPEN_CHAINS else set()
     loops: dict[int, dict] = {}
     for c in free:
+        if root(c) in open_:
+            continue
         lo, hi = gmsh.model.getParametrizationBounds(1, c)
         length = float(gmsh.model.occ.getMass(1, c)) * mm
         n = int(min(RIM_SAMPLES_MAX, max(RIM_SAMPLES_MIN, math.ceil(length * RIM_SAMPLES_PER_MM))))
         us = float(lo[0]) + (float(hi[0]) - float(lo[0])) * (np.arange(n) + 0.5) / n
         pts = np.asarray(gmsh.model.getValue(1, c, us.tolist()), dtype=float).reshape(-1, 3) * mm
-        got = loops.setdefault(root(c), {"points": [], "faces": set()})
+        got = loops.setdefault(root(c), {"points": [], "faces": set(), "runs": []})
         got["points"].append(pts)
+        # (SHMESH-168: and densely, end to end, for the check of its line and size)
+        m_ = int(min(RIM_TRUE_SAMPLES_MAX, max(RIM_TRUE_SAMPLES_MIN, math.ceil(length * RIM_SAMPLES_PER_MM * 4))))
+        u2 = np.linspace(float(lo[0]), float(hi[0]), m_)
+        got["runs"].append(np.asarray(gmsh.model.getValue(1, c, u2.tolist()), dtype=float).reshape(-1, 3) * mm)
         got["faces"].update(int(t) for t in gmsh.model.getAdjacencies(1, c)[0])
-    return [{"points": np.vstack(v["points"]), "faces": sorted(v["faces"])} for v in loops.values()]
+    return [{"points": np.vstack(v["points"]), "faces": sorted(v["faces"]), "runs": v["runs"]} for v in loops.values()]
 
 
 def _hole_counts(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_mm: float | None,
@@ -4828,10 +5117,13 @@ FEATURE_GUARD = True
 GUARD_TIME = 1.3
 _FEAT_TRIED: list = [False]
 _SLOT_WHY: list = [{}]
+_CUT_WHY: list = [{}]                   # (SHMESH-162: the rings cut by an edge - how many, of what kind, why not)
+_LIG_WHY: list = [{}]                   # (SHMESH-167: the ligaments cut out as strips - how many, why not)
 _FEAT_OFF_NOW: list = [False]
 
 
-def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, mm: float, held: dict):
+def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, mm: float, held: dict,
+                  pinned: set | frozenset = frozenset()):
     """SHMESH-149: the feature strips' plan for the whole-part quad route (engines/gmsh/shell_features), or None when
     the shell is not sized by the user (no detail-at-features level) or the steps are off. Never raises."""
     fd = (sizing or {}).get("feature_detail")
@@ -4844,7 +5136,8 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
         high_ = float(high) / mm if high is not None else None
         # (planned in a forked process: the geometry queries it makes cannot touch this model - asked here, a
         # periodic face's evaluation left a darted bend unmeshable by the quad mesher after)
-        P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held),
+        P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held,
+                                                 pinned=pinned),
                          SF.PLAN_S) if SF.STRIPS else SF.Plan())
         _FEAT_TRIED[0] = _FEAT_TRIED[0] or bool(P.mapped) or bool(aside)
         P.rings = bool(SF.RINGS)
@@ -5665,6 +5958,12 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 # were meshed again as triangles, the part is meshed as before - the last resort, recorded
                 raise _WholeRefused({"why": {"its delivered mesh was invalid after the triangle repair": 1},
                                      "past": int(_past(got_w[1])[1]), "valid": q_w.get("valid")})
+            if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements and _JUDGING[0]:
+                # SHMESH-176: the feature mesh is set against the plain one only once both are finished (mesh_shell's
+                # judge): here it is only marked as made with the feature steps
+                got_w[1].setdefault("quality", {}).setdefault("structure", {}).setdefault("clean_free", {})[
+                    "features_tried"] = True
+                return got_w
             guard_time = _affords(GUARD_TIME * (time.monotonic() - t_w0))
             if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements and not guard_time:
                 # (SHMESH-149: no time left for the second mesh in the part's limit - the feature mesh stands, said)
@@ -7261,6 +7560,15 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         grid_cells: set[int] = set()        # the cells SHMESH-41 cut faces into
         evened_curves: set[int] = set()     # SHMESH-51o47: the curves SHMESH-51o39/44/46 counted for a free cell
         hole_lines: list[dict] = []         # SHMESH-45c: one line per hole of a flat face, in the record
+        lig_fans: list[dict] = []           # SHMESH-173: the ligaments' fanned ends (their cuts' rows across)
+        if (SF.LIGAMENTS and whole_clean and SQQ.IN_MODEL and kind != "triangles"
+                and structure not in ("free", "no_washers") and not _FEAT_OFF_NOW[0]):
+            # SHMESH-167: a ligament (a hole's straight side beside a straight edge, closer than two sizes) is cut out
+            # as a four-sided strip before any ring is planned: the strip step meshes it as rows, one count on both
+            # sides (a ring drawn first left a sliver of field between itself and the edge)
+            lig_made, lig_why = SF.imprint_ligaments(
+                gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()}, fans_out=lig_fans)
+            _LIG_WHY[0] = {"made": len(lig_made), "why": dict(lig_why)}
         if ST.WASHERS and kind != "triangles" and structure not in ("free", "no_washers"):
             mids_of = {m["id"]: m for m in record["mids"]}
             names = {k: (owners[k], str(mids_of.get(owners[k], {}).get("body", ""))) for k in set(tag_of.values())}
@@ -7420,6 +7728,28 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 high=float(high_s) / mm if high_s is not None else None,
                 skip={w.annulus for w in rings} | {w.box for w in rings if w.box})
             _SLOT_WHY[0] = dict(slot_why)
+        cut_rings: list[dict] = []
+        if ((SF.CUT_RINGS or SF.STRIP_HOLES) and whole_clean and SQQ.IN_MODEL and kind != "triangles"
+                and structure not in ("free", "no_washers")):
+            # SHMESH-162: a round hole too close to an edge for a whole ring - the washer step refused it - takes a
+            # ring cut by that edge (its outer row there the edge itself, the strip beside it meeting it node to node)
+            low_r, high_r = (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm")
+            try:
+                cut_rings, cut_why = SF.imprint_cut_rings(
+                    gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()},
+                    low=float(low_r) / mm if low_r is not None else None,
+                    high=float(high_r) / mm if high_r is not None else None,
+                    skip={w.annulus for w in rings} | {w.box for w in rings if w.box}
+                    | {int(x["annulus"]) for x in slot_rings},
+                    ringed={int(c) for w in rings for c in w.hole_after} | set(block_holes)
+                    | {int(c) for x in slot_rings for c in x["hole"]})
+            except Exception as exc_c:  # noqa: BLE001 - a cut ring never costs the mesh
+                cut_rings, cut_why = [], {f"failed ({type(exc_c).__name__})": 1}
+            kinds_c: dict[str, int] = {}
+            for x in cut_rings:
+                kinds_c[str(x["kind"])] = kinds_c.get(str(x["kind"]), 0) + 1
+            _CUT_WHY[0] = {"made": len(cut_rings), "kinds": kinds_c, "why": dict(cut_why),
+                           "nodes": [int(sum(x["counts"][c] for c in x["hole"])) for x in cut_rings]}
         washer_holes = {c for w in rings for c in w.hole_after} | block_holes
         # SHMESH-1/2: a constant size per face; SHMESH-3/4/6: curves sized by curvature, grown at GROWTH
         fields = []
@@ -7870,6 +8200,27 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         held_counts: set[int] = set()        # SHMESH-120: curves whose counts a step set (SHMESH-119's rims)
         in_model = bool(whole_clean and SQQ.IN_MODEL)     # (SHMESH-120: the whole part's quad mesh in the model)
         washer_curves = ST.set_counts(gmsh, rings, even=in_model)
+        cut_counts: dict[int, int] = {}
+        if cut_rings:
+            # (SHMESH-162: a cut ring's curves at its counts, held like a washer's - the strip beside it meets them)
+            have_c = {int(c) for _d, c in gmsh.model.getEntities(1)}
+            for x in cut_rings:
+                for c, k in x["counts"].items():
+                    if int(c) in have_c:
+                        cut_counts[int(c)] = int(k)
+                        gmsh.model.mesh.setTransfiniteCurve(int(c), int(k) + 1)
+            washer_curves = set(washer_curves) | set(cut_counts)
+        if lig_fans and in_model:
+            # SHMESH-173: a fanned ligament end's cut holds the strip's rows across it (the straight cut's count): the
+            # strip takes it through (as a cut ring's count), the field meets it node to node
+            fan_k = {c: k for c, k in SF.fan_counts(gmsh, lig_fans).items() if c not in cut_counts}
+            for c, k in fan_k.items():
+                cut_counts[int(c)] = int(k)
+                gmsh.model.mesh.setTransfiniteCurve(int(c), int(k) + 1)
+            washer_curves = set(washer_curves) | set(fan_k)
+            if _LIG_WHY[0]:
+                _LIG_WHY[0]["fan_cuts_held"] = len(fan_k)
+        cut_ann = {int(x["annulus"]) for x in cut_rings}
         band_of: dict[int, ST.Band] = {}
         for bd in bands:
             if bd.face in tag_of and bd.face not in grids and ST.band_counts(
@@ -7906,7 +8257,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 if whole_clean:
                     # SHMESH-116: every face, the narrow strips too, but a washer's ring and box (their curves pinned);
                     # only the curves gmsh asked finer and the washers' stay pinned
-                    ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box}
+                    ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box} | cut_ann
                     clean_cand = sorted(t for t in tag_of if t not in ring_faces_c)
                     clean_pinned = set(fine_curves) | set(washer_curves)
                 elif SQQ.REGION:
@@ -7982,6 +8333,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     k_h = int(sum(len(x) for x in n_h) // 2) if n_h else 0
                     if k_h:
                         hold_n[c_h] = k_h
+                hold_n.update(cut_counts)       # (SHMESH-162: as planned, whatever the first mesh made)
                 rims_: set[int] = set()
                 if SQQ.IN_MODEL_HOLD_RIMS:
                     # SHMESH-125: the part's free rims keep the first mesh's counts (evened): a bend's ends carry the
@@ -8025,7 +8377,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 if budget_w < WHOLE_MIN_S:
                     raise _WholeRefused({"why": {"no time left for the quad re-mesh": 1}})
                 try:
-                    ann_ = {w.annulus for w in rings}
+                    ann_ = {w.annulus for w in rings} | cut_ann
                     small_ = (SQQ.small_faces(gmsh, [t for t in clean_faces if t not in ann_],
                                               {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces})
                               if SQQ.IN_MODEL_SMALL else set())
@@ -8040,8 +8392,67 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     first_med = _face_medians(gmsh, clean_faces) if typed_g is not None else {}
                     slot_ann = {int(x["annulus"]) for x in slot_rings}
                     # (the rims' and narrow ends' first-mesh counts are soft: a strip's own rows win there)
-                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_) | slot_ann, sizing, mm,
-                                          {c: k for c, k in hold_n.items() if c not in rims_})
+                    # (SHMESH-179: a strip's pieces beside its holes' boxes are mapped by the cut step: kept out of the plan)
+                    strip_pc = {int(tp): v for x in cut_rings for tp, v in (x.get("pieces") or {}).items()
+                                if int(tp) in set(clean_faces)}
+                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_) | slot_ann | set(strip_pc),
+                                          sizing, mm, {c: k for c, k in hold_n.items() if c not in rims_},
+                                          pinned=set(cut_counts))
+                    if feat_ is None and strip_pc:
+                        # (SHMESH-179: a strip laid out round its holes is the holes' own layout, as a washer is - the
+                        # mesh without the feature steps keeps it too)
+                        feat_ = SF.Plan()
+                    if feat_ is not None and cut_rings:
+                        # SHMESH-162: the cut rings kept out and zipped as one row, their curves held at their counts
+                        for x in cut_rings:
+                            feat_.hide.add(int(x["annulus"]))
+                            feat_.slot_rows.add(int(x["annulus"]))
+                            feat_.steps[int(x["annulus"])] = f"ring cut by an edge ({x['kind']}): one row of quads"
+                            if SF.CUT_KEEP_PIECES:
+                                # (the cut face's other pieces kept out with it: the strips beside them take their
+                                # counts through them, whatever the quad mesher laid along its runs)
+                                for c_c in x["ring"]:
+                                    for f_c in gmsh.model.getAdjacencies(1, int(c_c))[0]:
+                                        if int(f_c) not in cut_ann and int(f_c) in set(clean_faces):
+                                            feat_.hide.add(int(f_c))
+                                            feat_.steps.setdefault(int(f_c), "beside a cut ring: meshed after it")
+                        for c_c, k_c in cut_counts.items():
+                            feat_.hold[c_c] = k_c
+                            feat_.exact.pop(c_c, None)
+                        if strip_pc:
+                            # SHMESH-179: the strip's pieces beside a box mapped as rows; a curve between kept-out
+                            # faces only is meshed after the quad mesher at its own count (odd too), the rest held
+                            along_pc, lost_pc = SF.strip_piece_counts(gmsh, feat_, strip_pc)
+                            for tp, (sides_p, r_p, _n_p) in strip_pc.items():
+                                feat_.hide.add(tp)
+                                if tp in lost_pc:
+                                    feat_.steps[tp] = "strip beside a hole's box, its edges not a fillet's rows: " \
+                                                      "meshed after"
+                                    continue
+                                feat_.mapped[tp] = (sides_p, int(r_p))
+                                feat_.steps[tp] = "strip beside a hole's box: mapped rows"
+                            for x in cut_rings:
+                                if x.get("kite") and int(x["annulus"]) in {int(t_) for _d, t_ in
+                                                                            gmsh.model.getEntities(2)}:
+                                    pts_ = sorted({abs(int(p_)) for c_ in x["ring"] for _d, p_ in
+                                                   gmsh.model.getBoundary([(1, int(c_))], oriented=False)})
+                                    if len(pts_) == 4:
+                                        feat_.box_rows[int(x["annulus"])] = pts_
+                            kept_out = set(feat_.hide) | set(ann_) | set(cut_ann)
+                            box_c = {int(c_c): int(k_c) for x in cut_rings if x.get("kind") == "strip box"
+                                     for c_c, k_c in x["counts"].items() if int(c_c) in cut_counts}
+                            for c_c, k_c in {**box_c, **along_pc}.items():
+                                if all(int(f_) in kept_out for f_ in gmsh.model.getAdjacencies(1, c_c)[0]):
+                                    feat_.exact[c_c] = k_c
+                                    feat_.hold.pop(c_c, None)
+                                else:
+                                    feat_.hold[c_c] = k_c
+                                    feat_.exact.pop(c_c, None)
+                    elif feat_ is not None and cut_counts:
+                        # (SHMESH-173: the fanned ligament ends' cuts at their counts)
+                        for c_c, k_c in cut_counts.items():
+                            feat_.hold[c_c] = k_c
+                            feat_.exact.pop(c_c, None)
                     if feat_ is not None and slot_rings:
                         # SHMESH-149: the slots' rings kept out with the strips, their curves held at their counts
                         for x in slot_rings:
@@ -8059,7 +8470,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                low=float(low_w) / mm if low_w is not None else None,
                                                face_size=fsize_w,
                                                as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]},
-                                               place=placed_, features=features)
+                                               place=placed_, features=features, rows_kept=cut_ann,
+                                               pinned=set(cut_counts))
                     feat_off = None
                     try:
                         clean_done = whole_(feat_, budget_w)
@@ -8070,6 +8482,10 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         # without them, and why is told
                         feat_off = f"{type(exc_f).__name__}: {str(exc_f)[:120]}"
                         clean_done = whole_(None, _whole_left(time.monotonic() - t_whole))
+                    if _CUT_WHY[0]:
+                        clean_done["cut_rings"] = dict(_CUT_WHY[0])
+                    if _LIG_WHY[0]:
+                        clean_done["ligaments"] = dict(_LIG_WHY[0])
                     if feat_ is not None:
                         clean_done["feature_steps"] = _feature_steps(feat_, tag_of, owners, rings)
                         if feat_off:
@@ -8108,6 +8524,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             else:
                 clean_done = SQQ.remesh(gmsh, clean_faces, clean_sizes)
             if whole_clean and int(clean_done.get("kept") or 0) < WHOLE_KEEP * len(clean_faces):
+                named_p = _periodic_named(clean_done, tag_of) if QUAD_PERIODIC_RESPLINE else None
+                if named_p is not None:
+                    # SHMESH-165: the quad route stopped on a closed surface's face (a cylinder's or a revolved
+                    # fillet's half: its surface still periodic) - that face and every face on its surface are re-made
+                    # as B-splines (the same shape, no period) and the part meshed again on the quad route, as the
+                    # first mesh's own stop on such a face is (SHMESH-11); before, the whole part fell back to today's
+                    # mesh (a revolved flange: no washer round its wall holes, 4 nodes round a 5 mm hole)
+                    raise _Periodic(named_p, kin=True)
                 raise _WholeRefused({k_: clean_done.get(k_) for k_ in ("tried", "kept", "regions", "regions_kept",
                                                                        "why", "detail", "route", "tries", "measures",
                                                                        "first", "crash_faces", "curve_off", "stops", "stops_s", "untangled") if k_ in clean_done})
@@ -8691,6 +9115,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         else np.zeros(0, dtype=bool)
     lim = shell_quality.with_protect(lim, held_faces, np.unique(Q[held_q]).tolist() if len(Q) else ())
     repaired = {"moved": 0, "repaired": 0}
+    shell_repair.BAND_OFFERED[0] = 0        # (SHMESH-176: what the band alone offers this mesh's repair)
     merged = 0
     if COLLAPSE_SHORT:
         # SHMESH-12: an edge under the floor, far shorter than its elements' others, is a CAD sliver: one node
@@ -9555,8 +9980,18 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     quality = shell_quality.measure(mesh, aims=bool(lim.aims))
     shut_set = set(narrow_closed)
     rims_kept = [r_ for r_ in rim_loops if not (set(r_["faces"]) & shut_set)]
-    lost_rims = shell_mesh.rims_lost(mesh, [r_["points"] for r_ in rims_kept])
+    pin_: list[int] = []
+    lost_rims = shell_mesh.rims_lost(mesh, [r_["points"] for r_ in rims_kept], pin_)
     quality["rims"] = {"loops": len(rim_loops), "checked": len(rims_kept), "lost": len(lost_rims)}
+    if pin_:
+        # (SHMESH-161: loops far smaller than an element - faces meeting a hair apart - sewn shut, not holes)
+        quality["rims"]["pinholes_closed"] = len(pin_)
+    # SHMESH-168: a hole kept open but off its CAD line or size is a wrong part too - counted with the lost ones
+    off_rims = shell_mesh.rims_off(mesh, [r_["runs"] for r_ in rims_kept], set(lost_rims) | set(pin_))
+    if off_rims:
+        quality["rims"]["off"] = len(off_rims)
+        quality["rims"]["off_share"] = [d_ for _i, d_ in off_rims[:20]]
+        lost_rims = sorted(set(lost_rims) | {i_ for i_, _d in off_rims})
     if lost_rims:
         # SHMESH-146: a hole meshed over is a wrong part, never a pass: the mesh is invalid (SHMESH-45/116 make it
         # again another way and keep the valid one) and the user is told where
@@ -9568,7 +10003,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         quality["valid"] = False
         quality["within_nastran"] = False
         mesh.notes.insert(0, f"{len(lost_rims)} hole(s) or edge(s) of the mid-surface have no free edge in the mesh "
-                             f"(meshed over) - at {', '.join(str(a_) for a_ in at_[:5])} mm (SHMESH-146).")
+                             f"(meshed over) or one off their CAD line and size - at "
+                             f"{', '.join(str(a_) for a_ in at_[:5])} mm (SHMESH-146/168).")
     quality["per_face"] = shell_quality.per_face(mesh, (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm"),
                                                  aims=lim.aims)
     tria_told = _trias_told(mesh, lim, node_why)
@@ -9577,7 +10013,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     quality["varied_wall_elements"] = varied
     quality["offset_elements"] = offset
     quality["split"] = split
-    quality["repaired"] = repaired          # (SHMESH-83)
+    quality["repaired"] = {**repaired, "band_offered": int(shell_repair.BAND_OFFERED[0])}   # (SHMESH-83, 176)
     quality["relaxed_nodes"] = relaxed
     quality["merged_nodes"] = merged
     stepped = {r_: n_ for r_ in FACE_LADDER if (n_ := sum(1 for v_ in rungs.values() if v_ == r_))}
@@ -9672,7 +10108,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
                     "as_triangles_detail", "rows_not_zipped", "strip_faces", "strip_seen", "strip_detail",
                     "strip_not_triangles", "count_from_size", "strips_meshed", "strips_not_meshed",
-                    "features", "feature_steps", "features_off", "strips_released", "strips_made", "untangled")
+                    "features", "feature_steps", "features_off", "strips_released", "strips_made", "untangled",
+                    "cut_rings", "ring_curves_early", "sliver_ends")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,

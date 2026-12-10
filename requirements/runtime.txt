@@ -33,6 +33,11 @@ langgraph-checkpoint-postgres==3.1.3
 # protocols/responses.py calls it, so an older pin is an AttributeError on every openai call.
 openai==1.109.1
 tiktoken==0.13.0
+# anthropic speaks the Messages API through its own official SDK (protocols/anthropic.py). 2.x is
+# the line that knows claude-opus-5-5's request surface (output_config.effort, adaptive thinking
+# with block_binding, server-side `fallbacks`); it brings its own HTTP stack (httpx2), so the
+# openai SDK's httpx pin is untouched.
+anthropic==2.14.0
 
 # Database
 sqlalchemy[asyncio]==2.0.36

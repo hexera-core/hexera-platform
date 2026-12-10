@@ -1048,8 +1048,12 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                     again = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
                 mesh, applied = again
             rec["mesh_s"] = round(time.time() - t1, 1)
+            # AILOOP-8 HOOK POINT (off: engines/shell_ai_loop.HOOK_ON is False): the AI fix loop on the finished shell
+            from meshpipeline.engines import shell_ai_loop as AIL
+            mesh = AIL.after_mesh(mesh, out, requirements, rec)
             if spec is not None:
-                # NOTE-spec1: a thickness the user's model gives a body is its wall in every file
+                # NOTE-spec1: a thickness the user's model gives a body is its wall in every file (after the AI tidy,
+                # so the elements it remade carry the said wall too)
                 from meshpipeline.engines.body_treatment import apply_thickness
                 rec["thickness_set"] = apply_thickness(mesh, spec)
             name_parts(mesh, ws)

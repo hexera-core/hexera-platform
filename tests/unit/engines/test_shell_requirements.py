@@ -140,7 +140,8 @@ def test_a_score_is_zero_inside_the_target_one_in_the_band_and_heavy_past_the_ou
     assert SQ._quad_aim(xyz, quads, SQ.IN_FORCE).tolist() == [0, 0, 0]
 
 
-def test_a_quad_past_a_user_limit_is_cut_only_when_the_cut_mends_it_and_only_past_the_allowance():
+def test_a_quad_past_a_user_limit_is_cut_only_when_the_cut_mends_it_and_only_past_the_allowance(monkeypatch):
+    monkeypatch.setattr(SQ, "AIMED_BAND_KEPT", False)       # (the band cut SHMESH-164 turned off)
     lim = SR.limits_in_force(criteria())
     # quad 0: a square. quad 1: a kite with a 138-degree corner (past 135, inside Nastran's 150): the cut through
     # that corner gives two triangles inside every triangle limit. quad 2: aspect 5 - a cut cannot mend aspect
@@ -692,8 +693,22 @@ def test_cutting_to_the_target_is_a_switch_left_off(monkeypatch):
                     [40, 0, 0], [90, 0, 0], [90, 10, 0], [40, 10, 0]], dtype=float)
     quads = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]])
     monkeypatch.setattr(SQ, "AIM_TO_TARGET", True)
+    monkeypatch.setattr(SQ, "AIMED_BAND_KEPT", False)
     # on, the cut aims at the target inside the allowance too; the aspect-5 quad, which no cut mends, stays a quad
     keep, tri, came = SQ.split_aimed_quads(xyz, quads, n_elements=1000, limits=lim)
     assert keep.tolist() == [0, 2] and came.tolist() == [1, 1] and len(tri) == 2
     keep, tri, _came = SQ.split_aimed_quads(xyz, quads, n_elements=1000, limits=replace(lim, tria_free=False))
     assert keep.tolist() == [0, 1, 2] and len(tri) == 0
+
+
+def test_a_quad_between_a_target_and_its_outer_limit_stays_a_quad():
+    # SHMESH-164: the customer's list is an aim - a quad in the band is not cut into two triangles to meet it, even
+    # with quads held strictly and no allowance left; a cut there left lone triangles across the part
+    assert SQ.AIMED_BAND_KEPT is True
+    lim = SR.limits_in_force(criteria())
+    xyz = np.array([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0],
+                    [20, 0, 0], [30, 0, 0], [31, 9, 0], [25, 7.5, 0]], dtype=float)     # a square; a 138-degree kite
+    quads = np.array([[0, 1, 2, 3], [4, 5, 6, 7]])
+    for limits in (lim, replace(lim, tria_free=False)):
+        keep, tri, _came = SQ.split_aimed_quads(xyz, quads, n_elements=2, limits=limits)
+        assert keep.tolist() == [0, 1] and len(tri) == 0

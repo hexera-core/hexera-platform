@@ -46,6 +46,38 @@ class _Run:
         return SimpleNamespace(produced_deliverable=produced_deliverable, terminal_value=failure_marker)
 
 
+def _free_edges_inside(bdf: Path, xs: tuple[float, float], ys: tuple[float, float], margin: float = 0.5) -> int:
+    """How many of the mesh's free edges (on one element only) lie inside a flat panel's rim (mm; the deck is in
+    metres): a joint left open between patches."""
+    import numpy as np
+
+    xyz, els = {}, []
+    lines = bdf.read_text().splitlines()
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("GRID*"):
+            xyz[int(ln[8:24])] = (float(ln[40:56]), float(ln[56:72]))
+            i += 2
+            continue
+        if ln.startswith(("CQUAD4", "CTRIA3")):
+            k = 4 if ln.startswith("CQUAD4") else 3
+            els.append([int(ln[24 + 8 * j:32 + 8 * j]) for j in range(k)])
+        i += 1
+    seen: dict[tuple[int, int], int] = {}
+    for e in els:
+        for j in range(len(e)):
+            key = (min(e[j], e[(j + 1) % len(e)]), max(e[j], e[(j + 1) % len(e)]))
+            seen[key] = seen.get(key, 0) + 1
+    n = 0
+    for (a, b), k in seen.items():
+        if k != 1:
+            continue
+        x, y = 500.0 * (np.asarray(xyz[a]) + np.asarray(xyz[b]))
+        n += int(xs[0] + margin < x < xs[1] - margin and ys[0] + margin < y < ys[1] - margin)
+    return n
+
+
 def _file(shape, folder: Path, name: str = "part.step") -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     return Path(sx.write_step(shape, folder / name))
@@ -237,8 +269,10 @@ def test_small_gaps_are_closed_by_rule_and_said(tmp_path):
     assert f"Closed both places where the surfaces did not meet, the widest {3.0 * tol:.2g} mm." in rec["words"]
     q = rec["quality"]
     assert q["invalid"] == 0 and q["within_nastran"] is True
-    # one sheet: the mesh's only free edges are the panel's rim, as for the panel written whole
-    assert q["edges"]["free"] == whole["quality"]["edges"]["free"]
+    # one sheet: the mesh's only free edges are the panel's rim, as for the panel written whole (the rim's own count
+    # may differ by a few segments: the three patches are sized one by one)
+    assert q["edges"]["free"] == pytest.approx(whole["quality"]["edges"]["free"], rel=0.05)
+    assert not _free_edges_inside(tmp_path / "gapped" / "shell.bdf", (0.0, 300.0), (0.0, 80.0))
     assert rec["elements"] == pytest.approx(whole["elements"], rel=0.05)
     assert all((tmp_path / "gapped" / f).stat().st_size > 0 for f in FILES)
 

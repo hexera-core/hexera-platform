@@ -75,8 +75,13 @@ def test_the_shortest_edge_is_marked_typed_only_when_the_user_typed_it():
     def rows_():
         return [{"size_mm": 10.0, "_rule_size": 10.0, "_rule_curve": None, "wall_mm": 2.0, "rule": "SHMESH-2"}]
 
-    got = SR.size_plan(rows_(), {"sizes": {"global_mm": 10.0}}, [100.0], planned_max=1e9)
+    req = {"sizes": {"global_mm": 10.0}}
+    got = SR.size_plan(rows_(), SR.plain(req), [100.0], planned_max=1e9)
     assert got is not None and got["low_typed"] is False and got["low_mm"] == pytest.approx(5.0)
+    # (SHMESH-149: with the detail at features in force - medium by default - features may go finer, still untyped)
+    got = SR.size_plan(rows_(), req, [100.0], planned_max=1e9)
+    assert got is not None and got["low_typed"] is False
+    assert got["low_mm"] == pytest.approx(SR.feature_detail(req)["fraction"] * 10.0)
     got = SR.size_plan(rows_(), {"sizes": {"global_mm": 10.0, "min_edge_mm": 4.0}}, [100.0], planned_max=1e9)
     assert got is not None and got["low_typed"] is True
     assert SA._strip_edge_floor({"low_mm": 5.0, "global_mm": 10.0, "low_typed": False}) == (2.0, False)

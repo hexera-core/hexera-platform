@@ -177,6 +177,7 @@ def decision_key(*, step: str, model: str, messages: list, tools: list | None,
 def _to_record(r: ModelRoundResult) -> dict:
     d = asdict(r)
     d["reasoning_text"] = ""           # transport only: never kept (contracts/model_inference)
+    d.pop("provider_replay", None)     # transport only too: a replayed round is not that reply
     return d
 
 

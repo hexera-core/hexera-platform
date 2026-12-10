@@ -610,6 +610,11 @@ AIMED_MARGIN = 0.8
 #: holes in boxes became rings in a free face, 5022 quads became 6076. The allowance is the user's own: inside it a
 #: quad stays a quad
 AIM_TO_TARGET = False
+#: SHMESH-164: a quad between a user's target and its outer limit stays a quad - the list is an aim across the mesh
+#: (a few past a target is no bad mesh), and the cut scattered single triangles round holes and bends where the eye
+#: reads them as faults (a stamped hat section: 30 of its 48 triangles came from this cut). Only a quad past an outer
+#: limit (or Nastran's own) is still cut. False brings back the band cut (SHMESH-86/87c).
+AIMED_BAND_KEPT = True
 
 
 def _clean_cut(xyz: np.ndarray, quads: np.ndarray, limits: InForce) -> np.ndarray:
@@ -683,6 +688,8 @@ def split_aimed_quads(xyz: np.ndarray, quads: np.ndarray, n_elements: int, limit
             want |= beyond
             over &= ~beyond
         far = (target - v) if op == ">=" else (v - target)
+        if AIMED_BAND_KEPT and outer is not None:
+            continue                    # (SHMESH-164: in the band a quad stays a quad)
         if AIMED_COVER:
             # SHMESH-87c: with quads preferred, every quad the relaxing left outside a target is cut where its two
             # triangles are inside every target (_cover takes only such quads): the allowance is for what the shape
@@ -2153,6 +2160,10 @@ def _judge_batch(xyz, cands, conn, face, cost, worst_now, lines_now, near_now, b
     return ok, rise, near_rise, worst_ok, after - before, least
 
 
+#: SHMESH-172: the small-edge merge (SHMESH-29) takes a CAD vertex only into the other end of a CAD edge they share
+SUPPRESS_WHOLE_EDGE = True
+
+
 def _mend_round(xyz, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, quads_too, triangles_too, done,
                 edges=(None, None), suppress=None, movable=None, project=None, hard_long=None, short_gate=None):
     """One pass of mend: (quads, their faces, triangles, their faces) as lists, or None when nothing changed. A
@@ -2256,6 +2267,12 @@ def _mend_round(xyz, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, q
             # only when the user asked for small edges to be ignored (SHMESH-29): into its neighbour along a CAD edge
             # shorter than the length they gave
             if suppress is None or not along(x, y) or not any(on_edge(y, c) for c in vertex_edges.get(x, ())):
+                return False
+            if SUPPRESS_WHOLE_EDGE and not (int(node_kind[y]) == AT_VERTEX
+                                            and set(vertex_edges.get(x, ())) & set(vertex_edges.get(y, ()))):
+                # SHMESH-172: only a whole CAD edge shorter than the length goes (its two ends become one) - a mesh
+                # edge under it along a longer CAD edge is no small edge: on lv_boss the top of a hole was merged
+                # 2.25 mm up a cylinder's seam, and the hole lost its shape
                 return False
             if float(np.linalg.norm(xyz[x] - xyz[y])) >= suppress:
                 return False

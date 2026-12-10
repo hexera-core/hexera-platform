@@ -92,6 +92,13 @@ def _sides(c: tuple[int, ...]) -> list[tuple[int, int]]:
     return [(min(c[i], c[(i + 1) % k]), max(c[i], c[(i + 1) % k])) for i in range(k)]
 
 
+#: SHMESH-164b: with the band kept (SHMESH-164), a quad in a target's band is still offered to the repair
+REPAIR_BAND = True
+#: SHMESH-176: the quads the band alone offered to the repair since the count was last set to 0 (the finished-mesh
+#: judge makes a band-off candidate only where the band offered any)
+BAND_OFFERED = [0]
+
+
 def _targets(xyz: np.ndarray, Q: np.ndarray, lim: SQ.InForce, stage: str, n_elements: int) -> np.ndarray:
     """The quads the cutting step after this one would cut: past a hard limit ('past', SHMESH-10), or the ones
     split_aimed_quads would cut ('aimed', SHMESH-25: past an outer limit, or over the share the user allows)."""
@@ -99,7 +106,16 @@ def _targets(xyz: np.ndarray, Q: np.ndarray, lim: SQ.InForce, stage: str, n_elem
         return np.zeros(0, dtype=np.int64)
     if stage == "aimed":
         _keep, _cut, came = SQ.split_aimed_quads(xyz, Q, n_elements, lim)
-        return np.unique(came)
+        out = np.unique(came)
+        if REPAIR_BAND and SQ.AIMED_BAND_KEPT and lim.aims:
+            # (SHMESH-164: a quad in a band is no longer cut - it is still repaired where a repair makes it cleaner,
+            # a quad either way)
+            m = SQ.quad_measures(xyz, Q, extra=True)
+            band = SQ.aim_score(m, "quad", lim, len(Q)) > 0
+            extra = np.flatnonzero(band & ~SQ._quad_past(m, lim))
+            BAND_OFFERED[0] += int(len(np.setdiff1d(extra, out)))
+            out = np.union1d(out, extra)
+        return out
     return np.flatnonzero(SQ._quad_past(SQ.quad_measures(xyz, Q), lim))
 
 
@@ -479,3 +495,146 @@ def pinned_nodes(n: int, quads: np.ndarray, q_face: list[int], made_from: int | 
 
 
 __all__ = ["Lines", "REPAIR", "pinned_nodes", "repair_quads"]
+
+
+#: SHMESH-176: ONE BAD SPOT IS MENDED WHERE IT LIES, NEVER A REASON TO DROP A MESH. A triangle of a finished mesh past
+#: a limit (Nastran's own, or the user's outer limit) is cut again with the element beside it across one of its edges,
+#: on the same face: with a triangle, as one quad or the two triangles of the other diagonal; with a quad, as a quad and
+#: a triangle the other four ways round their five-sided outline. No node moves, the outline stays, never more
+#: triangles; a change is kept only where it leaves fewer elements past a limit (then fewer in a target's band, then
+#: the larger smallest corner). lv_boss: one sliver (16.7 / 15.4 / 147.9 degrees) at the rim of a cross hole cost the
+#: part its feature mesh (0.9% triangles) for a 2.7% one. False: the finished meshes as made
+MEND_SPOTS = True
+#: ... rounds over the triangles still past
+MEND_ROUNDS = 2
+
+
+def _spot_score(xyz: np.ndarray, quads: list, trias: list, lim: SQ.InForce) -> tuple[int, int, float]:
+    """(elements past a limit - Nastran's or an outer one, elements in a target's band, minus the smallest corner)."""
+    past, band, amin = 0, 0, 180.0
+    for conn, shape in ((quads, "quad"), (trias, "tria")):
+        if not len(conn):
+            continue
+        c = np.asarray(conn, dtype=np.int64).reshape(-1, 4 if shape == "quad" else 3)
+        m = (SQ.quad_measures if shape == "quad" else SQ.tria_measures)(xyz, c, extra=True)
+        bad = (SQ._quad_past if shape == "quad" else SQ._tria_past)(m, lim)
+        if lim.aims:
+            s = SQ.aim_score(m, shape, lim, len(c))
+            bad = bad | (s >= SQ.AIM_OUTER)
+            band += int(((s > 0) & (s < SQ.AIM_OUTER)).sum())
+        past += int(bad.sum())
+        amin = min(amin, float(np.min(m["min_angle_" + shape])))
+    return past, band, -amin
+
+
+def _turned(xyz: np.ndarray, conn: list[int], ref: np.ndarray) -> bool:
+    """The element faces the same way as `ref` (a unit normal)."""
+    return float(np.dot(_normal(xyz[np.asarray(conn, dtype=np.int64)]), ref)) > 0.0
+
+
+def _outline(tri: list[int], k: int, other: list[int]) -> list[int] | None:
+    """The outline of triangle `tri` and the element `other` across its edge k (tri[k], tri[k+1]), in tri's turn."""
+    u, v, w = tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]
+    o = list(other)
+    n = len(o)
+    pairs = {(o[i], o[(i + 1) % n]) for i in range(n)}
+    if (u, v) in pairs:
+        o = o[::-1]                                     # (turned the other way: read it back)
+    if (v, u) not in {(o[i], o[(i + 1) % n]) for i in range(n)}:
+        return None
+    s = o.index(u)
+    path = [o[(s + i) % n] for i in range(n)]           # u ... v, the way round not along the shared edge
+    if path[-1] != v:
+        return None
+    return path + [w]
+
+
+def mend_spots(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, q_face: list, t_face: list, lim: SQ.InForce
+               ) -> tuple[np.ndarray, np.ndarray, list, list, list[int], list[list[float]]]:
+    """SHMESH-176 (MEND_SPOTS): each triangle past a limit cut again with its neighbour where that leaves fewer past.
+    Returns (quads, triangles, their faces, each element's source element - old numbering, quads first - and the
+    places mended)."""
+    X = np.asarray(xyz, dtype=float)
+    Q = np.asarray(Q, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(T, dtype=np.int64).reshape(-1, 3)
+    nq0 = len(Q)
+    src = list(range(nq0 + len(T)))                     # (each element's element in the mesh as given)
+    qf, tf = list(q_face), list(t_face)
+    spots: list[list[float]] = []
+    if not MEND_SPOTS or not len(T):
+        return Q, T, qf, tf, src, spots
+    for _round in range(MEND_ROUNDS):
+        mt = SQ.tria_measures(X, T, extra=True)
+        bad = SQ._tria_past(mt, lim)
+        if lim.aims:
+            bad = bad | (SQ.aim_score(mt, "tria", lim, len(T)) >= SQ.AIM_OUTER)
+        todo = np.flatnonzero(bad)
+        if not len(todo):
+            break
+        nq = len(Q)
+        by_edge: dict[tuple[int, int], list[int]] = {}
+        for e, c in enumerate(Q.tolist() + T.tolist()):
+            for a, b in _sides(tuple(c)):
+                by_edge.setdefault((a, b), []).append(e)
+        gone: set[int] = set()
+        new_q: list[tuple[list[int], str, int]] = []
+        new_t: list[tuple[list[int], str, int]] = []
+        for t in todo.tolist():
+            e_t = nq + t
+            if e_t in gone:
+                continue
+            tri = T[t].tolist()
+            best = None
+            for k in range(3):
+                a, b = tri[k], tri[(k + 1) % 3]
+                for e in by_edge.get((min(a, b), max(a, b)), []):
+                    if e == e_t or e in gone:
+                        continue
+                    is_q = e < nq
+                    face = qf[e] if is_q else tf[e - nq]
+                    if face != tf[t]:
+                        continue
+                    other = (Q[e] if is_q else T[e - nq]).tolist()
+                    if (b, a) not in {(other[i], other[(i + 1) % len(other)]) for i in range(len(other))}:
+                        continue                # (turned against the triangle: a fold, never mended here)
+                    ring = _outline(tri, k, other)
+                    if ring is None or len(set(ring)) != len(ring):
+                        continue
+                    # (the way the pair faces: their normals summed by area - a sliver's own is not to be trusted)
+                    ref = _normal(X[np.asarray(tri)]) + _normal(X[np.asarray(other)])
+                    ref = ref / max(float(np.linalg.norm(ref)), 1e-300)
+                    old = _spot_score(X, [other] if is_q else [], [tri] if is_q else [tri, other], lim)
+                    n = len(ring)
+                    ways: list[tuple[list, list]] = []
+                    if n == 4:
+                        ways = [([ring], []), ([], [[ring[1], ring[2], ring[3]], [ring[1], ring[3], ring[0]]])]
+                    else:
+                        for i in range(5):
+                            tri_ = [ring[(i - 1) % 5], ring[i], ring[(i + 1) % 5]]
+                            quad_ = [ring[(i + 1 + j) % 5] for j in range(4)]
+                            ways.append(([quad_], [tri_]))
+                    for qs, ts in ways:
+                        if not all(_turned(X, c, ref) for c in qs + ts):
+                            continue
+                        s = _spot_score(X, qs, ts, lim)
+                        if s[0] < old[0] and (best is None or s < best[0]):
+                            best = (s, e, qs, ts, face)
+            if best is None:
+                continue
+            _s, e, qs, ts, face = best
+            src_t, src_o = src[e_t], src[e]
+            gone.update((e_t, e))
+            new_q += [(c, face, src_o if e < nq else src_t) for c in qs]
+            new_t += [(c, face, src_t) for c in ts]
+            spots.append([round(float(v), 2) for v in X[T[t]].mean(axis=0)])
+        if not gone:
+            break
+        keep_q = [i for i in range(nq) if i not in gone]
+        keep_t = [i for i in range(len(T)) if nq + i not in gone]
+        src = [src[i] for i in keep_q] + [s_ for _c, _f, s_ in new_q] + [src[nq + i] for i in keep_t] + \
+            [s_ for _c, _f, s_ in new_t]
+        Q = np.array([Q[i].tolist() for i in keep_q] + [c for c, _f, _s in new_q], dtype=np.int64).reshape(-1, 4)
+        T = np.array([T[i].tolist() for i in keep_t] + [c for c, _f, _s in new_t], dtype=np.int64).reshape(-1, 3)
+        qf = [qf[i] for i in keep_q] + [f for _c, f, _s in new_q]
+        tf = [tf[i] for i in keep_t] + [f for _c, f, _s in new_t]
+    return Q, T, qf, tf, src, spots
