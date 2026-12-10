@@ -36,7 +36,14 @@ class VolumeMesh:
     cell_part: np.ndarray | None = None        # FEA: each element's volume (body) tag
     face_cad: np.ndarray | None = None         # per face: the CAD face tag of a boundary face (-1 inside / unknown)
     source: str = ""
+    flow: str = ""                             # CFD: "internal" | "external" (the run's flow_topology), "" unknown
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def view_sign(self) -> float:
+        """+1 when a wall is looked at from the side its face area vectors point to (a solid's outside, an internal
+        flow's walls from outside the fluid); -1 for an external flow (the body's walls seen from the air)."""
+        return -1.0 if self.kind == "cfd" and self.flow == "external" else 1.0
 
     # ------------------------------------------------------------------ sizes and counts
     @property
@@ -144,7 +151,14 @@ def from_polymesh(case, *, unit_mm: float = 1000.0) -> VolumeMesh | None:
     face_cad = np.full(len(m["owner"]), -1, dtype=np.int64)
     for k, p in enumerate(patches):
         face_cad[p["start"]:p["start"] + p["n"]] = k
-    return VolumeMesh(kind="cfd", m=m, patches=patches, face_cad=face_cad, source=str(case))
+    flow = ""
+    for d in (case, case.parent):
+        try:
+            flow = "external" if "external" in (d / "flow_topology").read_text() else "internal"
+            break
+        except OSError:
+            continue
+    return VolumeMesh(kind="cfd", m=m, patches=patches, face_cad=face_cad, source=str(case), flow=flow)
 
 
 def tets_to_faces(X: np.ndarray, tets: np.ndarray, tri_keys: dict[int, np.ndarray] | None = None
