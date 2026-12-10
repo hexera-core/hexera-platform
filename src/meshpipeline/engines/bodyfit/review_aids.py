@@ -487,7 +487,14 @@ def _slab(ws: Path, out: dict, *, thin_axis: int | None) -> None:
         mid = (lo + hi) / 2.0
         box = list(b)
         box[2 * axis], box[2 * axis + 1] = mid - half, mid + half
-        slab = got.clip_box(box, invert=False)
+        # `crinkle=True` BECAUSE THE COUNT BELOW IS PUBLISHED AS CELLS. A plain clip cuts the
+        # cells it crosses and tetrahedralises them, so `slab_cells` would be a count of clip
+        # fragments narrated to the reader as cells. Measured in this repo's own venv on a
+        # 64,000-voxel grid, a 1/20 slab: plain clip 19,200 cells, every one a tetrahedron;
+        # crinkled 3,200 cells, every one a voxel. The sibling route reached the same figure
+        # independently and says so at cfmesh_conjugate/native.py:1553. Whole cells also
+        # store several times smaller, so the byte budget above is met with room to spare.
+        slab = got.clip_box(box, invert=False, crinkle=True)
         slab_cells = int(getattr(slab, "n_cells", 0) or 0)
         if slab_cells <= 0:
             out["volume_why"] = (

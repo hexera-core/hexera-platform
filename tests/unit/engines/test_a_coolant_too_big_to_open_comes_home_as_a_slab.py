@@ -39,10 +39,13 @@ class _Mesh:
         self.bounds = bounds
         self._child_cells = cells // 8 if child_cells is None else child_cells
         self.clipped_with = None
+        self.crinkled = None
         self.saved_to = None
 
-    def clip_box(self, box, invert=False):
+    def clip_box(self, box, invert=False, crinkle=False):
+        #: recorded separately so the existing (box, invert) assertions keep their shape
         self.clipped_with = (list(box), invert)
+        self.crinkled = bool(crinkle)
         kid = _Mesh(self._child_cells, tuple(box))
         kid.parent = self
         self.kid = kid
@@ -255,3 +258,29 @@ def test_a_refused_cut_is_left_out():
     obs = [o for o in get_spec("bodyfit").expected_target_obligations(m, {}, "")
            if o.kind is TargetKind.REGION]
     assert obs[0].exact_ids == ("region:good",), obs[0]
+
+
+def test_the_slab_keeps_WHOLE_cells_so_the_count_it_publishes_is_cells(staged):
+    """The published figure is narrated as cells, so it has to BE cells.
+
+    pyvista's plain `clip_box` cuts the cells it crosses and tetrahedralises them. The slab would
+    still look right in a picture and the number beside it would be a count of clip fragments.
+    Measured in this repo's venv on a 64,000-voxel grid, a 1/20 slab: plain clip 19,200 cells,
+    every one a tetrahedron; crinkled 3,200, every one a voxel. That is a factor of six on a
+    figure this module prints as "the slab published here is N cells", and the reviewer is asked
+    how many cells lie across the passage.
+
+    The sibling route arrived at the same measurement on its own and refuses a plain clip for this
+    exact reason, cfmesh_conjugate/native.py:1553.
+    """
+    out, mesh, _ = staged(bytes_on_disk=4_000_000_000)
+    assert out.get("volume_is_slab") is True, out
+    assert mesh.crinkled is True, (
+        "the cut asked pyvista to slice cells open, so volume_slab_cells counts fragments")
+
+
+def test_the_published_count_is_said_to_be_cells(staged):
+    """Stated here because it is the reason the test above exists."""
+    out, _, _ = staged(bytes_on_disk=4_000_000_000)
+    assert "cells" in str(out.get("volume_why") or ""), out.get("volume_why")
+    assert isinstance(out.get("volume_slab_cells"), int) and out["volume_slab_cells"] > 0, out
