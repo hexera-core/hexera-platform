@@ -156,6 +156,13 @@ class WasherLook:
     layer_ratio: float | None = None      # two layers: the wider one's width over the narrower one's
     even_two: bool = False                # two EVEN concentric layers: one washer of two layers (allowed)
     layer_min: float | None = None        # two even layers: the thinner one's width over the panel's cell size
+    one_aspect: float | None = None       # two even layers: the cell shape ONE ring as deep as both would give
+
+    @property
+    def two_needed(self) -> bool:
+        """AILOOP-13, the founder's decision: two even layers are right only where one ring as deep could not be
+        near square (unmeasured: not held against them)."""
+        return self.one_aspect is None or self.one_aspect > WASHER_ASPECT
     transition: list[int] = field(default_factory=list)    # 2:1 cells within BAND_ROWS rows outside the rings
     ring_elements: list[list[int]] = field(default_factory=list)
     box_layer: list[int] = field(default_factory=list)     # the layer from the washer out to its box, if any
@@ -165,7 +172,10 @@ class WasherLook:
 
     def words(self) -> list[str]:
         out = []
-        if "extra_rings" in self.flags:
+        if "extra_rings" in self.flags and self.even_two:
+            out.append(f"two layers round it where one ring would already be near square ({self.one_aspect:.1f}:1): "
+                       "one ring is the default, two only where one cannot be near square")
+        elif "extra_rings" in self.flags:
             out.append(f"{self.rings} rings round it where {self.asked} (the washer) is wanted: a stack of rings "
                        "looks skewed and out of proportion (too many rings)")
         if "washer" in self.flags:
@@ -333,8 +343,8 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
                         if r >= TRANSITION_JUMP:
                             trans.add(e)
         w.transition = sorted(trans)
-        # two EVEN concentric layers (about the same width) are one washer of two layers - the commercial meshers'
-        # bolt-hole washer, allowed until the founder decides; its proportion is that of the two layers together
+        # two EVEN concentric layers (about the same width) are one washer of two layers - right only where one ring
+        # as deep could not be near square (the founder, 2026-12-10); its proportion is that of the two together
         if len(rings) == 2 and not asked:
             d0, d1 = _gap(X, loops[0], loops[1]), _gap(X, loops[1], loops[2])
             w.layer_ratio = round(max(d0, d1) / max(min(d0, d1), 1e-300), 3)
@@ -346,13 +356,15 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
                 if t1:
                     t, across = float(np.mean(t1)), d0 + d1
                     # (thin layers read as one washer, thick ones each on its own: the nearer to square)
-                    w.aspect = round(min(w.aspect or 1e9, max(t, across) / max(min(t, across), 1e-300)), 3)
+                    one = max(t, across) / max(min(t, across), 1e-300)
+                    w.one_aspect = round(one, 3)
+                    w.aspect = round(min(w.aspect or 1e9, one), 3)
                     if first_row:
                         w.size_ratio = round(math.sqrt(t * across) / max(float(np.median(size[first_row])), 1e-300),
                                              3)
                 if first_row:
                     w.layer_min = round(min(d0, d1) / max(float(np.median(size[first_row])), 1e-300), 3)
-        if w.rings > want and not w.even_two:
+        if w.rings > want and not (w.even_two and w.two_needed):
             w.flags.append("extra_rings")
         if ((w.size_ratio is not None and not WASHER_SIZE_LO <= w.size_ratio <= WASHER_SIZE_HI)
                 or (w.aspect is not None and w.aspect > WASHER_ASPECT) or w.twisted

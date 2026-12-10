@@ -8,7 +8,7 @@ Look at the whole picture, not only the tinted area: an edit that makes the area
 
 A hole is not right while the band round its ring block has triangles or knots beyond the few right next to the washer, or while its ring is not concentric or is fanned out to a square box. When the rings are now right but that band is still knotty, the edit may be better, but say in the reason that the band round the rings still needs redoing, so the next tool call targets the band.
 
-Never "better": uneven layers or a stack of three or more rings round a hole (one ring or two even layers are both right; a stack looks skewed and out of proportion, however neat each ring is), 2:1 transition rows next to a washer, or a panel left with more knots or less like straight rows. The code refuses these before you look; if you still see one, say "worse".
+Never "better": uneven layers or a stack of three or more rings round a hole (one ring is right; two even layers only where one ring could not be near square; a stack looks skewed and out of proportion, however neat each ring is), 2:1 transition rows next to a washer, or a panel left with more knots or less like straight rows. The code refuses these before you look; if you still see one, say "worse".
 
 Only "better" keeps the edit; "same" and "worse" undo it. Say "better" only when a skilled person looking at the two pictures would prefer the right one: fewer triangles or knots where they show, straighter rows, rings with clean rows round them, gentler size steps. An edit that measures better but looks the same is "same".
 

@@ -472,8 +472,21 @@ def test_a_junction_search_is_cut_short_in_the_child_only():
 def test_a_panel_not_in_rows_goes_first_and_asks_for_the_panel_tool():
     # (AILOOP-12: no tool relays a whole panel yet - the model's "fix" with a spot tool is not run; the panel is
     # recorded as needing the panel tool, and nothing is applied to it)
-    r = _run(FakeTools(CLEAN), Model(FIX, "better"), panel_areas=True)
+    tools = FakeTools(CLEAN)
+    del tools.menu["remesh_rows"]
+    r = _run(tools, Model(FIX, "better"), panel_areas=True)
     ev = r.log["events"][0]
     assert ev["facts"][0].startswith("A WHOLE PANEL")
     assert ev["outcome"] == "needs a tool we lack" and "grid" in ev["why"]
     assert r.log["wanted_tools"] and r.kept == 0
+
+
+def test_a_panel_with_no_hole_is_laid_as_rows_not_paved():
+    # (AILOOP-13: on a whole panel with no hole remesh_rows is on the menu; the model's paving tool is not, so the
+    # fix goes to rows and nothing is paved)
+    tools = FakeTools(CLEAN)
+    r = _run(tools, Model(FIX, "better"), panel_areas=True)
+    ev = r.log["events"][0]
+    assert ev["facts"][0].startswith("A WHOLE PANEL")
+    assert all(name != "remesh_free" for name, _ in tools.calls[:1])
+    assert ev["decision"]["tool"] == "remesh_rows"

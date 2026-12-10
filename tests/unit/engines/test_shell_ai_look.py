@@ -199,11 +199,25 @@ def test_panels_go_first_and_get_only_a_panel_tool():
     m = grid(xs, [2.0 * j for j in range(9)])
     f = F.find(m)
     r = next(r for r in f.regions if r.kind == "panel_rows")
-    menu = {"remesh_free": {"args": {}}, "smooth": {"args": {}}, "panel_grid": {"args": {}}}
+    menu = {"remesh_free": {"args": {}}, "smooth": {"args": {}}, "panel_grid": {"args": {}},
+            "remesh_rows": {"args": {}}}
     assert L.precheck("remesh_free", r, f, m, {}, "p", toolbox_menu=menu)
     assert L.precheck("smooth", r, f, m, {}, "p", toolbox_menu=menu)
-    assert L.precheck("panel_grid", r, f, m, {}, "p", toolbox_menu=menu) == ""
+    # (a panel with no hole: rows by remesh_rows; the panel grid is for a panel with holes)
+    assert "no hole" in L.precheck("panel_grid", r, f, m, {}, "p", toolbox_menu=menu)
+    assert L.precheck("remesh_rows", r, f, m, {}, "p", toolbox_menu=menu) == ""
     assert L.panel_tool("set_hole_rings", {"args": {"whole_panel": {"type": "bool"}}})
+
+
+def test_a_panel_with_a_hole_is_offered_the_panel_grid():
+    from meshpipeline.engines import shell_ai_loop as L
+    xs = [2.0 * i for i in range(15)]
+    m = grid(xs, xs, drop={(7, 7)}, split={(i, j) for i in range(1, 13, 3) for j in range(1, 13, 4)})
+    f = F.find(m)
+    r = next(r for r in f.regions if r.kind == "panel_rows")
+    menu = {"panel_grid": {"whole_panel": True, "args": {}}, "remesh_rows": {"args": {}}}
+    assert r.holes and L.precheck("panel_grid", r, f, m, {}, "p", toolbox_menu=menu) == ""
+    assert L.precheck("remesh_rows", r, f, m, {}, "p", toolbox_menu=menu)
 
 
 def test_remesh_free_is_not_offered_on_a_hole_area():
@@ -233,12 +247,20 @@ def test_an_edit_that_adds_rings_or_knots_is_refused():
     assert L.look_refusal(knotty, clean) == ""
 
 
-def test_two_even_concentric_layers_are_one_washer():
-    # (the founder's decision: one ring or two EVEN layers is the AI's call per hole; both are right)
+def test_two_even_concentric_layers_are_one_washer_where_one_ring_cannot_be_square():
+    # (the founder's decision, 2026-12-10: one ring by default; two even layers only where one ring as deep could
+    # not give near-square cells)
     f = F.find(boxed_washer(R=4.6, radii=[3.5, 2.4]))
     w = f.washers["H1"]
     assert w.rings == 2 and w.even_two and w.layer_ratio <= LK.EVEN_LAYERS
+    assert w.one_aspect > LK.WASHER_ASPECT and w.two_needed
     assert "extra_rings" not in w.flags and "washer" not in w.flags and not f.summary["holes_too_many_rings"]
+
+
+def test_two_layers_where_one_ring_would_be_square_are_a_stack():
+    w = F.find(boxed_washer(R=4.6, radii=[3.8, 3.0])).washers["H1"]
+    assert w.even_two and w.one_aspect <= LK.WASHER_ASPECT and not w.two_needed
+    assert "extra_rings" in w.flags and any("one ring would already be near square" in s for s in w.words())
 
 
 def test_uneven_layers_and_three_rings_are_still_a_stack():
@@ -248,22 +270,39 @@ def test_uneven_layers_and_three_rings_are_still_a_stack():
     assert three.rings == 3 and "extra_rings" in three.flags
 
 
-def test_the_keep_step_takes_one_or_two_even_layers_and_refuses_the_rest():
+def test_the_keep_step_takes_two_layers_only_where_one_ring_cannot_be_square():
     from meshpipeline.engines import shell_ai_loop as L
     one = F.find(boxed_washer(R=4.6))
-    assert L.look_refusal(one, F.find(boxed_washer(R=4.6, radii=[3.8, 3.0]))) == ""
+    assert L.look_refusal(one, F.find(boxed_washer(R=4.6, radii=[3.5, 2.4]))) == ""
+    assert "adds a ring" in L.look_refusal(one, F.find(boxed_washer(R=4.6, radii=[3.8, 3.0])))
     assert "adds a ring" in L.look_refusal(one, F.find(boxed_washer(R=4.6, radii=[3.3, 3.0])))
     assert "adds a ring" in L.look_refusal(one, F.find(boxed_washer(rings=3, R=4.6)))
     assert "square box" in L.look_refusal(one, F.find(boxed_washer(radii=[3.2, 2.2])))
     assert "not concentric" in L.look_refusal(one, F.find(boxed_washer()))
 
 
-def test_the_menu_offers_one_or_two_washer_layers():
+def test_the_menu_offers_one_ring_by_default_and_two_layers_only_where_needed():
     from meshpipeline.engines import shell_ai_loop as L
-    menu = {"set_hole_rings": {"args": {"rings": {"type": "int", "range": "1-4"}}}}
-    a = L.one_ring_menu(menu, None)["set_hole_rings"]["args"]
-    assert a["rings"]["range"] == "1-1" and a["washer_layers"]["range"] == "1-2"
-    assert "fastener" in a["washer_layers"]["about"]
+    tool_wl = {"type": "int | dict", "range": "1-2", "about": "by rim node id"}
+    menu = {"set_hole_rings": {"args": {"rings": {"type": "int", "range": "1-4"}, "washer_layers": tool_wl}},
+            "panel_grid": {"whole_panel": True, "args": {"hole": {}, "washer_layers": tool_wl}}}
+    got = L.one_ring_menu(menu, None)
+    for name in ("set_hole_rings", "panel_grid"):
+        a = got[name]["args"]["washer_layers"]
+        assert a["range"] == "1-2" and a["default"] == 1 and a["type"] == "int"
+        assert "by default" in a["about"] and "near-square" in a["about"] and "user" in a["about"]
+    assert got["set_hole_rings"]["args"]["rings"]["range"] == "1-1"
+    assert menu["set_hole_rings"]["args"]["washer_layers"] is tool_wl          # (the toolbox's own menu untouched)
+
+
+def test_the_toolbox_offers_the_panel_grid_and_runs_it_as_a_panel_only_washer():
+    from meshpipeline.engines import shell_ai_loop as L
+    tb = L.RegionToolBox()
+    spec = tb.menu["panel_grid"]
+    assert L.panel_tool("panel_grid", spec) and set(spec["args"]) >= {"hole", "washer_layers"}
+    assert "panel_only" not in tb.menu["set_hole_rings"]["args"]
+    a = L.panel_grid_args({"hole": [1, 2], "washer_layers": 1})
+    assert a["panel_only"] and a["rings"] == 1 and a["hole"] == [1, 2]
 
 
 def test_two_thin_layers_next_to_big_cells_are_out_of_proportion():

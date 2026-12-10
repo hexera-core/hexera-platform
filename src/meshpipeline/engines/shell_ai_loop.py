@@ -108,8 +108,19 @@ class ToolBox(Protocol):
     def region_from_box(self, mesh: ShellMesh, centre_xyz, u_dir, half_u_mm: float, half_v_mm: float) -> Any: ...
 
 
-#: tool arguments the code sets and the model is not offered: `corners` (from four_sided_area)
-HIDDEN_ARGS = ("corners",)
+#: tool arguments the code sets and the model is not offered: `corners` (from four_sided_area); `panel_only` (the
+#: loop's panel_grid sets it)
+HIDDEN_ARGS = ("corners", "panel_only")
+
+#: AILOOP-13: the whole-panel grid offered as its own menu item (set_hole_rings with one washer, panel only - no
+#: zone round the hole), so a panel not laid as rows has a real tool
+PANEL_GRID = "panel_grid"
+PANEL_GRID_SPEC = {
+    "description": "Relay a WHOLE panel as one grid: one concentric washer round each of its holes, section lines from "
+                   "each washer straight to the panel's edges, every piece filled with rows of near-square quads. "
+                   "Refused (with the reason) when the panel cannot be laid that way.",
+    "whole_panel": True,
+}
 
 #: one line per tool and per choice-making argument: when a skilled person reaches for it (the tools' own words say
 #: what it does; these say when)
@@ -122,13 +133,13 @@ USE_WHEN: dict[str, str] = {
                      "with triangles or knots along the line or counts that differ across it: both faces redone "
                      "together, the line one mesh line with one count, rows straight through on both sides",
     "remesh_free": "an area with no four sides and no strip shape, as the last resort",
-    "set_hole_rings": "a hole whose rings are broken, missing or hold triangles, or whose rings sit in knotty rows: "
-                      "it lays a grid zone - the panel's own rows run straight through a four-sided loop of its mesh "
-                      "lines as a grid, the hole sits in a small box of that grid with its rings inside, and any "
-                      "count change is taken in one tidy 2:1 row; holes close together get one zone, each in its own "
-                      "box. The rim's count comes from the loop, half the loop or the hole itself. It refuses a box "
-                      "that would be ringed by triangles and an area that would end with more knots and triangles "
-                      "than now",
+    "set_hole_rings": "a hole whose washer is broken, missing, stacked, fanned to a box or holds triangles, or whose "
+                      "rings sit in knotty rows: it first lays the hole's whole panel as one grid - one concentric "
+                      "washer round every hole of the panel, section lines from each washer straight to the panel's "
+                      "edges, rows of near-square quads - and, where that panel grid does not fit, a zone round this "
+                      "hole only. It refuses a result that would end with more knots and triangles than now",
+    "panel_grid": "a whole panel not laid as rows that holds one or more holes: the panel relaid as one grid with "
+                  "one concentric washer round each of its holes (name any one hole of the panel)",
     "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
                     "so each half is worked on next",
     "smooth": "the last step, once rows, rings and junctions are right: rows right in count but wobbly or skewed",
@@ -142,13 +153,11 @@ ARG_USE_WHEN: dict[str, str] = {
                                       "the rows beyond relaid, so the count change sits outside the junction",
     "relay_rows": "1 for a small count change; 2-3 when the change is large, so it is spread over more rows and "
                   "the size steps stay gentle",
-    "ring_width_mm": "leave it unset unless a ring width is really needed: unset, the tool first builds the grid "
-                     "zone (the hole boxed in the panel's own rows)",
-    "o_grid": "keep true (the grid zone, then box-in-box: the founder's standard for a hole); false only to rebuild "
-              "plain rings",
-    "zone": "keep true; false only to skip the grid zone and go straight to box-in-box",
-    "set_hole_rings.rings": "1: one washer (its one or two even layers are washer_layers); more only when the "
-                            "user asked for more (a stack of rings is a defect)",
+    "ring_width_mm": "leave it unset unless the user asked for a washer width: unset, the washer is sized to the "
+                     "panel's cells",
+    "o_grid": "keep true (the whole panel's grid with its washers first); false only to rebuild plain rings",
+    "zone": "keep true; false skips the panel's grid and the zone round the hole",
+    "set_hole_rings.rings": "1: one washer; more only when the user asked for more (a stack of rings is a defect)",
     "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool first "
                       "redoes both faces together as junction_rows does, else face part by face part, and keeps the "
                       "line as a mesh line",
@@ -168,6 +177,7 @@ AREA_REFUSALS: dict[str, tuple[str, ...]] = {
                       "would fold", "folds across a feature line"),
     "strip_rows": ("would fold", "too uneven", "that is no strip", "folds across a feature line", "off the mid-surface"),
     "set_hole_rings": (*FINAL_REFUSALS, "laid flat crosses itself"),
+    "panel_grid": ("the panel's grid was refused",),
     "smooth": ("would fold an element", "no node inside"),
 }
 #: strip_rows is offered where the face is longer than this many times its width
@@ -264,13 +274,19 @@ class FaceMap:
 def block_key(tool: str, region: F.Region, f: F.Findings, place: str, hole: str = "",
               fm: FaceMap | None = None) -> str:
     """Where a tool's area-own refusal holds (AILOOP-11)."""
-    if tool == "set_hole_rings":
+    if tool in ("set_hole_rings", PANEL_GRID):
         return f"{tool}|{hole_key(f.holes, hole) or place}"
     if tool == "junction_rows" and fm is not None:
         fs = fm.names(region.elements)
         if len(fs) == 2 and "all" not in fs:
             return f"{tool}|faces:{fs[0]}|{fs[1]}"
     return f"{tool}|{place}"
+
+
+def _real_holes(region, f: F.Findings) -> list[str]:
+    """The labels of the area's holes that are holes (not slits)."""
+    kinds = {h.label: getattr(h, "kind", "hole") for h in f.holes}
+    return [lab for lab in (getattr(region, "holes", None) or []) if kinds.get(lab) == "hole"]
 
 
 def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocked: dict[str, str], place: str,
@@ -280,8 +296,17 @@ def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocke
     if getattr(region, "kind", "") == "panel_rows":
         # AILOOP-12: a whole panel is relaid only by a tool that lays it as a grid with a concentric washer round each hole
         spec = toolbox_menu.get(tool, {}) if toolbox_menu else {}
+        holes = _real_holes(region, f)
+        if tool == "remesh_rows" and not holes:
+            # (AILOOP-13: a panel with no hole is laid as rows by remesh_rows, when it is four-sided)
+            return blocked.get(block_key(tool, region, f, place, fm=fm), "")
         if not panel_tool(tool, spec):
             return "a whole panel is relaid only as a grid with a concentric washer round each hole, not patched spot by spot"
+        if tool == PANEL_GRID:
+            if not holes:
+                return "no hole in this panel (a panel with no hole is laid as rows by remesh_rows)"
+            whys = [blocked.get(block_key(tool, region, f, place, lab)) for lab in holes]
+            return ("refused on this panel before: " + str(whys[0])[:120]) if all(whys) else ""
         return blocked.get(block_key(tool, region, f, place, fm=fm), "")
     if panel_tool(tool, (toolbox_menu or {}).get(tool, {})):
         return "it relays whole panels; this area is not one"
@@ -313,8 +338,7 @@ def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocke
                 return (f"no face part here is a strip (at most {STRIP_MAX_ELEMENTS} elements and over "
                         f"{STRIP_RATIO:g} times as long as wide)")
     elif tool == "set_hole_rings":
-        kinds = {h.label: getattr(h, "kind", "hole") for h in f.holes}
-        holes = [lab for lab in region.holes if kinds.get(lab) == "hole"]
+        holes = _real_holes(region, f)
         if not holes:
             return "no hole in the area"
         whys = [blocked.get(block_key(tool, region, f, place, lab)) for lab in holes]
@@ -346,13 +370,32 @@ def menu_of(tools: dict) -> dict:
     return out
 
 
+def with_panel_grid(menu: dict) -> dict:
+    """AILOOP-13: the menu with panel_grid added when the tools' set_hole_rings can lay a panel only (panel_only):
+    its hole, washer layers and rim count, the rest set by the code."""
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    own = (RT.REGION_TOOLS.get("set_hole_rings") or {}).get("args") or {}
+    spec = menu.get("set_hole_rings")
+    if not isinstance(spec, dict) or "panel_only" not in own or PANEL_GRID in menu:
+        return menu
+    args = {k: v for k, v in (spec.get("args") or {}).items() if k in ("hole", "washer_layers", "rim_count")}
+    if "hole" not in args:
+        return menu
+    return {**menu, PANEL_GRID: {**PANEL_GRID_SPEC, "args": args, "use_when": USE_WHEN[PANEL_GRID]}}
+
+
+def panel_grid_args(args: dict) -> dict:
+    """panel_grid's call: set_hole_rings with one washer, the whole panel only."""
+    return {**args, "rings": 1, "panel_only": True, "o_grid": True, "zone": True}
+
+
 class RegionToolBox:
     """The real hands: engines/gmsh/shell_region_tools."""
 
     def __init__(self) -> None:
         from meshpipeline.engines.gmsh import shell_region_tools as RT
         self._rt = RT
-        self.menu = menu_of(RT.REGION_TOOLS)
+        self.menu = with_panel_grid(menu_of(RT.REGION_TOOLS))
 
     def four_sided(self, mesh, cad, ids):
         """(region, corners, note) of the clean four-sided area the tools helper finds round `ids`; (None, None,
@@ -370,6 +413,8 @@ class RegionToolBox:
         return region, list(corners), str(getattr(got, "left_out", "") or "")
 
     def apply(self, mesh, cad, name, args):
+        if name == PANEL_GRID:
+            return self._rt.apply_tool(mesh, cad, "set_hole_rings", panel_grid_args(args))
         return self._rt.apply_tool(mesh, cad, name, args)
 
     def own_seconds(self, name: str, args: dict) -> float:
@@ -525,16 +570,16 @@ REGULAR_SLACK = 0.005
 
 
 def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
-    """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for (one ring or two EVEN
-    layers are both right; uneven or 3+ stacked rings are not), fans a ring out to a square box, leaves a washer not
+    """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for (one ring is the
+    default; two EVEN layers only where one ring could not be near square; uneven or 3+ stacked rings never), fans a ring out to a square box, leaves a washer not
     concentric, adds 2:1 cells next to a washer, or lowers a panel's regular-node share is never kept."""
     so, sn = f_old.summary, f_new.summary
     rings_old = so.get("ring_counts") or {}
     extra = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_new.holes if "extra_rings" in h.look}
     added = [k for k, n in (sn.get("ring_counts") or {}).items() if n > rings_old.get(k, 0) and k in extra]
     if added:
-        return (f"it adds a ring round {len(added)} hole{'s' if len(added) != 1 else ''} (one ring or two even layers is "
-                "the standard)")
+        return (f"it adds a ring round {len(added)} hole{'s' if len(added) != 1 else ''} (one ring is the standard; two "
+                "even layers only where one ring could not be near square)")
     for key, words in (("holes_fanned_box", "fans a ring out to a square box"),
                        ("holes_not_concentric", "leaves a washer that is not concentric")):
         cent = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_old.holes if h.label in so.get(key, [])}
@@ -662,7 +707,7 @@ PANEL_TOOLS = ("panel_grid", "grid_panel", "panel_rows", "section_panel")
 PANEL_WANTED = ("relay this whole panel as a grid: section it into rectangles (each hole with ONE concentric "
                 "washer ring, section lines from it straight to the panel's edges, four-sided pieces) and fill every piece "
                 "with straight rows of near-square quads")
-PANEL_NO_TOOL = ("No tool on the menu relays a whole panel yet. If this panel should be sectioned into rectangles "
+PANEL_NO_TOOL = ("No tool on the menu can relay this whole panel here. If this panel should be sectioned into rectangles "
                  "and laid as rows, answer need_tool and say so in `wanted` (one line). Do not ask for rings or "
                  "spot fixes on it.")
 
@@ -674,31 +719,40 @@ def panel_tool(name: str, spec: dict) -> bool:
         bool(isinstance(args, dict) and "whole_panel" in args)
 
 
-#: how the model chooses the washer's layers (the founder's decision: the AI's call per hole)
-WASHER_LAYERS_ABOUT = ("the washer's even concentric layers: 2 on a bolt / fastener hole where a load goes through and "
-                       "there is room (each layer at least about half the size of the panel's cells round it - "
-                       "thin layers next to big cells are a defect); 1 where room is short (near an edge, a feature "
-                       "line or another hole), on a hole with no fastener (lightening / access), or where two layers "
-                       "would make cells thinner than about 1:3. Say why in one short reason.")
+#: how the model chooses the washer's layers - the founder's decision (2026-12-10): ONE ring per hole is the
+#: default; two even layers only where one ring cannot give near-square cells at the panel's cell size; the user's
+#: own words win
+WASHER_LAYERS_ABOUT = ("1 - one ring - by default. 2 (two EVEN concentric layers) only where one ring cannot give "
+                       "near-square cells at the panel's cell size: the washer must reach out to about the panel's "
+                       "cell size, and the hole's cells round the rim are much narrower than that, so one ring that "
+                       "deep would be stretched past about 1.6:1. If the user's notes ask for layers, do as they say. "
+                       "Applies to every hole the call lays. Say why in one short reason.")
 
 
 def one_ring_menu(menu: dict, asked: int | None) -> dict:
-    """AILOOP-12: set_hole_rings is offered for ONE ring (the washer) - more only when the user asked for more."""
-    spec = menu.get("set_hole_rings")
-    if not isinstance(spec, dict) or not isinstance(spec.get("args"), dict) or "rings" not in spec["args"]:
-        return menu
-    top = max(1, int(asked or 1))
-    a = dict(spec["args"]["rings"])
-    a.update(range=f"1-{top}", default=1,
-             about="rings round the hole: 1, the washer (one ring or two even layers: washer_layers)"
-             + (f" (the user asked for {top})" if top > 1 else " - a stack of rings is a defect"))
-    a.pop("use_when", None)
-    args = {**spec["args"], "rings": a}
-    if "washer_layers" not in args:
-        # (the founder's decision: one ring or two EVEN concentric layers is the AI's call per hole; a tool that does
-        # not know the argument yet ignores it)
+    """AILOOP-12: set_hole_rings is offered for ONE ring (the washer) - more only when the user asked for more.
+    AILOOP-13: washer_layers (on set_hole_rings and panel_grid) carries the founder's rule - one ring by default,
+    two only where one ring cannot be near square - as one number for every hole the call lays."""
+    out = dict(menu)
+    for name in ("set_hole_rings", PANEL_GRID):
+        spec = out.get(name)
+        if not isinstance(spec, dict) or not isinstance(spec.get("args"), dict):
+            continue
+        args = dict(spec["args"])
+        if name == "set_hole_rings":
+            if "rings" not in args:
+                continue
+            top = max(1, int(asked or 1))
+            a = dict(args["rings"])
+            a.update(range=f"1-{top}", default=1,
+                     about="rings round the hole: 1, the washer (its layers: washer_layers)"
+                     + (f" (the user asked for {top})" if top > 1 else " - a stack of rings is a defect"))
+            a.pop("use_when", None)
+            args["rings"] = a
+        # (a tool that does not know the argument yet ignores it)
         args["washer_layers"] = {"type": "int", "range": "1-2", "default": 1, "about": WASHER_LAYERS_ABOUT}
-    return {**menu, "set_hole_rings": {**spec, "args": args}}
+        out[name] = {**spec, "args": args}
+    return out
 #: edits after which the band round the redone area is looked at next
 BAND_TOOLS = ("set_hole_rings", "junction_rows")
 #: areas the finder ranks on top of the usual ones when it looks for the band round a just-fixed hole or junction
@@ -872,7 +926,9 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                     menu_here[name] = spec
         menu_here = one_ring_menu(menu_here, asked_rings)
         if region.kind == "panel_rows":
-            menu_here = {k: v for k, v in menu_here.items() if panel_tool(k, v)}
+            bare = not _real_holes(region, f)
+            menu_here = {k: v for k, v in menu_here.items()
+                         if (panel_tool(k, v) and not (k == PANEL_GRID and bare)) or (k == "remesh_rows" and bare)}
         if not_here:
             region = replace(region, facts=[*region.facts, "Not offered here: " + "; ".join(not_here) + "."])
             ev["not_offered"] = not_here
