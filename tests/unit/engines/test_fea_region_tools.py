@@ -174,6 +174,57 @@ def test_mending_never_raises():
     assert RT._edge_out(None, [], RT.ToolResult(False, None), 0.3, lambda rr: None) is None
 
 
+def test_graded_reach_is_whole_layers_at_the_route_growth():
+    """VER-mark27: from 1 to 2 mm at 1.3x a layer is 3 layers, 1 x (1.3^3 - 1) / 0.3 = 3.99 mm, either way."""
+    import numpy as np
+    assert float(RT.graded_reach(1.0, 1.0)) == 0.0
+    assert np.isclose(float(RT.graded_reach(1.0, 2.0)), (1.3 ** 3 - 1) / 0.3)
+    assert np.isclose(float(RT.graded_reach(2.0, 1.0)), (1.3 ** 3 - 1) / 0.3)
+    assert np.allclose(RT.graded_reach(1.0, np.array([1.3, 1.69])), [1.0, 2.3])
+
+
+def test_the_room_lets_the_size_reach_the_kept_size_before_the_seam(loaded):
+    """VER-mark27: every kept element round the area is at least the graded reach (plus half itself) from the area
+    asked, and after a finer change the new elements at the seam are about the size of the kept ones they meet."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.008, 0.006, 0.006]), 0.004)
+    reg = RT.with_room(mesh, core, 0.001)
+    assert core.elements < reg.elements
+    ix = RT._Ix(mesh)
+    sel = np.zeros(len(ix.C), bool)
+    sel[sorted(reg.elements)] = True
+    on = np.zeros(len(ix.X), bool)
+    on[ix.C[sel].ravel()] = True
+    ring = np.flatnonzero(on[ix.C].any(axis=1) & ~sel)
+    h_k = RT._edge_len(ix.X, ix.C[ring]).mean(axis=1)
+    d = cKDTree(ix.X[np.unique(ix.C[sorted(core.elements)].ravel())]).query(ix.X[ix.C[ring]].mean(axis=1))[0]
+    assert (d >= RT.graded_reach(0.001, h_k) + 0.5 * h_k - 1e-12).all()
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 1.0})
+    assert res.ok and res.frozen_ok, res.note
+    m = RT._Ix(res.mesh)
+    nk = len(m.C) - len(res.touched)
+    L = RT._edge_len(m.X, m.C)
+    kept_at, new_at = np.zeros(len(m.X)), np.zeros(len(m.X))
+    for j, (a, b) in enumerate(RT.EDGES):
+        for s in (a, b):
+            np.maximum.at(kept_at, m.C[:nk, s], L[:nk, j])
+            np.maximum.at(new_at, m.C[nk:, s], L[nk:, j])
+    seam = (kept_at > 0) & (new_at > 0)
+    assert np.median(kept_at[seam] / new_at[seam]) < 1.3
+
+
+def test_a_size_asked_on_an_area_alone_is_given_room(loaded):
+    """VER-mark27: remesh_size given no core takes the area as the core and adds the room round it."""
+    import numpy as np
+    mesh, cad = loaded
+    area = RT.region_from_ball(mesh, np.array([0.008, 0.006, 0.006]), 0.004)
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": area, "size_mm": 1.0})
+    assert res.ok, res.note
+    assert res.measured["elements"][0] > len(area.elements)
+
+
 def test_moving_the_area_edge_out_keeps_the_first_result_that_holds_the_shape(loaded):
     """The worst new elements under the shape to keep: the change is made again over a larger area, round them only,
     and that result is taken only when it holds the shape (the run's own hard checks apply to it)."""
