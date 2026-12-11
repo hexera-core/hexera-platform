@@ -81,3 +81,76 @@ def test_the_mount_is_still_created_before_it_is_made_writable():
     `set -u` does not stop the script, so the container would start on the old broken mount."""
     assert _index_of(rf"mkdir -p .*{re.escape(WORK)}") < _index_of(
         rf"chmod\s+1777\s+{re.escape(WORK)}")
+
+
+#: Docker gives every container this much /dev/shm unless it is told otherwise, whatever the host
+#: has. It is the number the measurement below is against.
+DOCKER_DEFAULT_SHM = 64 * (1 << 20)
+
+#: What a flag has to beat to be a real answer rather than a cosmetic one. Deliberately NOT the 32g
+#: the script asks for: pinning the exact value would make this a copy of the script instead of a
+#: check on it, and the next person to re-measure the size would have to edit a test to land it.
+SHM_FLOOR = 1 << 30
+
+_UNIT = {"b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
+
+
+def _run_line() -> str:
+    """The line docker itself parses, which is where the script puts its own flags."""
+    return next(ln for ln in STARTUP_SCRIPT.splitlines() if ln.startswith("docker run"))
+
+
+def _shm_bytes(flag: str) -> int:
+    v = flag.split("=", 1)[1].strip().lower()
+    return int(float(v[:-1]) * _UNIT[v[-1]]) if v and v[-1] in _UNIT else int(v)
+
+
+def test_the_container_is_given_more_than_dockers_64_mb_of_shared_memory():
+    """MEASURED ON THIS IMAGE, not reasoned about: a 16-rank chtMultiRegionSimpleFoam run under
+    Docker on the default 64 MB wrote 3.4 GB of log in ELEVEN iterations - 62 million lines of
+    `Read -1, expected 65536, errno = 1` - because Open MPI 4.1.2's sm/vader transport drops into
+    a retry loop instead of failing when /dev/shm runs out. The same run with --shm-size=32g
+    wrote none of them.
+
+    IT IS THE DISK THIS PROTECTS, not the clock: those iterations took 877-967 s before and 919 s
+    after, so it is a log-volume fault and never a speedup. This route sizes the boot disk for the
+    workspace and tees the container's output to it, so a flood on that scale fills the disk of a
+    box that is holding a finished mesh it has not uploaded yet.
+
+    And it is reachable here because the chain IS parallel now - `native._parallelise` puts the
+    refinement and the snap under mpirun - so it is the same transport in the same image."""
+    flag = next((f for f in _run_line().split() if f.startswith("--shm-size")), None)
+    assert flag, (
+        "the mesh container has no --shm-size, so it gets Docker's 64 MB and Open MPI can flood "
+        "the VM's disk with retry lines instead of meshing"
+    )
+    got = _shm_bytes(flag)
+    assert got > DOCKER_DEFAULT_SHM, f"{flag} is not more than the default it is meant to replace"
+    assert got >= SHM_FLOOR, f"{flag} beats the default but is too small to be the measured fix"
+
+
+def test_the_single_copy_path_is_allowed():
+    """SYS_PTRACE is what lets vader use `process_vm_readv` for its single-copy path. Without it
+    the transport still works and takes the two-copy path, so this is the weaker of the two rows
+    and is named on its own instead of being folded into the one above."""
+    assert "--cap-add=SYS_PTRACE" in _run_line(), (
+        "vader cannot use process_vm_readv without SYS_PTRACE"
+    )
+
+
+def test_the_memory_flags_reach_docker_and_not_the_mesher():
+    """THE TRAP THAT WOULD READ AS A FIX AND CHANGE NOTHING, which is the same shape as the chmod
+    ordering above. `docker run` stops accepting its own options at the image name: everything
+    after it is argv for the command inside. So these two flags placed one line lower, after
+    `"$IMG"`, would satisfy a grep of this file and would in fact be handed to
+    `python -m meshpipeline.runtime.mesh_runner` as arguments."""
+    at_image = STARTUP_SCRIPT.index('"$IMG" python -m')
+    for flag in ("--shm-size", "--cap-add=SYS_PTRACE"):
+        where = STARTUP_SCRIPT.find(flag)
+        # `.find` and not `.index`: against a script with no flag at all this row would otherwise
+        # raise ValueError, which fails the run for a reason that says nothing about position.
+        assert where != -1, f"{flag} is not in the startup script at all"
+        assert where < at_image, (
+            f"{flag} sits after the image name, so docker never sees it and the mesher is given "
+            f"it as an argument"
+        )

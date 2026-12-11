@@ -509,8 +509,21 @@ EXIT_CODE_LINES = (
     "# ${PIPESTATUS[0]} AND NOT $?: $? is tee's, and tee succeeds whatever the mesher did.",
     "RC=${PIPESTATUS[0]}",
 )
+#: AND THE SHARED-MEMORY BLOCK, which is comment only: the change itself is two flags on the
+#: `docker run` line below. Docker gives a container 64 MB of /dev/shm whatever the host has, and
+#: Open MPI 4.1.2's vader transport retries rather than failing when it runs out - 62 million
+#: `Read -1, expected 65536, errno = 1` lines and 3.4 GB of log in eleven iterations, measured on
+#: this image. It moves no reading THIS module holds: /dev/shm is a tmpfs CAP and not an
+#: allocation, so it changes neither maxRunDuration, nor the disk, nor the self-delete, which is
+#: exactly what the whole-body comparison below exists to prove.
+SHM_LINES = (
+    "# --shm-size AND --cap-add=SYS_PTRACE: WHY A 256 GiB MACHINE NEEDS TO BE TOLD ABOUT ITS OWN "
+    "MEMORY.",
+    "# finished mesh. SYS_PTRACE is what lets vader use process_vm_readv for its single-copy "
+    "path.",
+)
 #: Every span a later commit ADDED to the pinned script, each cut whole.
-LATER_STARTUP_SPANS = (LATER_STARTUP_LINES, CONSOLE_LINES, EXIT_CODE_LINES)
+LATER_STARTUP_SPANS = (LATER_STARTUP_LINES, CONSOLE_LINES, EXIT_CODE_LINES, SHM_LINES)
 
 #: ...and the one line the same change REWROTE rather than added: the mesher's output is teed on
 #: its way past, so it exists somewhere other than a serial console nobody is reading. Rewritten
@@ -525,7 +538,8 @@ MESH_CPUS_META_KEY = "mesh-cpus"
 MESH_CPUS_STARTUP_LINE = "CPUS=$(get instance/attributes/mesh-cpus)"
 #: ...and the one line it REWROTE rather than added, so it goes back to the pinned form instead
 #: of being cut, the line itself having to stay.
-DOCKER_RUN_NOW = 'docker run --rm --name mesh ${CPUS:+--cpus="$CPUS"} \\'
+DOCKER_RUN_NOW = ('docker run --rm --name mesh --shm-size=32g --cap-add=SYS_PTRACE '
+                  '${CPUS:+--cpus="$CPUS"} \\')
 DOCKER_RUN_WAS = 'docker run --rm --name mesh \\'
 
 RUN_TAIL_NOW = '  "$IMG" python -m meshpipeline.runtime.mesh_runner 2>&1 | tee "$CONSOLE"'

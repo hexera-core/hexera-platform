@@ -196,7 +196,30 @@ REG=$(echo "$IMG" | cut -d/ -f1)
 docker-credential-gcr configure-docker --registries="$REG" >/dev/null 2>&1 || true
 for i in 1 2 3; do docker pull "$IMG" && break; sleep 15; done
 CPUS=$(get instance/attributes/mesh-cpus)
-docker run --rm --name mesh ${CPUS:+--cpus="$CPUS"} \
+# --shm-size AND --cap-add=SYS_PTRACE: WHY A 256 GiB MACHINE NEEDS TO BE TOLD ABOUT ITS OWN MEMORY.
+# Docker gives a container 64 MB of /dev/shm whatever the host has, and Open MPI 4.1.2 does not
+# fail when that runs out - its sm/vader shared-memory transport drops into a retry loop. MEASURED
+# ON THIS IMAGE: a 16-rank chtMultiRegionSimpleFoam run under Docker with the default 64 MB wrote
+# 3.4 GB of log in ELEVEN iterations, 62 million lines of
+#   [host:pid] Read -1, expected 65536, errno = 1
+# and the same run with --shm-size=32g wrote none. 32g is that measured value; it is a CAP on a
+# tmpfs and not an allocation, so nothing is resident until MPI writes it, and the mesher's own
+# 131 GiB plus this sits inside the n2-highmem-32's 256 GiB.
+#
+# IT IS A LOG-VOLUME FAULT AND NOT A SPEED FAULT, and I nearly wrote it up as a speedup: the same
+# iterations took 877-967 s before and 919 s after. What it protects is the DISK. This route sizes
+# the boot disk for the workspace (DISK_PER_WORKSPACE_GIB plus DISK_FIXED_GB) and tees the
+# container's output to it, so a flood on that scale fills the disk of a box that is holding a
+# finished mesh it has not uploaded yet.
+#
+# NOT OBSERVED ON THIS ROUTE, counted rather than assumed: all 31 stage logs of the
+# 69,313,632-cell run were pulled out of its delivered archive and grepped, 18 of them reporting
+# `nProcs : 8`, and the count of those lines is ZERO. So this is a flag against a trap that has
+# not sprung here, not a fix for an observed fault, and it is worth having anyway because the
+# chain IS parallel now (native._parallelise puts the refinement and the snap under mpirun), so it
+# is the same transport in the same image on this box, and because the thing it would cost is a
+# finished mesh. SYS_PTRACE is what lets vader use process_vm_readv for its single-copy path.
+docker run --rm --name mesh --shm-size=32g --cap-add=SYS_PTRACE ${CPUS:+--cpus="$CPUS"} \
   -e INPUT_URI="$(get instance/attributes/input-uri)" \
   -e OUTPUT_URI="$(get instance/attributes/output-uri)" \
   -e ENGINE="$(get instance/attributes/engine)" \
