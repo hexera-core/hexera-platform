@@ -796,18 +796,24 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
             ] if (own or differ) else []
     whole = CR.spot_whole_face(flags, marks, asks, payload={**payload, **({"mesh_engine": engine} if engine else {})})
     # VER-mark24: the rest may be promised to stay as it is only when the change is made on the delivered mesh there
+    from meshpipeline.application.change_spec import asks_more_than_sizes
     from meshpipeline.engines.fea_local_rework import will_be_local
+    said = " ".join([str(comment or ""), *(str(f.get("note") or "") for f in flags if isinstance(f, dict))])
     local = (kind == CR.KIND_CHANGE and bool(faces) and not marks_lost
              and will_be_local(purpose=str(payload.get("purpose") or ""), mesh_as=str(payload.get("mesh_as") or ""),
                                input_kind=str(payload.get("input_kind") or ""), asks=asks,
-                               all_tied=all(m.tied for m in marks)))
+                               all_tied=all(m.tied for m in marks), words=said))
+    # VER-any1 / VER-any2: words the quick rules do not read go to the run's reader, which may change how the part is
+    # meshed - the reply says so, and promises nothing of the rest
+    read_by_run = kind == CR.KIND_CHANGE and (any(s.get("kind") == "words" for a in asks for s in MA.asks_of(a))
+                                              or asks_more_than_sizes(said))
     facts = CR.ChangeFacts(each_mark=each, whole_face_only=whole, local_only=local, cannot=cannot,
         kind=kind, words=" ".join(str(comment or "").split())[:600], faces=faces, marks=len(flags),
         untied=[m.ordinal for m in marks if not m.tied] if faces else [],
         spots=CR.separate_spots(marks), one_place=CR.one_place_words(comment),
         flow_cannot_size_a_face=(bool(faces) and flow and bool(payload.get("mesh_engine"))
                                  and not MR.flow_sizes_picked_faces(str(payload.get("mesh_engine")))),
-        last_run_minutes=CR.minutes_of(started, ended), marks_lost=marks_lost,
+        last_run_minutes=CR.minutes_of(started, ended), marks_lost=marks_lost, read_by_run=read_by_run,
         # PLAN-fea-36 on a change request: "finer" halves what the delivered mesh had at the marked faces (the FEA
         # solid and shell routes); a flow mesh refines by its own levels, said by the result
         size_change=CR.size_step(comment) if faces and not flow else "")

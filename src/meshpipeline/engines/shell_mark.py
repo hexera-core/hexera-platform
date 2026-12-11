@@ -103,9 +103,10 @@ def marks_from_notes(notes: Iterable[Any] | None) -> tuple[list[dict], int]:
     return marks, other
 
 
-def write_marks(ws, notes) -> dict | None:
-    """The change's marks kept for the shell run (MARKS_FILE): {"job", "marks", "other_notes"}; None (and no file) for a
-    run that is no change with marks. Never raises."""
+def write_marks(ws, notes, *, whole: str = "") -> dict | None:
+    """The change's marks kept for the shell run (MARKS_FILE): {"job", "marks", "other_notes", "whole"?}; None (and no
+    file) for a run that is no change with marks. `whole`: why the whole part is meshed again whatever the marks ask
+    (VER-any3: the change's words set something of the model). Never raises."""
     try:
         marks, other = marks_from_notes(notes)
         path = Path(ws) / MARKS_FILE
@@ -115,7 +116,7 @@ def write_marks(ws, notes) -> dict | None:
         # the switch as the WORKER reads it: the shell run may be made on the mesh machine, whose process carries no
         # settings of its own (prepare reads it from here)
         got = {"job": next((m["change_of"] for m in marks if m["change_of"]), ""), "marks": marks,
-               "other_notes": int(other), "mode": mode()}
+               "other_notes": int(other), "mode": mode(), **({"whole": str(whole)} if whole else {})}
         path.write_text(json.dumps(got, indent=1, default=float))
         return got
     except Exception:  # noqa: BLE001 - no marks kept: the run is the rebuild it always was
@@ -149,6 +150,9 @@ def local_reasons(change: Mapping | None, *, mode: str, parts: int = 1, parent: 
         return "the local change is switched off"
     if not change or not change.get("marks"):
         return "no mark was sent"
+    if change.get("whole"):
+        # VER-any3: the change's words set something of the model (a shell, hex, an order...): never a local change
+        return str(change["whole"])
     if int(change.get("other_notes") or 0):
         return "a note speaks of the whole part, so the whole part was meshed again"
     for m in change["marks"]:
@@ -170,6 +174,9 @@ def promise_rest_kept(notes, *, mode: str | None = None) -> bool:
     if mode is None:
         mode = globals()["mode"]()
     marks, other = marks_from_notes(notes)
+    from meshpipeline.application.change_spec import asks_more_than_sizes
+    if any(asks_more_than_sizes(m.get("words")) for m in marks):
+        return False                                   # VER-any3: the words ask the model for more than sizes
     return not local_reasons({"marks": marks, "other_notes": other}, mode=mode)
 
 

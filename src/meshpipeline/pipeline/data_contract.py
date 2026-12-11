@@ -536,6 +536,10 @@ STATE_FIELDS: dict[str, str] = {
                              "size, per face sizes, connections, constraints, loads and analyses, every ask told; the "
                              "route obeys it and the deck writer reads its copy (model_spec.json); None when it says "
                              "nothing - the run as before",
+    "change_spec":           "VER-any2: the words of a change sent back on a delivered mesh as read into the model spec "
+                             "at the run's start (application/change_spec): the settings it put on the spec, each "
+                             "with the user's words, told with the result (VER-any4); None for a run that is no change "
+                             "or whose change set nothing in the spec",
     "fea_shell_elements":    "a shell's elements as the user clicked them on the stage's shell line (SHSTAGE-8): "
                              "'quads' or 'triangles', the last word on that one field (STD-4); '' when the control "
                              "was left as it started - the notes and settings then decide",

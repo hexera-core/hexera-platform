@@ -24,7 +24,8 @@ from meshpipeline.engines import mesh_requirements as MR
     ("coarser", "finer", None, "coarser", {}),                  # the words beat the button
     ("fix the skewness here", "", None, "quality", {"metric": "skewness"}),
     ("bad jacobian", "", None, "quality", {"metric": "jacobian"}),
-    ("these cells look clumped, spread them out", "", None, "quality", {}),
+    # VER-any7: clumped cells are evened out with the cells round them (the size measured there), not only reshaped
+    ("these cells look clumped, spread them out", "", None, "even", {}),
     ("use 8 layers here", "", None, "layers", {"layers": 8}),
     ("add 3 more layers", "", None, "layers", {"layers_more": 3}),
     ("make the first layer thinner here", "", None, "layers", {"first_factor": 0.5}),

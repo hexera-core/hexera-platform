@@ -688,6 +688,10 @@ def keep_spec(ws: Path, state) -> bool:
     from meshpipeline.contracts import model_spec as SPEC
     spec = (state or {}).get("model_spec")
     try:
+        if mesh_as_of(state) != "solid":
+            # VER-any2: a body a change turned to hex or a shell keeps the size said, else the delivered mesh's
+            from meshpipeline.application import change_spec as CS
+            spec = CS.sized(ws, state, spec)
         kept = SPEC.write(ws, spec)
         told = solid_route_told(spec, mesh_as_of(state))
         if kept and told:
@@ -842,6 +846,10 @@ def requirements_section(read: dict, state) -> dict:
     # NOTE-15: what the notes say that the product acted on outside the reading (the engine they name, the kind of
     # mesh, the unit) is never told or counted as not applied
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state))
+    # VER-any4: an ask of a change the model spec carries out (hex, a shell, left out...) is told by its own line, never
+    # also "not applied" by the notes' reader
+    from meshpipeline.application import change_spec as CS
+    sec = CS.absorb(sec, state)
     # NOTE-xx: the count the chat said is the one the result judges (and the one element_target plans with)
     sec = MR.with_typed_count(sec, state, cells=False) or sec
     # NOTE-new1: the kind of mesh built, so an ask it never takes is said "Not for this mesh", never as applied
@@ -1122,7 +1130,7 @@ def kept_plans(state) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
-async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, run):
+async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, run, state=None):
     """VER-mark24: the run's mesh is the delivered one changed at the marks (engines/fea_local_rework wrote its files):
     said, the marks' rows and the change lines measured on those files (VER-mark21), delivered."""
     kept = bool(done.get("kept"))
@@ -1135,6 +1143,9 @@ async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, 
     (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "local", "local": done.get("rows")},
                                                    indent=1, default=float))
     built_remark(ws, record)
+    # VER-any4: a change's words that could not be read into the model are said (none set anything here: VER-any3)
+    from meshpipeline.application import change_spec as _CS
+    _CS.tell(ws, state)
     # each changed mark's row from the tool's measurement on the files written, over the plan's row said before
     FLR.replace_rows(ws, done)
     # the rest is the delivered mesh, element for element: said so, with the count replaced, once
@@ -3569,6 +3580,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # NOTE-spec1: the model spec in the workspace - the shell run (its own process) and the deck writer read this copy;
     # with nothing said, nothing is written (NOTE-9)
     keep_spec(ws, state)
+    # VER-any7 / VER-any8: a mark's "even" becomes the size measured round it, a shell's "smooth" better shapes there -
+    # before anything reads the marks
+    from meshpipeline.application import mark_intent as _MI
+    _MI.resolve(ws, state, route="solid" if mesh_as_of(state) == "solid" else "shell")
     if staged_solid(ws) is None:
         logger.warning("fea driver: no staged solid in %s - job_id=%s", ws, job_id)
         await run.fence("deliver builder outcome")
@@ -3823,8 +3838,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             SP.write(ws, SP.with_shapes(SP.from_reading(read_early), surface))
     # VER-shmark1..3: a change asked by marks on a finished shell - the marks kept for the shell run, and the finished
     # run's own shell files fetched beside them (the local route's mesh, the kept plan, the size measured at each mark)
+    from meshpipeline.application import change_spec as _CS
     from meshpipeline.engines import shell_mark as SM
-    kept_marks = SM.write_marks(ws, (state or {}).get("user_notes") or [])
+    kept_marks = SM.write_marks(ws, (state or {}).get("user_notes") or [], whole=_CS.whole_why(state))
     if kept_marks and kept_marks.get("job"):
         await asyncio.to_thread(SM.fetch_parent, ws, str(kept_marks["job"]))
     # (the shell run's steps and its mesh so far, seen while it works: engines/shell_progress)
@@ -3883,6 +3899,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 add_results(ws, SM.rows_with_facts(MR.mark_rows(shelled.get("requirements"),
                                                                 spot_kinds=("finer", "coarser", "size")),
                                                    shelled.get("mark_change")))
+            # VER-any4: each thing the change's words set in the model, said with what was built
+            _CS.tell(ws, state)
             _cite(job_id, [{"stage": SHELL_GATE, "decided": "shell delivered", "value": shelled.get("elements"),
                             "rule": "SHSTAGE-7", "inputs": {"solid_made": False},
                             "words": "The shell is the delivered mesh: no solid mesh is made beside it."}])
@@ -4053,13 +4071,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 _drop_kept(ws)
             write_plan(ws, plan)
             run.note_authoring()
-            if n == 1 and (FLR.enabled() or FLR.quality_only(FLR.local_asks(state))) and FLR.local_asks(state):
+            if n == 1 and (FLR.enabled() or FLR.always_local(FLR.local_asks(state))) and FLR.local_asks(state):
                 # VER-mark24 (FEA_LOCAL_REWORK=on): a change asked at marks is made THERE on the delivered mesh, every
                 # other element as it was; nothing made locally re-meshes the part as before
                 _clear_outputs(ws)
                 done = await asyncio.to_thread(FLR.rework, ws, state, plan)
                 if done:
-                    return await _deliver_local(ws, record, done, job_id=job_id, run=run)
+                    return await _deliver_local(ws, record, done, job_id=job_id, run=run, state=state)
                 whole = FLR.whole_said(ws)
                 if whole:
                     # VER-mark27: the area asked is most of the part - the whole part is re-meshed, said so
@@ -4428,6 +4446,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         best = _deliver_pass(ws, best, passes, job_id)
         _cite(job_id, open_pairs_decision(ws))
         built_remark(ws, record)
+        # VER-any4: each thing the change's words set in the model, said with what was built
+        from meshpipeline.application import change_spec as _CS
+        _CS.tell(ws, state)
     (ws / "fea_passes.json").write_text(json.dumps({"passes": passes, "delivered": best, "levers": levers}, indent=1))
     if not ok and passes:
         # THE LADDER RAN OUT on a mesh it built: every pass this plan allows was tried, so the same

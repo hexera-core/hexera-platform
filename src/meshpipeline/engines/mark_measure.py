@@ -427,16 +427,43 @@ def elsewhere(ws: Path | str | None, plan: Mapping | None, prev: Path | str | No
     count_moved = abs(a / b - 1.0) >= ELSEWHERE_SHARE
     moved_feats = [f for f in feats if abs(f["after"] / f["before"] - 1.0) >= ELSEWHERE_SHARE]
     at = "; ".join(f"at {f['what']} about {_g(f['before'])} mm -> {_g(f['after'])} mm" for f in moved_feats)
+    kept = rest_kept(prev, ws, s0, s1, mine) if count_moved and not moved_feats and mine else None
+    if kept is not None:
+        # VER-any5: the count moved, but every measured place away from the marks kept its size - the count moved with
+        # the change asked (a finer hole wall fills its own volume), never "the mesh got finer" elsewhere
+        same = f", and the same size at {', '.join(str(f['what']) for f in feats)}" if feats else ""
+        said = (f"Elsewhere: no change measured - the rest of the surface kept about {_g(kept[1])} mm{same}. The mesh "
+                f"went from {_n(b)} to {_n(a)} elements, from the change you asked for.")
+        return {"measured": True, "moved": False, "elements": [b, a], "features": feats, "said": said,
+                "rule": "VER-mark23", "rest_mm": [float(f"{kept[0]:.3g}"), float(f"{kept[1]:.3g}")],
+                "count_from_change": RULE_REST}
     if count_moved:
         how = "coarser" if a < b else "finer"
         said = f"Elsewhere: the mesh got {how}, {_n(b)} -> {_n(a)} elements" + (f"; {at}" if at else "") + "."
     elif moved_feats:
         said = f"Elsewhere: about the same element count ({_n(b)} -> {_n(a)}), but {at}."
     else:
-        same = f", and the same size at {', '.join(f['what'] for f in feats)}" if feats else ""
+        same = f", and the same size at {', '.join(str(f['what']) for f in feats)}" if feats else ""
         said = f"Elsewhere: no change measured - {_n(b)} -> {_n(a)} elements{same}."
     return {"measured": True, "moved": bool(count_moved or moved_feats), "elements": [b, a], "features": feats,
             "said": said, "rule": "VER-mark23"}
+
+
+#: VER-any5: a count that moved while every measured place away from the marks kept its size moved with the change
+RULE_REST = "VER-any5"
+
+
+def rest_kept(prev, ws, s0: Mapping | None, s1: Mapping | None, marked: Iterable[str]) -> tuple[float, float] | None:
+    """VER-any5: (before, after) mean surface edge (mm) over every face of the part no mark is on, when it stayed within
+    ELSEWHERE_SHARE; None when it moved, or cannot be measured (no face away from the marks in both meshes)."""
+    mine = {str(f) for f in marked or ()}
+    faces = sorted((set((s0 or {}).get("faces") or {}) & set((s1 or {}).get("faces") or {})) - mine)
+    if not faces:
+        return None
+    r0, r1 = size_at(prev, faces), size_at(ws, faces)
+    if not r0 or not r1 or abs(r1 / r0 - 1.0) >= ELSEWHERE_SHARE:
+        return None
+    return float(r0), float(r1)
 
 
 def write_elsewhere(ws: Path | str, measure: Mapping) -> None:
@@ -471,6 +498,7 @@ def whole_line(ws: Path, plan: Mapping, prev: Path | None) -> str:
         " there;", " on average over its surface;").replace(" there.", ".")
 
 
-__all__ = ["CHANGED_SHARE", "ELSEWHERE_FILE", "ELSEWHERE_SHARE", "PREV_DIR", "RULE", "change_job", "change_words",
+__all__ = ["CHANGED_SHARE", "ELSEWHERE_FILE", "ELSEWHERE_SHARE", "PREV_DIR", "RULE", "RULE_REST", "change_job",
+           "change_words", "rest_kept",
            "elsewhere", "finer_lines", "held_by", "judge", "mark_rows", "previous_mesh", "read_elsewhere", "size_at",
            "surface", "whole_line", "whole_size", "write_elsewhere"]
