@@ -124,6 +124,14 @@ def _zone(plan: dict, zid: str) -> float:
     return next(float(z["size_m"]) for z in plan["zones"] if z["id"] == zid)
 
 
+def _held(plan: dict, record: dict) -> float:
+    """The size the plan holds on the marked faces: the finest zone lying on them (VER-mark32: a place asked finer on a
+    delivered mesh is held by its own zone there; the rules' zones on it keep their sizes)."""
+    marked = set(_fillets(record)["features"]["Pick_1"])
+    return min(float(z["size_m"]) for z in plan["zones"]
+               if z.get("kind") != "part" and set(z.get("faces") or []) and set(z["faces"]) <= marked)
+
+
 def test_finer_on_a_change_request_is_half_what_the_last_mesh_had_there(bracket):
     """The live case: 3 mm overall, then on the delivered mesh "finer" at a place the rules already make finer than
     half of 3 mm. At the plan step it keeps its size (reading A); on a change request it is half what was built."""
@@ -131,7 +139,9 @@ def test_finer_on_a_change_request_is_half_what_the_last_mesh_had_there(bracket)
     last, _ = _plan(record, surface, diag, _global(3.0), None)            # the finished run
     plan, finer = _plan(record, surface, diag, _global(3.0), _fillets(record))
     was = _zone(last, "H1")
-    assert _zone(plan, "H1") == pytest.approx(0.5 * was, rel=1e-3)
+    assert _held(plan, record) == pytest.approx(0.5 * was, rel=1e-3)
+    # VER-mark32: the fillet's own zone keeps the size and reach it had; the place's own zone holds the half
+    assert _zone(plan, "H1") == was
     (row,) = finer
     assert row["change"] and row["changed"] and row["there_mm"] == pytest.approx(was * 1e3, rel=1e-3)
     assert row["words"] == (f"You asked for finer elements at the fillets: the last mesh had about "
@@ -194,7 +204,7 @@ def test_finer_on_a_change_is_finer_than_what_the_delivered_mesh_really_had(brac
     really = 0.4 * was
     plan, finer, seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record), really)
     assert seen and seen[0][0] == PARENT and seen[0][2] is None
-    assert _zone(plan, "H1") == pytest.approx(0.5 * really, rel=1e-3) and _zone(plan, "H1") < really
+    assert _held(plan, record) == pytest.approx(0.5 * really, rel=1e-3) and _held(plan, record) < really
     (row,) = finer
     assert row["there_mm"] == pytest.approx(really * 1e3, rel=1e-3) and row["changed"]
 
@@ -206,7 +216,7 @@ def test_finer_on_a_change_never_over_the_rules_half(bracket):
     last, _ = _plan(record, surface, diag, _global(3.0), None)
     was = _zone(last, "H1")
     plan, _finer, _seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record), 3.0 * was)
-    assert _zone(plan, "H1") == pytest.approx(0.5 * was, rel=1e-3)
+    assert _held(plan, record) == pytest.approx(0.5 * was, rel=1e-3)
 
 
 def test_coarser_on_a_change_is_twice_what_the_delivered_mesh_really_had(bracket):
@@ -222,7 +232,7 @@ def test_not_measured_keeps_the_rules_size(bracket):
     record, surface, diag = bracket
     last, _ = _plan(record, surface, diag, _global(3.0), None)
     plan, _finer, _seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record), 0.0)
-    assert _zone(plan, "H1") == pytest.approx(0.5 * _zone(last, "H1"), rel=1e-3)
+    assert _held(plan, record) == pytest.approx(0.5 * _zone(last, "H1"), rel=1e-3)
 
 
 def _finest_line(plan: dict) -> str:
