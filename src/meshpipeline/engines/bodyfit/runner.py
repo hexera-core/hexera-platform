@@ -607,6 +607,19 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # hung (engines/dispatch.watching_progress).
     from meshpipeline.engines.dispatch import watching_progress
 
+    # AND TIMED AS ONE BLOCK, because being watched is not the same as being measured. The 26
+    # OpenFOAM stages each land in `report["seconds"]` from `_run_stage`, and for a long time
+    # NOTHING ELSE DID: on the 69,313,632-cell delivery (job's own result.json) the stages summed
+    # to 7,625.5 s of an `engine_and_scope` of 13,946.9 s, so **44.7% of the engine's wall clock
+    # had no stage name anywhere in the report**. That is larger than the snap, which is 30.5%,
+    # and it was invisible while the mesh time was the customer's binding requirement.
+    #
+    # It is not dispatch's return path, which is already timed and is genuinely cheap - that run
+    # recorded `bundle` 0.0 (bodyfit is not `packed_only`, so `worth_building` skips it), `measure`
+    # 0.0 (a stat walk) and `scope` 86.2 s, 0.6% between them. The missing time is THIS block and
+    # the index loop under it: the interface measurement, the wall position against the CAD, the
+    # conformality check and the coupled case, none of which writes a stage log.
+    _t_measure = time.monotonic()
     with watching_progress(ws, phase=MEASURE_PHASE):
         # the delivered measurements, on the fluid region only: it is the one with a wetted wall
         band = None
@@ -641,6 +654,12 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         except Exception as exc:                 # noqa: BLE001 - a built mesh is never lost to this
             logger.warning("bodyfit: the coupled-case files could not be written", exc_info=True)
             report["coupled"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+    # The whole watched block, under the phase's own name so an operator reads one word in the
+    # report and the job clock's phase log and gets the same number. `coupled_case` above is a
+    # NESTED entry and not a sibling: it is part of this total, which is why the keys are not
+    # summed anywhere.
+    report["seconds"][MEASURE_PHASE] = round(time.monotonic() - _t_measure, 1)
 
     # THE BOUNDARY INDEX, AFTER THE RETYPE AND NEVER BEFORE. `write_coupled_case` above rewrites
     # each region's `boundary` file, and `boundary_index._source_stamp` carries that file's own
