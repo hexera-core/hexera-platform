@@ -262,6 +262,125 @@ def their_asks(view: Mapping | None) -> dict | None:
     return {**view, "rows": rows}
 
 
+#: CHAT-llm12: how long a reply waits for the "Your model" card to read the newest message (it is read when the console
+#: polls the card: a few seconds), and how often it looks
+CARD_WAIT_S = 20.0
+CARD_POLL_S = 1.0
+#: the card still reading this message when the reply is written: nothing of it is said as set
+CARD_READING = ("still being read into the user's model - the 'Your model' card shows what it becomes in a moment; "
+                "nothing of it is set yet")
+CARD_STALE = "stale"
+
+
+def card_view(session: Any) -> dict:
+    """The "Your model" card as it stands (application/model_spec.view: no model call): {"status": "none"} off the FEA
+    route, "stale" while the newest words are not read into it yet, "ready" with its rows. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        got = SPEC.view(session)
+        return dict(got) if isinstance(got, Mapping) else {"status": "none"}
+    except Exception as exc:  # noqa: BLE001 - no card
+        logger.info("chat reply: the card could not be read (%s)", type(exc).__name__)
+        return {"status": "none"}
+
+
+async def card_now(session: Any, *, wait_s: float | None = None) -> dict:
+    """CHAT-llm12: THE CARD AS IT STANDS WITH THIS MESSAGE. The reply is written from the "Your model" card's rows, so
+    while the card is still reading the newest words (status "stale") it is waited for (CARD_WAIT_S - the console's
+    poll reads it in seconds); a card still stale after that is handed back as it is (its rows are an older
+    reading's). Never raises."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + (CARD_WAIT_S if wait_s is None else wait_s)
+    got = await asyncio.to_thread(card_view, session)
+    while got.get("status") == CARD_STALE and loop.time() < end:
+        await asyncio.sleep(CARD_POLL_S)
+        got = await asyncio.to_thread(card_view, session)
+    if got.get("status") == CARD_STALE:
+        logger.info("chat reply: the card has not read the newest words yet - session=%s",
+                    getattr(session, "id", ""))
+    return got
+
+
+def rows_of_card(card: Mapping | None) -> list[dict]:
+    rows = (card or {}).get("rows") or ((card or {}).get("view") or {}).get("rows") or []
+    return [dict(r) for r in rows if isinstance(r, Mapping)]
+
+
+def card_rows_for(rows: Iterable[Mapping], said: str) -> list[dict]:
+    """The card's rows read from these words (a row's quote stands in them, or they in it). Pure."""
+    words = _squash(said)
+    if not words:
+        return []
+    out = []
+    for r in rows or ():
+        quote = _squash(r.get("quote") or "")
+        if quote and (quote in words or words in quote):
+            out.append(dict(r))
+    return out
+
+
+_UNPLACED_WHY = "not found on the model by its name yet - a click on it on the model sets it there"
+
+
+def did_from_card(rows: Iterable[Mapping], said: str) -> list[dict]:
+    """CHAT-llm12: ONE STORY - what this message set, as the "Your model" card holds it: each row read from these words
+    with what it is about and what became of it (applied: set; next best: set differently, with why; not possible:
+    not possible, with why; a place not found on the model: not placed). [] when the card holds no row from these
+    words. Pure."""
+    out = []
+    for r in card_rows_for(rows, said):
+        target: Mapping = r["target"] if isinstance(r.get("target"), Mapping) else {}
+        kind, name = str(target.get("kind") or ""), str(target.get("name") or "")
+        what = str(r.get("what") or r.get("quote") or said)
+        status, why = str(r.get("status") or ""), str(r.get("why") or "")
+        if kind == "unplaced":
+            place = name.split(":", 1)[1].strip() if ":" in name else name
+            out.append(item(what, NOT_PLACED, where=place, why=why or _UNPLACED_WHY))
+        elif status == "not_possible":
+            out.append(item(what, NOT_POSSIBLE, where=name, why=why or "no setting of ours makes it"))
+        elif status == "next_best":
+            out.append(item(what, SET_DIFFERENTLY, where=name, why=why))
+        elif status == "applied":
+            out.append(item(what, SET, where=name, how="as the 'Your model' card shows it"))
+        else:
+            out.append(item(what, KEPT, where=name, why="noted on the 'Your model' card; it sets no mesh size"))
+    return out
+
+
+def still_reading(did: Iterable[Mapping]) -> list[dict]:
+    """CHAT-llm12: the card has not read this message yet: nothing of it is said as set. Pure."""
+    return [{**i, "status": WAITING, "why": CARD_READING} if i.get("status") in SETS else dict(i) for i in did or ()]
+
+
+def did_by_card(did: list[dict], card: Mapping | None, said: str) -> list[dict]:
+    """CHAT-llm12: the did-list as the card stands - the card's rows from these words when it holds any (they are what
+    was set), every set item waiting when it is still reading them, else `did` with any item the card holds as not
+    found / not possible never said as set. `did` unchanged off the card's route. Pure."""
+    card = dict(card or {})
+    status = str(card.get("status") or "none")
+    if status == "none":
+        return list(did)
+    if status == CARD_STALE:
+        return still_reading(did)
+    rows = rows_of_card(card)
+    mine = did_from_card(rows, said)
+    if mine:
+        return mine
+    return downgrade_by_card(did, rows, said)
+
+
+def card_sets_nothing(session: Any, said: str) -> bool | None:
+    """CHAT-llm12: whether the card holds these words as setting nothing (every row from them not placed or not
+    possible): True / False; None while it is still reading them (or off its route: False). Never raises."""
+    card = card_view(session)
+    if card.get("status") == CARD_STALE:
+        return None
+    if card.get("status") != "ready":
+        return False
+    did = did_from_card(rows_of_card(card), said)
+    return bool(did) and not any(i.get("status") in SETS for i in did)
+
+
 def card_rows(session: Any) -> list[dict]:
     """The "Your model" card's rows as they stand (application/model_spec.view: no model call); [] when there is no
     card or it cannot be read."""
@@ -749,7 +868,12 @@ SYSTEM_PROMPT = (
     "(facts); the same facts said plainly (plain_truth); and what the user can do next at this step (next_step). The "
     "user sees the part, the plan card and the conversation on their screen; they do not see the note.\n\n"
     "Be truthful about the mesh: say something was set, changed or meshed only when did_this_turn says so, and do not "
-    "invent facts about this part, or numbers for its mesh, that the note does not hold.\n"
+    "invent facts about this part, or numbers for its mesh, that the note does not hold.\n\n"
+    # CHAT-llm12: what the app can act on, as a fact (asked the weather, the chat offered to check it for a postcode)
+    "What you can act on: only this console's work - the part they uploaded, its mesh plan and their requirements for "
+    "it, and the meshes made from it. You have no other tools and no connection to anything outside this console: you "
+    "cannot look up or check anything else (the weather, the news, the time, the web, their files or accounts) and "
+    "you know nothing about them beyond what the conversation says.\n"
 )
 
 

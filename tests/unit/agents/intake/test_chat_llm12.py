@@ -351,3 +351,154 @@ def test_the_plans_element_wins_over_a_hex_treatment():
 def test_the_stage_plan_names_its_element():
     got = RW.plan_numbers({"coarsest_mm": 2.0, "element_order": 2})
     assert got["element"] == "10-node (quadratic) tetrahedra"
+
+
+# dev d717a24e7, 11 Dec: the exact turns, with the "Your model" card's rows as they stood as the input (C1-C5)
+
+THREADS = {"target": {"kind": "unplaced", "ids": [], "name": "Not found yet: threads"},
+           "what": "Use 1 mm elements on the threads.", "status": "next_best",
+           "why": "not found on the model by its name yet - click it on the model and it is set there",
+           "source": "said", "weight": "stated", "quote": "put 1 mm elements on the threads"}
+FLANGES = {"target": {"kind": "unplaced", "ids": [], "name": "Not found yet: flanges"},
+           "what": "Use 2 mm elements on the flanges.", "status": "next_best",
+           "why": "not found on the model by its name yet - click it on the model and it is set there",
+           "source": "said", "weight": "stated", "quote": "2 mm on the flanges"}
+GENERAL = {"target": {"kind": "general", "ids": [], "name": "General"},
+           "what": "The model is intended for finite element analysis.", "status": "noted", "why": "",
+           "source": "said", "weight": "stated", "quote": "FEA"}
+TINY = {"target": {"kind": "model", "ids": [], "name": "Whole model"}, "what": "Use 0.001 mm elements everywhere.",
+        "status": "not_possible",
+        "why": "not possible: about 2.0 x 10^15 elements; the finest we can do here is 0.25 mm",
+        "source": "said", "weight": "stressed", "quote": "make it 0.001 mm everywhere"}
+FIVE = {"target": {"kind": "model", "ids": [], "name": "Whole model"}, "what": "Use 5 mm element size throughout",
+        "status": "applied", "why": "", "source": "said", "weight": "stated", "quote": "use 5 mm on the whole part"}
+BLOCK = {"target": {"kind": "body", "ids": ["Part_6"], "name": "Block"},
+         "what": "Keep the Block solid; mesh everything else as shells", "status": "applied", "why": "",
+         "source": "said", "weight": "stated", "quote": "I want this to be solid, everything else a shell"}
+COUNT = "That takes it from about 0.4 million to about 0.1 million elements."
+
+
+@pytest.fixture
+def plan_step(monkeypatch):
+    """The plan step with the stores stubbed: the card is what each test says, the turn's own reading says SET."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.application import fea_check
+    monkeypatch.setattr(RW, "part_facts", lambda _sid: dict(PART))
+    monkeypatch.setattr(fea_check, "planned_sizes", lambda _sid, facts=None: {"coarsest_mm": 11.5, "finest_mm": 0.442})
+    monkeypatch.setattr(PR, "cost_state", lambda _s, _v: PR.COST_CURRENT)
+    monkeypatch.setattr(RW, "reader_question", lambda _sid: "")
+    monkeypatch.setattr(RW, "parts_as_set", lambda _sid: None)
+    monkeypatch.setattr(RW, "part_names", lambda _sid: {})
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: False)
+    monkeypatch.setattr(PT, "fixed_reply", lambda _n, _v: "")
+    monkeypatch.setattr(PR, "facts", lambda _n, _v, note_id="": {})
+    monkeypatch.setattr(PR, "_count_now", lambda *_a: (COUNT, "k1"))
+    monkeypatch.setattr(RW, "CARD_POLL_S", 0.01)
+
+    def run(words, card, turn_said, *, faces=()):
+        monkeypatch.setattr(RW, "turn_did", lambda _n, _sid: [dict(i) for i in turn_said])
+        monkeypatch.setattr(RW, "card_view", card if callable(card) else (lambda _s: dict(card)))
+        stub = Stub("ok")
+        old, RW._ask = RW._ask, stub
+        try:
+            note = {"text": words, "source": "chat", "turn": 9, **({"faces": list(faces)} if faces else {})}
+            session = SimpleNamespace(id="s-1", messages=[{"role": "user", "content": words}], user_notes=[note],
+                                      intake_gate={})
+            reply, source = asyncio.run(PR.requirement_said(session, note, {"status": "done", "rows": []},
+                                                            note_id="", owner_id="u"))
+        finally:
+            RW._ask = old
+        return _note(stub.sent[0]), reply
+    return run
+
+
+def test_c3_a_size_the_card_holds_not_possible_is_never_said_set(plan_step):
+    body, _ = plan_step("make it 0.001 mm everywhere",
+                        {"status": "ready", "rows": [TINY, GENERAL, FLANGES, THREADS]},
+                        [RW.item("0.001 mm global element size across the part", RW.SET, where="the whole part")])
+    did = body["did_this_turn"]
+    assert [i["status"] for i in did] == [RW.NOT_POSSIBLE] and body["nothing_was_set"] is True
+    assert "2.0 x 10^15" in did[0]["why"] and "0.25 mm" in did[0]["why"]
+    assert COUNT not in json.dumps(body)                       # no count said as this message's doing
+
+
+def test_c4_threads_not_found_are_not_placed_not_a_whole_part_size(plan_step):
+    body, _ = plan_step("put 1 mm elements on the threads", {"status": "ready", "rows": [GENERAL, FLANGES, THREADS]},
+                        [RW.item("1 mm target size", RW.SET, where="the whole part")])
+    did = body["did_this_turn"]
+    assert [(i["status"], i.get("where")) for i in did] == [(RW.NOT_PLACED, "threads")]
+    assert "whole part" not in json.dumps(did) and COUNT not in json.dumps(body)
+
+
+def test_c4_the_count_bubble_is_not_said_for_a_message_the_card_holds_as_setting_nothing(monkeypatch):
+    monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "ready", "rows": [GENERAL, FLANGES, THREADS]})
+    assert RW.card_sets_nothing(SimpleNamespace(id="s"), "put 1 mm elements on the threads") is True
+    monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "ready", "rows": [FIVE, BLOCK]})
+    assert RW.card_sets_nothing(SimpleNamespace(id="s"), "use 5 mm on the whole part") is False
+    monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "stale", "rows": []})
+    assert RW.card_sets_nothing(SimpleNamespace(id="s"), "use 5 mm on the whole part") is None
+
+
+def test_c5_the_whole_model_as_the_card_holds_it_not_the_picked_body(plan_step):
+    body, _ = plan_step("use 5 mm on the whole part", {"status": "ready", "rows": [FIVE, BLOCK]},
+                        [RW.item("5 mm element size", RW.SET, where="Block")], faces=["Part_6_Face_6"])
+    did = body["did_this_turn"]
+    assert [(i["status"], i["where"]) for i in did] == [(RW.SET, "Whole model")]
+    assert "Block" not in json.dumps(did)
+
+
+def test_the_card_still_reading_the_message_is_waited_for(plan_step):
+    looks = iter([{"status": "stale", "rows": [GENERAL]}, {"status": "stale", "rows": [GENERAL]},
+                  {"status": "ready", "rows": [TINY, GENERAL]}])
+    last = {}
+
+    def card(_s):
+        last["v"] = next(looks, None) or last["v"]
+        return dict(last["v"])
+    body, _ = plan_step("make it 0.001 mm everywhere", card,
+                        [RW.item("0.001 mm global element size", RW.SET, where="the whole part")])
+    assert [i["status"] for i in body["did_this_turn"]] == [RW.NOT_POSSIBLE]
+
+
+def test_a_card_that_never_reads_it_in_time_says_nothing_set(plan_step, monkeypatch):
+    monkeypatch.setattr(RW, "CARD_WAIT_S", 0.05)
+    body, _ = plan_step("make it 0.001 mm everywhere", {"status": "stale", "rows": [GENERAL]},
+                        [RW.item("0.001 mm global element size", RW.SET, where="the whole part")])
+    did = body["did_this_turn"]
+    assert [i["status"] for i in did] == [RW.WAITING] and did[0]["why"] == RW.CARD_READING
+    assert body["part"]["each_part_pending"] == RW.CARD_READING
+
+
+def test_c2_the_question_is_answered_from_the_card_once_it_has_read_the_pick(plan_step, monkeypatch):
+    # "how will the parts be meshed and joined?" asked while the card still read "I want this to be solid": the
+    # treatments come once it has (Block solid, the rest shells, joined by ties) - never the case's first body
+    looks = iter([{"status": "stale"}, {"status": "ready", "rows": [BLOCK]}])
+    monkeypatch.setattr(RW, "card_view", lambda _s: dict(next(looks, {"status": "ready", "rows": [BLOCK]})))
+    each = {"each_part": [{"part": "Bottom_Plate", "meshed_as": RW._TREATMENT_WORDS.get("shell", "a shell")},
+                          {"part": "Block", "meshed_as": RW._TREATMENT_WORDS.get("solid", "a solid")}],
+            "how_parts_are_joined": RW.MIX_JOINED}
+    read = {"n": 0}
+
+    def parts(_sid):
+        read["n"] += 1
+        return each
+    monkeypatch.setattr(RW, "parts_as_set", parts)
+    stub = Stub("ok")
+    old, RW._ask = RW._ask, stub
+    try:
+        session = SimpleNamespace(id="s-1", messages=[{"role": "user", "content": "how will the parts be meshed and "
+                                                                                  "joined?"}],
+                                  user_notes=[], intake_gate={})
+        asyncio.run(PR._question_said(session, "how will the parts be meshed and joined?", None, None, owner_id="u"))
+    finally:
+        RW._ask = old
+    body = _note(stub.sent[0])
+    rows = body["part"]["each_part"]["each_part"]
+    assert {"part": "Block", "meshed_as": RW._TREATMENT_WORDS.get("solid", "a solid")} in rows
+    assert "*EQUATION" in body["part"]["each_part"]["how_parts_are_joined"]
+    assert "each_part_pending" not in body["part"]
+
+
+def test_c1_the_writer_is_told_what_it_can_act_on():
+    p = RW.compose_system()
+    assert "only this console's work" in p and "cannot look up or check anything else" in p and "weather" in p
