@@ -24,7 +24,21 @@ def test_a_hex_models_plan_rows_say_bricks_and_no_tetrahedral_count():
     assert plain["elements"] == "10-node tets" and plain["planned"] == 120000
     plan = IB.mesh_plan_of({"purpose": "structural", "model_kinds": ["solid_hex"]}, None, STAGE)
     assert plan["elements"] == "8-node bricks where the part sweeps; tetrahedra where it does not"
-    assert "planned" not in plan and "finest_size_mm" not in plan and plan["base_size_mm"] == 2.0
+    # NOTE-spec23: with no size from the user the tetrahedral plan's default is not shown as the bricks' size
+    assert "planned" not in plan and "finest_size_mm" not in plan and "base_size_mm" not in plan
+    # ...the size the model sets is the card's base size, from the user (dev, 11 Dec: "18.4 mm: our default" beside
+    # "Use 2 mm elements")
+    sized = IB.mesh_plan_of({"purpose": "structural", "model_kinds": ["solid_hex"], "model_sizes": {"Part_1": 2.0}},
+                            None, STAGE)
+    assert sized["base_size_mm"] == 2.0 and sized["base_size_why"] == "from you" and "planned" not in sized
+    two = IB.mesh_plan_of({"purpose": "structural", "model_kinds": ["solid_hex"],
+                           "model_sizes": {"Part_1": 4.0, "Part_2": 2.0}}, None, STAGE)
+    assert two["base_size_mm"] == 4.0 and two["finest_size_mm"] == 2.0
+    # a size typed for the whole mesh (the plan the typed asks cost) stands when the model sets none
+    cost = {"cost": {"after": {"plan": {"base_mm": 3.0, "from_you": ["sizes"], "elements": 5000,
+                                        "element": "10-node tetrahedra"}}}}
+    typed = IB.mesh_plan_of({"purpose": "structural", "model_kinds": ["solid_hex"]}, cost, STAGE)
+    assert typed["base_size_mm"] == 3.0 and typed["base_size_why"] == "from you" and "planned" not in typed
     both = IB.mesh_plan_of({"purpose": "structural", "model_kinds": ["solid", "solid_hex"]}, None, STAGE)
     assert both["elements"].endswith("; tetrahedra on the other solid parts")
 

@@ -105,7 +105,7 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     work.mkdir(parents=True, exist_ok=True)
     lev = pr.levels[0] if level is None else float(level)
     key = (f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
-           f"|{RULE_ROWS}|{RULE_STEPS}")
+           f"|{RULE_ROWS}|{RULE_STEPS}|{RULE_HELD}")
     kept = work / "flat.npz"
     if kept.exists():
         try:
@@ -186,6 +186,43 @@ RULE_ROWS = "PLAN-hex6"
 #: different heights (a step) are lines of the grid, kept straight, and a rectangle of the grid that is no part of
 #: the section (the notch of an L or a T) holds no quad. Rings as PLAN-hex6, each inside its own panel.
 RULE_STEPS = "PLAN-hex7"
+#: a ring run out to an edge or a step line is squared off toward its block (engines/plate_ring_grid)
+RULE_HELD = "PLAN-hex9"
+
+
+def _is_circle(gmsh, c: int) -> bool:
+    """A curve that is a circle or an arc of one: named so, or (PLAN-hex8: an edge a cut left as a trimmed curve)
+    seven of its points lie at one distance from the centre its first three give."""
+    ty = gmsh.model.getType(1, c)
+    if ty == "Circle":
+        return True
+    if ty == "Line" or _is_straight(gmsh, c):
+        return False
+    lo, hi = gmsh.model.getParametrizationBounds(1, c)
+    p = np.array([gmsh.model.getValue(1, c, [float(lo[0] + k * (hi[0] - lo[0]) / 6.0)]) for k in range(7)], float)
+    u, v = p[2] - p[0], p[4] - p[0]
+    n = np.cross(u, v)
+    nn = float(n @ n)
+    if nn < 1e-18:
+        return False
+    mid = p[0] + (np.cross(n, u) * float(v @ v) - np.cross(n, v) * float(u @ u)) / (2.0 * nn)
+    r = np.linalg.norm(p - mid, axis=1)
+    return bool(np.ptp(r) < 1e-7 * float(r.mean()) and np.abs((p - mid) @ n).max() < 1e-7 * float(r.mean()) * nn ** 0.5)
+
+
+def _is_straight(gmsh, c: int) -> bool:
+    """A curve that is a straight line: named so, or (PLAN-hex8: an edge a cut left as a trimmed curve) five of its
+    points lie on the line through its two ends."""
+    if gmsh.model.getType(1, c) == "Line":
+        return True
+    lo, hi = gmsh.model.getParametrizationBounds(1, c)
+    p = np.array([gmsh.model.getValue(1, c, [float(lo[0] + k * (hi[0] - lo[0]) / 4.0)]) for k in range(5)], float)
+    d = p[-1] - p[0]
+    ln = float(np.linalg.norm(d))
+    if ln < 1e-12:
+        return False
+    off = (p - p[0]) - np.outer((p - p[0]) @ d / ln, d / ln)
+    return bool(np.abs(off).max() < 1e-7 * ln)
 
 
 def _whole_circles(gmsh) -> tuple[list[tuple[np.ndarray, float, list[int]]], list[int]]:
@@ -196,7 +233,7 @@ def _whole_circles(gmsh) -> tuple[list[tuple[np.ndarray, float, list[int]]], lis
     circles: dict[tuple, list] = {}
     rest: list[int] = []
     for _d, c in gmsh.model.getEntities(1):
-        if gmsh.model.getType(1, c) != "Circle":
+        if not _is_circle(gmsh, c):
             continue
         lo, hi = gmsh.model.getParametrizationBounds(1, c)
         p0, p1, p2 = (np.asarray(gmsh.model.getValue(1, c, [float(lo[0] + k * (hi[0] - lo[0]))]), float)
@@ -221,11 +258,27 @@ def _whole_circles(gmsh) -> tuple[list[tuple[np.ndarray, float, list[int]]], lis
     return whole, rest
 
 
-def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
+def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float, *, meet: dict | None = None) -> Flat:
     """PLAN-hex6 / PLAN-hex7: the cells (work/cells.brep) as rows and rings when their straight edges all run along
     two directions at right angles (a rectangle, a stepped rectangle, an L, a T ...) with round holes / round inner
-    faces. Raises plate_ring_grid.NoLayout when they are not."""
+    faces. Raises plate_ring_grid.NoLayout when they are not.
+    PLAN-hex8, `meet` (a block that meets other blocks, engines/plate_blocks), all in the model's own coordinates:
+    "hard": [(direction, w)] - the line of points X with X . direction = w is a line of the grid; "lines": [(direction,
+    [w, ...])] - every grid line across `direction`, given; "frozen": [(lo, hi)] - the nodes inside the box lo..hi
+    stay where the grid puts them. A direction that runs along neither of the section's two is no layout."""
     import math
+
+    meet = meet or {}
+
+    def across(direction) -> tuple[int, float]:
+        """(0, sign) when `direction` runs along the section's a, (1, sign) along its b."""
+        dv = np.asarray(direction, float)
+        dv = dv / np.linalg.norm(dv)
+        for k, e in enumerate((a, b)):
+            c = float(dv @ e)
+            if abs(abs(c) - 1.0) < 1e-6:
+                return k, 1.0 if c > 0 else -1.0
+        raise rg.NoLayout("the block beside this one does not run along the section's rows")
 
     from meshpipeline.engines import plate_fallback as pf
     from meshpipeline.engines import plate_ring_grid as rg
@@ -261,15 +314,16 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
             return s
 
         ends = []
+        round_ = {int(c) for _m, _r, cs in whole for c in cs}
         for _d, c in gmsh.model.getEntities(1):
             ty = gmsh.model.getType(1, c)
-            if ty == "Circle":
+            if ty == "Circle" or int(c) in round_:
                 continue
             beside = [int(s) for s in gmsh.model.getAdjacencies(1, c)[0]]
             if len(beside) == 2 and heights[beside[0]] == heights[beside[1]]:
                 group[top(beside[0])] = top(beside[1])
                 continue
-            if ty != "Line":
+            if not _is_straight(gmsh, c):
                 raise rg.NoLayout(f"the section has a curved edge that is no circle ({ty})")
             lo, hi = gmsh.model.getParametrizationBounds(1, c)
             ends.append([gmsh.model.getValue(1, c, [float(lo[0])]), gmsh.model.getValue(1, c, [float(hi[0])])])
@@ -306,7 +360,13 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
                 out.append(x)
             return out
 
+        must: tuple[list[float], list[float]] = ([], [])
+        for direction, w in meet.get("hard") or []:
+            k, sg = across(direction)
+            ref = float(p0 @ (a, b)[k])
+            must[k].append(sg * float(w) - ref)                   # (X . (sg e) = w  ->  X . e - p0 . e)
         hard_u, hard_v = steps(at_u, u0, u1), steps(at_v, v0, v1)
+        must_u, must_v = steps(must[0], u0, u1), steps(must[1], v0, v1)
         # PLAN-hex7: which rectangles between the step lines are the section (an L's notch is not)
         us, vs = [u0, *hard_u, u1], [v0, *hard_v, v1]
         panels = np.zeros((len(us) - 1, len(vs) - 1), bool)
@@ -330,8 +390,20 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
         for j in range(i + 1, len(circles)):
             if np.hypot(circles[i].u - circles[j].u, circles[i].v - circles[j].v) < circles[i].r + circles[j].r:
                 raise rg.NoLayout("one round face of the section lies in another")
+    given: list = [None, None]
+    for direction, ws in meet.get("lines") or []:
+        k, sg = across(direction)
+        ref = float(p0 @ (a, b)[k])
+        given[k] = [sg * float(w) - ref for w in ws]
+    frozen = []
+    for lo3, hi3 in meet.get("frozen") or []:
+        cs = np.array([[x, y, z] for x in (lo3[0], hi3[0]) for y in (lo3[1], hi3[1]) for z in (lo3[2], hi3[2])], float)
+        fu, fv = (cs - p0) @ a, (cs - p0) @ b
+        frozen.append((float(fu.min()), float(fu.max()), float(fv.min()), float(fv.max())))
     uv, q, rec = rg.mesh((u0, u1, v0, v1), circles, float(size_mm), hard_u=tuple(hard_u), hard_v=tuple(hard_v),
-                         panels=panels)
+                         panels=panels, lines_u=given[0], lines_v=given[1], frozen=tuple(frozen),
+                         must_u=tuple(must_u), must_v=tuple(must_v))
+    rec["frame"] = {"p0": [float(x) for x in p0], "a": [float(x) for x in a], "b": [float(x) for x in b]}
     xyz = p0 + uv[:, :1] * a + uv[:, 1:] * b
     notes = [f"The section is laid out directly: straight rows, and one ring of quads round each of its "
              f"{len(circles)} round hole(s), {', '.join(str(r['cells_round']) for r in rec['rings'])} elements round "
@@ -601,19 +673,33 @@ def _normals(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray) -> np.ndarra
     return np.vstack([nq, nt])
 
 
-def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS) -> Swept:
-    """The swept bricks (and wedges) of every prismatic slab of every cell; at least `min_layers` through each column."""
+def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS, *,
+          layers_at: list[float] | None = None) -> Swept:
+    """The swept bricks (and wedges) of every prismatic slab of every cell; at least `min_layers` through each column.
+    PLAN-hex8, `layers_at`: where the layers lie (from the prism's origin, along its axis), given by the block this
+    one meets - every slab's two levels among them; a slab they do not fit raises ValueError."""
     n = layer_counts(pr, size_mm, flat, min_layers)
+    per: list[list[float]] = []
+    if layers_at is not None:
+        tol = 1e-7 * max(pr.height, 1.0)
+        n = []
+        for s in pr.slabs:
+            pts = sorted(float(g) for g in layers_at if s.lo - tol <= float(g) <= s.hi + tol)
+            if len(pts) < 2 or abs(pts[0] - s.lo) > tol or abs(pts[-1] - s.hi) > tol:
+                raise ValueError("the layers given by the block beside it do not fit a slab")
+            pts[0], pts[-1] = s.lo, s.hi
+            per.append(pts)
+            n.append(len(pts) - 1 if s.prismatic else 0)
     grid: list[float] = []
     start: list[int] = []
-    for s, k in zip(pr.slabs, n, strict=True):
+    for idx, (s, k) in enumerate(zip(pr.slabs, n, strict=True)):
         if not grid:
             grid.append(s.lo)
         if abs(grid[-1] - s.lo) > 1e-9:
             grid.append(s.lo)
         start.append(len(grid) - 1)
         for i in range(1, k + 1):
-            grid.append(s.lo + (s.hi - s.lo) * i / max(k, 1))
+            grid.append(per[idx][i] if per else s.lo + (s.hi - s.lo) * i / max(k, 1))
     nq = len(flat.quads)
     up = _normals(flat.xyz, flat.quads, flat.trias) @ pr.axis
     node_id: dict[tuple[int, int], int] = {}
