@@ -52,6 +52,27 @@ def _gmsh_start(name: str):
     return gmsh
 
 
+#: PLAN-hex4, A MESH AFTER A FAILED ONE IS A REAL MESH (11 Dec). gmsh left by a failed mesh (a "PLC Error" on the
+#: real plate's bricks-and-tetrahedra mesh) stays busy: the next meshes in the same process came back with NO
+#: elements and no error, so the body's last mesh - tetrahedra whole - was empty and the build delivered an empty
+#: body. Now gmsh is closed after a failure (the next start opens it afresh); the tetrahedra are made again once
+#: when none came back, and no element at all is an error, never an empty body; and a bricks-and-tetrahedra mesh
+#: with no element or a volume more than MIXED_VOLUME_TOL off the CAD's is not kept (tetrahedra whole, said).
+RULE_REAL = "PLAN-hex4"
+MIXED_VOLUME_TOL = 0.03
+
+
+def _gmsh_reset() -> None:
+    """Close gmsh (PLAN-hex4): after a failed mesh it refuses the next one without saying so."""
+    import gmsh
+
+    try:
+        if gmsh.isInitialized():
+            gmsh.finalize()
+    except Exception:  # noqa: BLE001 - nothing to close
+        pass
+
+
 def _import(gmsh, solid, work: Path) -> list[int]:
     from OCP.BRepTools import BRepTools
 
@@ -105,18 +126,34 @@ def _squeeze(xyz: np.ndarray, blocks: dict[str, np.ndarray]) -> tuple[np.ndarray
 
 
 def mesh_tets(solid, work: Path | str, *, size_mm: float, order: int = 1) -> Solid:
-    """The body meshed whole with linear tetrahedra (CTETRA) at `size_mm`."""
-    gmsh = _gmsh_start("tets")
-    try:
-        _import(gmsh, solid, Path(work))
-        gmsh.option.setNumber("Mesh.MeshSizeMax", float(size_mm))
-        gmsh.option.setNumber("Mesh.MeshSizeMin", float(size_mm) / 10)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
-        gmsh.option.setNumber("Mesh.Algorithm3D", 1)
-        gmsh.model.mesh.generate(3)
-        xyz, blocks, _ = _collect(gmsh)
-    finally:
-        gmsh.clear()
+    """The body meshed whole with linear tetrahedra (CTETRA) at `size_mm`. Never an empty mesh (PLAN-hex4): made
+    again once with gmsh opened afresh, then an error."""
+    xyz = np.zeros((0, 3))
+    blocks: dict[str, np.ndarray] = {}
+    for last in (False, True):
+        gmsh = _gmsh_start("tets")
+        try:
+            _import(gmsh, solid, Path(work))
+            gmsh.option.setNumber("Mesh.MeshSizeMax", float(size_mm))
+            gmsh.option.setNumber("Mesh.MeshSizeMin", float(size_mm) / 10)
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
+            gmsh.option.setNumber("Mesh.Algorithm", 6)
+            gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+            gmsh.model.mesh.generate(3)
+            xyz, blocks, _ = _collect(gmsh)
+        except Exception:
+            _gmsh_reset()
+            if last:
+                raise
+            continue
+        finally:
+            if gmsh.isInitialized():
+                gmsh.clear()
+        if sum(len(c) for c in blocks.values()):
+            break
+        _gmsh_reset()
+    if not sum(len(c) for c in blocks.values()):
+        raise ValueError("the body could not be meshed with tetrahedra: no element was made (PLAN-hex4)")
     xyz, blocks = _squeeze(xyz, blocks)
     turned = _orient(xyz, blocks)
     rec = {"tetra": int(len(blocks.get("CTETRA", ()))), "hex_share": 0.0, "turned": turned}
@@ -256,8 +293,16 @@ def mesh_mixed(solid, prism: pp.Prism | None, work: Path | str, *, size_mm: floa
     tetrahedra when this cannot be done (said in the record)."""
     work = Path(work)
     try:
-        return _mesh_mixed(solid, work, size_mm=size_mm)
+        got = _mesh_mixed(solid, work, size_mm=size_mm)
+        # PLAN-hex4: a mesh with no element, or not the body's volume, is not kept
+        cad, vol = float(got.record.get("cad_volume_mm3") or 0.0), float(got.record.get("mesh_volume_mm3") or 0.0)
+        if not sum(len(c) for c in got.blocks.values()):
+            raise ValueError("no element was made")
+        if cad > 0 and abs(vol / cad - 1.0) > MIXED_VOLUME_TOL:
+            raise ValueError(f"its volume is {100 * (vol / cad - 1.0):+.1f}% off the body's")
+        return got
     except Exception as exc:  # noqa: BLE001 - never a failed body: tetrahedra whole, said
+        _gmsh_reset()
         got = mesh_tets(solid, work, size_mm=size_mm)
         got.record["fallback"] = (f"the bricks-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
                                   f"{str(exc)[:200]}): the body is meshed with tetrahedra whole")
@@ -324,21 +369,28 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
                 zz = (bc - origin) @ d
                 h = float(zz.max() - zz.min())
                 w = 0.0
-                if gmsh.model.getType(2, f) == "Cylinder" and abs(ext[0] - ext[1]) < 1e-4 * max(r, 1e-9):
+                # (the ring runs the hole's own length, between two levels: a wall ending inside a piece is no cut)
+                on_levels = all(min(abs(z - lv) for lv in pr.levels) < tol for z in (zz.min(), zz.max()))
+                if on_levels and gmsh.model.getType(2, f) == "Cylinder"                         and abs(ext[0] - ext[1]) < 1e-4 * max(r, 1e-9):
                     w = _ring_width(solid, origin, e1, e2, d, mid, r,
                                     (zz.min() + 0.02 * h, 0.5 * (zz.min() + zz.max()), zz.max() - 0.02 * h), size_mm)
                 if w:
-                    c0 = origin + e1 * mid[0] + e2 * mid[1] + d * z_lo
+                    # (on the levels themselves, and past the body where the hole opens at its first or last level)
+                    r_lo = min(pr.levels, key=lambda lv: abs(lv - float(zz.min())))
+                    r_hi = min(pr.levels, key=lambda lv: abs(lv - float(zz.max())))
+                    r_lo = z_lo if abs(r_lo - pr.levels[0]) < tol else float(r_lo)
+                    r_hi = z_hi if abs(r_hi - pr.levels[-1]) < tol else float(r_hi)
+                    c0 = origin + e1 * mid[0] + e2 * mid[1] + d * r_lo
                     circ = occ.addCircle(float(c0[0]), float(c0[1]), float(c0[2]), r + w,
                                          zAxis=[float(v) for v in d], xAxis=[float(v) for v in e1])
-                    tools += [x for x in occ.extrude([(1, circ)], *[float(v) for v in d * (z_hi - z_lo)])
+                    tools += [x for x in occ.extrude([(1, circ)], *[float(v) for v in d * (r_hi - r_lo)])
                               if x[0] == 2]
                     # the ring cut in four by walls that end at it (nothing past the ring is cut)
                     for a in RING_CUTS:
                         u = e1 * np.cos(np.radians(a)) + e2 * np.sin(np.radians(a))
                         base = origin + e1 * mid[0] + e2 * mid[1]
                         pts = [occ.addPoint(*[float(v) for v in base + u * rho + d * z])
-                               for rho, z in ((0.5 * r, z_lo), (r + w, z_lo), (r + w, z_hi), (0.5 * r, z_hi))]
+                               for rho, z in ((0.5 * r, r_lo), (r + w, r_lo), (r + w, r_hi), (0.5 * r, r_hi))]
                         tools.append((2, occ.addPlaneSurface([occ.addCurveLoop(
                             [occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)])])))
                     rings.append((mid, r, r + w))

@@ -107,7 +107,7 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     if kept.exists():
         try:
             z = np.load(kept, allow_pickle=False)
-            if str(z["key"]) == key:
+            if str(z["key"]) == key and len(z["quads"]) + len(z["trias"]):       # (PLAN-hex5: never an empty one)
                 return Flat(xyz=z["xyz"], quads=z["quads"], trias=z["trias"], cell=z["cell"], level=lev,
                             notes=[str(x) for x in z["notes"]] + ["the plate's quad mesh made earlier is reused"])
         except Exception:  # noqa: BLE001 - made again
@@ -118,14 +118,26 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     req: dict = {"sizes": {"global_mm": float(size_mm)}}
     if quads:
         req["kind"] = dict(QUADS)
-    with sa.repeatable():           # (SHMESH-new2: one input, one mesh - no choice reads the clock)
-        mesh, applied = sa.mesh_run(work, mm_per_unit=1.0, requirements=req,
-                                    surface=work / "cells.brep", record=rec)
-    ids = {m["id"]: k for k, m in enumerate(rec["mids"])}
-    cell = np.array([ids.get(m, -1) for m in mesh.mid], dtype=int)
-    flat = Flat(xyz=np.asarray(mesh.xyz, float), quads=np.asarray(mesh.quads, int).reshape(-1, 4),
-                trias=np.asarray(mesh.trias, int).reshape(-1, 3), cell=cell, level=lev,
-                notes=list(mesh.notes), applied=applied if isinstance(applied, dict) else {})
+    flat: Flat | None = None
+    try:
+        with sa.repeatable():           # (SHMESH-new2: one input, one mesh - no choice reads the clock)
+            mesh, applied = sa.mesh_run(work, mm_per_unit=1.0, requirements=req,
+                                        surface=work / "cells.brep", record=rec)
+        ids = {m["id"]: k for k, m in enumerate(rec["mids"])}
+        cell = np.array([ids.get(m, -1) for m in mesh.mid], dtype=int)
+        flat = Flat(xyz=np.asarray(mesh.xyz, float), quads=np.asarray(mesh.quads, int).reshape(-1, 4),
+                    trias=np.asarray(mesh.trias, int).reshape(-1, 3), cell=cell, level=lev,
+                    notes=list(mesh.notes), applied=applied if isinstance(applied, dict) else {})
+        why = "" if len(flat.quads) + len(flat.trias) else "it gave no element"
+    except Exception as exc:  # noqa: BLE001 - the section is meshed the plain way below
+        why = f"{type(exc).__name__}: {str(exc)[:120]}"
+    if why:
+        # PLAN-hex5: the section is never empty - meshed with free quads, said
+        flat = _flat_plain(pr, work, size_mm, lev, quads)
+        flat.notes.append(f"The section's quad mesher made no mesh of this section ({why}): it is meshed with free "
+                          f"quads instead ({RULE_PLAIN}).")
+        flat.applied = {"plain_section": {"rule": RULE_PLAIN, "why": why}}
+    assert flat is not None
     _cells_by_point(pr, flat)
     if washers:
         # the washers' discs, left out of the mesher's plate, filled with rings of quads (engines/plate_cells)
@@ -139,6 +151,150 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     np.savez(kept, key=key, xyz=flat.xyz, quads=flat.quads, trias=flat.trias, cell=flat.cell,
              notes=np.array(flat.notes, dtype=str))
     return flat
+
+
+#: PLAN-hex5, THE SWEPT SECTION IS NEVER EMPTY (11 Dec). The section's quad mesher (the shell mesher) gave no element
+#: for a 100 x 20 section with two dia 14.3 bores and for the real plate's 143 x 31 section with two, at 2-4 mm; the
+#: sweep was then empty and the body fell to bricks and tetrahedra (20% bricks on the real plate, whose blind bores
+#: that mesh cannot sweep past). Now a section that comes back empty, or whose mesher raises, is meshed with free
+#: quads (gmsh, the same cells) and swept as it is: every element a brick or a wedge. Said in the section's notes.
+RULE_PLAIN = "PLAN-hex5"
+
+
+def _section_rings(gmsh, pr: pp.Prism, size_mm: float) -> int:
+    """PLAN-hex3 on the section: a ring of quads round every full circle of the cells that has room (a bore's rim,
+    or the edge of a blind bore's floor). Returns the rings made."""
+    from meshpipeline.engines import plate_fallback as pf
+
+    occ = gmsh.model.occ
+    e1, e2, origin = pr.e1, pr.e2, pr.origin
+    faces = [s for _d, s in gmsh.model.getEntities(2)]
+    # every circle of the cells, whole or in arcs (a CAD file often keeps a circle as two or four arcs): its centre
+    # from three points of each curve, the arcs of one circle added up
+    circles: dict[tuple, list] = {}
+    for _d, c in gmsh.model.getEntities(1):
+        if gmsh.model.getType(1, c) != "Circle":
+            continue
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        p0, p1, p2 = (np.asarray(gmsh.model.getValue(1, c, [float(lo[0] + k * (hi[0] - lo[0]))]), float)
+                      for k in (0.0, 1.0 / 3.0, 2.0 / 3.0))
+        u, v = p1 - p0, p2 - p0
+        n = np.cross(u, v)
+        nn = float(n @ n)
+        if nn < 1e-18:
+            continue
+        mid = p0 + (np.cross(n, u) * float(v @ v) - np.cross(n, v) * float(u @ u)) / (2.0 * nn)
+        r = float(np.linalg.norm(p0 - mid))
+        got = circles.setdefault((*np.round(mid, 5), round(r, 5)), [mid, r, 0.0])
+        got[2] += float(occ.getMass(1, c))
+    whole = [(mid, r) for _k, (mid, r, ln) in sorted(circles.items(), key=lambda kv: kv[0])
+             if abs(ln - 2 * np.pi * r) < 1e-4 * r]
+    plan = []
+    for centre, r in whole:
+
+        def face_at(rho: float, centre=centre) -> int:
+            """The one face every point of the circle of radius rho round `centre` lies in; 0: none, or several."""
+            seen = set()
+            for a in np.linspace(0.0, 2 * np.pi, pf.RING_SAMPLES, endpoint=False):
+                p = centre + (e1 * np.cos(a) + e2 * np.sin(a)) * rho
+                hit = [s for s in faces if gmsh.model.isInside(2, s, [float(v) for v in p])]
+                if len(hit) != 1:
+                    return 0
+                seen.add(hit[0])
+            return seen.pop() if len(seen) == 1 else 0
+
+        for k in pf.RING_WIDTHS:
+            w = k * size_mm
+            s = face_at(r + 0.3 * w)
+            if s and face_at(r + w) == s and face_at(r + w + pf.RING_ROOM * size_mm) == s:
+                plan.append((centre, r, r + w))
+                break
+    if not plan:
+        return 0
+    tools = []
+    for centre, r, big in plan:
+        tools.append((1, occ.addCircle(float(centre[0]), float(centre[1]), float(centre[2]), big,
+                                       zAxis=[float(v) for v in pr.axis], xAxis=[float(v) for v in e1])))
+        for a in pf.RING_CUTS:
+            u = e1 * np.cos(np.radians(a)) + e2 * np.sin(np.radians(a))
+            tools.append((1, occ.addLine(occ.addPoint(*[float(v) for v in centre + u * r]),
+                                         occ.addPoint(*[float(v) for v in centre + u * big]))))
+    occ.fragment([(2, s) for s in faces], tools)
+    occ.synchronize()
+    loose = [(1, c) for _d, c in gmsh.model.getEntities(1) if not gmsh.model.getAdjacencies(1, c)[0].size]
+    if loose:
+        gmsh.model.removeEntities(loose, recursive=True)
+    made = 0
+    for centre, r, big in plan:
+        cuv = np.array([(centre - origin) @ e1, (centre - origin) @ e2])
+        rows = 0
+        for _d, s in gmsh.model.getEntities(2):
+            b = np.array(gmsh.model.getBoundingBox(2, s))
+            bc = np.array([[x, y, z] for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])])
+            puv = np.c_[(bc - origin) @ e1, (bc - origin) @ e2]
+            if np.abs(puv - cuv).max() > big * (1 + 1e-4) + 1e-6:
+                continue
+            four = pf._ring_rows(gmsh, s, origin, e1, e2, cuv, r, big, size_mm)
+            if four:
+                gmsh.model.mesh.setTransfiniteSurface(s, cornerTags=four)
+                rows += 1
+        made += bool(rows)
+    return made
+
+
+def _flat_plain(pr: pp.Prism, work: Path, size_mm: float, level: float, quads: bool = True) -> Flat:
+    """The cells (work/cells.brep) meshed with free quads by gmsh, a ring of quads round each round hole with room
+    (PLAN-hex3); each element's cell is found by its middle."""
+    from meshpipeline.engines import plate_fallback as pf
+
+    gmsh = pf._gmsh_start("section")
+    rings = 0
+    try:
+        gmsh.model.occ.importShapes(str(work / "cells.brep"))
+        gmsh.model.occ.synchronize()
+        try:
+            rings = _section_rings(gmsh, pr, size_mm) if quads else 0
+        except Exception:  # noqa: BLE001 - no rings: the cells as they are
+            gmsh.clear()
+            gmsh.model.add("section")
+            gmsh.model.occ.importShapes(str(work / "cells.brep"))
+            gmsh.model.occ.synchronize()
+            rings = 0
+        gmsh.option.setNumber("Mesh.MeshSizeMax", float(size_mm))
+        gmsh.option.setNumber("Mesh.MeshSizeMin", float(size_mm) / 10)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 12)
+        gmsh.option.setNumber("Mesh.Algorithm", 8 if quads else 6)
+        gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
+        if quads:
+            for _d, s in gmsh.model.getEntities(2):
+                gmsh.model.mesh.setRecombine(2, s)
+        gmsh.model.mesh.generate(2)
+        tags, coords, _ = gmsh.model.mesh.getNodes()
+        index = {int(tg): i for i, tg in enumerate(tags)}
+        xyz = np.asarray(coords, float).reshape(-1, 3)
+        got: dict[int, list] = {2: [], 3: []}
+        for _d, s in gmsh.model.getEntities(2):
+            types, _et, en = gmsh.model.mesh.getElements(2, s)
+            for ty, nodes in zip(types, en, strict=True):
+                if int(ty) in got:
+                    got[int(ty)].append(np.array([index[int(n)] for n in nodes], int).reshape(-1, int(ty) + 1))
+    except Exception:
+        pf._gmsh_reset()
+        raise
+    finally:
+        if gmsh.isInitialized():
+            gmsh.clear()
+    q = np.vstack(got[3]) if got[3] else np.zeros((0, 4), int)
+    tr = np.vstack(got[2]) if got[2] else np.zeros((0, 3), int)
+    if not len(q) + len(tr):
+        pf._gmsh_reset()
+        raise ValueError("the section could not be meshed: no element was made")
+    used = np.unique(np.concatenate([q.ravel(), tr.ravel()]))
+    new = -np.ones(len(xyz), int)
+    new[used] = np.arange(len(used))
+    notes = [f"{rings} round hole(s) of the section have a ring of quads round them ({pf.RULE_RING})."] if rings else []
+    return Flat(xyz=xyz[used], quads=new[q], trias=new[tr], cell=-np.ones(len(q) + len(tr), int), level=level,
+                notes=notes)
 
 
 #: two triangles are joined into a quad only when every corner of it turns between these angles (degrees)
@@ -298,10 +454,11 @@ def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS
 
 #: PLAN-hex2, A SWEEP THAT IS NOT THE BODY IS NEVER DELIVERED (11 Dec). The section mesher gave an empty mesh for a
 #: 100 x 20 section with two dia 14.3 bores at 2-4 mm and the build wrote "swept hexahedra" with 0 elements. A sweep
-#: is kept only when it has elements and their volume is the body's within SWEEP_VOLUME_TOL; otherwise the route's
+#: is kept only when it has elements and their volume is the body's within SWEEP_VOLUME_TOL (3%: the real plate's two
+#: lost bores were 4.0%; a coarse 5 mm section's facets round two bores are 1.9%); otherwise the route's
 #: bricks-and-tetrahedra mesh is made (engines/plate_fallback) and the record says why.
 RULE_KEPT = "PLAN-hex2"
-SWEEP_VOLUME_TOL = 0.05
+SWEEP_VOLUME_TOL = 0.03
 
 _HEX_TETS = ((0, 1, 3, 4), (1, 2, 3, 6), (1, 4, 5, 6), (3, 4, 6, 7), (1, 3, 4, 6))
 _PENTA_TETS = ((0, 1, 2, 3), (1, 2, 3, 4), (2, 3, 4, 5))

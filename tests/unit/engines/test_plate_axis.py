@@ -1,4 +1,4 @@
-# Responsibility: Pin PLAN-hex1 and PLAN-hex2 (11 Dec): the prism reading never fills a hole that goes right through the body - it sweeps along the holes when that keeps everything, keeps filling a blind tapped hole in a plate's edge, and leaves a body no axis sweeps as not a prism stack; a sweep that is empty or not the body's volume is never delivered (the bricks-and-tetrahedra mesh is); and that mesh puts a ring of quads round a round hole along the sweep when there is room (PLAN-hex3).
+# Responsibility: Pin PLAN-hex1 and PLAN-hex2 (11 Dec): the prism reading never fills a hole that goes right through the body - it sweeps along the holes when that keeps everything, keeps filling a blind tapped hole in a plate's edge, and leaves a body no axis sweeps as not a prism stack; a sweep that is empty or not the body's volume is never delivered (the bricks-and-tetrahedra mesh is); that mesh and the plain section put a ring of quads round a round hole along the sweep when there is room (PLAN-hex3); a mesh after a failed one is a real mesh (PLAN-hex4); and a section its mesher leaves empty is meshed plain (PLAN-hex5).
 # Boundaries: OpenCASCADE parts built here; the last tests mesh small blocks (gmsh).
 from __future__ import annotations
 
@@ -113,3 +113,80 @@ def test_a_bore_with_no_room_gets_no_ring_and_still_meshes(tmp_path):
     got = pf.mesh_mixed(pp.solids_of(s)[0], None, tmp_path, size_mm=3.0)
     assert "hole_rings" not in got.record
     assert got.record["mesh_volume_mm3"] == pytest.approx(got.record["cad_volume_mm3"], rel=0.03)
+
+
+def test_a_blind_bore_too_big_to_be_a_tapped_hole_is_kept_and_swept_along():
+    """PLAN-hex1: the real plate's two blind dia 14.3 x 60 bores (2% of the body each) were filled as tapped holes."""
+    s = _cut(_plate(), _cyl(-1, 50, 10, 7.0, 61, axis=(1, 0, 0)))               # 60 deep, 3.1% of the body
+    pr = pp.read(pp.solids_of(s)[0])
+    assert pr.filled_mm3 == 0.0 and not pr.cross_holes
+    assert np.allclose(np.abs(pr.axis), [1, 0, 0]) and pr.sweepable and len(pr.slabs) == 2
+    assert pr.volume_mm3 == pytest.approx(150 * 100 * 20 - np.pi * 49.0 * 60.0, rel=1e-6)
+
+
+def test_a_section_its_mesher_leaves_empty_is_meshed_plain_with_rings_and_swept_whole(tmp_path, monkeypatch):
+    """PLAN-hex5 (+ PLAN-hex3 on the section): never an empty sweep, and an empty mesh kept on disk is not reused."""
+    pytest.importorskip("gmsh")
+    from types import SimpleNamespace
+
+    from meshpipeline.engines import plate_sweep as ps
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    calls = []
+
+    def nothing(work, **kw):
+        calls.append(1)
+        return SimpleNamespace(xyz=np.zeros((0, 3)), quads=[], trias=[], mid=[], notes=[]), {}
+
+    monkeypatch.setattr(sa, "mesh_run", nothing)
+    s = _plate()
+    for y in (30.0, 70.0):
+        s = _cut(s, _cyl(-1, y, 10, 5.0, 152, axis=(1, 0, 0)))
+    pr = pp.read(pp.solids_of(s)[0])
+    np.savez(tmp_path / "flat.npz", key="x", xyz=np.zeros((0, 3)), quads=np.zeros((0, 4), int),
+             trias=np.zeros((0, 3), int), cell=np.zeros(0, int), notes=np.array([], dtype=str))
+    flat = ps.mesh_flat(pr, tmp_path, size_mm=3.0)
+    assert calls and len(flat.quads) > 50 and flat.applied["plain_section"]["rule"] == "PLAN-hex5"
+    assert any("PLAN-hex5" in n for n in flat.notes) and any("2 round hole(s)" in n and "PLAN-hex3" in n
+                                                             for n in flat.notes)
+    # one row of quads between each bore and its ring: no node strictly between the two circles
+    for y in (30.0, 70.0):
+        rho = np.hypot(flat.xyz[:, 1] - y, flat.xyz[:, 2] - 10.0)
+        near = rho[rho < 8.0 - 1e-6]
+        assert len(near) >= 8 and np.all(np.abs(near - 5.0) < 1e-6)
+    sw = ps.sweep(pr, flat, 3.0)
+    assert ps.not_the_body(pr, sw) == "" and len(sw.hexa) > 1000
+    again = ps.mesh_flat(pr, tmp_path, size_mm=3.0)                              # the mesh kept on disk is reused
+    assert len(again.quads) == len(flat.quads) and len(calls) == 1
+
+
+def test_the_whole_tetrahedra_mesh_is_never_empty(tmp_path, monkeypatch):
+    """PLAN-hex4: gmsh left by a failed mesh gives the next one no element - made again afresh, then an error."""
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_fallback as pf
+
+    solid = pp.solids_of(_box(0, 0, 0, 20, 15, 10))[0]
+    real, n = pf._collect, []
+
+    def once_empty(gmsh, vols=None):
+        n.append(1)
+        return (np.zeros((0, 3)), {}, {}) if len(n) == 1 else real(gmsh, vols)
+
+    monkeypatch.setattr(pf, "_collect", once_empty)
+    got = pf.mesh_tets(solid, tmp_path, size_mm=5.0)
+    assert len(n) == 2 and len(got.blocks["CTETRA"]) > 0
+    monkeypatch.setattr(pf, "_collect", lambda gmsh, vols=None: (np.zeros((0, 3)), {}, {}))
+    with pytest.raises(ValueError, match="no element"):
+        pf.mesh_tets(solid, tmp_path, size_mm=5.0)
+
+
+def test_a_bricks_and_tetrahedra_mesh_that_is_not_the_body_is_not_kept(tmp_path, monkeypatch):
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_fallback as pf
+
+    solid = pp.solids_of(_box(0, 0, 0, 20, 15, 10))[0]
+    half = pf.Solid(xyz=np.zeros((8, 3)), blocks={"CHEXA": np.arange(8).reshape(1, 8)},
+                    record={"cad_volume_mm3": 3000.0, "mesh_volume_mm3": 1500.0})
+    monkeypatch.setattr(pf, "_mesh_mixed", lambda solid, work, size_mm: half)
+    got = pf.mesh_mixed(solid, None, tmp_path, size_mm=5.0)
+    assert "-50.0% off the body's" in got.record["fallback"] and len(got.blocks["CTETRA"]) > 0

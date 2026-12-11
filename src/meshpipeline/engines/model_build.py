@@ -241,7 +241,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
             if why:
                 sw = None
                 b.record["sweep_not_kept"] = {"rule": ps.RULE_KEPT, "why": why}
-        if sw is not None and sect is not None:
+        if sw is not None and sect is not None and pr is not None:
             ids = m.add_nodes(sw.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(sw.hexa):
@@ -250,6 +250,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
                 m.blocks.append(md.Block("CPENTA", ids[sw.penta], pid, b.name))
             b.ids, b.xyz, b.kind = ids, sw.xyz, "solid"
             b.record.update(mesh="swept hexahedra", hexa=int(len(sw.hexa)), penta=int(len(sw.penta)),
+                            mesh_volume_mm3=round(ps.volume(sw), 3), cad_volume_mm3=round(pr.volume_mm3, 3),
                             hex_share=round(sw.hex_share, 4), layers=sw.layers, sweep_notes=sw.notes,
                             flat_notes=sect.notes[:5])
         else:
