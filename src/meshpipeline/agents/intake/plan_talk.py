@@ -1103,6 +1103,12 @@ def plain_face_rows(note: Mapping) -> list[dict] | None:
     text = str(note.get("text") or "")
     if not faces or not text.strip() or note.get("attachments"):
         return None
+    # NOTE-35: the reply says only what the run will do with these words - the run's own rule (engines/promises
+    # .from_pick: one plain size, never words that say the whole mesh), so "2 mm overall" with a pick is never told
+    # "set on the faces you picked" while the run sizes the whole mesh (dev, 11 Dec)
+    from meshpipeline.engines.promises import from_pick
+    if from_pick(note) is None:
+        return None
     sizes = _PLAIN_MM.findall(text)
     if len(sizes) != 1 or len(re.findall(r"\d+(?:[.,]\d+)?", text)) != 1 or _MORE_THAN_A_SIZE.search(
             _PLAIN_MM.sub(" ", text)):

@@ -2717,6 +2717,12 @@ def _mesh(workspace) -> int:
         # PLAN-fea-34: THE USER'S OWN REQUIREMENTS (read from their notes, kept in the workspace), asked against
         # delivered on this mesh; nothing with no requirement
         asked_report = None
+
+        def _promises_kept(w):
+            # NOTE-36: the promises checked before meshing (engines/promises.keep_solid), settled on the report's rows
+            from meshpipeline.engines.promises import read as _read_promises
+            got = _read_promises(w)
+            return got if got.get("route") == "solid" else None
         try:
             from meshpipeline.engines import fea_requirements, shell_run
             wanted = shell_run.requirements_in(ws)
@@ -2725,8 +2731,9 @@ def _mesh(workspace) -> int:
                     solid, wanted, order=order, applied=plan.get("controls"),
                     through_wall=(rules.get("through_wall") or {}).get("min") if rules else None,
                     places=plan.get("part_sizes") if isinstance(plan.get("part_sizes"), dict) else None,
-                    face_tags=face_tags if asm else None,
-                    finer=plan.get("finer") if isinstance(plan.get("finer"), list) else None, plan=plan)
+                    face_tags=face_tags if (asm or face_tags) else None,      # MESH-8: an opened part's map too
+                    finer=plan.get("finer") if isinstance(plan.get("finer"), list) else None, plan=plan,
+                    promises=_promises_kept(ws))
                 if mmg.get("targets"):
                     from meshpipeline.engines import fea_mmg as _mmg_told
                     asked_report = _mmg_told.tell(asked_report, mmg)
