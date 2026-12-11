@@ -672,6 +672,10 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
     return out, applied
 
 
+#: the rule a control asked with a place is set by (a count at the place, never the whole mesh)
+RULE_PLACED = "AI-fea-12"
+
+
 def placed_controls(applied: list[dict] | None, asked: Mapping | None) -> dict[str, str]:
     """AI-fea-12: the controls the AI's choices already applied AT THE PLACE the user named, key -> what was built,
     in plain words - so the plan seam (engines/control_appliers.apply) does not also set them on the whole mesh.

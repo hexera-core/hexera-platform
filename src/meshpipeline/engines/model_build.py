@@ -224,11 +224,24 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
                             thickness_mm=sorted({float(v) for v in np.round(sh.thickness, 4)}),
                             zoffs_mm=sorted({float(v) for v in np.round(sh.zoffs, 4)}), flat_notes=flat.notes[:5])
     if b.treatment == "solid_hex":
+        sect: ps.Flat | None = None
+        sw: ps.Swept | None = None
         if pr is not None and pr.sweepable:
-            _seed(b, pr, bolts=b.edge_bolts)
-            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name, washers=b.washers)
-            # NOTE-spec14: at least the elements through the thickness the user asked (ours, MIN_LAYERS, otherwise)
-            sw = ps.sweep(pr, flat, b.size, max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+            # PLAN-hex2: a sweep that is not the body (empty, or its volume off) is never delivered - the bricks-and-
+            # tetrahedra mesh below is, and the record says why
+            try:
+                _seed(b, pr, bolts=b.edge_bolts)
+                sect = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name, washers=b.washers)
+                # NOTE-spec14: at least the elements through the thickness the user asked (ours, MIN_LAYERS,
+                # otherwise)
+                sw = ps.sweep(pr, sect, b.size, max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+                why = ps.not_the_body(pr, sw)
+            except Exception as exc:  # noqa: BLE001 - never a failed body: the next mesh is made
+                why = f"the sweep could not be made ({type(exc).__name__}: {str(exc)[:160]})"
+            if why:
+                sw = None
+                b.record["sweep_not_kept"] = {"rule": ps.RULE_KEPT, "why": why}
+        if sw is not None and sect is not None:
             ids = m.add_nodes(sw.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(sw.hexa):
@@ -238,9 +251,9 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
             b.ids, b.xyz, b.kind = ids, sw.xyz, "solid"
             b.record.update(mesh="swept hexahedra", hexa=int(len(sw.hexa)), penta=int(len(sw.penta)),
                             hex_share=round(sw.hex_share, 4), layers=sw.layers, sweep_notes=sw.notes,
-                            flat_notes=flat.notes[:5])
+                            flat_notes=sect.notes[:5])
         else:
-            got = pf.mesh_mixed(b.solid, pr, work / b.name, size_mm=b.size)
+            got = pf.mesh_mixed(b.solid, pr, work / b.name / "mixed", size_mm=b.size)
             _add_solid(m, b, got)
             b.record.update(mesh="swept hexahedra with a local tetrahedra fallback", **got.record)
     if b.treatment == "solid":
