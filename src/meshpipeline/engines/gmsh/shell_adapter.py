@@ -6088,7 +6088,12 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
         # the line running on smoothly) made one edge each - the mesh need not stop at those points
         join_rec: dict = {}
         merge_rec: dict = {}
-        if SJ.MERGE:
+        # SHMESH-193: a record that says keep_faces (a swept section's cells, each its own height in the sweep) keeps
+        # every face its own: none merged into the face beside it, no sliver taken into its neighbour
+        keep_faces = bool(record.get("keep_faces"))
+        if keep_faces:
+            merge_rec = {"merged": 0, "why": "every face kept its own (the record's keep_faces)"}
+        if SJ.MERGE and not keep_faces:
             # SHMESH-150: faces on one surface meeting along edges only they share (a flank cut into pieces, a sliver
             # between them) made one face first - the mesh runs straight through the CAD's own cuts
             merged_p = Path(tmp) / "merged.brep"
@@ -6099,7 +6104,7 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
             if own_m is not None:
                 brep, owners = merged_p, own_m
         sliver_rec: dict = {}
-        if SJ.sliver_on():
+        if SJ.sliver_on() and not keep_faces:
             # SHMESH-151: a sliver or narrow band tangent to the face beside it (any surfaces, B-splines too) taken
             # into that face, on its surface extended - the CAD file itself is never changed
             slv_p = Path(tmp) / "slivers.brep"
