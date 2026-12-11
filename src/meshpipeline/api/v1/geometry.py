@@ -856,7 +856,10 @@ async def read_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_
     from meshpipeline.application import model_spec as SPEC
     if session.job_id is not None:
         return await asyncio.to_thread(SPEC.view, session)
-    got = await asyncio.to_thread(lambda: SPEC.read_now(session, owner_id=owner_id))
+    # CHAT-llm12: the read shared with the chat's reply (application/card_read): whichever asks first reads, the
+    # other gets the stored reading - one model call per message
+    from meshpipeline.application import card_read
+    got = await asyncio.to_thread(lambda: card_read.read_shared(session, owner_id=owner_id))
     # CHAT-llm12: the reader's question is never posted as a bubble of its own beside the chat's reply (the console
     # posts `ask` as one: "Please click the bolt holes...", four times in a turn, every turn). What waits for a click
     # is in the reply writer's note (did_this_turn: not_placed / waiting_for_a_click), said by the model in its own

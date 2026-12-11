@@ -675,7 +675,8 @@ def _route_words(messages: Sequence[Any]) -> str:
 async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, owner_id: str, where: str,
               faces: Sequence[Any] = (), pictures: int = 0, plan: Mapping | None = None,
               facts: Mapping | None = None, stage: str = "plan, before the mesh is made",
-              next_step: str = "", ask_fn=None, view: Mapping | None = None) -> dict[str, str]:
+              next_step: str = "", ask_fn=None, view: Mapping | None = None,
+              card: Mapping | None = None) -> dict[str, str]:
     """CHAT-llm1: the reply to the plan step's latest message, written by the reply writer from the conversation, the
     part's facts, the plan's numbers and `did` (what the system did with the message), with `plain` as the fallback.
     Never raises: {"text", "source", "why"}."""
@@ -683,7 +684,13 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
     sid = str(getattr(session, "id", "") or "")
     messages = list(getattr(session, "messages", None) or [])
     try:
+        # CHAT-llm12: the card as it stands with this message (each part's treatment, what was set): waited for while
+        # it still reads the newest words - said before it, the solid was named as the case's first body
+        if card is None:
+            card = await RW.card_now(session) if sid else {"status": "none"}
         part = await asyncio.to_thread(RW.part_facts, sid) if sid else {}
+        if card.get("status") == RW.CARD_STALE:
+            part = {**part, "each_part_pending": RW.CARD_READING}
         if plan is None and sid:
             from meshpipeline.application import fea_check
             plan = await asyncio.to_thread(fea_check.planned_sizes, sid)
@@ -722,8 +729,13 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
             # CHAT-llm4: the card's own account of this message (engines/promises.turn_outcome) is what was set; the
             # checklist's facts add only what sets nothing (kept for the run, not by meshing, small talk)
             did = turn + [i for i in did if i.get("status") in (RW.KEPT, RW.NOT_POSSIBLE, RW.NOTHING)]
-        rows = await asyncio.to_thread(RW.card_rows, session)
-        did = RW.downgrade_by_card(did, rows, said)
+        # CHAT-llm12: ONE STORY - what this message set is the "Your model" card's rows as they stand with it (waited
+        # for while the card still reads it), never another reading's ("Set: 0.001 mm" beside "not possible yet")
+        card = await RW.card_now(session)
+        by_card = RW.did_by_card(did, card, said)
+        if by_card != did:
+            did = by_card
+            plain = RW.plain_of(did) or plain
         if turn and any(i.get("status") not in RW.SETS for i in did):
             # the plain sentence says each ask as the did-list holds it (never "I've set" beside one not set)
             plain = RW.plain_of(did) or plain
@@ -733,11 +745,15 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
             plain = ("That isn't placed on the part yet, so nothing is set for it. Click the faces on the model and "
                      "send it again.")
     count_line, count_key = await asyncio.to_thread(_count_now, session, view, note, note_id)
+    if count_line and not any(i.get("status") in RW.SETS for i in did):
+        # CHAT-llm12: nothing of this message is set by the card's account: no count is said as its doing
+        count_line = ""
     if count_line:
         # CHAT-llm1: the count this message moved, when it has already landed, is said in the one reply - never as a
         # second message after it
         plain = f"{plain} {count_line}"
     got = await say(session, words=said, did=did, plain=plain, owner_id=owner_id, where="plan_requirement", view=view,
+                    card=card if not fixed else None,
                     faces=list(note.get("faces") or ()), pictures=len(PT.pictures_of(note)),
                     facts={**({"element_count_now": count_line} if count_line else {}), "already_set_before":[{"what": PT.row_what(r), "where": PT.row_place(r)[0]}
                                                   for r in (RW.their_asks(view) or {}).get("rows") or ()
@@ -908,6 +924,15 @@ async def count_owed(session: Any, *, owner_id: str, session_repo, db_factory, o
             if not got:
                 return ""
             note = _last_chat_note(fresh)
+            if note is not None:
+                from meshpipeline.agents.intake import reply_writer as RW
+                nothing = await asyncio.to_thread(RW.card_sets_nothing, fresh, UN.said(note))
+                if nothing is None:
+                    return ""                 # the card still reads it: the next poll says it, or not
+                if nothing:
+                    # CHAT-llm12: the card holds this message as setting nothing: no count is said as its doing
+                    await asyncio.to_thread(PM.count_said, sid, got["key"])
+                    return ""
             view = await asyncio.to_thread(lambda: PM.view(fresh, owner_id=owner_id))
             nid = PM.note_id(getattr(fresh, "user_notes", None), note) if note else ""
             rows = PT.mine(note, view, note_id=nid)[0] if note and view else []

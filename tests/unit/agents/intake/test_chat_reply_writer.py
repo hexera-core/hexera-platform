@@ -248,6 +248,7 @@ def no_store(monkeypatch):
         "known": True, "coarsest_mm": 11.5, "finest_mm": 0.442, "finest_where": "the fillets",
         "elements": "about 360k elements"})
     monkeypatch.setattr(RW, "card_rows", lambda _s: [])
+    monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "none"})    # off the card's route
     monkeypatch.setattr(RW, "turn_spec", lambda _sid: None)       # no stored card: the run's own rule for a pick
     # (the plan given is the plan as it stands: whether it is current is tests/.../test_chat_llm12.py's)
     monkeypatch.setattr(PR, "cost_state", lambda _s, _v: PR.COST_CURRENT)
@@ -286,6 +287,7 @@ def test_small_talk_falls_back_to_one_plain_line(no_store):
 def test_the_short_way_is_written_from_the_did_list_and_the_card(no_store, monkeypatch):
     card = [{"target": {"kind": "unplaced"}, "status": "applied", "quote": NOTE["text"]}]
     monkeypatch.setattr(RW, "card_rows", lambda _s: card)
+    monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "ready", "rows": card})
     stub = Stub("I've set 0.5 mm on those 5 faces.", "That's not set yet - I couldn't tell which faces you meant.")
     RW_ask, RW._ask = RW._ask, stub
     try:
