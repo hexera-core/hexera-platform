@@ -141,11 +141,12 @@ export function holdIntake(box, release) {
 /** The held viewer, or null. */
 export function intakeBox() { return held && held.box.isConnected ? held.box : null; }
 
-/** The check answered: the stage's panel goes, the part stays where it is, alone in the viewer. */
+/** The check answered: the stage's panel goes, the part stays where it is, alone in the viewer - unless the stage
+ *  was opened by the user's words, where the panel stays as the information tab (what we found, no questions). */
 export function settleIntake(box) {
   if (!box) return;
   const panel = box.querySelector(".v-bar");
-  if (panel) panel.hidden = true;
+  if (panel && !box.classList.contains("info-tab")) panel.hidden = true;
   box.classList.add("iv-plain");
 }
 

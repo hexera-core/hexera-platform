@@ -1728,3 +1728,33 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-try-h{margin:6px 0 2px;font:500 var(--fs-xs)/1.4 var(--sans);letter-spacing:.04em;color:var(--text)}
 .rr-verdict-h{margin:2px 0;font:500 var(--fs-sm)/1.5 var(--sans);color:var(--text)}
 .rr-nums li{font-variant-numeric:tabular-nums}
+
+/* ------------------------------------------------------ the information tab ---- */
+/* INFO_TAB (Areen, 10 Dec): the route's screen opened by the user's words keeps its panel as a read-only tab - what we
+   found on the part - while it goes on by itself and after. Every control that is only an answer goes; folds stay. */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.gc-form:not(.fea-form),.gc-banner,.gc-tip,.gc-actions,.rc-choice,
+  .fea-unit-row,.fea-conn,.fea-pair-type,.fea-pair-set,.fea-el-ask,.fea-gap-opt input,.fea-plan-opts input){display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.fea-plan-opt,.fea-el .fea-conn-opt):not(:has(input:checked)){display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-plan:has(.fea-plan-opts)>.rc-row .rc-v{display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-gap-opt{cursor:default}
+/* the shell's legend is in the tab's Shell section: its quiet copy over the part is for a panel that has gone */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .iv-shell-note{display:none}
+/* a flow part's facts, read off its form: the rows, then one line per opening that lights its sticker */
+.gc-info{display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-info{display:flex;flex-direction:column;min-width:0}
+.gc-info-busy{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.gc-info-list{display:flex;flex-direction:column;gap:1px;margin:2px 0 6px;padding:0;list-style:none}
+.gc-info-open{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:8px;
+  padding:5px 6px;border-left:2px solid transparent;border-radius:var(--r-sm);cursor:pointer;font-size:var(--fs-sm)}
+.gc-info-open:hover{background:var(--hover)}
+.gc-info-open.sel{border-left-color:var(--accent);background:var(--hover)}
+.gc-info-open.sel .gc-badge{background:var(--accent);color:var(--accent-ink)}
+.gc-info-open.off{opacity:.55}
+.gc-info-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-family:var(--mono)}
+.gc-info-role{color:var(--text-muted)}
+.gc-info-size{color:var(--text-faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* "Your model" under what we found, in the same column rather than floating over the part */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-form{flex:none}
+.gc-panel>.ms-card{position:static;z-index:auto;flex:none;width:auto;max-height:none;overflow:visible;padding:14px 0 20px;
+  border:0;border-top:1px solid var(--divider);border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.gc-panel>.ms-card .ms-ctrls{flex-wrap:wrap}
