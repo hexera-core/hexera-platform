@@ -121,9 +121,9 @@ def _viewer_surface():
                         else stl_response(surface_patches_of(shown), roles, units, skip_names))
                 if shown is mesh:
                     attach_fea_quality(resp, mesh, workspace, shell=shell)
-                    if not shell:
-                        # CHAT-llm13: the mesh place by place, for the chat - built here, where the mesh is
-                        _place_index(resp, mesh, workspace, units=units)
+                    # CHAT-llm13: the mesh place by place, for the chat - built here, where the mesh is (a shell or
+                    # bricks by smooth region, engines/place_index_polys: stage 3)
+                    _place_index(resp, mesh, workspace, units=units)
                 else:
                     # RUN-7's view cap on a mesh read whole: the heatmap measured on the full surface, carried onto
                     # the thinned one (every drawn triangle the worst near it), as a bucket mesh's stand-in is
