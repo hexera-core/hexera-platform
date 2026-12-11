@@ -153,3 +153,44 @@ def test_the_thinnest_wall_figure_is_placed_by_the_checks_own_row():
     assert whole["at_mm"] == [-27.5, 30.0, 31.6]
     bare = ML.overview({**INDEX, "faces": {"Face_31": INDEX["faces"]["Face_31"]}})["through_wall_whole_mesh"]
     assert bare["where"] == ML.WALL_NOT_PLACED
+
+
+# dev, 11 Dec, job 61b1cb74 (exercise_jion at 2 mm): "how many elements through the thin wall?" was answered "0.86
+# through the 2.00 mm wall", no place. The REAL stored shapes: the payload's fea.through_wall (and quality.json's
+# fea.rules.through_wall) is {"min": 0.86, "needed": 2, "short": []} - the 0.86 is the 1.68 mm thin spot T7_3 on Face_7,
+# met against its own count (0.842 at the user's 2 mm), so no row is short; the place index (rebuilt from the delivered
+# mesh.msh and fea_plan.json) holds that spot on Face_7 at 0.86. The overview said only "a thin spot on the face".
+REAL_THROUGH_WALL = {"min": 0.86, "needed": 2, "ok": False, "short": [], "words": "Not measured on this mesh."}
+REAL_INDEX = {
+    "version": 1, "rule": "CHAT-llm13", "unit": "mm", "through_wall": {"min": 0.86, "needed": 2},
+    "walls": [{"zone": "W3", "faces": ["Face_3"], "thickness_mm": 1.9351, "measured_size_mm": 1.9791,
+               "through_wall": 0.98, "needed": 0.968, "at_mm": [-6.388, 22.048, 20.413]}],
+    "faces": {
+        "Face_7": {"centre_mm": [6.349, -29.5, 0.0], "edge_mm": [1.2034, 1.9603, 2.6608],
+                   "thin_spots": [{"at_mm": [4.329, -31.819, 9.014], "thickness_mm": 1.6839, "size_mm": 1.9603,
+                                   "through_wall": 0.86},
+                                  {"at_mm": [7.614, -31.496, 6.472], "thickness_mm": 2.0023, "size_mm": 1.7965,
+                                   "through_wall": 1.11}],
+                   "through_wall": 1.11, "wall_mm": 2.1855, "wall_faces": ["Face_7"]},
+        "Face_66": {"centre_mm": [-6.349, -29.5, 0.0], "edge_mm": [1.2034, 1.9603, 2.6601],
+                    "thin_spots": [{"at_mm": [-4.329, -31.819, -9.014], "thickness_mm": 1.6839, "size_mm": 1.7965,
+                                    "through_wall": 0.94}],
+                    "through_wall": 1.13, "wall_mm": 2.2105, "wall_faces": ["Face_66"]},
+        "Face_3": {"centre_mm": [-6.388, 22.048, 20.413], "edge_mm": [1.1753, 1.9791, 2.6523],
+                   "through_wall": 0.98, "wall_mm": 1.9351, "wall_faces": ["Face_3"]}}}
+
+
+def test_the_thin_wall_figure_names_its_face_from_the_real_shapes():
+    from meshpipeline.engines import place_index as PI
+    # the checks' rows of the real job: nothing short, so no row of their own to place it by
+    assert PI._engine_walls({"through_wall": REAL_THROUGH_WALL}) == ({}, {"min": 0.86, "needed": 2})
+    whole = ML.overview(REAL_INDEX)["through_wall_whole_mesh"]
+    assert whole["min"] == 0.86 and whole["face"] == "Face_7" and whole["where"] == "a thin spot on Face_7"
+    assert whole["wall_mm"] == 1.6839 and whole["size_mm"] == 1.9603 and whole["at_mm"] == [4.329, -31.819, 9.014]
+    walls = ML.overview(REAL_INDEX)["thinnest_walls"]
+    assert [w["where"] for w in walls] == ["a thin spot on Face_7", "a thin spot on Face_66", "the wall under Face_3"]
+    # a figure no row of the index carries: said as not placed, in words the model repeats
+    other = {**REAL_INDEX, "through_wall": {"min": 0.5, "needed": 2}}
+    lost = ML.overview(other)["through_wall_whole_mesh"]
+    assert lost["where"] == ML.WALL_NOT_PLACED and lost["where"].startswith("place not held")
+    assert "face" not in lost and "at_mm" not in lost

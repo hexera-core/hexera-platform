@@ -1498,7 +1498,8 @@ async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str
     """A change request sent from the result view, kept in the conversation like any turn, so a reload draws it:
     the person's words with their marks as the user's turn, carrying the new run's id when one started (the same
     mark the plan step's "go" turn gets when its run is linked, so the run's box attaches after it), then the
-    reply as the assistant's. Nothing without a reply.
+    reply as the assistant's. Nothing without a reply. `said` empty (a change asked in the chat, CHAT-llm13): the
+    person's message is kept already, so the reply alone is kept, carrying the run's id.
 
     ONE TRANSACTION UNDER THE SESSION'S ROW LOCK, the lock a message and a confirmation take: two requests sent
     close together each append their pair whole, one after the other, never interleaved and never one lost to
@@ -1514,8 +1515,15 @@ async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str
         if job_id and any(isinstance(m, dict) and m.get("job_id") == job_id
                           for m in getattr(locked, "messages", None) or []):
             return False
-        await session_repo.append_message(db, session_id, "user", said, extra={"job_id": job_id} if job_id else None)
-        await session_repo.append_message(db, session_id, "assistant", reply)
+        if said:
+            await session_repo.append_message(db, session_id, "user", said,
+                                              extra={"job_id": job_id} if job_id else None)
+            await session_repo.append_message(db, session_id, "assistant", reply)
+        else:
+            # CHAT-llm13: asked in the chat, whose message is kept already - the reply alone, carrying the run's id so a
+            # reload draws the run's box after it, where it was drawn live
+            await session_repo.append_message(db, session_id, "assistant", reply,
+                                              extra={"job_id": job_id} if job_id else None)
         await db.commit()
     return True
 

@@ -32,7 +32,7 @@ import { configureComposer, continueSession, disableInput, enableInput, holdForR
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
-import { configureDispute, revisionEnded, revisionMarks, revisionOf, revisionStep } from "./viewer/dispute.js";
+import { adoptChange, configureDispute, revisionEnded, revisionMarks, revisionOf, revisionStep } from "./viewer/dispute.js";
 import { offerReview, openParked } from "./review/review.js";
 import { openGeometryStage } from "./viewer/geometry_stage.js";
 import { dropPartsHost, endIntake, partsHost } from "./viewer/intake_view.js";
@@ -318,6 +318,8 @@ configureComposer({
   choices: (list, pick) => Stage.choices(list, pick),
   supportedCopy: (t, short) => Stage.setSupportedCopy(t, short),
   onJobStarted: (id) => attachJob(id),
+  // CHAT-llm13: a change asked in the chat runs exactly as one sent from the mesh's Changes box (one progress format)
+  onChangeStarted: (from, id, { faces, sessionId } = {}) => adoptChange(from, id, { faces, sessionId }),
   // THE GEOMETRY CHECK TAKES THE STAGE, the way a delivered mesh does: the part in 3D with its
   // stickers, the form beside it. When the stage cannot open, the same form arrives as a card.
   geometryCheck: (sessionId, d, confirm, retry) => openGeometryStage(sessionId, d, confirm,
