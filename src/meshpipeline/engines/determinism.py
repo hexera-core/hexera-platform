@@ -54,10 +54,72 @@ if MESH_THREADS < 1:
 #: threads reach them), at several times the run time - a measured choice, not a default.
 MESH_CFMESH_THREADS: str = optional_env("MESH_CFMESH_THREADS", "")
 
-#: snappyHexMesh's MPI ranks. Blank = the job's CPU quota (at most 12), or MESH_THREADS when the
-#: container has no quota - never the host's core count. Memory may still lower it (3 GiB a rank),
-#: and the stamp then says so.
+#: snappyHexMesh's MPI ranks. Blank = the job's CPU quota (at most SNAPPY_HARD_MAX_RANKS), or
+#: MESH_THREADS when the container has no quota - never the host's core count. Memory may still
+#: lower it (3 GiB a rank), and the stamp then says so. A PINNED VALUE IS NOT CAPPED (_int_or_none
+#: bounds it below at 1 and not above), which is what makes the experiment named under
+#: SNAPPY_HARD_MAX_RANKS runnable without editing this module at all.
 MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
+
+#: THE RANK CEILING IS AN UNMEASURED GUESS. Written down because an unexplained multiplier is one
+#: nobody can safely change, the same reason gce_vm.DISK_PER_WORKSPACE_GIB carries its own table.
+#: It entered as `min(os.cpu_count() or 1, 12)` in 4f98e6955, the initial import, with no comment,
+#: no test and nothing in the commit message about 12. Traced 2026-12-10 with `git log -S hard_max
+#: --all`: there is no measurement of snappyHexMesh at 11, 12 or 13 ranks anywhere in this repo.
+#: 12 is not a result. It is only what every delivered mesh happens to have been built on.
+#:
+#: IT IS NOW THE ONLY THING CAPPING RANKS on the one route that reaches it. 0a9bfcd60 gives the
+#: mesh container the plan's own `--cpus`, so on an n2-highmem-32 the quota arm of `snappy_ranks`
+#: computes min(32, 12) and 20 of the 32 cores paid for sit idle. Before that fix the count fell
+#: through to MESH_THREADS and a real run was stamped `MESH_THREADS (8): no CPU quota`, 8 ranks on
+#: 32 cores through a five-hour mesh (adapters/mesh_execution/gce_vm.instance_body, where it says
+#: so at the line that fixes it).
+#:
+#: AND IT IS THE ONLY MEMORY BOUND THERE TOO, which is the reason not to raise it blind: that
+#: route's `docker run` passes --cpus and NO --memory (gce_vm.STARTUP_SCRIPT), so memory.max reads
+#: "max", `job_memory_bytes` returns 0, and the 3 GiB-a-rank guard below never fires. The plan
+#: prices no rank count either: bodyfit/plan.PEAK_BYTES_PER_CELL was measured on three windows of
+#: 10,752 to 46,592 cells, three orders of magnitude under the plate, and that comment already
+#: calls its own marginal slope an extrapolation across those three orders.
+#:
+#: DO NOT "FIX" THAT BY ADDING --memory, which is the obvious reading of the paragraph above and
+#: the wrong one. RULE RUN-4 is that the VM IS the job (gce_vm.RULE): one container, one mesh, a
+#: box that deletes itself afterwards. So the host's figure already IS this job's figure, the
+#: watchdog that matters reads it (`safe_exec._wait_watched` polling `liveness.memory_in_use`),
+#: and a --memory limit would only add a second ceiling for Docker to kill a finished mesh
+#: against. What is missing is not a cgroup limit, it is a MEASUREMENT of what a rank costs on a
+#: mesh this size.
+#:
+#: NO ADJACENT MEASUREMENT PRICES A RANK COUNT EITHER, and the two that look like they do are
+#: CONFOUNDED. snappyHexMesh addLayers took a hand-run 82,529,515-cell cfMesh fluid region to
+#: 143,236,900 cells in 4,714 s on 16 ranks against 52,021 s serial, which
+#: docs/semiconductor/MESH_TIME_TO_ONE_HOUR.md reads as "11.0x on 16 ranks is 69% parallel
+#: efficiency". IT IS NOT A RANK MEASUREMENT: docs/semiconductor/RESEARCH_BOUNDARY_LAYERS.md says
+#: the same 11.0x came "from cutting `nLayerIter` 50 to 10 and `nRelaxedIter` 20 to 3", and its
+#: table shows the serial run taking 34 passes against the parallel run's 10, so the two runs
+#: differ in the dictionary as well as in the ranks. The illegal-face column (4,022 serial against
+#: 23,833) is confounded the same way, nRelaxedIter 20 to 3 being the obvious other cause. Nor was
+#: 16 ever chosen: devtools/semiconductor/fix1.sh sets `RANKS=$NP` off the archive's own
+#: decomposition because "-np must equal the processor count or FOAM aborts". The second one,
+#: CONJUGATE_LAYERS' "2,624 s on eight ranks against 10,038 s once the mesh is whole"
+#: (settings/inventory.py), compares a decomposed mesh with a reconstructed one, not 8 ranks with
+#: 1. MESH_TIME_TO_ONE_HOUR also refuses to extrapolate past 16: "Projected only, and layer
+#: addition rebalances twice, so I would not promise better than 1.5x from a 3x rank increase."
+#:
+#: WHAT IS MEASURED IS THAT THE COUNT CHANGES THE MESH, which is the real reason not to move this
+#: line casually: the coupon under CONJUGATE_RANKS below meshes 29,812/29,262 cells serial against
+#: 29,813/29,261 parallel, because topoSet classifies a cell on a processor boundary differently.
+#: Raising this therefore re-meshes every part that was delivered at 12.
+#:
+#: THE EXPERIMENT THAT WOULD SETTLE IT, runnable today with no code change because a pinned
+#: MESH_SNAPPY_RANKS is not capped: one body-fitted plate case, unchanged but for
+#: MESH_SNAPPY_RANKS at 8, 12, 16, 24 and 32, on one n2-highmem-32. Record per run the snap and
+#: layer wall clock, the container's own /sys/fs/cgroup/memory.peak (the whole container, so it
+#: covers every rank), and checkMesh's illegal-face count and layer coverage. Then raise this to
+#: the largest count whose wall clock still improves, whose peak leaves headroom on 256 GiB and
+#: whose quality does not move, and put that table here. Until it exists the number stays at 12,
+#: because 12 is what the delivered meshes were built on and not because 12 is right.
+SNAPPY_HARD_MAX_RANKS: int = 12
 
 #: THE CONJUGATE MESHER'S MPI RANKS, and the one reason it has them is not speed.
 #:
@@ -372,7 +434,8 @@ def job_memory_bytes() -> int:
                 pass
     return 0
 
-def snappy_ranks(cpu_quota: int | None, memory_bytes: int, *, hard_max: int = 12,
+def snappy_ranks(cpu_quota: int | None, memory_bytes: int, *,
+                 hard_max: int = SNAPPY_HARD_MAX_RANKS,
                  gib_per_rank: float = 3.0, host_cpus: int | None = None) -> tuple[int, str]:
     """snappy's MPI rank count and, in words, what set it.
 

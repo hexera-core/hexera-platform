@@ -64,7 +64,8 @@ def mesh_ranks() -> tuple[int, str]:
 
     THE SAME RULE THE SIBLING SNAPPY ROUTE ALREADY USES, deliberately, because that one is
     measured: `determinism.snappy_ranks` takes a PINNED value first, else the job's CPU quota
-    capped at 12, else MESH_THREADS - and then lets memory LOWER it at about 3 GiB a rank,
+    capped at `determinism.SNAPPY_HARD_MAX_RANKS` (12, and the comment there says why that 12 is
+    a guess), else MESH_THREADS - and then lets memory LOWER it at about 3 GiB a rank,
     saying so when it does. Both halves matter here.
 
     Never the host's core count. This engine reports `deterministic: True`, and a rank count read

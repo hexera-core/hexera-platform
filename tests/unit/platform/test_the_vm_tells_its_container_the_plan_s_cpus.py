@@ -34,7 +34,8 @@ def test_a_quota_is_what_turns_eight_ranks_into_twelve():
     ever stops preferring the quota."""
     without, why_without = det.snappy_ranks(None, 0)
     with_quota, why_with = det.snappy_ranks(32, 256 * (1 << 30))
-    assert with_quota == 12, f"the plan's 32 cores should give the cap of 12, got {with_quota}"
+    assert with_quota == det.SNAPPY_HARD_MAX_RANKS, (
+        f"the plan's 32 cores should give the cap of {det.SNAPPY_HARD_MAX_RANKS}, got {with_quota}")
     assert with_quota > without, f"{with_quota} should beat {without} ({why_without})"
     assert "quota" in why_with, f"and should say so: {why_with!r}"
 

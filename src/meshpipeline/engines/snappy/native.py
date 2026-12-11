@@ -119,7 +119,7 @@ def _container_mem_bytes() -> int:
     return 0
 
 
-def _rank_count(*, hard_max: int = 12, gib_per_rank: float = 3.0) -> int:
+def _rank_count(*, hard_max: int | None = None, gib_per_rank: float = 3.0) -> int:
     """How many MPI ranks this container can afford - bounded by MEMORY, not just CPU.
 
     Two bugs lived in the one-liner this replaces (`min(os.cpu_count() or 1, 12)`):
@@ -140,7 +140,8 @@ def _rank_count(*, hard_max: int = 12, gib_per_rank: float = 3.0) -> int:
     from meshpipeline.engines import determinism as det
     ranks, basis = det.snappy_ranks(det.job_cpu_quota(0) or None,
                                     det.job_memory_bytes(),
-                                    hard_max=hard_max, gib_per_rank=gib_per_rank,
+                                    hard_max=hard_max or det.SNAPPY_HARD_MAX_RANKS,
+                                    gib_per_rank=gib_per_rank,
                                     host_cpus=os.cpu_count())
     det.note_setting("snappy_ranks", ranks, basis)
     det.note_setting("snappy_decomposition", det.SNAPPY_DECOMPOSITION if ranks >= 2 else "serial")

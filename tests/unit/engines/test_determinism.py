@@ -19,7 +19,7 @@ def test_snappy_ranks_come_from_the_job_not_the_host(monkeypatch):
     monkeypatch.setattr(det, "_SNAPPY_RANKS", None)
     # no quota: MESH_THREADS, never the host's 64 cores
     ranks, basis = det.snappy_ranks(None, 0, host_cpus=64)
-    assert ranks == min(det.MESH_THREADS, 12) and "MESH_THREADS" in basis
+    assert ranks == min(det.MESH_THREADS, det.SNAPPY_HARD_MAX_RANKS) and "MESH_THREADS" in basis
     # the job's quota decides
     assert det.snappy_ranks(8, 0)[0] == 8
     # memory only lowers it, and says so
