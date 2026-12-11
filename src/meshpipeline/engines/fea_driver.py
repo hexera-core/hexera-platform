@@ -2702,9 +2702,16 @@ def measured_asks(ws: Path) -> dict[str, tuple[float, bool | None]]:
         rows = (json.loads((ws / "quality.json").read_text()).get("requirements") or {}).get("rows") or []
     except (OSError, ValueError, AttributeError):
         return {}
-    return {str(r["area"]): (float(r["measured"]), r.get("met")) for r in rows
-            if isinstance(r, dict) and r.get("area") and isinstance(r.get("measured"), (int, float))
-            and not r.get("at_spot")}
+    got = {str(r["area"]): (float(r["measured"]), r.get("met")) for r in rows
+           if isinstance(r, dict) and r.get("area") and isinstance(r.get("measured"), (int, float))
+           and not r.get("at_spot")}
+    # NOTE-55: the size asked for the whole mesh, as its own row measured it ("meshed at 5 mm, and nothing in them
+    # finer than 1.83 mm" beside the row's "about 2.93 mm, finer than the 5 mm asked": dev, 11 Dec, job 19ec1c38)
+    whole = next((r for r in rows if isinstance(r, dict) and r.get("field") == "global"
+                  and isinstance(r.get("measured"), (int, float))), None)
+    if whole is not None:
+        got[P.MEASURED_WHOLE] = (float(whole["measured"]), whole.get("met"))
+    return got
 
 
 def _measured_marks(ws: Path, plan: dict, rows: list[dict]) -> list[dict]:

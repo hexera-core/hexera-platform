@@ -929,6 +929,8 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
 #: NOTE-55: a size typed for picked faces (or an area found) that is coarser than what the rules give there is held on
 #: those faces whatever the base - the size field keeps every other size off them (engines/gmsh/fea_adapter._off_coarse)
 RULE_TYPED_COARSER = "NOTE-55"
+#: NOTE-55: the key user_words' `measured` gives the size asked for the whole mesh under (its "global" row's measure)
+MEASURED_WHOLE = "(whole mesh)"
 
 
 #: VER-mark30: the rule that grades a place asked finer on a delivered mesh back to the size it had there
@@ -1551,6 +1553,16 @@ def user_words(plan: Mapping, measured: Mapping[str, tuple[float, bool | None]] 
                 f"{max(min(built, meshed), 0.0) * 1e3:.3g} mm"
                 + (f" (at {finer_area}, where you asked for finer)" if finer_area else ""))
         got = [measured[i] for i in ids if i in (measured or {})]
+        if all(sizes[i].get("whole") for i in ids) and MEASURED_WHOLE in (measured or {}):
+            # NOTE-55: the size for the whole mesh said as its row measured it on the built mesh, never the setting
+            # ("meshed at 5 mm, and nothing in them finer than 1.83 mm" beside "about 2.93 mm": dev, job 19ec1c38)
+            mm, met = measured[MEASURED_WHOLE]
+            ask_mm = 0.5 * (lo + hi) * 1e3
+            how = ("" if met is not False else
+                   f", finer than the {ask_mm:.3g} mm asked" if mm < ask_mm else f", coarser than the {ask_mm:.3g} mm asked")
+            out.append(f"You asked for {asked or f'{rng} elements'} on {', '.join(said)}: its elements came out at "
+                       f"about {mm:.3g} mm{how}.")
+            continue
         if got and len(got) == len(ids):
             # NOTE-55: said as measured on the built mesh - the same number as the ask's own row in the result
             short = [g for g in got if g[1] is False]

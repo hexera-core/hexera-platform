@@ -125,6 +125,21 @@ def test_the_result_says_the_size_measured_never_the_plan_beside_it():
     assert met.endswith("came out at about 2.97 mm.")
 
 
+def test_the_size_for_the_whole_mesh_is_said_as_measured_too():
+    """Dev, 11 Dec, job 19ec1c38 (boss_two_sides, "hex mesh, 5 mm", handed to tetrahedra): the remark said "its
+    elements are meshed at 5 mm, and nothing in them finer than 1.83 mm" beside the row "elements are about 2.93 mm,
+    finer than the 5 mm asked"."""
+    plan = {"user_sizes": {"Part_1": {"whole": True, "min_m": 5 * MM, "max_m": 5 * MM, "asked": "5 mm elements",
+                                      "name": "the whole mesh"}},
+            "zones": [{"id": "U1", "kind": "part", "user": "Part_1", "size_m": 5 * MM},
+                      {"id": "W1", "kind": "wall", "user": "Part_1", "size_m": 1.83 * MM}]}
+    assert "meshed at 5 mm" in P.user_words(plan)[0]                             # before meshing: the plan
+    built = P.user_words(plan, {P.MEASURED_WHOLE: (2.93, False)})[0]
+    assert built == ("You asked for 5 mm elements on the whole mesh: its elements came out at about 2.93 mm, finer "
+                     "than the 5 mm asked.")
+    assert P.user_words(plan, {P.MEASURED_WHOLE: (4.8, True)})[0].endswith("came out at about 4.8 mm.")
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # FAULT 9 on the real path (dev, 11 Dec, job 9239ff89, panels.step: faces picked on two bodies of an assembly, "3 mm
 # here", came out at 1.02 mm): two separate sheets staged as an upload, the size read for the picked face, the plan
@@ -236,3 +251,6 @@ def test_a_face_picked_on_an_assembly_and_asked_coarser_comes_out_at_the_ask_on_
     remarks = " ".join(str(r) for r in read_remarks(ws))
     # the result says the size measured on the picked face (14.96 mm here), never only the plan's
     assert f"are about {row['measured']:.4g} mm" in remarks and "not the 15 mm asked" not in remarks, remarks
+    # ...and the size asked for the whole mesh as its own row measured it, never "meshed at 6 mm" beside it
+    whole = next(r for r in rows if r["field"] == "global")
+    assert f"came out at about {whole['measured']:.3g} mm" in remarks and "meshed at 6 mm" not in remarks, remarks
