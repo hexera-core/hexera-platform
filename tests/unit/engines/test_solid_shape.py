@@ -120,3 +120,19 @@ def test_an_element_past_a_target_is_counted_and_placed():
                                  "The worst is at (4.5, 0.5, 0.05) mm.")
     row = next(r for r in SS.rows(q) if r["key"] == "solid_aspect")
     assert (row["op"], row["limit"], row["measured"], row["past"]) == ("<=", 5.0, pytest.approx(10.0), 1)
+
+
+def test_a_models_solver_rows_name_its_own_elements(tmp_path):
+    (tmp_path / "shell.inp").write_text("x")
+    bricks = {"kind": "solid", "bricks": 69504, "wedges": 0, "tetrahedra": 0, "pyramids": 0, "plates": 0}
+    rows = SD.model_solvers(tmp_path, {"checks": {"modal_hz": [812.0]}}, bricks, True, False)
+    assert [r["solver"] for r in rows] == ["calculix", "abaqus", "nastran"]            # no Ansys file is made
+    assert [r["words"] for r in rows] == ["CalculiX: C3D8I.", "Abaqus: C3D8I.", "Nastran (FEMAP): CHEXA."]
+    assert not any("plate" in r["words"] or "S4" in r["words"] for r in rows)
+    assert rows[0]["tested"] and rows[0]["tested_words"] == "solved in CalculiX on this model" and rows[0]["file_ready"]
+    assert not rows[1]["tested"] and not rows[1]["file_ready"]
+    mixed = {"kind": "mixed", "bricks": 10, "wedges": 4, "tetrahedra": 90, "pyramids": 6, "plates": 50}
+    rows = SD.model_solvers(tmp_path, {}, mixed, False, False)                         # CalculiX did not run here
+    assert rows[0]["words"] == "CalculiX: C3D8I / C3D6 / C3D4 / C3D4, two for each pyramid / S4 / S3."
+    assert not rows[0]["tested"] and rows[0]["tested_words"] == "not solved in this solver here"
+    assert rows[2]["outcome"] == "warnings" and rows[2]["words"].endswith("(some elements past its own checks).")

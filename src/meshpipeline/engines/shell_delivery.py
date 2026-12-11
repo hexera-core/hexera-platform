@@ -228,6 +228,42 @@ def limits(quality: Mapping) -> list[dict]:
     return rows
 
 
+#: NOTE-spec19: an analysis model's solver rows - its own decks and its own elements, never a shell's "plates"
+MODEL_SOLVERS = (("calculix", "CalculiX", "shell.inp"), ("abaqus", "Abaqus", "shell_abaqus.inp"),
+                 ("nastran", "Nastran (FEMAP)", "shell.bdf"))
+#: what each solver's deck writes a model's elements as (engines/model_deck)
+MODEL_ELEMENTS = {
+    "calculix": (("bricks", "C3D8I"), ("wedges", "C3D6"), ("tetrahedra", "C3D4"),
+                 ("pyramids", "C3D4, two for each pyramid"), ("plates", "S4 / S3")),
+    "abaqus": (("bricks", "C3D8I"), ("wedges", "C3D6"), ("tetrahedra", "C3D4"), ("pyramids", "C3D5"),
+               ("plates", "S4 / S3")),
+    "nastran": (("bricks", "CHEXA"), ("wedges", "CPENTA"), ("tetrahedra", "CTETRA"), ("pyramids", "CPYRAM"),
+                ("plates", "CQUAD4 / CTRIA3")),
+}
+
+
+def model_solvers(workspace, rec: Mapping, model: Mapping, within: bool, fatal: bool) -> list[dict]:
+    """NOTE-spec19: the solver rows of an analysis model: each deck with the elements it really holds (a model of
+    bricks read "CalculiX: S4 / S3 plates", and listed an Ansys file the model route never writes), and CalculiX
+    marked as solved only when it solved THIS model (the record's checks)."""
+    from meshpipeline.engines.bucket_files import present
+
+    checks = _map(rec.get("checks"))
+    solved = bool(checks.get("modal_hz") or _map(checks.get("free_free")).get("ran")
+                  or _map(checks.get("static")).get("reactions_n"))
+    out = []
+    for key, label, file in MODEL_SOLVERS:
+        element = " / ".join(name for kind, name in MODEL_ELEMENTS[key] if int(model.get(kind) or 0))
+        ok = within if key == "nastran" else not fatal
+        tested = key == "calculix" and solved
+        out.append({"solver": key, "label": label, "file": file, "element": element, "tested": tested,
+                    "tested_words": "solved in CalculiX on this model" if tested else "not solved in this solver here",
+                    "outcome": "pass" if ok else "warnings",
+                    "words": f"{label}: {element}" + ("" if ok else " (some elements past its own checks)") + ".",
+                    "rows": [], "file_ready": present(workspace, file)})
+    return out
+
+
 def plates_unmeasured(quality: Mapping) -> bool:
     """NOTE-spec19: an analysis model whose plate elements' shape nobody measured (the model route measures its
     solids only) - or that has no plate at all. No row may then say "0 elements past Nastran's limits" of them."""
@@ -679,6 +715,8 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
                         "words": f"{label}: {_element_words(element, tria, str(rec.get('calculix_triangle') or ''))} plates"
                                  + ("" if ok else " (some elements past its own checks)") + ".",
                         "rows": [], "file_ready": present(ws, file)})
+    if model:
+        solvers = model_solvers(ws, rec, model, within, bool(q.get("fatal")))
     walls = list((q.get("fea") or {}).get("walls_mm") or [])
     elements = _map(plan.get("elements"))
     # SHWRITE-new1: an all-triangle CalculiX deck carrying S3 (typed) says what that costs
@@ -763,4 +801,5 @@ __all__ = ["TRIA_S3_WARNING", "calculix_s6", "design", "element_words", "CONTAIN
            "mesh_area_mm2", "user_limits", "deliver", "is_shell", "part_names", "part_tags", "write_kept",
            "is_shell_workspace", "is_model_workspace", "SOLID_MODEL_SUMMARY", "SOLID_MODEL_CHECK",
            "SOLID_MODEL_MET", "MIXED_MODEL_MET", "PLATES_UNMEASURED", "model_check_words", "plates_unmeasured",
+           "MODEL_ELEMENTS", "MODEL_SOLVERS", "model_solvers",
            "limits", "quality_of", "results"]
