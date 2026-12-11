@@ -78,7 +78,7 @@ class Prism:
     occupied: np.ndarray | None = None                      # (c, s) bool
     holes: list[Hole] = field(default_factory=list)          # through the plate, along the axis
     cross_holes: list[Hole] = field(default_factory=list)    # across the axis (filled for the sweep)
-    kept_through: list[Hole] = field(default_factory=list)   # across the axis and right through: never filled
+    kept_through: list[Hole] = field(default_factory=list)   # across the axis, right through or big: never filled
     filled_mm3: float = 0.0
     volume_mm3: float = 0.0
     swept_volume_mm3: float = 0.0
@@ -332,7 +332,8 @@ def inside(face, p: np.ndarray, tol: float) -> bool:
 #: PLAN-hex1, THE SWEEP NEVER LOSES A HOLE THAT GOES RIGHT THROUGH (11 Dec). A plate with two bores along its length
 #: (dia 14.3, a customer-like part and a generated 150 x 100 x 20 plate) was swept through its thickness with both
 #: bores filled: 19% more material than the part has, and no bore in the mesh. Now (1) a hole across the sweep axis
-#: is filled only when it is BLIND (a tapped hole in a plate's edge: material past one of its ends); (2) when the
+#: is filled only when it is BLIND (material past one of its ends) AND SMALL (FILL_MAX_SHARE of the body's volume
+#: or less: a tapped hole in a plate's edge); (2) when the
 #: largest flat face's normal cannot sweep the body with nothing filled, the other flat faces' normals and the
 #: holes' own axes are tried, at most AXIS_TRIES, and the first that sweeps the whole body (its through holes
 #: kept) is the axis; (3) none does: the first reading stands, its through holes not filled, so the body is not a prism stack
@@ -341,6 +342,9 @@ RULE_AXIS = "PLAN-hex1"
 AXIS_TRIES = 6
 #: a hole is blind when a point this many radii past one of its ends is inside the body (past a drill's cone tip)
 BLIND_PAST = 1.2
+#: a blind hole across the sweep is filled only when it is this share of the body's volume or less (a tapped hole in
+#: a plate's edge is; the real part's two blind dia 14.3 x 60 bores were 2.0% each and were lost: 4.0% more material)
+FILL_MAX_SHARE = 0.005
 
 
 def _through(solid, h: Hole) -> bool:
@@ -387,7 +391,8 @@ def read(solid, *, fill_cross_holes: bool = True, axis=None) -> Prism:
             tried.append(d)
             got = _read(solid, fill_cross_holes=fill_cross_holes, axis=d)
             if got.sweepable:
-                why = (f"{len(first.kept_through)} hole(s) right through the body lie across its largest flat face"
+                why = (f"{len(first.kept_through)} hole(s) that are right through the body or too big to fill lie "
+                       f"across its largest flat face"
                        if first.kept_through else "the body is not a stack of prisms along its largest flat face's "
                                                   "normal")
                 got.notes.insert(0, f"Swept along {_axis_name(got.axis)}, not along the largest flat face's normal "
@@ -434,9 +439,10 @@ def _read(solid, *, fill_cross_holes: bool = True, axis=None) -> Prism:
             h.through = h.length >= height - 1e-3 * max(height, 1.0)
             pr.holes.append(h)
         elif along < 1e-6 and h.radius < CROSS_HOLE_SHARE * height:
-            if _through(solid, h):
-                # PLAN-hex1: open at both ends - a feature of the part, never filled (the body is then not a prism
-                # stack along this axis: another axis is tried, else bricks and tetrahedra keep it)
+            if _through(solid, h) or math.pi * h.radius ** 2 * h.length > FILL_MAX_SHARE * vol:
+                # PLAN-hex1: open at both ends, or a bore too big to be a tapped hole - a feature of the part, never
+                # filled (the body is then not a prism stack along this axis: another axis is tried, else bricks and
+                # tetrahedra keep it)
                 pr.kept_through.append(h)
             else:
                 pr.cross_holes.append(h)
