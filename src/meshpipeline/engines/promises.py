@@ -620,11 +620,16 @@ RULE_TREATMENT = "NOTE-40"
 _KIND_WORDS = {"shell": "a shell", "solid": "a solid", "solid_hex": "a hex solid", "leave_out": "left out"}
 
 
-def _body_name(spec: Mapping | None, bid: str) -> str:
+def _body_name(spec: Mapping | None, bid: str, rec: Mapping | None = None) -> str:
     b = ((spec or {}).get("bodies") or {}).get(bid)
     name = str((b or {}).get("name") or "") if isinstance(b, Mapping) else ""
     if name:
         return name
+    # NOTE-spec20: else the CAD's own name, as the run's record holds it (dev, 11 Dec, H02: "Mesh part 6 as a
+    # solid" for the body the user's file calls Block)
+    for p in (rec or {}).get("parts") or []:
+        if isinstance(p, Mapping) and str(p.get("id")) == bid and p.get("cad_name") and str(p.get("name") or "").strip():
+            return str(p["name"]).strip()
     return f"part {bid.split('_', 1)[1]}" if bid.startswith("Part_") and bid[5:].isdigit() else bid
 
 
@@ -700,7 +705,7 @@ def treatment_rows(spec: Mapping | None, rec: Mapping | None) -> list[dict]:
     told = " ".join(str(t) for t in rec.get("spec_told") or [])
     rows = []
     for bid, want in said.items():
-        name = _body_name(spec, bid)
+        name = _body_name(spec, bid, rec)
         have = got.get(bid, "")
         row = {"id": f"treatment_{bid}", "field": "treatment", "body": bid, "rule": RULE_TREATMENT,
                # (the ask first: the line capitalises its first letter, never a part's own name - "mY_Panel")

@@ -702,6 +702,8 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
     if isinstance(_model, Mapping) and _model.get("engine"):
         # NOTE-spec18: an analysis model is named by what it is made of, never by the engine key's default words
         out["engine_words"] = str(_model["engine"])
+    elif out["noun"] == "elements" and isinstance(q.get("fea"), Mapping) and q["fea"].get("shell"):
+        out["engine_words"] = "Shell and solid mesh"   # NOTE-spec20: a shell that kept its thick parts solid
     # CFDREQ-908: what the mesh is made of, by cell kind ({kind: {count, pct}}), on every engine's delivery
     from meshpipeline.engines import cell_census as CC
     cen = q.get("cell_census") if isinstance(q.get("cell_census"), Mapping) else CC.census(q)
@@ -2400,6 +2402,9 @@ def _quality_noun(q: Mapping, purpose: str) -> str:
     model = fea.get("model")
     if isinstance(model, Mapping) and model.get("noun"):
         return str(model["noun"])             # NOTE-spec18: an analysis model's own word (bricks are "elements")
+    counts = q.get("element_counts")
+    if fea.get("shell") and isinstance(counts, Mapping) and int(counts.get("solid") or 0) > 0:
+        return "elements"                     # NOTE-spec20: plates AND tetrahedra are not all "shell elements"
     if fea.get("shell"):
         return "shell elements"
     if fea or _is_fea_purpose(purpose):

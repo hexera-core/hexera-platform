@@ -597,6 +597,43 @@ def mix_words(spec: Mapping | None, facts: Mapping | None) -> str:
     return text[:1].upper() + text[1:]
 
 
+#: NOTE-spec20: the plan card's engine and element words for a model whose parts are not all tetrahedra - the card
+#: said "Engine: tetrahedral or shell mesh", "Elements: Tetrahedra, 10-node" and "Tetrahedral or shell mesh can mesh
+#: this part" under "Use a hexahedral solid mesh" (dev, 11 Dec, cs_00005044)
+PLAN_HEX_ENGINE = "hex mesh (bricks where the part sweeps)"
+PLAN_HEX_ELEMENTS = "8-node bricks where the part sweeps; tetrahedra where it does not"
+
+
+def plan_engine_words(kinds: Sequence[str] | None) -> str:
+    """The engine as the plan card names it for a model of these treatments; "" when the stage's own name stands
+    (every part a tetrahedral solid, or every part a shell). Pure."""
+    k = set(kinds or ())
+    if "solid_hex" in k and "shell" in k:
+        return "shell and hex mesh"
+    if "solid_hex" in k:
+        return PLAN_HEX_ENGINE
+    if "shell" in k and "solid" in k:
+        return "shell and solid mesh"
+    return ""
+
+
+def plan_kinds(session: Any) -> list[str]:
+    """The treatments the session's model sets, as it stands (plan_mix's own reading); [] while the words have moved
+    on from the reading, or when nothing is held. Never raises."""
+    try:
+        sid = str(getattr(session, "id", "") or "")
+        record = load(sid) if sid else {}
+        if not record or record.get("route") == ROUTE_FLOW:
+            return []
+        facts = _facts(sid)
+        if facts is None or record.get("key") != key_of(words_of(session), facts):
+            return []
+        return sorted({str(v) for v in MS.treatments(spec_of(record, facts)).values()} - {"leave_out"})
+    except Exception as exc:  # noqa: BLE001 - the plan card as before
+        logger.warning("model spec: the plan's treatments were not read (%s)", type(exc).__name__)
+        return []
+
+
 def plan_mix(session: Any) -> str:
     """mix_words for the session's model as it stands (the reading with the user's edits on top); "" while the words
     have moved on from the reading, or when nothing is held. Never raises."""

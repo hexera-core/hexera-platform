@@ -1382,6 +1382,20 @@ def _worst(*verdicts: str) -> str:
     return max(vs, key=lambda v: _RANK[v]) if vs else UNMEASURED
 
 
+#: NOTE-spec20: why an analysis model that holds plates is not held to the CAD's outer surface
+MODEL_PLATES_WHY = "this model's plate elements lie on their parts' mid-surfaces, not on the outer surface"
+
+
+def _model_made_of(ws: Path) -> dict:
+    """What a delivered analysis model is made of (quality.json fea.model, engines/model_route.made_of); {} for any
+    other run."""
+    try:
+        made = (json.loads((ws / "quality.json").read_text()).get("fea") or {}).get("model")
+        return dict(made) if isinstance(made, dict) else {}
+    except Exception:  # noqa: BLE001 - unread: not a model
+        return {}
+
+
 def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
             flow: str = "") -> dict:
     """The fidelity record of the mesh in `workspace` (see the module notes for every key). Never
@@ -1401,8 +1415,14 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
     # refused on both attempts). Where the shell lies is its own record's business (shell.json).
     from meshpipeline.engines.shell_delivery import is_shell_workspace
     if is_shell_workspace(ws):
-        return {**rec, "verdict": UNMEASURED,
-                "why": "a shell mesh lies on the part's mid-surface, not on its outer surface"}
+        made = _model_made_of(ws)
+        if made.get("kind") != "solid":
+            return {**rec, "verdict": UNMEASURED,
+                    "why": MODEL_PLATES_WHY if made else
+                    "a shell mesh lies on the part's mid-surface, not on its outer surface"}
+        # NOTE-spec20: an analysis model with no plate element (bricks, wedges, tetrahedra) is delivered the way a
+        # shell is, but its skin IS on the part's outer surface: measured like any solid mesh, below (dev, 11 Dec:
+        # a 69,504-brick mesh read "unmeasured: a shell mesh lies on the part's mid-surface")
     try:
         patches = mesh_patches(ws)
         _sizes = join(list(patches.values())).cell_size

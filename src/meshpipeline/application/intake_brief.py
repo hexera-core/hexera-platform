@@ -117,6 +117,9 @@ def build_checks(brief: dict[str, Any]) -> list[dict[str, Any]]:
                 # LAD-cfd-tmp3: no "hex core" on a flow the CAD-fitted mesher builds no cube core for
                 label = engine_label(str(engine), start=True)
                 who = planned_engine_words(str(engine), str(purpose), label)
+                # NOTE-spec20: a model with hex or mixed parts is named by what will be built
+                from meshpipeline.application.model_spec import plan_engine_words
+                who = plan_engine_words(brief.get("model_kinds")) or who
                 if who != label:
                     who = who[:1].upper() + who[1:]
                 add("engine_compatible",
@@ -311,7 +314,13 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
             return {"elements": f"{plates}; tets where it is thick", "noun": "elements"}
         if mesh_as not in CARD_LABELS.values():
             # NOTE-spec17: the user's own mix of parts (application/model_spec.mix_words)
-            solid = "; tets on the solid parts" if "solid" in mesh_as.lower() else ""
+            kinds = set(brief.get("model_kinds") or ())
+            if kinds:
+                # NOTE-spec20: each kind of part by what it is built of (a hex part is not "tets")
+                solid = ("; bricks on the hex parts" if "solid_hex" in kinds else "") + (
+                    "; tets on the solid parts" if "solid" in kinds else "")
+            else:
+                solid = "; tets on the solid parts" if "solid" in mesh_as.lower() else ""
             return {"elements": f"{plates} on the shell parts{solid}", "noun": "elements"}
         return {"elements": plates, "noun": "shell elements", **_shell_numbers(facts, stage_plan)}
     out: dict[str, Any] = {"noun": "elements"}
@@ -344,6 +353,16 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         if costing and out.get("base_size_why"):
             out["base_size_why"] += UPDATING
             out.pop("planned", None)
+    if "solid_hex" in set(brief.get("model_kinds") or ()):
+        # NOTE-spec20: a hex model's rows - bricks, at the size held; the count and the finest size planned are the
+        # tetrahedral plan's and are not shown for bricks (none is planned before the run)
+        from meshpipeline.application.model_spec import PLAN_HEX_ELEMENTS
+
+        hexed = PLAN_HEX_ELEMENTS + ("; tetrahedra on the other solid parts"
+                                     if "solid" in set(brief.get("model_kinds") or ()) else "")
+        out["elements"] = hexed
+        out.pop("planned", None)
+        out.pop("finest_size_mm", None)
     return out if len(out) > 1 else None
 
 
@@ -420,8 +439,10 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
                                                                        elements=card_elements(_declared)))
         # NOTE-spec17: parts the user said to mesh differently ("this one solid, everything else a shell") - the
         # plan says which, the same as the "Your model" card beside it
-        from meshpipeline.application.model_spec import plan_mix
+        from meshpipeline.application.model_spec import plan_kinds, plan_mix
         brief["mesh_as"] = _clean(plan_mix(session)) or brief["mesh_as"]
+        # NOTE-spec20: the treatments the model sets, so the card names the engine and the elements truly
+        brief["model_kinds"] = plan_kinds(session)
     # THE CELL-LIMIT ANSWER IN WORDS on the card, never the parameter's own ("narrow gaps: within_limit")
     if brief.get("engine_params") and not brief.get("engine_params_label"):
         brief["engine_params_label"] = _clean(_params_words(brief["engine_params"]))
@@ -526,6 +547,11 @@ def _add_display_labels(brief: dict[str, Any]) -> None:
         raw = brief.get(key)
         if raw:
             brief[f"{key}_label"] = to_label(raw)
+    # NOTE-spec20: a model with hex or mixed parts is named by what will be built
+    from meshpipeline.application.model_spec import plan_engine_words
+
+    if brief.get("engine_label") and plan_engine_words(brief.get("model_kinds")):
+        brief["engine_label"] = plan_engine_words(brief.get("model_kinds"))
 
     # The tier always applies, so the brief states it even when defaulted rather than omitting the
     # row. Derived from the declared authority, not a second copy of the default rule.
