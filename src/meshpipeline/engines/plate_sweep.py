@@ -105,7 +105,7 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     work.mkdir(parents=True, exist_ok=True)
     lev = pr.levels[0] if level is None else float(level)
     key = (f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
-           f"|{RULE_ROWS}")
+           f"|{RULE_ROWS}|{RULE_STEPS}")
     kept = work / "flat.npz"
     if kept.exists():
         try:
@@ -180,6 +180,12 @@ class _Laid(Exception):
 #: nodes on the same radial lines as the hole's, the rows bending gently to meet it; no triangle. Any other section
 #: (or a circle with no room) goes on to the section's quad mesher as before.
 RULE_ROWS = "PLAN-hex6"
+#: PLAN-hex7, STEPS AND L SECTIONS (11 Dec, the second and third shape class: a stepped block and an L, each with
+#: nothing but flat faces, came out of the free-quad mesher with knots where a plain grid belongs). The direct layout
+#: takes any section whose straight edges all run along two directions at right angles: the lines between cells of
+#: different heights (a step) are lines of the grid, kept straight, and a rectangle of the grid that is no part of
+#: the section (the notch of an L or a T) holds no quad. Rings as PLAN-hex6, each inside its own panel.
+RULE_STEPS = "PLAN-hex7"
 
 
 def _whole_circles(gmsh) -> tuple[list[tuple[np.ndarray, float, list[int]]], list[int]]:
@@ -216,8 +222,11 @@ def _whole_circles(gmsh) -> tuple[list[tuple[np.ndarray, float, list[int]]], lis
 
 
 def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
-    """PLAN-hex6: the cells (work/cells.brep) as rows and rings when they are a rectangle with round holes / round
-    inner faces. Raises plate_ring_grid.NoLayout when they are not."""
+    """PLAN-hex6 / PLAN-hex7: the cells (work/cells.brep) as rows and rings when their straight edges all run along
+    two directions at right angles (a rectangle, a stepped rectangle, an L, a T ...) with round holes / round inner
+    faces. Raises plate_ring_grid.NoLayout when they are not."""
+    import math
+
     from meshpipeline.engines import plate_fallback as pf
     from meshpipeline.engines import plate_ring_grid as rg
 
@@ -264,43 +273,72 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
                 raise rg.NoLayout(f"the section has a curved edge that is no circle ({ty})")
             lo, hi = gmsh.model.getParametrizationBounds(1, c)
             ends.append([gmsh.model.getValue(1, c, [float(lo[0])]), gmsh.model.getValue(1, c, [float(hi[0])])])
-        faces = len({top(s) for s in tags})
         discs = [len({top(int(s)) for c in cs for s in gmsh.model.getAdjacencies(1, c)[0]}) > 1 for _m, _r, cs in whole]
+        no = "the section's straight edges do not all run along two directions at right angles"
+        if len(ends) < 4:
+            raise rg.NoLayout(no)
+        seg = np.asarray(ends, float)
+        d = seg[:, 1] - seg[:, 0]
+        ln = np.linalg.norm(d, axis=1)
+        a = d[int(np.argmax(ln))]
+        a = a - pr.axis * float(a @ pr.axis)
+        a = a / np.linalg.norm(a)
+        b = np.cross(pr.axis, a)
+        p0 = seg[0, 0].copy()
+        su, sv = (seg - p0) @ a, (seg - p0) @ b
+        u0, u1, v0, v1 = float(su.min()), float(su.max()), float(sv.min()), float(sv.max())
+        tol = 1e-6 * max(u1 - u0, v1 - v0) + 1e-9
+        at_u: list[float] = []
+        at_v: list[float] = []
+        for k in range(len(seg)):
+            if abs(sv[k, 0] - sv[k, 1]) < tol:
+                at_v.append(float(sv[k, 0]))             # (it runs along u: a line v = const)
+            elif abs(su[k, 0] - su[k, 1]) < tol:
+                at_u.append(float(su[k, 0]))
+            else:
+                raise rg.NoLayout(no)
+
+        def steps(vals: list[float], lo: float, hi: float) -> list[float]:
+            out: list[float] = []
+            for x in sorted(vals):
+                if x - lo < tol or hi - x < tol or (out and x - out[-1] < tol):
+                    continue
+                out.append(x)
+            return out
+
+        hard_u, hard_v = steps(at_u, u0, u1), steps(at_v, v0, v1)
+        # PLAN-hex7: which rectangles between the step lines are the section (an L's notch is not)
+        us, vs = [u0, *hard_u, u1], [v0, *hard_v, v1]
+        panels = np.zeros((len(us) - 1, len(vs) - 1), bool)
+        for i in range(len(us) - 1):
+            for j in range(len(vs) - 1):
+                probes = [p0 + (us[i] + fu * (us[i + 1] - us[i])) * a + (vs[j] + fv * (vs[j + 1] - vs[j])) * b
+                          for fu in (0.5, 0.2, 0.8) for fv in (0.5, 0.2, 0.8)]
+                panels[i, j] = any(gmsh.model.isInside(2, s, [float(x) for x in p]) for p in probes for s in tags)
+        area = float(sum(gmsh.model.occ.getMass(2, s) for s in tags))
     finally:
         if gmsh.isInitialized():
             gmsh.clear()
-    no = "the section is no rectangle with round holes"
-    if len(ends) < 4 or faces != 1 + sum(discs):
-        raise rg.NoLayout(no)
-    seg = np.asarray(ends, float)
-    d = seg[:, 1] - seg[:, 0]
-    ln = np.linalg.norm(d, axis=1)
-    a = d[int(np.argmax(ln))]
-    a = a - pr.axis * float(a @ pr.axis)
-    a = a / np.linalg.norm(a)
-    b = np.cross(pr.axis, a)
-    p0 = seg[0, 0].copy()
-    su, sv = (seg - p0) @ a, (seg - p0) @ b
-    u0, u1, v0, v1 = float(su.min()), float(su.max()), float(sv.min()), float(sv.max())
-    tol = 1e-6 * max(u1 - u0, v1 - v0) + 1e-9
-    for k in range(len(seg)):
-        along_u = abs(sv[k, 0] - sv[k, 1]) < tol and min(abs(sv[k, 0] - v0), abs(sv[k, 0] - v1)) < tol
-        along_v = abs(su[k, 0] - su[k, 1]) < tol and min(abs(su[k, 0] - u0), abs(su[k, 0] - u1)) < tol
-        if not (along_u or along_v):
-            raise rg.NoLayout(no)
-    if abs(float(ln.sum()) - 2.0 * ((u1 - u0) + (v1 - v0))) > 1e-4 * float(ln.sum()):
-        raise rg.NoLayout(no)
+    holes = sum(math.pi * float(r) ** 2 for (_m, r, _cs), dk in zip(whole, discs, strict=True) if not dk)
+    laid = float(sum((us[i + 1] - us[i]) * (vs[j + 1] - vs[j]) for i in range(len(us) - 1)
+                     for j in range(len(vs) - 1) if panels[i, j])) - holes
+    if abs(laid - area) > 1e-4 * max(area, 1e-12):
+        raise rg.NoLayout("the section is no set of rectangles with round holes")
     circles = [rg.Circle(float((m - p0) @ a), float((m - p0) @ b), float(r), bool(dk))
                for (m, r, _cs), dk in zip(whole, discs, strict=True)]
     for i in range(len(circles)):
         for j in range(i + 1, len(circles)):
             if np.hypot(circles[i].u - circles[j].u, circles[i].v - circles[j].v) < circles[i].r + circles[j].r:
                 raise rg.NoLayout("one round face of the section lies in another")
-    uv, q, rec = rg.mesh((u0, u1, v0, v1), circles, float(size_mm))
+    uv, q, rec = rg.mesh((u0, u1, v0, v1), circles, float(size_mm), hard_u=tuple(hard_u), hard_v=tuple(hard_v),
+                         panels=panels)
     xyz = p0 + uv[:, :1] * a + uv[:, 1:] * b
     notes = [f"The section is laid out directly: straight rows, and one ring of quads round each of its "
              f"{len(circles)} round hole(s), {', '.join(str(r['cells_round']) for r in rec['rings'])} elements round "
              f"({RULE_ROWS})." if circles else f"The section is laid out directly in straight rows ({RULE_ROWS})."]
+    if hard_u or hard_v or not panels.all():
+        notes.append(f"The rows run straight along the section's {len(hard_u) + len(hard_v)} step line(s): every "
+                     f"brick is on one side of every step ({RULE_STEPS}).")
     return Flat(xyz=xyz, quads=q, trias=np.zeros((0, 3), int), cell=-np.ones(len(q), int), level=level, notes=notes,
                 applied={"rows_and_rings": rec})
 

@@ -901,7 +901,7 @@ def mesh_as_of(state) -> str:
     """SHSTAGE-5: "shell" when the user's words asked for a shell (settled at Proceed), "mixed" from a confirmation
     stored before shell + solid left the stage (MIXED-4), else "solid" (state fea_mesh_as)."""
     from meshpipeline.engines import model_route as MR
-    if MR.wanted((state or {}).get("model_spec")):
+    if MR.wanted((state or {}).get("model_spec")) and not (state or {}).get(MR.TO_SOLID_KEY):
         # NOTE-spec4: a model with bolts, supports, loads or a hex body is built in the shell run's process
         # (engines/shell_run.run hands it to engines/model_route), whatever its bodies' treatments
         return "shell"
@@ -4079,7 +4079,19 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             await run.fence("deliver builder outcome")
             outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
             return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
-    if mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
+    from meshpipeline.engines import model_route as _MRT
+    if shelled is not None and not shelled.get("made") and shelled.get(_MRT.TO_SOLID_KEY):
+        # NOTE-spec21: a hex model no brick could be made of is meshed by THIS route with the user's whole plan (the
+        # whole size, the sizes on picked faces, the count, the wall and curve rules, every promise judged on the
+        # delivered mesh) - from here the run is a solid run, never "a shell asked and not made"
+        state = {**(state or {}), _MRT.TO_SOLID_KEY: True}
+        if isinstance(asked, dict) and asked.get(_MR.HERE_KEY):
+            asked = {**asked, _MR.HERE_KEY: "solid"}
+            _MR.write(ws, asked)
+        _cite(job_id, [{"stage": SHELL_GATE, "decided": "meshed as a solid", "value": None,
+                        "rule": _MRT.RULE_TO_SOLID, "inputs": {"asked": "hex", "detail": shelled.get("detail")},
+                        "words": str(shelled.get("why") or "")}])
+    elif mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
         # a shell asked for and not made: the solid delivered instead is sized with the shell's own floor, so its
         # slivers, tiny edges and small rounds set no size (fea_plan SHELL_FALLBACK_KEY), said in the plan's words
         floor_m = shell_fallback_floor(ws, record)

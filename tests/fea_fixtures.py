@@ -422,6 +422,31 @@ TANGENT_BOSS_CUSPS = [(10.0, 0.0, 10.0)]
 
 
 # ------------------------------------------------------------------------------- the files ----
+def bent_tube_with_flanges(R: float = 60.0, ro: float = 15.0, ri: float = 11.0, flange_r: float = 28.0,
+                           flange_t: float = 6.0):
+    """A quarter-bend tube (centre-line radius R, wall ro - ri) with a drilled round flange on each end: no
+    cross-section runs straight through it, so no part of it sweeps into bricks."""
+    import math
+
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
+    s = BRepPrimAPI_MakeTorus(ax, R, ro, math.pi / 2).Shape()
+    ends = (((R, 0.0, 0.0), (0, -1, 0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0)),
+            ((0.0, R, 0.0), (-1, 0, 0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+    for c, d, _u, _w in ends:
+        s = _fuse(s, _cyl(*c, flange_r, flange_t, axis=d))
+    s = _cut(s, BRepPrimAPI_MakeTorus(ax, R, ri, math.pi / 2).Shape())
+    for c, d, u, w in ends:
+        s = _cut(s, _cyl(*c, ri, flange_t, axis=d))
+        for k in range(4):
+            a = math.pi / 4 + k * math.pi / 2
+            p = [c[i] + 0.75 * flange_r * (math.cos(a) * u[i] + math.sin(a) * w[i]) for i in range(3)]
+            s = _cut(s, _cyl(*p, 3.0, flange_t, axis=d))
+    return s
+
+
 def write_step(shape, path: Path) -> Path:
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 

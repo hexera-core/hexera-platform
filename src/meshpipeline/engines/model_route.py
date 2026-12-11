@@ -46,7 +46,18 @@ HEX_ALONG_HOLES = " The bricks are stacked along {axis}, the direction its holes
 RULE_WORDS = "NOTE-spec18"
 HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra joined by {pyr:,} pyramids "
              "round the spots that do not sweep.")
-HEX_TETS = ("{name}: hex was asked, but no part of it sweeps ({why}): meshed with tetrahedra instead.")
+#: NOTE-spec21: one plain sentence - why bricks were not possible, what was made instead. The mesher's own error text
+#: is ours (the record's `why`, the log), never the user's (dev, 11 Dec: "... (Exception: No corresponding point 882
+#: for periodic connection of surface 553 to 555 (min. distance = 0.0002001): meshed with tetrahedra instead")
+HEX_TETS = "{name}: it could not be meshed with bricks - {why}. It is meshed with tetrahedra instead."
+NO_SWEEP = "our brick mesh stacks one cross-section straight through a part, and this shape has none"
+NO_FIT = "stacking one cross-section straight through it does not give its shape"
+#: NOTE-spec21: a size asked in one place, in a model whose bodies are all solids (bricks, or bricks and tetrahedra):
+#: each is built at one size here
+BRICK_LOCAL = "The size you set {where} is not applied: in this model each solid part is built at one size."
+#: the state key (engines/fea_driver.mesh_as_of) and the record key of a model handed to the standard solid route
+TO_SOLID_KEY = "model_to_solid"
+RULE_TO_SOLID = "NOTE-spec21"
 SHELL_SOLID = ("{name}: a shell was asked, but its mid-surface could not be meshed ({why}) - as a last fallback it "
                "is meshed as a solid.")
 SHELL_MID = "{name}: not a plate of flat steps ({why}): meshed as a shell on its mid-surface."
@@ -134,7 +145,7 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
             else:
                 why = str(br.get("fallback") or "no prism part")[:160]
                 row.update(status="next_best", why=f"meshed with tetrahedra: {why}")
-                told.append(HEX_TETS.format(name=name, why=why))
+                told.append(HEX_TETS.format(name=name, why=no_bricks_why(br)))
         elif t == "shell" and br.get("shell_not_projected"):
             row.update(status="next_best", why=str(br["shell_not_projected"]))
             told.append(SHELL_SOLID.format(name=name, why=str(br["shell_not_projected"])))
@@ -187,9 +198,10 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
 # --------------------------------------------------------------------------------------------------- the run
 
 def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "", spec: Mapping | None = None,
-        solve: bool = True) -> dict:
+        solve: bool = True, hand_over: bool = True) -> dict:
     """The model the spec asks for, delivered as a shell run is (module docstring). Writes engines/shell_run.RECORD;
-    returns the record. Never raises."""
+    returns the record. Never raises. `hand_over` (NOTE-spec21): a model of solid bodies no brick could be made of
+    comes back not made with TO_SOLID_KEY, for the standard solid route (engines/fea_driver) to mesh."""
     from meshpipeline.engines import body_treatment as BT
     from meshpipeline.engines import model_build as MB
     from meshpipeline.engines import model_check as MC
@@ -211,13 +223,25 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         ids = [f"Part_{k + 1}" for k in range(len(solids))]
         PROG.step("shell_thick", "Meshing each body as your model says")
         m, built = MB.build(None, out / "work", names=ids, spec_raw=spec, title=str(source or "Hexera model")[:60],
-                            solids=solids)
+                            solids=solids, whole_size_mm=whole_size_mm(ws), hand_over=hand_over)
         labels = dict(built.get("labels") or {})
         from meshpipeline.engines.shell_delivery import part_names
 
         cad = part_names(ws)
         labels = {k: (v if v != k else cad.get(k, k)) for k, v in labels.items()}
         built["labels"] = labels
+        handed = to_solid(built)
+        if built.get("handed"):
+            # NOTE-spec21: no brick could be made and nothing else needs the model builder: the standard solid route
+            # meshes the part with the user's whole plan. The mesher's own words are kept for us, here and in the log
+            detail = {k: str(v.get("fallback") or "") for k, v in built["bodies"].items() if v.get("fallback")}
+            logger.warning("model route: handed to the solid route (no brick made): %s", detail)
+            # (said once: the driver keeps the record's words as the run's remark, engines/fea_driver.shell_pass)
+            rec.update(made=False, why=" ".join(handed), detail=detail, rule=RULE_TO_SOLID, spec_told=handed,
+                       **{TO_SOLID_KEY: True})
+            (out / "model_record.json").write_text(json.dumps(built, indent=1, default=_plain))
+            rec["words"] = rec["why"]
+            raise _Handed
         built["grav_cases"] = [lab for lab, _v in m.grav]
         PROG.step("writing", "Writing the analysis decks")
         decks = MB.write_decks(m, built, out)
@@ -246,6 +270,11 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         x = m.nodes
         walls = sorted({round(float(p["t"]), 3) for p in m.props.values() if p["kind"] == "PSHELL"})
         result, told = outcome(spec, built)
+        if all(v.get("treatment") in ("solid", "solid_hex", "leave_out") for v in built["bodies"].values()):
+            _local = local_sizes(ws, spec)
+            if _local:
+                # NOTE-spec21: said = applied, or told why not
+                told.append(BRICK_LOCAL.format(where=_local))
         hexa = int(counts.get("CHEXA", 0))
         rec.update(made=all((ws / f).exists() for f in ("shell.bdf", "shell.inp", "shell_abaqus.inp", SR.MSH)),
                    nodes=len(x), elements=n_el, quads=int(counts.get("CQUAD4", 0)),
@@ -271,6 +300,8 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         rec["words"] = words(rec, told)
         rec["spec_told"] = told
         (out / "model_record.json").write_text(json.dumps(built, indent=1, default=_plain))
+    except _Handed:
+        pass
     except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered; the reason is kept
         logger.warning("model route: no model (%s: %s)", type(exc).__name__, str(exc)[:300])
         rec.update(made=False, why=f"the analysis model could not be built ({type(exc).__name__}: {str(exc)[:160]})")
@@ -290,6 +321,63 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         # results (a few hundred MB on a 40k-element model) are not kept
         shutil.rmtree(out, ignore_errors=True)
     return rec
+
+
+def no_bricks_why(br: Mapping) -> str:
+    """NOTE-spec21: why a body asked as hex has no brick, in the user's words (never the mesher's error text)."""
+    return NO_SWEEP if br.get("not_prismatic") or not br.get("levels_mm") else NO_FIT
+
+
+def to_solid(built: Mapping | None) -> list[str]:
+    """NOTE-spec21: the lines said when the whole model is handed to the STANDARD SOLID ROUTE - [] when it stays here.
+    Handed over (engines/model_build.build `hand_over`) when the model builder is needed for nothing: the spec asks
+    no connection, support or load, every body is a solid (hex or not), no joint was found, and no hex body got a
+    single brick. The model route's own tetrahedra are sized by one number; the solid route builds what the user's
+    whole plan asks (the whole size, the sizes on picked faces, the count, the wall and curve rules) and judges each
+    promise on the delivered mesh - so a part that cannot be bricks is meshed exactly as if tetrahedra had been
+    asked, and told why."""
+    built = built or {}
+    if not built.get("handed"):
+        return []
+    labels = dict(built.get("labels") or {})
+    return [HEX_TETS.format(name=labels.get(pid, pid), why=no_bricks_why(br))
+            for pid, br in (built.get("bodies") or {}).items() if br.get("treatment") == "solid_hex"]
+
+
+def whole_size_mm(ws: Path | str) -> float | None:
+    """The element size the user's notes set for the whole part (the run's kept reading, engines/mesh_requirements),
+    in millimetres; None when they set none. Never raises."""
+    try:
+        from meshpipeline.engines import mesh_requirements as MRQ
+
+        req = MRQ.requirements_of(MRQ.read(ws)) or {}
+        v = (req.get("sizes") or {}).get("global_mm")
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 0 else None
+    except Exception:  # noqa: BLE001 - unread: the model's own sizes
+        return None
+
+
+def local_sizes(ws: Path | str, spec: Mapping | None) -> str:
+    """Where the user set a size of its own (faces sized in the model, places sized in the notes), in their words:
+    "on 2 picked faces", "at the bolt holes"; "" when nowhere."""
+    from meshpipeline.contracts import model_spec as MS
+
+    n = len(MS.face_sizes(spec))
+    where = [f"on {n} picked face{'s' if n != 1 else ''}"] if n else []
+    try:
+        from meshpipeline.engines import shell_places as SP
+
+        for p in (SP.read(ws) or {}).get("places") or []:
+            if isinstance(p, Mapping) and (p.get("min_mm") is not None or p.get("max_mm") is not None):
+                name = str(p.get("name") or "").strip()
+                where.append(f"at {name}" if name else "in one place")
+    except Exception:  # noqa: BLE001 - unread: none named
+        pass
+    return " and ".join(dict.fromkeys(where[:4]))
+
+
+class _Handed(Exception):
+    """The model is handed to the standard solid route (to_solid): nothing more is built here."""
 
 
 def along_words(br: Mapping) -> str:
@@ -434,5 +522,6 @@ def _plain(v):
     return str(v)
 
 
-__all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken",
+__all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
+           "no_bricks_why", "to_solid", "whole_size_mm", "local_sizes",
            "wanted", "write_msh"]

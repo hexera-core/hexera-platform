@@ -114,7 +114,7 @@ def scaled(shapes: list, factor: float) -> list:
 
 
 def read_bodies(step: Path | str | None, names: list[str] | None, spec: msp.ModelSpec, *,
-                solids: list | None = None) -> tuple[list[Body], dict]:
+                solids: list | None = None, whole_size_mm: float | None = None) -> tuple[list[Body], dict]:
     """The bodies, read from `step` (millimetres) or given as `solids` (millimetres, in the order the spec names
     them Part_1..Part_N)."""
     if solids is None:
@@ -168,14 +168,18 @@ def read_bodies(step: Path | str | None, names: list[str] | None, spec: msp.Mode
     default = max(round(max(widths, default=100.0) / SIZE_DIVISIONS, 1), SIZE_FLOOR)
     for b in bodies:
         if not b.record.get("spec_size_mm"):
-            b.size = default
+            # NOTE-spec21: the size the user's notes set for the whole part stands before our default (dev, 11 Dec:
+            # "use 2 mm on the whole part" was acknowledged and the model was built at the default)
+            b.size = float(whole_size_mm) if whole_size_mm and float(whole_size_mm) > 0 else default
+        b.record["size_from"] = ("your model" if b.record.get("spec_size_mm") else
+                                 "your notes" if whole_size_mm and float(whole_size_mm) > 0 else "our default")
         b.record["size_mm"] = b.size
     return bodies, fasteners
 
 
 # ---------------------------------------------------------------------------------------------------- meshing
 
-def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
+def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> None:
     from meshpipeline.engines import plate_fallback as pf
 
     t0 = time.time()
@@ -254,7 +258,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
                             hex_share=round(sw.hex_share, 4), layers=sw.layers, sweep_notes=sw.notes,
                             flat_notes=sect.notes[:5])
         else:
-            got = pf.mesh_mixed(b.solid, pr, work / b.name / "mixed", size_mm=b.size)
+            got = pf.mesh_mixed(b.solid, pr, work / b.name / "mixed", size_mm=b.size, whole_tets=whole_tets)
             _add_solid(m, b, got)
             b.record.update(mesh="swept hexahedra with a local tetrahedra fallback", **got.record)
     if b.treatment == "solid":
@@ -713,14 +717,18 @@ def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.Bolt
 # ---------------------------------------------------------------------------------------------------- the build
 
 def build(step: Path | str | None, work: Path | str, *, names: list[str] | None = None,
-          spec_raw: dict | None = None, title: str = "Hexera model", solids: list | None = None
-          ) -> tuple[md.Model, dict]:
-    """The model the spec asks for. `step` in millimetres, or `solids` (millimetres, Part_1..Part_N in order)."""
+          spec_raw: dict | None = None, title: str = "Hexera model", solids: list | None = None,
+          whole_size_mm: float | None = None, hand_over: bool = False) -> tuple[md.Model, dict]:
+    """The model the spec asks for. `step` in millimetres, or `solids` (millimetres, Part_1..Part_N in order).
+    `whole_size_mm`: the size the user's notes set for the whole part (a body the spec sizes keeps its own).
+    `hand_over` (NOTE-spec21): when the model is nothing but solid bodies (no connection, support or load asked, no
+    joint found) and no hex body gets a single brick, nothing is meshed with tetrahedra here - the record comes back
+    with "handed" True and the caller meshes the part on the standard solid route."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     spec = msp.read_spec(spec_raw)
-    bodies, fasteners = read_bodies(step, names, spec, solids=solids)
+    bodies, fasteners = read_bodies(step, names, spec, solids=solids, whole_size_mm=whole_size_mm)
     by = {b.name: b for b in bodies}
     rec: dict = {"units": md.UNITS, "spec": spec_raw or {}, "spec_extra": spec.extra, "bodies": {}}
     # joints from the CAD (before meshing: the holes are the CAD's)
@@ -750,20 +758,42 @@ def build(step: Path | str | None, work: Path | str, *, names: list[str] | None 
                             "centre_mm": [round(float(v), 3) for v in c.centre],
                             "fit_mm": round(c.residual, 6)} for c in circles]
     m = md.Model(title=title)
+    from meshpipeline.engines import plate_fallback as pf
+
+    # NOTE-spec21: bricks first; the tetrahedra of a model that may be handed over wait until a brick exists
+    lazy = (bool(hand_over) and not (spec.connections or spec.constraints or spec.loads) and not joints and not used
+            and all(b.treatment in ("solid", "solid_hex") for b in bodies)
+            and any(b.treatment == "solid_hex" for b in bodies))
+    later: list[Body] = []
     for b in bodies:
         if b.treatment == "leave_out":
             b.kind = "none"
+        elif lazy and b.treatment == "solid":
+            later.append(b)
         else:
             try:
-                _mesh_body(m, b, work / "bodies")
+                _mesh_body(m, b, work / "bodies", whole_tets=not lazy)
             except Exception as exc:  # noqa: BLE001 - one body never fails the model: meshed with tetrahedra
                 logger.warning("model build: %s not meshed as %s (%s)", b.name, b.treatment, exc)
-                from meshpipeline.engines import plate_fallback as pf
-
-                b.record["fallback"] = f"{b.treatment} failed ({type(exc).__name__}: {str(exc)[:200]}): tetrahedra"
-                got = pf.mesh_tets(b.solid, work / "bodies" / b.name, size_mm=b.size, order=1)
-                _add_solid(m, b, got)
+                b.record["fallback"] = (str(exc) if isinstance(exc, pf.NoBricks) else
+                                        f"{b.treatment} failed ({type(exc).__name__}: {str(exc)[:200]}): tetrahedra")
+                if lazy:
+                    later.append(b)
+                else:
+                    got = pf.mesh_tets(b.solid, work / "bodies" / b.name, size_mm=b.size, order=1)
+                    _add_solid(m, b, got)
         rec["bodies"][b.name] = b.record
+    if lazy and not any(bl.kind in ("CHEXA", "CPENTA") for bl in m.blocks):
+        rec.update(handed=True, labels={b.name: b.label for b in bodies}, seconds=round(time.time() - t0, 1))
+        return m, rec
+    for b in later:
+        why = b.record.get("fallback")
+        got = pf.mesh_tets(b.solid, work / "bodies" / b.name, size_mm=b.size, order=1)
+        _add_solid(m, b, got)
+        b.record.update(mesh="tetrahedra" if b.treatment == "solid" else
+                        "swept hexahedra with a local tetrahedra fallback", **got.record)
+        if why:
+            b.record["fallback"] = why
     lo = np.min([pp.bbox(b.solid)[0] for b in bodies], axis=0)
     hi = np.max([pp.bbox(b.solid)[1] for b in bodies], axis=0)
     centroid = (lo + hi) / 2
