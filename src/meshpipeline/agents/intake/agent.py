@@ -71,6 +71,38 @@ if TYPE_CHECKING:
     from meshpipeline.contracts.pipeline_state import PipelineState
 
 
+#: CHAT-llm13: THE LOOKUP THE CHAT MODEL CALLS ITSELF - what the delivered mesh is at a place (application/mesh_lookup:
+#: the place index the mesh machine built), for a place named in words or a follow-up; read only
+LOOK_UP_MESH_TOOL: dict = {
+    "type": "function",
+    "function": {
+        "name": "look_up_mesh",
+        "description": (
+            "Look up what the DELIVERED mesh is at a place: element sizes on and behind the faces there, each quality "
+            "measure's worst and typical value with its limit, what the plan put there, elements through the wall "
+            "and round holes, and the neighbouring faces. Measured on the mesh the last run delivered; before any run "
+            "it holds nothing. Give the place as any of: faces (ids such as Face_12, Part_3_Face_2, or a body such as "
+            "Part_3), a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin "
+            "spot, band, corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral). With "
+            "none of them it returns the thinnest walls and worst faces. Read only: it changes nothing."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "faces": {"type": "array", "items": {"type": "string"},
+                          "description": "Face or body ids, e.g. [\"Face_12\"] or [\"Part_3\"]."},
+                "point_mm": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                             "description": "A place by where it is, in mm in the delivered mesh's frame."},
+                "radius_mm": {"type": "number", "description": "How far round point_mm to look (default 2)."},
+                "kind": {"type": "string", "description": "A kind of place the plan made: hole, fillet, notch, "
+                                                          "wall, thin spot, band, corner, round, edge, area."},
+                "worst_by": {"type": "string", "description": "A quality measure: the worst faces by it."},
+                "n": {"type": "integer", "description": "How many places to return (default 3, at most 12)."},
+            },
+            "additionalProperties": False,
+        },
+    },
+}
+
 INTAKE_TOOLS: list[dict] = [
     {
         "type": "function",
@@ -576,6 +608,7 @@ INTAKE_TOOLS: list[dict] = [
             },
         },
     },
+    LOOK_UP_MESH_TOOL,
 ]
 
 
@@ -659,6 +692,18 @@ def _approved_last_time(state: Mapping[str, Any]) -> tuple[dict, bool]:
         if value not in (None, "", [], {}):
             recorded[arg] = value
     return recorded, False
+
+
+def _mark_of_turn(state: Mapping[str, Any], last_user: Mapping[str, Any]) -> dict | None:
+    """CHAT-llm13: the mark on the delivered mesh the newest message was made at (VER-mark1: a note with its mark, the
+    same words as the message), or None."""
+    words = str((last_user or {}).get("content") or "").strip()
+    if not words:
+        return None
+    for note in reversed(list(state.get("user_notes") or [])):
+        if isinstance(note, Mapping) and isinstance(note.get("mark"), Mapping)                 and str(note.get("text") or "").strip() == words:
+            return dict(note["mark"])
+    return None
 
 
 def _previous_run_block(state: Mapping[str, Any]) -> str:
@@ -1419,7 +1464,8 @@ async def node_intake(state: PipelineState) -> dict:
                            if isinstance(m, Mapping) and m.get("role") == "user"), {})
         system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or ""),
                                                     notes=state.get("user_notes"),
-                                                    picked=_last_user.get("faces")))
+                                                    picked=_last_user.get("faces"),
+                                                    mark=_mark_of_turn(state, _last_user)))
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
@@ -1508,6 +1554,9 @@ async def node_intake(state: PipelineState) -> dict:
         # a question about the run that ended is answered, never made another run
         answer_only=(not _awaiting_confirmation
                      and chat_facts.asks_about_last_run(state, _ctx.latest_user_msg)))
+    # CHAT-llm13: the delivered run the look_up_mesh tool reads (none before a run)
+    _prev_run = state.get("previous_run")
+    _exec_state.delivered_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
     _executor = IntakeToolExecutor(
         state=_exec_state, job_id=str(job_id), implemented_engines=_IMPLEMENTED_ENGINES,
         search_tool=_execute_intake_tool, trace=_trace_publisher)
