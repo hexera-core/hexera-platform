@@ -38,7 +38,8 @@ def _resolve(dotted: str) -> Callable:
     return getattr(importlib.import_module(mod), name)
 
 
-def apply(lane: str, req: Mapping | None, target: dict) -> dict[str, dict]:
+def apply(lane: str, req: Mapping | None, target: dict, *, placed: Mapping[str, str] | None = None
+          ) -> dict[str, dict]:
     """THE ONE LOOP a plan seam calls: each control the set asks for, applied on `target` by its applier for `lane`,
     or "not applied" with the registry's reason. A control the lane's own older code applies (Legacy) is left to it.
     key -> {"id", "status": "applied" | "nearest" | "not_applied", "built"}."""
@@ -49,6 +50,11 @@ def apply(lane: str, req: Mapping | None, target: dict) -> dict[str, dict]:
             continue
         if isinstance(how, MC.NotHere):
             out[key] = {"id": entry.get("id"), "status": "not_applied", "built": how.why}
+            continue
+        if entry.get("place") and placed and key in placed:
+            # AI-fea-12: asked for ONE place and already set there (`placed`: what was built, in words) - never
+            # also on the whole mesh. No "value": the report holds the rest of the mesh to our own rule's number
+            out[key] = {"id": entry.get("id"), "status": "applied", "built": str(placed[key]), "placed": True}
             continue
         try:
             status, built = _resolve(how)(target, entry.get("choice") or entry.get("value"))

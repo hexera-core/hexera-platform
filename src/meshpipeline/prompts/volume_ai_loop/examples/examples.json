@@ -1,0 +1,274 @@
+{
+ "sheets": {
+  "fea": "sheet_fea.png",
+  "cfd": "sheet_cfd.png"
+ },
+ "examples": [
+  {
+   "set": "fea",
+   "good": true,
+   "text": "3 elements through a 4 mm bending wall.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": false,
+   "text": "1 element through a 4 mm bending wall: far too stiff, stress wrong.",
+   "finder_kinds": [
+    "thin_wall"
+   ],
+   "spots": {
+    "thin_wall": 32
+   },
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": true,
+   "text": "Hole: 32 elements round (11 degrees each), the round is followed.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": false,
+   "text": "Hole: 8 elements round (45 degrees each): the stress peak is missed.",
+   "finder_kinds": [
+    "curvature",
+    "quality"
+   ],
+   "spots": {
+    "quality": 96,
+    "curvature": 96
+   },
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": true,
+   "text": "Inside corner: elements graded finer toward the corner line.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": false,
+   "text": "Inside corner meshed no finer than the flats round it.",
+   "finder_kinds": [
+    "raiser"
+   ],
+   "spots": {
+    "raiser": 4
+   },
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": true,
+   "text": "Sizes grow smoothly (1.12x per element).",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": false,
+   "text": "Abrupt 8x size jump at one element layer.",
+   "finder_kinds": [
+    "size_jump"
+   ],
+   "spots": {
+    "size_jump": 27
+   },
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": true,
+   "text": "Clean element shapes everywhere.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": false,
+   "text": "A cluster of flat slivers in one spot.",
+   "finder_kinds": [
+    "quality"
+   ],
+   "spots": {
+    "quality": 156
+   },
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": true,
+   "text": "Round (cut across it): 8 elements per quarter-turn.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "fea",
+   "good": false,
+   "text": "Round (cut across it): 2 elements per quarter-turn, the curve is cut flat.",
+   "finder_kinds": [
+    "curvature",
+    "raiser",
+    "thin_wall"
+   ],
+   "spots": {
+    "thin_wall": 18,
+    "curvature": 24,
+    "raiser": 24
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": true,
+   "text": "Wall with a graded stack of thin layers (growth 1.35).",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": false,
+   "text": "Wall with no boundary layer: core cells touch the wall.",
+   "finder_kinds": [
+    "no_layers"
+   ],
+   "spots": {
+    "no_layers": 24
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": true,
+   "text": "Layers continuous along the whole wall.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": false,
+   "text": "Layers missing over part of the wall (the middle stretch).",
+   "finder_kinds": [
+    "no_layers"
+   ],
+   "spots": {
+    "no_layers": 6
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": true,
+   "text": "A 2 mm gap with 8 cells across.",
+   "finder_kinds": [],
+   "spots": {},
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": false,
+   "text": "A 2 mm gap with 2 cells across: blocked or wrong.",
+   "finder_kinds": [
+    "gap",
+    "no_layers"
+   ],
+   "spots": {
+    "no_layers": 40,
+    "gap": 40
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": true,
+   "text": "Cell sizes grow smoothly (1.18x per cell).",
+   "finder_kinds": [
+    "no_layers"
+   ],
+   "spots": {
+    "no_layers": 9
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": false,
+   "text": "Abrupt 4x cell-size jump at one face.",
+   "finder_kinds": [
+    "no_layers",
+    "size_jump"
+   ],
+   "spots": {
+    "no_layers": 8,
+    "size_jump": 8
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": true,
+   "text": "The wall lies on the CAD (dashed red).",
+   "finder_kinds": [
+    "no_layers"
+   ],
+   "spots": {
+    "no_layers": 20
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": false,
+   "text": "Staircase wall off the CAD (dashed red) by up to a cell.",
+   "finder_kinds": [
+    "no_layers",
+    "off_cad"
+   ],
+   "spots": {
+    "no_layers": 20,
+    "off_cad": 15
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": true,
+   "text": "Sharp trailing edge kept sharp.",
+   "finder_kinds": [
+    "no_layers"
+   ],
+   "spots": {
+    "no_layers": 24
+   },
+   "finder_right": true
+  },
+  {
+   "set": "cfd",
+   "good": false,
+   "text": "Trailing edge rounded off: the wall leaves the CAD near the tip.",
+   "finder_kinds": [
+    "no_layers",
+    "off_cad"
+   ],
+   "spots": {
+    "no_layers": 24,
+    "off_cad": 3
+   },
+   "finder_right": true
+  }
+ ]
+}

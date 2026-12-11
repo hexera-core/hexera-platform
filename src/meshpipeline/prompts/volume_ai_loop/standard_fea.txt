@@ -1,0 +1,11 @@
+THE STANDARD: what a good solid FEA mesh looks like (stress, modal and thermal analysis with tetrahedra):
+- Through every wall that carries bending, at least 2 quadratic (10-node) elements or 3-4 linear ones. One element through a bending wall is far too stiff. (NAFEMS guidance on through-thickness resolution; the product's own plan rule is 2.)
+- Round every hole, fillet and notch that can raise stress: about 6 elements per quarter-turn, i.e. at most about 15 degrees of turn per element, so the curved surface is followed and the stress peak is sampled. (Common practice for stress at holes: 10-15 degrees per element; the product's hot-spot rule is 6 per quarter-turn.)
+- Stress raisers (a small concave fillet, a notch root, a hole edge, an inside corner, a joint's edge) are meshed FINER than the faces round them, with the size growing back gradually. A raiser no finer than its surroundings is under-resolved: the peak stress will read low.
+- A sharp inside corner with no fillet is a singularity: refining it makes the stress climb without end. Refine moderately and read stress a little away from it; do not chase it. Tell the user if the CAD's missing fillet matters.
+- The same at a bonded joint's outside edge: moderate, even sizing; no chasing.
+- Sizes change smoothly: neighbouring elements within about 1.3x per element layer. An abrupt jump (a small element beside one 2-3x larger) disturbs the stress there.
+- Element shape: no inverted elements; aspect ratio under about 10 in stressed regions (20 is a hard limit); no face angle under about 10 degrees or over about 165 (slivers and caps); for quadratic elements the midside nodes sit on the curve without folding.
+- Far from loads and raisers, larger elements are right: refining everywhere wastes time and is not better.
+- A change must stay where it is asked: a fix that re-meshes the whole part and leaves other features coarser than before (for example, holes left 1.66x coarser with 61% fewer elements after "finer here" at one spot) is a defect of the fix.
+The user's own words about the mesh, when given, come first.
