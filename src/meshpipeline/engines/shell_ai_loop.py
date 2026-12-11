@@ -50,6 +50,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -1268,9 +1269,13 @@ def _cite(job_id: str, entries: list[dict]) -> None:
 #: written; with this False it returns the mesh untouched and does nothing else. Turning it on needs, before any user
 #: run: the job's owner passed in (the decision cache keeps no ownerless round, so without it a second run is not a
 #: replay), the visual reviewer route's budget agreed, and a lab sweep over several part shapes.
-HOOK_ON = False
+#: AILOOP-14: still off unless the run's environment says HEXERA_SHELL_AI_LOOP=1 (a lab or dev run; the product's
+#: default stays off until the three things above are done)
+HOOK_ON = os.environ.get("HEXERA_SHELL_AI_LOOP", "0") == "1"
 #: the most the hook spends, in seconds; less when the shell run's own end (HEXERA_SHELL_RUN_END) is nearer
-HOOK_BUDGET_S = 600.0
+HOOK_BUDGET_S = float(os.environ.get("HEXERA_SHELL_AI_LOOP_S", "600") or 600.0)
+#: the most the hook spends on the model, in USD (the loop's own cost guard)
+HOOK_COST_USD = float(os.environ.get("HEXERA_SHELL_AI_LOOP_USD", "3") or 3.0)
 #: seconds kept back before the shell run's end for writing the files
 HOOK_RESERVE_S = 60.0
 RULE_HOOK = "AILOOP-8"
@@ -1311,11 +1316,18 @@ def after_mesh(mesh: ShellMesh, out: Path, requirements: dict | None, rec: dict,
             from meshpipeline.engines.gmsh.shell_region_tools import MidSurface
             cad = MidSurface(brep)
             h.update(brep.read_bytes())
+        owner = owner or os.environ.get("HEXERA_SHELL_AI_LOOP_OWNER", "")
         res = asyncio.run(run(mesh, cad, geometry=h.hexdigest()[:24], notes=notes,
-                              settings=LoopSettings(budget_s=budget), job_id=job_id, user_id=owner,
+                              settings=LoopSettings(budget_s=budget, cost_usd=HOOK_COST_USD),
+                              job_id=job_id or f"hook-{h.hexdigest()[:12]}", user_id=owner,
                               out_dir=Path(out) / "ai_loop"))
         rec["ai_loop"] = {"ran": True, "kept": res.kept, "stop": res.stop, "before": res.log.get("before_words"),
-                          "after": res.log.get("after_words"), "model": res.usage.as_dict()}
+                          "after": res.log.get("after_words"), "model": res.usage.as_dict(),
+                          "tried": res.log.get("tried"),
+                          "kept_edits": [{"area": ev.get("region"), "tool": (ev.get("tool") or {}).get("name"),
+                                          "why": str(ev.get("why") or "")[:300]}
+                                         for ev in res.log.get("events", []) if ev.get("outcome") == "kept"],
+                          "wanted_tools": [w.get("wanted") for w in res.log.get("wanted_tools", [])][:12]}
         return res.mesh
     except Exception as exc:  # noqa: BLE001 - the loop never costs the delivered shell
         logger.warning("shell AI loop: the hook did not run (%s: %s)", type(exc).__name__, str(exc)[:300])
