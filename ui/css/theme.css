@@ -1730,29 +1730,45 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-nums li{font-variant-numeric:tabular-nums}
 
 /* ------------------------------------------------------ the information tab ---- */
-/* INFO_TAB (Areen, 10 Dec): the route's screen opened by the user's words keeps its panel as a read-only tab - what we
-   found on the part - while it goes on by itself and after. Every control that is only an answer goes; folds stay. */
-.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.gc-form:not(.fea-form),.gc-banner,.gc-tip,.gc-actions,.rc-choice,
+/* INFO_TAB (Areen, 10-11 Dec): the route's screen opened by the user's words keeps its panel as a tab - what we found
+   on the part - while it goes on by itself and after. Every QUESTION goes (Proceed and its hint, the repair choice, the
+   banner, the asks); a flow part's values stay the user's to change in place; an FEA part's answers go, folds stay. */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.gc-banner,.gc-tip,.gc-actions,.rc-choice,.gc-ask,.gc-perf,.gc-guess,
   .fea-unit-row,.fea-conn,.fea-pair-type,.fea-pair-set,.fea-el-ask,.fea-gap-opt input,.fea-plan-opts input){display:none}
 .gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.fea-plan-opt,.fea-el .fea-conn-opt):not(:has(input:checked)){display:none}
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-plan:has(.fea-plan-opts)>.rc-row .rc-v{display:none}
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-gap-opt{cursor:default}
 /* the shell's legend is in the tab's Shell section: its quiet copy over the part is for a panel that has gone */
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .iv-shell-note{display:none}
-/* a flow part's facts, read off its form: the rows, then one line per opening that lights its sticker */
-.gc-info{display:none}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-info{display:flex;flex-direction:column;min-width:0}
-.gc-info-busy{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-.gc-info-list{display:flex;flex-direction:column;gap:1px;margin:2px 0 6px;padding:0;list-style:none}
-.gc-info-open{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:8px;
-  padding:5px 6px;border-left:2px solid transparent;border-radius:var(--r-sm);cursor:pointer;font-size:var(--fs-sm)}
-.gc-info-open:hover{background:var(--hover)}
-.gc-info-open.sel{border-left-color:var(--accent);background:var(--hover)}
-.gc-info-open.sel .gc-badge{background:var(--accent);color:var(--accent-ink)}
-.gc-info-open.off{opacity:.55}
-.gc-info-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-family:var(--mono)}
-.gc-info-role{color:var(--text-muted)}
-.gc-info-size{color:var(--text-faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* a flow part's form as a quiet list: no table head, no "sure" column; a value looks like text until pointed at,
+   and the line clicked (or its sticker) opens as its editor - its boxes drawn, and Remove beside it */
+.gc-open-h,.gc-x-w{display:none}
+.gc-closed-note[hidden],.gc-table tr[hidden],.gc-amend[hidden]{display:none}
+.gc-role option[value="not_an_opening"]{display:none}
+.gc-closed-note{margin:4px 0 2px;line-height:1.5;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-info:empty{display:none}
+.gc-info{display:flex;align-items:center;gap:8px;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-open-h{display:flex;margin-top:4px}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table :is(thead,.gc-conf){display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table td{padding:3px 4px;border:0}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tbody tr{cursor:pointer}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tbody tr:hover td{background:var(--hover)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num){height:28px;
+  border-color:transparent;background-color:transparent}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num):is(:hover,:focus),
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tr.sel :is(.gc-role,.gc-name,.gc-num){border-color:var(--border);
+  background-color:var(--surface-1)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tr:not(.sel) .gc-x{visibility:hidden}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-x .gc-x-i{display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-x .gc-x-w{display:inline;font-size:var(--fs-sm)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools{padding-top:4px}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools .gc-add:not(.armed){height:26px;padding:0 8px;border-color:transparent;
+  background:none;color:var(--text-muted)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools .gc-add:not(.armed):hover{border-color:var(--border);color:var(--text)}
+/* one quiet line under the tab: a change made after the screen went on is kept (or why it was not) */
+.gc-amend{color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-amend[data-state="ok"]{color:var(--ok)}
+.gc-amend[data-state="warn"]{color:var(--warn)}
 /* "Your model" under what we found, in the same column rather than floating over the part */
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-form{flex:none}
 .gc-panel>.ms-card{position:static;z-index:auto;flex:none;width:auto;max-height:none;overflow:visible;padding:14px 0 20px;

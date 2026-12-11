@@ -217,6 +217,10 @@ class ConfirmIn(BaseModel):
     #: setting, application/repair_settings) - refused with 403 otherwise. Default False: changes
     #: past the auto-accept threshold wait for the review screen.
     repair_auto_accept: bool = False
+    #: A CHANGE ON THE PICTURE AFTER IT WAS CONFIRMED (the stage's information tab, 11 Dec): the answer is replaced
+    #: where it stands - the stored copy, the patches and the declaration in place - and no chat turn is run, so an
+    #: edit never adds a message or moves the intake on. Refused like any confirm once the run has started.
+    amend: bool = False
 
     @field_validator("extents")
     @classmethod
@@ -1195,7 +1199,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
                 # intake authority withdraw it in this same transaction.
             session.input_kind = body.input_kind
             session.intake_patches = patches
-            session.messages = with_declaration(session.messages, message)
+            # an amendment re-words the declaration where it stands; a confirm puts it last, as the newest answer
+            from meshpipeline.application.geometry_confirmation import replace_declaration
+            session.messages = (replace_declaration if body.amend else with_declaration)(session.messages, message)
             await db.commit()
     except BaseException:
         # THE STORED COPY GOES BACK: the session never took the declaration (nor the unit), so a
@@ -1203,7 +1209,11 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         # the console would stop waiting for one.
         _take_back(store, key, ours=ours, earlier=earlier, session_id=str(session_id))
         raise
-    logger.info("geometry check confirmed - session_id=%s openings=%d", session_id, len(body.openings))
+    logger.info("geometry check %s - session_id=%s openings=%d", "amended" if body.amend else "confirmed",
+                session_id, len(body.openings))
+    if body.amend:
+        # A CHANGE AFTER THE CONFIRMATION moves nothing on: the intake already went on from the first one
+        return {"ok": True, "message": message, "patches": patches, "amended": True, "next": None}
     # THE INTAKE PICKS UP FROM HERE. The hold left the conversation waiting on this button; one
     # ordinary chat turn, in the user's name, lets the intake ask what is still missing. A turn
     # that fails leaves the confirmation in place; the user's next message runs it again.
