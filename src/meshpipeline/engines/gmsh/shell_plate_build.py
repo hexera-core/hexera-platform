@@ -1729,14 +1729,105 @@ def conform(res: dict, U, loops, keep) -> dict:
     return {**res, "P": PP, "cells": cells, "tags": tags, "fixed": fixed, "stats": stats, "said": said, "given": given}
 
 
+#: PLATE-9: a curved face is built only where its flat map keeps the edge lengths: the 2nd and 98th percentile of
+#: flat length over true length stay inside this band (a face that cannot unroll - a dome, a saddle - is refused)
+FLAT_STRETCH = (0.9, 1.1)
+
+
+def lay_flat(P: np.ndarray, cells: list[list[int]]) -> tuple[np.ndarray, tuple[float, float]]:
+    """PLATE-9: a curved face's own mesh (points P (n, 3), cells of local node indices) laid flat: a least-squares
+    conformal map (each quad cut both ways, two far nodes pinned), scaled so the flat edges are as long as the true
+    ones. Returns ((n, 2) flat points, (2nd, 98th percentile of flat / true edge length))."""
+    from scipy.sparse import bmat, coo_matrix
+    from scipy.sparse.linalg import lsqr
+
+    tris: list[list[int]] = []
+    for c in cells:
+        if len(c) == 3:
+            tris.append(list(c))
+        else:
+            a, b, c_, d = c
+            tris += [[a, b, c_], [a, c_, d], [a, b, d], [b, c_, d]]
+    T = np.asarray(tris, dtype=np.int64)
+    A, B, C = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+    l1 = np.linalg.norm(B - A, axis=1)
+    nrm = np.cross(B - A, C - A)
+    a2 = np.linalg.norm(nrm, axis=1)
+    ok = (l1 > 1e-12) & (a2 > 1e-12)
+    T, A, B, C, l1, nrm, a2 = T[ok], A[ok], B[ok], C[ok], l1[ok], nrm[ok], a2[ok]
+    x1 = (B - A) / l1[:, None]
+    y1 = np.cross(nrm / a2[:, None], x1)
+    xc, yc = np.einsum("ij,ij->i", C - A, x1), np.einsum("ij,ij->i", C - A, y1)
+    zero = np.zeros(len(T))
+    w = 1.0 / np.sqrt(a2)
+    Wr = np.stack([xc - l1, -xc, l1], axis=1) * w[:, None]
+    Wi = np.stack([yc, -yc, zero], axis=1) * w[:, None]
+    m, n = len(T), len(P)
+    rows = np.repeat(np.arange(m), 3)
+    Mr = coo_matrix((Wr.ravel(), (rows, T.ravel())), shape=(m, n)).tocsc()
+    Mi = coo_matrix((Wi.ravel(), (rows, T.ravel())), shape=(m, n)).tocsc()
+    p0 = int(np.argmax(np.linalg.norm(P - P.mean(axis=0), axis=1)))
+    p1 = int(np.argmax(np.linalg.norm(P - P[p0], axis=1)))
+    free = np.asarray([i for i in range(n) if i not in (p0, p1)], dtype=np.int64)
+    d = float(np.linalg.norm(P[p1] - P[p0]))
+    up = np.zeros(n)
+    up[p1] = d
+    rhs = -np.concatenate([Mr @ up, Mi @ up])
+    sol = lsqr(bmat([[Mr[:, free], -Mi[:, free]], [Mi[:, free], Mr[:, free]]]).tocsr(), rhs,
+               atol=1e-12, btol=1e-12, iter_lim=20000)[0]
+    U = np.zeros((n, 2))
+    U[free, 0], U[free, 1] = sol[:len(free)], sol[len(free):]
+    U[p1] = (d, 0.0)
+    E = np.asarray(sorted({(min(a, b), max(a, b)) for c in cells for a, b in zip(c, list(c[1:]) + [c[0]], strict=True)}))
+    l3 = np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1)
+    l2 = np.linalg.norm(U[E[:, 0]] - U[E[:, 1]], axis=1)
+    U *= float((l3 * l2).sum() / max(float((l2 * l2).sum()), 1e-30))
+    r = np.linalg.norm(U[E[:, 0]] - U[E[:, 1]], axis=1) / np.maximum(l3, 1e-12)
+    return U, (float(np.percentile(r, 2)), float(np.percentile(r, 98)))
+
+
+def lift(P2: np.ndarray, uv: np.ndarray, cells: list[list[int]], P3: np.ndarray) -> np.ndarray:
+    """PLATE-9: each flat point's place on the face: in the first mesh's cell it lies in (each quad cut in two), by
+    its weights there; a point outside every cell (on a rim laid again) takes the nearest cell's edge."""
+    from scipy.spatial import cKDTree
+
+    tris: list[list[int]] = []
+    for c in cells:
+        tris.append(list(c[:3]))
+        if len(c) == 4:
+            tris.append([c[0], c[2], c[3]])
+    T = np.asarray(tris, dtype=np.int64)
+    A, B, C = uv[T[:, 0]], uv[T[:, 1]], uv[T[:, 2]]
+    P2 = np.asarray(P2, dtype=float).reshape(-1, 2)
+    if not len(P2):
+        return np.zeros((0, 3))
+    near = cKDTree((A + B + C) / 3.0).query(P2, k=min(16, len(T)))[1].reshape(len(P2), -1)
+    a = A[near]
+    v0, v1, v2 = B[near] - a, C[near] - a, P2[:, None, :] - a
+    den = v0[..., 0] * v1[..., 1] - v0[..., 1] * v1[..., 0]
+    den = np.where(np.abs(den) < 1e-30, 1e-30, den)
+    w1 = (v2[..., 0] * v1[..., 1] - v2[..., 1] * v1[..., 0]) / den
+    w2 = (v0[..., 0] * v2[..., 1] - v0[..., 1] * v2[..., 0]) / den
+    w0 = 1.0 - w1 - w2
+    pick = np.argmax(np.minimum(np.minimum(w0, w1), w2), axis=1)
+    i = np.arange(len(P2))
+    Wt = np.clip(np.stack([w0[i, pick], w1[i, pick], w2[i, pick]], axis=1), 0.0, None)
+    Wt /= Wt.sum(axis=1, keepdims=True)
+    return (Wt[:, :, None] * P3[T[near[i, pick]]]).sum(axis=1)
+
+
 def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *, low_mm: float | None = None,
-              wished=(), judge_triangles: bool = True, judge_size: bool = True):
+              wished=(), judge_triangles: bool = True, judge_size: bool = True, need_hole: bool = True,
+              flat_only: bool = True):
     """One FLAT face (its elements `reg` of the mesh X / conn; ee: edge -> elements) built again in sections.
     Returns the why it keeps its cells (a string), or {"new_pts": (n, 3) rows for nodes numbered len(X), len(X)+1,
     ..., "quads", "trias" (node indices, the face's own way round), "stats", "holes", "shared_loops",
     "triangles_before"}. judge_triangles=False: a plate with more triangles than the first mesh is returned too
     (whoever asked judges it). judge_size=False: so is a plate whose ONLY fault is the share of its edges off the
-    size asked (cells graded out from a shared edge with its own spacing); "off_size_pct" says how many."""
+    size asked (cells graded out from a shared edge with its own spacing); "off_size_pct" says how many.
+    PLATE-9: need_hole=False builds a face with no hole too; flat_only=False builds a gently curved face - laid flat
+    (lay_flat), built, its new nodes lifted back onto the first mesh (lift; "curved" True: whoever asked puts them
+    on the CAD) - and refuses one that does not lie flat without stretching or folding."""
     from meshpipeline.engines.gmsh import shell_region_tools as RT
     if len(reg) > PLATE_MAX:
         return f"{len(reg)} cells, over the {PLATE_MAX} this step takes"
@@ -1748,9 +1839,20 @@ def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *,
     e1, e2, nrm = vt[0], vt[1], vt[2]
     h = float(np.median([np.linalg.norm(X[conn[e][i]] - X[conn[e][i - 1]]) for e in reg for i in range(len(conn[e]))]))
     off = float(np.abs((Pk - c) @ nrm).max())
-    if off > FLAT_CELLS * h:
+    curved = off > FLAT_CELLS * h
+    cells_loc = [[loc[v] for v in conn[e]] for e in reg]
+    if curved and flat_only:
         return f"not flat ({off:.2f} mm off its plane)"
-    uv = np.stack([(Pk - c) @ e1, (Pk - c) @ e2], axis=1)
+    if curved:
+        try:
+            uv, stretch = lay_flat(Pk, cells_loc)
+        except Exception as exc:  # noqa: BLE001 - said: the face keeps its cells
+            return f"it could not be laid flat ({type(exc).__name__})"
+        if not np.isfinite(uv).all() or stretch[0] < FLAT_STRETCH[0] or stretch[1] > FLAT_STRETCH[1]:
+            return (f"it is curved two ways: laid flat its edges would be {100 * stretch[0]:.0f}-{100 * stretch[1]:.0f} % "
+                    "of their true length")
+    else:
+        uv = np.stack([(Pk - c) @ e1, (Pk - c) @ e2], axis=1)
 
     def area2(ids):
         V = uv[ids]
@@ -1759,9 +1861,13 @@ def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *,
     if sum(area2([loc[v] for v in conn[e]]) for e in reg) < 0:         # (counter-clockwise in the plane = the face's own way)
         e2 = -e2
         uv[:, 1] *= -1
+    if curved and any(area2(cl) <= 0 for cl in cells_loc):
+        return "it folds over itself when laid flat"
     loops = RT._loops(conn, frozenset(reg))
     loops.sort(key=lambda lp: -abs(area2([loc[v] for v in lp])))
-    if len(loops) < 2:
+    if not loops:
+        return "no edge found round it"
+    if len(loops) < 2 and need_hole:
         return "no hole found in it"
     for lp in loops[1:]:
         c_h = X[lp].mean(axis=0)
@@ -1787,7 +1893,7 @@ def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *,
             gid[int(pid)] = int(v)
     if len(set(gid.values())) != len(gid) or any(i not in res.get("given", {}) for i in shared):
         return "a shared edge node could not be kept"
-    P3 = c + res["P"][:, :1] * e1 + res["P"][:, 1:2] * e2
+    P3 = lift(res["P"], uv, cells_loc, Pk) if curved else c + res["P"][:, :1] * e1 + res["P"][:, 1:2] * e2
     fresh = [v for v in sorted({int(v) for cl in res["cells"] for v in cl}) if v not in gid]
     for j, v in enumerate(fresh):
         gid[v] = len(X) + j
@@ -1797,7 +1903,7 @@ def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *,
             "stats": st, "holes": sum(1 for i in range(1, len(loops)) if i not in shared),
             "shared_loops": len(shared), "triangles_before": tri_old,
             "off_size_pct": off if size_only else 0.0, "h": h,
-            "cells_before": len(reg)}
+            "cells_before": len(reg), "curved": bool(curved)}
 
 
 def build_faces(xyz, Q, T, face_of, *, log=None, low_mm: float | None = None, skip=None, wished=()):

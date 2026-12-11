@@ -229,11 +229,16 @@ def test_rebuild_face_is_a_tool_the_ai_loop_can_call():
     menu = L.RegionToolBox().menu
     assert L.panel_tool("rebuild_face", menu["rebuild_face"]) and menu["rebuild_face"]["use_when"]
     assert "run" not in menu["rebuild_face"]
-    # a face that is not flat is refused, with the reason, and nothing changes
-    bent = ShellMesh(xyz=np.column_stack([X[:, 0], X[:, 1], 0.02 * (X[:, 0] - 60.0) ** 2]), quads=Q, trias=T,
+    # PLATE-9: a face bent one way (it unrolls flat) is built too, and so is the face an area lies on, no hole named
+    bent = ShellMesh(xyz=np.column_stack([X[:, 0], X[:, 1], 0.004 * (X[:, 0] - 60.0) ** 2]), quads=Q, trias=T,
                      wall=np.ones(n), mid=list(mesh.mid), part=list(mesh.part))
-    no = RT.apply_tool(bent, _TwoFaces(), "rebuild_face", {"hole": [rim]})
-    assert not no.ok and "not flat" in no.note and no.mesh is bent
+    yes = RT.apply_tool(bent, _TwoFaces(), "rebuild_face", {"hole": [rim]})
+    assert yes.ok and "curved face built in sections" in yes.note, yes.note
+    z_new = np.asarray(yes.mesh.xyz)
+    assert float(np.abs(z_new[:, 2] - 0.004 * (z_new[:, 0] - 60.0) ** 2).max()) < 0.5       # on the bent face
+    by_area = RT.apply_tool(mesh, _TwoFaces(), "rebuild_face", {"region": [0, 1, 2]})
+    assert by_area.ok and "built in sections" in by_area.note, by_area.note
+    assert not RT.apply_tool(mesh, _TwoFaces(), "rebuild_face", {}).ok
 
 
 def test_build_faces_leaves_a_curved_face_and_says_why():
@@ -243,3 +248,61 @@ def test_build_faces_leaves_a_curved_face_and_says_why():
     X2, Q2, T2, F2, info = SPB.build_faces(X, Q, T, F)
     assert not info["built"] and info["kept"] and "not flat" in info["kept"][0]["why"]
     assert np.array_equal(Q2, Q) and np.array_equal(X2, X)
+
+
+def _bend(n_a: int = 14, n_l: int = 10, R: float = 20.0, L: float = 30.0):
+    """A quarter of a tube (radius R, length L) as a grid of quads: a face that unrolls flat."""
+    th = np.linspace(0.0, np.pi / 2, n_a + 1)
+    zs = np.linspace(0.0, L, n_l + 1)
+    X = np.array([[R * np.cos(a), R * np.sin(a), z] for z in zs for a in th])
+    conn = [[j * (n_a + 1) + i, j * (n_a + 1) + i + 1, (j + 1) * (n_a + 1) + i + 1, (j + 1) * (n_a + 1) + i]
+            for j in range(n_l) for i in range(n_a)]
+    return X, conn
+
+
+def _edges(conn):
+    ee: dict = {}
+    for e, c in enumerate(conn):
+        for a, b in zip(c, c[1:] + c[:1], strict=True):
+            ee.setdefault((min(a, b), max(a, b)), []).append(e)
+    return ee
+
+
+def test_a_bend_lays_flat_without_stretching():
+    X, conn = _bend()
+    uv, stretch = SPB.lay_flat(X, conn)
+    assert 0.98 < stretch[0] <= stretch[1] < 1.02
+    side = np.linalg.norm(uv[14] - uv[0])                  # the quarter arc, laid straight
+    assert abs(side - 20.0 * np.pi / 2) < 0.4
+
+
+def test_a_dome_is_refused_as_curved_two_ways():
+    n = 12
+    X = np.array([[20 * np.sin(p) * np.cos(t), 20 * np.sin(p) * np.sin(t), 20 * np.cos(p)]
+                  for p in np.linspace(0.15, 1.45, n + 1) for t in np.linspace(0.0, 2.6, n + 1)])
+    conn = [[j * (n + 1) + i, j * (n + 1) + i + 1, (j + 1) * (n + 1) + i + 1, (j + 1) * (n + 1) + i]
+            for j in range(n) for i in range(n)]
+    got = SPB.build_one(X, conn, list(range(len(conn))), _edges(conn), need_hole=False, flat_only=False)
+    assert isinstance(got, str) and "curved two ways" in got
+
+
+def test_a_curved_face_with_no_hole_is_built_as_rows_on_the_face():
+    X, conn = _bend()
+    reg = list(range(len(conn)))
+    assert SPB.build_one(X, conn, reg, _edges(conn)) .startswith("not flat")          # the first-mesh step: as before
+    got = SPB.build_one(X, conn, reg, _edges(conn), need_hole=False, flat_only=False, judge_triangles=False)
+    assert not isinstance(got, str), got
+    assert got["curved"] and not got["trias"] and abs(len(got["quads"]) - len(conn)) <= 0.25 * len(conn)
+    r = np.hypot(got["new_pts"][:, 0], got["new_pts"][:, 1])
+    assert len(r) and float(np.abs(r - 20.0).max()) < 0.06  # on the first mesh's cells: within their chord sag
+    assert got["new_pts"][:, 2].min() > -1e-6 and got["new_pts"][:, 2].max() < 30.0 + 1e-6
+
+
+def test_a_flat_face_with_no_hole_is_built_only_when_asked():
+    xs = np.arange(9) * 2.0
+    X = np.array([[x, y, 0.0] for y in xs for x in xs])
+    conn = [[j * 9 + i, j * 9 + i + 1, (j + 1) * 9 + i + 1, (j + 1) * 9 + i] for j in range(8) for i in range(8)]
+    reg = list(range(len(conn)))
+    assert SPB.build_one(X, conn, reg, _edges(conn)) == "no hole found in it"
+    got = SPB.build_one(X, conn, reg, _edges(conn), need_hole=False)
+    assert not isinstance(got, str) and len(got["quads"]) == 64 and not got["trias"] and not got["curved"]
