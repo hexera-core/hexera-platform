@@ -975,6 +975,10 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
                 # SURF-5: the sizing wall sized the mesh; it is no thickness, and none is written
                 mesh.wall = np.zeros(mesh.n_elements, dtype=float)
                 mesh.node_wall, mesh.varies = None, None
+            # AILOOP-15: the AI fix loop on the finished shell (as engines/shell_run; off unless switched on), on the
+            # surface as meshed (out/midsurface.brep); a mid-surface run (engines/midmesh_run) moves the mesh after it
+            from meshpipeline.engines import shell_ai_loop as AIL
+            mesh = AIL.after_mesh(mesh, out, requirements, rec)
             # SHWRITE-1: each sheet named as a shell run names its parts (Part_k where the staging named none)
             shell_run.name_parts(mesh, ws)
             PROG.step("writing")

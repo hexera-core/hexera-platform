@@ -219,6 +219,18 @@ def test_the_hook_is_off_by_default_and_never_costs_the_mesh(tmp_path, monkeypat
     assert L.after_mesh(BAD, tmp_path, None, rec) is BAD and rec["ai_loop"]["ran"] is False
 
 
+def test_every_shell_route_passes_the_hook():
+    """A solid file's shell (shell_run) and a surface file's or a mid-surface's (surface_run) both hand the finished
+    mesh to the hook before its parts are named and its files written."""
+    import inspect
+
+    from meshpipeline.engines import shell_run, surface_run
+    for mod in (shell_run, surface_run):
+        src = inspect.getsource(mod)
+        assert src.count("AIL.after_mesh(mesh, out, requirements, rec)") == 1, mod.__name__
+        assert src.index("AIL.after_mesh(") < src.rindex("name_parts(mesh, ws)"), mod.__name__
+
+
 def test_the_hook_budget_keeps_time_for_writing(monkeypatch):
     monkeypatch.setenv("HEXERA_SHELL_RUN_END", "1000")
     assert L.hook_budget_s(now=900.0) == 40.0
