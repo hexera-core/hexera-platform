@@ -288,6 +288,18 @@ def _shell_numbers(facts: Any, stage_plan: dict | None) -> dict[str, Any]:
     return {}
 
 
+RULE_WHOLE_ASK = "NOTE-spec27"
+
+
+def _whole_ask_mm(part_matches: dict | None) -> float | None:
+    """NOTE-spec27: the element size the user's notes set for the whole mesh, as the checklist's reading holds it
+    (application/part_matches.reader_asks: the "global" ask, applied as a setting), in mm; None with none. Pure."""
+    for a in (part_matches or {}).get("asks") or () if isinstance(part_matches, dict) else ():
+        if isinstance(a, dict) and a.get("field") == "global" and a.get("how") == "set" and _mm(a.get("mm")):
+            return _mm(a.get("mm"))
+    return None
+
+
 def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict | None = None, *,
                  triangles: bool = False, costing: bool = False) -> dict | None:
     """NOTE-xx: THE PLAN CARD'S MESH ROWS before Proceed - {"elements" (plain words), "base_size_mm", "base_size_why"
@@ -369,11 +381,18 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         held = brief.get("model_sizes")
         mine = sorted(v for v in (_mm(s) for s in (held.values() if isinstance(held, dict) else ())) if v)
         typed = isinstance(facts, dict) and "sizes" in set(facts.get("from_you") or ())
+        # NOTE-spec27 (dev, 11 Dec: "hex mesh, 2 mm" showed "Base size 2 mm: from you" on 3 parts of 7): the size
+        # typed for the whole mesh is read from the notes' own reading (the checklist's asks), which is there as soon
+        # as the words are read - the costing that carried it lands later, or not at all on a brick part
+        asked = _whole_ask_mm(part_matches)
         if mine:
             out["base_size_mm"] = mine[-1]
             out["base_size_why"] = "from you"
             if mine[0] < mine[-1]:
                 out["finest_size_mm"] = mine[0]
+        elif asked:
+            out["base_size_mm"] = asked
+            out["base_size_why"] = "from you"
         elif not typed:
             out.pop("base_size_mm", None)
             out.pop("base_size_why", None)

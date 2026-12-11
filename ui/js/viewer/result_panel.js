@@ -83,6 +83,9 @@ const three = (v) => {
  *  "shell elements", an FEA mesh's "elements", a flow mesh's "cells". */
 export function countNoun(surf = {}) {
   const fea = surf && surf.fea;
+  // NOTE-spec28: the server's own word for this mesh's count when it sends one (a brick mesh: "bricks")
+  const own = fea && typeof fea.noun === "string" ? fea.noun.trim() : "";
+  if (/^[a-z][a-z ]{2,30}$/.test(own)) return own;
   return !fea ? "cells" : fea.shell ? "shell elements" : "elements";
 }
 

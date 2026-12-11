@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from meshpipeline.engines import model_route as MRT
+
+ROOT = Path(__file__).resolve().parents[3]
 
 REC = {"made": True, "model_route": True, "elements": 60900, "nodes": 70000,
        "counts": {"CHEXA": 60452, "CPENTA": 448},
@@ -129,3 +132,71 @@ def test_a_models_shell_named_copies_are_not_offered_and_its_plan_has_no_plate_d
     assert not [k for k in keys if k.startswith("export_shell")]
     (ws / "shell_run.json").write_text(json.dumps({"made": True}))               # a shell run: offered as before
     assert "export_shell_nastran" in [p.logical_key for p in fea_export_plan(uuid.uuid4(), ws)]
+
+
+def test_a_brick_mesh_is_counted_in_bricks_on_the_review_and_the_viewer(tmp_path):
+    """NOTE-spec28 (dev, 11 Dec, jobs 992b5b19 / 5b31b186): "Passed - 69,504 shell elements" in the review panel and
+    "69,504 shell elements" under the viewer, on a mesh of bricks."""
+    from meshpipeline.contracts.narration import count_noun, quality_facts
+    from meshpipeline.engines import shell_delivery as SD
+
+    bricks = {**REC, "counts": {"CHEXA": 7775}, "elements": 7775}
+    assert MRT.made_of(bricks)["count_noun"] == "bricks" and MRT.made_of(REC)["count_noun"] == "elements"
+    q = {**SD.quality_of(bricks), "cells": 7775}
+    count = next(r for r in quality_facts(q) if r["label"] == "Count")
+    assert count["why"] == "7,775 bricks"
+    assert count_noun(q) == "elements"                            # the run box's word is unchanged
+    mixed = {**SD.quality_of({**REC, "counts": {"CHEXA": 1406, "CTETRA": 2131, "CPYRAM": 120}}), "cells": 3657}
+    assert next(r for r in quality_facts(mixed) if r["label"] == "Count")["why"] == "3,657 elements"
+    plates = {"cells": 685, "fea": {"plan": True, "shell": True}}
+    assert next(r for r in quality_facts(plates) if r["label"] == "Count")["why"] == "685 shell elements"
+    # the viewer's line reads the block's noun (ui/js/viewer/result_panel.countNoun)
+    (tmp_path / "shell_run.json").write_text(json.dumps(bricks))
+    block = SD.results(tmp_path, q, {})
+    assert block["noun"] == "bricks"
+    for js in ("ui/js/viewer/result_panel.js", "apps/console/public/static/js/viewer/result_panel.js"):
+        src = (ROOT / js).read_text()
+        assert "fea.noun" in src and "return own;" in src
+
+
+def test_the_engine_step_names_the_brick_engine_on_a_hex_ask():
+    """NOTE-spec28: every brick run said "Choosing the engine: Tetrahedral or shell mesh - Why: it meshes any solid or
+    thin-walled part", and the result "Engine: Swept hex mesh (bricks)"."""
+    from meshpipeline.application import model_spec as SPEC_APP
+
+    line = SPEC_APP.run_engine_line(SPEC)
+    assert line == ("Mesh engine: Hex mesh (bricks where the part sweeps) - you asked for bricks; a part that cannot "
+                    "be bricks is meshed with tetrahedra")
+    assert "etrahedral or shell" not in line
+    both = {"bodies": {"Part_1": {"treatment": "solid_hex"}, "Part_2": {"treatment": "shell"}}}
+    assert SPEC_APP.run_engine_line(both).startswith("Mesh engine: Shell and hex mesh - each part is meshed")
+    # the engine's own line stands when every part is tetrahedra, or every part a shell, or nothing is set
+    for same in ({"bodies": {"Part_1": {"treatment": "solid"}}}, {"bodies": {"Part_1": {"treatment": "shell"}}}, {}, None):
+        assert SPEC_APP.run_engine_line(same) == ""
+
+
+def test_the_reviewer_is_told_a_brick_model_is_a_solid_mesh_of_bricks(tmp_path):
+    """NOTE-spec29 (dev, 11 Dec, job 5b31b186): the reviewer was told "This is a SHELL mesh the user asked for: plate
+    elements on the part's mid-surface" about 7,775 bricks, and its notes - shown to the user - said the delivery was
+    "shell mid-surfaces rather than the requested solid mesh" and named "Model_Part_1_solid" and "Face_k groups"."""
+    from meshpipeline.engines import fea_review
+    from meshpipeline.engines import shell_delivery as SD
+
+    bricks = {**REC, "counts": {"CHEXA": 7775}, "elements": 7775, "nodes": 9408}
+    q = {**SD.quality_of(bricks), "cells": 7775, "nodes": 9408, "solid_quality": {
+        "elements": 7775, "invalid": 0, "past_any": 0, "figures": {
+            "scaled_jacobian_brick": {"worst": 0.8364, "limit": 0.5, "op": ">=", "past": 0},
+            "max_angle_quad": {"worst": 123.24, "limit": 135.0, "op": "<=", "past": 0}}}}
+    (tmp_path / "quality.json").write_text(json.dumps(q))
+    (tmp_path / "shell_run.json").write_text(json.dumps(bricks))
+    facts = fea_review.facts_text(tmp_path)
+    assert "SOLID mesh" in facts and "7,775 bricks" in facts and "NOT a shell" in facts
+    assert "mid-surface, each carrying" not in facts and "SHELL mesh the user asked for" not in facts
+    assert "ONE GROUP PER PART" in facts and "first-order" in facts
+    assert "worst scaled Jacobian of a brick 0.836 (limit >= 0.5, 0 past it)" in facts
+    assert "largest corner angle of a face, degrees 123 (limit <= 135.0, 0 past it)" in facts
+    assert "quads" not in facts and "CQUAD4" not in facts
+    # a shell the user asked for is told as before
+    (tmp_path / "quality.json").write_text(json.dumps({"cells": 50, "nodes": 60, "fea": {"plan": True, "shell": True},
+                                                       "shell_quality": {"quads": 50, "trias": 0}}))
+    assert "SHELL mesh the user asked for" in fea_review.facts_text(tmp_path)

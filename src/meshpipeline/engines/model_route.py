@@ -583,8 +583,11 @@ def made_of(rec: Mapping | None) -> dict:
         kind, noun, engine = "shell", "shell elements", "Shell mesh"
     else:
         kind, noun, engine = "mixed", "elements", "Shell and solid mesh"
-    return {"kind": kind, "engine": engine, "noun": noun, "words": ", ".join(named), "rule": RULE_WORDS,
-            "bricks": hexa, "wedges": penta, "tetrahedra": tets, "pyramids": pyr, "plates": plates}
+    # NOTE-spec28: the count in the mesh's own word where it has one - a mesh of bricks only is "7,775 bricks" (dev,
+    # 11 Dec: "Passed - 69,504 shell elements" under a brick mesh). `noun` stays the run box's generic word
+    count_noun = "bricks" if hexa and hexa == plates + solid else noun
+    return {"kind": kind, "engine": engine, "noun": noun, "count_noun": count_noun, "words": ", ".join(named),
+            "rule": RULE_WORDS, "bricks": hexa, "wedges": penta, "tetrahedra": tets, "pyramids": pyr, "plates": plates}
 
 
 #: NOTE-spec18: a hex ask in the notes' own words (the last resort: the model's own record of what it applied first)

@@ -432,8 +432,16 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
             bc = np.array([[x, y, z] for x in (bb[0], bb[3]) for y in (bb[1], bb[4]) for z in (bb[2], bb[5])])
             zl, zh = float(((bc - origin) @ d).min()), float(((bc - origin) @ d).max())
             caps_ = [f for f in fs if kinds[f] == "cap"]
-            low = [f for f in caps_ if abs(_cap_level(gmsh, f, origin, d) - zl) < tol]
-            high = [f for f in caps_ if abs(_cap_level(gmsh, f, origin, d) - zh) < tol]
+            # PLAN-hex10: the piece's two levels are its caps' own (the body's level each stands at), never its box's.
+            # A box is padded by the shape's tolerance - 1e-4 mm on a part the pipeline staged in metres and scaled
+            # back - and a cap copied onto the cap above by a shift 2e-4 mm too long is refused by the mesher ("No
+            # corresponding point ... for periodic connection"): on dev every part of this mesh went to tetrahedra
+            # (job 19ec1c38, 11 Dec) while the lab, which never staged in metres, made its bricks.
+            at = {f: _level_of(_cap_level(gmsh, f, origin, d), pr.levels, tol) for f in caps_}
+            if at:
+                zl, zh = min(at.values()), max(at.values())
+            low = [f for f in caps_ if abs(at[f] - zl) < tol]
+            high = [f for f in caps_ if abs(at[f] - zh) < tol]
             ok = (all(kinds[f] in ("cap", "side") for f in fs) and len(low) == 1 and len(high) == 1
                   and all(len(_vertical_curves(gmsh, f, d, tol)) == 2 for f in fs if kinds[f] == "side")
                   and len(caps_) == 2 and abs(occ.getMass(2, low[0]) - occ.getMass(2, high[0]))
@@ -572,8 +580,19 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
 
 
 def _cap_level(gmsh, f: int, origin, d) -> float:
-    b = np.array(gmsh.model.getBoundingBox(2, f))
-    return float((np.array([(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2]) - origin) @ d)
+    """The level a cap (a flat face square to the axis) stands at: its centre of area lies on its plane, whichever
+    way the axis points and however the face's box is padded (PLAN-hex10)."""
+    return float((np.asarray(gmsh.model.occ.getCenterOfMass(2, f), float) - origin) @ d)
+
+
+RULE_LEVELS = "PLAN-hex10"
+
+
+def _level_of(z: float, levels, tol: float) -> float:
+    """PLAN-hex10: the body's own level nearest `z` when one is within `tol` (pieces cut at the same level then hold
+    the very same number), else `z`."""
+    near = min((float(v) for v in levels), key=lambda v: abs(v - z), default=z)
+    return near if abs(near - z) < tol else float(z)
 
 
 def _vertical(gmsh, c: int, d: np.ndarray, tol: float) -> bool:

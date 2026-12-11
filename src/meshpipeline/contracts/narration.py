@@ -527,7 +527,9 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
 
     if _num(q.get("min_sicn")) is not None or fea:
         if cells:
-            row("Count", f"{cells:,} {'shell ' if fea.get('shell') else ''}elements")
+            # NOTE-spec28: in the mesh's own word - an analysis model of bricks is not "shell elements"
+            model = fea["model"] if isinstance(fea.get("model"), dict) else {}
+            row("Count", f"{cells:,} {str(model.get('count_noun') or '') or count_noun(q)}")
         worst = _num(q.get("fea_min_scaled_jacobian"))
         worst = worst if worst is not None else _num(q.get("min_sicn"))
         if worst is not None:

@@ -1050,6 +1050,13 @@ async def _run_async(req: JobRequest) -> dict:
             if initial_state["fea_mesh_as"] in ("shell", "mixed"):
                 _spec = _SPEC.for_shell_run(_spec, await asyncio.to_thread(_SPEC.body_ids, str(session_id or "")))
             initial_state["model_spec"] = _spec
+            # NOTE-spec28: the engine row names what this model is built of (a hex ask: bricks), in place of the
+            # engine's own line said before the model was read
+            _model_engine = _SPEC.run_engine_line(_spec)
+            if _model_engine:
+                from meshpipeline.application.execution_fence import execution_ownership as _own_e
+                with _own_e(ownership, session_factory=AsyncSessionLocal):
+                    await execution_publisher(job_id, "engine_select").anote(_model_engine, op_id="pinned:model")
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
             from meshpipeline.engines import flow_left_out as _FL

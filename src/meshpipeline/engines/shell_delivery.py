@@ -769,6 +769,10 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     if float(rec.get("size_mm") or 0) > 0:
         extra["typical_size_mm"] = float(rec["size_mm"])
     return {**extra,
+            # NOTE-spec28: what the count counts, for the viewer's line (an analysis model's own word: "bricks",
+            # "elements"; a shell that kept parts solid: "elements") - absent, the viewer says "shell elements"
+            **({"noun": str(model.get("count_noun") or model["noun"])} if model.get("noun") else
+               {"noun": "elements"} if apart and int(apart.get("solid") or 0) > 0 else {}),
             "title": title,
             "shell": {"walls_mm": walls, "quads": q_n, "trias": t_n,
                       **({"elements": dict(elements)} if elements else {}),
