@@ -403,10 +403,19 @@ def _read_into(sid: str, record: Mapping, words: list[dict], facts: Mapping, key
     edits = MS.edits_overtaken(record.get("edits") or [], record.get("read"), got)
     asked = list(record.get("asked") or [])
     question = str(got.get("question") or "")
-    ask = question if question and question not in asked else ""
+    # NOTE-47: ONE QUESTION PER PLACE NOT FOUND, ASKED ONCE. The model words its question afresh on every reading, so
+    # "Which body should remain solid?" came back as "Which body should be solid? Please click it." on the next,
+    # unrelated message ("roughly how many elements is that now?") - the same place asked about turn after turn
+    about = sorted({" ".join(str(r.get("quote") or "").lower().split()) for r in got.get("brief") or []
+                    if isinstance(r, Mapping) and (r.get("about") or {}).get("kind") in ("part", "feature", "face")
+                    and not (r.get("about") or {}).get("ids") and r.get("quote")})
+    asked_about = list(record.get("asked_about") or [])
+    ask = question if question and question not in asked and not (about and set(about) <= set(asked_about)) else ""
     if ask:
         asked.append(ask)
-    out = {"key": key, "read": got, "edits": edits, "asked": asked[-20:], "at": time.time(), "route": route}
+        asked_about.extend(q for q in about if q not in asked_about)
+    out = {"key": key, "read": got, "edits": edits, "asked": asked[-20:], "at": time.time(), "route": route,
+           **({"asked_about": asked_about[-40:]} if asked_about else {})}
     save(sid, out)
     return out, ask
 

@@ -230,7 +230,12 @@ ACTIONS: dict[str, dict[str, Any]] = {
     "global_size_mm": {"field": "options.global_size_mm", "target": "model",
                        "hint": r"\b(?:mesh|element)\s+size\b[^.;\d]{0,40}?(\d+(?:\.\d+)?)\s*mm\b|(\d+(?:\.\d+)?)\s*mm\b"
                                r"[^.;\d]{0,24}\b(?:elsewhere|everywhere|overall|globally)\b|\b(?:elsewhere|everywhere|"
-                               r"overall|globally)\b[^.;\d]{0,24}?(\d+(?:\.\d+)?)\s*mm\b",
+                               r"overall|globally)\b[^.;\d]{0,24}?(\d+(?:\.\d+)?)\s*mm\b"
+                               # NOTE-46: "5 mm on the whole part", "the entire model at 3 mm" (never "this whole part":
+                               # with a pick, that is the picked body's size - NOTE-43)
+                               r"|(\d+(?:\.\d+)?)\s*mm\b[^.;\d]{0,24}\b(?:the|all of the)\s+(?:whole|entire)\s+"
+                               r"(?:part|model|mesh|assembly|thing)\b|\b(?:the|all of the)\s+(?:whole|entire)\s+"
+                               r"(?:part|model|mesh|assembly|thing)\b[^.;\d]{0,24}?(\d+(?:\.\d+)?)\s*mm\b",
                        "check": lambda v: _num(v), "hook": "engines/mesh_requirements.with_spec -> sizes.global_mm",
                        "row": lambda v: f"Elements about {v:g} mm", "deck": lambda v: f"mesh: elements about {v:g} mm",
                        "said": lambda v: f"elements about {v:g} mm"},
