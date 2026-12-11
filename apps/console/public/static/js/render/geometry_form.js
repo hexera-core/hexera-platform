@@ -658,6 +658,57 @@ export function editsLine(served, body, p) {
   return "Changed on the picture: " + listed.join("; ") + (more ? `; and ${more} more` : "") + ".";
 }
 
+/* THE INFORMATION TAB (Areen, 10 Dec): once the user's words opened the route's screen it asks nothing, but what the
+   check found on the part still shows beside it - read off the form as it stands (the model's names, a change said in
+   the chat), with no control in it and no question. `busy` is one short line while the check is still at work. */
+export function flowInfoHtml(root, p, busy) {
+  const el = (s) => root.querySelector(s);
+  const picked = (s) => { const o = el(s) && el(s).selectedOptions && el(s).selectedOptions[0]; return o ? o.textContent : ""; };
+  const row = (k, v) => (v ? `<div class="rc-row"><div class="rc-k">${k}</div><div class="rc-v">${v}</div></div>` : "");
+  const unit = (el(".gc-unit") || {}).value || "";
+  const external = (el(".gc-flow") || {}).value === "external";
+  let html = busy ? `<div class="fea-line fea-muted gc-info-busy"><span class="gc-spin" aria-hidden="true"></span> ${esc(busy)}</div>` : "";
+  html += row("Flow", esc(picked(".gc-flow"))) + row("File", esc(picked(".gc-kind"))) + row("Unit", esc(UNIT_WORDS[unit] || ""));
+  const ar = p && p.air_region;
+  if (ar && ar.line) html += `<div class="fea-line fea-muted">${esc(ar.line)}</div>`;
+  if (external) {
+    const axis = (el(".gc-axis") || {}).value || "unknown", ref = num((el(".gc-ref") || {}).value, 0);
+    const far = [...root.querySelectorAll(".gc-extents input[data-k]")]
+      .map((i) => `${esc(fmt3(num(i.value, 5)))} ${esc(SHORT_EXTENT[i.dataset.k] || "")}`).join(" · ");
+    const g = el(".gc-ground");
+    html += row("Flow along", esc(axis === "unknown" ? "not known yet" : axis))
+      + row("Ref. length", ref > 0 ? `${esc(fmt3(ref))} ${sym(p)}` : "")
+      + row("Far field", far ? `${far} <span class="gc-u">part lengths</span>` : "")
+      + row("On the ground", g ? (g.checked ? "yes" : "no") : "");
+  } else {
+    const items = [...root.querySelectorAll(".gc-table tbody tr")].map((tr) => {
+      const id = Number(tr.dataset.id), role = tr.querySelector(".gc-role");
+      const name = ((tr.querySelector(".gc-name") || {}).value || "").trim() || `opening ${id}`;
+      const dim = tr.querySelector(".gc-dim"), dia = dim && dim.querySelector(".gc-dia");
+      const size = dia ? (num(dia.value, 0) > 0 ? `${fmt3(num(dia.value, 0))} ${unitOf(p)} across` : "size not given")
+        : (dim ? dim.textContent.trim() : "");
+      const r = role ? role.value : "", roleWords = role && role.selectedOptions[0] ? role.selectedOptions[0].textContent : "";
+      return `<li class="gc-info-open${r === "not_an_opening" ? " off" : ""}" data-id="${id}" title="Show it on the part">
+          <span class="gc-badge">${id}</span><span class="gc-info-name">${esc(name)}</span>
+          <span class="gc-info-role">${esc(roleWords)}</span>
+          <span class="gc-info-size">${esc(size)}</span></li>`;
+    });
+    html += items.length
+      ? `<div class="fea-sub-h gc-info-h">Openings <span class="fea-spot-n">${items.length}</span></div><ul class="gc-info-list" aria-label="Openings">${items.join("")}</ul>`
+      : `<div class="fea-line fea-muted">No openings found.</div>`;
+    if (p && p.openings_reason) html += `<div class="fea-line fea-muted">${esc(sentence(p.openings_reason))}</div>`;
+    if (p && p.fitting_note) html += `<div class="fea-line fea-muted">${esc(p.fitting_note)}</div>`;
+    const lk = p && p.leaks, on = el(".gc-leak-on"), upTo = num((el(".gc-leak-size") || {}).value, 0);
+    if (lk && Number(lk.found) && on) {
+      const n = Number(lk.found);
+      html += row("Leaks", esc(`${n} found, ` + (on.checked && upTo > 0 ? `closed up to ${fmt3(upTo)} ${unitOf(p)} for the mesh` : "left open")));
+    }
+  }
+  const notes = ((p && p.notes) || []).filter((n) => !String(n).startsWith(DIRECTION_NOTE_LEAD));
+  html += notes.map((n) => `<div class="fea-line fea-muted">${esc(n)}</div>`).join("");
+  return html;
+}
+
 /** Lock a form after it was accepted, and say so where the action was. */
 export function markConfirmed(root) {
   root.querySelectorAll("input,select").forEach((el) => { el.disabled = true; });

@@ -127,10 +127,15 @@ def test_the_route_screen_asks_nothing_it_goes_on_with_repair_and_mesh_and_the_c
       return {{held: C.holdState().held, input: document.getElementById('chat-input').disabled,
                hint: document.getElementById('chat-input').placeholder,
                repairShown: seen(root.querySelector('.rc-choice')), proceedShown: seen(root.querySelector('.gc-proceed')),
+               tabShown: seen(root.querySelector('.fea-panel')), tab: (root.querySelector('.fea-panel') || {{}}).innerText || '',
                goal: window.__confirmed.repair_goal || '', chat: document.getElementById('cc').innerText}};
     }})()""")
     assert out["held"] is False and out["input"] is False and out["hint"] != "Finish on the panel →", out
     assert out["repairShown"] is False and out["proceedShown"] is False, out
+    # INFO_TAB (Areen, 10 Dec): what was found on the part still shows beside it, as information - no question in it
+    assert out["tabShown"] is True and "Clean" in out["tab"], out
+    for q in ("What should we do with your CAD?", "Proceed", "Right part, right unit?"):
+        assert q not in out["tab"], (q, out["tab"])
     assert out["goal"] in ("", "meshing"), out             # repair + mesh, the default, never asked
     assert "Here is the plan." in out["chat"], out
     live.evaluate("window.__stubConfirm = false")

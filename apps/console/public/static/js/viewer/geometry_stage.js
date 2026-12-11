@@ -21,8 +21,8 @@
  */
 import { getGeometrySkin, getShellSurface } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, followSuggestion, followUnit, formHtml,
-  markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
+import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, flowInfoHtml, followSuggestion, followUnit,
+  formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
@@ -206,11 +206,13 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   let served = servedProposal(null, p);
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage" + (d.go ? " auto-go" : ""); box.id = id;
+  // opened by the user's words: the panel is the information tab (what we found, no questions) - see INFO_TAB
+  const box = document.createElement("div"); box.className = "viewer gc-stage" + (d.go ? " auto-go info-tab" : ""); box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel">
       <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
       <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
       <div class="gc-lead">${leadHtml(p)}</div>
+      <div class="gc-info" aria-label="What we found on your part"></div>
       <div class="gc-form">${formHtml(p)}</div>
     </div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
@@ -265,7 +267,21 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     const [text, cls] = stateBanner();
     showBanner(text, cls);
     form.classList.toggle("gc-naming", naming);
+    drawInfo();
   }
+  /* INFO_TAB: the information tab says what the form holds now, read-only - drawn again whenever the form is (a
+     later reading, the model's names, a perforated plate's answer) and whenever a value in it moves (the chat) */
+  const info = panel.querySelector(".gc-info");
+  function drawInfo() {
+    if (!info || !box.classList.contains("info-tab")) return;
+    const html = flowInfoHtml(form, p, naming ? "Naming the openings…" : "");
+    if (info.innerHTML !== html) info.innerHTML = html;
+  }
+  if (box.classList.contains("info-tab")) {
+    new MutationObserver(drawInfo).observe(form, { childList: true });
+    form.addEventListener("change", drawInfo); form.addEventListener("input", drawInfo);
+  }
+  drawInfo();
   // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while
   // the banner says so and stops waiting. The model's names still fill any row the user has
   // not touched when they do arrive.
@@ -470,6 +486,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
           + (d2.retry && opts.retry ? ", or try the naming again." : "."), "warn", d2.retry);
       }
     }
+    drawInfo();
     scene.refresh();
   }
 
@@ -676,8 +693,18 @@ function initScene(sessionId, box, surf, p) {
     marks.select(sel == null ? null : "o:" + sel);
     rows().forEach((tr) => { const on = Number(tr.dataset.id) === sel; tr.classList.toggle("sel", on);
       if (on) { tr.scrollIntoView({ block: "nearest" }); const inp = tr.querySelector(".gc-name"); if (inp && !inp.disabled) inp.focus({ preventScroll: true }); } });
+    // the information tab's line for it lights too
+    panel.querySelectorAll(".gc-info-open").forEach((li) => {
+      const on = Number(li.dataset.id) === sel; li.classList.toggle("sel", on);
+      if (on && li.offsetParent) li.scrollIntoView({ block: "nearest" });
+    });
     rw.render();
   }
+  // a line of the information tab clicked: its sticker on the part is chosen
+  panel.addEventListener("click", (e) => {
+    const li = e.target && e.target.closest ? e.target.closest(".gc-info-open") : null;
+    if (li && panel.contains(li)) select(Number(li.dataset.id));
+  });
   /* AN FEA PART'S MARKS (the server's fea.measure, FEA build step 3, with the assembly's joins and the
      shell's regions in the same shape): a mark on every hole, fillet, notch and sharp inside corner
      the mesh will be refined at, every place two parts meet, every region not in the shell. Shown
@@ -1306,11 +1333,14 @@ export async function openPartView(sessionId, d, opts) {
   };
 }
 
-/* RENDER FIRST (Areen, 10 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING. Opened by the user's words (`d.go`), its panel
-   stays out of sight and its defaults go on by themselves the moment Proceed would take them - repair + mesh, the
-   measured unit, the proposed openings - and the chat changes any of them ("mesh as uploaded", "repair only"). The
-   panel shows only when Proceed stops on what only the user can answer (a doubtful unit, an opening with no size) or
-   the confirm fails; it waits while the chat asks the one thing it needs (`dataset.wait`). */
+/* RENDER FIRST (Areen, 10 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING. Opened by the user's words (`d.go`), its
+   questions stay out of sight and its defaults go on by themselves the moment Proceed would take them - repair + mesh,
+   the measured unit, the proposed openings - and the chat changes any of them ("mesh as uploaded", "repair only"). The
+   full panel shows only when Proceed stops on what only the user can answer (a doubtful unit, an opening with no size)
+   or the confirm fails; it waits while the chat asks the one thing it needs (`dataset.wait`).
+   INFO_TAB (Areen, 10 Dec: "shouldn't it still sort of show this once it knows the simulation you're doing"): the
+   panel itself stays, as an information tab - what we found on the part (thinnest wall, hot spots, joins; a flow
+   part's openings, far field and the check's notes), with every answer control hidden (workbench.css, theme.css). */
 function goOnByItself(box) {
   const after = (btn) => {
     if (!box.isConnected || box.classList.contains("iv-plain")) return;
@@ -1338,14 +1368,19 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   const p = { ...(d.proposal || {}), openings: [], hot_spots: marks() };
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage" + (d.go ? " auto-go" : "");
+  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage" + (d.go ? " auto-go info-tab" : "");
   box.id = id;
-  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}</div>
+  /* INFO_TAB: opened by the user's words, the panel is the one right-hand column - what we found on the part (short:
+     its facts, the hot spots and joins folded by type) first, then "Your model" (what you told us, what we propose),
+     which grows with every message - so the card no longer floats over the part beside a second box, and a long
+     reading never pushes the part's facts out of sight */
+  const card = `<aside class="ms-card" aria-label="Your model" hidden></aside>`;
+  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}${d.go ? card : ""}</div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
       <div class="iv-shell-note" role="status" hidden></div>
-      <aside class="ms-card" aria-label="Your model" hidden></aside>
+      ${d.go ? "" : card}
     </div>`;
   let scene = null, closed = false;
   // THE INTAKE'S ONE VIEWER: answered, the panel goes and the part stays until the run starts
