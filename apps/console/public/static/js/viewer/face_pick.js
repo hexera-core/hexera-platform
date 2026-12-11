@@ -30,6 +30,10 @@ const views = new Set();                         // {ren, rw, skin}: where the p
 const lit = new Map();                           // chip key -> {id, box, hl: {pts, tris}, actors: Map(view -> [actor])}
 const kept = new Map();                          // face id -> the same, for a face already sent: drawn quiet
 let asking = false, unwatch = null;
+let delivered = null;                            // {pick(hit), live()}: the delivered mesh's own pick (viewer/changes.js)
+
+/** CHAT-llm13: the result screen's face pick (viewer/changes.js): pickAt on that screen picks there, the chip the same. */
+export function bindDelivered(pick, live) { delivered = { pick, live }; }
 
 /** A press and its release are one click (not a turn of the model). */
 export function isClick(down, up) {
@@ -135,6 +139,7 @@ function chipOf(id) {
 /** A click at `hit` (the point on the drawn part, metres): the face there is picked, or dropped when it already was.
  *  Resolves to {picked: id} | {dropped: id} | {full: true} | null (no face there, or not ready). */
 export async function pickAt(hit) {
+  if (!ready() && delivered && delivered.live()) return delivered.pick(hit);
   if (!ready() || !hit || asking) return null;
   asking = true;
   let f = null;
