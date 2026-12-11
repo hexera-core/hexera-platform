@@ -98,10 +98,12 @@ def test_a_one_part_model_is_never_called_part_1_nor_told_of_parts_it_does_not_h
     words = " ".join(P.user_words(_plan(user_sizes=finer)))
     assert "You asked for finer elements on your part: its own size is halved" in words
     assert "Part_1" not in words and "meets another" not in words
-    # an assembly keeps both: each part by its own name (or id among the others) and the blend where parts meet
+    # an assembly keeps both: each part by its own name (unnamed, "part 2" as the Parts list numbers it - never the
+    # id, NOTE-52) and the blend where parts meet
     two = {"Part_1": {"min_m": 0.002, "max_m": 0.002, "name": "bracket"}, "Part_2": {"min_m": 0.004, "max_m": 0.004}}
     words = " ".join(P.user_words({**_plan(), "user_sizes": two}))
-    assert "on bracket" in words and "Part_2" in words and "meets another" in words
+    assert "on bracket" in words and "on part 2" in words and "meets another" in words
+    assert "Part_2" not in words
 
 
 def test_the_review_never_says_the_brief_passes_over_missed_asks():

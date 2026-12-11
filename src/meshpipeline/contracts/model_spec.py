@@ -571,6 +571,37 @@ def _same(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 
+#: NOTE-56: a whole-mesh size said AFTER a body's size replaces it - latest said is applied
+RULE_LATEST_SIZE = "NOTE-56"
+_ELSE_WORDS = re.compile(r"\b(?:else|elsewhere|rest|others?|remaining|everything\s+but)\b", re.I)
+LATER_WHOLE_WHY = "replaced by the size you gave the whole mesh later ({mm} mm)"
+
+
+def latest_whole_size(rows: list[dict]) -> list[dict]:
+    """NOTE-56: THE LATER SENTENCE WINS. A body's size from one sentence ("3 mm on the bracket") and a whole-mesh
+    size from a LATER one ("use 2 mm on the whole part") were both kept, and the body's stood on both routes (the run
+    holds a body's own size before the whole mesh's): the user's later words did nothing on that body. A row that sets
+    the whole mesh's size (options.global_size_mm, words not "everything else") takes the body sizes of the rows before
+    it off them; a row left with no setting says why ("noted", replaced). A body size said after the whole size, or
+    words for "the rest", stand. Rows in the order the user said them; in place, returns them."""
+    for j, later in enumerate(rows):
+        whole = next((s.get("value") for s in later.get("set") or [] if isinstance(s, Mapping)
+                      and s.get("path") == "options.global_size_mm" and _num(s.get("value")) is not None), None)
+        if whole is None or _ELSE_WORDS.search(str(later.get("quote") or "")):
+            continue
+        for r in rows[:j]:
+            sets = [s for s in r.get("set") or [] if isinstance(s, Mapping)]
+            kept = [s for s in sets if not (_path(str(s.get("path") or ""))[:1] == ["bodies"]
+                                            and _path(str(s.get("path") or ""))[2:] == ["size_mm"])]
+            if len(kept) == len(sets):
+                continue
+            r["set"] = kept
+            if not kept:
+                r["status"], r["why"] = "noted", LATER_WHOLE_WHY.format(mm=f"{float(whole):g}")
+                r["rule"] = RULE_LATEST_SIZE
+    return rows
+
+
 def fold(rows: Iterable[Mapping], *, bodies: Iterable[str] | None = None) -> dict:
     """NOTE-spec6: the typed fields the brief's settings make - lists joined (an analysis, a load, a connection, a
     constraint each once), a single field set by the row that weighs most (stressed over stated over passing; the later
@@ -784,8 +815,11 @@ def body_line(bid: str, b: Mapping) -> str:
 
 
 def name_of(bid: str, spec: Mapping, names: Mapping[str, str] | None = None) -> str:
+    """A body by its spec name, else its file name, else "part k" as the Parts list says it (NOTE-52)."""
+    from meshpipeline.contracts import body_names as BN
     b = (spec.get("bodies") or {}).get(bid) or {}
-    return str(b.get("name") or (names or {}).get(bid) or bid)
+    own = str(b.get("name") or "")
+    return own if own and not BN.is_id_said(own) else BN.said(bid, names)
 
 
 def _where(at: Any, spec: Mapping, names: Mapping[str, str] | None) -> str:

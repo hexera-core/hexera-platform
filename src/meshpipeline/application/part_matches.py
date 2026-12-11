@@ -795,18 +795,12 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
     return out
 
 
-_JUNK_NAME = re.compile(r"^(?:p|pt|part|body|solid|shape|component|comp|feature|brep|item|mesh|object|obj|unnamed|"
-                        r"default|copy|instance|occurrence|occ)?[\s_\-.#:]*\d*(?:\s*[(\[<]\d+[)\]>])?$", re.I)
-
-
 def readable(name: str) -> str:
     """A CAD part name shown to the user only when it reads as a name ("Bolt M8", "Rail"); "p5 (3)", "Body1",
-    "Solid_12" and the like say nothing and are left out."""
-    n = " ".join(str(name or "").split())
-    letters = re.sub(r"[^A-Za-z]", "", n)
-    if len(letters) < 3 or _JUNK_NAME.match(n) or re.fullmatch(r"[A-Za-z]{0,2}[\d\W_]+", n):
-        return ""
-    return n[:40]
+    "Solid_12" and the like say nothing and are left out. The one rule every body name follows (contracts/body_names,
+    NOTE-52)."""
+    from meshpipeline.contracts.body_names import readable as _readable
+    return _readable(name)
 
 
 def card_picture(session_id: str, name: str) -> bytes | None:

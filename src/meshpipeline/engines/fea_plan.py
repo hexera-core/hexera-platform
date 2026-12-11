@@ -1454,10 +1454,13 @@ def _one_part(plan: Mapping) -> bool:
     return len(parts) <= 1
 
 
-def _part_said(v: Mapping, pid: str, one: bool) -> str:
+def _part_said(v: Mapping, pid: str, one: bool, names: Mapping[str, str] | None = None) -> str:
     """A part as the user knows it: its own name from the file, else "your part" on a one-part model - never the
-    internal "Part_1" (owner, 10 Dec) - else its id among the others."""
-    return str(v.get("name") or "") or ("your part" if one else str(pid))
+    internal "Part_1" (owner, 10 Dec) - else "part k" among the others, as the Parts list names it (NOTE-52; `names`:
+    the plan's own part names, part_sizes)."""
+    from meshpipeline.contracts import body_names as BN
+    own = BN.readable(v.get("name")) or BN.readable((names or {}).get(pid))
+    return BN.said(pid, {pid: own}, one=one)
 
 
 def user_words(plan: Mapping) -> list[str]:
@@ -1473,6 +1476,9 @@ def user_words(plan: Mapping) -> list[str]:
     if not sizes:
         return out
     zs = list(plan.get("zones") or [])
+    # NOTE-52: the parts' own names, as the plan measured them (its part sizes)
+    names = {str(p["id"]): str(p.get("name") or "") for p in (plan.get("part_sizes") or {}).get("parts") or []
+             if isinstance(p, Mapping) and p.get("id")}
     by: dict[tuple[float, float], list[str]] = {}
     for pid, v in sizes.items():
         if v.get("faces") and "target_m" in v:
@@ -1484,7 +1490,7 @@ def user_words(plan: Mapping) -> list[str]:
                           if z.get("user") == pid and z.get("kind") in ("part", "area")),
                          0.5 * (float(v["min_m"]) + float(v["max_m"])))
             finer = float(v["scale"]) < 1.0
-            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {_part_said(v, pid, one)}: its own "
+            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {_part_said(v, pid, one, names)}: its own "
                        f"size is {'halved' if finer else 'doubled'}, from {float(v.get('rule_m') or 0) * 1e3:.3g} mm to "
                        f"{got_m * 1e3:.3g} mm; " + ("what was already finer there keeps its size." if finer else
                                                    "walls, rounds and hot spots keep the sizes their accuracy needs."))
@@ -1503,7 +1509,7 @@ def user_words(plan: Mapping) -> list[str]:
         finer_area = next((str(areas[str(z["user"])].get("name") or z["user"]) for z in
                            sorted(inside, key=lambda z: float(z["size_m"])) if built < finest * (1 - 1e-6)), "")
         rng = f"{lo * 1e3:.3g} mm" if abs(hi - lo) < 1e-12 else f"{lo * 1e3:.3g}-{hi * 1e3:.3g} mm"
-        said = [_part_said(sizes[i], i, one) for i in ids[:8]]
+        said = [_part_said(sizes[i], i, one, names) for i in ids[:8]]
         asked = ""
         # FEAREQ-new3: a size the parts reader read is said in the user's own words, never as the range held round it
         # ("You asked for 1-3 mm elements" for "2 mm elements")

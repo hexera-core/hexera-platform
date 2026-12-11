@@ -658,6 +658,7 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
         logger.info("brief reader: %d row(s) dropped - their words are not in what the user gave",
                     counts["dropped_unquoted"])
     rows = placed(rows)
+    rows = MS.latest_whole_size(rows)        # NOTE-56: a whole size said later replaces a body's said before
     bodies = sorted(_ids_of(facts)[0])
     spec = MS.fold(rows, bodies=bodies)
     texts = [str(w.get("text") or "") for w in items]

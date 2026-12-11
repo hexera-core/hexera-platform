@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from meshpipeline.contracts import body_names as BN
 from meshpipeline.contracts import model_spec as MS
 
 logger = logging.getLogger(__name__)
@@ -270,9 +271,36 @@ def _ids(facts: Mapping | None) -> list[str]:
 
 
 def spec_of(record: Mapping, facts: Mapping | None = None) -> dict:
-    """The reading with the user's edits on top (NOTE-spec3), checked."""
-    return MS.with_edits(record.get("read") or MS.empty(), record.get("edits") or [],
+    """The reading with the user's edits on top (NOTE-spec3), checked; its bodies named as the Parts list names them
+    (NOTE-52, with_body_names)."""
+    spec = MS.with_edits(record.get("read") or MS.empty(), record.get("edits") or [],
                          bodies=_ids(facts) if facts else None)
+    return with_body_names(spec, facts) if facts else spec
+
+
+def file_names(facts: Mapping | None) -> dict[str, str]:
+    """Each body's own name from the file, where it reads as one (contracts/body_names.readable)."""
+    return {k: n for k, v in BN.of_rows((facts or {}).get("bodies")).items() if (n := BN.readable(v))}
+
+
+def with_body_names(spec: Mapping, facts: Mapping | None) -> dict:
+    """NOTE-52: the spec's bodies and its card rows about parts carry the name the Parts list shows - the file's own
+    name - where they carried none or only an id ("Part_6"), so every line written from the spec (the treatment rows,
+    the joins, the chat's turn) names a body as the Parts list does. A name the reading or the user gave stays. Pure."""
+    names = file_names(facts)
+    out = copy.deepcopy(dict(spec))
+    if not names:
+        return out
+    for bid, b in (out.get("bodies") or {}).items():
+        if isinstance(b, dict) and str(bid) in names and BN.is_id_said(b.get("name")):
+            b["name"] = names[str(bid)]
+    known = {**names, **BN.of_spec(out)}
+    for r in out.get("brief") or []:
+        about = r.get("about") if isinstance(r, dict) else None
+        if (isinstance(about, dict) and about.get("kind") == "part" and about.get("ids")
+                and BN.is_id_said(about.get("name"))):
+            about["name"] = BN.listed([str(i) for i in about["ids"]], known)
+    return out
 
 
 def centres_of(facts: Mapping | None) -> dict[str, list[float]]:
@@ -573,10 +601,10 @@ _MIX_WORDS = {"shell": "shell", "solid": "solid", "solid_hex": "solid (hex)", "l
 
 
 def _named(ids: Sequence[str], names: Mapping[str, str]) -> str:
-    """One or two parts by name, more by their count."""
+    """One or two parts by name (NOTE-52: as the Parts list names them), more by their count."""
     if len(ids) > 2:
         return f"{len(ids)} parts"
-    return " and ".join(names.get(i) or f"part {i}" for i in ids)
+    return BN.listed(ids, names)
 
 
 def mix_words(spec: Mapping | None, facts: Mapping | None) -> str:
