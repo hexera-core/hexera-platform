@@ -44,13 +44,20 @@ CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "60
 #: smaller mesh saves: live on 1 Dec, nist_ctc_05's 20 features took 6 min of checking against 42 s saved meshing,
 #: while SK08's took 18 s and made the whole run 31% faster. A feature not reached in time is not verified and stays
 #: in the part, so the clock bounds what the check costs and never what it accepts.
-CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "120"))
+#: 300 s since 11 Dec: the 55 bench parts the 120 s clock stopped or nearly stopped, run with 600 s, kept features on
+#: 20 against 6, every one judged exactly as before. The clock decides how many are judged, never how strictly. By
+#: when each finished: 4 by 120 s, 8 by 180, 10 by 240, 13 by 300, 20 by 600. The large ones come by 300: nist_ctc_05
+#: keeps 14 features at 201 s against 4, its CFD refinement 9 levels down to 7 and the check's mesh 37% smaller;
+#: abc_00016879_000 (28% smaller) at 273 s. Past 300 s the parts kept save little, and the 35 refused at 600 s waited
+#: a median 279 s for no answer. A refusal now costs up to 300 s; against a 350M-cell CFD run that is small.
+CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "300"))
 
 #: ...and when the customer marked where the part is held and loaded. A small loaded face concentrates the energy
 #: where two meshes of the part differ most, so the whole-part bound often reads as noise and every feature is solved
 #: on its own, then the package in clusters: live on the heat sink (6 Dec) that took 104-118 s on every run against
-#: 120, and once ran out - nothing removed - where the standard load takes 27-37 s. Inside CAD_SIMPLIFY_TIMEOUT_S.
-CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARKED_S", "240"))
+#: 120, and once ran out - nothing removed - where the standard load takes 27-37 s. Inside CAD_SIMPLIFY_TIMEOUT_S, and
+#: kept above CAD_SIMPLIFY_CHECK_S (360 s since that became 300).
+CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARKED_S", "360"))
 
 #: Seconds the FEATURE REMOVAL may start new kernel calls for, before the check. One call removes every feature on
 #: most parts; when it fails, each feature is removed alone, a kernel call on the whole part each - nist_ftc_07 spent

@@ -4548,3 +4548,30 @@ where they spent 8-118 s; the check's seconds over all 114: median +0.0, mean +5
 removed 2 holes, the check 27 s, simplify 32.1 s, as the bench kept them. It told the customer "the stiffness changes by
 0.041%" under "a standard test load", which for an assembly is the solid that changed most under its own; the sentence
 now says each solid was checked under its own load and the figure is the most-changed one's, against the limit for each.
+
+## 2026-12-11 - how long the check needs: the clock to 300 s
+
+**The run.** Every part of the A/B above whose check the 120 s clock stopped, or that finished within 20 s of it (55),
+was run again with this branch and a 600 s check clock (1200 s attempt), eight at once on the bench as in the A/B.
+
+**What more time keeps.** 20 of the 55 keep features at 600 s, against 6 at 120 s. The clock decides how many features
+are judged, never how strictly: each is judged as before, and one not reached stays in the part. By the check's
+seconds when each finished: 4 by 120, 8 by 180, 10 by 240, 13 by 300, 16 by 400, 20 by 600. The large gains come by 300 s:
+nist_ctc_05 keeps 14 features at 201 s where it kept 4, its CFD refinement 9 levels down to 7 (smallest feature 0.65 mm
+to 2.62 mm) and the check's mesh 37% smaller; abc_00016879_000, 28% smaller, at 273 s; cs_00001969, 7 levels to 6, at
+227 s. Of those past 300 s, nist_stc_06 (18% smaller) and abc_00015606_000 (19%) gain on the FEA mesh and little for CFD,
+and the rest save under 10% either way.
+
+**What it costs.** 35 of the 55 still refuse at 600 s, 32 of them having measured and accepted nothing, and they waited a
+median 279 s (mean 336 s) to say so. A refusal costs up to the clock.
+
+**Decided (the owner leaves the clock to judgement, weighing a meaningful simplification against the wait).**
+`CAD_SIMPLIFY_CHECK_S` 120 -> 300 s, and `CAD_SIMPLIFY_CHECK_MARKED_S` 240 -> 360 s so the customer's own load keeps the
+longer clock. The attempt's 600 s holds both: the removal's 60 + 15 s, the trims' 60 s and a 300 s check fit inside its
+505 s before the staging reserve. Against a 350M-cell CFD run, a few minutes of checking is small; a refusal now costs up
+to five.
+
+**Two findings for later.** The CFD estimate got worse on two kept parts: abc_00011120_055's smallest feature went from
+0.76 mm to 0.22 mm (refinement 5 to 7 levels) and abc_00010308_000 went from 5 to 6 levels. A removal can leave a
+smaller feature than it took away, and nothing yet refuses one that does. And most of the long refusals end with nothing
+accepted: a check that could tell early that no feature will pass would give the time back.
