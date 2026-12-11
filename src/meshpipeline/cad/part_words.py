@@ -25,7 +25,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -447,10 +447,34 @@ def _check(arguments: str, table: list[dict], notes: str,
                  "confidence": round(float(conf), 2),
                  **({"min_mm": _g(lo_mm), "max_mm": _g(hi_mm), "unit": unit, "asked": [lo, hi]} if ask == "size" else {})}
         ids, whole = _by_geometry(ids, rows)
+        every = [str(k) for k, r in rows.items() if not r.get("feature")]
+        if (not rest and len(every) > 1 and ids and set(ids) != set(every) and all(p in every for p in ids)
+                and _says_whole_model(quote, rows)):
+            # NOTE-48: "use 5 mm on the whole part" / "everywhere" / "overall" names the whole model, a pick on or not:
+            # the reading tied it to the picked body (Block, dev 11 Dec) while the card set the whole model - one reading
+            ids, whole, why = every, True, (f"{why} - " if why else "") + "the whole model, as the words say"
+            entry["why"] = why
         if any(not rows[p].get("feature") for p in ids) and not (whole or _names_whole(e, quote)):
             # the words mean a piece of a part no row is, or the reader could not say: the whole part is the nearest
             # there is (told so)
             entry["piece"] = True
+        place = (_place_not_found(quote, ids, rows) if entry.get("piece") and ask != "name" and not rest
+                 and not why.startswith("picked by you") else "")
+        if place:
+            # NOTE-48: A SIZE ASKED AT A PLACE NOT FOUND IS NEVER THE WHOLE MESH'S. "put 1 mm elements on the threads" on
+            # a part with no threads found was tied to the part as "the nearest there is", and the run, the cost and the
+            # chat took 1 mm for the whole part while the card set nothing (dev, 11 Dec): nothing is set, and the words
+            # wait for a click, as for a kind of place the part does not have (NOTE-23)
+            found = found_words(rows)
+            if unsure is not None:
+                one = _singular(place)                     # the reply says it plural (plan_talk.plural)
+                unsure.append({"phrase": i, "quote": quote, "ask": ask, "none_of": one, "noun": one,
+                               "found": found, "why": f"no {place} were found on the model by that name",
+                               "rule": RULE_PLACE_NOT_WHOLE,
+                               **({"min_mm": _g(lo_mm), "max_mm": _g(hi_mm)} if ask == "size" else {})})
+            dropped.append(f"{tag}: no {place} were found on the model, so nothing was applied until you click the "
+                           "faces you mean")
+            continue
         if ask != "size":
             entry["parts"] = ids
             if entry["parts"] or rest:
@@ -539,6 +563,66 @@ _KIND_WORDS = (
 #: what was found, as the reply names it: (area kinds, noun)
 _FOUND = ((("hole", "hole group"), "hole"), (("bore",), "bore"), (("notch",), "notch"), (("fillets",), "fillet"),
           (("bosses",), "boss"))
+
+
+#: NOTE-48: a size asked at a place the model's own rows do not have is never the whole mesh's
+RULE_PLACE_NOT_WHOLE = "NOTE-48"
+#: words that put an ask at a place ("on the threads", "around the weld"), and the words that are the whole, never a place
+_PLACE_AT = re.compile(r"\b(?:on|at|around|near|along|across|in|over|to)\s+(?:the\s+|all\s+(?:the\s+)?|each\s+|every\s+|"
+                       r"its\s+|both\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2})", re.I)
+_WHOLE_WORDS = re.compile(r"\b(?:whole|entire|overall|everywhere|global(?:ly)?|all\s+over|everything)\b", re.I)
+_NOT_A_PLACE = {"part", "parts", "model", "mesh", "assembly", "thing", "things", "everything", "whole", "entire", "body",
+                "bodies", "solid", "component", "geometry", "it", "all", "everywhere", "overall", "least", "most",
+                "general", "total", "this", "that", "these", "those", "me", "you", "us", "elements", "element", "size",
+                "mm", "default", "place", "places", "spot", "here", "there", "average", "order", "about", "around"}
+_PLACE_STOP = {"of", "and", "with", "for", "please", "pls", "too", "only", "then", "so", "but", "if"}
+
+
+#: NOTE-48: words that name the whole model ("the whole part", "everywhere", "overall") - never "this whole part" (the
+#: body picked) and never "everything else" (the rest, read as everything_else)
+_THIS_WHOLE = re.compile(r"\bth(?:is|at|ese|ose)\s+(?:whole|entire)\b", re.I)
+_REST_WORDS = re.compile(r"\b(?:else|rest|other|others|remaining)\b", re.I)
+
+
+def _says_whole_model(quote: str, rows: Mapping[str, Mapping]) -> bool:
+    """NOTE-48: whether the words size the whole model, not a body: a whole word, no part's own name, not "this whole
+    part", not the rest."""
+    q = str(quote or "")
+    if not _WHOLE_WORDS.search(q) or _THIS_WHOLE.search(q) or _REST_WORDS.search(q):
+        return False
+    plain = " " + " ".join(re.sub(r"[^a-z0-9]+", " ", q.lower()).split()) + " "
+    for r in rows.values():
+        n = " ".join(re.sub(r"[^a-z0-9]+", " ", str(r.get("name") or "").lower().replace("_", " ")).split())
+        if not r.get("feature") and len(n) >= 3 and f" {n} " in plain:
+            return False
+    return True
+
+
+def _singular(noun: str) -> str:
+    """"threads" -> "thread", "notches" -> "notch", "boss" -> "boss"."""
+    if re.search(r"(?:ch|sh|ss|x)es$", noun):
+        return noun[:-2]
+    return noun[:-1] if noun.endswith("s") and not noun.endswith("ss") else noun
+
+
+def _place_not_found(quote: str, ids: Sequence[str], rows: Mapping[str, Mapping]) -> str:
+    """NOTE-48: the place the words put an ask at ("threads" in "1 mm elements on the threads") when the reading could
+    only tie them to every part of the model as a whole - "" when the words say the whole, name a part, or the tie
+    leaves some part of the model out (a piece of one body of several stands as that body, told)."""
+    parts = {str(k) for k, r in rows.items() if not r.get("feature")}
+    if not ids or set(map(str, ids)) != parts or _WHOLE_WORDS.search(str(quote or "")):
+        return ""
+    names = {" ".join(re.sub(r"[^a-z0-9]+", " ", str(r.get("name") or "").lower()).split())
+             for k, r in rows.items() if not r.get("feature")} - {""}
+    for m in _PLACE_AT.finditer(str(quote or "")):
+        w: list[str] = []
+        for t in m.group(1).lower().split():
+            if t in _PLACE_STOP:
+                break
+            w.append(t)
+        if w and w[0] not in _NOT_A_PLACE and w[-1] not in _NOT_A_PLACE and " ".join(w) not in names:
+            return " ".join(w)
+    return ""
 
 
 def _absent_kind(quote: str, rows: Mapping[str, Mapping]) -> str:
