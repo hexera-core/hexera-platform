@@ -3276,6 +3276,9 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
                 f"about {_g(float(built))} mm" if isinstance(built, (int, float)) else "")
     if r.get("applied") is False:
         return "not_applied", "Not applied", ""
+    if r.get("differently"):
+        # NOTE-33 / NOTE-40: the next best, made and said how (a part kept solid with no plate in it, ...)
+        return "differently", "Met differently", ""
     return "setting", "Applied (a setting)", ""
 
 

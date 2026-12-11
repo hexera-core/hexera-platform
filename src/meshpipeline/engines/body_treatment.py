@@ -41,6 +41,9 @@ LEFT_OUT_WORDS = "{names} left out of the mesh, as asked."
 NOT_TIED_WORDS = ("{names} not tied to the shells, as {they} bolted or in contact. Those joins are not in the solver "
                   "file yet, so the file does not join {them}: add them before you solve.")
 TIED_WORDS = "{names} tied to the shells where they meet ({ties:,} ties)."
+#: NOTE-39: a body kept solid that meets no shell it can be tied to is said - never a floating body delivered unsaid
+NOT_JOINED_WORDS = ("{names} {does} not meet a shell edge or sit on a shell's face, so {it} {is_} in the model but "
+                    "not tied to the shells: tie {obj} to {its} neighbours in your solver.")
 SOLID_FAILED = ("{names} could not be meshed as a solid ({why}); {it} is meshed as a shell with the rest instead.")
 
 
@@ -286,6 +289,7 @@ def _joined(shell, solid, p: dict, spec, solids: list, ids: list[str], mm_per_un
     if loose:
         told.append(NOT_TIED_WORDS.format(names=_names(loose, nm), they="it is" if len(loose) == 1 else "they are",
                                           them="it" if len(loose) == 1 else "them"))
+    joined = None
     if tie_to:
         from meshpipeline.cad import fea_assembly as FA
         cut = [f for s in tie_to for f in FA._faces(_scaled([solids[ids.index(s)]], mm_per_unit)[0])]
@@ -294,12 +298,48 @@ def _joined(shell, solid, p: dict, spec, solids: list, ids: list[str], mm_per_un
             if joined.notes:
                 rec["join_notes"] = list(joined.notes)
             rec["overlap_split"] = mm.split_past_overlap(joined)
-            told.append(TIED_WORDS.format(names=_names(tie_to, nm), ties=len(joined.ties)))
-            return joined
         except ValueError as exc:
-            # no shell edge on a solid body's face: they do not meet - nothing to tie, said
+            # no shell edge on a solid body's face: SHLINK-4 has nothing to tie (the face join below may)
             rec["join_why"] = str(exc)[:200]
-    return mm.MixedMesh(shell=shell, solid=solid, part=part, ties=[], links=[], n_overlap=0)
+    if joined is None:
+        joined = mm.MixedMesh(shell=shell, solid=solid, part=part, ties=[], links=[], n_overlap=0)
+    if tie_to:
+        # NOTE-39: a solid body standing on a shell's face (a block on a base plate) is tied there (SHLINK-2)
+        body_of = _body_of(solid, p["solid"])
+        try:
+            faced = mm.face_join(joined, body_of, allowed=tie_to)
+        except Exception as exc:  # noqa: BLE001 - local fix: the edge ties stand, the body is said unjoined below
+            logger.warning("bodies run: the face join was not made (%s: %s)", type(exc).__name__, str(exc)[:200])
+            faced = {}
+        if faced:
+            rec["face_ties"] = faced
+        per = mm.ties_by_body(joined, body_of)
+        rec["ties_by_body"] = {s: int(per.get(s, 0)) for s in tie_to}
+        held = [s for s in tie_to if per.get(s)]
+        alone = [s for s in tie_to if not per.get(s)]
+        if held:
+            told.append(TIED_WORDS.format(names=_names(held, nm), ties=sum(per.get(s, 0) for s in held)))
+        if alone:
+            one = len(alone) == 1
+            rec["not_joined"] = alone
+            told.append(NOT_JOINED_WORDS.format(names=_names(alone, nm), does="does" if one else "do",
+                                                it="it" if one else "they", is_="is" if one else "are",
+                                                obj="it" if one else "them", its="its" if one else "their"))
+    return joined
+
+
+def _body_of(solid, solid_ids: list[str]) -> dict[int, str]:
+    """NOTE-39: each solid node's body (1-based solid ids), from its named faces (_renamed_faces); {} for one body
+    (every node is that body's)."""
+    if len(solid_ids) < 2:
+        return {}
+    out: dict[int, str] = {}
+    for name, nodes in (solid.faces or {}).items():
+        head = str(name).rpartition("_Face_")[0]
+        if head in solid_ids:
+            for n in np.asarray(nodes).tolist():
+                out.setdefault(int(n), head)
+    return out
 
 
 def _again_as_shell(ws: Path, step, *, mm_per_unit: float, source: str, target, requirements, spec, solid: list[str],

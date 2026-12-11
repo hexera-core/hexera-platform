@@ -534,15 +534,21 @@ def run_mesh_as(spec: Mapping | None, settled: str, *, edited: bool, texts: Sequ
     return said
 
 
-def for_shell_run(spec: Mapping | None) -> dict | None:
+def for_shell_run(spec: Mapping | None, bodies: Sequence[str] | None = None) -> dict | None:
     """The spec a shell run obeys when the words asked for a shell but the reading kept no body a shell (run_mesh_as
     held the shell): the body treatments dropped - a shell of every body that can be one, the rest kept solid by the
-    run - everything else as read. Pure."""
+    run - everything else as read. NOTE-40: only when the reading made EVERY body solid (`bodies`: the part's body
+    ids, else the spec's own): "keep this one solid, shell the rest" read as the one body solid and nothing of the
+    rest leaves the rest a shell (body_treatment.plan) - dropping its "solid" meshed the block as a shell. Pure."""
     if spec is None:
         return None
     out = copy.deepcopy(dict(spec))
     if MS.mesh_as(out) == "shell":
         return out
+    said = MS.treatments(out)
+    every = [str(b) for b in (bodies if bodies else (out.get("bodies") or {}).keys())]
+    if any(said.get(b) not in ("solid", "solid_hex", "leave_out") for b in every):
+        return out                 # a body said nothing of: the run makes it a shell beside the solids said
     for row in (out.get("bodies") or {}).values():
         # NOTE-37: only a "solid" the reading set gives way to the shell the words asked; a body the user said to
         # leave out, or to sweep as hex, keeps it ("shell it and leave out the bolts" meshed the bolts, 11 Dec audit)
@@ -599,6 +605,14 @@ def plan_mix(session: Any) -> str:
         return ""
 
 
+def body_ids(session_id: str) -> list[str]:
+    """The part's body ids as measured for the session ([] when not measured). Never raises."""
+    try:
+        return _ids(_facts(session_id))
+    except Exception:  # noqa: BLE001 - unknown: the spec's own bodies stand for them
+        return []
+
+
 def for_run(session_id: str) -> dict | None:
     """The spec the run obeys: the reading with the edits on top, or None when it says nothing (NOTE-9). Never raises."""
     try:
@@ -616,4 +630,4 @@ def for_run(session_id: str) -> dict | None:
 
 __all__ = ["READING_WORDS", "RULE", "RULE_FLOW_BRIEF", "RULE_READ_AT_RUN", "SPEC_FILE", "UNREAD_WORDS", "edit",
            "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "mix_words",
-           "neighbours", "plan_mix", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
+           "neighbours", "plan_mix", "body_ids", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
