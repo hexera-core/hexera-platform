@@ -795,6 +795,24 @@ def _with_pictures(llm_messages: list[dict], state_messages: list, *, vision: bo
     return out
 
 
+def _with_part_views(llm_messages: list[dict], views: list[str], *, caption: str = "") -> list[dict]:
+    """CHAT-llm9 / llm10: `llm_messages` with pictures (the part's renders, or the delivered mesh's) after the newest
+    user turn's words, under `caption` (a new list). Pure."""
+    if not views:
+        return llm_messages
+    out = [dict(m) for m in llm_messages]
+    i = next((k for k in range(len(out) - 1, -1, -1) if out[k].get("role") == "user"), None)
+    if i is None:
+        return llm_messages
+    content = out[i].get("content")
+    parts = list(content) if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
+    parts.append({"type": "text", "text": f"({caption})" if caption else
+                  f"(Renders of their part, {len(views)} views, as the app drew it after the upload.)"})
+    parts += [{"type": "image_url", "image_url": {"url": u}} for u in views]
+    out[i]["content"] = parts
+    return out
+
+
 def _shows_a_picture(llm_messages: list[dict]) -> bool:
     """Whether a picture itself (an image part) is in what the model is sent."""
     return any(isinstance(m.get("content"), list) and any(
@@ -1390,6 +1408,12 @@ async def node_intake(state: PipelineState) -> dict:
         # the conversation's run has ended and this turn starts another; once the new
         # requirements are submitted the confirmation block above takes over
         system += _previous_run_block(state)
+    # CHAT-llm10: THE DELIVERED MESH, on every turn after a run (as measured, the asks and what each became, the
+    # reviewer's notes, a revision's before and after, the earlier runs summarised) - never a gate
+    _run_job = str((state.get("previous_run") or {}).get("job_id") or "") if not _awaiting_confirmation else ""
+    if _run_job:
+        from meshpipeline.application import run_context as _rc
+        system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or "")))
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
@@ -1403,6 +1427,9 @@ async def node_intake(state: PipelineState) -> dict:
     from meshpipeline.agents.intake import reply_writer as _rw
     _part = await asyncio.to_thread(_rw.part_facts, str(state.get("session_id") or "")) \
         if state.get("session_id") else {}
+    # CHAT-llm11: what the part check settled and each part's treatment by name (a mixed model said as it is)
+    _part = (await _rw.with_part_check({"part": _part} if _part else {}, state.get("messages") or [],
+                                       str(state.get("session_id") or ""))).get("part") or {}
     system += _rw.intake_next_step_block(state, _part)
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages)
@@ -1526,6 +1553,20 @@ async def node_intake(state: PipelineState) -> dict:
             _with_pictures, llm_messages, state_messages, vision=_intake_sees_pictures(),
             load=lambda row: data_url(_sid, row))
     _pictures_shown = _shows_a_picture(llm_messages)
+    # CHAT-llm9: THE PART'S OWN RENDERS on the turns they help (the first message, a question about the part's shape),
+    # when the intake route sees pictures - placed after the check above, so the user's own pictures are judged as
+    # before. The stored understanding (part.seen) is in the system text on every turn; these are the pictures.
+    if state.get("session_id") and _intake_sees_pictures() and _rw.wants_views(_ctx.latest_user_msg, state_messages):
+        from meshpipeline.application import part_seen as _ps
+        llm_messages = _with_part_views(llm_messages, await asyncio.to_thread(_ps.view_urls,
+                                                                              str(state.get("session_id"))))
+    # CHAT-llm10: THE DELIVERED MESH'S OWN PICTURES (the reviewer's, with captions) on a turn about how it came out
+    if _run_job and _intake_sees_pictures() and _rw.wants_mesh_views(_ctx.latest_user_msg):
+        from meshpipeline.application import chat_views as _cv
+        _shots = await asyncio.to_thread(_cv.view_urls, _run_job)
+        llm_messages = _with_part_views(llm_messages, [u for _c, u in _shots],
+                                        caption="Pictures of the delivered mesh, from the AI reviewer's look at it: "
+                                                + "; ".join(f"{i + 1}. {c}" for i, (c, _u) in enumerate(_shots)))
     _loop_result = await run_agent_loop(
         driver=_policy, provider_call=_script, messages=llm_messages, tools=INTAKE_TOOLS,
         job_id=str(job_id), user_id=_ctx.owner_id,
@@ -1643,6 +1684,13 @@ async def node_intake(state: PipelineState) -> dict:
         assistant_text = await conditions_reply.said_back(
             _said, _exec_state.submit_args, assistant_text, first_plan=not state.get("request_txt"),
             session_id=_ctx.session_id, user_id=_ctx.owner_id)
+    # CHAT-llm11: the stage's stored record (read by this loop) is never words for the user - a paragraph quoting it
+    # is left out of the answer
+    if _rw.leaks(assistant_text):
+        _kept = _rw.without_internal(assistant_text)
+        logger.warning("Intake: the answer quoted the app's internal record ('%s'); that part left out (CHAT-llm11) - "
+                       "job_id=%s", _rw.leaks(assistant_text), job_id)
+        assistant_text = _kept or turn.unsettled_reply(_exec_state, _loop_result.exit)
     # a picture the model did not see is said by the application, in one line, never left to the model
     assistant_text = _with_no_vision_line(assistant_text, state_messages, shown=_pictures_shown)
     _had_usage = bool(_in_tokens or _out_tokens)

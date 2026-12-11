@@ -675,7 +675,7 @@ def _route_words(messages: Sequence[Any]) -> str:
 async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, owner_id: str, where: str,
               faces: Sequence[Any] = (), pictures: int = 0, plan: Mapping | None = None,
               facts: Mapping | None = None, stage: str = "plan, before the mesh is made",
-              next_step: str = "", ask_fn=None) -> dict[str, str]:
+              next_step: str = "", ask_fn=None, view: Mapping | None = None) -> dict[str, str]:
     """CHAT-llm1: the reply to the plan step's latest message, written by the reply writer from the conversation, the
     part's facts, the plan's numbers and `did` (what the system did with the message), with `plain` as the fallback.
     Never raises: {"text", "source", "why"}."""
@@ -688,7 +688,10 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
             from meshpipeline.application import fea_check
             plan = await asyncio.to_thread(fea_check.planned_sizes, sid)
         b = RW.brief(words=words, stage=stage, did=did, faces=faces, pictures=pictures, route=_route_words(messages),
-                     part=part, plan=RW.plan_numbers(plan), facts=facts, next_step=next_step or RW.PLAN_NEXT,
+                     # CHAT-llm11: the plan as it stands now (with the requirements so far: what the card is drawn
+                     # from), never the check's first plan once a requirement moved it
+                     part=part, plan=RW.plan_now(view, plan, set_now=any(i.get("status") in RW.SETS for i in did)),
+                     facts=facts, next_step=next_step or RW.PLAN_NEXT,
                      plain=plain)
         return await RW.write(b, conversation=messages, fallback=plain, where=where, session_id=sid,
                               user_id=owner_id, ask_fn=ask_fn)
@@ -731,7 +734,7 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
         # CHAT-llm1: the count this message moved, when it has already landed, is said in the one reply - never as a
         # second message after it
         plain = f"{plain} {count_line}"
-    got = await say(session, words=said, did=did, plain=plain, owner_id=owner_id, where="plan_requirement",
+    got = await say(session, words=said, did=did, plain=plain, owner_id=owner_id, where="plan_requirement", view=view,
                     faces=list(note.get("faces") or ()), pictures=len(PT.pictures_of(note)),
                     facts={**({"element_count_now": count_line} if count_line else {}), "already_set_before":[{"what": PT.row_what(r), "where": PT.row_place(r)[0]}
                                                   for r in (RW.their_asks(view) or {}).get("rows") or ()
@@ -1141,7 +1144,8 @@ async def _question_said(session: Any, text: str, view: Mapping | None, plan: Ma
               if f.get(k)}
     return await say(session, words=text, did=did, plain=RW.CHAT_FALLBACK if chat else answer_plain(f),
                      owner_id=owner_id, where="plan_chat" if chat else "plan_question", faces=faces,
-                     pictures=pictures, plan=plan, facts={"requirements_so_far": facts_} if facts_ else None)
+                     pictures=pictures, plan=plan, facts={"requirements_so_far": facts_} if facts_ else None,
+                     view=view)
 
 
 async def answer_question(session: Any, view: Mapping | None, plan: Mapping | None, *, owner_id: str, session_repo,

@@ -133,7 +133,7 @@ def _legacy_check(reply: str, facts: Mapping) -> str:
     text = " ".join(str(reply or "").split())
     if _VERDICT.search(text):
         return "a verdict on the old mesh"
-    cannot = facts.get("cannot_at_a_spot") if isinstance(facts.get("cannot_at_a_spot"), Mapping) else {}
+    cannot = dict(facts["cannot_at_a_spot"]) if isinstance(facts.get("cannot_at_a_spot"), Mapping) else {}
     if cannot and not _CANNOT.search(text):
         return "what this mesh cannot make at a spot, not said"
     if cannot.get("nothing_starts"):
@@ -164,7 +164,7 @@ def own_check(reply: str, facts: Mapping) -> str:
     does - a new run said to start when none does, or the rest of the mesh promised kept when the whole part is meshed
     again. What a reply leaves unsaid is the model's call (Areen, 11 Dec). "" when nothing false is claimed."""
     text = " ".join(str(reply or "").split())
-    cannot = facts.get("cannot_at_a_spot") if isinstance(facts.get("cannot_at_a_spot"), Mapping) else {}
+    cannot = dict(facts["cannot_at_a_spot"]) if isinstance(facts.get("cannot_at_a_spot"), Mapping) else {}
     if cannot.get("nothing_starts") or "nothing starts" in str(facts.get("what_happens") or ""):
         if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
             return "it says a new run starts, but none does (did_this_turn)"
@@ -197,18 +197,23 @@ def did_of(facts: Mapping) -> list[dict]:
 
 
 async def written(facts: Mapping, *, session_id: str = "", user_id: str = "", ask_fn=None,
-                  timeout_s: float = PR.TIMEOUT_S) -> dict[str, Any]:
-    """{"text": what is said, "source": model | fallback, "why": the guard's refusal or the failure}. Never
-    raises."""
+                  timeout_s: float = PR.TIMEOUT_S, job_id: str = "") -> dict[str, Any]:
+    """{"text": what is said, "source": model | fallback, "why": the guard's refusal or the failure}. `job_id`: the
+    delivered job they marked. Never raises."""
     plain = str(facts.get("plain_version_that_is_exactly_right") or "")
     if ask_fn is None:
         # CHAT-llm1: the one reply writer, with this request's own truth checks beside its guard
         from meshpipeline.agents.intake import reply_writer as RW
+        from meshpipeline.application import run_context
+        # CHAT-llm10: the mesh they marked, as it was delivered (measured, the asks, the reviewer's notes, the runs
+        # before it), so the reply says what will change and why from what it saw
+        delivered = await run_context.for_chat(job_id, session_id) if job_id else {}
+        told = {k: v for k, v in facts.items() if k not in ("message", "plain_version_that_is_exactly_right")}
+        if delivered:
+            told["the_mesh_they_marked"] = delivered
         b = RW.brief(words=str((facts.get("message") or {}).get("words") or ""), stage="a finished mesh: they asked "
                      "for a change on it", did=did_of(facts), faces=list((facts.get("message") or {}).get(
-                         "faces_picked") or ()), facts={k: v for k, v in facts.items()
-                                                       if k not in ("message", "plain_version_that_is_exactly_right")},
-                     next_step=RW.AFTER_RUN_NEXT, plain=plain)
+                         "faces_picked") or ()), facts=told, next_step=RW.AFTER_RUN_NEXT, plain=plain)
         got = await RW.write(b, fallback=plain, where="change_request", session_id=session_id, user_id=user_id,
                              extra_check=lambda t: own_check(t, facts))
         return {"text": got["text"], "source": SOURCE_FALLBACK if got["source"] == RW.SOURCE_FALLBACK

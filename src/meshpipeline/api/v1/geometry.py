@@ -167,6 +167,9 @@ class ConfirmIn(BaseModel):
     #: the declaration line that says it.
     fea_mesh_as_picked: str = ""
     mesh_as_summary: str = ""
+    #: CHAT-llm11: SET BY THE SERVER - each part's treatment when the user's model sets a mix ("Shell: 5 parts; solid:
+    #: Block", application/model_spec.plan_mix), said in the declaration in place of one "meshed as" for every part
+    fea_mix_summary: str = ""
     #: SHSTAGE-8: A SHELL'S ELEMENTS, "quads" or "triangles", from the shell line's one choice. Sent by the stage; the
     #: server keeps it only when it is the user's own click (it differs from where the control started) - "" when
     #: the control was left as it started, the notes and settings then decide as the run reads them. Read into the
@@ -1064,15 +1067,20 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         if _settled["mesh_as"] == "shell":
             _started = shell_elements.start(session.messages, standard=await _meshing_standard_of(organization_id))
             _elements = shell_elements.settle(body.fea_shell_elements, _started)
-        body = body.model_copy(update={"fea_mesh_as": _settled["mesh_as"],
+        # CHAT-llm11: a model whose parts are set differently (this one solid, the rest shells) is said part by part -
+        # never "one shell model" / "You asked for a shell mesh" over the user's own mix
+        from meshpipeline.application import model_spec as _spec
+        _mix = await asyncio.to_thread(_spec.plan_mix, session) if _settled["mesh_as"] != "solid" else ""
+        body = body.model_copy(update={"fea_mesh_as": _settled["mesh_as"], "fea_mix_summary": _mix,
                                        "fea_shell_thickness_mm": (_view or {}).get("thickness_mm")
                                        if (_view or {}).get("surface") else None,
                                        "fea_mesh_as_picked": (f"{_settled['picked']} ({_settled['by']})"
                                                               if _settled["picked"] else ""),
                                        "fea_shell_elements": _elements["pick"],
                                        "fea_shell_elements_by": _elements["by"],
-                                       "mesh_as_summary": " ".join(w for w in (shell_check.declaration_words(_settled),
-                                                                               _elements["words"]) if w)})
+                                       "mesh_as_summary": " ".join(w for w in (
+                                           shell_check.mix_declaration_words(_mix) if _mix else
+                                           shell_check.declaration_words(_settled), _elements["words"]) if w)})
         proposed = _stored_check.get("proposal") or {}
         body = body.model_copy(update={
             "input_kind": "solid-body", "flow": None, "openings": [], "seed_point_mm": None,

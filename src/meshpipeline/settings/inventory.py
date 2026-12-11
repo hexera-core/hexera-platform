@@ -391,6 +391,11 @@ INVENTORY: list[Group] = [
                help="scout every CAD upload on the worker and show the labelled picture to confirm"),
         EnvVar("GEOMETRY_CHECK_VISION_TIMEOUT_S", "60", kind="int", exposure="internal",
                help="seconds the vision naming step may take before the check ships with the code's own names"),
+        EnvVar("PART_UNDERSTANDING_ENABLED", "true", kind="bool", exposure="internal",
+               help="after the scout, the naming step's vision model looks at a few pictures and stores what the "
+                    "part looks like for the chat (once per new file per owner)"),
+        EnvVar("PART_UNDERSTANDING_TIMEOUT_S", "60", kind="int", exposure="internal",
+               help="seconds that look may take; past it the chat works from the numbers alone"),
     ]),
     Group("Progressive mesh snapshots", note="Whether a mesh that is still running publishes a decimated boundary surface of the mesh-so-far, so the console viewer shows the mesh arriving instead of holding the CAD part. Read on the mesher's side only. With it off, nothing about a mesh run changes. NOT REACHABLE ON ITS OWN: a frame is only read from a serial snappyHexMesh, and every deployed environment meshes with 8 ranks, so this must be paired with MESH_SNAPPY_RANKS=1 (a serial mesh, slower) or it changes nothing at all.", vars=[
         EnvVar("MESH_PROGRESSIVE_SNAPSHOT_ENABLED", "false", kind="bool",

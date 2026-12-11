@@ -521,6 +521,11 @@ def _build_plan(job_id: uuid.UUID, workspace: Path, scratch: list[Path],
     if review_seed.pack(str(job_id), workspace, _seed, skip=scratch):
         plan.append(_Planned(ArtifactType.viewer_data, review_seed.SEED_LOGICAL_KEY,
                              review_seed_key(str(job_id)), "application/gzip", _seed, required=False))
+    # THE DELIVERED MESH, FOR THE CHAT (CHAT-llm10): a few of the reviewer's own pictures of this mesh and their
+    # captions, kept so the chat can see how it came out. Internal and optional, as the seed (after it: not packed).
+    from meshpipeline.application import chat_views
+    for _logical, _key, _ctype, _path in chat_views.planned(str(job_id), workspace, scratch):
+        plan.append(_Planned(ArtifactType.viewer_data, _logical, _key, _ctype, _path, required=False))
     return plan
 
 

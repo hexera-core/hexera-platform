@@ -472,6 +472,10 @@ def fea_confirmation_message(body) -> str:
     if connection:
         # SHSTAGE-5: said as settled at Proceed - a shell stage's assembly is never "meshed together as solids"
         how = ASSEMBLY_HOW.get(str(getattr(body, "fea_mesh_as", "") or "").strip().lower(), ASSEMBLY_HOW["solid"])
+        mix = str(getattr(body, "fea_mix_summary", "") or "").strip().rstrip(".")
+        if mix:
+            # CHAT-llm11: the user's own mix of parts, said part by part (application/model_spec.mix_words)
+            how = f"meshed together in one model, each part as the user set it ({mix})"
         parts.append(f"An assembly of {said_parts}, {how}." if said_parts else f"An assembly of several parts, {how}.")
         if getattr(body, "parts_apart", False):
             # PLAN-fea-17: measured - no part touches another, so whatever was asked nothing is joined
