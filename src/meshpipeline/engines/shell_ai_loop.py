@@ -140,6 +140,10 @@ USE_WHEN: dict[str, str] = {
                       "hole only. It refuses a result that would end with more knots and triangles than now",
     "panel_grid": "a whole panel not laid as rows that holds one or more holes: the panel relaid as one grid with "
                   "one concentric washer round each of its holes (name any one hole of the panel)",
+    "rebuild_face": "a FLAT panel with holes whose mesh is a patchwork - rows that wander, washers of different "
+                    "kinds, triangles scattered between the holes, a slot or two holes close together that panel_grid "
+                    "refuses: the whole face laid anew in sections (name any one hole of the panel). Look at the "
+                    "result: keep it only if it reads as rows and clean rings",
     "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
                     "so each half is worked on next",
     "smooth": "the last step, once rows, rings and junctions are right: rows right in count but wobbly or skewed",

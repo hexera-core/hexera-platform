@@ -8844,7 +8844,39 @@ def _not_built(what: str):
 
 
 _REGION = {"type": "Region | list[int]", "about": "the elements to redo (ids of the mesh passed in)"}
+def _rebuild_face(mesh, cad, args) -> ToolResult:
+    """The whole FLAT face round a hole built again directly in sections (shell_plate_build): its shared edge nodes
+    kept, everything inside laid anew. Whoever asked judges the look; the plate's own check is the floor."""
+    from meshpipeline.engines.gmsh import shell_plate_build as SPB
+    rim = _hole_loop(mesh, args["hole"])
+    if rim is None:
+        return ToolResult(False, mesh, note="no hole rim (free edge) runs through those nodes")
+    conn = _conn(mesh)
+    ne = _node_elems(conn)
+    seeds = sorted({e for v in rim for e in ne[v]})
+    face = _face_flood(mesh, cad, seeds, limit=SPB.PLATE_MAX + 1)
+    got = SPB.build_one(mesh.xyz, conn, sorted(face), _edge_elems(conn), judge_triangles=False)
+    if isinstance(got, str):
+        return ToolResult(False, mesh, note=f"the face keeps its cells: {got}")
+    new, ids, _old = _rebuild(mesh, frozenset(face), got["new_pts"], got["quads"], got["trias"])
+    st = got["stats"]
+    return ToolResult(True, new, touched=ids,
+                      note=f"the whole face built in sections: {st['cells']} cells ({got['cells_before']} before), "
+                           f"{st['triangles']} triangles ({got['triangles_before']} before), {got['holes']} hole(s) each "
+                           f"in one ring, quad angles {st['quad_angles_deg'][0]}-{st['quad_angles_deg'][1]} deg, "
+                           f"{got['shared_loops']} shared edge loop(s) kept node for node")
+
+
 REGION_TOOLS: dict[str, dict] = {
+    "rebuild_face": {
+        "description": "Build a whole FLAT face that has holes again from nothing but its outline, its holes and its "
+                       "cell size: rows round a big hole, a straight grid from each square corner, every hole (round or "
+                       "slot) in ONE ring inside a box of the rows it lies in, the row along a slanted edge zipped up as "
+                       "quads. The nodes it shares with neighbouring faces stay where they are. Refused (with the "
+                       "reason) when the face is not flat or the plate it builds fails its own check.",
+        "args": {"hole": {"type": "list[int]", "about": "one or more node indices on the rim of any one hole of the face"}},
+        "whole_panel": True,
+        "run": _rebuild_face},
     "remesh_rows": {
         "description": "Fill a four-sided area with straight rows of quads, its edge nodes kept where they are; when two opposite sides differ, the row along the longer one takes the difference.",
         "args": {"region": _REGION,

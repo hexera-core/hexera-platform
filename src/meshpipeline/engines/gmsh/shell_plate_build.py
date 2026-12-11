@@ -1676,6 +1676,72 @@ def conform(res: dict, U, loops, keep) -> dict:
     return {**res, "P": PP, "cells": cells, "tags": tags, "fixed": fixed, "stats": stats, "said": said, "given": given}
 
 
+def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *, low_mm: float | None = None,
+              wished=(), judge_triangles: bool = True):
+    """One FLAT face (its elements `reg` of the mesh X / conn; ee: edge -> elements) built again in sections.
+    Returns the why it keeps its cells (a string), or {"new_pts": (n, 3) rows for nodes numbered len(X), len(X)+1,
+    ..., "quads", "trias" (node indices, the face's own way round), "stats", "holes", "shared_loops",
+    "triangles_before"}. judge_triangles=False: a plate with more triangles than the first mesh is returned too
+    (whoever asked judges it)."""
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    if len(reg) > PLATE_MAX:
+        return f"{len(reg)} cells, over the {PLATE_MAX} this step takes"
+    nodes = sorted({v for e in reg for v in conn[e]})
+    loc = {v: i for i, v in enumerate(nodes)}
+    Pk = X[nodes]
+    c = Pk.mean(axis=0)
+    vt = np.linalg.svd(Pk - c, full_matrices=False)[2]
+    e1, e2, nrm = vt[0], vt[1], vt[2]
+    h = float(np.median([np.linalg.norm(X[conn[e][i]] - X[conn[e][i - 1]]) for e in reg for i in range(len(conn[e]))]))
+    off = float(np.abs((Pk - c) @ nrm).max())
+    if off > FLAT_CELLS * h:
+        return f"not flat ({off:.2f} mm off its plane)"
+    uv = np.stack([(Pk - c) @ e1, (Pk - c) @ e2], axis=1)
+
+    def area2(ids):
+        V = uv[ids]
+        return 0.5 * float(np.sum(V[:, 0] * np.roll(V[:, 1], -1) - np.roll(V[:, 0], -1) * V[:, 1]))
+
+    if sum(area2([loc[v] for v in conn[e]]) for e in reg) < 0:         # (counter-clockwise in the plane = the face's own way)
+        e2 = -e2
+        uv[:, 1] *= -1
+    loops = RT._loops(conn, frozenset(reg))
+    loops.sort(key=lambda lp: -abs(area2([loc[v] for v in lp])))
+    if len(loops) < 2:
+        return "no hole found in it"
+    for lp in loops[1:]:
+        c_h = X[lp].mean(axis=0)
+        r_h = float(np.linalg.norm(X[lp] - c_h, axis=1).mean())
+        if any(float(np.linalg.norm(np.asarray(at, dtype=float) - c_h)) < 0.5 * r_h for at in wished):
+            return "a hole of it has rings asked for: laid as asked by the washers step"
+    shared = [i for i, lp in enumerate(loops)
+              if any(len(ee[(min(a, b), max(a, b))]) > 1 for a, b in zip(lp, lp[1:] + lp[:1]))]
+    res = build_plate(uv, [[loc[v] for v in lp] for lp in loops], h, keep=shared)
+    st = res["stats"]
+    tri_old = sum(1 for e in reg if len(conn[e]) == 3)
+    if st["verdict"] != "ok":
+        return st["verdict"].replace("keep the first mesh: ", "the built plate had ")
+    if judge_triangles and st["triangles"] > tri_old + max(2.0, TRI_ROOM * st["cells"]):
+        return f"the built plate had {st['triangles']} triangles, the first mesh {tri_old}"
+    if low_mm and st["edge_mm"][0] < 0.98 * float(low_mm):
+        return f"the built plate had an edge of {st['edge_mm'][0]} mm, under the shortest edge asked ({low_mm:g} mm)"
+    gid: dict[int, int] = {}
+    for i_lp, ids in res.get("given", {}).items():
+        for v, pid in zip(loops[i_lp], ids):
+            gid[int(pid)] = int(v)
+    if len(set(gid.values())) != len(gid) or any(i not in res.get("given", {}) for i in shared):
+        return "a shared edge node could not be kept"
+    P3 = c + res["P"][:, :1] * e1 + res["P"][:, 1:2] * e2
+    fresh = [v for v in sorted({int(v) for cl in res["cells"] for v in cl}) if v not in gid]
+    for j, v in enumerate(fresh):
+        gid[v] = len(X) + j
+    cells = [[gid[int(v)] for v in cl] for cl in res["cells"]]
+    return {"new_pts": np.asarray([P3[v] for v in fresh], dtype=float).reshape(-1, 3),
+            "quads": [cl for cl in cells if len(cl) == 4], "trias": [cl for cl in cells if len(cl) == 3],
+            "stats": st, "holes": len(loops) - 1, "shared_loops": len(shared), "triangles_before": tri_old,
+            "cells_before": len(reg)}
+
+
 def build_faces(xyz, Q, T, face_of, *, log=None, low_mm: float | None = None, skip=None, wished=()):
     """Every FLAT face of the first mesh with holes in it, built again directly in sections (build_plate) in place of
     its first-mesh cells. A loop of the face that it shares with a neighbouring face keeps its nodes exactly; a free
@@ -1709,92 +1775,36 @@ def build_faces(xyz, Q, T, face_of, *, log=None, low_mm: float | None = None, sk
         if int(k) in skip:
             continue
         info["faces"] += 1
-
-        def kept_(why: str, k=k) -> None:
-            info["kept"].append({"face": int(k), "why": why})
-            if log is not None:
-                log.append(f"plate build, face {int(k)}: keeps its first-mesh cells ({why})")
-
         try:
             reg = np.flatnonzero(F == k).tolist()
-            if len(reg) > PLATE_MAX:
-                kept_(f"{len(reg)} cells, over the {PLATE_MAX} this step takes")
-                continue
-            nodes = sorted({v for e in reg for v in conn[e]})
-            loc = {v: i for i, v in enumerate(nodes)}
-            Pk = X[nodes]
-            c = Pk.mean(axis=0)
-            vt = np.linalg.svd(Pk - c, full_matrices=False)[2]
-            e1, e2, nrm = vt[0], vt[1], vt[2]
-            h = float(np.median([np.linalg.norm(X[conn[e][i]] - X[conn[e][i - 1]]) for e in reg for i in range(len(conn[e]))]))
-            off = float(np.abs((Pk - c) @ nrm).max())
-            if off > FLAT_CELLS * h:
-                kept_(f"not flat ({off:.2f} mm off its plane)")
-                continue
-            uv = np.stack([(Pk - c) @ e1, (Pk - c) @ e2], axis=1)
-
-            def area2(ids, uv=uv):
-                V = uv[ids]
-                return 0.5 * float(np.sum(V[:, 0] * np.roll(V[:, 1], -1) - np.roll(V[:, 0], -1) * V[:, 1]))
-
-            if sum(area2([loc[v] for v in conn[e]]) for e in reg) < 0:     # (counter-clockwise in the plane = the face's own way)
-                e2 = -e2
-                uv[:, 1] *= -1
-            loops = RT._loops(conn, frozenset(reg))
-            loops.sort(key=lambda lp: -abs(area2([loc[v] for v in lp])))
-            if len(loops) < 2:
-                kept_("no hole found in it")
-                continue
-            asked = False
-            for lp in loops[1:]:
-                c_h = X[lp].mean(axis=0)
-                r_h = float(np.linalg.norm(X[lp] - c_h, axis=1).mean())
-                asked |= any(float(np.linalg.norm(np.asarray(at, dtype=float) - c_h)) < 0.5 * r_h for at in wished)
-            if asked:
-                kept_("a hole of it has rings asked for: laid as asked by the washers step")
-                continue
-            shared = [i for i, lp in enumerate(loops)
-                      if any(len(ee[(min(a, b), max(a, b))]) > 1 for a, b in zip(lp, lp[1:] + lp[:1]))]
-            res = build_plate(uv, [[loc[v] for v in lp] for lp in loops], h, keep=shared)
-            st = res["stats"]
-            tri_old = sum(1 for e in reg if len(conn[e]) == 3)
-            if st["verdict"] != "ok":
-                kept_(st["verdict"].replace("keep the first mesh: ", "the built plate had "))
-                continue
-            if st["triangles"] > tri_old + max(2.0, TRI_ROOM * st["cells"]):
-                kept_(f"the built plate had {st['triangles']} triangles, the first mesh {tri_old}")
-                continue
-            if low_mm and st["edge_mm"][0] < 0.98 * float(low_mm):
-                kept_(f"the built plate had an edge of {st['edge_mm'][0]} mm, under the shortest edge asked ({low_mm:g} mm)")
-                continue
-            gid: dict[int, int] = {}
-            for i_lp, ids in res.get("given", {}).items():
-                for v, pid in zip(loops[i_lp], ids):
-                    gid[int(pid)] = int(v)
-            if len(set(gid.values())) != len(gid) or any(i not in res.get("given", {}) for i in shared):
-                kept_("a shared edge node could not be kept")
-                continue
-            P3 = c + res["P"][:, :1] * e1 + res["P"][:, 1:2] * e2
-            base = len(X) + len(new_pts)
-            fresh = [v for v in sorted({int(v) for cl in res["cells"] for v in cl}) if v not in gid]
-            for j, v in enumerate(fresh):
-                gid[v] = base + j
-            new_pts += [P3[v] for v in fresh]
-            for cl in res["cells"]:
-                (add_q if len(cl) == 4 else add_t).append([gid[int(v)] for v in cl])
-                (fq if len(cl) == 4 else ft).append(int(k))
-            drop |= set(reg)
-            info["built"].append({"face": int(k), "holes": len(loops) - 1, "cells": int(st["cells"]),
-                                  "cells_before": len(reg), "triangles": int(st["triangles"]), "triangles_before": tri_old,
-                                  "edge_mm": st["edge_mm"], "quad_angles_deg": st["quad_angles_deg"],
-                                  "shared_loops": len(shared), "edge_nodes": st.get("edge_nodes", {})})
-            if log is not None:
-                log.append(f"plate build, face {int(k)}: built in sections - {st['cells']} cells ({len(reg)} before), "
-                           f"{st['triangles']} triangles ({tri_old} before), {len(loops) - 1} hole(s) each in one ring")
+            got = build_one(X, conn, reg, ee, low_mm=low_mm, wished=wished)
         except Exception as exc:  # noqa: BLE001 - one face never ends the run: it keeps its cells, told
-            kept_(f"the plate build failed here ({type(exc).__name__}: {str(exc)[:160]})")
+            got = f"the plate build failed here ({type(exc).__name__}: {str(exc)[:160]})"
             if os.environ.get("HEXERA_SHELL_PLATE_DEBUG"):
                 raise
+        if isinstance(got, str):
+            info["kept"].append({"face": int(k), "why": got})
+            if log is not None:
+                log.append(f"plate build, face {int(k)}: keeps its first-mesh cells ({got})")
+            continue
+        st = got["stats"]
+        shift = len(new_pts)                                          # (this face's new nodes come after the others')
+        n0 = len(X)
+        add_q += [[v + shift if v >= n0 else v for v in cl] for cl in got["quads"]]
+        add_t += [[v + shift if v >= n0 else v for v in cl] for cl in got["trias"]]
+        fq += [int(k)] * len(got["quads"])
+        ft += [int(k)] * len(got["trias"])
+        new_pts += list(got["new_pts"])
+        drop |= set(reg)
+        info["built"].append({"face": int(k), "holes": got["holes"], "cells": int(st["cells"]),
+                              "cells_before": got["cells_before"], "triangles": int(st["triangles"]),
+                              "triangles_before": got["triangles_before"], "edge_mm": st["edge_mm"],
+                              "quad_angles_deg": st["quad_angles_deg"], "shared_loops": got["shared_loops"],
+                              "edge_nodes": st.get("edge_nodes", {})})
+        if log is not None:
+            log.append(f"plate build, face {int(k)}: built in sections - {st['cells']} cells ({got['cells_before']} "
+                       f"before), {st['triangles']} triangles ({got['triangles_before']} before), {got['holes']} "
+                       f"hole(s) each in one ring")
     if not drop:
         return X, Q, T, F, info
     X = np.vstack([X, np.asarray(new_pts, dtype=float).reshape(-1, 3)])

@@ -200,6 +200,42 @@ def test_build_faces_swaps_a_flat_face_and_keeps_the_shared_edge():
     assert len(out) == len(X2) and out.any() and not out.all()
 
 
+class _TwoFaces:
+    """A made-up mid-surface for the grid face: the strip along the top is another face; everything is flat."""
+
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 1] > 3.0 * 26).astype(int)
+
+    def project(self, P):
+        return np.atleast_2d(np.asarray(P, dtype=float))
+
+
+def test_rebuild_face_is_a_tool_the_ai_loop_can_call():
+    from meshpipeline.engines import shell_ai_loop as L
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    from meshpipeline.engines.shell_mesh import ShellMesh
+    X, Q, T, F = _grid_face()
+    n = len(Q)
+    mesh = ShellMesh(xyz=X, quads=Q, trias=T, wall=np.ones(n), mid=["Mid_0" if f == 0 else "Mid_1" for f in F],
+                     part=["Part_1"] * n)
+    rim = int(np.argmin(np.linalg.norm(X - np.array([57.0, 36.0, 0.0]), axis=1)))     # (a corner of the hole)
+    res = RT.apply_tool(mesh, _TwoFaces(), "rebuild_face", {"hole": [rim]})
+    assert res.ok, res.note
+    assert "built in sections" in res.note and res.touched
+    assert list(res.mesh.mid).count("Mid_1") == int((F == 1).sum())
+    top = {tuple(p) for p in X[np.isclose(X[:, 1], 3.0 * 26)].tolist()}
+    assert top <= {tuple(p) for p in np.asarray(res.mesh.xyz).tolist()}
+    # ... and it is on the model's menu as a whole-panel tool, with a line on when to reach for it
+    menu = L.RegionToolBox().menu
+    assert L.panel_tool("rebuild_face", menu["rebuild_face"]) and menu["rebuild_face"]["use_when"]
+    assert "run" not in menu["rebuild_face"]
+    # a face that is not flat is refused, with the reason, and nothing changes
+    bent = ShellMesh(xyz=np.column_stack([X[:, 0], X[:, 1], 0.02 * (X[:, 0] - 60.0) ** 2]), quads=Q, trias=T,
+                     wall=np.ones(n), mid=list(mesh.mid), part=list(mesh.part))
+    no = RT.apply_tool(bent, _TwoFaces(), "rebuild_face", {"hole": [rim]})
+    assert not no.ok and "not flat" in no.note and no.mesh is bent
+
+
 def test_build_faces_leaves_a_curved_face_and_says_why():
     X, Q, T, F = _grid_face()
     X = X.copy()
