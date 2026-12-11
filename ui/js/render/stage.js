@@ -68,6 +68,13 @@ export function setResultHandler(fn) { onResult = fn || (() => {}); }
    run; asking them to confirm and calling the API belong to the application, not the renderer. */
 let onCancel = () => {};
 export function setCancelHandler(fn) { onCancel = fn || (() => {}); }
+/* NOTE-42: THE PLAN CARD'S NUMBERS FOLLOW WHAT WAS TYPED. The card was drawn with the reply, before the typed sizes
+   were costed (the cost lands with the checklist's poll), and never drawn again: it showed "Base size 11.5 mm: our
+   default ... about 360k" while the run built 103k at the 5 mm typed (K01, 11 Dec). Told each time the cost lands or
+   changes, whoever draws the plan draws it again from the server. */
+let onPlanCost = () => {};
+export function setPlanCostHandler(fn) { onPlanCost = fn || (() => {}); }
+const costKey = (m) => (m && m.cost && m.cost.after ? JSON.stringify(m.cost.after) : "");
 
 /* What each lane mark means, in words: the dot's title and its name for a screen reader. The
    marks themselves are drawn by css/theme.css; `Stage.markOf` decides which one a lane earns. */
@@ -392,7 +399,10 @@ export const Stage = {
       let tries=0;
       const poll=async()=>{
         let got=null;try{got=await parts.get();}catch{/* try again */}
+        const costBefore=costKey(this._pm);
         if(got)this._pm=got.status==='none'?null:got;
+        // NOTE-42: the cost of what was typed landed (or changed): the plan card is drawn again with its numbers
+        if(got&&!(this._pm&&this._pm.cost_pending)&&costKey(this._pm)!==costBefore){try{onPlanCost();}catch{/* the card stands */}}
         if(got&&got.reply)this._pmSay(got.reply);
         if(got&&got.count_line)this.chat('assistant',got.count_line);
         draw();
