@@ -67,7 +67,39 @@ class _Poly:
 
 
 def build_plate(U, loops, h: float, keep=()) -> dict:
+    """The plate built (see _build_plate) with its corner grids turning along an edge that bends gently and, where a
+    grid did turn and the plate is not clean, once more with straight grids only: a turning grid suits a strip that
+    bends, a straight one a wide panel. The better plate is returned - verdict ok first, then fewer triangles, then
+    fewer skewed cells."""
+    def rank(r):
+        st = r["stats"]
+        return (st["verdict"] != "ok", st["triangles"], st.get("skewed_pct_outside_rings", 0.0))
+
+    first = err = None
+    try:
+        first = _build_plate(U, loops, h, keep, True)
+    except Exception as exc:  # noqa: BLE001 - the straight build below may still stand
+        err = exc
+    if first is not None and (not first["turned"] or rank(first) == (False, 0, 0.0)):
+        return first
+    try:
+        second = _build_plate(U, loops, h, keep, False)
+    except Exception:  # noqa: BLE001
+        if first is None:
+            raise
+        return first
+    if first is None:
+        second["said"].append(f"the turning grids failed ({type(err).__name__}): straight grids only")
+        return second
+    best, other = (first, second) if rank(first) <= rank(second) else (second, first)
+    best["said"].append(("grids turning with the bending edge" if best is first else "straight grids") + " kept: "
+                        f"{best['stats']['triangles']} triangles against {other['stats']['triangles']} the other way")
+    return best
+
+
+def _build_plate(U, loops, h: float, keep=(), turn: bool = True) -> dict:
     """The plate with outline loops[0] and holes loops[1:] (node rows of U, any direction) built at cell size h.
+    turn: a corner grid may turn with an edge that bends gently (else every grid is straight).
     keep: the loops (indices into loops) whose nodes are shared with a neighbouring face - the plate is built ON those
     nodes (a grid's edge row is the outline's own nodes, a line from a bore ends on one) and comes back conform()ed.
     Returns {"P": (n, 2) points, "cells": node lists (3 or 4, counter-clockwise), "tags": each cell's section
@@ -78,6 +110,7 @@ def build_plate(U, loops, h: float, keep=()) -> dict:
     h = float(h)
     kept = {int(k_) for k_ in keep}
     KEEP0 = 0 in kept
+    turned: list[bool] = []
 
     def area(Q):
         Q = np.asarray(Q)
@@ -543,8 +576,9 @@ def build_plate(U, loops, h: float, keep=()) -> dict:
         return sn, S.reshape(X.shape[0], X.shape[1])
 
 
-    def grow(X, edge_a, edge_b, seed, tg):
-        """Keep the cells of the node grid X that fit; edge_a / edge_b: the rows that lie on the outline (or None)."""
+    def grow(X, edge_a, edge_b, seed, tg, swept=None):
+        """Keep the cells of the node grid X that fit; edge_a / edge_b: the rows that lie on the outline (or None);
+        swept: the grid's axis that runs along a bending edge (None: a straight grid)."""
         n1, n2 = X.shape[0] - 1, X.shape[1] - 1
         F = X.reshape(-1, 2)
         sn, _S = snap_of(X, edge_a, edge_b)
@@ -571,7 +605,12 @@ def build_plate(U, loops, h: float, keep=()) -> dict:
         d1, d2 = X[1:, 1:] - X[:-1, :-1], X[:-1, 1:] - X[1:, :-1]
         ar = 0.5 * (d1[..., 0] * d2[..., 1] - d1[..., 1] * d2[..., 0])
         ar0 = (np.linalg.norm(X[1:, 0] - X[:-1, 0], axis=1)[:, None] * np.linalg.norm(X[0, 1:] - X[0, :-1], axis=1)[None, :])
-        cok &= (ar * np.sign(float(np.median(ar)) or 1.0) >= 0.45 * ar0) & (np.abs(ar) <= 2.2 * ar0)
+        fits = (ar * np.sign(float(np.median(ar)) or 1.0) >= 0.45 * ar0) & (np.abs(ar) <= 2.2 * ar0)
+        if swept is not None:
+            # (past a cell that shrank or folded, the swept sheet has crossed over itself: nothing behind it along
+            # the bending edge is taken - it would lie on top of the cells before the bend)
+            fits &= ~np.logical_or.accumulate(~fits, axis=swept)
+        cok &= fits
         if not cok[seed]:
             return None
         keep = np.zeros_like(cok)
@@ -644,7 +683,7 @@ def build_plate(U, loops, h: float, keep=()) -> dict:
         (n1, s1, _b1), (n2, s2, _b2) = extent(kc_, +1), extent(kc_, -1)
         (m1, t1, b1), (m2, t2, b2) = extent(kc_, +1, True), extent(kc_, -1, True)
         # (an edge that bends, however little: the grid turns with the one that bends more)
-        sweep = 0 if max(b1, b2) < 3 else (1 if b1 >= b2 else 2)
+        sweep = 0 if not turn or max(b1, b2) < 3 else (1 if b1 >= b2 else 2)
         if sweep == 1:
             n1, s1 = m1, t1
         elif sweep == 2:
@@ -674,11 +713,12 @@ def build_plate(U, loops, h: float, keep=()) -> dict:
             co, si = np.cos(ang)[:, None], np.sin(ang)[:, None]
             Xs = Ea[:, None, :] + np.stack([co * V[None, :, 0] - si * V[None, :, 1], si * V[None, :, 0] + co * V[None, :, 1]], axis=2)
             X = Xs if sweep == 1 else Xs.transpose(1, 0, 2)
-        cand.append((n1 * n2, kc_, X, s1, s2, onA, onB))
-    for _sz, kc_, X, s1, s2, onA, onB in sorted(cand, key=lambda c_: -c_[0]):
-        keep = grow(X, onA, onB, (0, 0), "grid")
+        cand.append((n1 * n2, kc_, X, s1, s2, onA, onB, (sweep - 1) if sweep else None))
+    for _sz, kc_, X, s1, s2, onA, onB, swept in sorted(cand, key=lambda c_: -c_[0]):
+        keep = grow(X, onA, onB, (0, 0), "grid", swept)
         if keep is None or keep.sum() < 4:
             continue
+        turned.append(swept is not None)
         lay(X, keep, onA, onB, lambda a, b, kc_=kc_, s1=s1, s2=s2: (
             float(Sv[(kc_ + a) % n_o] if b == 0 else Sv[(kc_ - b) % n_o]) if KEEP0
             else float(Sv[kc_]) + (a * s1 if b == 0 else -b * s2)), "grid")
@@ -1385,7 +1425,7 @@ def build_plate(U, loops, h: float, keep=()) -> dict:
     stats["verdict"] = "ok" if not why else "keep the first mesh: " + ", ".join(why)
     res = {"P": PP, "cells": [list(cl) for cl, _t in live], "tags": [t_ for _cl, t_ in live], "fixed": set(fixed),
            "outline": list(out_reg), "linked": set(linked), "rims": set(real_bnd), "stats": stats, "said": list(said),
-           "h": h, "O": O, "holes": [np.asarray(Q_) for Q_ in all_loops]}
+           "h": h, "O": O, "holes": [np.asarray(Q_) for Q_ in all_loops], "turned": any(turned)}
     return conform(res, U, loops, sorted(kept)) if kept else res
 
 

@@ -306,6 +306,8 @@ def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocke
             return blocked.get(block_key(tool, region, f, place, fm=fm), "")
         if not panel_tool(tool, spec):
             return "a whole panel is relaid only as a grid with a concentric washer round each hole, not patched spot by spot"
+        if tool == "rebuild_face" and not holes:
+            return "no hole in this panel (a panel with no hole is laid as rows by remesh_rows)"
         if tool == PANEL_GRID:
             if not holes:
                 return "no hole in this panel (a panel with no hole is laid as rows by remesh_rows)"

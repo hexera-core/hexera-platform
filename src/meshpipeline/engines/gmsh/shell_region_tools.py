@@ -8848,6 +8848,8 @@ def _rebuild_face(mesh, cad, args) -> ToolResult:
     """The whole FLAT face round a hole built again directly in sections (shell_plate_build): its shared edge nodes
     kept, everything inside laid anew. Whoever asked judges the look; the plate's own check is the floor."""
     from meshpipeline.engines.gmsh import shell_plate_build as SPB
+    if not args.get("hole"):
+        return ToolResult(False, mesh, note="name one hole of the face (its label)")
     rim = _hole_loop(mesh, args["hole"])
     if rim is None:
         return ToolResult(False, mesh, note="no hole rim (free edge) runs through those nodes")
