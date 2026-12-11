@@ -107,8 +107,12 @@ def _viewer_surface():
                 shown = mesh if shell else thinned_for_view(mesh)
                 resp = (polygon_response(mesh, roles, units, skip_names) if shell
                         else stl_response(surface_patches_of(shown), roles, units, skip_names))
+                from meshpipeline.engines import place_index
                 if shown is mesh:
                     attach_fea_quality(resp, mesh, workspace, shell=shell)
+                    if not shell:
+                        # CHAT-llm13: the mesh place by place, for the chat - built here, where the mesh is
+                        place_index.attach(resp, mesh, workspace, units=units)
                 else:
                     # RUN-7's view cap on a mesh read whole: the heatmap measured on the full surface, carried onto
                     # the thinned one (every drawn triangle the worst near it), as a bucket mesh's stand-in is
@@ -117,6 +121,8 @@ def _viewer_surface():
                     attach_fea_quality(full, mesh, workspace, shell=False)
                     if resp is not None and full.get("quality_fields"):
                         resp["quality_fields"] = remap(full["quality_fields"], mesh, shown)
+                    # CHAT-llm13: indexed on the full mesh (the view is thinned, the numbers are not)
+                    place_index.attach(resp, mesh, workspace, units=units, quality_fields=full.get("quality_fields"))
                     if resp is not None:
                         resp["downsampled"] = dict(shown.get("downsampled") or {})
             except Exception as exc:  # noqa: BLE001 - a valid FEA mesh is delivered without its view

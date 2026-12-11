@@ -1,0 +1,282 @@
+"""CHAT-llm13: WHAT THE MESH IS AT A PLACE, for the chat - looked up in the delivered mesh's place index.
+
+The index is built once where the mesh is (engines/place_index) and comes home inside the viewer payload the chat
+already reads (application/run_context). A lookup is a dictionary read: it answers in no time on any mesh size.
+
+- `built_at(index, picks)`: the faces the user picked (their chips: Face_k, Part_k_Face_j, or a body Part_k), each
+  with its measured numbers; a pick the index does not hold is said as not held, with the nearest face it does hold.
+- `overview(index)`: with no pick, the places a question about the mesh usually means - the thinnest walls with their
+  counts through them, and the worst faces by each quality measure.
+- `planned_at(plan, picks, rows)`: before a run, what the plan holds for the picked faces (the check's plan, made
+  before the user's requirements, and the card's rows that name those faces) - said as PLANNED, never as built.
+
+Every number is the index's own (no rounding beyond it, nothing estimated): the chat's number for a place is the
+lookup's. Pure functions over plain dicts; never raise.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+RULE = "CHAT-llm13"
+#: picks looked up at most per turn, and places listed in an overview
+MAX_PICKS = 12
+OVERVIEW_N = 3
+
+#: what each part of a lookup means, as the chat is told it (the model reads the numbers with these)
+MEANS = {
+    "edge_mm": "element edge lengths on that face's surface: [smallest, median, largest] in mm - the median is "
+               "the element size there, as the FEA checks measure a face",
+    "behind_mm": "edge lengths of the volume elements right behind that face: [smallest, median, largest] in mm",
+    "tris": "surface elements on that face", "behind": "volume elements touching that face",
+    "quality": "each quality measure over the elements at that face: worst and typical (median), the limit the "
+               "result holds it to, low=true when smaller is worse, past_limit = how many elements there are past it",
+    "planned": "what the plan put on that face before the run and by which rule (size_mm, rule, why)",
+    "through_wall": "elements through the wall under that face at its median size (wall_mm / median edge)",
+    "per_quarter_turn": "elements per quarter turn round that hole, fillet or notch (radius_mm) at its median size; "
+                        "elements_around = a full turn",
+    "walls_short": "the result's own through-the-wall rows on that face that fell short of their count",
+    "thin_spots": "thin spots of the wall under that face: where (at_mm), how thick, the element size there and the "
+                  "elements through it",
+    "next_to": "the faces sharing an edge with it and their median element size in mm",
+    "centre_mm": "where the face is (area-weighted middle, mm in the delivered mesh's frame)",
+}
+#: what a pick the index does not hold is said as
+NOT_HELD = "the delivered mesh's place index holds no numbers for this pick"
+PLANNED_NOTE = ("the run has not made the mesh yet: these are the PLANNED sizes for the picked faces - say them as "
+                "planned, never as built. planned_size_mm is the check's plan, made before the user's requirements; "
+                "a requirement of theirs on that face (your_requirements_here) is what the run will use there when "
+                "its status is applied")
+BUILT_NOTE = ("measured on the delivered mesh at the faces the user picked - these are the numbers for that place; "
+              "a number said for it must be one of these")
+
+
+def index_of(viewer: Mapping | None) -> dict | None:
+    """The place index a viewer payload carries, or None (a run before CHAT-llm13, a shell, a flow mesh)."""
+    got = (viewer or {}).get("place_index") if isinstance(viewer, Mapping) else None
+    return dict(got) if isinstance(got, Mapping) and isinstance(got.get("faces"), Mapping) else None
+
+
+def pick_ids(picks: Iterable[Any] | None) -> list[str]:
+    """The ids of the picks a message carries ({"id", "label"} chips or bare ids), in order, once each."""
+    out: list[str] = []
+    for p in picks or ():
+        pid = str(p.get("id") or "") if isinstance(p, Mapping) else str(p or "")
+        if pid and pid not in out:
+            out.append(pid)
+    return out[:MAX_PICKS]
+
+
+def _label(picks: Iterable[Any] | None) -> dict[str, str]:
+    return {str(p.get("id")): str(p.get("label") or "") for p in picks or ()
+            if isinstance(p, Mapping) and p.get("id") and p.get("label")}
+
+
+_NUM = re.compile(r"(\d+)$")
+
+
+def _nearest_name(faces: Mapping, pid: str) -> str:
+    """The face the index holds whose name is nearest the pick's (same part, nearest face number), or ""."""
+    head, _, tail = pid.rpartition("_")
+    m = _NUM.search(tail)
+    if not m:
+        return ""
+    want = int(m.group(1))
+    same = [str(n) for n in faces if str(n).rpartition("_")[0] == head and _NUM.search(str(n))]
+    if not same:
+        return ""
+    return min(same, key=lambda n: abs(int(_NUM.search(n).group(1)) - want))  # type: ignore[union-attr]
+
+
+def _together(rows: Sequence[Mapping]) -> dict:
+    """Several faces as one place (a body, or several picks): counts summed, the extremes of their sizes and quality."""
+    out: dict[str, Any] = {"faces": len(rows), "tris": sum(int(r.get("tris") or 0) for r in rows)}
+    edges = [r["edge_mm"] for r in rows if len(r.get("edge_mm") or ()) == 3]
+    if edges:
+        out["edge_mm_range"] = [min(e[0] for e in edges), max(e[2] for e in edges)]
+        out["median_edge_mm_by_face"] = sorted(e[1] for e in edges)[:: max(1, len(edges) // 8)][:8]
+    worst: dict[str, dict] = {}
+    for r in rows:
+        for k, q in (r.get("quality") or {}).items():
+            low = bool(q.get("low"))
+            have = worst.get(k)
+            if have is None or (q["worst"] < have["worst"] if low else q["worst"] > have["worst"]):
+                worst[k] = {**q, "past_limit": 0}
+        for k, q in (r.get("quality") or {}).items():
+            worst[k]["past_limit"] = int(worst[k].get("past_limit", 0)) + int(q.get("past_limit") or 0)
+    for q in worst.values():
+        q.pop("typical", None)
+    if worst:
+        out["worst_quality"] = worst
+    tw = [r["through_wall"] for r in rows if r.get("through_wall") is not None]
+    if tw:
+        out["thinnest_through_wall"] = min(tw)
+    return out
+
+
+def built_at(index: Mapping | None, picks: Iterable[Any] | None) -> dict:
+    """The delivered mesh at the picked places: {"faces": {id: numbers}, "bodies": {id: together}, "not_held": [...]}.
+    {} when nothing was picked or there is no index."""
+    ids = pick_ids(picks)
+    if not ids or not index:
+        return {}
+    faces = index.get("faces") or {}
+    labels = _label(picks)
+    out: dict[str, Any] = {"what_this_is": BUILT_NOTE}
+    got: dict[str, dict] = {}
+    bodies: dict[str, dict] = {}
+    missing: list[dict] = []
+    for pid in ids:
+        if pid in faces:
+            got[pid] = {**({"label": labels[pid]} if pid in labels else {}), **dict(faces[pid])}
+            continue
+        mine = [dict(faces[n]) for n in faces if str(n).startswith(pid + "_")]
+        if mine:
+            bodies[pid] = {**({"label": labels[pid]} if pid in labels else {}), **_together(mine)}
+            continue
+        near = _nearest_name(faces, pid)
+        missing.append({"pick": labels.get(pid) or pid, "why": NOT_HELD,
+                        **({"nearest_held": near, "nearest_numbers": dict(faces[near])} if near else {})})
+    if got:
+        out["faces"] = got
+        if len(got) > 1:
+            out["picked_faces_together"] = _together(list(got.values()))
+    if bodies:
+        out["bodies"] = bodies
+    if missing:
+        out["not_held"] = missing
+    out["means"] = MEANS
+    return out
+
+
+def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
+    """With no pick: the thinnest walls (count through them, where) and the worst faces by each quality measure.
+    {} with no index."""
+    if not index:
+        return {}
+    faces = index.get("faces") or {}
+    walls = [{"face": str(k), "through_wall": v["through_wall"], "wall_mm": v.get("wall_mm"),
+              "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"), "where": "the face"}
+             for k, v in faces.items() if v.get("through_wall") is not None]
+    walls += [{"face": str(k), "through_wall": s["through_wall"], "wall_mm": s.get("thickness_mm"),
+               "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": "a thin spot on the face"}
+              for k, v in faces.items() for s in v.get("thin_spots") or ()]
+    walls.sort(key=lambda w: w["through_wall"])
+    out: dict[str, Any] = {}
+    if walls:
+        out["thinnest_walls"] = walls[:n]
+    short = [{"face": str(k), **w} for k, v in faces.items() for w in v.get("walls_short") or ()]
+    if short:
+        out["walls_short_of_their_count"] = sorted(short, key=lambda w: w.get("elements") or 0)[:n]
+    if index.get("through_wall"):
+        out["through_wall_whole_mesh"] = dict(index["through_wall"])
+    worst: dict[str, list[dict]] = {}
+    keys = {k for v in faces.values() for k in (v.get("quality") or {})}
+    for key in sorted(keys):
+        rows = [(str(f), v["quality"][key]) for f, v in faces.items() if key in (v.get("quality") or {})]
+        low = bool(rows[0][1].get("low")) if rows else False
+        rows.sort(key=lambda fq: fq[1]["worst"], reverse=not low)
+        worst[key] = [{"face": f, "worst": q["worst"], "typical": q["typical"], "limit": q["limit"],
+                       "past_limit": q["past_limit"]} for f, q in rows[:n]]
+    if worst:
+        out["worst_faces_by_measure"] = worst
+    if out:
+        out["what_this_is"] = ("measured on the delivered mesh, place by place (no face was picked): the thinnest "
+                               "walls and the worst faces; a pick gives any face's own numbers")
+    return out
+
+
+def _zone_size(z: Mapping) -> float | None:
+    try:
+        return float(z["size_m"]) * 1e3 if z.get("size_m") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable[Mapping] = ()) -> dict:
+    """Before a run: per picked face, what the check's plan put there (its zones: kind, size, rule, why - the base
+    size where none is), and the card's rows naming that face (the user's requirement, its status). {} with no pick."""
+    ids = pick_ids(picks)
+    if not ids:
+        return {}
+    labels = _label(picks)
+    plan = plan if isinstance(plan, Mapping) else {}
+    base = float(plan["base_size_m"]) * 1e3 if plan.get("base_size_m") else None
+    zones = [z for z in plan.get("zones") or () if isinstance(z, Mapping)]
+    req = [r for r in rows or () if isinstance(r, Mapping)]
+    out: dict[str, Any] = {}
+    for pid in ids:
+        here = [z for z in zones if pid in [str(f) for f in z.get("faces") or ()]
+                or any(str(f).startswith(pid + "_") for f in z.get("faces") or ())]
+        sized = [s for s in (_zone_size(z) for z in here) if s]
+        row: dict[str, Any] = {**({"label": labels[pid]} if pid in labels else {})}
+        if here:
+            row["plan_zones"] = [{"kind": str(z.get("kind") or ""),
+                                  **({"size_mm": round(s, 4)} if (s := _zone_size(z)) else {}),
+                                  **({"rule": str(z["rule"])} if z.get("rule") else {}),
+                                  **({"why": str(z["why"])[:200]} if z.get("why") else {})} for z in here[:6]]
+        if sized:
+            row["planned_size_mm"] = round(min(sized), 4)
+        elif base:
+            row["planned_size_mm"] = round(base, 4)
+            row["planned_from"] = "the plan's overall size (no zone of the plan is on this face)"
+        mine = [r for r in req if pid in [str(i) for i in ((r.get("target") or {}).get("ids") or ())]]
+        if mine:
+            row["your_requirements_here"] = [{k: r[k] for k in ("what", "status", "why") if r.get(k)} for r in mine[:4]]
+        if len(row) > (1 if pid in labels else 0):
+            out[pid] = row
+    if not out:
+        return {}
+    return {"what_this_is": PLANNED_NOTE, "faces": out}
+
+
+def kept_plan(session_id: str) -> dict:
+    """The plan the check's sizing kept for the run, of the size choice the run will take (application/fea_check):
+    {} when none is kept. Never raises."""
+    try:
+        from meshpipeline.application import fea_check as FC
+        got = FC._kept_plans(session_id)
+        if not got:
+            return {}
+        pick = FC.confirmed_plan_choice(session_id) or FC.PLAN_FULL
+        plan = got.get(pick) or got.get(FC.PLAN_FULL) or {}
+        return dict(plan) if isinstance(plan, Mapping) else {}
+    except Exception:  # noqa: BLE001 - nothing planned is said as nothing held
+        return {}
+
+
+async def delivered_index(job_id: str, *, reader=None) -> dict | None:
+    """The place index of a job's delivered mesh, or None. `reader` (tests): async job_id -> (job, viewer payload).
+    Never raises."""
+    if not job_id:
+        return None
+    try:
+        if reader is None:
+            from meshpipeline.application.run_context import _read as reader
+        _job, viewer = await reader(str(job_id))
+        return index_of(viewer)
+    except Exception:  # noqa: BLE001 - no index: nothing built is said
+        return None
+
+
+async def at_plan_step(session_id: str, picks: Iterable[Any] | None, rows: Iterable[Mapping] = (), *,
+                       job_id: str = "", reader=None) -> dict:
+    """The facts for a pick at the plan step: what is PLANNED there and, when a run has delivered a mesh already, what
+    that mesh IS there. {} with no pick. Never raises."""
+    if not pick_ids(picks):
+        return {}
+    import asyncio
+    out: dict[str, Any] = {}
+    planned = planned_at(await asyncio.to_thread(kept_plan, session_id), picks, rows) if session_id else {}
+    if planned:
+        out["planned_for_the_next_run"] = planned
+    built = built_at(await delivered_index(job_id, reader=reader), picks) if job_id else {}
+    if built:
+        out["in_the_mesh_delivered_last"] = built
+    return out
+
+
+__all__ = ["BUILT_NOTE", "MAX_PICKS", "MEANS", "NOT_HELD", "PLANNED_NOTE", "RULE", "built_at", "index_of",
+           "overview", "pick_ids", "planned_at", "kept_plan", "delivered_index", "at_plan_step"]
