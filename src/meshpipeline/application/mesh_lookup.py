@@ -258,8 +258,16 @@ def built_at(index: Mapping | None, picks: Iterable[Any] | None) -> dict:
 
 
 #: said with the whole mesh's through-the-wall figure when no row of the index is that wall
-WALL_NOT_PLACED = ("not held: no wall in this index carries this figure - say the figure, say plainly that the place of "
-                   "that wall is not known here, and never name a face for it")
+WALL_NOT_PLACED = ("place not held: no wall in this index carries this figure - say the figure and say plainly that "
+                   "where that wall is is not known here (\"place not held\"); never name a face or a place for it")
+
+def _wall_words(faces: Sequence[Any]) -> str:
+    """A wall of the index said by its faces: between two or more, under one."""
+    names = [str(f) for f in faces]
+    if len(names) >= 2:
+        return "the wall between " + " and ".join(names)
+    return f"the wall under {names[0]}" if names else "a wall"
+
 
 def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     """With no pick: the thinnest walls (count through them, where) and the worst faces by each quality measure.
@@ -271,18 +279,19 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
         # the checks' own walls: the wall lies between its faces, said together with its count (one row, one place)
         walls = [{"faces": w.get("faces"), "through_wall": w["through_wall"], "wall_mm": w.get("thickness_mm"),
                   "size_mm": w.get("measured_size_mm"), "at_mm": w.get("at_mm"),
-                  "where": "the wall between " + " and ".join(str(f) for f in w.get("faces") or ())}
+                  "where": _wall_words(w.get("faces") or ())}
                  for w in index["walls"]]
     else:
         walls = [{"face": str(k), "through_wall": v["through_wall"], "wall_mm": v.get("wall_mm"),
-                  "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"), "where": "the face"}
+                  "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"),
+                  "where": f"the wall under {k}"}
                  for k, v in faces.items() if v.get("through_wall") is not None]
     walls += [{"face": str(k), "through_wall": s["through_wall"], "wall_mm": s.get("thickness_mm"),
-               "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": "a thin spot on the face"}
+               "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": f"a thin spot on {k}"}
               for k, v in faces.items() for s in v.get("thin_spots") or ()]
     walls += [{"face": str(k), "through_wall": b["through_wall"], "wall_mm": b.get("thickness_mm"),
                "size_mm": b.get("size_mm"), "at_mm": b.get("at_mm"),
-               "where": f"a band of the face along its edge with {b.get('edge_with')}, "
+               "where": f"a band of {k} along its edge with {b.get('edge_with')}, "
                         f"{(b.get('from_edge_mm') or [0, 0])[0]}-{(b.get('from_edge_mm') or [0, 0])[1]} mm from it"}
               for k, v in faces.items() for b in v.get("bands") or ()]
     walls.sort(key=lambda w: w["through_wall"])
@@ -312,9 +321,15 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
             whole["wall_mm"] = w.get("thickness_mm")
             whole["at_mm"] = (faces.get(w["face"]) or {}).get("centre_mm")
         elif there:
-            # the result's figure WITH its place, in the same row
-            whole["where"] = there[0]["where"]
-            whole["at_mm"] = there[0].get("at_mm")
+            # the result's figure WITH its place, in the same row: where in words with the face named, the wall's own
+            # thickness and the size there (dev, 11 Dec, 61b1cb74: "a thin spot on the face" with no face was said as
+            # "the thinnest wall", no place)
+            w = there[0]
+            whole["where"] = w["where"]
+            for key, val in (("face", w.get("face")), ("faces", w.get("faces")), ("wall_mm", w.get("wall_mm")),
+                             ("size_mm", w.get("size_mm")), ("at_mm", w.get("at_mm"))):
+                if val not in (None, "", [], ()):
+                    whole[key] = val
         else:
             whole["where"] = WALL_NOT_PLACED
         out["through_wall_whole_mesh"] = whole
