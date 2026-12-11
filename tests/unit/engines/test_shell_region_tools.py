@@ -3,6 +3,7 @@ import math
 import re
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines.gmsh import shell_region_tools as RT
 from meshpipeline.engines.shell_mesh import ShellMesh
@@ -1256,8 +1257,6 @@ def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
     """An nx-by-ny plate of h mm quads (or of columns at xs, rows at ys) with round holes (cx, cy, r, rim nodes), the
     cells near each cut out and the gap filled with triangles (a knotty start); returns (mesh, first rim node of each
     hole)."""
-    from matplotlib.path import Path as MP
-    from scipy.spatial import Delaunay
     xs = np.arange(nx + 1) * h if xs is None else np.asarray(xs, dtype=float)
     ys = np.arange(ny + 1) * h if ys is None else np.asarray(ys, dtype=float)
     nx, ny = len(xs) - 1, len(ys) - 1
@@ -1265,6 +1264,15 @@ def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
     X = np.asarray([(xs[i], ys[j], 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
     Q = [[j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i]
          for j in range(ny) for i in range(nx)]
+    assert W > 0 and H > 0
+    return _punched(X, Q, holes, h)
+
+
+def _punched(X, Q, holes, h):
+    """Quads Q on nodes X with round holes (cx, cy, r, rim nodes) cut in: the cells near each dropped, the gap filled
+    with triangles; (mesh, first rim node of each hole)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
     cq = np.asarray([X[q].mean(axis=0) for q in Q])
     keep = [Q[i] for i in range(len(Q)) if all(np.linalg.norm(cq[i, :2] - (cx, cy)) >= r + 0.9 * h
                                                for cx, cy, r, _n in holes)]
@@ -1285,10 +1293,50 @@ def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
                 MP(p).contains_point(cc) for p in polys if np.linalg.norm(p.mean(axis=0) - cc) < 1.5 * h):
             continue
         T.append([cand[k] for k in t])
-    assert W > 0 and H > 0
     k = len(keep) + len(T)
     return ShellMesh(xyz=xyz, quads=np.asarray(keep), trias=np.asarray(T), wall=np.full(k, 1.0), mid=["M"] * k,
                      part=["P"] * k), firsts
+
+
+def _patches(quads):
+    """Four-sided flat patches (corners counter-clockwise, then n x m quads), shared edges' nodes merged."""
+    X, Q, at = [], [], {}
+    for A, B, C, D, n, m in quads:
+        A, B, C, D = (np.asarray(x, dtype=float) for x in (A, B, C, D))
+        ids = {}
+        for i in range(n + 1):
+            for j in range(m + 1):
+                u, v = i / n, j / m
+                p = (1 - u) * (1 - v) * A + u * (1 - v) * B + u * v * C + (1 - u) * v * D
+                key = (round(p[0], 6), round(p[1], 6))
+                if key not in at:
+                    at[key] = len(X)
+                    X.append((p[0], p[1], 0.0))
+                ids[i, j] = at[key]
+        Q += [[ids[i, j], ids[i + 1, j], ids[i + 1, j + 1], ids[i, j + 1]] for i in range(n) for j in range(m)]
+    return np.asarray(X, dtype=float), Q
+
+
+def _cut_plate(shape):
+    """A flat panel that is not four-sided, of about 3 mm cells, with one 10 mm hole: "L" (an L plate: a concave
+    corner), "tri" (three corners), "bevel" (a plate with one corner cut off: five corners). (mesh, a rim node)."""
+    if shape == "L":
+        X, Q = _patches([((0, 0), (30, 0), (30, 30), (0, 30), 10, 10), ((30, 0), (90, 0), (90, 30), (30, 30), 20, 10),
+                         ((0, 30), (30, 30), (30, 60), (0, 60), 10, 10)])
+        hole = (62, 15, 5, 16)
+    elif shape == "tri":
+        A, B, C = np.array([0, 0.0]), np.array([90, 0.0]), np.array([30, 70.0])
+        G = (A + B + C) / 3
+        X, Q = _patches([(A, (A + B) / 2, G, (A + C) / 2, 12, 12), ((A + B) / 2, B, (B + C) / 2, G, 12, 12),
+                         (G, (B + C) / 2, C, (A + C) / 2, 12, 12)])
+        hole = (62, 12, 5, 16)
+    else:
+        X, Q = _patches([((0, 0), (45, 0), (45, 30), (0, 30), 15, 10), ((45, 0), (90, 0), (90, 30), (45, 30), 15, 10),
+                         ((0, 30), (45, 30), (45, 60), (0, 60), 15, 10),
+                         ((45, 30), (90, 30), (60, 60), (45, 60), 15, 10)])
+        hole = (25, 40, 5, 16)
+    mesh, (r0,) = _punched(X, Q, [hole], 3.0)
+    return mesh, r0
 
 
 def _washer_check(res, n_holes):
@@ -1447,12 +1495,34 @@ def test_washer_layers_per_hole_by_rim_node():
     assert not res.ok and "1 or 2" in res.note
 
 
+@pytest.mark.parametrize("shape,pieces", [("L", 2), ("tri", 3), ("bevel", 1)])
+def test_a_panel_not_four_sided_is_cut_into_four_sided_pieces_each_a_grid(shape, pieces):
+    # (an L plate cut at its concave corner, a three-cornered plate cut in three from its sides' nodes to one middle
+    # point, a five-cornered plate taken as four-sided by the four corners whose opposite sides match: every piece a
+    # straight grid, the hole's with its washer, the panel's edge nodes kept, no triangle)
+    mesh, r0 = _cut_plate(shape)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    assert (f"cut into {pieces} four-sided pieces" in res.note) if pieces > 1 else ("four-sided," in res.note), res.note
+    assert "a washer of" in res.note, res.note
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    free = {v for lp in RT._loops(conn, frozenset(range(len(conn)))) for v in lp}
+    odd = sorted(len(ne[v]) for v in ne if v not in free and len(ne[v]) != 4)
+    # (off the edges only the washer's four meeting nodes (five elements) and a three-way cut's middle point (three))
+    assert odd == ([3] if shape == "tri" else []) + [5, 5, 5, 5], (odd, res.note)
+
+
 def test_panel_only_returns_why_the_panel_grid_was_refused_and_no_zone(monkeypatch):
     mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
     monkeypatch.setattr(RT, "PANEL_MAX", 10)                       # (the panel refused: too big for the grid route)
     called = []
     monkeypatch.setattr(RT, "_hole_rings_local", lambda *a, **k: called.append(1))
-    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "panel_only": True})
+    # (sub_panel off: the hole's own area of the panel is not tried either)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "panel_only": True, "sub_panel": False})
     assert not res.ok and "refused" in res.note and "larger than" in res.note and not called, res.note
     assert np.array_equal(res.mesh.xyz, mesh.xyz) and len(res.mesh.trias) == len(mesh.trias)
 
@@ -1510,3 +1580,209 @@ def test_a_round_panel_runs_round_its_middle_hole():
     assert RT._panel_corners(O) is None
     assert RT._panel_hub(O, [bolt, hub], uv) is hub         # (the big loop round the middle, not a bolt hole)
     assert RT._panel_hub(O, [bolt], uv) is None             # (no loop round the middle: no ring panel)
+
+
+def _tri_panel(edge, inner, holes, h, kept=()):
+    """A flat panel of triangles: its edge (closed list of (x, y)), points inside it about h apart, round holes (cx, cy,
+    r, rim nodes) cut out and kept loops (cx, cy, r, nodes: a circle of nodes with the panel's triangles round it, none
+    inside) - (mesh, first rim node of each hole, first node of each kept loop)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
+    E = np.asarray(edge, dtype=float)
+    lo, hi = E.min(axis=0), E.max(axis=0)
+    rnd = list(holes) + list(kept)
+    P = [tuple(p) for p in E]
+    for x in np.arange(lo[0] + h, hi[0], h):
+        for y in np.arange(lo[1] + h, hi[1], h):
+            if MP(E).contains_point((x, y)) and min(np.linalg.norm(E - (x, y), axis=1)) > 0.6 * h and all(
+                    np.hypot(x - cx, y - cy) > r + 0.6 * h for cx, cy, r, _n in rnd):
+                P.append((x, y))
+    firsts = []
+    for cx, cy, r, nr in rnd:
+        firsts.append(len(P))
+        P += [(cx + r * np.cos(a), cy + r * np.sin(a)) for a in np.linspace(0, 2 * np.pi, nr, endpoint=False)]
+    P = np.asarray(P)
+    T = [t for t in Delaunay(P).simplices if MP(E).contains_point(P[t].mean(axis=0))
+         and all(np.hypot(*(P[t].mean(axis=0) - (cx, cy))) > r for cx, cy, r, _n in rnd)]
+    X = np.column_stack([P, np.zeros(len(P))])
+    k = len(T)
+    return (ShellMesh(xyz=X, quads=np.zeros((0, 4), dtype=int), trias=np.asarray(T), wall=np.full(k, 1.0),
+                      mid=["M"] * k, part=["P"] * k), firsts[:len(holes)], firsts[len(holes):])
+
+
+def test_a_count_change_one_row_cannot_take_is_spread_over_the_grids_nearest_rows():
+    # (a 60 x 30 panel, its bottom edge 30 cells, its top 10: 3 to 1, more than one row of 2:1 cells takes)
+    edge = ([(x, 0.0) for x in np.linspace(0, 60, 31)[:-1]] + [(60.0, y) for y in np.linspace(0, 30, 11)[:-1]]
+            + [(x, 30.0) for x in np.linspace(60, 0, 11)[:-1]] + [(0.0, y) for y in np.linspace(30, 0, 11)[:-1]])
+    mesh, (r0,), _k = _tri_panel(edge, None, [(30.0, 9.0, 3.0, 12)], 2.5)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert "a washer of" in res.note and res.limits_after["past"] == 0, res.note
+    # (no node off the edges with more than five elements: the 2:1 cells spread, never side by side in a ring)
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    assert max(len(v) for v in ne.values()) <= 5, res.note
+
+
+def test_a_ring_panel_round_a_bore_is_cut_from_the_bore_out_to_its_corners_like_an_o_grid():
+    # (a 60 mm square panel, a corner bevelled off, round a 30 mm bore (a loop kept as it is), a 5 mm hole between
+    # the bore and the bottom edge: four pieces, each cut from the bore out to the edge, each a grid - the hole's with
+    # its washer -, the bore's nodes kept)
+    edge = ([(x, 0.0) for x in np.linspace(0, 60, 21)[:-1]] + [(60.0, y) for y in np.linspace(0, 45, 16)[:-1]]
+            + [(60.0 - 3.0 * t, 45.0 + 3.0 * t) for t in range(5)]
+            + [(x, 60.0) for x in np.linspace(45, 0, 16)[:-1]] + [(0.0, y) for y in np.linspace(60, 0, 21)[:-1]])
+    mesh, (r0,), (rb,) = _tri_panel(edge, None, [(30.0, 7.0, 2.5, 12)], 3.0, kept=[(30.0, 32.0, 15.0, 80)])
+    bore = sorted(range(rb, rb + 80))
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    # (the bevel's piece takes an odd count change: its one triangle)
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) <= 1, res.note
+    assert "cut into 4 four-sided pieces" in res.note and res.note.count("a washer of") == 1, res.note
+    assert all(np.min(np.linalg.norm(res.mesh.xyz - mesh.xyz[v], axis=1)) < 1e-9 for v in bore)
+
+
+class _TangentFaces(RT.PlaneSurface):
+    """A flat mid-surface of two faces meeting tangent at x = 30 (a smooth face line)."""
+
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 30.0).astype(np.int64)
+
+
+def test_a_rim_crossed_by_a_smooth_face_line_takes_one_washer_across_both_faces():
+    edge = ([(x, 0.0) for x in np.linspace(0, 60, 21)[:-1]] + [(60.0, y) for y in np.linspace(0, 30, 11)[:-1]]
+            + [(x, 30.0) for x in np.linspace(60, 0, 21)[:-1]] + [(0.0, y) for y in np.linspace(30, 0, 11)[:-1]])
+    mesh, (r0,), _k = _tri_panel(edge, None, [(30.0, 15.0, 3.0, 12)], 3.0)
+    res = RT.apply_tool(mesh, _TangentFaces((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert res.note.count("a washer of") == 1, res.note
+
+
+def _two_density_plate():
+    """A 24 x 21 mm plate: 8 columns of quads below (y 0 to 6), 10 above (y 15 to 21), the band between - round a
+    4 mm hole in its middle - filled with triangles (a free-meshed start). (mesh, a rim node)."""
+    from scipy.spatial import Delaunay
+    Xb, Qb = _patches([((0, 0), (24, 0), (24, 6), (0, 6), 8, 2)])
+    Xt, Qt = _patches([((0, 15), (24, 15), (24, 21), (0, 21), 10, 2)])
+    Q = Qb + [[v + len(Xb) for v in q] for q in Qt]
+    side = [(x, y, 0.0) for x in (0.0, 24.0) for y in (9.0, 12.0)]
+    rim = [(12 + 2 * np.cos(a), 10.5 + 2 * np.sin(a), 0.0) for a in np.linspace(0, 2 * np.pi, 12, endpoint=False)]
+    r0 = len(Xb) + len(Xt) + len(side)
+    X = np.vstack([Xb, Xt, side, rim])
+    band = [v for v in range(len(X)) if 6 - 1e-6 <= X[v, 1] <= 15 + 1e-6]
+    T = [[band[k] for k in t] for t in Delaunay(X[band][:, :2]).simplices if not all(band[k] >= r0 for k in t)]
+    k = len(Q) + len(T)
+    return ShellMesh(xyz=X, quads=np.asarray(Q), trias=np.asarray(T), wall=np.full(k, 1.0), mid=["M"] * k,
+                     part=["P"] * k), r0
+
+
+def test_a_holes_own_area_is_laid_when_the_whole_panel_cannot_be(monkeypatch):
+    # (the whole panel refused - here: too large -, the hole's own four-sided area of it, bounded by the panel's
+    # mesh lines, takes the same grid and one washer; the rest of the panel stays)
+    monkeypatch.setattr(RT, "PANEL_MAX", 10)
+    c = np.array([12.5, 7.5])
+    mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "panel_only": True})
+    assert res.ok and res.frozen_ok and "own four-sided area" in res.note and "washer of" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    _washer_check(res, 1)
+    rim, outer, washer = _washer_of(res, c)
+    assert 8 <= len(rim) <= 16 and len(washer) == len(rim), res.note
+    # (only the area round the hole is laid again: the plate's far corners keep their elements)
+    assert len(res.touched) < 0.6 * res.mesh.n_elements, (len(res.touched), res.mesh.n_elements)
+
+
+def test_an_area_whose_facing_sides_differ_in_count_takes_the_difference_at_its_washer(monkeypatch):
+    # (8 columns below the hole, 10 above: the two more lines end on the washer - no count-change row, no knot
+    # but the washer's own four)
+    monkeypatch.setattr(RT, "PANEL_MAX", 10)
+    c = np.array([12.0, 10.5])
+    mesh, r0 = _two_density_plate()
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "panel_only": True})
+    assert res.ok and res.frozen_ok and "own four-sided area" in res.note, res.note
+    assert "no count-change row" in res.note and "washer of" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    _washer_check(res, 1)
+    X = res.mesh.xyz[:, :2]
+    rim, outer, washer = _washer_of(res, c)
+    assert 8 <= len(rim) <= 14 and len(washer) == len(rim), res.note
+    # (ONE ring: its outer nodes on a circle, evenly spaced, each on its rim node's radial line)
+    ro = np.linalg.norm(X[outer] - c, axis=1)
+    assert ro.std() < 0.02 * ro.mean(), ro
+    da = np.angle(np.exp(1j * (np.arctan2(*(X[outer] - c).T[::-1]) - np.arctan2(*(X[rim] - c).T[::-1]))))
+    assert np.abs(np.degrees(da)).max() < 3.0, da
+
+
+def _knotted(mesh, at):
+    """The four quads round the node nearest `at` laid again badly: the same eight edge nodes, eight knots (four
+    nodes with three elements, four with five) where there were none."""
+    conn = RT._conn(mesh)
+    ne = RT._node_elems(conn)
+    v = int(np.argmin(np.linalg.norm(mesh.xyz[:, :2] - np.asarray(at), axis=1)))
+    es = frozenset(ne[v])
+    lp = RT._loops(conn, es)[0]
+    assert len(es) == 4 and len(lp) == 8
+    k0 = next(i for i, u in enumerate(lp) if sum(1 for e in es if u in conn[e]) == 1)
+    lp = lp[k0:] + lp[:k0]                              # (corner, side, corner, side ...)
+    X, n0 = mesh.xyz, len(mesh.xyz)
+    new = np.asarray([0.5 * (X[lp[2 * k]] + X[v]) for k in range(4)] + [X[v]])
+    quads = []
+    for k in range(4):
+        quads.append([lp[2 * k - 1], lp[2 * k], lp[2 * k + 1], n0 + k])
+        quads.append([n0 + 4, n0 + k, lp[2 * k + 1], n0 + (k + 1) % 4])
+    return RT._consistent(RT._rebuild(mesh, es, new, quads, [])[0])
+
+
+def _odd_nodes(mesh):
+    conn = RT._conn(mesh)
+    ne = RT._node_elems(conn)
+    free = {v for lp in RT._loops(conn, frozenset(range(len(conn)))) for v in lp}
+    return [v for v in ne if v not in free and len(ne[v]) != 4]
+
+
+def test_knots_beside_a_holes_ring_are_boxed_off_and_laid_in_rows_the_ring_kept():
+    # (a washer in a grid, then eight knots put in three cells off it: the ring stays as it stands, the knots are
+    # cut out in a four-sided box along the mesh's own lines and the box laid again as plain rows - the washer's
+    # own four knots are all that is left)
+    cad = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    mesh, r0 = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
+    res = RT.apply_tool(mesh, cad, "set_hole_rings", {"hole": [r0[0]]})
+    _washer_check(res, 1)
+    c = np.array([12.5, 7.5])
+    rim, outer, _w = _washer_of(res, c)
+    ring_at = sorted(map(tuple, np.round(res.mesh.xyz[list(rim) + list(outer)], 6).tolist()))
+    bad = _knotted(res.mesh, (17.0, 8.0))
+    assert len(_odd_nodes(bad)) == 12
+    rim_b = RT._hole_loop(bad, [int(np.argmin(np.linalg.norm(bad.xyz - res.mesh.xyz[rim[0]], axis=1)))])
+    got = RT._rows_beside(bad, cad, rim_b, {})
+    assert isinstance(got, RT.ToolResult) and got.ok and "ring kept" in got.note, got
+    assert len(got.mesh.trias) == 0 and len(_odd_nodes(got.mesh)) == 4, got.note
+    rim2, outer2, _w = _washer_of(got, c)
+    assert sorted(map(tuple, np.round(got.mesh.xyz[list(rim2) + list(outer2)], 6).tolist())) == ring_at
+    # (through the tool: the whole panel's grid is tried first, and lays here too)
+    res2 = RT.apply_tool(bad, cad, "set_hole_rings", {"hole": [rim_b[0]], "panel": False})
+    assert res2.ok or "ring" in res2.note, res2.note
+
+
+def test_a_hole_with_no_clean_area_still_gets_a_concentric_washer_and_never_a_squared_ring(monkeypatch):
+    # (the washer cannot take the count difference here - SPLIT_MAX 0 -: a washer is laid only where it comes out
+    # concentric; with the own-area route off the hole is left as it is rather than set in a square of rows)
+    monkeypatch.setattr(RT, "PANEL_MAX", 10)
+    monkeypatch.setattr(RT, "SPLIT_MAX", 0)
+    c = np.array([12.0, 10.5])
+    mesh, r0 = _two_density_plate()
+    cad = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "set_hole_rings", {"hole": [r0]})
+    assert "O-grid" not in res.note and "four-sided loop of the panel's own mesh lines" not in res.note, res.note
+    if res.ok and "own four-sided area" in res.note:
+        assert res.frozen_ok and res.limits_after["past"] <= res.limits_before["past"], res.note
+        X = res.mesh.xyz[:, :2]
+        rim, outer, washer = _washer_of(res, c)
+        assert len(washer) == len(rim), res.note
+        wo = np.linalg.norm(X[outer] - c, axis=1) - 2.0
+        assert wo.max() - wo.min() < 0.45 * wo.mean(), wo
+    res = RT.apply_tool(mesh, cad, "set_hole_rings", {"hole": [r0], "sub_panel": False})
+    assert "O-grid" not in res.note and "four-sided loop of the panel's own mesh lines" not in res.note, res.note
