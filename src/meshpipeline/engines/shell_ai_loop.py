@@ -140,10 +140,12 @@ USE_WHEN: dict[str, str] = {
                       "hole only. It refuses a result that would end with more knots and triangles than now",
     "panel_grid": "a whole panel not laid as rows that holds one or more holes: the panel relaid as one grid with "
                   "one concentric washer round each of its holes (name any one hole of the panel)",
-    "rebuild_face": "a FLAT panel with holes whose mesh is a patchwork - rows that wander, washers of different "
-                    "kinds, triangles scattered between the holes, a slot or two holes close together that panel_grid "
-                    "refuses: the whole face laid anew in sections (name any one hole of the panel). Look at the "
-                    "result: keep it only if it reads as rows and clean rings",
+    "rebuild_face": "a hole on a FLAT face, or a flat panel with holes, whose mesh is a patchwork - rows that wander "
+                    "or do not settle round the washers, washers of different kinds, triangles scattered between the "
+                    "holes, a slot or two holes close together that panel_grid refuses: the WHOLE face laid anew in "
+                    "sections, every hole of it in one ring (name any one hole of the face). Reach for it before "
+                    "patching the holes of such a face one by one. Look at the result: keep it only if it reads as "
+                    "rows and clean rings",
     "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
                     "so each half is worked on next",
     "smooth": "the last step, once rows, rings and junctions are right: rows right in count but wobbly or skewed",
@@ -182,6 +184,7 @@ AREA_REFUSALS: dict[str, tuple[str, ...]] = {
     "strip_rows": ("would fold", "too uneven", "that is no strip", "folds across a feature line", "off the mid-surface"),
     "set_hole_rings": (*FINAL_REFUSALS, "laid flat crosses itself"),
     "panel_grid": ("the panel's grid was refused",),
+    "rebuild_face": ("the face keeps its cells",),
     "smooth": ("would fold an element", "no node inside"),
 }
 #: strip_rows is offered where the face is longer than this many times its width
@@ -293,6 +296,33 @@ def _real_holes(region, f: F.Findings) -> list[str]:
     return [lab for lab in (getattr(region, "holes", None) or []) if kinds.get(lab) == "hole"]
 
 
+#: rebuild_face is offered where the area's own nodes stand at most this many of its cells off one plane (the tool
+#: itself holds the whole face to its own, tighter, limit)
+FLAT_AREA_CELLS = 0.1
+
+
+def not_flat(mesh: ShellMesh, elements) -> str:
+    """Why rebuild_face (flat faces only) is not offered on these elements ("" when they lie in one plane)."""
+    q0 = len(mesh.quads)
+    quads = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    trias = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    cells = [quads[e] if e < q0 else trias[e - q0] for e in (int(x) for x in elements)]
+    if not cells:
+        return "no element in the area"
+    nodes = sorted({int(v) for c in cells for v in c})
+    P = np.asarray(mesh.xyz, dtype=float)[nodes]
+    if len(P) < 4:
+        return ""
+    c = P.mean(axis=0)
+    nrm = np.linalg.svd(P - c, full_matrices=False)[2][2]
+    off = float(np.abs((P - c) @ nrm).max())
+    X = np.asarray(mesh.xyz, dtype=float)
+    h = float(np.median([np.linalg.norm(X[c_[i]] - X[c_[i - 1]]) for c_ in cells for i in range(len(c_))]))
+    if off > FLAT_AREA_CELLS * h:
+        return f"the area is curved ({off:.2f} mm off one plane); it builds flat faces only"
+    return ""
+
+
 def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocked: dict[str, str], place: str,
              fm: FaceMap | None = None, toolbox_menu: dict | None = None) -> str:
     """AILOOP-11: why `tool` is not offered on `region` ("" when it is)."""
@@ -306,14 +336,19 @@ def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocke
             return blocked.get(block_key(tool, region, f, place, fm=fm), "")
         if not panel_tool(tool, spec):
             return "a whole panel is relaid only as a grid with a concentric washer round each hole, not patched spot by spot"
-        if tool == "rebuild_face" and not holes:
-            return "no hole in this panel (a panel with no hole is laid as rows by remesh_rows)"
+        if tool == "rebuild_face":
+            if not holes:
+                return "no hole in this panel (a panel with no hole is laid as rows by remesh_rows)"
+            return not_flat(mesh, region.elements) or blocked.get(block_key(tool, region, f, place, fm=fm), "")
         if tool == PANEL_GRID:
             if not holes:
                 return "no hole in this panel (a panel with no hole is laid as rows by remesh_rows)"
             whys = [blocked.get(block_key(tool, region, f, place, lab)) for lab in holes]
             return ("refused on this panel before: " + str(whys[0])[:120]) if all(whys) else ""
         return blocked.get(block_key(tool, region, f, place, fm=fm), "")
+    if tool == "rebuild_face" and getattr(region, "kind", "") == "hole" and _real_holes(region, f):
+        # (a hole on a flat face: the whole face built again is offered beside the hole's own ring tool)
+        return not_flat(mesh, region.elements) or blocked.get(block_key(tool, region, f, place, fm=fm), "")
     if panel_tool(tool, (toolbox_menu or {}).get(tool, {})):
         return "it relays whole panels; this area is not one"
     if tool == "remesh_free" and getattr(region, "kind", "") == "hole":
@@ -810,7 +845,8 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
 
     done: dict[str, str] = {}                 # signature -> why it is not offered again
     places_done: dict[str, str] = {}          # place (a hole's key) -> why it is not offered again
-    aside: list[tuple[str, np.ndarray, float]] = []   # need_tool areas: (kind, centre, radius mm), not revisited
+    # need_tool areas: (kind, centre, radius mm, its faces), not revisited
+    aside: list[tuple[str, np.ndarray, float, frozenset]] = []
     blocked: dict[str, str] = {}              # AILOOP-11: block_key -> the area-own refusal (never offered again)
     tried: dict[str, dict[str, str]] = {}     # place -> the tries (tool, args, box) undone or refused there -> why
     undone_any: dict[str, str] = {}           # a try (tool, args, box) near a spot (2 mm) undone there -> why
@@ -834,7 +870,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         if r.signature in done or place(r, fd) in places_done:
             return False
         c = np.asarray(r.centre, dtype=float)
-        return not any(r.kind == k and float(np.linalg.norm(c - c0)) <= rad for k, c0, rad in aside)
+        # (the same kind, centred inside it AND on one of its faces: two coaxial panels share a centre, not a face)
+        fs = frozenset(r.faces or ())
+        return not any(r.kind == k and float(np.linalg.norm(c - c0)) <= rad and (not fs or not fs0 or fs & fs0)
+                       for k, c0, rad, fs0 in aside)
 
     def in_band(r: F.Region, m: ShellMesh) -> bool:
         return r.signature in follow
@@ -977,7 +1016,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                 set_aside("needs a tool we lack")
                 # (not revisited: neither this area nor one of its kind centred inside it after other edits)
                 aside.append((region.kind, np.asarray(region.centre, dtype=float),
-                              max(min(region.half_u_mm, region.half_v_mm), median)))
+                              max(min(region.half_u_mm, region.half_v_mm), median), frozenset(region.faces or ())))
                 ev.update(outcome="needs a tool we lack", why=dec.wanted)
                 words = f"Area {region.label} needs a tool we lack: {dec.wanted}"
             events.append(ev)
