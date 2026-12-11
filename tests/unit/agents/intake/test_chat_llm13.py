@@ -338,11 +338,12 @@ def test_the_intake_model_can_call_look_up_mesh_and_gets_the_index_numbers(monke
     got = asyncio.run(ex.run("look_up_mesh", {"kind": "hole"}))
     assert got.accepted and not got.advanced
     assert json.loads(got.content)["by_kind"]["faces"]["Face_2"]["elements_around"] == 7.4
-    # before any run: nothing measured to look up, said so
+    # before any run: the plan for the next run is read there (test_chat_plan_lookup); with no plan held, said so
+    monkeypatch.setattr(ML, "kept_plan", lambda _sid: {})
     st2 = IntakeExecutionState(session_id="s", owner_id="u")
     none = asyncio.run(IntakeToolExecutor(state=st2, job_id="j", implemented_engines=["gmsh"], search_tool=None)
                        .run("look_up_mesh", {"faces": ["Face_1"]}))
-    assert "no run has delivered a mesh" in json.loads(none.content)["not_held"]
+    assert json.loads(none.content)["not_held"] == ML.NO_PLAN
 
 
 def test_a_follow_up_in_words_is_answered_through_the_tool_in_the_after_run_turn(monkeypatch):

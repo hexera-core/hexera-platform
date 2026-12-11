@@ -982,7 +982,9 @@ SYSTEM_PROMPT = (
     "invent facts about this part, or numbers for its mesh, that the note does not hold.\n\n"
     # CHAT-llm12: what the app can act on, as a fact (asked the weather, the chat offered to check it for a postcode)
     "What you can act on: only this console's work - the part they uploaded, its mesh plan and their requirements for "
-    "it, and the meshes made from it. You have no other tools and no connection to anything outside this console: you "
+    "it, and the meshes made from it. When look_up_mesh is offered you may call it to read the mesh, or its plan, at a "
+    "place (a face, a body, a kind of place such as a hole or the thinnest wall); you have no other tools and no "
+    "connection to anything outside this console: you "
     "cannot look up or check anything else (the weather, the news, the time, the web, their files or accounts) and "
     "you know nothing about them beyond what the conversation says.\n"
 )
@@ -1154,6 +1156,55 @@ async def _ask_model(messages: list[dict], *, job_id: str, user_id: str) -> str:
 
 #: the model call (tests replace it: no live model there)
 _ask = _ask_model
+
+
+#: CHAT-llm13: how many look_up_mesh calls one reply may make before it must answer from what it has
+MAX_LOOKUPS = 4
+
+
+async def _round_model(messages: list[dict], *, tools: list[dict] | None, job_id: str, user_id: str) -> Any:
+    from meshpipeline.contracts import model_inference as llm_router
+    return await llm_router.call_chat_model(messages=messages, job_id=job_id, user_id=user_id, name=MODEL_NAME,
+                                            tools=tools)
+
+
+#: one model round that may call a tool (tests replace it: no live model there)
+_round = _round_model
+
+
+def asker_with_lookup(lookup: Callable[[Mapping], Any], *, max_calls: int = MAX_LOOKUPS) -> Callable:
+    """CHAT-llm13: THE WRITER'S TOOL LOOP - an `ask` (as `_ask`) whose model may call look_up_mesh: each call is
+    answered by `lookup(args)` (async, a dict) and the model asked again, until it writes its words (after
+    `max_calls` it is asked with no tool). The answer is the model's words alone."""
+    async def ask(messages: list[dict], *, job_id: str = "", user_id: str = "") -> str:
+        from meshpipeline.agents.intake.agent import LOOK_UP_MESH_TOOL
+        from meshpipeline.agents.loop.provider_round import assistant_turn
+        msgs, calls = list(messages), 0
+        while True:
+            got = await _round(msgs, tools=[LOOK_UP_MESH_TOOL] if calls < max_calls else None, job_id=job_id,
+                               user_id=user_id)
+            if not getattr(got, "ok", True):
+                raise RuntimeError(str(getattr(got, "failure_marker", "") or "no answer"))
+            asked = list(getattr(got, "tool_calls", None) or ())
+            if not asked or calls >= max_calls:
+                return str(getattr(got, "assistant_text", "") or "").strip()
+            msgs.append(assistant_turn(got))
+            for c in asked:
+                calls += 1
+                try:
+                    args = json.loads(c.arguments or "{}") if isinstance(c.arguments, str) else dict(c.arguments)
+                except (TypeError, ValueError):
+                    args = {}
+                if c.name != "look_up_mesh":
+                    res: Any = {"not_held": f"no tool named {c.name} here: answer in words"}
+                elif calls > max_calls:
+                    res = {"not_held": "look_up_mesh limit reached for this reply: answer from what you have"}
+                else:
+                    res = await lookup(args if isinstance(args, Mapping) else {})
+                logger.info("chat reply: look_up_mesh %s", sorted(args) if isinstance(args, Mapping) else "?")
+                msgs.append({"role": "tool", "tool_call_id": c.id,
+                             "content": json.dumps(res, ensure_ascii=False, default=str)})
+    return ask
 
 
 def _clean(said: str) -> str:
@@ -1334,13 +1385,16 @@ async def with_part_seen(b: Mapping, conversation: Sequence[Any], session_id: st
 async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, where: str = "chat",
                 session_id: str = "", user_id: str = "", ask_fn: Callable | None = None,
                 extra_check: Callable[[str], str] | None = None, timeout_s: float = TIMEOUT_S,
-                retry_timeout_s: float = RETRY_TIMEOUT_S) -> dict[str, str]:
+                retry_timeout_s: float = RETRY_TIMEOUT_S,
+                lookup: Callable[[Mapping], Any] | None = None) -> dict[str, str]:
     """The reply to one turn: {"text", "source" (model | model_retry | fallback), "why" (a miss still standing, or
     the failure), "raw"}. The model writes it as it likes; `check` (and `extra_check`, a caller's own truth check)
     may name a false claim about what the app did, which is sent back ONCE for the model to correct - its corrected
     reply is said as written, and a miss still in it is logged and counted, not replaced. `fallback` is said only
-    when the model call itself fails or times out. Logged and counted under `where`. Never raises."""
-    ask = ask_fn or _ask
+    when the model call itself fails or times out. Logged and counted under `where`. Never raises. `lookup` (async
+    args -> dict): the model may call look_up_mesh this turn, answered by it (CHAT-llm13)."""
+    # the tool loop rides the live model call; a caller or a test that replaced the words-only call keeps it
+    ask = ask_fn or (asker_with_lookup(lookup) if lookup is not None and _ask is _ask_model else _ask)
     b = one_story(await with_part_check(b, conversation, session_id))
     if session_id:
         b = with_part_names(b, await asyncio.to_thread(part_names, str(session_id)))

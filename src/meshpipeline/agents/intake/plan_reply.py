@@ -26,7 +26,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from meshpipeline.agents.intake import plan_talk as PT
@@ -672,6 +672,24 @@ def _route_words(messages: Sequence[Any]) -> str:
         return ""
 
 
+def _lookup_for(session: Any, card: Mapping | None) -> Callable:
+    """CHAT-llm13: look_up_mesh at the plan step - the plan for the next run at the place asked (the card's rows for
+    the user's requirements there, the bodies by the names the user sees); after a run, the delivered mesh there."""
+    sid = str(getattr(session, "id", "") or "")
+
+    async def lookup(args: Mapping) -> dict:
+        from meshpipeline.agents.intake import reply_writer as RW
+        from meshpipeline.application import mesh_lookup
+        planned = await mesh_lookup.plan_step_look(sid, args, rows=RW.rows_of_card(card or {}),
+                                                   names=await asyncio.to_thread(RW.part_names, sid))
+        job = str(getattr(session, "job_id", "") or "")
+        if not job:
+            return planned
+        return {"planned_for_the_next_run": planned,
+                "in_the_mesh_delivered_last": mesh_lookup.look(await mesh_lookup.delivered_index(job), args)}
+    return lookup
+
+
 async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, owner_id: str, where: str,
               faces: Sequence[Any] = (), pictures: int = 0, plan: Mapping | None = None,
               facts: Mapping | None = None, stage: str = "plan, before the mesh is made",
@@ -714,7 +732,7 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
                      part=part, plan=planned, facts=facts, next_step=next_step or RW.PLAN_NEXT, plain=plain,
                      open_question=await asyncio.to_thread(RW.reader_question, sid) if sid else "")
         return await RW.write(b, conversation=messages, fallback=plain, where=where, session_id=sid,
-                              user_id=owner_id, ask_fn=ask_fn)
+                              user_id=owner_id, ask_fn=ask_fn, lookup=_lookup_for(session, card) if sid else None)
     except Exception as exc:  # noqa: BLE001 - the plain sentence stands
         logger.warning("plan reply: the reply writer failed (%s: %s) - session=%s", type(exc).__name__,
                        str(exc)[:200], sid)

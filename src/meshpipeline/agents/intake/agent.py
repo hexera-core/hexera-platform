@@ -90,18 +90,21 @@ LOOK_UP_MESH_TOOL: dict = {
     "function": {
         "name": "look_up_mesh",
         "description": (
-            "Look up what the DELIVERED mesh is at a place: element sizes on and behind the faces there, each quality "
-            "measure's worst and typical value with its limit, what the plan put there, elements through the wall "
-            "and round holes, and the neighbouring faces. Measured on the mesh the last run delivered; before any run "
-            "it holds nothing. Give the place as any of: faces (ids such as Face_12, Part_3_Face_2, or a body such as "
-            "Part_3), a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin "
-            "spot, band, corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral). With "
-            "none of them it returns the thinnest walls and worst faces. Read only: it changes nothing."),
+            "Look up the mesh at a place. After a run: what the DELIVERED mesh is there, measured - element sizes on "
+            "and behind the faces, each quality measure's worst and typical value with its limit, what the plan put "
+            "there, elements through the wall and round holes, the neighbouring faces. Before any run: what the PLAN "
+            "for the next run puts there - the planned element size, the planned count through a wall and per quarter "
+            "turn of a hole or fillet (say these as planned, never as built). Give the place as any of: faces (ids "
+            "such as Face_12, Part_3_Face_2, or a body such as Part_3), body (a body's id or the name the user sees), "
+            "a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin spot, band, "
+            "corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral; after a run). With "
+            "none of them it returns the thinnest walls and the tightest places. Read only: it changes nothing."),
         "parameters": {
             "type": "object",
             "properties": {
                 "faces": {"type": "array", "items": {"type": "string"},
                           "description": "Face or body ids, e.g. [\"Face_12\"] or [\"Part_3\"]."},
+                "body": {"type": "string", "description": "A body by its id (Part_3) or the name the user sees."},
                 "point_mm": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "A place by where it is, in mm in the delivered mesh's frame."},
                 "radius_mm": {"type": "number", "description": "How far round point_mm to look (default 2)."},

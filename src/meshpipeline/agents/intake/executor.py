@@ -731,8 +731,8 @@ class IntakeToolExecutor:
                                     content="look_up_mesh limit reached for this turn: answer from what you have.")
         from meshpipeline.application import mesh_lookup
         if not st.delivered_job:
-            got: dict = {"not_held": "no run has delivered a mesh in this conversation yet: there is nothing "
-                                     "measured to look up (before a run, sizes are the plan's)"}
+            # CHAT-llm13: before any run, the same places answered from the check's plan for the next run
+            got: dict = await mesh_lookup.plan_step_look(str(st.session_id or ""), args)
         else:
             got = mesh_lookup.look(await mesh_lookup.delivered_index(st.delivered_job), args)
         logger.info("Intake: look_up_mesh %s - job_id=%s", sorted(args), self._job_id)

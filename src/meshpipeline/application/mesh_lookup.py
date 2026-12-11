@@ -532,6 +532,125 @@ def look(index: Mapping | None, where: Mapping | None) -> dict:
         return {"not_held": f"the lookup failed ({type(exc).__name__})"}
 
 
+#: CHAT-llm13: what a lookup at the plan step is told (before any run: the plan's own numbers, never measured ones)
+PLANNED_LOOK_NOTE = ("the run has not made the mesh yet: these are the PLANNED numbers at that place, from the check's "
+                     "plan for the next run - say them as planned, never as built. planned_size_mm: the element size "
+                     "planned there; planned_through_wall: the wall's thickness over that size (the plan's rule asks "
+                     "at least `needed`); planned_per_quarter_turn: a round place's radius over that size, a quarter "
+                     "of the way round")
+#: said when the plan holds nothing for the place asked
+NO_PLAN = ("no plan is held for this part yet (the part check has not sized it): there are no planned numbers to look up "
+           "- say so")
+
+
+def _zone_row(z: Mapping) -> dict:
+    """One plan zone in the chat's words: kind, faces, planned size and, for a wall or a round place, the count the
+    plan gives it there."""
+    from meshpipeline.engines import fea_plan as FR
+    row: dict[str, Any] = {"kind": str(z.get("kind") or ""), "faces": [str(f) for f in z.get("faces") or ()][:6]}
+    size = _zone_size(z)
+    if size:
+        row["planned_size_mm"] = round(size, 4)
+    if z.get("thickness_m"):
+        t = float(z["thickness_m"]) * 1e3
+        row["wall_mm"] = round(t, 4)
+        if size:
+            row["planned_through_wall"] = round(t / size, 2)
+            row["needed"] = float(z.get("wall_elements") or FR.WALL_ELEMENTS)
+    if z.get("radius_m"):
+        r = float(z["radius_m"]) * 1e3
+        row["radius_mm"] = round(r, 4)
+        if size:
+            row["planned_per_quarter_turn"] = round(FR.QUARTER * r / size, 2)
+            row["needed_per_quarter"] = float(z.get("per_quarter") or FR.HOT_SPOT_PER_QUARTER)
+    if z.get("rule"):
+        row["rule"] = str(z["rule"])
+    if z.get("why"):
+        row["why"] = str(z["why"])[:200]
+    return row
+
+
+def _kind_word(kind: str) -> str:
+    kind = str(kind or "").strip().lower().replace(" ", "_").rstrip("s")
+    return {"thin_wall": "wall", "thin_spot": "wall_spot", "spot": "wall_spot", "band": "taper", "hole_wall": "hole",
+            "flange": "part", "thinnest_wall": "wall"}.get(kind, kind)
+
+
+def planned_look(plan: Mapping | None, where: Mapping | None, *, rows: Iterable[Mapping] = (),
+                 names: Mapping[str, str] | None = None, face_at_mm: Any = None) -> dict:
+    """ONE LOOKUP AT THE PLAN STEP (look_up_mesh before a run): the same places as `look` - faces or a body (its id or
+    the name the user sees, `names` {id: name}), a point in mm (`face_at_mm(point) -> face id or None`, the part's
+    face map), a kind of place, or nothing (the thinnest planned walls and the tightest round places) - answered
+    from the check's plan for the next run. Pure but for `face_at_mm`; never raises."""
+    try:
+        w = dict(where or {})
+        if not isinstance(plan, Mapping) or not plan:
+            return {"not_held": NO_PLAN}
+        n = max(1, min(int(w.get("n") or OVERVIEW_N), 12))
+        zones = [z for z in plan.get("zones") or () if isinstance(z, Mapping)]
+        base = float(plan["base_size_m"]) * 1e3 if plan.get("base_size_m") else None
+        out: dict[str, Any] = {"what_this_is": PLANNED_LOOK_NOTE}
+        if base:
+            out["planned_base_size_mm"] = round(base, 4)
+        ids = [str(f).strip().replace(" ", "_") for f in (w.get("faces") or ()) if str(f).strip()]
+        body = str(w.get("body") or "").strip()
+        if body:
+            by_name = {str(v).casefold(): k for k, v in (names or {}).items()}
+            ids.append(by_name.get(body.casefold(), body.replace(" ", "_")))
+        if w.get("point_mm") and face_at_mm is not None:
+            hit = face_at_mm([float(v) for v in list(w["point_mm"])[:3]])
+            out["at_point"] = ({"face": hit} if hit else
+                               {"not_held": "no face of the part is at that point"})
+            if hit:
+                ids.append(str(hit))
+        if ids:
+            got = planned_at(plan, [{"id": i} for i in ids], rows)
+            out["at_faces"] = got.get("faces") if got else {
+                "not_held": "the plan names none of these faces or bodies: " + ", ".join(ids[:6])}
+            mine = [z for z in zones if any(str(f) in ids or any(str(f).startswith(i + "_") for i in ids)
+                                            for f in z.get("faces") or ())]
+            counted = [_zone_row(z) for z in mine if z.get("thickness_m") or z.get("radius_m")]
+            if counted:
+                out["counts_there"] = counted[:n]
+        if w.get("kind"):
+            kind = _kind_word(str(w["kind"]))
+            mine = [_zone_row(z) for z in zones if str(z.get("kind") or "") == kind]
+            if kind == "wall":
+                mine += [_zone_row(z) for z in zones if str(z.get("kind") or "") in ("wall_spot", "taper")]
+            key = "planned_through_wall" if kind in ("wall", "wall_spot", "taper") else "planned_per_quarter_turn"
+            mine.sort(key=lambda r: (r.get(key) is None, r.get(key) or 0.0, r.get("planned_size_mm") or 0.0))
+            out["by_kind"] = ({"kind": kind, "places": mine[:n], "how_many": len(mine)} if mine else
+                              {"not_held": f"the plan made no {w['kind']} of place on this part"})
+        if not ids and not w.get("kind") and not w.get("point_mm"):
+            walls = sorted((_zone_row(z) for z in zones if z.get("thickness_m")),
+                           key=lambda r: r.get("planned_through_wall") or 0.0)
+            rounds = sorted((_zone_row(z) for z in zones if z.get("radius_m")),
+                            key=lambda r: r.get("planned_per_quarter_turn") or 0.0)
+            sizes = sorted(s for s in (_zone_size(z) for z in zones) if s)
+            out["overview"] = {**({"thinnest_walls": walls[:n]} if walls else {}),
+                               **({"tightest_round_places": rounds[:n]} if rounds else {}),
+                               **({"finest_planned_size_mm": round(sizes[0], 4)} if sizes else {})}
+        return out
+    except Exception as exc:  # noqa: BLE001 - a lookup that fails is said, never a guess
+        return {"not_held": f"the lookup failed ({type(exc).__name__})"}
+
+
+
+async def plan_step_look(session_id: str, where: Mapping | None, *, rows: Iterable[Mapping] = (),
+                         names: Mapping[str, str] | None = None) -> dict:
+    """`planned_look` on the session's kept plan, a point placed by the part's own face map. Never raises."""
+    import asyncio
+
+    def face_at_mm(at: Sequence[float]) -> str | None:
+        from meshpipeline.application import face_pick
+        got = face_pick.face_at(str(session_id), [v / 1e3 for v in at])
+        return str(got["id"]) if isinstance(got, Mapping) and got.get("id") else None
+    try:
+        plan = await asyncio.to_thread(kept_plan, str(session_id)) if session_id else {}
+        return await asyncio.to_thread(planned_look, plan, where, rows=rows, names=names, face_at_mm=face_at_mm)
+    except Exception as exc:  # noqa: BLE001 - a lookup that fails is said, never a guess
+        return {"not_held": f"the lookup failed ({type(exc).__name__})"}
+
 #: what a lookup on a mesh with no place index is told
 NO_INDEX = ("this delivered mesh carries no place-by-place numbers (its run came before them, its index could not be "
             "built, or its kind is not indexed yet): only the whole-mesh figures are held - say so, and give the "
@@ -555,4 +674,5 @@ def at_mark(index: Mapping | None, mark: Mapping | None) -> dict:
 
 __all__ = ["BUILT_NOTE", "MAX_PICKS", "MEANS", "NOT_HELD", "PLANNED_NOTE", "RULE", "built_at", "index_of",
            "overview", "pick_ids", "planned_at", "kept_plan", "delivered_index", "at_plan_step", "KINDS", "NO_INDEX",
-           "at_mark", "by_kind", "look", "near_point", "worst_by", "NO_PLACE", "picked_named"]
+           "at_mark", "by_kind", "look", "near_point", "worst_by", "NO_PLACE", "picked_named", "planned_look", "plan_step_look",
+           "PLANNED_LOOK_NOTE", "NO_PLAN"]
