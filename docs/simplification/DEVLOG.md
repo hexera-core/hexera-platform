@@ -4504,3 +4504,10 @@ land in the list; they count the driver's jobs now.
 
 Nothing here makes an assembly simplify: each solid would need its own test load. That is the next lever for these 18
 parts (16% of this corpus), and it is a design question, not a fix.
+
+**Live, dev-raymond at f34592794.** nist_ctc_05 ticked: the 8 Dec answer (22 features tried, the 120 s clock, driver
+119,465 and original 170,451 tets). abc_00013845_009 ticked (two solids the load does not join): refused in a 6.3 s
+check, simplify 10.1 s in all, where it held the run for the clock. It told the customer "the check's own simulation of
+the part failed": the table of reasons (pipeline/simplify_result.ABSTAINED_BY_WHY) knew the energy floor's words for this
+and not the mesh's. Both now say the load does not pass through the part, and a check whose every feature is unreached
+says so, where it fell to "too large".

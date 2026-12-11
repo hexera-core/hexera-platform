@@ -457,6 +457,10 @@ def test_an_inconclusive_inspection_is_said_as_such_in_the_section():
     ("the driver solve failed: the load does not strain the part (strain energy -3.74e-11, about -8e-16 of its "
      "scale): the held and moved faces are not joined through material", "not joined through material"),
     ("the part needs about 927005 tets at 0.586, more than this check solves (200000)", "too large"),
+    # the check's own words for an unjoined part and for features the load does not reach (cad/simplify/verify)
+    ("the driver solve failed: the held and moved faces are not joined through material", "not joined through material"),
+    ("the test load does not reach it: its solid is not joined to both the held and the moved end",
+     "does not reach any of the features found"),
 ])
 def test_an_abstention_says_its_own_reason_never_size_for_all(why, words):
     a = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
@@ -603,3 +607,10 @@ def test_a_change_that_is_no_number_claims_no_size():
     from meshpipeline.pipeline.simplify_attempt import _estimate
     assert sr._pct(float("nan")) is None and sr._pct(float("inf")) is None and sr._pct(-0.0012) == 0.12
     assert _estimate(float("nan")) is None and _estimate("inf") is None and _estimate(-1e-5) == -1e-5
+
+
+def test_the_check_s_reasons_for_a_load_that_reaches_nothing_are_the_words_this_reads():
+    from meshpipeline.cad.simplify import verify as V
+    from meshpipeline.pipeline.simplify_result import _abstained_said
+    assert "not joined through material" in _abstained_said(f"the driver solve failed: {V.NOT_JOINED}")
+    assert "does not reach any of the features" in _abstained_said(V.UNREACHED)

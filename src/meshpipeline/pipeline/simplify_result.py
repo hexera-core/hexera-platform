@@ -109,14 +109,23 @@ UNMEASURED_WORDS = ("The simplification check could not measure the features on 
                     "uploaded.")
 
 
+#: no solid joins where the check holds the part to where it loads it: the load strains nothing it could measure
+JOINED_WORDS = ("The simplification check's test load does not pass through this part (where it is held and where it is "
+                "loaded are not joined through material), so it was meshed as uploaded.")
+
+
 #: the check abstained for a reason that is not the part's size (verify._abstain): read by its opening words
 ABSTAINED_BY_WHY = (
     ("the standard test load could not be placed",
      "The simplification check could not place its standard test load on this part, so it was meshed as uploaded. "
      "Marking where the part is held and where it is loaded lets the check use your load instead."),
-    ("the driver solve failed: the load does not strain the part",
-     "The simplification check's test load does not pass through this part (where it is held and where it is "
-     "loaded are not joined through material), so it was meshed as uploaded."),
+    ("the driver solve failed: the load does not strain the part", JOINED_WORDS),
+    # the same fact read from the mesh before any solve (cad/simplify/verify.NOT_JOINED)
+    ("the driver solve failed: the held and moved faces are not joined through material", JOINED_WORDS),
+    # every feature found is on a solid the test load does not reach (cad/simplify/verify.UNREACHED)
+    ("the test load does not reach it",
+     "The simplification check's test load does not reach any of the features found: each is on a solid not joined "
+     "to both where the part is held and where it is loaded, so the part was meshed as uploaded."),
     ("the driver solve failed",
      "The simplification check's own simulation of the part failed, so it was meshed as uploaded."),
 )
