@@ -340,7 +340,10 @@ def part_seen_of(session_id: str) -> dict | None:
 
 #: a message about the part itself - its shape, what it is - is answered with the part's views in sight
 _ABOUT_THE_PART = re.compile(r"\b(?:what(?:'s| is)? (?:this|it|that)\b|this part|the part|shape|look(?:s|ing)? like|"
-                             r"geometry|the model|the cad|feature|describe|see)", re.I)
+                             r"geometry|the model|the cad|feature|describe|see|"
+                             # CHAT-llm12: "is this more of a CFD part or an FEA part, would you say?" is about the part
+                             r"what (?:kind|type|sort) of|would you say|is (?:it|this) (?:a|an|more)\b|"
+                             r"\b(?:cfd|fea)\b[^?.]{0,40}\bpart\b)", re.I)
 
 
 def wants_views(words: str, conversation: Sequence[Any] = ()) -> bool:
@@ -680,6 +683,10 @@ def plan_numbers(plan: Mapping | None) -> dict:
     plan = dict(plan or {})
     keep = ("coarsest_mm", "parts_mm", "finest_mm", "finest_where", "elements", "time", "element_order")
     out = {k: plan[k] for k in keep if plan.get(k)}
+    if out.get("element_order"):
+        # CHAT-llm12: the element the plan card shows, from the plan itself (never told from elsewhere)
+        from meshpipeline.application.plan_cost import _ELEMENT_WORDS
+        out["element"] = _ELEMENT_WORDS.get(int(out["element_order"]), "tetrahedra")
     if out:
         out["planned"] = "by the part check, before the user's own requirements"
     elif plan.get("why"):
@@ -982,6 +989,98 @@ def with_part_names(b: Mapping, names: Mapping[str, str]) -> dict:
     return {k: (v if k == "their_message" else _walk(v)) for k, v in b.items()}
 
 
+def _plan_element(plan: Any) -> str:
+    """The element the plan as it stands holds, wherever plan_now put it ("" when it holds none). Pure."""
+    if not isinstance(plan, Mapping):
+        return ""
+    if plan.get("element"):
+        return str(plan["element"])
+    for k in ("last_worked_out_plan", "before_this_message"):
+        if isinstance(plan.get(k), Mapping) and plan[k].get("element"):
+            return str(plan[k]["element"])
+    return ""
+
+
+ONE_SOLID = "a solid (its elements are the plan's: plan.element)"
+
+
+def one_story(b: Mapping) -> dict:
+    """CHAT-llm12: THE NOTE TELLS ONE STORY OF THE ELEMENTS. The element a part is meshed with is the plan's (plan
+    .element): a part's treatment never says another ("a solid, hex asked" beside a plan of tetrahedra made the chat say
+    the plan was hex, then correct itself - dev, 11 Dec). A part treatment that then says no more than the plan does (one
+    solid, no shells, nothing left out, no joins) is not given at all. Pure."""
+    out = dict(b)
+    part = out.get("part") if isinstance(out.get("part"), Mapping) else None
+    each = part.get("each_part") if part else None
+    element = _plan_element(out.get("plan"))
+    if not isinstance(each, Mapping) or not element:
+        return out
+    rows = []
+    for row in each.get("each_part") or ():
+        row = dict(row)
+        if row.get("meshed_as") == _TREATMENT_WORDS["solid_hex"] and "hex" not in element.casefold():
+            row["meshed_as"] = ONE_SOLID
+        rows.append(row)
+    plain_solid = all(str(r.get("meshed_as") or "").startswith("a solid") for r in rows)
+    if plain_solid and not each.get("joins") and not each.get("parts_with_none_said"):
+        part = {k: v for k, v in part.items() if k != "each_part"}
+        if isinstance(part.get("part_check"), Mapping) and str(part["part_check"].get("meshed_as") or "").startswith(
+                "each part"):
+            part["part_check"] = {**part["part_check"], "meshed_as": ONE_SOLID}
+    else:
+        part = {**part, "each_part": {**each, "each_part": rows}}
+    out["part"] = part
+    return out
+
+
+#: CHAT-llm12: how long a turn about the part waits for the look at its pictures, when that is still running
+SEEN_WAIT_S = 12.0
+SEEN_POLL_S = 1.0
+SEEN_PENDING = ("the app is still looking at the part's pictures; their renders come with this turn when the chat can "
+                "see pictures - what it looks like is not known from the numbers alone")
+
+
+def _has_pictures(session_id: str) -> bool:
+    try:
+        from meshpipeline.application import part_seen as PS
+        from meshpipeline.application.geometry_check import read_check
+        return bool(PS.pick_views((read_check(str(session_id)) or {}).get("snapshots")))
+    except Exception:  # noqa: BLE001 - not known: no wait
+        return False
+
+
+async def with_part_seen(b: Mapping, conversation: Sequence[Any], session_id: str, *,
+                         wait_s: float | None = None) -> dict:
+    """CHAT-llm12: A TURN ABOUT THE PART HAS ITS LOOK. Asked a few seconds after the upload, "what can you tell me about
+    this part?" was answered "not enough information" - the look at its pictures (application/part_seen) was not
+    stored yet. When the turn is about the part, the part has pictures and the look is not in the note, it is waited
+    for (SEEN_WAIT_S - it is seconds); still not there, the note says it is being looked at (the renders go with the
+    turn, write's part_views). Never raises."""
+    out = dict(b)
+    try:
+        part = dict(out.get("part") or {})
+        words = str((out.get("their_message") or {}).get("words") or "")
+        if part.get("seen") or not session_id or not wants_views(words, conversation):
+            return out
+        if not await asyncio.to_thread(_has_pictures, session_id):
+            return out
+        end = asyncio.get_running_loop().time() + (SEEN_WAIT_S if wait_s is None else wait_s)
+        seen = await asyncio.to_thread(part_seen_of, session_id)
+        while not seen and asyncio.get_running_loop().time() < end:
+            await asyncio.sleep(SEEN_POLL_S)
+            seen = await asyncio.to_thread(part_seen_of, session_id)
+        if seen:
+            part["seen"] = seen
+        else:
+            logger.info("chat reply: the part's look is not stored yet - said as being looked at - session=%s",
+                        session_id)
+            part["seen_pending"] = SEEN_PENDING
+        out["part"] = part
+    except Exception as exc:  # noqa: BLE001 - the note as it was
+        logger.info("chat reply: the part's look was not waited for (%s)", type(exc).__name__)
+    return out
+
+
 async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, where: str = "chat",
                 session_id: str = "", user_id: str = "", ask_fn: Callable | None = None,
                 extra_check: Callable[[str], str] | None = None, timeout_s: float = TIMEOUT_S,
@@ -992,9 +1091,10 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
     reply is said as written, and a miss still in it is logged and counted, not replaced. `fallback` is said only
     when the model call itself fails or times out. Logged and counted under `where`. Never raises."""
     ask = ask_fn or _ask
-    b = await with_part_check(b, conversation, session_id)
+    b = one_story(await with_part_check(b, conversation, session_id))
     if session_id:
         b = with_part_names(b, await asyncio.to_thread(part_names, str(session_id)))
+        b = await with_part_seen(b, conversation, str(session_id))
     views: list[str] = []
     if session_id:
         # CHAT-llm9: the part's renders, on the turns they help and when the chat route sees pictures

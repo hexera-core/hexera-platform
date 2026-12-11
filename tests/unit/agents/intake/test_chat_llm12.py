@@ -285,3 +285,69 @@ def test_the_cards_not_possible_row_is_said_as_not_possible():
     assert did[0]["status"] == RW.NOT_POSSIBLE and did[0]["why"] == why
     b = RW.brief(words="make it 0.001 mm everywhere", stage="plan", did=did)
     assert RW.check("The global element size is now set to 0.001 mm everywhere.", b)
+
+
+# 7. a turn about the part has its look; 8. the note tells one story of the elements; 10/9 in test_run_context
+
+def test_a_question_about_cfd_or_fea_is_about_the_part():
+    assert RW.wants_views("is this more of a CFD part or an FEA part, would you say?", [{"role": "user"}] * 3)
+    assert RW.wants_views("what kind of thing is it?", [{"role": "user"}] * 3)
+    assert not RW.wants_views("ok thanks", [{"role": "user"}] * 3)
+
+
+def test_a_turn_about_the_part_waits_for_its_look(monkeypatch):
+    calls = {"n": 0}
+
+    def seen(_sid):
+        calls["n"] += 1
+        return {"summary": "a bracket"} if calls["n"] >= 3 else None
+    monkeypatch.setattr(RW, "part_seen_of", seen)
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "SEEN_POLL_S", 0.01)
+    b = {"their_message": {"words": "what can you tell me about this part?"}, "part": {"bodies": [{"name": "B"}]}}
+    got = asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1", wait_s=2.0))
+    assert got["part"]["seen"] == {"summary": "a bracket"} and "seen_pending" not in got["part"]
+
+
+def test_a_look_still_not_there_is_said_as_being_looked_at(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: None)
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "SEEN_POLL_S", 0.01)
+    b = {"their_message": {"words": "what can you tell me about this part?"}}
+    got = asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1", wait_s=0.05))
+    assert got["part"]["seen_pending"] == RW.SEEN_PENDING
+
+
+def test_no_wait_off_topic_or_without_pictures(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: (_ for _ in ()).throw(AssertionError("no wait")))
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: False)
+    b = {"their_message": {"words": "what can you tell me about this part?"}}
+    assert asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1")) == b
+    b2 = {"their_message": {"words": "ok thanks"}}
+    assert asyncio.run(RW.with_part_seen(b2, [{"role": "user"}] * 3, "s1")) == b2
+
+
+def test_the_plans_element_wins_over_a_hex_treatment():
+    b = {"plan": {"element": "10-node (quadratic) tetrahedra", "elements": "about 360,000"},
+         "part": {"part_check": {"confirmed": True, "meshed_as": "each part as the user set it (each_part)"},
+                  "each_part": {"each_part": [{"part": "Part_1", "meshed_as": RW._TREATMENT_WORDS["solid_hex"]}],
+                                "from": "x"}}}
+    got = RW.one_story(b)
+    assert "each_part" not in got["part"]                     # one plain solid: the plan says it all
+    assert got["part"]["part_check"]["meshed_as"] == RW.ONE_SOLID
+    assert "hex" not in json.dumps(got["part"]).casefold()
+    # a mixed model keeps its rows; a hex row there says the plan's elements
+    b["part"]["each_part"]["each_part"].append({"part": "Skin", "meshed_as": "a shell"})
+    got = RW.one_story(b)
+    rows = got["part"]["each_part"]["each_part"]
+    assert rows[0]["meshed_as"] == RW.ONE_SOLID and rows[1]["meshed_as"] == "a shell"
+    # a plan still being worked out: its last worked-out element counts
+    b2 = {"plan": {"last_worked_out_plan": {"element": "4-node (linear) tetrahedra"}}, "part": b["part"]}
+    assert RW.one_story(b2)["part"]["each_part"]["each_part"][0]["meshed_as"] == RW.ONE_SOLID
+    # no element known: the note as it was
+    assert RW.one_story({"part": b["part"]}) == {"part": b["part"]}
+
+
+def test_the_stage_plan_names_its_element():
+    got = RW.plan_numbers({"coarsest_mm": 2.0, "element_order": 2})
+    assert got["element"] == "10-node (quadratic) tetrahedra"
