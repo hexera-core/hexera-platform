@@ -118,6 +118,17 @@ function cleanHtml(f) {
       <span class="fea-clean-more fea-fold-body" hidden>${details.map((d) => `<span class="fea-line">${esc(d)}</span>`).join("")}</span></span>`;
 }
 
+/** What reading the file says, under the check, always open (RHINO-2: a Rhino model's objects carried as
+ *  their triangles or left out, and why). Nothing is drawn when the reading said nothing. */
+const notesOf = (f) => (f.file_notes || []).filter((t) => t && String(t).trim());
+const notesSig = (f) => notesOf(f).join("\n");
+function fileNotesHtml(f) {
+  const n = notesOf(f);
+  const row = n.length ? `<div class="rc-row"><div class="rc-k">Note</div><div class="rc-v">${
+    n.map((t) => `<span class="fea-line">${esc(t)}</span>`).join("")}</div></div>` : "";
+  return `<div class="fea-file-notes" data-sig="${attr(notesSig(f))}"${n.length ? "" : " hidden"}>${row}</div>`;
+}
+
 /* ======================================================================================
  * THE ASSEMBLY: its parts and joins, the one answer in the fold's header.
  * ====================================================================================== */
@@ -548,6 +559,8 @@ export function followClean(root, f) {
   if (bodies && bodies.textContent !== bodiesHtml(f)) { bodies.textContent = bodiesHtml(f); moved = true; }
   const clean = root.querySelector(".fea-clean");
   if (clean && clean.dataset.sig !== cleanSig(f)) { clean.outerHTML = cleanHtml(f); moved = true; }
+  const notes = root.querySelector(".fea-file-notes");
+  if (notes && notes.dataset.sig !== notesSig(f)) { notes.outerHTML = fileNotesHtml(f); moved = true; }
   // A STOP THE FULL READING FOUND (a surface, not a closed solid): said, Proceed off, the way on
   const btn = root.querySelector(".gc-proceed"), hint = root.querySelector(".gc-hint");
   const blocked = f.single_part_only || "";
@@ -741,6 +754,7 @@ export function feaPanelHtml(f, p) {
         <div class="rc-row fea-unit-row"><div class="rc-k">Unit</div><div class="rc-v">${unitBoxHtml(p)}</div></div>
         <div class="rc-row"><div class="rc-k">Parts</div><div class="rc-v fea-bodies">${esc(bodiesHtml(f))}</div></div>
         <div class="rc-row fea-clean-row"><div class="rc-k">Check</div><div class="rc-v">${cleanHtml(f)}</div></div>
+        ${fileNotesHtml(f)}
         ${measureHtml(f.measure, p)}
       </div>
       ${meshAsHtml(f.shell)}

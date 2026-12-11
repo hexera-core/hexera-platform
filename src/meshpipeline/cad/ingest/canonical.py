@@ -51,7 +51,15 @@ class CanonicalGeometry:
                "converted": self.converted, "source_regions": list(self.regions)}
         if self.physics:
             out["thermal_model"] = dict(self.physics)
+        if self.source_format in _SAID_ON_STAGE and self.notes:
+            out["file_notes"] = list(self.notes)
         return out
+
+
+#: The formats whose reading notes are written for the user and said on the part stage as they
+#: stand (RHINO-2: which objects were read from triangles, left out, and why). Other formats'
+#: notes are the record's, in the words of the reader that wrote them.
+_SAID_ON_STAGE = frozenset({"3dm"})
 
 
 def _refuse_native(sniffed: str) -> IngestError:
