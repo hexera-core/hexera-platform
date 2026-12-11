@@ -4511,3 +4511,35 @@ check, simplify 10.1 s in all, where it held the run for the clock. It told the 
 the part failed": the table of reasons (pipeline/simplify_result.ABSTAINED_BY_WHY) knew the energy floor's words for this
 and not the mesh's. Both now say the load does not pass through the part, and a check whose every feature is unreached
 says so, where it fell to "too large".
+
+## 2026-12-11 - an assembly is checked solid by solid
+
+**The design.** The standard test load strains only material joined to both its ends, and the solids of an assembly are
+not joined through material: one load across the whole part tests one solid at most. So a part of several solids under
+the standard load (never the customer's own: their supports and loads are kept as given) is checked as its solids
+(`verify.verify_by_solid`):
+
+- each solid is its own part: trimmed 3% in from its own ends along its own longest axis, held at one and moved at the
+  other along its own second-longest (`load_case` of its own box), meshed at its own size (its own diagonal and wall);
+- a feature is chosen against its own solid's ends (`eligible(load_of=...)`): one that would carry or crowd that solid's
+  load stays, wherever it sits in the whole part; a feature on no single solid is never removed (`across_solids`);
+- each solid with a removed feature is trimmed (in the kernel child, the trims sharing the one `TRIM_TIMEOUT_S`),
+  prepared and gated on its own size; one that cannot be keeps its features, and the part is refused only when none can;
+- after the removal each solid is found again in the simplified part by the faces no removal touched (the nearest box
+  breaking a tie); another count of solids, or two solids taking one, judges nothing (`SOLIDS_CHANGED`);
+- each solid runs `verify_package` against its OWN budget - the 0.1% is of that solid's stiffness answer, never diluted
+  by a stiffer neighbour's energy, which one shared load would do - on a share of the check's clock by its original mesh,
+  rolled on when a solid finishes early. The part's verdict is each feature's own; its budget figures are the solid that
+  spent most of its own, and the summary says so.
+
+**Bench, 114 parts, 09f78ae and this at once on one machine.** 103 the same outcome and accepted set; simplified 35 old,
+42 new. Nine assemblies now simplify, keeping 1 to 13 features each (abc_00013893_002: 13 over four solids, each within
+its own budget at 0.015-0.030%; abc_00016029_003: one hole on each of four small solids, the four the old load never
+reached; abc_00018528_000 and abc_00018574_000, which the whole-part check ran out the clock on, in 55 s and 104 s).
+Two went the other way. abc_00016879_000 is one solid - the same code path - and its package solve met the clock at
+118 s where the old side finished at 100 s. abc_00019370_000 is two solids: the whole part's load bent its first solid
+along z and the bound read its three blends at 0.0003%; under the solid's own load it bends along y, and its pieces read
+the same blends at 0.16-0.51%, over the screen. The stricter answer stands: each is the standard load applied to that
+solid, and a removal that matters to one direction of bending is not one to make on the other's word. Four assemblies
+whose every feature sits at its own solid's ends now refuse in about a second ("no candidate feature may be removed")
+where they spent 8-118 s; the check's seconds over all 114: median +0.0, mean +5.6. No crash on either side.

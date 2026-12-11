@@ -1873,3 +1873,147 @@ def test_when_the_load_reaches_no_feature_the_check_abstains_without_a_piece():
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
     assert V.PIECE not in [s["kind"] for s in runner.specs] and pv.accepted == ()
     assert pv.abstained == V.UNREACHED
+
+
+# AN ASSEMBLY: each solid its own part
+
+
+def _boxes(*corners):
+    """A compound of boxes, one solid each, from (x0, y0, z0, x1, y1, z1) corners."""
+    pytest.importorskip("OCP")
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS_Compound
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    for c in corners:
+        b.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(*c[:3]), gp_Pnt(*c[3:])).Shape())
+    return comp
+
+
+_ALONG_X = (0, 0, 0, 200, 60, 10)
+_ALONG_Y = (300, 0, 0, 360, 150, 10)
+
+
+def test_a_part_of_one_solid_is_checked_whole_and_each_solid_of_an_assembly_under_its_own_load():
+    assert V.solid_parts(_boxes(_ALONG_X)) is None
+    parts = V.solid_parts(_boxes(_ALONG_X, _ALONG_Y))
+    assert [p.index for p in parts] == [0, 1]
+    # each solid is held and moved along ITS OWN longest axis, trimmed 3% of its own length
+    assert (parts[0].lc.axis, parts[0].lc.lo, parts[0].lc.hi, parts[0].lc.bend_dir) == (0, 0.0, 200.0, 1)
+    assert (parts[1].lc.axis, parts[1].lc.lo, parts[1].lc.hi, parts[1].lc.bend_dir) == (1, 0.0, 150.0, 0)
+    assert parts[1].lc.band == pytest.approx(0.03 * 150.0)
+    assert parts[1].diag == pytest.approx(math.dist(_ALONG_Y[:3], _ALONG_Y[3:]))
+
+
+def test_each_face_of_an_assembly_is_on_its_own_solid_in_the_order_features_number_them():
+    comp = _boxes(_ALONG_X, _ALONG_Y)
+    parts = V.solid_parts(comp)
+    on = V.face_solids(comp, [p.solid for p in parts])
+    sigs = [s for s, _ in V.face_sigs(comp)]
+    assert len(on) == len(sigs) == 12
+    assert all(k == (0 if s.centroid[0] < 250 else 1) for k, s in zip(on, sigs, strict=True))
+
+
+def test_each_solid_is_found_again_after_the_removal_and_a_changed_count_finds_none():
+    comp = _boxes(_ALONG_X, _ALONG_Y)
+    parts = V.solid_parts(comp)
+    sigs = [s for s, _ in V.face_sigs(comp)]
+    on = V.face_solids(comp, [p.solid for p in parts])
+    untouched = {p.index: [s for s, k in zip(sigs, on, strict=True) if k == p.index] for p in parts}
+    # the simplified part lists its solids the other way round, and one is a little shorter (a removal moved a face)
+    after = _boxes((300, 0, 0, 360, 149, 10), _ALONG_X)
+    got = V.match_solids(parts, after, untouched, 1e-3)
+    assert V.bbox_of(got[0]) == pytest.approx(V.bbox_of(parts[0].solid), abs=1e-6)
+    assert V.bbox_of(got[1])[4] == pytest.approx(149.0, abs=1e-6)
+    assert V.match_solids(parts, _boxes(_ALONG_X), untouched, 1e-3) is None
+    # two solids that would both take one: never checked against a stand-in
+    assert V.match_solids(parts, _boxes(_ALONG_X, (0, 0, 20, 200, 60, 30)), {0: untouched[0], 1: untouched[0]},
+                          1e-3) is None
+
+
+def _by_solid_verifier(seen, *, estimate=-1e-4, abstain=()):
+    """verify_package's stand-in: records each call; accepts every feature at `estimate`, or abstains for a solid
+    whose load runs along an axis in `abstain`."""
+    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None, prepared=None):
+        seen.append({"features": [f.id for f in features], "axis": load.axis, "budget": budget,
+                     "seconds": deadline - time.monotonic(), "prepared": prepared,
+                     "box": V.bbox_of(original), "after": V.bbox_of(simplified)})
+        if load.axis in abstain:
+            return V._abstain(features, "the part needs about 9 tets", budget=budget, margin=margin)
+        est = tuple(V.FeatureEstimate(f.id, True, estimate=estimate, cut_mismatch=0.0) for f in features)
+        verdicts, spent, change = V.judge(est, budget=budget, margin=margin)
+        return V.PackageVerdict(verdicts, est, budget, margin, spent=spent, estimated_change=change,
+                                driver={"elements": 100, "mesh_s": 1.0, "solve_s": 2.0},
+                                package={"ok": True, "change": change})
+    return verify
+
+
+def _assembly(weights=(1, 1)):
+    comp = _boxes(_ALONG_X, _ALONG_Y)
+    parts = V.solid_parts(comp)
+    for p, w in zip(parts, weights, strict=True):
+        p.prepared = V.Prepared(p.solid, p.diag, None, 1.0, _mesh_tets=w)
+    sigs = [s for s, _ in V.face_sigs(comp)]
+    on = V.face_solids(comp, [p.solid for p in parts])
+    untouched = {p.index: [s for s, k in zip(sigs, on, strict=True) if k == p.index] for p in parts}
+    feats = [V.FeatureToVerify(fid, "hole", 1.0, (0, 0, 0, 1, 1, 1), ()) for fid in ("a1", "b1", "a2")]
+    return comp, parts, untouched, feats, {"a1": 0, "a2": 0, "b1": 1}
+
+
+def test_an_assembly_is_judged_solid_by_solid_each_under_its_own_load_and_its_own_budget():
+    comp, parts, untouched, feats, solid_of = _assembly()
+    seen: list = []
+    v = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 100, max_tets=10 ** 6, verifier=_by_solid_verifier(seen))
+    assert [(s["features"], s["axis"], s["budget"]) for s in seen] == [(["a1", "a2"], 0, 0.001), (["b1"], 1, 0.001)]
+    # each solid's own prepared copy and its own counterpart after the removal
+    assert [s["prepared"] for s in seen] == [p.prepared for p in parts]
+    assert [s["after"] for s in seen] == pytest.approx([s["box"] for s in seen])
+    # the verdicts in the order the features came; the budget figures are the solid that spent most of its own
+    assert [x.id for x in v.verdicts] == ["a1", "b1", "a2"] and v.accepted == ("a1", "b1", "a2")
+    assert v.spent == pytest.approx(2e-4) and v.estimated_change == pytest.approx(-2e-4)
+    assert v.abstained == "" and v.driver["by_solid"] and len(v.driver["solids"]) == 2
+    assert v.driver["solve_s"] == pytest.approx(4.0) and v.driver["elements"] == 200
+    assert v.package == {"ok": True, "change": pytest.approx(-2e-4)}
+
+
+def test_a_feature_too_costly_for_its_own_small_solid_is_refused_however_stiff_its_neighbour():
+    # 0.06% of its own solid's answer is past the 0.05% screen: judged against its solid alone, never diluted by the
+    # energy of another solid that the one load never strained
+    comp, parts, untouched, feats, solid_of = _assembly()
+    v = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 100, max_tets=10 ** 6,
+                          verifier=_by_solid_verifier([], estimate=-6e-4))
+    assert v.accepted == () and {x.reason for x in v.verdicts} == {"over_screen"}
+
+
+def test_each_solid_gets_a_share_of_the_clock_by_its_mesh_and_a_solid_that_abstains_keeps_only_its_own():
+    comp, parts, untouched, feats, solid_of = _assembly(weights=(1, 3))
+    seen: list = []
+    v = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 100, max_tets=10 ** 6,
+                          verifier=_by_solid_verifier(seen, abstain=(0,)))
+    assert seen[0]["seconds"] == pytest.approx(25.0, abs=1.0)
+    assert seen[1]["seconds"] == pytest.approx(100.0, abs=1.0)        # the first finished at once: the rest rolls on
+    assert v.accepted == ("b1",) and v.abstained == ""
+    assert {x.id: x.detail for x in v.verdicts if not x.accepted} == {"a1": "the part needs about 9 tets",
+                                                                       "a2": "the part needs about 9 tets"}
+    every = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                              deadline=time.monotonic() + 100, max_tets=10 ** 6,
+                              verifier=_by_solid_verifier([], abstain=(0, 1)))
+    assert every.accepted == () and every.abstained == "the part needs about 9 tets"
+
+
+def test_an_assembly_whose_solids_cannot_be_found_again_is_not_judged_and_a_feature_on_no_solid_never_is():
+    comp, parts, untouched, feats, solid_of = _assembly()
+    seen: list = []
+    v = V.verify_by_solid(parts, _boxes(_ALONG_X), feats, solid_of=solid_of, untouched=untouched, budget=0.001,
+                          margin=0.5, deadline=time.monotonic() + 100, max_tets=10 ** 6,
+                          verifier=_by_solid_verifier(seen))
+    assert seen == [] and v.accepted == () and v.abstained == V.SOLIDS_CHANGED
+    v = V.verify_by_solid(parts, comp, feats, solid_of={"a1": 0, "a2": 0, "b1": -1}, untouched=untouched,
+                          budget=0.001, margin=0.5, deadline=time.monotonic() + 100, max_tets=10 ** 6,
+                          verifier=_by_solid_verifier(seen))
+    assert v.accepted == ("a1", "a2") and {x.id: x.reason for x in v.verdicts}["b1"] == "not_verified"

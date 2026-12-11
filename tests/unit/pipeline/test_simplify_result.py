@@ -461,6 +461,8 @@ def test_an_inconclusive_inspection_is_said_as_such_in_the_section():
     ("the driver solve failed: the held and moved faces are not joined through material", "not joined through material"),
     ("the test load does not reach it: its solid is not joined to both the held and the moved end",
      "does not reach any of the features found"),
+    # an assembly whose solids the removal changed (cad/simplify/verify.SOLIDS_CHANGED)
+    ("the removal changed the part's solids, so each could not be checked on its own", "judge each solid on its own"),
 ])
 def test_an_abstention_says_its_own_reason_never_size_for_all(why, words):
     a = {"attempted": False, "outcome": "refused", "detail": {"measurements": {
@@ -614,3 +616,4 @@ def test_the_check_s_reasons_for_a_load_that_reaches_nothing_are_the_words_this_
     from meshpipeline.pipeline.simplify_result import _abstained_said
     assert "not joined through material" in _abstained_said(f"the driver solve failed: {V.NOT_JOINED}")
     assert "does not reach any of the features" in _abstained_said(V.UNREACHED)
+    assert "judge each solid on its own" in _abstained_said(V.SOLIDS_CHANGED)

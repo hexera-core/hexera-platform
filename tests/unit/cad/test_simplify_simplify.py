@@ -1498,3 +1498,84 @@ def test_the_check_is_handed_the_original_the_size_gate_prepared(tmp_path):
     assert len(handed) == 1 and isinstance(handed[0], V.Prepared)
     p = handed[0]
     assert p.h == V.mesh_size(p.diag, p.wall) and 0 < V.volume(p.trimmed) < V.volume(_read_shape(src))
+
+
+# AN ASSEMBLY: each solid checked under its own load
+
+
+def _write_assembly(path: Path) -> Path:
+    """Two plates that do not touch, as one STEP: one along x with holes of radius 4 and 2 mid-length; one along y
+    with a hole of radius 3 mid-length and one of radius 1.5 just inside its own low end - far from the WHOLE part's
+    ends (the whole part's longest axis is x, 0 to 200, and this hole is at x = 180, y = 8)."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.Interface import Interface_Static
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.TopoDS import TopoDS_Compound
+
+    def plate(lo, hi, holes):
+        s = BRepPrimAPI_MakeBox(gp_Pnt(*lo), gp_Pnt(*hi)).Shape()
+        for x, y, r in holes:
+            s = BRepAlgoAPI_Cut(s, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, -1), gp_Dir(0, 0, 1)), r,
+                                                             12.0).Shape()).Shape()
+        return s
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    b.Add(comp, plate((0, 0, 0), (140, 40, 10), [(60, 20, 4.0), (85, 20, 2.0)]))
+    b.Add(comp, plate((160, 0, 0), (200, 180, 10), [(180, 90, 3.0), (180, 8, 1.5)]))
+    w = STEPControl_Writer()
+    Interface_Static.SetCVal_s("write.step.unit", "MM")
+    w.Transfer(comp, STEPControl_AsIs)
+    w.Write(str(path))
+    return path
+
+
+def test_an_assembly_is_checked_solid_by_solid_and_its_features_are_kept_by_their_own_solid_s_ends(tmp_path):
+    src = _write_assembly(tmp_path / "assembly.step")
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0, 3.0}, seen))
+    # one check per solid, each under its own solid's load: along x for the first plate, along y for the second
+    assert [s["load"].axis for s in seen] == [0, 1]
+    assert len(seen) == 2 and len(seen[0]["features"]) == 2 and len(seen[1]["features"]) == 1
+    # each solid's own: the original and the simplified volumes are of one plate, never of the whole part
+    assert seen[0]["original_volume"] < 140 * 40 * 10 and seen[1]["original_volume"] < 40 * 180 * 10
+    d = report.diagnostics
+    assert d["verification"]["driver"]["by_solid"] and [s["solid"] for s in d["solids"]] == [0, 1]
+    # the small hole by the second plate's own end stays: it would carry that solid's load
+    skipped = {op["feature"]: op["reason"] for op in report.operations if op["status"] == "skipped"}
+    assert list(skipped.values()) == ["near_boundary_condition"]
+    assert sorted(round(c.radius, 6) for c in report.candidates) == [2.0, 3.0, 4.0]
+    assert _holes_in(tmp_path / "out.step") == [1.5]
+    assert "each of the 2 solids checked under its own test load" in report.summary
+
+
+def test_a_feature_across_two_solids_is_never_removed_and_its_own_solid_s_load_decides_the_rest():
+    lc = V.load_case((0, 0, 0, 200, 180, 10))
+    a = _cand("a", (58, 18, 0, 62, 22, 10))
+    across = _cand("across", (58, 18, 0, 183, 93, 10))
+    end = _cand("end", (178.5, 6.5, 0, 181.5, 9.5, 10))
+    own = {"a": (V.load_case((0, 0, 0, 140, 40, 10)), 146.0), "across": None,
+           "end": (V.load_case((160, 0, 0, 200, 180, 10)), 185.0)}
+    chosen, skipped = eligible([a, across, end], lc, 269.0, max_features=24, load_of=lambda c: own[c.id])
+    assert [c.id for c in chosen] == ["a"]
+    assert {s["feature"]: s["reason"] for s in skipped} == {"across": "across_solids",
+                                                           "end": "near_boundary_condition"}
+    # judged against the whole part's load, the hole at the second plate's own end would have been removed
+    assert {c.id for c in eligible([a, end], lc, 269.0, max_features=24)[0]} == {"a", "end"}
+
+
+def test_an_assembly_whose_every_solid_is_too_large_is_refused_before_any_removal(tmp_path, monkeypatch):
+    monkeypatch.setattr(V, "tools_available", lambda: "")
+    import meshpipeline.cad.simplify.simplify as simplify_module
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_SOLVE_TETS", 10)
+    removals: list = []
+    monkeypatch.setattr(simplify_module, "remove_features", lambda *a, **k: removals.append(a) or (None, [], {}))
+    src = _write_assembly(tmp_path / "assembly.step")
+    with pytest.raises(SimplifyRefused, match="tets") as caught:
+        simplify_step_file(src, tmp_path / "out.step")
+    m = caught.value.measurements
+    assert removals == [] and m["refusal"] == "too_large"
+    assert [s.get("refused") for s in m["solids"]] == ["too_large", "too_large"]
+    assert {op["reason"] for op in m["operations"]} >= {"too_large", "near_boundary_condition"}

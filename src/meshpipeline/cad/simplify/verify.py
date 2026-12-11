@@ -2607,6 +2607,173 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
             "brep": "driver" if reused else "package"}
 
 
+# ------------------------------------------------------------------------------------------------
+# an assembly: each solid its own part
+#
+# THE STANDARD TEST LOAD STRAINS ONLY MATERIAL JOINED TO BOTH ITS ENDS (rigid_pieces), and the solids of an assembly
+# are not joined through material: one load across the whole part tests one solid at most, and a part whose held and
+# moved ends fall on different solids tests none (18 of the 114 bench parts, 11 Dec). So an assembly under the
+# standard load is checked solid by solid: each solid a feature was removed from is trimmed at its own ends, held at
+# one and moved at the other along its own longest axis (load_case of its own box), and judged by verify_package as
+# a part of its own - its OWN budget: the 0.1% is of that solid's stiffness answer, never diluted by a stiffer
+# neighbour's energy. The solids act on each other through no material, so each one's answer is its own.
+
+#: why no feature of an assembly could be judged when its solids cannot be told apart after the removal
+SOLIDS_CHANGED = "the removal changed the part's solids, so each could not be checked on its own"
+
+
+@dataclass
+class SolidPart:
+    """One solid of an assembly as the check takes it: its place in the part's solid order, the solid, its own
+    standard load case and diagonal, and (once a feature on it is to be checked) the solid prepared for that load."""
+    index: int
+    solid: Any
+    lc: LoadCase
+    diag: float
+    prepared: Prepared | None = None
+
+
+def solids_of(shape) -> list:
+    """The solids of `shape`, in TopExp order (each once)."""
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    smap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_SOLID, smap)
+    return [smap.FindKey(i) for i in range(1, smap.Extent() + 1)]
+
+
+def solid_parts(shape) -> list[SolidPart] | None:
+    """The part's solids, each with its own standard load case (SolidPart), or None for a part of one solid (or none):
+    it is checked whole, as it always was."""
+    solids = solids_of(shape)
+    if len(solids) < 2:
+        return None
+    out = []
+    for i, s in enumerate(solids):
+        bb = tight_bbox_of(s)
+        out.append(SolidPart(i, s, load_case(bb), math.dist(bb[:3], bb[3:])))
+    return out
+
+
+def face_solids(shape, solids: Sequence) -> list[int]:
+    """The solid each face of `shape` lies on, in recognise's face order (FeatureCandidate.faces number it from 1):
+    its index in `solids`, or -1 for a face on none of them or on more than one."""
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad.simplify.recognise import _faces
+    maps = []
+    for s in solids:
+        fm = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(s, TopAbs_FACE, fm)
+        maps.append(fm)
+    out = []
+    for f in _faces(shape)[0]:
+        on = [i for i, fm in enumerate(maps) if fm.Contains(f)]
+        out.append(on[0] if len(on) == 1 else -1)
+    return out
+
+
+def _sig_hits(sigs: Sequence[FaceSig], index: Sequence[tuple[FaceSig, Any]], tol: float) -> int:
+    """How many of `sigs` a face of `index` matches (find_faces' test)."""
+    n = 0
+    for s in sigs:
+        for t, _ in index:
+            if (t.kind == s.kind and abs(t.area - s.area) <= 1e-5 * max(abs(s.area), 1e-12)
+                    and math.dist(t.centroid, s.centroid) <= tol):
+                n += 1
+                break
+    return n
+
+
+def match_solids(parts: Sequence[SolidPart], simplified, untouched: Mapping[int, Sequence[FaceSig]],
+                 tol: float) -> dict[int, Any] | None:
+    """Each of `parts`' solids as the removal left it: the simplified part's solid holding the most of its faces no
+    removal touched (`untouched`, by part index), the nearest box breaking a tie. None when the simplified part has
+    another number of solids, or two parts would take one solid: the removal merged, split or lost one, and no solid
+    is checked against a stand-in."""
+    simp = solids_of(simplified)
+    if len(simp) != len(parts):
+        return None
+    index = [face_sigs(s) for s in simp]
+    boxes = [np.asarray(bbox_of(s), dtype=float) for s in simp]
+    out: dict[int, Any] = {}
+    taken: set[int] = set()
+    for p in parts:
+        own = np.asarray(bbox_of(p.solid), dtype=float)
+        sigs = untouched.get(p.index, ())
+        best = max(range(len(simp)),
+                   key=lambda j: (_sig_hits(sigs, index[j], tol), -float(np.abs(boxes[j] - own).max())))
+        if best in taken:
+            return None
+        taken.add(best)
+        out[p.index] = simp[best]
+    return out
+
+
+def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[FeatureToVerify], *,
+                    solid_of: Mapping[str, int], untouched: Mapping[int, Sequence[FaceSig]], budget: float,
+                    margin: float, deadline: float, max_tets: int,
+                    verifier: Callable | None = None) -> PackageVerdict:
+    """An assembly's removals judged solid by solid (the section above): each solid with a removed feature
+    (`solid_of`: the feature's part index) checked by verify_package (`verifier`) as a part of its own, under its own
+    load case, against its own budget, on a share of the clock by its original mesh (rolled on: a solid that finishes
+    early leaves the rest more). One verdict for the whole part: each feature's own, and the budget figures of the
+    solid that spent most of its own. `parts` carry their prepared solids (Prepared, made before the removal)."""
+    features = list(features)
+    verify = verifier or verify_package
+    tol = 1e-5 * max((p.diag for p in parts), default=1.0)
+    after = match_solids(parts, simplified, untouched, tol)
+    if after is None:
+        return _abstain(features, SOLIDS_CHANGED, budget=budget, margin=margin, driver={"by_solid": True})
+    todo = [p for p in parts if any(solid_of.get(f.id) == p.index for f in features)]
+    weight = {p.index: max(1, p.prepared.original_mesh_tets() if p.prepared is not None else 1) for p in todo}
+    judged: dict[str, tuple[FeatureVerdict, FeatureEstimate]] = {}
+    each: list[tuple[SolidPart, PackageVerdict]] = []
+    for k, p in enumerate(todo):
+        mine = [f for f in features if solid_of.get(f.id) == p.index]
+        rest = sum(weight[q.index] for q in todo[k:])
+        share = max(0.0, deadline - time.monotonic()) * weight[p.index] / rest
+        v = verify(p.solid, after[p.index], mine, budget=budget, margin=margin, deadline=time.monotonic() + share,
+                   max_tets=max_tets, load=p.lc, prepared=p.prepared)
+        each.append((p, v))
+        est = {e.id: e for e in v.estimates}
+        for fv in v.verdicts:
+            judged[fv.id] = (fv, est.get(fv.id) or FeatureEstimate(fv.id, False, why=fv.detail))
+    # a feature on no single solid is never checked against one (simplify.eligible keeps such features out)
+    for f in features:
+        if f.id not in judged:
+            why = "the feature is not on one solid of the assembly"
+            judged[f.id] = (FeatureVerdict(f.id, False, "not_verified", None, why), FeatureEstimate(f.id, False, why=why))
+    ran = [(p, v) for p, v in each if not v.abstained]
+    whys = [v.abstained for _, v in each if v.abstained]
+    # the merged verdict abstains only when every solid did, with the reason most of them gave
+    abstained = "" if ran or not whys else max(set(whys), key=lambda w: (whys.count(w), -whys.index(w)))
+    worst = max(ran or each, key=lambda pv: (pv[1].spent / budget if budget else 0.0, abs(pv[1].estimated_change)),
+                default=None)
+    solids = [{"solid": p.index, "features": [f.id for f in features if solid_of.get(f.id) == p.index],
+               "load_case": p.lc.to_dict(), "accepted": list(v.accepted), "spent": v.spent,
+               "estimated_change": v.estimated_change, "abstained": v.abstained, "driver": dict(v.driver),
+               "package": dict(v.package)} for p, v in each]
+    drivers = [v.driver for _, v in each]
+    driver = {"by_solid": True, "solids": solids,
+              # where the check's time went, summed over the solids' drivers (pipeline/simplify_result._seconds)
+              "elements": sum(int(d.get("elements") or 0) for d in drivers),
+              "mesh_s": sum(float(d.get("mesh_s") or 0.0) for d in drivers),
+              "solve_s": (sum(float(d.get("solve_s") or 0.0) for d in drivers)
+                          if any(d.get("solve_s") is not None for d in drivers) else None)}
+    # the package that decided the most: one that refused its solid's features first, else the worst solid's
+    refused = [v for _, v in each if any(x.reason.startswith("package_") for x in v.verdicts)]
+    decided = refused[0] if refused else worst[1] if worst is not None else None
+    package = dict(decided.package) if decided is not None else {}
+    return PackageVerdict(tuple(judged[f.id][0] for f in features), tuple(judged[f.id][1] for f in features),
+                          budget, margin, spent=worst[1].spent if worst else 0.0,
+                          estimated_change=worst[1].estimated_change if worst else 0.0, driver=driver,
+                          abstained=abstained, package=package)
+
+
 def _estimate(fid: str, po: Mapping, ps: Mapping, w_global: float) -> FeatureEstimate:
     if not po.get("ok") or not ps.get("ok"):
         return FeatureEstimate(fid, False, why=str(po.get("why") or ps.get("why") or "a piece failed"))

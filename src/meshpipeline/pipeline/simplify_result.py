@@ -126,6 +126,10 @@ ABSTAINED_BY_WHY = (
     ("the test load does not reach it",
      "The simplification check's test load does not reach any of the features found: each is on a solid not joined "
      "to both where the part is held and where it is loaded, so the part was meshed as uploaded."),
+    # an assembly's solids could not be told apart after the removal (cad/simplify/verify.SOLIDS_CHANGED)
+    ("the removal changed the part's solids",
+     "Removing the features changed how the part's separate solids are made up, so the simplification check could not "
+     "judge each solid on its own, and the part was meshed as uploaded."),
     ("the driver solve failed",
      "The simplification check's own simulation of the part failed, so it was meshed as uploaded."),
 )

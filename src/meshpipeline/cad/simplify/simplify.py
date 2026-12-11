@@ -77,21 +77,28 @@ def _occ() -> None:
 
 
 def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
-             max_features: int, protect: Sequence[Sequence[float]] = ()) -> tuple[list[FeatureCandidate], list[dict]]:
+             max_features: int, protect: Sequence[Sequence[float]] = (),
+             load_of: Callable[[FeatureCandidate], tuple[Any, float] | None] | None = None,
+             ) -> tuple[list[FeatureCandidate], list[dict]]:
     """The candidates an attempt may remove, the costliest first, and why each other one is not. `protect` are the
     boxes of faces the customer marked: no feature within its own zone of one is removed, whatever load the check
-    solves under (a marked face is a promise, kept when the marks could not make a load case)."""
+    solves under (a marked face is a promise, kept when the marks could not make a load case). `load_of`: the load
+    case and diagonal a candidate is checked under - its own solid's, in an assembly (verify.verify_by_solid) - or
+    None for one on no single solid, which is not removed; `lc` and `diag` for every candidate when not given."""
     from meshpipeline.cad.simplify.verify import _boxes_touch, near_ends, zone_pad
 
     chosen: list[FeatureCandidate] = []
     skipped: list[dict] = []
     for c in candidates:
+        own = load_of(c) if load_of is not None else (lc, diag)
         if c.kind is FeatureKind.slot_end or not c.removable:
             skipped.append({"feature": c.id, "reason": "not_removable"})
         elif c.kind in (FeatureKind.blend, FeatureKind.chamfer) and c.concave:
             # an inside fillet or an inside chamfer: removing either leaves a sharp inside corner
             skipped.append({"feature": c.id, "reason": "inside_corner"})
-        elif near_ends(c.bbox, lc, zone_pad(c.radius, diag)):
+        elif own is None:
+            skipped.append({"feature": c.id, "reason": "across_solids"})
+        elif near_ends(c.bbox, own[0], zone_pad(c.radius, own[1])):
             skipped.append({"feature": c.id, "reason": "near_boundary_condition"})
         elif any(_boxes_touch(c.bbox, b, zone_pad(c.radius, diag)) for b in protect):
             skipped.append({"feature": c.id, "reason": "on_marked_face"})
@@ -856,6 +863,51 @@ def _rows(chosen, skipped, failed, verdict) -> list[dict]:
     return rows
 
 
+def _prepare_solids(parts, chosen: list, skipped: list[dict], solid_of: Mapping[str, int], *, kids, deadline: float,
+                    measurements: dict) -> list:
+    """An assembly's solids that carry a chosen feature, each trimmed for its own load case and measured
+    (verify.prepare, into its SolidPart) and gated on its size (verify.too_large_to_check), as a part of one solid is.
+    A solid that cannot be trimmed in time or is too large to check keeps its features (skipped, `check_trim` or
+    `too_large`); the chosen features left are returned, and the part is refused - with the first solid's reason -
+    when none is. The trims share one TRIM_TIMEOUT_S, as the whole part's one trim had it."""
+    from meshpipeline.cad.simplify import verify as V
+
+    used = {solid_of.get(c.id, -1) for c in chosen}
+    trim_end = min(deadline, time.monotonic() + V.TRIM_TIMEOUT_S)
+    dropped: dict[int, str] = {}
+    first: tuple[str, str] | None = None
+    for p in parts:
+        if p.index not in used:
+            continue
+        trimmed = None
+        if kids is not None:
+            trimmed, why, late = kids.trim(p.solid, p.lc, p.diag, max(0.0, trim_end - time.monotonic()))
+            if trimmed is None:
+                dropped[p.index] = "check_trim"
+                first = first or (why if late else f"the part could not be trimmed for the test load: {why}",
+                                  "check_trim")
+                continue
+        p.prepared = V.prepare(p.solid, p.lc, trimmed=trimmed)
+        too_large = V.too_large_to_check(p.solid, p.lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), prepared=p.prepared)
+        if too_large:
+            p.prepared = None
+            dropped[p.index] = "too_large"
+            first = first or (too_large, "too_large")
+    measurements["solids"] = [{"solid": p.index, "load_case": p.lc.to_dict(), "diagonal": p.diag,
+                               "features": [c.id for c in chosen if solid_of.get(c.id) == p.index],
+                               **({"refused": dropped[p.index]} if p.index in dropped else {})}
+                              for p in parts if p.index in used]
+    kept = [c for c in chosen if solid_of.get(c.id) not in dropped]
+    skipped += [{"feature": c.id, "reason": dropped[solid_of[c.id]]} for c in chosen
+                if solid_of.get(c.id) in dropped]
+    if not kept:
+        why, kind = first or ("no solid of the part could be checked", "too_large")
+        measurements["operations"] = _rows([], skipped, {}, None)
+        measurements["refusal"] = kind
+        raise SimplifyRefused(why, measurements=measurements)
+    return kept
+
+
 @_kernel_in_children
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
                        verifier: Callable | None = None, held_faces: Sequence[int] = (),
@@ -938,7 +990,24 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     protect: list[Sequence[float]] = [face_boxes[i - 1] for i in marked if 1 <= i <= len(face_boxes)]
     # and every mark where it was made, found or not: a lost one still keeps the features beside it
     protect += pick_protect
-    chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect)
+    # AN ASSEMBLY UNDER THE STANDARD LOAD IS CHECKED SOLID BY SOLID (verify.verify_by_solid): each feature under its own
+    # solid's load case - its end bands are that solid's - and none whose faces lie on more than one solid
+    parts = V.solid_parts(shape) if load_source != "user" else None
+    solid_of: dict[str, int] = {}
+    on_solid: list[int] = []
+    load_of = None
+    if parts is not None:
+        on_solid = V.face_solids(shape, [p.solid for p in parts])
+        for c in candidates:
+            where = {on_solid[i - 1] if 1 <= i <= len(on_solid) else -1 for i in c.faces}
+            solid_of[c.id] = where.pop() if len(where) == 1 else -1
+        by_index = {p.index: p for p in parts}
+
+        def load_of(c):
+            p = by_index.get(solid_of.get(c.id, -1))
+            return (p.lc, p.diag) if p is not None else None
+    chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect,
+                               load_of=load_of)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
     if load_note:
@@ -955,21 +1024,29 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     # ITS END TRIM IS A BOOLEAN OF THE WHOLE PART, made in a child when the kernel runs in children: abc_00016055_000's
     # ran 15 minutes before the part was refused as too large (8 Dec)
     kids = _KERNEL.get()
-    trimmed = None
-    if kids is not None:
-        trimmed, why, late = kids.trim(shape, lc, diag, max(0.0, min(V.TRIM_TIMEOUT_S, deadline - time.monotonic())))
-        if trimmed is None:
+    prepared = None
+    if parts is not None:
+        # each solid a feature is on, trimmed and measured as the whole part is below: a solid that cannot be keeps its
+        # features, and the part is refused only when no solid can be checked
+        chosen = _prepare_solids(parts, chosen, skipped, solid_of, kids=kids, deadline=deadline,
+                                 measurements=measurements)
+    else:
+        trimmed = None
+        if kids is not None:
+            trimmed, why, late = kids.trim(shape, lc, diag,
+                                           max(0.0, min(V.TRIM_TIMEOUT_S, deadline - time.monotonic())))
+            if trimmed is None:
+                measurements["operations"] = _rows(chosen, skipped, {}, None)
+                measurements["refusal"] = "check_trim"
+                raise SimplifyRefused(why if late else f"the part could not be trimmed for the test load: {why}",
+                                      measurements=measurements)
+        # THE ORIGINAL MEASURED ONCE (verify.prepare): this gate and the check read the same trimmed copy and wall
+        prepared = V.prepare(shape, lc, trimmed=trimmed)
+        too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), prepared=prepared)
+        if too_large:
             measurements["operations"] = _rows(chosen, skipped, {}, None)
-            measurements["refusal"] = "check_trim"
-            raise SimplifyRefused(why if late else f"the part could not be trimmed for the test load: {why}",
-                                  measurements=measurements)
-    # THE ORIGINAL MEASURED ONCE (verify.prepare): this gate and the check read the same trimmed copy and wall
-    prepared = V.prepare(shape, lc, trimmed=trimmed)
-    too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), prepared=prepared)
-    if too_large:
-        measurements["operations"] = _rows(chosen, skipped, {}, None)
-        measurements["refusal"] = "too_large"
-        raise SimplifyRefused(too_large, measurements=measurements)
+            measurements["refusal"] = "too_large"
+            raise SimplifyRefused(too_large, measurements=measurements)
 
     # each feature's faces by what they ARE (FeatureCandidate.faces are 1-based in TopExp order,
     # the order face_sigs walks), so they can be found again in a region or a rebuilt part
@@ -1075,9 +1152,19 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     check_deadline = min(deadline, t_check + check_s)
     measurements["check_s"] = check_s
     try:
-        verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
-                         margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=check_deadline,
-                         max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), load=lc, prepared=prepared)
+        if parts is not None:
+            # each solid's faces no removal touched, to find it again among the simplified part's solids
+            touched = {i for fid in removed for i in by_id[fid].faces}
+            untouched = {p.index: [all_sigs[i] for i, k in enumerate(on_solid) if k == p.index and i + 1 not in touched]
+                         for p in parts}
+            verdict = V.verify_by_solid(parts, simplified, to_verify, solid_of=solid_of, untouched=untouched,
+                                        budget=float(scfg.CAD_SIMPLIFY_BUDGET),
+                                        margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=check_deadline,
+                                        max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), verifier=verify)
+        else:
+            verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
+                             margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=check_deadline,
+                             max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), load=lc, prepared=prepared)
     except V.VerifyUnavailable as exc:
         raise SimplifyUnavailable(f"the simulation check cannot run here: {exc}") from exc
     measurements["verification"] = verdict.to_dict()
@@ -1150,7 +1237,12 @@ def _summary(kept, verdict, t0: dict) -> str:
     blends = sum(c.kind is FeatureKind.blend for c in kept)
     chamfers = sum(c.kind is FeatureKind.chamfer for c in kept)
     share = verdict.spent / verdict.budget if verdict.budget else 0.0
+    # an assembly is checked solid by solid, each against its own budget (verify.verify_by_solid): the figure is the
+    # solid that moved most
+    solids = len((verdict.driver or {}).get("solids") or ()) if (verdict.driver or {}).get("by_solid") else 0
+    answer = (f"each of the {solids} solids checked under its own test load, the stiffness answer of the one that moves "
+              f"most moves by" if solids else "the stiffness answer moves by")
     return (f"Removed {len(kept)} features ({holes} holes, {blends} blends, {chamfers} chamfers); the local simulation "
-            f"check estimates the stiffness answer moves by {abs(verdict.estimated_change):.3%} "
+            f"check estimates {answer} {abs(verdict.estimated_change):.3%} "
             f"({share:.0%} of the {verdict.budget:.2%} budget). Volume changed by "
             f"{t0.get('volume_change', 0.0):+.3%}.")
