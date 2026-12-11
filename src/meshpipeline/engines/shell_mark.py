@@ -27,6 +27,9 @@ VER-shmark4  After every change run the facts are measured and kept: the size at
            changed outside the marked areas, the element count before and after, the size at three other features
            before and after; "everything else stays as it was" may be promised only when the local route will be
            used; the things asked are counted one per mark or note.
+VER-shmark8  A mark the local route made is told as made in its row of the asks and in the change's row: the size there
+           before -> after, a hole's edge count and rings, and the rest kept - never the shell's "not applied" line
+           for a place size, which only the rebuild's places step answers.
 """
 from __future__ import annotations
 
@@ -543,12 +546,12 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
             info["note"] = "no size could be read for the mark"
             return mesh, info
         # (the washer laid again at the size asked: one concentric ring by default, then graded into the panel)
-        got = _apply(mesh, cad, "hole_size", {"hole": [int(hole["nodes"][0])], "size_mm": h,
-                                              "rings": int(ask.get("rings") or WASHER_RINGS),
+        rings = int(ask.get("rings") or WASHER_RINGS)
+        got = _apply(mesh, cad, "hole_size", {"hole": [int(hole["nodes"][0])], "size_mm": h, "rings": rings,
                                               "count_slack": 0.1 if src == "typed" else SHARE_SLACK})
         if got.ok:
             new_ids, gone = RT.changed_elements(mesh, got.mesh)
-            info.update(ok=True, size_mm=round(h, 4), source=src, region=gone, note=got.note,
+            info.update(ok=True, size_mm=round(h, 4), source=src, region=gone, note=got.note, rings=rings,
                         laid=got.facts.get("laid", "free"), rim=[int(hole["count"]), None],
                         grading=round(_grading(got.mesh, new_ids), 3))
             return got.mesh, info
@@ -796,6 +799,8 @@ def facts(before, after, change: Mapping | None, *, route: str, region: Iterable
         hb, ha = hole_at(before, c, r), hole_at(after, c, r)
         if hb is not None:
             row["hole_round"] = [int(hb["count"]), int(ha["count"]) if ha else None]
+            # (VER-shmark8: the spacing along the hole's edge before -> after, told with the size asked)
+            row["hole_mm"] = [round(float(hb["spacing_mm"]), 4), round(float(ha["spacing_mm"]), 4) if ha else None]
         if route != "local":
             marked |= set(_ball(Cb, c, r))
         rows.append(row)
@@ -936,8 +941,94 @@ def finish(rec: dict, mark: Mapping, mesh, applied: Mapping | None) -> None:
         if local_used:
             rec["mark_change"]["marks_done"] = [{k: v for k, v in m.items() if k != "region"}
                                                 for m in info.get("marks") or []]
+            # VER-shmark8: each mark's row of the asks says what the local route made there, measured
+            local_rows(applied, rec["mark_change"])
     except Exception:  # noqa: BLE001 - the facts are lost, never the mesh
         logger.warning("shell mark: the change's facts were not measured", exc_info=True)
+
+
+#: VER-shmark8: a typed size at a mark is told met when the size measured there is within this band of it
+SIZE_BAND = (0.7, 1.4)
+
+
+def _mm(v: float) -> str:
+    """A size as the user reads it: two significant digits (1.9, 0.98, 3, 11)."""
+    return f"{float(f'{float(v):.2g}'):g}"
+
+
+def local_row(m: Mapping, done: Mapping, fx: Mapping) -> dict | None:
+    """VER-shmark8: what the local route made at one mark, as its row of the asks ({applied, met, delivered,
+    measured, before_mm, target_mm}): the size there before -> after, a hole's edge count and rings, and whether the
+    rest was kept - or the plain words of a mark kept as it was. None when there is nothing measured to say."""
+    from meshpipeline.engines.mark_measure import judge
+    if done.get("kept"):
+        return {"applied": False, "met": None, "delivered": KEPT_WORDS, "at_spot": True}
+    before, after = (list(m.get("size_mm") or []) + [None, None])[:2]
+    if not done.get("ok") or not before or not after:
+        return None
+    kind = str(m.get("kind") or done.get("kind") or "")
+    typed = float(done["size_mm"]) if kind == "size" and done.get("source") == "typed" and done.get("size_mm") else None
+    hr, hm = m.get("hole_round") or [], m.get("hole_mm") or []
+    hole = done.get("where") == "hole" and len(hr) == 2 and bool(hr[0]) and bool(hr[1])
+    # (at a hole the size there is the spacing along its edge, the elements laid there; else the spot's own size)
+    there = float(hm[1]) if hole and len(hm) == 2 and hm[1] else float(after)
+    if kind == "size":
+        head = f"sized there only: about {_mm(before)} mm -> {_mm(after)} mm at the mark"
+        head += f" ({_mm(typed)} mm asked)" if typed else ""
+        met = (SIZE_BAND[0] * typed <= there <= SIZE_BAND[1] * typed) if typed else None
+    elif kind in ("finer", "coarser"):
+        head = f"made {kind} there only: about {_mm(before)} mm -> {_mm(after)} mm at the mark"
+        v = judge(before, after, kind)
+        met = True if v == "changed" else False if v in ("not_changed", "other_way") else None
+    else:
+        return None
+    if hole:
+        n = int(done.get("rings") or WASHER_RINGS)
+        each = (f", about {_mm(hm[1])} mm each (was {_mm(hm[0])} mm)" if len(hm) == 2 and hm[0] and hm[1] else "")
+        head += (f"; the hole's edge laid again with {int(hr[1])} elements round it (was {int(hr[0])}){each}, "
+                 f"{'one ring' if n == 1 else f'{n} rings'} of elements round it")
+    out = int(fx.get("changed_outside") or 0)
+    if fx.get("rest_kept"):
+        total, gone = (list(fx.get("elements") or []) + [0])[0], (list(fx.get("changed") or []) + [0])[0]
+        head += f"; the rest of the shell kept exactly as it was ({max(0, int(total) - int(gone)):,} elements)"
+    elif out:
+        head += f"; {out:,} element{'' if out == 1 else 's'} outside the mark changed too"
+    return {"applied": True, "met": met, "delivered": head, "measured": float(after), "before_mm": float(before),
+            "at_spot": True, **({"target_mm": typed} if typed else {})}
+
+
+def local_rows(applied: Mapping | None, fx: Mapping | None) -> int:
+    """VER-shmark8 (c05, 11 Dec: the local route made the hole finer, 1.9 -> 0.98 mm, the rest kept - and the row said
+    "not applied - a size in one named place is not applied on this shell yet", as the shell's places step never ran):
+    each mark's row of the run's asks (applied["requirements"], field "local") set to what the local route made
+    there; the met / missed counts follow. How many rows were set. Never raises."""
+    try:
+        rep = (applied or {}).get("requirements") if isinstance(applied, Mapping) else None
+        if not isinstance(rep, dict) or not fx or fx.get("route") != "local":
+            return 0
+        by_mark = {m.get("ordinal"): m for m in fx.get("marks") or [] if isinstance(m, Mapping)}
+        done_by = {d.get("ordinal"): d for d in fx.get("marks_done") or [] if isinstance(d, Mapping)}
+        n = 0
+        for r in rep.get("rows") or []:
+            if not isinstance(r, dict) or r.get("field") != "local" or not r.get("mark"):
+                continue
+            k = int(r["mark"])
+            got = local_row(by_mark.get(k) or {}, done_by.get(k) or {}, fx) if k in done_by else None
+            if got is None:
+                continue
+            for key in ("measured", "before_mm", "target_mm", "why"):
+                r.pop(key, None)
+            r.update(got)
+            r["excess"] = 0 if r["met"] is not False else 1
+            n += 1
+        if n:
+            rows = [r for r in rep.get("rows") or [] if isinstance(r, Mapping)]
+            rep["met"] = sum(1 for r in rows if r.get("met") is True)
+            rep["missed"] = sum(1 for r in rows if r.get("met") is False)
+        return n
+    except Exception:  # noqa: BLE001 - the row as it was, never the run
+        logger.warning("shell mark: the marks' rows were not told", exc_info=True)
+        return 0
 
 
 def rows_with_facts(rows: list[dict], fx: Mapping | None) -> list[dict]:
@@ -970,7 +1061,8 @@ def rows_with_facts(rows: list[dict], fx: Mapping | None) -> list[dict]:
             if kind in ("finer", "coarser", "size") and before and after:
                 v = judge(before, after, "coarser" if kind == "coarser" else "finer")
                 if kind == "size":
-                    v = "changed"
+                    # (a typed size measured off it stays partly: VER-shmark8 local_row)
+                    v = "short" if r.get("status") == "partly" else "changed"
                 r["status"] = "done" if v == "changed" else "not_done" if v == "other_way" else r.get("status", "partly")
             done = done_by.get(m.get("ordinal")) or {}
             if done.get("kept"):
@@ -1020,5 +1112,5 @@ def short_words(kind: str, before: float | None, after: float | None, asked: flo
 
 __all__ = ["BIT_FINER", "COARSER", "FINER", "GROWTH", "MARKS_FILE", "RULE_AT_MARK", "RULE_FACTS", "RULE_KEEP",
            "RULE_LOCAL", "asked_count", "facts", "fetch_parent", "finish", "hole_at", "holes", "keep_rows", "local",
-           "local_reasons", "marks_in", "mode", "parent_dir", "parent_mesh", "parent_record", "plan_rows",
+           "local_reasons", "local_row", "local_rows", "marks_in", "mode", "parent_dir", "parent_mesh", "parent_record", "plan_rows",
            "prepare", "promise_rest_kept", "resolve", "rows_with_facts", "size_at", "with_measured", "write_marks"]
