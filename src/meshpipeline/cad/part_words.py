@@ -392,7 +392,7 @@ def _check(arguments: str, table: list[dict], notes: str,
         holes = _holes_named(quote, rows)
         flanges = [] if holes else _flanges_named(quote, rows)
         tied_by_us = False
-        chosen = ""
+        chosen, left = "", ""
         if (holes or flanges) and (conf is None or conf < MIN_CONFIDENCE
                                    or not any(str(p) in rows for p in e.get("parts") or [])):
             tied_by_us = True
@@ -406,6 +406,10 @@ def _check(arguments: str, table: list[dict], notes: str,
             if holes and _BOLT_WORDS.search(quote) and any(rows[p].get("bolt") for p in holes):
                 from meshpipeline.cad.bolt_places import holes_words
                 chosen = holes_words([rows[p] for p in holes])
+                # the holes left out, named, so the user can say if they meant them too (exercise_jion, 11 Dec: only
+                # the two 4.5 mm holes were taken and the five 11 mm holes were not said)
+                left = holes_words([r for k, r in rows.items() if r.get("feature") and k not in holes
+                                    and str(r.get("kind") or "") in HOLE_KINDS])
                 why = (f"{why} - " if why else "") + f"taken as the holes a bolt would use: {chosen}"
             elif holes:
                 why = (f"{why} - " if why else "") + "tied to the part's holes as our own hole finding found them"
@@ -461,7 +465,8 @@ def _check(arguments: str, table: list[dict], notes: str,
                  "confidence": round(float(conf), 2),
                  **({"min_mm": _g(lo_mm), "max_mm": _g(hi_mm), "unit": unit, "asked": [lo, hi]} if ask == "size" else {}),
                  # NOTE-54: the holes our reading took for "the bolt holes", said with the result
-                 **({"chosen": chosen, "rule": BOLT_RULE} if chosen else {})}
+                 **({"chosen": chosen, "rule": BOLT_RULE} if chosen else {}),
+                 **({"left": left} if chosen and left else {})}
         ids, whole = _by_geometry(ids, rows)
         every = [str(k) for k, r in rows.items() if not r.get("feature")]
         if (not rest and len(every) > 1 and ids and set(ids) != set(every) and all(p in every for p in ids)
@@ -1138,11 +1143,11 @@ async def decide(ws: Path, record: Mapping, surface, state: Mapping, *, consumer
 
 
 #: VER-9 for typed words: "finer there" written on a delivered mesh is against what that mesh had there
-CHANGE_RULE = "NOTE-54b"
+CHANGE_RULE = "NOTE-54"
 
 
 def with_change_of(got: dict, state: Mapping | None) -> dict:
-    """NOTE-54b: each area asked finer or coarser in words sent back on a delivered mesh (a note carrying that run's
+    """NOTE-54: each area asked finer or coarser in words sent back on a delivered mesh (a note carrying that run's
     `change_of`, application/change_request) is asked against that mesh, as a marked spot is (VER-9): "make it finer
     around the bolt holes, about half the size there" is half the size those holes had in the delivered mesh
     (engines/fea_part_sizes measures it), never half the size round them. In place; returns `got`."""
