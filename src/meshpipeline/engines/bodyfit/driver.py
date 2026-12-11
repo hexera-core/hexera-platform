@@ -577,7 +577,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     _route_machine(ws, int(plan.get("estimated_cells") or 0), job_id)
     run.note_authoring()
     note_native_pass(ws, 1)
-    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+    # VER-mark26: the marks' asks go with the case - the step beside the mesher meets and measures them there
+    from meshpipeline.engines.mark_rework import payload as mark_payload
+    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()] + mark_payload(ws))
     await run.fence("start native mesh")
     from meshpipeline.contracts import mesh_design
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws,

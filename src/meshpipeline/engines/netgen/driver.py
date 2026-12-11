@@ -109,7 +109,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         logger.debug("netgen: decision record not kept", exc_info=True)
     run.note_authoring()
     note_native_pass(ws, 1)
-    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
+    # VER-mark26: the marks' asks go with the case - the step beside the mesher meets and measures them there
+    from meshpipeline.engines.mark_rework import payload as mark_payload
+    note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()] + mark_payload(ws))
 
     await run.fence("start native mesh")
     # THE DESIGN AND THE MESH START, said as every route says them (#423's run box): the design receipt
