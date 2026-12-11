@@ -553,10 +553,13 @@ def _run_scout(session_id: str, owner_id: str, source: dict, interpretation: dic
     stored = store_status(session_id, result.pop("status"), RETRY_SCOUT, **result)
     tracker.finish(ok=stored.get("status") == STATUS_SCOUTED)
     if stored.get("status") == STATUS_SCOUTED and not stored.get("preview") and not stored.get("reused_from"):
-        from meshpipeline.application.geometry_reuse import remember_scout
+        from meshpipeline.application.geometry_reuse import EARLY_FACES, remember_scout
 
-        remember_scout(session_id, owner_id, {k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
-                       interpretation)
+        # NOTE-17b: the faces a click can pick before anything is said - after the result is stored, so the part is
+        # never drawn later for it; the copy a re-upload reuses says whether the map was kept (it is copied with it)
+        early = keep_early_face_map(session_id, stored, interpretation)
+        remember_scout(session_id, owner_id, {**{k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
+                                              EARLY_FACES: early}, interpretation)
     logger.info("geometry scout %s - session=%s in %.1fs", stored.get("reason") or stored["status"],
                 session_id, result["seconds"])
     return stored
@@ -3217,39 +3220,69 @@ def keep_face_map(session_id: str, stored: dict, facts: dict, interpretation: di
     started = time.time()
     try:
         from meshpipeline.application import face_pick
-        from meshpipeline.cad import face_map as FM
-        from meshpipeline.cad.ingest import canonicalise
-        from meshpipeline.contracts.geometry_source import GeometryInterpretationRef, GeometrySourceRef
-        from meshpipeline.contracts.intake_formats import GeometryKind
 
         if not session_id or not isinstance(stored.get("source"), dict):
             return
-        ref = GeometrySourceRef.from_payload(stored["source"])
-        scale = float(facts.get("scale_to_m") or 0.001)
-        with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
-            work = Path(tmp)
-            fetched = _fetch(ref, work)
-            _too_big(fetched)
-            canonical = canonicalise(fetched, work, stem="geometry", ecxml_form="placed")
-            if canonical.kind is GeometryKind.cad:
-                from meshpipeline.cad.normalise import occ_scale_transform
-                from meshpipeline.cad.scout import read_cad
-
-                interp_ref = GeometryInterpretationRef.from_payload(interpretation) if interpretation else None
-                prepared, _note = _prepared_coordinates(canonical.path, interp_ref, ref)
-                mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
-                fm = FM.from_cad(read_cad(canonical.path), mm_per_unit=mm_per_unit, scale_to_m=scale)
-            else:
-                from meshpipeline.cad.scout_mesh import read_triangles
-
-                fm = FM.from_triangles(read_triangles(canonical.path) * scale * 1000.0, scale_to_m=scale)
-        kept = face_pick.keep(session_id, fm)
+        kept = face_pick.keep(session_id, _face_map_of(stored, facts, interpretation))
         if kept is not None:
             kept["seconds"] = round(time.time() - started, 2)
             facts[face_pick.FACT_KEY] = kept
     except Exception as exc:  # noqa: BLE001 - no face pick, never a failed naming
         logger.info("geometry naming: no face map kept (%s: %s)", type(exc).__name__, str(exc)[:200])
     logger.info("geometry naming: face map in %.1fs", time.time() - started)
+
+
+def _face_map_of(stored: dict, facts: dict, interpretation: dict | None):
+    """The upload's face map (cad/face_map), in the skin's coordinates. Raises what the reading raises."""
+    from meshpipeline.cad import face_map as FM
+    from meshpipeline.cad.ingest import canonicalise
+    from meshpipeline.contracts.geometry_source import GeometryInterpretationRef, GeometrySourceRef
+    from meshpipeline.contracts.intake_formats import GeometryKind
+
+    ref = GeometrySourceRef.from_payload(stored["source"])
+    scale = float(facts.get("scale_to_m") or 0.001)
+    with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
+        work = Path(tmp)
+        fetched = _fetch(ref, work)
+        _too_big(fetched)
+        canonical = canonicalise(fetched, work, stem="geometry", ecxml_form="placed")
+        if canonical.kind is GeometryKind.cad:
+            from meshpipeline.cad.normalise import occ_scale_transform
+            from meshpipeline.cad.scout import read_cad
+
+            interp_ref = GeometryInterpretationRef.from_payload(interpretation) if interpretation else None
+            prepared, _note = _prepared_coordinates(canonical.path, interp_ref, ref)
+            mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
+            return FM.from_cad(read_cad(canonical.path), mm_per_unit=mm_per_unit, scale_to_m=scale)
+        from meshpipeline.cad.scout_mesh import read_triangles
+
+        return FM.from_triangles(read_triangles(canonical.path) * scale * 1000.0, scale_to_m=scale)
+
+
+def keep_early_face_map(session_id: str, stored: dict, interpretation: dict | None) -> bool:
+    """NOTE-17b (RENDER FIRST, 11 Dec): THE FACE MAP IS KEPT THE MOMENT THE PART IS MEASURED. The part is on screen
+    before anything is said, and a click on it is a face pick - but the map was only made by the naming, which waits
+    for the user's first words, so every click before them found no face (the real console, 11 Dec: 404 on each).
+    The scout keeps it by itself, after its result is stored (the part is never drawn later for it), under the
+    upload's own digest (application/face_pick.early_name); the naming still keeps its own. True when kept. Never
+    raises, never fails the scout: a part with no map picks no face, as before."""
+    started = time.time()
+    try:
+        from meshpipeline.application import face_pick
+
+        source = stored.get("source") if isinstance(stored, dict) else None
+        name = face_pick.early_name(str((source or {}).get("sha256") or "")) if isinstance(source, dict) else ""
+        facts = stored.get("facts") if isinstance(stored, dict) else None
+        if not session_id or not name or not isinstance(facts, dict) or _is_thermal(facts):
+            return False
+        kept = face_pick.keep(session_id, _face_map_of(stored, facts, interpretation), name)
+        logger.info("geometry scout: early face map %s in %.1fs - session=%s", "kept" if kept else "not kept",
+                    time.time() - started, session_id)
+        return kept is not None
+    except Exception as exc:  # noqa: BLE001 - no face pick before the naming, never a failed scout
+        logger.info("geometry scout: no early face map (%s: %s) in %.1fs - session=%s", type(exc).__name__,
+                    str(exc)[:200], time.time() - started, session_id)
+        return False
 
 
 def _keep_flow_parts(session_id: str, stored: dict, facts: dict, interpretation: dict | None) -> None:

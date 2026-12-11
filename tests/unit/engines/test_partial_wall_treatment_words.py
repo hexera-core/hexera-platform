@@ -21,8 +21,8 @@ def _row(quality: dict) -> dict:
 
 
 def test_a_resolved_wall_with_partial_layers_is_said_plainly():
-    q = _quality(13.4, "a resolved wall: first layer 0.03382 mm high, 18 layers growing 1.2, so the first "
-                       "cell's centre sits at y+ about 0.5")
+    q = _quality(13.4, "first layer about 0.03382 mm thick, 18 layers, each 1.2 times the one under it, sized "
+                       "for a resolved wall with air at 10 m/s")
     row = _row(q)
     assert vl.words(row) == ("The resolved wall (y+ about 1) has its layers on 13% of the wall; elsewhere the "
                              "first cell is the wall's own cell, about 4.9 mm, so y+ there is well above 1 (we aim "

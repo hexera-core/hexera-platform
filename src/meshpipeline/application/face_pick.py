@@ -1,5 +1,6 @@
 """NOTE-17: PICKING A FACE ON THE MODEL. The geometry check keeps a face map of every upload (cad/face_map, stored as
-`faces.npz` beside the check); a click on the settled stage is resolved here to the face under it, named the way the
+`faces.npz` beside the check by the naming, and - NOTE-17b, render first - as `faces_<digest>.npz` by the scout the
+moment the part is measured, before anything is said); a click on the settled stage is resolved here to the face under it, named the way the
 engines name it (Face_k, Part_k_Face_j, Region_k), with its plain label for the chip and its triangles for the
 highlight. On send, the picked faces are verified against the same map (an unknown or changed face is dropped, never
 guessed)."""
@@ -25,12 +26,27 @@ _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
 
 
-def object_key(session_id: str) -> str:
+def object_key(session_id: str, name: str = OBJECT_NAME) -> str:
     from meshpipeline.application.geometry_check import check_object_key
-    return check_object_key(str(session_id), OBJECT_NAME)
+    return check_object_key(str(session_id), name)
 
 
-def keep(session_id: str, fm) -> dict | None:
+def early_name(sha256: str) -> str:
+    """NOTE-17b (render first, 11 Dec): the file the scout keeps the face map of an upload under, before any naming -
+    named by the upload's own digest, so a map is only ever read for the bytes it was built from. "" with no digest."""
+    sha = str(sha256 or "")
+    return f"faces_{sha[:16]}.npz" if len(sha) >= 16 else ""
+
+
+def erasure_keys(session_id: str, scout: dict | None) -> list[str]:
+    """The early face map's object key for an erased session (its name follows the upload's digest, read from the
+    stored check): what application/privacy_service deletes beside the fixed records."""
+    source = (scout or {}).get("source") if isinstance(scout, dict) else None
+    name = early_name(str((source or {}).get("sha256") or "")) if isinstance(source, dict) else ""
+    return [object_key(session_id, name)] if name else []
+
+
+def keep(session_id: str, fm, name: str = OBJECT_NAME) -> dict | None:
     """Store a face map for the session's check; what the facts keep (FACT_KEY), or None. Never raises."""
     try:
         from meshpipeline.cad import face_map as FM
@@ -39,7 +55,7 @@ def keep(session_id: str, fm) -> dict | None:
         with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
             path = Path(tmp) / OBJECT_NAME
             path.write_bytes(FM.to_bytes(fm))
-            get_object_store().upload_file(local_path=path, object_key=object_key(session_id))
+            get_object_store().upload_file(local_path=path, object_key=object_key(session_id, name))
         return {"token": uuid.uuid4().hex, "faces": len(fm.names), "triangles": int(len(fm.tris)),
                 "basis": fm.basis}
     except Exception as exc:  # noqa: BLE001 - no face pick, never a failed check
@@ -47,7 +63,7 @@ def keep(session_id: str, fm) -> dict | None:
         return None
 
 
-def _load(session_id: str, token: str):
+def _load(session_id: str, token: str, name: str = OBJECT_NAME):
     from meshpipeline.cad import face_map as FM
     from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
 
@@ -57,7 +73,7 @@ def _load(session_id: str, token: str):
             _cache.move_to_end(key)
             return _cache[key]
     try:
-        fm = FM.from_bytes(get_object_store().get_bytes(object_key=object_key(session_id)))
+        fm = FM.from_bytes(get_object_store().get_bytes(object_key=object_key(session_id, name)))
     except ObjectNotFound:
         return None
     with _lock:
@@ -74,9 +90,14 @@ def current(session_id: str):
     stored = read_check(str(session_id)) or {}
     facts = stored.get("facts") or {}
     kept = facts.get(FACT_KEY)
-    if not isinstance(kept, dict) or not kept.get("token"):
-        return None, 1.0
-    fm = _load(str(session_id), str(kept["token"]))
+    if isinstance(kept, dict) and kept.get("token"):
+        fm = _load(str(session_id), str(kept["token"]))
+    else:
+        # NOTE-17b (render first): no naming yet - the part is on screen and nothing was said. The scout kept the
+        # upload's face map by itself, so a click picks a face before the first word
+        name = early_name(str((stored.get("source") or {}).get("sha256") or "")) \
+            if isinstance(stored.get("source"), dict) else ""
+        fm = _load(str(session_id), name, name) if name else None
     if fm is None:
         return None, 1.0
     now = float(facts.get("scale_to_m") or fm.scale_to_m or 1.0)

@@ -36,6 +36,16 @@ RULE_REPLY = "VER-12"
 KIND_CHANGE = "change"      # a new run with the requirement added
 KIND_REVIEW = "review"      # the reviewer looks again at the same mesh (the old dispute path)
 KIND_ASK = "ask"            # nothing could be tied to the part: nothing starts, we ask for the spot again
+KIND_CANNOT = "cannot"      # every ask is one this kind of mesh cannot make at a spot: nothing starts, said why
+
+#: VER-mark25: a layer or cell-shape ask at a spot is met on the built mesh, beside the mesher, only by these flow meshes
+#: (engines/mark_rework.rework_beside_mesher in each one's runner); on any other flow mesh it is said before the run,
+#: and when it is all that was asked nothing is rebuilt (a hex core's "thinner first layer here" came back unchanged
+#: after a 7.8-minute rebuild, 10 Dec)
+RULE_CANNOT_HERE = "VER-mark25"
+REWORK_ENGINES = frozenset({"bodyfit", "cfmesh", "netgen", "snappy"})
+#: the asks met on the built mesh (a size is met by the mesher as it meshes; a look is a second look)
+BUILT_MESH_KINDS = ("quality", "layers")
 
 #: VER-17: the new run is made from the upload; when the file is no longer kept nothing can start, and this is said
 UPLOAD_GONE = ("The file this run was made from is no longer kept, so I can't start a new run from it. "
@@ -401,6 +411,40 @@ def asks_change(flags: Sequence[Mapping], comment: Any) -> bool:
     return is_change(comment) or any(a is not None and a.kind != "look" for a in asks)
 
 
+def cannot_here(asks: Sequence[Any], *, engine: str, flow: bool) -> list[dict]:
+    """VER-mark25: [{"mark", "asked"}] for each ask at a mark that this kind of mesh cannot make on its built cells (a
+    layer or cell-shape ask on a flow mesh whose runner has no step for it), in mark order. [] on a mesh that can, on a
+    solid or shell mesh (its own steps), or when the mesh is not known (the run says what came of it)."""
+    from meshpipeline.application import mark_asks as MA
+
+    if not flow or not engine or engine in REWORK_ENGINES:
+        return []
+    out: list[dict] = []
+    for i, a in enumerate(asks, 1):
+        for sub in MA.asks_of(a) if a is not None else ():
+            if sub.get("kind") in BUILT_MESH_KINDS:
+                out.append({"mark": i, "asked": MA.plain(sub)})
+    return out
+
+
+def nothing_else_asked(flags: Sequence[Mapping], asks: Sequence[Any], cannot: Sequence[Mapping], comment: Any) -> bool:
+    """VER-mark25: whether every ask of the request is one this mesh cannot make at a spot - then no run starts. A mark
+    whose words speak of the whole mesh, a size ask, or shared words that ask a change of their own (a note of their
+    own in the new run, as request_notes makes it) are other work, and the run goes ahead for them."""
+    from meshpipeline.application import mark_asks as MA
+
+    if not cannot or not flags:
+        return False
+    n_cannot = len(cannot)
+    n_all = sum(len(MA.asks_of(a)) if a is not None else 0 for a in asks)
+    if n_all != n_cannot:
+        return False
+    if any(a is None and " ".join(str((f or {}).get("note") or "").split()) for f, a in zip(flags, asks, strict=False)):
+        return False
+    words = str(comment or "")
+    return not (words.strip() and not MA.uses_shared(list(flags)) and is_change(words))
+
+
 def request_notes(flags: Sequence[Mapping], marks: Sequence[MarkFaces], comment: Any, faces: Sequence[Mapping], *,
                   of_job_id: str, span_factor: float) -> list[dict]:
     """VER-9 / VER-mark1 / VER-mark3: the notes a change request adds to the new run - one note per mark (its own ask on
@@ -447,6 +491,11 @@ def minutes_of(started, ended) -> int | None:
 REST_OF_MESH = ("the rest of the mesh is meant to stay as it is, but the whole part is meshed again, so it can move a little; the result will measure it and say if it did")
 #: ...and the code sentence that says it
 REST_SAID = "The rest should stay as it is; I'll measure it and tell you if it moved."
+#: VER-mark24 (FEA_LOCAL_REWORK on, engines/fea_local_rework.will_be_local): the change is made on the delivered mesh at
+#: the marks, every other element kept as it was - the only time the rest may be promised to stay as it is
+REST_LOCAL = ("only the marked area is re-meshed, on the delivered mesh; every other element stays exactly as it is "
+              "(if nothing can be made there, the whole part is meshed again and the result says so)")
+REST_SAID_LOCAL = "Only the marked area is re-meshed; the rest stays as it is."
 @dataclass
 class ChangeFacts:
     """What the system really did with the request - the reply is written from this and checked against it."""
@@ -468,6 +517,19 @@ class ChangeFacts:
     each_mark: list[dict] = field(default_factory=list)
     #: VER-mark13: spots marked by a click that this route can only change as their whole face (the face's words)
     whole_face_only: list[str] = field(default_factory=list)
+    #: VER-mark24: the change will be made on the delivered mesh at the marks only (FEA_LOCAL_REWORK on)
+    local_only: bool = False
+
+    def rest(self) -> str:
+        """What is said of the rest of the mesh: kept as it is only when the change is made there alone."""
+        return REST_LOCAL if self.local_only else REST_OF_MESH
+    #: VER-mark25: the asks at marks this kind of mesh cannot make at a spot ([{"mark", "asked"}], cannot_here)
+    cannot: list[dict] = field(default_factory=list)
+
+    def cannot_words(self) -> str:
+        """What cannot be made at a spot, in plain words ("a thinner first layer")."""
+        return " or ".join(dict.fromkeys(str(c.get("asked") or "") for c in self.cannot if c.get("asked"))) or \
+            "that change"
 
     def where(self) -> str:
         from meshpipeline.cad.face_map import plain_label
@@ -482,9 +544,11 @@ class ChangeFacts:
         out: dict[str, Any] = {
             "message": {"words": self.words, "faces_picked": [_plain(f) for f in self.faces]},
             "what_happens": {KIND_CHANGE: "a new run of the same part starts now, with their words as a requirement "
-                                          "on the faces they marked; " + REST_OF_MESH,
+                                          "on the faces they marked; " + self.rest(),
                              KIND_ASK: "nothing starts: no mark is on the part, so we ask them to mark the spot on "
                                        "the part again",
+                             KIND_CANNOT: "nothing starts: this kind of mesh cannot make what they asked at one spot, "
+                                          "so no new run is made and their mesh stays as it is",
                              KIND_REVIEW: "a second look at the delivered mesh starts now, at the spots they marked; "
                                           "then it is rebuilt: what the second look finds there is fixed, and if it "
                                           "finds nothing past a limit the mesh is made finer at those spots (about "
@@ -500,13 +564,13 @@ class ChangeFacts:
             # VER-mark1 / VER-mark3: each mark's own ask, on its own place - said mark by mark, never merged
             out["applied"] = [{"mark": m["mark"], "what": m["asked"], "where": m.get("where") or "the spot they marked",
                                "place": "they marked it on the model"} for m in self.each_mark]
-            out["rest_of_mesh"] = REST_OF_MESH
+            out["rest_of_mesh"] = self.rest()
             out["how"] = ("each mark's ask is aimed at that mark only; the result will say, mark by mark, what was "
                           "measured there before and after, and what moved elsewhere")
         elif self.kind == KIND_CHANGE and self.faces:
             out["applied"] = [{"what": "what their words ask", "where": self.where(),
                                "place": "they marked it on the model"}]
-            out["rest_of_mesh"] = REST_OF_MESH
+            out["rest_of_mesh"] = self.rest()
             if self.size_change:
                 out["size_change_there"] = self.size_change
         elif self.kind == KIND_CHANGE:
@@ -537,11 +601,21 @@ class ChangeFacts:
                 "faces": self.whole_face_only,
                 "said": "this kind of mesh changes a whole face, not part of one: the whole face their spot is on is "
                         "changed, not only the spot - say so plainly before the run"}
+        if self.cannot:
+            out["cannot_at_a_spot"] = {
+                "what": self.cannot_words(), "marks": [c["mark"] for c in self.cannot],
+                "nothing_starts": self.kind == KIND_CANNOT,
+                "said": ("this kind of mesh cannot make this at one spot: say so in one plain line; nothing is "
+                         "rebuilt for it" if self.kind == KIND_CANNOT else
+                         "this kind of mesh cannot make this at one spot: say so in one plain line - the new run "
+                         "will not make it, never promise it")}
         if self.flow_cannot_size_a_face:
             out["flow_limit"] = ("this flow mesher cannot size one face on its own; the run will refine what it can "
                                  "there and the result will say what it did")
         if self.last_run_minutes:
             out["last_run_took_minutes"] = self.last_run_minutes
+        if self.local_only and self.kind == KIND_CHANGE:
+            out["local_only"] = True
         out["plain_version_that_is_exactly_right"] = plain_reply(self)
         return out
 
@@ -585,16 +659,20 @@ def plain_reply(f: ChangeFacts) -> str:
                 "itself and send it again.")
     if f.kind == KIND_REVIEW:
         return _plain_review(f)
+    rest = REST_SAID_LOCAL if f.local_only else REST_SAID
+    if f.kind == KIND_CANNOT:
+        return (f"This kind of mesh can't make {f.cannot_words()} at one spot, so nothing has started and your mesh "
+                "stays as it is.")
     if f.each_mark:
         parts = [f"mark {m['mark']}: {m['asked']}" + (f" on {m['where']}" if m.get("where") else "")
                  for m in f.each_mark[:6]]
-        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". " + REST_SAID]
+        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". " + rest]
     elif f.faces and f.size_change:
         step = "coarser" if f.size_change == SIZE_STEP_COARSER else "finer"
         # CHAT-new2: what changes, never filler in front of it
-        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}. {REST_SAID}"]
+        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}. {rest}"]
     elif f.faces:
-        out = [f"I'll make that change on {f.where()} only. {REST_SAID}"]
+        out = [f"I'll make that change on {f.where()} only. {rest}"]
     else:
         out = ["I've kept that as a requirement of the new run, and the result will say what came of it."]
     if f.marks_lost:
@@ -609,6 +687,8 @@ def plain_reply(f: ChangeFacts) -> str:
     if f.whole_face_only:
         out.append(f"This kind of mesh can only change a whole face, so {', '.join(f.whole_face_only[:3])} will be "
                    "changed as a whole, not only your spot.")
+    if f.cannot:
+        out.append(f"This kind of mesh can't make {f.cannot_words()} at one spot, so the new run won't do that part.")
     if f.flow_cannot_size_a_face:
         out.append("This flow mesher can't size one face on its own, so the result will say what it did there.")
     out.append("Starting a new run" + (f"; the last one took {f.last_run_minutes} min." if f.last_run_minutes
@@ -649,7 +729,8 @@ def said_in_chat(comment: Any, *, marks: int, where: str = "") -> str:
 
 
 __all__ = ["RULE_PICKED_FACES", "RULE_PIN_ENGINE", "delivered_engine", "mark_notes", "picked_faces",
-           "ACCEPT_REPLY", "KIND_ASK", "KIND_CHANGE", "KIND_REVIEW", "MAX_FACES", "RULE_CHANGE_RUN", "RULE_DOUBT_REVIEW",
+           "ACCEPT_REPLY", "BUILT_MESH_KINDS", "KIND_ASK", "KIND_CANNOT", "KIND_CHANGE", "KIND_REVIEW", "MAX_FACES",
+           "REWORK_ENGINES", "RULE_CANNOT_HERE", "cannot_here", "nothing_else_asked", "RULE_CHANGE_RUN", "RULE_DOUBT_REVIEW",
            "RULE_MARK_FACES", "RULE_REPLY", "SIZE_STEP_COARSER", "SIZE_STEP_FINER", "SMALL_FACE_SHARE", "UPLOAD_GONE",
            "ChangeFacts", "MarkFaces", "brief_line",
            "change_note", "change_payload", "faces_of", "is_change", "marks_of", "minutes_of", "one_place_words",

@@ -429,6 +429,9 @@ async def _erase_bytes(db: AsyncSession, store, org_id: uuid.UUID, at: datetime)
         picture_keys.extend(check_object_key(sid, n) for n in (_pm.MATCHES, _pm.PICKS, _pm.COUNT_SAID))
         # the files the user attached in the chat or notes box, by the keys the session's index kept (NOTE-16)
         picture_keys.extend(chat_attachments.object_keys(session))
+        # NOTE-17b: the face map the scout kept before any naming, named by the upload's digest
+        from meshpipeline.application import face_pick as _fp
+        picture_keys.extend(_fp.erasure_keys(sid, scout))
         for key in picture_keys + [check_object_key(sid, name) for name in _CHECK_RECORDS]:
             if key:
                 _delete_if_present(store, key)

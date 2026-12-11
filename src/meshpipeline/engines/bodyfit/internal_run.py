@@ -452,6 +452,9 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, bashrc: str) -> dict
         timing["merge_s"] = round(time.monotonic() - t, 1)
     if not failed:
         rc = 0
+        # VER-mark8..11: the marks' asks met on the merged mesh HERE, where OpenFOAM is (the finalizing worker has none)
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        rework_beside_mesher(ws, bashrc=bashrc)
         q = R._check(ws, bashrc=bashrc)
         t = time.monotonic()
         try:
@@ -548,7 +551,13 @@ def cube_share(ws: Path, q: dict, record: dict, entry: dict | None) -> dict:
     from meshpipeline.engines.bodyfit import hexcore_block as HB
     core = record.get("hexcore")
     if not core:
-        return {}
+        # c07 (10 Dec): no cubes planned inside - the census still goes with the result, so the engine line names what
+        # was built ("wall-layer prisms and tetrahedra (no cube core in this mesh)"), never "Hex core (... cube core)"
+        try:
+            cen = CC.census(q)
+        except Exception:  # noqa: BLE001 - no census: the result's line falls back to the plan's words
+            cen = {}
+        return {"cell_census": cen, "cell_census_layered": True} if cen else {}
     out: dict = {"cell_census": CC.census(q), "cell_census_layered": True}
     try:
         from meshpipeline.engines.cfd_cell_measures import kind_volume_shares
@@ -695,6 +704,11 @@ def _run_one(ws: Path, spec: dict, *, bashrc: str, finish: bool = True) -> dict:
         rc = 0
         chosen = {"iA": a, "iB": b, "iP": pr, "iP1": pr}.get(built["route"])
         q = dict((chosen or {}).get("quality") or {})
+        # VER-mark8..11: the marks' asks met on the built mesh HERE, where OpenFOAM is (the finalizing worker has none:
+        # a pipe elbow's "make the first layer thinner here" came back unchanged, 10 Dec); checked again when changed
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        if rework_beside_mesher(ws, bashrc=bashrc):
+            q.update(R._check(ws, bashrc=bashrc))
         t = time.monotonic()
         try:
             from meshpipeline.engines.passage import passage_of_polymesh

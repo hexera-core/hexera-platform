@@ -201,3 +201,24 @@ def test_word_and_email_files_are_read_to_text():
     assert "Subject: Coolant manifold CFD - pressure drop" in mail.text and "12 L/min" in mail.text
     assert CA.read(b"Just a note: shell it.").mime == "text/plain"
     assert CA.sniff(b"PK\x03\x04not a zip") is None
+
+
+# NOTE-17c (render first, 11 Dec): a click sent with "this solid, everything else a shell" reaches the model with the
+# body the picked face is on, so it is read as that body and the others - not as a region of one part.
+def test_the_model_is_told_which_body_each_picked_face_is_on():
+    facts = {"bodies": [{"id": f"Part_{i}", "name": f"Plate {i}"} for i in range(1, 7)]}
+    words = [{"text": "I want this to be solid, everything else a shell",
+              "faces": [{"id": "Part_4_Face_1", "label": "Part 4 face 1"}, {"id": "Part_4_Face_3", "label": "x"},
+                        {"id": "Part_2_Face_9", "label": "y"}]},
+             {"text": "5 mm overall"}]
+    sent = json.loads(BR.messages_for(words, facts)[1]["content"])["INPUT"]
+    assert sent[0]["picked_bodies"] == ["Part_4", "Part_2"]
+    assert "picked_bodies" not in sent[1]
+    assert "picked_bodies" in BR.SYSTEM and "Everything else" in BR.SYSTEM
+
+
+def test_a_face_picked_on_a_one_piece_part_is_on_that_piece():
+    assert BR.picked_bodies([{"id": "Face_12", "label": "Face 12"}], {"bodies": [{"id": "Part_1"}]}) == ["Part_1"]
+    # a body the facts do not hold is never named
+    assert BR.picked_bodies([{"id": "Part_9_Face_1"}], {"bodies": [{"id": "Part_1"}, {"id": "Part_2"}]}) == []
+

@@ -58,6 +58,10 @@ EDGE_SCALED = True
 EDGE_MARGIN = 0.75
 #: a plan past this share of what a shell mesh is made of in the time allowed is stepped back (as SHMESH-24 does)
 FIT_SHARE = 0.95
+#: VER-shmark1: what a spot entry carries through (the ball [x, y, z, r] metres, the run the change was asked on, the
+#: size measured there on that run's mesh, the share of it asked)
+SPOT_KEYS = ("spot_m", "change_of", "at_mark_mm", "factor")
+SPOT_RULE = "VER-shmark1"
 #: a place whose typical element came out under this share of the size asked says why (its holes, bends and finer
 #: neighbours keep their own sizes, graded out: SHMESH-52)
 SMALLER_SHARE = 0.8
@@ -112,7 +116,9 @@ def from_reading(ps: Mapping | None) -> dict | None:
         if targets:
             out["entries"].append({"quote": str(e.get("quote") or ""), "ask": ask,
                                    **({"min_mm": float(e["min_mm"]), "max_mm": float(e["max_mm"])}
-                                      if ask == "size" else {}), "targets": targets})
+                                      if ask == "size" else {}), "targets": targets,
+                                   # VER-shmark1: a spot marked by a click is sized in its ball, never on its faces
+                                   **({k: e[k] for k in SPOT_KEYS if e.get(k) is not None})})
     return out
 
 
@@ -350,6 +356,29 @@ def name_of(target: Mapping) -> str:
     return str(target.get("name") or "").strip() or str(target.get("id") or "")
 
 
+def spot_place(i: int, e: Mapping, t: Mapping, ks: list[int], rows: list[dict], owners: list[str]) -> dict:
+    """VER-shmark1: the place of a spot marked by a click - its ball (mm), the size asked there: a typed size as typed;
+    "finer" / "coarser" a share of the size measured there on the finished mesh (`at_mark_mm`), else of the size the
+    plan stands at on the faces it lies on (their curves' size included); "finer" never at or over that size."""
+    from meshpipeline.engines.shell_mark import resolve, step_of
+    x, y, z, r = (float(v) for v in list(e["spot_m"])[:4])
+    standing = min([min(float(rows[k]["size_mm"]), float(rows[k].get("curve_mm", rows[k]["size_mm"]))) for k in ks],
+                   default=None)
+    kind = {"refine": "finer", "coarsen": "coarser"}.get(str(e["ask"]), "size")
+    ask = {"kind": kind, **({"factor": float(e["factor"])} if e.get("factor") else {}),
+           **({"size_mm": 0.5 * (float(e["min_mm"]) + float(e["max_mm"]))} if kind == "size" else {})}
+    if kind != "size" and not e.get("factor"):
+        ask["factor"] = step_of({"kind": kind}) or 1.0
+    h, src = resolve(ask, float(e["at_mark_mm"]) if e.get("at_mark_mm") else None, standing)
+    return {"entry": i, "id": t["id"], "name": name_of(t), "area": True, "ask": e["ask"], "spot": True,
+            "centre_mm": [x * 1000.0, y * 1000.0, z * 1000.0], "radius_mm": r * 1000.0, "faces": 0,
+            "mids": sorted({owners[k] for k in ks}, key=lambda m: (len(m), m)), "rule": SPOT_RULE,
+            **({"min_mm": float(e["min_mm"]), "max_mm": float(e["max_mm"])} if kind == "size" else {}),
+            **({"set_mm": _r(h), "before_mm": _r(float(e.get("at_mark_mm") or standing or h)), "from": src}
+               if h else {}),
+            "why": "" if h else "no size could be read there"}
+
+
 def plan(rows: list[dict], owners: list[str], record: Mapping, places: Mapping | None, local: list[Mapping], *,
          areas_mm2: list[float], curved: list[tuple[float | None, float]] | None = None,
          planned_max: float = math.inf) -> dict | None:
@@ -384,9 +413,17 @@ def plan(rows: list[dict], owners: list[str], record: Mapping, places: Mapping |
                    key=lambda it: (0 if it[2].get("area") else 1, 0 if entries[it[0]]["ask"] == "size" else 1))
     owner_of: dict[int, int] = {}
     found: list[dict] = []
+    spotted: set[int] = set()
     for i, ti, t in order:
         ks, on = _faces_of(t, owners, mids)
         e = entries[i]
+        if e.get("spot_m"):
+            # VER-shmark1: a spot is sized in its ball (the mesher's field there), from the size measured there on the
+            # finished mesh - never by resizing the faces it lies on; one place per spot, whatever faces it touches
+            if i not in spotted:
+                spotted.add(i)
+                found.append(spot_place(i, e, t, ks, rows, owners))
+            continue
         # SHMESH-52b: on no mid-face but with its triangles kept: sized on the shell's curves lying on it (the
         # mesher finds them, edge_found). SHMESH-52c: "finer" / "coarser" there too - the size the mesh would have
         # had along those curves halved or doubled, set by the mesher once it has found them (edge_scaled)
@@ -397,7 +434,8 @@ def plan(rows: list[dict], owners: list[str], record: Mapping, places: Mapping |
              **({"piece": True} if t.get("piece") else {}),
              **({"edge": True, "target": ti} if edge else {}),
              **({"set_mm": _r(0.5 * (e["min_mm"] + e["max_mm"]))} if edge and e["ask"] == "size" else {}),
-             **({"scale": SCALES[e["ask"]], "rule": EDGE_SCALE_RULE} if edge and e["ask"] in SCALES else {})}
+             **({"scale": SCALES[e["ask"]], "rule": EDGE_SCALE_RULE} if edge and e["ask"] in SCALES else {}),
+             **({"at_mark_mm": float(e["at_mark_mm"])} if e.get("at_mark_mm") else {})}
         if t.get("area") and ks:
             p["cad_faces"] = [on, len(t.get("faces") or [])]
         for k in ks:
@@ -415,9 +453,10 @@ def plan(rows: list[dict], owners: list[str], record: Mapping, places: Mapping |
             if bend is not None and bend > 0:
                 h = min(h, SR.curved_size(float(bend), float(width), floor=lo, rule=h, chord=SR.CHORD_SHARE * h))
         elif p["ask"] == "refine":
-            h = SCALES["refine"] * h0
+            # VER-shmark1: the finer of half the plan's size and half the size the finished mesh had there
+            h = SCALES["refine"] * min(h0, float(p.get("at_mark_mm") or h0))
         else:
-            h = h0 if bent else SCALES["coarsen"] * h0
+            h = h0 if bent else SCALES["coarsen"] * float(p.get("at_mark_mm") or h0)
         r["size_mm"] = _r(h)
         if "curve_mm" in r and float(r["curve_mm"]) >= r["size_mm"]:
             r.pop("curve_mm")
@@ -447,20 +486,22 @@ def plan(rows: list[dict], owners: list[str], record: Mapping, places: Mapping |
             p["finer"] = any(rows[k]["size_mm"] < 0.5 * float(rows[k]["wall_mm"]) * (1 - 1e-6) for k in ks)
             p["coarser"] = any(rows[k]["size_mm"] > before[k] * (1 + 1e-6) for k in ks)
             p["held"] = bool(out["held"])
-        elif not p["why"] and not p.get("edge"):
+        elif not p["why"] and not p.get("edge") and not p.get("spot"):
             # every face it means is sized by an area or an earlier phrase
             p["why"] = "another part of your notes already sets the size there"
     for a, loc in zip(asks, local, strict=True):
         mine = [p for p in found if p["entry"] in a["entries"]]
-        a["places"] = [j for j, p in enumerate(found) if p["entry"] in a["entries"] and (p["faces"] or p.get("edge"))]
-        a["not_applied"] = [{"name": p["name"], "why": p["why"]} for p in mine if not (p["faces"] or p.get("edge"))]
+        a["places"] = [j for j, p in enumerate(found) if p["entry"] in a["entries"]
+                       and (p["faces"] or p.get("edge") or p.get("spot"))]
+        a["not_applied"] = [{"name": p["name"], "why": p["why"]} for p in mine
+                            if not (p["faces"] or p.get("edge") or p.get("spot"))]
         a["why"] = "" if a["entries"] else _unread(loc, places)
         del a["entries"]
     # (a "finer" / "coarser" edge's size is set by the mesher, SHMESH-52c: it lowers the mesh's floor itself)
     sized = [rows[k]["size_mm"] for k in owner_of] + [float(p["set_mm"]) for p in found
-                                                       if p.get("edge") and p.get("set_mm") is not None]
+                                                       if (p.get("edge") or p.get("spot")) and p.get("set_mm") is not None]
     out.update(asks=asks, places=found, planned=int(round(planned)),
-               applied=bool(owner_of) or any(p.get("edge") for p in found),
+               applied=bool(owner_of) or any(p.get("edge") or p.get("spot") for p in found),
                finest_mm=_r(min(sized)) if sized else None)
     return out
 
@@ -510,6 +551,13 @@ def row(local_id, applied: Mapping | None, mesh) -> dict | None:
     said, met, measured, nearest = [], True, None, False
     for j in ask["places"]:
         p = places[j]
+        if p.get("spot"):
+            # VER-shmark1: the elements in the spot's ball, against the size set there
+            said_spot, ok = _spot_line(p, mesh)
+            met = met and ok
+            measured = _spot_size(p, mesh) if measured is None else measured
+            said.append(said_spot)
+            continue
         if p.get("edge"):
             # SHMESH-52b: the elements touching the shell's edge on that face
             sel = _edge_elements(mesh, p.get("rim_mm") or [], float(p["set_mm"]))
@@ -586,8 +634,35 @@ def row(local_id, applied: Mapping | None, mesh) -> dict | None:
     for n_ in ask.get("not_applied") or []:
         met = False
         said.append(f"not applied on {n_['name']}: {n_['why']}")
+    spots = [places[j] for j in ask["places"] if places[j].get("spot")]
     return {"applied": True, "measured": measured, "met": None if met and nearest else met,
-            **({"nearest": True} if met and nearest else {}), "delivered": "; ".join(said)}
+            **({"nearest": True} if met and nearest else {}), "delivered": "; ".join(said),
+            **({"at_spot": True, "before_mm": spots[0].get("before_mm"), "target_mm": spots[0].get("set_mm")}
+               if spots else {})}
+
+
+def _spot_size(p: Mapping, mesh) -> float | None:
+    """The mean element edge (mm) inside a spot's ball on the built mesh."""
+    from meshpipeline.engines.shell_mark import size_at
+    try:
+        return size_at(mesh, p["centre_mm"], float(p["radius_mm"]))
+    except Exception:  # noqa: BLE001 - not measured, not said
+        return None
+
+
+def _spot_line(p: Mapping, mesh) -> tuple[str, bool]:
+    """VER-shmark1: what a spot came out at, against the size asked there."""
+    got = _spot_size(p, mesh)
+    if not p.get("set_mm"):
+        return f"{p['name']}: {p.get('why') or 'not applied'}", False
+    want = float(p["set_mm"])
+    if got is None:
+        return f"{p['name']}: the size there was not measured", False
+    ok = got >= 0.75 * want if p["ask"] == "coarsen" else got <= 1.3 * want
+    line = f"{p['name']}: about {_g(got)} mm there now, {_g(want)} mm asked"
+    if p.get("before_mm"):
+        line += f" (about {_g(float(p['before_mm']))} mm in the finished mesh)"
+    return line, ok
 
 
 def summary_words(applied: Mapping | None) -> str:

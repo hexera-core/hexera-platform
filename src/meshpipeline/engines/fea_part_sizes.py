@@ -393,7 +393,9 @@ def finer_words(row: Mapping) -> str:
 def settled(scaled: Mapping[str, Mapping] | None) -> dict[str, dict]:
     """AI-fea-1's guard (fea_ai.apply_zones, under fea_ai.SETTLED_KEY in the record): the areas asked "finer" with no
     number, whose sizes this rule settles in code - area id -> {"faces", "words"}. {} with none."""
-    return {r["id"]: {"faces": r["faces"], "kept": not r["changed"], "words": r["words"]}
+    return {r["id"]: {"faces": r["faces"], "kept": not r["changed"], "words": r["words"],
+                      # VER-mark32: asked on a delivered mesh - the AI's refinements there stay as that mesh had them
+                      **({"change": True} if r.get("change") else {})}
             for r in finer_outcomes(scaled)}
 
 

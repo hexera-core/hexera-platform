@@ -787,6 +787,20 @@ def face_said(label: str) -> str:
     return "" if sep and _FACE_ID.match(head) else s
 
 
+def _about_pick(line: str, applied: list[tuple[str, list[str]]]) -> bool:
+    """Whether one of the reader's lines speaks of a pick that was applied: it quotes the pick's words or names one of
+    the picked faces by its id ("Face_2", "Face 2") - a line the pick's own line replaces (NOTE-17)."""
+    n = _norm(line)
+    for q, ids in applied:
+        if q and q in n:
+            return True
+        for f in ids:
+            hit = re.search(r"face_(\d+)$", _norm(f))
+            if hit and re.search(rf"(?<![a-z])face[\s_]*{hit.group(1)}(?!\d)", n):
+                return True
+    return False
+
+
 def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
     """NOTE-17: the reading `ps` with each size typed with faces picked on the model (engines/mesh_requirements
     .bind_picks: a `local` entry with `faces` and their `sigs`) as an area of its own, `Pick_n` (`feature`, its
@@ -817,6 +831,11 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
     # the pick wins on its own words: the reader's entry for the same words sized a whole part
     entries = [e for e in entries if not any(q and (q in _norm(str(e.get("quote") or "")) or
                                                     _norm(str(e.get("quote") or "")) in q) for q in quotes)]
+    # NOTE-17: the reader's own lines (what it set aside, its free words) stay apart until the picks are placed - a
+    # pick that is applied is the one source of truth for its words, and the reader's line on the same words is never
+    # told beside it (dev, 10 Dec: "Not applied: ... (The selected Face_2 ... but the table ...)" next to the pick held)
+    reader_dropped, dropped = dropped, []
+    applied: list[tuple[str, list[str]]] = []
     for n, e in enumerate(picks, 1):
         pid = f"{PICK}{n}"
         ids = [str(f) for f in e.get("faces") or []]
@@ -831,8 +850,9 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
             (kept if ok else gone).append(f)
         for f in gone:
             label = labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else ""
-            said = face_said(label)
-            dropped.append(f'"{quote}": {said or "the face you picked"} {GONE_WORDS}')
+            # (its own name: `said` is the reader's sentences - reused here it put the face's name in their place)
+            gone_said = face_said(label)
+            dropped.append(f'"{quote}": {gone_said or "the face you picked"} {GONE_WORDS}')
         if not kept or fm is None:
             continue
         import numpy as np
@@ -874,6 +894,16 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
             entries.append(g)
             table.append(row)
             features[pid] = kept
+        if got:
+            applied.append((_norm(quote), ids))
+    if applied:
+        dropped = [d for d in reader_dropped if not _about_pick(d, applied)] + dropped
+        # the reader's own free sentences were written before the pick was placed (it reads "here" as a face of its
+        # own choosing, or says it could not tie the face to an area of its table): each entry's line says what was
+        # read, so with a pick applied they are never told beside it (c1, 10 Dec)
+        said = []
+    else:
+        dropped = reader_dropped + dropped
     # a phrase that waited for a click (NOTE-21) is placed by the pick on its words (NOTE-22): no longer unplaced
     unsure = [u for u in (ps.get("unsure") or [] if used else [])
               if not (isinstance(u, Mapping) and _norm(str(u.get("quote") or "")) in quotes)]
@@ -1029,7 +1059,10 @@ def words(ps: Mapping | None) -> list[str]:
     names = {str(r["id"]): (r.get("name") or "") for r in ps.get("parts") or []}
     for e in ps.get("entries") or []:
         ids = [*e.get("parts", []), *e.get("rest_parts", [])]
-        shown = ", ".join(f"{p} ({names[p]})" if names.get(p) else p for p in ids[:8])
+        # NOTE-17: a picked or marked place is said by its name alone ("the spot you marked on the flat face"), never
+        # by our id for it ("Pick_1")
+        shown = ", ".join((names[p] if str(p).startswith(PICK) else f"{p} ({names[p]})") if names.get(p) else p
+                          for p in ids[:8])
         if len(ids) > 8:
             shown += f" and {len(ids) - 8} more"
         why = f": {str(e.get('why')).rstrip('.')}" if e.get("why") else ""

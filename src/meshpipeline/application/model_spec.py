@@ -339,6 +339,24 @@ def view(session: Any) -> dict:
         return {"status": "none"}
 
 
+#: NOTE-spec16: once Proceed is pressed (the plan approved, the words marked for the run, or the run made) the panel
+#: asks nothing more
+RULE_NO_ASK_AFTER_GO = "NOTE-spec16"
+
+
+def proceeded(session: Any, record: Mapping | None = None) -> bool:
+    """Whether the user already pressed Proceed (or said go): the run exists, its words were marked for it, or the
+    plan's approval was given. Pure; never raises."""
+    try:
+        if getattr(session, "job_id", None) is not None or (record or {}).get("for_run"):
+            return True
+        approval = ((getattr(session, "intake_gate", None) or {}).get("approval") or {})
+        from meshpipeline.agents.intake import approval as ap
+        return str(approval.get("status") or "") in (ap.APPROVED, ap.DISPATCHED)
+    except Exception:  # noqa: BLE001 - unknown: asked as before
+        return False
+
+
 def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None) -> dict:
     """Read the user's words as they stand into the spec (the model once per change of the words or the facts), drop
     the edits the newer words overtook (NOTE-spec3), keep it, and answer the panel - with `ask`: the one question, the
@@ -358,9 +376,14 @@ def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None)
         record = load(sid)
         if record.get("key") == key:
             return _view(record, facts, status="ready")
+        went = proceeded(session, record)
         record, ask = _read_into(sid, record, words, facts, key, route=route,
                                  owner_id=owner_id or str(getattr(session, "owner_id", "")), use_model=use_model)
         out = _view(record, facts, status="ready")
+        if ask and went:
+            # NOTE-spec16: nothing asks a question once Proceed was pressed - the run goes on what it has
+            logger.info("model spec: a question after Proceed not asked (%s) - session=%s", RULE_NO_ASK_AFTER_GO, sid)
+            ask = ""
         return {**out, **({"ask": ask} if ask else {})}
     except Exception as exc:  # noqa: BLE001 - nothing read; the panel shows what it had
         logger.warning("model spec: the words were not read (%s: %s) - session=%s", type(exc).__name__,
@@ -444,13 +467,20 @@ def read_for_run(session_id: str, *, use_model: bool | None = None) -> str:
 
 def for_flow_run(spec: Mapping | None) -> dict | None:
     """NOTE-spec9: what a flow run takes from the spec - the mesh asks (options) and the brief's quotes for them; the
-    FEA rows (bodies, connections, supports, loads, analyses) belong to no flow mesh. None when it asks nothing. Pure."""
-    if not isinstance(spec, Mapping) or not spec.get("options"):
+    FEA rows (connections, supports, loads, analyses, a body's shell or solid) belong to no flow mesh. CFDREQ-66: a
+    body left out is the flow mesh's too (engines/flow_left_out takes it out of the CAD) - its name and treatment
+    only. None when it asks nothing. Pure."""
+    left = MS.left_out(spec) if isinstance(spec, Mapping) else []
+    if not isinstance(spec, Mapping) or not (spec.get("options") or left):
         return None
     out = MS.empty()
-    out["options"] = copy.deepcopy(dict(spec["options"]))
+    if spec.get("options"):
+        out["options"] = copy.deepcopy(dict(spec["options"]))
     if spec.get("brief"):
         out["brief"] = copy.deepcopy(list(spec["brief"]))
+    if left:
+        bodies = spec.get("bodies") or {}
+        out["bodies"] = {pid: {"name": (bodies.get(pid) or {}).get("name"), "treatment": "leave_out"} for pid in left}
     return out
 
 
@@ -519,6 +549,54 @@ def for_shell_run(spec: Mapping | None) -> dict | None:
     return out
 
 
+#: NOTE-spec17 (11 Dec): THE PLAN SAYS A MIX THE USER ASKED FOR. "This one solid, everything else a shell" showed on
+#: the "Your model" card only; the plan card beside it said "Shell" on one run and "solid mesh" on the next.
+RULE_PLAN_SAYS_THE_MIX = "NOTE-spec17"
+_MIX_WORDS = {"shell": "shell", "solid": "solid", "solid_hex": "solid (hex)", "leave_out": "left out"}
+
+
+def _named(ids: Sequence[str], names: Mapping[str, str]) -> str:
+    """One or two parts by name, more by their count."""
+    if len(ids) > 2:
+        return f"{len(ids)} parts"
+    return " and ".join(names.get(i) or f"part {i}" for i in ids)
+
+
+def mix_words(spec: Mapping | None, facts: Mapping | None) -> str:
+    """NOTE-spec17: the plan card's "Mesh as" row for a model whose parts are said to be meshed differently - "Shell:
+    5 parts; solid: Z_Panel". "" unless some part is said a shell and another something else (one kind for every part
+    is the stage's own row). Pure."""
+    said = MS.treatments(spec)
+    if "shell" not in said.values() or len(set(said.values())) < 2:
+        return ""
+    names = {str(b["id"]): str(b.get("name") or "") for b in (facts or {}).get("bodies") or []}
+    order = [i for i in names if i in said] + [i for i in said if i not in names]
+    rows = []
+    for kind, word in _MIX_WORDS.items():
+        ids = [i for i in order if said[i] == kind]
+        if ids:
+            rows.append(f"{word}: {_named(ids, names)}")
+    text = "; ".join(rows)
+    return text[:1].upper() + text[1:]
+
+
+def plan_mix(session: Any) -> str:
+    """mix_words for the session's model as it stands (the reading with the user's edits on top); "" while the words
+    have moved on from the reading, or when nothing is held. Never raises."""
+    try:
+        sid = str(getattr(session, "id", "") or "")
+        record = load(sid) if sid else {}
+        if not record or record.get("route") == ROUTE_FLOW:
+            return ""
+        facts = _facts(sid)
+        if facts is None or record.get("key") != key_of(words_of(session), facts):
+            return ""
+        return mix_words(spec_of(record, facts), facts)
+    except Exception as exc:  # noqa: BLE001 - the plan card as before
+        logger.warning("model spec: the plan's mix was not read (%s)", type(exc).__name__)
+        return ""
+
+
 def for_run(session_id: str) -> dict | None:
     """The spec the run obeys: the reading with the edits on top, or None when it says nothing (NOTE-9). Never raises."""
     try:
@@ -535,5 +613,5 @@ def for_run(session_id: str) -> dict | None:
 
 
 __all__ = ["READING_WORDS", "RULE", "RULE_FLOW_BRIEF", "RULE_READ_AT_RUN", "SPEC_FILE", "UNREAD_WORDS", "edit",
-           "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "neighbours",
-           "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
+           "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "mix_words",
+           "neighbours", "plan_mix", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]

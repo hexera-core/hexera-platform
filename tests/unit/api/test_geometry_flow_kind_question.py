@@ -99,7 +99,7 @@ async def test_an_undecided_part_gets_the_one_question_once_the_naming_has_lande
     d = await route.get_check(SID, "alice", "org-1")
     assert d["route"] == "flow" and d["proposal"]["flow_kind"]["kind"] == "undecided"
     assert d["ask"]["reply"] == flow.FLOW_KIND_QUESTION
-    assert [c["send"] for c in d["ask"]["choices"]] == [send for _l, send in flow.FLOW_KIND_CHOICES]
+    assert d["ask"]["choices"] == []      # one plain sentence, answered in the user's words (render first, 10 Dec)
     assert session.messages[-1] == {"role": "assistant", "content": flow.FLOW_KIND_QUESTION}
     # the stage reads the check again: nothing is asked twice
     again = await route.get_check(SID, "alice", "org-1")
@@ -122,6 +122,17 @@ async def test_the_answer_stays_on_the_form_through_a_reload(served):
     assert "ask" not in d
     assert d["proposal"]["flow"] == "external" and d["proposal"]["input_kind"] == "solid-body"
     assert d["proposal"]["flow_kind"]["by"] == "words" and d["proposal"]["flow_kind"]["rule"] == "FLOW-1"
+
+
+@pytest.mark.parametrize("answer,kind", [("around", "external"), ("through it", "internal")])
+async def test_a_short_typed_answer_stays_on_the_form_through_a_reload(served, answer, kind):
+    # render first: the question has no buttons, so "around" / "through it" typed after it is the answer
+    session = served({"scout.json": _named(BAR)})
+    session.messages = [*session.messages, {"role": "assistant", "content": flow.FLOW_KIND_QUESTION},
+                        {"role": "user", "content": answer}, {"role": "assistant", "content": gh.HOLD_REPLY}]
+    d = await route.get_check(SID, "alice", "org-1")
+    assert "ask" not in d
+    assert d["proposal"]["flow"] == kind and d["proposal"]["flow_kind"]["by"] == "words", d["proposal"]["flow_kind"]
 
 
 async def test_a_confirmed_part_is_neither_asked_nor_changed(served):

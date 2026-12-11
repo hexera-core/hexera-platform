@@ -147,7 +147,9 @@ def test_snappy_builds_the_wall_function_first_layer_and_says_the_y_plus():
     assert n == CR.stack_count(h, wall, 1.2) and h * 1.2 ** (n - 1) <= 0.6 * wall
     row = _y_row(ask)
     assert row["status"] == "applied" and row["treatment"] == "functions" and row["y_plus_expected"] == 50
-    assert row["built"].startswith("wall functions: first layer") and "y+ about 50 for water at 1 m/s" in row["built"]
+    # CFDREQ-tmp22: the plan line in plain words - the thickness and what it is sized for, no y+ jargon
+    assert row["built"].startswith("first layer about ") and "sized for wall functions with water at 1 m/s" in \
+        row["built"] and "y+" not in row["built"]
 
 
 def test_snappy_resolves_a_wall_too_tight_for_wall_functions_and_says_so():
@@ -159,7 +161,7 @@ def test_snappy_resolves_a_wall_too_tight_for_wall_functions_and_says_so():
     # CFDREQ-25: the accepted proposal promised a resolved wall where wall functions do not fit: applied, said with why
     assert row["status"] == "applied" and row["treatment"] == "resolved" and row["y_plus_expected"] == 0.5
     assert row["fallback"] == "cells" and "do not suit this wall" in row["built"]
-    assert row["built"].startswith("a resolved wall") and "wall functions do not suit" in row["built"]
+    assert "sized for a resolved wall" in row["built"] and "wall functions do not suit" in row["built"]
 
 
 def test_snappy_resolved_wall_the_user_chose_is_y_plus_one_at_the_cells_top():
@@ -170,7 +172,7 @@ def test_snappy_resolved_wall_the_user_chose_is_y_plus_one_at_the_cells_top():
     assert h1 == pytest.approx(ask.how["visc_m"], rel=1e-4)            # y+ 1 at the top, as before
     assert CR.y_plus_of(h1, ask.how) == pytest.approx(0.5, rel=1e-3)   # its centre at about 0.5, said
     row = _y_row(ask)
-    assert row["built"].startswith("a resolved wall") and "centre sits at y+ about 0.5" in row["built"]
+    assert "sized for a resolved wall" in row["built"] and "y+" not in row["built"]
 
 
 @pytest.mark.parametrize(("typed", "centre", "buffer"), [

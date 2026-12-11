@@ -823,7 +823,10 @@ def _engine_line(fr: FinalResult) -> str:
         from meshpipeline.engines import cell_census as CC
         vol = size.get("cell_census_volume_pct") if isinstance(size.get("cell_census_volume_pct"), Mapping) else None
         return f"Engine: {CC.engine_words(name, cen, layered=True, volume=vol)}"
-    return f"Engine: {name}"
+    # c07 (10 Dec): with no census, the CAD-fitted mesher on a flow it builds no cube core for is named by what it
+    # builds - a pipe elbow's prisms and tetrahedra were shown as "Hex core (wall layers + cube core)"
+    from meshpipeline.engines import cell_census as CC
+    return f"Engine: {CC.planned_engine_words(str(fr.engine or ''), str(fr.purpose or ''), name)}"
 
 
 def with_repair_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:

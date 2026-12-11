@@ -92,6 +92,23 @@ def test_the_engine_line_says_when_a_hex_core_mesh_has_no_cubes():
     assert fr._engine_line(r) == "Engine: Hex core (wall layers + cube core)"
 
 
+def test_a_pipe_meshed_by_the_hex_core_is_never_shown_as_a_cube_core(tmp_path):
+    """c07 (10 Dec): a pipe elbow's 66% prisms and 34% tetrahedra were shown "Engine: Hex core (wall layers + cube
+    core)". With no census the internal flow's line says what it builds; with no cubes planned the census still goes."""
+    import dataclasses
+
+    from meshpipeline.engines.bodyfit import internal as BI
+    from meshpipeline.engines.bodyfit import internal_run as IR
+    fr, r = _result("bodyfit", None)
+    r = dataclasses.replace(r, purpose="internal_cfd")
+    assert fr._engine_line(r) == f"Engine: {CC.NO_CORE_WORDS}"
+    got = IR.cube_share(tmp_path, WINDSOR_GROUNDED, {}, None)
+    assert got["cell_census_layered"] is True and got["cell_census"]
+    r = dataclasses.replace(r, mesh_size={"cells": 1, **got})
+    assert fr._engine_line(r) == "Engine: wall-layer prisms and tetrahedra (no cube core in this mesh)"
+    assert "cube core" in BI.NO_CUBES_INSIDE and "hex core" in BI.NO_CUBES_INSIDE
+
+
 def test_the_cube_core_is_judged_on_the_cells_outside_the_layers():
     # LAD-cfd-tmp3: prisms are the wall's triangles times the layers, so the core is the cubes' share of the rest
     assert CC.FILL_CUBES_MIN == 25.0

@@ -1032,6 +1032,24 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
                     + " ".join(f"{r} {{ level ({_lv_of[r][0]} {_lv_of[r][1]}); patchInfo {{ type wall; }} }}"
                                for r in _names) + " }"
                     if _names else "")
+    # CFDREQ-64: BOUNDARY LAYERS TYPED WITH FACES PICKED - the wall's triangles on those faces become regions of their
+    # own, so each takes its own count; the split surface is a file of its own (triSurface/layers_here: the review
+    # surface and the feature edges stay the uncut wall's), folded back into its wall after meshing (createPatchDict)
+    _lh_split = None
+    _geo_file = ""
+    if _ask is not None:
+        from meshpipeline.engines import cfd_layers_here as _LH
+        _lh_split = _LH.split_surface(_ask, ws, ws / "constant" / "triSurface" / f"{surface_name}.stl", surface_name,
+                                      _names, box=(analysis["bbox_min"], analysis["bbox_max"]))
+        if _lh_split is not None:
+            _base_lv, _base_n = dict(_lv_of), {r: _n_for(r) for r in (_names or [surface_name])}
+            _names = list(_lh_split.names)
+            _geo_file = f' file "{_lh_split.file}";'
+            _geo_regions = " regions { " + " ".join(f"{r} {{ name {r}; }}" for r in _names) + " }"
+            _lv_of = {r: _base_lv.get(_lh_split.source.get(r, r), (smin, smax)) for r in _names}
+            _ref_regions = (" regions { " + " ".join(
+                f"{r} {{ level ({_lv_of[r][0]} {_lv_of[r][1]}); patchInfo {{ type wall; }} }}" for r in _names) + " }")
+            layer_counts.update(_LH.counts(_ask, _lh_split, _base_n, default=n_layers))
     _part_geom = _part_refine = ""
     for _pname, _plevel in _part_lv["refine"].items():
         from meshpipeline.engines.snappy import part_levels as PL
@@ -1329,7 +1347,7 @@ def render_snappy_case(workspace, *, surface_name: str, feature_file: str, analy
     _shm = (
         _HDR.format(cls="dictionary", obj="snappyHexMeshDict") + f"""
 castellatedMesh true; snap true; addLayers {'true' if _any_layers else 'false'};
-geometry {{ {surface_name}.stl {{ type triSurfaceMesh; name {surface_name};{_geo_regions} }}{_wake_geom}{_near_geom}{_gap_geom}{_thin_geom}{_part_geom} }}
+geometry {{ {surface_name}.stl {{ type triSurfaceMesh;{_geo_file} name {surface_name};{_geo_regions} }}{_wake_geom}{_near_geom}{_gap_geom}{_thin_geom}{_part_geom} }}
 castellatedMeshControls {{ maxLocalCells {cast_cells}; maxGlobalCells {cast_cells}; minRefinementCells 10;
   maxLoadUnbalance 0.10; nCellsBetweenLevels {NCELLS_BETWEEN_LEVELS}; features ( {{ file "{feature_file}"; level {flevel}; }}{_contact_feature} );
   refinementSurfaces {{ {surface_name} {{ level ({smin} {smax});{_ref_regions} }} }} resolveFeatureAngle {ang:.0f};
@@ -1382,6 +1400,13 @@ mergeTolerance 1e-6; debug 0;
                 _ask, _shm, wall_cell_m=_body_cell,
                 bands=[(_body_cell / 2.0 ** r.bump, r.area_m2) for r in _thin_plan.kept],
                 wall_area_m2=float(analysis.get("surface_area") or 0.0))
+        if _lh_split is not None:
+            # CFDREQ-64: each picked region's count as decided, after snappy_dict rewrote the wall's (a y+ stack); an
+            # ask with no number takes the wall's count as it now is; "only" leaves the rest bare
+            _lh_counts = _LH.resolve_defaults(_ask, _lh_split, {r: layer_counts.get(r, n_layers) for r in _names}, _shm)
+            _shm = _LH.snappy_counts(_shm, {r: c for r, c in _lh_counts.items()
+                                            if r in _lh_split.source or c == 0})
+            _LH.told(_ask, _lh_split, {r: int(_LH.layers_of(_shm, r) or 0) for r in _names}, ws)
         _band = (getattr(_ask, "fallback", None) or {}).get("band")
         if _band and _band.get("cells"):
             # CFDREQ-23: the laminar wall's near-wall band is cells the plan asks for on purpose - the brake
@@ -1407,7 +1432,19 @@ mergeTolerance 1e-6; debug 0;
                                               f"{surface_name}_repair")]
                   if class_regions else []) + [r for r in _names if r in _band_split]   # CFDREQ-48 split mode
     _cp = ws / "system" / "createPatchDict"
-    if _synthetic:
+    if _lh_split is not None:
+        # CFDREQ-64: the picked regions folded back into the wall they were cut from (a class region's: the declared
+        # wall), with the layer policy's own class regions
+        _folds: dict[str, list[str]] = {surface_name: [surface_name, *_synthetic]} if _synthetic else {}
+        for _t, _ps in _LH.fold_patches(
+                _lh_split, lambda r: surface_name if (r == surface_name or r in _synthetic) else r).items():
+            _have = _folds.setdefault(_t, [])
+            _have += [q for q in _ps if q not in _have]
+        _folds = {t: [q for q in ps if q in _names] for t, ps in _folds.items()}
+        _LH.write_create_patch(ws, {t: ps for t, ps in _folds.items() if ps},
+                               _HDR.format(cls="dictionary", obj="createPatchDict"))
+        _synthetic = [*_synthetic, *_lh_split.picked]
+    elif _synthetic:
         _cp.write_text(
             _HDR.format(cls="dictionary", obj="createPatchDict")
             + "pointSync false;\n"
@@ -1997,6 +2034,28 @@ def render_internal_case(workspace, *, names: dict, features: dict, interior_poi
                               f"{port_lvls.get(p, port_level)}); "
                               f"patchInfo {{ type patch; }} }} "
                               for p in names if p != wall_key))
+    # CFDREQ-64: BOUNDARY LAYERS TYPED WITH FACES PICKED - the wall's triangles on those faces become regions of their
+    # own (a split surface under triSurface/layers_here), each with its own count, folded back into the wall after
+    from meshpipeline.engines import cfd_layers_here as _LH
+    _lh_split = None
+    _wall_layers = f"{wall} {{ nSurfaceLayers {n_layers}; }}"
+    _any_lay = n_layers > 0
+    _lh_n: dict = {}
+    if _ask is not None:
+        _lh_split = _LH.split_surface(_ask, ws, ws / "constant" / "triSurface" / f"{wall}.stl", wall, None,
+                                      box=(bbox_min, bbox_max))
+        if _lh_split is not None:
+            _lh_n = _LH.counts(_ask, _lh_split, {wall: n_layers}, default=n_layers)
+            _regs = " ".join(f"{r} {{ name {r}; }}" for r in _lh_split.names)
+            geom = geom.replace(f"{wall}.stl {{ type triSurfaceMesh; name {wall}; }} ",
+                                f'{wall}.stl {{ type triSurfaceMesh; file "{_lh_split.file}"; name {wall}; '
+                                f"regions {{ {_regs} }} }} ", 1)
+            _rlv = " ".join(f"{r} {{ level ({smin} {smax}); patchInfo {{ type wall; }} }}" for r in _lh_split.names)
+            refine_surfs = refine_surfs.replace(f"{wall} {{ level ({smin} {smax}); patchInfo {{ type wall; }} }} ",
+                                                f"{wall} {{ level ({smin} {smax}); patchInfo {{ type wall; }} "
+                                                f"regions {{ {_rlv} }} }} ", 1)
+            _wall_layers = " ".join(f"{r} {{ nSurfaceLayers {_lh_n.get(r, n_layers)}; }}" for r in _lh_split.names)
+            _any_lay = any(int(v) > 0 for v in _lh_n.values())
     # volume refinement near each SMALL port: surface levels alone act at the surface, but
     # the cells that decide whether the opening survives castellation live in a band around
     # it - refine within a few port-cells of any port raised above the default level
@@ -2024,7 +2083,7 @@ def render_internal_case(workspace, *, names: dict, features: dict, interior_poi
                              n_layers=n_layers, min_thickness_rel=0.05)
     _shm = (
         _HDR.format(cls="dictionary", obj="snappyHexMeshDict") + f"""
-castellatedMesh true; snap true; addLayers {'true' if n_layers > 0 else 'false'};
+castellatedMesh true; snap true; addLayers {'true' if _any_lay else 'false'};
 geometry {{ {geom} }}
 castellatedMeshControls {{ maxLocalCells {max_cells}; maxGlobalCells {max_cells}; minRefinementCells 10;
   maxLoadUnbalance 0.10; nCellsBetweenLevels 3; features ( {feat_entries} );
@@ -2033,7 +2092,7 @@ castellatedMeshControls {{ maxLocalCells {max_cells}; maxGlobalCells {max_cells}
   locationInMesh ({location[0]:.12g} {location[1]:.12g} {location[2]:.12g}); allowFreeStandingZoneFaces true; }}
 snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 50; nRelaxIter 8; nFeatureSnapIter 15;
   implicitFeatureSnap false; explicitFeatureSnap true; multiRegionFeatureSnap false; }}
-addLayersControls {{ relativeSizes true; layers {{ {wall} {{ nSurfaceLayers {n_layers}; }} }}
+addLayersControls {{ relativeSizes true; layers {{ {_wall_layers} }}
   expansionRatio 1.2; finalLayerThickness {last_rel:g}; minThickness 0.05; nGrow 0; featureAngle 130;
   slipFeatureAngle 30; nRelaxIter 8; nSmoothSurfaceNormals 2; nSmoothNormals 3; nSmoothThickness 10;
   maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio {medial}; minMedialAxisAngle 90;
@@ -2051,8 +2110,19 @@ mergeTolerance 1e-6; debug 0;
         _layer_cell = base_actual / (2 ** near_level)
         # the same bridge the picked face was priced with (CFDREQ-36: one source for the stack)
         _shm = CR.snappy_dict(_ask, _shm, wall_cell_m=_layer_cell, bridge=_layer_bridge)
+        if _lh_split is not None:
+            # CFDREQ-64: each picked region's count as decided, after snappy_dict rewrote the wall's
+            _lh_n = _LH.resolve_defaults(_ask, _lh_split, _lh_n, _shm)
+            _shm = _LH.snappy_counts(_shm, {r: c for r, c in _lh_n.items() if r in _lh_split.source or c == 0})
+            _LH.told(_ask, _lh_split, {r: int(_LH.layers_of(_shm, r) or 0) for r in _lh_split.names}, ws)
         _ask.write(ws)
     (ws / "system" / "snappyHexMeshDict").write_text(_shm)
+    _cp = ws / "system" / "createPatchDict"
+    if _lh_split is not None:
+        # CFDREQ-64: the picked regions folded back into the wall after meshing (engines/snappy/native runs it)
+        _LH.write_create_patch(ws, _LH.fold_patches(_lh_split), _HDR.format(cls="dictionary", obj="createPatchDict"))
+    elif _cp.exists() and _LH.SUFFIX in _cp.read_text(errors="replace"):
+        _cp.unlink()                      # a re-plan without the split leaves no stale fold behind
     # WHERE THE CELLS WILL GO (engines/snappy/cell_record, rulebook 75): every refinement this dict
     # asks for, with its level and the rule behind it; the mesher's log says what each level cost
     from meshpipeline.engines.snappy import cell_record as CRec

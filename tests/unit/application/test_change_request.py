@@ -371,10 +371,14 @@ def _facts(**kw):
 
 
 async def test_a_truthful_model_reply_is_said():
-    ok = ("Finer mesh on the edges of that hole only (the round face, Ø15 mm), nothing else changes. Starting a new run; "
-          "the last one took 29 min.")
+    # VER-mark24: the whole part is meshed again, so "nothing else changes" is no longer truthful - the rest is hedged
+    ok = ("Finer mesh on the edges of that hole only (the round face, Ø15 mm); the rest should stay as it is. "
+          "Starting a new run; the last one took 29 min.")
     got = await change_reply.written(_facts(), ask_fn=AsyncMock(return_value=ok))
     assert got == {"text": ok, "source": change_reply.SOURCE_MODEL, "why": ""}
+    promise = ok.replace("; the rest should stay as it is.", ", nothing else changes.")
+    got = await change_reply.written(_facts(), ask_fn=AsyncMock(return_value=promise))
+    assert got["source"] == change_reply.SOURCE_FALLBACK and got["why"].startswith("promises the rest stays")
 
 
 async def test_the_guard_refuses_an_untruthful_reply():

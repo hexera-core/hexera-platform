@@ -590,7 +590,11 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
         choice, why = None, ""
         zf = [str(f) for f in z.get("faces") or []]
         area = settled.get(zf[0]) if zf and all(f in settled for f in zf) else None
-        gid = band_of(z)
+        if area is not None and area.get("change"):
+            # VER-mark32: a place asked finer or coarser on a delivered mesh is sized by its own zone over what that
+            # mesh had there - the AI's refinement of a zone there (a hole it refined) stays, as the mesh was built
+            area = None
+        gid = band_of(z)                  # AI-fea-11: a band's zone takes the choice made for its whole edge / run
         p0 = pri.get(zid) or (pri.get(gid) if gid else None)
         if area is not None and p0 and p0["priority"] == "refine" and not (feats.get(zid) or {}).get("action") == "set_aside":
             applied.append({"id": zid, "choice": "refine", "done": False, "reason": p0["reason"], "rule": "AI-fea-1",
@@ -681,6 +685,10 @@ def without_refines(ai: Mapping) -> dict:
     d["zones"] = {i: z for i, z in (d.get("zones") or {}).items() if z.get("priority") != "refine"}
     d["features"] = {i: f for i, f in (d.get("features") or {}).items() if f.get("action") != "keep"}
     return {**ai, "decision": d, "refines_dropped": dropped}
+
+
+#: AI-fea-10 (docs/RULES.md): a change on a delivered mesh keeps the AI's choices that mesh was built with (`carried`)
+CARRIED_RULE = "AI-fea-10"
 
 
 def carried(ai: Mapping, previous: Mapping | None, *, zone_ids: set[str] | None = None,

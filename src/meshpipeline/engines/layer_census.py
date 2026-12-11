@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -373,13 +374,19 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
     res = {}
     # CFDREQ-new11: the first layer's height over the whole wall (every patch pooled), for its median and spread
     pool_h, pool_a, pool_total = [], [], 0.0
+    # CFDREQ-65: `patches` may name sets of wall faces instead ({name: global face ids}, a picked place's faces)
+    sets = patches if isinstance(patches, Mapping) else None
     for name in patches:
-        if name not in bnd:
+        if sets is not None:
+            wall = np.asarray(sets[name], dtype=np.int64).reshape(-1)
+            nf = int(len(wall))
+        elif name not in bnd:
             continue
-        s0, nf = bnd[name]
+        else:
+            s0, nf = bnd[name]
+            wall = np.arange(s0, s0 + nf)
         if nf == 0:
             continue
-        wall = np.arange(s0, s0 + nf)
         wc, wa = geo.of(wall)
         A = np.linalg.norm(wa, axis=1)
         n0 = wa / np.maximum(A, 1e-300)[:, None]             # out of the domain

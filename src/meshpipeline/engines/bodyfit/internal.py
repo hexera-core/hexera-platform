@@ -357,6 +357,12 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
 RULE_STAGING_CLOCK = "INT-tmp21"
 
 
+#: c07 (10 Dec): said when the user named the hex core on a flow inside a part, where it builds no cube core yet
+NO_CUBES_INSIDE = ("You asked for the hex core. Inside a part it does not build a cube core yet, so this mesh is "
+                   "wall-layer prisms with tetrahedra filling the middle.")
+NO_CUBES_REMARK = "bodyfit_no_cubes_inside"
+
+
 def engine_named(state) -> bool:
     """Whether the engine may NOT be switched on its own (the user named the hex core): nothing else meshes after it.
     False when it cannot be read."""
@@ -1021,6 +1027,12 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         record_remark(ws, said_c[:1].upper() + said_c[1:] + ".", by=CLEARANCE_REMARK)
     else:
         drop_remark(ws, by=CLEARANCE_REMARK)
+    # c07 (10 Dec): the user named the hex core, and inside a part it builds no cube core yet - said plainly, once
+    from meshpipeline.engines.bodyfit import hexcore as HX_I
+    if engine_named(state) and not HX_I.internal_cubes_on(plan):
+        record_remark(ws, NO_CUBES_INSIDE, by=NO_CUBES_REMARK)
+    else:
+        drop_remark(ws, by=NO_CUBES_REMARK)
     # VER-mark10 built: a thinner first layer asked at a mark - the layers rebuilt there (mark_sizing.layer_marks)
     from meshpipeline.engines.bodyfit import mark_sizing as MKS_L
     lay_marks = MKS_L.layer_marks(ws, plan.get("first_m"))
@@ -1447,7 +1459,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         logger.debug("bodyfit internal: decision record not kept", exc_info=True)
     run.note_authoring()
     note_native_pass(ws, 1)
-    note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan)] if (ws / m).exists()])
+    # VER-mark26: the marks' asks go with the case - the step beside the mesher meets and measures them there
+    from meshpipeline.engines.mark_rework import payload as mark_payload
+    note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan)] if (ws / m).exists()] + mark_payload(ws))
     await run.fence("start native mesh")
     from meshpipeline.contracts import mesh_design
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws,
@@ -1500,7 +1514,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 plan2 = P.write_spec(ws, {k: v for k, v in plan2.items() if k != "spaces"})
         if plan2 is not None:
             plan2 = P.write_spec(ws, {**plan2, "routes_alone": engine_named(state)})
-            note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()])
+            note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()]
+                                + mark_payload(ws))
             await _tell(publish, ("The wall built from the fluid's own faces could not be filled with cells"
                                   if unfilled else "The fluid's own faces could not be meshed")
                         + ", so the hex core meshes the wall built by wrapping your part's inside instead.",

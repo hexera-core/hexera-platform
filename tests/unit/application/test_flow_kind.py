@@ -74,7 +74,7 @@ def test_a_straight_solid_that_bulges_past_its_flat_ends_is_undecided(tmp_path):
     facts = _check(tmp_path, "sting", _revolved([(0, 20), (200, 20), (260, 120), (700, 120), (760, 20), (1000, 20)]))
     rec = facts["flow_kind"]
     assert rec["kind"] == "undecided"
-    assert rec["question"] == fk.QUESTION == "Is the flow through the inside or around the outside?"
+    assert rec["question"] == fk.QUESTION == "Is the flow through it or around it?"     # one plain sentence (10 Dec)
     assert rec["flow"] in ("internal", "external") and rec["best_guess"] == rec["flow"]
     assert facts["flow"] == rec["flow"]
     assert any("cannot tell" in r for r in rec["reasons"])

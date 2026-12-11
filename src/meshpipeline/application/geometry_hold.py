@@ -17,7 +17,7 @@ DRAWING_MARK = "GEOMETRY CHECK (drawing your part):"
 #: THE STAGE STEP'S ONE LINE (agents/intake/flow STAGE), the same on every route that has a part panel:
 #: the panel shows what the route needs (the unit; the openings of an internal flow; an FEA part's
 #: size and clean check) and its Proceed confirms it. The words are purpose_map.FEA_HOLD's.
-HOLD_REPLY = f"{DRAWING_MARK} checking your part - confirm it on the right and press Proceed."
+HOLD_REPLY = f"{DRAWING_MARK} checking your part - if anything needs your OK, confirm it on the right and press Proceed."
 #: What the conversation says to a message sent while the part is still being drawn: the same step,
 #: in the same words.
 WAIT_REPLY = HOLD_REPLY

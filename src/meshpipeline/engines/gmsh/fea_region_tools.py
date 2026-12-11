@@ -56,7 +56,6 @@ Example
 from __future__ import annotations
 
 import math
-import os
 import subprocess
 import sys
 import tempfile
@@ -738,7 +737,8 @@ class _Patch:
         return moved
 
     def run(self, rounds: int = SURFACE_ROUNDS) -> None:
-        dbg = os.environ.get("FEA_REGION_TRACE")
+        from meshpipeline.settings.env import optional_env
+        dbg = optional_env("FEA_REGION_TRACE", "")
         for r in range(int(rounds)):
             changed = 0
             for name, step in (("split", self.split), ("collapse", self.collapse), ("flip", self.flip),
@@ -815,7 +815,7 @@ def _fill(points: np.ndarray, tris: np.ndarray, samples: np.ndarray, sizes: np.n
         try:
             p = subprocess.run([sys.executable, "-m", "meshpipeline.engines.gmsh.fea_region_tools", "fill", str(src),
                                 str(out)], capture_output=True, text=True, timeout=float(timeout_s),
-                               env=dict(os.environ), check=False)
+                               check=False)
         except subprocess.TimeoutExpired:
             return f"the fill did not finish in {timeout_s:.0f} s"
         if p.returncode != 0 or not out.exists():
@@ -834,12 +834,14 @@ def _fill_main(src: str, dst: str) -> int:
     P, T = np.asarray(d["points"], float), np.asarray(d["tris"], np.int64)
     S, H = np.asarray(d["samples"], float), np.asarray(d["sizes"], float)
     tree = cKDTree(S) if len(S) else None
+    from meshpipeline.settings.env import optional_env
+    debug_to = optional_env("FEA_REGION_DEBUG", "")
     gmsh.initialize(["-noenv"], readConfigFiles=False)
     try:
-        gmsh.option.setNumber("General.Terminal", 1 if os.environ.get("FEA_REGION_DEBUG") else 0)
+        gmsh.option.setNumber("General.Terminal", 1 if debug_to else 0)
         gmsh.model.add("fill")
-        if os.environ.get("FEA_REGION_DEBUG"):
-            np.savez(os.environ["FEA_REGION_DEBUG"], points=P, tris=T)
+        if debug_to:
+            np.savez(debug_to, points=P, tris=T)
         s = gmsh.model.addDiscreteEntity(2)
         gmsh.model.mesh.addNodes(2, s, list(range(1, len(P) + 1)), P.ravel().tolist())
         gmsh.model.mesh.addElementsByType(s, 2, [], (T + 1).ravel().tolist())
@@ -863,7 +865,7 @@ def _fill_main(src: str, dst: str) -> int:
 
         gmsh.model.mesh.setSizeCallback(cb)
         gmsh.model.mesh.generate(3)
-        for how in (os.environ.get("FEA_REGION_OPT", "Relocate3D,,Netgen").split(",") if int(d["optimise"]) else []):
+        for how in (optional_env("FEA_REGION_OPT", "Relocate3D,,Netgen").split(",") if int(d["optimise"]) else []):
             gmsh.model.mesh.optimize(how, niter=2)
         tags, xyz, _ = gmsh.model.mesh.getNodes()
         tags = np.asarray(tags, np.int64)

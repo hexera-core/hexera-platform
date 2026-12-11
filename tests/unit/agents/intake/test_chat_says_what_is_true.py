@@ -96,8 +96,8 @@ def test_the_tray_lines_hold_every_ask_in_the_users_whole_words():
 
 def test_the_waiting_line_promises_nothing_it_does_not_do():
     """3 Dec (S06-02): "Picture ready - answer in the chat and I'll name what I see", and nothing was named."""
-    assert GP.WAITING_PICTURE == "Picture ready - answer in the chat to go on"
-    assert "I'll name" not in GP.WAITING_PICTURE
+    assert GP.WAITING_PICTURE == "Your part is ready - click on it or tell me what you need"
+    assert "I'll name" not in GP.WAITING_PICTURE and "answer" not in GP.WAITING_PICTURE
 
 
 def _locked(notes, *, users_then):

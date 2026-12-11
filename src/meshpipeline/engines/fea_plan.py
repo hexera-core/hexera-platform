@@ -811,6 +811,15 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             # wall's through-thickness size on a fillet already finer) is sized as off the area: nothing refined
             on, key = [], _part_key((z.get("faces") or [""])[0]) or "Part_1"
             want = sizes.get(key)
+        if (on and want and want.get("change_of")
+                and _graded_to(want, 0.5 * (float(want["min_m"]) + float(want["max_m"])))):
+            # VER-mark32: a place asked finer on a delivered mesh is sized by its own zone (below: the size asked on
+            # its faces, graded back to what the mesh had there). A rules' zone on those faces is sized as off the
+            # place - as the delivered mesh had it, size and reach. Brought to the asked size, it held it over its own
+            # reach: a hole wall's wall zone held 0.56 mm for 8.4 mm into the part, then grew to the base -
+            # 117,159 -> 917,293 elements, the thin spots 4 -> 1.5 mm (c08 on the console, 11 Dec)
+            on, key = [], _part_key((z.get("faces") or [""])[0]) or "Part_1"
+            want = sizes.get(key)
         if not want:
             out.append(dict(z))
             continue
@@ -876,11 +885,37 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             continue
         # a face picked on the model (NOTE-17, Pick_n) never shares its zone id with an area found (Feature_n)
         tag = "UP" if str(k).startswith("Pick_") else "U"
+        graded = _graded_to(v, mid)
         out.append({"id": f"{tag}{str(k).rsplit('_', 1)[-1]}", "kind": "area", "faces": [str(f) for f in v["faces"]],
-                    "size_m": _r(mid), "reach_m": _r(AREA_REACH * mid), "user": k, "user_min_m": lo,
+                    "size_m": _r(mid), "reach_m": _r((GRADED_REACH if graded else AREA_REACH) * mid), "user": k,
+                    "user_min_m": lo,
                     "user_max_m": hi, "rule_size_m": _r(mid), "rule": "PLAN-fea-32",
-                    **({"relative": True} if relative(v) else {})})
+                    **({"relative": True} if relative(v) else {}),
+                    # VER-mark29: asked coarser - held on its faces by that ask even below the base (the base is the
+                    # coarsest far from any rule; a face held finer by the rules round it is coarsened to the ask)
+                    **({"coarser": True} if v.get("scale") is not None and float(v["scale"]) > 1.0 else {}),
+                    **graded})
     return out
+
+
+#: VER-mark30: the rule that grades a place asked finer on a delivered mesh back to the size it had there
+RULE_GRADED_BACK = "VER-mark30"
+#: VER-mark32: the rules' zones on a place asked finer on a delivered mesh keep their sizes (the place's own zone sizes it)
+RULE_ZONES_KEPT = "VER-mark32"
+
+
+def _graded_to(v: Mapping, mid: float) -> dict:
+    """VER-mark30: A PLACE ASKED FINER ON A DELIVERED MESH GRADES BACK TO THE SIZE IT HAD THERE, not to the base. Its
+    size grew off it at the plan's rate all the way to the part's base, so it ran finer than every size round it out
+    to tens of millimetres: a 14 mm hole wall asked finer (1.12 -> 0.56 mm) took the part from 117,146 to 917,244
+    elements, its neighbour faces finer and the worst shape 0.19 -> 0.078 (c08, 10 Dec). Graded back to the mesh's own
+    size there it reaches only a few element layers; past that every size is the one the rules give. {} when the ask is
+    not a finer change of a delivered mesh with that size known."""
+    there = v.get("there_m")
+    if not (v.get("change_of") and v.get("scale") is not None and float(v["scale"]) < 1.0 and there):
+        return {}
+    there = float(there)
+    return {"graded_to_m": _r(there)} if there > mid * (1.0 + 1e-9) else {}
 
 
 def relative(want: Mapping | None) -> bool:
@@ -957,6 +992,11 @@ def edge_zones(asked: Mapping | None, base_m: float, zone_list: list[dict] | Non
 
 #: PLAN-fea-32: how far an area's own size holds off its faces, in that size (then the sizes grow by PLAN-fea-6)
 AREA_REACH = 3.0
+#: VER-mark32: ...and for a place asked finer on a delivered mesh, graded back to what it had there (VER-mark30): the size
+#: asked on its faces, then the plan's growth straight back - three rows to the size it had. A 60 mm hole wall asked
+#: 1.1 -> 0.56 mm (c08 lab, 11 Dec): held three rows deep 117,183 -> 241,317 elements, one row 179,190, none 152,365
+#: (the wall measured 0.575 mm)
+GRADED_REACH = 0.0
 
 
 def user_base(sizes: Mapping[str, Mapping]) -> float | None:

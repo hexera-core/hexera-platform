@@ -167,16 +167,20 @@ def _open_stage(live, session: str, chat_reply: str) -> None:
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{session}']", timeout=90, what="the stage to open")
 
 
-def test_the_chat_is_closed_while_the_stage_is_up_and_proceed_with_the_stage_unit_goes_on(live):
+def test_the_chat_stays_open_beside_the_stage_and_a_doubtful_unit_is_the_one_thing_shown(live):
     session = "clean-stage"
     _open_stage(live, session, "I'll take inches - say ok, or name the unit.")
     box = live.evaluate("""(() => {const i = document.getElementById('chat-input');
       return {disabled: i.disabled, send: document.getElementById('send-btn').disabled, hint: i.placeholder};})()""")
-    assert box == {"disabled": True, "send": True, "hint": "Finish on the panel →"}, box
-    # a reply that lands while the stage is up does not open the box again
+    # RENDER FIRST (Areen, 10 Dec): the chat stays open beside the route's screen
+    assert box["disabled"] is False and box["hint"] != "Finish on the panel →", box
     live.evaluate("(async () => { const c = await import('/static/js/shell/composer.js'); await c.say('hello'); })()")
     live.wait_for("window.__bodies.length === 1", timeout=20, what="the message to be answered")
-    assert live.evaluate("document.getElementById('chat-input').disabled") is True
+    assert live.evaluate("document.getElementById('chat-input').disabled") is False
+    # the screen went on by itself and stopped on the one thing only the user can answer - a doubtful unit - so its
+    # panel is shown for it (never shown when Proceed could take the defaults)
+    live.wait_for(f"!document.querySelector('#gstage-{session}').classList.contains('auto-go')", timeout=20,
+                  what="the panel to show for the doubtful unit")
 
     # THE UNIT IS PICKED ON THE STAGE. The box shows no unit while it is open, so picking millimetres
     # is a real pick (the box used to show millimetres already, and the pick changed nothing)

@@ -117,9 +117,15 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
                                  "not_done" if all(s == "not_done" for s in st) else "partly")
                 row["said"] = _once([str(r.get("said") or "") for r in mine])
                 row["measured"] = [x for r in mine for x in r.get("measured") or ()]
-                why = [str(r.get("why") or "") for r in mine if r.get("status") == "not_done" and r.get("why")]
+                # VER-mark24: a mark changed on the delivered mesh (engines/fea_local_rework) says why it was made only
+                # in part too, and what to try in its own words
+                why = [str(r.get("why") or "") for r in mine if r.get("why") and (
+                    r.get("status") == "not_done" or (r.get("status") == "partly" and r.get("local")))]
                 if why:
                     row["why_not"] = _once(why)
+                tip = next((str(r["try"]) for r in mine if r.get("local") and r.get("try")), "")
+                if tip:
+                    row["try"] = tip
             else:
                 said = _fea_line(lines, labels, row["asked"]["kind"])
                 if said:
@@ -196,7 +202,9 @@ def _tidy(row: dict) -> dict:
         row["why_not"] = why
     if row.get("status") in ("not_done", "partly"):
         kind = str((row.get("asked") or {}).get("kind") or "words")
-        row["try"] = TRY.get(kind, TRY["words"])
+        row["try"] = row.get("try") or TRY.get(kind, TRY["words"])
+    else:
+        row.pop("try", None)
     return row
 
 
