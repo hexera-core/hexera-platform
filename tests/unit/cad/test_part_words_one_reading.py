@@ -48,3 +48,10 @@ def test_this_whole_part_and_a_named_body_stay_that_body():
     assert entries[0]["parts"] == ["Part_6"]
     entries, _d, _u = _check(SIX, "the whole Block at 5 mm", ["Part_6"], 5, extent="whole", words="the whole Block")
     assert entries[0]["parts"] == ["Part_6"]
+
+
+def test_a_piece_of_the_parts_own_shape_is_still_the_nearest_there_is():
+    """NOTE-4 (m483 round 13): "1.5 mm elements on the vertical leg" of a one-body bracket is the whole part, told as the
+    nearest there is - a piece of its shape, never a kind of place not found."""
+    entries, dropped, unsure = _check(ONE, "1.5 mm elements on the vertical leg", ["Part_1"], 1.5)
+    assert [e["parts"] for e in entries] == [["Part_1"]] and entries[0]["piece"] and dropped == [] and unsure == []

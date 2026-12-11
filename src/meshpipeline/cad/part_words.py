@@ -575,6 +575,12 @@ _NOT_A_PLACE = {"part", "parts", "model", "mesh", "assembly", "thing", "things",
                 "bodies", "solid", "component", "geometry", "it", "all", "everywhere", "overall", "least", "most",
                 "general", "total", "this", "that", "these", "those", "me", "you", "us", "elements", "element", "size",
                 "mm", "default", "place", "places", "spot", "here", "there", "average", "order", "about", "around"}
+#: NOTE-4 beside NOTE-48: words that name a piece of the part's own shape ("the vertical leg", "the base plate", "the
+#: left end") - told as the nearest there is, the whole part (m483 round 13) - never a kind of place not found
+_REGION_WORDS = {"leg", "legs", "plate", "plates", "base", "end", "ends", "side", "sides", "half", "top", "bottom", "tip",
+                 "face", "faces", "edge", "edges", "corner", "corners", "region", "area", "section", "portion", "wall",
+                 "walls", "web", "arm", "arms", "tab", "lip", "rim", "front", "back", "left", "right", "upper", "lower",
+                 "middle", "centre", "center", "root", "outer", "inner", "surface", "surfaces", "body", "shell", "skin"}
 _PLACE_STOP = {"of", "and", "with", "for", "please", "pls", "too", "only", "then", "so", "but", "if"}
 
 
@@ -620,6 +626,8 @@ def _place_not_found(quote: str, ids: Sequence[str], rows: Mapping[str, Mapping]
             if t in _PLACE_STOP:
                 break
             w.append(t)
+        if any(t in _REGION_WORDS for t in w):
+            continue                # a piece of the part's own shape: the whole part is the nearest there is (NOTE-4)
         if w and w[0] not in _NOT_A_PLACE and w[-1] not in _NOT_A_PLACE and " ".join(w) not in names:
             return " ".join(w)
     return ""
