@@ -223,6 +223,13 @@ def _faces(path):
     return shape, out
 
 
+def _kind(face) -> str:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.TopoDS import TopoDS
+
+    return str(BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType()).rsplit("_", 1)[-1]
+
+
 def _centroid(face):
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
@@ -264,6 +271,8 @@ def test_a_plate_with_a_through_hole_is_read_exactly_hole_and_all(tmp_path):
     assert len(faces) == 7 and canonical.stats["solids"] == 1
     # both caps keep the hole as a second boundary
     assert sorted(w for _f, w in faces) == [1, 1, 1, 1, 1, 2, 2]
+    # Rhino's NURBS planes and hole wall arrive as planes and a cylinder, as from other CAD
+    assert sorted(_kind(f) for f, _w in faces) == ["Cylinder"] + ["Plane"] * 6
     assert _volume(shape) == pytest.approx(100 * 60 * 10 - math.pi * 100 * 10, rel=1e-6)
 
 
@@ -331,6 +340,12 @@ def test_a_mesh_beside_a_brep_is_carried_as_its_triangles_and_said(tmp_path):
     assert canonical.kind.value == "cad" and canonical.stats["solids"] == 2
     assert canonical.notes == ("1 of 2 objects in this Rhino file is a mesh; it is meshed from "
                                "its triangles",)
+    # ... and said on the part stage, under the check (RHINO-2)
+    from meshpipeline.application.fea_check import fea_view
+
+    view = fea_view({**canonical.facts(), "solids": 2})
+    assert view["file_notes"] == ["1 of 2 objects in this Rhino file is a mesh; it is meshed from "
+                                  "its triangles."]
     shape, faces = _faces(canonical.path)
     assert len(faces) == 6 + 12 and _volume(shape) == pytest.approx(24000 + 8000)
     # too many triangles to carry as CAD faces: never dropped silently

@@ -418,6 +418,12 @@ def clean_details(said: str, clean: bool | None, found: list[str]) -> list[str]:
     return out
 
 
+def _said(note) -> str:
+    """A reading note as a sentence: capital first letter, one full stop."""
+    t = str(note).strip()
+    return t[:1].upper() + t[1:].rstrip(".") + "."
+
+
 def fea_view(facts: dict | None, messages=None, *, live: bool = True) -> dict:
     """What the FEA stage shows beside the part (the size and unit come with the proposal); for an
     assembly also its parts, their interfaces and the connection question. SURF-18: while a CAD file with no solid
@@ -445,6 +451,11 @@ def fea_view(facts: dict | None, messages=None, *, live: bool = True) -> dict:
     sewn = sewn_body_count(facts)
     if sewn is not None:
         out["bodies_sewn"] = sewn
+    # RHINO-2: WHAT THE FILE'S READING SAYS, on the stage under the check (objects carried as their triangles,
+    # objects left out and why), never only in the record
+    said_notes = [_said(n) for n in list((facts or {}).get("file_notes") or [])[:4] if str(n).strip()]
+    if said_notes:
+        out["file_notes"] = said_notes
     if surface_check.is_surface(facts, messages):
         # SURF-6: A SURFACE'S OPEN EDGES ARE ITS OWN - the check row says what the file is, not that it is broken;
         # and the solid measurement (a thinnest wall, hot spots to refine) is not said of a sheet: it has no wall

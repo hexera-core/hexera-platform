@@ -19,6 +19,7 @@ fails too is the object carried as its triangles (rules RHINO-1..3 in docs/RULES
 """
 from __future__ import annotations
 
+import math
 import struct
 import uuid
 from dataclasses import dataclass, field
@@ -871,6 +872,141 @@ def _count(shape, kind: str) -> int:
     return m.Extent()
 
 
+#: A NURBS face is put on a plane, cylinder, cone, sphere or torus only when that surface lies
+#: within this share of the model tolerance of it everywhere (Rhino's own primitives: ~1e-12).
+ANALYTIC_GAP_SHARE = 0.01
+
+
+def analytic_faces(shape, tol: float):
+    """(shape, faces moved). Rhino stores its planes, cylinders, spheres, cones and tori as NURBS;
+    the readers after this one (face labels, holes, fillets, shell features) know them by their
+    analytic surface, as a STEP from other CAD gives it. Each NURBS face that IS one, within
+    ANALYTIC_GAP_SHARE of the tolerance, is put on that surface - same edges, each edge laid on it
+    again - and kept only when the face stays valid with the same area; else the NURBS face
+    stays. The whole shape is returned unchanged unless it stays valid."""
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.ShapeBuild import ShapeBuild_ReShape
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
+    ctx = ShapeBuild_ReShape()
+    moved = 0
+    for i in range(1, faces.Extent() + 1):
+        face = TopoDS.Face_s(faces.FindKey(i))
+        try:
+            new = _analytic_face(face, tol)
+        except Exception:  # noqa: BLE001 - the NURBS face stays
+            new = None
+        if new is not None:
+            ctx.Replace(face, new)
+            moved += 1
+    if not moved:
+        return shape, 0
+    out = ctx.Apply(shape)
+    if _count(out, "FACE") != faces.Extent() or not BRepCheck_Analyzer(out).IsValid():
+        return shape, 0
+    a0, a1 = _measure(shape)[2], _measure(out)[2]
+    if abs(a1 - a0) > 1e-6 * max(abs(a0), 1e-30):
+        return shape, 0
+    return out, moved
+
+
+def _analytic_face(face, tol: float):
+    from OCP.BRep import BRep_Builder, BRep_Tool
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.GeomConvert import GeomConvert_SurfToAnaSurf
+    from OCP.ShapeFix import ShapeFix_Edge
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FORWARD, TopAbs_WIRE
+    from OCP.TopExp import TopExp, TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS, TopoDS_Face
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    srf = BRep_Tool.Surface_s(face)
+    if srf is None or srf.DynamicType().Name() != "Geom_BSplineSurface":
+        return None
+    conv = GeomConvert_SurfToAnaSurf(srf)
+    ana = conv.ConvertToAnalytical(tol * ANALYTIC_GAP_SHARE)
+    if ana is None or conv.Gap() > tol * ANALYTIC_GAP_SHARE:
+        return None
+    fwd = TopoDS.Face_s(face.Oriented(TopAbs_FORWARD))
+    edges = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(fwd, TopAbs_EDGE, edges)
+    elist = [TopoDS.Edge_s(edges.FindKey(k)) for k in range(1, edges.Extent() + 1)]
+    if any(BRep_Tool.Degenerated_s(e) for e in elist):
+        return None                 # a pole: its curve on the new surface is not a projection
+    if not _same_side(srf, ana):
+        ana.UReverse()              # the face's outside stays its outside
+    if ana.IsUPeriodic():
+        _seam_at_zero(ana, [e for e in elist if BRep_Tool.IsClosed_s(e, fwd)])
+    b = BRep_Builder()
+    nf = TopoDS_Face()
+    b.MakeFace(nf, ana, TopLoc_Location(), BRep_Tool.Tolerance_s(fwd))
+    exp = TopExp_Explorer(fwd, TopAbs_WIRE)
+    while exp.More():
+        b.Add(nf, exp.Current())
+        exp.Next()
+    fix = ShapeFix_Edge()
+    for e in elist:
+        fix.FixAddPCurve(e, nf, BRep_Tool.IsClosed_s(e, fwd), tol)
+        if BRep_Tool.CurveOnSurface_s(e, nf, 0.0, 0.0) is None:
+            return None
+        fix.FixSameParameter(e)
+    if not BRepCheck_Analyzer(nf).IsValid():
+        from OCP.ShapeFix import ShapeFix_Face
+
+        sf = ShapeFix_Face(nf)
+        sf.SetPrecision(tol)
+        sf.Perform()
+        nf = sf.Face()
+        if _count(nf, "FACE") != 1 or not BRepCheck_Analyzer(nf).IsValid():
+            return None
+    a0, a1 = _measure(fwd)[2], _measure(nf)[2]
+    if abs(a1 - a0) > 1e-6 * max(abs(a0), 1e-30):
+        return None
+    return nf.Oriented(face.Orientation())
+
+
+def _same_side(srf, ana) -> bool:
+    """Whether the analytic surface's normal points the NURBS surface's way (at its middle)."""
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.GeomLProp import GeomLProp_SLProps
+
+    u0, u1, v0, v1 = srf.Bounds()
+    here = GeomLProp_SLProps(srf, 0.5 * (u0 + u1), 0.5 * (v0 + v1), 1, 1e-9)
+    if not here.IsNormalDefined():
+        return True
+    proj = GeomAPI_ProjectPointOnSurf(here.Value(), ana)
+    if proj.NbPoints() == 0:
+        return True
+    u, v = proj.LowerDistanceParameters()
+    there = GeomLProp_SLProps(ana, u, v, 1, 1e-9)
+    return not there.IsNormalDefined() or here.Normal().Dot(there.Normal()) >= 0.0
+
+
+def _seam_at_zero(ana, seams) -> None:
+    """Turn a surface closed around its axis so its own start (u = 0) lies on the face's seam edge,
+    where the NURBS face had it: the face's boundary then runs from 0 to 2*pi as before."""
+    from OCP.BRep import BRep_Tool
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+
+    if not seams:
+        return
+    e = seams[0]
+    c, a, b = BRep_Tool.Curve_s(e, 0.0, 0.0), *BRep_Tool.Range_s(e)
+    p = c.Value(0.5 * (a + b))
+    proj = GeomAPI_ProjectPointOnSurf(p, ana)
+    if proj.NbPoints() == 0:
+        return
+    u, _v = proj.LowerDistanceParameters()
+    if 1e-12 < u < 2 * math.pi - 1e-12:
+        ana.Rotate(ana.Position().Axis(), u)
+
+
 def _as_solid_if_closed(shape):
     """Each closed shell becomes a solid, outward; open ones stay shells (MESH-1 sews them later)."""
     from OCP.BRep import BRep_Builder, BRep_Tool
@@ -1201,7 +1337,12 @@ def read_3dm_cad(path, *, fallback_max_triangles: int = FALLBACK_MAX_TRIANGLES) 
         label = name or f"object {out.surface_objects}"
         if form not in ("mesh", "subd"):
             try:
-                shape, split = step_safe(brep_to_occ(form, out.tolerance))
+                shape = brep_to_occ(form, out.tolerance)
+                try:
+                    shape, _n = analytic_faces(shape, out.tolerance)
+                except Exception:  # noqa: BLE001 - the NURBS faces stand
+                    pass
+                shape, split = step_safe(shape)
                 placed.append((k, Body(name=name, shape=shape, exact=True)))
                 out.seam_splits += split
                 continue
