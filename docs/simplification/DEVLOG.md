@@ -4609,3 +4609,17 @@ and this at once: every outcome and accepted set the same. abc_00018111_001: 22 
 one simplified STEP in the shared output folder at once ("unexpected end of file"), which is likely what dumped
 abc_00000065_006's core in the reach A/B too. Run twice alone it kept the old side's one blend both times. The A/B
 scripts now want an output folder per side.
+
+**A whole part too large to solve is unread, not over the budget.** In the 600 s clock run, 8 of the 55 measured every
+feature and then refused the package on one thing: the original, solved whole for the package, meshed past the
+500k tets the check solves ("the original did not solve: 627k tets is more than this check solves"). Its estimate had
+passed the gate, which allows 1.5x: nist_ftc_06's 231k read 567k, abc_00015612_004's 410k 627k. That is no reading at
+all, and the package treated it as a refusal, so the clusters - the local measure of the same package - were never
+read. It is now `unread`, as a reading against its sign is `noise`: the clusters decide alone, and when they cannot be
+measured nothing is kept, as before (`verify._unread_whole`). Bench, those 8, 2479fd0 and this at once, each side its
+own output folder: abc_00013691_000 keeps 1 feature (the clusters -0.031%) and nist_ftc_06_e2 2 (-0.028%), both refused
+before; abc_00015983_000 reached its clusters and they ran out the clock; the other five stop on the 300 s clock first,
+the same on both sides to the second. Nothing else moved.
+
+**Live, dev-raymond at 2479fd03.** abc_00016029_003 (six solids, two of them copies) ticked: removed 4 holes, the solid
+that moved most 0.069% against 0.10% for each, a 32.3 s check, simplify 39.7 s - the bench's 4.

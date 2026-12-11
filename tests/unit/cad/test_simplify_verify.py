@@ -1378,6 +1378,46 @@ def test_a_whole_part_reading_against_its_sign_is_replaced_by_the_clusters():
     assert abs(pv.package["change"]) < 0.0001 and not any(s == 1.02 for _, s in runner.scales)   # not re-measured
 
 
+class _OriginalTooLarge(_Runner):
+    """The whole part's original meshes larger than the check solves (run_job's own refusal)."""
+    def __call__(self, spec, budget_s):
+        if spec["kind"] == V.DRIVER and Path(spec.get("brep", "")).stem == "package_original":
+            self.specs.append(spec)
+            return {"ok": False, "why": f"627000 {V.TOO_MANY_TETS}"}
+        return super().__call__(spec, budget_s)
+
+
+def test_a_whole_part_too_large_to_solve_is_unread_and_the_clusters_decide_alone(monkeypatch):
+    # abc_00015612_004: every feature measured, then the original meshed at 627k tets where its estimate read 410k
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=_OriginalTooLarge(), jobs=1)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["method"] == "clusters" and pv.package["whole"]["unread"] is True
+    both = -(2 * np.pi * 16 * 10) / 1.0e6
+    assert pv.package["change"] == pytest.approx(both / V.CLUSTER_READS, rel=1e-3)
+    # ...and over the budget by the clusters, it keeps nothing (both holes in the ledger, as the clusters' test has
+    # them); a whole part refused for another reason is not unread
+    monkeypatch.setattr(V, "LEDGER_FILL", 1.0)
+    over = V.verify_package(plate, simplified, feats, budget=0.00105, margin=1.0, deadline=time.monotonic() + 120,
+                            max_tets=10 ** 6, runner=_OriginalTooLarge(), jobs=1)
+    assert over.accepted == ()
+    assert V._unread_whole({"ok": False, "why": "the original did not solve: timed out"}).get("unread") is None
+
+
+def test_a_whole_part_too_large_to_solve_with_no_cluster_reading_keeps_nothing(monkeypatch):
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+    real = V._cluster_feature
+    monkeypatch.setattr(V, "_cluster_feature",
+                        lambda n, members: dataclasses.replace(real(n, members), radius=1000.0))
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=_OriginalTooLarge(), jobs=1)
+    assert pv.accepted == () and {v.reason for v in pv.verdicts} == {"package_not_verified"}
+    assert V.TOO_MANY_TETS in pv.package["why"]
+
+
 def test_a_cluster_that_cannot_be_cut_leaves_the_package_to_the_whole_part_solve(monkeypatch):
     plate = _plate_with_holes_at(95.0, 105.0)
     simplified, feats = _unlabelled(plate)

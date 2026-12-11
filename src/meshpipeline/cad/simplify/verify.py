@@ -94,6 +94,9 @@ NOT_JOINED = "the held and moved faces are not joined through material"
 #: is a rigid shift and every reading of a removal there is zero - a removal accepted untested (abc_00016029_003: four
 #: holes accepted on four solids the load never strained). The verdict is not verified, and the feature is kept.
 UNREACHED = "the test load does not reach it: its solid is not joined to both the held and the moved end"
+#: how a job refuses a mesh larger than the check solves (run_job): a whole-part package so refused is UNREAD, not
+#: over the budget (_unread_whole)
+TOO_MANY_TETS = "tets is more than this check solves"
 #: the load case trims this fraction off each end of the longest axis (harness.prepare)
 TRIM_FRACTION = 0.03
 #: the driver's background size is the diagonal over this, capped at half the thinnest wall
@@ -1244,7 +1247,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
         return {"ok": False, "why": m}
     out: dict = {"nodes": len(m.tags), "elements": len(m.conn), "mesh_s": m.seconds}
     if len(m.conn) > int(spec.get("max_tets", 10 ** 9)):
-        return {**out, "ok": False, "why": f"{len(m.conn)} tets is more than this check solves"}
+        return {**out, "ok": False, "why": f"{len(m.conn)} {TOO_MANY_TETS}"}
     remaining = budget - m.seconds if deadline is None else deadline - time.monotonic()
     work = Path(spec["work"])
     work.mkdir(parents=True, exist_ok=True)
@@ -2115,8 +2118,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
         def wanted(whole_part: dict) -> bool:
             # the clusters are wanted unless the whole part has refused the package: read the possible way, over
-            return bool(whole_part.get("noise") or (whole_part.get("ok")
-                                                    and abs(float(whole_part.get("change") or 0.0)) <= budget))
+            return bool(whole_part.get("noise") or whole_part.get("unread")
+                        or (whole_part.get("ok") and abs(float(whole_part.get("change") or 0.0)) <= budget))
 
         local: dict | None = None
         every = accepted == {f.id for f in features}
@@ -2125,10 +2128,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         elif every and known_original is not None and known_original[1] == mode:
             # the whole part's reading costs nothing (the driver against the original already solved): taken first,
             # the clusters are cut and solved only when it has not refused the package (SHF08: -0.405%, 24 s saved)
-            package = _against_its_sign(
+            package = _unread_whole(_against_its_sign(
                 _check_package(t_orig, kept, every=True, w_all=float(w_global), runner=runner, root=root, h=h,
                                mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left,
-                               known_original=known_original), kept, budget)
+                               known_original=known_original), kept, budget))
             cut = cut_clusters() if PACKAGE_BY_CLUSTERS and wanted(package) else None
             local = by_clusters(cut) if cut is not None else None
         elif left() <= 0:
@@ -2155,7 +2158,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 pending_whole = whole.submit(whole_part)
                 local = by_clusters(cut) if cut is not None else None
                 package = pending_whole.result()
-        package = _against_its_sign(package, kept, budget)
+        package = _unread_whole(_against_its_sign(package, kept, budget))
         # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS): a whole-part reading inside the budget is kept only when the
         # clusters' is too, and one read against its sign is replaced by theirs; one over the budget refuses. A
         # package that is one bounded group was measured whole by the bound
@@ -2291,14 +2294,26 @@ def _piece_against_its_sign(e: FeatureEstimate, adds: bool | None, budget: float
                                                  f"make: the two pieces' meshes differ by more than the reading"))
 
 
+def _unread_whole(package: dict) -> dict:
+    """The whole-part package, marked `unread` when a mesh of it was larger than the check solves (TOO_MANY_TETS): no
+    reading, so not one over the budget either - the clusters decide alone, as they do for a reading against its sign
+    (_with_clusters), and nothing is kept when they cannot. The original meshes larger than its estimate on such parts,
+    the estimate passing the gate (MESH_TETS_LIMIT_FACTOR): nist_ftc_06's 231k read 567k, abc_00015612_004's 410k
+    627k, and 8 of the 55 clock parts (11 Dec) measured every feature and then refused the package on this alone."""
+    if package.get("ok") or TOO_MANY_TETS not in str(package.get("why") or ""):
+        return package
+    return {**package, "unread": True}
+
+
 def _with_clusters(whole: dict, local: dict) -> dict:
     """The package once the clusters are measured (PACKAGE_BY_CLUSTERS): not measured when they were not; theirs
-    alone when the whole part read against its sign (`noise`); else both, at the larger reading - the whole part
+    alone when the whole part read against its sign (`noise`) or could not be solved at all (`unread`); else both, at
+    the larger reading - the whole part
     guards against a piece that reads low (KFL08's one fillet: its piece +0.099% where the part solved at a half and
     a fifth of the size read +0.033% and -0.013%), the clusters against the whole part's own mesh noise."""
     if not local.get("ok"):
         return {**local, "whole": whole}
-    if whole.get("noise"):
+    if whole.get("noise") or whole.get("unread"):
         return {**local, "whole": whole}
     worst = max((float(whole["change"]), float(local["change"])), key=abs)
     return {**local, "method": "clusters+whole", "change": worst, "whole": whole}
