@@ -13,7 +13,7 @@
 """What a delivered repair changed, and whether it is still the same part.
 
 THE OWNER'S RULE (2026-12-04): "the AI verifier's verdict should decide yes, and then I think it should make the
-change and then report it rather than failing with no changes." A CLEAN output (valid, every mesher passes) whose
+change and then report it rather than failing with no changes." A CLEAN output (valid, and it meshes with Hexera) whose
 same-part check fails and that the verifier does not rescue is still DELIVERED, with this report saying exactly what
 changed; it is counted on its own (`delivered_with_reported_change`), never folded into "repaired".
 """
@@ -27,7 +27,7 @@ from typing import Any
 #: the outcomes of a delivered output, as the eval and the run log name them
 REPAIRED = "repaired"                                       # clean AND the same part (verifier, else metrics)
 DELIVERED_WITH_CHANGE = "delivered_with_reported_change"    # clean, NOT the same part: delivered, change reported
-NOT_CLEAN = "not_clean"                                     # delivered, but not every mesher passes
+NOT_CLEAN = "not_clean"                                     # delivered, but it does not mesh with Hexera yet
 NOTHING_DELIVERED = "nothing_delivered"
 
 #: the kind of change each repair op makes (anything not named is `other`; an op name holding "thicken" thickens)

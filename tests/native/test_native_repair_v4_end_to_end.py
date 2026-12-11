@@ -196,6 +196,9 @@ def _read_back(path: str, tmp: Path) -> int:
 @pytest.mark.parametrize("arm", ARMS)
 def test_repair_v4_produces_a_step_a_verdict_and_a_measured_answer(
         arm: str, defect_step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: Wire) -> None:
+    # check 2 below pins the FOUR-MESHER panel: `portable` mode since the owner decision of 2026-12-05 (the product
+    # mode's input verdict is `test_repair_v4_product_mode_judges_the_input_with_hexeras_mesher`)
+    monkeypatch.setenv("CRS_TARGET_MESHER", "portable")
     run = _drive_repair_v4(arm, defect_step, tmp_path, monkeypatch)
     _record("repair_v4", run, delivered=getattr(run.result, "delivered", None),
             summary=getattr(run.result, "verdict_summary", None), h_mm_seen=run.notes["h_mm_seen"],
@@ -365,3 +368,20 @@ def test_repair_v4_is_callable_from_a_script_without_a_main_guard(defect_step: s
         "repair_v4() called from a module without an `if __name__ == '__main__':` guard fails: "
         f"{proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else proc.stdout[-300:]} "
         "(WorkerPool spawns; production exposure, not a test artifact)")
+
+
+def test_repair_v4_product_mode_judges_the_input_with_hexeras_mesher(
+        defect_step: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: Wire) -> None:
+    """`product` mode (owner decision 2026-12-05): the input's FINAL verdict carries Hexera's own mesh pass
+    (`target`), which decides `clean`; the panel the search ranks with is the `gmsh_prod` proxy alone. `input_only`,
+    so the product pass runs once."""
+    monkeypatch.setenv("CRS_TARGET_MESHER", "product")
+    monkeypatch.delenv("CRS_PANEL_DIAGNOSTICS", raising=False)
+    run = _drive_repair_v4("input_only", defect_step, tmp_path, monkeypatch)
+    assert run.error is None, f"input_only PRODUCED NOTHING: {run.error}"
+    summary = run.result.verdict_summary
+    inp = summary.get("input", {})
+    assert list(inp.get("panel") or {}) == ["gmsh_prod"], inp
+    assert inp.get("target") in ("pass", "fail", "timeout", "crashed"), f"no Hexera mesh answer on the input: {inp}"
+    assert inp.get("clean") == (inp.get("valid") is True and inp.get("target") == "pass"), inp
+    assert inp.get("diagnostics") == {}, inp

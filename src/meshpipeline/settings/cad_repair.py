@@ -353,6 +353,36 @@ def verdict_cache_uri() -> str:
     return optional_env("CRS_V4_VERDICT_CACHE_URI", "").strip()
 
 
+#: THE MESHER A CAD REPAIR IS JUDGED AGAINST (owner decision 2026-12-05). `product`: Hexera's own FEA mesh pass
+#: (`engines.product_mesh_check`, the `product_fea` panel member) decides whether a file is clean, and the other panel
+#: members are diagnostics that never decide, open a defect or reach the customer. `portable`: the pre-2026-12-05 rule,
+#: clean = valid + every member of the four-mesher panel passes.
+TARGET_MESHERS: tuple[str, ...] = ("product", "portable")
+DEFAULT_TARGET_MESHER = "product"
+
+
+def crs_target_mesher() -> str:
+    """CRS_TARGET_MESHER, STRICTLY (`product` or `portable`; blank is the default, `product`). Read at CALL time so a
+    test or an eval arm can switch it per process. A value that is not one of the two is refused, never coerced: it
+    decides what "clean" means for a customer's part."""
+    raw = optional_env("CRS_TARGET_MESHER", DEFAULT_TARGET_MESHER)
+    value = raw.strip().lower()
+    if not value:
+        return DEFAULT_TARGET_MESHER
+    if value in TARGET_MESHERS:
+        return value
+    raise ConfigurationError(
+        f"Environment variable 'CRS_TARGET_MESHER' must be one of {', '.join(TARGET_MESHERS)} - got {raw!r}.")
+
+
+def crs_panel_diagnostics() -> bool:
+    """CRS_PANEL_DIAGNOSTICS: with the `product` target, whether a FINAL verdict (the input's and the delivered
+    output's) also meshes the panel members that do not decide (gmsh defaults, gmsh alt, Netgen) and records them as
+    diagnostics. Off by default (they cost time and decide nothing); the eval harness turns it on to keep the
+    four-member panel as secondary columns. Read at CALL time."""
+    return optional_env("CRS_PANEL_DIAGNOSTICS", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
 def recipes_enabled() -> bool:
     """CAD_REPAIR_V4_RECIPES: whether the v4 search reads (and, on the dev split, writes) recipe memory
     (`repair_v4.recipes`, design 5.10). Off by default so a dev wave can A/B it. Read at CALL time."""

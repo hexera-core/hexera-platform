@@ -212,12 +212,51 @@ def _layers(v: Any, prefix: str) -> dict:
 
 def _per_member(panel: Any) -> dict[str, str]:
     """`{member: "pass" | "<status>/<error_kind>"}`: each mesher's own verdict, so a score can be cut per mesher."""
-    return {str(r.name): str(r.status) + (f"/{r.error_kind}" if r.status != "pass" and getattr(r, "error_kind", None)
-                                          else "") for r in panel}
+    return {str(r.name): _status(r) for r in panel}
 
 
 def _opt_float(x: Any) -> float | None:
     return None if x is None else float(x)
+
+
+#: the four-mesher panel (`assemble._portable_panel`): "all 4 panel members pass" is read over these names
+PANEL4 = ("gmsh_prod", "gmsh_default", "gmsh_alt", "netgen_occ")
+
+
+def _status(r: Any) -> str:
+    return str(r.status) + (f"/{r.error_kind}" if r.status != "pass" and getattr(r, "error_kind", None) else "")
+
+
+def panel4_pass(v: Any) -> bool | None:
+    """THE SECONDARY COLUMN (owner decision 2026-12-05): valid AND every member of the four-mesher panel passes, read
+    over `panel` + `diagnostics` (in `portable` mode `panel` alone holds all four). None when the four were not all
+    measured - a `product` run without CRS_PANEL_DIAGNOSTICS, or a diagnostic member the pool lost."""
+    seen = {str(r.name): r for r in [*getattr(v, "panel", ()), *(getattr(v, "diagnostics", None) or ())]}
+    if not all(name in seen for name in PANEL4):
+        return None
+    return bool(v.valid.ok) and all(seen[name].status == "pass" for name in PANEL4)
+
+
+def _target_fields(v: Any, prefix: str) -> dict:
+    """The TARGET verdict (owner decision 2026-12-05): Hexera's own mesh pass, the answer that decides `clean` on a
+    FINAL verdict in `product` mode, and the four-mesher panel kept beside it as secondary columns."""
+    target = getattr(v, "target", None)
+    meshes = getattr(v, "meshes_with_hexera", None)
+    if meshes is None and not getattr(v, "inconclusive", False):   # a verdict without the property (a test's)
+        meshes = bool(v.clean)
+    return {f"{prefix}_target": None if target is None else _status(target),
+            f"{prefix}_meshes_with_hexera": meshes,
+            f"{prefix}_diagnostics": _per_member(getattr(v, "diagnostics", None) or ()) or None,
+            f"{prefix}_panel4_pass": panel4_pass(v)}
+
+
+def _target_mode() -> str | None:
+    try:
+        from meshpipeline.cad.repair_v4.verdict.assemble import target_mode
+
+        return target_mode()
+    except Exception:  # noqa: BLE001 - a bad setting is the engine's to refuse; the row just does not name the mode
+        return None
 
 
 def _verdict_fields(v_in: Any, v_out: Any) -> dict:
@@ -226,7 +265,10 @@ def _verdict_fields(v_in: Any, v_out: Any) -> dict:
     fields = {"in_clean": bool(v_in.clean), "in_panel_passes": layers_in["in_panel_passes"],
               "in_panel": layers_in["in_panel"],
               "in_valid": bool(v_in.valid.ok), "in_faithful_ok": bool(v_in.faithful is not None and v_in.faithful.ok),
-              "panel_size": len(v_out.panel), "out_tier": v_out.tier, **out}
+              "panel_size": len(v_out.panel), "out_tier": v_out.tier, **out,
+              # 2026-12-05: `in_clean` / `out_clean` are decided by the target when there is one (`clean_of`); these
+              # name it, and keep the four-mesher panel as the secondary column
+              "target_mode": _target_mode(), **_target_fields(v_in, "in"), **_target_fields(v_out, "out")}
     return fields
 
 
@@ -379,7 +421,13 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
             h_mm = ph.run("h_mm_for", h_mm_for, pool, ws)  # CheckerUnavailable (unmeasurable part) is caught below: infrastructure
         judge = engine.judge(h_mm)
         full = ph.counted(judge.full)
-        v_in = ph.run("input_verdict", full, pool, ws, source)
+        # 2026-12-05: the input's and the delivered output's verdicts are FINAL verdicts (`search.final_of`): in
+        # `product` mode Hexera's own mesh pass decides them (`Verdict.target`), plus the diagnostics; every verdict
+        # inside the healer and the search stays `judge.full` (the proxy), as the engine runs it
+        from meshpipeline.cad.repair_v4.search import final_of
+
+        final = ph.counted(final_of(judge))
+        v_in = ph.run("input_verdict", final, pool, ws, source)
         bad = _usable(v_in, "the input")
         if bad:
             return excluded(bad, *((CHECKER_FAILED, "checker") if bad.startswith("inconclusive") else
@@ -397,7 +445,7 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
         elif arm_name == "staged":
             staged = ph.run("staged_healer", _run_staged, engine, pool, ws, v_in)
             out_v = ph.run("confirm_staged", _confirmed_or_input, pool, ws, staged, source, full=full, v_in=v_in,
-                           workdir=workdir)
+                           workdir=workdir, final=final)
             extra["_triage"] = {"stages": stages_triage(staged)}
         elif arm_name in ("search_det", "search_ai"):
             # the seam contract's call order (spec 04; `repair_v4._find_best`): the search starts from the staged
@@ -416,7 +464,7 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
                                             v_in=v_in, ledger=ledger, arm=arm, budget=budget, h_mm=h_mm, route=route,
                                             max_turns=max_turns, job_id=job_id, entry=entry, workers=workers,
                                             clock=clock, full=full, throttle=throttle, recipes=recipes,
-                                            workdir=workdir, phases=ph)
+                                            workdir=workdir, phases=ph, final=final)
         elif arm_name in ("search_seq", "search_seq_ai"):
             # B24: the SAME start as the search arms (the staged healer's confirmed output), so the comparison is
             # of method - frontier against one-defect-at-a-time - and not of where the two began. The phases are
@@ -427,7 +475,7 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
             out_v, extra, usd = ph.run("search", _seq_arm, arm_name, pool=pool, ws=ws, start=staged.ws,
                                        source=source, judge=judge, v_in=v_in, budget=budget, clock=clock,
                                        full=full, workdir=workdir, ledger=ledger, route=route, entry=entry,
-                                       job_id=job_id, throttle=throttle)
+                                       job_id=job_id, throttle=throttle, final=final)
         elif arm_name == "v5":
             # CRS v5 (2026-11-24): the same start as every search arm, then the class loop and the search_ai fallback.
             # r2h: the healer gets a size-scaled share of the file wall (the wall is already scaled by part size)
@@ -441,7 +489,7 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
                                        judge=judge, v_in=v_in, budget=budget, clock=clock, full=full,
                                        workdir=workdir, ledger=ledger, route=route, entry=entry, job_id=job_id,
                                        throttle=throttle, h_mm=h_mm, workers=workers, max_turns=max_turns, arm=arm,
-                                       reserve_s=_deliver_reserve(ph, fb.scale))
+                                       reserve_s=_deliver_reserve(ph, fb.scale), final=final)
         else:
             raise ValueError(f"arm {arm_name!r} is not dispatchable here")
     except (CheckerUnavailable, InconclusiveVerdict, EngineUnavailable) as exc:
@@ -471,8 +519,10 @@ def _run_file(arm_name: str, entry: Any, source: str, *, pool: Any, engine: Engi
 def _search_arm(arm_name: str, *, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: Any, ledger: Any,
                 arm: Any, budget: Any, h_mm: float | None, route: str | None, max_turns: int, job_id: str, entry: Any,
                 workers: int, clock: Any, full: Any, throttle: Any = None,
-                recipes: Any = None, workdir: str | None = None, phases: Any = None) -> tuple[Any, dict, float]:
-    """(output verdict, the SearchResult's own measured-ness fields, model USD) for a search arm."""
+                recipes: Any = None, workdir: str | None = None, phases: Any = None,
+                final: Any = None) -> tuple[Any, dict, float]:
+    """(output verdict, the SearchResult's own measured-ness fields, model USD) for a search arm. `final` judges the
+    delivered output (the FINAL verdict; None: `full`, for a caller without one)."""
     from meshpipeline.cad.repair_v4 import search as S
     from meshpipeline.cad.repair_v4.proposer import MODEL_UNAVAILABLE
     from meshpipeline.cad.repair_v4.verdict.assemble import reset_verdict_phases, verdict_phases
@@ -526,7 +576,7 @@ def _search_arm(arm_name: str, *, pool: Any, ws: Any, start: Any, source: str, j
     # engine has this bug today (`_find_best`; strict xfail in test_engine_arms.py); the eval applies the rule as the
     # delivery gate states it - against the INPUT - rather than measuring the bug.
     delivered = S.deliverable(dataclasses.replace(result, changed=result.changed or start.brep_path != ws.brep_path), v_in)
-    out_v = v_in if delivered is None else run("output_verdict", full, pool, delivered, source)
+    out_v = v_in if delivered is None else run("output_verdict", final or full, pool, delivered, source)
     if workdir is not None:
         keep_delivered(ws.brep_path if delivered is None else delivered.brep_path, workdir, is_input=delivered is None)
     if recipes is not None and bool(getattr(out_v, "clean", False)) and not fields["_unmeasured"]:
@@ -537,7 +587,7 @@ def _search_arm(arm_name: str, *, pool: Any, ws: Any, start: Any, source: str, j
 def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: Any,
              budget: Any, clock: Any, full: Any, workdir: str | None = None, ledger: Any = None,
              route: str | None = None, entry: Any = None, job_id: str = "", throttle: Any = None,
-             ) -> tuple[Any, dict, float]:
+             final: Any = None) -> tuple[Any, dict, float]:
     """(output verdict, the row's own fields, model USD) for `search_seq` and `search_seq_ai` (B24, B25).
 
     The arm's claim is a RATIO - local checks against full panels - so the row carries both, and the headline
@@ -574,7 +624,7 @@ def _seq_arm(arm_name: str = "search_seq", *, pool: Any, ws: Any, start: Any, so
     loss = (check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True)
             if outcome.best.brep_path != ws.brep_path else None)
     delivered = deliverable(stand_in, v_in, loss=loss)
-    out_v = v_in if delivered is None else full(pool, delivered, source)
+    out_v = v_in if delivered is None else (final or full)(pool, delivered, source)
     if workdir is not None:
         keep_delivered(ws.brep_path if delivered is None else delivered.brep_path, workdir,
                        is_input=delivered is None)
@@ -654,7 +704,7 @@ def _v5_spend(*, ledger_usd: float | None, fallback_seen: float, agent: float, d
 def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: Any, budget: Any, clock: Any,
             full: Any, workdir: str | None, ledger: Any, route: str | None, entry: Any, job_id: str, throttle: Any,
             h_mm: float | None, workers: int, max_turns: int, arm: Any,
-            reserve_s: float | None = None) -> tuple[Any, dict, float]:
+            reserve_s: float | None = None, final: Any = None) -> tuple[Any, dict, float]:
     """(output verdict, the row's own fields, model USD) for `v5`: `repair_v5.loop.repair_v5` with v4's search_ai
     as the fallback, through the same delivery gate and catastrophic-loss guard as every other arm."""
     from types import SimpleNamespace
@@ -736,7 +786,7 @@ def _v5_arm(*, pool: Any, ws: Any, start: Any, source: str, judge: Any, v_in: An
     loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
     # lane F: a kept state whose last verdict was inconclusive is ranked by what it measured; delivery re-judges it
     delivered = S.deliverable(stand_in, v_in, loss=loss, score_fn=bound_score)
-    out_v = v_in if delivered is None else full(pool, delivered, source)
+    out_v = v_in if delivered is None else (final or full)(pool, delivered, source)
     # THE VERIFIER, once, on the final delivered output (plan 2026-12-02 section 4); its verdict wins over the
     # metrics and goes in the row (`verifier`) for the report's rescues and vetoes
     sp_row = _same_part_row(out_v, loss, delivered)
@@ -821,7 +871,12 @@ def cheap_full_cells(confirms: list[dict]) -> dict[str, int]:
     states. A cheap PASS is `score[0] == 1` (layer 1 VALID since the owner's 2026-11-24 decision; it was "valid AND
     faithful") and `score[1]` = EVERY cheap member passing (the cheap panel is
     `verdict.assemble.default_members("cheap")`); a full pass is `clean`. The code reads key 0 rather than the
-    layers, so it followed the definition without a change - only this sentence was stale."""
+    layers, so it followed the definition without a change - only this sentence was stale.
+
+    `product` mode (2026-12-05): both tiers are the proxy `gmsh_prod` alone, so `n_cheap` is 1 and a cheap pass is
+    "valid + the proxy passes"; the confirm event's `clean` is the search's own full verdict (the proxy too, never the
+    target), so the table measures the cheap proxy against the full-tier proxy - agreement between the tiers of one
+    member, not between the search and Hexera's own mesh pass (that is the row's `out_target`)."""
     from meshpipeline.cad.repair_v4.verdict.assemble import default_members
 
     n_cheap = len(default_members("cheap"))
@@ -911,10 +966,12 @@ def stages_triage(staged: Any) -> dict[str, Any] | None:
 
 
 def _confirmed_or_input(pool: Any, ws: Any, staged: Any, source: str, *, full: Any, v_in: Any,
-                        workdir: str | None = None) -> Any:
+                        workdir: str | None = None, final: Any = None) -> Any:
     """The staged arm's output verdict, measured as the ENGINE ships it (`repair_v4._verdict_only` + `deliverable`):
     the healer's result confirmed by the full panel, falling back stage by stage (`stages.confirm_staged`), and then
-    the delivery gate - a clean input is never replaced, and nothing that passes fewer members is delivered."""
+    the delivery gate - a clean input is never replaced, and nothing that passes fewer members is delivered. The
+    shipped state is then judged by `final` (the FINAL verdict, 2026-12-05) when one is given: the confirmation ran
+    the search's own `full` verdict, which in `product` mode is the proxy alone."""
     from types import SimpleNamespace
 
     from meshpipeline.cad.repair_v4.loss import check_loss
@@ -930,7 +987,9 @@ def _confirmed_or_input(pool: Any, ws: Any, staged: Any, source: str, *, full: A
     shipped = deliverable(stand_in, v_in, loss=loss)
     if workdir is not None:
         keep_delivered(ws.brep_path if shipped is None else shipped.brep_path, workdir, is_input=shipped is None)
-    return v_in if shipped is None else out_v
+    if shipped is None:
+        return v_in
+    return final(pool, shipped, source) if final is not None else out_v
 
 
 TRACE_NAME = "search-trace.json"

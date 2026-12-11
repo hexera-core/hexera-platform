@@ -173,6 +173,12 @@ def defects_of(verdict: Any, sites: Sequence[Site], ws: Any = None) -> list[Defe
     """This state's defects as `Defect`s: layer 1's hard findings first, then every mesher failure the
     sites located, ordered by `defect_rank`.
 
+    THE TARGET MESHER (owner decision 2026-12-05). Sites come from `Verdict.panel` alone. In `product` mode that is
+    the proxy (`gmsh_prod`), so a defect is only ever a failure that matters for meshing with Hexera; diagnostic
+    members (`Verdict.diagnostics`) open none, and neither does Hexera's own pass (`Verdict.target`): it names no
+    place, and it is too slow for the local re-check a defect gets. A part only the target refuses gets one
+    whole-part problem in the customer's result (`repair_v5.result.from_v5`).
+
     ONE DEFECT PER (code, site). Three panel members reporting one failure at one place is ONE thing to repair,
     and the `member` carried is the first that reported it - the member the local check re-runs.
 

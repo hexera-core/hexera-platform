@@ -16,7 +16,7 @@ pytest.importorskip("OCP.BRepAlgoAPI", reason="the CAD kernel is a native-tier d
 
 from meshpipeline.cad.repair_v4 import search as S  # noqa: E402
 from meshpipeline.cad.repair_v4.ops import REGISTRY  # noqa: E402
-from meshpipeline.cad.repair_v4.verdict.assemble import verdict  # noqa: E402
+from meshpipeline.cad.repair_v4.verdict.assemble import final_verdict, verdict  # noqa: E402
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool  # noqa: E402
 from meshpipeline.cad.repair_v4.workspace import Workspace  # noqa: E402
 
@@ -92,7 +92,11 @@ def _input(pool: WorkerPool, tmp_path: Path) -> tuple[Workspace, str]:
                                         ("conformalise", {"mode": "cut_by:B2"}),
                                         ("fuse", {})])
 def test_a_body_op_on_a_nested_part_ends_clean_and_leaves_no_empty_compound(pool: WorkerPool, tmp_path: Path,
-                                                                            op: str, params: dict) -> None:
+                                                                            op: str, params: dict,
+                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    # this pins the FOUR-MESHER panel's answer: `portable` mode since the owner decision of 2026-12-05 (the
+    # product-mode answer, Hexera's own mesh pass, is `test_a_fused_nested_part_meshes_with_hexera`)
+    monkeypatch.setenv("CRS_TARGET_MESHER", "portable")
     ws, step = _input(pool, tmp_path)
     before = S._judged(verdict, pool, ws, step)
     assert not before.valid.ok and [f.code for f in before.valid.hard] == ["body_overlap"]
@@ -223,3 +227,23 @@ def test_a_cut_with_no_degenerate_piece_reports_none_dropped(pool: WorkerPool, t
     ws, _ = _input(pool, tmp_path)
     new, diff = REGISTRY["conformalise"].apply(pool, ws, ["B1", "B2"], {"mode": "cut_by:B1"}, timeout_s=TIMEOUT)
     assert diff.params["measured"]["zero_volume_pieces_dropped"] == []
+
+
+def test_a_fused_nested_part_meshes_with_hexera(pool: WorkerPool, tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """`product` mode (owner decision 2026-12-05): the repaired part's FINAL verdict is decided by Hexera's own FEA
+    mesh pass (`Verdict.target`, the `product_fea` member), and the search's proxy (`gmsh_prod`) is the only panel
+    member. One op (the fuse), because the product pass is a real plan and mesh."""
+    monkeypatch.setenv("CRS_TARGET_MESHER", "product")
+    monkeypatch.delenv("CRS_PANEL_DIAGNOSTICS", raising=False)
+    ws, step = _input(pool, tmp_path)
+    before = S._judged(final_verdict, pool, ws, step)
+    assert not before.valid.ok and not before.clean and before.target is not None
+
+    new, diff = REGISTRY["fuse"].apply(pool, ws, ["B1", "B2"], {}, timeout_s=TIMEOUT)
+    assert diff.params.get("declined") is None, diff.params
+    after = S._judged(final_verdict, pool, new, step)
+    assert after.target is not None and after.target.name == "product_fea"
+    assert after.target.status == "pass", (after.target.error_kind, after.target.message[:300])
+    assert [m.name for m in after.panel] == ["gmsh_prod"] and after.diagnostics == []
+    assert after.valid.ok and after.clean and after.meshes_with_hexera is True

@@ -49,9 +49,8 @@ def key_rows(section: Mapping) -> list[tuple[str, str]]:
     if counts:
         rows.append(("Problems found", str(counts.get("found", 0))))
         rows.append(("Problems fixed", str(counts.get("fixed", 0))))
-    if section.get("meshers_total"):
-        rows.append(("Meshers passing", f"{section.get('meshers_passing') or 0} of "
-                                         f"{section.get('meshers_total')}"))
+    if section.get("meshes_with_hexera") is not None:
+        rows.append(("Meshes with Hexera", "Yes" if section.get("meshes_with_hexera") else "Not yet"))
     if section.get("max_change_mm") is not None:
         rows.append(("Largest change", f"{_mm(section.get('max_change_mm'))} (allowed "
                                        f"{_mm(section.get('allowed_change_mm'))})"))
