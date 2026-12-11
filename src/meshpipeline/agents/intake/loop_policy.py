@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 # submission summary wins only if nothing above it did. An impossible admission is NOT a terminal any more: it goes back to the
 # model as a tool result to repair or put to the user (executor.py) - though it still voids the
 # submission beneath it there, so nothing refused is ever delivered.
-TERMINAL_PRIORITY = ("selection_prompt", "notes_prompt", "submit_summary")
+# A change sent the send-back way (CHAT-llm13) ends the turn before anything: the route answers it from that path.
+TERMINAL_PRIORITY = ("send_back_line", "selection_prompt", "notes_prompt", "submit_summary")
 
 # Words that carry no content when two questions are compared: grammar, the assent vocabulary
 # and the scaffolding every proposal shares ("I would go with ... - ok, or tell me what differs").

@@ -13,7 +13,7 @@ from meshpipeline.agents.intake.agent import _extract_reply
 from meshpipeline.api import pagination
 from meshpipeline.api.schemas import listing
 from meshpipeline.api.schemas.chat import AttachmentOut, ChatMessageIn, ChatNoteIn, ChatResponse
-from meshpipeline.api.security import org_dep, owner_dep
+from meshpipeline.api.security import org_dep, owner_dep, plan_dep
 from meshpipeline.application.intake_brief import build_brief
 from meshpipeline.application.job_service import JobService
 from meshpipeline.errors import classify_api_failure, user_message_for
@@ -336,6 +336,52 @@ async def _before_route_reply(session_repo, owner_id: str, session_id, organizat
     return reply
 
 
+async def _send_back(change: dict, faces: list, *, session_id, owner_id: str, organization_id, plan: str, words: str,
+                     session_repo) -> ChatResponse:
+    """CHAT-llm13: A CHANGE ASKED IN THE CHAT ON THE DELIVERED MESH, sent the send-back way - the same new run, reply and
+    kept conversation as the Changes box's Send (api/v1/simulation.send_change), one mark per face the message carries.
+    The console then runs it as a change (`change_of`). Never fatal: a change that could not be sent is said in the
+    model's words, from what stopped it, and kept; nothing starts."""
+    from meshpipeline.api.schemas.job import DisputeFlag, DisputeIn
+    from meshpipeline.api.v1 import simulation as SIM
+    from meshpipeline.application import change_request as CR
+    import meshpipeline.settings.policy as polcfg
+
+    of_job = str(change.get("of_job") or "")
+    flags = CR.flags_of_picked(faces or change.get("faces") or (), span_factor=polcfg.VIEWER_FLAG_SPAN_FACTOR,
+                               limit=polcfg.DISPUTE_MAX_FLAGS)
+    why = ""
+    try:
+        out = await SIM.send_change(uuid.UUID(of_job), DisputeIn(flags=[DisputeFlag(**f) for f in flags],
+                                                                 comment=str(words or "")[:2000]),
+                                    owner_id=owner_id, plan=plan, organization_id=organization_id, from_chat=True)
+    except HTTPException as exc:
+        why = str(exc.detail or "")
+    except Exception as exc:  # noqa: BLE001 - never fatal: said, nothing started
+        logger.exception("chat: the change on run %s could not be sent - session=%s", of_job, session_id)
+        why = f"it could not be sent just now ({type(exc).__name__})"
+    if not why:
+        logger.info("chat: a change on run %s sent from the chat -> %s (%d face(s)) - session=%s", of_job,
+                    out.job_id or "nothing started", len(flags), session_id)
+        return ChatResponse(session_id=session_id, reply=out.reply, job_id=out.job_id,
+                            change_of=out.dispute_of if out.job_id else None,
+                            change_faces=[f.id for f in out.faces] if out.job_id else [])
+    from meshpipeline.agents.intake import reply_writer as RW
+    plain = f"I couldn't start that change: {why.rstrip('.')}. Your mesh stays as it is."
+    b = RW.brief(words=str(words or ""), stage="a finished mesh: they asked for a change on it",
+                 did=[RW.item("no new run", RW.NOT_POSSIBLE, why=why)], faces=list(faces or ()),
+                 next_step=RW.AFTER_RUN_NEXT, plain=plain)
+    got = await RW.write(b, fallback=plain, where="change_not_sent", session_id=str(session_id), user_id=owner_id)
+    reply = got["text"] or plain
+    try:
+        async with get_db() as db:
+            await session_repo.append_message(db, session_id, "assistant", reply)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - said, not kept
+        logger.warning("chat: the change-not-sent reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
+    return ChatResponse(session_id=session_id, reply=reply)
+
+
 def _require_session(session, session_id):
     if session is None:
         raise HTTPException(
@@ -347,7 +393,7 @@ def _require_session(session, session_id):
              description="Hand the message to the intake authority and render what "
                          "it decided; this function owns no gate.")
 async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
-                       organization_id: str = Depends(org_dep)):
+                       organization_id: str = Depends(org_dep), plan: str = Depends(plan_dep)):
     """One chat turn, start to finish: the message is accepted, the authority settles what it can
     without a model (the units question, a deferred approval, the geometry check's hold while
     the part is drawn), else the intake answers. The geometry confirm runs a turn through here
@@ -423,6 +469,12 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     result = await node_intake(state)
 
     await msg.persist_turn(inbound, result, session_repo=session_repo, db_factory=get_db)
+    if result.get("send_back_change"):
+        # CHAT-llm13: the model read a change on the delivered mesh at the faces this message carries: sent the
+        # send-back way, the reply is that path's own
+        return await _send_back(result["send_back_change"], faces, session_id=session_id, owner_id=owner_id,
+                                organization_id=organization_id, plan=plan if isinstance(plan, str) else "",
+                                words=body.content, session_repo=session_repo)
 
     # A PROVIDER FAILURE IS A SYSTEM FAILURE, NOT A TURN. The authority classified it and returned
     # a marker with no assistant message, so composing a ChatResponse from it answered 200 with an

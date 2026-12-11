@@ -10,7 +10,7 @@ import { faceOnMesh, getJob, getSurface } from "../api/endpoints.js";
 import * as chips from "../shell/chips.js";
 import { bindDelivered, lightOn } from "./face_pick.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
-import { sendChange } from "./dispute.js";
+import { registerChangeBox, sendChange } from "./dispute.js";
 
 /* WHAT THE USER SEES. Two ways to point: "Pick faces" (hover lights the face under the pointer, a click picks it, a
  * second click drops it) and "Mark a spot" (a round mark). Each picked face or spot is one row beside Send: its number,
@@ -263,7 +263,7 @@ export function bindChanges(ctx) {
     const key = ctx.entries.indexOf(en) + ":" + cid;
     if (cellFace.has(key)) { const id = cellFace.get(key); return id ? faceCache.get(id) : null; }
     const c = ctx.cellCenter(en, cid), nrm = ctx.cellNormal(en, cid);
-    const f = await faceOnMesh(job, c.map((v) => v * toM), nrm);
+    const f = await faceOnMesh(job, c.map((v) => v * toM), nrm, en.patch || "");
     if (f && f.unavailable) { facesOff(); return null; }
     if (!f) { cellFace.set(key, null); return null; }
     let got = faceCache.get(f.id);
@@ -318,7 +318,7 @@ export function bindChanges(ctx) {
   async function pickAtPoint(hit) {
     if (!host.isConnected || busy || !faces || !hit || !hit.point) return null;
     let f = null;
-    try { f = await faceOnMesh(job, hit.point, hit.normal || null); } catch { say(FACE_FAILED); return null; }
+    try { f = await faceOnMesh(job, hit.point, hit.normal || null, hit.patch || ""); } catch { say(FACE_FAILED); return null; }
     if (f && f.unavailable) { facesOff(); return null; }
     if (!f) { say(OFF_FACE); return null; }
     say("");
@@ -421,8 +421,7 @@ export function bindChanges(ctx) {
     const flags = items.map((it) => ({ x: it.x, y: it.y, z: it.z, span: it.span, patch: it.patch,
       ...(it.nrm ? { normal: Array.from(it.nrm) } : {}), ...(it.ask ? { ask: it.ask } : {}), ...(it.note ? { note: it.note } : {}),
       ...(it.kind === "face" ? { faces: it.faces } : {}) }));
-    const marks = items.map((it, i) => ({ n: i + 1, kind: it.kind, x: it.x, y: it.y, z: it.z, r: it.r, nrm: it.nrm ? Array.from(it.nrm) : null,
-      label: it.label, ask: it.ask, note: it.note, col: it.col, light: it.light || null }));
+    const marks = marksOf(items);
     say("");
     // the change goes as its own message: the faces' chips are spent with it (the faces stay picked here)
     const spent = items.map((it) => it.chip).filter(Boolean);
@@ -431,6 +430,17 @@ export function bindChanges(ctx) {
     sendChange(job, flags, comment, { said: saidOf(items, comment), marks, busy: (on) => setBusy(on) });
   };
   cancelBtn.onclick = () => { if (!busy) { setMode(null); clearAll(); } };
+
+  /* A CHANGE ASKED IN THE CHAT (CHAT-llm13) on faces picked here: held as Send holds it - its marks are the picked faces
+     it went on, in the order sent (the server's mark order), so the new mesh rings them as it rings a sent change */
+  const marksOf = (list) => list.map((it, i) => ({ n: i + 1, kind: it.kind, x: it.x, y: it.y, z: it.z, r: it.r,
+    nrm: it.nrm ? Array.from(it.nrm) : null, label: it.label, ask: it.ask, note: it.note, col: it.col, light: it.light || null }));
+  const takeFromChat = (ids) => {
+    if (!host.isConnected) return null;
+    const sent = (ids || []).map((id) => picked(String(id))).filter(Boolean);
+    return { busy: (on) => setBusy(on), marks: marksOf(sent) };
+  };
+  registerChangeBox(job, takeFromChat);
 
   /** Escape: a pointing mode stops first; then, from inside the box, the change being written is dropped. */
   function escape(e) {

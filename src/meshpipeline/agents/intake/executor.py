@@ -28,6 +28,8 @@ INTAKE_CATEGORIES = {
     "submit_requirements": "submission",
     # CHAT-llm13: what the delivered mesh is at a place (read only)
     "look_up_mesh": "research",
+    # CHAT-llm13: a change asked in words on the delivered mesh, sent the send-back way (after a run only)
+    "send_back_change": "change",
 }
 
 # Tools that can change authorization-relevant state. A call from this set AFTER an approval has
@@ -455,6 +457,11 @@ class IntakeExecutionState:
     #: CHAT-llm13: the delivered run's job id the look_up_mesh tool reads ("" before any run), and the calls made
     delivered_job: str = ""
     lookups_used: int = 0
+    #: CHAT-llm13: the faces the message carries on the delivered mesh, and the change asked there in words (set by
+    #: send_back_change: the route sends it the send-back way; the turn ends on it, saying nothing of its own)
+    change_faces: list = field(default_factory=list)
+    send_back: dict | None = None
+    send_back_line: str | None = None
     search_events: list = field(default_factory=list)
     submit_attempts: int = 0
     submit_rejections: int = 0
@@ -731,6 +738,25 @@ class IntakeToolExecutor:
         logger.info("Intake: look_up_mesh %s - job_id=%s", sorted(args), self._job_id)
         return IntakeToolResult(tool="look_up_mesh", accepted=True,
                                 content=json.dumps(got, ensure_ascii=False, default=str))
+
+    async def _do_send_back_change(self, args: dict) -> IntakeToolResult:
+        """CHAT-llm13: a change asked in words on the delivered mesh, at the faces the message carries - sent the
+        send-back way by the route (the same new run as the Changes box's Send). Refused, and answered in words, with
+        no delivered run or no face on the message; the turn ends on it."""
+        st = self.state
+        if not st.delivered_job or not st.change_faces:
+            return IntakeToolResult(tool="send_back_change", accepted=False, content=(
+                "No change can be sent from this message: " + ("no run has delivered a mesh yet. " if not
+                                                               st.delivered_job else "it carries no picked face. ")
+                + "Answer in words; to change one place, they pick it on the mesh and say the change."))
+        st.send_back = {"of_job": st.delivered_job, "faces": [dict(f) for f in st.change_faces],
+                        "words": str(st.latest_user_msg or ""),
+                        "understood": " ".join(str(args.get("understood") or "").split())[:300]}
+        st.send_back_line = "send_back_change"
+        logger.info("Intake: send_back_change on %d face(s) of %s - job_id=%s", len(st.change_faces),
+                    st.delivered_job, self._job_id)
+        return IntakeToolResult(tool="send_back_change", accepted=True,
+                                content="The change is sent: the application starts it and writes the reply.")
 
     async def _do_recommend_compatible_engines(self, args: dict) -> IntakeToolResult:
         st = self.state

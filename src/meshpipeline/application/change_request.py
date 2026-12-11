@@ -219,6 +219,43 @@ def resolve_marks(fm, flags: Sequence[Mapping], *, scale: float = 1.0, span_fact
     return out
 
 
+#: CHAT-llm13: a change asked in the chat goes as one mark per picked face, as the Changes box sends a picked face
+RULE_CHAT_CHANGE = "CHAT-llm13"
+
+
+def flags_of_picked(faces: Sequence[Mapping], *, span_factor: float, limit: int = 20) -> list[dict]:
+    """CHAT-llm13: the marks a change asked in the chat sends - one per face the message carries, as the Changes box
+    sends a picked face: the face itself (taken as picked, VER-mark5), and where it is from its signature (centre and
+    normal in the delivered mesh's metres, a radius from its area) only to ring it on screen. Pure."""
+    out: list[dict] = []
+    for f in list(faces or ())[:limit]:
+        if not isinstance(f, Mapping) or not f.get("id"):
+            continue
+        sig = f.get("sig") if isinstance(f.get("sig"), Mapping) else {}
+        try:
+            c = [float(v) for v in sig.get("centroid_m") or ()]
+        except (TypeError, ValueError):
+            c = []
+        if len(c) != 3 or not all(math.isfinite(v) for v in c):
+            c = [0.0, 0.0, 0.0]
+        flag: dict[str, Any] = {"x": c[0], "y": c[1], "z": c[2],
+                                "faces": [{"id": str(f["id"])[:128], "label": str(f.get("label") or "")[:120]}]}
+        try:
+            area = float(sig.get("area_m2") or 0.0)
+        except (TypeError, ValueError):
+            area = 0.0
+        if area > 0 and math.isfinite(area) and span_factor > 0:
+            flag["span"] = math.sqrt(area / math.pi) * span_factor
+        n = sig.get("normal")
+        if isinstance(n, (list, tuple)) and len(n) == 3:
+            try:
+                flag["normal"] = [float(v) for v in n]
+            except (TypeError, ValueError):
+                pass
+        out.append(flag)
+    return out
+
+
 #: VER-mark5: a face picked on the finished mesh (flag.faces) is taken as picked when it is on the part's own face list
 RULE_PICKED_FACES = "VER-mark5"
 
@@ -737,7 +774,7 @@ def said_in_chat(comment: Any, *, marks: int, where: str = "") -> str:
     return f"{words}\n\n{note}" if words else note
 
 
-__all__ = ["RULE_PICKED_FACES", "RULE_PIN_ENGINE", "delivered_engine", "mark_notes", "picked_faces",
+__all__ = ["RULE_CHAT_CHANGE", "flags_of_picked", "RULE_PICKED_FACES", "RULE_PIN_ENGINE", "delivered_engine", "mark_notes", "picked_faces",
            "ACCEPT_REPLY", "BUILT_MESH_KINDS", "KIND_ASK", "KIND_CANNOT", "KIND_CHANGE", "KIND_REVIEW", "MAX_FACES",
            "REWORK_ENGINES", "RULE_CANNOT_HERE", "cannot_here", "nothing_else_asked", "RULE_CHANGE_RUN", "RULE_DOUBT_REVIEW",
            "RULE_MARK_FACES", "RULE_REPLY", "SIZE_STEP_COARSER", "SIZE_STEP_FINER", "SMALL_FACE_SHARE", "UPLOAD_GONE",

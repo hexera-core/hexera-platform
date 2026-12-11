@@ -33,6 +33,8 @@ let deps = {
   replyLater(el) { if (el && el.remove) el.remove(); },
   brief() {},
   onJobStarted() {},
+  // CHAT-llm13: a change asked in the chat on the delivered mesh started a run that revises it (run as a change)
+  onChangeStarted() {},
   // advisory: the empty state's format line, filled from the server's capability description
   supportedCopy() {},
   // the geometry check's labelled picture and proposal, with the confirm action to call
@@ -566,6 +568,9 @@ async function sendText(txt, { again = false, extra = null } = {}) {
       return;
     }
     if (d.done && d.job_id) deps.onJobStarted(d.job_id);
+    // A CHANGE ASKED HERE ON THE DELIVERED MESH (CHAT-llm13): its reply is said above; the run is a change, as one sent
+    // from the Changes box - that mesh held as "being changed", its faces ringed on the new one
+    else if (d.change_of && d.job_id) deps.onChangeStarted(d.change_of, d.job_id, { faces: d.change_faces || [], sessionId });
     else if (_stageOpen || String(d.reply || "").startsWith(DRAWING_PREFIX)) holdForDrawing();
     else enableInput();
   } catch (e) {

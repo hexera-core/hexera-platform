@@ -69,6 +69,24 @@ export async function sendChange(job, flags, comment, { busy = () => {}, said = 
   onRerun(d.job_id, "", job, d.session_id);
 }
 
+/* the Changes box of each delivered mesh on screen: job -> (faces) => {busy, marks} - so a change asked in the chat
+   holds that mesh and rings its faces exactly as Send does (viewer/changes.js registers it) */
+const boxes = new Map();
+export function registerChangeBox(job, take) { boxes.set(String(job), take); }
+
+/** CHAT-llm13: A CHANGE ASKED IN THE CHAT on delivered mesh `job` started run `newJob`: the same as Send's ending
+ *  above - the mesh held as "being changed" with the faces it was sent on as its marks, the run's one progress box,
+ *  the new mesh ringed where they were. With the mesh no longer on screen, the run still opens as a change. */
+export function adoptChange(job, newJob, { faces = [], sessionId = null } = {}) {
+  if (!job || !newJob || revisions.has(newJob)) return;
+  const take = boxes.get(String(job));
+  const held = take ? take(faces) : null;
+  const busy = held ? held.busy : () => {};
+  revisions.set(newJob, { from: job, busy, marks: held ? held.marks : [] });
+  busy(true, newJob);
+  onRerun(newJob, "", job, sessionId);
+}
+
 const LOOK_AGAIN = "I'll look again at the spots you marked, then rebuild the mesh.";
 export const SEND_FAILED = "I couldn't send that change just now. Your marks and words are still here, so you can send it again.";
 

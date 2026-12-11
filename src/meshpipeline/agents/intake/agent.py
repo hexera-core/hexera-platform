@@ -115,6 +115,33 @@ LOOK_UP_MESH_TOOL: dict = {
     },
 }
 
+#: CHAT-llm13: A CHANGE ASKED IN THE CHAT ON THE DELIVERED MESH goes the send-back way - the same new run the Changes
+#: box's Send starts (api/v1/simulation.dispute_job), on the faces the message carries. Offered only on a turn after a
+#: delivered run whose message carries picked faces; the model calls it when the words ask the mesh to change there,
+#: never for a question (a question is answered, and starts nothing)
+SEND_BACK_CHANGE_TOOL: dict = {
+    "type": "function",
+    "function": {
+        "name": "send_back_change",
+        "description": (
+            "Start the change the user asks for on the DELIVERED mesh, at the faces their message carries: a new run "
+            "of the same part with their words as the change on those faces (the same as sending it from the result "
+            "screen's Changes box). Call it only when their words ask the mesh to be different there (finer, "
+            "coarser, a size, more layers, better quality, 'fix this'). Never for a question about the mesh, its "
+            "numbers or why it is so - answer those in words; a question never starts a run. Their own words are "
+            "sent as the change; the application writes the reply."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "understood": {"type": "string",
+                               "description": "What you understood they want changed there, in a few words."},
+            },
+            "required": ["understood"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 INTAKE_TOOLS: list[dict] = [
     {
         "type": "function",
@@ -1500,6 +1527,7 @@ async def node_intake(state: PipelineState) -> dict:
     # CHAT-llm10: THE DELIVERED MESH, on every turn after a run (as measured, the asks and what each became, the
     # reviewer's notes, a revision's before and after, the earlier runs summarised) - never a gate
     _run_job = str((state.get("previous_run") or {}).get("job_id") or "") if not _awaiting_confirmation else ""
+    _change_faces: list = []
     if _run_job:
         from meshpipeline.application import run_context as _rc
         # CHAT-llm13: the faces or bodies picked on this message - that place's numbers from the delivered mesh
@@ -1509,6 +1537,7 @@ async def node_intake(state: PipelineState) -> dict:
                                                     notes=state.get("user_notes"),
                                                     picked=_last_user.get("faces"),
                                                     mark=_mark_of_turn(state, _last_user), this_turn=True))
+        _change_faces = [f for f in (_last_user.get("faces") or ()) if isinstance(f, Mapping) and f.get("id")]
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
@@ -1603,6 +1632,8 @@ async def node_intake(state: PipelineState) -> dict:
     # CHAT-llm13: the delivered run the look_up_mesh tool reads (none before a run)
     _prev_run = state.get("previous_run")
     _exec_state.delivered_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
+    # CHAT-llm13: the faces this message carries on the delivered mesh - where a change asked in words would go
+    _exec_state.change_faces = list(_change_faces)
     _executor = IntakeToolExecutor(
         state=_exec_state, job_id=str(job_id), implemented_engines=_IMPLEMENTED_ENGINES,
         search_tool=_execute_intake_tool, trace=_trace_publisher)
@@ -1669,7 +1700,8 @@ async def node_intake(state: PipelineState) -> dict:
                                         caption="Pictures of the delivered mesh, from the AI reviewer's look at it: "
                                                 + "; ".join(f"{i + 1}. {c}" for i, (c, _u) in enumerate(_shots)))
     _loop_result = await run_agent_loop(
-        driver=_policy, provider_call=_script, messages=llm_messages, tools=INTAKE_TOOLS,
+        driver=_policy, provider_call=_script, messages=llm_messages,
+        tools=INTAKE_TOOLS + [SEND_BACK_CHANGE_TOOL] if _change_faces else INTAKE_TOOLS,
         job_id=str(job_id), user_id=_ctx.owner_id,
         append_tool_result=lambda m, cid, c: m.append(
             {"role": "tool", "tool_call_id": cid, "content": c}),
@@ -1686,6 +1718,13 @@ async def node_intake(state: PipelineState) -> dict:
     if _loop_result.exit is _LoopExit.provider_failed:
         return turn.provider_failure_patch(_loop_result.failure_marker,
                                            _sanitize_run_record(_loop_result.record))
+    if _exec_state.send_back is not None:
+        # CHAT-llm13: A CHANGE ASKED IN WORDS ON THE DELIVERED MESH - the route sends it the send-back way and the
+        # reply is that path's own (one model-written reply): this turn says nothing of its own and stores nothing
+        logger.info("Intake: a change on the delivered mesh, sent the send-back way (%s) - job_id=%s",
+                    _exec_state.send_back.get("understood", "")[:80], job_id)
+        return {"send_back_change": dict(_exec_state.send_back),
+                "_public_trace": _public_trace_of(_trace_publisher)}
 
     # THE PLAN AFTER THE ANSWER (agents/intake/flow): the model answered what the user asked - or read a
     # change to a plan that stood and did not submit it - and the plan is due: the application submits it

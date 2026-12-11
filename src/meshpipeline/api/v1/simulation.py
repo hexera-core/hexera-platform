@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 
@@ -953,6 +954,14 @@ async def _keep_in_chat(out: DisputeOut, said_by_them: str, *, owner_id: str) ->
 async def dispute_job(job_id: uuid.UUID, body: DisputeIn, owner_id: str = Depends(owner_dep),
                       plan: str = Depends(plan_dep),
                       organization_id: str = Depends(org_dep)):
+    return await send_change(job_id, body, owner_id=owner_id, plan=plan, organization_id=organization_id)
+
+
+async def send_change(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, plan: str, organization_id: str,
+                      from_chat: bool = False) -> DisputeOut:
+    """A change or a second look sent on a finished mesh - from the Changes box (POST .../dispute) or, CHAT-llm13, from
+    the chat (`from_chat`: the person's message is kept already by the chat, so only the reply is kept here). One path:
+    the same new run, the same reply, the same conversation either way."""
     from meshpipeline.application import change_request, dispute_operation
 
     if not body.flags and not (body.comment or "").strip():
@@ -992,13 +1001,40 @@ async def dispute_job(job_id: uuid.UUID, body: DisputeIn, owner_id: str = Depend
         # VER-9: words that ask for a change are a requirement of a NEW run - never a review of the old mesh
         out, said_by_them = await _change_request(job_id, body, owner_id=owner_id, plan=plan,
                                                   organization_id=organization_id, operation=_operation)
-        await _keep_in_chat(out, said_by_them, owner_id=owner_id)
+        await _keep_in_chat(out, "" if from_chat else said_by_them, owner_id=owner_id)
         return out
 
     out, said_by_them = await _second_look(job_id, body, user_dispute, mode=_mode, owner_id=owner_id, plan=plan,
                                            organization_id=organization_id, operation=_operation)
-    await _keep_in_chat(out, said_by_them, owner_id=owner_id)
+    await _keep_in_chat(out, "" if from_chat else said_by_them, owner_id=owner_id)
     return out
+
+
+#: a shell's drawn mid-surface patch (engines/gmsh shell_fields' part tags; cad/midsurface's shell.json ids)
+_MID_PATCH = re.compile(r"^Mid_\d+$")
+
+
+#: job -> its mid-faces, read once per delivered run (the viewer payload is large; a hover asks on every face)
+_MIDS_SEEN: dict[str, dict] = {}
+
+
+async def _mid_faces(job_id: uuid.UUID) -> dict:
+    """A delivered shell's mid-faces as its place index holds them ({Mid_k: {faces, body, thickness_mm}}), or {}."""
+    from meshpipeline.application import mesh_lookup, run_context
+    key = str(job_id)
+    if key in _MIDS_SEEN:
+        return _MIDS_SEEN[key]
+    try:
+        _job, viewer = await run_context._read(key)
+    except Exception:  # noqa: BLE001 - no index: the click is resolved as any other
+        return {}
+    index = mesh_lookup.index_of(viewer) or {}
+    mids = index.get("mid_faces")
+    got = dict(mids) if isinstance(mids, dict) else {}
+    if len(_MIDS_SEEN) >= 64:
+        _MIDS_SEEN.pop(next(iter(_MIDS_SEEN)))
+    _MIDS_SEEN[key] = got
+    return got
 
 
 @router.post("/{job_id}/faces/at")
@@ -1037,7 +1073,18 @@ async def finished_face_at(job_id: uuid.UUID, body: dict, owner_id: str = Depend
         intake = _parent_intake(await SessionRepository().get_by_job_id(db, job_id), payload)
     if not intake.session_id:
         raise HTTPException(404, "Faces cannot be picked on this part.")
-    got = await asyncio.to_thread(face_pick.face_at, str(intake.session_id), point, normal)
+    got = None
+    patch = str((body or {}).get("patch") or "")
+    if _MID_PATCH.match(patch):
+        # CHAT-llm13: a click on a drawn mid-surface is that mid-face (Mid_k): resolved among the CAD faces it is the
+        # middle of (the place index's shell.json pairs), never by distance to the nearest CAD face
+        mids = await _mid_faces(job_id)
+        if (mids.get(patch) or {}).get("faces"):
+            got = await asyncio.to_thread(face_pick.face_among, str(intake.session_id), point, mids[patch]["faces"])
+            if got is not None and got.get("id"):
+                got = {**got, "patch": patch}
+    if got is None or not got.get("id"):
+        got = await asyncio.to_thread(face_pick.face_at, str(intake.session_id), point, normal)
     if got is None:
         raise HTTPException(404, "Faces cannot be picked on this part.")
     if got.get("label"):
