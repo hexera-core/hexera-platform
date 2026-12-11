@@ -8882,7 +8882,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     merged = 0
     if COLLAPSE_SHORT:
         # SHMESH-12: an edge under the floor, far shorter than its elements' others, is a CAD sliver: one node
-        limit = np.array([plan_rules.FLOOR_WALLS * r["wall_mm"] * min(sz, 1.0) / mm for r in rows])
+        limit = _sliver_limits(rows, sz, mm)
         if MAPPED_SLIVER_SHARE:
             # SHMESH-38: a mapped strip's edges (SHMESH-16) are slivers only under SHORT_SHARE of the floor. Its
             # elements are stretched up to STRETCH_MAX = 1 / SHORT_SHARE times along it, so the plain test met them
@@ -8893,7 +8893,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 # (SHMESH-90: a stepped strip's own rows likewise - its edges are inside the user's edges)
                 for t_m in steps_made:
                     limit[tag_of[t_m]] *= shell_mesh.SHORT_SHARE
-        Q, T, q_face, t_face, merged = shell_mesh.collapse_short(xyz / mm, Q, T, q_face, t_face, limit, rim_hold)
+        Q, T, q_face, t_face, merged = _merge_slivers(xyz / mm, Q, T, q_face, t_face, limit, rim_hold)
     relaxed = 0
     project = _projector(facts, on_face, mm) if RELAX_CURVED and (on_face >= 0).any() else None
     if on_line.any():
@@ -8936,8 +8936,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         if COLLAPSE_SHORT and split:
             # a quad folded nearly flat (two opposite corners a sliver apart) cuts into two slivers along that short
             # diagonal: it closes up, its edges zipped pairwise (SHMESH-12 on the cut)
-            Q, T, q_face, t_face, again = shell_mesh.collapse_short(xyz / mm, Q, T, q_face, t_face, limit,
-                                                                    rim_hold)
+            Q, T, q_face, t_face, again = _merge_slivers(xyz / mm, Q, T, q_face, t_face, limit, rim_hold)
             merged += again
             if again:
                 # the merge can leave a neighbouring quad past a limit (a corner pulled onto the merged node):
@@ -12163,6 +12162,36 @@ def _close_narrow(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, q_face: list[in
             fq, ft, roots, closed)
 
 
+#: SHMESH-12g: slivers are a few elements of a mesh. A sliver merge that would leave fewer than this share of the
+#: elements is no sliver merge (its floor was no measure of this mesh): it is left out, the mesh kept as it was.
+SLIVER_KEEP_SHARE = 0.5
+
+
+def _sliver_limits(rows: list[dict], sz: float, mm: float) -> np.ndarray:
+    """SHMESH-12: each face's sliver floor (model units): FLOOR_WALLS of its wall, and (SHMESH-12g) never above the
+    face's own element size. A wall far thicker than the elements (a thick plate meshed finely, a swept section
+    whose "wall" is its length) made every edge of the mesh a "sliver": the whole mesh was merged to nothing."""
+    out = []
+    for r in rows:
+        floor = plan_rules.FLOOR_WALLS * float(r["wall_mm"]) * min(sz, 1.0)
+        size = float(r.get("size_mm") or 0.0)
+        out.append((min(floor, size) if size > 0 else floor) / mm)
+    return np.array(out)
+
+
+def _merge_slivers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, q_face: list[int], t_face: list[int],
+                   limit: np.ndarray, hold) -> tuple[np.ndarray, np.ndarray, list[int], list[int], int]:
+    """SHMESH-12 (shell_mesh.collapse_short), never at the cost of the mesh (SHMESH-12g): a merge that leaves under
+    SLIVER_KEEP_SHARE of the elements is left out."""
+    n_was = len(Q) + len(T)
+    got = shell_mesh.collapse_short(xyz, Q, T, q_face, t_face, limit, hold)
+    if n_was and len(got[0]) + len(got[1]) < SLIVER_KEEP_SHARE * n_was:
+        logger.warning("shell mesh: the sliver merge would leave %d of %d elements: left out (SHMESH-12g)",
+                       len(got[0]) + len(got[1]), n_was)
+        return Q, T, list(q_face), list(t_face), 0
+    return got
+
+
 def _short_edges(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_mm: float | None = None,
                  along: tuple[float, float, float] | None = None,
                  along_skip: frozenset[int] | set[int] = frozenset()) -> dict:
@@ -12637,6 +12666,9 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
         g_mm = ((requirements or {}).get("sizes") or {}).get("global_mm")
         applied.setdefault("quality", {})["clean"] = shell_clean.measure(mesh, float(g_mm) if g_mm else None)
     (out / "shell_plan.json").write_text(json.dumps(applied, indent=1, sort_keys=True, default=float))
+    if not mesh.n_elements:
+        # SHMESH-12g: a mesh with no elements is no mesh: said as a failure (the callers' next rung), never handed on
+        raise ValueError("the shell mesher made no elements (" + "; ".join(n[:120] for n in mesh.notes[:2]) + ")")
     return mesh, applied
 
 
