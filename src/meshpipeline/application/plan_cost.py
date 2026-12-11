@@ -174,9 +174,10 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
             if isinstance(section, Mapping) and section.get("status") == "used" else None)
     st = {**dict(ai_state), "user_notes": [dict(n) for n in user_notes or [] if isinstance(n, Mapping)]}
     ai, args = _ai(record, diag_m, asked, st, job_id=job_id)
+    # NOTE-36: the run's state carries the notes (with their picks): the cost plans with them as the run does
     rec, plan, _finer = PO.requirements_plan(record, surface, diag_m, asked=asked, part_sizes=used, ai=ai,
-                                             target=FD.element_target(st, ai, asked), state=dict(state), kept=kept,
-                                             key=key)
+                                             target=FD.element_target(st, ai, asked),
+                                             state={**dict(state), "user_notes": st["user_notes"]}, kept=kept, key=key)
     row = PO._costed(rec, plan, "plan")
     side = _side(row)
     said = target_said(plan)

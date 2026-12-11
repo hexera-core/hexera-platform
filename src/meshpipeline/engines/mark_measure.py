@@ -149,6 +149,30 @@ def change_job_of(state: Mapping | None) -> str:
 _CACHE: dict[str, dict] = {}
 
 
+def skin_origin(ws: Path | str) -> list[int]:
+    """MESH-8: the CAD face each face of an opened single part came from (skins.json beside the mesh), [] when the part
+    was not opened (engines/gmsh/fea_adapter.single_skin_origin, read the same way)."""
+    try:
+        import json
+        return [int(o) for o in json.loads((Path(ws) / "skins.json").read_text()).get("origin") or []]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def by_origin(faces: dict, origin: list[int]) -> dict:
+    """The mesh's faces named for the CAD faces they came from: entity Face_k is Face_<origin[k-1]> (two entities from
+    one CAD face are one face); as they were when there is no map. Pure."""
+    if not origin:
+        return faces
+    import numpy as np
+    out: dict = {}
+    for name, rows in faces.items():
+        k = int(str(name)[5:]) if str(name).startswith("Face_") and str(name)[5:].isdigit() else 0
+        key = f"Face_{origin[k - 1]}" if 1 <= k <= len(origin) else name
+        out[key] = np.concatenate([out[key], rows]) if key in out else rows
+    return out
+
+
 def surface(mesh_dir: Path | str | None) -> dict | None:
     """{"xyz": (P,3) metres, "faces": {Face_k: (T,3) corner node rows}} of a gmsh mesh's surface triangles (a quad is two),
     one entry per surface entity named as the FEA deck names a single part's faces. None when it cannot be read."""
@@ -189,6 +213,8 @@ def surface(mesh_dir: Path | str | None) -> dict | None:
                     rows += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
             if rows:
                 faces[f"Face_{int(ent)}"] = np.concatenate(rows)
+        # MESH-8: an opened single part's entity k is CAD face origin[k-1] (as engines/gmsh/fea_adapter names it)
+        faces = by_origin(faces, skin_origin(path.parent))
         # VER-mark23: the element count of the mesh (its volume elements; a shell mesh's surface elements)
         cells = 0
         for dim in (3, 2):

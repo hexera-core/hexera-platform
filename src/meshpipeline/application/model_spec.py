@@ -544,7 +544,9 @@ def for_shell_run(spec: Mapping | None) -> dict | None:
     if MS.mesh_as(out) == "shell":
         return out
     for row in (out.get("bodies") or {}).values():
-        if isinstance(row, dict):
+        # NOTE-37: only a "solid" the reading set gives way to the shell the words asked; a body the user said to
+        # leave out, or to sweep as hex, keeps it ("shell it and leave out the bolts" meshed the bolts, 11 Dec audit)
+        if isinstance(row, dict) and row.get("treatment") == "solid":
             row.pop("treatment", None)
     return out
 
