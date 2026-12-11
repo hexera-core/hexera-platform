@@ -77,6 +77,21 @@ FEA_TOOLS: dict[str, dict] = {
         "use_when": "a thin wall or a root with too few elements through it",
         "args": {"count": {"type": "int", "range": "2-8", "about": "elements through the wall"},
                  "radius_mm": _RADIUS}},
+    "edge_band": {
+        "description": f"Bands parallel to an edge of the part: the flagged area that runs along the edge is "
+                       f"re-meshed by the distance from that edge - finest at the edge, each band farther in a little "
+                       f"coarser, growing smoothly into the mesh round it; every element outside kept bit for bit "
+                       f"(gmsh/fea_region_tools edge_band, VER-mark31). [{LOCAL}]",
+        "use_when": "a wall that thins towards an edge (a blade's trailing edge, a lip, a knife edge) with too few "
+                    "elements through it, or any change wanted in a strip along an edge - never round patches along "
+                    "an edge",
+        "args": {"count": {"type": "int | None", "range": "2-8",
+                           "about": "elements through the wall, band by band (give this or size_mm)"},
+                 "size_mm": {"type": "float | None", "range": "0.0001-100000",
+                             "about": "instead of count: the element size at the edge, mm"},
+                 "reach_mm": {"type": "float | None", "range": "0.001-100000",
+                              "about": "how far in from the edge the bands hold, mm; leave out for the flagged "
+                                       "area's own depth"}}},
 }
 
 CFD_TOOLS: dict[str, dict] = {
@@ -137,7 +152,7 @@ CFD_TOOLS: dict[str, dict] = {
 SERVES: dict[str, dict[str, set[str]]] = {
     "fea": {"size_here": {"finer", "coarser"}, "size_on_edges": {"finer"}, "better_quality_here": {"quality"},
             "remesh_size": {"finer", "coarser"}, "improve_quality": {"quality_refill"},
-            "n_through_wall": {"through"}},
+            "n_through_wall": {"through"}, "edge_band": {"through", "finer"}},
     "cfd": {"size_on_faces": {"wall_finer", "wall_coarser"}, "wake_box": {"volume_finer"}, "layers_here": {"layers"},
             "better_quality_here": {"quality"}, "refine_box": {"volume_finer"}, "refine_near_patch": {"volume_finer"}},
 }
