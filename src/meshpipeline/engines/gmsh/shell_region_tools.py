@@ -610,6 +610,9 @@ def _mend(mesh: ShellMesh, cad, touched) -> ShellMesh:
         return mesh
     movable = np.zeros(len(mesh.xyz), dtype=bool)
     movable[inner] = True
+    keep = getattr(mesh, "_keep", None)          # (nodes a tool laid on a CAD line: the mend leaves them there)
+    if keep:
+        movable[sorted(keep)] = False
     proj = (lambda _nodes, pts: cad.project(pts)) if cad is not None else None
     X2, n = SQ.relax_past(mesh.xyz, np.asarray(mesh.quads).reshape(-1, 4), np.asarray(mesh.trias).reshape(-1, 3),
                           movable, rounds=MEND_ROUNDS, project=proj)
@@ -619,6 +622,19 @@ def _mend(mesh: ShellMesh, cad, touched) -> ShellMesh:
     out = dataclasses.replace(mesh, xyz=np.asarray(X2, dtype=float))
     if fl is not None:
         out._flip = fl
+    return out
+
+
+def _keep_at(out: ShellMesh, new_ids, Pk: np.ndarray) -> ShellMesh:
+    """Mark the new elements' nodes standing at Pk (a mesh line laid on a CAD line) for _mend to leave in place."""
+    from scipy.spatial import cKDTree
+    conn = _conn(out)
+    vs = sorted({v for e in new_ids for v in conn[e]})
+    if not vs or not len(Pk):
+        return out
+    d, i = cKDTree(out.xyz[vs]).query(np.asarray(Pk, dtype=float).reshape(-1, 3))
+    scale = float(np.ptp(out.xyz[vs], axis=0).max()) or 1.0
+    out._keep = {vs[int(j)] for dd, j in zip(d, i, strict=True) if dd <= 1e-6 * scale}
     return out
 
 
@@ -657,11 +673,15 @@ def _min_jac(P: np.ndarray, n: np.ndarray) -> float:
 
 # ------------------------------------------------------------------------------------------------ tools
 def _remesh_rows(mesh, cad, args) -> ToolResult:
+    cad = _fast(cad)
     reg = _ids(args["region"])
     loops = _region_boundary(mesh, reg)
+    if len(loops) == 2 and _closes_round(mesh, reg, loops):
+        # (a closed strip - a band round a tube or boss, its two loops kept: rows all the way round)
+        return _band_rows(mesh, cad, reg, loops, args.get("n_v"))
     if len(loops) != 1:
         return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; rows need one loop "
-                                            "with four corners (no hole inside)")
+                                            "with four corners (no hole inside), or two loops round a closed band")
     lp = loops[0]
     nodes = lp.nodes
     L = len(nodes)
@@ -672,10 +692,44 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
             return ToolResult(False, mesh, note="the four corners given are not four different nodes on the region's "
                                                 "edge")
         ci = sorted(nodes.index(v) for v in given)
-    elif len(lp.corners) < 4:
-        return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four")
     else:
-        ci = _four_corners(mesh, reg, lp)
+        # (a long thin area - a strip with a notch, a fillet run along a groove - takes its corners at its two far
+        # ends, two each, whatever turns its long sides have; any other area takes the four turns that are sharp and
+        # leave opposite sides of like length. The other way is the fallback when the first will not lay.)
+        asp = _strip_shape(mesh, reg, lp)[0] if L >= 6 else 0.0
+        if asp <= STRIP_ASPECT and len(lp.corners) == 3:
+            ci = sorted(lp.corners)
+            return _rows_tri(mesh, cad, reg, [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 3] - ci[k]) % L + 1)]
+                                              for k in range(3)], set(nodes))
+        ways = []
+        if asp > STRIP_ASPECT:
+            ways.append(("at the strip's two far ends", _strip_corners(mesh, reg, lp)))
+        if len(lp.corners) >= 4:
+            ways.append(("at its sharpest turns", _four_corners(mesh, reg, lp)))
+        if asp <= STRIP_ASPECT and len(lp.corners) >= 4:
+            ways.append(("at the area's two far ends", _strip_corners(mesh, reg, lp)))
+        ways = [(w, sorted(c)) for w, c in ways if len(set(c)) == 4]
+        if not ways:
+            return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners and is no long "
+                                                f"strip (length {asp:.1f} times its width); rows need four corners "
+                                                "(or three: a Y of three blocks)")
+        first = None
+        for k, (why, ci) in enumerate(ways):
+            if any(ci == c for _w, c in ways[:k]):
+                continue
+            res = _rows_at(mesh, cad, reg, lp, ci, args, None)
+            if res.ok:
+                res.note += f" (corners {why}" + (f"; {ways[0][0]}: {first.note[:300]})" if first else ")")
+                return res
+            first = first or res
+        return first
+    return _rows_at(mesh, cad, reg, lp, ci, args, given)
+
+
+def _rows_at(mesh, cad, reg: frozenset[int], lp: Loop, ci: list[int], args: dict, given) -> ToolResult:
+    """remesh_rows with its four corners (positions in lp.nodes, in loop order) chosen."""
+    nodes = lp.nodes
+    L = len(nodes)
     sides = [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 4] - ci[k]) % L + 1)] for k in range(4)]
     m = [len(s) - 1 for s in sides]
     n_u, n_v = args.get("n_u"), args.get("n_v")
@@ -693,7 +747,7 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
                 sides = [s[::-1] for s in sides[::-1]]
                 k1 = [s[0] for s in sides].index(given[0])
                 sides = sides[k1:] + sides[:k1]
-        got = _rows_resplit(mesh, cad, reg, sides, which)
+        got = _rows_resplit(mesh, cad, reg, sides, which, args.get("relay_rows", 1))
         if isinstance(got, ToolResult):
             return got
         pre = f"no side resplit ({got}); "
@@ -759,17 +813,38 @@ def _four_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
     """The loop's four corners for rows: of its sharp turns, the four whose flat-map quadrilateral is largest (a
     staircase edge's inner steps are passed over); positions in lp.nodes, in loop order."""
     import itertools
-    cand = lp.corners[:10]
+    cand = list(lp.corners)
     if len(cand) <= 4:
         return sorted(cand)
     uv, _t = _flatten(mesh, reg)
     U = np.asarray([uv[v] for v in lp.nodes])
+    if len(cand) > CORNER_CANDIDATES:
+        # (the sharpest turns laid flat, wherever they sit round the loop - not the first ones met)
+        n_ = len(U)
 
-    def area(ix):
+        def turn(i):
+            d1, d2 = U[i] - U[(i - 1) % n_], U[(i + 1) % n_] - U[i]
+            c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+            return math.acos(max(-1.0, min(1.0, c)))
+        cand = sorted(cand, key=turn, reverse=True)[:CORNER_CANDIDATES]
+
+    conn = _conn(mesh)
+    t = _turns(mesh, conn, _node_elems(conn), reg, lp.nodes)
+    X = mesh.xyz
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(X[np.roll(lp.nodes, -1)] - X[lp.nodes], axis=1))])
+    per = float(s[-1])
+
+    def score(ix):
+        # (the flat-map quadrilateral's area, times how alike opposite sides are in length and how near a right
+        # angle each corner turns: a staircase's inner steps and four turns bunched at one end both lose)
         P = U[list(ix)]
-        return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        area = abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        ln = [float(s[ix[(k + 1) % 4]] - s[ix[k]]) % per for k in range(4)]
+        bal = (min(ln[0], ln[2]) / max(ln[0], ln[2], 1e-12)) * (min(ln[1], ln[3]) / max(ln[1], ln[3], 1e-12))
+        turn = float(np.mean([0.5 + 0.5 * min(1.0, t[i] / 90.0) for i in ix]))
+        return area * math.sqrt(bal) * turn
 
-    return sorted(max(itertools.combinations(sorted(cand), 4), key=area))
+    return sorted(max(itertools.combinations(sorted(cand), 4), key=score))
 
 
 # ------------------------------------------------------------------------------------------------ four-sided areas
@@ -781,6 +856,8 @@ CORNER_MIN_DEG = 25.0
 FOUR_SIDED_MAX = 3000
 #: four_sided_area: a layer that leaves a side bent may take up to this many more layers to straighten it
 FOUR_SIDED_LOOKAHEAD = 2
+#: rows: the region's four corners are picked from this many of its sharpest turns
+CORNER_CANDIDATES = 12
 #: rows: the longer of two unequal opposite sides has at most this many times the shorter's count per row across
 ROW_RATIO_MAX = 3
 
@@ -1088,6 +1165,291 @@ def _rows_lay_out(mesh: ShellMesh, cad, blk: frozenset[int], cs: list[int]) -> b
         return False
 
 
+# ------------------------------------------------------------------------------------------------ rows laid in space
+#: rows laid in space: passes of smoothing along the surface after the new nodes are put on it (each pass kept only
+#: when it leaves no more folds and no more cells past Nastran's limits)
+SURF_SMOOTH_ROUNDS = 4
+#: rows laid in space: a point goes onto the old elements' surface through the nearest this many of their triangles
+SURF_NEAR_TRIS = 8
+#: where rows are laid, in turn: in space first; on the flat map when that folds
+LAY_MODES = ("3d", "flat")
+#: a rows layout with more than this share of its elements folded is given up without the fold smoothing
+FOLD_GIVE_UP = 0.15
+_LAY_SAY = {"3d": "laid in space", "flat": "laid flat"}
+
+
+def _lay_said(mode: str, whys: list[str]) -> str:
+    """The note's tail on where the rows were laid (and why not the first way)."""
+    if mode == "3d":
+        return " (laid in space on the surface)"
+    return " (laid flat" + (f"; {'; '.join(whys)}" if whys else "") + ")"
+
+
+class _XYZ:
+    """node -> its xyz (the layout coordinates of rows laid in space)."""
+
+    def __init__(self, X: np.ndarray):
+        self.X = X
+
+    def __getitem__(self, v) -> np.ndarray:
+        return self.X[int(v)]
+
+
+def _tri_closest(P: np.ndarray, A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
+    """Each point's closest point on its triangle (row by row: P, A, B, C all (n, 3))."""
+    def seg(a, b):
+        d = b - a
+        t = np.clip(np.einsum("ij,ij->i", P - a, d) / np.maximum(np.einsum("ij,ij->i", d, d), 1e-300), 0.0, 1.0)
+        return a + t[:, None] * d
+    E = [seg(A, B), seg(B, C), seg(C, A)]
+    D = np.stack([np.linalg.norm(e - P, axis=1) for e in E], axis=1)
+    k = np.argmin(D, axis=1)
+    edge = np.choose(k[:, None], E)
+    n = np.cross(B - A, C - A)
+    nn = np.einsum("ij,ij->i", n, n)
+    ok = nn > 1e-300
+    t = np.where(ok, np.einsum("ij,ij->i", P - A, n) / np.where(ok, nn, 1.0), 0.0)
+    Q = P - t[:, None] * n
+    # (inside the triangle: every edge sees Q on its inner side)
+    inside = ok.copy()
+    for a, b in ((A, B), (B, C), (C, A)):
+        inside &= np.einsum("ij,ij->i", np.cross(b - a, Q - a), n) >= 0
+    return np.where(inside[:, None], Q, edge)
+
+
+def _onto_tris(X: np.ndarray, T: np.ndarray, P: np.ndarray) -> np.ndarray:
+    """Points put on a triangle surface (X nodes, T triangles): each to its closest point on the nearest triangles."""
+    from scipy.spatial import cKDTree
+    P = np.asarray(P, dtype=float).reshape(-1, 3)
+    if not len(P) or not len(T):
+        return P.copy()
+    _d, idx = cKDTree(X[T].mean(axis=1)).query(P, k=min(SURF_NEAR_TRIS, len(T)))
+    idx = np.asarray(idx).reshape(len(P), -1)
+    out, best = P.copy(), np.full(len(P), math.inf)
+    for j in range(idx.shape[1]):
+        tri = T[idx[:, j]]
+        Q = _tri_closest(P, X[tri[:, 0]], X[tri[:, 1]], X[tri[:, 2]])
+        d = np.linalg.norm(Q - P, axis=1)
+        w = d < best
+        out[w], best[w] = Q[w], d[w]
+    return out
+
+
+def _proj(cad, P: np.ndarray, faces=None) -> np.ndarray:
+    """cad.project, for the mid-surface one gmsh call per face for all the points (not one per point), and only onto
+    `faces` when given (the faces the region lies on: a point inside a narrow groove never lands on the far wall)."""
+    P = np.asarray(P, dtype=float).reshape(-1, 3)
+    if cad is None or not len(P):
+        return P.copy()
+    if not isinstance(cad, MidSurface):
+        return np.asarray(cad.project(P), dtype=float).reshape(-1, 3)
+    return _mid_nearest(cad, P, faces)[0]
+
+
+def _proj_faces(cad, P: np.ndarray) -> np.ndarray:
+    """cad.faces_at, batched as _proj for the mid-surface."""
+    P = np.asarray(P, dtype=float).reshape(-1, 3)
+    if not isinstance(cad, MidSurface):
+        return np.asarray(cad.faces_at(P))
+    return _mid_nearest(cad, P, None)[1]
+
+
+def _mid_nearest(cad, P: np.ndarray, faces=None) -> tuple[np.ndarray, np.ndarray]:
+    """MidSurface.nearest with one gmsh call per face for all the points it may be nearest to (same answer)."""
+    g = cad._gmsh
+    prev = g.model.getCurrent() if g.model.list() else None
+    g.model.setCurrent(cad.model)
+    try:
+        tags = [t for t in cad.faces if faces is None or t in faces] or list(cad.faces)
+        Bx = np.asarray([cad.box[t] for t in tags])
+        D = np.linalg.norm(np.maximum(0, np.maximum(Bx[None, :, :3] - P[:, None, :], P[:, None, :] - Bx[None, :, 3:])),
+                           axis=2)
+        order = np.argsort(D, axis=1)
+        out, best = P.copy(), np.full(len(P), math.inf)
+        face = np.zeros(len(P), dtype=np.int64)
+        rows = np.arange(len(P))
+        for r in range(len(tags)):
+            col = order[:, r]
+            live = D[rows, col] < best
+            if not live.any():
+                break
+            for j in np.unique(col[live]).tolist():
+                sel = np.flatnonzero(live & (col == j))
+                q = np.asarray(g.model.getClosestPoint(2, tags[j], P[sel].ravel().tolist())[0], dtype=float)
+                q = q.reshape(-1, 3)
+                d = np.linalg.norm(q - P[sel], axis=1)
+                w = d < best[sel]
+                out[sel[w]], best[sel[w]], face[sel[w]] = q[w], d[w], tags[j]
+        return out, face
+    finally:
+        if prev:
+            g.model.setCurrent(prev)
+
+
+class _FastCad(MidSurface):
+    """The same mid-surface (its gmsh model shared), its nearest points found with one gmsh call per face for all the
+    points (_mid_nearest) instead of one call per point: what every project / faces_at of the rows tools runs on."""
+
+    def __init__(self, cad: MidSurface):  # noqa: D107 - (no new model: the old one's fields)
+        self.__dict__.update(cad.__dict__)
+
+    def nearest(self, P: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return _mid_nearest(self, np.atleast_2d(np.asarray(P, dtype=float)).reshape(-1, 3), None)
+
+
+def _fast(cad):
+    """cad as a _FastCad when it is the mid-surface (else as it is)."""
+    return _FastCad(cad) if type(cad) is MidSurface else cad
+
+
+class _Lay:
+    """Where a rows layout is drawn. mode "3d": in space on the nodes' own xyz (a Coons patch from the four sides in
+    3D); its new points go onto the old elements' surface, then onto the mid-surface faces the region lies on, then
+    a few passes of smoothing along the surface - no flat map, so a strongly curved area cannot fold from being laid
+    flat. mode "flat": on the region's flat map (_flatten), lifted back through it."""
+
+    def __init__(self, mesh: ShellMesh, cad, reg: frozenset[int], mode: str = "3d"):
+        self.mesh, self.cad, self.reg, self.mode = mesh, cad, frozenset(reg), mode
+        self._faces = None
+        if mode == "flat":
+            self.uv, self.tris = _flatten(mesh, self.reg)
+        else:
+            self.uv, self.tris = _XYZ(mesh.xyz), None
+            conn = _conn(mesh)
+            T = []
+            for e in sorted(self.reg):
+                c = conn[e]
+                T += [[c[0], c[1], c[2]], [c[0], c[2], c[3]]] if len(c) == 4 else [list(c)]
+            self.T = np.asarray(T, dtype=np.int64).reshape(-1, 3)
+
+    def faces(self):
+        if self._faces is None and isinstance(self.cad, MidSurface):
+            conn = _conn(self.mesh)
+            C = np.asarray([self.mesh.xyz[conn[e]].mean(axis=0) for e in sorted(self.reg)])
+            self._faces = {int(f) for f in np.asarray(_proj_faces(self.cad, C)).ravel()}
+        return self._faces
+
+    def onto(self, P: np.ndarray, cad: bool = True) -> np.ndarray:
+        """Points near the region put on the surface (3d mode): on the old elements, then (cad) on the mid-surface."""
+        P = _onto_tris(self.mesh.xyz, self.T, P)
+        return _proj(self.cad, P, self.faces()) if cad and self.cad is not None else P
+
+    def lift(self, pts) -> np.ndarray:
+        """Layout points -> 3D points on the surface."""
+        if not len(pts):
+            return np.zeros((0, 3))
+        if self.mode == "flat":
+            P = _lift(self.mesh, self.uv, self.tris, np.asarray(pts, dtype=float).reshape(-1, 2))
+            return _proj(self.cad, P) if self.cad is not None else P
+        return self.onto(np.asarray(pts, dtype=float).reshape(-1, 3))
+
+    def unlift(self, P: np.ndarray) -> np.ndarray:
+        """3D points on the surface -> layout points."""
+        P = np.asarray(P, dtype=float)
+        if self.mode == "flat":
+            return _unlift(self.mesh, self.uv, self.tris, P) if len(P) else np.zeros((0, 2))
+        return P.reshape(-1, 3).copy()
+
+
+class _FlatLay(_Lay):
+    """A flat _Lay on a flat map already made."""
+
+    def __init__(self, mesh: ShellMesh, cad, reg: frozenset[int], uv, tris):
+        self.mesh, self.cad, self.reg, self.mode = mesh, cad, frozenset(reg), "flat"
+        self._faces = None
+        self.uv, self.tris = uv, tris
+
+
+def _relax_on_surface(lay: _Lay, reg: frozenset[int], P: np.ndarray, quads: list, trias: list, n_fixed: int = 0
+                      ) -> np.ndarray:
+    """New points of a layout laid in space (P, already on the surface; mesh index len(xyz) + i; the first n_fixed
+    stay) smoothed along the surface: each pass moves them to their edge neighbours' middle and back onto the surface;
+    a pass is kept only when it leaves no more folds, no more cells past Nastran's limits and no smaller corner."""
+    from meshpipeline.engines import shell_quality as SQ
+    mesh = lay.mesh
+    n0 = len(mesh.xyz)
+    mv = list(range(n0 + n_fixed, n0 + len(P)))
+    if not mv or not SURF_SMOOTH_ROUNDS:
+        return P
+    allX = np.vstack([mesh.xyz, P])
+    conn = _conn(mesh)
+    C = np.asarray([mesh.xyz[conn[e]].mean(axis=0) for e in reg])
+    N = np.asarray([_normal(mesh.xyz[conn[e]]) for e in reg])
+    elems = [list(c) for c in quads + trias]
+    ref = []
+    for c in elems:
+        n_ = N[int(np.argmin(np.linalg.norm(C - allX[c].mean(axis=0), axis=1)))]
+        ref.append(n_ if float(_normal(allX[c]) @ n_) >= 0 else -n_)
+    nb: dict[int, set[int]] = {v: set() for v in mv}
+    for c in elems:
+        for k, v in enumerate(c):
+            if v in nb:
+                nb[v] |= {c[k - 1], c[(k + 1) % len(c)]}
+    NB = [sorted(nb[v]) for v in mv]
+    Q = np.asarray([c for c in elems if len(c) == 4], dtype=np.int64).reshape(-1, 4)
+    T = np.asarray([c for c in elems if len(c) == 3], dtype=np.int64).reshape(-1, 3)
+
+    def score(Y):
+        jac = [_min_jac(Y[c], ref[i]) for i, c in enumerate(elems)]
+        past = 0
+        if len(Q):
+            past += int(SQ._quad_past(SQ.quad_measures(Y, Q)).sum())
+        if len(T):
+            past += int(SQ._tria_past(SQ.tria_measures(Y, T)).sum())
+        return (sum(1 for j in jac if j <= 0.05), past, -round(min(jac), 3))
+
+    s0 = score(allX)
+    moved = False
+    for _ in range(SURF_SMOOTH_ROUNDS):
+        # (between passes the nodes go onto the old elements only - cheap; onto the mid-surface once at the end)
+        Y = allX.copy()
+        Y[mv] = np.asarray([allX[w].mean(axis=0) for w in NB])
+        Y[mv] = lay.onto(Y[mv], cad=False)
+        s = score(Y)
+        if s > s0:
+            break
+        allX, s0, moved = Y, s, True
+    if moved and lay.cad is not None:
+        Y = allX.copy()
+        Y[mv] = lay.onto(allX[mv])
+        if score(Y) <= score(np.vstack([mesh.xyz, P])):
+            return Y[n0:]
+        return P
+    return allX[n0:]
+
+
+def _finish_rows(lay: _Lay, reg: frozenset[int], P: np.ndarray, quads: list, trias: list, n_fixed: int = 0):
+    """_finish for a rows layout: laid in space, its new points are first smoothed along the surface. A layout with
+    more than FOLD_GIVE_UP of its elements folded is given up at once (smoothing mends a few folds, not a layout
+    whose corners are wrong - and each round costs a closest-point call per node)."""
+    if lay.mode != "flat":
+        P = _relax_on_surface(lay, reg, P, quads, trias, n_fixed)
+    mesh = lay.mesh
+    allX = np.vstack([mesh.xyz, P])
+    conn = _conn(mesh)
+    C = np.asarray([mesh.xyz[conn[e]].mean(axis=0) for e in reg])
+    N = np.asarray([_normal(mesh.xyz[conn[e]]) for e in reg])
+    elems = _orient(mesh, reg, [list(c) for c in quads + trias], allX)
+    bad = sum(1 for c in elems if _min_jac(allX[c], N[int(np.argmin(np.linalg.norm(C - allX[c].mean(axis=0), axis=1)))])
+              <= 0.05)
+    if elems and bad > FOLD_GIVE_UP * len(elems):
+        return None, (f"{bad} of {len(elems)} element(s) would fold on the surface (the layout does not suit the "
+                      "area: its corners or counts)")
+    cad = _OnFaces(lay.cad, lay.faces()) if isinstance(lay.cad, MidSurface) else lay.cad
+    return _finish(mesh, cad, reg, P, quads, trias, n_fixed=n_fixed)
+
+
+class _OnFaces:
+    """The mid-surface's project kept to the faces the region lies on (the fold smoothing's projections: a point
+    near the region never needs the whole part searched, and a point in a narrow groove never lands on its far wall)."""
+
+    def __init__(self, cad, faces):
+        self.cad, self.on = cad, faces
+
+    def project(self, P: np.ndarray) -> np.ndarray:
+        return _proj(self.cad, P, self.on)
+
+
 # ------------------------------------------------------------------------------------------------ rows with transitions
 def _arc(P: np.ndarray) -> np.ndarray:
     d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
@@ -1095,7 +1457,16 @@ def _arc(P: np.ndarray) -> np.ndarray:
 
 
 def _along(P: np.ndarray, sP: np.ndarray, s: float) -> np.ndarray:
-    return np.asarray([np.interp(s, sP, P[:, j]) for j in range(P.shape[1])])
+    """The point a share s of the way along polyline P (sP: its nodes' shares, rising), clamped to its ends."""
+    n = len(sP)
+    if s <= sP[0]:
+        return P[0].astype(float)
+    if s >= sP[-1]:
+        return P[n - 1].astype(float)
+    i = min(int(np.searchsorted(sP, s, side="right")), n - 1)
+    d = sP[i] - sP[i - 1]
+    w = (s - sP[i - 1]) / d if d > 0 else 0.0
+    return (1.0 - w) * P[i - 1] + w * P[i]
 
 
 def _row_ok(f: int, g: int, limit: int) -> bool:
@@ -1291,13 +1662,15 @@ ROW_LAYOUTS = tuple((t, lim, mid, sp) for t, lim in ((1, 3), (1, 2), (2, 3), (2,
 
 
 def _flat_past(pts_of, quads, trias) -> int:
-    """How many of the flat cells (keys -> (u, v) by pts_of) are past Nastran's limits (or turned over)."""
+    """How many of the layout's cells (keys -> (u, v) flat, or xyz laid in space, by pts_of) are past Nastran's
+    limits (or turned over)."""
     from meshpipeline.engines import shell_quality as SQ
     keys = sorted({k for c in quads + trias for k in c}, key=repr)
     ix = {k: i for i, k in enumerate(keys)}
     X = np.zeros((len(keys), 3))
     for k, i in ix.items():
-        X[i, :2] = pts_of(k)
+        p = np.asarray(pts_of(k), dtype=float).ravel()
+        X[i, :len(p)] = p
     n = 0
     if quads:
         Q = np.asarray([[ix[k] for k in c] for c in quads], dtype=np.int64)
@@ -1308,17 +1681,27 @@ def _flat_past(pts_of, quads, trias) -> int:
     return n
 
 
-def _lay_best(sides, at, pts: list, split: bool = True) -> tuple | str:
+def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1, quick: bool = False, flat=None
+              ) -> tuple | str:
     """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
     else the one with the fewest past them. Its new points are appended to pts; returns its result or why none.
-    When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split)."""
+    When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split). t_first: layouts that
+    spread the change over at least this many rows are tried first (a count change spread over 2-3 rows)."""
+    if flat is not None and split:
+        # (a strip whose long sides step in at notches: cut across at the steps into blocks, rows on through them)
+        got = _lay_strip(sides, at, flat, pts)
+        if not isinstance(got, str):
+            return got
     m = [len(x) - 1 for x in sides]
     if split and m[0] != m[2] and m[1] != m[3]:
         return _lay_split(sides, at, pts)
     n0 = len(pts)
     best = None
     why = ""
-    for t_min, lim, mid, sp in ROW_LAYOUTS:
+    order = sorted(ROW_LAYOUTS, key=lambda L: L[0] < t_first) if t_first > 1 else ROW_LAYOUTS
+    if quick:
+        order = order[::QUICK_STEP]          # (a cut-across block: every few layouts only - the cut is tried many ways)
+    for t_min, lim, mid, sp in order:
         del pts[n0:]
         got = _lay_rows(sides, at, pts, t_min, lim, mid, sp)
         if isinstance(got, str):
@@ -1338,11 +1721,17 @@ def _lay_best(sides, at, pts: list, split: bool = True) -> tuple | str:
     return best[2]
 
 
+#: rows cut across: the cut places tried each way round (nearest the middle first)
+SPLIT_CUTS = 4
+#: rows cut across: each block tries every QUICK_STEP-th of the ROW_LAYOUTS
+QUICK_STEP = 3
+
+
 def _lay_split(sides, at, pts: list) -> tuple | str:
     """Both pairs of opposite sides differ (say 48 / 4 and 18 / 92): a straight cut across from one side of a pair to
     the other, k elements in from a side of the other pair, splits the area into two blocks that each differ in one
     pair only - block A takes the change between that pair (the cut gets the far side's count), block B takes the
-    rest. Both ways round and every k tried; the one with fewest cells past Nastran's limits, then fewest
+    rest. Both ways round and the SPLIT_CUTS cuts nearest the middle tried; the one with fewest cells past Nastran's limits, then fewest
     triangles, kept. The cut's nodes are new (appended to pts)."""
     n0 = len(pts)
     best = None
@@ -1351,7 +1740,7 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
         S = sides[r:] + sides[:r]
         m = [len(x) - 1 for x in S]
         lo = min(m[1], m[3])
-        for k in sorted(range(1, lo), key=lambda k: abs(k - lo / 2)):
+        for k in sorted(range(1, lo), key=lambda k: abs(k - lo / 2))[:SPLIT_CUTS]:
             del pts[n0:]
             P, Q = S[1][k], S[3][m[3] - k]
             pu, qu = np.asarray(at(P), dtype=float), np.asarray(at(Q), dtype=float)
@@ -1360,11 +1749,11 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
             cut = [P] + [("ring", base + i) for i in range(m[2] - 1)] + [Q]
             A = [S[0], S[1][:k + 1], cut, S[3][m[3] - k:]]
             B = [S[1][k:], S[2], S[3][:m[3] - k + 1], cut[::-1]]
-            ga = _lay_best(A, at, pts, split=False)
+            ga = _lay_best(A, at, pts, split=False, quick=True)
             if isinstance(ga, str):
                 why = "the cut's first block: " + ga
                 continue
-            gb = _lay_best(B, at, pts, split=False)
+            gb = _lay_best(B, at, pts, split=False, quick=True)
             if isinstance(gb, str):
                 why = "the cut's second block: " + gb
                 continue
@@ -1377,6 +1766,10 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
                         "ratio": max(ga[2]["ratio"], gb[2]["ratio"]),
                         "split": (_rows_note(ga[2]), _rows_note(gb[2]), m)}
                 best = (score, list(pts[n0:]), (quads, trias, info))
+            if best[0][:2] == (0, 0):
+                break
+        if best is not None and best[0][:2] == (0, 0):
+            break
     del pts[n0:]
     if best is None:
         return why
@@ -1384,7 +1777,212 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
     return best[2]
 
 
+#: rows in a strip: an inward step of a long side (a notch) turning at least this much is cut across from there
+STRIP_STEP_DEG = 40.0
+
+
+def _pick4(F: np.ndarray, must: list[int], min_turn: float = 25.0) -> list[int] | None:
+    """Four corner positions of a closed loop laid flat (F: its points in order): of its sharpest turns and the
+    positions in must, the four whose quadrilateral is largest times how alike opposite sides are times how near a
+    right angle they turn."""
+    import itertools
+    n = len(F)
+    if n < 4:
+        return None
+    d1 = F - np.roll(F, 1, axis=0)
+    d2 = np.roll(F, -1, axis=0) - F
+    c = np.sum(d1 * d2, axis=1) / np.maximum(np.linalg.norm(d1, axis=1) * np.linalg.norm(d2, axis=1), 1e-300)
+    t = np.degrees(np.arccos(np.clip(c, -1.0, 1.0)))
+    cand = sorted(set(must) | {int(k) for k in np.argsort(-t)[:CORNER_CANDIDATES - len(set(must))] if t[k] >= min_turn})
+    if len(cand) < 4:
+        cand = sorted(set(cand) | {int(k) for k in np.argsort(-t)[:4]})
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(np.vstack([F, F[:1]]), axis=0), axis=1))])
+    per = float(s[-1])
+
+    def score(ix):
+        P = F[list(ix)]
+        area = abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        ln = [float(s[ix[(k + 1) % 4]] - s[ix[k]]) % per for k in range(4)]
+        bal = (min(ln[0], ln[2]) / max(ln[0], ln[2], 1e-12)) * (min(ln[1], ln[3]) / max(ln[1], ln[3], 1e-12))
+        return area * math.sqrt(bal) * float(np.mean([0.5 + 0.5 * min(1.0, t[i] / 90.0) for i in ix]))
+
+    return sorted(max(itertools.combinations(cand, 4), key=score))
+
+
+def _lay_strip(sides, at, flat: dict, pts: list) -> tuple | str:
+    """A strip whose long sides step inward at notches: cut straight across from each inward step to the other long
+    side, so the strip becomes a row of four-sided blocks, each laid by _lay_best (rows along, a count change by
+    template rows, a block whose both pairs differ cut again). The cuts are shared, so the rows run on through them and
+    each notch is a step in the row count between two blocks, never a corner of the whole. flat: mesh node -> (u, v)
+    on the region's flat map (where the steps are). sides: four chains in loop order. Returns (quads, trias, info),
+    or why not (no step, or a block that will not lay)."""
+    ln = [sum(float(np.linalg.norm(np.asarray(at(b), dtype=float) - np.asarray(at(a), dtype=float)))
+              for a, b in zip(s[:-1], s[1:], strict=True)) for s in sides]
+    if max(ln[0] + ln[2], ln[1] + ln[3]) <= STRIP_ASPECT * min(ln[0] + ln[2], ln[1] + ln[3]):
+        return "no inward step: the area is no long strip"
+    if ln[1] + ln[3] > ln[0] + ln[2]:
+        sides = sides[1:] + sides[:1]
+    A, E1, B, E0 = sides
+    loop = A + E1[1:] + B[1:] + E0[1:-1]
+    F = np.asarray([flat[k] for k in loop], dtype=float)
+    sgn = 1.0 if float(np.sum(F[:, 0] * np.roll(F[:, 1], -1) - np.roll(F[:, 0], -1) * F[:, 1])) > 0 else -1.0
+
+    def inward(ch, i):
+        p0, p1, p2 = (np.asarray(flat[ch[i + d]], dtype=float) for d in (-1, 0, 1))
+        d1, d2 = p1 - p0, p2 - p1
+        cr = float(d1[0] * d2[1] - d1[1] * d2[0])
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        return cr * sgn < 0 and math.degrees(math.acos(max(-1.0, min(1.0, c)))) >= STRIP_STEP_DEG
+
+    FA = np.asarray([flat[k] for k in A], dtype=float)
+    FB = np.asarray([flat[k] for k in B], dtype=float)
+    cuts = set()
+    for i in range(1, len(A) - 1):
+        if inward(A, i):
+            j = 1 + int(np.argmin(np.linalg.norm(FB[1:-1] - FA[i], axis=1)))
+            cuts.add((i, j))
+    for j in range(1, len(B) - 1):
+        if inward(B, j):
+            i = 1 + int(np.argmin(np.linalg.norm(FA[1:-1] - FB[j], axis=1)))
+            cuts.add((i, j))
+    # (in order along the strip: A runs one way, B the other; a cut that would cross or touch the last one is dropped)
+    keep: list[tuple[int, int]] = []
+    for i, j in sorted(cuts):
+        if not keep or (i > keep[-1][0] and j < keep[-1][1]):
+            keep.append((i, j))
+    if not keep:
+        return "no inward step on the strip's long sides"
+    if len(keep) > STRIP_BLOCKS_MAX - 1:
+        return f"{len(keep) + 1} blocks; the strip's sides step too often to cut it across at each step"
+    n0 = len(pts)
+    ring_flat: dict = {}
+
+    def h_at(ch, i):
+        P = [np.asarray(at(ch[k]), dtype=float) for k in (max(0, i - 1), i, min(len(ch) - 1, i + 1))]
+        return 0.5 * (float(np.linalg.norm(P[1] - P[0])) + float(np.linalg.norm(P[2] - P[1])))
+
+    # (each cut's count: its length over the spacing there, nudged by one so the block before it has an even edge
+    # count - all quads - where that is the nearer way)
+    cut_keys = []
+    prev = (0, len(B) - 1)                 # (the strip's first end: A[0] and B[-1] meet E0)
+    first_edge = len(E0) - 1
+    for i, j in keep:
+        pa, pb = np.asarray(at(A[i]), dtype=float), np.asarray(at(B[j]), dtype=float)
+        L = float(np.linalg.norm(pb - pa))
+        x = L / max(0.5 * (h_at(A, i) + h_at(B, j)), 1e-9)
+        tot = (i - prev[0]) + (prev[1] - j) + first_edge
+        n = max(1, int(round(x)))
+        if (tot + n) % 2:
+            n = min((m for m in (n - 1, n + 1) if m >= 1), key=lambda m: abs(m - x))
+        fa, fb = np.asarray(flat[A[i]], dtype=float), np.asarray(flat[B[j]], dtype=float)
+        keys = [A[i]]
+        for k in range(1, n):
+            pts.append(pa + (pb - pa) * k / n)
+            keys.append(("ring", len(pts) - 1))
+            ring_flat[len(pts) - 1] = fa + (fb - fa) * k / n
+        keys.append(B[j])
+        cut_keys.append(keys)
+        prev, first_edge = (i, j), n
+
+    def fl(k):
+        return ring_flat[k[1]] if isinstance(k, tuple) and k[0] == "ring" and k[1] in ring_flat else flat[k]
+
+    blocks = []
+    bounds = [(0, len(B) - 1, None)] + [(i, j, c) for (i, j), c in zip(keep, cut_keys, strict=True)] + \
+        [(len(A) - 1, 0, None)]
+    for b in range(len(bounds) - 1):
+        (i0, j0, c0), (i1, j1, c1) = bounds[b], bounds[b + 1]
+        chains = [A[i0:i1 + 1], E1 if c1 is None else c1, B[j1:j0 + 1], E0 if c0 is None else c0[::-1]]
+        lk = chains[0] + chains[1][1:] + chains[2][1:] + chains[3][1:-1]
+        joints = [0, len(chains[0]) - 1, len(chains[0]) + len(chains[1]) - 2,
+                  len(chains[0]) + len(chains[1]) + len(chains[2]) - 3]
+        ci = _pick4(np.asarray([fl(k) for k in lk], dtype=float), joints, STRIP_STEP_DEG)
+        if ci is None:
+            del pts[n0:]
+            return f"block {b + 1} of the cut strip has too few edges"
+        Lk = len(lk)
+        bs = [[lk[(ci[k] + q) % Lk] for q in range((ci[(k + 1) % 4] - ci[k]) % Lk + 1)] for k in range(4)]
+        got = _lay_best(bs, at, pts, quick=True)
+        if isinstance(got, str):
+            del pts[n0:]
+            return f"block {b + 1} of {len(bounds) - 1} of the cut strip: {got}"
+        blocks.append(got)
+    quads = [q for g in blocks for q in g[0]]
+    trias = [t for g in blocks for t in g[1]]
+    cells = {c: sum(g[2]["cells"].get(c, 0) for g in blocks) for c in ("11", "42", "31", "21")}
+    info = {"along": len(A) - 1, "across": max(len(E0), len(E1)) - 1, "fine": 0,
+            "transition_rows": sum(g[2]["transition_rows"] for g in blocks), "cells": cells,
+            "ratio": max(g[2]["ratio"] for g in blocks), "strip": (len(blocks), len(quads), len(trias))}
+    return quads, trias, info
+
+
+#: rows in a strip cut at its steps: at most this many blocks
+STRIP_BLOCKS_MAX = 12
+
+
+def _lay_tri(sides, at, pts: list) -> tuple | str:
+    """A three-sided area as three four-sided blocks meeting at a middle point (the Y layout of an all-quad
+    triangle). Side k (corner k -> k+1, n_k elements) is cut c_k elements from its start; the block at corner k+1
+    has side k's tail, side k+1's head and the two legs from the middle, so plain rows need c_k + c_(k+2) = n_k: with
+    S = (n_0 + n_1 + n_2) / 2, c = (S - n_2, S - n_0, S - n_1), and leg k (middle -> cut k) carries c_(k+1). An odd
+    total leaves one block a count apart (its one forced triangle). sides: three chains in loop order. Returns
+    (quads, trias, info) or why not."""
+    n = [len(x) - 1 for x in sides]
+    best = None
+    bumps = ((0, 0, 0),) if sum(n) % 2 == 0 else ((1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0), (0, 0, -1))
+    for bump in bumps:
+        m = [n[k] + bump[k] for k in range(3)]
+        S = sum(m) // 2
+        cut = [S - m[2], S - m[0], S - m[1]]
+        if any(not 0 < cut[k] < n[k] for k in range(3)):
+            continue
+        n0 = len(pts)
+        Q = [np.asarray(at(sides[k][cut[k]]), dtype=float) for k in range(3)]
+        C = np.mean(Q, axis=0)
+        mid = ("ring", len(pts))
+        pts.append(C)
+        legs = []
+        for k in range(3):
+            c_ = cut[(k + 1) % 3]
+            base = len(pts)
+            pts.extend(C + (Q[k] - C) * i / c_ for i in range(1, c_))
+            legs.append([mid] + [("ring", base + i) for i in range(c_ - 1)] + [sides[k][cut[k]]])
+        quads, trias, ok = [], [], True
+        for k in range(3):
+            k1 = (k + 1) % 3
+            got = _lay_best([sides[k][cut[k]:], sides[k1][:cut[k1] + 1], legs[k1][::-1], legs[k]], at, pts,
+                            split=False)
+            if isinstance(got, str):
+                ok = False
+                break
+            quads += got[0]
+            trias += got[1]
+        if ok:
+            score = (_flat_past(at, quads, trias), len(trias))
+            if best is None or score < best[0]:
+                best = (score, list(pts[n0:]), (quads, trias, {
+                    "along": n[0], "across": 0, "fine": 0, "transition_rows": 0, "ratio": 1, "tri": n,
+                    "cells": {"11": 0, "42": 0, "31": 0, "21": len(trias)}}))
+        del pts[n0:]
+        if best is not None and best[0] == (0, 0):
+            break
+    if best is None:
+        return f"no Y layout fits a three-sided area with {n[0]}/{n[1]}/{n[2]} elements on its sides"
+    pts.extend(best[1])
+    return best[2]
+
+
 def _rows_note(info: dict) -> str:
+    if info.get("tri"):
+        n = info["tri"]
+        return (f"a three-sided area ({n[0]}/{n[1]}/{n[2]} elements) laid as three blocks of rows meeting at a middle "
+                f"point" + (f" with {info['cells']['21']} forced triangle(s)" if info["cells"]["21"] else ", all quads"))
+    if info.get("strip"):
+        nb, nq, nt = info["strip"]
+        return (f"a strip cut across at its {nb - 1} notch step(s) into {nb} blocks of rows ({nq} quads"
+                + (f", {nt} triangle(s))" if nt else ")")
+                + (f", {info['transition_rows']} template row(s) take the count changes" if info["transition_rows"]
+                   else ""))
     if info.get("split"):
         a, b, m = info["split"]
         return (f"both pairs of sides differed ({m[0]}/{m[2]}, {m[1]}/{m[3]}): cut across into two blocks - {a}; "
@@ -1402,31 +2000,70 @@ def _rows_note(info: dict) -> str:
 def _rows_transition(mesh, cad, reg: frozenset[int], sides: list[list[int]], frozen: set[int]) -> ToolResult:
     """Rows when one pair of opposite sides differ (or the plain rows fold in space): laid out on the flattened area,
     all-quad 2:1 / 3:1 template rows next to the finer side; gmsh's fill of the transition rows when no template
-    row fits."""
-    uv, tris = _flatten(mesh, reg)
-    pts: list = []
-    got = _lay_best(sides, lambda k: pts[k[1]] if isinstance(k, tuple) else uv[k], pts)
-    if isinstance(got, str):
-        res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
-        res.note += f" (no template rows: {got})"
-        return res
-    quads, trias, info = got
-    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
-    if cad is not None and len(P):
-        P = cad.project(P)
+    row fits. Laid in space first (_Lay "3d"), on the flat map only if that folds."""
     n0 = len(mesh.xyz)
 
     def idx(key):
         return n0 + key[1] if isinstance(key, tuple) else int(key)
 
-    fin, why = _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in quads], [[idx(k) for k in t] for t in trias])
-    if fin is None:
-        res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
-        res.note += f" (template rows: {why})"
-        return res
-    out, new_ids, remap, P = fin
-    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
-                      on_cad_gap_mm=_gap(cad, P), note=f"{len(reg)} elements replaced by {_rows_note(info)}")
+    whys = []
+    # (a strip whose long sides step in at notches: cut across at the steps into blocks, rows on through them)
+    X = mesh.xyz
+    ln = [float(np.sum(np.linalg.norm(np.diff(X[s], axis=0), axis=1))) for s in sides]
+    strip_flat = None
+    if max(ln[0] + ln[2], ln[1] + ln[3]) > STRIP_ASPECT * min(ln[0] + ln[2], ln[1] + ln[3]):
+        strip_flat = _flatten(mesh, reg)[0]
+    for mode in LAY_MODES:
+        lay = _Lay(mesh, cad, reg, mode)
+        pts: list = []
+
+        def at(k, lay=lay, pts=pts):
+            return pts[k[1]] if isinstance(k, tuple) else lay.uv[k]
+        got = _lay_best(sides, at, pts, flat=strip_flat)
+        if isinstance(got, str):
+            res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
+            res.note += f" (no template rows: {got})"
+            return res
+        quads, trias, info = got
+        fin, why = _finish_rows(lay, reg, lay.lift(pts), [[idx(k) for k in q] for q in quads],
+                                [[idx(k) for k in t] for t in trias])
+        if fin is None:
+            whys.append(f"{_LAY_SAY[mode]}: {why}")
+            continue
+        out, new_ids, remap, P = fin
+        return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                          on_cad_gap_mm=_gap(cad, P),
+                          note=f"{len(reg)} elements replaced by {_rows_note(info)}" + _lay_said(mode, whys))
+    res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
+    res.note += f" (template rows: {'; '.join(whys)})"
+    return res
+
+
+def _rows_tri(mesh, cad, reg: frozenset[int], sides: list[list[int]], frozen: set[int]) -> ToolResult:
+    """Rows in a three-sided area: the Y layout (_lay_tri), laid in space first (flat if that folds), its edge kept."""
+    n0 = len(mesh.xyz)
+
+    def idx(key):
+        return n0 + key[1] if isinstance(key, tuple) else int(key)
+
+    whys = []
+    for mode in LAY_MODES:
+        lay = _Lay(mesh, cad, reg, mode)
+        pts: list = []
+        got = _lay_tri(sides, lambda k, lay=lay, pts=pts: pts[k[1]] if isinstance(k, tuple) else lay.uv[k], pts)
+        if isinstance(got, str):
+            return ToolResult(False, mesh, note=got + "; nothing changed")
+        quads, trias, info = got
+        fin, why = _finish_rows(lay, reg, lay.lift(pts), [[idx(k) for k in q] for q in quads],
+                                [[idx(k) for k in t] for t in trias])
+        if fin is None:
+            whys.append(f"{_LAY_SAY[mode]}: {why}")
+            continue
+        out, new_ids, remap, P = fin
+        return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                          on_cad_gap_mm=_gap(cad, P),
+                          note=f"{len(reg)} elements replaced by {_rows_note(info)}" + _lay_said(mode, whys))
+    return ToolResult(False, mesh, note=f"three-sided rows: {'; '.join(whys)}; nothing changed")
 
 
 def _row_cost(m: list[int]) -> float:
@@ -1470,14 +2107,68 @@ def _beyond(conn, ee, ne, reg: frozenset[int], side: list[int]):
     return None
 
 
-def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which) -> ToolResult | str:
-    """may_resplit_side: one side's node count changed so the rows come out plain (or one triangle fewer); the single
-    element row beyond that side is laid again as one template row so the mesh stays conforming. Returns the result,
-    or why no side was resplit."""
+#: may_resplit_side: the most element rows beyond the resplit side that may be relaid (relay_rows)
+RELAY_ROWS_MAX = 3
+#: may_resplit_side: a side whose longest edge is more than this many times its shortest may be spaced again evenly
+SIDE_UNEVEN = 2.5
+#: may_resplit_side: side changes built and judged (after the mend) before the best is taken
+RESPLIT_TRIES = 4
+
+
+def _spacing_ratio(P: np.ndarray) -> float:
+    """A chain's longest edge over its shortest (1 for even spacing)."""
+    d = np.linalg.norm(np.diff(np.asarray(P, dtype=float), axis=0), axis=1)
+    return float(d.max() / max(float(d.min()), 1e-12)) if len(d) else 1.0
+
+
+def _beyond_rows(conn, ee, ne, reg: frozenset[int], side: list[int], rows: int):
+    """_beyond taken `rows` rows deep (fewer where the mesh edge or an unclean row comes first): (elements, its four
+    sides [near = side, end, far, end] in loop order, rows taken); ([], None, 0) at the mesh's free edge; None when
+    not even one clean row lies there."""
+    nb = _beyond(conn, ee, ne, reg, side)
+    if nb is None or not nb[0]:
+        return None if nb is None else ([], None, 0)
+    lay, nsides = nb
+    got = set(lay)
+    far = nsides[2]
+    taken = 1
+    for _ in range(1, max(1, int(rows))):
+        nx = _beyond(conn, ee, ne, frozenset(reg | got), far)
+        if nx is None or not nx[0]:
+            break
+        blk = got | set(nx[0])
+        lp = _cycle(conn, blk)
+        if lp is None:
+            break
+        f2 = nx[1][2]
+        sd = None
+        for c3, c4 in ((f2[0], f2[-1]), (f2[-1], f2[0])):
+            sd = _sides_of(lp, [side[0], side[-1], c3, c4])
+            if sd is not None and sd[0] in (list(side), list(side)[::-1]) and len(sd[2]) == len(f2):
+                break
+            sd = None
+        if sd is None:
+            break
+        if sd[0] != list(side):
+            sd = [x[::-1] for x in sd[::-1]]
+            k0 = [x[0] for x in sd].index(side[0])
+            sd = sd[k0:] + sd[:k0]
+        got, nsides, far, taken = blk, sd, nx[1][2], taken + 1
+    return sorted(got), nsides, taken
+
+
+def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which, relay: int = 1
+                  ) -> ToolResult | str:
+    """may_resplit_side: one side's node count changed so the rows come out plain (or one triangle fewer); the
+    element rows beyond that side (`relay` of them, 1-3) are laid again so the mesh stays conforming - the count
+    change taken there by template rows, spread over those rows. The area and the rows beyond are each laid flat on
+    their own (a fold across a bend between them is avoided); the resplit side's new nodes are placed in 3D along the
+    old side, on the surface. Returns the result, or why no side was resplit."""
     conn = _conn(mesh)
     X = mesh.xyz
     ee, ne = _edge_elems(conn), _node_elems(conn)
     m = [len(s) - 1 for s in sides]
+    relay = max(1, min(RELAY_ROWS_MAX, int(relay or 1)))
     if isinstance(which, str) or which is True:
         cand = [0, 1, 2, 3]
         if isinstance(which, str) and which == "long":
@@ -1493,78 +2184,187 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which)
             return "may_resplit_side must be a side 0-3, a point, \"any\" or \"long\""
         cand = [int(np.argmin([np.linalg.norm(X[s] - p, axis=1).min() for s in sides]))]
     base = _row_cost(m)
-    best = None
+    opts = []
     for k in cand:
-        nb = _beyond(conn, ee, ne, reg, sides[k])
+        nb = _beyond_rows(conn, ee, ne, reg, sides[k], relay)
         if nb is None:
             continue
-        lay, nsides = nb
+        lay, nsides, taken = nb
         m_far = len(nsides[2]) - 1 if nsides else None
         hi = 3 * max(m[(k + 2) % 4], m[k], m_far or 0) + 2
+        # (a side whose spacing is very uneven may also keep its count and be spaced again evenly: rows would
+        # inherit the unevenness and go past the taper / angle limits)
+        uneven = _spacing_ratio(X[sides[k]]) > SIDE_UNEVEN
         for n in range(1, hi + 1):
-            if n == m[k]:
+            if n == m[k] and not uneven:
                 continue
             m2 = list(m)
             m2[k] = n
             c = _row_cost(m2)
             if nsides:
                 f_, g_ = max(n, m_far), min(n, m_far)
-                if _row_counts(f_, g_, 1) is None:
+                if _row_counts(f_, g_, taken) is None:
                     continue
-                c += 100.0 * ((n + m_far) % 2) + 3.0 * abs(n - m_far)
-            if c < base and (best is None or c < best[0]):
-                best = (c, k, n, lay, nsides)
-    if best is None:
+                c += 100.0 * ((n + m_far) % 2) + 3.0 * abs(n - m_far) / taken
+            if c < base or n == m[k]:
+                opts.append((c + (0.5 if n == m[k] else 0.0), k, n, lay, nsides, taken))
+    if not opts:
         return "no side change makes the rows plainer"
-    _c, k, n, lay, nsides = best
-    big = frozenset(reg | set(lay))
-    uv, tris = _flatten(mesh, big)
+    opts.sort(key=lambda o: o[0])
+    # (a very unevenly spaced side spaced again evenly to its opposite side's count - plain columns - is always
+    # among those tried)
+    tries = opts[:RESPLIT_TRIES]
+    tries += [o for o in opts[RESPLIT_TRIES:] if o[2] == m[(o[1] + 2) % 4]
+              and _spacing_ratio(X[sides[o[1]]]) > SIDE_UNEVEN][:1]
+    why, best, misses = "", None, []
+    past_was = _past_of(mesh, sorted(reg))
+    for _c, k, n, lay, nsides, taken in tries:
+        got = _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken)
+        if not isinstance(got, ToolResult):
+            why = why or got
+            continue
+        # (judged as apply_tool will: the new elements after the mend, against the old ones they replace)
+        was = past_was + (_past_of(mesh, lay) if lay else 0)
+        now = _past_of(_mend(got.mesh, cad, got.touched), got.touched)
+        if now <= was:
+            return got
+        misses.append((now - was, k, n))
+        if best is None or now - was < best[0]:
+            best = (now - was, got, k, n)
+    # (the two nearest misses' count changes spread over more rows beyond: a template cell squeezed into one row is
+    # what usually stands past the taper / angle limits)
+    for _d, k, n in sorted(misses)[:2] if relay < RELAY_ROWS_MAX else ():
+        if best is not None and best[0] <= 0:
+            break
+        for r in range(relay + 1, RELAY_ROWS_MAX + 1):
+            nb = _beyond_rows(conn, ee, ne, reg, sides[k], r)
+            if nb is None or not nb[1]:
+                break
+            lay, nsides, taken = nb
+            if _row_counts(max(n, len(nsides[2]) - 1), min(n, len(nsides[2]) - 1), taken) is None:
+                continue
+            got = _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken)
+            if not isinstance(got, ToolResult):
+                continue
+            was = past_was + _past_of(mesh, lay)
+            now = _past_of(_mend(got.mesh, cad, got.touched), got.touched)
+            if now - was < best[0]:
+                best = (now - was, got, k, n)
+            if now <= was:
+                break
+    if best is not None:
+        return best[1]
+    return why
+
+
+def _even_keep_steps(P: np.ndarray, n: int) -> np.ndarray:
+    """n even elements along polyline P (shares of its length, 0..1), except that its sharp turns (a notch's steps,
+    STRIP_STEP_DEG or more) stay nodes: each piece between them gets its share of the n, at least one."""
+    s = _arc(P)
+    K = []
+    for i in range(1, len(P) - 1):
+        d1, d2 = P[i] - P[i - 1], P[i + 1] - P[i]
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        if math.degrees(math.acos(max(-1.0, min(1.0, c)))) >= STRIP_STEP_DEG:
+            K.append(i)
+    if not K or n < len(K) + 1:
+        return np.linspace(0.0, 1.0, n + 1)
+    b = [0] + K + [len(P) - 1]
+    ln = np.asarray([s[b[k + 1]] - s[b[k]] for k in range(len(b) - 1)])
+    want = ln / max(float(ln.sum()), 1e-300) * n
+    c = np.maximum(1, np.floor(want)).astype(int)
+    while c.sum() < n:
+        c[int(np.argmax(want - c))] += 1
+    while c.sum() > n:
+        j = int(np.argmax(np.where(c > 1, c - want, -np.inf)))
+        c[j] -= 1
+    out = [0.0]
+    for k in range(len(b) - 1):
+        out += list(np.linspace(s[b[k]], s[b[k + 1]], c[k] + 1)[1:])
+    return np.asarray(out)
+
+
+def _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken) -> ToolResult | str:
+    """One resplit tried: side k to n elements, the rows beyond (lay, nsides) relaid. Laid in space first (the area
+    and the rows beyond as one); flat if that folds (each laid flat on its own: a fold across a bend between them is
+    avoided)."""
+    X = mesh.xyz
     S = sides[k]
-    Su = np.asarray([uv[v] for v in S])
     o = sides[(k + 2) % 4]
-    if n == len(o) - 1:
-        fr = 1.0 - _arc(np.asarray([uv[v] for v in o]))[::-1]   # (the opposite side's spacing: columns run straight)
+    if n == len(o) - 1 and _spacing_ratio(X[o]) <= SIDE_UNEVEN:
+        fr = 1.0 - _arc(X[o])[::-1]                          # (the opposite side's spacing: columns run straight)
     else:
-        fr = np.linspace(0.0, 1.0, n + 1)
-    pts: list = [_along(Su, _arc(Su), float(s)) for s in fr[1:-1]]
-    new_side = [S[0]] + [("ring", i) for i in range(len(pts))] + [S[-1]]
-    n_side = len(pts)
-
-    def at(key):
-        return pts[key[1]] if isinstance(key, tuple) else uv[key]
-
-    rs = list(sides)
-    rs[k] = new_side
-    got = _lay_best(rs, at, pts)
-    if isinstance(got, str):
-        return got
-    quads, trias, info = got
-    extra = ""
+        fr = _even_keep_steps(X[S], n)
+    S3 = X[S]
+    Sp = np.asarray([_along(S3, _arc(S3), float(s)) for s in fr[1:-1]]).reshape(-1, 3)
+    if cad is not None and len(Sp):
+        Sp = _proj(cad, Sp)
+    new_side = [S[0]] + [("S", i) for i in range(len(Sp))] + [S[-1]]
+    blocks = [[new_side if j == k else sides[j] for j in range(4)]]
     if nsides:
-        got2 = _lay_best([new_side] + nsides[1:], at, pts)
-        if isinstance(got2, str):
-            return "the row beyond: " + got2
-        quads, trias = quads + got2[0], trias + got2[1]
-        extra = (f"; the row beyond it ({len(lay)} elements) relaid, {len(nsides[2]) - 1} -> {n} elements"
-                 + (" with a template" if got2[2]["transition_rows"] else ""))
-    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2))
-    if cad is not None and len(P):
-        P = cad.project(P)
-    n0 = len(mesh.xyz)
+        blocks.append([new_side] + nsides[1:])
+    big = frozenset(reg | set(lay))
+    n0, nS = len(X), len(Sp)
+    whys, fin, mode = [], None, None
+    # (a strip: its flat map, the resplit side's new nodes put along the old side's there, so notch steps are found)
+    ln = [float(np.sum(np.linalg.norm(np.diff(X[s], axis=0), axis=1))) for s in sides]
+    sflat = None
+    if max(ln[0] + ln[2], ln[1] + ln[3]) > STRIP_ASPECT * min(ln[0] + ln[2], ln[1] + ln[3]):
+        uv0 = _flatten(mesh, reg)[0]
+        Us = np.asarray([uv0[v] for v in S], dtype=float)
+        sflat = dict(uv0)
+        sflat.update({("S", i): _along(Us, _arc(S3), float(s)) for i, s in enumerate(fr[1:-1])})
+    for mode in LAY_MODES:
+        if mode == "flat":
+            maps = [_Lay(mesh, cad, reg, "flat")] + ([_Lay(mesh, cad, frozenset(lay), "flat")] if nsides else [])
+        else:
+            maps = [_Lay(mesh, cad, big, "3d")] * len(blocks)
+        quads, trias, P_all, infos = [], [], [], []
+        off = nS
+        for bi, (sd, lb) in enumerate(zip(blocks, maps, strict=True)):
+            pts: list = []
+            Suv = lb.unlift(Sp)
 
-    def idx(key):
-        return n0 + key[1] if isinstance(key, tuple) else int(key)
+            def at(key, lb=lb, Suv=Suv, pts=pts):
+                if isinstance(key, tuple):
+                    return Suv[key[1]] if key[0] == "S" else pts[key[1]]
+                return lb.uv[key]
 
-    fin, why = _finish(mesh, cad, big, P, [[idx(x) for x in q] for q in quads], [[idx(x) for x in t] for t in trias],
-                       n_fixed=n_side)
+            got = _lay_best(sd, at, pts, t_first=taken if bi else 1, flat=None if bi else sflat)
+            if isinstance(got, str):
+                return ("the rows beyond: " if bi else "") + got
+            P = lb.lift(pts)
+
+            def idx(key, base=off):
+                if isinstance(key, tuple):
+                    return n0 + key[1] if key[0] == "S" else n0 + base + key[1]
+                return int(key)
+            quads += [[idx(x) for x in q] for q in got[0]]
+            trias += [[idx(x) for x in t] for t in got[1]]
+            P_all.append(P)
+            off += len(P)
+            infos.append(got[2])
+        P = np.vstack([Sp.reshape(-1, 3)] + P_all)
+        fin, why = _finish_rows(maps[0], big, P, quads, trias, n_fixed=nS)
+        if fin is not None:
+            break
+        whys.append(f"{_LAY_SAY[mode]}: {why}")
     if fin is None:
-        return why
+        return "; ".join(whys)
     out, new_ids, remap, P = fin
     frozen = {v for j, s in enumerate(sides) if j != k for v in s} | {v for s in (nsides or [])[1:] for v in s}
+    extra = ""
+    if nsides:
+        rows = "the row beyond it" if taken == 1 else f"the {taken} rows beyond it"
+        tr = infos[1]["transition_rows"]
+        extra = (f"; {rows} ({len(lay)} elements) relaid, {len(nsides[2]) - 1} -> {n} elements"
+                 + ((" with a template" if taken == 1 else f" with templates spread over {tr} row(s)") if tr else ""))
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
-                      note=f"{len(reg)} elements replaced by {_rows_note(info)}; side {k} resplit {m[k]} -> {n} "
-                           f"elements" + (extra or " (it is the mesh's free edge)"))
+                      note=f"{len(reg)} elements replaced by {_rows_note(infos[0])}; side {k} "
+                           + (f"spaced again evenly ({n} elements; its edges ran {_spacing_ratio(X[S]):.1f} to 1)"
+                              if n == len(S) - 1 else f"resplit {len(S) - 1} -> {n} elements")
+                           + (extra or " (it is the mesh's free edge)") + _lay_said(mode, whys))
 
 
 # ------------------------------------------------------------------------------------------------ strips
@@ -1605,46 +2405,109 @@ def _face_flood(mesh: ShellMesh, cad, seeds: list[int], limit: int = STRIP_MAX) 
     return frozenset(got)
 
 
-def _strip_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
-    """Four corners of a strip's one loop, two at each end: the ends are round the two edge nodes farthest apart on
-    the flattened strip; at each, the strongest turn on either side within about a strip width (positions in
-    lp.nodes, in loop order)."""
+def _geo_from(mesh: ShellMesh, reg: frozenset[int], seeds) -> dict[int, float]:
+    """Distance (mm) from the seed nodes to every node of the region, walked along its element edges (Dijkstra): the
+    length measured in the surface, however it bends."""
+    import heapq
+    conn = _conn(mesh)
+    X = mesh.xyz
+    adj: dict[int, set[int]] = {}
+    for e in reg:
+        c = conn[e]
+        for k in range(len(c)):
+            a, b = c[k], c[(k + 1) % len(c)]
+            adj.setdefault(a, set()).add(b)
+            adj.setdefault(b, set()).add(a)
+    D = {int(s): 0.0 for s in seeds}
+    todo = [(0.0, int(s)) for s in seeds]
+    heapq.heapify(todo)
+    while todo:
+        d, a = heapq.heappop(todo)
+        if d > D.get(a, math.inf):
+            continue
+        for b in adj.get(a, ()):
+            nd = d + float(np.linalg.norm(X[b] - X[a]))
+            if nd < D.get(b, math.inf):
+                D[b] = nd
+                heapq.heappush(todo, (nd, b))
+    return D
+
+
+def _strip_shape(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> tuple[float, int, int, float, dict]:
+    """How long and thin the region is, measured in the surface: (length over width, the two end positions in
+    lp.nodes, the width, distances from the first end). The ends are the two edge nodes farthest apart walking
+    inside the region (the ends of its middle line, whatever notches its sides have); width = area / length."""
     conn = _conn(mesh)
     X = mesh.xyz
     nodes = lp.nodes
-    L = len(nodes)
-    uv, _t = _flatten(mesh, reg)
-    U = np.asarray([uv[v] for v in nodes])
-    i0 = int(np.argmax(np.linalg.norm(U - U.mean(axis=0), axis=1)))
-    i0 = int(np.argmax(np.linalg.norm(U - U[i0], axis=1)))
-    j0 = int(np.argmax(np.linalg.norm(U - U[i0], axis=1)))
+    D0 = _geo_from(mesh, reg, [nodes[0]])
+    i0 = max(range(len(nodes)), key=lambda k: D0.get(nodes[k], -1.0))
+    D1 = _geo_from(mesh, reg, [nodes[i0]])
+    j0 = max(range(len(nodes)), key=lambda k: D1.get(nodes[k], -1.0))
+    length = D1.get(nodes[j0], 0.0)
     area = sum(0.5 * float(np.linalg.norm(np.cross(X[c][1] - X[c][0], X[c][-1] - X[c][0])))
                * (2.0 if len(c) == 4 else 1.0) for c in (conn[e] for e in reg))
-    per = sum(float(np.linalg.norm(X[nodes[(k + 1) % L]] - X[nodes[k]])) for k in range(L))
-    width = 2.0 * area / max(per, 1e-9)
+    # (width: the area over the length, or twice the farthest any node sits from the edge when that is more - a
+    # triangle or a blob is wide in the middle, a strip is not)
+    Db = _geo_from(mesh, reg, nodes)
+    width = max(area / max(length, 1e-9), 2.0 * max(Db.values(), default=0.0))
+    return length / max(width, 1e-9), i0, j0, width, D1
+
+
+#: a region whose length (along its middle, in the surface) is over this many times its width is a strip: its four
+#: corners sit two at each far end, whatever notches or steps its long sides have
+STRIP_ASPECT = 4.0
+
+
+def _strip_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
+    """Four corners of a strip's one loop, two at each end: the ends are the two edge nodes farthest apart walking in
+    the surface; at each, the strongest pair of turns, one either side, within about 1.5 strip widths of it
+    (positions in lp.nodes, in loop order). A pointed end gives its tip as one of the two."""
+    conn = _conn(mesh)
+    nodes = lp.nodes
+    L = len(nodes)
+    if L < 6:
+        return []
+    _asp, i0, j0, width, D1 = _strip_shape(mesh, reg, lp)
     t = _turns(mesh, conn, _node_elems(conn), reg, nodes)
     out = []
-    for c in (i0, j0):
+    Dj = _geo_from(mesh, reg, [nodes[j0]])
+    for c, D in ((i0, D1), (j0, Dj)):
         side = []
         for step in (-1, 1):
             cand, k = [], c
-            for _ in range(L // 2):
+            for _ in range(L // 2 - 1):
                 cand.append(k)
                 k = (k + step) % L
-                if np.linalg.norm(U[k] - U[c]) > 1.5 * width:
+                if D.get(nodes[k], math.inf) > 1.5 * width:
                     break
             side.append(cand)
-        # (one corner on each side of the far point, the strongest pair of turns; a pointed end gives one of them)
+        # (one corner on each side of the far point, the strongest pair of turns; ties go to the pair nearer the end)
         pairs = [(a, b) for a in side[0] for b in side[1] if a != b]
         if not pairs:
             return []
-        out += list(max(pairs, key=lambda ab: t[ab[0]] + t[ab[1]]))
+        a, b = max(pairs, key=lambda ab: (round(t[ab[0]] + t[ab[1]], 1),
+                                          -D.get(nodes[ab[0]], 0.0) - D.get(nodes[ab[1]], 0.0)))
+        if max(t[a], t[b]) < CORNER_TURN_DEG:
+            # (a rounded end, no corner on it: its end side gets as many elements as the strip is across, centred on
+            # the far point - the rows then run round the end's curve)
+            h = float(np.mean([np.linalg.norm(mesh.xyz[nodes[(c + d + 1) % L]] - mesh.xyz[nodes[(c + d) % L]])
+                               for d in range(-3, 3)]))
+            n = max(2, min(len(side[0]) + len(side[1]) - 2, int(round(width / max(h, 1e-9)))))
+            # (the window of about that count, round the far point, whose two ends sit evenly off the strip's middle
+            # line: as far from the other end, as sharply turned)
+            Dfar = Dj if c == i0 else D1
+            wins = [((c + s) % L, (c + s + m) % L, m) for m in (n - 1, n, n + 1) if m >= 2 for s in range(-m, 1)]
+            a, b, _m = min(wins, key=lambda w: (abs(Dfar.get(nodes[w[0]], 0.0) - Dfar.get(nodes[w[1]], 0.0))
+                                                + 0.5 * h * abs(w[2] - n) - 0.01 * h * (t[w[0]] + t[w[1]])))
+        out += [a, b]
     if len(set(out)) != 4:
         return _four_corners(mesh, reg, lp) if len(lp.corners) >= 4 else []
     return sorted(out)
 
 
 def _strip_rows(mesh, cad, args) -> ToolResult:
+    cad = _fast(cad)
     conn = _conn(mesh)
     X = mesh.xyz
     q = len(mesh.quads)
@@ -1691,7 +2554,7 @@ def _strip_rows(mesh, cad, args) -> ToolResult:
     if which is not None and which is not False:
         if which == "long" and m[0] == m[2] and m[1] != m[3]:
             which = "any"
-        got = _rows_resplit(mesh, cad, strip, sides, which)
+        got = _rows_resplit(mesh, cad, strip, sides, which, args.get("relay_rows", 1))
         if isinstance(got, ToolResult):
             got.note = pre + f"strip of {len(strip)} elements: " + got.note
             got.regions = [Region(strip)]
@@ -1701,6 +2564,18 @@ def _strip_rows(mesh, cad, args) -> ToolResult:
     res.note = pre + f"strip of {len(strip)} elements: " + res.note
     res.regions = [Region(strip)]
     return res
+
+
+def _closes_round(mesh: ShellMesh, reg: frozenset[int], loops: list[Loop]) -> bool:
+    """A region of two loops is a closed strip (a band round a tube, boss or hole) when it is about as wide all
+    round (its widest part at most BAND_WIDTH_SPREAD times its narrowest) and narrow next to the loop it closes
+    round (no wider than that loop's radius: a plate with a small hole is no band)."""
+    X = mesh.xyz
+    a, b = sorted((list(lp.nodes) for lp in loops), key=len, reverse=True)
+    wd = np.asarray([np.linalg.norm(X[b] - X[v], axis=1).min() for v in a])
+    short = min(sum(float(np.linalg.norm(X[c[(k + 1) % len(c)]] - X[c[k]])) for k in range(len(c))) for c in (a, b))
+    return bool(len(wd) and float(np.percentile(wd, 95)) <= BAND_WIDTH_SPREAD * max(float(np.percentile(wd, 5)), 1e-9)
+                and float(np.mean(wd)) <= short / (2 * math.pi))
 
 
 def _band_rows(mesh, cad, band: frozenset[int], loops: list[Loop], rows) -> ToolResult:
@@ -1724,32 +2599,37 @@ def _band_rows(mesh, cad, band: frozenset[int], loops: list[Loop], rows) -> Tool
     f0 = fine[0]
     k0 = int(np.argmin(np.linalg.norm(X[coarse] - X[f0], axis=1)))
     coarse = coarse[k0:] + coarse[:k0]
-    pts: list = [uv[f0] + (uv[coarse[0]] - uv[f0]) * j / nv for j in range(1, nv)]
-    seam = [f0] + [("ring", i) for i in range(len(pts))] + [coarse[0]]
-    sides = [fine + [f0], seam, (coarse + [coarse[0]])[::-1], seam[::-1]]
-
-    def at(key):
-        return pts[key[1]] if isinstance(key, tuple) else uv[key]
-
-    got = _lay_best(sides, at, pts)
-    if isinstance(got, str):
-        return ToolResult(False, mesh, regions=[Region(band)], note=f"band rows: {got}; nothing changed")
-    quads, trias, info = got
-    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
-    if cad is not None and len(P):
-        P = cad.project(P)
     n0 = len(X)
 
     def idx(key):
         return n0 + key[1] if isinstance(key, tuple) else int(key)
 
-    fin, why = _finish(mesh, cad, band, P, [[idx(k) for k in qq] for qq in quads], [[idx(k) for k in t] for t in trias])
-    if fin is None:
-        return ToolResult(False, mesh, regions=[Region(band)], note=f"band rows: {why}; nothing changed")
-    out, new_ids, remap, P = fin
-    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(fine) | set(coarse), remap),
-                      on_cad_gap_mm=_gap(cad, P), regions=[Region(band)],
-                      note=f"closed band of {len(band)} elements replaced by {_rows_note(info)} (round the band)")
+    whys = []
+    for mode in LAY_MODES:
+        lay = _Lay(mesh, cad, band, mode) if mode != "flat" else _FlatLay(mesh, cad, band, uv, tris)
+        cu = lay.uv
+        pts: list = [cu[f0] + (cu[coarse[0]] - cu[f0]) * j / nv for j in range(1, nv)]
+        seam = [f0] + [("ring", i) for i in range(len(pts))] + [coarse[0]]
+        sides = [fine + [f0], seam, (coarse + [coarse[0]])[::-1], seam[::-1]]
+
+        def at(key, pts=pts, cu=cu):
+            return pts[key[1]] if isinstance(key, tuple) else cu[key]
+
+        got = _lay_best(sides, at, pts)
+        if isinstance(got, str):
+            return ToolResult(False, mesh, regions=[Region(band)], note=f"band rows: {got}; nothing changed")
+        quads, trias, info = got
+        fin, why = _finish_rows(lay, band, lay.lift(pts), [[idx(k) for k in qq] for qq in quads],
+                                [[idx(k) for k in t] for t in trias])
+        if fin is None:
+            whys.append(f"{_LAY_SAY[mode]}: {why}")
+            continue
+        out, new_ids, remap, P = fin
+        return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(fine) | set(coarse), remap),
+                          on_cad_gap_mm=_gap(cad, P), regions=[Region(band)],
+                          note=f"closed band of {len(band)} elements replaced by {_rows_note(info)} (round the band)"
+                               + _lay_said(mode, whys))
+    return ToolResult(False, mesh, regions=[Region(band)], note=f"band rows: {'; '.join(whys)}; nothing changed")
 
 
 def _rows_transition_gmsh(mesh, cad, reg: frozenset[int], sides: list[list[int]], frozen: set[int]) -> ToolResult:
@@ -1819,6 +2699,697 @@ def _rows_transition_gmsh(mesh, cad, reg: frozenset[int], sides: list[list[int]]
                       on_cad_gap_mm=_gap(cad, P),
                       note=f"{len(reg)} elements replaced by rows: {nu} along, {nv} across, {tr} row(s) at the "
                            f"{m[0]}-element side taking the difference ({nq} quads, {len(new_ids) - nq} triangles)")
+
+
+# ------------------------------------------------------------------------------------------------ junction rows
+#: junction_rows: a new line node goes onto the CAD line when it lands within this share of the element size of it
+LINE_SNAP_SHARE = 1.0
+#: junction_rows: line counts tried, cheapest first, before the tool gives up
+JUNCTION_TRIES = 6
+#: junction_rows: combinations per line count built in full (the rest are ranked out on their flat layout)
+JUNCTION_BUILDS = 2
+#: junction_rows: how many edge nodes either side of where the old face boundary leaves the region the line's end
+#: may slide to
+JUNCTION_END_SLIDE = 2
+#: junction_rows: once a result stands, no further line count is tried after this many seconds
+JUNCTION_SECONDS = 90.0
+#: junction_rows: no further line count is tried after this many seconds, result or not
+JUNCTION_SECONDS_MAX = 120.0
+#: junction_rows: a part's corner turns at least this much (degrees, laid flat); fewer than two: a three-sided part
+JUNCTION_CORNER_DEG = 25.0
+
+
+def _unlift(mesh: ShellMesh, uv: dict[int, np.ndarray], tris: list[list[int]], P: np.ndarray) -> np.ndarray:
+    """3D points on (or near) a flattened area into its flat map: through the nearest of its triangles (the one the
+    point lies over, else the closest), barycentric weights clamped to it."""
+    from scipy.spatial import cKDTree
+    X = mesh.xyz
+    T = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+    tree = cKDTree(X[T].mean(axis=1))
+    out = np.zeros((len(np.atleast_2d(P)), 2))
+    for i, p in enumerate(np.atleast_2d(P)):
+        best, bw, bt = math.inf, None, None
+        for t in np.atleast_1d(tree.query(p, k=min(16, len(T)))[1]).tolist():
+            a, b, c = X[T[t]]
+            e1, e2 = b - a, c - a
+            M = np.array([[e1 @ e1, e1 @ e2], [e1 @ e2, e2 @ e2]])
+            try:
+                l1, l2 = np.linalg.solve(M, [float((p - a) @ e1), float((p - a) @ e2)])
+            except np.linalg.LinAlgError:
+                continue
+            w = np.array([1 - l1 - l2, l1, l2])
+            wc = np.clip(w, 0, None)
+            wc = wc / max(float(wc.sum()), 1e-300)
+            d = float(np.linalg.norm(wc @ X[T[t]] - p))
+            if d < best - 1e-12:
+                best, bw, bt = d, wc, t
+        out[i] = bw @ np.asarray([uv[int(v)] for v in T[bt]])
+    return out
+
+
+def _line_poly(cad, fa: int, fb: int, P: np.ndarray, h: float) -> tuple[np.ndarray, bool]:
+    """A staircase of mesh nodes along a feature line (in order) put onto the CAD line between faces fa and fb, kept
+    only where each point moves on along the line: an ordered polyline on the line, and whether the CAD line was
+    found (else the staircase itself, smoothed, on the surface)."""
+    Q = cad.to_line(P, fa, fb) if hasattr(cad, "to_line") else None
+    on_line = Q is not None
+    if Q is None:
+        Q = np.asarray(P, dtype=float)
+        if len(Q) > 2:
+            Q = np.vstack([Q[:1], (Q[:-2] + 2 * Q[1:-1] + Q[2:]) / 4, Q[-1:]])
+        Q = cad.project(Q) if hasattr(cad, "project") else Q
+    Q = np.asarray(Q, dtype=float)
+    keep = [Q[0]]
+    for i in range(1, len(Q) - 1):
+        T = Q[min(len(Q) - 1, i + 2)] - Q[max(0, i - 2)]
+        t = T / max(float(np.linalg.norm(T)), 1e-300)
+        if float((Q[i] - keep[-1]) @ t) > 0.25 * h:
+            keep.append(Q[i])
+    if len(keep) > 1 and float(np.linalg.norm(Q[-1] - keep[-1])) < 0.25 * h:
+        keep[-1] = Q[-1]
+    else:
+        keep.append(Q[-1])
+    return np.asarray(keep), on_line
+
+
+def _chain_corners(U: np.ndarray) -> tuple[int, int] | None:
+    """Two inside corners of a boundary chain laid flat (U: its points, ends included) splitting it into three sides,
+    the pair whose quadrilateral with the chain's ends is largest; None when it turns sharply fewer than two times
+    (a three-sided part)."""
+    import itertools
+    n = len(U)
+    turn = {}
+    for k in range(1, n - 1):
+        d1, d2 = U[k] - U[k - 1], U[k + 1] - U[k]
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        turn[k] = math.degrees(math.acos(max(-1.0, min(1.0, c))))
+    cand = sorted((k for k in turn if turn[k] >= JUNCTION_CORNER_DEG), key=lambda k: -turn[k])[:10]
+    if len(cand) < 2:
+        return None
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(U, axis=0), axis=1))])
+    chord = float(np.linalg.norm(U[-1] - U[0]))
+    if n > 4 and s[-1] > 2.0 * STRIP_ASPECT * chord:
+        # (a strip running off from the line: its far end's sharpest turns are candidates too, whatever their turn)
+        far = 1 + int(np.argmax(np.linalg.norm(U[1:-1] - 0.5 * (U[0] + U[-1]), axis=1)))
+        near = [k for k in turn if np.linalg.norm(U[k] - U[far]) <= 1.5 * chord]
+        cand = sorted(set(cand) | {far} | set(sorted(near, key=lambda k: -turn[k])[:4]))
+
+    def score(ij):
+        # (the quadrilateral's area with the chain's ends, times how alike opposite sides are: the line against the
+        # far side, the two sides off the line against each other)
+        P = U[[0, ij[0], ij[1], n - 1]]
+        area = abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        a, f, b = float(s[ij[0]]), float(s[ij[1]] - s[ij[0]]), float(s[-1] - s[ij[1]])
+        bal = (min(a, b) / max(a, b, 1e-12)) * (min(f, chord) / max(f, chord, 1e-12))
+        return area * math.sqrt(bal)
+
+    return max(itertools.combinations(sorted(cand), 2), key=score)
+
+
+def _chain_corner(U: np.ndarray) -> int | None:
+    """The one inside corner of a three-sided part's chain (its sharpest turn, laid flat), or None."""
+    best, bk = JUNCTION_CORNER_DEG, None
+    for k in range(1, len(U) - 1):
+        d1, d2 = U[k] - U[k - 1], U[k + 1] - U[k]
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        t = math.degrees(math.acos(max(-1.0, min(1.0, c))))
+        if t >= best:
+            best, bk = t, k
+    return bk
+
+
+def _part_cost(m: list[int]) -> float:
+    """_row_cost, with an area whose two pairs of sides both differ priced as a cut-across (it can still be laid)."""
+    c = _row_cost(m)
+    if c == math.inf and m[0] != m[2] and m[1] != m[3]:
+        c = 50.0 + 10.0 * (abs(m[0] - m[2]) + abs(m[1] - m[3])) + 100.0 * (sum(m) % 2)
+    return c
+
+
+def _cells_in(info: dict) -> int:
+    """Template cells (count changes) in a rows layout: the fewer inside a junction, the straighter it runs."""
+    return sum(v for k, v in info.get("cells", {}).items() if k != "11")
+
+
+def _past_of(mesh: ShellMesh, ids) -> int:
+    """How many of these elements are past Nastran's limits (or not valid): _limits on them alone."""
+    import dataclasses
+    q = len(mesh.quads)
+    qi = [e for e in ids if e < q]
+    ti = [e - q for e in ids if e >= q]
+    sub = dataclasses.replace(mesh, quads=np.asarray(mesh.quads)[qi].reshape(-1, 4),
+                              trias=np.asarray(mesh.trias)[ti].reshape(-1, 3), wall=np.zeros(len(qi) + len(ti)),
+                              mid=["M"] * (len(qi) + len(ti)), part=["P"] * (len(qi) + len(ti)), groups={})
+    return _limits(sub)["past"]
+
+
+def _junction_ring(mesh, cad, reg: frozenset[int], face: dict, fs: list[int], loops: list, adj: dict,
+                   args) -> ToolResult:
+    """A junction whose line closes on itself (a fillet ring round a tube or boss, the face beyond it round that):
+    the region is a ring between two loops, the line a closed loop between them. The line is laid again as one
+    closed mesh line on the CAD line with one count, and each side is laid as rows round its band (from a seam,
+    the same count all round; a count change to the side's own loop taken by template rows)."""
+    X = mesh.xyz
+    conn = _conn(mesh)
+    cyc, prev = [next(iter(adj))], None
+    while True:
+        nx = [w for w in adj[cyc[-1]] if w != prev]
+        if not nx or nx[0] == cyc[0]:
+            break
+        prev = cyc[-1]
+        cyc.append(nx[0])
+    if len(cyc) != len(adj):
+        return ToolResult(False, mesh, note="the line between the two faces is not one closed loop round the region; "
+                                            "nothing changed")
+    lps = [list(lp.nodes) for lp in loops]
+    lset = [set(x) for x in lps]
+    # (each loop must lie wholly on one side of the line: one face's elements along it)
+    side_of = []
+    for k in range(2):
+        fk = {face[e] for e in reg if lset[k] & set(conn[e])}
+        if len(fk) != 1:
+            return ToolResult(False, mesh, note="the line between the two faces meets the region's edge; a ring "
+                                                "junction needs it to close round between the two loops")
+        side_of.append(fk.pop())
+    if side_of[0] == side_of[1]:
+        return ToolResult(False, mesh, note="both loops lie on one face; the line does not run between them")
+    h = float(np.mean([np.linalg.norm(X[lp[(k + 1) % len(lp)]] - X[lp[k]]) for lp in lps for k in range(len(lp))]))
+    poly, on_line = _line_poly(cad, fs[0], fs[1], X[cyc + [cyc[0]]], h)
+    if np.linalg.norm(poly[-1] - poly[0]) > 1e-9:
+        poly = np.vstack([poly, poly[:1]])
+    s0 = _arc(poly)
+    ln = float(np.sum(np.linalg.norm(np.diff(poly, axis=0), axis=1)))
+    uv, tris = _flatten(mesh, reg)
+    gap_was = _elem_gap(mesh, cad, sorted(reg))
+    past_was = _past_of(mesh, sorted(reg))
+    n_size = max(3.0, ln / max(h, 1e-9))
+    widths = []
+    for lp in lps:
+        d = np.asarray([float(np.min(np.linalg.norm(poly - X[v], axis=1))) for v in lp])
+        widths.append(float(np.mean(d)))
+    nvs = [max(1, int(round(w / max(h, 1e-9)))) for w in widths]
+    m = [len(lp) for lp in lps]
+    cand = sorted({max(3, int(round(n_size)) + d) for d in (-1, 0, 1)} | {m[0], m[1]},
+                  key=lambda n: 2 * abs(n - n_size) + sum(_row_cost([mk, nvs[k], n, nvs[k]]) for k, mk in enumerate(m)))
+    best, tried = None, []
+    lays = {"flat": _FlatLay(mesh, cad, reg, uv, tris)}
+    for mode, n in [(md, n) for md in LAY_MODES for n in cand[:JUNCTION_TRIES]]:
+        if mode != LAY_MODES[0] and best is not None:
+            break
+        if mode not in lays:
+            lays[mode] = _Lay(mesh, cad, reg, mode)
+        lay = lays[mode]
+        cu = lay.uv
+        # (the line's nodes: n even steps round the CAD line, starting next to the first loop's first node)
+        a0 = lps[0][0]
+        f0 = float(s0[int(np.argmin(np.linalg.norm(poly[:-1] - X[a0], axis=1)))])
+        J3 = np.asarray([_along(poly, s0, (f0 + i / n) % 1.0) for i in range(n)])
+        if cad is not None and on_line:
+            J3 = cad.to_line(J3, fs[0], fs[1])
+        Ju = _unlift(mesh, uv, tris, J3)                               # (flat: which way round each loop runs)
+        pts: list = [np.asarray(u, dtype=float) for u in lay.unlift(J3)]          # (J node i = ("ring", i))
+        J = [("ring", i) for i in range(n)]
+        quads, trias, notes, ok = [], [], [], True
+        for k, lp in enumerate(lps):
+            U = np.asarray([uv[v] for v in lp])
+            area = 0.5 * float(np.sum(U[:, 0] * np.roll(U[:, 1], -1) - np.roll(U[:, 0], -1) * U[:, 1]))
+            lo = lp if area > 0 else lp[::-1]
+            ju = np.asarray(Ju)
+            jarea = 0.5 * float(np.sum(ju[:, 0] * np.roll(ju[:, 1], -1) - np.roll(ju[:, 0], -1) * ju[:, 1]))
+            jo = J if jarea > 0 else J[::-1]
+            j_at = {key: pts[key[1]] for key in J}
+            c0 = lo[0]
+            i0 = int(np.argmin([np.linalg.norm(j_at[key] - cu[c0]) for key in jo]))
+            jo = jo[i0:] + jo[:i0]
+            nv = nvs[k]
+            b0 = len(pts)
+            pts.extend(cu[c0] + (pts[jo[0][1]] - cu[c0]) * t / nv for t in range(1, nv))
+            seam = [c0] + [("ring", b0 + t) for t in range(nv - 1)] + [jo[0]]
+
+            def at(key, pts=pts, cu=cu):
+                return pts[key[1]] if isinstance(key, tuple) else cu[key]
+            got = _lay_best([lo + [c0], seam, (jo + [jo[0]])[::-1], seam[::-1]], at, pts)
+            if isinstance(got, str):
+                ok = False
+                tried.append(f"{n}: side {k + 1}: {got}")
+                break
+            quads += got[0]
+            trias += got[1]
+            notes.append(f"side {k + 1}: {_rows_note(got[2])}")
+        if not ok:
+            continue
+        P = np.vstack([J3.reshape(-1, 3), lay.lift(pts[n:])])
+        n0 = len(X)
+
+        def idx(key, n0=n0):
+            return n0 + key[1] if isinstance(key, tuple) else int(key)
+        fin, why = _finish_rows(lay, reg, P, [[idx(x) for x in q] for q in quads],
+                                [[idx(x) for x in t] for t in trias], n_fixed=n)
+        if fin is not None and mode == "3d":
+            notes = notes + ["laid in space on the surface"]
+        if fin is None:
+            tried.append(f"{n}: {why}")
+            continue
+        _keep_at(fin[0], fin[1], P[:n])
+        past = _past_of(fin[0], fin[1])
+        if past > past_was:
+            mended = _mend(fin[0], cad, fin[1])
+            mended._keep = getattr(fin[0], "_keep", None)
+            past_m = _past_of(mended, fin[1])
+            if past_m < past:
+                fin, past = (mended,) + tuple(fin[1:]), past_m
+        Xo, co = fin[0].xyz, _conn(fin[0])
+        hn = float(np.mean([np.linalg.norm(Xo[co[e][x]] - Xo[co[e][x - 1]]) for e in fin[1]
+                            for x in range(len(co[e]))]))
+        off = _elem_gap(fin[0], cad, fin[1]) > min(GAP_REFUSE * hn, max(GAP_KEEP * gap_was, GAP_SMALL * hn))
+        score = (off, past > past_was, len(trias), past, abs(n - n_size))
+        if best is None or score < best[0]:
+            best = (score, n, fin, notes)
+        if score[:3] == (False, False, 0):
+            break
+    if best is None:
+        return ToolResult(False, mesh, note=f"ring junction: no count round the closed line could be laid (the line "
+                                            f"{ln:.0f} mm round, about {n_size:.0f} elements; loops {m[0]}/{m[1]}; "
+                                            "tried " + "; ".join(tried[:4]) + "); nothing changed")
+    _s, n, fin, notes = best
+    out, new_ids, remap, P = fin
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lps[0]) | set(lps[1]), remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements over two faces redone together round a closed line: the line laid as "
+                           f"one closed mesh line of {n} elements on the CAD line (it had {len(cyc)} staircase edges); "
+                           + "; ".join(notes) + " (round the band)")
+
+
+def _junction_rows(mesh, cad, args) -> ToolResult:
+    """Both faces of a junction redone together: the feature line between them laid again as ONE mesh line on the
+    CAD line (its nodes resampled to one count that suits both sides), then rows on each side from that line out to
+    the region's frozen edge, so the rows on both sides meet at the same nodes and run straight through."""
+    reg = _ids(args["region"])
+    if cad is None or not hasattr(cad, "faces_at"):
+        return ToolResult(False, mesh, note="junction rows need the mid-surface (its faces and the line between them)")
+    cad = _fast(cad)
+    conn = _conn(mesh)
+    X = mesh.xyz
+    ids = sorted(reg)
+    F = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
+    face = {e: int(f) for e, f in zip(ids, F.tolist(), strict=True)}
+    fs = sorted(set(face.values()))
+    if len(fs) < 2:
+        return ToolResult(False, mesh, note="the region lies on one mid-surface face (no line to keep); use "
+                                            "remesh_rows or strip_rows")
+    if len(fs) > 2:
+        return ToolResult(False, mesh, note=f"the region lies on {len(fs)} mid-surface faces; junction rows take two "
+                                            "faces and the one line between them (pick a smaller area)")
+    loops = _region_boundary(mesh, reg)
+    # (the line as the mesh has it: edges between the two faces' elements, one path from the edge to the edge)
+    ee = _edge_elems(conn, reg)
+    adj: dict[int, list[int]] = {}
+    for (a, b), es in ee.items():
+        if len(es) == 2 and face[es[0]] != face[es[1]]:
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+    if len(loops) == 2 and adj and all(len(w) == 2 for w in adj.values()):
+        return _junction_ring(mesh, cad, reg, face, fs, loops, adj, args)
+    holes_in: list[list[int]] = []
+    if len(loops) != 1:
+        # (holes inside: kept as they are - the side they lie on is filled free round them; the outer loop is the
+        # one the line's two ends lie on)
+        ends0 = {v for v, w in adj.items() if len(w) == 1}
+        outer = [x for x in loops if ends0 & set(x.nodes)]
+        if len(outer) != 1 or len(ends0) != 2 or not ends0 <= set(outer[0].nodes):
+            return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; junction rows need one "
+                                                "(holes inside are kept when the line runs from the outer edge to the "
+                                                "outer edge), or two with the line closing round between them")
+        holes_in = [list(x.nodes) for x in loops if x is not outer[0]]
+        loops = outer
+    lp = loops[0].nodes
+    ends = sorted(v for v, w in adj.items() if len(w) == 1)
+    bset = set(lp)
+    if len(ends) != 2 or any(len(w) > 2 for w in adj.values()) or any(v not in bset for v in ends):
+        return ToolResult(False, mesh, note=f"the line between the two faces is not one path across the region (it "
+                                            f"meets the region's edge {sum(1 for v in ends if v in bset)} times, "
+                                            f"{len(ends)} ends); pick an area the line crosses once")
+    path, prev = [ends[0]], None
+    while path[-1] != ends[1]:
+        nx = [w for w in adj[path[-1]] if w != prev]
+        if not nx:
+            break
+        prev = path[-1]
+        path.append(nx[0])
+    if path[-1] != ends[1] or len(path) != len(adj):
+        return ToolResult(False, mesh, note="the line between the two faces is not one path across the region")
+    L = len(lp)
+    h = float(np.mean([np.linalg.norm(X[lp[(k + 1) % L]] - X[lp[k]]) for k in range(L)]))
+    # (the line's two ends: the frozen edge nodes where it leaves the region - of the few nodes round where the old
+    # face boundary met the edge, the one the CAD line passes nearest and that the edge crosses most squarely: a
+    # slanting end leaves a flat corner cell there)
+    poly0, on_line = _line_poly(cad, fs[0], fs[1], X[path], h)
+    ln0 = float(np.sum(np.linalg.norm(np.diff(poly0, axis=0), axis=1)))
+    s0 = _arc(poly0)
+
+    def end_at(v_old, toward, avoid):
+        i0 = lp.index(v_old)
+        best_v, best_s = v_old, math.inf
+        q_in = _along(poly0, s0, toward)
+        for d in range(-JUNCTION_END_SLIDE, JUNCTION_END_SLIDE + 1):
+            v = lp[(i0 + d) % L]
+            if v == avoid:
+                continue
+            q = cad.to_line(X[v][None, :], fs[0], fs[1]) if on_line else None
+            off = float(np.linalg.norm(q[0] - X[v])) if q is not None else (0.0 if d == 0 else h * abs(d))
+            t = q_in - X[v]
+            sc = 0.0
+            for w in (lp[(lp.index(v) - 1) % L], lp[(lp.index(v) + 1) % L]):
+                e = X[w] - X[v]
+                c = float(t @ e) / max(float(np.linalg.norm(t) * np.linalg.norm(e)), 1e-300)
+                sc = max(sc, abs(math.degrees(math.acos(max(-1.0, min(1.0, c)))) - 90.0))
+            sc += 60.0 * off / max(h, 1e-9)
+            if sc < best_s:
+                best_v, best_s = v, sc
+        return best_v
+
+    f2 = min(0.5, 2.0 * h / max(ln0, 1e-9))
+    A = end_at(path[0], f2, path[-1])
+    B = end_at(path[-1], 1.0 - f2, A)
+    path = [A] + [v for v in path[1:-1] if v not in (A, B)] + [B]
+    ia, ib = lp.index(A), lp.index(B)
+    chains = [[lp[(ia + j) % L] for j in range((ib - ia) % L + 1)],      # A -> B along the edge
+              [lp[(ib + j) % L] for j in range((ia - ib) % L + 1)]]      # B -> A
+    if min(len(c) for c in chains) < 3:
+        return ToolResult(False, mesh, note="the line runs along the region's edge; nothing to join across")
+    poly, on_line = _line_poly(cad, fs[0], fs[1], X[path], h)
+    ln = float(np.sum(np.linalg.norm(np.diff(poly, axis=0), axis=1)))
+    uv, tris = _flatten(mesh, reg)
+    parts = []
+    for ch in chains:
+        U = np.asarray([uv[v] for v in ch])
+        cc = _chain_corners(U)
+        parts.append((ch, cc, U))
+    # (which side each hole inside lies on: the face of the elements round it)
+    side_holes: list[list[list[int]]] = [[], []]
+    if holes_in:
+        ne_h = _node_elems(conn)
+        side_face = []
+        for ch, _cc, _U in parts:
+            fc = [face[e] for v in ch[1:-1] for e in ne_h.get(v, ()) if e in face]
+            side_face.append(max(set(fc), key=fc.count) if fc else None)
+        for hl in holes_in:
+            fc = [face[e] for v in hl for e in ne_h.get(v, ()) if e in face]
+            fh = max(set(fc), key=fc.count) if fc else None
+            ks = [k for k in range(2) if side_face[k] == fh]
+            if len(ks) != 1:
+                return ToolResult(False, mesh, note="a hole inside the region lies on the line between the faces (or its "
+                                                    "side is unclear); redo the hole first; nothing changed")
+            side_holes[ks[0]].append(hl)
+    n_size = max(1.0, ln / max(h, 1e-9))
+    shape = f"the line {ln:.0f} mm long (about {n_size:.0f} elements at the edge's spacing); " + ", ".join(
+        f"side {k + 1} " + ("three-sided" if cc is None else
+                            f"edges {cc[0]}/{cc[1] - cc[0]}/{len(ch) - 1 - cc[1]} round from the line")
+        for k, (ch, cc, _U) in enumerate(parts))
+
+    # (a far side that does not match the line's count may be resplit to it, the rows beyond it relaid - the count
+    # change then sits outside the junction and the rows run straight through)
+    resplit = args.get("may_resplit_side", True) not in (None, False)
+    relay = max(1, min(RELAY_ROWS_MAX, int(args.get("relay_rows", 1) or 1)))
+    ee_all, ne_all = _edge_elems(conn), _node_elems(conn)
+    beyond = []
+    for ch, cc, _U in parts:
+        nb = None
+        if resplit and cc is not None:
+            nb = _beyond_rows(conn, ee_all, ne_all, reg, ch[cc[0]:cc[1] + 1], relay)
+            if nb is not None and nb[1] is None:
+                nb = ([], None, 0)            # (the far side is the mesh's free edge: it may change freely)
+        beyond.append(nb)
+
+    def part_cost(k, n):
+        ch, cc, _U = parts[k]
+        if cc is None:
+            return 40.0 + 100.0 * ((len(ch) - 1 + n) % 2)
+        i, j = cc
+        c = _part_cost([i, j - i, len(ch) - 1 - j, n])
+        nb = beyond[k]
+        if nb is not None and j - i != n:
+            c2 = _part_cost([i, n, len(ch) - 1 - j, n]) + 3.0 * abs(j - i - n) / max(1, nb[2])
+            if nb[1] is not None:
+                mf = len(nb[1][2]) - 1
+                if _row_counts(max(n, mf), min(n, mf), nb[2]) is None:
+                    c2 = math.inf
+                else:
+                    c2 += 100.0 * ((n + mf) % 2)
+            c = min(c, c2)
+        return c
+
+    def cost(n):
+        return 2.0 * abs(n - n_size) + sum(part_cost(k, n) for k in range(len(parts)))
+
+    base = {int(round(n_size))} | {cc[1] - cc[0] for _ch, cc, _U in parts if cc is not None}
+    cand = sorted({n for b in base for n in range(b - 2, b + 3) if 1 <= n <= 3 * max(base) + 2},
+                  key=lambda n: (cost(n), abs(n - n_size)))
+    cand = [n for n in cand if cost(n) < math.inf][:JUNCTION_TRIES]
+    if not cand:
+        return ToolResult(False, mesh, note=f"no count along the line lets rows be laid on both sides ({shape})")
+    best, tried, best_mode = None, [], None
+    gap_was = _elem_gap(mesh, cad, sorted(reg))
+    past_was = _past_of(mesh, sorted(reg))
+    lay_maps: dict = {}
+    import time
+    t0 = time.monotonic()
+    lays = {"flat": _FlatLay(mesh, cad, reg, uv, tris)}
+    for mode, n in [(md, n) for md in LAY_MODES for n in cand]:
+        if mode != LAY_MODES[0] and best is not None:
+            break
+        if time.monotonic() - t0 > (JUNCTION_SECONDS if best is not None else JUNCTION_SECONDS_MAX):
+            tried.append("further counts not tried (time)")
+            break
+        if mode not in lays:
+            lays[mode] = _Lay(mesh, cad, reg, mode)
+        sp = lays[mode]
+        # (the line's nodes: where the far side matching this count has its nodes, so the columns run straight)
+        fr = []
+        for k, (_ch, cc, U) in enumerate(parts):
+            if cc is not None and cc[1] - cc[0] == n:
+                s_ = _arc(U[cc[0]:cc[1] + 1])
+                fr.append(s_ if k == 0 else 1.0 - s_[::-1])
+        frac = np.mean(fr, axis=0) if fr else np.linspace(0.0, 1.0, n + 1)
+        Jp = np.asarray([_along(poly, _arc(poly), float(x)) for x in frac[1:-1]]).reshape(-1, 3)
+        if len(Jp) and on_line:
+            Q = np.asarray(cad.to_line(Jp, fs[0], fs[1]), dtype=float)
+            near = np.linalg.norm(Q - Jp, axis=1) <= LINE_SNAP_SHARE * h
+            Jp = np.where(near[:, None], Q, cad.project(Jp))
+        elif len(Jp):
+            Jp = cad.project(Jp)
+        Juv = _unlift(mesh, uv, tris, Jp) if len(Jp) else np.zeros((0, 2))
+        Jc = Juv if sp.mode == "flat" else sp.unlift(Jp)
+        J = [A] + [("J", i) for i in range(len(Jp))] + [B]
+
+        def at_j(key, Juv=Juv):                 # (flat: gmsh's free fill)
+            return Juv[key[1]] if isinstance(key, tuple) else uv[key]
+
+        def at_c(key, Jc=Jc, cu=sp.uv):         # (where the rows are laid)
+            return Jc[key[1]] if isinstance(key, tuple) else cu[key]
+
+        def lifted_flat(pts):
+            P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if len(pts) else np.zeros((0, 3))
+            return _proj(cad, P) if len(P) else P
+
+        def lifted(pts, sp=sp):
+            return sp.lift(pts)
+
+        # (each side's options: rows from the line out; rows with its far side resplit to the line's count and the
+        # rows beyond relaid; gmsh's quads with the line fixed. Each option: (rank, quads, trias, its new points
+        # in 3D, note, elements beyond it dropped, nodes of its own fixed (key -> 3D), frozen nodes beyond)
+        opts, bad = [], ""
+        for k, (ch, cc, _U) in enumerate(parts):
+            line = J[::-1] if k == 0 else J
+            mine = []
+            if cc is not None and not side_holes[k]:
+                i, j = cc
+                pts: list = []
+
+                def at(key, pts=pts):
+                    return pts[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_c(key)
+                got = _lay_best([ch[:i + 1], ch[i:j + 1], ch[j:], line], at, pts)
+                if not isinstance(got, str):
+                    mine.append((0, got[0], got[1], lifted(pts), f"side {k + 1}: {_rows_note(got[2])}",
+                                 set(), {}, set(), _flat_past(at, got[0], got[1]), _cells_in(got[2])))
+                else:
+                    bad = f"side {k + 1}: {got}"
+                nb = beyond[k]
+                if nb is not None and (j - i != n or _spacing_ratio(X[ch[i:j + 1]]) > SIDE_UNEVEN):
+                    # (a far side of another count, or of very uneven spacing, laid again at the line's spacing)
+                    lay, nsides, taken = nb
+                    far = ch[i:j + 1]
+                    ffr = frac if k == 0 else 1.0 - frac[::-1]
+                    F3 = X[far]
+                    Fp = np.asarray([_along(F3, _arc(F3), float(x)) for x in ffr[1:-1]]).reshape(-1, 3)
+                    Fp = _proj(cad, Fp) if len(Fp) else Fp
+                    Fuv = sp.unlift(Fp) if len(Fp) else np.zeros((0, 2))
+                    nf = [far[0]] + [("F", k, x) for x in range(len(Fp))] + [far[-1]]
+                    pts2: list = []
+
+                    def at2(key, pts=pts2, Fuv=Fuv):
+                        if isinstance(key, tuple) and key[0] == "F":
+                            return Fuv[key[2]]
+                        return pts[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_c(key)
+                    g1 = _lay_best([ch[:i + 1], nf, ch[j:], line], at2, pts2)
+                    g2 = None
+                    if not isinstance(g1, str) and nsides is not None:
+                        key_l = (sp.mode, frozenset(lay))
+                        if key_l not in lay_maps:
+                            lay_maps[key_l] = _Lay(mesh, cad, key_l[1], sp.mode)
+                        sp2 = lay_maps[key_l]
+                        Fuv2 = sp2.unlift(Fp) if len(Fp) else np.zeros((0, 2))
+                        pts3: list = []
+
+                        def at3(key, pts=pts3, Fuv2=Fuv2, uv2=sp2.uv):
+                            if isinstance(key, tuple):
+                                return Fuv2[key[2]] if key[0] == "F" else pts[key[1]]
+                            return uv2[key]
+                        g2 = _lay_best([nf] + nsides[1:], at3, pts3, t_first=taken)
+                    if not isinstance(g1, str) and not isinstance(g2, str):
+                        P1 = lifted(pts2)
+                        quads_o, trias_o = list(g1[0]), list(g1[1])
+                        Pl = P1
+                        note = (f"side {k + 1}: far side resplit {j - i} -> {n}, " + _rows_note(g1[2]))
+                        past_o = _flat_past(at2, g1[0], g1[1])
+                        drop, fz = set(), set()
+                        if g2 is not None:
+                            P2 = sp2.lift(pts3)
+                            off = len(P1)
+
+                            def rk3(x, off=off):
+                                return ("ring", off + x[1]) if isinstance(x, tuple) and x[0] == "ring" else x
+                            quads_o += [[rk3(x) for x in q] for q in g2[0]]
+                            trias_o += [[rk3(x) for x in t] for t in g2[1]]
+                            Pl = np.vstack([P1, P2])
+                            drop = set(lay)
+                            fz = {v for sd in nsides[1:] for v in sd}
+                            rows = "the row beyond it" if taken == 1 else f"the {taken} rows beyond it"
+                            note += f" ({rows} relaid, {len(nsides[2]) - 1} -> {n})"
+                            past_o += _flat_past(at3, g2[0], g2[1])
+                        else:
+                            note += " (it is the mesh's free edge)"
+                        mine.append((0, quads_o, trias_o, Pl, note, drop, {("F", k, x): Fp[x] for x in range(len(Fp))},
+                                     fz, past_o, _cells_in(g1[2])))
+            if cc is None and not side_holes[k]:
+                c1 = _chain_corner(_U)
+                if c1 is not None:
+                    pts4: list = []
+
+                    def at4(key, pts=pts4):
+                        return pts[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_c(key)
+                    got = _lay_tri([ch[:c1 + 1], ch[c1:], line], at4, pts4)
+                    if not isinstance(got, str):
+                        mine.append((0, got[0], got[1], lifted(pts4), f"side {k + 1}: {_rows_note(got[2])}",
+                                     set(), {}, set(), _flat_past(at4, got[0], got[1]), 3))
+            if cc is None or not mine or min(o[8] + 10 * len(o[2]) for o in mine) > 0:
+                loop = list(ch) + line[1:-1]
+                got = _gmsh_fill([[(x, at_j(x)) for x in loop]] + [[(v, at_j(v)) for v in hl] for hl in side_holes[k]],
+                                 None)
+                if got is not None:
+                    new_uv, Qk, Tk = got
+
+                    def rk(x):
+                        return ("ring", x[1]) if isinstance(x, tuple) and x[0] == "new" else x
+                    nuv = [np.asarray(u, dtype=float) for u in new_uv]
+
+                    def at5(key, nuv=nuv):
+                        return nuv[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_j(key)
+                    Qr, Tr = [[rk(x) for x in q] for q in Qk], [[rk(x) for x in t] for t in Tk]
+                    mine.append((1, Qr, Tr, lifted_flat(nuv),
+                                 f"side {k + 1}: " + ("three-sided, " if cc is None else "")
+                                 + f"filled free with the line fixed ({len(Qk)} quads, {len(Tk)} triangles"
+                                 + (f"; round {len(side_holes[k])} hole(s) kept as they are" if side_holes[k] else "")
+                                 + ")",
+                                 set(), {}, set(), _flat_past(at5, Qr, Tr), 0))
+            if not mine:
+                bad = bad or f"side {k + 1} could not be filled"
+                break
+            opts.append(mine)
+        if len(opts) < len(parts):
+            tried.append(f"{n}: {bad}")
+            continue
+        import itertools
+        n0, nJ = len(X), len(Jp)
+        combos = sorted(itertools.product(*opts), key=lambda cb: (sum(c[8] for c in cb) > past_was,
+                                                                   sum(len(c[2]) for c in cb), sum(c[0] for c in cb),
+                                                                   sum(c[9] for c in cb), sum(c[8] for c in cb)))
+        for combo in combos[:JUNCTION_BUILDS]:
+            quads, trias, P_all, notes, drop, fixed, fz = [], [], [], [], set(reg), {}, set()
+            for _rank, _Q, _T, _P, _note, dr, fx, fzo, _past, _c in combo:
+                fixed.update(fx)
+                drop |= dr
+                fz |= fzo
+            fkeys = sorted(fixed)
+            fpos = {key: nJ + x for x, key in enumerate(fkeys)}
+            base_r = nJ + len(fkeys)
+            for _rank, Qo, To, Po, note, _dr, _fx, _fz, _past, _c in combo:
+                b0 = base_r + sum(len(p_) for p_ in P_all)
+
+                def idx(x, b0=b0, n0=n0, fpos=fpos):
+                    if isinstance(x, tuple):
+                        if x[0] == "J":
+                            return n0 + x[1]
+                        if x[0] == "F":
+                            return n0 + fpos[x]
+                        return n0 + b0 + x[1]
+                    return int(x)
+                quads += [[idx(x) for x in q] for q in Qo]
+                trias += [[idx(x) for x in t] for t in To]
+                P_all.append(np.asarray(Po).reshape(-1, 3))
+                notes.append(note)
+            P = np.vstack([Jp.reshape(-1, 3), np.asarray([fixed[key] for key in fkeys]).reshape(-1, 3)] + P_all)
+            fdrop = frozenset(drop)
+            if sp.mode != "flat" and fdrop != reg:
+                if ("all", fdrop) not in lay_maps:
+                    lay_maps[("all", fdrop)] = _Lay(mesh, cad, fdrop, sp.mode)
+                fl = lay_maps[("all", fdrop)]
+            else:
+                fl = sp
+            fin, why_f = _finish_rows(fl, fdrop, P, quads, trias, n_fixed=base_r)
+            if fin is None:
+                tried.append(f"{n}: {why_f}")
+                continue
+            _keep_at(fin[0], fin[1], Jp.reshape(-1, 3))
+            past = _past_of(fin[0], fin[1])
+            if past > past_was and (best is None or len(trias) < best[0][2]):
+                # (apply_tool mends the new elements' inside nodes before it judges the limits: judge as it will)
+                mended = _mend(fin[0], cad, fin[1])
+                mended._keep = getattr(fin[0], "_keep", None)
+                past_m = _past_of(mended, fin[1])
+                if past_m < past:
+                    fin, past = (mended,) + tuple(fin[1:]), past_m
+            # (a result standing further off the mid-surface than apply_tool's gap rule allows is ranked last)
+            Xo, co = fin[0].xyz, _conn(fin[0])
+            hn = float(np.mean([np.linalg.norm(Xo[co[e][x]] - Xo[co[e][x - 1]]) for e in fin[1]
+                                for x in range(len(co[e]))]))
+            off = _elem_gap(fin[0], cad, fin[1]) > min(GAP_REFUSE * hn, max(GAP_KEEP * gap_was, GAP_SMALL * hn))
+            # (within the limits the old elements kept, fewest triangles first: quads as much as possible)
+            score = (off, past > past_was, len(trias), sum(c[0] for c in combo), sum(c[9] for c in combo), past,
+                     len(drop), abs(n - n_size))
+            if best is None or score < best[0]:
+                best = (score, n, fin, notes, drop, fz, combo)
+                best_mode = sp.mode
+        if best is not None and best[0][:5] == (False, False, 0, 0, 0):
+            break
+    if best is None:
+        return ToolResult(False, mesh, note=f"junction rows: no count along the line could be laid ({shape}; tried "
+                                            + "; ".join(tried[:5]) + "); nothing changed")
+    _s, n, fin, notes, drop, fz, combo = best
+    out, new_ids, remap, P = fin
+    gone = set()
+    for k, c in enumerate(combo):
+        if "far side resplit" in c[4]:              # (a resplit far side: its inner nodes are gone)
+            ch, cc, _U = parts[k]
+            gone |= set(ch[cc[0] + 1:cc[1]])
+    frozen = (set(lp) - gone) | fz | {v for hl in holes_in for v in hl}
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements over two faces redone together: the line between them laid as one "
+                           f"mesh line of {n} elements " + ("on the CAD line" if on_line else
+                                                            "(no CAD line found: along the old face boundary)")
+                           + f" (it had {len(path) - 1} staircase edges); " + "; ".join(notes)
+                           + (" (rows laid in space on the surface)" if best_mode == "3d" else ""))
 
 
 def _gap(cad, P: np.ndarray) -> float | None:
@@ -5940,6 +7511,9 @@ REGION_TOOLS: dict[str, dict] = {
                                                "corners[k] -> corners[k+1]; a point: the side nearest it; \"any\": "
                                                "its choice; \"long\": one of the two long sides) and relay the one "
                                                "row beyond it, so the rows come out plain"},
+                 "relay_rows": {"type": "int", "default": 1, "range": "1-3",
+                                "about": "with may_resplit_side: how many element rows beyond the resplit side may be "
+                                         "relaid, so the count change is spread over them (2-3: a gentler change)"},
                  "cross_features": {"type": "bool", "default": False,
                                     "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _remesh_rows},
@@ -5956,9 +7530,27 @@ REGION_TOOLS: dict[str, dict] = {
                  "rows": {"type": "int | None", "default": None, "range": "1-20",
                           "about": "rows across (a closed band only; an open strip's frozen ends set it)"},
                  "may_resplit_side": {"type": "\"long\" | \"any\" | int | [x, y, z] | None", "default": "long",
-                                      "about": "which side may change its node count (None: none)"}},
+                                      "about": "which side may change its node count (None: none)"},
+                 "relay_rows": {"type": "int", "default": 1, "range": "1-3",
+                                "about": "with may_resplit_side: how many element rows beyond the resplit side may be "
+                                         "relaid, so the count change is spread over them (2-3: a gentler change)"}},
         "own_face": True,
         "run": _strip_rows},
+    "junction_rows": {
+        "description": "Redo an area over two mid-surface faces TOGETHER across the kept line between them: the line "
+                       "is laid again as one mesh line on the CAD line, its nodes re-split to one count that suits "
+                       "both sides, and rows are laid on both sides from it out to the area's edge, so they meet at "
+                       "the same nodes and run straight through. A side that is not four-sided is filled free.",
+        "args": {"region": _REGION,
+                 "may_resplit_side": {"type": "bool", "default": True,
+                                      "about": "a far side (opposite the line) whose count differs from the line's "
+                                               "may be resplit to it and the rows beyond relaid, so the change sits "
+                                               "outside the junction"},
+                 "relay_rows": {"type": "int", "default": 1, "range": "1-3",
+                                "about": "how many rows beyond a resplit far side may be relaid (the change spread "
+                                         "over them)"}},
+        "own_face": True,
+        "run": _junction_rows},
     "remesh_free": {
         "description": "Refill any area with mostly quads, its edge nodes kept where they are.",
         "args": {"region": _REGION, "size_mm": {"type": "float | None", "default": None, "range": "> 0",
@@ -6060,14 +7652,22 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
     apart: lg_groove_mid's R3, two pieces meeting at a node, laid flat as two points, stalled gmsh); None when the
     region is one piece."""
     import dataclasses
+    cad = _fast(cad)
     conn = _conn(mesh)
     X = mesh.xyz
     ids = sorted(reg)
+    jr_why = ""
     if by_face:
         F = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
         face = dict(zip(ids, (int(f) for f in F), strict=True))
         if len(set(face.values())) < 2:
             return None
+        if name == "remesh_rows" and len(set(face.values())) == 2:
+            # (two faces: both sides together across one re-laid line first; face part by face part only if not)
+            jr = _junction_rows(mesh, cad, {"region": Region(reg)})
+            if jr.ok and jr.frozen_ok:
+                return jr
+            jr_why = f" (both faces together first: {jr.note})"
     else:
         face = dict.fromkeys(ids, 0)
     # (the parts: per face, each piece joined edge to edge)
@@ -6127,6 +7727,13 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
         a = {k: v for k, v in args.items() if k not in ("corners", "cross_features")}
         a["region"] = Region(part)
         res = spec["run"](cur, cad, a)
+        if res.ok and res.frozen_ok and res.touched and not args.get("allow_more_past"):
+            # (a part whose new elements stand past the limits more than its old ones did - judged after the mend
+            # apply_tool gives them - is left as it was, so one part cannot sink the others)
+            was, now = _past_of(cur, sorted(part)), _past_of(_mend(res.mesh, cad, res.touched), res.touched)
+            if now > was:
+                res = ToolResult(False, cur, note=f"its new elements would stand {now - was} more past Nastran's "
+                                                  f"limits ({res.note})")
         if res.ok and res.frozen_ok:
             g = dict(res.mesh.groups)
             g["__new__"] = np.asarray(sorted({int(x) for x in g["__new__"]} | set(res.touched)), dtype=np.int64)
@@ -6139,7 +7746,7 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
         else:
             notes.append(f"{what} {i + 1} ({len(part)} el) left as it was: {res.note}")
     if not done:
-        return ToolResult(False, mesh, note=f"no {what} could be redone: " + " | ".join(notes))
+        return ToolResult(False, mesh, note=f"no {what} could be redone: " + " | ".join(notes) + jr_why)
     touched = sorted(int(x) for x in cur.groups["__new__"])
     g = {k: v for k, v in cur.groups.items() if not (k.startswith("__part") or k == "__new__")}
     fl = getattr(cur, "_flip", None)
@@ -6151,7 +7758,7 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
     head = (f"across {len(parts)} face parts, the feature line between them kept as a mesh line"
             + (f" ({snapped} junction nodes put onto it)" if snapped else "") if by_face else
             f"the region is {len(parts)} pieces that share no edge; each redone on its own")
-    return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok, note=head + ": " + " | ".join(notes))
+    return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok, note=head + ": " + " | ".join(notes) + jr_why)
 
 
 def _gap_was(mesh: ShellMesh, cad, out: ShellMesh, touched, h: float) -> float:

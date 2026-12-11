@@ -26,6 +26,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -89,13 +90,15 @@ def themes_for(region) -> tuple[str, ...]:
 
 def reference_sheets(themes: tuple[str, ...] | None = None) -> list[bytes]:
     """The sheets for `themes` (all when None) from examples.json; an older set (sheet_*.png only) whole."""
+    # (a lab may point at its own set - e.g. with real reference meshes that never go in the repo)
+    ex = Path(os.environ.get("SHELL_AI_EXAMPLES_DIR") or EXAMPLES_DIR)
     try:
-        meta = json.loads((EXAMPLES_DIR / "examples.json").read_text(encoding="utf-8"))
+        meta = json.loads((ex / "examples.json").read_text(encoding="utf-8"))
         sheets = meta.get("sheets") if isinstance(meta, dict) else None
         if sheets:
             want = [t for t in THEMES if t in sheets and (themes is None or t in themes)]
-            return [(EXAMPLES_DIR / sheets[t]).read_bytes() for t in want]
-        return [p.read_bytes() for p in sorted(EXAMPLES_DIR.glob("sheet_*.png"))]
+            return [(ex / sheets[t]).read_bytes() for t in want]
+        return [p.read_bytes() for p in sorted(ex.glob("sheet_*.png"))]
     except (OSError, ValueError):
         return []
 
@@ -119,16 +122,20 @@ def _arg_line(name: str, spec: dict) -> str:
         bits.append(f"range {spec['range']}")
     if "default" in spec:
         bits.append(f"default {spec['default']}")
-    return f"    - {name} ({', '.join(b for b in bits if b)}): {spec.get('about', '')}"
+    line = f"    - {name} ({', '.join(b for b in bits if b)}): {spec.get('about', '')}"
+    return line + (f" WHEN: {spec['use_when']}" if spec.get("use_when") else "")
 
 
 def menu_text(menu: dict) -> str:
-    """REGION_TOOLS as the prompt shows it. The area is chosen by the box (or the flagged area), and a hole by its
-    label, so neither appears as a raw argument."""
+    """REGION_TOOLS as the prompt shows it, with each tool's and argument's `use_when` line (when a skilled person
+    reaches for it). The area is chosen by the box (or the flagged area), and a hole by its label, so neither
+    appears as a raw argument."""
     lines = []
     for name in sorted(menu):
         spec = menu[name]
         lines.append(f"- {name}: {spec.get('description', '')}")
+        if spec.get("use_when"):
+            lines.append(f"    WHEN: {spec['use_when']}")
         for arg, a in (spec.get("args") or {}).items():
             if arg == "region":
                 lines.append("    - the area: the flagged area, or your box")
@@ -166,14 +173,20 @@ def decide_schema(menu: dict) -> dict:
                 continue
             if arg == "hole":
                 props[arg] = {"type": "string", "description": "the hole's label, e.g. H2"}
-            else:
-                props.setdefault(arg, {**_json_type(a.get("type", "")), "description": str(a.get("about", ""))})
+            elif arg not in props:
+                props[arg] = {**_json_type(a.get("type", "")), "description": str(a.get("about", ""))}
+            elif _json_type(a.get("type", "")) != {k: v for k, v in props[arg].items() if k != "description"}:
+                # (an argument two tools give different types, e.g. may_resplit_side: a side on remesh_rows, true or
+                # false on junction_rows - any type here; each tool's own validation checks it)
+                props[arg] = {"description": props[arg]["description"] + " / " + str(a.get("about", ""))}
     return {"type": "function", "function": {
         "name": "decide",
         "description": "Your decision for this area: leave it (ok) or redo it with one tool.",
         "parameters": {"type": "object", "properties": {
             "verdict": {"type": "string", "enum": list(VERDICTS)},
-            "tool": {"type": "string", "enum": sorted(menu)},
+            # (an empty menu - a whole panel with no panel tool yet: no enum, any fix is not run)
+            "tool": {"type": "string", "enum": sorted(menu)} if menu else
+                    {"type": "string", "description": "no tool is offered here"},
             "args": {"type": "object", "properties": props,
                      "description": "the tool's own arguments (leave out any you want at its default)"},
             "box": {"type": "object", "description": "optional: the rectangle on the surface to redo instead of "
@@ -224,12 +237,18 @@ class Usage:
     input_tokens: int = 0
     cached_input_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: float = 0.0       # the model spend, from the product's price table (replayed rounds cost nothing)
+    #: the spend the cost guard counts: every answered round (asked or replayed) priced from what is SENT and the
+    #: answer's own words, never from the provider's token counts - so a replay stops at the same point as the run
+    #: it replays (a replayed round carries no usage)
+    guard_usd: float = 0.0
 
-    def add(self, r: Any) -> str:
+    def add(self, r: Any, messages: list | None = None) -> str:
         """Count one round; returns its source: model | record | failed."""
         if r is None or not getattr(r, "ok", False):
             self.failed += 1
             return "failed"
+        self.guard_usd += round_estimate_usd(messages or [], r)
         prov = getattr(r, "provider", None)
         if prov is not None and int(getattr(prov, "attempts", 0) or 0) == 0 and not (r.input_tokens or r.output_tokens):
             self.replayed += 1
@@ -238,10 +257,73 @@ class Usage:
         self.input_tokens += int(r.input_tokens or 0)
         self.cached_input_tokens += int(r.cached_input_tokens or 0)
         self.output_tokens += int(r.output_tokens or 0)
+        self.cost_usd += _cost(r)
         return "model"
 
     def as_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {**self.__dict__, "cost_usd": round(self.cost_usd, 4), "guard_usd": round(self.guard_usd, 4)}
+
+
+#: the guard's estimate: text tokens per character; output tokens allowed per round for the model's thinking (on
+#: top of its answer's own words); a picture is scaled to this long edge, then one token per IMAGE_PX_PER_TOKEN
+TEXT_TOKENS_PER_CHAR = 0.25
+THINK_TOKENS = 600
+IMAGE_LONG_EDGE = 1568
+IMAGE_PX_PER_TOKEN = 750.0
+
+
+def _png_size(url: str) -> tuple[int, int]:
+    try:
+        head = base64.b64decode(url.split(",", 1)[1][:44])
+        return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    except (ValueError, IndexError):
+        return 0, 0
+
+
+def _image_tokens(w: int, h: int) -> float:
+    if w <= 0 or h <= 0:
+        return 0.0
+    k = min(1.0, IMAGE_LONG_EDGE / max(w, h))
+    return (w * k) * (h * k) / IMAGE_PX_PER_TOKEN
+
+
+def round_estimate_usd(messages: list, r: Any) -> float:
+    """One answered round priced from the request (text and pictures) and the answer's words: the same for a live
+    round and its replay."""
+    tin = 0.0
+    for m in messages:
+        c = m.get("content") if isinstance(m, dict) else None
+        for part in ([{"type": "text", "text": c}] if isinstance(c, str) else (c or [])):
+            if part.get("type") == "text":
+                tin += len(part.get("text") or "") * TEXT_TOKENS_PER_CHAR
+            elif part.get("type") == "image_url":
+                tin += _image_tokens(*_png_size(str((part.get("image_url") or {}).get("url", ""))))
+    said = sum(len(getattr(c, "arguments", "") or "") for c in (getattr(r, "tool_calls", ()) or ()))
+    said += len(getattr(r, "assistant_text", "") or "")
+    tout = said * TEXT_TOKENS_PER_CHAR + THINK_TOKENS
+    try:
+        from meshpipeline.adapters.inference_telemetry.pricing import price_for
+        prov = getattr(r, "provider", None)
+        p_in, p_out, _p_cached = price_for(str(getattr(prov, "provider", "") or ""),
+                                           str(getattr(prov, "model", "") or ""))
+    except Exception:  # noqa: BLE001
+        return 0.0
+    return (tin * p_in + tout * p_out) / 1e6
+
+
+def _cost(r: Any) -> float:
+    """One round's USD cost by the product's price table; 0 when its model is not priced (logged there)."""
+    try:
+        from meshpipeline.adapters.inference_telemetry.pricing import estimate_cost
+        prov = getattr(r, "provider", None)
+        return float(estimate_cost(str(getattr(prov, "provider", "") or ""), str(getattr(prov, "model", "") or ""),
+                                   input_tokens=int(r.input_tokens or 0), output_tokens=int(r.output_tokens or 0),
+                                   cached_input_tokens=int(r.cached_input_tokens or 0),
+                                   cache_write_tokens=int(getattr(r, "cache_write_tokens", 0) or 0),
+                                   cache_write_30m_tokens=int(getattr(r, "cache_write_30m_tokens", 0) or 0)))
+    except Exception:  # noqa: BLE001 - a missing price never stops the loop
+        logger.warning("shell AI loop: a round could not be priced", exc_info=True)
+        return 0.0
 
 
 @dataclass
@@ -386,7 +468,7 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
             continue
         v = args_in.get(name)
         t = str(a.get("type", ""))
-        if name == "may_resplit_side":
+        if name == "may_resplit_side" and not t.startswith("bool"):
             side, why = _side(v)
             if why:
                 problems.append(why)
@@ -396,6 +478,8 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
         if t.startswith("bool"):
             if v is None:
                 continue
+            if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+                v = v.strip().lower() == "true"
             if not isinstance(v, bool):
                 problems.append(f"{name} must be true or false")
                 continue
@@ -532,7 +616,7 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
     except Exception as exc:  # noqa: BLE001 - the model being down is never fatal
         logger.warning("shell AI loop: the decide call failed: %s", exc)
         r = None
-    source = usage.add(r)
+    source = usage.add(r, messages)
     raw, text = _answer(r, "decide")
     if raw is None:
         why = "the model did not answer" if source == "failed" else "the model's answer could not be read"
@@ -572,7 +656,7 @@ async def judge(*, before_after_png: bytes, figures_before: dict, figures_after:
     except Exception as exc:  # noqa: BLE001
         logger.warning("shell AI loop: the judge call failed: %s", exc)
         r = None
-    source = usage.add(r)
+    source = usage.add(r, messages)
     raw, _text = _answer(r, "judge")
     v = str((raw or {}).get("verdict", "")).strip().lower()
     if v not in ("better", "same", "worse"):
@@ -601,7 +685,7 @@ async def plan(*, views: list[bytes], summary_words: str, regions: list, holes: 
     except Exception as exc:  # noqa: BLE001
         logger.warning("shell AI loop: the overview call failed: %s", exc)
         r = None
-    source = usage.add(r)
+    source = usage.add(r, messages)
     raw, _text = _answer(r, "plan")
     if not isinstance(raw, dict):
         return Plan([], [], "", "failed")

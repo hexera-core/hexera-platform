@@ -90,7 +90,8 @@ FIX = {"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": 2.0}, "reaso
 
 def _run(tools, model, mesh=BAD, **kw):
     s = L.LoopSettings(budget_s=kw.pop("budget_s", 60.0), keep_pictures=False, overview=kw.pop("overview", False),
-                       examples=False, stall_s=kw.pop("stall_s", 0.0), stall_per_element_s=0.0)
+                       examples=False, stall_s=kw.pop("stall_s", 0.0), stall_per_element_s=0.0,
+                       panel_areas=kw.pop("panel_areas", False))   # (mechanics on box areas; panels below)
     return asyncio.run(L.run(mesh, None, geometry="ab" * 12, settings=s, toolbox=tools, call=model, **kw))
 
 
@@ -108,10 +109,12 @@ def test_a_worse_patch_is_undone_and_the_next_attempt_is_told_why():
     tools, model = FakeTools(WORSE), Model(FIX, "better")
     r = _run(tools, model)
     assert r.kept == 0 and r.mesh is BAD
-    assert [e["outcome"] for e in r.log["events"]] == ["undone"] * L.LoopSettings().max_attempts
-    assert "did not measure better" in r.log["events"][0]["why"]
+    # the same try asked again is not run, and the area is set aside (no wasted tool call)
+    assert [e["outcome"] for e in r.log["events"]] == ["undone", "not run"] and len(tools.calls) == 1
+    why0 = r.log["events"][0]["why"]          # (AILOOP-12: a panel left less regular is refused before the measures)
+    assert "did not measure better" in why0 or "regular nodes" in why0
     second = model.seen[1][1]["content"][0]["text"]
-    assert "Already tried on this area" in second and "did not measure better" in second
+    assert "Already tried on this area" in second and ("did not measure better" in second or "regular nodes" in second)
 
 
 def test_an_edit_that_looks_worse_is_undone():
@@ -120,12 +123,44 @@ def test_an_edit_that_looks_worse_is_undone():
     assert r.log["events"][0]["outcome"] == "undone" and "looked worse" in r.log["events"][0]["why"]
 
 
-def test_model_down_uses_the_code_choice_and_the_measures():
+def test_model_down_uses_the_code_choice_and_keeps_nothing_unseen():
     tools = FakeTools(CLEAN)
     r = _run(tools, Model(None, None))
     assert tools.calls[0][0] == "remesh_rows"            # the flagged area of a grid is four-sided
-    assert r.kept == 1 and r.log["events"][0]["decision"]["source"] == "fallback"
-    assert "no second look" in r.log["events"][0]["why"]
+    assert r.log["events"][0]["decision"]["source"] == "fallback"
+    assert r.kept == 0 and r.mesh is BAD and "no second look" in r.log["events"][0]["why"]
+
+
+def test_measures_better_but_looks_the_same_is_undone():
+    r = _run(FakeTools(CLEAN), Model(FIX, "same"))
+    assert r.kept == 0 and r.mesh is BAD
+    assert "measured better but looked same" in r.log["events"][0]["why"]
+
+
+def test_the_cost_guard_stops_the_loop_and_keeps_the_best_mesh(monkeypatch):
+    from meshpipeline.engines import shell_ai_decide as D
+    monkeypatch.setattr(D, "round_estimate_usd", lambda m, r: 1.0)
+    s = L.LoopSettings(budget_s=60.0, keep_pictures=False, overview=False, examples=False, stall_s=0.0,
+                       cost_usd=1.5, panel_areas=False)
+    r = asyncio.run(L.run(BAD, None, geometry="ab" * 12, settings=s, toolbox=FakeTools(CLEAN), call=Model(FIX)))
+    assert r.stop.startswith("cost guard") and r.kept == 1 and len(r.mesh.trias) == 0
+    assert r.usage.as_dict()["guard_usd"] == 2.0
+
+
+def test_the_guard_estimate_is_the_same_for_a_round_and_its_replay():
+    from meshpipeline.engines import shell_ai_decide as D
+    png = D._image(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (800).to_bytes(4, "big") + (600).to_bytes(4, "big")
+                   + b"\x08\x02\x00\x00\x00")
+    msgs = [{"role": "system", "content": "x" * 4000}, {"role": "user", "content": [{"type": "text", "text": "y" * 400},
+                                                                                   png]}]
+    live = ModelRoundResult(tool_calls=(ToolCallRequest("c", "judge", '{"verdict": "better"}'),),
+                            provider=ProviderAttemptInfo(attempts=1, provider="anthropic", model="claude-opus-5-5"),
+                            input_tokens=5000, output_tokens=900)
+    replay = ModelRoundResult(tool_calls=live.tool_calls,
+                              provider=ProviderAttemptInfo(attempts=0, provider="anthropic", model="claude-opus-5-5"))
+    a, b = D.round_estimate_usd(msgs, live), D.round_estimate_usd(msgs, replay)
+    assert a == b and 0.0 < a < 0.1
+    assert abs(D._image_tokens(800, 600) - 640.0) < 1e-6
 
 
 def test_a_refused_tool_is_an_undo_never_fatal():
@@ -274,3 +309,184 @@ def test_the_menu_offers_resplit_and_cross_features_with_when_to_use():
         _c, problems = D.validate({"verdict": "fix", "tool": "remesh_rows", "reason": "x", "args": bad}, menu, reg,
                                   set())
         assert problems
+
+
+class HoleTools(FakeTools):
+    """set_hole_rings refuses: the mesh round the hole already beats any zone (a final refusal)."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.menu = {"set_hole_rings": {"description": "rings", "args": {
+            "hole": {"type": "list[int]"}, "rings": {"type": "int", "range": "1-4"}}}}
+
+    def apply(self, mesh, cad, name, args):
+        self.calls.append((name, sorted(args.get("hole") or ())))
+        return Res(False, mesh, note="the mesh standing round the hole already looks better than any zone laid "
+                                     "there; nothing changed")
+
+
+def test_an_already_cleaner_refusal_is_final_for_that_hole():
+    holed = grid(drop={(4, 4)})
+    tools = HoleTools()
+    model = Model({"verdict": "fix", "tool": "set_hole_rings", "args": {"hole": "H1", "rings": 1}, "reason": "rings",
+                   "sure": True})
+    r = _run(tools, model, mesh=holed)
+    assert len(tools.calls) == 1 and r.kept == 0
+    # (AILOOP-11: the refusal keeps set_hole_rings off that hole; with no other tool the area is set aside unasked)
+    assert r.log["events"][1]["outcome"] == "no tool offered" and "set_hole_rings" in r.log["events"][1]["why"]
+    assert len(model.seen) == 1
+    assert any(k.startswith("set_hole_rings|hole@") for k in r.log["final_refusals"])
+
+
+def test_the_strip_ratio_is_the_rectangles_long_side_over_its_short_side():
+    assert abs(L.strip_ratio(40.0 * 2.0, 2 * (40.0 + 2.0)) - 20.0) < 1e-9
+    assert L.strip_ratio(100.0, 40.0) == 1.0          # a square: no strip
+    assert L.strip_ratio(100.0, 30.0) == 1.0          # no rectangle fits (rounder than a square)
+
+
+def test_tools_failing_their_cheap_test_are_left_off_the_menu():
+    from types import SimpleNamespace
+    m = grid()
+    n = len(m.quads) + len(m.trias)
+    labels = ["A"] * n
+    f = SimpleNamespace(labels=labels, patch=np.zeros(n, dtype=int), shape={0: (400.0, 80.0)}, holes=[])
+    reg = SimpleNamespace(elements=tuple(range(n)), faces=["A"], patch=0, holes=[], signature="s")
+    blocked: dict = {}
+    assert "exactly two" in L.precheck("junction_rows", reg, f, m, blocked, "s")
+    assert "no face part here is a strip" in L.precheck("strip_rows", reg, f, m, blocked, "s")
+    assert L.FaceMap(m, f).names(range(n)) == ["A"]
+    assert L.precheck("set_hole_rings", reg, f, m, blocked, "s") == "no hole in the area"
+    assert L.precheck("remesh_free", reg, f, m, blocked, "s") == ""
+    # (two faces meeting inside the area: junction_rows passes; a long narrow face: strip_rows passes)
+    f.labels = ["A" if e < n // 2 else "B" for e in range(n)]
+    f.shape = {0: (40.0 * 2.0, 84.0)}
+    assert L.precheck("junction_rows", reg, f, m, blocked, "s") == ""
+    assert L.precheck("strip_rows", reg, f, m, blocked, "s") == ""
+    # (an area-own refusal keeps the tool off there)
+    assert L.area_refusal("junction_rows", "the tool did not act: junction rows: no count along the line could be")
+    assert not L.area_refusal("remesh_rows", "the area did not measure better")
+    blocked[L.block_key("junction_rows", reg, f, "s", fm=L.FaceMap(m, f))] = "no count along the line"
+    assert L.block_key("junction_rows", reg, f, "s", fm=L.FaceMap(m, f)) == "junction_rows|faces:A|B"
+    assert "no count" in L.precheck("junction_rows", reg, f, m, blocked, "s")
+
+
+def test_the_menu_says_when_to_use_junction_rows_and_relay_rows():
+    from types import SimpleNamespace
+
+    from meshpipeline.engines import shell_ai_decide as D
+    tools = {"junction_rows": {"description": "both faces", "run": None, "own_face": True, "args": {
+        "region": {"type": "Region"}, "may_resplit_side": {"type": "bool", "default": True},
+        "relay_rows": {"type": "int", "default": 1, "range": "1-3"}}},
+        "remesh_rows": {"description": "rows", "run": None, "args": {
+            "region": {"type": "Region"},
+            "may_resplit_side": {"type": "int | [x, y, z] | \"any\" | \"long\" | None", "default": None}}}}
+    menu = L.menu_of(tools)
+    text = D.menu_text(menu)
+    assert "WHEN: a junction" in text and "keep true" in menu["junction_rows"]["args"]["may_resplit_side"]["use_when"]
+    assert "use_when" in menu["junction_rows"]["args"]["relay_rows"]
+    assert "type" not in D.decide_schema(menu)["function"]["parameters"]["properties"]["args"]["properties"][
+        "may_resplit_side"]
+    reg = SimpleNamespace(half_u_mm=10.0, half_v_mm=5.0, centre=[0.0, 0.0, 0.0], four_sided=False)
+    for v, want in ((True, True), ("false", False)):
+        clean, problems = D.validate({"verdict": "fix", "tool": "junction_rows", "reason": "x",
+                                      "args": {"may_resplit_side": v, "relay_rows": 2}}, menu, reg, set())
+        assert not problems and clean["args"] == {"may_resplit_side": want, "relay_rows": 2}
+    _c, problems = D.validate({"verdict": "fix", "tool": "junction_rows", "reason": "x",
+                               "args": {"relay_rows": 5}}, menu, reg, set())
+    assert problems
+
+
+class Rings(FakeTools):
+    """set_hole_rings hands back a pre-made patch round the hole: its triangles gone, one left in the band."""
+
+    def __init__(self, patch):
+        super().__init__(patch)
+        self.menu = {"set_hole_rings": {"description": "rings", "args": {
+            "hole": {"type": "list[int]"}, "rings": {"type": "int", "range": "1-4"}}}}
+
+    def apply(self, mesh, cad, name, args):
+        self.calls.append((name, sorted(args.get("hole") or ())))
+        return Res(True, self.patch, touched=_near(self.patch, 0.0, 16.0, 0.0, 16.0))
+
+
+class HoleThenOk(Model):
+    """Fixes the hole on its first visit, then calls every area ok."""
+
+    holes_seen = 0
+
+    async def __call__(self, *, messages, tools, job_id="", user_id=""):
+        self.seen.append(messages)
+        if tools[0]["function"]["name"] == "decide":
+            if "round hole H1" in messages[1]["content"][0]["text"]:
+                self.holes_seen += 1
+                if self.holes_seen == 1:
+                    return _reply("decide", {"verdict": "fix", "tool": "set_hole_rings",
+                                             "args": {"hole": "H1", "rings": 1}, "reason": "rings", "sure": True})
+            return _reply("decide", {"verdict": "ok", "reason": "fine", "sure": True})
+        return await super().__call__(messages=messages, tools=tools)
+
+
+def test_holes_go_first_and_the_band_round_a_fixed_hole_is_next():
+    far = {(13, 12), (13, 13), (14, 12), (14, 13), (12, 13), (12, 12)}
+    before = grid(16, 16, split={(2, 3), (3, 2), (1, 2), (2, 1)} | far, drop={(2, 2)})
+    after = grid(16, 16, split={(7, 3)} | far, drop={(2, 2)})
+    r = _run(Rings(after), HoleThenOk(None), mesh=before)
+    evs = r.log["events"]
+    # the hole goes first although the far tangle scores worse
+    assert evs[0]["facts"][0].startswith("The area round hole H1") and evs[0]["outcome"] == "kept"
+    assert evs[0]["band"]["areas_in_band"]
+    # then the band round it (the hole itself, then the triangle the edit left beside it), before the far tangle
+    rest = [e for e in evs[1:] if not e["facts"][0].startswith("The area round hole")]
+    assert len(rest) == 2
+    assert any("in the band round hole H1" in x for x in rest[0]["facts"])
+    assert not any("band round" in x for x in rest[1]["facts"])
+
+
+def test_the_stall_guard_waits_out_a_tools_own_time_budget():
+    tb = L.RegionToolBox()
+    assert tb.own_seconds("junction_rows", {}) >= 60.0
+    assert tb.own_seconds("remesh_rows", {"cross_features": True}) == tb.own_seconds("junction_rows", {})
+    assert tb.own_seconds("remesh_free", {}) == 0.0
+
+
+def test_a_junction_search_is_cut_short_in_the_child_only():
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    tb = L.RegionToolBox()
+    before = RT.JUNCTION_SECONDS_MAX
+
+    class Probe:
+        def __init__(self):
+            self._rt = RT
+            self.menu = {}
+
+        cap_own = L.RegionToolBox.cap_own
+
+        def apply(self, mesh, cad, name, args):
+            return (RT.JUNCTION_SECONDS, RT.JUNCTION_SECONDS_MAX)
+
+    got = L.guarded_apply(Probe(), None, None, "junction_rows", {}, limit_s=30.0, own_cap_s=20.0)
+    assert got == (20.0, 20.0)
+    assert RT.JUNCTION_SECONDS_MAX == before and tb.own_seconds("junction_rows", {}) == before
+
+
+def test_a_panel_not_in_rows_goes_first_and_asks_for_the_panel_tool():
+    # (AILOOP-12: no tool relays a whole panel yet - the model's "fix" with a spot tool is not run; the panel is
+    # recorded as needing the panel tool, and nothing is applied to it)
+    tools = FakeTools(CLEAN)
+    del tools.menu["remesh_rows"]
+    r = _run(tools, Model(FIX, "better"), panel_areas=True)
+    ev = r.log["events"][0]
+    assert ev["facts"][0].startswith("A WHOLE PANEL")
+    assert ev["outcome"] == "needs a tool we lack" and "grid" in ev["why"]
+    assert r.log["wanted_tools"] and r.kept == 0
+
+
+def test_a_panel_with_no_hole_is_laid_as_rows_not_paved():
+    # (AILOOP-13: on a whole panel with no hole remesh_rows is on the menu; the model's paving tool is not, so the
+    # fix goes to rows and nothing is paved)
+    tools = FakeTools(CLEAN)
+    r = _run(tools, Model(FIX, "better"), panel_areas=True)
+    ev = r.log["events"][0]
+    assert ev["facts"][0].startswith("A WHOLE PANEL")
+    assert all(name != "remesh_free" for name, _ in tools.calls[:1])
+    assert ev["decision"]["tool"] == "remesh_rows"
