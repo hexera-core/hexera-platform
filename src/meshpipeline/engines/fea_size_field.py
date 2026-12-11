@@ -421,6 +421,15 @@ MARK_EDGE_REACH = 10.0
 MARK_EDGE_TURN = 30.0
 
 
+#: NOTE-51: the zone kinds only a user's ask makes (a picked area, a marked spot)
+USER_KINDS = ("area", "mark_spot")
+
+
+def _asked(z: dict) -> bool:
+    """NOTE-51: a zone the user asked for (it carries `user`, or is of a kind only an ask makes)."""
+    return bool(z.get("user")) or z.get("kind") in USER_KINDS
+
+
 def group_zones(zones: list[dict]) -> list[dict]:
     """The zones in groups of like size (GROUP_RATIO apart), each with its smallest size and largest
     reach - never coarser, never shorter than any zone in it asked. Face zones and edge zones (the
@@ -477,7 +486,9 @@ def group_zones(zones: list[dict]) -> list[dict]:
         out.append({"size": min(float(z["size_m"]) for z in zs),
                     "reach": max(float(z.get("reach_m") or 0.0) for z in zs), "edge": edge,
                     "faces": faces,
-                    "edges": [list(z.get("faces") or [])[:2] for z in zs] if edge else []})
+                    "edges": [list(z.get("faces") or [])[:2] for z in zs] if edge else [],
+                    # NOTE-51: a place the user asked (a picked face, a marked spot), told from the rules' own zones
+                    **({"user": True} if any(_asked(z) for z in zs) else {})})
     # PLAN-fea-3's thin spots: the wall rule held off the face (out to the wall's own reach) but only
     # inside balls round where the wall is thin - the size is the larger of the two laws, so it grows
     # away from the face and away from the balls alike. After the face and edge groups, so a plan
@@ -491,7 +502,8 @@ def group_zones(zones: list[dict]) -> list[dict]:
         links = sorted(sorted([thin[i], thin[j]]) for i, j in spot_links([balls[k] for k in thin]))
         out.append({"size": min(float(z["size_m"]) for z in zs),
                     "reach": max(float(z.get("reach_m") or 0.0) for z in zs), "edge": False, "faces": [face],
-                    "edges": [], "balls": balls, "ball_sizes": [float(z["size_m"]) for z in zs], "links": links})
+                    "edges": [], "balls": balls, "ball_sizes": [float(z["size_m"]) for z in zs], "links": links,
+                    **({"user": True} if any(_asked(z) for z in zs) else {})})
     for _user, zs in sorted(alongs.items()):
         # the size held out to the mark's radius from the edge; `spot_reach`: the ball's own reach, for a mark no edge
         # runs through (made as VER-mark13's ball)

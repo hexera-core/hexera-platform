@@ -229,7 +229,7 @@ def mesh_patches(workspace) -> dict[str, Surface]:
     mesh = None
     if (ws / "mesh.msh").exists():
         from meshpipeline.engines.gmsh.viewer_surface import read_msh
-        mesh = read_msh(ws)
+        mesh = read_msh(ws, curved=True)     # NOTE-51: a curved element's surface, not its chords
     elif (ws / "mesh.vtu").exists():
         from meshpipeline.engines.vmtk.viewer_surface import read_vtu
         mesh = read_vtu(ws, named=True)
@@ -1382,6 +1382,13 @@ def _worst(*verdicts: str) -> str:
     return max(vs, key=lambda v: _RANK[v]) if vs else UNMEASURED
 
 
+def is_solid_part(ws: Path, manifest: Mapping) -> bool:
+    """NOTE-51: the mesh is a solid part's own (an FEA mesh: its plan beside it or in the manifest), not a fluid's."""
+    q = manifest.get("quality") if isinstance(manifest.get("quality"), Mapping) else {}
+    fea = q.get("fea") if isinstance(q, Mapping) else None
+    return (isinstance(fea, Mapping) and bool(fea.get("plan"))) or (Path(ws) / "fea_plan.json").exists()
+
+
 def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
             flow: str = "") -> dict:
     """The fidelity record of the mesh in `workspace` (see the module notes for every key). Never
@@ -1518,7 +1525,8 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
             mesh_v = outward_volume(allb)
             if mesh_v is None or mesh_v <= 0:
                 mesh_v = enclosed_volume(allb)
-            what = "fluid"
+            # NOTE-51: a solid part (an FEA mesh) has a volume, not a fluid volume
+            what = "fluid" if flow == "internal" or not is_solid_part(ws, manifest) else "solid"
         vol["what"] = what
         if cad_v and mesh_v:
             err = (mesh_v - cad_v) / cad_v
@@ -1598,9 +1606,9 @@ def concerns(rec: Mapping) -> list[str]:
         out.append(body_words(s.get("body") or {}))
     if v.get("volume") in (CONCERN, REBUILD):
         vol = rec.get("volume") or {}
-        what = "fluid" if vol.get("what") == "fluid" else "body"
+        what = {"fluid": "fluid volume", "solid": "volume"}.get(str(vol.get("what")), "body volume")
         err = float(vol.get("error") or 0.0)
-        out.append(f"The mesh's {what} volume is {abs(err) * 100:.1f}% "
+        out.append(f"The mesh's {what} is {abs(err) * 100:.1f}% "
                    f"{'larger' if err > 0 else 'smaller'} than your CAD's.")
     if v.get("openings") == CONCERN:
         for name, p in (rec.get("openings") or {}).items():

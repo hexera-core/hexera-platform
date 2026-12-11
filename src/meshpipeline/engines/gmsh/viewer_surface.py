@@ -9,14 +9,22 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-def read_msh(workspace, *, by_face: bool = False, face_names: dict[int, str] | None = None) -> dict | None:
+#: NOTE-51: a second-order triangle (gmsh's 6-node: corners 0-2, then the middles of 0-1, 1-2, 2-0) as four flat ones
+#: through its midside nodes, each turning the way the triangle does
+TRI6_SPLIT = ((0, 3, 5), (3, 1, 4), (5, 4, 2), (3, 4, 5))
+
+
+def read_msh(workspace, *, by_face: bool = False, face_names: dict[int, str] | None = None,
+             curved: bool = False) -> dict | None:
     """mesh.msh as the viewer needs it: points (P,3), the volume cells by kind (corner nodes
     only - a second-order element lists its corners first, and gmsh says how many), and the
     named boundary groups as polygons of point indices, in the order the surface is drawn.
     None when there is no mesh yet; {} when the file could not be read (logged). `by_face`: one
     patch per CAD face, named Face_k as the FEA deck names it (an FEA mesh, whose groups are not
     the user's faces), instead of one per physical group. `face_names`: an assembly's surface tag
-    -> its name (Part_k_Face_j); the surfaces of one name are one patch."""
+    -> its name (Part_k_Face_j); the surfaces of one name are one patch. `curved` (NOTE-51): a second-order
+    boundary triangle is read as the four through its midside nodes, which lie on the CAD - the surface the curved
+    elements have, not their straight chords (a 16-segment circle's chords hold 2.5% less than the cylinder)."""
     msh = Path(workspace) / "mesh.msh"
     if not msh.exists() or msh.stat().st_size == 0:
         # A BIG FEA MESH STAYED IN THE BUCKET (engines/bucket_files, RUN-7): the mesher wrote its
@@ -92,6 +100,10 @@ def read_msh(workspace, *, by_face: bool = False, face_names: dict[int, str] | N
             for ent in gmsh.model.getEntitiesForPhysicalGroup(dim, ptag):
                 etypes, _etags, enodes = gmsh.model.mesh.getElements(dim, ent)
                 for et, nodes in zip(etypes, enodes):
+                    if curved and int(et) == 9 and len(nodes):
+                        rows = index_of[np.asarray(nodes, dtype=np.int64).reshape(-1, 6)]
+                        polys.extend(rows[:, list(TRI6_SPLIT)].reshape(-1, 3).tolist())
+                        continue
                     block = corners(et, nodes)
                     if block.shape[1] in (3, 4):
                         polys.extend(block.tolist())
