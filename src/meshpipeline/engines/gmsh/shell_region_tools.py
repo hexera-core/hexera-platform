@@ -2289,9 +2289,21 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 got.note += f" (the whole panel could not be laid as one grid: {panel_why})"
                 return got
             panel_why += f"; nor the hole's own area of it: {got}"
+        if args.get("keep_ring", True) and not args.get("ring_width_mm"):
+            # (then the ring the hole has kept as it stands, the knots and triangles beside it boxed off and each
+            # box laid in plain rows)
+            got = _rows_beside(mesh, cad, rim, args)
+            if isinstance(got, ToolResult):
+                got.note += f" (the whole panel could not be laid as one grid: {panel_why})"
+                return got
+            panel_why += f"; nor the mesh beside the hole's ring in rows: {got}"
+            if not got.startswith("the hole has no full ring"):
+                # (a ring that stands is never laid again rougher: the rings-and-refill below would lay it again)
+                return ToolResult(False, mesh, note="the hole's ring is left as it stands - no washer could be laid "
+                                                    "cleanly round it: " + panel_why)
     if args.get("panel_only", False):
         return ToolResult(False, mesh, note="the panel's grid was refused: " + (panel_why or "it was not tried"))
-    res = _hole_rings_local(mesh, cad, rim, rings, args)
+    res = _hole_rings_local(mesh, cad, rim, rings, dict(args, _no_square=True) if panel_why else args)
     if panel_why:
         res.note += f" (the small zone only - the whole panel could not be laid as one grid: {panel_why})"
     return res
@@ -2333,7 +2345,11 @@ def _hole_rings_local(mesh, cad, rim: list[int], rings: int, args) -> ToolResult
             if _limits(got.mesh)["past"] <= base or args.get("allow_more_past", False):
                 return got
             sector_why = "the sectored zone left more elements past Nastran's limits"
-    if args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True) and args.get("group", True):
+    # (_no_square - the washer route was tried first and refused: the routes that set the hole in a square of rows,
+    # a ring fanned out to a box, are not laid in its place; the concentric rings and refill below still are)
+    square = not args.get("_no_square", False)
+    if (square and args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True)
+            and args.get("group", True)):
         # (holes close together first: one zone round them all, each in its own box of the panel's rows)
         others = _hole_group(mesh, rim)
         if others:
@@ -2348,7 +2364,7 @@ def _hole_rings_local(mesh, cad, rim: list[int], rings: int, args) -> ToolResult
                     return got
                 group_why = "the group's zone left more elements past Nastran's limits"
             group_why = f" (the {len(others)} hole(s) close by not laid with it: {group_why})"
-    if args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
+    if square and args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
         # (first the hole zone laid structured: one O-grid from the rim out to a four-sided loop of the panel's own
         # mesh lines)
         got = _o_zone(mesh, cad, rim, rings, args)
@@ -2368,7 +2384,7 @@ def _hole_rings_local(mesh, cad, rim: list[int], rings: int, args) -> ToolResult
     # (then box-in-box: a geometric box round the hole, an all-quad O-grid block inside, the band outside filled
     # free - the box size and count with the fewest triangles and knots in the band; the free rings + refill only
     # when no box works)
-    if args.get("o_grid", True) and not args.get("ring_width_mm"):
+    if square and args.get("o_grid", True) and not args.get("ring_width_mm"):
         best_o = None
         for pad, msh in [(p_, m_) for p_ in RING_PADS + (7.0,) for m_ in BOX_M_SHIFTS]:
             if best_o is not None and best_o[0][0] == 0:
@@ -4246,6 +4262,16 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                  if (i, j) not in in_box]
         # (each washer's outer nodes - its box's nodes - on its circle, the collar round it bent to meet them)
         targets, moved, _bad = _washers_lay(G, boxes, inside, Nu, Nv, fixed_at, wrap)
+        even = args.get("_even_max")
+        if even is not None and targets:
+            # (the hole's own area: the washer concentric - as wide all the way round - or not laid)
+            for _lp, P_, _f, i0, j0, ku, kv, *_r in boxes:
+                D_ = _rim_dense(np.asarray(P_, dtype=float))[0]
+                ws = [float(np.linalg.norm(D_ - np.asarray(targets[x], dtype=float), axis=1).min())
+                      for x in _box_loop(i0, j0, ku, kv) if x in targets]
+                if ws and max(ws) - min(ws) > even * (sum(ws) / len(ws)):
+                    return (f"the washer would not be concentric here ({min(ws):.2f} to {max(ws):.2f} mm wide round "
+                            "the hole)")
         if targets:
             for x, p in list(targets.items()) + list(moved.items()):
                 if not isinstance(K[x], tuple):
@@ -4340,6 +4366,14 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             got = _change_rows(kind, K, Nu, Nv, B, Rr, T, L, a, c, d, tr_lr, tr_tb, boxes, quads, at, pts)
             if got is None:
                 return "the count change between two sides of the panel does not fit in the rows along it"
+            clear = args.get("_change_clear")
+            if clear is not None and boxes:
+                # (the hole's own area: the count-change rows kept clear of the washer - never knots beside it)
+                room_ = ((Nu if kind == "lr" else Nv) - (got[2] - 1)
+                         - max((b_[3] + b_[5]) if kind == "lr" else (b_[4] + b_[6]) for b_ in boxes))
+                if room_ < clear:
+                    return (f"the count-change row would lie {max(room_, 0)} cell(s) from the washer "
+                            f"(at least {clear} are kept clear)")
             quads = got[0]
             trias += got[1]
             strips += got[2]
@@ -4406,7 +4440,7 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
 #: the sub-panel grid: where the whole panel cannot be laid as one grid, the hole's own four-sided area of it - a loop
 #: of the panel's mesh lines round the hole, its nodes kept - is laid the same way; the loops tried best first, at
 #: most this many ...
-SUB_PANEL_TRIES = 8
+SUB_PANEL_TRIES = 12
 #: ... a loop wants this many of the panel's cells between the hole and each of its sides (the washer, and the rows
 #: bent to meet it) ...
 SUB_PANEL_ROOM = 3.0
@@ -4414,6 +4448,15 @@ SUB_PANEL_ROOM = 3.0
 #: up to SPLIT_MAX each way; a loop differing by more would need a count-change row of knots next to the washer, and
 #: is not laid), the room it lacks and its size: these weights
 SUB_PANEL_COST = (1.0, 0.3, 1.5, 0.01)
+#: ... a loop whose sides differ by more than the washer can take is laid with a count-change row along its far
+#: side - kept COLLAR_CELLS cells clear of the washer, all quads - and costs this much more
+SUB_PANEL_FAR = 3.0
+#: ... the loops looked for within this many elements of the hole (a wider search than the old zone's ZONE_REACH: a
+#: count-change row needs the room)
+SUB_PANEL_REACH = 9
+#: ... the washer of a hole's own area concentric: its width round the hole within this share of its mean width (a
+#: washer squared to the grid's lines - WASHER_SQUARE - is within about a quarter), else that loop is not laid
+SUB_PANEL_EVEN = 0.4
 
 
 def _sub_panel(mesh, cad, rim: list[int], args, tries, past0: int) -> ToolResult | str:
@@ -4424,7 +4467,7 @@ def _sub_panel(mesh, cad, rim: list[int], args, tries, past0: int) -> ToolResult
     first that lays within Nastran's limits is kept. A loop over a face line only where the line is smooth. Why not,
     when none lays."""
     from scipy.spatial import cKDTree
-    got = _o_zone(mesh, cad, rim, 1, args, cands_only=True)
+    got = _o_zone(mesh, cad, rim, 1, args, cands_only=True, reach=SUB_PANEL_REACH)
     if isinstance(got, str):
         return got
     cands, U, h_out = got
@@ -4438,30 +4481,27 @@ def _sub_panel(mesh, cad, rim: list[int], args, tries, past0: int) -> ToolResult
     tree = cKDTree(U)
     w_k, w_m, w_r, w_s = SUB_PANEL_COST
     ranked = []
-    far = 0
     for S, lp, O, ci in cands:
         M = len(lp)
         Sset = set(S)
         cset = {lp[i] for i in ci}
         counts = [(ci[(k + 1) % 4] - ci[k]) % M for k in range(4)]
         mism = abs(counts[0] - counts[2]) + abs(counts[1] - counts[3])
-        if max(abs(counts[0] - counts[2]), abs(counts[1] - counts[3])) > SPLIT_MAX:
-            far += 1
-            continue
+        # (a difference the washer cannot take needs a count-change row: its knots weigh, and it must lie clear)
+        far = max(abs(counts[0] - counts[2]), abs(counts[1] - counts[3])) > SPLIT_MAX
         # (laid as a grid each loop node gets two elements inside, a corner one: a node left without four is a knot)
         knots = sum(1 for v in lp if v not in free_nodes
                     and sum(1 for e in ne_all[v] if e not in Sset) + (1 if v in cset else 2) != 4)
         d = tree.query(O)[0] / max(h_out, 1e-9)
         short = sum(max(0.0, SUB_PANEL_ROOM - float(min(d[(ci[k] + t) % M] for t in range(counts[k] + 1))))
                     for k in range(4))
-        ranked.append((w_k * knots + w_m * mism + w_r * short + w_s * len(S), S, lp, ci, (counts, knots, round(short, 1))))
-    if not ranked:
-        return (f"every four-sided loop of the panel's mesh lines round the hole ({far}) has facing sides more than "
-                f"{SPLIT_MAX} cells apart in count (the mesh round it is not laid in rows: lay it in rows first - "
-                "four_sided_area, remesh_rows -, then the washer)")
+        ranked.append((w_k * knots + w_m * mism + SUB_PANEL_FAR * far + w_r * short + w_s * len(S), S, lp, ci,
+                       (counts, knots, round(short, 1))))
     ranked.sort(key=lambda t: t[0])
     layers = _layers_asked(args)
     why = ""
+    # (only a clean area is laid: all quads, concentric, any count-change row clear of the washer, no more knots than
+    # stood there; else the hole's ring stays and the mesh beside it is boxed off and laid in rows - _rows_beside)
     for cost, S, lp, ci, info in ranked[:SUB_PANEL_TRIES]:
         _trace("sub panel", round(cost, 2), len(S), *info)
         if cad is not None and hasattr(cad, "faces_at"):
@@ -4475,18 +4515,16 @@ def _sub_panel(mesh, cad, rim: list[int], args, tries, past0: int) -> ToolResult
             if sq == 2.0 and WASHER_SQUARE == 2.0:
                 continue
             got = _panel_grid(mesh, cad, rim, dict(args, _layers_cap=lay, _count_first=cf, _square=sq,
-                                                   _reg=frozenset(S), _corners=[lp[i] for i in ci]))
+                                                   _reg=frozenset(S), _corners=[lp[i] for i in ci],
+                                                   _change_clear=COLLAR_CELLS, _even_max=SUB_PANEL_EVEN))
             _trace("sub panel try", lay, cf, sq, got if isinstance(got, str) else _limits(got.mesh)["past"])
             if isinstance(got, str):
                 why = why or got
             elif not got.frozen_ok:
                 why = why or "the area's grid moved a node of its loop"
-            elif "count change(s) taken" in got.note or any(e >= len(got.mesh.quads) for e in got.touched):
-                # (a count-change row or a triangle a cell or two from the washer is no cleaner than what stands:
-                # only a plain grid - or one whose count difference the washer takes - is laid here)
-                why = why or ("the hole's own area would need a count-change row next to the washer (its facing "
-                              "sides differ in count and the washer has no room to take the difference): lay the "
-                              "mesh round the hole in rows first (four_sided_area, remesh_rows), then the washer")
+            elif any(e >= len(got.mesh.quads) for e in got.touched):
+                # (a triangle in the hole's own area is no cleaner than what stands: all quads or not laid)
+                why = why or "the hole's own area would need a triangle (an odd count on its loop)"
             elif _zone_knots(got.mesh, got.touched) > max(4, _zone_knots(mesh, S)):
                 # (a washer's own four corner nodes always; past them, never more knots than stood there)
                 why = why or "the area's grid would leave more knots round the hole than stand there"
@@ -4499,6 +4537,277 @@ def _sub_panel(mesh, cad, rim: list[int], args, tries, past0: int) -> ToolResult
             else:
                 why = why or "the area's grid left more elements past Nastran's limits"
     return why or "no loop of the panel's mesh lines round the hole could be laid as a grid"
+
+
+#: the mesh beside a hole's ring boxed off and laid in rows (_rows_beside): knots and triangles looked for within this
+#: many cells of the ring
+PATCH_REACH = 6
+#: ... a box of at most this many elements
+PATCH_MAX = 140
+#: ... grown from the knots by at most this many layers on a side, this many boxes looked at for one cluster
+PATCH_DEPTH = 4
+PATCH_STATES = 150
+#: ... a box whose facing sides are this far apart in count, both ways together, is laid too (rows with the count
+#: change), kept only when it leaves fewer knots and triangles; this many boxes laid and looked at each round
+PATCH_MISMATCH = 3
+PATCH_TRIES = 30
+#: ... at most this many boxes laid round one hole
+PATCH_ROUNDS = 10
+
+
+def _patch_fill(conn, ne, free: set[int], S0, allowed: set[int]):
+    """A set of elements filled out to a box: every notch in its edge filled (a node of the edge with fewer elements
+    outside than a straight edge leaves), every node of its edge with too many elements outside taken in. Returns
+    (elements, its one edge loop, the positions of the loop's corners - the nodes that would keep four elements with
+    one of the box's own) or why not (two loops, a notch that cannot be filled, too big)."""
+    S = set(S0)
+    for _ in range(80):
+        lps = _loops(conn, frozenset(S))
+        if len(lps) != 1 or len(set(lps[0])) != len(lps[0]):
+            return f"{len(lps)} loops"
+        add: set[int] = set()
+        for v in lps[0]:
+            out = [e for e in ne[v] if e not in S]
+            d = len(out) - (0 if v in free else 2)
+            if d < 0 or d >= 2:
+                ok = [e for e in out if e in allowed]
+                if d < 0 and len(ok) < len(out):
+                    return "a notch that cannot be filled"
+                add |= set(ok)
+        if not add:
+            lp = lps[0]
+            cs = [i for i, v in enumerate(lp)
+                  if sum(1 for e in ne[v] if e not in S) - (0 if v in free else 2) == 1]
+            odd = [v for v in lp if sum(1 for e in ne[v] if e not in S) - (0 if v in free else 2) not in (0, 1)]
+            return (S, lp, cs) if not odd else f"{len(odd)} edge node(s) that would stay knots"
+        S |= add
+        if len(S) > PATCH_MAX:
+            return "too big"
+    return "too big"
+
+
+def _patch_find(conn, ne, ee, free: set[int], seeds, allowed: set[int]):
+    """The four-sided boxes of elements round the seeds whose every edge node keeps four elements once the box is
+    laid as rows (a side node two of the box's, a corner one): the seeds filled out (_patch_fill), then grown a layer
+    at a time along one side or another; a box whose facing sides count the same ends the search at its depth, one
+    whose sides are up to PATCH_MISMATCH apart in all is kept too. [(elements, its four corner nodes in loop order,
+    how far apart its facing sides are in count)]."""
+    start = frozenset(seeds)
+    todo, seen, best, n = [(start, 0)], {start}, None, 0
+    out = []
+    while todo and n < PATCH_STATES:
+        S0, depth = todo.pop(0)
+        n += 1
+        if best is not None and depth > best:
+            break
+        got = _patch_fill(conn, ne, free, S0, allowed)
+        if isinstance(got, str):
+            _trace("patch", depth, len(S0), got)
+            continue
+        S, lp, cs = got
+        L = len(lp)
+        _trace("patch", depth, len(S0), len(S), [(cs[(k + 1) % len(cs)] - cs[k]) % L for k in range(len(cs))])
+        if len(cs) == 4:
+            m = [(cs[(k + 1) % 4] - cs[k]) % L for k in range(4)]
+            mis = abs(m[0] - m[2]) + abs(m[1] - m[3])
+            if mis <= PATCH_MISMATCH:
+                out.append((frozenset(S), [lp[i] for i in cs], mis))
+            if mis == 0:
+                best = depth
+                continue
+        if depth >= PATCH_DEPTH:
+            continue
+        cuts = cs if cs else [0]
+        for k in range(len(cuts)):
+            a, b = cuts[k], cuts[(k + 1) % len(cuts)]
+            seg = [lp[(a + j) % L] for j in range(((b - a) % L or L) + 1)]
+            add = {e for u, w in zip(seg, seg[1:], strict=False) for e in ee[(min(u, w), max(u, w))]
+                   if e not in S and e in allowed}
+            S2 = frozenset(S | add)
+            if add and len(S2) <= PATCH_MAX and S2 not in seen:
+                seen.add(S2)
+                todo.append((S2, depth + 1))
+    return out
+
+
+def _rows_beside(mesh, cad, rim: list[int], args) -> ToolResult | str:
+    """The hole's ring kept as it stands; the knots and triangles of the mesh beside it - within PATCH_REACH cells -
+    boxed off, cluster by cluster, each in the smallest four-sided box of the mesh's own lines whose facing sides
+    count the same (_patch_find; never an element of the ring, never across a face line), and each box laid again as
+    plain rows between its kept edge nodes (remesh_rows): no knot or triangle left in it. Nearest the hole first; a
+    box is kept only when it leaves fewer knots and triangles and no more elements past Nastran's limits. Why not,
+    when the hole has no full ring or no box could be laid."""
+    X0 = mesh.xyz[rim[0]].copy()
+    cur, done, why = mesh, [], ""
+    f0 = f1 = None
+    past = _limits(mesh)["past"]
+    n_ring = 0
+    for rnd in range(PATCH_ROUNDS):
+        conn = _conn(cur)
+        ne = _node_elems(conn)
+        ee = _edge_elems(conn)
+        X = cur.xyz
+        rim_c = rim if rnd == 0 else _hole_loop(cur, [int(np.argmin(np.linalg.norm(X - X0, axis=1)))])
+        if rim_c is None:
+            break
+        ring, outer, k = _ring_walk(conn, ne, rim_c)
+        if k < 1:
+            if rnd == 0:
+                return "the hole has no full ring of quads round it to keep"
+            break
+        n_ring = len(rim_c)
+        free = {v for (a, b), xs in ee.items() if len(xs) == 1 for v in (a, b)}
+        c = X[rim_c].mean(axis=0)
+        hs =[float(np.linalg.norm(X[a] - X[b])) for v in outer for e in ne[v] if e not in ring
+              for a, b in zip(conn[e], conn[e][1:] + conn[e][:1], strict=True)]
+        h = float(np.median(hs)) if hs else float(np.linalg.norm(X[outer[0]] - X[outer[1]]))
+        R = float(np.linalg.norm(X[outer] - c, axis=1).max()) + PATCH_REACH * h
+        C = np.asarray([X[k_].mean(axis=0) for k_ in conn])
+        near = [int(e) for e in np.nonzero(np.linalg.norm(C - c, axis=1) <= R)[0] if int(e) not in ring]
+        face: dict[int, int] = {}
+        if cad is not None and hasattr(cad, "faces_at") and near:
+            face = dict(zip(near, (int(f) for f in np.asarray(cad.faces_at(C[near])).ravel()), strict=True))
+        q = len(cur.quads)
+        knots = {v for e in near for v in conn[e] if v not in free and len(ne[v]) != 4}
+        bad = [e for e in near if e >= q or any(v in knots for v in conn[e])]
+        flaws = len(knots) + sum(1 for e in near if e >= q)
+        if rnd == 0:
+            f0 = flaws
+        f1 = flaws
+        if not bad:
+            break
+        # (the clusters: bad elements that share a node; nearest the hole first)
+        comp: dict[int, int] = {}
+        bset = set(bad)
+        for e in bad:
+            if e in comp:
+                continue
+            comp[e] = e
+            todo = [e]
+            while todo:
+                x = todo.pop()
+                for v in conn[x]:
+                    for y in ne[v]:
+                        if y in bset and y not in comp:
+                            comp[y] = e
+                            todo.append(y)
+        groups: dict[int, list[int]] = {}
+        for e, g in comp.items():
+            groups.setdefault(g, []).append(e)
+        # (a box from each knot and each triangle on its own first - the knots round a ring often stand all the way
+        # round it, and no one box holds them -, then from each cluster)
+        near_set = set(near)
+        singles = [[e for e in ne[v] if e in near_set] for v in knots] + [[e] for e in near if e >= q]
+        order = (sorted((g for g in singles if g), key=lambda g: float(np.linalg.norm(C[g].mean(axis=0) - c)))
+                 + sorted(groups.values(), key=lambda g: float(np.linalg.norm(C[g].mean(axis=0) - c))))
+        tried: set[frozenset[int]] = set()
+        boxes: dict[frozenset[int], tuple] = {}
+        for g in order:
+            if frozenset(g) in tried:
+                continue
+            tried.add(frozenset(g))
+            fs = [face[e] for e in g if e in face]
+            f = max(set(fs), key=fs.count) if fs else None
+            allowed = {e for e in near if face.get(e, f) == f}
+            seeds = [e for e in g if e in allowed]
+            if not seeds:
+                continue
+            for S, cor, mis in _patch_find(conn, ne, ee, free, seeds, allowed):
+                boxes.setdefault(S, (cor, mis))
+        if not boxes:
+            why = why or "no four-sided box of the mesh's own lines holds a knot or triangle beside the ring"
+            break
+        # (each box laid - facing sides alike: plain rows; a little apart: rows with the count change - and the one
+        # that takes most knots and triangles away kept, if it leaves no more elements past Nastran's limits)
+        Rf = R + 3 * h
+        was_f = _disc_flaws(cur, c, Rf)
+        T1 = [tuple(p) for p in np.round(X, 6).tolist()]
+        ring_keys = {tuple(sorted(T1[v] for v in conn[e])) for e in ring}
+        ranked = []
+        for S, (cor, mis) in sorted(boxes.items(), key=lambda t: (t[1][1], len(t[0])))[:PATCH_TRIES]:
+            # (facing sides apart: also with one side of the box split again - the count change handed on outwards)
+            for more in ([{}] if not mis else [{}, {"may_resplit_side": "any"}]):
+                got = _remesh_rows(cur, cad, dict({"region": sorted(S), "corners": cor}, **more))
+                if not got.ok or not got.frozen_ok:
+                    why = why or f"a box could not be laid in rows ({got.note[:80]})"
+                    continue
+                now_f = _disc_flaws(got.mesh, c, Rf)
+                _trace("rows beside box", rnd, len(S), mis, bool(more), was_f, now_f)
+                if now_f < was_f:
+                    ranked.append((was_f - now_f, -len(S), len(ranked), got, S))
+                else:
+                    why = why or "a box laid in rows would hold as many knots and triangles as stand there now"
+        laid = False
+        for gain, _n, _i, got, S in sorted(ranked, reverse=True):
+            T2 = [tuple(p) for p in np.round(got.mesh.xyz, 6).tolist()]
+            if not ring_keys <= {tuple(sorted(T2[v] for v in k_)) for k_ in _conn(got.mesh)}:
+                continue
+            p1 = _limits(got.mesh)["past"]
+            if p1 > past and not args.get("allow_more_past", False):
+                why = why or "a box's rows would leave more elements past Nastran's limits"
+                continue
+            _trace("rows beside", rnd, len(S), gain, got.note[:60])
+            cur, past, laid = got.mesh, p1, True
+            done.append(len(S))
+            break
+        if not laid:
+            break
+    if not done:
+        return why or "no knot or triangle stands beside the hole's ring"
+    # (what was laid: the elements of the result that did not stand in the mesh passed in)
+    T0 = [tuple(p) for p in np.round(mesh.xyz, 6).tolist()]
+    T1 = [tuple(p) for p in np.round(cur.xyz, 6).tolist()]
+    was = {tuple(sorted(T0[v] for v in k_)) for k_ in _conn(mesh)}
+    conn = _conn(cur)
+    touched = [e for e, k_ in enumerate(conn) if tuple(sorted(T1[v] for v in k_)) not in was]
+    ne = _node_elems(conn)
+    rim_c = _hole_loop(cur, [int(np.argmin(np.linalg.norm(cur.xyz - X0, axis=1)))])
+    if rim_c is not None:
+        # (the count once more, on the mesh as it ends)
+        got = _rows_flaws(cur, conn, ne, rim_c)
+        f1 = got if got is not None else f1
+    return ToolResult(True, cur, touched=touched, frozen_ok=True,
+                      note=(f"the hole's ring kept as it stands ({n_ring} cells); {len(done)} box(es) of the mesh "
+                            f"beside it ({' + '.join(str(n) for n in done)} elements) cut out along the mesh's own "
+                            f"lines and laid again as plain rows, their edge nodes kept; knots and triangles within "
+                            f"{PATCH_REACH} cells of the ring {f0} -> {f1}"
+                            + (f" (what is left: {why})" if why and f1 else "")))
+
+
+def _disc_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
+    """Knots (nodes off a free edge without four elements round them) and triangles within R of c."""
+    X = mesh.xyz
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    val = np.bincount(np.concatenate([Q.ravel(), T.ravel()]), minlength=len(X))
+    E = np.vstack([np.sort(np.stack([Q[:, i], Q[:, (i + 1) % 4]], axis=1), axis=1) for i in range(4)]
+                  + [np.sort(np.stack([T[:, i], T[:, (i + 1) % 3]], axis=1), axis=1) for i in range(3)])
+    u, cnt = np.unique(E, axis=0, return_counts=True)
+    free = np.zeros(len(X), dtype=bool)
+    free[u[cnt == 1].ravel()] = True
+    near = np.linalg.norm(X - c, axis=1) <= R
+    tri = int((np.linalg.norm(X[T].mean(axis=1) - c, axis=1) <= R).sum()) if len(T) else 0
+    return int((near & (val > 0) & ~free & (val != 4)).sum()) + tri
+
+
+def _rows_flaws(mesh: ShellMesh, conn, ne, rim: list[int]) -> int | None:
+    """Knots and triangles within PATCH_REACH cells of a hole's ring (the ring's own elements apart)."""
+    ring, outer, k = _ring_walk(conn, ne, rim)
+    if k < 1:
+        return None
+    X = mesh.xyz
+    ee = _edge_elems(conn)
+    free = {v for (a, b), xs in ee.items() if len(xs) == 1 for v in (a, b)}
+    c = X[rim].mean(axis=0)
+    hs = [float(np.linalg.norm(X[a] - X[b])) for v in outer for e in ne[v] if e not in ring
+          for a, b in zip(conn[e], conn[e][1:] + conn[e][:1], strict=True)]
+    h = float(np.median(hs)) if hs else float(np.linalg.norm(X[outer[0]] - X[outer[1]]))
+    R = float(np.linalg.norm(X[outer] - c, axis=1).max()) + PATCH_REACH * h
+    C = np.asarray([X[k_].mean(axis=0) for k_ in conn])
+    near = [int(e) for e in np.nonzero(np.linalg.norm(C - c, axis=1) <= R)[0] if int(e) not in ring]
+    q = len(mesh.quads)
+    knots = {v for e in near for v in conn[e] if v not in free and len(ne[v]) != 4}
+    return len(knots) + sum(1 for e in near if e >= q)
 
 
 def _area_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
@@ -5277,7 +5586,8 @@ def _rim_cut(U: np.ndarray, c: np.ndarray, aims: list[np.ndarray], counts: list[
     return np.asarray([at_len(t) for t in ts])
 
 
-def _o_zone(mesh, cad, rim: list[int], rings: int, args, cands_only: bool = False) -> ToolResult | str | tuple:
+def _o_zone(mesh, cad, rim: list[int], rings: int, args, cands_only: bool = False,
+            reach: int = ZONE_REACH) -> ToolResult | str | tuple:
     """The hole zone, structured: the rim laid again, `rings` rings round it, and rows on out to a four-sided loop of
     old nodes running along the panel's own mesh lines (or the face's edge, a feature line) - one O-grid, all quads,
     the four corner lines its only irregular lines; the loop's nodes stay. Of the loops round the hole whose elements
@@ -5300,7 +5610,7 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args, cands_only: bool = Fals
     h_out = float(np.median([np.linalg.norm(X[conn[e][k]] - X[conn[e][k - 1]]) for e in near
                              for k in range(len(conn[e]))]))
     width = float(np.max(np.linalg.norm(R - R.mean(axis=0), axis=1)))
-    got = _hole_area(mesh, cad, rim, 1.5 * (width + ZONE_REACH * h_out), args)
+    got = _hole_area(mesh, cad, rim, 1.5 * (width + reach * h_out), args)
     if isinstance(got, str):
         return got
     reg = got[0]
@@ -7021,6 +7331,10 @@ REGION_TOOLS: dict[str, dict] = {
                                         "four-sided area of it (bounded by the panel's mesh lines, kept) the same "
                                         "way: one washer, a small count difference between its facing sides taken "
                                         "at the washer"},
+                 "keep_ring": {"type": "bool", "default": True,
+                               "about": "where neither lays and the hole already has a full ring of quads: keep that "
+                                        "ring, cut the knots and triangles beside it out in four-sided boxes along "
+                                        "the mesh's own lines and lay each box again as plain rows"},
                  "washer_layers": {"type": "int | dict", "default": 1, "range": "1-2",
                                    "about": "the washer (one ring, rings=1) in this many even concentric layers: one "
                                             "int for every hole the call lays, or per hole a dict {any rim node id "

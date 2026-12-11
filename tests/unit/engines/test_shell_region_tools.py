@@ -1251,3 +1251,75 @@ def test_an_area_whose_facing_sides_differ_in_count_takes_the_difference_at_its_
     assert ro.std() < 0.02 * ro.mean(), ro
     da = np.angle(np.exp(1j * (np.arctan2(*(X[outer] - c).T[::-1]) - np.arctan2(*(X[rim] - c).T[::-1]))))
     assert np.abs(np.degrees(da)).max() < 3.0, da
+
+
+def _knotted(mesh, at):
+    """The four quads round the node nearest `at` laid again badly: the same eight edge nodes, eight knots (four
+    nodes with three elements, four with five) where there were none."""
+    conn = RT._conn(mesh)
+    ne = RT._node_elems(conn)
+    v = int(np.argmin(np.linalg.norm(mesh.xyz[:, :2] - np.asarray(at), axis=1)))
+    es = frozenset(ne[v])
+    lp = RT._loops(conn, es)[0]
+    assert len(es) == 4 and len(lp) == 8
+    k0 = next(i for i, u in enumerate(lp) if sum(1 for e in es if u in conn[e]) == 1)
+    lp = lp[k0:] + lp[:k0]                              # (corner, side, corner, side ...)
+    X, n0 = mesh.xyz, len(mesh.xyz)
+    new = np.asarray([0.5 * (X[lp[2 * k]] + X[v]) for k in range(4)] + [X[v]])
+    quads = []
+    for k in range(4):
+        quads.append([lp[2 * k - 1], lp[2 * k], lp[2 * k + 1], n0 + k])
+        quads.append([n0 + 4, n0 + k, lp[2 * k + 1], n0 + (k + 1) % 4])
+    return RT._consistent(RT._rebuild(mesh, es, new, quads, [])[0])
+
+
+def _odd_nodes(mesh):
+    conn = RT._conn(mesh)
+    ne = RT._node_elems(conn)
+    free = {v for lp in RT._loops(conn, frozenset(range(len(conn)))) for v in lp}
+    return [v for v in ne if v not in free and len(ne[v]) != 4]
+
+
+def test_knots_beside_a_holes_ring_are_boxed_off_and_laid_in_rows_the_ring_kept():
+    # (a washer in a grid, then eight knots put in three cells off it: the ring stays as it stands, the knots are
+    # cut out in a four-sided box along the mesh's own lines and the box laid again as plain rows - the washer's
+    # own four knots are all that is left)
+    cad = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    mesh, r0 = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
+    res = RT.apply_tool(mesh, cad, "set_hole_rings", {"hole": [r0[0]]})
+    _washer_check(res, 1)
+    c = np.array([12.5, 7.5])
+    rim, outer, _w = _washer_of(res, c)
+    ring_at = sorted(map(tuple, np.round(res.mesh.xyz[list(rim) + list(outer)], 6).tolist()))
+    bad = _knotted(res.mesh, (17.0, 8.0))
+    assert len(_odd_nodes(bad)) == 12
+    rim_b = RT._hole_loop(bad, [int(np.argmin(np.linalg.norm(bad.xyz - res.mesh.xyz[rim[0]], axis=1)))])
+    got = RT._rows_beside(bad, cad, rim_b, {})
+    assert isinstance(got, RT.ToolResult) and got.ok and "ring kept" in got.note, got
+    assert len(got.mesh.trias) == 0 and len(_odd_nodes(got.mesh)) == 4, got.note
+    rim2, outer2, _w = _washer_of(got, c)
+    assert sorted(map(tuple, np.round(got.mesh.xyz[list(rim2) + list(outer2)], 6).tolist())) == ring_at
+    # (through the tool: the whole panel's grid is tried first, and lays here too)
+    res2 = RT.apply_tool(bad, cad, "set_hole_rings", {"hole": [rim_b[0]], "panel": False})
+    assert res2.ok or "ring" in res2.note, res2.note
+
+
+def test_a_hole_with_no_clean_area_still_gets_a_concentric_washer_and_never_a_squared_ring(monkeypatch):
+    # (the washer cannot take the count difference here - SPLIT_MAX 0 -: a washer is laid only where it comes out
+    # concentric; with the own-area route off the hole is left as it is rather than set in a square of rows)
+    monkeypatch.setattr(RT, "PANEL_MAX", 10)
+    monkeypatch.setattr(RT, "SPLIT_MAX", 0)
+    c = np.array([12.0, 10.5])
+    mesh, r0 = _two_density_plate()
+    cad = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "set_hole_rings", {"hole": [r0]})
+    assert "O-grid" not in res.note and "four-sided loop of the panel's own mesh lines" not in res.note, res.note
+    if res.ok and "own four-sided area" in res.note:
+        assert res.frozen_ok and res.limits_after["past"] <= res.limits_before["past"], res.note
+        X = res.mesh.xyz[:, :2]
+        rim, outer, washer = _washer_of(res, c)
+        assert len(washer) == len(rim), res.note
+        wo = np.linalg.norm(X[outer] - c, axis=1) - 2.0
+        assert wo.max() - wo.min() < 0.45 * wo.mean(), wo
+    res = RT.apply_tool(mesh, cad, "set_hole_rings", {"hole": [r0], "sub_panel": False})
+    assert "O-grid" not in res.note and "four-sided loop of the panel's own mesh lines" not in res.note, res.note
