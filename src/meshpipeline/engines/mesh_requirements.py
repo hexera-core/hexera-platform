@@ -3260,14 +3260,17 @@ def line(row: Mapping) -> str:
     elif row.get("from"):
         # a run with a team meshing standard (engines/meshing_standard): each row says where it came from
         asked += f" (from your {row['from']})"
+    # (what was delivered may be a whole sentence of its own: one full stop, never two - dev, 11 Dec, "... with the
+    # sizes you set..")
+    tail = str(row.get("delivered") or "").rstrip()
+    tail = tail[:-1] if tail.endswith(".") and not tail.endswith("..") else tail
     if row.get("met") is True:
-        tail = str(row.get("delivered") or "")
         return f"{asked}: met" + (f" - {tail}." if tail and tail != "every element is inside it" else ".")
     if row.get("met") is False:
         # NOTE-new6: a count is one number - met or not met, never "not fully"
         how = "not met" if str(row.get("field") or "").startswith("cells:") else "not fully met"
-        return f"{asked}: {how} - {row.get('delivered')}."
-    return f"{asked}: {row.get('delivered')}."
+        return f"{asked}: {how} - {tail if row.get('delivered') is not None else None}."
+    return f"{asked}: {tail if row.get('delivered') is not None else None}."
 
 
 #: NOTE-33: EVERY ASK ENDS IN EXACTLY ONE OF THREE: met; met differently (the next best, a setting not measured, a

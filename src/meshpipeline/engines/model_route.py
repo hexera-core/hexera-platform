@@ -55,6 +55,12 @@ NO_FIT = "stacking one cross-section straight through it does not give its shape
 #: NOTE-spec21: a size asked in one place, in a model whose bodies are all solids (bricks, or bricks and tetrahedra):
 #: each is built at one size here
 BRICK_LOCAL = "The size you set {where} is not applied: in this model each solid part is built at one size."
+#: NOTE-spec22: the next best for a finer size in one place of a brick part - the whole part at that size
+BRICK_LOCAL_WHOLE = ("{name}: the {asked:g} mm you set in one place is used for the whole part ({was:g} mm "
+                     "before) - a brick mesh is built at one size per part.")
+BRICK_LOCAL_CAPPED = ("{name}: you set {asked:g} mm in one place - a brick mesh is built at one size per part, and "
+                      "the whole part at {asked:g} mm would pass 3 million bricks, so it is built at {built:g} mm "
+                      "({was:g} mm before).")
 #: the state key (engines/fea_driver.mesh_as_of) and the record key of a model handed to the standard solid route
 TO_SOLID_KEY = "model_to_solid"
 RULE_TO_SOLID = "NOTE-spec21"
@@ -223,7 +229,8 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         ids = [f"Part_{k + 1}" for k in range(len(solids))]
         PROG.step("shell_thick", "Meshing each body as your model says")
         m, built = MB.build(None, out / "work", names=ids, spec_raw=spec, title=str(source or "Hexera model")[:60],
-                            solids=solids, whole_size_mm=whole_size_mm(ws), hand_over=hand_over)
+                            solids=solids, whole_size_mm=whole_size_mm(ws), hand_over=hand_over,
+                            local_mm=local_by_body(ws, spec, ids))
         labels = dict(built.get("labels") or {})
         from meshpipeline.engines.shell_delivery import part_names
 
@@ -272,7 +279,13 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         result, told = outcome(spec, built)
         if all(v.get("treatment") in ("solid", "solid_hex", "leave_out") for v in built["bodies"].values()):
             _local = local_sizes(ws, spec)
-            if _local:
+            _whole = [(labels.get(k) or k, v["local_as_whole"]) for k, v in built["bodies"].items()
+                      if isinstance(v.get("local_as_whole"), Mapping) and v.get("mesh") == "swept hexahedra"]
+            for _name, _w in _whole:
+                # NOTE-spec22: the next best, said with its numbers
+                told.append((BRICK_LOCAL_CAPPED if _w.get("capped") else BRICK_LOCAL_WHOLE).format(
+                    name=_name, asked=float(_w["asked_mm"]), was=float(_w["was_mm"]), built=float(_w["built_mm"])))
+            if _local and not _whole:
                 # NOTE-spec21: said = applied, or told why not
                 told.append(BRICK_LOCAL.format(where=_local))
         hexa = int(counts.get("CHEXA", 0))
@@ -374,6 +387,44 @@ def local_sizes(ws: Path | str, spec: Mapping | None) -> str:
     except Exception:  # noqa: BLE001 - unread: none named
         pass
     return " and ".join(dict.fromkeys(where[:4]))
+
+
+def local_by_body(ws: Path | str, spec: Mapping | None, bodies: list[str]) -> dict[str, float]:
+    """NOTE-spec22: the finest size the user set in ONE PLACE of each body ({} with none): a face sized in the model
+    ("Part_2_Face_7"), a place sized in the notes (its faces' bodies; every body when its faces name none)."""
+    import re
+
+    from meshpipeline.contracts import model_spec as MS
+
+    out: dict[str, float] = {}
+
+    def take(body: str, mm: float) -> None:
+        if body in bodies and mm > 0:
+            out[body] = min(out.get(body, mm), mm)
+
+    def body_of(face) -> str:
+        m = re.match(r"^(Part_\d+)_Face_\d+$", str(face))
+        return m.group(1) if m else ""
+
+    try:
+        for face, mm in MS.face_sizes(spec).items():
+            take(body_of(face) or (bodies[0] if len(bodies) == 1 else ""), float(mm))
+    except Exception:  # noqa: BLE001 - unread: none
+        pass
+    try:
+        from meshpipeline.engines import shell_places as SP
+
+        for p in (SP.read(ws) or {}).get("places") or []:
+            if not isinstance(p, Mapping) or p.get("max_mm") is None:
+                continue
+            mm = float(p["max_mm"])
+            named = {body_of(f) for t in p.get("targets") or [] if isinstance(t, Mapping)
+                     for f in t.get("faces") or []} - {""}
+            for b in (named or set(bodies)):
+                take(b, mm)
+    except Exception:  # noqa: BLE001 - unread: none named
+        pass
+    return out
 
 
 class _Handed(Exception):
@@ -523,5 +574,5 @@ def _plain(v):
 
 
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
-           "no_bricks_why", "to_solid", "whole_size_mm", "local_sizes",
+           "no_bricks_why", "to_solid", "whole_size_mm", "local_sizes", "local_by_body",
            "wanted", "write_msh"]

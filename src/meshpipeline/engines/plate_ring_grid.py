@@ -81,13 +81,47 @@ def _sides(c: Circle, rect, size: float):
     return out, w
 
 
-def _rim(c: Circle, clamp, w: float, ku: int, kv: int):
+def _even(c: Circle, clamp, w: float, rect, size: float) -> float:
+    """PLAN-hex9: a ring run out to an edge or a step line is as wide on its free sides as on that one (the block
+    stays centred on the hole: with the ring's own width there its far corners opened to 146 - 150 degrees), as long
+    as every free side keeps its row."""
+    held = [h - c.r for h in clamp if h is not None]
+    if not held:
+        return w
+    u0, u1, v0, v1 = rect
+    free = [far - c.r for far, h in zip((u1 - c.u, v1 - c.v, c.u - u0, c.v - v0), clamp, strict=True) if h is None]
+    cap = min(free) - ROW_ROOM * size if free else min(held)
+    return max(w, min(min(held), cap))
+
+
+#: PLAN-hex9, a ring run out to an edge or a step line: its outer nodes lie this share of the way from the ring's
+#: round shape to the block's own grid nodes (0 = round, 1 = the square block; a free ring stays round)
+HELD_SQUARE = 0.5
+#: ... and its widest cell is no longer than this many of its own edges on the hole (longer: two layers)
+HELD_LONG = 4.0
+
+
+def _rim(c: Circle, clamp, w: float, ku: int, kv: int, at=None, floor: float = 0.0):
     """The ring's outer nodes, counter-clockwise from the block's bottom-right corner: angles and radii.
     Equal angles; a node of a side run out to an edge lies on that edge, a free corner on the ring's circle, the
-    nodes of a free side between its corners' radii."""
+    nodes of a free side between its corners' radii.
+    PLAN-hex9, `at` ((n, 2), the rim's own grid nodes from the hole's centre, same order): each corner lies in the
+    direction of its grid node, the nodes of a side at equal angles between its two corners; and the outer nodes of
+    a ring run out to an edge lie HELD_SQUARE of the way to their grid nodes. (A block that is not a square centred
+    on the hole - a ring run out to a step on one side - kept equal angles and a round rim, so the rows met the rim
+    at a steep slant beside its corners and a cell there opened to 146 - 150 degrees.)"""
     n = 2 * (ku + kv)
     d = 2.0 * math.pi / n
     th = -0.5 * math.pi + 0.5 * ku * d + d * np.arange(n)
+    if at is not None:
+        cs = [0, kv, kv + ku, 2 * kv + ku]
+        turn = [math.atan2(float(at[k, 1]), float(at[k, 0])) for k in cs]
+        if turn[0] < 0 < turn[1] < turn[2] and turn[3] < 0:          # (the hole's centre inside its block)
+            turn = [turn[0], turn[1], turn[2], turn[3] + 2.0 * math.pi, turn[0] + 2.0 * math.pi]
+            th = np.concatenate([turn[s] + (turn[s + 1] - turn[s]) * np.arange(k) / k
+                                 for s, k in enumerate((kv, ku, kv, ku))])
+        else:
+            at = None
     corners = [0, kv, kv + ku, 2 * kv + ku]                           # BR, TR, TL, BL
     side_of = [(0, corners[0], corners[1]), (1, corners[1], corners[2]), (2, corners[2], corners[3]),
                (3, corners[3], n)]
@@ -113,6 +147,14 @@ def _rim(c: Circle, clamp, w: float, ku: int, kv: int):
             for t in range(a + 1, b):
                 s = (t - a) / (b - a)
                 rad[t] = ra + (rb - ra) * s - dip * (1.0 - abs(2.0 * s - 1.0) ** SIDE_DIP_POWER)
+    if at is not None and held:
+        round_ = rad[:, None] * np.stack([np.cos(th), np.sin(th)], axis=1)
+        for share in (HELD_SQUARE, 0.5 * HELD_SQUARE):               # (less square where the ring would get thin)
+            pos = (1.0 - share) * round_ + share * at
+            if float(np.linalg.norm(pos, axis=1).min()) - c.r >= max(floor, 0.75 * float((rad - c.r).min())):
+                th = np.unwrap(np.arctan2(pos[:, 1], pos[:, 0]))
+                rad = np.linalg.norm(pos, axis=1)
+                break
     return th, rad
 
 
@@ -182,13 +224,29 @@ def _fine(lines: np.ndarray, size: float) -> np.ndarray:
     return np.array(out)
 
 
+def _given(lines, lo: float, hi: float) -> np.ndarray:
+    """PLAN-hex8: the grid lines another block gives along one axis, cut to this section (its two edges among them)."""
+    tol = 1e-7 * (hi - lo)
+    got = np.array(sorted(float(x) for x in lines if lo - tol <= float(x) <= hi + tol))
+    if len(got) < 2 or abs(got[0] - lo) > tol or abs(got[-1] - hi) > tol or np.any(np.diff(got) <= tol):
+        raise NoLayout("the lines given by the block beside it do not fit this section")
+    got[0], got[-1] = lo, hi
+    return got
+
+
 def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v: tuple = (),
-         panels=None) -> tuple[np.ndarray, np.ndarray, dict]:
+         panels=None, lines_u=None, lines_v=None, frozen: tuple = (), must_u: tuple = (),
+         must_v: tuple = ()) -> tuple[np.ndarray, np.ndarray, dict]:
     """The section (u0, u1, v0, v1) with its round holes / inner faces as rows and rings.
     PLAN-hex7: `hard_u` / `hard_v` are the section's step lines (u = const / v = const, inside the rectangle): a grid
     line lies on each, kept straight, so every quad is on one side of every step. `panels` (bool, one per rectangle
     between two neighbouring step lines / edges, [along u, along v]): False where the rectangle is no part of the
     section (an L or a T) - no quad is made there. A ring is fitted inside its own panel, a step line its edge.
+    PLAN-hex8: `lines_u` / `lines_v` are every grid line along one axis, given by the block this section's block
+    meets (its own lines on the shared face), used as they are; `frozen` rectangles (ua, ub, va, vb) hold the nodes
+    of a face shared with another block where the grid puts them - no ring may reach one; `must_u` / `must_v` are
+    lines the grid must have (the edges of a block that meets this one) - no step of the section: a ring may sit
+    across one.
     Returns (uv (n, 2), quads (m, 4) counter-clockwise, record). Raises NoLayout."""
     u0, u1, v0, v1 = (float(x) for x in rect)
     size = float(size)
@@ -208,12 +266,31 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
             raise NoLayout("a round face of the section stands outside it")
         own = (float(us[a]), float(us[a + 1]), float(vs[b]), float(vs[b + 1]))      # (the whole section: no steps)
         clamp, w = _sides(c, own, size)
+        w = _even(c, clamp, w, own, size)
         ku, kv = _counts(c, clamp, w, size, own)
         th, rad = _rim(c, clamp, w, ku, kv)
         plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, own)})
-    U = _fine(_lines([x for p in plans for x in p["box"][:2]], u0, u1, size, tuple(us[1:-1])), size)
-    V = _fine(_lines([x for p in plans for x in p["box"][2:]], v0, v1, size, tuple(vs[1:-1])), size)
+    need_u = tuple(float(x) for x in must_u if not np.any(np.abs(us - float(x)) < 1e-7 * (u1 - u0)))
+    need_v = tuple(float(x) for x in must_v if not np.any(np.abs(vs - float(x)) < 1e-7 * (v1 - v0)))
+    U = (_fine(_lines([x for p in plans for x in p["box"][:2]], u0, u1, size, tuple(us[1:-1]) + need_u), size)
+         if lines_u is None else _given(lines_u, u0, u1))
+    V = (_fine(_lines([x for p in plans for x in p["box"][2:]], v0, v1, size, tuple(vs[1:-1]) + need_v), size)
+         if lines_v is None else _given(lines_v, v0, v1))
     nu, nv = len(U) - 1, len(V) - 1
+    for grid, must, span in ((U, need_u, u1 - u0), (V, need_v, v1 - v0)):
+        for x in must:
+            k = int(np.argmin(np.abs(grid - x)))
+            if abs(grid[k] - x) > 1e-7 * span:
+                raise NoLayout("an edge of the block beside this one is no line of the grid")
+            grid[k] = x
+    for x in us:                                                  # (a given line within a hair of a step is the step)
+        i = int(np.argmin(np.abs(U - x)))
+        if abs(U[i] - x) < 1e-7 * (u1 - u0):
+            U[i] = x
+    for x in vs:
+        j = int(np.argmin(np.abs(V - x)))
+        if abs(V[j] - x) < 1e-7 * (v1 - v0):
+            V[j] = x
     hard_i = sorted({int(np.argmin(np.abs(U - x))) for x in us})
     hard_j = sorted({int(np.argmin(np.abs(V - x))) for x in vs})
     if (len(hard_i) != len(us) or len(hard_j) != len(vs) or np.abs(U[hard_i] - us).max() > 1e-9 * (u1 - u0)
@@ -252,6 +329,14 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
     keep = ~inside & near
     ids[keep] = np.arange(int(keep.sum()))
     gu, gv = np.meshgrid(U, V, indexing="ij")
+    held_at = np.zeros((nu + 1, nv + 1), bool)
+    for ua, ub, va, vb in frozen:
+        tu, tv = 1e-7 * (u1 - u0), 1e-7 * (v1 - v0)
+        held_at |= (gu >= ua - tu) & (gu <= ub + tu) & (gv >= va - tv) & (gv <= vb + tv)
+    for p in plans:
+        (i0, i1), (j0, j1) = p["i"], p["j"]
+        if held_at[i0:i1 + 1, j0:j1 + 1].any():
+            raise NoLayout("a ring would reach a face shared with another block")
     pts = [np.stack([gu[keep], gv[keep]], axis=1)]
     n_pts = int(keep.sum())
     ii, jj = np.nonzero(~cut & ~outside)
@@ -263,6 +348,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
     on_v[:, hard_j] = True
     fixed = np.zeros(n_pts, bool)
     fixed[ids[on_u & on_v & keep]] = True
+    fixed[ids[held_at & keep]] = True
     edge = np.zeros(n_pts, int)                                       # 1: slides along u, 2: along v
     edge[ids[on_v & keep]] = 1
     edge[ids[on_u & keep]] = 2
@@ -275,19 +361,21 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
     for p in plans:
         c, (i0, i1), (j0, j1) = p["c"], p["i"], p["j"]
         ku, kv = i1 - i0, j1 - j0
-        th, rad = _rim(c, p["clamp"], p["w"], ku, kv)
-        if float((rad - c.r).min()) < RING_MIN * size:
-            raise NoLayout("no room for a ring round a hole")
         rim = np.array([ids[i1, j] for j in range(j0, j1)] + [ids[i, j1] for i in range(i1, i0, -1)]
                        + [ids[i0, j] for j in range(j1, j0, -1)] + [ids[i, j0] for i in range(i0, i1)])
+        centre = np.array([c.u, c.v])
+        th, rad = _rim(c, p["clamp"], p["w"], ku, kv, xy[rim] - centre, RING_MIN * size)
+        if float((rad - c.r).min()) < RING_MIN * size:
+            raise NoLayout("no room for a ring round a hole")
         n = len(rim)
         dirs = np.stack([np.cos(th), np.sin(th)], axis=1)
-        centre = np.array([c.u, c.v])
         xy[rim] = centre + rad[:, None] * dirs
         fixed[rim] = True
         nxt = np.roll(np.arange(n), -1)
         wide = float((rad - c.r).mean())
         layers = max(1, int(round(wide / size))) if wide > LAYER_FROM * size else 1
+        if layers == 1 and float((rad - c.r).max()) > HELD_LONG * 2.0 * c.r * math.sin(math.pi / n):
+            layers = 2                                                # (PLAN-hex9: never a cell five times as long)
         last = rim
         for s in range(1, layers + 1):
             layer = n_pts + np.arange(n)
@@ -389,7 +477,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
         raise NoLayout(f"the rows would fold at a ring (worst corner {worst:.2f})")
     return xy, q, {"rule": RULE, "rings": rings, "rows": [int(nu), int(nv)], "quads": int(len(q)),
                    "worst_corner": round(float(worst), 3), "steps": [len(us) - 2, len(vs) - 2],
-                   "cells_outside": int(outside.sum())}
+                   "cells_outside": int(outside.sum()), "lines": [U.tolist(), V.tolist()]}
 
 
 def corner_min(xy: np.ndarray, q: np.ndarray) -> float:
