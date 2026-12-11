@@ -33,7 +33,9 @@ MEANS = {
     "behind_mm": "edge lengths of the volume elements right behind that face: [smallest, median, largest] in mm",
     "tris": "surface elements on that face", "behind": "volume elements touching that face",
     "quality": "each quality measure over the elements at that face: worst and typical (median), the limit the "
-               "result holds it to, low=true when smaller is worse, past_limit = how many elements there are past it",
+               "result holds it to, low=true when smaller is worse, past_limit = how many elements there are past it "
+               "(a CFD wall region: the cell behind each wall face; boundary_limit = checkMesh's own skewness bar on "
+               "the boundary, beside the engine's limit inside)",
     "measured_size_mm": "the element size there AS BUILT (the median surface edge, measured on the delivered mesh) - "
                         "the size to say for the place",
     "planned": "what the plan aimed for on that face BEFORE the run and by which rule (planned_size_mm, rule, why) - a "
@@ -60,6 +62,18 @@ MEANS = {
               "limit and its direction (op), past_limit = bricks past it (bricks_measured: how many)",
     "thickness_mm": "the shell's plate thickness on that mid-face (the midsurface's own measure)",
     "matched": "a pick on a shell or brick mesh: the region where the picked face is",
+    # STAGE 3b: a CFD mesh's walls, indexed by region (engines/place_index_cfd)
+    "face_width_mm": "a CFD wall region: the surface faces' width there (square root of each face's area), "
+                     "[smallest, median, largest] in mm - the median is the surface cell size there",
+    "first_cell_mm": "a CFD wall region: the height of the wall's first cell, layer or not, [p10, median, p90] in mm "
+                     "over its faces (measured on the delivered mesh)",
+    "first_layer_mm": "a CFD wall region: the first layer's height where the wall has a layer (area median, mm)",
+    "layers": "a CFD wall region: the layers counted on the delivered mesh there - asked (the run's count), mean_found, "
+              "the share of the area with all asked (area_with_all_asked) and with any (area_with_any), and "
+              "area_by_count {layers: share of the area}",
+    "y_plus": "a CFD wall region: y+ at the first cell from the run's own viscous length - the share of the area "
+              "resolved / buffer / band / over and the median; there is none when the run recorded no viscous length",
+    "wall_faces": "a CFD wall region: the mesh's wall faces in it", "patch": "the wall patch the region is on",
 }
 #: what a pick the index does not hold is said as
 NOT_HELD = "the delivered mesh's place index holds no numbers for this pick"
@@ -125,7 +139,7 @@ def _nearest_name(faces: Mapping, pid: str) -> str:
 
 
 #: the index kinds grouped by region rather than CAD face (engines/place_index_polys)
-POLY_KINDS = ("shell", "brick")
+POLY_KINDS = ("shell", "brick", "polymesh")
 #: a pick is on a region when the region's box is within this share of the mesh's size of where the picked face is
 SIG_REACH = 0.05
 MATCHED = ("the delivered mesh groups its surface by region, not by CAD face: this is the region where the picked face "
@@ -323,6 +337,23 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
             rows.sort(key=lambda fq: fq[1]["worst"], reverse=whole.get("op") != ">=")
             by[key] = [{"region": f, "worst": q["worst"], "past_limit": q["past_limit"]} for f, q in rows[:n]]
         out["worst_regions_by_brick_measure"] = by
+    if index.get("kind") == "polymesh":
+        # STAGE 3b: a CFD mesh's wall regions - where the layers are fewest and the first cell tallest
+        regs = [(str(k), v) for k, v in faces.items() if isinstance(v, Mapping)]
+        lay = [(k, v) for k, v in regs if isinstance((v.get("layers") or {}).get("mean_found"), (int, float))]
+        if lay:
+            lay.sort(key=lambda kv: kv[1]["layers"]["mean_found"])
+            out["fewest_layers"] = [{"region": k, "centre_mm": v.get("centre_mm"), **v["layers"]} for k, v in lay[:n]]
+        tall = [(k, v) for k, v in regs if len(v.get("first_cell_mm") or ()) == 3]
+        if tall:
+            tall.sort(key=lambda kv: kv[1]["first_cell_mm"][1], reverse=True)
+            out["tallest_first_cell"] = [{"region": k, "centre_mm": v.get("centre_mm"),
+                                          "first_cell_mm": v["first_cell_mm"]} for k, v in tall[:n]]
+            meds = sorted(v["first_cell_mm"][1] for _k, v in tall)
+            out["first_cell_over_the_wall_mm"] = [meds[0], meds[len(meds) // 2], meds[-1]]
+        for key in ("layers_asked", "layers_not_measured", "y_plus_not_held", "y_plus_from"):
+            if index.get(key) not in (None, ""):
+                out[key] = index[key]
     if index.get("mid_faces"):
         out["plate_thickness_by_mid_face"] = {k: v.get("thickness_mm") for k, v in index["mid_faces"].items()}
     if out:

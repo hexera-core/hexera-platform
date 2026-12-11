@@ -85,6 +85,10 @@ def _build_surface_payload(ws) -> dict | None:
                 # surface, the OpenFOAM engines a polyMesh; both are the real mesh.)
                 resp["is_mesh"] = True
                 resp["cell_count"] = cell_count
+                if resp.get("kind") == "polymesh" and "place_index" not in resp:
+                    # CHAT-llm13 stage 3b: the CFD mesh's walls place by place, for the chat (never the browser's)
+                    from meshpipeline.engines import place_index_cfd
+                    place_index_cfd.attach(resp, ws, manifest)
                 _attach_facts(resp, manifest)
                 return resp
     except Exception as exc:

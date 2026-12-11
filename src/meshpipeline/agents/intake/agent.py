@@ -92,7 +92,9 @@ LOOK_UP_MESH_TOOL: dict = {
         "description": (
             "Look up the mesh at a place. After a run: what the DELIVERED mesh is there, measured - element sizes on "
             "and behind the faces, each quality measure's worst and typical value with its limit, what the plan put "
-            "there, elements through the wall and round holes, the neighbouring faces. Before any run: what the PLAN "
+            "there, elements through the wall and round holes, the neighbouring faces; on a CFD mesh, the wall there - the "
+            "surface face width, the first cell and first layer height, the layers counted, and y+ only where the run "
+            "holds it. Before any run: what the PLAN "
             "for the next run puts there - the planned element size, the planned count through a wall and per quarter "
             "turn of a hole or fillet (say these as planned, never as built). Give the place as any of: faces (ids "
             "such as Face_12, Part_3_Face_2, or a body such as Part_3), body (a body's id or the name the user sees), "
