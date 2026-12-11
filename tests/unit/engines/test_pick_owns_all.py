@@ -103,5 +103,5 @@ def test_a_spec_body_size_from_a_picks_words_never_sizes_the_only_part():
             "brief": [{"quote": said, "set": [{"path": "bodies.Part_1.size_mm", "value": 0.5}]}]}
     bodies, told = PS.spec_body_sizes(spec, [_note(said)], one_part=True)
     assert bodies == {} and told == []                               # the pick's own floor holds "0.5 mm" (NOTE-32)
-    assert PS.spec_body_sizes(spec, [_note(said)], one_part=False)[0] == {"Part_1": 0.5}   # a part of an assembly
+    assert PS.spec_body_sizes(spec, [_note(said)], one_part=False)[0] == {}   # NOTE-43: on an assembly too
     assert PS.spec_body_sizes(spec, [{"text": said}], one_part=True)[0] == {"Part_1": 0.5}   # nothing picked

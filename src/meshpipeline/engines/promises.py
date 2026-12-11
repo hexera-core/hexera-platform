@@ -268,7 +268,7 @@ def _is_area(e: Mapping) -> bool:
 
 def check_solid(promises: list[dict], sizes: dict, *, req: Mapping | None, part_ids: Iterable[str],
                 known_faces: Iterable[str] | None = None, gone: Iterable[str] = (), names=None,
-                fm=None) -> tuple[list[dict], dict]:
+                fm=None, body_names: Iterable[str] = ()) -> tuple[list[dict], dict]:
     """NOTE-36 on the solid route: each promise against the planner's sizes (`sizes`, PLAN-fea-29's part / area ->
     {min_m, max_m, faces?, whole?, quote?}) and the reading (`req`: order, growth, controls). Returns (one result per
     promise {id, outcome, said, mended?}, the sizes MENDED where that is exact: a size on picked faces forced onto
@@ -314,6 +314,13 @@ def check_solid(promises: list[dict], sizes: dict, *, req: Mapping | None, part_
         covered = {str(f) for k in held for f in sizes[k]["faces"]}
         wide = [k for k, e in sizes.items() if not _is_area(e) and not e.get("whole") and k not in claimed
                 and _near(_mid_mm(e), v) and _same_words(e.get("quote"), p["quote"])]
+        # NOTE-43: a body another reader sized from these same words (the model spec's "3 mm (Your model)", F13) is
+        # taken off too - unless the words say the body ("this part", its name)
+        if not MR.says_body(p["quote"], body_names):
+            over = {str(b) for o in p.get("overruled") or () if isinstance(o, Mapping) and _near(o.get("value"), v)
+                    for b in (o.get("where") or {}).get("bodies") or ()}
+            wide += [k for k in sorted(over) if k in sizes and k not in wide and not _is_area(sizes[k])
+                     and not sizes[k].get("whole") and k not in claimed and _near(_mid_mm(sizes[k]), v)]
         for k in wide:
             sizes.pop(k)                      # the pick's words never size a whole part (NOTE-31)
         if set(faces) <= covered and lost:
@@ -483,7 +490,10 @@ def mend_solid(state: Mapping | None, asked: Mapping | None, part_sizes: Mapping
     names = getattr(surface, "names", None)
     results, mended = check_solid(built["promises"], sizes or {}, req=req, part_ids=parts,
                                   known_faces=list(names) if names else None,
-                                  gone=[str(d) for d in (part_sizes or {}).get("dropped") or []], fm=surface)
+                                  gone=[str(d) for d in (part_sizes or {}).get("dropped") or []], fm=surface,
+                                  body_names=[str((b or {}).get("name") or "") for b in
+                                              ((state.get("model_spec") or {}).get("bodies") or {}).values()
+                                              if isinstance(b, Mapping)])
     if any(r.get("mended") or r.get("lost") for r in results):
         # the whole mesh's own size back on every part a pick's words were taken off (PLAN-fea-33)
         mended = FR.whole_sizes(mended, req, parts, base_m=P.base_size(diag_m))

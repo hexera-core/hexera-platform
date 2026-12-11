@@ -87,17 +87,22 @@ def without_picked_words(ps: Mapping | None, notes, req: Mapping | None = None) 
 
 
 def spec_body_sizes(spec: Mapping | None, notes, *, one_part: bool) -> tuple[dict, list[str]]:
-    """NOTE-34: the model spec's sizes per body the run applies - less, on a model of one part (its body IS the whole
-    mesh), a body size the spec's reader made from words sent WITH faces picked: those words are the pick's
-    (engines/mesh_requirements.bind_picks), never the whole part's (finding 9 of the promise audit, 11 Dec). Returns
+    """NOTE-34: the model spec's sizes per body the run applies - less a body size the spec's reader made from words
+    sent WITH faces picked: those words are the pick's (engines/mesh_requirements.bind_picks), never the whole part's
+    (finding 9 of the promise audit, 11 Dec). NOTE-43: on an assembly as on one part (F13, 11 Dec: "all of these at
+    3mm" with 3 faces picked sized two whole bodies, 6.3 M elements), unless the words say the body ("this part",
+    its name: engines/mesh_requirements.says_body). `one_part`: the only body is the whole mesh. Returns
     (body id -> mm, the lines to tell: only when no plain size of the pick's own note holds the words)."""
     from meshpipeline.contracts import model_spec as SPEC
     from meshpipeline.contracts.user_notes import own_notes, said
     from meshpipeline.engines import mesh_requirements as MR
 
     bodies = {k: float(v) for k, v in SPEC.per_body(spec, "size_mm").items()}
-    if not bodies or not one_part:
+    if not bodies:
         return bodies, []
+    # NOTE-43: on an assembly too - the faces' bodies keep the whole mesh's size unless the words say the body
+    names = [str((b or {}).get("name") or "") for b in ((spec or {}).get("bodies") or {}).values()
+             if isinstance(b, Mapping)]
     own = [n for n in own_notes(notes or []) if isinstance(n, Mapping) and n.get("faces")]
     if not own:
         return bodies, []
@@ -107,7 +112,7 @@ def spec_body_sizes(spec: Mapping | None, notes, *, one_part: bool) -> tuple[dic
             continue
         quote = str(r.get("quote") or "")
         owner = None if MR.says_whole_mesh(quote) else MR.owner_note(quote, own)
-        if owner is None:
+        if owner is None or (not one_part and MR.says_body(quote, names)):
             continue
         for s in r.get("set") or []:
             p = str((s or {}).get("path") or "").split(".")

@@ -65,7 +65,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from meshpipeline.contracts import mesh_controls as _MC
 from meshpipeline.contracts.event_stream import StaleExecutionPublish
@@ -1204,6 +1204,58 @@ def says_whole_mesh(quote) -> bool:
     return bool(_WHOLE.search(words)) and not _ONLY_THERE.search(words) and not _ALL_OF_THE_PICK.search(words)
 
 
+#: NOTE-43 (11 Dec, F13): WORDS TYPED WITH A PICK THAT SIZE THE BODY the picked faces lie on - "this part at 3 mm",
+#: "these two bodies", the body's own name ("the block") - the one way a size typed with faces picked reaches more than
+#: those faces. Anything else typed with a pick ("all of these at 3mm") is for the faces only, on one part or many: the
+#: bodies the faces lie on keep the whole mesh's size. Words naming faces ("this part's faces") stay the faces'.
+RULE_BODY_WORDS = "NOTE-43"
+_BODY_WORDS = re.compile(r"\b(?:th(?:is|at|ese|ose)|the|whole|entire|both|each|every|all(?:\s+of)?(?:\s+the)?)\s+"
+                         r"(?:(?:whole|entire|two|three|four)\s+)?(?:parts?|bod(?:y|ies)|components?|solids?|pieces?)\b",
+                         re.I)
+_FACE_WORDS = re.compile(r"\b(?:faces?|surfaces?|sides?|areas?|regions?)\b", re.I)
+
+
+def says_body(quote, names: Iterable[str] = ()) -> bool:
+    """NOTE-43: whether words typed with faces picked size the BODY (RULE_BODY_WORDS): a body word, or one of the
+    bodies' own names (`names`, "Y_Panel" read as "y panel"), and no face word. Pure."""
+    words = _norm(str(quote or ""))
+    if not words or _FACE_WORDS.search(words):
+        return False
+    if _BODY_WORDS.search(words):
+        return True
+    plain = " " + re.sub(r"[^\w]+", " ", words.replace("_", " ")) + " "
+    for n in names or ():
+        n = " ".join(re.sub(r"[^\w]+", " ", str(n or "").casefold().replace("_", " ")).split())
+        if len(n) >= 3 and f" {n} " in plain:
+            return True
+    return False
+
+
+def one_per_pick(req: dict) -> dict:
+    """NOTE-43: one ask per pick - the reader may read "all of these at 3mm" sent with three faces picked as three
+    asks, each bound to all three faces (F13, 11 Dec: the faces listed three times, three areas planned). A local
+    entry with the same faces, kind and size as one before it is the same ask: dropped, with its row. In place."""
+    if not isinstance(req, dict):
+        return req
+    seen: set = set()
+    gone: set = set()
+    kept = []
+    for e in req.get("local") or []:
+        if isinstance(e, Mapping) and e.get("faces") and not e.get("mark"):
+            key = (tuple(sorted(str(f) for f in e["faces"])), str(e.get("what") or "size"),
+                   None if e.get("mm") is None else round(float(e["mm"]), 9))
+            if key in seen:
+                gone.add(str(e.get("id")))
+                continue
+            seen.add(key)
+        kept.append(e)
+    if gone:
+        req["local"] = kept
+        req["rows"] = [r for r in req.get("rows") or [] if not (isinstance(r, Mapping) and r.get("field") == "local"
+                                                                and str(r.get("id")) in gone)]
+    return req
+
+
 def picked_for(quote, notes) -> list | None:
     """NOTE-17, THE ONE RULE the run (bind_picks) and the checklist (application/part_matches.with_faces) both use:
     words in a note sent with faces picked are for those faces - whatever place the words name - unless they say
@@ -1299,7 +1351,7 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
             bind(e, faces)
     _picked_floor(req, notes, bind, cells=cells)
     _picked_kinds(req, notes, bind, cells=cells)
-    return req
+    return one_per_pick(req)
 
 
 #: NOTE-34: ANYTHING TYPED WITH A PICK IS FOR THE PICK - a longest edge, a shortest edge, a quality limit, a growth
@@ -2452,6 +2504,28 @@ def section(status: str, *, requirements: Mapping | None = None, dropped=None, n
             "source": source}
 
 
+#: NOTE-44 (11 Dec, F04): AN ELEMENT COUNT IS NOT A SIZE. The model spec's reader may turn "about 300k elements" into a
+#: size for the whole mesh (2.5 mm); taken, that size froze every size of the plan (the count only moves sizes the
+#: user did not set, PLAN-fea-29), was told as a second ask the user never made, and built 170,258 of the 300,000.
+#: A spec size whose own words hold no length and are the words of a count the reading already holds is not taken:
+#: the count sizes the mesh (PLAN-fea-27), re-aimed once on the built count (PLAN-fea-31).
+RULE_COUNT_NOT_SIZE = "NOTE-44"
+
+
+def count_made_size(quote: str, rows) -> bool:
+    """NOTE-44: whether a size's words (`quote`) are only a count the reading's rows already hold ("cells:..." rows):
+    no length in them, and the same words as such a row. Pure."""
+    q = _squash(str(quote or ""))
+    if not q or _ONE_MM.search(str(quote or "")):
+        return False                     # a length in the words: a size the user typed
+    for r in rows or ():
+        if isinstance(r, Mapping) and str(r.get("field") or "").startswith("cells:"):
+            c = _squash(str(r.get("quote") or ""))
+            if c and (c in q or q in c):
+                return True
+    return False
+
+
 def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") -> dict | None:
     """NOTE-spec6: THE MESH ASKS OF THE MODEL SPEC (the brief read from what the user gave - an attached document
     included, which the notes do not hold) put in the run's reading where it left the same field unset: the size for
@@ -2483,7 +2557,8 @@ def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") ->
         rows.append({"id": rid, "field": field, "quote": quotes.get(f"options.{key}") or "(Your model)", "asked": asked})
         return rid
 
-    if opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None:
+    if (opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None
+            and not count_made_size(quotes.get("options.global_size_mm") or "", rows)):
         req["sizes"]["global_mm"] = float(opts["global_size_mm"])
         # NOTE-33: the row is THE global row ("global", the field every route's report and bind_picks read) - as
         # "size:global" the solid report told a size it had applied "not applied - a solid is meshed with tetrahedra"
