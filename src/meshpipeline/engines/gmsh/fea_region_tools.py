@@ -836,8 +836,7 @@ class _Patch:
     def run(self, rounds: int = SURFACE_ROUNDS) -> None:
         from meshpipeline.settings.env import optional_env
         dbg = optional_env("FEA_REGION_TRACE", "")
-        if (optional_env("FEA_REGION_SEED", "on") or "on").strip().lower() != "off":
-            self.seed()
+        self.seed()                                       # VER-mark34: rows stay rows
         for r in range(int(rounds)):
             changed = 0
             for name, step in (("split", self.split), ("collapse", self.collapse), ("flip", self.flip),
