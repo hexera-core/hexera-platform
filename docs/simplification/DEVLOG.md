@@ -4582,3 +4582,8 @@ there it is the driver's own problem, solved with and without the feature, and t
 piece with neither a cut nor a trimmed end is refused. On the bench all 24 are now measured: 6 over the screen, 18 not
 finished on the clock's share each of its small solids gets; nothing kept. abc_00013893_002 and abc_00016029_003 keep
 the same 13 and 4.
+
+**Live, dev-raymond at a90c7b5f (main merged in).** nist_ctc_05 ticked under the 300 s clock: removed 12 holes and 2
+fillets, the stiffness answer moving 0.059% against 0.10%, in a 213.5 s check (driver 119,465 tets, its solve 23.7 s;
+the original's 170,451 beside it, 32.0 s), simplify 222.7 s in all. Every live run of it before refused on the 120 s
+clock with nothing removed. The bench's 600 s run kept the same 14.
