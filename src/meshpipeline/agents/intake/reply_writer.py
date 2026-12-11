@@ -1175,11 +1175,11 @@ def one_story(b: Mapping) -> dict:
     return out
 
 
-#: CHAT-llm12: how long a turn about the part waits for the look at its pictures, when that is still running
-SEEN_WAIT_S = 12.0
-SEEN_POLL_S = 1.0
-SEEN_PENDING = ("the app is still looking at the part's pictures; their renders come with this turn when the chat can "
-                "see pictures - what it looks like is not known from the numbers alone")
+#: CHAT-llm12: the hard cap on the look at the part's pictures taken for a turn about the part
+SEEN_CAP_S = 25.0
+SEEN_PENDING = ("the app could not look at the part's pictures in time for this turn - what it looks like is not "
+                "known from the numbers alone")
+SEEN_WITH_TURN = "the part's renders come with this turn: what it looks like is in them"
 
 
 def _has_pictures(session_id: str) -> bool:
@@ -1187,17 +1187,27 @@ def _has_pictures(session_id: str) -> bool:
         from meshpipeline.application import part_seen as PS
         from meshpipeline.application.geometry_check import read_check
         return bool(PS.pick_views((read_check(str(session_id)) or {}).get("snapshots")))
-    except Exception:  # noqa: BLE001 - not known: no wait
+    except Exception:  # noqa: BLE001 - not known: no look
         return False
 
 
-async def with_part_seen(b: Mapping, conversation: Sequence[Any], session_id: str, *,
-                         wait_s: float | None = None) -> dict:
-    """CHAT-llm12: A TURN ABOUT THE PART HAS ITS LOOK. Asked a few seconds after the upload, "what can you tell me about
-    this part?" was answered "not enough information" - the look at its pictures (application/part_seen) was not
-    stored yet. When the turn is about the part, the part has pictures and the look is not in the note, it is waited
-    for (SEEN_WAIT_S - it is seconds); still not there, the note says it is being looked at (the renders go with the
-    turn, write's part_views). Never raises."""
+def _look_now(session_id: str, owner_id: str) -> dict | None:
+    try:
+        from meshpipeline.application import part_seen as PS
+        return PS.for_chat(PS.look_now(session_id, owner_id, timeout_s=SEEN_CAP_S))
+    except Exception:  # noqa: BLE001 - no look
+        return None
+
+
+async def with_part_seen(b: Mapping, conversation: Sequence[Any], session_id: str, *, owner_id: str = "",
+                         cap_s: float | None = None) -> dict:
+    """CHAT-llm12: A TURN ABOUT THE PART HAS ITS LOOK. Asked 25 s after the upload, "what can you tell me about this
+    part?" was answered "I don't yet have a confirmed read of its shape" (dev, 11 Dec): the scout's look comes only
+    after the part is fully measured, and the chat's route takes no pictures. When the turn is about the part, the part
+    has pictures and no look is stored: with a chat that sees pictures its renders go with the turn (`part_views`);
+    otherwise the look is taken now, on the pictures as they stand (application/part_seen.look_now - one vision call,
+    capped at SEEN_CAP_S; the scout's later look then finds it stored). Only a look that fails is said as not known.
+    Never raises."""
     out = dict(b)
     try:
         part = dict(out.get("part") or {})
@@ -1206,20 +1216,24 @@ async def with_part_seen(b: Mapping, conversation: Sequence[Any], session_id: st
             return out
         if not await asyncio.to_thread(_has_pictures, session_id):
             return out
-        end = asyncio.get_running_loop().time() + (SEEN_WAIT_S if wait_s is None else wait_s)
         seen = await asyncio.to_thread(part_seen_of, session_id)
-        while not seen and asyncio.get_running_loop().time() < end:
-            await asyncio.sleep(SEEN_POLL_S)
-            seen = await asyncio.to_thread(part_seen_of, session_id)
+        if not seen and chat_sees_pictures():
+            part["seen_with_this_turn"] = SEEN_WITH_TURN
+        elif not seen:
+            try:
+                seen = await asyncio.wait_for(asyncio.to_thread(_look_now, session_id, owner_id),
+                                              timeout=SEEN_CAP_S if cap_s is None else cap_s)
+            except Exception as exc:  # noqa: BLE001 - past the cap: not known this turn
+                logger.info("chat reply: the look at the part did not finish in time (%s) - session=%s",
+                            type(exc).__name__, session_id)
+                seen = None
+            if not seen:
+                part["seen_pending"] = SEEN_PENDING
         if seen:
             part["seen"] = seen
-        else:
-            logger.info("chat reply: the part's look is not stored yet - said as being looked at - session=%s",
-                        session_id)
-            part["seen_pending"] = SEEN_PENDING
         out["part"] = part
     except Exception as exc:  # noqa: BLE001 - the note as it was
-        logger.info("chat reply: the part's look was not waited for (%s)", type(exc).__name__)
+        logger.info("chat reply: the part's look was not taken (%s)", type(exc).__name__)
     return out
 
 
@@ -1236,7 +1250,7 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
     b = one_story(await with_part_check(b, conversation, session_id))
     if session_id:
         b = with_part_names(b, await asyncio.to_thread(part_names, str(session_id)))
-        b = await with_part_seen(b, conversation, str(session_id))
+        b = await with_part_seen(b, conversation, str(session_id), owner_id=str(user_id or ""))
     views: list[str] = []
     if session_id:
         # CHAT-llm9: the part's renders, on the turns they help and when the chat route sees pictures
@@ -1364,6 +1378,47 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
         return got["text"] if got["source"] != SOURCE_FALLBACK else ""
     except Exception as exc:  # noqa: BLE001 - the line alone stands
         logger.info("chat reply: no plan lead (%s) - session=%s", type(exc).__name__, session_id)
+        return ""
+
+
+REVISION_STAGE = ("a finished mesh was delivered; their newest message asks for a change to it, and the app has just "
+                  "made a new mesh plan with it for another run - on the card; nothing is meshed again until they "
+                  "press Proceed or say go")
+REVISION_NEW_PLAN = "a new mesh plan for another run, with their newest words"
+
+
+async def revision_reply(conversation: Sequence[Any], session: Any, *, job_id: str = "", user_id: str = "",
+                         ask_fn: Callable | None = None) -> str:
+    """CHAT-llm12: THE REPLY TO A CHANGE ASKED AFTER DELIVERY. "make it finer around the bolt holes, about half the size
+    there" was answered by the app's line alone ("Changed from the last run: the written requirements."). The reply is
+    the model's: what will change and where, from what - given the delivered mesh as it measured (run_context), the
+    card's rows for this message (the card read for it, shared with the console's poll) and the new plan's numbers.
+    "" when the model cannot write it (the app's line stands). Never raises."""
+    try:
+        sid = str(getattr(session, "id", "") or "")
+        msgs = [m for m in conversation or () if isinstance(m, Mapping)]
+        words = next((str(m.get("content") or "") for m in reversed(msgs) if m.get("role") == "user"), "")
+        if not sid or not words.strip():
+            return ""
+        card = await card_now(session)
+        did = did_from_card(rows_of_card(card), words) if card.get("status") == "ready" else []
+        if card.get("status") == CARD_STALE:
+            did = [item(words, WAITING, why=CARD_READING)]
+        did = [item(REVISION_NEW_PLAN, SET, how="the plan card shows it"), *did]
+        from meshpipeline.application import fea_check, run_context
+        delivered = await run_context.for_chat(str(job_id), sid) if job_id else {}
+        plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, sid))
+        part = await asyncio.to_thread(part_facts, sid)
+        b = brief(words=words, stage=REVISION_STAGE, did=did, part=part, plan=plan,
+                  facts={**({"the_delivered_mesh": delivered} if delivered else {}),
+                         "what_this_message_is": "the reply to their change; the app's own line follows it on "
+                                                 "screen: \"Here's the plan. Tell me any mesh requirements here, then "
+                                                 "say go or press Proceed.\""})
+        got = await write(b, conversation=msgs, fallback="", where="revision", session_id=sid, user_id=user_id,
+                          ask_fn=ask_fn)
+        return got["text"] if got["source"] != SOURCE_FALLBACK else ""
+    except Exception as exc:  # noqa: BLE001 - the app's line stands
+        logger.info("chat reply: no revision reply (%s)", type(exc).__name__)
         return ""
 
 

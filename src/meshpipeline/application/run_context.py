@@ -115,6 +115,57 @@ def worst_places(spots: Any, units: Any = None) -> list[dict]:
     return out
 
 
+#: the faces kept for each measure's worst (the worst first)
+WORST_FACES = 3
+
+
+def _values(b64: Any) -> list[float]:
+    import array
+    import base64
+    import math
+    try:
+        a = array.array("f")
+        a.frombytes(base64.b64decode(str(b64)))
+        if array.array("f").itemsize != 4:
+            return []
+        import sys
+        if sys.byteorder != "little":
+            a.byteswap()
+        return [float(v) for v in a if math.isfinite(v)]
+    except Exception:  # noqa: BLE001 - no values: no face for it
+        return []
+
+
+def worst_faces(fields: Mapping | None) -> list[dict]:
+    """CHAT-llm12: WHERE EACH MEASURE IS WORST, BY FACE. The quality fields hold each CAD face's elements' values
+    (`patches`: face -> "<measure>_b64", the element behind each surface triangle); the worst of each measure is on the
+    face holding its worst value - so "where is the mesh worst?" has a place even when no element is past its limit
+    (no hot spots: dev job 4bf3e81c, 11 Dec). Each measure: its name, the worst value, and the faces with the worst
+    values (the worst first, at most WORST_FACES). [] when the fields hold no per-face values. Pure."""
+    f = dict(fields or {})
+    metrics = _map(f.get("metrics"))
+    patches = _map(f.get("patches"))
+    out = []
+    for key, m in metrics.items():
+        if not isinstance(m, Mapping):
+            continue
+        low = bool(m.get("low"))
+        per_face = []
+        for face, arrays in patches.items():
+            vals = _values(_map(arrays).get(f"{key}_b64"))
+            if vals:
+                per_face.append((min(vals) if low else max(vals), str(face)))
+        if not per_face:
+            continue
+        per_face.sort(key=lambda fv: fv[0], reverse=not low)
+        top = per_face[:WORST_FACES]
+        out.append({"measure": str(m.get("label") or key), "worst": round(top[0][0], 4),
+                    "limit": m.get("limit"), "past_the_limit": m.get("n_over"),
+                    # (flat words: the context budget keeps no deeper)
+                    "worst_on_faces": [f"{face.replace('_', ' ')}: {round(v, 4):g}" for v, face in top]})
+    return out
+
+
 def measured_of(viewer: Mapping | None) -> dict:
     """What the delivered mesh measured, from its viewer payload. Pure."""
     v = dict(viewer or {})
@@ -142,9 +193,13 @@ def measured_of(viewer: Mapping | None) -> dict:
                for k, m in _map(fields.get("metrics")).items() if isinstance(m, Mapping)}
     if any(metrics.values()):
         out["worst_by_measure"] = {k: m for k, m in metrics.items() if m}
-    worst = worst_places(fields.get("hotspots"), _map(v.get("quality")).get("mesh_units"))
+    worst = worst_places(fields.get("hotspots"), _map(v.get("quality")).get("mesh_units")
+                         or surface.get("mesh_units"))
     if worst:
         out["worst_elements"] = worst
+    faces = worst_faces(fields)
+    if faces:
+        out["worst_by_face"] = faces
     for key in ("layers", "layer_coverage_pct", "per_patch_layers", "wrap"):
         if v.get(key) not in (None, "", [], {}):
             out[key] = v[key]
