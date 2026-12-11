@@ -293,6 +293,10 @@ def _known_path(path: str, bodies: set[str], faces_ok: Callable[[str], bool]) ->
     return True
 
 
+#: NOTE-31: why a row whose every setting pointed at something the part does not have set nothing
+NOT_PLACED_WHY = "that place could not be matched on your part, so nothing was set there - pick it on the part and say it again"
+
+
 def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tuple[list[dict], dict]:
     """The model's rows kept only where honest: the quote found in the input (else the row is dropped and counted),
     ids from the facts (a part named but not found keeps its row, unplaced), settings only of known bodies and faces.
@@ -300,8 +304,14 @@ def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tup
     texts = [str(w.get("text") or "") for w in items]
     bodies, features = _ids_of(facts)
 
+    # NOTE-31: the faces the user picked with their words are known faces by the pick itself (each was checked
+    # against the session's face map when it was sent, api/v1/chat._picked_faces). A one-part file names its faces
+    # "Face_31", with no part in front - they were all dropped as unknown and the size typed for them set nothing,
+    # while the row still said "applied" (dev, 11 Dec)
+    picked = {str(f.get("id") or "") for w in items for f in (w.get("faces") or ()) if isinstance(f, Mapping)}
+
     def face_ok(fid: str) -> bool:
-        return "_Face_" in fid and fid.rsplit("_Face_", 1)[0] in bodies
+        return bool(fid) and (fid in picked or ("_Face_" in fid and fid.rsplit("_Face_", 1)[0] in bodies))
 
     counts = {"dropped_unquoted": 0, "dropped_ids": 0, "dropped_sets": 0, "dropped_directives": 0}
     out = []
@@ -328,6 +338,9 @@ def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tup
         sets = [s for s in r.get("set") or [] if isinstance(s, Mapping)
                 and _known_path(str(s.get("path") or ""), bodies, face_ok)]
         counts["dropped_sets"] += len(r.get("set") or []) - len(sets)
+        if (r.get("set") or []) and not sets and str(r.get("status") or "") == "applied":
+            # NOTE-31: every setting of the row was dropped, so nothing was applied: never said as applied
+            r["status"], r["why"] = "not_possible", NOT_PLACED_WHY
         r["set"] = sets
         r["source"] = str(items[where].get("source") or "chat message")
         out.append(r)

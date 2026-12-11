@@ -735,7 +735,11 @@ def spec_sizes(part_sizes: dict | None, state) -> dict | None:
     entries = [{"parts": [pid], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
                 "quote": f"{float(v):g} mm (Your model)"} for pid, v in bodies.items()]
     features = dict(got.get("features") or {})
+    held = {(str(f), float(e["min_mm"])) for e in got.get("entries") or [] for f in e.get("picked") or []
+            if e.get("min_mm") is not None and e.get("min_mm") == e.get("max_mm")}
     for k, (fid, v) in enumerate(sorted(faces.items()), start=1):
+        if (str(fid), float(v)) in held:
+            continue                     # NOTE-31: sized by the pick's own entry (cad/part_words.with_picks)
         area = f"Spec_Face_{k}"
         features[area] = [fid]
         entries.append({"parts": [area], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
@@ -1243,6 +1247,9 @@ def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None
 
     # VER-mark19: a mark asking better shapes, layers or a look sizes nothing, whatever the parts reader made of its words
     part_sizes = PS.without_unsized_marks(part_sizes, (state or {}).get("user_notes") or [])
+    # NOTE-31: words sent with faces picked never size a whole part, whatever the parts reader made of them
+    part_sizes = PS.without_picked_words(part_sizes, (state or {}).get("user_notes") or [],
+                                         MR.requirements_of(asked or {}))
     if picks:
         # VER-18: the run's state carries the marks of a second look; the plan step's cost has none
         from meshpipeline.engines.marked_spots import with_marks
@@ -3829,8 +3836,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                          wait_s=ai_wait_s(run))
             # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface)
             # VER-18: a spot marked for a second look is made finer there, as a picked area
-            read_early = PS.with_picks(PS.without_unsized_marks(read_early, (state or {}).get("user_notes") or []),
-                                       _with_marks(MR.requirements_of(asked), state), surface)
+            read_early = PS.without_picked_words(
+                PS.without_unsized_marks(read_early, (state or {}).get("user_notes") or []),
+                (state or {}).get("user_notes") or [], MR.requirements_of(asked))
+            read_early = PS.with_picks(read_early, _with_marks(MR.requirements_of(asked), state), surface)
             if read_early.get("status") != "none":
                 _cite(job_id, PS.decisions(read_early))
             # SHMESH-52b: a hole-like or picked face keeps its triangles, so a face the shell makes an edge of is sized

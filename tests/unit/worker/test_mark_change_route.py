@@ -66,7 +66,7 @@ def test_end_to_end_flow_a_marks_look_reaches_the_result(monkeypatch, tmp_path):
     (tmp_path / "bashrc").write_text("")
     MRW.rework(tmp_path, bashrc=str(tmp_path / "bashrc"))
     rows = MRS.rows({"user_notes": UN.clean(notes), "openfoam_workspace": str(tmp_path)})
-    assert len(rows) == 1 and rows[0]["asked"]["kind"] == "quality"
+    assert len(rows) == 1 and rows[0]["asked"]["kind"] == "even"       # VER-any7: "clumped, spread them out" is evening out
     assert rows[0]["status"] in ("done", "partly", "not_done") and rows[0]["said"]
     assert rows[0]["measured"], "a quality ask is answered with the numbers at the mark"
 

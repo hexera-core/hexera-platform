@@ -48,6 +48,44 @@ def without_unsized_marks(ps: Mapping | None, notes) -> Mapping | None:
     return {**ps, "entries": entries}
 
 
+#: NOTE-31: words sent with faces picked never size a whole part
+RULE_PICK_NOT_PART = "NOTE-31"
+NOT_ON_PICK_WORDS = "could not be placed on the faces you picked, so no size was changed for it"
+
+
+def without_picked_words(ps: Mapping | None, notes, req: Mapping | None = None) -> Mapping | None:
+    """NOTE-31: the parts reading with every entry that ties words sent WITH faces picked to a whole part taken out.
+    Those words are for the picked faces (engines/mesh_requirements.picked_for) and the pick's own entry sizes them
+    (with_picks); the reader's whole-part entry for the same words is never applied, whether or not a pick entry was
+    made (dev, 11 Dec: "on everything ive sslected here, mesh at 0.5mm" with 5 faces picked sized Part_1 at 0.5 mm
+    and replaced the 5 mm the user asked for the whole mesh). When no pick entry holds the words either, that is
+    told. `ps` itself when there is nothing to take out."""
+    from meshpipeline.contracts.user_notes import own_notes
+    from meshpipeline.engines import mesh_requirements as MR
+
+    if not isinstance(ps, Mapping) or ps.get("status") != "used":
+        return ps
+    own = own_notes(notes or [])
+    if not any(isinstance(n, Mapping) and n.get("faces") for n in own):
+        return ps
+    features = set(ps.get("features") or {})
+    keep, gone = [], []
+    for e in ps.get("entries") or []:
+        parts = [str(p) for p in e.get("parts") or []]
+        whole = bool(parts) and not any(p in features for p in parts) and not e.get("picked")
+        (gone if whole and MR.picked_for(e.get("quote"), own) else keep).append(e)
+    if not gone:
+        return ps
+    held = [MR._squash(str(x.get("quote") or "")) for x in (req or {}).get("local") or []
+            if isinstance(x, Mapping) and x.get("faces")]
+    dropped = list(ps.get("dropped") or [])
+    for e in gone:
+        q = MR._squash(str(e.get("quote") or ""))
+        if not any(h and (h in q or q in h) for h in held):
+            dropped.append(f'"{" ".join(str(e.get("quote") or "").split())[:200]}": {NOT_ON_PICK_WORDS}')
+    return {**ps, "entries": keep, "dropped": dropped}
+
+
 def without_whole_change(scaled: Mapping[str, Mapping], req: Mapping | None) -> dict[str, dict]:
     """VER-mark20: the whole parts asked "finer" or "coarser" by the parts reader, less those it read from the words
     a whole-mesh change was made of (engines/mesh_requirements.whole_change): those words step EVERY size of the

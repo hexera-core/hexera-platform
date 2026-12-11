@@ -1145,11 +1145,25 @@ def flow_sizes_picked_faces(engine: str) -> bool:
     return str(engine or "").strip().lower() in ("snappy", "cfmesh", "bodyfit")
 
 
+#: NOTE-31: a whole-mesh word that only counts the user's own pick ("everything I've selected here", "all the faces I
+#: picked", "all of these", "the whole selection") is THE PICK, never the whole mesh. dev, 11 Dec: "on everything ive
+#: sslected here, mesh at 0.5mm" sent with 5 faces picked was read as the whole mesh for its "everything", the faces
+#: were never tied to it, and the part came out at 0.5 mm everywhere (606,418 elements for a 5 mm ask). No number may
+#: stand between the two words: "the whole part at 5 mm and these at 1 mm" is two asks, and stays so.
+RULE_ALL_OF_THE_PICK = "NOTE-31"
+_PICK_WORD = (r"(?:s+e?l+e?ct\w*|pick(?:ed|s)?|click(?:ed)?|chosen?|highlight(?:ed)?|marked|tagged|these|those|"
+              r"selection)")
+_ALL_OF_THE_PICK = re.compile(
+    r"\b(?:every\s*thing|all|each|every|whole|entire)\b[^.;,\n\d]{0,40}?\b" + _PICK_WORD + r"\b"
+    r"|\b(?:every\s*thing|all)\s+(?:(?:in|around|on)\s+)?here\b", re.I)
+
+
 def says_whole_mesh(quote) -> bool:
     """Words that keep a size typed with a pick for the whole mesh all the same ("2 mm overall") - never when they
-    also say only there (RULE_ONLY_THERE)."""
+    also say only there (RULE_ONLY_THERE), and never when the whole-mesh word only counts the pick itself
+    ("everything I've selected here", RULE_ALL_OF_THE_PICK)."""
     words = str(quote or "")
-    return bool(_WHOLE.search(words)) and not _ONLY_THERE.search(words)
+    return bool(_WHOLE.search(words)) and not _ONLY_THERE.search(words) and not _ALL_OF_THE_PICK.search(words)
 
 
 def picked_for(quote, notes) -> list | None:
@@ -1238,7 +1252,61 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
             sizes["global_mm"] = None
             req["local"].append(e)
             bind(e, faces)
+    _picked_floor(req, notes, bind, cells=cells)
     return req
+
+
+#: NOTE-32: one plain size typed with faces picked is a size on those faces whether or not the reading made an entry
+#: of it - the pick is where, the number is what, and neither needs a model (the floor under the reading, as a mark's
+#: typed ask is under it, VER-mark3)
+RULE_PICKED_FLOOR = "NOTE-32"
+_ONE_MM = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*mm\b", re.I)
+
+
+def plain_size_mm(text: str) -> float | None:
+    """The one size in millimetres a short message holds and nothing else numeric ("mesh at 0.5mm", "1 mm on these
+    too"); None for a range, two sizes, a count or no size."""
+    text = str(text or "")
+    sizes = _ONE_MM.findall(text)
+    if len(sizes) != 1 or len(re.findall(r"\d+(?:[.,]\d+)?", text)) != 1:
+        return None
+    try:
+        v = float(sizes[0].replace(",", "."))
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def _picked_floor(req: dict, notes, bind, *, cells: bool) -> None:
+    from meshpipeline.contracts.user_notes import mark_of, said
+    for n in notes or ():
+        if not isinstance(n, Mapping) or not n.get("faces") or mark_of(n):
+            continue                     # (a mark's own ask has its own floor, scope_marks)
+        words = said(n)
+        text = _squash(words)
+        if not text or says_whole_mesh(words):
+            continue
+        held = any(e.get("faces") and _squash(str(e.get("quote") or "")) and
+                   (_squash(str(e.get("quote") or "")) in text) for e in req.get("local") or ())
+        mm = plain_size_mm(str(n.get("text") or words))
+        if held or mm is None:
+            continue
+        rid = f"p{len(req.get('local') or []) + 1}"
+        e = {"id": rid, "where": "", "what": "size", "mm": mm, "quote": " ".join(str(words).split())[:300],
+             "rule": RULE_PICKED_FLOOR}
+        req["local"].append(e)
+        req.setdefault("rows", []).append({"id": rid, "field": "local", "asked": "", "quote": e["quote"]})
+        bind(e, list(n["faces"]))
+        # the same words read as a size somewhere else on the whole mesh are the pick's now, not both
+        sizes = req.get("sizes") or {}
+        for key in ("global_mm", "min_edge_mm", "max_edge_mm"):
+            if sizes.get(key) is not None and abs(float(sizes[key]) - mm) < 1e-9:
+                row = next((r for r in req.get("rows") or () if r.get("id") != rid and
+                            _squash(str(r.get("quote") or "")) and _squash(str(r.get("quote") or "")) in text and
+                            str(r.get("field") or "") in ("global", "min_edge", "max_edge", key)), None)
+                if row is not None:
+                    sizes[key] = None
+                    req["rows"] = [r for r in req["rows"] if r is not row]
 
 
 #: VER-mark1 / VER-mark3: the words of a note made from ONE MARK speak to that mark only - a layer setting or a quality limit
