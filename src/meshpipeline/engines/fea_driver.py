@@ -4098,7 +4098,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             asked = {**asked, _MR.HERE_KEY: "solid"}
             _MR.write(ws, asked)
         _cite(job_id, [{"stage": SHELL_GATE, "decided": "meshed as a solid", "value": None,
-                        "rule": _MRT.RULE_TO_SOLID, "inputs": {"asked": "hex", "detail": shelled.get("detail")},
+                        "rule": _MRT.RULE_TO_SOLID, "inputs": {"asked": "hex", "detail": _MRT.raw_detail(ws).get("bodies")},
                         "words": str(shelled.get("why") or "")}])
     elif mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
         # a shell asked for and not made: the solid delivered instead is sized with the shell's own floor, so its

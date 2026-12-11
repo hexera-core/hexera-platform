@@ -152,7 +152,7 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
                 told.append(HEX_LOCAL.format(name=name, hexa=int(br.get("hexa") or 0), tets=int(br.get("tetra") or 0),
                                              pyr=int(br.get("pyramids") or 0)))
             else:
-                why = str(br.get("fallback") or "no prism part")[:160]
+                why = plain(br.get("fallback")) or "no prism part"          # (NOTE-spec26: never the mesher's words)
                 row.update(status="next_best", why=f"meshed with tetrahedra: {why}")
                 told.append(HEX_TETS.format(name=said_name(labels, pid, len(rec.get("bodies") or {})),
                                             why=no_bricks_why(br)))
@@ -242,13 +242,14 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         labels = {k: (v if v != k else cad.get(k, k)) for k, v in labels.items()}
         built["labels"] = labels
         handed = to_solid(built)
+        # NOTE-spec26: the mesher's own error text set aside before anything is said or written of a body
+        keep_raw(ws, built, handed=bool(built.get("handed")))
         if built.get("handed"):
             # NOTE-spec21: no brick could be made and nothing else needs the model builder: the standard solid route
-            # meshes the part with the user's whole plan. The mesher's own words are kept for us, here and in the log
-            detail = {k: str(v.get("fallback") or "") for k, v in built["bodies"].items() if v.get("fallback")}
-            logger.warning("model route: handed to the solid route (no brick made): %s", detail)
-            # (said once: the driver keeps the record's words as the run's remark, engines/fea_driver.shell_pass)
-            rec.update(made=False, why=" ".join(handed), detail=detail, rule=RULE_TO_SOLID, spec_told=handed,
+            # meshes the part with the user's whole plan. The mesher's own words are kept for us (DETAIL_FILE, the
+            # log) - never in this record, which goes into the user's bundle
+            # (said once, as the result's first line: engines/shell_run.asked_not_made)
+            rec.update(made=False, why=" ".join(handed), rule=RULE_TO_SOLID, spec_told=handed,
                        **{TO_SOLID_KEY: True})
             (out / "model_record.json").write_text(json.dumps(built, indent=1, default=_plain))
             rec["words"] = rec["why"]
@@ -326,7 +327,9 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         pass
     except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered; the reason is kept
         logger.warning("model route: no model (%s: %s)", type(exc).__name__, str(exc)[:300])
-        rec.update(made=False, why=f"the analysis model could not be built ({type(exc).__name__}: {str(exc)[:160]})")
+        # NOTE-spec26: the error's own text is ours (the log above, DETAIL_FILE) - the record says the plain half
+        keep_raw(ws, {}, error=f"{type(exc).__name__}: {str(exc)[:300]}")
+        rec.update(made=False, why="the analysis model could not be built")
         rec["words"] = SR.words(rec)
     rec["seconds"] = round(time.time() - started, 1)
     (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
@@ -337,7 +340,8 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
             rec["checks"] = summary(MC.check(m, built, decks, out, run=True))
             (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
         except Exception as exc:  # noqa: BLE001 - the model is delivered; the check is said missing
-            rec["checks"] = {"why": f"not checked ({type(exc).__name__})"}
+            logger.warning("model route: the model was not checked (%s: %s)", type(exc).__name__, str(exc)[:200])
+            rec["checks"] = {"why": "not checked"}
     if rec.get("made"):
         # the decks are in the workspace and the checks' numbers in the record: the builder's folder and the solver's
         # results (a few hundred MB on a 40k-element model) are not kept
@@ -381,6 +385,58 @@ def built_sizes(m) -> dict[str, dict]:
         return out
     except Exception as exc:  # noqa: BLE001 - a reading; the mesh is made
         logger.warning("model route: the built sizes were not measured (%s)", type(exc).__name__)
+        return {}
+
+
+#: NOTE-spec26 (dev, 11 Dec, job f7e474b9): THE MESHER'S OWN ERROR TEXT IS OURS, NEVER THE USER'S. shell_run.json goes
+#: into the user's case bundle and held "the bricks-and-tetrahedra mesh could not be made (Exception: No corresponding
+#: point 788 for periodic connection of surface 553 to 555 ...)"; the same text fed a body's row ("meshed with
+#: tetrahedra instead: ..."). Everything the record, the rows and the lines say of a body is the plain part of the
+#: sentence; the mesher's words are kept whole in DETAIL_FILE (the worker's own, in no bundle) and in the log.
+RULE_PLAIN = "NOTE-spec26"
+DETAIL_FILE = "model_route_detail.json"
+#: the keys of a body's record that are read out to the user and may carry the mesher's words
+RAW_KEYS = ("fallback", "shell_not_projected")
+_RAW_TAIL = re.compile(r"\s*(?:\(|;)\s*[A-Za-z_][\w.]*:\s.*$", re.S)
+NOT_THAT_WAY = "it could not be meshed that way"
+
+
+def plain(text: object) -> str:
+    """NOTE-spec26: a sentence of the builder without the mesher's own error text ("... could not be made (Exception:
+    No corresponding point ...)" -> "... could not be made"); a sentence that was only that is NOT_THAT_WAY."""
+    s = str(text or "").strip()
+    cut = _RAW_TAIL.sub("", s).strip()
+    if not cut or re.fullmatch(r"\w+ failed", cut):
+        return NOT_THAT_WAY if s else ""
+    return cut
+
+
+def keep_raw(ws: Path | str, built: dict, **more) -> dict:
+    """NOTE-spec26: the builder's record with each body's read-out sentences made plain (in place), the mesher's own
+    words kept in DETAIL_FILE and the log. Returns {body: {key: the words as they were}}. Never raises."""
+    raw: dict[str, dict] = {}
+    try:
+        for pid, br in (built.get("bodies") or {}).items():
+            for key in RAW_KEYS:
+                v = br.get(key)
+                if isinstance(v, str) and v and plain(v) != v:
+                    raw.setdefault(str(pid), {})[key] = v
+                    br[key] = plain(v)
+        if raw or more:
+            logger.warning("model route: the mesher's own words (kept out of the record): %s %s", raw, more or "")
+            Path(ws, DETAIL_FILE).write_text(json.dumps({"rule": RULE_PLAIN, "bodies": raw, **more}, indent=1,
+                                                        default=_plain))
+    except Exception as exc:  # noqa: BLE001 - the model is the result
+        logger.warning("model route: the mesher's words were not set aside (%s)", type(exc).__name__)
+    return raw
+
+
+def raw_detail(ws: Path | str) -> dict:
+    """NOTE-spec26: the mesher's own words of the run in `ws` ({} with none) - for our decision record, never shown."""
+    try:
+        got = json.loads(Path(ws, DETAIL_FILE).read_text())
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
         return {}
 
 
@@ -634,5 +690,6 @@ def _plain(v):
 
 
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
-           "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "said_name", "local_sizes", "local_by_body",
+           "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "said_name", "plain", "keep_raw",
+           "raw_detail", "DETAIL_FILE", "local_sizes", "local_by_body",
            "wanted", "write_msh"]

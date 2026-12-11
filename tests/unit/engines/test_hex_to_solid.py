@@ -267,6 +267,14 @@ def test_hex_typed_in_the_notes_and_handed_to_tetrahedra_is_told_right_on_the_re
     # the hex ask has its own row, met differently - on the machine that only had the payload
     hexrow = rows["promise:treatment"]
     assert MR.bucket(hexrow) == MR.DIFFERENTLY
+    # NOTE-spec26: the files of the user's bundle hold no word of the mesher's own; ours are kept apart
+    from meshpipeline.engines.body_treatment import OUTCOME_FILE
+    from meshpipeline.engines.shell_run import RECORD
+
+    assert "detail" not in json.loads((ws / RECORD).read_text())
+    for name in (RECORD, OUTCOME_FILE):
+        assert not any(w in (ws / name).read_text() for w in RAW), name
+    assert MRT.raw_detail(ws)["handed"] is True
     assert MR.line(hexrow) == ("Solid hex on the part: it could not be meshed with bricks, so it is meshed with "
                                "tetrahedra, with the sizes you set.")
     assert MR.bucket(rows["global"]) in (MR.MET, MR.DIFFERENTLY)
@@ -377,3 +385,43 @@ def test_a_brick_run_made_on_the_mesh_machine_brings_home_everything_the_result_
     every = " ".join([*(str(r) for r in read_remarks(ws)), *(line for _k, line, _o in said)])
     assert "Of the 2 things you asked for: 2 met" in every
     assert "could not be applied" not in every and "No shell mesh" not in every
+
+
+def test_the_meshers_own_error_text_never_reaches_a_file_the_user_downloads(tmp_path, monkeypatch):
+    """NOTE-spec26 (dev job f7e474b9): shell_run.json in the user's bundle held "Exception: No corresponding point 788
+    for periodic connection of surface 553 to 555". What the record, the rows and the lines say of a body is the plain
+    half of the sentence; the mesher's words are kept whole in the worker's own file."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import model_build as MB
+
+    said = "No corresponding point 788 for periodic connection of surface 553 to 555"
+    for text, want in (
+            (f"the bricks-and-tetrahedra mesh could not be made (Exception: {said})",
+             "the bricks-and-tetrahedra mesh could not be made"),
+            (f"solid_hex failed (RuntimeError: {said}): tetrahedra", MRT.NOT_THAT_WAY),
+            (f"the mid-surface was not built; ValueError: {said}", "the mid-surface was not built"),
+            ("two steps of the section stand nearer than half an element",
+             "two steps of the section stand nearer than half an element"),
+            ("", "")):
+        assert MRT.plain(text) == want
+
+    def broken(*_a, **_k):
+        raise RuntimeError(said)
+
+    monkeypatch.setattr(MB, "_mesh_body", broken)
+    for hand_over in (True, False):                               # handed to the solid route / kept and meshed here
+        ws = tmp_path / f"ws_{hand_over}"
+        ws.mkdir()
+        _m, rec = MB.build(None, ws / "build", names=["Part_1"], spec_raw=HEX, solids=[_plate()], whole_size_mm=6.0,
+                           hand_over=hand_over)
+        assert bool(rec.get("handed")) is hand_over
+        assert said in rec["bodies"]["Part_1"]["fallback"]        # as the builder wrote it
+        raw = MRT.keep_raw(ws, rec, handed=hand_over)
+        assert said in raw["Part_1"]["fallback"]
+        assert said in MRT.raw_detail(ws)["bodies"]["Part_1"]["fallback"]         # whole, in our own file
+        result, told = MRT.outcome(HEX, rec)
+        for words in (json.dumps(rec["bodies"]), json.dumps(result), " ".join(told), " ".join(MRT.to_solid(rec))):
+            assert not any(w in words for w in RAW), words
+        assert result["bodies"]["Part_1"]["why"] == f"meshed with tetrahedra: {MRT.NOT_THAT_WAY}"
+    assert MRT.raw_detail(tmp_path / "nowhere") == {}
