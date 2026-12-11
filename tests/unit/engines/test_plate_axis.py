@@ -323,7 +323,8 @@ def test_a_hole_with_no_room_for_rows_past_it_has_its_ring_run_to_the_edge(tmp_p
 
 
 def test_a_section_that_is_no_rectangle_with_round_holes_goes_to_the_mesher(tmp_path, monkeypatch):
-    """PLAN-hex6 is for rectangles with round holes only: a slot's section is meshed as before."""
+    """PLAN-hex6 / PLAN-hex7 are for sections of rectangles with round holes: a section with a slanted edge is
+    meshed as before; one with a rectangular window is laid out in rows, the window its own cell between step lines (PLAN-hex7)."""
     pytest.importorskip("gmsh")
     from meshpipeline.engines import plate_ring_grid as rg
     from meshpipeline.engines import plate_sweep as ps
@@ -335,5 +336,21 @@ def test_a_section_that_is_no_rectangle_with_round_holes_goes_to_the_mesher(tmp_
     s = _cut(_plate(), _box(-1, 40, 8, 152, 20, 4))                   # a rectangular window through the plate
     pr = pp.read(pp.solids_of(s)[0])
     pp.write_cells(pr, tmp_path / "cells.brep", level=pr.levels[0])
+    flat = ps._flat_rows(pr, tmp_path, 2.0, pr.levels[0])
+    assert any("PLAN-hex7" in n for n in flat.notes) and len(flat.trias) == 0
+    rec = flat.applied["rows_and_rings"]
+    assert rec["steps"] != [0, 0] and rec["worst_corner"] > 0.5          # (the window: a cell of other heights)
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    poly = BRepBuilderAPI_MakePolygon()
+    for y, z in ((0, 0), (100, 0), (100, 12), (80, 20), (0, 20)):       # a corner cut off at a slant
+        poly.Add(gp_Pnt(0, y, z))
+    poly.Close()
+    slant = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(150, 0, 0)).Shape()
+    pr = pp.read(pp.solids_of(slant)[0], axis=(1.0, 0.0, 0.0))
+    (tmp_path / "s").mkdir()
+    pp.write_cells(pr, tmp_path / "s" / "cells.brep", level=pr.levels[0])
     with pytest.raises(rg.NoLayout):
-        ps._flat_rows(pr, tmp_path, 2.0, pr.levels[0])
+        ps._flat_rows(pr, tmp_path / "s", 2.0, pr.levels[0])

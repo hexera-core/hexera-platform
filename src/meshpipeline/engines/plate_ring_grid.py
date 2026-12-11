@@ -153,10 +153,11 @@ def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect):
     return left, right, bottom, top
 
 
-def _lines(ends: list[float], lo: float, hi: float, size: float) -> np.ndarray:
-    """The grid's main lines along one axis: the section's two edges and the blocks' sides, lines nearer than SNAP
-    elements made one (an edge of the section wins)."""
-    vals = sorted([lo, hi] + [float(x) for x in ends])
+def _lines(ends: list[float], lo: float, hi: float, size: float, hard: tuple = ()) -> np.ndarray:
+    """The grid's main lines along one axis: the section's two edges, its step lines (`hard`, PLAN-hex7) and the
+    blocks' sides, lines nearer than SNAP elements made one (an edge of the section wins, then a step line)."""
+    steps = [float(h) for h in hard]
+    vals = sorted([lo, hi] + steps + [float(x) for x in ends])
     groups: list[list[float]] = []
     for x in vals:
         if groups and x - groups[-1][-1] < SNAP * size:
@@ -165,7 +166,10 @@ def _lines(ends: list[float], lo: float, hi: float, size: float) -> np.ndarray:
             groups.append([x])
     out: list[float] = []
     for g in groups:
-        out.append(lo if lo in g else hi if hi in g else float(np.mean(g)))
+        own = [h for h in steps if h in g]
+        if len(own) > 1 or (own and (lo in g or hi in g)):
+            raise NoLayout("two steps of the section stand nearer than half an element")
+        out.append(lo if lo in g else hi if hi in g else own[0] if own else float(np.mean(g)))
     return np.array(sorted(set(out)))
 
 
@@ -178,28 +182,54 @@ def _fine(lines: np.ndarray, size: float) -> np.ndarray:
     return np.array(out)
 
 
-def mesh(rect, circles: list[Circle], size: float) -> tuple[np.ndarray, np.ndarray, dict]:
+def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v: tuple = (),
+         panels=None) -> tuple[np.ndarray, np.ndarray, dict]:
     """The section (u0, u1, v0, v1) with its round holes / inner faces as rows and rings.
+    PLAN-hex7: `hard_u` / `hard_v` are the section's step lines (u = const / v = const, inside the rectangle): a grid
+    line lies on each, kept straight, so every quad is on one side of every step. `panels` (bool, one per rectangle
+    between two neighbouring step lines / edges, [along u, along v]): False where the rectangle is no part of the
+    section (an L or a T) - no quad is made there. A ring is fitted inside its own panel, a step line its edge.
     Returns (uv (n, 2), quads (m, 4) counter-clockwise, record). Raises NoLayout."""
     u0, u1, v0, v1 = (float(x) for x in rect)
     size = float(size)
     if not (u1 - u0 > 0 and v1 - v0 > 0 and size > 0):
         raise NoLayout("no section")
+    us = np.array([u0, *sorted(float(x) for x in hard_u), u1])
+    vs = np.array([v0, *sorted(float(x) for x in hard_v), v1])
+    if np.any(np.diff(us) <= 0) or np.any(np.diff(vs) <= 0):
+        raise NoLayout("a step line lies on the section's edge")
+    pan = np.ones((len(us) - 1, len(vs) - 1), bool) if panels is None else np.asarray(panels, bool)
+    if pan.shape != (len(us) - 1, len(vs) - 1) or not pan.any():
+        raise NoLayout("the section's panels do not fit its step lines")
     plans = []
     for c in circles:
-        clamp, w = _sides(c, rect, size)
-        ku, kv = _counts(c, clamp, w, size, rect)
+        a, b = int(np.searchsorted(us, c.u, side="right")) - 1, int(np.searchsorted(vs, c.v, side="right")) - 1
+        if not (0 <= a < len(us) - 1 and 0 <= b < len(vs) - 1) or not pan[a, b]:
+            raise NoLayout("a round face of the section stands outside it")
+        own = (float(us[a]), float(us[a + 1]), float(vs[b]), float(vs[b + 1]))      # (the whole section: no steps)
+        clamp, w = _sides(c, own, size)
+        ku, kv = _counts(c, clamp, w, size, own)
         th, rad = _rim(c, clamp, w, ku, kv)
-        plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, rect)})
-    U = _fine(_lines([x for p in plans for x in p["box"][:2]], u0, u1, size), size)
-    V = _fine(_lines([x for p in plans for x in p["box"][2:]], v0, v1, size), size)
+        plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, own)})
+    U = _fine(_lines([x for p in plans for x in p["box"][:2]], u0, u1, size, tuple(us[1:-1])), size)
+    V = _fine(_lines([x for p in plans for x in p["box"][2:]], v0, v1, size, tuple(vs[1:-1])), size)
     nu, nv = len(U) - 1, len(V) - 1
+    hard_i = sorted({int(np.argmin(np.abs(U - x))) for x in us})
+    hard_j = sorted({int(np.argmin(np.abs(V - x))) for x in vs})
+    if (len(hard_i) != len(us) or len(hard_j) != len(vs) or np.abs(U[hard_i] - us).max() > 1e-9 * (u1 - u0)
+            or np.abs(V[hard_j] - vs).max() > 1e-9 * (v1 - v0)):
+        raise NoLayout("a step line of the section is no line of the grid")
+    outside = ~pan[np.ix_(np.searchsorted(us, 0.5 * (U[:-1] + U[1:]), side="right") - 1,
+                          np.searchsorted(vs, 0.5 * (V[:-1] + V[1:]), side="right") - 1)]
     for p in plans:
         left, right, bottom, top = p["box"]
         p["i"] = (int(np.argmin(np.abs(U - left))), int(np.argmin(np.abs(U - right))))
         p["j"] = (int(np.argmin(np.abs(V - bottom))), int(np.argmin(np.abs(V - top))))
         if p["i"][1] - p["i"][0] < 2 or p["j"][1] - p["j"][0] < 2:
             raise NoLayout("a hole is too small for a ring at this element size")
+        (i0, i1), (j0, j1) = p["i"], p["j"]
+        if (outside[i0:i1, j0:j1].any() or any(i0 < h < i1 for h in hard_i) or any(j0 < h < j1 for h in hard_j)):
+            raise NoLayout("a ring would cross a step of the section")
     for a in range(len(plans)):
         for b in range(a + 1, len(plans)):
             pa, pb = plans[a], plans[b]
@@ -214,21 +244,28 @@ def mesh(rect, circles: list[Circle], size: float) -> tuple[np.ndarray, np.ndarr
         inside[i0 + 1:i1, j0 + 1:j1] = True
         cut[i0:i1, j0:j1] = True
     ids = -np.ones((nu + 1, nv + 1), int)
-    keep = ~inside
+    # (PLAN-hex7: a node with no cell of the section round it is no node)
+    near = np.zeros((nu + 1, nv + 1), bool)
+    for di in (0, 1):
+        for dj in (0, 1):
+            near[di:nu + di, dj:nv + dj] |= ~outside
+    keep = ~inside & near
     ids[keep] = np.arange(int(keep.sum()))
     gu, gv = np.meshgrid(U, V, indexing="ij")
     pts = [np.stack([gu[keep], gv[keep]], axis=1)]
     n_pts = int(keep.sum())
-    ii, jj = np.nonzero(~cut)
+    ii, jj = np.nonzero(~cut & ~outside)
     quads = [np.stack([ids[ii, jj], ids[ii + 1, jj], ids[ii + 1, jj + 1], ids[ii, jj + 1]], axis=1)]
+    # the section's edges and its step lines stay straight: a node on one slides along it, on two it is fixed
+    on_u = np.zeros((nu + 1, nv + 1), bool)
+    on_v = np.zeros((nu + 1, nv + 1), bool)
+    on_u[hard_i, :] = True
+    on_v[:, hard_j] = True
     fixed = np.zeros(n_pts, bool)
-    for i, j in ((0, 0), (nu, 0), (0, nv), (nu, nv)):
-        fixed[ids[i, j]] = True
+    fixed[ids[on_u & on_v & keep]] = True
     edge = np.zeros(n_pts, int)                                       # 1: slides along u, 2: along v
-    edge[ids[:, 0]] = 1
-    edge[ids[:, nv]] = 1
-    edge[ids[0, :]] = 2
-    edge[ids[nu, :]] = 2
+    edge[ids[on_v & keep]] = 1
+    edge[ids[on_u & keep]] = 2
     xy = pts[0].copy()
     extra: list[np.ndarray] = []
     rims: list[np.ndarray] = []
@@ -351,7 +388,8 @@ def mesh(rect, circles: list[Circle], size: float) -> tuple[np.ndarray, np.ndarr
     if not worst >= MIN_CORNER:
         raise NoLayout(f"the rows would fold at a ring (worst corner {worst:.2f})")
     return xy, q, {"rule": RULE, "rings": rings, "rows": [int(nu), int(nv)], "quads": int(len(q)),
-                   "worst_corner": round(float(worst), 3)}
+                   "worst_corner": round(float(worst), 3), "steps": [len(us) - 2, len(vs) - 2],
+                   "cells_outside": int(outside.sum())}
 
 
 def corner_min(xy: np.ndarray, q: np.ndarray) -> float:

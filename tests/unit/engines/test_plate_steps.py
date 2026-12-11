@@ -1,0 +1,107 @@
+# Responsibility: Pin PLAN-hex7 (11 Dec): a swept section whose straight edges run along two directions at right
+# angles - a stepped rectangle, an L, a T - is laid out directly in straight rows with one ring round each hole; a
+# step line is a line of the grid, kept straight, and the notch of an L holds no quad. Generated shapes only.
+# Boundaries: the layout (engines/plate_ring_grid) is pure; the builds run the product's own model builder.
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines import plate_ring_grid as rg
+
+HEX = {"bodies": {"Part_1": {"treatment": "solid_hex"}}}
+
+
+def _centres(uv, q):
+    return uv[q].mean(axis=1)
+
+
+def _areas(uv, q):
+    p = uv[q]
+    x, y = p[:, :, 0], p[:, :, 1]
+    return 0.5 * np.abs((x * np.roll(y, -1, axis=1) - np.roll(x, -1, axis=1) * y).sum(axis=1))
+
+
+def test_a_step_line_is_a_straight_line_of_the_grid():
+    uv, q, rec = rg.mesh((0.0, 100.0, 0.0, 60.0), [], 2.0, hard_u=(50.0,))
+    assert rec["steps"] == [1, 0] and rec["cells_outside"] == 0
+    on = np.abs(uv[:, 0] - 50.0) < 1e-9
+    assert on.sum() == 31                                         # a node at every row of the 60 mm side
+    u = uv[q][:, :, 0]
+    assert not ((u.min(axis=1) < 50.0 - 1e-9) & (u.max(axis=1) > 50.0 + 1e-9)).any()      # no quad across the step
+    assert _areas(uv, q).sum() == pytest.approx(6000.0) and rg.corner_min(uv, q) == pytest.approx(1.0)
+    # with no step the layout is the layout it was
+    a = rg.mesh((0.0, 100.0, 0.0, 60.0), [rg.Circle(30.0, 30.0, 6.0)], 2.0)
+    b = rg.mesh((0.0, 100.0, 0.0, 60.0), [rg.Circle(30.0, 30.0, 6.0)], 2.0, hard_u=(), hard_v=(), panels=None)
+    assert np.array_equal(a[1], b[1]) and np.allclose(a[0], b[0])
+
+
+def test_the_notch_of_an_l_holds_no_quad_and_its_edges_stay_straight():
+    panels = np.array([[True, True], [True, False]])              # [along u, along v]: the top-right is the notch
+    hole = rg.Circle(20.0, 20.0, 5.0)
+    uv, q, rec = rg.mesh((0.0, 100.0, 0.0, 80.0), [hole], 2.0, hard_u=(40.0,), hard_v=(40.0,), panels=panels)
+    c = _centres(uv, q)
+    assert not ((c[:, 0] > 40.0) & (c[:, 1] > 40.0)).any()
+    assert _areas(uv, q).sum() == pytest.approx(100 * 80 - 60 * 40 - np.pi * 25.0, rel=2e-3)
+    assert len(np.unique(q)) == len(uv)                           # no node left without a quad
+    assert rec["rings"][0]["cells_round"] >= 16 and rec["worst_corner"] > 0.5
+    # the notch's two edges: every node on them is exactly on them
+    used = uv[np.unique(q)]
+    edge_v = used[(used[:, 0] > 40.0 - 1e-9) & (used[:, 1] > 40.0 - 1e-9)]
+    assert np.all((np.abs(edge_v[:, 0] - 40.0) < 1e-9) | (np.abs(edge_v[:, 1] - 40.0) < 1e-9))
+
+
+def test_a_ring_never_crosses_a_step_and_a_hole_on_a_step_is_no_layout():
+    with pytest.raises(rg.NoLayout):
+        rg.mesh((0.0, 100.0, 0.0, 60.0), [rg.Circle(50.0, 30.0, 6.0)], 2.0, hard_u=(50.0,))
+    with pytest.raises(rg.NoLayout):                              # a hole in the notch
+        rg.mesh((0.0, 100.0, 0.0, 80.0), [rg.Circle(70.0, 60.0, 5.0)], 2.0, hard_u=(40.0,), hard_v=(40.0,),
+                panels=np.array([[True, True], [True, False]]))
+    with pytest.raises(rg.NoLayout):                              # two steps nearer than half an element
+        rg.mesh((0.0, 100.0, 0.0, 60.0), [], 2.0, hard_u=(50.0, 50.5))
+    # a hole beside a step: its ring runs out to the step line, as to an edge of the section
+    uv, q, rec = rg.mesh((0.0, 100.0, 0.0, 60.0), [rg.Circle(42.5, 30.0, 5.0)], 2.0, hard_u=(50.0,))
+    assert rec["rings"][0]["to_edge"] == ["right"]
+    u = uv[q][:, :, 0]
+    assert not ((u.min(axis=1) < 50.0 - 1e-9) & (u.max(axis=1) > 50.0 + 1e-9)).any()
+
+
+def _build(tmp_path, shape, size=2.0):
+    from meshpipeline.engines import model_build as MB
+    from meshpipeline.engines import plate_prism as pp
+    from meshpipeline.engines import solid_shape as SS
+
+    m, rec = MB.build(None, tmp_path, names=["Part_1"], spec_raw=HEX, solids=[pp.solids_of(shape)[0]],
+                      whole_size_mm=size)
+    return rec["bodies"]["Part_1"], SS.measure(m)
+
+
+@pytest.mark.parametrize("name", ["stepped_plain", "stepped_block", "l_plate", "t_plate"])
+def test_stepped_l_and_t_parts_are_bricks_in_rows_with_no_knot(tmp_path, name):
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests.fea_fixtures import _box, _cut, _cyl, _fuse
+
+    if name == "stepped_plain":
+        s = _fuse(_box(0, 0, 0, 100, 60, 20), _box(0, 0, 20, 50, 60, 20))
+    elif name == "stepped_block":
+        s = _fuse(_box(0, 0, 0, 100, 60, 20), _box(0, 0, 20, 50, 60, 20))
+        s = _cut(_cut(s, _cyl(25, 30, 0, 6.0, 40.0)), _cyl(75, 30, 0, 6.0, 20.0))
+    elif name == "l_plate":
+        s = _cut(_box(0, 0, 0, 100, 80, 8), _box(40, 40, 0, 60, 40, 8))
+        for x, y in ((20, 20), (80, 20), (20, 60)):
+            s = _cut(s, _cyl(x, y, 0, 5.0, 8.0))
+    else:
+        s = _fuse(_fuse(_box(0, 40, 0, 120, 30, 8), _box(45, 0, 0, 30, 40, 8)), _box(45, 0, 8, 30, 25, 6))
+        for x, y in ((15, 55), (105, 55), (60, 55), (60, 12)):
+            s = _cut(s, _cyl(x, y, 0, 4.0, 14.0))
+    b, sq = _build(tmp_path, s)
+    assert b["mesh"] == "swept hexahedra" and b["penta"] == 0 and b["hex_share"] == 1.0
+    notes = " ".join(b["flat_notes"])
+    assert "PLAN-hex7" in notes and "free quads" not in notes
+    assert abs(b["mesh_volume_mm3"] / b["cad_volume_mm3"] - 1.0) < 2e-3
+    fig = sq["figures"]
+    assert sq["invalid"] == 0 and sq["past_any"] == 0             # every brick inside every shape limit
+    assert fig["max_angle_quad"]["worst"] < 126.0 and fig["scaled_jacobian_brick"]["worst"] > 0.78
+    if name == "stepped_plain":                                   # nothing but flat faces: nothing but cubes
+        assert fig["max_angle_quad"]["worst"] == pytest.approx(90.0) and fig["aspect"]["worst"] == pytest.approx(1.0)
