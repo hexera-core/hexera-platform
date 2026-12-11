@@ -49,12 +49,21 @@ HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra
 #: NOTE-spec21: one plain sentence - why bricks were not possible, what was made instead. The mesher's own error text
 #: is ours (the record's `why`, the log), never the user's (dev, 11 Dec: "... (Exception: No corresponding point 882
 #: for periodic connection of surface 553 to 555 (min. distance = 0.0002001): meshed with tetrahedra instead")
-HEX_TETS = "{name}: it could not be meshed with bricks - {why}. It is meshed with tetrahedra instead."
+#: (one sentence: the result's first line keeps a line's first sentence, and "meshed with tetrahedra" is the news)
+HEX_TETS = "{name} could not be meshed with bricks, so it is meshed with tetrahedra instead: {why}."
+#: NOTE-spec25: a part the file gives no name is "Your part" (the only one) or "Part 2" - never the id "Part_1"
+ONE_PART = "Your part"
 NO_SWEEP = "our brick mesh stacks one cross-section straight through a part, and this shape has none"
 NO_FIT = "stacking one cross-section straight through it does not give its shape"
 #: NOTE-spec21: a size asked in one place, in a model whose bodies are all solids (bricks, or bricks and tetrahedra):
 #: each is built at one size here
 BRICK_LOCAL = "The size you set {where} is not applied: in this model each solid part is built at one size."
+#: NOTE-spec22: the next best for a finer size in one place of a brick part - the whole part at that size
+BRICK_LOCAL_WHOLE = ("{name}: the {asked:g} mm you set in one place is used for the whole part ({was:g} mm "
+                     "before) - a brick mesh is built at one size per part.")
+BRICK_LOCAL_CAPPED = ("{name}: you set {asked:g} mm in one place - a brick mesh is built at one size per part, and "
+                      "the whole part at {asked:g} mm would pass 3 million bricks, so it is built at {built:g} mm "
+                      "({was:g} mm before).")
 #: the state key (engines/fea_driver.mesh_as_of) and the record key of a model handed to the standard solid route
 TO_SOLID_KEY = "model_to_solid"
 RULE_TO_SOLID = "NOTE-spec21"
@@ -143,9 +152,10 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
                 told.append(HEX_LOCAL.format(name=name, hexa=int(br.get("hexa") or 0), tets=int(br.get("tetra") or 0),
                                              pyr=int(br.get("pyramids") or 0)))
             else:
-                why = str(br.get("fallback") or "no prism part")[:160]
+                why = plain(br.get("fallback")) or "no prism part"          # (NOTE-spec26: never the mesher's words)
                 row.update(status="next_best", why=f"meshed with tetrahedra: {why}")
-                told.append(HEX_TETS.format(name=name, why=no_bricks_why(br)))
+                told.append(HEX_TETS.format(name=said_name(labels, pid, len(rec.get("bodies") or {})),
+                                            why=no_bricks_why(br)))
         elif t == "shell" and br.get("shell_not_projected"):
             row.update(status="next_best", why=str(br["shell_not_projected"]))
             told.append(SHELL_SOLID.format(name=name, why=str(br["shell_not_projected"])))
@@ -223,7 +233,8 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         ids = [f"Part_{k + 1}" for k in range(len(solids))]
         PROG.step("shell_thick", "Meshing each body as your model says")
         m, built = MB.build(None, out / "work", names=ids, spec_raw=spec, title=str(source or "Hexera model")[:60],
-                            solids=solids, whole_size_mm=whole_size_mm(ws), hand_over=hand_over)
+                            solids=solids, whole_size_mm=whole_size_mm(ws), hand_over=hand_over,
+                            local_mm=local_by_body(ws, spec, ids))
         labels = dict(built.get("labels") or {})
         from meshpipeline.engines.shell_delivery import part_names
 
@@ -231,13 +242,14 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         labels = {k: (v if v != k else cad.get(k, k)) for k, v in labels.items()}
         built["labels"] = labels
         handed = to_solid(built)
+        # NOTE-spec26: the mesher's own error text set aside before anything is said or written of a body
+        keep_raw(ws, built, handed=bool(built.get("handed")))
         if built.get("handed"):
             # NOTE-spec21: no brick could be made and nothing else needs the model builder: the standard solid route
-            # meshes the part with the user's whole plan. The mesher's own words are kept for us, here and in the log
-            detail = {k: str(v.get("fallback") or "") for k, v in built["bodies"].items() if v.get("fallback")}
-            logger.warning("model route: handed to the solid route (no brick made): %s", detail)
-            # (said once: the driver keeps the record's words as the run's remark, engines/fea_driver.shell_pass)
-            rec.update(made=False, why=" ".join(handed), detail=detail, rule=RULE_TO_SOLID, spec_told=handed,
+            # meshes the part with the user's whole plan. The mesher's own words are kept for us (DETAIL_FILE, the
+            # log) - never in this record, which goes into the user's bundle
+            # (said once, as the result's first line: engines/shell_run.asked_not_made)
+            rec.update(made=False, why=" ".join(handed), rule=RULE_TO_SOLID, spec_told=handed,
                        **{TO_SOLID_KEY: True})
             (out / "model_record.json").write_text(json.dumps(built, indent=1, default=_plain))
             rec["words"] = rec["why"]
@@ -272,10 +284,17 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         result, told = outcome(spec, built)
         if all(v.get("treatment") in ("solid", "solid_hex", "leave_out") for v in built["bodies"].values()):
             _local = local_sizes(ws, spec)
-            if _local:
+            _whole = [(labels.get(k) or k, v["local_as_whole"]) for k, v in built["bodies"].items()
+                      if isinstance(v.get("local_as_whole"), Mapping) and v.get("mesh") == "swept hexahedra"]
+            for _name, _w in _whole:
+                # NOTE-spec22: the next best, said with its numbers
+                told.append((BRICK_LOCAL_CAPPED if _w.get("capped") else BRICK_LOCAL_WHOLE).format(
+                    name=_name, asked=float(_w["asked_mm"]), was=float(_w["was_mm"]), built=float(_w["built_mm"])))
+            if _local and not _whole:
                 # NOTE-spec21: said = applied, or told why not
                 told.append(BRICK_LOCAL.format(where=_local))
         hexa = int(counts.get("CHEXA", 0))
+        _built = built_sizes(m)
         rec.update(made=all((ws / f).exists() for f in ("shell.bdf", "shell.inp", "shell_abaqus.inp", SR.MSH)),
                    nodes=len(x), elements=n_el, quads=int(counts.get("CQUAD4", 0)),
                    trias=int(counts.get("CTRIA3", 0)), walls_mm=walls, faces=faces,
@@ -291,11 +310,15 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                                           "overlap_elements": 0}},
                    model={k: built.get(k) for k in ("joints_found", "bolt_circles", "constraints", "cad_volume_mm3",
                                                     "filled_cross_holes_mm3", "analysis", "modes", "fmax_hz")},
-                   bodies_made={k: {kk: v.get(kk) for kk in ("treatment", "mesh", "hexa", "penta", "tetra",
-                                                               "pyramids", "hex_share", "quads", "trias",
-                                                               "thickness_mm", "material", "fallback", "seeded",
-                                                               "mid_surface", "shell_not_projected")
-                                    if v.get(kk) is not None} for k, v in built["bodies"].items()},
+                   # (NOTE-spec24: with the size each body was set to, whose it was, and the size measured on it)
+                   bodies_made={k: {**{kk: v.get(kk) for kk in ("treatment", "mesh", "hexa", "penta", "tetra",
+                                                                  "pyramids", "hex_share", "quads", "trias",
+                                                                  "thickness_mm", "material", "fallback", "seeded",
+                                                                  "mid_surface", "shell_not_projected", "size_mm",
+                                                                  "size_from", "local_as_whole")
+                                       if v.get(kk) is not None},
+                                    **({"built_mm": _built[k]} if k in _built else {})}
+                                for k, v in built["bodies"].items()},
                    spec_outcome=result, treatments=_treatments(built), hexa=hexa)
         rec["words"] = words(rec, told)
         rec["spec_told"] = told
@@ -304,7 +327,9 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         pass
     except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered; the reason is kept
         logger.warning("model route: no model (%s: %s)", type(exc).__name__, str(exc)[:300])
-        rec.update(made=False, why=f"the analysis model could not be built ({type(exc).__name__}: {str(exc)[:160]})")
+        # NOTE-spec26: the error's own text is ours (the log above, DETAIL_FILE) - the record says the plain half
+        keep_raw(ws, {}, error=f"{type(exc).__name__}: {str(exc)[:300]}")
+        rec.update(made=False, why="the analysis model could not be built")
         rec["words"] = SR.words(rec)
     rec["seconds"] = round(time.time() - started, 1)
     (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
@@ -315,12 +340,115 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
             rec["checks"] = summary(MC.check(m, built, decks, out, run=True))
             (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
         except Exception as exc:  # noqa: BLE001 - the model is delivered; the check is said missing
-            rec["checks"] = {"why": f"not checked ({type(exc).__name__})"}
+            logger.warning("model route: the model was not checked (%s: %s)", type(exc).__name__, str(exc)[:200])
+            rec["checks"] = {"why": "not checked"}
     if rec.get("made"):
         # the decks are in the workspace and the checks' numbers in the record: the builder's folder and the solver's
         # results (a few hundred MB on a 40k-element model) are not kept
         shutil.rmtree(out, ignore_errors=True)
     return rec
+
+
+#: the edges of a solid element, by its corner nodes: (across its two swept faces, along the sweep). A brick and a
+#: wedge are the lower face's corners then the upper face's (engines/plate_sweep.Swept)
+_EDGES = {"CHEXA": (((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)), ((0, 4), (1, 5), (2, 6), (3, 7))),
+          "CPENTA": (((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)), ((0, 3), (1, 4), (2, 5))),
+          "CTETRA": (((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)), ()),
+          "CPYRAM": (((0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)), ())}
+
+
+def built_sizes(m) -> dict[str, dict]:
+    """NOTE-spec24: the size each body's solid elements were BUILT at, measured on the mesh (mm): {"across": the
+    median edge of its bricks' and wedges' swept faces - of every edge when it has no brick, "through": the median
+    edge along the sweep (bricks only)}. A body with no solid element is left out. Never raises."""
+    try:
+        x = np.asarray(m.nodes, float)
+        got: dict[str, dict[str, list]] = {}
+        for bl in m.blocks:
+            pairs = _EDGES.get(bl.kind)
+            if pairs is None or not len(bl.conn):
+                continue
+            conn = np.asarray(bl.conn, int) - 1
+            swept = bl.kind in ("CHEXA", "CPENTA")
+            d = got.setdefault(str(bl.body), {"across": [], "through": [], "other": []})
+            for key, ps in zip(("across" if swept else "other", "through"), pairs, strict=True):
+                for i, j in ps:
+                    d[key].append(np.linalg.norm(x[conn[:, i]] - x[conn[:, j]], axis=1))
+        out: dict[str, dict] = {}
+        for body, d in got.items():
+            across = d["across"] or d["other"]
+            if not across:
+                continue
+            out[body] = {"across": round(float(np.median(np.concatenate(across))), 4)}
+            if d["across"] and d["through"]:
+                out[body]["through"] = round(float(np.median(np.concatenate(d["through"]))), 4)
+        return out
+    except Exception as exc:  # noqa: BLE001 - a reading; the mesh is made
+        logger.warning("model route: the built sizes were not measured (%s)", type(exc).__name__)
+        return {}
+
+
+#: NOTE-spec26 (dev, 11 Dec, job f7e474b9): THE MESHER'S OWN ERROR TEXT IS OURS, NEVER THE USER'S. shell_run.json goes
+#: into the user's case bundle and held "the bricks-and-tetrahedra mesh could not be made (Exception: No corresponding
+#: point 788 for periodic connection of surface 553 to 555 ...)"; the same text fed a body's row ("meshed with
+#: tetrahedra instead: ..."). Everything the record, the rows and the lines say of a body is the plain part of the
+#: sentence; the mesher's words are kept whole in DETAIL_FILE (the worker's own, in no bundle) and in the log.
+RULE_PLAIN = "NOTE-spec26"
+DETAIL_FILE = "model_route_detail.json"
+#: the keys of a body's record that are read out to the user and may carry the mesher's words
+RAW_KEYS = ("fallback", "shell_not_projected")
+_RAW_TAIL = re.compile(r"\s*(?:\(|;)\s*[A-Za-z_][\w.]*:\s.*$", re.S)
+NOT_THAT_WAY = "it could not be meshed that way"
+
+
+def plain(text: object) -> str:
+    """NOTE-spec26: a sentence of the builder without the mesher's own error text ("... could not be made (Exception:
+    No corresponding point ...)" -> "... could not be made"); a sentence that was only that is NOT_THAT_WAY."""
+    s = str(text or "").strip()
+    cut = _RAW_TAIL.sub("", s).strip()
+    if not cut or re.fullmatch(r"\w+ failed", cut):
+        return NOT_THAT_WAY if s else ""
+    return cut
+
+
+def keep_raw(ws: Path | str, built: dict, **more) -> dict:
+    """NOTE-spec26: the builder's record with each body's read-out sentences made plain (in place), the mesher's own
+    words kept in DETAIL_FILE and the log. Returns {body: {key: the words as they were}}. Never raises."""
+    raw: dict[str, dict] = {}
+    try:
+        for pid, br in (built.get("bodies") or {}).items():
+            for key in RAW_KEYS:
+                v = br.get(key)
+                if isinstance(v, str) and v and plain(v) != v:
+                    raw.setdefault(str(pid), {})[key] = v
+                    br[key] = plain(v)
+        if raw or more:
+            logger.warning("model route: the mesher's own words (kept out of the record): %s %s", raw, more or "")
+            Path(ws, DETAIL_FILE).write_text(json.dumps({"rule": RULE_PLAIN, "bodies": raw, **more}, indent=1,
+                                                        default=_plain))
+    except Exception as exc:  # noqa: BLE001 - the model is the result
+        logger.warning("model route: the mesher's words were not set aside (%s)", type(exc).__name__)
+    return raw
+
+
+def raw_detail(ws: Path | str) -> dict:
+    """NOTE-spec26: the mesher's own words of the run in `ws` ({} with none) - for our decision record, never shown."""
+    try:
+        got = json.loads(Path(ws, DETAIL_FILE).read_text())
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def said_name(labels: Mapping, pid: str, count: int) -> str:
+    """NOTE-spec25: how a body is named in a sentence to the user: the name the file or the model gives it, else
+    "Your part" when it is the only one, else "Part N" - never the builder's own id."""
+    name = str(labels.get(pid) or "").strip()
+    if name and name != pid:
+        return name
+    if count <= 1:
+        return ONE_PART
+    return f"Part {pid.split('_', 1)[1]}" if pid.startswith("Part_") and pid[5:].isdigit() else pid
 
 
 def no_bricks_why(br: Mapping) -> str:
@@ -340,8 +468,9 @@ def to_solid(built: Mapping | None) -> list[str]:
     if not built.get("handed"):
         return []
     labels = dict(built.get("labels") or {})
-    return [HEX_TETS.format(name=labels.get(pid, pid), why=no_bricks_why(br))
-            for pid, br in (built.get("bodies") or {}).items() if br.get("treatment") == "solid_hex"]
+    bodies = built.get("bodies") or {}
+    return [HEX_TETS.format(name=said_name(labels, pid, len(bodies)), why=no_bricks_why(br))
+            for pid, br in bodies.items() if br.get("treatment") == "solid_hex"]
 
 
 def whole_size_mm(ws: Path | str) -> float | None:
@@ -374,6 +503,44 @@ def local_sizes(ws: Path | str, spec: Mapping | None) -> str:
     except Exception:  # noqa: BLE001 - unread: none named
         pass
     return " and ".join(dict.fromkeys(where[:4]))
+
+
+def local_by_body(ws: Path | str, spec: Mapping | None, bodies: list[str]) -> dict[str, float]:
+    """NOTE-spec22: the finest size the user set in ONE PLACE of each body ({} with none): a face sized in the model
+    ("Part_2_Face_7"), a place sized in the notes (its faces' bodies; every body when its faces name none)."""
+    import re
+
+    from meshpipeline.contracts import model_spec as MS
+
+    out: dict[str, float] = {}
+
+    def take(body: str, mm: float) -> None:
+        if body in bodies and mm > 0:
+            out[body] = min(out.get(body, mm), mm)
+
+    def body_of(face) -> str:
+        m = re.match(r"^(Part_\d+)_Face_\d+$", str(face))
+        return m.group(1) if m else ""
+
+    try:
+        for face, mm in MS.face_sizes(spec).items():
+            take(body_of(face) or (bodies[0] if len(bodies) == 1 else ""), float(mm))
+    except Exception:  # noqa: BLE001 - unread: none
+        pass
+    try:
+        from meshpipeline.engines import shell_places as SP
+
+        for p in (SP.read(ws) or {}).get("places") or []:
+            if not isinstance(p, Mapping) or p.get("max_mm") is None:
+                continue
+            mm = float(p["max_mm"])
+            named = {body_of(f) for t in p.get("targets") or [] if isinstance(t, Mapping)
+                     for f in t.get("faces") or []} - {""}
+            for b in (named or set(bodies)):
+                take(b, mm)
+    except Exception:  # noqa: BLE001 - unread: none named
+        pass
+    return out
 
 
 class _Handed(Exception):
@@ -523,5 +690,6 @@ def _plain(v):
 
 
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
-           "no_bricks_why", "to_solid", "whole_size_mm", "local_sizes",
+           "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "said_name", "plain", "keep_raw",
+           "raw_detail", "DETAIL_FILE", "local_sizes", "local_by_body",
            "wanted", "write_msh"]

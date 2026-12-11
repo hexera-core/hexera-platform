@@ -77,6 +77,12 @@ PAYLOAD = (*P.STAGED_SOLIDS, "cad_face_names.json", P.PLAN_FILE, "gmsh_spec.json
            # this file in the payload neither happened on the cloud mesher (dev-areen 11 Nov, job a8cc1718:
            # no limit rows, MMG with no targets), though both did in a run on one machine
            "mesh_requirements.json",
+           # NOTE-36 / NOTE-spec25: the promises checked before meshing (engines/promises.FILE). The mesh job's
+           # adapter settles each one's outcome on the report's rows (fea_adapter._promises_kept); without this file
+           # in the payload a promise met differently or not met before meshing had NO row on the cloud mesher
+           # (dev-areen 11 Dec, job f7e474b9: "hex mesh" handed to tetrahedra ended "Of the 1 thing you asked for:
+           # 1 met"), though it did in a run on one machine. Absent on a run that promised nothing
+           "promises.json",
            # a returned STEP's mesh-size hints, staged for these exact bytes (engines/gmsh/staged_hints.HINTS_FILE);
            # absent on every run without them, so the payload is what it was
            "mesh_hints.json")
@@ -1090,8 +1096,11 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     if rec.get("made") and PK.settle_shell(ws, (state or {}).get("model_spec"), rec):
         # NOTE-40: each part's treatment judged on the delivered mesh, among the run's requirement rows
         (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
-    if not rec.get("made"):
+    from meshpipeline.engines import model_route as _handed
+    if not rec.get("made") and not rec.get(_handed.TO_SOLID_KEY):
         # a shell asked for that could not be made is said where the run's result words go, never only in the record
+        # (NOTE-spec25: a hex model handed to the solid route is said once, as the result's first line -
+        # engines/shell_run.asked_not_made - and by its own row of the asks)
         from meshpipeline.contracts.user_notes import record_remark
 
         record_remark(ws, rec["words"], by=SHELL_GATE)
@@ -4089,7 +4098,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             asked = {**asked, _MR.HERE_KEY: "solid"}
             _MR.write(ws, asked)
         _cite(job_id, [{"stage": SHELL_GATE, "decided": "meshed as a solid", "value": None,
-                        "rule": _MRT.RULE_TO_SOLID, "inputs": {"asked": "hex", "detail": shelled.get("detail")},
+                        "rule": _MRT.RULE_TO_SOLID, "inputs": {"asked": "hex", "detail": _MRT.raw_detail(ws).get("bodies")},
                         "words": str(shelled.get("why") or "")}])
     elif mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
         # a shell asked for and not made: the solid delivered instead is sized with the shell's own floor, so its

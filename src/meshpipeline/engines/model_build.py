@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,6 +48,11 @@ SIZE_DIVISIONS = 60
 SIZE_FLOOR = 2.0
 #: a fastener body is no wider across its axis than this many times its shank diameter
 FASTENER_ACROSS = 4.0
+
+
+#: NOTE-spec22: a size set in one place of a brick part is used for the whole part, down to this many bricks' worth
+RULE_LOCAL_WHOLE = "NOTE-spec22"
+LOCAL_WHOLE_BRICKS = 3.0e6
 
 
 @dataclass
@@ -114,7 +120,8 @@ def scaled(shapes: list, factor: float) -> list:
 
 
 def read_bodies(step: Path | str | None, names: list[str] | None, spec: msp.ModelSpec, *,
-                solids: list | None = None, whole_size_mm: float | None = None) -> tuple[list[Body], dict]:
+                solids: list | None = None, whole_size_mm: float | None = None,
+                local_mm: Mapping | None = None) -> tuple[list[Body], dict]:
     """The bodies, read from `step` (millimetres) or given as `solids` (millimetres, in the order the spec names
     them Part_1..Part_N)."""
     if solids is None:
@@ -173,6 +180,16 @@ def read_bodies(step: Path | str | None, names: list[str] | None, spec: msp.Mode
             b.size = float(whole_size_mm) if whole_size_mm and float(whole_size_mm) > 0 else default
         b.record["size_from"] = ("your model" if b.record.get("spec_size_mm") else
                                  "your notes" if whole_size_mm and float(whole_size_mm) > 0 else "our default")
+        # NOTE-spec22: a finer size set in one place of a brick part (a picked face, a place named in the notes) -
+        # bricks are built at one size per part, so the next best is the WHOLE part at that size (said by the
+        # route), never the size dropped; no finer than LOCAL_WHOLE_BRICKS bricks' worth (said too)
+        loc = (local_mm or {}).get(b.name)
+        if b.treatment == "solid_hex" and loc and 0 < float(loc) < b.size - 1e-9:
+            floor = (pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0)
+            new = min(b.size, max(float(loc), floor))
+            b.record["local_as_whole"] = {"rule": RULE_LOCAL_WHOLE, "asked_mm": float(loc), "was_mm": float(b.size),
+                                          "built_mm": round(float(new), 4), "capped": bool(new > float(loc) + 1e-9)}
+            b.size = float(new)
         b.record["size_mm"] = b.size
     return bodies, fasteners
 
@@ -245,7 +262,29 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
             if why:
                 sw = None
                 b.record["sweep_not_kept"] = {"rule": ps.RULE_KEPT, "why": why}
-        if sw is not None and sect is not None and pr is not None:
+        blocks = None
+        if sw is None and not b.edge_bolts and not b.washers:
+            # PLAN-hex8: no one sweep makes the body - swept blocks that share a face node for node (an L-bracket
+            # drilled in both legs, a U-channel, a boss on a side); None when it is not cut that way
+            from meshpipeline.engines import plate_blocks as pb
+
+            blocks = pb.mesh(b.solid, work / b.name / "blocks", size_mm=b.size,
+                             min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+        if blocks is not None:
+            got, brec = blocks
+            ids = m.add_nodes(got.xyz)
+            pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
+            if len(got.hexa):
+                m.blocks.append(md.Block("CHEXA", ids[got.hexa], pid, b.name))
+            if len(got.penta):
+                m.blocks.append(md.Block("CPENTA", ids[got.penta], pid, b.name))
+            b.ids, b.xyz, b.kind = ids, got.xyz, "solid"
+            b.record.pop("sweep_not_kept", None)
+            b.record.update(mesh="swept hexahedra", hexa=int(len(got.hexa)), penta=int(len(got.penta)),
+                            mesh_volume_mm3=brec["mesh_volume_mm3"], cad_volume_mm3=brec["cad_volume_mm3"],
+                            hex_share=round(got.hex_share, 4), layers=got.layers, sweep_notes=got.notes,
+                            flat_notes=[], swept_blocks=brec)
+        elif sw is not None and sect is not None and pr is not None:
             ids = m.add_nodes(sw.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(sw.hexa):
@@ -718,7 +757,8 @@ def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.Bolt
 
 def build(step: Path | str | None, work: Path | str, *, names: list[str] | None = None,
           spec_raw: dict | None = None, title: str = "Hexera model", solids: list | None = None,
-          whole_size_mm: float | None = None, hand_over: bool = False) -> tuple[md.Model, dict]:
+          whole_size_mm: float | None = None, hand_over: bool = False,
+          local_mm: Mapping | None = None) -> tuple[md.Model, dict]:
     """The model the spec asks for. `step` in millimetres, or `solids` (millimetres, Part_1..Part_N in order).
     `whole_size_mm`: the size the user's notes set for the whole part (a body the spec sizes keeps its own).
     `hand_over` (NOTE-spec21): when the model is nothing but solid bodies (no connection, support or load asked, no
@@ -728,7 +768,8 @@ def build(step: Path | str | None, work: Path | str, *, names: list[str] | None 
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     spec = msp.read_spec(spec_raw)
-    bodies, fasteners = read_bodies(step, names, spec, solids=solids, whole_size_mm=whole_size_mm)
+    bodies, fasteners = read_bodies(step, names, spec, solids=solids, whole_size_mm=whole_size_mm,
+                                    local_mm=local_mm)
     by = {b.name: b for b in bodies}
     rec: dict = {"units": md.UNITS, "spec": spec_raw or {}, "spec_extra": spec.extra, "bodies": {}}
     # joints from the CAD (before meshing: the holes are the CAD's)

@@ -363,6 +363,20 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         out["elements"] = hexed
         out.pop("planned", None)
         out.pop("finest_size_mm", None)
+        # NOTE-spec23: the size the bricks are built at - the model's own size on a part before a size typed for the
+        # whole mesh (engines/model_build.read_bodies, NOTE-spec1). With neither, the bricks are sized from the part
+        # when the run starts (its widest plate), not by the tetrahedral plan: that plan's default is not shown
+        held = brief.get("model_sizes")
+        mine = sorted(v for v in (_mm(s) for s in (held.values() if isinstance(held, dict) else ())) if v)
+        typed = isinstance(facts, dict) and "sizes" in set(facts.get("from_you") or ())
+        if mine:
+            out["base_size_mm"] = mine[-1]
+            out["base_size_why"] = "from you"
+            if mine[0] < mine[-1]:
+                out["finest_size_mm"] = mine[0]
+        elif not typed:
+            out.pop("base_size_mm", None)
+            out.pop("base_size_why", None)
     return out if len(out) > 1 else None
 
 
@@ -439,10 +453,12 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
                                                                        elements=card_elements(_declared)))
         # NOTE-spec17: parts the user said to mesh differently ("this one solid, everything else a shell") - the
         # plan says which, the same as the "Your model" card beside it
-        from meshpipeline.application.model_spec import plan_kinds, plan_mix
+        from meshpipeline.application.model_spec import plan_kinds, plan_mix, plan_sizes
         brief["mesh_as"] = _clean(plan_mix(session)) or brief["mesh_as"]
         # NOTE-spec20: the treatments the model sets, so the card names the engine and the elements truly
         brief["model_kinds"] = plan_kinds(session)
+        # NOTE-spec23: ...and the sizes it sets, so the card's base size is the one the bricks are built at
+        brief["model_sizes"] = plan_sizes(session)
     # THE CELL-LIMIT ANSWER IN WORDS on the card, never the parameter's own ("narrow gaps: within_limit")
     if brief.get("engine_params") and not brief.get("engine_params_label"):
         brief["engine_params_label"] = _clean(_params_words(brief["engine_params"]))
