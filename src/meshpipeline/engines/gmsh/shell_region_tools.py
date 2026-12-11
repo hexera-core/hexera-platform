@@ -5957,6 +5957,16 @@ def _rim_points(X: np.ndarray, rim: list[int], n: int, cad) -> np.ndarray:
     return pts
 
 
+def rim_count_for(per: float, size_mm: float) -> int:
+    """VER-shmark8: the elements round a hole's rim `per` mm long for a size asked there - a multiple of 4 (the rows
+    out to the panel stay quads), the one whose spacing is nearest the size asked in ratio (c11, 11 Dec: 3 mm on a
+    9.53 mm hole rounded down to 8 round, 3.7 mm each and a 3:1 row to the panel, where 12 gives 2.5 mm and a 2:1 row)."""
+    n = float(per) / max(float(size_mm), 1e-9)
+    lo = max(4, 4 * int(n // 4))
+    hi = lo + 4
+    return lo if abs(math.log(n / lo)) <= abs(math.log(hi / n)) else hi
+
+
 def _hole_size(mesh, cad, args) -> ToolResult:
     """hole_size: a hole's rim laid again with as many elements round as `size_mm` gives. First the hole zone (the
     rim at that count, near-square rings round it, rows out to a four-sided loop of the panel's own mesh lines, the
@@ -5966,7 +5976,7 @@ def _hole_size(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note="no hole rim (free edge) runs through those nodes")
     R = mesh.xyz[rim]
     per = float(np.sum(np.linalg.norm(np.roll(R, -1, axis=0) - R, axis=1)))
-    want = max(MARK_HOLE_MIN, 4 * int(round(per / float(args["size_mm"]) / 4)))
+    want = max(MARK_HOLE_MIN, rim_count_for(per, float(args["size_mm"])))
     why = ""
     if args.get("zone", True):
         got = _hole_size_rows(mesh, cad, rim, want, int(args.get("rings", 2)), args)
