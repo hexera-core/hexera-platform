@@ -279,6 +279,11 @@ def _plan_hook(orig, mode: str, said: dict):
             draft = SL.describe_layout(brep, record, k.get("requirements"), float(k.get("mm_per_unit") or 1.0))
             said["holes_short"] = []
             k["plan"] = default_plan(draft, mode, said["holes_short"])
+            from meshpipeline.engines.gmsh import shell_count_plan as CP
+            if CP.ON:
+                # SHMESH-192: every edge's count chosen for the whole part at once, before the first mesh
+                lim = draft.get("limits") or {}
+                said["counts"] = CP.add_to(k["plan"], draft, lim.get("low_mm"), lim.get("high_mm"))
             said["plan"] = k["plan"]
             said["draft_holes"] = [{x: h.get(x) for x in ("id", "face", "shape", "diameter_mm", "to_edge_mm",
                                                           "to_hole_mm", "to_line_mm", "at", "default")}

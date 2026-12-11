@@ -434,10 +434,15 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
                        and int(s) not in corner_ok for s in gmsh.model.getAdjacencies(1, c)[0])
         def counts_for(r_: int, a=a, b=b, n=n, e1=e1, e2=e2) -> dict[int, int] | None:
             plan_: dict[int, int] = {}
+            ph_ = SL.held_curves() if SL.active() and SL.counted() else {}
             for s_, k_ in ((a, n), (b, n), (e1, r_), (e2, r_)):
                 ev = any(shown(c) for c in s_)
                 if all(c in count for c in s_):
                     plan_.update({c: count[c] for c in s_})
+                    continue
+                if s_ and all(c in ph_ for c in s_) and sum(ph_[c] for c in s_) == k_:
+                    # SHMESH-192: a side the count plan holds whole keeps the plan's own split over its curves
+                    plan_.update({c: int(ph_[c]) for c in s_})
                     continue
                 if ev and k_ % 2:
                     return None

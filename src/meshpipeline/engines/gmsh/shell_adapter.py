@@ -8057,6 +8057,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 if SL.active():
                     # SHMESH-181: the layout plan's counts on its sides, held (never a cut ring's own count)
                     SL.hold_sides(gmsh, hold_n, pinned=set(cut_counts))
+                    # SHMESH-192: and the part-wide count plan's count on every edge nothing else holds
+                    SL.hold_counts(gmsh, hold_n, pinned=set(cut_counts))
                 rims_: set[int] = set()
                 if SQQ.IN_MODEL_HOLD_RIMS:
                     # SHMESH-125: the part's free rims keep the first mesh's counts (evened): a bend's ends carry the

@@ -25,7 +25,9 @@
         outer ring), "count": int (elements round), "washer_layers": 1 | 2 (SHMESH-191: the first mesh's concentric
         washer in one ring or two even layers; by rule where not said - shell_first_washer.washer_layers)}},
         "strips": {F or E (a long edge of the strip): {"rows": int}}, "sides": {E: int (segments)},
-        "faces": {F: {"size_mm": float, "mapped": bool}}}
+        "faces": {F: {"size_mm": float, "mapped": bool}},
+        "counts": {E: int (SHMESH-192, the part-wide count plan - engines/gmsh/shell_count_plan: the segments on that
+        edge alone, even; unlike "sides" it is not carried along a run of faces - the plan has matched them already)}}
     mesh_shell(..., plan=None): plan None is today's mesh, unchanged. A plan's entries are WISHES: counts must close
     round a face and match along a run of faces, rings must fit; the mesher resolves, never fails a mesh for a wish, and
     returns applied["layout"] = {"entries": [{"kind", "id", "field", "wanted", "got", "status": "met" | "changed" |
@@ -48,7 +50,7 @@ VERSION = 1
 FMIN_SHARE = 0.5
 #: the plan's kinds and each kind's fields
 FIELDS = {"holes": ("rings", "ring_mm", "count", "washer_layers"), "strips": ("rows",), "sides": ("count",),
-          "faces": ("size_mm", "mapped")}
+          "faces": ("size_mm", "mapped"), "counts": ("count",)}
 #: samples along each edge (its polyline: how a gmsh curve or a mesh node is found on it)
 EDGE_SAMPLES = 200
 #: a two-curve turn at or over this is a corner of a face's outline (as shell_features.SMOOTH_DEG)
@@ -624,6 +626,11 @@ def wished_strips(gmsh, faces: list[int]) -> set[int]:
     return {int(t) for t in faces if face_mapped(t) is True or strip_rows(gmsh, t) is not None}
 
 
+def counted() -> bool:
+    """SHMESH-192: the plan in force carries the part-wide count plan."""
+    return bool(active() and _NOW["plan"].get("counts"))
+
+
 def hole_of(centre: np.ndarray, r: float) -> str | None:
     """The plan's H id of the hole round `centre` (model units, radius r), or None."""
     idx = _NOW["index"]
@@ -775,6 +782,37 @@ def hold_sides(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = frozen
                 _NOW.setdefault("held", {})[int(c)] = int(m)
         if n != want:
             note("sides", eid, "count", "changed", why, value=n)
+
+
+def hold_counts(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = frozenset()) -> None:
+    """SHMESH-192: the part-wide count plan's count on every edge (the plan's "counts") into the quad mesher's held
+    counts (in place): each edge's curves take its count, spread by length where the edge is cut in pieces, every
+    piece even (an odd count stands on an edge in one piece). An edge another step holds already (a ring, a box, a grid of the first mesh) keeps that count (said)."""
+    if not active():
+        return
+    for eid, k in sorted((_NOW["plan"].get("counts") or {}).items()):
+        try:
+            want = int(k if not isinstance(k, dict) else k.get("count"))
+        except (TypeError, ValueError):
+            note("counts", eid, "count", "not possible", "the count is not a whole number")
+            continue
+        cs = sorted(curves_on(gmsh, eid))
+        if not cs:
+            note("counts", eid, "count", "not possible", "this edge is not in the mesh (no such edge, or left out)")
+            continue
+        if any(c in hold or c in pinned for c in cs):
+            note("counts", eid, "count", "not possible", "another step holds this edge's count (a ring, a box, a grid)")
+            continue
+        # (an odd count is the plan's word that every face of the edge is laid as rows: kept on an edge in one piece)
+        odd = bool(want % 2) and len(cs) == 1
+        n = max(want, (1 if odd else 2) * len(cs))
+        n += 0 if odd else n % 2
+        lens = [float(gmsh.model.occ.getMass(1, c)) for c in cs]
+        for c, m in zip(cs, _spread(n, lens, even=not odd), strict=True):
+            hold[int(c)] = int(m)
+            _NOW.setdefault("held", {})[int(c)] = int(m)
+        if n != want:
+            note("counts", eid, "count", "changed", "made even on each piece of the edge", value=n)
 
 
 def held_curves() -> dict[int, int]:
@@ -1066,6 +1104,16 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
                 m, share = _mapped(Q[qs], T[ts], owner, Q, T)
                 add("faces", key, "mapped", bool(w["mapped"]), {"mapped": m, "four_quads_share": share},
                     m == bool(w["mapped"]))
+    # SHMESH-192: the count plan's edges, measured on the mesh
+    for key, w in (plan.get("counts") or {}).items():
+        e = ids["edges"].get(key)
+        want = _int(w if not isinstance(w, dict) else w.get("count"))
+        if e is None or want is None or e["degenerate"]:
+            entries.append({"kind": "counts", "id": key, "field": "count", "status": "unknown id",
+                            "why": "no edge has this id" if e is None else "a count is a whole number"})
+            continue
+        got = _segments(xyz, e, mm, tol)
+        add("counts", key, "count", want, got, got == want)
     return _summed(entries)
 
 
@@ -1174,6 +1222,7 @@ def describe_layout(brep: Path | str, record: dict, requirements: dict | None = 
         faces_out.append({"id": f["id"], "mid": owners[k] if k < len(owners) else None, "kind": f["kind"],
                           "area_mm2": round(f["area"] * mm * mm, 3), "four_sided": bool(f["sides"]),
                           "sides_mm": sides_mm, "edges": [f"E{i}" for i in f["edges"]], "at": at,
+                          "sides": [[f"E{i}" for i in s] for s in f["sides"]] if f["sides"] else None,
                           "default": {"size_mm": None if size is None else round(size, 3),
                                       "mapped": bool(strip and defaults.get("strips_on"))}})
         if f["sides"] and size:
@@ -1200,7 +1249,7 @@ def describe_layout(brep: Path | str, record: dict, requirements: dict | None = 
                           "default": {"count": max(1, int(round(e["length"] * mm / min(sz)))) if sz else None}})
     holes_out = _holes_out(idx, mm, defaults.get("holes") or {})
     return {"version": VERSION, "mm_per_unit": mm, "faces": faces_out, "edges": edges_out, "holes": holes_out,
-            "strips": strips_out}
+            "strips": strips_out, "limits": {"low_mm": defaults.get("low"), "high_mm": defaults.get("high")}}
 
 
 def _turn(f: dict, mm: float) -> float:
@@ -1265,6 +1314,7 @@ def _defaults(brep, record: dict, requirements: dict | None, mm: float, idx: dic
             out["fmin"] = float(fd["fraction"]) * float(sizing["global_mm"])
             out["strips_on"] = True
         out["high"] = sizing.get("high_mm")
+        out["low"] = sizing.get("low_mm")
         out["holes"] = _washer_defaults(brep, facts, rows, sizing, mm, idx, plan_rules, record, requirements)
     except Exception as exc:  # noqa: BLE001 - the draft without the defaults it could not work out
         logger.warning("layout draft: defaults not worked out: %s", exc)
