@@ -184,6 +184,9 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     except Exception:  # noqa: BLE001 - the marks never fail a run; an ask not carried is told with the result
         logger.warning("cfd requirements: the marks' asks were not kept", exc_info=True)
     MR.write(ws, sec)
+    # NOTE-36: the flow planners are not probed yet - each promise recorded "not checked on this route", never skipped
+    from meshpipeline.engines import promises as PK
+    PK.not_checked(ws, state, route="flow", req=MR.requirements_of(sec))
     if MR.strictness_unnamed(sec):
         # NOTE-14: a note on how strict the limits are that names none the user set: one fixed plain line
         from meshpipeline.contracts.user_notes import record_remark

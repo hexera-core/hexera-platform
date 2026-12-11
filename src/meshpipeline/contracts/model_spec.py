@@ -515,6 +515,10 @@ def edit_ok(path: str, value: Any) -> bool:
     return p[0] == "shell_elements" and len(p) == 1 and value in (None, *SHELL_ELEMENTS)
 
 
+#: NOTE-37: why a row only part of whose settings were kept is the next best, never "applied"
+PART_SET_WHY = "only part of it is a setting the model takes - the rest is kept with your notes"
+
+
 def _brief_row(raw: Any, k: int) -> dict | None:
     if not isinstance(raw, Mapping):
         return None
@@ -528,10 +532,15 @@ def _brief_row(raw: Any, k: int) -> dict | None:
             for s in raw.get("set") or [] if isinstance(s, Mapping) and s.get("path")
             and edit_ok(str(s["path"]), s.get("value")) and not str(s["path"]).startswith("brief")][:20]
     status = _pick(raw.get("status"), BRIEF_STATUSES) or "noted"
+    why = _text(raw.get("why"))
+    asked = [s for s in raw.get("set") or [] if isinstance(s, Mapping) and s.get("path")]
+    if status == "applied" and sets and len(sets) < len(asked):
+        # NOTE-37: a row some of whose settings are not ones the model takes is never said as applied whole
+        status, why = "next_best", why or PART_SET_WHY
     return {"id": _text(raw.get("id"), 12) or f"B{k + 1}", "about": {"kind": kind, "ids": ids,
                                                                      "name": _text(about.get("name"), 120)},
             "point": point, "weight": _pick(raw.get("weight"), WEIGHTS) or "stated", "quote": quote,
-            "source": _text(raw.get("source"), 120), "status": status, "why": _text(raw.get("why")),
+            "source": _text(raw.get("source"), 120), "status": status, "why": why,
             "set": sets if status in ("applied", "next_best") else []}
 
 
@@ -1136,6 +1145,8 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
             name = f"Not found yet: {about.get('name') or 'a part you named'}"
         elif order and tkind == "bodies" and set(ids) == set(order):
             name = "All parts"
+        elif tkind == "face" and str(about.get("name") or "").endswith("you picked"):
+            name = str(about["name"])                   # NOTE-38: the group of a row the pick placed
         else:
             name = ", ".join(nm.get(i, i.replace("_", " ")) for i in ids[:3]) + (
                 f" and {len(ids) - 3} more" if len(ids) > 3 else "")

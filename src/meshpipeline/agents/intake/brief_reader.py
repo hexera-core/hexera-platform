@@ -297,6 +297,11 @@ def _known_path(path: str, bodies: set[str], faces_ok: Callable[[str], bool]) ->
 NOT_PLACED_WHY = "that place could not be matched on your part, so nothing was set there - pick it on the part and say it again"
 
 
+#: NOTE-37: why a row only some of whose places were matched is the next best
+PART_PLACED_WHY = ("some of the places it names could not be matched on your part, so it was set on the rest - pick the "
+                   "others on the part and say it again")
+
+
 def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tuple[list[dict], dict]:
     """The model's rows kept only where honest: the quote found in the input (else the row is dropped and counted),
     ids from the facts (a part named but not found keeps its row, unplaced), settings only of known bodies and faces.
@@ -330,10 +335,12 @@ def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tup
         ids = [str(i) for i in about.get("ids") or []]
         kind = str(about.get("kind") or "model")
         known = {"part": bodies, "feature": features | bodies, "face": {i for i in ids if face_ok(i)}}.get(kind)
+        part_placed = False
         if known is not None:
             keep = [i for i in ids if i in known]
             counts["dropped_ids"] += len(ids) - len(keep)
             about["ids"] = keep
+            part_placed = 0 < len(keep) < len(ids)
         r["about"] = about
         sets = [s for s in r.get("set") or [] if isinstance(s, Mapping)
                 and _known_path(str(s.get("path") or ""), bodies, face_ok)]
@@ -341,10 +348,58 @@ def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tup
         if (r.get("set") or []) and not sets and str(r.get("status") or "") == "applied":
             # NOTE-31: every setting of the row was dropped, so nothing was applied: never said as applied
             r["status"], r["why"] = "not_possible", NOT_PLACED_WHY
+        elif sets and len(sets) < len(r.get("set") or []) and str(r.get("status") or "") == "applied":
+            # NOTE-37: some of its places could not be matched: set on the rest, said - never "applied" whole
+            r["status"], r["why"] = "next_best", PART_PLACED_WHY
+        elif part_placed and str(r.get("status") or "") == "applied":
+            r["status"], r["why"] = "next_best", PART_PLACED_WHY
         r["set"] = sets
         r["source"] = str(items[where].get("source") or "chat message")
+        on_pick(r, items[where])
         out.append(r)
     return MS.brief_rows(out), counts
+
+
+#: NOTE-38: the card's group for a row the pick placed
+def picked_name(n: int) -> str:
+    return "The face you picked" if n == 1 else f"The {n} faces you picked"
+
+
+_SIZE_PATH = re.compile(r"^(faces\.[^.]+\.size_mm|bodies\.[^.]+\.size_mm|options\.global_size_mm)$")
+
+
+def on_pick(r: dict, item: Mapping) -> None:
+    """NOTE-38 (the card's NOTE-17 / NOTE-34): a row read from a message sent with faces picked, whose ask is a size
+    and whose place did not resolve to ids on the part (the reader wrote "selected curved faces" in words, or set it on
+    the whole model), is set ON those picked faces - faces.<id>.size_mm on each, applied, its group the pick's - unless
+    its own words say the whole mesh. The card told the user to click faces they had clicked, while the chat said it
+    was set (dev, 11 Dec). In place; never raises."""
+    try:
+        from meshpipeline.engines.mesh_requirements import plain_size_mm, says_whole_mesh
+        faces = [str(f.get("id")) for f in item.get("faces") or () if isinstance(f, Mapping) and f.get("id")]
+        about = r.get("about") or {}
+        kind, ids = str(about.get("kind") or "model"), list(about.get("ids") or [])
+        quote = str(r.get("quote") or "")
+        if not faces or ids or kind not in ("model", "part", "feature", "face") or says_whole_mesh(quote):
+            return
+        sets = [s for s in r.get("set") or [] if isinstance(s, Mapping)]
+        sized = [s for s in sets if _SIZE_PATH.match(str(s.get("path") or ""))]
+        if kind == "model" and (not sized or len(sized) != len(sets)):
+            return                       # a whole-model row about something other than a size: the reader's
+        value = next((s.get("value") for s in sized if isinstance(s.get("value"), (int, float))), None)
+        if value is None and not sets:
+            value = plain_size_mm(quote)
+        if value is None or float(value) <= 0:
+            return
+        r["about"] = {**about, "kind": "face", "ids": faces, "name": picked_name(len(faces))}
+        r["set"] = [{"path": f"faces.{f}.size_mm", "value": float(value)} for f in faces]
+        r["status"], r["why"] = "applied", ""
+        r["rule"] = RULE_ON_PICK
+    except Exception:  # noqa: BLE001 - the row as the reader gave it
+        logger.warning("brief reader: a row was not placed on the pick", exc_info=True)
+
+
+RULE_ON_PICK = "NOTE-38"
 
 
 def _key(r: Mapping) -> tuple:
