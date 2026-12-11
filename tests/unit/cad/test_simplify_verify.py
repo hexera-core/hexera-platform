@@ -307,7 +307,8 @@ def test_a_failed_driver_is_retried_in_each_mesher_mode_then_abstains():
     runner = _Runner(driver={"ok": False, "why": "worker died"})
     pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner)
-    assert [(s["ho"], s["alg3d"]) for s in runner.specs] == list(V.MESH_MODES)
+    # the driver's modes only: a region may be cut beside the first attempt before it fails (the cuts run meanwhile)
+    assert [(s["ho"], s["alg3d"]) for s in runner.specs if s["kind"] == V.DRIVER] == list(V.MESH_MODES)
     assert "driver solve failed" in pv.abstained and pv.accepted == ()
 
 
@@ -318,7 +319,7 @@ def test_a_driver_too_large_or_out_of_time_is_not_retried():
         runner = _Runner(driver=answer)
         V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner)
-        assert len(runner.specs) == 1
+        assert [s["kind"] for s in runner.specs].count(V.DRIVER) == 1
 
 
 def test_without_calculix_the_check_is_unavailable_not_failed(monkeypatch):
@@ -1782,3 +1783,93 @@ def test_too_large_to_check_reads_a_prepared_original_without_measuring_it_again
     assert V.too_large_to_check(plate, lc, 10 ** 6, prepared=prepared) == ""
     assert "more than this check solves (10)" in V.too_large_to_check(plate, lc, 10, prepared=prepared)
     assert prepared.original_mesh_tets() == V.mesh_tets(prepared.trimmed, prepared.h)
+
+
+# THE TEST LOAD REACHES ONLY WHAT IS JOINED TO BOTH ITS ENDS
+
+
+def _two_solids(sets):
+    """Twenty nodes, two tets that share none: two solids in one mesh."""
+    tags = np.arange(1, 21)
+    xyz = np.c_[np.linspace(0.0, 19.0, 20), np.zeros(20), np.zeros(20)]
+    return V.Meshed(tags, xyz, np.array([1, 2]), tags.reshape(2, 10), dict(sets), 0.1)
+
+
+def test_a_driver_whose_held_and_moved_ends_are_on_different_solids_is_refused_before_any_solve(tmp_path):
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    seen: list = []
+    out = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": lc.to_dict(),
+                     "work": str(tmp_path / "d"), "field": str(tmp_path / "d" / "f.npz")},
+                    mesher=lambda *a: _two_solids({"NFIX": [1, 2], "NLOAD": [19, 20]}), solver=_solver(seen))
+    assert not out["ok"] and out["why"] == V.NOT_JOINED and seen == []
+    assert not V._retry_mesh(out)                          # another mesher mode joins nothing
+    out = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": lc.to_dict(),
+                     "work": str(tmp_path / "e"), "field": str(tmp_path / "e" / "f.npz")},
+                    mesher=lambda *a: _two_solids({"NFIX": [1, 2], "NLOAD": [9, 10]}), solver=_solver(seen))
+    assert out["ok"] and len(seen) == 1
+
+
+def test_the_driver_s_field_names_where_the_load_does_not_reach(tmp_path):
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+
+    def solve(m, work, bcs, *, reaction_sets, want_field, budget_s):
+        u = np.c_[np.zeros(20), m.xyz[:, 0] * 1e-3, np.zeros(20)]
+        u[10:] = np.nan
+        return {"ok": True, "energy": 2.0, "reactions": {k: [0.0, 1.0, 0.0] for k in reaction_sets}, "u": u,
+                "unsolved": m.tags[10:]}
+    out = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": lc.to_dict(),
+                     "work": str(tmp_path / "d"), "field": str(tmp_path / "d" / "f.npz")},
+                    mesher=lambda *a: _two_solids({"NFIX": [1, 2], "NLOAD": [9, 10]}), solver=solve)
+    with np.load(out["field"]) as f:
+        assert f["xyz"].shape == (10, 3) and np.allclose(f["unsolved"][:, 0], np.arange(10.0, 20.0))
+
+
+def _unreaching(base, points):
+    """`base`'s runner whose driver also reports `points` as nodes it did not solve (on a solid the load misses)."""
+    class R(base):
+        def __call__(self, spec, budget_s):
+            out = super().__call__(spec, budget_s)
+            if spec["kind"] == V.DRIVER and Path(spec.get("brep", "")).stem == "driver" and out.get("field"):
+                with np.load(out["field"]) as f:
+                    xyz, u = f["xyz"], f["u"]
+                np.savez(out["field"], xyz=xyz, u=u, unsolved=np.asarray(points, dtype=float).reshape(-1, 3))
+            return out
+    return R()
+
+
+def _centre(f):
+    b = np.asarray(f.bbox, dtype=float)
+    return (b[:3] + b[3:]) / 2
+
+
+def test_a_feature_the_test_load_does_not_reach_is_never_accepted_by_the_bound():
+    # abc_00016029_003: four holes accepted on four solids the driver never strained
+    plate = _plate_with_holes()
+    simplified, feats = _features(plate)
+    runner = _unreaching(_VolumeRunner, [_centre(feats[0])])
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    by = {v.id: v for v in pv.verdicts}
+    assert not by[feats[0].id].accepted and by[feats[0].id].reason == "not_verified"
+    assert by[feats[0].id].detail == V.UNREACHED
+    assert sorted(pv.accepted) == sorted(f.id for f in feats[1:]) and pv.package["method"] == "bound"
+    assert pv.driver["unreached"] == [feats[0].id]
+
+
+def test_a_feature_the_test_load_does_not_reach_gets_no_piece_and_is_not_verified():
+    plate, simplified, feats = _package()
+    runner = _unreaching(_Runner, [_centre(feats[0])])
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+    assert [s["kind"] for s in runner.specs].count(V.PIECE) == 2 * (len(feats) - 1)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats[1:])
+    v = {v.id: v for v in pv.verdicts}[feats[0].id]
+    assert v.reason == "not_verified" and v.detail == V.UNREACHED
+
+
+def test_when_the_load_reaches_no_feature_the_check_abstains_without_a_piece():
+    plate, simplified, feats = _package()
+    runner = _unreaching(_Runner, [_centre(f) for f in feats])
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+    assert V.PIECE not in [s["kind"] for s in runner.specs] and pv.accepted == ()
+    assert pv.abstained == V.UNREACHED

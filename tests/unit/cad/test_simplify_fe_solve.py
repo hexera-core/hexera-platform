@@ -169,13 +169,13 @@ def test_an_iterative_failure_falls_back_to_calculix_only_where_calculix_can_hol
     monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 1)
     monkeypatch.setattr(F, "solve_meshed", lambda *a, **k: {"ok": False, "why": "the iterative solve failed: x"})
     kw: dict = {"reaction_sets": ["NLOAD"], "want_field": False, "budget_s": 60}
-    r = V.solve(m, tmp_path, [], **kw)
+    r = V._solve_connected(m, tmp_path, [], **kw)
     assert r["ok"] and r["solver"] == "ccx" and r["iterative_failed"].endswith("x") and len(calls) == 1
     monkeypatch.setattr(V, "CCX_MAX_TETS", 2)
-    assert V.solve(m, tmp_path, [], **kw)["ok"] is False and len(calls) == 1
+    assert V._solve_connected(m, tmp_path, [], **kw)["ok"] is False and len(calls) == 1
     monkeypatch.setattr(F, "solve_meshed", lambda *a, **k: {"ok": False, "why": "the solve ran past its time"})
     monkeypatch.setattr(V, "CCX_MAX_TETS", 10 ** 6)
-    assert V.solve(m, tmp_path, [], **kw)["ok"] is False and len(calls) == 1    # no time left for a second try
+    assert V._solve_connected(m, tmp_path, [], **kw)["ok"] is False and len(calls) == 1    # no time left for a second try
 
 
 def test_without_the_iterative_solver_a_mesh_too_large_for_calculix_is_refused(monkeypatch, tmp_path):
@@ -186,7 +186,7 @@ def test_without_the_iterative_solver_a_mesh_too_large_for_calculix_is_refused(m
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "pyamg" else real(name, *a))
     monkeypatch.setattr(V, "CCX_MAX_TETS", 2)
     monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 1)
-    r = V.solve(m, tmp_path, [], reaction_sets=["NLOAD"], want_field=False, budget_s=60)
+    r = V._solve_connected(m, tmp_path, [], reaction_sets=["NLOAD"], want_field=False, budget_s=60)
     assert r["ok"] is False and "not installed" in r["why"]
 
 
@@ -257,3 +257,63 @@ def test_the_shipped_tolerance_moves_the_energy_far_less_than_the_check_reads():
     assert F.RTOL <= 1e-7 and shipped.residual <= 10 * F.RTOL
     assert shipped.iterations < tight.iterations
     assert shipped.energy == pytest.approx(tight.energy, rel=1e-7)
+
+
+def _solids(*offsets):
+    """Separate boxes (no shared node), each _box(8, 2, 2) moved by its offset: (xyz, conn, rows of each box)."""
+    xyz0, conn0 = _box(8, 2, 2)
+    xs, cs, rows = [], [], []
+    for k, off in enumerate(offsets):
+        xs.append(xyz0 + np.asarray(off, dtype=float))
+        cs.append(conn0 + k * len(xyz0))
+        rows.append(np.arange(len(xyz0)) + k * len(xyz0))
+    return np.vstack(xs), np.vstack(cs), rows
+
+
+def test_a_solid_joined_to_neither_end_or_to_one_is_left_out_and_the_answer_is_the_joined_solid_s(monkeypatch):
+    # abc_00016029_003: six solids, one joined to both ends; conjugate gradients stalled on the rigid motions of the
+    # others (residual 1e-1 to 1e-4 after 2000 iterations on eleven such parts) and CalculiX took 170-870 s instead
+    monkeypatch.setattr(V, "ITERATIVE_MIN_TETS", 1)
+    xyz, conn, (a, b, c, d) = _solids((0, 0, 0), (0, 3, 0), (0, 6, 0), (0, 9, 0))
+    x = xyz[:, 0]
+    held = np.concatenate([r[np.isclose(x[r], 0.0)] for r in (a, c)])          # a and c held
+    moved = np.concatenate([r[np.isclose(x[r], 4.0)] for r in (a, d)])         # a and d moved; b nothing
+    m = _meshed(xyz, conn, {"NFIX": held, "NLOAD": moved})
+    fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+    bcs = [(fix, k, np.zeros(len(fix))) for k in (1, 2, 3)] + [(load, 3, np.full(len(load), 2e-3))]
+    rigid = V.rigid_pieces(m, bcs)
+    assert not rigid[a].any() and rigid[b].all() and rigid[c].all() and rigid[d].all()
+    r = V.solve(m, None, bcs, reaction_sets=["NLOAD", "NFIX"], want_field=True, budget_s=60)
+    # a alone, as the only solid
+    xa, ca = _box(8, 2, 2)
+    ma = _meshed(xa, ca, {"NFIX": np.flatnonzero(np.isclose(xa[:, 0], 0.0)),
+                          "NLOAD": np.flatnonzero(np.isclose(xa[:, 0], 4.0))})
+    fa, la = np.asarray(ma.sets["NFIX"]), np.asarray(ma.sets["NLOAD"])
+    alone = V.solve(ma, None, [(fa, k, np.zeros(len(fa))) for k in (1, 2, 3)] + [(la, 3, np.full(len(la), 2e-3))],
+                    reaction_sets=["NLOAD"], want_field=False, budget_s=60)
+    assert r["ok"] and r["solver"] == "cg" and r["energy"] == pytest.approx(alone["energy"], rel=1e-9)
+    assert r["reactions"]["NLOAD"][2] == pytest.approx(alone["reactions"]["NLOAD"][2], rel=1e-9)
+    assert np.isfinite(r["u"][a]).all() and np.isnan(r["u"][np.concatenate([b, c, d])]).all()
+    assert sorted(r["unsolved"]) == sorted(m.tags[np.concatenate([b, c, d])])
+
+
+def test_a_mesh_a_rigid_shift_solves_whole_reads_no_energy_and_no_reaction_without_a_solve(monkeypatch):
+    xyz, conn, (a, b) = _solids((0, 0, 0), (0, 3, 0))
+    m = _meshed(xyz, conn, {"NFIX": a[np.isclose(xyz[a, 0], 0.0)], "NLOAD": b[np.isclose(xyz[b, 0], 4.0)]})
+    fix, load = np.asarray(m.sets["NFIX"]), np.asarray(m.sets["NLOAD"])
+    bcs = [(fix, k, np.zeros(len(fix))) for k in (1, 2, 3)] + [(load, 3, np.full(len(load), 2e-3))]
+    monkeypatch.setattr(V, "_solve_connected", lambda *a, **k: pytest.fail("nothing here strains"))
+    r = V.solve(m, None, bcs, reaction_sets=["NLOAD"], want_field=True, budget_s=60)
+    assert r["ok"] and r["energy"] == 0.0 and r["reactions"]["NLOAD"] == [0.0, 0.0, 0.0] and np.isnan(r["u"]).all()
+    assert not V.joined_through_material(m, "NFIX", "NLOAD")
+
+
+def test_a_piece_whose_prescribed_values_vary_is_solved_however_few_directions_they_name():
+    # a local piece is driven on its cut faces by the driver's field: values that vary strain it, in any direction
+    xyz, conn = _box(8, 2, 2)
+    m = _meshed(xyz, conn, {})
+    ends = m.tags[np.isclose(xyz[:, 0], 0.0) | np.isclose(xyz[:, 0], 4.0)]
+    x = xyz[V._row_index(m.tags)[ends], 0]
+    assert not V.rigid_pieces(m, [(ends, 1, 1e-3 * x)]).any()
+    assert V.rigid_pieces(m, [(ends, 1, np.full(len(ends), 1e-3))]).all()
+    assert V.joined_through_material(_meshed(xyz, conn, {"A": [0], "B": [len(xyz) - 1]}), "A", "B")

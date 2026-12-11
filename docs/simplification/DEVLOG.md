@@ -4458,3 +4458,49 @@ The console asked "CFD or FEA?" on both runs, as it did on 8 Dec (the run's chat
 (application/purpose_map) counts "fluid" in "no fluid" as a flow cue, and with the FEA cues that makes the words read
 "both". It is unchanged since 30 Nov and outside simplification. The driver rebuilt after the reboot did not answer it at
 first, so that pair never started; it now answers FEA.
+
+## 2026-12-11 - the test load reaches only what is joined to both its ends
+
+**Where the 74 clock refusals went.** Of the 70 the 114-part A/B refused on the clock with the new solver tolerance, 30
+never had a driver: its solve did not finish. Run to the end on the bench (the product's path up to the check, then the
+driver in-process with 900 s): 11 went to CalculiX after conjugate gradients stalled at a residual of 1e-1 to 1e-4 in
+2000 iterations, and CalculiX took 170-870 s each; 5 more were too large for CalculiX and ran CG past 900 s. 18 of 19
+of them are assemblies of 2 to 40 solids, meshed as as many disconnected pieces, most joined to one end of the test
+load or to neither. Such a piece only moves rigidly, so the stiffness is singular and the multigrid's coarse direct solve
+breaks on it. The other one (abc_00013215_002, one solid, 546 tets under a tenth of the regular shape's quality) is
+conditioning; 9 are meshes of 300-500k tets the clock cannot hold.
+
+**The same fact accepted removals untested.** A feature on a solid the test load does not reach reads zero in every
+measurement - the driver's field there is a rigid shift, and the solid is in neither energy of the bound. Run through
+the real check, the 32 parts the A/B simplified: on abc_00016029_003 (six solids, one joined to both ends) all four
+accepted holes sat on solids the driver never strained; on abc_00010257_000 the one accepted hole touches an unreached
+solid. The other 28 that could be read were single solids or had their accepted features on the joined solid.
+
+**The rule.** The standard load tests only material on a path from its held end to its moved end:
+
+- `verify.solve` leaves out every piece of the mesh whose prescribed values a rigid shift meets exactly - direction by
+  direction one value, or none (`rigid_pieces`). Exactly: such a piece holds no energy and no reaction. Its nodes read
+  no displacement and are returned as "unsolved". The test that splits four boxes (held and moved, held, moved, neither)
+  reads the joined box's energy and reaction alone to 1e-9, by CG.
+- The driver refuses before any solve when no piece holds both the held and the moved nodes
+  (`joined_through_material`; "the held and moved faces are not joined through material"). Another mesher mode is not
+  tried: it joins nothing.
+- The driver's field carries the unsolved nodes' coordinates. A feature with one inside its box widened by 2h is not
+  judged: not verified, "the test load does not reach it", kept - in the bound (which holds for every subset, so the
+  reached features keep it) and in the pieces (no piece is cut for it). When no feature is reached the check abstains.
+
+**Bench, 114 parts, old (e1b3c6f) and new at once on one machine.** 111 of 113 the same outcome and accepted set;
+simplified 31 old, 29 new: the two flips are abc_00010257_000 and abc_00016029_003, both refusing what the load did not
+reach. Every one of the 93 comparable driver meshes is identical. The 114th, abc_00000065_006, dumped core on the new side;
+run twice again with the new code it simplified both times with the old code's two blends and change (-5.6027e-05). On the 30 driver failures: 18 now refuse in 5-30 s
+("not joined") where they took 118 s - their check median 117.9 s to 19.0 s, 3538 s to 1561 s in all, about 100 s off
+each such customer run with the same answer; abc_00017570_015 and abc_00019415_015 (one solid joined to both ends)
+now solve their driver by CG in 43 s and 32 s and refuse on their unreached features and the clock; 10 still reach the
+clock (the meshes above, abc_00013215_002, and abc_00000118_010, whose curved-mesh optimisation runs it out). Check
+seconds over all 113: mean -19.6.
+
+Two tests read every job the runner saw where they meant the driver's, and a region cut beside a failing driver could
+land in the list; they count the driver's jobs now.
+
+Nothing here makes an assembly simplify: each solid would need its own test load. That is the next lever for these 18
+parts (16% of this corpus), and it is a design question, not a fix.

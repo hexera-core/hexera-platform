@@ -88,6 +88,12 @@ E_MPA, NU = 210_000.0, 0.3
 #: touch through material store nothing but roundoff (abc_00013845_009: -1e-11 mJ, about 1e-15 of
 #: the scale), and every relative reading built on that energy is noise.
 DRIVER_ENERGY_FLOOR = 1e-12
+#: the driver's refusal when no solid joins the held end to the moved one (joined_through_material)
+NOT_JOINED = "the held and moved faces are not joined through material"
+#: A FEATURE THE TEST LOAD DOES NOT REACH IS NOT JUDGED: on a solid joined to neither end, or to one, the driver's field
+#: is a rigid shift and every reading of a removal there is zero - a removal accepted untested (abc_00016029_003: four
+#: holes accepted on four solids the load never strained). The verdict is not verified, and the feature is kept.
+UNREACHED = "the test load does not reach it: its solid is not joined to both the held and the moved end"
 #: the load case trims this fraction off each end of the longest axis (harness.prepare)
 TRIM_FRACTION = 0.03
 #: the driver's background size is the diagonal over this, capped at half the thinnest wall
@@ -1039,8 +1045,100 @@ CCX_MAX_TETS = 200_000
 ITERATIVE_MIN_TETS = 10_000
 
 
+def mesh_pieces(m: Meshed) -> np.ndarray:
+    """The connected piece of each node row (elements joined through shared nodes); a node no element uses is a piece
+    of its own. Separate solids meshed together are separate pieces: nothing in the mesh joins them."""
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+    n = len(m.tags)
+    conn = _row_index(m.tags)[m.conn]
+    # each element's nodes joined to its first: the same components as joining every pair, at a tenth of the edges
+    rows, cols = np.repeat(conn[:, 0], conn.shape[1] - 1), conn[:, 1:].ravel()
+    graph = sp.csr_matrix((np.ones(rows.size, dtype=np.int8), (rows, cols)), shape=(n, n))
+    return connected_components(graph, directed=False)[1]
+
+
+def joined_through_material(m: Meshed, a: str, b: str) -> bool:
+    """Whether one piece of the mesh holds nodes of both sets `a` and `b`."""
+    labels = mesh_pieces(m)
+    idx = _row_index(m.tags)
+    pa = set(labels[idx[np.asarray(m.sets.get(a) or [], dtype=np.int64)]].tolist())
+    return bool(pa & set(labels[idx[np.asarray(m.sets.get(b) or [], dtype=np.int64)]].tolist()))
+
+
+#: prescribed values this close together (relative to the largest) are one value: the rigid shift meets them
+RIGID_TOL = 1e-12
+
+
+def rigid_pieces(m: Meshed, bcs: Sequence[Boundary]) -> np.ndarray:
+    """THE PIECES A RIGID SHIFT SOLVES EXACTLY: per node row, True on a piece whose prescribed values are, direction by
+    direction, all one value (or none at all). A shift by those values meets every one of them and strains nothing, so
+    the piece has no energy and no reaction, and it adds only rigid motions - a singular stiffness - to the system.
+    That is a solid joined to neither end, or to one: a held solid alone, or a moved end on a solid nothing holds
+    (abc_00016029_003: six solids, one joined to both ends; conjugate gradients stalled at 1e-1 to 1e-4 in 2000
+    iterations on eleven such parts and CalculiX took 170-870 s each in their place)."""
+    labels = mesh_pieces(m)
+    k = int(labels.max()) + 1
+    idx = _row_index(m.tags)
+    lo, hi = np.full((k, 3), np.inf), np.full((k, 3), -np.inf)
+    scale = 0.0
+    for nodes, dof, vals in bcs:
+        rows = idx[np.asarray(nodes, dtype=np.int64)]
+        v = np.broadcast_to(np.asarray(vals, dtype=float), rows.shape)
+        np.minimum.at(lo[:, dof - 1], labels[rows], v)
+        np.maximum.at(hi[:, dof - 1], labels[rows], v)
+        if v.size:
+            scale = max(scale, float(np.abs(v).max()))
+    spread = np.where(np.isfinite(lo), hi - lo, 0.0)
+    return (spread <= RIGID_TOL * max(scale, 1e-300)).all(axis=1)[labels]
+
+
 def solve(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: Sequence[str], want_field: bool,
           budget_s: float) -> dict:
+    """_solve_connected on the pieces that strain: a piece a rigid shift solves (rigid_pieces) is left out - exactly,
+    it holds no energy and no reaction - and its nodes read no displacement (NaN) and are listed in "unsolved" (tags),
+    so a reading of the field knows the load does not reach them."""
+    rigid = rigid_pieces(m, bcs)
+    if not rigid.any():
+        return _solve_connected(m, work, bcs, reaction_sets=reaction_sets, want_field=want_field, budget_s=budget_s)
+    idx = _row_index(m.tags)
+    used = np.zeros(len(m.tags), dtype=bool)
+    used[idx[m.conn].ravel()] = True
+    unsolved = m.tags[rigid & used]
+    keep_el = ~rigid[idx[m.conn[:, 0]]]
+    if not keep_el.any():
+        n = len(m.tags)
+        out: dict = {"ok": True, "energy": 0.0, "reactions": {s: [0.0, 0.0, 0.0] for s in reaction_sets},
+                     "solve_s": 0.0, "solver": "rigid", "unsolved": unsolved}
+        if want_field:
+            out["u"] = np.full((n, 3), np.nan)
+        return out
+    keep = np.zeros(len(m.tags), dtype=bool)
+    keep[idx[m.conn[keep_el]].ravel()] = True
+    kept_tags = m.tags[keep]
+    sets = {name: np.intersect1d(np.asarray(nodes, dtype=np.int64), kept_tags) for name, nodes in m.sets.items()}
+    sub = Meshed(kept_tags, m.xyz[keep], m.etags[keep_el], m.conn[keep_el],
+                 {name: nodes.tolist() for name, nodes in sets.items() if len(nodes)}, m.seconds)
+    sub_bcs = []
+    for nodes, dof, vals in bcs:
+        nodes = np.asarray(nodes, dtype=np.int64)
+        on = keep[idx[nodes]]
+        sub_bcs.append((nodes[on], dof, np.broadcast_to(np.asarray(vals, dtype=float), nodes.shape)[on]))
+    asked = [s for s in reaction_sets if s in sub.sets]
+    r = _solve_connected(sub, work, sub_bcs, reaction_sets=asked, want_field=want_field, budget_s=budget_s)
+    if not r.get("ok"):
+        return r
+    r["reactions"] = {s: r["reactions"].get(s, [0.0, 0.0, 0.0]) for s in reaction_sets}
+    if want_field:
+        u = np.full((len(m.tags), 3), np.nan)
+        u[keep] = r["u"]
+        r["u"] = u
+    r["unsolved"] = unsolved
+    return r
+
+
+def _solve_connected(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: Sequence[str],
+                     want_field: bool, budget_s: float) -> dict:
     """solve_ccx's contract, by whichever solver suits the mesh: the iterative one (the same discrete problem,
     agreeing with CalculiX to about 1e-7) from ITERATIVE_MIN_TETS, CalculiX below it, and CalculiX again when the
     iterative solve did not converge on a mesh CalculiX can hold."""
@@ -1156,6 +1254,10 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
                     else "the named faces were not found in the mesh"}
         if isinstance(lc, UserLoadCase):
             return _user_driver(m, lc, work, spec, out, solver, remaining)
+        if not joined_through_material(m, "NFIX", "NLOAD"):
+            # KNOWN FROM THE MESH, BEFORE ANY SOLVE: no solid runs from the held end to the moved one, so the load
+            # strains nothing (_unstrained says the same after a solve - which took 170-870 s on such parts)
+            return {**out, "ok": False, "why": NOT_JOINED}
         delta = 1e-3 * (lc.hi - lc.lo)
         fix = np.asarray(m.sets["NFIX"])
         bcs = [(fix, 1, np.zeros(len(fix))), (fix, 2, np.zeros(len(fix))), (fix, 3, np.zeros(len(fix))),
@@ -1167,7 +1269,7 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
             return {**out, "ok": False, "why": "no reaction at the displaced end"}
         if slack := _unstrained(r["energy"], delta, lc.hi - lc.lo):
             return {**out, "ok": False, "why": slack}
-        _save_field(spec["field"], m.xyz, r["u"])
+        _save_field(spec["field"], m.xyz, r["u"], _unsolved_xyz(m, r))
         return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
                 "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
     cut_sets = sorted(k for k in m.sets if k.startswith("C"))
@@ -1186,6 +1288,19 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
             "planes": r["reactions"], "solver": r.get("solver")}
 
 
+def _unreached(features: Sequence[FeatureToVerify], unsolved: np.ndarray, pad: float) -> set[str]:
+    """The features with a node the driver did not solve (`unsolved`, rigid_pieces) inside their box widened by `pad`:
+    UNREACHED. A feature that touches such a solid at all is counted, as one between two solids is."""
+    if not len(unsolved):
+        return set()
+    out = set()
+    for f in features:
+        b = np.asarray(f.bbox, dtype=float)
+        if np.all((unsolved >= b[:3] - pad) & (unsolved <= b[3:] + pad), axis=1).any():
+            out.add(f.id)
+    return out
+
+
 def _unstrained(energy, delta: float, length: float) -> str:
     """Why the driver's solution cannot be read, or "" when it strains the part (DRIVER_ENERGY_FLOOR)."""
     scale = E_MPA * delta * delta * abs(length)
@@ -1195,11 +1310,17 @@ def _unstrained(energy, delta: float, length: float) -> str:
             f"of its scale): the held and moved faces are not joined through material")
 
 
-def _save_field(path, xyz: np.ndarray, u: np.ndarray) -> None:
-    """The driver's displacement field for the pieces, without the nodes no element uses (no displacement, NaN)."""
+def _save_field(path, xyz: np.ndarray, u: np.ndarray, unsolved: np.ndarray | None = None) -> None:
+    """The driver's displacement field for the pieces, without the nodes no element uses (no displacement, NaN), and
+    where the load does not reach (`unsolved`: the coordinates of the nodes on pieces a rigid shift solved)."""
     u = np.asarray(u, dtype=float)
     ok = np.isfinite(u).all(axis=1)
-    np.savez(path, xyz=xyz[ok], u=u[ok])
+    np.savez(path, xyz=xyz[ok], u=u[ok], unsolved=np.zeros((0, 3)) if unsolved is None else unsolved)
+
+
+def _unsolved_xyz(m: Meshed, r: Mapping) -> np.ndarray:
+    tags = np.asarray(r.get("unsolved", ()), dtype=np.int64)
+    return m.xyz[_row_index(m.tags)[tags]] if len(tags) else np.zeros((0, 3))
 
 
 def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solver, remaining: float) -> dict:
@@ -1221,7 +1342,7 @@ def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solv
         return {**out, "ok": False, "why": "no reaction at the loaded faces"}
     if slack := _unstrained(r["energy"], delta, lc.length):
         return {**out, "ok": False, "why": slack}
-    _save_field(spec["field"], m.xyz, r["u"])
+    _save_field(spec["field"], m.xyz, r["u"], _unsolved_xyz(m, r))
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
 
@@ -1812,6 +1933,17 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 _stop_whole(runner)
             return _abstain(features, f"the driver solve failed: {drv.get('why', 'no energy')}",
                             budget=budget, margin=margin, driver=driver_info)
+        # read and closed at once: an NpzFile holds its file open until collected, in a worker that runs many checks
+        with np.load(drv["field"]) as field_npz:
+            gxyz, gu = field_npz["xyz"], field_npz["u"]
+            unsolved = field_npz["unsolved"] if "unsolved" in field_npz.files else np.zeros((0, 3))
+        unreached = _unreached(features, unsolved, 2 * h)
+        if unreached:
+            driver_info["unreached"] = sorted(unreached)
+            if len(unreached) == len(features):
+                if early_original is not None and not early_original.done():
+                    _stop_whole(runner)
+                return _abstain(features, UNREACHED, budget=budget, margin=margin, driver=driver_info)
         known_original: tuple[float, int] | None = None
         original_s = 0.0
         side_by_side = False
@@ -1842,9 +1974,14 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             if bound.get("ok") and bound["bound"] <= budget and not wrong_way:
                 detail = (f"inside the bound of every subset of the removed features: "
                           f"{bound['bound']:.4%} against {budget:.2%}")
+                # the bound holds for every subset, so the features the load reaches are kept on it; an unreached one
+                # read nothing in it (its solid is out of both solves) and is not judged
                 return PackageVerdict(
-                    tuple(FeatureVerdict(f.id, True, "accepted", None, detail) for f in features),
-                    tuple(FeatureEstimate(f.id, True, why="bounded with its group, not solved alone") for f in features),
+                    tuple(FeatureVerdict(f.id, False, "not_verified", None, UNREACHED) if f.id in unreached
+                          else FeatureVerdict(f.id, True, "accepted", None, detail) for f in features),
+                    tuple(FeatureEstimate(f.id, False, why=UNREACHED) if f.id in unreached
+                          else FeatureEstimate(f.id, True, why="bounded with its group, not solved alone")
+                          for f in features),
                     budget, margin, spent=float(bound["bound"]), estimated_change=float(bound["change"]),
                     driver=driver_info, package=bound)
             driver_info["bound"] = {k: v for k, v in bound.items() if k not in ("w_original_mode", "original_s")}
@@ -1859,16 +1996,12 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                         detail = (f"inside the bound of its group ({'holes, rounds and chamfers' if adds else 'inside fillets and chamfers'}"
                                   f" removed together: {group_change:+.4%})")
                         grouped = {f.id: FeatureVerdict(f.id, True, "accepted", None, detail)
-                                   for f in features if f.adds == adds}
+                                   for f in features if f.adds == adds and f.id not in unreached}
                         w_o = float(bound["w_original"])
                         group_package = {"ok": True, "method": "bound_group", "change": group_change,
                                          "w_original": w_o, "w_package": w_o * (1.0 - group_change),
                                          "reused_driver": False, "ho": bound["ho"], "alg3d": bound["alg3d"],
                                          "brep": f"bound_{key}"}
-        # read and closed at once: an NpzFile holds its file open until collected, in a worker that runs many checks
-        with np.load(drv["field"]) as field_npz:
-            gxyz, gu = field_npz["xyz"], field_npz["u"]
-
         h_loc = h / REFINE
         driver_s = float(drv.get("mesh_s") or 0.0) + float(drv.get("solve_s") or 0.0)
         # the original's solve already made by the bound is not reserved again: the package's one solve is
@@ -1920,7 +2053,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 out[f.id] = _estimate(f.id, answers[2 * n], answers[2 * n + 1], float(w_global))
             return out
 
-        results.update(solve_pieces([c for c in cuts if c[0].id not in grouped], reserve))
+        results.update(solve_pieces([c for c in cuts if c[0].id not in grouped and c[0].id not in unreached],
+                                    reserve))
+        results.update({fid: FeatureEstimate(fid, False, why=UNREACHED) for fid in unreached})
         feature_of = {f.id: f for f in features}
         for fid, e in list(results.items()):
             results[fid] = _piece_against_its_sign(e, feature_of[fid].adds if fid in feature_of else None, budget)
@@ -2261,7 +2396,7 @@ def _retry_mesh(r: Mapping) -> bool:
     to solve (it is as large meshed any other way)."""
     why = str(r.get("why", ""))
     return not (r.get("ok") or out_of_time(r) or "tets is more" in why
-                or "no trimmed end faces" in why)
+                or "no trimmed end faces" in why or why == NOT_JOINED)
 
 
 def _solve_whole(runner, root: Path, name: str, m: int, *, h: float, lc: AnyLoadCase, max_tets: int,
