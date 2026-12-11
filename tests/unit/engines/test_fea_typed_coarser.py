@@ -123,3 +123,116 @@ def test_the_result_says_the_size_measured_never_the_plan_beside_it():
     assert "came out at about 1.02 mm, not the 3 mm asked" in short and "meshed at" not in short
     met = P.user_words(plan, {"Pick_1": (2.97, True)})[0]
     assert met.endswith("came out at about 2.97 mm.")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# FAULT 9 on the real path (dev, 11 Dec, job 9239ff89, panels.step: faces picked on two bodies of an assembly, "3 mm
+# here", came out at 1.02 mm): two separate sheets staged as an upload, the size read for the picked face, the plan
+# made, and the mesh made on another machine from the payload alone (test_hex_to_solid._drive_on_a_mesh_machine).
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _two_sheets():
+    """Two separate 120 x 120 x 6 mm sheets, 20 mm apart: an assembly of two bodies."""
+    from tests import fea_fixtures as fx
+
+    return fx._compound(fx._box(0, 0, 0, 120, 120, 6), fx._box(0, 0, 26, 120, 120, 6))
+
+
+def _face(ws, point_m, normal):
+    from meshpipeline.cad import face_map as FM
+    from meshpipeline.cad.scout import read_cad
+
+    fm = FM.from_cad(read_cad(ws / "upload.step"), mm_per_unit=1.0, scale_to_m=0.001)
+    k = FM.face_at(fm, point_m, normal)
+    assert k is not None
+    return {"id": fm.names[k], "label": FM.label(fm, k), "sig": FM.signature(fm, k)}
+
+
+def _plane_size_mm(ws, side):
+    """The median edge (mm) of the built tets' faces on the top (side=1) or bottom (side=-1) plane of the mesh."""
+    import gmsh
+
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(str(ws / "mesh.msh"))
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        types, _e, conn = gmsh.model.mesh.getElements(3)
+        npe = {t: gmsh.model.mesh.getElementProperties(t)[3] for t in types}
+    finally:
+        gmsh.finalize()
+    xyz = np.asarray(xyz).reshape(-1, 3)
+    idx = np.zeros(int(np.max(tags)) + 1, dtype=np.int64)
+    idx[np.asarray(tags, dtype=np.int64)] = np.arange(len(tags))
+    tet = np.concatenate([idx[np.asarray(c, dtype=np.int64).reshape(-1, npe[t])[:, :4]]   # corners, any order
+                          for t, c in zip(types, conn)])
+    z = xyz[:, 2]
+    span = float(z.max() - z.min())
+    on = np.abs(z - (z.max() if side > 0 else z.min())) < 1e-6 * span
+    lengths = []
+    for f in ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)):
+        tri = tet[:, f][on[tet[:, f]].all(axis=1)]
+        p = xyz[tri]
+        lengths += [np.linalg.norm(p[:, i] - p[:, j], axis=1) for i, j in ((0, 1), (1, 2), (2, 0))]
+    return float(np.median(np.concatenate(lengths))) * (1e3 if span < 1.0 else 1.0)    # metres staged, mm said
+
+
+def _sheet_router(local: bool):
+    import json
+
+    from tests.unit.engines.test_fea_requirements import _ToolRouter
+
+    from meshpipeline.contracts.model_inference import ModelRoundResult, ToolCallRequest
+    from meshpipeline.engines import mesh_requirements as MR
+
+    answer = {"stated_unit": "none", "element_kind": [], "other": [], "limits": [],
+              "sizes": [{"what": "global", "value": 6, "unit": "mm", "quote": "6 mm"}],
+              "local": [{"where": "here", "what": "size", "value": 15, "unit": "mm", "quote": "15 mm here"}]
+              if local else []}
+    return _ToolRouter(ModelRoundResult(tool_calls=(ToolCallRequest(
+        id="call_abcdef123", name=MR.TOOL, arguments=json.dumps(answer)),)))
+
+
+def test_a_face_picked_on_an_assembly_and_asked_coarser_comes_out_at_the_ask_on_the_real_path(tmp_path, monkeypatch):
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    import json
+
+    from tests.unit.engines.test_fea_driver import _stage
+    from tests.unit.engines.test_hex_to_solid import _drive_on_a_mesh_machine
+
+    from meshpipeline.contracts.user_notes import read_remarks
+    from meshpipeline.engines import fea_driver as FD
+
+    def run(ws, local):
+        state = {"purpose": "structural", "user_id": "u1",
+                 "user_notes": [{"text": "6 mm", "source": "console"}]}
+        if local:
+            state["user_notes"].append({"text": "15 mm here", "source": "console", "faces": [top]})
+        ok, marker, _said, trips = _drive_on_a_mesh_machine(ws, monkeypatch, state, _sheet_router(local))
+        assert ok, marker
+        assert trips == ["solid"]                                  # meshed far away, from the payload alone
+        return ws
+
+    ws = _stage(_two_sheets(), tmp_path / "sheets")
+    top = _face(ws, [0.060, 0.060, 0.032], [0.0, 0.0, 1.0])       # the upper sheet's top face
+    other = _face(ws, [0.060, 0.060, 0.000], [0.0, 0.0, -1.0])    # the lower sheet's bottom face, not picked
+    run(ws, local=True)
+    assert "fea_plan.json" in FD.PAYLOAD                         # the plan, its coarser place with it, rides along
+    plan = json.loads((ws / "fea_plan.json").read_text())
+    area = [z for z in plan["zones"] if z.get("user") == "Pick_1" and z.get("kind") == "area"]
+    assert area and area[-1]["faces"] == [top["id"]] and area[-1]["size_m"] == pytest.approx(0.015)
+    rows = json.loads((ws / "quality.json").read_text())["requirements"]["rows"]
+    row = next(r for r in rows if r["field"] == "local")
+    assert row["applied"] is True and row["met"] is True, row
+    assert 0.5 * 15 <= row["measured"] <= 1.5 * 15, row
+    alone = run(_stage(_two_sheets(), tmp_path / "global_only"), local=False)
+    got = {top["id"]: _plane_size_mm(ws, 1), other["id"]: _plane_size_mm(ws, -1)}
+    base = {top["id"]: _plane_size_mm(alone, 1), other["id"]: _plane_size_mm(alone, -1)}
+    print("MEASURED picked run", got, "global only", base)
+    assert 0.5 * 15 <= got[top["id"]] <= 1.5 * 15, got             # the ask on its face, not the 6 mm or finer
+    assert got[top["id"]] > 1.5 * base[top["id"]], (got, base)      # coarser only because it was picked
+    assert got[other["id"]] == pytest.approx(base[other["id"]], rel=0.15), (got, base)
+    remarks = " ".join(str(r) for r in read_remarks(ws))
+    # the result says the size measured on the picked face (14.96 mm here), never only the plan's
+    assert f"are about {row['measured']:.4g} mm" in remarks and "not the 15 mm asked" not in remarks, remarks
