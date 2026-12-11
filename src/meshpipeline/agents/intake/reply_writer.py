@@ -1010,8 +1010,8 @@ def one_story(b: Mapping) -> dict:
     the plan was hex, then correct itself - dev, 11 Dec). A part treatment that then says no more than the plan does (one
     solid, no shells, nothing left out, no joins) is not given at all. Pure."""
     out = dict(b)
-    part = out.get("part") if isinstance(out.get("part"), Mapping) else None
-    each = part.get("each_part") if part else None
+    part: dict = dict(out["part"]) if isinstance(out.get("part"), Mapping) else {}
+    each = part.get("each_part")
     element = _plan_element(out.get("plan"))
     if not isinstance(each, Mapping) or not element:
         return out

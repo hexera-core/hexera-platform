@@ -91,21 +91,22 @@ WORST_MAX = 8
 _TO_MM = {"m": 1000.0, "mm": 1.0, "cm": 10.0, "in": 25.4}
 
 
-def worst_places(spots: Any, units: Any = "m") -> list[dict]:
+def worst_places(spots: Any, units: Any = None) -> list[dict]:
     """CHAT-llm12: the worst elements the delivered mesh's quality fields list - each measure, its value and the
-    element's centre in mm (from the mesh's own unit) - at most WORST_MAX, in the order the fields hold them (the worst
+    element's centre in mm (from the mesh's own unit; as the mesh holds it when that is not known) - at most WORST_MAX, in the order the fields hold them (the worst
     of each measure first). [] when there are none. Pure."""
     if not isinstance(spots, (list, tuple)):
         return []
-    k = _TO_MM.get(str(units or "m").lower())
+    k = _TO_MM.get(str(units).lower()) if units else None     # an unknown unit: the place as the mesh holds it
     out = []
     for h in spots:
         if not isinstance(h, Mapping) or h.get("metric") is None:
             continue
         row: dict[str, Any] = {"measure": str(h["metric"]), "value": h.get("value")}
         xyz = [h.get(c) for c in ("x", "y", "z")]
-        if all(isinstance(c, (int, float)) for c in xyz):
-            row["at_mm" if k else "at"] = [round(float(c) * (k or 1.0), 2) for c in xyz]
+        nums = [float(c) for c in xyz if isinstance(c, (int, float))]
+        if len(nums) == 3:
+            row["at_mm" if k else "at"] = [round(c * (k or 1.0), 2) for c in nums]
         if h.get("patch"):
             row["on"] = str(h["patch"])
         out.append(row)
