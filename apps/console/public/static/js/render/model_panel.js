@@ -149,6 +149,13 @@ function light(c, pid) {
   if (first && first.scrollIntoView) first.scrollIntoView({ block: "nearest" });
 }
 
+/* NOTE-spec17: THE PLAN CARD FOLLOWS THE MODEL. The plan card was drawn before the words were read into the model, so
+   "this one solid, everything else a shell" showed on this card and not on the plan until the page was loaded again.
+   Whoever draws the plan asks to be told each time the model is read from new words or edited here. */
+let changed = () => {};
+export function onModelChanged(fn) { changed = typeof fn === "function" ? fn : () => {}; }
+function tell(sessionId) { try { changed(sessionId); } catch (e) { console.warn("your model: the plan was not told", e && e.message); } }
+
 async function send(sessionId, edits) {
   const c = cards.get(sessionId);
   if (!c || !edits.length) return;
@@ -156,6 +163,7 @@ async function send(sessionId, edits) {
   try {
     c.view = await editModelSpec(sessionId, edits);
     draw(c);
+    tell(sessionId);
   } catch (e) {
     if (err) { err.hidden = false; err.textContent = (e && e.message) || "That change was not kept. Try again."; }
   }
@@ -241,6 +249,7 @@ export async function refreshModel(sessionId, { read = false } = {}) {
   try {
     c.view = await (read ? readModelSpec(sessionId) : getModelSpec(sessionId));
     draw(c);
+    if (read) tell(sessionId);
     return c.view;
   } catch (e) {
     console.warn("your model: not drawn", e && e.message);

@@ -10,12 +10,12 @@
  * Every listener is registered by `mountComposer`, called once by the entrypoint. Before, they
  * were registered at import time, so importing this file attached handlers.
  */
-import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
+import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getChatHistory, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
   from "../api/endpoints.js";
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
 import { get as getState, set as setState } from "../core/state.js";
-import { modelAfterWords } from "../render/model_panel.js";
+import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, say as sayUnder, sentRows } from "./attach.js";
 
@@ -581,6 +581,18 @@ async function sendText(txt, { again = false, extra = null } = {}) {
     if (_stageOpen) holdForDrawing(); else enableInput();
   }
 }
+
+/* NOTE-spec17: the plan card is drawn again from the server each time the "Your model" card is read from new words or
+   edited, so both say the same thing without a reload. Only before a run: a running or finished job's card stands. */
+export async function planAfterModel(sessionId) {
+  if (!sessionId || getState.sessionId() !== sessionId) return false;
+  let h = null;
+  try { h = await getChatHistory(sessionId); } catch (e) { h = null; }
+  if (!h || !h.brief || h.job_id || getState.sessionId() !== sessionId) return false;
+  deps.brief(h.brief);
+  return true;
+}
+onModelChanged(planAfterModel);
 
 /** AN UNFINISHED CONVERSATION, REOPENED (a reload mid-intake): the session is this page's again, the upload is
  *  done, the open step's buttons and the plan card are drawn as the history serves them, and the box is open on
