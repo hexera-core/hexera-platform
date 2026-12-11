@@ -2038,3 +2038,30 @@ def test_an_assembly_whose_solids_cannot_be_found_again_is_not_judged_and_a_feat
                           budget=0.001, margin=0.5, deadline=time.monotonic() + 100, max_tets=10 ** 6,
                           verifier=_by_solid_verifier(seen))
     assert v.accepted == ("a1", "a2") and {x.id: x.reason for x in v.verdicts}["b1"] == "not_verified"
+
+
+def test_a_solid_that_is_another_moved_is_checked_once_and_a_turned_or_differently_cut_one_is_checked_itself():
+    # four solids: A; A moved 100 along y; A turned (its long side along y); A moved again, with its feature elsewhere
+    turned = (300, 0, 0, 360, 200, 10)
+    comp = _boxes(_ALONG_X, (0, 100, 0, 200, 160, 10), turned, (0, 200, 0, 200, 260, 10))
+    parts = V.solid_parts(comp)
+    for p in parts:
+        p.prepared = V.Prepared(p.solid, p.diag, None, 1.0, _mesh_tets=1)
+    sigs = [s for s, _ in V.face_sigs(comp)]
+    on = V.face_solids(comp, [p.solid for p in parts])
+    untouched = {p.index: [s for s, k in zip(sigs, on, strict=True) if k == p.index] for p in parts}
+
+    def hole(fid, x, y):
+        return V.FeatureToVerify(fid, "hole", 2.0, (x - 2, y - 2, 0, x + 2, y + 2, 10), ())
+    feats = [hole("a", 50, 30), hole("a_moved", 50, 130), hole("a_turned", 330, 50), hole("a_elsewhere", 120, 230)]
+    solid_of = {"a": 0, "a_moved": 1, "a_turned": 2, "a_elsewhere": 3}
+    seen: list = []
+    v = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 100, max_tets=10 ** 6, verifier=_by_solid_verifier(seen))
+    assert [s["features"] for s in seen] == [["a"], ["a_turned"], ["a_elsewhere"]]
+    # the moved copy takes its original's verdict under its own feature's name
+    assert v.accepted == ("a", "a_moved", "a_turned", "a_elsewhere")
+    assert [e.id for e in v.estimates] == ["a", "a_moved", "a_turned", "a_elsewhere"]
+    by = {s["solid"]: s for s in v.driver["solids"]}
+    assert by[1]["driver"] == {"copy_of": 0} and by[1]["features"] == ["a_moved"]
+    assert v.driver["elements"] == 300                        # the copy solved nothing

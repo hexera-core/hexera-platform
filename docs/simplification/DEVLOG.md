@@ -4587,3 +4587,25 @@ the same 13 and 4.
 fillets, the stiffness answer moving 0.059% against 0.10%, in a 213.5 s check (driver 119,465 tets, its solve 23.7 s;
 the original's 170,451 beside it, 32.0 s), simplify 222.7 s in all. Every live run of it before refused on the 120 s
 clock with nothing removed. The bench's 600 s run kept the same 14.
+
+**The two "smaller feature" parts were not a removal's doing.** abc_00011120_055 rebuilt locally with the same five
+removals and read by cad/analysis.analyze_surface on cad_tessellate's surface reproduces the bench's 0.758 -> 0.217 mm.
+Its feature size (the 1%-of-area triangle scale) is 0.758 and 0.782 mm; what moved is the facing-surface gap, 0.124 mm
+before and 0.217 mm after, every one of them on the one plane z = 13.0 mm in both. The analysis trusts a gap only
+between 0.25x and 4x the feature size (0.196-3.1 mm here): 0.124 mm fell under that and was ignored, and the removal,
+which left the thinnest gap thicker, brought it inside. abc_00010308_000 moved 2.165 -> 2.073 mm, across a level's edge.
+No guard is added to simplification. The gate itself - a thinner gap ignored, a thicker one forcing refinement - is
+cad/analysis's, outside this branch.
+
+**A copy is checked once.** abc_00018111_001's 24 features sit one each on 24 identical solids, and checked one by one
+each solid had a 24th of the clock: 18 ran out. A solid that is another moved without turning - the same load case
+shifted, every face of the original and of the simplified solid matched by kind, area and its centroid moved alike, and
+each removed feature one of the other's of its kind and size, moved alike - meets the same test load and gets the same
+answer, so it takes the other's verdicts (`verify._moved_copy`). A turned copy meets the standard load along other axes
+of its own and is checked itself; so is a copy with its features elsewhere. Bench, the 34 multi-solid parts, 36f8b3c
+and this at once: every outcome and accepted set the same. abc_00018111_001: 22 of its 24 solids copies, the check
+264.6 s -> 26.3 s, and all 24 features measured (each over the screen) where 18 ran out the clock; abc_00016029_003:
+2 copies, the same 4 kept, 37.3 s -> 29.9 s. abc_00012002_008 dumped core on the new side: the two sides wrote and read
+one simplified STEP in the shared output folder at once ("unexpected end of file"), which is likely what dumped
+abc_00000065_006's core in the reach A/B too. Run twice alone it kept the old side's one blend both times. The A/B
+scripts now want an output folder per side.

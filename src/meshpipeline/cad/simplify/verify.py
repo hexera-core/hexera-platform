@@ -2715,6 +2715,45 @@ def match_solids(parts: Sequence[SolidPart], simplified, untouched: Mapping[int,
     return out
 
 
+def _moved_copy(p: SolidPart, q: SolidPart, fp: Sequence[FeatureToVerify], fq: Sequence[FeatureToVerify],
+                after: Mapping[int, Any], index: dict[int, list], tol: float) -> dict[str, str] | None:
+    """When solid `q` is solid `p` moved without turning - the same load case shifted, every face of the original and
+    of the simplified solid matched by kind, area and its centroid moved alike, and each of its removed features
+    (`fq`) one of `p`'s (`fp`) of its kind and size, moved alike - which of `p`'s features each of `q`'s is; else None.
+    Without turning only: a turned copy meets the standard load along other axes of its own, so it is checked itself.
+    `index` caches face_sigs by key (2k the original, 2k + 1 the simplified solid of part k)."""
+    a, b = p.lc, q.lc
+    if (a.axis, a.bend_dir) != (b.axis, b.bend_dir) or abs((a.hi - a.lo) - (b.hi - b.lo)) > tol or len(fp) != len(fq):
+        return None
+    bp, bq = np.asarray(tight_bbox_of(p.solid), dtype=float), np.asarray(tight_bbox_of(q.solid), dtype=float)
+    d = bq[:3] - bp[:3]
+    if np.abs((bq[3:] - bq[:3]) - (bp[3:] - bp[:3])).max() > tol:
+        return None
+
+    def sigs(k: int, shape) -> list:
+        if k not in index:
+            index[k] = face_sigs(shape)
+        return index[k]
+    for kp, kq, sp, sq in ((2 * p.index, 2 * q.index, p.solid, q.solid),
+                           (2 * p.index + 1, 2 * q.index + 1, after[p.index], after[q.index])):
+        a_sigs, b_sigs = sigs(kp, sp), sigs(kq, sq)
+        moved = [FaceSig(t.kind, t.area, tuple(float(v) for v in np.asarray(t.centroid) + d))  # type: ignore[arg-type]
+                 for t, _ in a_sigs]
+        if len(a_sigs) != len(b_sigs) or _sig_hits(moved, b_sigs, tol) != len(moved):
+            return None
+    out: dict[str, str] = {}
+    free = list(fp)
+    for f in fq:
+        box = np.asarray(f.bbox, dtype=float) - np.concatenate([d, d])
+        hit = next((g for g in free if g.kind == f.kind and abs(g.radius - f.radius) <= tol
+                    and np.abs(np.asarray(g.bbox, dtype=float) - box).max() <= tol), None)
+        if hit is None:
+            return None
+        free.remove(hit)
+        out[f.id] = hit.id
+    return out
+
+
 def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[FeatureToVerify], *,
                     solid_of: Mapping[str, int], untouched: Mapping[int, Sequence[FaceSig]], budget: float,
                     margin: float, deadline: float, max_tets: int,
@@ -2722,8 +2761,10 @@ def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[F
     """An assembly's removals judged solid by solid (the section above): each solid with a removed feature
     (`solid_of`: the feature's part index) checked by verify_package (`verifier`) as a part of its own, under its own
     load case, against its own budget, on a share of the clock by its original mesh (rolled on: a solid that finishes
-    early leaves the rest more). One verdict for the whole part: each feature's own, and the budget figures of the
-    solid that spent most of its own. `parts` carry their prepared solids (Prepared, made before the removal)."""
+    early leaves the rest more). A solid that is another moved without turning, its features removed alike, is not
+    checked again: it takes that solid's verdicts (_moved_copy). One verdict for the whole part: each feature's own,
+    and the budget figures of the solid that spent most of its own. `parts` carry their prepared solids (Prepared,
+    made before the removal)."""
     features = list(features)
     verify = verifier or verify_package
     tol = 1e-5 * max((p.diag for p in parts), default=1.0)
@@ -2731,16 +2772,37 @@ def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[F
     if after is None:
         return _abstain(features, SOLIDS_CHANGED, budget=budget, margin=margin, driver={"by_solid": True})
     todo = [p for p in parts if any(solid_of.get(f.id) == p.index for f in features)]
-    weight = {p.index: max(1, p.prepared.original_mesh_tets() if p.prepared is not None else 1) for p in todo}
+    mine = {p.index: [f for f in features if solid_of.get(f.id) == p.index] for p in todo}
+    # A COPY IS CHECKED ONCE: a solid that is another moved without turning, with the same features removed the same
+    # way, meets the same test load and gets the same answer (_moved_copy) - abc_00018111_001's 24 identical solids
+    # each had a 24th of the clock, and 18 of their features ran it out
+    reps: list[SolidPart] = []
+    copies: dict[int, list[tuple[SolidPart, dict[str, str]]]] = {}
+    index: dict[int, list] = {}
+    for q in todo:
+        for p in reps:
+            fmap = _moved_copy(p, q, mine[p.index], mine[q.index], after, index, tol)
+            if fmap is not None:
+                copies[p.index].append((q, fmap))
+                break
+        else:
+            reps.append(q)
+            copies[q.index] = []
+    weight = {p.index: max(1, p.prepared.original_mesh_tets() if p.prepared is not None else 1) for p in reps}
     judged: dict[str, tuple[FeatureVerdict, FeatureEstimate]] = {}
     each: list[tuple[SolidPart, PackageVerdict]] = []
-    for k, p in enumerate(todo):
-        mine = [f for f in features if solid_of.get(f.id) == p.index]
-        rest = sum(weight[q.index] for q in todo[k:])
+    for k, p in enumerate(reps):
+        rest = sum(weight[q.index] for q in reps[k:])
         share = max(0.0, deadline - time.monotonic()) * weight[p.index] / rest
-        v = verify(p.solid, after[p.index], mine, budget=budget, margin=margin, deadline=time.monotonic() + share,
-                   max_tets=max_tets, load=p.lc, prepared=p.prepared)
+        v = verify(p.solid, after[p.index], mine[p.index], budget=budget, margin=margin,
+                   deadline=time.monotonic() + share, max_tets=max_tets, load=p.lc, prepared=p.prepared)
         each.append((p, v))
+        for q, fmap in copies[p.index]:
+            back = {pf: qf for qf, pf in fmap.items()}
+            each.append((q, replace(v, verdicts=tuple(replace(x, id=back[x.id]) for x in v.verdicts),
+                                    estimates=tuple(replace(e, id=back[e.id]) for e in v.estimates),
+                                    driver={"copy_of": p.index})))
+    for _, v in each:
         est = {e.id: e for e in v.estimates}
         for fv in v.verdicts:
             judged[fv.id] = (fv, est.get(fv.id) or FeatureEstimate(fv.id, False, why=fv.detail))
@@ -2755,7 +2817,7 @@ def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[F
     abstained = "" if ran or not whys else max(set(whys), key=lambda w: (whys.count(w), -whys.index(w)))
     worst = max(ran or each, key=lambda pv: (pv[1].spent / budget if budget else 0.0, abs(pv[1].estimated_change)),
                 default=None)
-    solids = [{"solid": p.index, "features": [f.id for f in features if solid_of.get(f.id) == p.index],
+    solids = [{"solid": p.index, "features": [f.id for f in mine[p.index]],
                "load_case": p.lc.to_dict(), "accepted": list(v.accepted), "spent": v.spent,
                "estimated_change": v.estimated_change, "abstained": v.abstained, "driver": dict(v.driver),
                "package": dict(v.package)} for p, v in each]
