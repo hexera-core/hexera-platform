@@ -325,7 +325,7 @@ def _deck_gap(before: Mapping[str, str], spec: Mapping) -> str:
     """NOTE-spec11: why what one ask set is not all in the solver file ("" when it is, or it set no deck piece)."""
     now = _deck_view(spec)
     pieces = [x for path, v in now.items() if before.get(path, "null") != v
-              for x in MS.pieces_of(path, MS.get_at(spec, path))]
+              for x in MS.asked_of_file(path, MS.get_at(spec, path), spec)]
     return MS.not_in_file(pieces, spec)
 
 

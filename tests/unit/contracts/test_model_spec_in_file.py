@@ -110,3 +110,28 @@ def test_the_untied_body_sentence_never_says_the_file_joins_it():
     words = BT.NOT_TIED_WORDS.format(names="Base plate", they="it is", them="it")
     assert "not in the solver file yet" in words and "join them." not in words
     assert "deck's connections join" not in words
+
+
+# NOTE-spec11b (11 Dec): "mesh this for stress" names what the mesh is for. In a model the run does not build it asks
+# nothing of the solver file, so its row is applied - not "Not possible yet". Modes still ask for the file.
+def test_naming_the_analysis_alone_asks_for_a_mesh_not_for_solver_cards():
+    spec = MS.clean({"analysis": ["static"], "options": {"modes": 12}})
+    assert not MS.builds_model(spec)
+    assert MS.asked_of_file("analysis", ["static"], spec) == []
+    rows = MS.requirements(spec, parts=[{"id": "Part_1"}])
+    assert [r["status"] for r in _row(rows, "analysis")] == ["applied"]
+    assert all(r["status"] == "not_possible" and r["why"] == MS.NOT_BUILT_WHY for r in _row(rows, "modes"))
+    # a brief row that only names the analysis reads the same
+    spec["brief"] = [{"id": "B1", "about": {"kind": "model", "ids": [], "name": ""},
+                      "point": "Mesh this for stress analysis", "weight": "stated", "quote": "mesh this for stress",
+                      "source": "", "status": "applied", "why": "", "set": [{"path": "analysis", "value": ["static"]}]}]
+    row = next(r for r in MS.requirements(spec, parts=[{"id": "Part_1"}]) if r.get("brief") == "B1")
+    assert row["status"] == "applied" and not row["why"]
+
+
+def test_in_a_model_the_run_builds_the_analysis_still_asks_for_the_file(nothing_written):
+    spec = MS.clean({"analysis": ["static"], "constraints": [{"kind": "spc", "at": "Part_1", "dofs": "123456"}]})
+    assert MS.asked_of_file("analysis", ["static"], spec) == ["analysis"]
+    rows = MS.requirements(spec, parts=[{"id": "Part_1"}])
+    assert all(r["status"] == "not_possible" for r in _row(rows, "analysis"))
+

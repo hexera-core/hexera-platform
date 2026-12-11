@@ -100,8 +100,8 @@ async def test_a_typed_flow_kind_answer_is_said_back_before_the_stage_line(monke
     world = await _run(monkeypatch, [("say", "CFD please"), ("named", BAR), ("say", "the water flows through it")])
     out = world.answers[-1]
     assert out.stage_flow["flow"] == "internal"
-    assert out.reply == f"{gh.DRAWING_MARK} Okay, flow through the part. Checking your part - confirm it on the right " \
-                        "and press Proceed."
+    assert out.reply == f"{gh.DRAWING_MARK} Okay, flow through the part. Checking your part - if anything needs your OK, confirm it " \
+                        "on the right and press Proceed."
     assert flow.steps(world.session.messages)[-1] == flow.STAGE
 
 

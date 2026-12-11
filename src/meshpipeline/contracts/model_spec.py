@@ -151,6 +151,16 @@ def pieces_of(path: str, value: Any = None) -> list[str]:
     return []
 
 
+def asked_of_file(path: str, value: Any, spec: Mapping | None) -> list[str]:
+    """pieces_of, read against the model (NOTE-spec11b, 11 Dec): naming the analysis alone ("mesh this for stress") in
+    a model the run does not build asks for a mesh made for that analysis, not for solver cards - so it asks nothing
+    of the file and its row is applied. Only while the writer does write the analysis for a model it builds: when it
+    writes none, NOTE-spec11's plain reason stands. Modes, loads, supports and bolts still ask for the file."""
+    if _path(path) == ["analysis"] and "analysis" in DECK_WRITTEN and not builds_model(spec):
+        return []
+    return pieces_of(path, value)
+
+
 def not_in_file(pieces: Iterable[str], spec: Mapping | None = None) -> str:
     """The plain reason a row is not in the file yet ("" when every piece is written)."""
     missing = [x for x in pieces if not in_file(x, spec)]
@@ -913,7 +923,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
     an = list(spec.get("analysis") or [])
     for a in an:
         add("model", [], f"{ANALYSIS_WORDS.get(a, a)} analysis ({SOL.get(a, a)})", "analysis", source=src("analysis"),
-            **_deck_status(["analysis"], spec), remove={"path": "analysis", "value": [x for x in an if x != a]})
+            **_deck_status(asked_of_file("analysis", an, spec), spec), remove={"path": "analysis", "value": [x for x in an if x != a]})
     for key, v in (spec.get("options") or {}).items():
         if key in OPTION_ACTIONS:
             name, a = OPTION_ACTIONS[key]
@@ -1073,7 +1083,7 @@ def _gap(spec: Mapping, sets: list[Mapping]) -> str:
                 return SOLID_ORDER_NEXT_BEST
             if p[2] == "element_order" and v == 2 and t == "solid_hex":
                 return HEX_ORDER_NEXT_BEST
-    return not_in_file((x for s in sets for x in pieces_of(str(s.get("path") or ""), s.get("value"))), spec)
+    return not_in_file((x for s in sets for x in asked_of_file(str(s.get("path") or ""), s.get("value"), spec)), spec)
 
 
 def _brief_edit(spec: Mapping, sets: list[Mapping]) -> dict | None:
@@ -1218,7 +1228,7 @@ def read(workspace: Any) -> dict | None:
     return clean(got) if isinstance(got, Mapping) else None
 
 
-__all__ = ["ACTIONS", "DECK_PIECES", "builds_model", "DECK_WRITTEN", "NOT_IN_FILE", "OPTION_ACTIONS", "in_file", "not_in_file", "pieces_of", "read_options", "requirements", "ANALYSES", "FILE", "RULE_EDITS", "RULE_SAID", "RULE_SPEC", "TREATMENTS", "analysis_line", "body_line",
+__all__ = ["ACTIONS", "DECK_PIECES", "builds_model", "DECK_WRITTEN", "NOT_IN_FILE", "OPTION_ACTIONS", "in_file", "not_in_file", "asked_of_file", "pieces_of", "read_options", "requirements", "ANALYSES", "FILE", "RULE_EDITS", "RULE_SAID", "RULE_SPEC", "TREATMENTS", "analysis_line", "body_line",
            "clean", "connection_line", "constraint_line", "deck_lines", "edits_overtaken", "empty", "face_sizes",
            "get_at", "kept_solid", "left_out", "load_line", "mesh_as", "per_body", "read", "said_anything", "set_at",
            "treatments", "view", "with_edits", "write"]
