@@ -177,8 +177,10 @@ def test_a_size_set_in_one_place_on_a_brick_body_is_told_not_applied(tmp_path):
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _drive_on_a_mesh_machine(ws, monkeypatch, state, router):
-    """tests/unit/engines/test_fea_requirements._drive with the mesher run as the cloud mesher runs it: in a folder
-    of its own that holds ONLY the files of the payload (engines/fea_driver.PAYLOAD), its files then brought back."""
+    """tests/unit/engines/test_fea_requirements._drive with BOTH runs made as dev makes them - on another machine:
+    the folder there holds only what the exchange uploads (the declared payload, else every file: adapters/
+    mesh_execution/cloud_run_client._tar_dir), the shell / model process is started from its job file as the mesh
+    machine starts it (engines/shell_machine.run_job), and the whole folder comes home (gcs_exchange.upload_result)."""
     import asyncio
     import shutil
     from pathlib import Path
@@ -187,32 +189,48 @@ def _drive_on_a_mesh_machine(ws, monkeypatch, state, router):
     from tests.unit.engines import test_fea_requirements as TR
 
     from meshpipeline.contracts import decision_cache
+    from meshpipeline.contracts.mesh_execution import submission_payload_files
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines import runtime
+    from meshpipeline.engines import shell_machine as SMACH
     from meshpipeline.engines.gmsh import fea_adapter
-    from meshpipeline.engines.gmsh.gmsh_runner import BUDGET_FILE
+
+    trips: list[str] = []
 
     def far_mesh(w, timeout):
         w = Path(w)
-        far = w.parent / f"{w.name}_machine"
+        far = w.parent / f"{w.name}_machine_{len(trips)}"
         shutil.rmtree(far, ignore_errors=True)
         far.mkdir()
-        for name in (*FD.PAYLOAD, BUDGET_FILE):
-            if (w / name).is_file():
-                shutil.copy2(w / name, far / name)
-        rc = fea_adapter.mesh(far)
-        for p in far.iterdir():
-            if p.is_file():
-                shutil.copy2(p, w / p.name)
-        return {"rc": rc}
+        declared = submission_payload_files(w)
+        if declared is None:
+            for child in w.iterdir():
+                (shutil.copytree if child.is_dir() else shutil.copy2)(child, far / child.name)
+        else:
+            for p in declared:
+                (far / p.relative_to(w)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, far / p.relative_to(w))
+        if SMACH.is_job(far):
+            trips.append("shell")
+            out = SMACH.run_job(far, timeout=int(timeout))
+        else:
+            trips.append("solid")
+            out = {"rc": fea_adapter.mesh(far)}
+        for child in far.iterdir():
+            if child.is_dir():
+                shutil.copytree(child, w / child.name, dirs_exist_ok=True)
+            else:
+                shutil.copy2(child, w / child.name)
+        return out
 
     monkeypatch.setattr(decision_cache, "recorded_answer", lambda *a, **k: None)
     monkeypatch.setattr(TR.llm, "_router", router)
     monkeypatch.setattr(runtime, "get_engine", lambda _n: SimpleNamespace(run_cartesian_mesh=far_mesh))
+    monkeypatch.setattr(SMACH, "_mesh_machine_ready", lambda: True)
     monkeypatch.setattr(FD, "_cite", lambda job_id, entries: None)
     publish = TR._Publish()
     ok, marker, _o = asyncio.run(FD.drive(ws, state, job_id=f"t-{ws.name}", publish=publish, run=TR._DriveRun()))
-    return ok, marker, publish.said
+    return ok, marker, publish.said, trips
 
 
 def test_hex_typed_in_the_notes_and_handed_to_tetrahedra_is_told_right_on_the_real_path(tmp_path, monkeypatch):
@@ -241,13 +259,16 @@ def test_hex_typed_in_the_notes_and_handed_to_tetrahedra_is_told_right_on_the_re
     ws = _stage(fx.bent_tube_with_flanges(), tmp_path / "tube")
     state = {"purpose": "structural", "user_notes": [{"text": notes, "source": "console"}], "user_id": "u1",
              "model_spec": HEX}
-    ok, marker, said = _drive_on_a_mesh_machine(ws, monkeypatch, state, router)
+    ok, marker, said, trips = _drive_on_a_mesh_machine(ws, monkeypatch, state, router)
     assert ok, marker
+    assert trips == ["shell", "solid"]                            # the brick try, then the hand-over: both far away
     q = json.loads((ws / "quality.json").read_text())
     rows = {r["field"]: r for r in q["requirements"]["rows"]}
     # the hex ask has its own row, met differently - on the machine that only had the payload
     hexrow = rows["promise:treatment"]
-    assert MR.bucket(hexrow) == MR.DIFFERENTLY and "meshed with tetrahedra" in hexrow["delivered"]
+    assert MR.bucket(hexrow) == MR.DIFFERENTLY
+    assert MR.line(hexrow) == ("Solid hex on the part: it could not be meshed with bricks, so it is meshed with "
+                               "tetrahedra, with the sizes you set.")
     assert MR.bucket(rows["global"]) in (MR.MET, MR.DIFFERENTLY)
     remarks = [str(r) for r in read_remarks(ws)]
     every = " ".join([*remarks, *(line for _k, line, _o in said), json.dumps(results(ws))])
@@ -303,3 +324,56 @@ def test_a_shell_asked_and_not_made_still_says_so_and_a_handed_hex_model_does_no
     (b / SR.RECORD).write_text(json.dumps({"made": False, "why": "Your part could not be meshed with bricks.",
                                            MRT.TO_SOLID_KEY: True}))
     assert SR.asked_not_made(b) == "Your part could not be meshed with bricks."
+
+
+def test_a_brick_run_made_on_the_mesh_machine_brings_home_everything_the_result_reads(tmp_path, monkeypatch):
+    """NOTE-spec25, the way back: the model route runs in the shell run's process ON THE MESH MACHINE (engines/
+    shell_machine). What the result reads after it - the record with each body's bricks, the size measured on them and
+    their shape, the decks, the mesh - is written there and must be home; and what it reads there (the typed size) must
+    have gone out."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests.fea_fixtures import _box, _cut, _cyl, _fuse
+    from tests.unit.engines.test_fea_driver import _stage
+    from tests.unit.engines.test_fea_requirements import _ToolRouter
+
+    from meshpipeline.contracts.model_inference import ModelRoundResult, ToolCallRequest
+    from meshpipeline.contracts.user_notes import read_remarks
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines import promises as PK
+    from meshpipeline.engines import shell_run as SR
+
+    shape = _fuse(_box(0, 0, 0, 80, 50, 10), _box(0, 0, 10, 10, 50, 50))       # an L-bracket drilled in both legs
+    for y in (15, 35):
+        shape = _cut(shape, _cyl(50, y, 0, 4.0, 10.0))
+        shape = _cut(shape, _cyl(0, y, 40, 4.0, 10.0, axis=(1, 0, 0)))
+    notes = "FEA, static stress, hex mesh, 2 mm on the whole part"
+    answer = {"stated_unit": "none", "element_kind": [], "limits": [],
+              "other": [{"quote": "hex mesh", "kind": "mesh"}],
+              "sizes": [{"what": "global", "value": 2, "unit": "mm", "quote": "2 mm on the whole part"}]}
+    router = _ToolRouter(ModelRoundResult(tool_calls=(ToolCallRequest(
+        id="call_abcdef123", name=MR.TOOL, arguments=json.dumps(answer)),)))
+    ws = _stage(shape, tmp_path / "bracket")
+    state = {"purpose": "structural", "user_notes": [{"text": notes, "source": "console"}], "user_id": "u1",
+             "model_spec": HEX}
+    ok, marker, said, trips = _drive_on_a_mesh_machine(ws, monkeypatch, state, router)
+    assert ok, marker
+    assert trips == ["shell"]                                     # one trip: the bricks, no solid pass after it
+    rec = SR.read(ws)
+    made = rec["bodies_made"]["Part_1"]
+    assert rec["made"] and made["mesh"] == "swept hexahedra" and made["hexa"] == 7775
+    # the typed size went out (built at 2 mm, from the notes) and the size measured on the bricks came home
+    assert (made["size_mm"], made["size_from"]) == (2.0, "your notes")
+    assert MR.global_met(2.0, made["built_mm"]["across"])
+    assert rec["solid_quality"]["past_any"] == 0 and rec["solid_quality"]["invalid"] == 0
+    for name in ("shell.bdf", "shell.inp", "shell_abaqus.inp", SR.MSH):
+        assert (ws / name).is_file() and (ws / name).stat().st_size > 0, name
+    q = json.loads((ws / "quality.json").read_text())
+    rows = {r["field"]: r for r in q["requirements"]["rows"]}
+    assert rows["treatment"]["met"] is True and rows["global"]["met"] is True
+    assert rows["global"]["delivered"].startswith("bricks are about 2")
+    kept = {r["kind"]: r["outcome"] for r in PK.read(ws)["results"]}
+    assert kept == {"treatment": PK.MET, "size": PK.MET}
+    every = " ".join([*(str(r) for r in read_remarks(ws)), *(line for _k, line, _o in said)])
+    assert "Of the 2 things you asked for: 2 met" in every
+    assert "could not be applied" not in every and "No shell mesh" not in every

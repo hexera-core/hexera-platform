@@ -402,8 +402,9 @@ def check_solid(promises: list[dict], sizes: dict, *, req: Mapping | None, part_
             elif v == "solid_hex":
                 # NOTE-spec21: a hex ask reaches this route only when no brick could be made (engines/model_route
                 # to_solid): the next best, said - never "this run meshes every part as a solid, say shell"
-                res(p, DIFFERENTLY, f"You asked {p['told_as']}: it could not be meshed with bricks, so it is meshed "
-                                    "with tetrahedra, with the sizes you set.")
+                # (`row_said`: the row's own words - its "asked" already says what was asked)
+                how = "it could not be meshed with bricks, so it is meshed with tetrahedra, with the sizes you set"
+                res(p, DIFFERENTLY, f"You asked {p['told_as']}: {how}.", row_said=how)
             else:
                 res(p, NOT_MET, f"You asked {p['told_as']}: not done - this run meshes every part as a solid. Say "
                                 "\"mesh it as a shell\" (or set it on Your model) to have that part a shell.")
@@ -1006,7 +1007,8 @@ def settle(rows: list[dict], kept: Mapping | None) -> list[dict]:
         if outcome == NOT_MET:
             fix = {"met": False, "applied": False, "delivered": str(res.get("said") or "not done"), "promise": res["id"]}
         elif outcome == DIFFERENTLY:
-            fix = {"met": None, "differently": True, "delivered": str(res.get("said") or ""), "promise": res["id"]}
+            fix = {"met": None, "differently": True, "delivered": str(res.get("row_said") or res.get("said") or ""),
+                   "promise": res["id"]}
         else:
             continue
         if row is not None:
