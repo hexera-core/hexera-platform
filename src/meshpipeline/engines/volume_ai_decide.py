@@ -75,7 +75,9 @@ FEA_TOOLS: dict[str, dict] = {
         "description": f"N elements through this wall here, refined mostly near the section's surface on a deep "
                        f"wall, the rest frozen (gmsh/fea_region_tools n_through_wall). [{LOCAL}]",
         "use_when": "a thin wall or a root with too few elements through it",
-        "args": {"count": {"type": "int", "range": "2-8", "about": "elements through the wall"},
+        "args": {"count": {"type": "int", "range": "2-8",
+                           "about": "elements through the wall: the count the finder says to aim at, no more - one "
+                                    "more through costs several times the elements"},
                  "radius_mm": _RADIUS}},
     "edge_band": {
         "description": f"Bands parallel to an edge of the part: the flagged area that runs along the edge is "
@@ -86,7 +88,9 @@ FEA_TOOLS: dict[str, dict] = {
                     "elements through it, or any change wanted in a strip along an edge - never round patches along "
                     "an edge",
         "args": {"count": {"type": "int | None", "range": "2-8",
-                           "about": "elements through the wall, band by band (give this or size_mm)"},
+                           "about": "elements through the wall, band by band (give this or size_mm): the count "
+                                    "the finder says to aim at, no more - one more through costs several times "
+                                    "the elements"},
                  "size_mm": {"type": "float | None", "range": "0.0001-100000",
                              "about": "instead of count: the element size at the edge, mm"},
                  "reach_mm": {"type": "float | None", "range": "0.001-100000",
