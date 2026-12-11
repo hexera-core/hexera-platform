@@ -345,7 +345,10 @@ def check_solid(promises: list[dict], sizes: dict, *, req: Mapping | None, part_
         if p.get("after") or kind in ("other", "count"):
             res(p, AFTER)
         elif kind == "size" and w.get("whole") and v is not None:
-            own = [k for k in parts if k in sizes and not sizes[k].get("whole")]
+            # NOTE-41: the parts reader's "the rest" (on a one-part file: the part) and a part at the same size are
+            # this same ask read twice - one ask, one row - never a replacement of it (F01, 11 Dec)
+            own = [k for k in parts if k in sizes and not (sizes[k].get("whole") or sizes[k].get("rest")
+                                                           or _near(_mid_mm(sizes[k]), v))]
             if own and len(own) == len(parts):
                 by = sizes[own[0]]
                 q = " ".join(str(by.get("quote") or "").split())[:200]

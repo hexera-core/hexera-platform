@@ -21,13 +21,14 @@ import { beginRun, get as getState, isTerminalStatus, set as setState, waitingCo
 import { CheckProgress } from "./render/check_progress.js";
 import { Notice } from "./render/notice.js";
 import { openRepairPanel, openRepairResult } from "./render/repair.js";
-import { Stage, closeLightbox, openLightbox, setCancelHandler, setResultHandler }
+import { Stage, closeLightbox, openLightbox, setCancelHandler, setPlanCostHandler, setResultHandler }
   from "./render/stage.js";
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer,
-  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, promptForRun, resumeSession, say, setPlaceholder, showRunFile }
+  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, say,
+  setPlaceholder, showRunFile }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
@@ -176,6 +177,8 @@ function parkedRun(job) {
 }
 
 /* what "a run finished" means: attach the viewer, or do not */
+// NOTE-42: the plan card drawn again from the server once what the user typed is costed
+setPlanCostHandler(() => planAfterModel(getState.sessionId()));
 setResultHandler((data, anchor) => {
   const job = data.job || getState.jobId();
   if (!job) return;
