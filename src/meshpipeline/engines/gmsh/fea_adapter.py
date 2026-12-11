@@ -446,6 +446,22 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
             gmsh.model.mesh.field.setNumber(th, "SizeMax", base)
             gmsh.model.mesh.field.setNumber(th, "DistMin", reach)
             gmsh.model.mesh.field.setNumber(th, "DistMax", reach + (base - size) / max(g1, 1e-6))
+            if g.get("within"):
+                # PLAN-fea-42: a taper along a STRETCH of an edge - the edge's Threshold held only inside the ball
+                # round the stretch (the larger of the two, as a thin spot's face and balls)
+                x, y, z, r = (float(v) for v in g["within"])
+                ball = gmsh.model.mesh.field.add("Ball")
+                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", size),
+                                 ("VOut", base), ("Thickness", max(base - size, 0.0) / max(g1, 1e-6))):
+                    gmsh.model.mesh.field.setNumber(ball, key, float(val))
+                both = gmsh.model.mesh.field.add("Max")
+                gmsh.model.mesh.field.setNumbers(both, "FieldsList", [th, ball])
+                ids.append(both)
+                bounds.append({"field": both, "dim": dim, "tags": list(src), "size": size, "reach": reach,
+                               "dist_max": reach + (base - size) / max(g1, 1e-6), "sampling": int(n_s),
+                               "balls": [[x, y, z, r]], "ball_sizes": [size], "links": [],
+                               "thickness": (base - size) / max(g1, 1e-6)})
+                continue
             ids.append(th)
             bounds.append({"field": th, "dim": dim, "tags": list(src), "size": size, "reach": reach,
                            "dist_max": reach + (base - size) / max(g1, 1e-6), "sampling": int(n_s)})

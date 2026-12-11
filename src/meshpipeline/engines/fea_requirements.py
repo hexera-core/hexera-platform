@@ -446,11 +446,17 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
         else:
             names = [str(f) for f in z.get("faces") or []]
             # a capped corner is held along the edge its two faces share (fea_size_field.group_zones' "edges")
-            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") in ("corner", "junction") and len(names) >= 2
+            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") in ("corner", "junction", "taper") and len(names) >= 2
                    else set().union(*(nodes_of(n) for n in names)) if names else set())
             if not got:
                 continue
             pts, reach = xyz[index[np.fromiter(got, dtype=np.int64)]], float(z.get("reach_m") or 0.0) + grow
+            if z.get("within_m"):
+                # PLAN-fea-42: a taper along a stretch of the edge - only the edge's nodes inside its ball
+                w = np.asarray(z["within_m"], dtype=float)
+                pts = pts[np.linalg.norm(pts - w[:3], axis=1) <= w[3]]
+                if not len(pts):
+                    continue
         step = 1.25 ** np.ceil(np.log(max(reach, 1e-12) / base) / np.log(1.25)) * base
         by_reach.setdefault(float(step), []).append(pts)
     away = np.ones(len(centre), dtype=bool)

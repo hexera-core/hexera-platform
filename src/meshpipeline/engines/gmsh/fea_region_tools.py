@@ -38,7 +38,8 @@ Calls
   A result with an inverted element, with more elements past a limit than before, that is not conforming, or whose
   surface stands further off the CAD than the rule allows is refused (not ok, mesh unchanged, the reason in note).
 - Tools (REGION_TOOLS is the menu, plain words): remesh_size {region, size_mm | factor, core?}, improve_quality
-  {region?}, n_through_wall {region, n}.
+  {region?}, n_through_wall {region, n}, edge_band {region, faces?, n | size_mm, reach_mm?} (VER-mark31: an area
+  along an edge re-meshed in bands parallel to it; edge_of(mesh, region) finds the edge, plan_edge_band the bands).
 - Time: every gmsh fill runs in a child process with a time limit scaled to the elements it makes; a stall is not ok.
 - write_msh(mesh, cad, path): the mesh as gmsh's .msh (the route's viewer file; the decks are written from the model it
   leaves loaded, engines/gmsh/driver._write_deck).
@@ -1200,11 +1201,14 @@ def _kept_faces(ix: _Ix, on_r: np.ndarray, core_pts: np.ndarray | None, hs: np.n
     return cKDTree(ix.X[pn]), hs[pn]
 
 
-def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray | None, mode: str) -> Callable:
+def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray | None, mode: str,
+            law: Callable | None = None) -> Callable:
     """The size wanted at any point of the region: from the kept elements' own size at the region's edge, growing
     by GROWTH per layer, to `target` at the core ("finer": never coarser than either; "coarser": up to the target;
     "same": the old elements' own size there, smoothed). VER-mark27: at the growth with_room gives the area room for,
-    so the size reaches the kept elements' own at the seam."""
+    so the size reaches the kept elements' own at the seam. VER-mark31: `law`, when given, is the size wanted at
+    any point in place of the target round the core (bands along an edge); the old elements' own size and the
+    grading from the kept ones still bound it."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.engines.fea_grading import node_sizes
@@ -1246,6 +1250,8 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
         P = np.asarray(P, float).reshape(-1, 3)
         if mode == "same" or target is None:
             h = old(P)
+        elif law is not None:
+            h = np.asarray(law(P), float)
         elif tc is not None:
             dc = np.maximum(tc.query(P)[0] - inside_reach, 0.0)
             h = target + g * dc if mode == "finer" else np.full(len(P), float(target))
@@ -1265,7 +1271,8 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
 
 
 def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, core_rows: np.ndarray | None,
-             surface: bool, optimise: bool, typed: bool = False) -> tuple[object, dict] | str:
+             surface: bool, optimise: bool, typed: bool = False,
+             law: Callable | None = None) -> tuple[object, dict] | str:
     """The region's elements replaced: its part of the surface re-meshed on the CAD (unless `surface` is off), the
     cavity filled. (the new mesh, facts) or the plain reason it could not be. `typed`: the size is the user's own,
     met as typed (no step under it unless the surface would stay short of it)."""
@@ -1294,7 +1301,7 @@ def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, 
     target_core = None
     if core_rows is not None and len(core_rows):
         target_core = ix.X[np.unique(ix.C[core_rows].ravel())]
-    size = _sizing(ix, sel, target_m, target_core, mode)
+    size = _sizing(ix, sel, target_m, target_core, mode, law)
     # the surface patch, re-meshed on the CAD
     used = np.unique(patch_T.ravel()) if len(patch_T) else np.zeros(0, np.int64)
     loc = np.full(n, -1, np.int64)
@@ -1315,6 +1322,9 @@ def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, 
             if h_old is None:
                 h_old = float(np.median(_edge_len(ix.X, ix.C[core_rows])))
             mild = h_old < MILD_FINER * float(target_m)
+        # (VER-mark31: bands along an edge are sized band by band for their own walls - met as sized, like a typed
+        # size: the step under cost a blade's band 1.6 times the elements it needed)
+        typed = typed or law is not None
         s_size = (lambda P: SURFACE_FINER * size(P)) if mild and not typed else size
         pa = _Patch(ix.X[used], loc[patch_T], patch_tag, on_k[used], cad, s_size, kp)
         pa.run()
@@ -1598,10 +1608,11 @@ def _mm(v: float | None) -> str:
 
 
 def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, optimise, what: str,
-         asked_words: str, need_better: bool = False, typed: bool = False) -> ToolResult:
+         asked_words: str, need_better: bool = False, typed: bool = False,
+         law: Callable | None = None) -> ToolResult:
     lim_note = ""
     got = _rebuild(mesh, cad, rows, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
-                   optimise=optimise, typed=typed)
+                   optimise=optimise, typed=typed, law=law)
     seam_note = ""
     if isinstance(got, str) and any(w in got for w in SEAM_RETRY_ON):
         for k in range(SEAM_RETRY):
@@ -1609,7 +1620,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             if len(rows2) > (1.0 + EDGE_OUT_MAX) * len(rows):
                 break                                     # past that it is no longer a change at this spot
             got2 = _rebuild(mesh, cad, rows2, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
-                            optimise=optimise, typed=typed)
+                            optimise=optimise, typed=typed, law=law)
             if not isinstance(got2, str):
                 got, rows = got2, rows2
                 seam_note = (f"; the first fill did not meet the kept mesh face to face, so the area's edge was "
@@ -1629,7 +1640,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
                       f"({tries} tr{'y' if tries == 1 else 'ies'})")
         else:
             moved_out = _grow_past(mesh, cad, rows, new, facts, ch, target_m=target_m, mode=mode,
-                                   core_rows=core_rows, surface=surface, optimise=optimise, typed=typed)
+                                   core_rows=core_rows, surface=surface, optimise=optimise, typed=typed, law=law)
             if moved_out is not None:
                 new, facts, ch, k = moved_out
                 mended = (f"; {excess} new element(s) past a limit where the area met the kept mesh: the area's edge "
@@ -1805,7 +1816,7 @@ def _mend_past(mesh0, cad, new, facts: dict, ch: dict, core_rows, target_m):
 
 
 def _grow_past(mesh, cad, rows, new, facts: dict, ch: dict, *, target_m, mode, core_rows, surface, optimise,
-               typed: bool = False):
+               typed: bool = False, law: Callable | None = None):
     """VER-mark26: new elements past a limit that the small-ball refill could not mend sit where the area meets the
     kept mesh (a sliver under a seam edge): the change made again with the area's edge moved out round them - a ball
     of 2, 4, then 6 times their size, in the mesh as it was - each try kept only when the whole change then breaks no
@@ -1828,7 +1839,7 @@ def _grow_past(mesh, cad, rows, new, facts: dict, ch: dict, *, target_m, mode, c
                 return None                               # past that it is no longer a change at this spot
             rows2 = np.array(sorted(base | add), np.int64)
             got = _rebuild(mesh, cad, rows2, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
-                           optimise=optimise, typed=typed)
+                           optimise=optimise, typed=typed, law=law)
             if isinstance(got, str):
                 continue
             ch2 = _checks(mesh, got[0], got[1], cad, core_rows, target_m)
@@ -2172,6 +2183,256 @@ def _wall_after(mesh0, core_rows: np.ndarray, res: ToolResult) -> dict | None:
     return wall_layers(res.mesh, Region(frozenset(sel.tolist()))) if len(sel) else None
 
 
+# ------------------------------------------------------------------------------------------------ bands along an edge
+#: VER-mark31, A CHANGE ALONG AN EDGE IS BANDS PARALLEL TO THAT EDGE, NEVER A ROW OF BALLS (10 Dec). An area that runs
+#: along an edge of the part - at least EDGE_LONG times farther along it than it reaches in from it (the reach: where
+#: EDGE_REACH_PCT of its elements lie) - is re-meshed by the distance from that edge: finest at the edge, each band
+#: farther in at its own size, growing at GROWTH past the last. An area along under EDGE_WHOLE_SHARE of the edge is
+#: held to its own stretch of it. The AI loop's thin-wall fix was the flagged elements grown two layers: lumpy blobs
+#: along a blade's trailing edge, 2.78 through where 3 were asked, the worst line 1.9.
+RULE_EDGE = "VER-mark31"
+EDGE_LONG = 3.0
+EDGE_REACH_PCT = 95.0
+EDGE_WHOLE_SHARE = 0.5
+#: the lines across the wall the bands are sized on (wall_layers reads WALL_RAYS for one figure; bands need a few each)
+EDGE_WALL_LINES = 600
+#: a band counts as having its n layers at this share of n - the AI finder's own bar for "too few through a wall"
+#: (volume_ai_find: under 0.95 of the count needed), so a wall the finder flags is never "already met" here
+EDGE_MET = 0.95
+#: ...and a second try is never finer than this share of the first's sizes
+EDGE_RETRY_MIN = 0.6
+
+
+def _edge_points(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The edge's segments as points close enough to stand for it: both ends and the quarter points."""
+    return np.concatenate([a + f * (b - a) for f in (0.0, 0.25, 0.5, 0.75, 1.0)])
+
+
+def edge_of(mesh, region, faces: Iterable[int] | None = None) -> dict | None:
+    """VER-mark31: the edge of the part an area runs along: {"faces": the two CAD faces that meet there, "a", "b": its
+    segments (metres; the stretch beside the area only, when "stretch"), "reach_m": how far in from it the area
+    reaches, "length_m": the edge beside the area, "whole_m": the whole edge, "stretch": bool}. The edge two given
+    `faces` share, else the one with the most of its length inside the area. None when the area touches no edge
+    between two faces or is not EDGE_LONG times longer along it than it reaches in (a spot, not a run)."""
+    from scipy.spatial import cKDTree
+    ix = _Ix(mesh)
+    rows = _rows(region)
+    if not len(rows) or not len(ix.T):
+        return None
+    n = len(ix.X)
+    # the surface's edges between two CAD faces: a triangle edge whose two triangles carry different face tags
+    e = np.concatenate([ix.T[:, [0, 1]], ix.T[:, [1, 2]], ix.T[:, [2, 0]]])
+    tg = np.tile(ix.tag, 3)
+    k = _key2(e[:, 0], e[:, 1], n)
+    o = np.argsort(k, kind="stable")
+    k, e, tg = k[o], e[o], tg[o]
+    at = np.flatnonzero((k[1:] == k[:-1]) & (tg[1:] != tg[:-1]))
+    if not len(at):
+        return None
+    a, b = e[at, 0], e[at, 1]
+    t1, t2 = np.minimum(tg[at], tg[at + 1]), np.maximum(tg[at], tg[at + 1])
+    seg_len = np.linalg.norm(ix.X[a] - ix.X[b], axis=1)
+    want = sorted({int(f) for f in faces}) if faces is not None else []
+    if len(want) == 2:
+        keep = (t1 == want[0]) & (t2 == want[1])
+    else:
+        on = np.zeros(n, bool)
+        on[ix.C[rows].ravel()] = True
+        inside = on[a] & on[b]
+        if not inside.any():
+            return None
+        key = t1 * (int(ix.tag.max()) + 2) + t2
+        u, inv = np.unique(key[inside], return_inverse=True)
+        keep = key == u[int(np.argmax(np.bincount(inv, weights=seg_len[inside])))]
+    if not keep.any():
+        return None
+    A, B, L = ix.X[a[keep]], ix.X[b[keep]], seg_len[keep]
+    mid = ix.X[ix.C[rows]].mean(axis=1)
+    reach = float(np.percentile(cKDTree(_edge_points(A, B)).query(mid)[0], EDGE_REACH_PCT))
+    # the edge beside the area: the segments its elements stand nearest to, and those between them (within a
+    # segment's length of one) - the area's own shadow on the edge, never the edge out to the area's depth past its
+    # ends (a ball at an edge read as a run twice its width)
+    M = 0.5 * (A + B)
+    hit = np.unique(cKDTree(M).query(mid)[1])
+    beside = cKDTree(M[hit]).query(M)[0] <= 1.01 * float(L.max())
+    # (its length ALONG the edge, so an area round a whole rim reads the rim's length, not its diameter)
+    if float(L[beside].sum()) < EDGE_LONG * reach:
+        return None
+    stretch = float(L[beside].sum()) < EDGE_WHOLE_SHARE * float(L.sum())
+    if stretch:
+        A, B = A[beside], B[beside]
+    return {"faces": (int(t1[keep][0]), int(t2[keep][0])), "a": A, "b": B, "reach_m": reach,
+            "length_m": float(L[beside].sum()), "whole_m": float(L.sum()), "stretch": stretch}
+
+
+def _wall_lines(ix: _Ix, rows: np.ndarray, cap: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Lines across the wall from the surface triangles of `rows` inward (at most `cap`), those across a wall only:
+    (where each starts, the wall's thickness on it, the element layers it crosses) - wall_layers' own measure, line
+    by line."""
+    on = np.zeros(len(ix.X), bool)
+    on[ix.C[rows].ravel()] = True
+    tsel = on[ix.T].all(axis=1)
+    none = (np.zeros((0, 3)), np.zeros(0), np.zeros(0))
+    if not tsel.any():
+        return none
+    fk = _key3(ix.C[:, TET_FACES].reshape(-1, 3), len(ix.X))
+    o = np.argsort(fk)
+    tk = _key3(ix.T, len(ix.X))
+    at = o[np.clip(np.searchsorted(fk[o], tk), 0, len(fk) - 1)]
+    found = fk[at] == tk
+    tet = at // 4
+    A, B, Cc = ix.X[ix.T[:, 0]], ix.X[ix.T[:, 1]], ix.X[ix.T[:, 2]]
+    nrm = np.cross(B - A, Cc - A)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
+    inside = ix.X[ix.C[tet]].mean(axis=1) - (A + B + Cc) / 3.0
+    nrm *= np.where(np.einsum("ij,ij->i", nrm, inside) < 0, -1.0, 1.0)[:, None]
+    pick = np.flatnonzero(tsel & found)
+    if len(pick) > cap:
+        pick = pick[np.linspace(0, len(pick) - 1, cap).astype(int)]
+    s = (A[pick] + B[pick] + Cc[pick]) / 3.0
+    th, ly, across = through_layers(ix.X, ix.C, tet[pick], s, nrm[pick])
+    ok = across & np.isfinite(th) & np.isfinite(ly)
+    return (s[ok], th[ok], ly[ok]) if ok.any() else none
+
+
+def plan_edge_band(mesh, args: dict) -> dict | str:
+    """VER-mark31: the bands a change along an edge would make, known before it runs (the AI loop plans its share with
+    it): {"edge": edge_of(...), "bands": [(reach_m, size_m)] nearest the edge first, "core": Region (the band nearest
+    the edge), "band": Region (every band), "region": Region (with the room to grade to the kept mesh), "h0_m",
+    "target_m" (the finest size), "share", "layers": the elements through the wall's thin end beside the edge now (n
+    asked) or None, "est_added": about how many elements it adds, "law": the size wanted at any point}; a plain
+    sentence when there is nothing to make.
+    args: region, faces?, size_mm? (the size at the edge, held out to reach_mm) | n? (elements through the wall,
+    band by band; default 2), reach_mm? (default: as far as the area reaches in)."""
+    from scipy.spatial import cKDTree
+    edge = edge_of(mesh, args["region"], args.get("faces"))
+    if edge is None:
+        return ("the area runs along no edge of the part (it must run at least "
+                f"{EDGE_LONG:g} times farther along an edge than it reaches in from it)")
+    ix = _Ix(mesh)
+    tree = cKDTree(_edge_points(edge["a"], edge["b"]))
+    d = tree.query(ix.X[ix.C].mean(axis=1))[0]
+    reach = float(args["reach_mm"]) * 1e-3 if args.get("reach_mm") else float(edge["reach_m"])
+    band = np.flatnonzero(d <= reach)
+    if not len(band):
+        return "no element lies that near the edge"
+    h0 = float(np.median(_edge_len(ix.X, ix.C[band])))
+    layers = None
+    if args.get("size_mm"):
+        bands = [(reach, float(args["size_mm"]) * 1e-3)]
+    else:
+        from meshpipeline.cad.fea_features import taper_bands
+        n = int(args.get("n") or 2)
+        s, th, ly = _wall_lines(ix, band, EDGE_WALL_LINES)
+        if not len(s):
+            return "no wall was found along the edge, so no size could be set from it"
+        ds = tree.query(s)[0]
+        layers = float(np.percentile(ly, WALL_PCT))
+        bands, inner = [], 0.0
+        for tb in taper_bands(ds, th, h0):
+            out = min(float(tb["reach"]), reach)
+            here = (ds >= inner) & (ds <= out)
+            el = band[(d[band] >= inner) & (d[band] <= out)]
+            if here.any() and len(el):
+                # n layers where the band's thin end has `have` at the size there (a tet's depth across a wall is
+                # not its edge), never coarser than the plain thickness / n - n_through_size's own law, band by band
+                h_k = float(np.median(_edge_len(ix.X, ix.C[el])))
+                have = float(np.percentile(ly[here], WALL_PCT))
+                bands.append((out, h_k if have >= EDGE_MET * n else min(float(tb["thickness"]) / n, h_k * have / n)))
+            inner = out
+            if out >= reach:
+                break
+        if not bands:
+            return "no wall was found along the edge, so no size could be set from it"
+        bands[-1] = (reach, bands[-1][1])
+    R, S = np.array([r for r, _ in bands]), np.array([v for _, v in bands])
+    g = GROWTH - 1.0
+
+    def law_at(f: float) -> Callable:
+        """The size wanted at any point, every band at `f` times its size."""
+        def law(P: np.ndarray) -> np.ndarray:
+            dd = tree.query(np.asarray(P, float).reshape(-1, 3))[0]
+            return (f * S[None, :] + g * np.maximum(dd[:, None] - R[None, :], 0.0)).min(axis=1)
+        return law
+
+    law = law_at(1.0)
+
+    first = band[d[band] <= R[0]]
+    core = Region(frozenset((first if len(first) else band).tolist()))
+    whole = Region(frozenset(band.tolist()))
+    region = with_room(mesh, whole, float(S.max()))
+    # about how many elements it adds: each band element's own size against the size wanted where it is
+    h_el = _edge_len(ix.X, ix.C[band]).mean(axis=1)
+    want = np.minimum(law(ix.X[ix.C[band]].mean(axis=1)), h_el)
+    added = int(np.sum((h_el / np.maximum(want, 1e-12)) ** 3 - 1.0))
+    return {"edge": edge, "bands": bands, "core": core, "band": whole, "region": region, "h0_m": h0,
+            "target_m": float(S.min()), "share": len(region.elements) / max(len(ix.C), 1), "layers": layers,
+            "est_added": added, "law": law, "law_at": law_at}
+
+
+def _edge_band(mesh, cad, args) -> ToolResult:
+    p = args.get("plan") if isinstance(args.get("plan"), dict) else plan_edge_band(mesh, args)
+    if isinstance(p, str):
+        return ToolResult(False, mesh, note=f"bands along an edge: {p}; nothing changed")
+    edge, bands = p["edge"], p["bands"]
+    n = None if args.get("size_mm") else int(args.get("n") or 2)
+    where = (f"the edge Face_{edge['faces'][0]} and Face_{edge['faces'][1]} share"
+             + (f" ({edge['length_m'] * 1e3:.3g} mm of its {edge['whole_m'] * 1e3:.3g} mm)" if edge["stretch"] else ""))
+    said = "; ".join(f"{_mm(v)} mm out to {_mm(r)} mm" for r, v in bands)
+    asked = (f"{n} elements through the wall along {where}" if n is not None else
+             f"{float(args['size_mm']):.3g} mm along {where}") + f", in {len(bands)} band(s) from the edge: {said}"
+    core = _rows(p["core"])
+    if n is not None and p["layers"] is not None and p["layers"] >= EDGE_MET * n and \
+            max(v for _r, v in bands) >= p["h0_m"] * (1.0 - REACHED):
+        return ToolResult(False, mesh, status="done",
+                          note=f"bands along an edge: the wall beside the edge already has {p['layers']:.1f} "
+                               f"elements through its thin end; {n} asked, nothing changed",
+                          measured={"layers": [p["layers"], p["layers"]], "bands_mm": [[r * 1e3, v * 1e3]
+                                                                                       for r, v in bands]})
+    rows = _rows(p["region"])
+    hold = _hold_at(mesh, rows, "finer")
+    typed = bool(args.get("typed")) and bool(args.get("size_mm"))
+
+    def attempt(f: float) -> ToolResult:
+        """The bands made with every size at `f` times the plan's; ok only when the worst shape is held."""
+        def run(rr: np.ndarray) -> ToolResult:
+            r = _run(mesh, cad, rr, target_m=f * p["target_m"], mode="finer", core_rows=core, surface=True,
+                     optimise=True, what="bands along an edge", asked_words=asked, typed=typed,
+                     law=p["law_at"](f) if p.get("law_at") else p["law"])
+            return _mend(mesh, cad, r, hold) if r.ok else r
+
+        r = run(rows)
+        if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
+            r = _edge_out(mesh, rows, r, hold, run) or r
+        if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
+            return ToolResult(False, mesh, note=f"bands along an edge: refused, nothing changed - {asked}, but it "
+                                                f"would leave a worse worst element ({_new_worst(r):.3g}) than the "
+                                                f"mesh's worst shape, {hold - SHAPE_SLACK:.3g}",
+                              limits_before=r.limits_before, limits_after=r.limits_before, measured=r.measured)
+        return r
+
+    res, f_used = attempt(1.0), 1.0
+    after = _wall_after(mesh, _rows(p["band"]), res) if res.ok and res.touched and n is not None else None
+    again = ""
+    if n is not None and after is not None and after["layers"] < EDGE_MET * n and p.get("law_at"):
+        # SHORT OF THE COUNT (a tet's depth across a wall is not its edge): once more from the mesh as it was, every
+        # band finer by the share it fell short - n_through_wall's own second try - and the nearer of the two kept
+        f = max(after["layers"] / n, EDGE_RETRY_MIN)
+        res2 = attempt(f)
+        after2 = _wall_after(mesh, _rows(p["band"]), res2) if res2.ok and res2.touched else None
+        if after2 is not None and after2["layers"] > after["layers"]:
+            res, after, f_used = res2, after2, f
+            again = " (made a second time, every band finer by the share the first fell short)"
+    if res.ok and res.touched:
+        res.measured["bands_mm"] = [[r * 1e3, f_used * v * 1e3] for r, v in bands]
+        if n is not None:
+            res.measured["layers"] = [p["layers"], None if after is None else after["layers"]]
+            if after is not None:
+                res.note += (f"; the wall beside the edge now has {after['layers']:.1f} elements through its thin end "
+                             f"(it had {p['layers']:.1f}; fewest {after['lowest']:.1f}){again}")
+    return res
+
+
 REGION_TOOLS: dict[str, dict] = {
     "remesh_size": {"run": _remesh_size,
                     "description": "Re-mesh one area at a size: finer, coarser or a size in mm; the elements outside "
@@ -2191,6 +2452,21 @@ REGION_TOOLS: dict[str, dict] = {
                        "description": "Re-mesh one area so n elements span its measured wall thickness.",
                        "args": {"region": {"type": "Region"}, "n": {"type": "int", "range": [1, 12], "default": 3},
                                 "core": {"type": "Region"}}},
+    "edge_band": {"run": _edge_band,
+                  "description": "Re-mesh an area that runs along an edge of the part in bands parallel to that "
+                                 "edge: finest at the edge, growing smoothly away from it. Use it for a wall that "
+                                 "thins towards an edge or any change wanted along an edge (never a row of round "
+                                 "patches). The elements outside it stay exactly as they were.",
+                  "args": {"region": {"type": "Region", "about": "the area along the edge"},
+                           "faces": {"type": "list[int]", "about": "the two CAD faces that meet at the edge "
+                                                                   "(default: found from the area)"},
+                           "n": {"type": "int", "range": [1, 12], "default": 2,
+                                 "about": "elements through the wall, band by band"},
+                           "size_mm": {"type": "float", "about": "instead of n: the size at the edge"},
+                           "reach_mm": {"type": "float", "about": "how far in from the edge the bands hold "
+                                                                  "(default: as far as the area reaches)"},
+                           "typed": {"type": "bool", "default": False,
+                                     "about": "size_mm is the user's own typed size: met as typed"}}},
 }
 
 
@@ -2264,7 +2540,7 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
 
 
 __all__ = ["WALL_PCT", "Cad", "REGION_TOOLS", "RULE", "Region", "ToolResult", "apply_tool", "grow", "load_run", "n_through_size",
-           "region_from_ball", "region_from_box", "region_from_faces", "through_layers", "wall_layers",
+           "edge_of", "plan_edge_band", "region_from_ball", "region_from_box", "region_from_faces", "through_layers", "wall_layers",
            "wall_thickness", "with_room", "worst_cluster", "write_msh"]
 
 

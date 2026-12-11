@@ -6,7 +6,7 @@
     {"version": 2,
      "element": {"family": "tetrahedra", "order": 2, "solid_only": true},
      "base_size_m": .., "growth": 1.3, "per_h3": 4.5,
-     "zones": [{"id": "W3", "kind": "wall" | "wall_spot" | "hole" | "fillet" | "notch" | "corner" | "round",
+     "zones": [{"id": "W3", "kind": "wall" | "wall_spot" | "taper" | "hole" | "fillet" | "notch" | "corner" | "round",
                 "faces": ["Face_3"], "size_m", "reach_m", "rule": "PLAN-fea-3", "why": "...",
                 "spot": "H1", "capped": bool, "thickness_m" | "radius_m"}],
      "histogram": [[size_m, volume_m3], ...],
@@ -132,6 +132,7 @@ VALID_DIVISIONS = 3
 QUARTER = math.pi / 2.0
 #: zone kinds in plain words (PLAN-fea-8's coarsening says which it touched and which it kept)
 KIND_WORDS = {"relief": "raised or sunk details", "round": "rounds", "corner": "capped corners", "wall": "walls", "wall_spot": "thin spots",
+              "taper": "walls that thin towards an edge",
               "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets", "notch": "notches",
               "edge": "edges you asked finer", "junction": "junctions", "section": "sections at a root or neck",
               "blend": "blends at a root or neck"}
@@ -220,11 +221,54 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
             # PLAN-fea-25: the reading across a micro round's own edge break is no wall (the faces it joins
             # carry the wall rule for any real thin material there)
             t = None
+        # PLAN-fea-42: a thin spot the measure's caps left out is never left under the rule unsaid - the face's own
+        # wall is held to the thinnest of them (rare: a wall that thins along an edge is a taper, below)
+        dropped = _f(row.get("thin_dropped_mm"))
+        held = t is not None and dropped is not None and dropped < t and not (span is not None and dropped <= span)
+        if held:
+            t = dropped
         if t is not None:
             out.append({"id": f"W{_face_tag(name)}", "kind": "wall", "faces": [name],
                         "size_m": t / WALL_ELEMENTS * _MM, "reach_m": t * _MM, "rule": "PLAN-fea-3",
                         "thickness_m": t * _MM, "capped": False,
-                        "why": f"a {_mm(t)} wall under {name}: {WALL_ELEMENTS} elements through it"})
+                        "why": (f"a {_mm(t)} wall under {name}: {WALL_ELEMENTS} elements through it"
+                                + (" (more thin spots on it than are sized one by one, so the whole face is held to "
+                                   "the thinnest of the rest)" if held else ""))})
+        # PLAN-fea-42, A WALL THAT THINS TOWARDS AN EDGE: bands along that edge, each held out to its own distance
+        # from it at WALL_ELEMENTS through the thinnest wall read there or farther in, growing at the plan's rate
+        # past it - the size follows the edge, never a row of balls
+        for ti, tp in enumerate(row.get("tapers") or [], start=1):
+            pair = [str(f) for f in tp.get("edge") or []]
+            if len(pair) < 2:
+                continue
+            # (a run along a stretch of the edge only: its bands hold inside the ball round that stretch)
+            within = [float(v) * _MM for v in tp["within_mm"]] if len(tp.get("within_mm") or []) == 4 else None
+            for bi, band in enumerate(tp.get("bands") or [], start=1):
+                ts, reach = _f(band.get("thickness_mm")), _f(band.get("reach_mm"))
+                if not ts or not reach or (span is not None and ts <= span) or (t is not None and ts >= t):
+                    continue        # (a band no thinner than the face's own wall adds nothing)
+                out.append({"id": f"B{_face_tag(name)}_{ti}_{bi}", "kind": "taper", "faces": pair[:2],
+                            "size_m": ts / WALL_ELEMENTS * _MM, "reach_m": reach * _MM, "rule": "PLAN-fea-42",
+                            "thickness_m": ts * _MM, "capped": False,
+                            **({"within_m": within} if within else {}),
+                            "why": (f"the wall under {name} thins to {_mm(ts)} along "
+                                    f"{'a stretch of ' if within else ''}its edge with {pair[1]}: "
+                                    f"{WALL_ELEMENTS} elements through it out to {_mm(reach)} from that edge")})
+        # PLAN-fea-43, A THIN RUN WITH NO EDGE ALONG IT: bands round its thinnest part, each held inside the balls
+        # the measure laid along it (one zone a ball, "run" naming the run it belongs to: never linked to its
+        # neighbours as loose spots are, and said by the run)
+        for ri, rn in enumerate(row.get("thin_runs") or [], start=1):
+            for bi, band in enumerate(rn.get("bands") or [], start=1):
+                ts, rad = _f(band.get("thickness_mm")), _f(band.get("radius_mm"))
+                if not ts or not rad or (span is not None and ts <= span) or (t is not None and ts >= t):
+                    continue        # (a band no thinner than the face's own wall adds nothing)
+                for ci, c in enumerate(band.get("at_mm") or [], start=1):
+                    out.append({"id": f"R{_face_tag(name)}_{ri}_{bi}_{ci}", "kind": "wall_spot", "faces": [name],
+                                "size_m": ts / WALL_ELEMENTS * _MM, "reach_m": ts * _MM, "rule": "PLAN-fea-43",
+                                "thickness_m": ts * _MM, "capped": False, "radius_m": rad * _MM,
+                                "at_m": [float(v) * _MM for v in c], "run": f"R{_face_tag(name)}_{ri}",
+                                "why": (f"the wall under {name} thins to {_mm(ts)} with no edge along it: "
+                                        f"{WALL_ELEMENTS} elements through it in a band round its thinnest part")})
         for i, sp in enumerate(row.get("thin_spots") or [], start=1):
             ts, rad = _f(sp.get("thickness_mm")), _f(sp.get("radius_mm"))
             if not ts or rad is None or (span is not None and ts <= span):
@@ -401,6 +445,7 @@ def round_walls(record: Mapping) -> list[dict]:
         span = ROUND_WALL_SPAN * rounds[name]
         readings = [_f(row.get("thickness_wall_mm")) or _f(row.get("thickness_min_mm"))]
         readings += [_f(sp.get("thickness_mm")) for sp in row.get("thin_spots") or []]
+        readings += [_f(b.get("thickness_mm")) for tp in row.get("tapers") or [] for b in tp.get("bands") or []]
         under = [v for v in readings if v is not None and v <= span]
         if under:
             out.append({"face": name, "radius_mm": rounds[name], "span_mm": span, "reading_mm": min(under)})
@@ -542,7 +587,7 @@ def floored(zone_list: list[dict], floor_m: float, through: float = KEEP_THROUGH
 SHELL_FALLBACK_KEY = "shell_fallback"
 #: the zone kinds such a floor sets aside (the parts' own base, an area the user picked and the edges they asked finer
 #: are never set aside: what the user asked wins)
-FALLBACK_DETAIL_KINDS = ("wall", "wall_spot", "hole", "fillet", "notch", "corner", "round", "relief")
+FALLBACK_DETAIL_KINDS = ("wall", "wall_spot", "taper", "hole", "fillet", "notch", "corner", "round", "relief")
 
 
 def fallback_floor(zone_list: list[dict], floor_m: float) -> tuple[list[dict], list[dict]]:
@@ -617,7 +662,7 @@ def _accuracy(z: Mapping, row: dict, new: float) -> None:
                 row["below_accuracy"] = True
             if got_t < WALL_ELEMENTS * (1 - 1e-6):
                 row["crossed"] = row.get("crossed") or "PLAN-fea-3"
-    elif kind in ("wall", "wall_spot") and t:
+    elif kind in ("wall", "wall_spot", "taper") and t:
         got_t = t / new
         if z.get("wall_elements") or got_t < WALL_ELEMENTS * (1 - 1e-6):
             row["wall_elements"] = round(min(float(z.get("wall_elements") or WALL_ELEMENTS), got_t), 3)
@@ -637,7 +682,7 @@ def scale_cap(z: Mapping) -> tuple[float, str] | None:
     kind = z.get("kind")
     caps: list[tuple[float, str]] = []
     t, r = _f(z.get("thickness_m")), _f(z.get("radius_m"))
-    if kind in ("wall", "wall_spot", "corner", "hole", "fillet", "notch") and t:
+    if kind in ("wall", "wall_spot", "taper", "corner", "hole", "fillet", "notch") and t:
         caps.append((t / WALL_ELEMENTS, "PLAN-fea-3"))
     if kind in ("hole", "fillet", "notch", "round", "blend") and r:
         caps.append((QUARTER * r / ROUND_PER_QUARTER, "PLAN-fea-7"))
@@ -933,7 +978,7 @@ def shortfalls(zone_list: list[dict], n: int = 12) -> list[str]:
             continue
         size = float(z["size_m"])
         where = ", ".join(z.get("faces") or []) or str(z.get("id"))
-        if z["kind"] in ("wall", "wall_spot") and z.get("thickness_m"):
+        if z["kind"] in ("wall", "wall_spot", "taper") and z.get("thickness_m"):
             got = float(z["thickness_m"]) / size
             rows.append((got / WALL_ELEMENTS, f"{where}: about {got:.2g} elements through the "
                          f"{float(z['thickness_m']) * 1e3:.3g} mm wall instead of {WALL_ELEMENTS}"))
@@ -1084,15 +1129,32 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
         out.append(f"{lead} {len(walls)} face(s) sit on "
                    f"walls thin enough to need it; the thinnest, {thin['thickness_m'] * 1e3:.3g} mm thick, gets "
                    f"{thin['size_m'] * 1e3:.3g} mm elements.")
-    spots_thin = [z for z in zs if z["kind"] == "wall_spot" and z["size_m"] < plan["base_size_m"]]
+    in_runs = [z for z in zs if z["kind"] == "wall_spot" and z.get("run") and z["size_m"] < plan["base_size_m"]]
+    if in_runs:
+        # PLAN-fea-43: said by the runs, never by their balls' count
+        t = min(in_runs, key=lambda z: z["thickness_m"])
+        out.append(f"{len({z['run'] for z in in_runs})} place(s) where a wall thins with no edge along it are sized in "
+                   f"bands round the thinnest part, finest there and growing away from it; the thinnest, "
+                   f"{t['thickness_m'] * 1e3:.3g} mm on {t['faces'][0]}, gets {t['size_m'] * 1e3:.3g} mm elements.")
+    spots_thin = [z for z in zs if z["kind"] == "wall_spot" and not z.get("run")
+                  and z["size_m"] < plan["base_size_m"]]
     if spots_thin:
         t = min(spots_thin, key=lambda z: z["thickness_m"])
         out.append(f"{len(spots_thin)} spot(s) where a wall is thin only in places get their own elements there, "
                    f"not across the whole face; the thinnest, {t['thickness_m'] * 1e3:.3g} mm on {t['faces'][0]}, gets "
                    f"{t['size_m'] * 1e3:.3g} mm elements.")
-    else:
+    bands = [z for z in zs if z["kind"] == "taper" and z["size_m"] < plan["base_size_m"]]
+    if not (walls or spots_thin or in_runs or bands):
+        # (only when no wall binds at all: said beside "N face(s) sit on walls thin enough" it read as both at once)
         out.append(f"Walls: at least {WALL_ELEMENTS} elements through every wall; the base size already gives "
                    "that everywhere.")
+    if bands:
+        # PLAN-fea-42: said by the edges, never by the bands' count
+        edges = {tuple(z["faces"][:2]) for z in bands}
+        t = min(bands, key=lambda z: z["thickness_m"])
+        out.append(f"{len(edges)} edge(s) where a wall thins towards the edge are sized in bands along the edge, "
+                   f"finest at the edge and growing away from it; the thinnest, {t['thickness_m'] * 1e3:.3g} mm, "
+                   f"gets {t['size_m'] * 1e3:.3g} mm elements.")
     spots = [z for z in zs if z["kind"] in ("hole", "fillet", "notch")]
     if spots:
         by: dict[str, int] = {}
@@ -1283,9 +1345,9 @@ def crossed_words(zs: list[dict], *, why: str) -> list[str]:
     coarser than their cap - and the curves a validity limit held. `why`: what crossed them ("your count", "your
     sizes")."""
     out: list[str] = []
-    walls = [z for z in zs if z.get("crossed") == "PLAN-fea-3" and z.get("kind") in ("wall", "wall_spot")]
+    walls = [z for z in zs if z.get("crossed") == "PLAN-fea-3" and z.get("kind") in ("wall", "wall_spot", "taper")]
     if walls:
-        w = _thinnest(walls, ("wall", "wall_spot")) or walls[0]
+        w = _thinnest(walls, ("wall", "wall_spot", "taper")) or walls[0]
         got = float(w["thickness_m"]) / float(w["size_m"])
         # never a face's own id ("52.4 mm under Face_2", 10 Dec): the wall is said by its thickness
         out.append(f"Because of {why}, {len(walls)} wall(s) get fewer than {WALL_ELEMENTS} elements through them; the "
@@ -1704,7 +1766,7 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
          "words": f"Base size {plan['base_size_m'] * 1e3:.3g} mm: {_base_why(plan)}, the rules refine below it."},
     ]
     base = float(plan.get("base_size_m") or 0.0)
-    for rule, kinds, what in (("PLAN-fea-3", ("wall", "wall_spot"), "walls"), ("PLAN-fea-4", ("hole", "fillet", "notch"), "hot spots"),
+    for rule, kinds, what in (("PLAN-fea-3", ("wall", "wall_spot", "taper"), "walls"), ("PLAN-fea-4", ("hole", "fillet", "notch"), "hot spots"),
                               ("PLAN-fea-5", ("corner",), "capped corners"), ("PLAN-fea-7", ("round",), "rounds")):
         sel = [z for z in zs if z["kind"] in kinds]
         if sel:
