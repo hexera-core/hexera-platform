@@ -15,7 +15,8 @@ RULE = "NOTE-52"
 #: an exporter's generic names: say nothing, never shown ("Body1", "Solid_12", "p5 (3)")
 _JUNK_NAME = re.compile(r"^(?:p|pt|part|body|solid|shape|component|comp|feature|brep|item|mesh|object|obj|unnamed|"
                         r"default|copy|instance|occurrence|occ)?[\s_\-.#:]*\d*(?:\s*[(\[<]\d+[)\]>])?$", re.I)
-_PART_ID = re.compile(r"^Part_(\d+)$")
+#: a body's id: "Part_6" (the plan's) or "6" (the facts' and the model spec's own)
+_PART_ID = re.compile(r"^(?:Part_)?(\d+)$")
 #: a name that is only an id said back ("Part_6", "part 6"): no name
 _ID_SAID = re.compile(r"^part[\s_]*\d+$", re.I)
 
@@ -31,7 +32,7 @@ def readable(name: object) -> str:
 
 
 def number(bid: str) -> str:
-    """The body's number as the Parts list shows it ("6" for Part_6), or "" for an id of another kind."""
+    """The body's number as the Parts list shows it ("6" for Part_6 or 6), or "" for an id of another kind."""
     m = _PART_ID.match(str(bid or ""))
     return m.group(1) if m else ""
 

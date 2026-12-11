@@ -125,3 +125,10 @@ def test_a_body_size_said_after_the_whole_size_and_words_for_the_rest_stand():
                                   _row("use 2 mm on the whole part", ("options.global_size_mm", 2.0))])
     assert mixed[0]["set"] == [{"path": "bodies.Part_1.treatment", "value": "solid"}]
     assert mixed[0]["status"] == "applied"
+
+
+def test_a_body_id_the_facts_give_as_a_bare_number_is_said_part_k():
+    """The facts' and the model spec's body ids are bare numbers ("9"): an unnamed one is "part 9", never "9" (the plan
+    card's "Shell: 1; solid: 9", 11 Dec)."""
+    assert BN.said("9") == "part 9" and BN.listed(["1", "9"], {"1": ""}) == "part 1 and part 9"
+    assert BN.said("9", {"9": "Block"}) == "Block"
