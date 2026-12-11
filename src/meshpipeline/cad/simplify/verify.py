@@ -1273,10 +1273,12 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
         return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
                 "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
     cut_sets = sorted(k for k in m.sets if k.startswith("C"))
-    if not cut_sets:
+    if not cut_sets and not m.sets.get("TRIM"):
         return {**out, "ok": False, "why": "no cut faces"}
     # driven: every cut face and any trimmed end face inside the region; the cut check reads only
-    # the cut planes
+    # the cut planes. A REGION THAT HOLDS THE WHOLE TRIMMED PART has no cut face, only its two trimmed ends: driven
+    # there it is the driver's own problem, solved with and without the feature - a small solid of an assembly
+    # (verify_by_solid: abc_00018111_001's 24 features, every region larger than its solid, each refused "no cut faces")
     driven = np.asarray(sorted({n for k in cut_sets + (["TRIM"] if "TRIM" in m.sets else [])
                                 for n in m.sets[k]}), dtype=np.int64)
     u = _interpolator(str(spec["drive"]))(m.xyz[_row_index(m.tags)[driven]])

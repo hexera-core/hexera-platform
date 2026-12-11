@@ -4575,3 +4575,10 @@ to five.
 0.76 mm to 0.22 mm (refinement 5 to 7 levels) and abc_00010308_000 went from 5 to 6 levels. A removal can leave a
 smaller feature than it took away, and nothing yet refuses one that does. And most of the long refusals end with nothing
 accepted: a check that could tell early that no feature will pass would give the time back.
+
+**A piece that holds its whole solid.** abc_00018111_001 (40 solids) refused all 24 features "no cut faces": each
+feature's region was larger than its small solid, so the piece had no cut plane, only the solid's two trimmed ends. Driven
+there it is the driver's own problem, solved with and without the feature, and the piece job now does that; only a
+piece with neither a cut nor a trimmed end is refused. On the bench all 24 are now measured: 6 over the screen, 18 not
+finished on the clock's share each of its small solids gets; nothing kept. abc_00013893_002 and abc_00016029_003 keep
+the same 13 and 4.

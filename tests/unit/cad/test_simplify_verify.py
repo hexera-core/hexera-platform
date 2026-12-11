@@ -176,6 +176,27 @@ def test_a_piece_drives_every_cut_and_trimmed_face_from_the_driver_and_reads_onl
     assert seen[0]["reaction_sets"] == ["CX0", "CX1"]    # the trimmed face is driven, never read
 
 
+def test_a_piece_that_holds_the_whole_part_is_driven_at_its_trimmed_ends_and_one_with_no_driven_face_is_not(tmp_path):
+    # a feature's region larger than its (small) solid: no cut face, only the two trimmed ends - the driver's own
+    # problem, solved with and without the feature, with no cut to read
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    xs = np.linspace(-5.0, 15.0, 21)
+    g = np.array([[x, y, z] for x in xs for y in (-1.0, 1.0) for z in (-1.0, 1.0)])
+    np.savez(tmp_path / "drive.npz", xyz=g, u=np.c_[g[:, 0] * 2e-3, np.zeros(len(g)), np.zeros(len(g))])
+    seen: list = []
+
+    def piece(sets, tag):
+        return V.run_job({"kind": V.PIECE, "brep": "p.brep", "h": 1.0, "lc": lc.to_dict(), "region": [0] * 6,
+                          "tol": 1e-6, "drive": str(tmp_path / "drive.npz"), "work": str(tmp_path / tag)},
+                         mesher=lambda *a: _mesh(sets), solver=_solver(seen, energy=3.0))
+    out = piece({"TRIM": [1, 2, 9], "OTHER": [7]}, "whole")
+    assert out["ok"] and out["energy"] == 3.0 and out["planes"] == {}
+    assert list(seen[0]["bcs"][0][0]) == [1, 2, 9] and seen[0]["reaction_sets"] == []
+    # ...and a region with neither a cut nor a trimmed end has nothing to drive it: never solved
+    out = piece({"OTHER": [7]}, "none")
+    assert not out["ok"] and out["why"] == "no cut faces" and len(seen) == 1
+
+
 def test_a_mesh_larger_than_the_check_solves_is_not_solved(tmp_path):
     seen: list = []
     out = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "max_tets": 0,
