@@ -500,6 +500,14 @@ def _typical(mesh, m: Mapping, plan: Mapping | None, face_tags, mm_per_unit: flo
                 and int(away.sum()) < len(size))
     if used:
         size = size[away]
+    elif plan and any(z.get("user") for z in plan.get("zones") or []):
+        # NOTE-33: the whole mesh's size is judged away from the user's OWN finer places at least - on a thin-walled
+        # part the rules' zones hold most elements, and the median over all of them was dragged down by the user's
+        # 0.5 mm faces ("elements are about 0.75 mm" for the 5 mm asked, dev 11 Dec). Still "not away" from the rules.
+        own = away_from_refined(mesh, {**plan, "zones": [z for z in plan.get("zones") or [] if z.get("user")]},
+                                face_tags=face_tags)
+        if own is not None and len(own) == len(size) and 0 < int(own.sum()) < len(size):
+            size = size[own]
     return float(np.median(size)) * float(mm_per_unit), used
 
 
@@ -580,7 +588,8 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
 def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int = 2,
            applied: Mapping | None = None, through_wall: float | None = None,
            places: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None,
-           finer: Iterable[Mapping] | None = None, plan: Mapping | None = None) -> dict | None:
+           finer: Iterable[Mapping] | None = None, plan: Mapping | None = None,
+           promises: Mapping | None = None) -> dict | None:
     """PLAN-fea-34: for every requirement read from the notes, what was asked and what the built solid mesh
     delivers (the shape of engines/shell_requirements.report). None with no requirement. `mm_per_unit`: the
     mesh's coordinates in millimetres each (the solid is meshed in metres). `applied`: what the plan's seam did with
@@ -713,6 +722,11 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    "delivered": f"not applied - {never_here(row, req) or 'a solid is meshed with tetrahedra'}"}
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
+    if promises:
+        # NOTE-36: each promise checked before meshing settles its row (not met / met differently), and one with no row
+        # of its own gets one - every promise ends in one of three
+        from meshpipeline.engines.promises import settle
+        rows = settle(rows, promises)
     return MR.finish_report(rows, n, DEFINITIONS)
 
 

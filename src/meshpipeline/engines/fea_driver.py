@@ -905,6 +905,9 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     kind = mesh_as_of(state)
     if kind == "solid":
         return None
+    # NOTE-36: the shell's planner is not probed yet - each promise recorded "not checked on this route", never skipped
+    from meshpipeline.engines import promises as PK
+    PK.not_checked(ws, state, route=kind)
     import subprocess
     import sys
 
@@ -3948,6 +3951,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if read_early is None and part_sizes.get("status") != "none":
         _cite(job_id, PS.decisions(part_sizes))
     sizes, scaled, controls = given["sizes"], given["scaled"], given["controls"]
+    # NOTE-35/36: what the user was told was set, checked against what the planner is handed - mended or said
+    from meshpipeline.engines import promises as PK
+    sizes = await PK.keep_solid(ws, state, asked, part_sizes, sizes, record, surface, diag_m, publish=publish)
     if controls is not None:
         # NOTE-13: the controls the notes set ride with the record into every plan of the run (make_plan's one seam)
         from meshpipeline.engines import control_appliers as CA
@@ -4027,6 +4033,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 if by_choice_failed:
                     plan["by_choice_failed"] = by_choice_failed
                 plan = _restate(record, plan)
+                plan = PK.held_reach(ws, plan)            # NOTE-36: a fine zone holds the size asked only so deep
                 if plan.get("ask"):
                     # RUN-18: EVEN THE COARSEST VALID PLAN IS PAST THE SIZE BUILT WITHOUT ASKING - never a silent huge
                     # run: stopped before meshing, with the question (a count or sizes typed answer it)
@@ -4081,6 +4088,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     plan["coarsened"] = chosen["coarsened"]
                     plan["fits"] = True
                 plan = _restate(record, plan)
+                plan = PK.held_reach(ws, plan)            # NOTE-36: a fine zone holds the size asked only so deep
             if n == n0 + 1:
                 _cite(job_id, plan["decisions"])
             if kept is not None:
