@@ -230,6 +230,8 @@ def _cad_to_step(src: Path, key: str, dest: Path) -> CanonicalGeometry:
 
     if key == "ecxml":
         return _ecxml_to_step(src, dest)
+    if key == "3dm":
+        return _3dm_to_step(src, dest)
     if key != "brep":
         raise IngestError(f"internal: no CAD converter for {key!r}")
     try:
@@ -241,6 +243,79 @@ def _cad_to_step(src: Path, key: str, dest: Path) -> CanonicalGeometry:
         notes.append("the BREP file holds surfaces but no closed solid")
     return CanonicalGeometry(path=dest, kind=GeometryKind.cad, source_format=key, converted=True,
                              notes=tuple(notes), stats=stats)
+
+
+def _3dm_to_step(src: Path, dest: Path) -> CanonicalGeometry:
+    """A Rhino model as exact CAD (cad/ingest/rhino_cad): every Brep, extrusion and surface on its
+    own NURBS, one named body per object, written as one STEP in the file's own numbers - the path
+    a STEP upload takes from here on. A mesh object, or an object whose exact read fails, is
+    carried as its triangles beside them; each kind is said in a note. A model with no exact
+    object at all (meshes only), or with meshes too fine to carry as CAD faces, is read from its
+    triangles as a whole - the surface path, as before."""
+    from meshpipeline.cad.ingest.rhino_cad import (
+        SUBD_ONLY,
+        RhinoCadError,
+        read_3dm_cad,
+        write_bodies_step,
+    )
+
+    try:
+        read = read_3dm_cad(src)
+    except RhinoCadError as exc:
+        raise IngestError(str(exc)) from exc
+    except ImportError as exc:                  # rhino3dm is in the image (requirements/runtime)
+        raise IngestError("the Rhino reader is not installed here") from exc
+    if read.exact_count == 0 or read.too_fine:
+        try:
+            whole = _surface_to_stl(src, "3dm", dest.with_suffix(".stl"))
+        except IngestError:
+            if read.subd and not read.bodies:
+                raise IngestError(SUBD_ONLY.rstrip(".")) from None
+            if read.exact_count == 0:
+                raise
+            whole = None
+        if whole is not None:
+            meshes_only = read.mesh_objects == read.surface_objects
+            if meshes_only:
+                said: tuple[str, ...] = ("this Rhino file holds only meshes, so it is meshed from "
+                                         "their triangles",)
+            else:
+                said = ("this Rhino file is read from the triangles Rhino saved with it"
+                        + (" - its meshes are too fine to carry beside the exact surfaces"
+                           if read.too_fine else ""),
+                        *[n for n in read.notes() if "too fine" not in n])
+            return CanonicalGeometry(path=whole.path, kind=GeometryKind.surface,
+                                     source_format="3dm", converted=True, regions=whole.regions,
+                                     notes=(*said, *whole.notes), stats=whole.stats)
+    if not read.bodies:
+        raise IngestError("the Rhino file holds no surfaces, solids or meshes")
+    from meshpipeline.cad.ingest.cad import shape_stats
+
+    try:
+        names = write_bodies_step(read.bodies, dest)
+    except RhinoCadError as exc:
+        raise IngestError(str(exc)) from exc
+    stats = shape_stats(_compound([b.shape for b in read.bodies]))
+    stats.update({"rhino_objects": read.surface_objects, "exact_objects": read.exact_count,
+                  "mesh_objects": len(read.meshes), "triangle_objects": len(read.from_triangles),
+                  "left_out_objects": len(read.left_out) + len(read.too_fine) + len(read.subd),
+                  "seam_splits": read.seam_splits, "tolerance": read.tolerance})
+    regions = tuple(names) if len(set(names)) > 1 else ()
+    return CanonicalGeometry(path=dest, kind=GeometryKind.cad, source_format="3dm",
+                             converted=True, regions=regions, notes=tuple(read.notes()),
+                             stats=stats)
+
+
+def _compound(shapes):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    b = BRep_Builder()
+    comp = TopoDS_Compound()
+    b.MakeCompound(comp)
+    for s in shapes:
+        b.Add(comp, s)
+    return comp
 
 
 def _ecxml_to_step(src: Path, dest: Path) -> CanonicalGeometry:

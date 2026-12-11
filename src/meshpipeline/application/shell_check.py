@@ -57,7 +57,7 @@ SHELL_CHECK_LIMIT_S = 900
 #: ... and a check still "measuring" this long after it started is read as stopped (a worker that died).
 STALE_AFTER_S = SHELL_CHECK_LIMIT_S + 300
 #: The CAD formats a mid-surface is extracted from (a triangle file has no faces to pair).
-CAD_FORMATS = ("step", "stp", "iges", "igs", "brep")
+CAD_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD
 
 QUESTION = "Mesh as"
 SHELL_LABEL = "Shell: the mid-surface, meshed with plate elements"
