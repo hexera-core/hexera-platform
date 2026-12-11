@@ -1051,6 +1051,9 @@ def _native_payload_members(workspace) -> list[str]:
     # a FileNotFoundError traceback after meshing, and no internal-flow snappy mesh built there
     # was ever measured, so the resolution floor that reads the measure judged nothing.
     members += [f for f in REMOTE_WORKSPACE_FACTS if (ws / f).is_file()]
+    # VER-mark26: the marks' asks - native.py meets them beside the mesh (mark_rework), where OpenFOAM is
+    from meshpipeline.engines.mark_rework import payload as mark_payload
+    members += [f for f in mark_payload(ws) if f not in members]
     # CFDREQ-33 (engines/snapped_keep): the relative retry's kept snapped mesh, which its layers-only run starts from
     from meshpipeline.engines.snapped_keep import KEEP_DIR, LAYERS_ONLY_FILE, REUSE_FILE
     if (ws / LAYERS_ONLY_FILE).is_file() and (ws / KEEP_DIR).is_dir():

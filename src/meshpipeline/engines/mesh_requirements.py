@@ -1371,6 +1371,24 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
     return req
 
 
+#: VER-mark26: the kinds of a mark's own ask the flow route meets at the mark after the mesher (engines/mark_rework) and
+#: tells on the mark's row - never "not applied" in the plan (c07, 10 Dec: "make the first layer thinner here" was
+#: said "Not applied ... no mesh setting of ours matches it yet" while the wall stage built it at the spot)
+MARK_STEP_KINDS = ("layers", "quality", "look")
+
+
+def mark_told(not_applied, notes) -> list:
+    """VER-mark26: `not_applied` without the words of a mark whose own ask is one the mark's step meets (MARK_STEP_KINDS)
+    - those words ARE that ask, told on the mark's row. Other words stay."""
+    from meshpipeline.application.mark_asks import asks_of
+    left = list(not_applied or [])
+    texts = [text for text, _n, m in _marked(notes)
+             if any(str(a.get("kind") or "") in MARK_STEP_KINDS for a in asks_of((m or {}).get("ask")))]
+    if not texts or not left:
+        return left
+    return [q for q in left if not (len(_squash(str(q))) >= 2 and any(_squash(str(q)) in t for t in texts))]
+
+
 #: VER-mark19: A MARK'S OWN ASK WINS. A mark whose typed ask (its button, or its own words as application/mark_asks reads
 #: them) is better shapes, layers or a look asks no element size: a size, "finer", "coarser", an edge length or a count
 #: a reader made of its words is not applied - never at the mark, never to the whole mesh - and the result says so.
@@ -3324,6 +3342,8 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
             # CFDREQ-64: boundary layers typed with faces picked are for those faces, never every wall
             from meshpipeline.engines import cfd_layers_here as LH
             not_applied = LH.scope(req, own_notes((state or {}).get("user_notes") or []), not_applied)
+            # VER-mark26: a mark's own layer or cell ask is met at the mark after the mesher and told on its row
+            not_applied = mark_told(not_applied, own_notes((state or {}).get("user_notes") or []))
         # VER-mark16: "finer overall" asked on a delivered mesh with no mark is a step of the whole mesh's size (on
         # the routes that apply it; elsewhere it stays told as not applied)
         if route in WHOLE_CHANGE_ROUTES:
