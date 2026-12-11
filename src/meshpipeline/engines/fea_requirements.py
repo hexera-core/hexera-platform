@@ -23,9 +23,12 @@ RULE_SIZES = "PLAN-fea-33"
 RULE_REPORT = "PLAN-fea-34"
 #: what a whole-mesh entry is called in the plan's words
 WHOLE = "the whole mesh"
-#: PLAN-fea-33: with a global size G and no shortest edge given, no zone is held coarser than BAND_LOW x G (the
-#: same band the shell uses, engines/shell_requirements.BAND)
-BAND_LOW = 0.5
+#: PLAN-fea-33: with a global size G and no shortest edge given, no zone is held finer than BAND_LOW x G - the size
+#: typed is held everywhere (Areen, 11 Dec: "Yes, hold 5 mm" - at 0.5 the 119 wall zones of a 2 mm-walled part sat
+#: at 2.5 mm and the far faces came out at 2.36 mm for the 5 mm typed). Finer only where the user's own asks are
+#: (picked faces, areas sized) or where the elements would not build valid (PLAN-fea-30's valid_cap). The shell keeps
+#: its own band (engines/shell_requirements.BAND).
+BAND_LOW = 1.0
 DEFINITIONS = ("Aspect ratio: longest edge over shortest edge. Jacobian: the smallest over the largest determinant "
                "at the element's nodes. Angles: the corner angles of the faces. Percentages are of all the "
                "elements of the mesh.")
@@ -491,7 +494,10 @@ def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None 
 
 
 def _typical(mesh, m: Mapping, plan: Mapping | None, face_tags, mm_per_unit: float) -> tuple[float, bool]:
-    """(typical_size, whether it was read away from the refined zones)."""
+    """(typical_size, whether it was read away from the refined zones). Too few elements away from them (a
+    thin-walled part, every wall a zone): the median away from the user's OWN finer places at least (the faces they
+    picked, the areas they sized, and the distance their sizes grow back over) - never dragged down by their own
+    0.5 mm faces (dev, 11 Dec: "about 0.7459 mm" told for the 5 mm typed)."""
     size = _element_size(m)
     if not len(size):
         return 0.0, False
@@ -500,7 +506,48 @@ def _typical(mesh, m: Mapping, plan: Mapping | None, face_tags, mm_per_unit: flo
                 and int(away.sum()) < len(size))
     if used:
         size = size[away]
+    elif plan and _own_zones(plan):
+        own = away_from_refined(mesh, {**plan, "zones": _own_zones(plan)}, face_tags=face_tags)
+        if own is not None and len(own) == len(size) and 0 < int(own.sum()) < len(size):
+            size = size[own]
     return float(np.median(size)) * float(mm_per_unit), used
+
+
+def _own_zones(plan: Mapping) -> list[dict]:
+    """The plan's zones that are the user's own finer places: an area they sized or picked (PLAN-fea-32, NOTE-17), a
+    spot they marked (VER-mark13), and every rules' zone lying on such an area."""
+    areas = {str(k) for k, v in (plan.get("user_sizes") or {}).items() if isinstance(v, Mapping) and v.get("faces")}
+    return [z for z in plan.get("zones") or [] if z.get("kind") != "part"
+            and (z.get("kind") in ("area", "mark_spot") or str(z.get("user") or "") in areas)]
+
+
+def _refined(z: Mapping, base: float) -> bool:
+    """FEAREQ-new2 / PLAN-fea-33: whether a zone is a place the plan holds finer than the size set - by its size, or
+    because its RULE wanted it finer (a wall thinner than the size, a hole) whatever size the user's ask left it at,
+    or held at what builds valid (PLAN-fea-30). A size typed for the whole mesh raises the rules' zones to it, and the
+    geometry still keeps a thin plate's or a hole's elements small: those are no measure of the size asked."""
+    if z.get("kind") == "part":
+        return False
+    size = float(z.get("size_m") or 0.0)
+    rule = float(z.get("rule_size_m") or size or 0.0)
+    return bool(z.get("valid_held")) or 0.0 < min(size, rule) < base * (1.0 - 1e-6)
+
+
+def finer_why(plan: Mapping | None, asked_mm: float) -> str:
+    """PLAN-fea-33: why a size typed for the whole mesh came out finer on this part, in the user's words: its walls are
+    thinner than the size (the thinnest, in mm), its curves keep 3 elements per quarter-turn to build valid; "" when
+    the plan cannot say."""
+    zones = [z for z in (plan or {}).get("zones") or [] if z.get("kind") != "part"]
+    walls = [float(z["thickness_m"]) * 1e3 for z in zones if str(z.get("kind") or "").startswith("wall")
+             and z.get("thickness_m") and float(z["thickness_m"]) * 1e3 < asked_mm]
+    curves = any(z.get("valid_held") == "curve" for z in zones)
+    why = []
+    if walls:
+        why.append(f"its walls are thinner than the {MR._g(asked_mm)} mm asked (the thinnest is "
+                   f"{MR._g(round(min(walls), 2))} mm)")
+    if curves:
+        why.append("its curves keep 3 elements per quarter-turn so the elements build valid")
+    return ", and ".join(why)
 
 
 def _element_size(m: Mapping) -> np.ndarray:
@@ -544,9 +591,9 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
     by_reach: dict[float, list[np.ndarray]] = {}
     for z in plan.get("zones") or []:
         size = float(z.get("size_m") or 0.0)
-        if z.get("kind") == "part" or not 0.0 < size < base * (1.0 - 1e-6):
+        if not _refined(z, base) or size <= 0.0:
             continue
-        grow = (base - size) / g1
+        grow = max(base - size, 0.0) / g1
         if z.get("kind") in ("wall_spot", "mark_spot") and z.get("at_m") is not None:
             # a wall thin only in places: refined inside its ball (size_fields' Ball), round its centre
             pts, reach = np.asarray([z["at_m"]], dtype=float), float(z.get("radius_m") or 0.0) + grow
@@ -665,6 +712,7 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                 # NOTE-14: built far finer than asked - the same true thing the plan says, with why (finer_global)
                 fin = MR.finer_global(row, G, typical,
                                       float(np.max(np.ptp(xyz, axis=0))) * mm_per_unit if len(xyz) else 0.0)
+                why_finer = finer_why(plan, G) if not away else ""
                 if fin is None and plan and not away and not got["met"] and typical < G:
                     # FEAREQ-new2: hardly an element is away from the plan's refined zones (a thin-walled part: every
                     # wall gets 2 elements through it) - finer than asked, and why
@@ -674,6 +722,11 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                                         "which need smaller elements"}
                     if fin["met"] is False:
                         fin.pop("finer_than_asked")
+                if fin is not None and why_finer:
+                    # PLAN-fea-33: the true reason, from the plan - and never "not met" for what no mesher can build
+                    fin = {"met": None, "finer_than_asked": True,
+                           "delivered": f"elements are about {MR._g(round(typical, 2))} mm, finer than the "
+                                        f"{MR._g(G)} mm asked: {why_finer}"}
                 if fin is not None:
                     got.update(fin)
         elif field == "max_edge":
