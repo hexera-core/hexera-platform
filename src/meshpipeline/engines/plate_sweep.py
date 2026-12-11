@@ -104,7 +104,8 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     lev = pr.levels[0] if level is None else float(level)
-    key = f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
+    key = (f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
+           f"|{RULE_ROWS}")
     kept = work / "flat.npz"
     if kept.exists():
         try:
@@ -121,7 +122,18 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     if quads:
         req["kind"] = dict(QUADS)
     flat: Flat | None = None
+    if quads and not washers:
+        # PLAN-hex6: a rectangle with round holes is laid out directly - straight rows, one ring round each hole
+        try:
+            rows = _flat_rows(pr, work, size_mm, lev)
+            _cells_by_point(pr, rows)
+            if not (rows.cell < 0).any():                # (every element in a cell; a cell cut in pieces of the same
+                flat = rows                              # heights may hold none - its neighbour's elements are its)
+        except Exception:  # noqa: BLE001 - not a section this layout fits: the section's quad mesher below
+            flat = None
     try:
+        if flat is not None:
+            raise _Laid
         with sa.repeatable():           # (SHMESH-new2: one input, one mesh - no choice reads the clock)
             mesh, applied = sa.mesh_run(work, mm_per_unit=1.0, requirements=req,
                                         surface=work / "cells.brep", record=rec)
@@ -131,6 +143,8 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
                     trias=np.asarray(mesh.trias, int).reshape(-1, 3), cell=cell, level=lev,
                     notes=list(mesh.notes), applied=applied if isinstance(applied, dict) else {})
         why = ("" if len(flat.quads) + len(flat.trias) else "it gave no element") or cells_lost(pr, flat)
+    except _Laid:
+        why = ""
     except Exception as exc:  # noqa: BLE001 - the section is meshed the plain way below
         why = f"{type(exc).__name__}: {str(exc)[:120]}"
     if why:
@@ -155,6 +169,142 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     return flat
 
 
+class _Laid(Exception):
+    """The section is already laid out (PLAN-hex6): the quad mesher is not run."""
+
+
+#: PLAN-hex6, ROWS AND ONE RING (11 Dec, Areen on the hex plates' end faces: "this still looks bad" - free quads
+#: knotted between the holes' rings and the rows, and the shell mesher's washers cut off by the section's edges). A
+#: section that is a rectangle with round holes / round inner faces (a blind bore's floor) is not handed to a mesher:
+#: engines/plate_ring_grid lays it out - straight rows, and at each circle ONE ring of quads set into the rows, its
+#: nodes on the same radial lines as the hole's, the rows bending gently to meet it; no triangle. Any other section
+#: (or a circle with no room) goes on to the section's quad mesher as before.
+RULE_ROWS = "PLAN-hex6"
+
+
+def _whole_circles(gmsh) -> tuple[list[tuple[np.ndarray, float, list[int]]], list[int]]:
+    """Every circle of the model's curves, whole or in arcs (a CAD file often keeps a circle as two or four arcs):
+    its centre from three points of each curve, the arcs of one circle added up. Returns the whole circles (centre,
+    radius, their curves) and the circle curves that make up no whole circle."""
+    occ = gmsh.model.occ
+    circles: dict[tuple, list] = {}
+    rest: list[int] = []
+    for _d, c in gmsh.model.getEntities(1):
+        if gmsh.model.getType(1, c) != "Circle":
+            continue
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        p0, p1, p2 = (np.asarray(gmsh.model.getValue(1, c, [float(lo[0] + k * (hi[0] - lo[0]))]), float)
+                      for k in (0.0, 1.0 / 3.0, 2.0 / 3.0))
+        u, v = p1 - p0, p2 - p0
+        n = np.cross(u, v)
+        nn = float(n @ n)
+        if nn < 1e-18:
+            rest.append(int(c))
+            continue
+        mid = p0 + (np.cross(n, u) * float(v @ v) - np.cross(n, v) * float(u @ u)) / (2.0 * nn)
+        r = float(np.linalg.norm(p0 - mid))
+        got = circles.setdefault((*np.round(mid, 5), round(r, 5)), [mid, r, 0.0, []])
+        got[2] += float(occ.getMass(1, c))
+        got[3].append(int(c))
+    whole = []
+    for _k, (mid, r, ln, cs) in sorted(circles.items(), key=lambda kv: kv[0]):
+        if abs(ln - 2 * np.pi * r) < 1e-4 * r:
+            whole.append((mid, r, cs))
+        else:
+            rest.extend(cs)
+    return whole, rest
+
+
+def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float) -> Flat:
+    """PLAN-hex6: the cells (work/cells.brep) as rows and rings when they are a rectangle with round holes / round
+    inner faces. Raises plate_ring_grid.NoLayout when they are not."""
+    from meshpipeline.engines import plate_fallback as pf
+    from meshpipeline.engines import plate_ring_grid as rg
+
+    gmsh = pf._gmsh_start("section")
+    try:
+        gmsh.model.occ.importShapes(str(work / "cells.brep"))
+        gmsh.model.occ.synchronize()
+        whole, rest = _whole_circles(gmsh)
+        if rest:
+            raise rg.NoLayout("the section has an arc that is no whole circle")
+        # each face's heights in the sweep (its cell's slabs): an edge between two faces of the same heights is no
+        # edge of the layout - the elements either side are swept alike (a CAD face cut in quarters, say)
+        shift = pr.axis * (level - pr.levels[0])
+        tags = [int(s) for _d, s in gmsh.model.getEntities(2)]
+        heights: dict[int, tuple] = {}
+        inside, taken = pr.cell_points, pr.occupied
+        if inside is None or taken is None:
+            raise rg.NoLayout("the prism has no cells")
+        for k in range(len(pr.cells)):
+            p = [float(inside[k][i] + shift[i]) for i in range(3)]
+            for s in tags:
+                if s not in heights and gmsh.model.isInside(2, s, p):
+                    heights[s] = tuple(bool(x) for x in taken[k])
+                    break
+        if len(heights) != len(tags):
+            raise rg.NoLayout("a face of the section is no cell of the prism")
+        group = {s: s for s in tags}
+
+        def top(s: int) -> int:
+            while group[s] != s:
+                s = group[s]
+            return s
+
+        ends = []
+        for _d, c in gmsh.model.getEntities(1):
+            ty = gmsh.model.getType(1, c)
+            if ty == "Circle":
+                continue
+            beside = [int(s) for s in gmsh.model.getAdjacencies(1, c)[0]]
+            if len(beside) == 2 and heights[beside[0]] == heights[beside[1]]:
+                group[top(beside[0])] = top(beside[1])
+                continue
+            if ty != "Line":
+                raise rg.NoLayout(f"the section has a curved edge that is no circle ({ty})")
+            lo, hi = gmsh.model.getParametrizationBounds(1, c)
+            ends.append([gmsh.model.getValue(1, c, [float(lo[0])]), gmsh.model.getValue(1, c, [float(hi[0])])])
+        faces = len({top(s) for s in tags})
+        discs = [len({top(int(s)) for c in cs for s in gmsh.model.getAdjacencies(1, c)[0]}) > 1 for _m, _r, cs in whole]
+    finally:
+        if gmsh.isInitialized():
+            gmsh.clear()
+    no = "the section is no rectangle with round holes"
+    if len(ends) < 4 or faces != 1 + sum(discs):
+        raise rg.NoLayout(no)
+    seg = np.asarray(ends, float)
+    d = seg[:, 1] - seg[:, 0]
+    ln = np.linalg.norm(d, axis=1)
+    a = d[int(np.argmax(ln))]
+    a = a - pr.axis * float(a @ pr.axis)
+    a = a / np.linalg.norm(a)
+    b = np.cross(pr.axis, a)
+    p0 = seg[0, 0].copy()
+    su, sv = (seg - p0) @ a, (seg - p0) @ b
+    u0, u1, v0, v1 = float(su.min()), float(su.max()), float(sv.min()), float(sv.max())
+    tol = 1e-6 * max(u1 - u0, v1 - v0) + 1e-9
+    for k in range(len(seg)):
+        along_u = abs(sv[k, 0] - sv[k, 1]) < tol and min(abs(sv[k, 0] - v0), abs(sv[k, 0] - v1)) < tol
+        along_v = abs(su[k, 0] - su[k, 1]) < tol and min(abs(su[k, 0] - u0), abs(su[k, 0] - u1)) < tol
+        if not (along_u or along_v):
+            raise rg.NoLayout(no)
+    if abs(float(ln.sum()) - 2.0 * ((u1 - u0) + (v1 - v0))) > 1e-4 * float(ln.sum()):
+        raise rg.NoLayout(no)
+    circles = [rg.Circle(float((m - p0) @ a), float((m - p0) @ b), float(r), bool(dk))
+               for (m, r, _cs), dk in zip(whole, discs, strict=True)]
+    for i in range(len(circles)):
+        for j in range(i + 1, len(circles)):
+            if np.hypot(circles[i].u - circles[j].u, circles[i].v - circles[j].v) < circles[i].r + circles[j].r:
+                raise rg.NoLayout("one round face of the section lies in another")
+    uv, q, rec = rg.mesh((u0, u1, v0, v1), circles, float(size_mm))
+    xyz = p0 + uv[:, :1] * a + uv[:, 1:] * b
+    notes = [f"The section is laid out directly: straight rows, and one ring of quads round each of its "
+             f"{len(circles)} round hole(s), {', '.join(str(r['cells_round']) for r in rec['rings'])} elements round "
+             f"({RULE_ROWS})." if circles else f"The section is laid out directly in straight rows ({RULE_ROWS})."]
+    return Flat(xyz=xyz, quads=q, trias=np.zeros((0, 3), int), cell=-np.ones(len(q), int), level=level, notes=notes,
+                applied={"rows_and_rings": rec})
+
+
 #: PLAN-hex5, THE SWEPT SECTION IS NEVER EMPTY (11 Dec). The section's quad mesher (the shell mesher) gave no element
 #: for a 100 x 20 section with two dia 14.3 bores and for the real plate's 143 x 31 section with two, at 2-4 mm; the
 #: sweep was then empty and the body fell to bricks and tetrahedra (20% bricks on the real plate, whose blind bores
@@ -171,26 +321,7 @@ def _section_rings(gmsh, pr: pp.Prism, size_mm: float) -> int:
     occ = gmsh.model.occ
     e1, e2, origin = pr.e1, pr.e2, pr.origin
     faces = [s for _d, s in gmsh.model.getEntities(2)]
-    # every circle of the cells, whole or in arcs (a CAD file often keeps a circle as two or four arcs): its centre
-    # from three points of each curve, the arcs of one circle added up
-    circles: dict[tuple, list] = {}
-    for _d, c in gmsh.model.getEntities(1):
-        if gmsh.model.getType(1, c) != "Circle":
-            continue
-        lo, hi = gmsh.model.getParametrizationBounds(1, c)
-        p0, p1, p2 = (np.asarray(gmsh.model.getValue(1, c, [float(lo[0] + k * (hi[0] - lo[0]))]), float)
-                      for k in (0.0, 1.0 / 3.0, 2.0 / 3.0))
-        u, v = p1 - p0, p2 - p0
-        n = np.cross(u, v)
-        nn = float(n @ n)
-        if nn < 1e-18:
-            continue
-        mid = p0 + (np.cross(n, u) * float(v @ v) - np.cross(n, v) * float(u @ u)) / (2.0 * nn)
-        r = float(np.linalg.norm(p0 - mid))
-        got = circles.setdefault((*np.round(mid, 5), round(r, 5)), [mid, r, 0.0])
-        got[2] += float(occ.getMass(1, c))
-    whole = [(mid, r) for _k, (mid, r, ln) in sorted(circles.items(), key=lambda kv: kv[0])
-             if abs(ln - 2 * np.pi * r) < 1e-4 * r]
+    whole = [(mid, r) for mid, r, _cs in _whole_circles(gmsh)[0]]
     plan = []
     for centre, r in whole:
 
