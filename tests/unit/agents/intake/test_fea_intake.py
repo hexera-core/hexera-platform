@@ -47,9 +47,11 @@ async def _settle(monkeypatch, messages, *, applies="queue"):
 
 @pytest.mark.asyncio
 async def test_unclear_thermal_words_get_the_one_question_only_at_a_go_and_nothing_is_checked_yet(monkeypatch):
-    # RENDER FIRST: unclear words are the intake's to answer - no question - until a go that cannot start without one
+    # RENDER FIRST: unclear words get no question until a go that cannot start without one; CHAT-llm12: they are
+    # answered by the reply writer (the route writes it), never the intake's questionnaire
     out, queued = await _settle(monkeypatch, [{"role": "user", "content": "thermal"}])
-    assert out.status is msg.MessageStatus.proceed and queued == []
+    assert out.status is msg.MessageStatus.before_route_talk and out.write_reply == msg.STAGE_BEFORE_ROUTE
+    assert queued == []
     out, queued = await _settle(monkeypatch, [{"role": "user", "content": "thermal"},
                                               {"role": "assistant", "content": "Noted."},
                                               {"role": "user", "content": "go"}])
