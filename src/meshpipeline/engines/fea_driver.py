@@ -1047,9 +1047,10 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     kind = mesh_as_of(state)
     if kind == "solid":
         return None
-    # NOTE-36: the shell's planner is not probed yet - each promise recorded "not checked on this route", never skipped
+    # NOTE-36 / NOTE-40: each body's treatment recorded to be judged on the delivered mesh; the other promises
+    # recorded "not checked on this route", never skipped
     from meshpipeline.engines import promises as PK
-    PK.not_checked(ws, state, route=kind)
+    PK.check_shell(ws, state, route=kind)
     import subprocess
     import sys
 
@@ -1085,6 +1086,9 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     await asyncio.to_thread(keep_shell, ws, kept)
     if not rec.get("words"):
         rec["words"] = mod.words(rec)
+        (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
+    if rec.get("made") and PK.settle_shell(ws, (state or {}).get("model_spec"), rec):
+        # NOTE-40: each part's treatment judged on the delivered mesh, among the run's requirement rows
         (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
     if not rec.get("made"):
         # a shell asked for that could not be made is said where the run's result words go, never only in the record
