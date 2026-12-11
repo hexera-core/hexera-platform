@@ -3433,7 +3433,10 @@ def ask_said(r: Mapping) -> str:
     built = str(r.get("delivered") or "")
     if r.get("met") in (True, False) or not built:
         return said
-    head = said[:len(said) - len(built) - 3]        # line(): "<asked><from>: <delivered>."
+    # (line(): "<asked><from>: <delivered>." - delivered without its own full stop when it is a sentence)
+    built = built.rstrip()
+    built = built[:-1] if built.endswith(".") and not built.endswith("..") else built
+    head = said[:len(said) - len(built) - 3]
     status = told_status(r)[1].lower()
     built = built.replace("a target - ", "", 1)     # the status says so
     # (a limit said loose or hard says so after its figures, WORD-tmp5: no "flexible - " in front of them)

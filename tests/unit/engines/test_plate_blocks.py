@@ -220,3 +220,29 @@ def test_an_asked_against_built_line_ends_in_one_full_stop():
     assert MR.line(row).endswith("sizes you set.") and not MR.line(row).endswith("..")
     assert MR.line({"asked": "size 2 mm", "met": True, "delivered": "about 1.97 mm"}) == "Size 2 mm: met - about 1.97 mm."
     assert MR.line({"asked": "size 2 mm", "met": False, "delivered": "3 mm."}) == "Size 2 mm: not fully met - 3 mm."
+    said = MR.ask_said(row)                                        # the closing message's list
+    assert said.startswith("Hex mesh: ") and said.endswith("sizes you set.") and not said.endswith("..")
+
+
+def test_a_part_staged_in_metres_and_scaled_back_is_still_cut_into_blocks(tmp_path):
+    """The real path: the pipeline stages the part in metres and the builder scales it back, which pads every
+    bounding box by 1e-4 mm. The whole driver handed the L-bracket to tetrahedra for it (lab, 11 Dec)."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
+
+    from meshpipeline.engines import model_build as MB
+    from meshpipeline.engines import plate_blocks as pb
+    from meshpipeline.engines import plate_prism as pp
+
+    shape, _n = _shape("l_bracket")
+    w = STEPControl_Writer()
+    w.Transfer(MB.scaled([shape], 0.001)[0], STEPControl_AsIs)
+    w.Write(str(tmp_path / "metres.step"))
+    r = STEPControl_Reader()
+    r.ReadFile(str(tmp_path / "metres.step"))
+    r.TransferRoots()
+    solid = pp.solids_of(MB.scaled([r.OneShape()], 1000.0)[0])[0]
+    got = pb.mesh(solid, tmp_path / "blocks", size_mm=2.0)
+    assert got is not None, pb.mesh.last_why
+    assert got[1]["blocks"] == 2 and len(got[0].hexa) == 7775 and not len(got[0].penta)

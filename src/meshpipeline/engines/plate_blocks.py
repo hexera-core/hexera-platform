@@ -50,8 +50,28 @@ def _unit(v) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
+def _extent(shape) -> tuple[np.ndarray, np.ndarray]:
+    """The shape's own extent, from its vertices: its bounding box is padded by the shape's tolerance (1e-4 mm on a
+    part staged in metres and scaled back - enough to read one edge as two lines of the grid)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    pts = []
+    ex = TopExp_Explorer(shape, TopAbs_VERTEX)
+    while ex.More():
+        p = BRep_Tool.Pnt_s(TopoDS.Vertex_s(ex.Current()))
+        pts.append([p.X(), p.Y(), p.Z()])
+        ex.Next()
+    if len(pts) < 2:
+        return pp.bbox(shape)
+    arr = np.array(pts, float)
+    return arr.min(axis=0), arr.max(axis=0)
+
+
 def _corners(shape) -> np.ndarray:
-    lo, hi = pp.bbox(shape)
+    lo, hi = _extent(shape)
     return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
 
 
@@ -246,7 +266,7 @@ def _build(solid, base, sides: list, planes, work: Path, size_mm: float, min_lay
     if not pr_a.sweepable:
         raise _No("the base does not sweep")
     d = pr_a.axis
-    lo, hi = pp.bbox(solid)
+    lo, hi = _extent(solid)
     diag = float(np.linalg.norm(hi - lo))
     tol = 1e-6 * diag + 1e-9
     off_a = float(pr_a.origin @ d)
@@ -269,7 +289,7 @@ def _build(solid, base, sides: list, planes, work: Path, size_mm: float, min_lay
                 hard += [(x, v) for v in vals]
             else:
                 raise _No("a side block runs slanted to the base")
-        blo, bhi = pp.bbox(side)
+        blo, bhi = _extent(side)
         frozen.append((blo - tol, bhi + tol))
         face = c - np.outer(c @ n - w, n)                 # the side block's box, flattened onto the shared plane
         plans.append({"side": side, "pr": pr_b, "t": t, "s": s,
@@ -323,7 +343,7 @@ def mesh(solid, work: Path | str, *, size_mm: float, min_layers: int = ps.MIN_LA
     why: list[str] = []
     mesh.last_why = why                 # type: ignore[attr-defined]  # (for the record)
     try:
-        lo, hi = pp.bbox(solid)
+        lo, hi = _extent(solid)
         tol = 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-9
         tried = 0
         for pieces, planes in _cut_sets(solid, tol):
