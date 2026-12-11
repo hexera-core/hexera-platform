@@ -79,7 +79,9 @@ PACK_FROM_BYTES = 64 * 1024 * 1024
 FETCHED_FILE = "fetched_from_bucket.json"
 #: Everything this module writes into a workspace: cleared before a new result lands, so a record
 #: or a stand-in never outlives the result it describes.
-STAND_INS = (KEPT_FILE, VIEWER_MESH_FILE, REVIEW_SURFACE_FILE, FETCHED_FILE)
+#: CHAT-llm13: the delivered mesh place by place (engines/place_index.FILE), written beside the viewer's stand-in
+PLACE_INDEX_FILE = "place_index.json"
+STAND_INS = (KEPT_FILE, VIEWER_MESH_FILE, REVIEW_SURFACE_FILE, FETCHED_FILE, PLACE_INDEX_FILE)
 
 #: How each file is packed: DEFLATE at level 1 (the delivery's bundle at level 9 took 93 minutes on
 #: the worker for a 22 GB polyMesh; the mesher packs it once, fast, on all its CPUs), in pieces of
@@ -234,6 +236,11 @@ def write_stand_ins(workspace) -> list[str]:
                 logger.warning("kept files: the viewer's heatmap was not measured", exc_info=True)
             save_viewer_mesh(ws / VIEWER_MESH_FILE, mesh, fields)
             made.append(VIEWER_MESH_FILE)
+            # CHAT-llm13: the mesh place by place, indexed now while the volume is here (the chat's lookups)
+            from meshpipeline.engines import place_index
+            from meshpipeline.engines.shell_delivery import is_shell_workspace as _shell
+            if not _shell(ws) and place_index.write(ws, mesh, fields):
+                made.append(PLACE_INDEX_FILE)
     except Exception:  # noqa: BLE001 - a stand-in is a view, never a reason to lose the mesh
         logger.warning("kept files: the viewer's surface was not written", exc_info=True)
     try:
@@ -657,7 +664,7 @@ def release(workspace, deleter: Callable[[str, str], None]) -> int:
 
 
 __all__ = ["DECKS", "FEA_MESH", "FETCHED_FILE", "KEEP_FROM_BYTES", "KEPT_FILE", "PACK_FROM_BYTES",
-           "REVIEW_SURFACE_FILE", "STAND_INS", "VIEWER_MESH_FILE", "Kept", "KeptFileError", "bundle_chunks",
+           "PLACE_INDEX_FILE", "REVIEW_SURFACE_FILE", "STAND_INS", "VIEWER_MESH_FILE", "Kept", "KeptFileError", "bundle_chunks",
            "bundle_entries", "clear", "fetch", "keep", "keepable", "kept", "object_key", "pack", "packable",
            "packed_chunks", "present", "raw_chunks", "read_record", "release", "size", "write_record",
            "write_stand_ins"]

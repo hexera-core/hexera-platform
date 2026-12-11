@@ -326,6 +326,12 @@ async def _read(job_id: str) -> tuple[Any, Mapping | None]:
     return job, viewer
 
 
+#: CHAT-llm13: what a pick on a mesh with no place index is said as (a run delivered before the index, a shell, a flow
+#: mesh in stage 1)
+NO_INDEX = ("this delivered mesh carries no place-by-place numbers (its run came before them, or its kind is not "
+            "indexed yet): only the whole-mesh figures above are held - say so, and give the nearest figure held")
+
+
 FROM_NOTES = ("what the user asked in their own words before this run started (their notes) - compare it with "
               "asks, the run's own list of what it took: an ask here that asks does not hold was not in this run")
 
@@ -347,9 +353,11 @@ def asked_before(notes: Any, started: Any) -> list[str]:
 
 
 async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None,
-                   notes: Any = None) -> dict:
+                   notes: Any = None, picked: Any = None) -> dict:
     """CHAT-llm10: the delivered run's block for the chat, with the session's earlier runs summarised. {} when the job
-    cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload)."""
+    cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload). CHAT-llm13: `picked` (the
+    faces or bodies on the user's message) adds that place's measured numbers from the mesh's place index; with or
+    without a pick, the thinnest walls and worst faces place by place."""
     if not job_id:
         return {}
     try:
@@ -367,6 +375,17 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
             block["asked_before_the_run"] = before
             block["where_each_part_came_from"] = {**(block.get("where_each_part_came_from") or {}),
                                                   "asked_before_the_run": FROM_NOTES}
+        from meshpipeline.application import mesh_lookup
+        index = mesh_lookup.index_of(viewer)
+        if index:
+            at = mesh_lookup.built_at(index, picked)
+            if at:
+                block["at_the_place_they_picked"] = at
+            seen = mesh_lookup.overview(index)
+            if seen:
+                block["place_by_place"] = seen
+        elif mesh_lookup.pick_ids(picked):
+            block["at_the_place_they_picked"] = {"not_held": NO_INDEX}
         ended = getattr(job, "completed_at", None) or getattr(job, "updated_at", None)
         if ended is not None:
             block["ended_at"] = str(ended)[:16]

@@ -691,6 +691,13 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         part = await asyncio.to_thread(RW.part_facts, sid) if sid else {}
         if card.get("status") == RW.CARD_STALE:
             part = {**part, "each_part_pending": RW.CARD_READING}
+        if faces and sid:
+            # CHAT-llm13: the picked place's numbers - what is planned there, and what the last delivered mesh is there
+            from meshpipeline.application import mesh_lookup
+            here = await mesh_lookup.at_plan_step(sid, faces, RW.rows_of_card(card),
+                                                  job_id=str(getattr(session, "job_id", "") or ""))
+            if here:
+                facts = {**dict(facts or {}), "at_the_faces_they_picked": here}
         if plan is None and sid:
             from meshpipeline.application import fea_check
             plan = await asyncio.to_thread(fea_check.planned_sizes, sid)
