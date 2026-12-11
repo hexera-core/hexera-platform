@@ -1,8 +1,8 @@
 # Responsibility: THE CONVERSATIONAL REPLY WRITER (CHAT-llm1..llm6): one model call per chat turn that answers what the
 #       user actually said, as a meshing and simulation expert, from the conversation, the part's facts, the plan's
-#       numbers and the list of what the system really did with the message - then a truth guard, one retry with the
-#       miss named, and only then the code's plain sentence.
-# Owns: the turn brief (did-list, part facts, plan numbers, stage, next step), the writer's prompt blocks, the truth
+#       numbers and the list of what the system really did with the message - then a narrow truth check, one
+#       correction ask when a reply claims something not done, and the code's plain sentence only when the call fails.
+# Owns: the turn brief (did-list, part facts, plan numbers, stage, next step), the writer's system prompt, the truth
 #       guard, the retry, the fallback log and its counters, the did-list built from the plan step's checklist facts
 #       and the "Your model" card's rows.
 # Boundaries: it changes nothing - what was set is decided elsewhere (the checklist, the card, the approval authority)
@@ -19,15 +19,15 @@ answers in chat:
   them), the part's facts (size, bodies, wall thickness, holes), the stage and route, the plan's numbers, and
   WHAT THE SYSTEM DID WITH THIS MESSAGE - the did-list: each item set / kept for the run / not placed / not possible
   / waiting for a click / nothing - plus what the user can do next;
-- it answers the user first, in their terms (a real answer to "is 5 mm sensible here?" from the wall thickness and
-  hole sizes), says only what the did-list holds as done, says plainly what could not be done and the way on, and
-  steers back to the next step for this part;
-- THE TRUTH GUARD (`check`) is mechanical and narrow: every length in a sentence that claims something was set must
-  be a value the did-list holds as set; a "set / applied / done" claim needs a set item at all; an element or cell
-  count must be one the facts hold; any other number with a unit must be in the facts, the conversation or their
-  words, or stand in a sentence that offers it as advice ("I'd go about 1.5 mm"). A miss is named to the model and it
-  writes the reply once more; only a second miss, a failure or a timeout falls back to the code's plain sentence -
-  logged (never shown) and counted in `STATS`, so how often it happens can be measured.
+- THE SYSTEM PROMPT (`SYSTEM_PROMPT`) says only who it is, what it can see, and to be truthful about the mesh. No
+  length, tone, examples or required closing line (Areen, 11 Dec: "just make it feel like an actual LLM and
+  meshing/sim expert"); nothing is appended to, swapped in or filtered out of what it writes;
+- THE TRUTH CHECK (`check`) is mechanical and narrow - only claims that the app DID something: a "set / applied /
+  changed" claim when the did-list set nothing, a length claimed as set that the did-list does not hold as set, and
+  an element or cell count stated for this mesh that the note does not hold. Advice ("around 2 mm suits it"),
+  general knowledge and textbook numbers are never checked. A miss is named to the model ONCE and its corrected
+  reply is said as written (a miss still in it is logged and counted). The code's plain sentence is said only when
+  the model call fails or times out - logged and counted in `STATS`.
 """
 from __future__ import annotations
 
@@ -42,17 +42,17 @@ logger = logging.getLogger(__name__)
 
 RULE = "CHAT-llm1"
 #: the first try may take this long, the retry this long (the route's own 120 s per attempt is far longer)
-TIMEOUT_S = 9.0
-RETRY_TIMEOUT_S = 6.0
-#: the longest reply, in characters
-MAX_CHARS = 700
+TIMEOUT_S = 25.0
+RETRY_TIMEOUT_S = 15.0
 #: how much of the conversation the writer sees (messages, and characters per message)
 HISTORY = 12
-HISTORY_CHARS = 700
+HISTORY_CHARS = 2000
 #: the name the call is traced under
 MODEL_NAME = "ChatReply"
 
 SOURCE_MODEL, SOURCE_RETRY, SOURCE_FALLBACK = "model", "model_retry", "fallback"
+#: counted (not a source) when a corrected reply still claims something the did-list does not hold
+SOURCE_MISSED = "still_missed"
 
 # what the system did with one item of the message (the did-list's statuses)
 SET = "set"                     # really set now: the plan / card carries it
@@ -61,7 +61,10 @@ NOT_PLACED = "not_placed"       # nothing set: the place could not be found - a 
 WAITING = "waiting_for_a_click"  # nothing set: several places fit - one click says which
 NOT_POSSIBLE = "not_possible"   # nothing set: no setting of ours makes it (with why)
 NOTHING = "nothing_to_set"      # the words set nothing (context, a question, small talk)
-STATUSES = (SET, KEPT, NOT_PLACED, WAITING, NOT_POSSIBLE, NOTHING)
+SET_DIFFERENTLY = "set_differently"  # set, but the nearest there is to what was asked (with why)
+STATUSES = (SET, SET_DIFFERENTLY, KEPT, NOT_PLACED, WAITING, NOT_POSSIBLE, NOTHING)
+#: the statuses that set something now
+SETS = (SET, SET_DIFFERENTLY)
 
 #: how often each source was used since the process started, per place (measured, never shown)
 STATS: dict[str, dict[str, int]] = {}
@@ -90,6 +93,72 @@ def item(what: str, status: str, *, where: str = "", why: str = "", how: str = "
 
 _PLACE_HOW = {"they clicked it on the model": "they clicked it",
               "the whole model": "the whole part"}
+
+#: engines/promises.turn_outcome's statuses, as the did-list says them
+_TURN_STATUS = {"set": SET, "set_differently": SET_DIFFERENTLY, "not_placed": NOT_PLACED, "waiting": WAITING}
+
+
+def did_from_turn(entries: Iterable[Mapping]) -> list[dict]:
+    """CHAT-llm4: the did-list from the card's own account of one message (engines/promises.turn_outcome: one entry
+    per ask read from its words - set, set differently, not placed, waiting). Pure."""
+    out = []
+    for e in entries or ():
+        if not isinstance(e, Mapping):
+            continue
+        status = _TURN_STATUS.get(str(e.get("status") or ""), NOT_PLACED)
+        why = str(e.get("why") or "")
+        if status == WAITING and not why:
+            why = "one click on the model says where; then send it again"
+        out.append(item(str(e.get("asked") or e.get("quote") or ""), status, where=str(e.get("where") or ""),
+                        why=why))
+    return out
+
+
+def plain_of(did: Iterable[Mapping]) -> str:
+    """The did-list said plainly, one short sentence per item - the fallback when the model cannot write. Pure."""
+    said = []
+    for i in did or ():
+        what, where, why = (str(i.get(k) or "").rstrip(".") for k in ("what", "where", "why"))
+        status = i.get("status")
+        if not what:
+            continue
+        if status == SET:
+            said.append(f"{what}: set{' on ' + where if where else ''}.")
+        elif status == SET_DIFFERENTLY:
+            said.append(f"{what}: the nearest there is{' on ' + where if where else ''}{' - ' + why if why else ''}.")
+        elif status == KEPT:
+            said.append(f"{what}: kept for the run; the result will say if it was applied.")
+        elif status in (NOT_PLACED, WAITING):
+            said.append(f"{what}: not set yet{' - ' + why if why else ''}. Click the place on the model and send "
+                        "it again.")
+        elif status == NOT_POSSIBLE:
+            said.append(f"{what}: can't be done{' - ' + why if why else ''}.")
+    return " ".join(said)
+
+
+def turn_spec(session_id: str) -> dict | None:
+    """The session's model spec with its card rows ("brief"), as engines/promises.turn_outcome reads it; None when
+    there is none yet. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        facts = SPEC._facts(str(session_id))
+        if facts is None:
+            return None
+        return SPEC.spec_of(SPEC.load(str(session_id)), facts)
+    except Exception as exc:  # noqa: BLE001 - the run's own rule for a typed size stands
+        logger.info("chat reply: no model spec for the turn (%s)", type(exc).__name__)
+        return None
+
+
+def turn_did(note: Mapping, session_id: str) -> list[dict]:
+    """What one message really set, by the card's account (engines/promises.turn_outcome); [] when it holds no ask
+    from these words (the plan step's own facts then say it). Never raises."""
+    try:
+        from meshpipeline.engines import promises as PK
+        return did_from_turn(PK.turn_outcome(note, turn_spec(session_id)))
+    except Exception as exc:  # noqa: BLE001 - the plan step's facts alone
+        logger.info("chat reply: no turn outcome (%s)", type(exc).__name__)
+        return []
 
 
 def did_from_plan_facts(f: Mapping) -> list[dict]:
@@ -125,7 +194,7 @@ def did_from_plan_facts(f: Mapping) -> list[dict]:
         if words in waiting or words in none:
             continue
         out.append(item(str(words), NOT_PLACED, why="could not tell where that is; a click on the model places it"))
-    if f.get("kept_for_the_run") and not any(i["status"] == SET for i in out):
+    if f.get("kept_for_the_run") and not any(i["status"] in SETS for i in out):
         out.append(item(str((f.get("message") or {}).get("words") or ""), KEPT,
                         why="nothing reads it before the run on this route; the result says whether this mesher "
                             "could apply it"))
@@ -168,7 +237,7 @@ def downgrade_by_card(did: list[dict], card_rows: Iterable[Mapping], said: str) 
                                       else "no setting of ours makes it")
     out = []
     for i in did:
-        if i.get("status") == SET:
+        if i.get("status") in SETS:
             i = {**i, "status": NOT_PLACED if unplaced else NOT_POSSIBLE, "why": why}
         out.append(i)
     return out
@@ -308,7 +377,7 @@ def brief(*, words: str, stage: str, did: Sequence[Mapping] = (), faces: Sequenc
         "their_message": {"words": str(words or ""), **({"faces_picked": labels} if labels else {}),
                           **({"pictures": int(pictures)} if pictures else {})},
         "did_this_turn": did,
-        "nothing_was_set": not any(i.get("status") == SET for i in did),
+        "nothing_was_set": not any(i.get("status") in SETS for i in did),
     }
     if part:
         out["part"] = dict(part)
@@ -325,97 +394,26 @@ def brief(*, words: str, stage: str, did: Sequence[Mapping] = (), faces: Sequenc
     return out
 
 
-def _block_role() -> str:
-    return ("You are the meshing assistant in an engineering app: an expert in meshing for FEA and CFD and in the "
-            "simulations those meshes are for. You are talking in chat with an engineer about the part on their "
-            "screen. Reply to what they actually said, the way a knowledgeable colleague would, in the first "
-            "person.\n")
-
-
-def _block_answer_first() -> str:
-    return ("ANSWER WHAT WAS SAID, FIRST, EVERY TIME. A question gets a real answer in their terms. About this part "
-            "('is 5 mm sensible here?'), use THIS part's numbers from the facts: its size, thinnest wall, holes "
-            "(how many, how wide), bodies, the plan's sizes and count when the facts hold them. Asked what the part "
-            "is, describe it from those facts carefully ('looks like a pipe elbow with two flanges' only when the "
-            "sizes, bores and holes say so) and never invent a feature the facts do not hold. A general meshing or "
-            "simulation question (tets against hexes, what y+ means, why second-order elements) gets a short expert "
-            "answer. A QUESTION NEVER CHANGES THE MESH: answer it, then offer ('Want me to set 2 mm, or keep 5?'); "
-            "something is set only when they tell you to. Small talk or something off topic gets one light, "
-            "friendly line (you have no live data such as the weather or the news; say so lightly), then back to "
-            "the part with a nudge that fits where they are now (next_step). Never answer an off-topic remark with "
-            "meshing talk alone, and never ask whether it is CFD or FEA unless open_question says that is the open "
-            "question.\n")
-
-
-def _block_voice() -> str:
-    return ("THE VOICE - between terse and talkative: normally two or three short sentences, a little warmth, more "
-            "only when they ask for more. One reply per message: no fixed line tacked on the end. Replies in this "
-            "voice (STYLE ONLY - their numbers are not this part's; yours come from the facts):\n"
-            "- they: 'is 5 mm a sensible element size for this part?' - you: 'A bit coarse for this one. The "
-            "thinnest wall is 1.5 mm and the pipe bends are tight, so 5 mm only really shows on the flat flange "
-            "faces. Around 2 mm suits a stress run better. Want me to set 2 mm, or keep 5?'\n"
-            "- they: 'how does a tet mesh differ from a hex mesh?' - you: 'Tets are four-sided and fit any shape, so "
-            "they're the safe choice for a part like this elbow. Hex are bricks: fewer elements for the same "
-            "accuracy, but they need a sweepable shape. Is this for stress or for flow?'\n"
-            "- they: 'what can you tell me about this part?' - you: 'It's a pipe elbow with two flanges, 42 x 74 x "
-            "76 mm, one solid body, walls down to 1.5 mm, bolt holes on each flange. What are you simulating with "
-            "it?'\n"
-            "- they: 'lol' (the plan is on screen) - you: 'Ha. Whenever you're ready: tell me any sizes you want, "
-            "or say go.'\n"
-            "- they: 'roughly how many elements will that be' - you: 'About 120k with 5 mm on the whole part.'\n"
-            "- they: 'who am I talking to?' - you: 'Hexera's meshing agent, from Hexera. What would you like to "
-            "mesh?'\n")
-
-
-def _block_truth() -> str:
-    return ("WHAT YOU DID: did_this_turn is the only record of what the system did with this message. Say something "
-            "was set, applied, changed or done ONLY for an item whose status is set, with its numbers exactly as "
-            "given and its place (where). kept_for_the_run: say it is kept and the result will show whether it was "
-            "applied - never that it is set. not_placed and waiting_for_a_click: say plainly it is not set yet and "
-            "why, and that one click on the model, then sending it again, places it. not_possible: say plainly it "
-            "can't be done, why in a few words, and what happens instead. nothing_to_set: do not suggest anything "
-            "changed. If nothing_was_set is true, never say you set, applied or changed anything. plain_truth says "
-            "the same facts in plain words: use it as the truth, not as your wording. When a place is your guess, "
-            "say so and that a click on the model moves it. Never say they asked for something that is not in "
-            "did_this_turn or in the facts' requirements: a question they asked, or a recommendation you gave, is not "
-            "their ask.\n")
-
-
-def _block_numbers() -> str:
-    return ("NUMBERS: an element or cell count, a time or a planned size only when the facts or plan hold it - never "
-            "estimate a count yourself. A size you suggest as advice is fine when you say it as advice ('I'd go "
-            "about 1.5 mm there').\n")
-
-
-def _block_next() -> str:
-    return ("THEN THE NEXT STEP: end by steering back to what they can do next for this part (next_step), in a few "
-            "words of your own - unless your answer already did. Never repeat your last line word for word. Ask at "
-            "most one question, and only when something is really needed.\n")
-
-
-def _block_style() -> str:
-    return (f"STYLE: short sentences, everyday words, real numbers with units. At most {MAX_CHARS} characters. "
-            "Plain text: no markdown, no lists, no headings. No exclamation marks, "
-            "no emoji, no 'Certainly', no 'Great question', no 'As an AI'. Never name internal things: no ids other "
-            "than the face names the screen shows ('Face 31'), no rule names, no 'checklist', 'payload', 'gate', "
-            "'intake' or 'approval'. Answer in the language they wrote in.\n")
-
-
-#: THE REPLY WRITER'S PROMPT BLOCKS (name, purpose, build), composed in this order - the only system text it gets
-REPLY_WRITER_PROMPT_BLOCKS: tuple = (
-    ("role", "an expert in FEA and CFD meshing, talking with the engineer about the part on screen", _block_role),
-    ("answer_first", "answer what they said first: real answers from the part's numbers, short expert answers to "
-                     "general questions, one human line for small talk, then this part's next step", _block_answer_first),
-    ("voice", "his approved voice (11 Dec): two or three sentences, a little warmth; style examples", _block_voice),
-    ("truth", "did_this_turn is the only record of what was done; how each status is said", _block_truth),
-    ("numbers", "counts, times and plan sizes only from the facts; advice numbers said as advice", _block_numbers),
-    ("next", "end on the next step for this part; one question at most", _block_next),
-    ("style", "short, plain, real numbers, no internal words, the user's language", _block_style),
+#: THE CHAT WRITER'S WHOLE SYSTEM PROMPT (Areen, 11 Dec: "just make it feel like an actual LLM and meshing/sim
+#: expert" - who it is, what it can see, and the one thing that is not style: the truth about the mesh. No length,
+#: tone, examples or closing line: the model answers as itself.)
+SYSTEM_PROMPT = (
+    "You are Hexera's meshing agent: an expert in FEA and CFD meshing and in the simulations those meshes are for. "
+    "You are working with the user on the part they uploaded, in the chat of Hexera's console.\n\n"
+    "With each of their messages you get the conversation so far and a note from the app about the newest one. The "
+    "note holds: their message, with any faces they picked on the part (their_message); the part's measured facts "
+    "(part); the mesh plan and its numbers (plan); where things stand and what the mesh is for, once known (stage, "
+    "route); what the app actually did with this message (did_this_turn - each item set, set_differently, kept_for_the_run, "
+    "not_placed, waiting_for_a_click, not_possible or nothing_to_set, with where and why); other facts the app holds "
+    "(facts); the same facts said plainly (plain_truth); and what the user can do next at this step (next_step). The "
+    "user sees the part, the plan card and the conversation on their screen; they do not see the note.\n\n"
+    "Be truthful about the mesh: say something was set, changed or meshed only when did_this_turn says so, and do not "
+    "invent facts about this part, or numbers for its mesh, that the note does not hold.\n"
 )
 
 
 def compose_system() -> str:
-    return "".join(build() for _name, _purpose, build in REPLY_WRITER_PROMPT_BLOCKS)
+    return SYSTEM_PROMPT
 
 
 def _history(conversation: Sequence[Any]) -> list[dict]:
@@ -451,9 +449,6 @@ def messages_for(b: Mapping, conversation: Sequence[Any] = ()) -> list[dict]:
 # the truth guard
 # #
 
-_RULE_ID = re.compile(r"\b[A-Z][A-Z0-9]+(?:-[A-Za-z0-9]+)*-(?:\d+|new\d+|llm\d+|xx)\b")
-_BANNED = re.compile(r"\bas an ai\b|[\U0001F300-\U0001FAFF☀-➿]", re.I)
-_INTERNAL = re.compile(r"\b(?:checklist|payload|intake|approval gate|request_txt|session id|job id)\b", re.I)
 _UNIT = (r"mm|millimet(?:re|er)s?|cm|µm|um|microns?|m/s|met(?:re|er)s?|m|inch(?:es)?|%|°\s*c|deg(?:rees)?|"
          r"sec(?:onds?)?|min(?:utes?)?|hours?|k|thousand|million|elements?|cells?|tets?|hexes|nodes?")
 #: a number with its unit ("0.5 mm", "360k", "1.2 million elements", "20 m/s")
@@ -461,7 +456,7 @@ _WITH_UNIT = re.compile(rf"(?<![\w.])(\d+(?:[.,]\d+)?)\s*(?:x\s*\d+(?:[.,]\d+)?\
 _LENGTH = re.compile(r"^(?:mm|millimet|cm|µm|um|micron|m$|met|in$|inch)", re.I)
 _MAGNITUDE = re.compile(r"^(?:k|thousand|million)$", re.I)
 _COUNT_NOUN = re.compile(r"^(?:elements?|cells?|tets?|hexes|nodes?)$", re.I)
-#: "2 elements through the wall" is advice about a wall, not a mesh size: a count is a size from here up
+#: "2 elements through the wall" is talk about a wall, not a mesh size: a count is a size from here up
 COUNT_FROM = 100.0
 
 
@@ -474,19 +469,21 @@ def _countish(num: str, unit: str) -> bool:
         return bool(_COUNT_NOUN.match(u)) and float(num) >= COUNT_FROM
     except ValueError:
         return False
-#: a claim that something IS or WAS set now (first person included)
-_CLAIM = re.compile(r"\b(?:i(?:'| ha)ve (?:set|put|applied|added|changed|made|gone)|i set|i applied|i changed|"
-                    r"(?:is|are|now) (?:set|applied)|has been (?:set|applied)|have been (?:set|applied)|"
-                    r"applied|done)\b", re.I)
+
+
+#: a claim that the app DID something to this mesh (first person, or "is now set")
+_CLAIM = re.compile(r"\b(?:i(?:'| ha)ve (?:set|put|applied|added|changed|made|refined|coarsened)|i set|i applied|"
+                    r"i changed|i refined|(?:is|are) now (?:set|applied)|(?:is|are) (?:set|applied)(?! (?:when|once|at|"
+                    r"during|by|in|later|before))|has been (?:set|applied|changed)|have been (?:set|applied|changed))\b",
+                    re.I)
 _NEGATED = re.compile(r"(?:n't|n’t|\bnot|\bnever|\bno|\bnothing|\bnone|\bcannot|\byet to)\b[^.;]{0,30}$", re.I)
-_CONDITION = re.compile(r"(?:\bwhether|\bif|\bonce|\bwhen)\b[^.;,]{0,40}$", re.I)
-#: a sentence that offers a number as advice, not as something done
-_ADVICE = re.compile(r"\b(?:i'?d|i would|you could|you might|could|might|suggest\w*|recommend\w*|try|consider|"
-                     r"rule of thumb|typically|usually|aim for|go for|would|sensible|enough|suits?|better|"
-                     r"want me to|shall i|or keep|instead)\b", re.I)
+_CONDITION = re.compile(r"(?:\bwhether|\bif|\bonce|\bwhen|\bwant me to|\bshall i|\bcould|\bwould)\b[^.;,]{0,40}$",
+                        re.I)
+#: a sentence about THIS mesh's size (not a textbook figure): "the plan has", "your mesh", "that comes to"
+_THIS_MESH = re.compile(r"\b(?:the plan|this mesh|your mesh|the mesh will|it(?:'ll| will) (?:be|have|come)|"
+                        r"that(?:'ll| will) (?:be|give|come)|comes? to|you(?:'ll| will) get|planned|we(?:'ll| will) "
+                        r"get)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.?!])\s+")
-_CLICK = re.compile(r"\b(?:click|pick|select|mark)\w*\b", re.I)
-_NOT = re.compile(r"\b(?:not|n't|n’t|can'?t|cannot|couldn'?t|haven'?t|isn'?t|won'?t|no)\b", re.I)
 
 
 def _norm_num(n: str) -> str:
@@ -501,8 +498,15 @@ def _numbers(text: str) -> set[str]:
 
 
 def _set_values(b: Mapping) -> set[str]:
-    return set().union(*(_numbers(json.dumps(i, ensure_ascii=False)) for i in b.get("did_this_turn") or ()
-                         if i.get("status") == SET)) if b.get("did_this_turn") else set()
+    """The numbers really set this turn: all of a set item's; of an item set differently, only those of what was set
+    instead (its why and place) - never the value asked for."""
+    out: set[str] = set()
+    for i in b.get("did_this_turn") or ():
+        if i.get("status") == SET:
+            out |= _numbers(json.dumps(i, ensure_ascii=False))
+        elif i.get("status") == SET_DIFFERENTLY:
+            out |= _numbers(f"{i.get('why') or ''} {i.get('where') or ''}")
+    return out
 
 
 def _claims(sentence: str) -> bool:
@@ -511,50 +515,32 @@ def _claims(sentence: str) -> bool:
 
 
 def check(reply: str, b: Mapping, *, conversation: Sequence[Any] = ()) -> str:
-    """Why a reply may not be said, in words the model can act on ("" when it may). Mechanical, and only about
-    truth: an empty or overlong reply, a rule id or internal word, a claim that something was set when the did-list
-    set nothing, a length said as set that the did-list does not hold as set, a count or other number with a unit
-    that neither the facts, the conversation nor their words hold (unless it is offered as advice), and an item that
-    could not be done left unsaid."""
+    """THE TRUTH CHECK, and only that (CHAT-llm1): what in the reply claims the app DID something it did not, in
+    words the model can act on ("" when nothing does). A claim that something was set when did_this_turn set nothing;
+    a size claimed as set that did_this_turn does not hold as set; an element or cell count stated for THIS mesh that
+    the note, the conversation or their words do not hold. Recommendations, general knowledge and textbook numbers are
+    not claims and are never checked; nor is style, length or wording."""
     text = " ".join(str(reply or "").split())
     if not text:
         return "the reply was empty"
-    if len(text) > MAX_CHARS:
-        return f"it is longer than {MAX_CHARS} characters: say it in fewer words"
-    if _RULE_ID.search(text):
-        return "it names an internal rule id: leave it out"
-    if _BANNED.search(text) or _INTERNAL.search(text):
-        return "it uses an internal word, an emoji or 'as an AI': say it in plain words"
     did = list(b.get("did_this_turn") or ())
     set_values = _set_values(b)
-    any_set = any(i.get("status") == SET for i in did)
+    any_set = any(i.get("status") in SETS for i in did)
     held = _numbers(json.dumps(b, ensure_ascii=False))
     held |= _numbers(" ".join(str(m.get("content") or "") for m in conversation or () if isinstance(m, Mapping)))
-    faces = (b.get("their_message") or {}).get("faces_picked") or []
-    held.add(str(len(faces)))
     for sentence in _SENTENCE.split(text):
         claim = _claims(sentence)
         if claim and not any_set:
-            return (f"'{sentence.strip()}' says something was set or done, but nothing was set by this message: "
-                    "say what really happened")
+            return (f"'{sentence.strip()}' says the app set or changed something, but nothing was set by this "
+                    "message (did_this_turn)")
         for m in _WITH_UNIT.finditer(sentence):
             num, unit = _norm_num(m.group(1)), m.group(2)
             if claim and _LENGTH.match(unit) and num not in set_values:
-                return (f"'{m.group(0)}' is said as set, but the only values set this turn are "
-                        f"{sorted(set_values) or 'none'}: say only what was set")
-            if num in held:
-                continue
-            if _countish(num, unit):
-                return (f"'{m.group(0)}' is a count the facts do not hold: never estimate an element or cell count, "
-                        "say only the one the facts give, or that it is known once the run starts")
-            if not _ADVICE.search(sentence):
-                return (f"'{m.group(0)}' is not in the facts: use the facts' own numbers, or say it plainly as your "
-                        "advice")
-    needs_click = [i for i in did if i.get("status") in (NOT_PLACED, WAITING)]
-    if needs_click and not (_CLICK.search(text) and _NOT.search(text)):
-        return "something could not be placed: say plainly it is not set yet, and that a click on the model places it"
-    if any(i.get("status") == NOT_POSSIBLE for i in did) and not _NOT.search(text):
-        return "something can't be done: say so plainly, with why in a few words"
+                return (f"'{m.group(0)}' is said as set, but the values set this turn are "
+                        f"{sorted(set_values) or 'none'} (did_this_turn)")
+            if num not in held and _countish(num, unit) and _THIS_MESH.search(sentence):
+                return (f"'{m.group(0)}' is given as this mesh's count, but the note does not hold that number (the "
+                        "plan's own count, if any, is in plan)")
     return ""
 
 
@@ -576,17 +562,18 @@ _ask = _ask_model
 
 
 def _clean(said: str) -> str:
-    return " ".join(str(said or "").strip().strip('"“”').split())
+    return str(said or "").strip()
 
 
 async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, where: str = "chat",
                 session_id: str = "", user_id: str = "", ask_fn: Callable | None = None,
                 extra_check: Callable[[str], str] | None = None, timeout_s: float = TIMEOUT_S,
                 retry_timeout_s: float = RETRY_TIMEOUT_S) -> dict[str, str]:
-    """The reply to one turn: {"text", "source" (model | model_retry | fallback), "why" (the last miss or failure),
-    "raw"}. The model writes it; `check` (and `extra_check`, a caller's own truth check) may name a miss, which is
-    sent back once; a second miss, a failure or a timeout says `fallback`. Logged and counted under `where`. Never
-    raises."""
+    """The reply to one turn: {"text", "source" (model | model_retry | fallback), "why" (a miss still standing, or
+    the failure), "raw"}. The model writes it as it likes; `check` (and `extra_check`, a caller's own truth check)
+    may name a false claim about what the app did, which is sent back ONCE for the model to correct - its corrected
+    reply is said as written, and a miss still in it is logged and counted, not replaced. `fallback` is said only
+    when the model call itself fails or times out. Logged and counted under `where`. Never raises."""
     ask = ask_fn or _ask
     msgs = messages_for(b, conversation)
     raw, why = "", ""
@@ -604,21 +591,29 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
         try:
             raw = _clean(await asyncio.wait_for(ask(msgs, job_id=f"chat-reply-{session_id}", user_id=user_id),
                                                 timeout=cap))
-        except Exception as exc:  # noqa: BLE001 - a slow or failed model: the plain sentence
+        except Exception as exc:  # noqa: BLE001 - the model call failed or ran out of time: the plain sentence
             why = f"no answer ({type(exc).__name__})"
             break
-        why = _miss(raw)
-        if not why:
+        miss = _miss(raw)
+        if not raw:
+            why = miss
+            continue
+        if not miss or attempt == 2:
+            if miss:
+                _count(where, SOURCE_MISSED)
+                logger.warning("chat reply: the corrected reply still claims something not done (%s, %s): %s - said "
+                               "as written - session=%s", RULE, where, miss, session_id)
             source = SOURCE_MODEL if attempt == 1 else SOURCE_RETRY
             _count(where, source)
             logger.info("chat reply: written by the model (%s, %s, try %d) - session=%s", RULE, where, attempt,
                         session_id)
-            return {"text": raw, "source": source, "why": "", "raw": raw}
-        logger.info("chat reply: the model's reply missed (%s, %s, try %d): %s - session=%s", RULE, where, attempt,
-                    why, session_id)
+            return {"text": raw, "source": source, "why": miss, "raw": raw}
+        why = miss
+        logger.info("chat reply: the model's reply claims something not done (%s, %s): %s - asked once to correct "
+                    "it - session=%s", RULE, where, why, session_id)
         msgs = [*msgs, {"role": "assistant", "content": raw},
-                {"role": "user", "content": f"That reply can't be sent: {why}. Write the whole reply again with "
-                                            "only that fixed."}]
+                {"role": "user", "content": f"One thing in that reply isn't true: {why}. Please write your reply "
+                                            "again with that corrected."}]
     _count(where, SOURCE_FALLBACK)
     logger.warning("chat reply: FALLBACK TEXT USED (%s, %s): %s - session=%s", RULE, where, why, session_id)
     return {"text": str(fallback or ""), "source": SOURCE_FALLBACK, "why": why, "raw": raw}
@@ -647,27 +642,24 @@ def _part_block(part: Mapping | None) -> str:
 
 
 def intake_next_step_block(state: Mapping, part: Mapping | None = None) -> str:
-    """CHAT-llm3: the intake loop's own answer ends on the next step in its own words - the application no longer
-    appends its fixed plan line under every answer. With the plan standing it steers back to the plan; before any
-    route it answers first and never asks CFD-or-FEA unless they asked to start (render first). `part`: part_facts."""
+    """CHAT-llm3: what the intake loop is told about where things stand - context, not steering (Areen, 11 Dec): the
+    part's measured facts and, with the plan standing or before any route, what is on screen and what the user can
+    do. The app adds nothing after the model's answer. `part`: part_facts."""
     from meshpipeline.agents.intake import approval as ap
-    voice = ("Answer what they actually said first, as an expert in FEA and CFD meshing: a question gets a real "
-             "answer (about this part, from its numbers below); small talk or an off-topic remark gets one short, "
-             "human line; never ignore what they said.")
     if ap.is_live((state.get("intake_gate") or {}).get("approval")):
-        return (_part_block(part) + f"\n\n## THE PLAN STANDS - the plan card is on screen. {voice} Then, in a few "
-                f"words of your own, steer back to the next step: they can {PLAN_NEXT}. Never paste a fixed line, "
-                "and never say the plan changed unless a tool you called changed it.\n")
+        return (_part_block(part) + "\n\n## WHERE THINGS STAND: the mesh plan is on the card on screen, and it stays "
+                f"as it is unless a tool you call changes it. The user can {PLAN_NEXT}. The app adds nothing after "
+                "your reply.\n")
     try:
         from meshpipeline.application import purpose_map as pm
         settled = pm.reading_for(list(state.get("messages") or [])).settled
-    except Exception:  # noqa: BLE001 - no reading: say nothing extra
+    except Exception:  # noqa: BLE001 - no reading: the part alone
         return _part_block(part)
     if settled:
         return _part_block(part)
-    return (_part_block(part) + f"\n\n## NO ROUTE YET - the part is on screen and nothing is meshed. {voice} Do not "
-            "ask whether the mesh is for CFD or FEA, and do not pick one for them, unless they asked to start "
-            f"meshing; the next step, said lightly in your own words, is that they {BEFORE_ROUTE_NEXT}.\n")
+    return (_part_block(part) + "\n\n## WHERE THINGS STAND: the part is on screen; no analysis is chosen yet and "
+            "nothing is meshed. The app asks what the mesh is for only when they ask to start; until then they can "
+            f"{BEFORE_ROUTE_NEXT}, whenever they like. The app adds nothing after your reply.\n")
 
 
 #: CHAT-llm1: said when the model cannot reply to small talk or an off-topic message at the plan step
@@ -678,14 +670,11 @@ RUNNING_FALLBACK = ("The mesh is still being made, so nothing can change in this
                     "once it finishes, ask about the result or tell me what to change.")
 
 
-_LEAD_STEP = re.compile(r"\?|\bproceed\b|\bsay go\b", re.I)
-
-
 async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_id: str = "",
                     ask_fn: Callable | None = None) -> str:
-    """CHAT-llm6: one or two sentences, in the model's words, on the plan just made for an FEA part - its element,
-    sizes and planned count from the plan's own numbers - said before the plan's line. "" when the plan's numbers are
-    not known yet or the model cannot write it (the line alone stands, as before). Never raises."""
+    """CHAT-llm6: the model's own words on the plan just made for an FEA part, given the plan's numbers and the part's
+    facts - said before the plan's line. "" when the plan's numbers are not known yet or the model cannot write it
+    (the line alone stands, as before). Never raises."""
     try:
         from meshpipeline.application import fea_check
         plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, str(session_id)))
@@ -696,15 +685,11 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
         words = next((str(m.get("content") or "") for m in reversed(msgs) if m.get("role") == "user"), "")
         b = brief(words=words, stage="the mesh plan was just made and is on the card",
                   did=[item("made the mesh plan shown on the card", SET)], part=part, plan=plan,
-                  facts={"write": "one or two short sentences that say what the plan is - the element, the size "
-                                  "over most of the part, the finest size and where, the planned count - and, when "
-                                  "the part's numbers make it worth saying, one expert remark on it (a thin wall, "
-                                  "small holes). The app's own line comes right after your words and already says "
-                                  "what to do next: do not say it, do not mention Proceed, ask nothing."})
+                  facts={"what_this_message_is": "the words that go with the plan the app just made; the app's own "
+                                                 "line follows them on screen: \"Here's the plan. Tell me any mesh "
+                                                 "requirements here, then say go or press Proceed.\""})
         got = await write(b, conversation=[*msgs, {"role": "user", "content": words}], fallback="",
-                          where="plan_lead", session_id=session_id, user_id=user_id, ask_fn=ask_fn,
-                          extra_check=lambda t: "it says the next step or asks something: leave that to the app's "
-                                                "line" if _LEAD_STEP.search(t) else "")
+                          where="plan_lead", session_id=session_id, user_id=user_id, ask_fn=ask_fn)
         return got["text"] if got["source"] != SOURCE_FALLBACK else ""
     except Exception as exc:  # noqa: BLE001 - the line alone stands
         logger.info("chat reply: no plan lead (%s) - session=%s", type(exc).__name__, session_id)
@@ -774,8 +759,8 @@ async def while_running(conversation: Sequence[Any], text: str, *, fallback: str
         return plain
 
 
-__all__ = ["AFTER_RUN_NEXT", "while_running", "CHAT_FALLBACK", "KEPT", "MAX_CHARS", "MODEL_NAME", "NOTHING", "NOT_PLACED",
-           "NOT_POSSIBLE", "PLAN_NEXT", "REPLY_WRITER_PROMPT_BLOCKS", "RULE", "RUNNING_FALLBACK", "RUNNING_NEXT",
-           "SET", "SOURCE_FALLBACK", "SOURCE_MODEL", "SOURCE_RETRY", "STATS", "STATUSES", "WAITING", "brief",
+__all__ = ["AFTER_RUN_NEXT", "while_running", "CHAT_FALLBACK", "KEPT", "MODEL_NAME", "NOTHING", "NOT_PLACED",
+           "NOT_POSSIBLE", "PLAN_NEXT", "SYSTEM_PROMPT", "RULE", "RUNNING_FALLBACK", "RUNNING_NEXT",
+           "SET", "SOURCE_FALLBACK", "SOURCE_MISSED", "SOURCE_MODEL", "SOURCE_RETRY", "STATS", "STATUSES", "WAITING", "brief",
            "card_rows", "check", "compose_system", "did_from_plan_facts", "downgrade_by_card", "intake_next_step_block",
            "item", "messages_for", "part_facts", "plan_numbers", "write"]

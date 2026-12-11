@@ -124,12 +124,12 @@ def check(reply: str, facts: Mapping) -> str:
     why = PR.check(reply, facts)
     if why:
         return why
-    return own_check(reply, facts)
+    return _legacy_check(reply, facts)
 
 
-def own_check(reply: str, facts: Mapping) -> str:
-    """A change request's own truth checks (a new run said only when one starts, never a verdict, the marks left out
-    said): what the reply writer runs beside its guard (CHAT-llm1). "" when the reply may be said."""
+def _legacy_check(reply: str, facts: Mapping) -> str:
+    """The older path's checks (a caller's own `ask_fn` only - the routes use the reply writer and `own_check`): a new
+    run said only when one starts, never a verdict, the marks left out said."""
     text = " ".join(str(reply or "").split())
     if _VERDICT.search(text):
         return "a verdict on the old mesh"
@@ -140,8 +140,7 @@ def own_check(reply: str, facts: Mapping) -> str:
         if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
             return "says a run starts when none does"
         return ""
-    asking = "nothing starts" in str(facts.get("what_happens") or "")
-    if asking:
+    if "nothing starts" in str(facts.get("what_happens") or ""):
         if not _MARK_AGAIN.search(text):
             return "nothing tied, and no mark asked for"
         if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
@@ -157,6 +156,21 @@ def own_check(reply: str, facts: Mapping) -> str:
         return "a mark not on the part, not said"
     if facts.get("marks_not_used") and not _MARKS_UNUSED.search(text):
         return "marks that could not be used, not said"
+    return ""
+
+
+def own_check(reply: str, facts: Mapping) -> str:
+    """A change request's own truth check, run beside the reply writer's (CHAT-llm1): only claims about what the app
+    does - a new run said to start when none does, or the rest of the mesh promised kept when the whole part is meshed
+    again. What a reply leaves unsaid is the model's call (Areen, 11 Dec). "" when nothing false is claimed."""
+    text = " ".join(str(reply or "").split())
+    cannot = facts.get("cannot_at_a_spot") if isinstance(facts.get("cannot_at_a_spot"), Mapping) else {}
+    if cannot.get("nothing_starts") or "nothing starts" in str(facts.get("what_happens") or ""):
+        if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
+            return "it says a new run starts, but none does (did_this_turn)"
+        return ""
+    if not facts.get("local_only") and _REST_KEPT.search(text):
+        return "it promises the rest of the mesh stays as it is, but the whole part is meshed again"
     return ""
 
 

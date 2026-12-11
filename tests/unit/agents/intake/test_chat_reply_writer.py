@@ -1,6 +1,7 @@
-# Responsibility: Verify the one conversational reply writer (CHAT-llm1..llm6) with a stubbed model: the did-list,
-# the part and the conversation reach the prompt; a reply that claims an unset size is caught and written again with
-# the miss named; a second miss, a failure or a timeout says the plain sentence and is counted; small talk at the plan
+# Responsibility: Verify the one conversational reply writer (CHAT-llm1..llm6) with a stubbed model: the system prompt
+# is only who it is, what it sees and the truth; the did-list, the part and the conversation reach the prompt; only a
+# claim that the app did something it did not is checked (advice and textbook numbers never are), named once to the
+# model, and its corrected reply is said as written; only a failed or slow call says the plain sentence; small talk at the plan
 # step is read as small talk and answered by the model, never kept as a requirement or met with a route question; a
 # plain "go" starts with no model call; a question with a number in it is a question; a row the "Your model" card holds
 # as not found yet is never said as set; a message during a run is answered by the model with no run id.
@@ -73,14 +74,17 @@ def test_the_did_list_the_part_and_the_conversation_reach_the_prompt():
     assert last["next_step"] == RW.PLAN_NEXT and last["nothing_was_set"] is False
 
 
-def test_the_prompt_is_composed_from_its_registry():
-    assert [n for n, _p, _b in RW.REPLY_WRITER_PROMPT_BLOCKS] == ["role", "answer_first", "voice", "truth", "numbers",
-                                                                    "next", "style"]
+def test_the_prompt_is_only_who_it_is_what_it_sees_and_the_truth():
     system = RW.compose_system()
-    assert "did_this_turn" in system and "off topic" in system and "CFD or FEA" in system
-    # his approved voice (11 Dec): two or three sentences, a question never changes the mesh, the style examples
-    assert "two or three short sentences" in system and "A QUESTION NEVER CHANGES THE MESH" in system
-    assert "Want me to set 2 mm, or keep 5?" in system and "STYLE ONLY" in system
+    assert system == RW.SYSTEM_PROMPT
+    assert "Hexera's meshing agent" in system and "FEA and CFD meshing" in system          # who it is
+    for field in ("their_message", "part", "plan", "did_this_turn", "next_step"):           # what it sees
+        assert field in system
+    assert "truthful" in system and "only when did_this_turn says so" in system              # the truth, as context
+    # Areen, 11 Dec: no length, tone, examples, off-topic script or closing line
+    for steer in ("sentence", "short", "example", "warm", "tone", "emoji", "exclamation", "markdown", "off topic",
+                  "small talk", "end with", "end on", "steer", "nudge", "Want me to", "STYLE", "never ask"):
+        assert steer.casefold() not in system.casefold(), steer
 
 
 # the guard
@@ -93,21 +97,26 @@ def _nothing_brief():
 
 @pytest.mark.parametrize("reply", [
     "5 mm is coarser than your 3 mm wall, so you'd get about one element through it. I'd go 1.5 mm there.",
-    "A bit coarse for this one. The thinnest wall is 3 mm, so 5 mm puts barely one element through it. Around 2 mm "
-    "suits a stress run better. Want me to set 2 mm, or keep 5?",
+    "A bit coarse for this one. Around 2 mm suits a stress run better. Want me to set 2 mm, or keep 5?",
     "The plan has about 360k elements at 11.5 mm over most of the part.",
     "Ha, I can't see the weather from here. Your plan is ready: add a size, or say go.",
+    # textbook numbers and recommendations are never checked, however they are put
+    "For stress you usually want three quadratic elements through a wall, so on a 9 mm plate that's 3 mm.",
+    "An external aero case typically needs 5 to 20 million cells, with y+ around 1 and a 1.2 growth rate.",
+    "Hex meshes reach the same accuracy with far fewer elements - often 1/5 of the tets. Is this for stress or flow?",
+    "**Short answer:** tets. Longer answer below.\n- fit any shape\n- 10-node for stress",
+    "I'd set 2 mm on the bore. Nothing is set yet - say the word and I will.",
 ])
-def test_the_guard_lets_true_and_advice_replies_through(reply):
+def test_the_guard_lets_true_advice_and_textbook_replies_through(reply):
     assert RW.check(reply, _nothing_brief()) == ""
 
 
 @pytest.mark.parametrize("reply,why", [
     ("I've set 5 mm on the whole part.", "nothing was set"),
-    ("That comes to about 900k elements.", "count the facts do not hold"),
-    ("Your wall is 17 mm thick.", "not in the facts"),
-    ("A bit coarse. The thinnest wall is 1.5 mm, so 5 mm only shows on the flanges.", "not in the facts"),
-    ("Per CHAT-new2 I keep it short.", "rule id"),
+    ("Done - 2 mm is now set on the flanges.", "nothing was set"),
+    ("I've changed the plan to 3 mm.", "nothing was set"),
+    ("That comes to about 900k elements.", "the note does not hold"),
+    ("With 5 mm, your mesh will be about 1.4 million elements.", "the note does not hold"),
     ("", "empty"),
 ])
 def test_the_guard_names_each_miss(reply, why):
@@ -145,12 +154,19 @@ def test_a_reply_claiming_an_unset_size_is_caught_and_written_again_with_the_mis
     assert "nothing was set by this message" in retry[-1]["content"]
 
 
-def test_two_misses_fall_back_to_the_plain_sentence_and_are_counted():
-    before = RW.STATS.get("t_fallback", {}).get(RW.SOURCE_FALLBACK, 0)
+def test_the_corrected_reply_is_said_as_written_and_a_miss_left_in_it_is_counted():
+    before = RW.STATS.get("t_missed", {}).get(RW.SOURCE_MISSED, 0)
     stub = Stub("I've set 5 mm.", "I've applied 5 mm.")
-    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", where="t_fallback", ask_fn=stub))
-    assert got == {"text": "PLAIN", "source": RW.SOURCE_FALLBACK, "why": got["why"], "raw": "I've applied 5 mm."}
-    assert RW.STATS["t_fallback"][RW.SOURCE_FALLBACK] == before + 1
+    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", where="t_missed", ask_fn=stub))
+    assert got["text"] == "I've applied 5 mm." and got["source"] == RW.SOURCE_RETRY and got["why"]
+    assert RW.STATS["t_missed"][RW.SOURCE_MISSED] == before + 1
+    assert len(stub.sent) == 2                                       # one correction ask, never more
+
+
+def test_the_models_words_are_said_exactly_as_written():
+    said = "  Tets, mostly.\n\nHex would need a sweepable shape - this elbow isn't one. \"Quadratic\" tets for stress.  "
+    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", ask_fn=Stub(said)))
+    assert got["text"] == said.strip() and got["source"] == RW.SOURCE_MODEL
 
 
 def test_a_failed_or_slow_model_falls_back():
@@ -162,12 +178,19 @@ def test_a_failed_or_slow_model_falls_back():
         return "late"
     got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", ask_fn=slow, timeout_s=0.05))
     assert got["text"] == "PLAIN"
-
-
-def test_an_extra_truth_check_is_applied():
-    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", ask_fn=Stub("Fine.", "Also fine."),
-                               extra_check=lambda t: "no" if t else ""))
+    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", ask_fn=Stub("", "  ")))       # nothing written
+    assert got["text"] == "PLAIN" and got["source"] == RW.SOURCE_FALLBACK
+    # the correction call failing is the model call failing: the plain sentence, never the false claim
+    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", ask_fn=Stub("I've set 5 mm.", RuntimeError("x"))))
     assert got["text"] == "PLAIN"
+
+
+def test_an_extra_truth_check_is_named_once_like_the_guards():
+    stub = Stub("Fine.", "Also fine.")
+    got = asyncio.run(RW.write(_nothing_brief(), fallback="PLAIN", ask_fn=stub,
+                               extra_check=lambda t: "a run said to start" if t == "Fine." else ""))
+    assert got["text"] == "Also fine." and got["source"] == RW.SOURCE_RETRY
+    assert "a run said to start" in stub.sent[1][-1]["content"]
 
 
 # the plan step's reading
@@ -225,6 +248,7 @@ def no_store(monkeypatch):
         "known": True, "coarsest_mm": 11.5, "finest_mm": 0.442, "finest_where": "the fillets",
         "elements": "about 360k elements"})
     monkeypatch.setattr(RW, "card_rows", lambda _s: [])
+    monkeypatch.setattr(RW, "turn_spec", lambda _sid: None)       # no stored card: the run's own rule for a pick
 
 
 def _session(messages=CONVERSATION):
@@ -259,7 +283,7 @@ def test_small_talk_falls_back_to_one_plain_line(no_store):
 def test_the_short_way_is_written_from_the_did_list_and_the_card(no_store, monkeypatch):
     card = [{"target": {"kind": "unplaced"}, "status": "applied", "quote": NOTE["text"]}]
     monkeypatch.setattr(RW, "card_rows", lambda _s: card)
-    stub = Stub("I've set 0.5 mm on those 5 faces.", "Still says set.")
+    stub = Stub("I've set 0.5 mm on those 5 faces.", "That's not set yet - I couldn't tell which faces you meant.")
     RW_ask, RW._ask = RW._ask, stub
     try:
         view = {"status": "done", "rows": PT.plain_face_rows(NOTE), "unsure": []}
@@ -268,7 +292,8 @@ def test_the_short_way_is_written_from_the_did_list_and_the_card(no_store, monke
         RW._ask = RW_ask
     body = json.loads(stub.sent[0][-1]["content"].split("\n", 1)[1])
     assert body["did_this_turn"][0]["status"] == RW.NOT_PLACED
-    assert source == RW.SOURCE_FALLBACK and "I've set" not in reply and "nothing is set" in reply
+    assert "nothing was set by this message" in stub.sent[1][-1]["content"]          # the miss named once
+    assert source == RW.SOURCE_RETRY and reply.startswith("That's not set yet")
 
 
 # during a run, and a change request
@@ -288,22 +313,26 @@ def test_a_change_requests_did_list():
              "marks_not_on_the_part": "one mark was not on the part"}
     did = CR.did_of(facts)
     assert [i["status"] for i in did] == [RW.SET, RW.KEPT, RW.NOT_POSSIBLE]
-    assert CR.own_check("2 mm on Face 4. One mark wasn't on the part, so I left it out. Starting a new run now.",
-                        facts) == ""
-    assert CR.own_check("2 mm on Face 4.", facts) == "no new run said"
+    # only claims about what the app did are checked; what a reply leaves unsaid is the model's call
+    assert CR.own_check("2 mm on Face 4. Starting a new run now.", facts) == ""
+    assert CR.own_check("2 mm on Face 4.", facts) == ""
+    assert "the whole part is meshed again" in CR.own_check("2 mm on Face 4; everything else stays unchanged.", facts)
+    assert "none does" in CR.own_check("Starting a new run now.", {**facts, "what_happens": "nothing starts: no mark"})
 
 
-def test_the_first_plan_lead_is_the_models_and_never_asks(no_store):
+def test_the_first_plan_lead_is_the_models_own_words(no_store):
     lead = "A second-order tet mesh, about 11.5 mm over most of the part and 0.442 mm at the fillets."
     assert asyncio.run(RW.plan_lead(CONVERSATION, session_id="s-1", ask_fn=Stub(lead))) == lead
-    asked = Stub("About 11.5 mm over most of it. Say go to start?", "Shall I proceed?")
-    assert asyncio.run(RW.plan_lead(CONVERSATION, session_id="s-1", ask_fn=asked)) == ""
+    asked = "About 11.5 mm over most of it, 0.442 mm at the fillets. Is this for a static stress run?"
+    assert asyncio.run(RW.plan_lead(CONVERSATION, session_id="s-1", ask_fn=Stub(asked))) == asked
+    assert asyncio.run(RW.plan_lead(CONVERSATION, session_id="s-1", ask_fn=Stub(RuntimeError("x")))) == ""
 
 
-def test_the_intake_is_told_to_end_on_the_next_step_while_the_plan_stands(monkeypatch):
+def test_the_intake_is_told_where_things_stand_while_the_plan_stands(monkeypatch):
     from meshpipeline.agents.intake import approval as ap
     monkeypatch.setattr(ap, "is_live", lambda a: bool(a))
-    assert "steer back" in RW.intake_next_step_block({"intake_gate": {"approval": {"status": "awaiting"}}})
+    block = RW.intake_next_step_block({"intake_gate": {"approval": {"status": "awaiting"}}})
+    assert "plan is on the card" in block and "adds nothing after your reply" in block and "steer" not in block
     assert RW.intake_next_step_block({"intake_gate": {}, "messages": [{"role": "user", "content": "FEA"}]}) == ""
 
 
@@ -314,8 +343,9 @@ def test_before_a_route_the_intake_answers_first_and_asks_no_route_question(monk
     monkeypatch.setattr(ap, "is_live", lambda a: False)
     block = RW.intake_next_step_block({"intake_gate": {}, "messages": [{"role": "user", "content": "lol fair enough"}]},
                                       PART)
-    assert "NO ROUTE YET" in block and "Do not ask whether the mesh is for CFD or FEA" in block
+    assert "no analysis is chosen yet" in block and "asks what the mesh is for only when they ask to start" in block
     assert '"typical_wall_mm": 3.0' in block                       # "what can you tell me about this part?"
+    assert "Do not" not in block and "steer" not in block           # context, not instructions
 
 
 def test_a_general_meshing_question_never_picks_the_route():
@@ -335,7 +365,6 @@ def test_a_question_or_our_advice_is_never_said_as_their_ask():
         {"quote": "2 mm on the flanges", "size": "2 mm"}]}
     assert [r["quote"] for r in RW.their_asks(view)["rows"]] == ["can you do 1 mm on the bore?", "2 mm on the flanges"]
     assert RW.their_asks(None) is None
-    assert "a recommendation you gave, is not their ask" in RW.compose_system()
 
 
 def test_a_question_about_the_plan_reads_as_a_question_with_or_without_the_model():
@@ -384,3 +413,34 @@ def test_a_router_with_no_chat_role_asks_the_intakes(monkeypatch):
     monkeypatch.setattr(MI, "_router", OnlyIntake())
     got = asyncio.run(MI.call_chat_model([{"role": "user", "content": "hi"}]))
     assert got.assistant_text == "intake:ChatReply"
+
+
+# the card's own account of a message (engines/promises.turn_outcome, merged from integ)
+
+def test_the_did_list_is_built_on_the_cards_account_of_the_message():
+    from meshpipeline.engines import promises as PK
+    entries = [{"asked": "1 mm elements", "where": "Face 31", "status": PK.SET, "why": "", "quote": "1 mm here"},
+               {"asked": "finer on the fillets", "where": "a place not found yet", "status": PK.WAITING, "why": "",
+                "quote": "finer on the fillets"},
+               {"asked": "0.001 mm everywhere", "where": "the whole model", "status": PK.SET_DIFFERENTLY,
+                "why": "the smallest size this mesher can make is 0.05 mm", "quote": "0.001 mm everywhere"},
+               {"asked": "1 mm on the threads", "where": "a place not found yet", "status": PK.NOT_PLACED,
+                "why": "the part has no threads", "quote": "1 mm on the threads"}]
+    did = RW.did_from_turn(entries)
+    assert [i["status"] for i in did] == [RW.SET, RW.WAITING, RW.SET_DIFFERENTLY, RW.NOT_PLACED]
+    assert "one click" in did[1]["why"]
+    plain = RW.plain_of(did)
+    assert "1 mm elements: set on Face 31." in plain and "the part has no threads" in plain
+    assert "0.05 mm" in plain and "not set yet" in plain
+    b = RW.brief(words="1 mm here and finer on the fillets", stage="plan", did=did)
+    assert b["nothing_was_set"] is False
+    assert RW.check("1 mm is set on Face 31. The finest this mesher goes is 0.05 mm, so that is what the whole part "
+                    "gets. The fillets and threads are not set yet: click them on the model and send it again.",
+                    b) == ""
+    assert "is said as set" in RW.check("I've set 0.001 mm everywhere.", b)
+
+
+def test_a_typed_size_with_a_pick_is_set_by_the_runs_own_rule_before_the_card_reads_it():
+    from meshpipeline.engines import promises as PK
+    got = RW.did_from_turn(PK.turn_outcome(NOTE, None))
+    assert [i["status"] for i in got] == [RW.SET] and "0.5 mm" in got[0]["what"]

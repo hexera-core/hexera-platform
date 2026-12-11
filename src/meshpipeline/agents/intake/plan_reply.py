@@ -711,9 +711,17 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
         did = [RW.item(said, RW.KEPT, why=fixed)]
     else:
         did = RW.did_from_plan_facts(facts(note, view, note_id=note_id))
+        turn = await asyncio.to_thread(RW.turn_did, note, str(getattr(session, "id", "") or ""))
+        if turn:
+            # CHAT-llm4: the card's own account of this message (engines/promises.turn_outcome) is what was set; the
+            # checklist's facts add only what sets nothing (kept for the run, not by meshing, small talk)
+            did = turn + [i for i in did if i.get("status") in (RW.KEPT, RW.NOT_POSSIBLE, RW.NOTHING)]
         rows = await asyncio.to_thread(RW.card_rows, session)
         did = RW.downgrade_by_card(did, rows, said)
-        if any(i.get("status") != RW.SET for i in did) and not any(i.get("status") == RW.SET for i in did) \
+        if turn and any(i.get("status") not in RW.SETS for i in did):
+            # the plain sentence says each ask as the did-list holds it (never "I've set" beside one not set)
+            plain = RW.plain_of(did) or plain
+        if any(i.get("status") not in RW.SETS for i in did) and not any(i.get("status") in RW.SETS for i in did) \
                 and "I've set" in plain:
             # the card holds it as not placed: the plain sentence may not say it was set either
             plain = ("That isn't placed on the part yet, so nothing is set for it. Click the faces on the model and "
