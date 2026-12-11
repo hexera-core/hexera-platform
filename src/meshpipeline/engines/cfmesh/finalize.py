@@ -195,6 +195,9 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
                 _solids.setdefault(_name, []).extend(_tris)
         except Exception:
             logger.exception("Executor: reading review geometry %s failed", _stl)
+    # CFDREQ-64: a patch cut for layers on picked faces is drawn as the wall it was folded back into
+    from meshpipeline.engines.cfd_layers_here import fold_review
+    _solids = fold_review(ws, _solids)
     if _solids:
         _review_tris = _solids
         try:

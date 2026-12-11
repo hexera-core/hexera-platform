@@ -1030,6 +1030,14 @@ async def _run_async(req: JobRequest) -> dict:
             initial_state["model_spec"] = _spec
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
+            from meshpipeline.engines import flow_left_out as _FL
+            if _materialized is not None and initial_state.get("flow_topology") and _FL.asked(_spec):
+                # CFDREQ-66: a body the user left out of a flow mesh is taken out of the CAD before anything is
+                # staged - every flow route meshes the kept bodies; what cannot be done is said with the result
+                _kept = await asyncio.to_thread(_FL.for_run, _materialized, _spec)
+                if _kept is not None:
+                    _materialized = _kept
+                    initial_state["geometry"] = _kept.to_state()
 
         initial_state["repair_directives"] = list(req.repair_directives)
         # THE GOAL, EXACTLY AS `repair_directives` TRAVELS. Validated at the request; re-read by

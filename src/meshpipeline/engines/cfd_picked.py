@@ -125,6 +125,13 @@ def picked_entries(local) -> list[dict]:
     return [dict(e) for e in local or () if isinstance(e, Mapping) and e.get("faces")]
 
 
+def all_picked(req: Mapping | None) -> list[dict]:
+    """Every entry with faces picked: the sizes (`local`) and the layers typed with picks (`layers_local`,
+    CFDREQ-64) - each gets its own picked_<n>.stl."""
+    r = req or {}
+    return picked_entries(r.get("local")) + picked_entries(r.get("layers_local"))
+
+
 def _cad_faces(source_path: str):
     """The uploaded CAD's faces as one labelled surface in the FILE's own unit (cad/fea_measure numbers them Face_k);
     the unit is settled against the staged surface later (framed)."""
@@ -178,7 +185,7 @@ def resolve(ws, req: Mapping | None, source_path: str, *, surface=None) -> dict:
     surface. `surface` (tests): the labelled surface in the file's unit. Never raises."""
     ws = Path(ws)
     out: dict[str, Any] = {}
-    entries = picked_entries((req or {}).get("local"))
+    entries = all_picked(req)
     (ws / FILE).unlink(missing_ok=True)
     if not entries:
         return out

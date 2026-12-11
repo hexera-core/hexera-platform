@@ -1054,7 +1054,9 @@ def is_empty(req: Mapping | None) -> bool:
             and not any(v is not None for v in (r.get("kind") or {}).values()) and not r.get("limits")
             and not any(v is not None for v in (r.get("cells") or {}).values())
             and not any(v is not None for v in (r.get("layers") or {}).values()) and not r.get("local")
-            and not r.get("controls") and not r.get(WHOLE_CHANGE))
+            and not r.get("controls") and not r.get(WHOLE_CHANGE)
+            # CFDREQ-64: boundary layers typed with faces picked
+            and not r.get("layers_local"))
 
 
 def check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str], list[str]]:
@@ -3318,6 +3320,10 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
         # NOTE-17: what was typed with picked faces is for those faces (never the global size)
         from meshpipeline.contracts.user_notes import own_notes
         req = bind_picks(req, own_notes((state or {}).get("user_notes") or []), cells=route == FLOW)
+        if route == FLOW:
+            # CFDREQ-64: boundary layers typed with faces picked are for those faces, never every wall
+            from meshpipeline.engines import cfd_layers_here as LH
+            not_applied = LH.scope(req, own_notes((state or {}).get("user_notes") or []), not_applied)
         # VER-mark16: "finer overall" asked on a delivered mesh with no mark is a step of the whole mesh's size (on
         # the routes that apply it; elsewhere it stays told as not applied)
         if route in WHOLE_CHANGE_ROUTES:

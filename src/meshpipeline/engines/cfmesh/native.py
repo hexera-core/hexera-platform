@@ -715,7 +715,9 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
                                    stdout=fh, stderr=subprocess.STDOUT, timeout=cap_now,
                                    stall_s=STALL_WINDOW_S, watch=_watches(brake, untangle, drive))
             rc, timed_out = proc.returncode, False
-            if rc == 0 and is_2d and (ws / "system" / "createPatchDict").exists():
+            # CFDREQ-64: the patches cut for layers on picked faces are folded back into their wall too
+            from meshpipeline.engines.cfd_layers_here import folds as _lh_folds
+            if rc == 0 and ((is_2d and (ws / "system" / "createPatchDict").exists()) or _lh_folds(ws)):
                 with (ws / "createPatch.log").open("w") as fh:
                     proc2 = run_guarded(["bash", "-lc",
                                          f"source {bashrc} >/dev/null 2>&1 && createPatch -overwrite"],
