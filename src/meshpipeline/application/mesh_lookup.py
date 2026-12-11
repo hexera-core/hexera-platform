@@ -38,6 +38,8 @@ MEANS = {
     "per_quarter_turn": "elements per quarter turn round that hole, fillet or notch (radius_mm) at its median size; "
                         "elements_around = a full turn",
     "walls_short": "the result's own through-the-wall rows on that face that fell short of their count",
+    "bands": "bands of the face where its wall thins towards an edge (edge_with, from_edge_mm): thickness, the "
+             "element size there and the elements through it",
     "thin_spots": "thin spots of the wall under that face: where (at_mm), how thick, the element size there and the "
                   "elements through it",
     "next_to": "the faces sharing an edge with it and their median element size in mm",
@@ -54,8 +56,14 @@ BUILT_NOTE = ("measured on the delivered mesh at the faces the user picked - the
 
 
 def index_of(viewer: Mapping | None) -> dict | None:
-    """The place index a viewer payload carries, or None (a run before CHAT-llm13, a shell, a flow mesh)."""
-    got = (viewer or {}).get("place_index") if isinstance(viewer, Mapping) else None
+    """The place index a viewer payload carries (application/viewer_payload: inside its `surface`, as the engine's
+    viewer hook put it), or None (a run before CHAT-llm13, a shell, a flow mesh, an index that failed)."""
+    if not isinstance(viewer, Mapping):
+        return None
+    surface = viewer.get("surface")
+    got = surface.get("place_index") if isinstance(surface, Mapping) else None
+    if got is None:
+        got = viewer.get("place_index")
     return dict(got) if isinstance(got, Mapping) and isinstance(got.get("faces"), Mapping) else None
 
 
@@ -163,6 +171,11 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     walls += [{"face": str(k), "through_wall": s["through_wall"], "wall_mm": s.get("thickness_mm"),
                "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": "a thin spot on the face"}
               for k, v in faces.items() for s in v.get("thin_spots") or ()]
+    walls += [{"face": str(k), "through_wall": b["through_wall"], "wall_mm": b.get("thickness_mm"),
+               "size_mm": b.get("size_mm"), "at_mm": b.get("at_mm"),
+               "where": f"a band of the face along its edge with {b.get('edge_with')}, "
+                        f"{(b.get('from_edge_mm') or [0, 0])[0]}-{(b.get('from_edge_mm') or [0, 0])[1]} mm from it"}
+              for k, v in faces.items() for b in v.get("bands") or ()]
     walls.sort(key=lambda w: w["through_wall"])
     out: dict[str, Any] = {}
     if walls:
@@ -278,5 +291,128 @@ async def at_plan_step(session_id: str, picks: Iterable[Any] | None, rows: Itera
     return out
 
 
+def _box_gap(row: Mapping, at: Sequence[float]) -> float:
+    """How far a point is from a face's box (0 inside it), in mm; inf with no box."""
+    box = row.get("box_mm")
+    if not box or len(box) != 2:
+        return float("inf")
+    d = [max(lo - x, 0.0, x - hi) for x, lo, hi in zip(at, box[0], box[1], strict=False)]
+    return sum(v * v for v in d) ** 0.5
+
+
+def near_point(index: Mapping | None, at_mm: Sequence[float], radius_mm: float, n: int = 4) -> dict:
+    """The faces at a point (a mark, a hot spot, a place the user named by where it is): every face whose extent comes
+    within `radius_mm` of it, nearest first, with its numbers, and the thin spots and bands within reach. {} with no
+    index; said as not held when nothing is there, with the nearest face."""
+    if not index or not at_mm or len(at_mm) < 3:
+        return {}
+    faces = index.get("faces") or {}
+    at = [float(v) for v in at_mm[:3]]
+    r = max(float(radius_mm or 0.0), 0.0)
+
+    def centre_gap(row: Mapping) -> float:
+        c = row.get("centre_mm") or [float("inf")] * 3
+        return sum((float(a) - float(b)) ** 2 for a, b in zip(at, c, strict=False)) ** 0.5
+
+    ranked = sorted(((str(k), v) for k, v in faces.items()), key=lambda kv: (_box_gap(kv[1], at), centre_gap(kv[1])))
+    there = [(k, v) for k, v in ranked if _box_gap(v, at) <= r]
+    out: dict[str, Any] = {"at_mm": [round(v, 3) for v in at], "radius_mm": round(r, 3)}
+    if not there:
+        if ranked:
+            k, v = ranked[0]
+            out.update(not_held="no face of the delivered mesh comes within that distance of the point",
+                       nearest_held=k, nearest_gap_mm=round(_box_gap(v, at), 3), nearest_numbers=dict(v))
+        return out
+    out["faces_there"] = {k: dict(v) for k, v in there[:n]}
+    if len(there) > n:
+        out["more_faces_there"] = len(there) - n
+    walls = [{"face": k, **w} for k, v in there for w in (*(v.get("thin_spots") or ()), *(v.get("bands") or ()))
+             if w.get("at_mm") and sum((float(a) - float(b)) ** 2 for a, b in zip(at, w["at_mm"], strict=False))
+             ** 0.5 <= max(r, 1e-9) * 3]
+    if walls:
+        out["thin_walls_there"] = sorted(walls, key=lambda w: w["through_wall"])[:n]
+    out["what_this_is"] = ("measured on the delivered mesh at that point: the faces there (each face's own numbers, "
+                           "not the point's alone)")
+    return out
+
+
+#: the kinds of place the plan names (engines/fea_plan zones) a lookup can be asked for by word
+KINDS = ("hole", "fillet", "notch", "wall", "wall_spot", "taper", "corner", "round", "relief", "junction", "section",
+         "blend", "edge", "area", "mark_spot", "part")
+
+
+def by_kind(index: Mapping | None, kind: str, n: int = 6) -> dict:
+    """The faces the plan made a `kind` of place (the holes, the fillets, the thin walls...), with their numbers -
+    smallest median size first. {} when the index holds none of that kind."""
+    kind = str(kind or "").strip().lower().rstrip("s")
+    kind = {"thin_wall": "wall", "thin_spot": "wall_spot", "spot": "wall_spot", "band": "taper", "hole_wall": "hole",
+            "flange": "part"}.get(kind, kind)
+    faces = (index.get("faces") or {}) if index else {}
+    got = [(str(k), v) for k, v in faces.items() if any(z.get("kind") == kind for z in v.get("planned") or ())]
+    if not got:
+        return {}
+    got.sort(key=lambda kv: (kv[1].get("edge_mm") or [0, 0])[1])
+    return {"kind": kind, "faces": {k: dict(v) for k, v in got[:n]}, "how_many": len(got),
+            "what_this_is": f"measured on the delivered mesh: the faces the plan made a {kind} of place"}
+
+
+def worst_by(index: Mapping | None, measure: str, n: int = 3) -> dict:
+    """The `n` worst faces by one quality measure (or every measure when it is not one the index holds)."""
+    seen = overview(index, n=n).get("worst_faces_by_measure") or {}
+    key = str(measure or "").strip().lower().replace(" ", "_")
+    if key in seen:
+        return {"measure": key, "worst_faces": seen[key]}
+    return {"worst_faces_by_measure": seen} if seen else {}
+
+
+def look(index: Mapping | None, where: Mapping | None) -> dict:
+    """ONE LOOKUP, as the chat model asks it (the look_up_mesh tool): `where` holds any of faces (ids such as Face_12,
+    Part_3_Face_2, or a body Part_3), point_mm + radius_mm, kind (hole, fillet, wall, thin spot...), worst_by (a
+    quality measure), or nothing (the overview). Every answer is the index's own numbers. Never raises."""
+    try:
+        w = dict(where or {})
+        if not index:
+            return {"not_held": NO_INDEX}
+        n = max(1, min(int(w.get("n") or OVERVIEW_N), 12))
+        out: dict[str, Any] = {}
+        faces = [str(f).strip().replace(" ", "_") for f in (w.get("faces") or ()) if str(f).strip()]
+        if faces:
+            out["at_faces"] = built_at(index, faces)
+        if w.get("point_mm"):
+            out["at_point"] = near_point(index, list(w["point_mm"]), float(w.get("radius_mm") or 2.0), n=n)
+        if w.get("kind"):
+            out["by_kind"] = by_kind(index, str(w["kind"]), n=n) or {
+                "not_held": f"the plan made no {w['kind']} of place on this part"}
+        if w.get("worst_by"):
+            out["worst"] = worst_by(index, str(w["worst_by"]), n=n)
+        if not out:
+            out["overview"] = overview(index, n=n)
+        return out
+    except Exception as exc:  # noqa: BLE001 - a lookup that fails is said, never a guess
+        return {"not_held": f"the lookup failed ({type(exc).__name__})"}
+
+
+#: what a lookup on a mesh with no place index is told
+NO_INDEX = ("this delivered mesh carries no place-by-place numbers (its run came before them, its index could not be "
+            "built, or its kind is not indexed yet): only the whole-mesh figures are held - say so, and give the "
+            "nearest figure held")
+
+
+def at_mark(index: Mapping | None, mark: Mapping | None) -> dict:
+    """A mark on the delivered mesh (contracts/user_notes VER-mark1: centre and radius in the mesh's metres): the faces
+    there with their numbers. {} with no mark or index."""
+    if not isinstance(mark, Mapping) or not mark.get("center_m"):
+        return {}
+    try:
+        at = [float(v) * 1e3 for v in list(mark["center_m"])[:3]]
+        got = near_point(index, at, max(float(mark.get("radius_m") or 0.0) * 1e3, 0.5))
+    except (TypeError, ValueError):
+        return {}
+    if got and mark.get("ordinal"):
+        got["mark"] = int(mark["ordinal"])
+    return got
+
+
 __all__ = ["BUILT_NOTE", "MAX_PICKS", "MEANS", "NOT_HELD", "PLANNED_NOTE", "RULE", "built_at", "index_of",
-           "overview", "pick_ids", "planned_at", "kept_plan", "delivered_index", "at_plan_step"]
+           "overview", "pick_ids", "planned_at", "kept_plan", "delivered_index", "at_plan_step", "KINDS", "NO_INDEX",
+           "at_mark", "by_kind", "look", "near_point", "worst_by"]

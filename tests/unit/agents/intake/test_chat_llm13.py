@@ -27,9 +27,12 @@ INDEX = {"version": 1, "rule": "CHAT-llm13", "unit": "mm", "elements": 105041, "
          "faces": {
              "Face_1": {"tris": 231, "edge_mm": [1.27, 2.36, 2.96], "behind": 231, "behind_mm": [1.27, 2.44, 3.51],
                         "quality": Q, "centre_mm": [-6.8, 26.3, 13.3], "next_to": {"Face_2": 1.9},
+                        "box_mm": [[-20.0, 13.0, 4.0], [5.0, 35.0, 23.0]],
                         "planned": [{"kind": "wall", "size_mm": 2.5, "rule": "PLAN-fea-3"}],
                         "wall_mm": 1.93, "through_wall": 0.82},
              "Face_2": {"tris": 80, "edge_mm": [1.1, 1.9, 2.2], "quality": Q, "radius_mm": 2.25,
+                        "box_mm": [[0.0, 0.0, 0.0], [4.5, 4.5, 6.0]], "centre_mm": [2.25, 2.25, 3.0],
+                        "planned": [{"kind": "hole", "size_mm": 1.0, "rule": "PLAN-fea-4"}],
                         "per_quarter_turn": 1.86, "elements_around": 7.4, "next_to": {"Face_1": 2.36},
                         "thin_spots": [{"at_mm": [1.0, 2.0, 3.0], "thickness_mm": 1.6, "size_mm": 1.86,
                                         "through_wall": 0.86}]},
@@ -37,7 +40,9 @@ INDEX = {"version": 1, "rule": "CHAT-llm13", "unit": "mm", "elements": 105041, "
              "Part_6_Face_7": {"tris": 60, "edge_mm": [4.5, 5.5, 7.0], "quality": {
                  "scaled_jacobian": {**Q["scaled_jacobian"], "worst": 0.05, "past_limit": 0}}},
          }}
-VIEWER = {"kind": "stl", "mesh_units": "m", "place_index": INDEX, "quality": {"cell_count": 105041}}
+# the viewer payload as application/viewer_payload stores it: the engine hook's response is its `surface`
+VIEWER = {"engine": "gmsh", "surface": {"kind": "stl", "mesh_units": "m", "place_index": INDEX},
+          "quality": {"cell_count": 105041}}
 
 
 def _reader(viewer):
@@ -232,3 +237,98 @@ def test_the_after_run_turn_hands_the_picked_place_to_the_model_and_keeps_its_nu
     system = seen[-1]
     assert '"at_the_place_they_picked"' in system and '"edge_mm": [1.27, 2.36, 2.96]' in system
     assert out["messages"][-1]["content"] == said
+
+
+# STAGE 2: the model calls the lookup itself; marks; places by kind, by point, by worst
+
+def test_the_lookup_answers_a_place_by_point_kind_and_worst_from_the_index():
+    at = ML.look(INDEX, {"point_mm": [2.0, 2.0, 3.0], "radius_mm": 1.0})["at_point"]
+    assert list(at["faces_there"]) == ["Face_2"] and at["faces_there"]["Face_2"]["per_quarter_turn"] == 1.86
+    assert at["thin_walls_there"][0]["through_wall"] == 0.86
+    far = ML.look(INDEX, {"point_mm": [500, 500, 500], "radius_mm": 1})["at_point"]
+    assert far["not_held"] and far["nearest_held"] in INDEX["faces"]
+    holes = ML.look(INDEX, {"kind": "holes"})["by_kind"]
+    assert list(holes["faces"]) == ["Face_2"] and holes["kind"] == "hole"
+    assert ML.look(INDEX, {"kind": "fillet"})["by_kind"]["not_held"]
+    worst = ML.look(INDEX, {"worst_by": "scaled Jacobian", "n": 1})["worst"]
+    assert worst == {"measure": "scaled_jacobian", "worst_faces": [
+        {"face": "Part_6_Face_7", "worst": 0.05, "typical": 0.66, "limit": 0.01, "past_limit": 0}]}
+    assert ML.look(INDEX, {"faces": ["Face 1"]})["at_faces"]["faces"]["Face_1"]["edge_mm"][1] == 2.36
+    assert ML.look(INDEX, {})["overview"]["thinnest_walls"][0]["through_wall"] == 0.82
+    assert ML.look(None, {"faces": ["Face_1"]}) == {"not_held": ML.NO_INDEX}
+
+
+def test_the_intake_model_can_call_look_up_mesh_and_gets_the_index_numbers(monkeypatch):
+    from meshpipeline.agents.intake import flow
+    from meshpipeline.agents.intake.agent import INTAKE_TOOLS
+    from meshpipeline.agents.intake.executor import IntakeExecutionState, IntakeToolExecutor, category_of
+    assert "look_up_mesh" in {t["function"]["name"] for t in INTAKE_TOOLS}
+    assert "look_up_mesh" in flow.READ_ONLY_TOOLS and category_of("look_up_mesh") == "research"
+
+    async def delivered(job_id, *, reader=None):
+        return INDEX if job_id == "job-7" else None
+    monkeypatch.setattr(ML, "delivered_index", delivered)
+    st = IntakeExecutionState(session_id="s", owner_id="u", delivered_job="job-7")
+    ex = IntakeToolExecutor(state=st, job_id="j", implemented_engines=["gmsh"], search_tool=None)
+    got = asyncio.run(ex.run("look_up_mesh", {"kind": "hole"}))
+    assert got.accepted and not got.advanced
+    assert json.loads(got.content)["by_kind"]["faces"]["Face_2"]["elements_around"] == 7.4
+    # before any run: nothing measured to look up, said so
+    st2 = IntakeExecutionState(session_id="s", owner_id="u")
+    none = asyncio.run(IntakeToolExecutor(state=st2, job_id="j", implemented_engines=["gmsh"], search_tool=None)
+                       .run("look_up_mesh", {"faces": ["Face_1"]}))
+    assert "no run has delivered a mesh" in json.loads(none.content)["not_held"]
+
+
+def test_a_follow_up_in_words_is_answered_through_the_tool_in_the_after_run_turn(monkeypatch):
+    import uuid
+
+    import meshpipeline.adapters.model_inference.router as llm_router
+    import meshpipeline.agents.intake.agent as intake
+    from meshpipeline.contracts.model_inference import ModelRoundResult, ToolCallRequest
+    rounds: list = []
+
+    async def _call(**kw):
+        rounds.append(kw)
+        if len(rounds) == 1:
+            return ModelRoundResult(tool_calls=(ToolCallRequest(id="c1", name="look_up_mesh", arguments=json.dumps({"kind": "hole"})),),
+                                    assistant_text="", finish_reason="tool_calls")
+        return ModelRoundResult(tool_calls=(), assistant_text="The hole has about 7.4 elements round it.",
+                                finish_reason="stop")
+    monkeypatch.setattr(llm_router, "call_intake_model", _call)
+    monkeypatch.setattr(RC, "_read", _reader(VIEWER))
+    sid = str(uuid.uuid4())
+    state = {"job_id": sid, "session_id": sid, "user_id": "alice", "request_txt": "", "engine": "gmsh",
+             "purpose": "structural", "input_kind": "solid-body", "dimensionality": "3D", "engine_params": {},
+             "intake_patches": [], "requested_mesh_fidelity": None, "intake_gate": {},
+             "previous_run": {"job_id": str(uuid.uuid4()), "status": "succeeded", "cells": 105041,
+                              "purpose": "structural"},
+             "messages": [{"role": "user", "content": "This is for FEA, static stress."},
+                          {"role": "assistant", "content": "Your mesh is ready."},
+                          {"role": "user", "content": "and how many elements round the bolt hole?"}]}
+    out = asyncio.run(intake.node_intake(state))
+    tool_msgs = [m for m in rounds[-1]["messages"] if m.get("role") == "tool"]
+    assert tool_msgs and json.loads(tool_msgs[0]["content"])["by_kind"]["faces"]["Face_2"]["elements_around"] == 7.4
+    assert out["messages"][-1]["content"] == "The hole has about 7.4 elements round it."
+
+
+def test_a_message_made_at_a_mark_brings_the_faces_at_the_mark():
+    mark = {"ordinal": 2, "center_m": [0.002, 0.002, 0.003], "radius_m": 0.001}
+    got = asyncio.run(RC.for_chat("job-1", reader=_reader(VIEWER), mark=mark))["at_the_mark_they_made"]
+    assert got["mark"] == 2 and list(got["faces_there"]) == ["Face_2"]
+    assert got["faces_there"]["Face_2"]["quality"] == Q
+    import meshpipeline.agents.intake.agent as intake
+    state = {"user_notes": [{"text": "what's the size here", "mark": mark}, {"text": "other"}]}
+    assert intake._mark_of_turn(state, {"content": "what's the size here"}) == mark
+    assert intake._mark_of_turn(state, {"content": "something else"}) is None
+
+
+def test_the_browser_is_never_served_the_place_index(monkeypatch):
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "api"))
+    import test_viewer_endpoints as TV
+    payload = {**TV._PAYLOAD, "surface": {**TV._PAYLOAD["surface"], "place_index": INDEX}}
+    store = TV._Store({"jobs/x/viewer_data.json": json.dumps(payload).encode()})
+    client, _ = TV._client(monkeypatch, store=store)
+    got = client.get(f"/api/v1/simulation/{TV.JOB}/surface").json()
+    assert got["kind"] == "stl" and "place_index" not in got

@@ -26,6 +26,8 @@ INTAKE_CATEGORIES = {
     "confirm_engine_selection": "selection",
     "preview_selected_admission": "admission",
     "submit_requirements": "submission",
+    # CHAT-llm13: what the delivered mesh is at a place (read only)
+    "look_up_mesh": "research",
 }
 
 # Tools that can change authorization-relevant state. A call from this set AFTER an approval has
@@ -36,6 +38,7 @@ MUTATING_TOOLS = frozenset({
 })
 
 MAX_SEARCH_CALLS = 2   # web_search budget per intake turn (RAG was removed)
+MAX_LOOKUPS = 4        # look_up_mesh calls per intake turn (CHAT-llm13)
 
 # What the model is told with an impossible verdict. The finding used to END the turn as the
 # user's reply, which left them holding a sentence about what the engine cannot do and no move
@@ -449,6 +452,9 @@ class IntakeExecutionState:
     answer_only: bool = False
 
     search_calls_used: int = 0
+    #: CHAT-llm13: the delivered run's job id the look_up_mesh tool reads ("" before any run), and the calls made
+    delivered_job: str = ""
+    lookups_used: int = 0
     search_events: list = field(default_factory=list)
     submit_attempts: int = 0
     submit_rejections: int = 0
@@ -707,6 +713,24 @@ class IntakeToolExecutor:
                     (args.get("query", "") or args.get("intent", ""))[:80], len(text), self._job_id)
         # Research informs the model; it changes no requirement and is never progress.
         return IntakeToolResult(tool="web_search", accepted=True, content=text)
+
+    async def _do_look_up_mesh(self, args: dict) -> IntakeToolResult:
+        """CHAT-llm13: what the delivered mesh is at a place, from its place index (application/mesh_lookup.look).
+        Read only; never progress; a lookup with nothing held says so."""
+        st = self.state
+        st.lookups_used += 1
+        if st.lookups_used > MAX_LOOKUPS:
+            return IntakeToolResult(tool="look_up_mesh", accepted=False,
+                                    content="look_up_mesh limit reached for this turn: answer from what you have.")
+        from meshpipeline.application import mesh_lookup
+        if not st.delivered_job:
+            got: dict = {"not_held": "no run has delivered a mesh in this conversation yet: there is nothing "
+                                     "measured to look up (before a run, sizes are the plan's)"}
+        else:
+            got = mesh_lookup.look(await mesh_lookup.delivered_index(st.delivered_job), args)
+        logger.info("Intake: look_up_mesh %s - job_id=%s", sorted(args), self._job_id)
+        return IntakeToolResult(tool="look_up_mesh", accepted=True,
+                                content=json.dumps(got, ensure_ascii=False, default=str))
 
     async def _do_recommend_compatible_engines(self, args: dict) -> IntakeToolResult:
         st = self.state
@@ -1266,5 +1290,5 @@ class IntakeToolExecutor:
             "do not paraphrase it. Await their explicit approval." + _not_kept))
 
 
-__all__ = ["INTAKE_CATEGORIES", "MAX_SEARCH_CALLS", "MUTATING_TOOLS", "REFUSAL_GUIDANCE",
+__all__ = ["INTAKE_CATEGORIES", "MAX_LOOKUPS", "MAX_SEARCH_CALLS", "MUTATING_TOOLS", "REFUSAL_GUIDANCE",
            "IntakeExecutionState", "IntakeToolExecutor", "IntakeToolResult", "category_of"]

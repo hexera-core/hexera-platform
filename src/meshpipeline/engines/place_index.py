@@ -134,6 +134,50 @@ def _engine_walls(rules: Mapping | None) -> tuple[dict[str, list[dict]], dict]:
     return by_face, whole
 
 
+def _bands(plan: Mapping | None, named: list[tuple[str, np.ndarray]], P: np.ndarray) -> dict[str, list[dict]]:
+    """PLAN-fea-42's taper bands as the FEA checks measure them (engines/fea_checks.measure / band_size): for each band
+    of a wall thinning towards an edge, the median edge of the thin face's triangles whose middle lies between the band
+    before it and its own reach from that edge's nodes (inside the stretch's ball when it has one), and the elements
+    through it. thin face -> rows. Coordinates in mm."""
+    from scipy.spatial import cKDTree
+
+    tris = dict(named)
+    out: dict[str, list[dict]] = {}
+    inner: dict[tuple[str, str, str], float] = {}
+    for z in (plan or {}).get("zones") or ():
+        if not isinstance(z, Mapping) or z.get("kind") != "taper" or len(z.get("faces") or ()) < 2:
+            continue
+        a_name, b_name = str(z["faces"][0]), str(z["faces"][1])
+        run = (a_name, b_name, str(z.get("id", "")).rsplit("_", 1)[0])
+        lo, hi = inner.get(run, 0.0), float(z.get("reach_m") or 0.0) * 1e3
+        inner[run] = hi
+        a, b = tris.get(a_name), tris.get(b_name)
+        if a is None or b is None or not z.get("thickness_m"):
+            continue
+        shared = np.intersect1d(np.unique(a), np.unique(b))
+        w = z.get("within_m")
+        if w is not None and len(w) == 4 and len(shared):
+            ball = np.asarray(w, dtype=np.float64) * 1e3
+            shared = shared[np.linalg.norm(P[shared] - ball[:3], axis=1) <= ball[3]]
+        if not len(shared):
+            continue
+        mid = P[a].mean(axis=1)
+        d = cKDTree(P[shared]).query(mid)[0]
+        pick = (d > lo) & (d <= hi)
+        row = a[pick]
+        if not len(row):
+            continue
+        e = np.unique(np.sort(np.vstack([row[:, [0, 1]], row[:, [1, 2]], row[:, [2, 0]]]), axis=1), axis=0)
+        h = float(np.median(np.linalg.norm(P[e[:, 1]] - P[e[:, 0]], axis=1)))
+        if h <= 0:
+            continue
+        t = float(z["thickness_m"]) * 1e3
+        out.setdefault(a_name, []).append({
+            "edge_with": b_name, "from_edge_mm": [_r(lo, 3), _r(hi, 3)], "thickness_mm": _r(t), "size_mm": _r(h),
+            "through_wall": _r(t / h, 2), "at_mm": [_r(c, 3) for c in mid[pick].mean(axis=0)]})
+    return out
+
+
 def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = None,
           plan: Mapping | None = None, rules: Mapping | None = None) -> dict | None:
     """The index of a solid FEA mesh in read_msh's by-face form (`points`, `tets`, `patches` [(name, triangles)]).
@@ -232,6 +276,12 @@ def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = 
             if name in checked:
                 row["walls_short"] = checked[name][:4]       # the checks' own rows: spots / bands short of count
             faces[name] = row
+        try:
+            for name, rows in _bands(plan, named, P).items():
+                if name in faces:
+                    faces[name]["bands"] = sorted(rows, key=lambda g: g["through_wall"])[:MAX_SPOTS]
+        except Exception as exc:  # noqa: BLE001 - the faces stand without their bands
+            logger.warning("place index: taper bands not measured (%s)", type(exc).__name__)
         for i, (name, _t) in enumerate(named):
             near = sorted(nxt.get(i, ()), key=lambda j: medians.get(j, 0.0))[:MAX_NEXT]
             if near:

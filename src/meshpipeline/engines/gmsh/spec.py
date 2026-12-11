@@ -82,6 +82,18 @@ def _target_obligations(manifest, engine_params, purpose):
     return ()
 
 
+def _place_index(resp, mesh, workspace, **kw) -> None:
+    """CHAT-llm13: the delivered mesh place by place on the viewer response (engines/place_index). NEVER a reason to
+    lose the view or the delivery: anything that goes wrong - the module itself included - leaves the response as it
+    was, and the chat then says it holds only the whole-mesh numbers (application/mesh_lookup.NO_INDEX)."""
+    try:
+        from meshpipeline.engines import place_index
+        place_index.attach(resp, mesh, workspace, **kw)
+    except Exception as exc:  # noqa: BLE001 - the index is the chat's, never the delivery's
+        import logging
+        logging.getLogger(__name__).warning("place index not attached: %s", type(exc).__name__)
+
+
 def _viewer_surface():
     from meshpipeline.engines.gmsh.viewer_surface import read_msh, surface_patches_of
     from meshpipeline.render.viewer_pack import stl_response
@@ -107,12 +119,11 @@ def _viewer_surface():
                 shown = mesh if shell else thinned_for_view(mesh)
                 resp = (polygon_response(mesh, roles, units, skip_names) if shell
                         else stl_response(surface_patches_of(shown), roles, units, skip_names))
-                from meshpipeline.engines import place_index
                 if shown is mesh:
                     attach_fea_quality(resp, mesh, workspace, shell=shell)
                     if not shell:
                         # CHAT-llm13: the mesh place by place, for the chat - built here, where the mesh is
-                        place_index.attach(resp, mesh, workspace, units=units)
+                        _place_index(resp, mesh, workspace, units=units)
                 else:
                     # RUN-7's view cap on a mesh read whole: the heatmap measured on the full surface, carried onto
                     # the thinned one (every drawn triangle the worst near it), as a bucket mesh's stand-in is
@@ -122,7 +133,7 @@ def _viewer_surface():
                     if resp is not None and full.get("quality_fields"):
                         resp["quality_fields"] = remap(full["quality_fields"], mesh, shown)
                     # CHAT-llm13: indexed on the full mesh (the view is thinned, the numbers are not)
-                    place_index.attach(resp, mesh, workspace, units=units, quality_fields=full.get("quality_fields"))
+                    _place_index(resp, mesh, workspace, units=units, quality_fields=full.get("quality_fields"))
                     if resp is not None:
                         resp["downsampled"] = dict(shown.get("downsampled") or {})
             except Exception as exc:  # noqa: BLE001 - a valid FEA mesh is delivered without its view

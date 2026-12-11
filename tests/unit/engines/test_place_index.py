@@ -113,6 +113,21 @@ def _flat_face(ws: Path, z: float) -> str:
     raise AssertionError("no flat face")
 
 
+def _side_face(ws: Path, y: float) -> str:
+    """The flat face lying at y = `y`."""
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.open(str(ws / "mesh.msh"))
+        for _d, tag in gmsh.model.getEntities(2):
+            b = gmsh.model.getBoundingBox(2, tag)
+            if abs(b[1] - y) < 1e-7 and abs(b[4] - y) < 1e-7:
+                return f"Face_{tag}"
+    finally:
+        gmsh.finalize()
+    raise AssertionError("no side face")
+
+
 def _ws(tmp_path: Path, kind: str, size: float = 0.003, plan: dict | None = None) -> Path:
     ws = tmp_path / kind
     ws.mkdir()
@@ -238,13 +253,58 @@ def test_the_chat_reads_the_delivered_payloads_own_numbers_for_a_picked_hole(tmp
     from meshpipeline.application import run_context as RC
     ws = _ws(tmp_path, "plate_holes")
     hole = _round_face(ws, 0.00225)
-    payload = json.loads(json.dumps(_hook(ws), default=str))          # as stored and read back
+    # the payload as application/viewer_payload stores it (the hook's response is its `surface`) and reads it back
+    payload = json.loads(json.dumps({"engine": "gmsh", "surface": _hook(ws)}, default=str))
 
     async def read(_job):
         return SimpleNamespace(status=SimpleNamespace(value="succeeded"), final_result={}, completed_at=None,
                                updated_at=None), payload
     got = asyncio.run(RC.for_chat("job-1", reader=read, picked=[{"id": hole, "label": "Face · round Ø4.5 mm"}]))
     at = got["at_the_place_they_picked"]["faces"][hole]
-    want = payload["place_index"]["faces"][hole]
+    want = payload["surface"]["place_index"]["faces"][hole]
     assert {k: at[k] for k in want} == want
     assert at["quality"]["scaled_jacobian"]["limit"] > 0 and at["edge_mm"][1] > 0
+
+
+def test_a_taper_band_carries_the_checks_own_count_and_its_place(tmp_path):
+    # PLAN-fea-42: a wall thinning towards an edge - each band's count is fea_checks.measure's own, with where it is
+    ws = _ws(tmp_path, "plate_holes")
+    top = _flat_face(ws, 0.002)
+    side = _side_face(ws, 0.0)
+    plan = {"base_size_m": 0.003, "zones": [
+        {"id": "B5_1_1", "kind": "taper", "faces": [top, side], "size_m": 0.0003, "reach_m": 0.004,
+         "thickness_m": 0.0009, "rule": "PLAN-fea-42", "why": "thins to 0.9 mm"},
+        {"id": "B5_1_2", "kind": "taper", "faces": [top, side], "size_m": 0.0005, "reach_m": 0.008,
+         "thickness_m": 0.0015, "rule": "PLAN-fea-42", "why": "thins to 1.5 mm"}]}
+    (ws / "fea_plan.json").write_text(json.dumps(plan))
+    index = _hook(ws)["place_index"]
+    rules = fea_checks.measure(_checks_mesh(ws), plan)
+    checks = {w["zone"]: w for w in rules["through_wall"]["short"] if w.get("band")}
+    bands = {tuple(b["from_edge_mm"]): b for b in index["faces"][top]["bands"]}
+    assert set(bands) == {(0.0, 4.0), (4.0, 8.0)}
+    assert bands[(0.0, 4.0)]["through_wall"] == pytest.approx(checks["B5_1_1"]["elements"], abs=0.01)
+    assert bands[(4.0, 8.0)]["through_wall"] == pytest.approx(checks["B5_1_2"]["elements"], abs=0.01)
+    assert bands[(0.0, 4.0)]["edge_with"] == side and bands[(0.0, 4.0)]["at_mm"][1] < 4.0
+    from meshpipeline.application import mesh_lookup
+    thin = mesh_lookup.overview(index)["thinnest_walls"][0]
+    assert thin["through_wall"] == min(b["through_wall"] for b in bands.values()) and "band" in thin["where"]
+
+
+def test_an_index_that_fails_never_costs_the_view_or_the_stand_ins(tmp_path, monkeypatch):
+    # the guard: engines/gmsh/spec._place_index and the try round place_index in bucket_files.write_stand_ins
+    ws = _ws(tmp_path, "bracket")
+
+    def broken(*_a, **_k):
+        raise RuntimeError("index broke")
+    monkeypatch.setattr(PI, "attach", broken)
+    monkeypatch.setattr(PI, "write", broken)
+    resp = _hook(ws)
+    assert resp["patches"] and resp["quality_fields"] and "place_index" not in resp
+    made = BF.write_stand_ins(ws)
+    assert made == [BF.VIEWER_MESH_FILE, BF.REVIEW_SURFACE_FILE]
+    # inside the index itself every failure is a None (build / for_workspace / write), never a raise
+    monkeypatch.undo()
+    monkeypatch.setattr("meshpipeline.engines.fea_view_quality.behind", broken)
+    assert PI.build({"points": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], "tets": [[[0, 1, 2, 3]]],
+                     "patches": [("Face_1", [[0, 1, 2]])]}, units="m") is None
+    assert PI.write(ws, {"points": [], "tets": [[[0, 1, 2, 3]]], "patches": [("Face_1", [[0, 1, 2]])]}) is False
