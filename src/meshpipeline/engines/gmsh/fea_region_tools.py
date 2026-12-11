@@ -38,7 +38,8 @@ Calls
   A result with an inverted element, with more elements past a limit than before, that is not conforming, or whose
   surface stands further off the CAD than the rule allows is refused (not ok, mesh unchanged, the reason in note).
 - Tools (REGION_TOOLS is the menu, plain words): remesh_size {region, size_mm | factor, core?}, improve_quality
-  {region?}, n_through_wall {region, n}, edge_band {region, faces?, n | size_mm, reach_mm?} (VER-mark31: an area
+  {region?}, move_nodes {region, sizes?} (VER-any9: nodes moved, elements kept as joined), smooth_sizes {region,
+  core}, n_through_wall {region, n}, edge_band {region, faces?, n | size_mm, reach_mm?} (VER-mark31: an area
   along an edge re-meshed in bands parallel to it; edge_of(mesh, region) finds the edge, plan_edge_band the bands).
 - Time: every gmsh fill runs in a child process with a time limit scaled to the elements it makes; a stall is not ok.
 - write_msh(mesh, cad, path): the mesh as gmsh's .msh (the route's viewer file; the decks are written from the model it
@@ -85,6 +86,7 @@ SURFACE_ROUNDS = 10
 #: VER-mark34: a triangle whose three edges are all over SEED_AT times the size wanted there is cut into four like it
 #: before the passes (halved, its edges stay at or over COLLAPSE_AT times the size: never collapsed back), up to
 #: SEED_LEVELS times
+RULE_SEED = "VER-mark34"
 SEED_AT = 1.6
 SEED_LEVELS = 3
 #: a size is reached when the measure there is within this share of the size asked
@@ -1343,8 +1345,11 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     ho = hs[rn]
     tp, hp = _kept_faces(ix, on_r, core_pts, hs) if mode == "coarser" else (None, None)
 
+    # VER-any8: "smooth" averages the old sizes over many more neighbours - the size field there is smoothed
+    k_old = SMOOTH_NEIGHBOURS if mode == "smooth" else 6
+
     def old(P: np.ndarray) -> np.ndarray:
-        d, i = to.query(P, k=min(6, len(rn)))
+        d, i = to.query(P, k=min(k_old, len(rn)))
         d, i = np.atleast_2d(d), np.atleast_2d(i)
         w = 1.0 / np.maximum(d, 1e-12)
         return (w * ho[i]).sum(axis=1) / w.sum(axis=1)
@@ -1357,7 +1362,7 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
 
     def size(P: np.ndarray) -> np.ndarray:
         P = np.asarray(P, float).reshape(-1, 3)
-        if mode == "same" or target is None:
+        if mode in ("same", "smooth") or target is None:
             h = old(P)
         elif law is not None:
             h = np.asarray(law(P), float)
@@ -1368,6 +1373,12 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
             h = np.full(len(P), float(target))
         if mode == "finer":
             h = np.minimum(h, old_min(P))       # a finer ask never makes any spot coarser than it was
+        elif mode == "coarser" and target is not None:
+            # VER-any7: a coarser ask never makes any spot finer than it was - the room round the area (deep inside the
+            # part, where the elements were larger than the size asked) kept its own size. Before, the whole room was
+            # filled at the size asked: at the c04 spot on cs_00005044 "even it out" at 1.97 mm replaced 4,373
+            # elements by 22,553 and left a worst shape of 0.09, so it was refused
+            h = np.maximum(h, old(P))
         if tb is not None:
             db, ib = tb.query(P)
             h = np.minimum(h, hb[ib] + g * db)  # graded from the kept elements round it
@@ -1757,7 +1768,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
     lb, la = ch["limits_before"], ch["limits_after"]
     measured = {"size_mm": [None if v is None else v * 1e3 for v in ch["size_m"]],
                 "worst_shape": ch["worst_shape"], "jump": ch["jump"], "jump_max": ch["jump_max"],
-                "elements": ch["elements"]}
+                "elements": ch["elements"], **_spread(mesh, new, facts)}
     nk = facts["n_old_el"]
     touched = list(range(nk, len(new.elements)))
     gap_mm = None if ch["gap_m"] is None else ch["gap_m"] * 1e3
@@ -1797,9 +1808,12 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             gap_note = (f"; the surface there now stands up to {_mm(ch['gap_m'])} mm off the CAD (it was "
                         f"{_mm(was)} mm): a coarser size follows a curved face less closely")
     ws0, ws1 = ch["worst_shape"]
+    evener = ""
     if need_better and (ws1 is None or ws0 is None or ws1 <= ws0 + 1e-6):
-        return refuse(f"the worst element there would not be better ({ws0:.3g} -> {ws1:.3g}, 1 is perfect)"
-                      if ws0 is not None and ws1 is not None else "nothing better was made")
+        evener = more_even(measured)
+        if not evener:
+            return refuse(f"the worst element there would not be better ({ws0:.3g} -> {ws1:.3g}, 1 is perfect)"
+                          if ws0 is not None and ws1 is not None else "nothing better was made")
     # the size reached, said with the numbers
     b, a = ch["size_m"]
     status, said = "done", ""
@@ -1836,9 +1850,74 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             f"element as it was; size there {_mm(b)} -> {_mm(a)} mm; worst shape there "
             f"{(ws0 if ws0 is not None else float('nan')):.3g} -> {(ws1 if ws1 is not None else float('nan')):.3g}"
             f" (1 is perfect); elements past a limit {lb['past']} -> {la['past']}" + seam_note + mended + said
-            + lim_note + gap_note)
+            + lim_note + gap_note + (f"; {evener}" if evener else ""))
     return ToolResult(status != "not_done", new if status != "not_done" else mesh, status=status,
                       touched=touched if status != "not_done" else [], frozen_ok=True, note=note, **base)
+
+
+#: VER-any6: an element shape (scaled Jacobian) under this is a poor one, counted in the area before and after
+SHAPE_LOW = 0.4
+#: VER-any6: a better-quality re-lay whose worst element is not better is still kept when the area's shapes are
+#: clearly more even: the poor ones (under SHAPE_LOW) down by at least this share, the 5th percentile and the mean not
+#: lower, and the worst no more than WORST_GIVE under what it was (said with its numbers). The worst element of a
+#: tetrahedral area is one draw of its tail - it hid real gains (c04 / c14-c16 on cs_00005044, 11 Dec: 18 of 1,231
+#: elements under 0.4, every re-lay refused on its one worst)
+LOW_DROP = 0.25
+WORST_GIVE = 0.05
+#: VER-any8: the size spread there (90th over 10th percentile of the element size) must fall by this share
+SPREAD_DROP = 0.03
+#: VER-any8: the neighbours whose old sizes are averaged for "smooth" (6 for "same")
+SMOOTH_NEIGHBOURS = 32
+
+
+def _spread(mesh, new, facts: dict) -> dict:
+    """The area's shapes and sizes before (the elements taken out) and after (the ones put in): the share under
+    SHAPE_LOW, the 5th percentile and mean shape, the count of elements, and the size spread (p90 / p10 of the
+    elements' mean edge). {} when unmeasured."""
+    try:
+        from meshpipeline.engines.fea_quality import element_measures
+        ix0, ix1 = _Ix(mesh), _Ix(new)
+        sel = np.asarray(facts["sel"], bool)
+        nk = int(facts["n_old_el"])
+
+        def stats(ix, rows):
+            if not len(rows):
+                return None
+            X = _el_X(ix.X, ix.C[rows], ix.M[rows] if ix.M is not None else None)
+            sj = np.asarray(element_measures(X)["scaled_jacobian"], float)
+            P = ix.X[ix.C[rows][:, :4]]
+            h = np.mean([np.linalg.norm(P[:, a] - P[:, b], axis=1) for a, b in EDGES], axis=0)
+            return {"low": float((sj < SHAPE_LOW).mean()), "low_n": int((sj < SHAPE_LOW).sum()),
+                    "p5": float(np.percentile(sj, 5)), "mean": float(sj.mean()),
+                    "spread": float(np.percentile(h, 90) / max(np.percentile(h, 10), 1e-12))}
+        b = stats(ix0, np.flatnonzero(sel))
+        a = stats(ix1, np.arange(nk, len(ix1.C)))
+        if b is None or a is None:
+            return {}
+        return {"shape_low_share": [round(b["low"], 5), round(a["low"], 5)],
+                "shape_low_n": [b["low_n"], a["low_n"]], "shape_p5": [round(b["p5"], 4), round(a["p5"], 4)],
+                "shape_mean": [round(b["mean"], 4), round(a["mean"], 4)],
+                "size_spread": [round(b["spread"], 4), round(a["spread"], 4)]}
+    except Exception:  # noqa: BLE001 - unmeasured
+        return {}
+
+
+def more_even(measured: dict) -> str:
+    """VER-any6: the plain words for an area whose shapes are clearly more even though its one worst element is not
+    better ("" when they are not): the poor ones fewer, the 5th percentile and the mean not lower, the worst held
+    within WORST_GIVE."""
+    try:
+        lo, p5, mn = measured["shape_low_share"], measured["shape_p5"], measured["shape_mean"]
+        w0, w1 = measured["worst_shape"]
+        n0, n1 = measured.get("shape_low_n") or [None, None]
+        if not (lo[0] > 0 and lo[1] <= lo[0] * (1 - LOW_DROP) and p5[1] >= p5[0] and mn[1] >= mn[0]
+                and w1 >= w0 - WORST_GIVE):
+            return ""
+        return (f"the shapes there are more even: elements under {SHAPE_LOW:g} {n0} -> {n1} "
+                f"({100 * lo[0]:.1f}% -> {100 * lo[1]:.1f}%), 5th percentile {p5[0]:.2f} -> {p5[1]:.2f}, mean "
+                f"{mn[0]:.2f} -> {mn[1]:.2f}; the single worst element {w0:.2f} -> {w1:.2f}")
+    except Exception:  # noqa: BLE001 - not more even
+        return ""
 
 
 #: fill failures where the cavity's own shape is at fault (gmsh split a seam triangle to recover it, or lost it)
@@ -2281,10 +2360,240 @@ def _limited_by(mesh, cad, rows: np.ndarray) -> str:
         return ""
 
 
+#: VER-any9: the sweeps of in-place node moves, the steps tried towards each goal, the most nodes moved
+SHIFT_SWEEPS = 8
+SHIFT_STEPS = (1.0, 0.5, 0.25, 0.1)
+SHIFT_MAX_NODES = 20_000
+
+
+def _shift_nodes(X: np.ndarray, C: np.ndarray, movable: np.ndarray, sweeps: int = SHIFT_SWEEPS,
+                 slide: dict | None = None, sizes: bool = False) -> tuple[np.ndarray, int]:
+    """(X with the `movable` nodes moved, the moves kept): each node, worst first, moved towards the middle of its
+    neighbours or the place that makes its elements regular, a move kept only when the worst shape (scaled Jacobian)
+    of the elements round it rises - so no element round a moved node ends worse than the worst it had. `slide`:
+    node -> (its surface normal, a function putting points on its CAD face) - such a node moves along its face only
+    and lands on the CAD. `sizes`: a move is kept instead when the elements round the node are more alike in size
+    (their largest over smallest mean edge falls) and their worst shape does not drop."""
+    from meshpipeline.engines.fea_quality import element_measures
+    from meshpipeline.engines.gmsh.fea_mark_quality import _ideal
+    slide = slide or {}
+    X = np.array(X, float)
+    movable = np.unique(np.asarray(movable, np.int64))
+    if not len(movable):
+        return X, 0
+    tets, first = _node_tets(C, len(X))
+    inc = {int(v): tets[first[v]:first[v + 1]] for v in movable.tolist()}
+
+    def worst(ts: np.ndarray) -> float:
+        return float(element_measures(X[C[ts]])["scaled_jacobian"].min())
+
+    def score(ts: np.ndarray) -> tuple[float, float]:
+        w = worst(ts)
+        if not sizes:
+            return w, 0.0
+        h = np.mean([np.linalg.norm(X[C[ts, a]] - X[C[ts, b]], axis=1) for a, b in EDGES], axis=0)
+        return w, float(h.max() / max(float(h.min()), 1e-300))
+
+    def gain(new: tuple[float, float], old: tuple[float, float]) -> bool:
+        if not sizes:
+            return new[0] > old[0] + 1e-6
+        # sizes more alike, the shapes round the node never under SHAPE_LOW (nor worse, when already under it)
+        return new[1] < old[1] * (1.0 - 1e-3) and new[0] >= min(old[0], SHAPE_LOW) - 1e-9
+
+    kept = 0
+    for _ in range(int(sweeps)):
+        moved = 0
+        order = sorted(movable.tolist(), key=lambda v: worst(inc[int(v)]))
+        for v in order:
+            ts = inc[int(v)]
+            if not len(ts):
+                continue
+            cur = score(ts)
+            ks = np.argmax(C[ts] == v, axis=1)
+            nb = np.unique(C[ts])
+            nb = nb[nb != v]
+            here = X[v].copy()
+            best, at = cur, None
+            on = slide.get(int(v))
+            goals = (X[nb].mean(axis=0),) if sizes else (X[nb].mean(axis=0), _ideal(X[C[ts]], ks).mean(axis=0))
+            for g in goals:
+                d = g - here
+                if on is not None:
+                    d = d - float(d @ on[0]) * on[0]             # along the face only
+                for s in SHIFT_STEPS:
+                    X[v] = here + s * d
+                    q = score(ts)
+                    if gain(q, best):
+                        best, at = q, X[v].copy()
+                X[v] = here
+            if at is not None and on is not None:
+                X[v] = np.asarray(on[1](at), float).reshape(3)    # on the CAD, and still better there
+                at = X[v].copy() if gain(score(ts), cur) else None
+                X[v] = here
+            if at is not None:
+                X[v] = at
+                moved += 1
+        kept += moved
+        if not moved:
+            break
+    return X, kept
+
+
+def _relocate(mesh, cad, rows: np.ndarray, *, what: str, asked_words: str, sizes: bool = False) -> ToolResult:
+    """VER-any9: the area's elements kept as they are joined, their nodes moved for better shapes. Only nodes whose
+    every element is in `rows` move, so every other element stays exactly as it was; a node inside one CAD face slides
+    along it and lands on the CAD (one on a CAD edge or corner stays). A midside node on an edge of a moved node goes
+    to the edge's middle (on the CAD face for a surface edge). Kept when the worst shape there rises, or (VER-any6) the
+    shapes there are clearly more even; never with more elements past a limit or inside out, nor the surface further
+    off the CAD than the route keeps. The worst shapes of a thin area sit on its surface (c04 on cs_00005044: 160 of
+    its nodes were inside, the worst elements stood on the bore)."""
+    from meshpipeline.engines.gmsh.abaqus_deck import SolidMesh
+    rows = np.asarray(rows, np.int64)
+    ix = _Ix(mesh)
+    order = 2 if ix.M is not None else 1
+    sel = np.zeros(len(ix.C), bool)
+    sel[rows] = True
+    out_nodes = np.zeros(len(ix.X), bool)
+    out_nodes[ix.C[~sel].ravel()] = True
+    if ix.M is not None:
+        out_nodes[ix.M[~sel].ravel()] = True
+    # the surface nodes inside one CAD face may slide on it; on two or more faces (a CAD edge) they stay
+    face_of = np.full(len(ix.X), -1, np.int64)
+    n_faces = np.zeros(len(ix.X), np.int64)
+    for t in np.unique(ix.tag).tolist():
+        on_t = np.unique(ix.T[ix.tag == t].ravel())
+        n_faces[on_t] += 1
+        face_of[on_t] = int(t)
+    if cad is None:
+        out_nodes[n_faces > 0] = True
+    else:
+        out_nodes[(n_faces > 1) | ((n_faces == 1) & ~np.isin(face_of, sorted(cad.faces)))] = True
+    movable = np.unique(ix.C[rows].ravel())
+    movable = movable[~out_nodes[movable]]
+    if not len(movable) or len(movable) > SHIFT_MAX_NODES:
+        return ToolResult(False, mesh, note=f"{what}: no node of the area could be moved; the mesh is as it was")
+    slide: dict = {}
+    on_surf = movable[n_faces[movable] == 1]
+    if len(on_surf):
+        F = ix.T
+        nrm = np.cross(ix.X[F[:, 1]] - ix.X[F[:, 0]], ix.X[F[:, 2]] - ix.X[F[:, 0]])
+        acc = np.zeros_like(ix.X)
+        for k in range(3):
+            np.add.at(acc, F[:, k], nrm)
+        for v in on_surf.tolist():
+            nv = acc[v] / max(float(np.linalg.norm(acc[v])), 1e-300)
+            f = int(face_of[v])
+            slide[int(v)] = (nv, lambda p, f=f: cad.project(f, p))
+    Y, moved = _shift_nodes(ix.X, ix.C, movable, slide=slide, sizes=sizes)
+    if not moved:
+        return ToolResult(False, mesh, note=f"{what}: no node move made a better shape; the mesh is as it was")
+    went = np.flatnonzero(np.any(Y != ix.X, axis=1))
+    if ix.M is not None:
+        n = len(ix.X)
+        surf_e: dict[int, int] = {}
+        for (a, b) in ((0, 1), (1, 2), (2, 0)):
+            for key, t in zip(_key2(ix.T[:, a], ix.T[:, b], n).tolist(), ix.tag.tolist(), strict=True):
+                surf_e[int(key)] = int(t)
+        hit = np.isin(ix.C, went)
+        for j, (a, b) in enumerate(EDGES):
+            r = np.flatnonzero(hit[:, a] | hit[:, b])
+            Y[ix.M[r, j]] = 0.5 * (Y[ix.C[r, a]] + Y[ix.C[r, b]])
+            if cad is not None and len(r):
+                keys = _key2(ix.C[r, a], ix.C[r, b], n)
+                for i, key in zip(r.tolist(), keys.tolist(), strict=True):
+                    t = surf_e.get(int(key))
+                    if t is not None:
+                        Y[ix.M[i, j]] = cad.project(t, Y[ix.M[i, j]])[0]
+    # the surface there no further off the CAD than the route keeps (its triangles' corners and middles)
+    gap0 = gap1 = None
+    if cad is not None:
+        tri = np.flatnonzero(np.isin(ix.T, went).any(axis=1))
+        if len(tri):
+            gap0, gap1 = _gap(cad, ix.X, ix.T[tri], ix.tag[tri]), _gap(cad, Y, ix.T[tri], ix.tag[tri])
+            h = float(np.median(_edge_len(ix.X, ix.C[rows])))
+            if gap1 is not None and gap1 > max(GAP_KEEP * float(gap0 or 0.0), GAP_SMALL * h) + 1e-12:
+                return ToolResult(False, mesh, note=f"{what}: refused, nothing changed - the surface there would stand "
+                                                     f"{_mm(gap1)} mm off the CAD (it was {_mm(gap0)} mm)")
+    # the new mesh: the same nodes and elements, the area's elements last (they are the ones touched)
+    keep = np.flatnonzero(~sel)
+    perm = np.concatenate([keep, rows])
+    el = np.asarray(mesh.elements, np.int64)
+    et = np.asarray(mesh.element_tags, np.int64)
+    new = SolidMesh(node_ids=np.asarray(mesh.node_ids, np.int64), xyz=Y, elements=el[perm],
+                    element_volume=np.asarray(mesh.element_volume, np.int64)[perm], faces=mesh.faces,
+                    element_tags=et[perm] if len(et) else et, by_tag=getattr(mesh, "by_tag", True))
+    nk = len(keep)
+    lb = _limits(_el_X(ix.X, ix.C, ix.M), order)
+    l_out = _limits(_el_X(ix.X, ix.C[rows], ix.M[rows] if ix.M is not None else None), order)
+    l_in = _limits(_el_X(Y, ix.C[rows], ix.M[rows] if ix.M is not None else None), order)
+    la = {"past": lb["past"] - l_out["past"] + l_in["past"],
+          "by_check": {k: lb["by_check"][k] - l_out["by_check"].get(k, 0) + l_in["by_check"].get(k, 0)
+                       for k in lb["by_check"]},
+          "inverted": lb["inverted"] - l_out["inverted"] + l_in["inverted"]}
+    lb = {k: lb[k] for k in ("past", "by_check", "inverted")}
+    h0 = float(np.mean(_edge_len(ix.X, ix.C[rows])))
+    h1 = float(np.mean(_edge_len(Y, ix.C[rows])))
+    j0, j1 = _jumps(ix.X, ix.C[rows]), _jumps(Y, ix.C[rows])
+    ws0, ws1 = l_out["worst_shape"], l_in["worst_shape"]
+    facts = {"sel": sel, "kept": ~sel, "n_old_el": nk, "order": order}
+    measured = {"size_mm": [h0 * 1e3, h1 * 1e3], "worst_shape": [ws0, ws1], "jump": [j0.get("p999"), j1.get("p999")],
+                "jump_max": [j0.get("max"), j1.get("max")], "elements": [len(rows), len(rows)],
+                **_spread(mesh, new, facts)}
+    if la["inverted"] > lb["inverted"] or la["past"] > lb["past"]:
+        return ToolResult(False, mesh, note=f"{what}: refused, nothing changed - moving the nodes would put more "
+                                             "elements past the route's limits", limits_before=lb, limits_after=la, measured=measured)
+    evener = ""
+    if sizes:
+        # VER-any8: the sizes there more alike (their spread or the largest step falls), the shapes no worse off
+        sb, sa = (measured.get("size_spread") or [None, None])[:2]
+        jb, ja = measured["jump"]
+        lo = measured.get("shape_low_n") or [0, 0]
+        spread_fell = bool(sb and sa and sa <= sb * (1 - SPREAD_DROP))
+        step_fell = jb is not None and ja is not None and ja < jb - SMOOTH_GAIN
+        if not (spread_fell or step_fell) or lo[1] > lo[0] or (ws0 is not None and ws1 is not None
+                                                              and ws1 < ws0 - 1e-6):
+            return ToolResult(False, mesh, note=f"{what}: refused, nothing changed - moving the nodes left the "
+                                                 f"sizes there as uneven as they were (spread {sb}x -> {sa}x, "
+                                                 f"largest step {jb}x -> {ja}x)", limits_before=lb, limits_after=la, measured=measured)
+        evener = (f"the size spread there {sb:.2f}x -> {sa:.2f}x (90th over 10th percentile), the largest step "
+                  f"between neighbours {jb:.2f}x -> {ja:.2f}x")
+    elif ws1 is None or ws0 is None or ws1 <= ws0 + 1e-6:
+        evener = more_even(measured)
+        if not evener:
+            return ToolResult(False, mesh, note=f"{what}: refused, nothing changed - moving the nodes left the "
+                                                 f"worst element there at {ws0:.3g} -> {ws1:.3g} (1 is perfect)",
+                              limits_before=lb, limits_after=la, measured=measured)
+    n_surf = int((n_faces[went] == 1).sum())
+    note = (f"{what}: {asked_words} - {len(went)} node(s) of the area moved ({n_surf} of them along the part's "
+            f"surface, kept on the CAD), its {len(rows)} elements kept as they are joined, every other element as it "
+            f"was; worst shape there {ws0:.3g} -> {ws1:.3g} (1 is perfect); elements past a limit {lb['past']} -> "
+            f"{la['past']}" + (f"; the surface there stands up to {_mm(gap1)} mm off the CAD (it was {_mm(gap0)} mm)"
+                               if gap1 is not None else "") + (f"; {evener}" if evener else ""))
+    return ToolResult(True, new, status="done", touched=list(range(nk, len(perm))), frozen_ok=True, note=note,
+                      on_cad_gap_mm=None if gap1 is None else gap1 * 1e3, limits_before=lb, limits_after=la, measured=measured)
+
+
+def _move_nodes(mesh, cad, args) -> ToolResult:
+    """VER-any9: the tool form of _relocate - better shapes, or (sizes) sizes more alike, by moving nodes only."""
+    sizes = bool(args.get("sizes"))
+    return _relocate(mesh, cad, _rows(args["region"]), what="smoother sizes" if sizes else "better shapes",
+                     asked_words="the nodes moved for sizes more alike" if sizes else
+                     "the nodes moved for better shapes", sizes=sizes)
+
+
 def _improve_quality(mesh, cad, args) -> ToolResult:
     reg = args.get("region") or worst_cluster(mesh)
     rows = _rows(reg)
-    tries, best = [], None
+    # VER-any9: the nodes moved first (the elements kept as they are joined): it never makes an element worse than
+    # the worst round it, and a re-lay rarely beats the shapes the first mesh's optimisers left (c04 on cs_00005044:
+    # each re-lay's 5th percentile 0.38-0.39 against 0.47 kept; the moves 0.31 -> 0.37, under 0.4: 38 -> 7)
+    moved = _move_nodes(mesh, cad, {"region": reg})
+    if moved.ok:
+        why = _limited_by(moved.mesh, cad, np.asarray(moved.touched, np.int64))
+        if why:
+            moved.note += f"; what limits it: {why}"
+        return moved
+    tries, best = [moved.note], None
     # the inside alone first (its surface as it is), then the surface too, then the area grown layer by layer -
     # the best kept; grown further while the worst element leans on the kept mesh round the area
     plan = [(False, 0), (True, 0), (True, 1), (True, 2)]
@@ -2326,19 +2635,32 @@ def _smooth_sizes(mesh, cad, args) -> ToolResult:
     last = None
     for more in (0, 1, 2):
         r = _rows(grow(mesh, Region(frozenset(rows.tolist())), more)) if more else rows
-        res = _run(mesh, cad, r, target_m=None, mode="same", core_rows=core, surface=True, optimise=True,
+        res = _run(mesh, cad, r, target_m=None, mode="smooth", core_rows=core, surface=True, optimise=True,
                    what="smoother sizes", asked_words="a gentler change of size through the area")
         last = res
         if not res.ok:
             tries.append(res.note.split(" - ", 1)[-1])
             continue
         jb, ja = (res.measured.get("jump") or [None, None])[:2]
-        if jb is not None and ja is not None and ja < jb - SMOOTH_GAIN and _new_worst(res) >= hold - SHAPE_SLACK:
+        sb, sa = (res.measured.get("size_spread") or [None, None])[:2]
+        holds = _new_worst(res) >= hold - SHAPE_SLACK
+        # success is the sizes there changing more gently: their spread falls, or the largest step between neighbours
+        if holds and sb and sa and sa <= sb * (1 - SPREAD_DROP) and (ja is None or jb is None or ja <= jb + JUMP_SLACK):
+            res.status = "done"
+            res.note += (f"; the size spread there {sb:.2f}x -> {sa:.2f}x (90th over 10th percentile)"
+                         + (f", the largest step between neighbours {jb:.2f}x -> {ja:.2f}x" if ja and jb else ""))
+            return res
+        if holds and jb is not None and ja is not None and ja < jb - SMOOTH_GAIN:
             res.status = "done"
             res.note += f"; the largest size step there {jb:.2f}x -> {ja:.2f}x between neighbours"
             return res
         tries.append(f"the largest size step there stayed {ja:.2f}x (it was {jb:.2f}x)" if ja is not None and
                      jb is not None else "no smoother sizes were made")
+    # VER-any9: the area's nodes moved for sizes more alike, its elements kept as they are joined
+    moved = _move_nodes(mesh, cad, {"region": Region(frozenset(rows.tolist())), "sizes": True})
+    if moved.ok:
+        return moved
+    tries.append(moved.note.split(" - ", 1)[-1])
     lb = last.limits_before if last is not None else {}
     return ToolResult(False, mesh, note="smoother sizes: refused, nothing changed - " + " | ".join(tries[-2:]),
                       limits_before=lb, limits_after=lb, measured=last.measured if last is not None else {})
@@ -2704,6 +3026,12 @@ REGION_TOOLS: dict[str, dict] = {
                         "description": "Re-mesh one area at the size it has with better shapes (its connections "
                                        "may change); kept only when its worst element is better.",
                         "args": {"region": {"type": "Region", "default": "the worst element and two layers"}}},
+    "move_nodes": {"run": _move_nodes,
+                   "description": "Move one area's nodes for better shapes (or, with sizes, sizes more alike); its "
+                                  "elements stay joined as they are, surface nodes slide on their CAD face, every "
+                                  "other element stays exactly as it was. Kept only when the area is better.",
+                   "args": {"region": {"type": "Region"},
+                            "sizes": {"type": "bool", "default": False, "about": "sizes more alike, not shapes"}}},
     "smooth_sizes": {"run": _smooth_sizes,
                      "description": "Re-mesh one area with its sizes smoothed and graded from the kept mesh round it; "
                                     "kept only when its largest size step falls and the worst shape holds.",

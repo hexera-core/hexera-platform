@@ -138,6 +138,18 @@ const HEADLINE = { done: "Your mesh is ready.", failed: "No mesh this time." };
 export function asksWords(asks) {
   const n = Math.round(Number(asks && asks.missed) || 0), of = Math.round(Number(asks && asks.total) || 0);
   if (n <= 0) return "";
+  // NOTE-33: asks the run could not check are said so - the same words as engines/mesh_requirements.asks_missed_words
+  const u = Math.max(0, Math.min(Math.round(Number(asks && asks.unchecked) || 0), n));
+  if (u) {
+    if (u === n) {
+      if (of === n) return n === 1 ? "the one thing you asked for could not be checked" : `the ${n} things you asked for could not be checked`;
+      return of > n ? `${n} of the ${of} things you asked for could not be checked`
+        : `${n} thing${n === 1 ? "" : "s"} you asked for could not be checked`;
+    }
+    const miss = n - u;
+    const head = of >= n ? `${miss} of the ${of} things you asked for` : `${miss} thing${miss === 1 ? "" : "s"} you asked for`;
+    return `${head} ${miss === 1 ? "was" : "were"} not met and ${u} could not be checked`;
+  }
   const verb = n === 1 ? "was" : "were";
   if (of === 1 && n === 1) return "the one thing you asked for was not met";
   return of >= n ? `${n} of the ${of} thing${of === 1 ? "" : "s"} you asked for ${verb} not met`

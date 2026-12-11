@@ -38,8 +38,8 @@ SEC = {"standard": {"from": {"global": "settings", "skewness": "notes"}}}
 
 def test_the_count_line_is_counts_only_and_short():
     said = MR.summary(REP, kind="solid")
-    assert said == ("Of the 10 things you asked for: 3 met, 2 not fully met; 2 edge-length targets; 1 applied as a "
-                    "setting; 1 nearest there is; 1 could not be applied to a solid mesh.")
+    # NOTE-33: three buckets only - each ask's own outcome is said on its line after the counts
+    assert said == "Of the 10 things you asked for: 3 met, 4 met differently, 3 not met."
     # short enough that the result shows it whole as its paragraph's lead (ui/js/render/outcome.js `lead`: 230)
     assert "aspect ratio" not in said and len(led(SEC, said)) <= 230
 

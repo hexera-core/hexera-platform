@@ -827,6 +827,7 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
         mid = 0.5 * (lo + hi)
         size = float(z["size_m"])
         row = {**z, "user": key, "user_min_m": lo, "user_max_m": hi, "rule_size_m": size}
+        typed = False
         if z.get("kind") == "part":
             # FEAREQ-new2: the part's own size is what the mesher is set to for the size typed
             new = float(want.get("set_m") or mid)
@@ -860,11 +861,21 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             # to it and "finer, about 500k" took a plan from about 57,000 to about 30,000 elements (3 Dec)
             new = min(size, mid)
         else:
+            typed = True
             new = min(max(size, lo), mid)
             vc = valid_cap(z)
             if vc is not None and vc[0] < new:
                 new = max(size, vc[0])
                 row["valid_held"] = vc[1]
+        if on and new < size * (1 - 1e-9) and (typed or z.get("kind") == "wall"):
+            # PLAN-fea-44: a rules' zone brought FINER by a size asked on its faces holds that size no farther than the
+            # ask's own zone does (AREA_REACH elements), then grows away. Its reach was the rule's measure for the
+            # rule's size - a wall's whole thickness, for 2 elements through it. Kept, "0.5 mm on these 5 faces" held
+            # 0.5 mm through the 17 and 19 mm walls under two picked fillets, and faces 16-27 mm from any picked face
+            # came out at 0.5 mm: 318,001 elements, the 5 mm typed for the whole mesh nowhere (exercise_jion, 11 Dec)
+            held = AREA_REACH * new
+            if float(z.get("reach_m") or 0.0) > held:
+                row["reach_m"] = _r(held)
         row["size_m"] = _r(new)
         if relative(want):
             row["relative"] = True

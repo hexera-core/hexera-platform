@@ -446,6 +446,120 @@ def _held_share(shape, comp) -> float:
     return 1.0 if whole <= 0 else min(1.0, float(_area(comp)) / whole)
 
 
+RULE_FILE_ORDER = "MESH-1g"
+
+
+def in_file_order(shape, comp, diag: float):
+    """MESH-1g: THE SOLIDS MADE FROM A FILE'S CLOSED FACES KEEP THE FILE'S FACE ORDER. Face k of the run (its sizes, its
+    named group, the delivered mesh) is face k the user saw and picked on the model at intake, which is numbered from
+    the file as staged. Sewing hands the faces back in its own order: on a 69-face IGES pipe joint 62 faces changed
+    number, so "0.5 mm on the 5 faces I picked" was looked up under the same five numbers on other faces (11 Dec).
+    Each made face is tied to the file's face of the same area and centre; when every one is tied, one to one, the
+    shells are rebuilt with their faces in the file's order (the same faces, edges and orientations - nothing is
+    re-made). Anything else - a face merged, split or dropped, a placed shell, a check that fails - returns `comp`
+    as it was. Never raises."""
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+        from OCP.TopExp import TopExp
+        from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shell, TopoDS_Solid
+        from OCP.TopTools import TopTools_IndexedMapOfShape
+
+        def faces_of(s):
+            m = TopTools_IndexedMapOfShape()
+            TopExp.MapShapes_s(s, TopAbs_FACE, m)
+            return m
+
+        def sig(f):
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(f, g)
+            c = g.CentreOfMass()
+            return abs(float(g.Mass())), (c.X(), c.Y(), c.Z())
+
+        old_map, new_map = faces_of(shape), faces_of(comp)
+        n = new_map.Extent()
+        if n < 2 or n != old_map.Extent():
+            return comp
+        old = [sig(TopoDS.Face_s(old_map.FindKey(i))) for i in range(1, n + 1)]
+        origin: list[int] = []
+        for j in range(1, n + 1):
+            a, c = sig(TopoDS.Face_s(new_map.FindKey(j)))
+            near = [(math.dist(c, oc), i) for i, (oa, oc) in enumerate(old)
+                    if abs(oa - a) <= FILE_ORDER_AREA * max(a, oa) and math.dist(c, oc) <= FILE_ORDER_CENTRE * diag]
+            if not near:
+                return comp
+            origin.append(min(near)[1])
+        if len(set(origin)) != n or origin == list(range(n)):
+            return comp                       # not one to one, or already in the file's order
+
+        def kids(s):
+            it, out = TopoDS_Iterator(s, False, False), []
+            while it.More():
+                out.append(it.Value())
+                it.Next()
+            return out
+
+        def first(s) -> int:
+            return min(origin[new_map.FindIndex(f) - 1] for f in kids_faces(s))
+
+        def kids_faces(s):
+            m = faces_of(s)
+            return [m.FindKey(i) for i in range(1, m.Extent() + 1)]
+
+        b = BRep_Builder()
+        out = TopoDS_Compound()
+        b.MakeCompound(out)
+        tops = kids(comp) if comp.ShapeType().name.endswith("COMPOUND") else [comp]
+        if any(not t.Location().IsIdentity() for t in tops):
+            return comp
+        for top in sorted(tops, key=first):
+            if top.ShapeType() != TopAbs_SOLID:
+                return comp
+            solid = TopoDS_Solid()
+            b.MakeSolid(solid)
+            for sh in kids(top):
+                if sh.ShapeType() != TopAbs_SHELL or not sh.Location().IsIdentity():
+                    return comp
+                fs = kids(sh)
+                if any(f.ShapeType() != TopAbs_FACE or not new_map.Contains(f) for f in fs):
+                    return comp
+                shell = TopoDS_Shell()
+                b.MakeShell(shell)
+                for f in sorted(fs, key=lambda f: origin[new_map.FindIndex(f) - 1]):
+                    b.Add(shell, f)
+                shell.Closed(sh.Closed())
+                shell.Orientation(sh.Orientation())
+                b.Add(solid, shell)
+            solid.Orientation(top.Orientation())
+            b.Add(out, solid)
+        # the same solids, only listed in another order: every face still there once, in the file's order, and as
+        # sound as the ones sewn
+        got = faces_of(out)
+        if got.Extent() != n or [origin[new_map.FindIndex(got.FindKey(i)) - 1] for i in range(1, n + 1)] != list(range(n)):
+            return comp
+        if BRepCheck_Analyzer(comp).IsValid() and not BRepCheck_Analyzer(out).IsValid():
+            return comp
+        va, vb = GProp_GProps(), GProp_GProps()
+        BRepGProp.VolumeProperties_s(comp, va)
+        BRepGProp.VolumeProperties_s(out, vb)
+        if abs(float(va.Mass()) - float(vb.Mass())) > 1e-9 * max(abs(float(va.Mass())), 1e-300):
+            return comp
+        logger.info("%s: %d faces of the solids made from the file's faces put back in the file's order",
+                    RULE_FILE_ORDER, sum(1 for k, o in enumerate(origin) if k != o))
+        return out
+    except Exception:  # noqa: BLE001 - the solids as sewn
+        logger.warning("%s: the file's face order was not restored", RULE_FILE_ORDER, exc_info=True)
+        return comp
+
+
+#: a made face is the file's face when its area is within this share and its centre within this share of the diagonal
+FILE_ORDER_AREA = 0.01
+FILE_ORDER_CENTRE = 0.002
+
+
 def solids_from_shells(ws: Path, seen: dict | None = None) -> int:
     """MESH-1: A FILE OF FACES THAT CLOSE is read as the solid it bounds: a STEP or IGES written as closed
     shells with no solid entity (aircraft and keel surfaces, 24 Oct gate) - the shells are made solids,
@@ -496,6 +610,7 @@ def solids_from_shells(ws: Path, seen: dict | None = None) -> int:
                                "area_share": round(share, 4)}
         made = 0
     if made:
+        comp = in_file_order(shape, comp, diag)
         BRepTools.Write_s(comp, str(ws / "geometry.brep"))
         from meshpipeline.engines.shell_delivery import write_kept
 
@@ -720,18 +835,23 @@ def solid_route_told(spec, kind: str) -> list[str]:
     return out
 
 
-def spec_sizes(part_sizes: dict | None, state) -> dict | None:
+def spec_sizes(part_sizes: dict | None, state, *, one_part: bool = False) -> dict | None:
     """NOTE-spec1: the element sizes the model spec gives a body or a picked face, added to the parts reading as sized
     entries (a body by its id, a face as an area of its own) - the spec's own, so they stand before a size the notes'
     reading gave the same place (the panel is where the user saw and set them). None or the reading as it was when the
     spec sizes nothing."""
     from meshpipeline.contracts import model_spec as SPEC
     spec = (state or {}).get("model_spec")
-    bodies = SPEC.per_body(spec, "size_mm")
+    # NOTE-34: on one part, a body size read from words sent with a pick is the pick's, never the whole part's
+    bodies, told = PS.spec_body_sizes(spec, (state or {}).get("user_notes") or [], one_part=one_part)
     faces = SPEC.face_sizes(spec)
     if not bodies and not faces:
+        if told and isinstance(part_sizes, dict) and part_sizes.get("status") == "used":
+            return {**part_sizes, "dropped": [*(part_sizes.get("dropped") or []), *told]}
         return part_sizes
     got = dict(part_sizes or {})
+    if told:
+        got["dropped"] = [*(got.get("dropped") or []), *told]
     entries = [{"parts": [pid], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
                 "quote": f"{float(v):g} mm (Your model)"} for pid, v in bodies.items()]
     features = dict(got.get("features") or {})
@@ -748,6 +868,33 @@ def spec_sizes(part_sizes: dict | None, state) -> dict | None:
     kept = [e for e in got.get("entries") or [] if not (set(e.get("parts") or []) & taken)]
     got.update(status="used", entries=[*entries, *kept], features=features)
     return got
+
+
+def spec_faces_once(part_sizes: dict | None) -> dict | None:
+    """NOTE-31: a picked face sized by the pick's own entry (cad/part_words.with_picks) is not sized a second time as
+    the model spec's face at the same size - one ask, one entry, said once ("the 5 faces you picked", not that and
+    "your part" five times). A spec face at another size, or one no pick holds, stays."""
+    if not isinstance(part_sizes, dict):
+        return part_sizes
+    entries = list(part_sizes.get("entries") or [])
+    held = {(str(f), float(e["min_mm"])) for e in entries for f in e.get("picked") or []
+            if e.get("min_mm") is not None and e.get("min_mm") == e.get("max_mm")}
+    if not held:
+        return part_sizes
+    features = dict(part_sizes.get("features") or {})
+    kept = []
+    for e in entries:
+        parts = [str(p) for p in e.get("parts") or []]
+        if (len(parts) == 1 and parts[0].startswith("Spec_Face_") and e.get("min_mm") is not None
+                and e.get("min_mm") == e.get("max_mm")):
+            faces = [str(f) for f in features.get(parts[0]) or []]
+            if faces and all((f, float(e["min_mm"])) in held for f in faces):
+                features.pop(parts[0], None)
+                continue
+        kept.append(e)
+    if len(kept) == len(entries):
+        return part_sizes
+    return {**part_sizes, "entries": kept, "features": features}
 
 
 def mesh_as_of(state) -> str:
@@ -1255,6 +1402,7 @@ def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None
         # VER-18: the run's state carries the marks of a second look; the plan step's cost has none
         from meshpipeline.engines.marked_spots import with_marks
         part_sizes = PS.with_picks(part_sizes, with_marks(MR.requirements_of(asked or {}), state), surface)
+        part_sizes = spec_faces_once(part_sizes)
     measure = None
     if ws is not None:
         # VER-mark23: the run measures the delivered mesh a change was asked on; the plan step's cost does not (no ws)
@@ -3931,7 +4079,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     part_sizes = (read_early if read_early is not None else
                   await PS.decide(ws, record, surface, state or {}, job_id=job_id, run=run, wait_s=ai_wait_s(run)))
     # NOTE-spec1: the sizes the model spec gives a body or a picked face hold there, as a sized part or area does
-    part_sizes = spec_sizes(part_sizes, state)
+    from meshpipeline.engines.fea_requirements import part_ids as _part_ids
+    part_sizes = spec_sizes(part_sizes, state, one_part=len(_part_ids(P.zones(record))) <= 1)
     # THE PLANNER'S INPUTS FROM THE REQUIREMENTS, as the plan step's cost takes them (requirement_inputs, NOTE-26).
     # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface) - here
     # unless the shell's early reading applied them. VER-18: a spot marked for a second look is made finer there,

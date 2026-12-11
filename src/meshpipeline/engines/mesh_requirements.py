@@ -1075,7 +1075,8 @@ def check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str],
 # #
 RULE_PICKED = "NOTE-17"
 #: words that say a size typed with a pick is for the whole mesh all the same
-_WHOLE = re.compile(r"\b(?:global(?:ly)?|whole|overall|everywhere|entire|all\s+over|everything|rest\s+of)\b", re.I)
+_WHOLE = re.compile(r"\b(?:global(?:ly)?|whole|overall|everywhere|entire|all\s+over|everything|rest\s+of|"
+                    r"elsewhere|every\s*where\s+else|everything\s+else|the\s+rest)\b", re.I)
 
 
 def picked_where(faces) -> str:
@@ -1111,9 +1112,46 @@ def _carrying(notes) -> list[tuple[str, list]]:
             for n in notes or () if isinstance(n, Mapping) and n.get("faces")]
 
 
-def _faces_in(carrying: list[tuple[str, list]], quote) -> list | None:
+def _faces_in(carrying: list[tuple[str, list]], quote, notes=None) -> list | None:
     q = _squash(str(quote or ""))
-    return next((f for text, f in carrying if len(q) >= 2 and q in text), None)
+    hit = next((f for text, f in carrying if len(q) >= 2 and q in text), None)
+    if hit is not None or notes is None:
+        return hit
+    owner = owner_note(quote, notes)
+    return list(owner.get("faces") or ()) if owner is not None else None
+
+
+#: NOTE-34: a quote the reader paraphrased (a typo mended, two sentences joined, a word dropped) still belongs to the
+#: note it was read from: the note with faces that holds this share of its words and every one of its numbers
+OWNER_SHARE = 0.75
+_TOKEN = re.compile(r"[a-z]{3,}|\d+(?:[.,]\d+)?")
+
+
+def _tokens(text) -> set[str]:
+    return {t.replace(",", ".") for t in _TOKEN.findall(str(text or "").lower())}
+
+
+def owner_note(quote, notes) -> Mapping | None:
+    """NOTE-34: the own note sent with faces picked that the reading's `quote` was read from - word for word, else the
+    one holding OWNER_SHARE of its words and all its numbers (the reader mends typos and joins sentences: "selected"
+    for "sslected" is still the pick's) - or None. Never a mark's note (scope_marks owns those). Pure."""
+    from meshpipeline.contracts.user_notes import mark_of, said
+    cands = [n for n in notes or () if isinstance(n, Mapping) and n.get("faces") and not mark_of(n)]
+    q = _squash(str(quote or ""))
+    hit = next((n for n in cands if len(q) >= 2 and q in _squash(said(n))), None)
+    if hit is not None:
+        return hit
+    qt = _tokens(quote)
+    nums = {t for t in qt if t[0].isdigit()}
+    if len(qt) < 2:
+        return None
+    best, share = None, 0.0
+    for n in cands:
+        nt = _tokens(said(n))
+        s = len(qt & nt) / len(qt)
+        if nums <= nt and s > share:
+            best, share = n, s
+    return best if share >= OWNER_SHARE else None
 
 
 def change_of(quote, notes) -> str:
@@ -1127,7 +1165,7 @@ def change_of(quote, notes) -> str:
 def faces_for(quote, notes) -> list | None:
     """NOTE-17: the faces picked with the own note whose words hold `quote` - the match bind_picks makes - or None.
     `notes` as bind_picks takes them."""
-    return _faces_in(_carrying(notes), quote)
+    return _faces_in(_carrying(notes), quote, notes)
 
 
 #: VER-10: words that say ONLY THERE ("nowhere else", "just that", "only here") - they beat a whole-mesh word, so
@@ -1220,8 +1258,11 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
     if not carrying or not isinstance(req, dict):
         return req
 
-    def faces_of(quote) -> list | None:
-        return None if says_whole_mesh(quote) else _faces_in(carrying, quote)
+    def faces_of(quote, where: str = "") -> list | None:
+        # NOTE-34: a place entry is the pick's unless ITS OWN place words say the whole mesh - a quote holding two asks
+        # ("1 mm here and 5 mm on the rest of the part") is split by the reader's entries, never by the quote's words
+        whole = says_whole_mesh(where) if str(where or "").strip() else says_whole_mesh(quote)
+        return None if whole else _faces_in(carrying, quote, notes)
 
     def bind(e: dict, faces: list) -> None:
         # VER-mark24: a spot marked by a click is "the place you marked", never "the face you picked" (case 6, 10 Dec)
@@ -1236,7 +1277,7 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
 
     req.setdefault("local", [])
     for e in req["local"]:
-        faces = faces_of(e.get("quote"))
+        faces = faces_of(e.get("quote"), str(e.get("where") or ""))
         if faces:
             bind(e, faces)
             # VER-9: words asked on a delivered mesh ("Request a change") carry the run they were asked on
@@ -1247,13 +1288,107 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
     if sizes.get("global_mm") is not None:
         r = next((r for r in req.get("rows") or () if r.get("field") == "global"), None)
         faces = faces_of(r["quote"]) if r else None
+        if faces and any(x.get("faces") and owner_note(x.get("quote"), notes) is owner_note(r["quote"], notes)
+                         and x.get("mm") is not None and abs(float(x["mm"]) - float(sizes["global_mm"])) > 1e-9
+                         for x in req["local"]):
+            faces = None                 # NOTE-34: the same note's here-ask has its own size: this one is the rest
         if r and faces:
             e = {"id": r["id"], "where": "", "what": "size", "mm": float(sizes["global_mm"]), "quote": r["quote"]}
             sizes["global_mm"] = None
             req["local"].append(e)
             bind(e, faces)
     _picked_floor(req, notes, bind, cells=cells)
+    _picked_kinds(req, notes, bind, cells=cells)
     return req
+
+
+#: NOTE-34: ANYTHING TYPED WITH A PICK IS FOR THE PICK - a longest edge, a shortest edge, a quality limit, a growth
+#: rate, elements through the wall, layers, the element order or kind - never the whole mesh. A longest edge there is
+#: a size on those faces (the one thing the planners place on faces); the rest no mesher places on some faces only, so
+#: it is NOT applied to the whole mesh either: told not met, with the way on. Only words that point at the pick count
+#: ("here", "these", "the selected faces", "this hole") - "growth 1.2" typed beside a pick stays the whole mesh's.
+RULE_PICK_OWNS_ALL = "NOTE-34"
+_POINTS_AT_PICK = re.compile(
+    r"\b(?:here|these|those|s+e?l+e?ct\w*|pick(?:ed|s)?|click(?:ed)?|highlight\w*|"
+    r"this\s+(?:face|area|region|spot|edge|hole|fillet|bore|surface|wall|corner|place|feature|part))\b", re.I)
+#: the field of a row so moved: what it was, never applied anywhere (engines/*_requirements report it, unplaced_row)
+NOT_PLACED = "not_placed:"
+NOT_PLACED_WHY = ("this mesh cannot set that on some faces only, so it was not applied - and not applied to the whole "
+                  "mesh either; say it for the whole mesh to have it everywhere")
+
+
+def _unset(req: dict, row: Mapping) -> bool:
+    """Take the setting of one row off the whole mesh; False when the row is no such setting."""
+    f, rid = str(row.get("field") or ""), row.get("id")
+    sizes, kind, layers = req.get("sizes") or {}, req.get("kind") or {}, req.get("layers") or {}
+    if f in ("min_edge", "growth", "near_wall"):
+        key = {"min_edge": "min_edge_mm", "growth": "growth", "near_wall": "near_wall_mm"}[f]
+        if sizes.get(key) is None:
+            return False
+        sizes[key] = None
+    elif f.startswith("limit:"):
+        req["limits"] = [x for x in req.get("limits") or [] if not (isinstance(x, Mapping) and x.get("id") == rid)]
+    elif f.startswith("control:"):
+        c = dict(req.get("controls") or {})
+        if c.pop(f.split(":", 1)[1], None) is None:
+            return False
+        req["controls"] = c
+    elif f in ("linear", "quadratic"):
+        kind["order"] = None
+    elif f in ("quads_only", "triangles_only"):
+        kind["shell"] = None
+    elif f == "max_triangle_percent":
+        kind["tria_percent_max"] = None
+    elif f.startswith("layers:"):
+        key = f.split(":", 1)[1]
+        key = {"first_height": "first_mm", "total": "total_mm"}.get(key, key)
+        if layers.get(key) is None:
+            return False
+        layers[key] = None
+    else:
+        return False
+    return True
+
+
+def _picked_kinds(req: dict, notes, bind, *, cells: bool) -> None:
+    """NOTE-34 (RULE_PICK_OWNS_ALL), after the sizes are bound. A flow mesh's own lanes are left as they are (a flow
+    engine sizes picked faces itself, CFDREQ-34): this is the solid's and the shell's."""
+    if cells:
+        return
+    sizes = req.get("sizes") or {}
+    for r in list(req.get("rows") or ()):
+        f, quote = str(r.get("field") or ""), str(r.get("quote") or "")
+        if f in ("global", "local") or f.startswith(("cells:", NOT_PLACED)) or r.get("mark") or r.get("proposed"):
+            continue
+        if r.get("from", "notes") != "notes" or says_whole_mesh(quote) or not _POINTS_AT_PICK.search(quote):
+            continue
+        owner = owner_note(quote, notes)
+        if owner is None:
+            continue
+        faces = list(owner.get("faces") or ())
+        if f == "max_edge" and sizes.get("max_edge_mm") is not None:
+            # the longest edge asked there: the size on those faces (an element at the size is at or under it)
+            e = {"id": r["id"], "where": "", "what": "size", "mm": float(sizes["max_edge_mm"]), "quote": quote,
+                 "rule": RULE_PICK_OWNS_ALL}
+            sizes["max_edge_mm"] = None
+            req.setdefault("local", []).append(e)
+            bind(e, faces)
+            # the row is the local entry's: measured on those faces, never as a cap on the whole mesh
+            r["field"], r["rule"] = "local", RULE_PICK_OWNS_ALL
+            r["asked"] = f"{str(r.get('asked') or quote).rstrip('.')} on {picked_where(faces)}"
+            continue
+        if _unset(req, r):
+            r["asked"] = f"{str(r.get('asked') or quote).rstrip('.')} on {picked_where(faces)}"
+            r["field"] = NOT_PLACED + f
+            r["rule"] = RULE_PICK_OWNS_ALL
+
+
+def unplaced_row(field: str) -> dict | None:
+    """NOTE-34: the report row of an ask typed with a pick that no mesher places on some faces only: not met, why and
+    the way on. None for any other field."""
+    if not str(field or "").startswith(NOT_PLACED):
+        return None
+    return {"applied": False, "met": None, "delivered": f"not applied - {NOT_PLACED_WHY}"}
 
 
 #: NOTE-32: one plain size typed with faces picked is a size on those faces whether or not the reading made an entry
@@ -2338,7 +2473,9 @@ def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") ->
 
     if opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None:
         req["sizes"]["global_mm"] = float(opts["global_size_mm"])
-        add("size:global", "global_size_mm", f"elements about {_g(float(opts['global_size_mm']))} mm")
+        # NOTE-33: the row is THE global row ("global", the field every route's report and bind_picks read) - as
+        # "size:global" the solid report told a size it had applied "not applied - a solid is meshed with tetrahedra"
+        add("global", "global_size_mm", f"elements about {_g(float(opts['global_size_mm']))} mm")
     if flow and opts.get("layers") is not None and req["layers"].get("count") is None:
         req["layers"]["count"] = int(opts["layers"])
         add("layers:count", "layers", f"{int(opts['layers'])} boundary layers")
@@ -2971,6 +3108,8 @@ def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = N
     FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (a skew limit on a
     solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements never_here)."""
     f = str(field or "")
+    if f.startswith(NOT_PLACED):
+        return NOT_PLACED_WHY            # NOTE-34: typed with a pick, placed nowhere (_picked_kinds)
     if route == "fea" and (f == "near_wall" or f.startswith("layers:")):
         return _NO_LAYERS_HERE
     if route == "fea" and here in ("solid", "shell") and row is not None:
@@ -3035,6 +3174,31 @@ def line(row: Mapping) -> str:
     return f"{asked}: {row.get('delivered')}."
 
 
+#: NOTE-33: EVERY ASK ENDS IN EXACTLY ONE OF THREE: met; met differently (the next best, a setting not measured, a
+#: shell's aim, a limit said flexible, finer than asked with its why - each said how, with its number); not met (said
+#: why - measured and missed, not applied, or not checked at all). There is no fourth bucket: "applied as a setting"
+#: is met differently, never met, and never silently nothing.
+RULE_THREE_WAYS = "NOTE-33"
+MET, DIFFERENTLY, NOT_MET = "met", "met_differently", "not_met"
+#: what a row of a report that could not be worked out says (engines/fea_requirements.unchecked)
+UNCHECKED_WORDS = "could not be checked on the built mesh"
+
+
+def bucket(row: Mapping) -> str:
+    """NOTE-33: which of the three a report row is (MET, DIFFERENTLY, NOT_MET). Pure."""
+    if row.get("unchecked"):
+        return NOT_MET
+    if row.get("aim_not_reached"):
+        return DIFFERENTLY             # SHELL-new1: a shell's aim not reached is told as what it is
+    if row.get("met") is True:
+        return MET
+    if row.get("met") is False:
+        return NOT_MET
+    if row.get("applied") is False and not row.get("already_finer"):
+        return NOT_MET
+    return DIFFERENTLY
+
+
 def asks_tally(rep: Mapping | None) -> dict:
     """WORD-tmp1: THE ONE COUNT OF THE TYPED ASKS a finished run reads - the headline, the review line and the closing
     message all count from here: {"total": the things someone typed (a row we proposed ourselves, `proposed`, is no ask
@@ -3045,19 +3209,29 @@ def asks_tally(rep: Mapping | None) -> dict:
     # here too (case 6, 10 Dec: one mark read "1 of the 3 things you asked for was not met")
     rows = [r for r in ((rep or {}).get("rows") or [] if isinstance(rep, Mapping) else [])
             if isinstance(r, Mapping) and r.get("proposed") is not True and not r.get("mark")]
-    missed = [r for r in rows if not r.get("aim_not_reached") and (
-              r.get("met") is False
-              or (r.get("met") is None and r.get("applied") is False and not r.get("already_finer")))]
-    return {"total": len(rows), "missed": len(missed)}
+    missed = [r for r in rows if bucket(r) == NOT_MET]
+    unchecked = sum(1 for r in missed if r.get("unchecked"))
+    return {"total": len(rows), "missed": len(missed), **({"unchecked": unchecked} if unchecked else {})}
 
 
-def asks_missed_words(missed: int, total: int = 0) -> str:
+def asks_missed_words(missed: int, total: int = 0, unchecked: int = 0) -> str:
     """WORD-tmp1: the typed asks the built mesh missed, in the words the headline, the review line and the closing
     message share: "1 of the 3 things you asked for was not met" ("2 things you asked for were not met" when the
-    total is not known). "" with none missed."""
-    n, of = int(missed or 0), int(total or 0)
+    total is not known). NOTE-33: asks the run could not check at all are said so ("the 2 things you asked for could
+    not be checked") - never a pass. "" with none missed. (ui/js/render/outcome.js asksWords says the same.)"""
+    n, of, u = int(missed or 0), int(total or 0), max(0, min(int(unchecked or 0), int(missed or 0)))
     if n <= 0:
         return ""
+    if u:
+        if u == n:
+            if of == n:
+                return ("the one thing you asked for could not be checked" if n == 1 else
+                        f"the {n} things you asked for could not be checked")
+            return f"{n} of the {of} things you asked for could not be checked" if of > n else \
+                f"{n} thing{'' if n == 1 else 's'} you asked for could not be checked"
+        miss = n - u
+        head = f"{miss} of the {of} things you asked for" if of >= n else f"{miss} thing{'' if miss == 1 else 's'} you asked for"
+        return f"{head} {'was' if miss == 1 else 'were'} not met and {u} could not be checked"
     verb = "was" if n == 1 else "were"
     if of == 1 and n == 1:
         return "the one thing you asked for was not met"
@@ -3242,60 +3416,17 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     if not rows:
         alone = (extra + ".").replace(" other thing", " thing") if extra else ""
         return " ".join(x for x in (alone, ours) if x)
-    # EVERY LINE THE USER WROTE IS COUNTED, each in one group: met, not fully met, an edge-length target reported
-    # with its share, applied as a setting, or not applied to this kind of mesh ("Of the 10 things you asked for:
-    # 8 met; 2 edge-length targets: ...") - never "all 8 met" over a list of 10
-    met = [r for r in rows if r.get("met") is True]
-    missed = [r for r in rows if r.get("met") is False]
-    targets = [r for r in rows if r.get("met") is None and r.get("target")]
-    aside = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is False
-             and not r.get("already_finer")]
-    # NOTE-xx: a place asked finer the rules had already made finer - nothing changed, never "applied"
-    already = [r for r in rows if r.get("met") is None and r.get("already_finer")]
-    settings = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is not False
-                and not r.get("nearest") and not r.get("finer_than_asked") and not r.get("layer_cells")]
-    # CFDREQ-11: a limit for even cells on a mesh with prism layers - told, not judged
-    layered = [r for r in rows if r.get("met") is None and r.get("layer_cells")]
-    # NOTE-14: a size for the whole mesh the part's shape made finer (finer_global) - information, with its why
-    finer = [r for r in rows if r.get("met") is None and r.get("finer_than_asked")]
-    # a size asked on a piece of a part that is no face of its own, set on the whole part (SHMESH-52)
-    nearest = [r for r in rows if r.get("met") is None and r.get("nearest") and r.get("applied") is not False]
+    # NOTE-33: EVERY LINE THE USER WROTE IS COUNTED IN ONE OF THREE: met, met differently, not met (`bucket`) - each
+    # ask with what was built, the next best's how and the miss's why, is said after it (`asks_said`, never cut).
+    # "Of the 2 things you asked for: 0 met; 1 applied as a setting; 1 finer than asked" read as a pass (dev, 11 Dec)
     n = len(rows)
-    # COUNTS ONLY: the line is short and whole; each ask with what was built is said after it (`asks_said`, in the
-    # same remark, never cut) - a line carrying the first asks' figures was cut mid-sentence at 400 characters
-    out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {len(met)} met"
+    got = [bucket(r) for r in rows]
+    met, other, missed = got.count(MET), got.count(DIFFERENTLY), got.count(NOT_MET)
+    out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {met} met"
+    if other:
+        out += f", {other} met differently"
     if missed:
-        out += f", {len(missed)} not fully met"
-    # SHELL-new1: a shell's ask of its elements missed - an edge length or a quality limit - is an aim not reached
-    short = [r for r in targets if r.get("aim_not_reached")]
-    if short:
-        out += f"; {len(short)} aim{'' if len(short) == 1 else 's'} not reached"
-    edges = [r for r in targets if r.get("field") in ("min_edge", "max_edge") and not r.get("flexible")
-             and r not in short]
-    if edges:
-        out += f"; {len(edges)} edge-length target{'' if len(edges) == 1 else 's'}"
-    aims = [r for r in targets if r.get("aim") and r not in short]
-    if aims:
-        # NOTE-14 (amended): a shell's aim past what was allowed - met on nearly all elements, never "not met"
-        out += f"; {len(aims)} met on {'most' if any(r.get('aim_status') == 'Most' for r in aims) else 'nearly all'} " \
-               "elements"
-    flexible = [r for r in targets if r not in edges and r not in aims and r not in short]
-    if flexible:
-        # NOTE-14: a limit the user said is flexible (an edge length too) - information, never "not met"
-        out += f"; {len(flexible)} flexible limit{'' if len(flexible) == 1 else 's'}"
-    if settings:
-        out += f"; {len(settings)} applied as {'a setting' if len(settings) == 1 else 'settings'}"
-    if nearest:
-        out += f"; {len(nearest)} nearest there is"
-    if finer:
-        out += f"; {len(finer)} finer than asked"
-    if layered:
-        out += (f"; {len(layered)} limit{'' if len(layered) == 1 else 's'} for even cells told, not judged, on a mesh "
-                "with prism layers")
-    if already:
-        out += f"; {len(already)} already finer, so nothing changed"
-    if aside:
-        out += f"; {len(aside)} could not be applied to a {kind} mesh"
+        out += f", {missed} not met"
     if extra:
         out += f". {extra}"
     return out + "." + (f" {ours}" if ours else "")

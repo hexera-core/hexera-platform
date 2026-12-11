@@ -305,7 +305,7 @@ def test_every_requirement_is_told_asked_against_delivered():
     assert MR.line(rows[3]) == "Warpage under 15° (up to 1% of elements between 15° and 30°): met."
     assert (rep["met"], rep["missed"]) == (8, 0) and rep["definitions"] == SR.DEFINITIONS
     said = SR.summary(rep)
-    assert said.endswith("Of the 10 things you asked for: 8 met; 2 aims not reached."), said
+    assert said.endswith("Of the 10 things you asked for: 8 met, 2 met differently."), said
     # every ask follows the counts, each with its outcome, never cut; an aim is never "not fully met"
     whole = MR.closing(said, rep)
     assert whole.startswith(said + " ") and all(MR.line(r) in whole for r in rows if r.get("met") is not None)
