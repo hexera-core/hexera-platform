@@ -82,6 +82,11 @@ SPLIT_AT, COLLAPSE_AT = 4.0 / 3.0, 4.0 / 5.0
 SURFACE_FINER, MILD_FINER = 0.85, 1.6
 #: rounds of split / collapse / flip / smooth on the surface patch
 SURFACE_ROUNDS = 10
+#: VER-mark34: a triangle whose three edges are all over SEED_AT times the size wanted there is cut into four like it
+#: before the passes (halved, its edges stay at or over COLLAPSE_AT times the size: never collapsed back), up to
+#: SEED_LEVELS times
+SEED_AT = 1.6
+SEED_LEVELS = 3
 #: a size is reached when the measure there is within this share of the size asked
 REACHED = 0.15
 #: the surface gap rule (the shell tools' own): refused past min(GAP_REFUSE x size, max(GAP_KEEP x the old gap,
@@ -533,16 +538,27 @@ class _Patch:
             return self.cad.project(face, p)[0]
         return p
 
+    # (VER-mark34: plain float arithmetic - numpy's cross and norm on one 3-vector at a time were four fifths of the
+    # re-mesher's time: 39 of 49 s on a 4,000-triangle patch)
     def _normal(self, a, b, c) -> np.ndarray:
-        n = np.cross(b - a, c - a)
-        return n / max(float(np.linalg.norm(n)), 1e-300)
+        nx, ny, nz, ln = _tri_normal(a, b, c)
+        return np.array((nx / ln, ny / ln, nz / ln))
 
     def _min_angle(self, a, b, c) -> float:
-        def ang(p, q, r):
-            u, w = q - p, r - p
-            cs = float(np.dot(u, w)) / max(float(np.linalg.norm(u) * np.linalg.norm(w)), 1e-300)
-            return math.degrees(math.acos(max(-1.0, min(1.0, cs))))
-        return min(ang(a, b, c), ang(b, c, a), ang(c, a, b))
+        ax, ay, az = float(a[0]), float(a[1]), float(a[2])
+        bx, by, bz = float(b[0]), float(b[1]), float(b[2])
+        cx, cy, cz = float(c[0]), float(c[1]), float(c[2])
+        ux, uy, uz = bx - ax, by - ay, bz - az            # a -> b
+        vx, vy, vz = cx - bx, cy - by, cz - bz            # b -> c
+        wx, wy, wz = ax - cx, ay - cy, az - cz            # c -> a
+        lu = math.sqrt(ux * ux + uy * uy + uz * uz)
+        lv = math.sqrt(vx * vx + vy * vy + vz * vz)
+        lw = math.sqrt(wx * wx + wy * wy + wz * wz)
+        # the angle at a (between a->b and a->c), at b, at c
+        ca = -(ux * wx + uy * wy + uz * wz) / max(lu * lw, 1e-300)
+        cb = -(ux * vx + uy * vy + uz * vz) / max(lu * lv, 1e-300)
+        cc = -(vx * wx + vy * wy + vz * wz) / max(lv * lw, 1e-300)
+        return math.degrees(math.acos(max(-1.0, min(1.0, max(ca, cb, cc)))))
 
     def _add(self, p) -> int:
         self.P.append(np.asarray(p, float))
@@ -589,6 +605,82 @@ class _Patch:
                 self.ecurve[(min(m, b), max(m, b))] = self.ecurve[(a, b)]
             done += 1
         return done
+
+    def seed(self) -> int:
+        """VER-mark34, ROWS STAY ROWS: where the size wanted is about half the triangles' own or less, each such
+        triangle is cut into four like it (its three edges halved, the new nodes put on the CAD) before the passes,
+        up to SEED_LEVELS times; a triangle beside them with one or two halved edges is cut in two or three to fit.
+        The passes after it then only have the fringe to tidy - splitting edge by edge, longest first, left the
+        inside of a band a patchwork of sizes. Returns the triangles cut in four."""
+        total = 0
+        for _ in range(SEED_LEVELS):
+            E = self._edges()
+            keys = list(E)
+            if not keys:
+                break
+            mids = np.array([0.5 * (self.P[a] + self.P[b]) for a, b in keys])
+            L = np.array([np.linalg.norm(self.P[a] - self.P[b]) for a, b in keys])
+            h = self._h(mids)
+            can: dict[tuple[int, int], int] = {}
+            for i, e in enumerate(keys):
+                ts = E[e]
+                if L[i] <= SEED_AT * h[i] or len(ts) != 2 or e in self._kept_pairs:
+                    continue
+                if self._feature(e, ts) and self.ecurve.get(e) is None:
+                    continue
+                can[e] = i
+            alive = [i for i, a in enumerate(self.alive) if a]
+
+            def edges_of(tri):
+                return [(min(tri[k], tri[(k + 1) % 3]), max(tri[k], tri[(k + 1) % 3])) for k in range(3)]
+
+            red = [i for i in alive if all(e in can for e in edges_of(self.T[i]))]
+            if not red:
+                break
+            mid_of: dict[tuple[int, int], int] = {}
+            for i in red:
+                for e in edges_of(self.T[i]):
+                    if e in mid_of:
+                        continue
+                    ts = E[e]
+                    m = self._add(mids[can[e]])
+                    if self._feature(e, ts):
+                        self.curve[m] = self.ecurve[e]
+                        self.P[m] = self._put(m, self.P[m], None)
+                        self.ecurve[(min(e[0], m), max(e[0], m))] = self.ecurve[e]
+                        self.ecurve[(min(e[1], m), max(e[1], m))] = self.ecurve[e]
+                    else:
+                        self.P[m] = self._put(m, self.P[m], self.tag[ts[0]])
+                    mid_of[e] = m
+            for i in alive:
+                tri = self.T[i]
+                ms = [mid_of.get(e) for e in edges_of(tri)]
+                n = sum(m is not None for m in ms)
+                if not n:
+                    continue
+                if n == 3:
+                    p, q, r = tri
+                    new = [[p, ms[0], ms[2]], [ms[0], q, ms[1]], [ms[2], ms[1], r], [ms[0], ms[1], ms[2]]]
+                elif n == 1:
+                    k = [j for j in range(3) if ms[j] is not None][0]
+                    p, q, r = tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]
+                    new = [[p, ms[k], r], [ms[k], q, r]]
+                else:
+                    k = [j for j in range(3) if ms[j] is None][0]          # the edge left whole: r -> p
+                    p, q, r = tri[(k + 1) % 3], tri[(k + 2) % 3], tri[k]
+                    m0, m1 = ms[(k + 1) % 3], ms[(k + 2) % 3]              # on p -> q and on q -> r
+                    new = [[m0, q, m1]]
+                    if np.linalg.norm(self.P[p] - self.P[m1]) <= np.linalg.norm(self.P[m0] - self.P[r]):
+                        new += [[p, m0, m1], [p, m1, r]]
+                    else:
+                        new += [[p, m0, r], [m0, m1, r]]
+                self.T[i] = new[0]
+                for tr in new[1:]:
+                    self.T.append(tr)
+                    self.tag.append(self.tag[i])
+                    self.alive.append(True)
+            total += len(red)
+        return total
 
     def collapse(self) -> int:
         E = self._edges()
@@ -714,12 +806,17 @@ class _Patch:
                     continue
                 goal = 0.5 * (P[f[0]] + P[f[1]])
             else:
-                cs = np.array([(P[self.T[t][0]] + P[self.T[t][1]] + P[self.T[t][2]]) / 3.0 for t in ts])
-                ar = np.array([np.linalg.norm(np.cross(P[self.T[t][1]] - P[self.T[t][0]],
-                                                       P[self.T[t][2]] - P[self.T[t][0]])) for t in ts])
-                goal = (cs * ar[:, None]).sum(axis=0) / max(float(ar.sum()), 1e-300)
-                n = sum(self._normal(*[P[x] for x in self.T[t]]) for t in ts)
-                n = n / max(float(np.linalg.norm(n)), 1e-300)
+                gx = gy = gz = asum = sx = sy = sz = 0.0
+                for t in ts:
+                    p0, p1, p2 = P[self.T[t][0]], P[self.T[t][1]], P[self.T[t][2]]
+                    nx, ny, nz, ln = _tri_normal(p0, p1, p2)       # ln: twice the triangle's area
+                    gx += ln * (float(p0[0]) + float(p1[0]) + float(p2[0])) / 3.0
+                    gy += ln * (float(p0[1]) + float(p1[1]) + float(p2[1])) / 3.0
+                    gz += ln * (float(p0[2]) + float(p1[2]) + float(p2[2])) / 3.0
+                    asum += ln
+                    sx, sy, sz = sx + nx / ln, sy + ny / ln, sz + nz / ln
+                goal = np.array((gx, gy, gz)) / max(asum, 1e-300)
+                n = np.array((sx, sy, sz)) / max(math.sqrt(sx * sx + sy * sy + sz * sz), 1e-300)
                 goal = goal - float(np.dot(goal - P[v], n)) * n
             here = P[v].copy()
             before = min(self._min_angle(*[P[x] for x in self.T[t]]) for t in ts)
@@ -739,6 +836,8 @@ class _Patch:
     def run(self, rounds: int = SURFACE_ROUNDS) -> None:
         from meshpipeline.settings.env import optional_env
         dbg = optional_env("FEA_REGION_TRACE", "")
+        if (optional_env("FEA_REGION_SEED", "on") or "on").strip().lower() != "off":
+            self.seed()
         for r in range(int(rounds)):
             changed = 0
             for name, step in (("split", self.split), ("collapse", self.collapse), ("flip", self.flip),
@@ -760,6 +859,15 @@ class _Patch:
         keep = [i for i, a in enumerate(self.alive) if a]
         return (np.array(self.P), np.array([self.T[i] for i in keep], np.int64).reshape(-1, 3),
                 np.array([self.tag[i] for i in keep], np.int64))
+
+
+def _tri_normal(a, b, c) -> tuple[float, float, float, float]:
+    """(the cross product of b - a and c - a, its length - never 0) in plain floats."""
+    ax, ay, az = float(a[0]), float(a[1]), float(a[2])
+    ux, uy, uz = float(b[0]) - ax, float(b[1]) - ay, float(b[2]) - az
+    vx, vy, vz = float(c[0]) - ax, float(c[1]) - ay, float(c[2]) - az
+    nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+    return nx, ny, nz, max(math.sqrt(nx * nx + ny * ny + nz * nz), 1e-300)
 
 
 def _folds(P: np.ndarray, T: np.ndarray, cos_at: float = 0.95) -> int:
@@ -1888,6 +1996,8 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
             return _mend(mesh, cad, r, hold) if r.ok else r
         r = run(rows)
         if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
+            r = _seam_mend(cad, r, hold)                  # VER-mark34: mended there first
+        if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
             r = _edge_out(mesh, rows, r, hold, run) or r
         return r
 
@@ -2009,6 +2119,99 @@ def _mend(mesh0, cad, res: ToolResult, hold: float) -> ToolResult:
         if was_new is not None:
             note = re.sub(r"(worst shape there \S+ -> )\S+", lambda mt: f"{mt.group(1)}{ws[1]:.3g}", note, count=1)
             note += f"; {done} bad spot(s) among the new elements refilled (their worst was {was_new:.3g})"
+        return ToolResult(True, m, status=res.status, touched=list(range(nk, len(m.elements))), frozen_ok=True,
+                          on_cad_gap_mm=res.on_cad_gap_mm, note=note, limits_before=lb, limits_after=la,
+                          measured=measured)
+    except Exception:  # noqa: BLE001 - not mended: the result as it was
+        return res
+
+
+#: VER-mark34, A FEW BAD ELEMENTS WHERE A CHANGE MEETS THE KEPT MESH ARE MENDED THERE, NEVER BY MAKING THE WHOLE CHANGE
+#: AGAIN (11 Dec). A band along a blade's 124 mm edge left 3 new elements under the shape to keep at its seam; moving
+#: the area's edge out round them made the whole band two more times - 650 of the tool's 1,016 seconds. Now each such
+#: spot is refilled on the mesh just made together with the kept elements round it (two layers), up to SEAM_ROUNDS
+#: spots and SEAM_KEPT_MAX kept elements in all; only when that leaves one under the shape is the edge moved out.
+SEAM_ROUNDS = 6
+SEAM_KEPT_MAX = 800
+
+
+def _seam_mend(cad, res: ToolResult, hold: float) -> ToolResult:
+    """VER-mark34: the new elements under `hold` that sit where the area meets the kept mesh, each refilled with the
+    elements round it - kept ones too - on the mesh as made. The kept elements it takes out join the change (said);
+    every other element stays as it was (checked). `res` as it was when nothing better is made. Never raises."""
+    try:
+        m = res.mesh
+        nk0 = nk = len(m.elements) - len(res.touched)
+        el0 = np.asarray(m.elements)[:nk0].copy()
+        still = np.ones(nk0, bool)                      # the elements kept from the mesh as it came, still there
+        order = 2 if _Ix(m).M is not None else 1
+        zero = {"past": 0, "inverted": 0, "by_check": {}}
+        l_gone, done, was = dict(zero), 0, None
+
+        def plus(a: dict, b: dict, sign: int = 1) -> dict:
+            by = dict(a.get("by_check", {}))
+            for k, v in b.get("by_check", {}).items():
+                by[k] = by.get(k, 0) + sign * v
+            return {"past": a["past"] + sign * b["past"], "inverted": a["inverted"] + sign * b["inverted"],
+                    "by_check": by}
+
+        def lim(mm, rows) -> dict:
+            i = _Ix(mm)
+            rows = np.asarray(rows, np.int64)
+            return _limits(_el_X(i.X, i.C[rows], i.M[rows] if i.M is not None else None), order)
+
+        l_new0 = lim(m, np.arange(nk, len(m.elements)))
+        for _ in range(SEAM_ROUNDS):
+            new = np.arange(nk, len(m.elements))
+            sj = _sj(m, new)
+            if not len(sj) or float(sj.min()) >= hold - SHAPE_SLACK:
+                break
+            was = float(sj.min()) if was is None else was
+            seed = int(new[int(np.argmin(sj))])
+            clus = np.array(sorted(grow(m, Region(frozenset([seed])), 2).elements), np.int64)
+            n_kept = int((clus < nk).sum())
+            if not n_kept or int((~still).sum()) + n_kept > SEAM_KEPT_MAX:
+                break                       # not at the seam (the refills inside are _mend's), or no longer a few
+            better = None
+            for surface in (False, True):
+                got = _rebuild(m, cad, clus, target_m=None, mode="same", core_rows=clus, surface=surface,
+                               optimise=True)
+                if isinstance(got, str):
+                    continue
+                m2, kept = got[0], np.asarray(got[1]["kept"], bool)
+                nk2 = int(kept[:nk].sum())
+                w2 = float(_sj(m2, np.arange(nk2, len(m2.elements))).min())
+                if w2 > float(sj.min()) + 1e-6 and (better is None or w2 > better[1]):
+                    better = (m2, w2, nk2, kept[:nk].copy())
+            if better is None:
+                break
+            gone = np.flatnonzero(~better[3])
+            l_gone = plus(l_gone, lim(m, gone))
+            still[np.flatnonzero(still)[gone]] = False
+            m, nk, done = better[0], better[2], done + 1
+        if not done:
+            return res
+        # every element kept is one of the mesh's own, its nodes where they were
+        e1 = np.asarray(m.elements)[:nk]
+        i0, i1 = _Ix(res.mesh), _Ix(m)
+        ids = np.unique(e1.ravel())
+        if not (np.array_equal(e1, el0[still]) and np.array_equal(i0.X[i0.row[ids]], i1.X[i1.row[ids]])):
+            return res
+        l_new = lim(m, np.arange(nk, len(m.elements)))
+        la = plus(plus(plus({**zero, **res.limits_after}, l_new0, -1), l_gone, -1), l_new)
+        lb = res.limits_before
+        if la["inverted"] > lb.get("inverted", 0) or la["past"] > lb.get("past", 0):
+            return res
+        measured = dict(res.measured)
+        ws = list(measured.get("worst_shape") or [None, None])
+        ws[1] = l_new["worst_shape"]
+        measured["worst_shape"] = ws
+        n_gone = int((~still).sum())
+        measured["elements"] = [int(measured.get("elements", [0, 0])[0]) + n_gone, len(m.elements) - nk]
+        import re
+        note = re.sub(r"(worst shape there \S+ -> )\S+", lambda mt: f"{mt.group(1)}{ws[1]:.3g}", res.note, count=1)
+        note += (f"; {done} badly shaped spot(s) where the area met the kept mesh refilled there with the {n_gone} kept "
+                 f"element(s) round them (their worst was {was:.3g})")
         return ToolResult(True, m, status=res.status, touched=list(range(nk, len(m.elements))), frozen_ok=True,
                           on_cad_gap_mm=res.on_cad_gap_mm, note=note, limits_before=lb, limits_after=la,
                           measured=measured)
@@ -2454,6 +2657,8 @@ def _edge_band(mesh, cad, args) -> ToolResult:
             return _mend(mesh, cad, r, hold) if r.ok else r
 
         r = run(rows)
+        if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
+            r = _seam_mend(cad, r, hold)                  # VER-mark34: mended there first
         if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
             r = _edge_out(mesh, rows, r, hold, run) or r
         if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
