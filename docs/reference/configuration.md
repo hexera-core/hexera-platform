@@ -666,7 +666,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (388 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (394 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -678,6 +678,7 @@ Every supported setting (388 entries). `template` settings are the ones `.env.ex
 | `ANTHROPIC_THINKING_DISPLAY` | internal | app |  |
 | `ANTHROPIC_THINKING_HEADROOM_TOKENS` | internal | app |  |
 | `BUILDER_EFFORT` | template | app |  |
+| `CHAT_EFFORT` | template | app |  |
 | `INTAKE_EFFORT` | template | app |  |
 | `PLANNER_EFFORT` | template | app |  |
 | `SEARCH_SUMMARIZER_EFFORT` | template | app |  |
@@ -745,6 +746,8 @@ Every supported setting (388 entries). `template` settings are the ones `.env.ex
 | `LANGFUSE_SECRET_KEY` | template | app | yes |
 | `GEOMETRY_CHECK_ENABLED` | template | app |  |
 | `GEOMETRY_CHECK_VISION_TIMEOUT_S` | internal | app |  |
+| `PART_UNDERSTANDING_ENABLED` | internal | app |  |
+| `PART_UNDERSTANDING_TIMEOUT_S` | internal | app |  |
 | `MESH_PROGRESSIVE_SNAPSHOT_ENABLED` | template | app |  |
 | `CAD_INSPECT_MAX_BYTES` | internal | app |  |
 | `CAD_INSPECT_TIMEOUT_S` | internal | app |  |
@@ -945,6 +948,9 @@ Every supported setting (388 entries). `template` settings are the ones `.env.ex
 | `BUILDER_MIN_P` | internal | app |  |
 | `BUILDER_TEMPERATURE` | internal | app |  |
 | `BUILDER_TOP_P` | internal | app |  |
+| `CHAT_MAX_TOKENS` | internal | app |  |
+| `CHAT_MODEL` | template | app |  |
+| `CHAT_PROVIDER` | template | app |  |
 | `INTAKE_BRIEF_MAX_TOKENS` | internal | app |  |
 | `INTAKE_MAX_TOKENS` | internal | app |  |
 | `INTAKE_MIN_P` | internal | app |  |

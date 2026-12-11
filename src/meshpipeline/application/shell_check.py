@@ -57,7 +57,7 @@ SHELL_CHECK_LIMIT_S = 900
 #: ... and a check still "measuring" this long after it started is read as stopped (a worker that died).
 STALE_AFTER_S = SHELL_CHECK_LIMIT_S + 300
 #: The CAD formats a mid-surface is extracted from (a triangle file has no faces to pair).
-CAD_FORMATS = ("step", "stp", "iges", "igs", "brep")
+CAD_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD
 
 QUESTION = "Mesh as"
 SHELL_LABEL = "Shell: the mid-surface, meshed with plate elements"
@@ -826,6 +826,19 @@ def declaration_words(settled: dict | None) -> str:
     return f"{head} {why}".strip()
 
 
+#: CHAT-llm11: the declaration's head for a model whose parts the user set differently (one solid, the rest shells):
+#: the parts' own treatments, never one kind for the whole model. (It still begins "Meshed as: a shell" - the shell
+#: route meshes it - and names the mix after it.)
+MIX_HEAD = ("Meshed as: a shell and solid mix, each part as the user set it - {mix}. The shells are plate elements on "
+            "their mid-surfaces, the solids tetrahedra, joined in one model where they meet.")
+
+
+def mix_declaration_words(mix: str) -> str:
+    """The declaration's line for a per-part mix ("Shell: 5 parts; solid: Block"). "" with no mix. Pure."""
+    m = str(mix or "").strip().rstrip(".")
+    return MIX_HEAD.format(mix=m) if m else ""
+
+
 #: NOTE-spec7: the one sentence a shell of a solid part says before it runs, in the plan and the settled declaration
 #: (while the mid-surface is still being measured): what cannot be a shell is kept solid, and the result names it
 KEPT_SOLID_PLAN = ("Walls too thick for a shell, and parts with no plate in them, are kept as solid elements in the "
@@ -985,7 +998,7 @@ def confirmed_choice(session_id: str, notes=None) -> tuple[str, str]:
     return pm.MESH_SOLID, ""
 
 
-__all__ = ["CARD_LABELS", "MEASURING", "MIXED_ELEMENTS", "NOTHING_TO_SHELL", "QUESTION", "READY", "SHELL_CHECK_LIMIT_S",
+__all__ = ["MIX_HEAD", "mix_declaration_words", "CARD_LABELS", "MEASURING", "MIXED_ELEMENTS", "NOTHING_TO_SHELL", "QUESTION", "READY", "SHELL_CHECK_LIMIT_S",
            "SHELL_ELEMENTS", "SHELL_SUMMARY", "TET_WORDS", "TRIA_ELEMENTS", "TRIA_SHELL_SUMMARY", "TRIANGLES_WHY",
            "UNAVAILABLE", "card_elements", "card_engine_settings", "shell_summary",
            "card_mesh_as", "declared_shell", "confirmed_choice", "confirmed_mesh_as",

@@ -445,6 +445,18 @@ def _user_texts(messages) -> list[str]:
             if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip()]
 
 
+_ASKS = re.compile(r"^\s*(?:how|what|whats|what's|why|which|is|are|does|do|should|would|when|where|explain|"
+                   r"tell me)\b", re.I)
+
+
+def general_question(text: str) -> bool:
+    """CHAT-llm2: a question about meshing in general ("how does a tet mesh differ from a hex mesh?") - its element
+    words are what it asks about, never what the mesh is for: it never settles the route. (A request in question form,
+    "can you make a hex mesh of this?", still does.)"""
+    t = str(text or "")
+    return bool(_ASKS.search(t)) and read_purpose(t).why.startswith("the model's make-up")
+
+
 def _answer_to(messages, asked: str) -> str:
     """The user's reply to the purpose question the application asked: the first user message
     after it ("" while it is unanswered)."""
@@ -483,7 +495,7 @@ def reading_for(messages) -> PurposeReading:
         answer = read_purpose(f"heat: {said}" if asked == ASK_THERMAL else said)
         if answer.settled:
             return answer
-    reading = read_purpose("\n".join(texts))
+    reading = read_purpose("\n".join(t for t in texts if not general_question(t)))
     if reading.settled or not asked:
         return reading
     return PurposeReading(route=ROUTE_FLOW, why=f"still unclear after the {asked} question: the generic path")

@@ -167,14 +167,15 @@ async def test_a_run_whose_row_is_gone_does_not_pin_the_session(monkeypatch):
 async def test_a_live_run_still_answers_without_the_model_and_never_releases(status):
     out, repo, _ = await _accept(_locked(), _job(status))
     assert out.status is msg.MessageStatus.already_dispatched and out.answered
-    assert out.job_id == OLD_JOB and str(OLD_JOB) in out.reply
+    # CHAT-llm5: the run's id is never said (the route has the model answer; this is its fallback)
+    assert out.job_id == OLD_JOB and str(OLD_JOB) not in out.reply
     assert repo.released == [], "a session was released from a run still in flight"
 
 
 async def test_the_live_answer_says_what_the_user_can_do():
     out, _, _ = await _accept(_locked(), _job(JobStatus.running))
     lowered = out.reply.lower()
-    assert "still running" in lowered
+    assert "still being made" in lowered
     assert "once it finishes" in lowered and "run the same requirements again" in lowered
     assert "start a new session" in lowered
 

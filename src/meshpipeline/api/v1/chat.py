@@ -215,7 +215,7 @@ async def _requirement_reply(outcome, session_repo, owner_id: str, session_id, o
 
 
 async def _question_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str = "",
-                          faces=()) -> ChatResponse:
+                          faces=(), chat: bool = False) -> ChatResponse:
     """NOTE-20: a question about the mesh at the plan step - nothing kept - answered from the numbers the product
     already holds before the run: the check's planned sizes (application/fea_check.planned_sizes) and the checklist's
     rows (its reading started, and waited on as a requirement's is, so what the user just set is in it). The plan
@@ -230,18 +230,64 @@ async def _question_reply(session_repo, owner_id: str, session_id, organization_
     async with get_db() as db:
         held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     held = _require_session(held, session_id)
-    from meshpipeline.application import meshing_standard_service as MSS
-    standard = await MSS.for_reading(get_db, organization_id=organization_id)
-    view = await asyncio.to_thread(lambda: PM.finalize(held, owner_id=owner_id, **PM.with_standard(standard)))
-    t0 = time.monotonic()
-    while view and view.get("status") == "reading" and time.monotonic() - t0 < REQUIREMENT_READ_WAIT_S:
-        await asyncio.sleep(REQUIREMENT_POLL_S)
+    if chat:
+        # CHAT-llm2: small talk or an off-topic message reads nothing: the card's list as it stands
         view = await asyncio.to_thread(lambda: PM.view(held, owner_id=owner_id))
+    else:
+        from meshpipeline.application import meshing_standard_service as MSS
+        standard = await MSS.for_reading(get_db, organization_id=organization_id)
+        view = await asyncio.to_thread(lambda: PM.finalize(held, owner_id=owner_id, **PM.with_standard(standard)))
+        t0 = time.monotonic()
+        while view and view.get("status") == "reading" and time.monotonic() - t0 < REQUIREMENT_READ_WAIT_S:
+            await asyncio.sleep(REQUIREMENT_POLL_S)
+            view = await asyncio.to_thread(lambda: PM.view(held, owner_id=owner_id))
     plan = await asyncio.to_thread(fea_check.planned_sizes, str(session_id))
     reply = await PR.answer_question(held, view, plan, owner_id=owner_id, session_repo=session_repo,
-                                     db_factory=get_db, organization_id=organization_id, text=text, faces=faces)
+                                     db_factory=get_db, organization_id=organization_id, text=text, faces=faces,
+                                     chat=chat)
     return ChatResponse(session_id=session_id, reply=reply, awaiting_confirmation=True,
                         brief=await _brief(held, owner_id))
+
+
+async def _while_running_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
+                               fallback: str, job_id=None) -> str:
+    """CHAT-llm5: a message sent while the run is going is answered by the reply writer - what they said first, then
+    that nothing can change in this run now and what they can do - never a fixed line with the run's id. Not kept in
+    the conversation (as before). The fallback is the authority's own line."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    held, run = None, {}
+    try:
+        async with get_db() as db:
+            held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+            if job_id is not None:
+                from meshpipeline.persistence.repositories.job_repository import JobRepository
+                run = RW.run_facts(await JobRepository().get_internal(db, job_id))
+    except Exception:  # noqa: BLE001 - answered without the conversation or the run's state
+        pass
+    return await RW.while_running(list(getattr(held, "messages", None) or []), text, fallback=fallback,
+                                  session_id=str(session_id), user_id=owner_id, run=run)
+
+
+async def _while_checking_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
+                                fallback: str) -> str:
+    """CHAT-llm5: words sent while the part check is drawn, answered by the reply writer and kept in the conversation
+    (as the hold's line was), starting with the drawing mark the console holds the chat box on."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    messages: list = []
+    try:
+        async with get_db() as db:
+            held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        messages = list(getattr(held, "messages", None) or [])
+    except Exception:  # noqa: BLE001 - answered without the conversation
+        pass
+    reply = await RW.while_checking(messages, text, fallback=fallback, session_id=str(session_id), user_id=owner_id)
+    try:
+        async with get_db() as db:
+            await session_repo.append_message(db, session_id, "assistant", reply)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - said, not kept: the next message is answered all the same
+        logger.warning("chat: the part-check reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
+    return reply
 
 
 def _require_session(session, session_id):
@@ -285,10 +331,17 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
         return await _requirement_reply(outcome, session_repo, owner_id, session_id, organization_id)
     if outcome.status is msg.MessageStatus.plan_question:
         return await _question_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
-                                     faces=faces)
+                                     faces=faces, chat=bool(getattr(outcome, "chat", False)))
     if outcome.status is msg.MessageStatus.already_dispatched:
-        return ChatResponse(session_id=session_id, reply=outcome.reply, done=True,
+        reply = await _while_running_reply(session_repo, owner_id, session_id, organization_id,
+                                           text=body.content, fallback=outcome.reply, job_id=outcome.job_id)
+        return ChatResponse(session_id=session_id, reply=reply, done=True,
                             job_id=outcome.job_id)
+    if getattr(outcome, "write_reply", "") == msg.STAGE_CHECKING:
+        # CHAT-llm5: words while the part is drawn: the writer answers them, after the authority's lock was let go
+        return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
+                            reply=await _while_checking_reply(session_repo, owner_id, session_id, organization_id,
+                                                              text=body.content, fallback=outcome.reply))
     if outcome.answered:
         # A turn the authority settled with no model call: the deferral question, or the units
         # question. The reply is the authority's; the route only carries it.

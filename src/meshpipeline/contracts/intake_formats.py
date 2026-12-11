@@ -152,10 +152,12 @@ INTAKE_FORMATS: tuple[IntakeFormat, ...] = (
         # leaves the unit out is asked, not taken as the spec's default metre (cad/ingest/collada).
         declares_units=True, staged_as="input.dae"),
     IntakeFormat(
-        key="3dm", label="Rhino 3DM (its meshes)", suffixes=(".3dm",),
+        key="3dm", label="Rhino 3DM model (read as CAD)", suffixes=(".3dm",),
         media_type="",
-        # A Rhino model states its unit system in the file's settings.
-        declares_units=True, staged_as="input.3dm"),
+        # A Rhino model states its unit system in the file's settings. Its Breps, extrusions and
+        # surfaces are exact NURBS and are read as CAD - converted to STEP, like a BREP
+        # (cad/ingest/rhino_cad); its meshes are carried as their triangles.
+        declares_units=True, staged_as="input.3dm", kind=GeometryKind.cad),
 )
 
 #: Every accepted suffix. The server's validation predicate, and the picker's advisory list.
@@ -283,8 +285,9 @@ NATIVE_UNKNOWN_TOOL = ("Hexera can't open this file: it is a native CAD part (So
 NATIVE_CAD_SUFFIXES: frozenset[str] = frozenset(
     s for n in NATIVE_CAD_FORMATS for s in n.suffixes)
 
-#: Rhino's own export path. A .3dm IS read here, but only the triangles it stores (its meshes, and
-#: the render meshes Rhino saves with each surface); a model saved without them has none to read.
+#: Rhino's own export path. A .3dm IS read here as CAD (its exact surfaces, cad/ingest/rhino_cad);
+#: this is the way out for a model whose objects can be read neither exactly nor as the triangles
+#: Rhino saved with them.
 RHINO_EXPORT = "In Rhino, select the part and use File > Export Selected, type STEP (*.stp)"
 
 # Creo numbers every save: bracket.prt.3 is the third save of bracket.prt.

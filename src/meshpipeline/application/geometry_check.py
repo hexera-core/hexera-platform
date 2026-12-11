@@ -560,6 +560,12 @@ def _run_scout(session_id: str, owner_id: str, source: dict, interpretation: dic
         early = keep_early_face_map(session_id, stored, interpretation)
         remember_scout(session_id, owner_id, {**{k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
                                               EARLY_FACES: early}, interpretation)
+    if stored.get("status") == STATUS_SCOUTED and not stored.get("preview"):
+        # CHAT-llm9: THE PART, AS SEEN - after the record is stored, so the stage never waits on it; a re-upload of the
+        # same bytes reuses the earlier look with no call. Never fatal (application/part_seen).
+        from meshpipeline.application import part_seen
+
+        part_seen.after_scout(session_id, owner_id, stored)
     logger.info("geometry scout %s - session=%s in %.1fs", stored.get("reason") or stored["status"],
                 session_id, result["seconds"])
     return stored
@@ -3459,7 +3465,7 @@ def _start_early_fea(session_id: str, stored: dict | None, purpose_text: str,
         if not stored or not isinstance(stored.get("source"), dict) or not _is_fea(purpose_text):
             return None
         suffix = str(stored["source"].get("suffix_hint") or "").lower()
-        if suffix not in (".step", ".stp", ".iges", ".igs"):
+        if suffix not in (".step", ".stp", ".iges", ".igs", ".3dm"):
             return None
         return _EarlyFea(session_id, stored["source"], interpretation)
     except Exception as exc:  # noqa: BLE001 - measured after the scout, as before
