@@ -441,6 +441,9 @@ def count_noun(q: dict | None) -> str:
     model = fea["model"] if isinstance(fea.get("model"), dict) else {}
     if model.get("noun"):
         return str(model["noun"])             # NOTE-spec18: an analysis model's own word (bricks are "elements")
+    counts = q["element_counts"] if isinstance(q.get("element_counts"), dict) else {}
+    if fea.get("shell") and int(counts.get("solid") or 0) > 0:
+        return "elements"                     # NOTE-spec20: plates AND tetrahedra are not all "shell elements"
     return "shell elements" if fea.get("shell") else "elements"
 
 
