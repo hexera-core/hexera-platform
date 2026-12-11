@@ -810,7 +810,16 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
     centre); one that is not is told, never guessed. The user's pick wins over the reader on the same words: an entry
     the reader tied to a whole part for those words is dropped (a size typed with a pick is never the part's).
     Pure; never raises; `ps` unchanged when nothing was picked."""
-    picks = [e for e in (req or {}).get("local") or [] if isinstance(e, Mapping) and e.get("faces")]
+    picks, seen = [], set()
+    for e in (req or {}).get("local") or []:
+        if not (isinstance(e, Mapping) and e.get("faces")):
+            continue
+        # NOTE-43: one area per pick - the same faces at the same size read twice are one ask (F13, 11 Dec)
+        key = (tuple(sorted(str(f) for f in e["faces"])), str(e.get("what") or "size"), e.get("mm"), bool(e.get("mark")))
+        if key in seen and not e.get("mark"):
+            continue
+        seen.add(key)
+        picks.append(e)
     if not picks:
         return dict(ps) if ps is not None else section("none")
     try:
