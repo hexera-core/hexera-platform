@@ -431,7 +431,11 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     graded_faces: set[int] = set()
     for g in group_zones(plan.get("zones") or []):
         size = float(g["size"])
-        if (size > base * (1.0 + COARSE_MARGIN) or g.get("coarser")) and not g.get("part") and not g["edge"]:
+        if ((size > base * (1.0 + COARSE_MARGIN) and g.get("user")) or g.get("coarser")) and not g.get("part") \
+                and not g["edge"]:
+            # NOTE-51: only a place the USER asked coarser - a rules' zone above the base (2 elements through a 30 mm
+            # wall: 15 mm under a 5.39 mm base) is no ask: it raised the size cap to 20 mm and a plain 40 x 30 x 20 mm
+            # block planned at about 1,053 elements was built with 88 (dev, 11 Dec); it gives way to the base below
             # VER-mark15: faces the user asked coarser than the base (below; a spot asked coarser is its whole face);
             # VER-mark29: or asked coarser at all - a face the rules round it held at 8 mm asked "coarser" for 16 mm
             # under an 18.4 mm base was a finer-than-base zone under the Min of every field, and kept its 8 mm (c1)
