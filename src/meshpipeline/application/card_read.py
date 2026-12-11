@@ -73,6 +73,30 @@ def current_key(session: Any) -> str | None:
     return SPEC.key_of(SPEC.words_of(session), facts)
 
 
+def first_read_pending(session: Any) -> bool:
+    """NOTE-spec30: whether the user's words are still to be read into their model for the FIRST time - words said,
+    the parts measured, no reading held yet, Proceed not pressed, and the read either in flight or not yet tried (a
+    read that was tried and gave nothing is not waited for: the card shows what it has). Never raises."""
+    from meshpipeline.application import model_spec as SPEC
+    try:
+        sid = str(getattr(session, "id", "") or "")
+        if not sid or not SPEC.words_of(session):
+            return False
+        key = current_key(session)
+        if key is None:
+            return False
+        record = SPEC.load(sid)
+        if SPEC._held(record) or SPEC.proceeded(session, record):
+            return False
+        mark = _mark(sid)
+        if mark.get("key") != key:
+            return True                                         # not tried yet: the chat's reply and the panel both do
+        return not mark.get("done") and time.time() - float(mark.get("at") or 0) < MARK_STALE_S
+    except Exception as exc:  # noqa: BLE001 - the card as it stands
+        logger.info("card read: the first read's state not known (%s)", type(exc).__name__)
+        return False
+
+
 def read_shared(session: Any, *, owner_id: str = "", wait_s: float = MARK_STALE_S) -> dict:
     """The card read for the words as they stand (model_spec.read_now's answer), made at most once per change of the
     words however many callers ask at once: the stored reading when it is already current, another process's read

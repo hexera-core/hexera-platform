@@ -268,10 +268,17 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
             # drilled in both legs, a U-channel, a boss on a side); None when it is not cut that way
             from meshpipeline.engines import plate_blocks as pb
 
-            blocks = pb.mesh(b.solid, work / b.name / "blocks", size_mm=b.size,
-                             min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+            # PLAN-hex11: at the size set, else at the first finer size its rows and rings fit at (said by the route;
+            # never finer than LOCAL_WHOLE_BRICKS bricks' worth)
+            blocks = pb.mesh_fitted(b.solid, work / b.name / "blocks", size_mm=b.size,
+                                    min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)),
+                                    floor_mm=(pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0))
         if blocks is not None:
-            got, brec = blocks
+            got, brec, built_at = blocks
+            if brec.get("size_fitted"):
+                b.record["size_fitted"] = dict(brec["size_fitted"])
+                b.size = float(built_at)
+                b.record["size_mm"] = b.size
             ids = m.add_nodes(got.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(got.hexa):

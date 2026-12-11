@@ -470,10 +470,12 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
         gmsh.option.setNumber("Mesh.Algorithm", 8)
         gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
         masters: dict[int, tuple[int, float]] = {}
+        quad_faces: set[int] = set()
         for p, (b, t, zl, zh) in prism_pieces.items():
             n = slab_n[(round(zl, 6), round(zh, 6))]
             for f in (b, t):
                 gmsh.model.mesh.setRecombine(2, f)
+                quad_faces.add(int(f))
             for _dd, f in gmsh.model.getBoundary([(3, p)], oriented=False):
                 if f in (b, t):
                     continue
@@ -483,6 +485,7 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
                 corners = sorted({abs(v) for c in vc for _d0, v in gmsh.model.getBoundary([(1, c)], oriented=False)})
                 gmsh.model.mesh.setTransfiniteSurface(f, cornerTags=corners if len(corners) == 4 else [])
                 gmsh.model.mesh.setRecombine(2, f)
+                quad_faces.add(int(f))
         # every cap of a column a copy of its lowest cap
         for col, faces in _column_caps(gmsh, prism_pieces, cols, origin, d).items():
             del col
@@ -514,12 +517,25 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
                 except Exception:  # noqa: BLE001 - that piece is paved as before
                     pass
                 break
+        # PLAN-hex12: the faces of the tetrahedra's own pieces are triangles laid for triangles (the quads' paver
+        # left on them drew a fan of slivers round a hole: dev, 11 Dec, job 583b58ed, smallest angle 4.39 degrees)
+        for _dim, s in gmsh.model.getEntities(2):
+            if int(s) not in quad_faces:
+                try:
+                    gmsh.model.mesh.setAlgorithm(2, s, TRIANGLE_PAVER)
+                except Exception:  # noqa: BLE001 - that face is paved as before
+                    pass
         gmsh.model.mesh.generate(2)
         # tetrahedra only in the pieces that are not prisms
         # the prism pieces leave the model (their faces and the faces' meshes stay): gmsh fills only the rest
         gmsh.model.removeEntities([(3, p) for p in prism_pieces], recursive=False)
         if tet_pieces:
             gmsh.model.mesh.generate(3)
+            try:
+                # PLAN-hex12: the tetrahedra's inner points are moved to better places (the faces stay)
+                gmsh.model.mesh.optimize("Relocate3D", niter=3)
+            except Exception:  # noqa: BLE001 - the mesh as made
+                pass
         xyz_g, tet_blocks, index = _collect(gmsh, tet_pieces)
         # the bricks, layer by layer from each prism piece's lower face
         hexa, penta = [], []
@@ -586,6 +602,9 @@ def _cap_level(gmsh, f: int, origin, d) -> float:
 
 
 RULE_LEVELS = "PLAN-hex10"
+#: PLAN-hex12: gmsh's triangle paver (Frontal-Delaunay) for the faces that carry no brick
+RULE_TRIANGLES = "PLAN-hex12"
+TRIANGLE_PAVER = 6
 
 
 def _level_of(z: float, levels, tol: float) -> float:

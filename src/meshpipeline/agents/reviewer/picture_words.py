@@ -35,6 +35,11 @@ _REGION = re.compile(r"^(slice|nearwall)_([xyz])(?:_centre)?$", re.IGNORECASE)
 #: "free" (engines/fea_review.ONE_PREVIEW_GROUP) beside the volume's "solid" - "Free, angled view" read as a word the
 #: customer never gave (owner, 10 Dec)
 OWN_GROUPS = {"free": "Outer surface", "solid": "Whole part"}
+#: NOTE-spec31 (dev, 11 Dec, hex round 2: "Model part 1 solid, angled view" four times): an analysis model's groups are
+#: named by us, "Model_<body>" (its plates) and "Model_<body>_solid" (its bricks and tetrahedra: engines/model_route) -
+#: the caption says the body, never our group's name; and a caption said before in the same review is numbered
+RULE_MODEL_GROUP = "NOTE-spec31"
+_MODEL_GROUP = re.compile(r"^model_(.+?)(?:_solid)?$", re.IGNORECASE)
 
 
 def _name(raw: Any) -> str:
@@ -45,6 +50,9 @@ def _name(raw: Any) -> str:
         return ""
     if s.lower() in OWN_GROUPS:
         return OWN_GROUPS[s.lower()]
+    own = _MODEL_GROUP.match(s)
+    if own:
+        return _name(own.group(1)) or "Your part"
     # VER-mark24: no CAD or internal id on screen ("Mid 7 shown, close-up", c5 10 Dec): a numbered face, a shell's
     # mid-surface group or a numbered part/body is said by what it is
     if _FACE.match(s):
@@ -117,8 +125,22 @@ class Captioner:
 
     def __init__(self) -> None:
         self.base = OPENING
+        self.said: dict[str, int] = {}
 
     def __call__(self, tool: str, args: dict | None) -> str:
+        return self._numbered(self._caption(tool, args))
+
+    def _numbered(self, cap: str) -> str:
+        """NOTE-spec31: a caption said before in this review carries its count ("Your part, angled view (2)")."""
+        if not cap:
+            return cap
+        n = self.said[cap] = self.said.get(cap, 0) + 1
+        if n == 1:
+            return cap
+        tail = f" ({n})"
+        return _cut(cap)[:MAX_CHARS - len(tail)].rstrip(" ,…") + tail if len(cap) + len(tail) > MAX_CHARS else cap + tail
+
+    def _caption(self, tool: str, args: dict | None) -> str:
         cap = caption_for(tool, args)
         if tool in RELATIVE:
             rel = cap.removeprefix("Mesh, ")

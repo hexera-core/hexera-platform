@@ -44,8 +44,17 @@ HEX_MADE = "{name}: swept hexahedra ({hexa:,} bricks, {penta:,} wedges; {share:.
 HEX_ALONG = " The bricks are stacked along {axis}."
 HEX_ALONG_HOLES = " The bricks are stacked along {axis}, the direction its holes run, so every hole is kept open."
 RULE_WORDS = "NOTE-spec18"
-HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra joined by {pyr:,} pyramids "
+HEX_LOCAL = ("{name}: hex where it sweeps ({bricks}), {tets:,} tetrahedra joined by {pyr:,} pyramids "
              "round the spots that do not sweep.")
+#: PLAN-hex11: a brick part built finer than the size set, because its rows and rings fit at no coarser one
+BRICK_FITTED = ("{name}: built at {built:g} mm, not the {asked:g} mm you set - {why}, and at {built:g} mm the whole "
+                "part is bricks.")
+
+
+def bricks_said(hexa: int, penta: int) -> str:
+    """The bricks of a mesh in words, its wedges named when it has any (dev, 11 Dec: the sentence left out the 44
+    wedges the tile listed): "1,406 bricks", "1,406 bricks and 44 wedges"."""
+    return f"{int(hexa):,} bricks" + (f" and {int(penta):,} wedges" if int(penta) else "")
 #: NOTE-spec21: one plain sentence - why bricks were not possible, what was made instead. The mesher's own error text
 #: is ours (the record's `why`, the log), never the user's (dev, 11 Dec: "... (Exception: No corresponding point 882
 #: for periodic connection of surface 553 to 555 (min. distance = 0.0002001): meshed with tetrahedra instead")
@@ -149,7 +158,8 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
                                             share=float(br.get("hex_share") or 0), along=along_words(br)))
             elif "fallback" in mesh and not br.get("fallback"):
                 row.update(status="next_best", why="hex where it sweeps, tetrahedra + pyramids round the rest")
-                told.append(HEX_LOCAL.format(name=name, hexa=int(br.get("hexa") or 0), tets=int(br.get("tetra") or 0),
+                told.append(HEX_LOCAL.format(name=name, tets=int(br.get("tetra") or 0),
+                                             bricks=bricks_said(br.get("hexa") or 0, br.get("penta") or 0),
                                              pyr=int(br.get("pyramids") or 0)))
             else:
                 why = plain(br.get("fallback")) or "no prism part"          # (NOTE-spec26: never the mesher's words)
@@ -290,6 +300,13 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                 # NOTE-spec22: the next best, said with its numbers
                 told.append((BRICK_LOCAL_CAPPED if _w.get("capped") else BRICK_LOCAL_WHOLE).format(
                     name=_name, asked=float(_w["asked_mm"]), was=float(_w["was_mm"]), built=float(_w["built_mm"])))
+            for _k, _v in built["bodies"].items():
+                _fit = _v.get("size_fitted")
+                if isinstance(_fit, Mapping) and _v.get("mesh") == "swept hexahedra":
+                    # PLAN-hex11: said with both numbers, and why
+                    told.append(BRICK_FITTED.format(name=said_name(labels, _k, len(built["bodies"])),
+                                                    built=float(_fit["built_mm"]), asked=float(_fit["asked_mm"]),
+                                                    why=str(_fit.get("why") or "it does not fit at that size")))
             if _local and not _whole:
                 # NOTE-spec21: said = applied, or told why not
                 told.append(BRICK_LOCAL.format(where=_local))
@@ -315,7 +332,7 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                                                                   "pyramids", "hex_share", "quads", "trias",
                                                                   "thickness_mm", "material", "fallback", "seeded",
                                                                   "mid_surface", "shell_not_projected", "size_mm",
-                                                                  "size_from", "local_as_whole")
+                                                                  "size_from", "local_as_whole", "size_fitted")
                                        if v.get(kk) is not None},
                                     **({"built_mm": _built[k]} if k in _built else {})}
                                 for k, v in built["bodies"].items()},

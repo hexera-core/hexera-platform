@@ -274,3 +274,53 @@ def test_a_part_staged_in_metres_still_gets_its_bricks_from_the_bricks_and_tetra
     assert len(got.blocks["CHEXA"]) > 1000 and len(got.blocks["CTETRA"]) > 0   # bricks where it sweeps
     # the level a cap stands at is the body's own, to the last digit
     assert pf._level_of(8.0001, [0.0, 8.0, 30.0], 1e-3) == 8.0 and pf._level_of(9.0, [0.0, 8.0, 30.0], 1e-3) == 9.0
+
+
+def test_a_part_whose_rows_do_not_fit_at_the_size_asked_is_built_a_step_finer_and_says_so(tmp_path):
+    """PLAN-hex11 (dev job 583b58ed, 11 Dec, "hex mesh, 5 mm" on bosses on two sides): at 5 mm a ring has no room
+    beside a step, the block cut was refused and the part was given 1,406 bricks, 2,154 tetrahedra and 120 pyramids
+    with 7 shape limits past - while at 4 mm it is 3,264 bricks. A layout refused for its SIZE is built at the first
+    finer step that fits; the size built and why are in the record and said."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import model_route as MR
+    from meshpipeline.engines import plate_blocks as pb
+    from meshpipeline.engines import promises as PR
+
+    shape, _n = _shape("boss_two_sides")
+    m, made, sq = _build(tmp_path, shape, size=5.0)
+    assert made["mesh"] == "swept hexahedra", made.get("fallback")
+    assert sq["invalid"] == 0
+    kinds = {b.kind: len(b.conn) for b in m.blocks}
+    assert set(kinds) == {"CHEXA"} and kinds["CHEXA"] > 3000                       # all bricks, no tetrahedron
+    fit = made["size_fitted"]
+    assert (fit["rule"], fit["asked_mm"], fit["built_mm"]) == ("PLAN-hex11", 5.0, 4.0) and made["size_mm"] == 4.0
+    # our own reasons ("NoLayout: ...") are the log's, never the record's
+    assert "NoLayout" not in str(fit) and "refused" not in fit
+    # said once by the route, with both numbers and why
+    said = MR.BRICK_FITTED.format(name="Your part", built=4.0, asked=5.0, why=fit["why"])
+    assert said == ("Your part: built at 4 mm, not the 5 mm you set - at 5 mm its rows and rings do not fit round "
+                    "the part's holes and steps, and at 4 mm the whole part is bricks.")
+    # the size row: met differently, never "met" and never a bare shortfall
+    # (the measured size is put on the record by the route: 3.75 mm across on this part in the whole driver)
+    row = PR._size_on_body(5.0, {**made, "built_mm": {"across": 3.75, "through": 4.0}}, "whole")
+    assert row["met"] is None and row["differently"] is True and row["measured"] == 3.75
+    assert row["delivered"].endswith("at 5 mm its rows and rings do not fit round the part's holes and steps, so the "
+                                     "part is built finer and is all bricks")
+    # a size that fits is built as asked, with no word of this
+    _m2, made4, _sq4 = _build(tmp_path / "four", shape, size=4.0)
+    assert "size_fitted" not in made4 and made4["size_mm"] == 4.0
+    # refused for its shape, not its size: nothing finer is tried
+    assert pb.size_refused(["cut 1, base 2 of 3: NoLayout: a hole stands in a corner of the section"])
+    assert not pb.size_refused(["cut 1, base 1 of 2: _No: a block does not meet the base on a cut plane"])
+    assert not pb.size_refused([])
+
+
+def test_the_wedges_of_a_bricks_and_tetrahedra_mesh_are_said():
+    """Dev, 11 Dec: the sentence left out the 44 wedges that the tile listed."""
+    from meshpipeline.engines import model_route as MR
+
+    assert MR.bricks_said(1406, 44) == "1,406 bricks and 44 wedges" and MR.bricks_said(1406, 0) == "1,406 bricks"
+    said = MR.HEX_LOCAL.format(name="Your part", bricks=MR.bricks_said(1406, 44), tets=2154, pyr=120)
+    assert said == ("Your part: hex where it sweeps (1,406 bricks and 44 wedges), 2,154 tetrahedra joined by 120 "
+                    "pyramids round the spots that do not sweep.")

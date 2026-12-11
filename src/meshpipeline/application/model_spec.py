@@ -635,16 +635,32 @@ def run_engine_line(spec: Mapping | None) -> str:
     return f"Mesh engine: {words[0].upper()}{words[1:]} - {why}"
 
 
+#: NOTE-spec30 (dev, 11 Dec, hex round 2): THE PLAN CARD NEVER SHOWS ANOTHER MESH THAN THE ONE ASKED WHILE THE WORDS
+#: ARE READ. For about 50 s after "hex mesh, 2 mm" the card read "Engine: tetrahedral or shell mesh / Elements:
+#: Tetrahedra, 10-node" with no Base size row, then changed to the hex card - a Proceed pressed in that window approved
+#: a tetrahedral plan for a hex ask. And once "Proceed" was typed the words had moved on from the reading, so the card
+#: of a brick run went back to tetrahedra. Two halves: (1) the plan's readers below keep the reading HELD while newer
+#: words are read (the card changes when the new reading lands, never back to our default in between); (2) before any
+#: reading is held, the card's engine and element rows say the notes are being read (application/card_read.
+#: first_read_pending, intake_brief) - never a plan the words did not ask for.
+RULE_CARD_WAITS = "NOTE-spec30"
+
+
+def _held(record: Mapping | None) -> bool:
+    """NOTE-spec30: whether a reading of the user's words is held (current or not)."""
+    return bool(record) and isinstance(record.get("read"), Mapping) and bool(record.get("key"))
+
+
 def plan_kinds(session: Any) -> list[str]:
-    """The treatments the session's model sets, as it stands (plan_mix's own reading); [] while the words have moved
-    on from the reading, or when nothing is held. Never raises."""
+    """The treatments the session's model sets, as last read (plan_mix's own reading; NOTE-spec30: kept while newer
+    words are read); [] when nothing is held. Never raises."""
     try:
         sid = str(getattr(session, "id", "") or "")
         record = load(sid) if sid else {}
         if not record or record.get("route") == ROUTE_FLOW:
             return []
         facts = _facts(sid)
-        if facts is None or record.get("key") != key_of(words_of(session), facts):
+        if facts is None or not _held(record):
             return []
         return sorted({str(v) for v in MS.treatments(spec_of(record, facts)).values()} - {"leave_out"})
     except Exception as exc:  # noqa: BLE001 - the plan card as before
@@ -660,14 +676,14 @@ RULE_PLAN_SIZE = "NOTE-spec23"
 
 def plan_sizes(session: Any) -> dict[str, float]:
     """NOTE-spec23: the element size the session's model sets on each solid body that is meshed (hex or not), in mm,
-    as it stands; {} while the words have moved on from the reading, or when none is set. Never raises."""
+    as last read (NOTE-spec30); {} when none is set. Never raises."""
     try:
         sid = str(getattr(session, "id", "") or "")
         record = load(sid) if sid else {}
         if not record or record.get("route") == ROUTE_FLOW:
             return {}
         facts = _facts(sid)
-        if facts is None or record.get("key") != key_of(words_of(session), facts):
+        if facts is None or not _held(record):
             return {}
         spec = spec_of(record, facts)
         kinds = MS.treatments(spec)
@@ -696,7 +712,7 @@ def plan_mix(session: Any) -> str:
         if not record or record.get("route") == ROUTE_FLOW:
             return ""
         facts = _facts(sid)
-        if facts is None or record.get("key") != key_of(words_of(session), facts):
+        if facts is None or not _held(record):
             return ""
         return mix_words(spec_of(record, facts), facts)
     except Exception as exc:  # noqa: BLE001 - the plan card as before

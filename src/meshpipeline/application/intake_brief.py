@@ -314,6 +314,10 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
     if not _is_fea(purpose):
         words = _FLOW_WORDS.get(str(brief.get("engine") or "").lower().replace("_", "").replace("-", ""))
         return {"elements": words, "noun": "cells"} if words else None
+    if brief.get("model_reading"):
+        # NOTE-spec30: the words are being read into the model - no element, size or count of a plan not asked for
+        from meshpipeline.application.model_spec import READING_WORDS
+        return {"elements": READING_WORDS, "noun": "elements"}
     mesh_as = str(brief.get("mesh_as") or "")
     got = ((part_matches or {}).get("cost") or {}).get("after") if isinstance(part_matches, dict) else None
     after: dict = got if isinstance(got, dict) else {}
@@ -478,6 +482,10 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
         brief["model_kinds"] = plan_kinds(session)
         # NOTE-spec23: ...and the sizes it sets, so the card's base size is the one the bricks are built at
         brief["model_sizes"] = plan_sizes(session)
+        # NOTE-spec30: until the words are read into the model the first time, the card says so - never a
+        # tetrahedral plan for words that may have asked for bricks or a shell
+        from meshpipeline.application.card_read import first_read_pending
+        brief["model_reading"] = first_read_pending(session)
     # THE CELL-LIMIT ANSWER IN WORDS on the card, never the parameter's own ("narrow gaps: within_limit")
     if brief.get("engine_params") and not brief.get("engine_params_label"):
         brief["engine_params_label"] = _clean(_params_words(brief["engine_params"]))
@@ -587,6 +595,10 @@ def _add_display_labels(brief: dict[str, Any]) -> None:
 
     if brief.get("engine_label") and plan_engine_words(brief.get("model_kinds")):
         brief["engine_label"] = plan_engine_words(brief.get("model_kinds"))
+    if brief.get("engine_label") and brief.get("model_reading"):
+        # NOTE-spec30: the engine is named once the words are read
+        from meshpipeline.application.model_spec import READING_WORDS
+        brief["engine_label"] = READING_WORDS
 
     # The tier always applies, so the brief states it even when defaulted rather than omitting the
     # row. Derived from the declared authority, not a second copy of the default rule.
