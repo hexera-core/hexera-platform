@@ -2281,6 +2281,14 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 return got
             else:
                 panel_why = "the panel's grid left more elements past Nastran's limits"
+        if args.get("sub_panel", True) and not args.get("ring_width_mm"):
+            # (then the hole's own four-sided area of the panel, bounded by the panel's mesh lines: the same grid and
+            # washer, the rest of the panel left as it is)
+            got = _sub_panel(mesh, cad, rim, args, tries, past0)
+            if isinstance(got, ToolResult):
+                got.note += f" (the whole panel could not be laid as one grid: {panel_why})"
+                return got
+            panel_why += f"; nor the hole's own area of it: {got}"
     if args.get("panel_only", False):
         return ToolResult(False, mesh, note="the panel's grid was refused: " + (panel_why or "it was not tried"))
     res = _hole_rings_local(mesh, cad, rim, rings, args)
@@ -3738,6 +3746,200 @@ def _faces_smooth(mesh: ShellMesh, conn, reg: frozenset[int], face: dict, ee_all
     return ""
 
 
+#: a four-sided area whose facing sides differ in count by at most this many cells each way: the difference is taken
+#: at the hole itself - its washer's box that much wider on the side with more, the extra grid lines ending on the
+#: washer - so no count-change row (and none of its knots) is laid ...
+SPLIT_MAX = 2
+#: ... the boxes tried, best first, at most this many
+SPLIT_TRIES = 6
+
+
+def _line_x(p0: np.ndarray, p1: np.ndarray, q0: np.ndarray, q1: np.ndarray) -> np.ndarray:
+    """Where the flat lines p0-p1 and q0-q1 cross (p's middle when they run alike)."""
+    try:
+        s_, _t = np.linalg.solve(np.array([p1 - p0, q0 - q1]).T, q0 - p0)
+    except np.linalg.LinAlgError:
+        s_ = 0.5
+    return p0 + s_ * (p1 - p0)
+
+
+def _split_grid(sides, hole, uv, args, pts: list):
+    """A four-sided area with one round free hole whose facing sides differ a little in count (SPLIT_MAX), laid as a
+    person would: the grid's lines straight from each kept edge node to the one facing it - counted from the left
+    and bottom up to the hole, from the right and top beyond it - so the lines the longer sides have more of end on
+    the hole's washer: its box ku cells wide below, ku + the difference above (and so for its rows). No count-change
+    row. The washer ONE concentric ring (or two even layers when asked) of evenly spaced cells, its outer nodes -
+    the box's - on a circle, the rows within COLLAR_CELLS cells bent gently to meet it. Of the boxes: nearest the
+    washer's circle, the count nearest the rule's, centred on the hole; the first that folds nowhere, fewest cells
+    past Nastran's limits. New points are appended to pts. (quads, the hole's box entry, its note entry) or None."""
+    B, R, T, L = list(sides[0]), list(sides[1]), list(sides[2][::-1]), list(sides[3][::-1])
+    a, c, b, d = len(B) - 1, len(R) - 1, len(T) - 1, len(L) - 1
+    du, dv = b - a, c - d
+    lp, P, free = hole
+    if not free or (du == 0 and dv == 0) or abs(du) > SPLIT_MAX or abs(dv) > SPLIT_MAX:
+        return None
+    c0 = _flat_centroid(P)
+    rad = np.linalg.norm(P - c0, axis=1)
+    if float(rad.min()) <= 0 or float(rad.max()) > 1.25 * float(rad.min()):
+        return None
+    D, dl = _rim_dense(P)
+    r = float(dl[-1]) / (2 * math.pi)
+    UB, UR, UT, UL = (np.asarray([uv[v] for v in s], dtype=float) for s in (B, R, T, L))
+    h = float(np.mean(np.concatenate([np.linalg.norm(np.diff(U_, axis=0), axis=1) for U_ in (UB, UR, UT, UL)])))
+    layers = _layers_asked(args, lp)
+    w_user = args.get("ring_width_mm")
+    w0 = float(w_user) * layers if w_user else _washer_width(2 * r, h, layers)
+    want = int(args.get("rim_count") or _washer_count(2 * r, h))
+
+    def off(p, q):
+        # (the hole's middle this far to the left of the line p -> q)
+        e_ = q - p
+        return float(e_[0] * (c0[1] - p[1]) - e_[1] * (c0[0] - p[0])) / max(float(np.linalg.norm(e_)), 1e-300)
+    lo_, hi_ = 0.3 * r, r + w0 + 1.5 * h
+    lefts = [i for i in range(1, a) if i <= b - 1 and lo_ <= -off(UB[i], UT[i]) <= hi_]
+    rights = [e for e in range(1, a) if 1 <= e + du <= b - 1 and lo_ <= off(UB[e], UT[e + du]) <= hi_]
+    bots = [j for j in range(1, d) if j <= c - 1 and lo_ <= off(UL[j], UR[j]) <= hi_]
+    tops = [f for f in range(1, d) if 1 <= f + dv <= c - 1 and lo_ <= -off(UL[f], UR[f + dv]) <= hi_]
+    cands = []
+    for i0 in lefts:
+        for e in rights:
+            ku_b, ku_t = e - i0, e - i0 + du
+            if ku_b < 1 or ku_t < 1:
+                continue
+            for j0 in bots:
+                for f in tops:
+                    kv_l, kv_r = f - j0, f - j0 + dv
+                    if kv_l < 1 or kv_r < 1:
+                        continue
+                    nb = ku_b + ku_t + kv_l + kv_r
+                    c00 = _line_x(UB[i0], UT[i0], UL[j0], UR[j0])
+                    c10 = _line_x(UB[e], UT[e + du], UL[j0], UR[j0])
+                    c11 = _line_x(UB[e], UT[e + du], UL[f], UR[f + dv])
+                    c01 = _line_x(UB[i0], UT[i0], UL[f], UR[f + dv])
+                    box = np.vstack([p0 + (p1 - p0) * t / n_ for p0, p1, n_ in (
+                        (c00, c10, ku_b), (c10, c11, kv_r), (c11, c01, ku_t), (c01, c00, kv_l)) for t in range(n_)])
+                    rho = np.linalg.norm(box - c0, axis=1)
+                    w = w0 if w_user else min(max(float(rho.mean()) - r, 0.8 * w0), 1.25 * w0)
+                    cen = float(np.linalg.norm(np.mean([c00, c10, c11, c01], axis=0) - c0)) / h
+                    if float(rho.min()) < r + 0.3 * w or cen > 0.75:
+                        continue
+                    sqr = abs(math.log(max(2 * math.pi * (r + 0.5 * w) / nb, 1e-9) / max(w / layers, 1e-9)))
+                    cands.append((float(np.mean(np.abs(rho - (r + w)))) / h + 0.4 * abs(nb - want) + cen + 0.5 * sqr,
+                                  i0, e, j0, f, w))
+    cands.sort()
+    _trace("split cands", want, [(round(x[0], 2), x[2] - x[1], x[2] - x[1] + du, x[4] - x[3], x[4] - x[3] + dv)
+                                 for x in cands[:8]])
+    if not cands:
+        _trace("split none", (a, c, b, d), len(lefts), len(rights), len(bots), len(tops), round(r / h, 2),
+               round(w0 / h, 2))
+    n_base = len(pts)
+
+    def at(key):
+        return pts[key[1]] if isinstance(key, tuple) else uv[key]
+
+    def new(p):
+        pts.append(np.asarray(p, dtype=float).copy())
+        return ("ring", len(pts) - 1)
+    angD = np.arctan2(D[:, 1] - c0[1], D[:, 0] - c0[0])
+    best = None
+    for _cost, i0, e, j0, f, w in cands[:SPLIT_TRIES]:
+        del pts[n_base:]
+        ku_b, ku_t, kv_l, kv_r = e - i0, e - i0 + du, f - j0, f - j0 + dv
+        # (the lines running right through: columns (bottom node, top node), rows (left node, right node))
+        cols = [(i, i) for i in range(i0 + 1)] + [(e + t, e + du + t) for t in range(a - e + 1)]
+        rows = [(j, j) for j in range(j0 + 1)] + [(f + t, f + dv + t) for t in range(d - f + 1)]
+        nL, nB, nc, nr = i0 + 1, j0 + 1, len(cols), len(rows)
+        X: dict = {}
+        for p_, (ib, it) in enumerate(cols):
+            for q_, (jl, jr) in enumerate(rows):
+                if q_ == 0:
+                    X[p_, q_] = B[ib]
+                elif q_ == nr - 1:
+                    X[p_, q_] = T[it]
+                elif p_ == 0:
+                    X[p_, q_] = L[jl]
+                elif p_ == nc - 1:
+                    X[p_, q_] = R[jr]
+                else:
+                    X[p_, q_] = new(_line_x(UB[ib], UT[it], UL[jl], UR[jr]))
+        c00, c10, c11, c01 = X[nL - 1, nB - 1], X[nL, nB - 1], X[nL, nB], X[nL - 1, nB]
+
+        def seg(k0, k1, n_):
+            p0, p1 = at(k0), at(k1)
+            return [new(p0 + (p1 - p0) * t / n_) for t in range(1, n_)]
+        bs, rs, ts, ls = seg(c00, c10, ku_b), seg(c10, c11, kv_r), seg(c01, c11, ku_t), seg(c00, c01, kv_l)
+        quads = [[X[p_, q_], X[p_ + 1, q_], X[p_ + 1, q_ + 1], X[p_, q_ + 1]]
+                 for p_ in range(nc - 1) for q_ in range(nr - 1) if p_ != nL - 1 and q_ != nB - 1]
+
+        def blk(bot, top, lef, rig, quads=quads):
+            # (a block between the box and the area's edge: rows between its four sides - transfinite)
+            nu_, nv_ = len(bot) - 1, len(lef) - 1
+            Gt = _tfi_grid(*(np.asarray([at(k) for k in s]) for s in (bot, top, lef, rig)))
+            Kb = {}
+            for i in range(nu_ + 1):
+                for j in range(nv_ + 1):
+                    Kb[i, j] = (bot[i] if j == 0 else top[i] if j == nv_ else lef[j] if i == 0
+                                else rig[j] if i == nu_ else new(Gt[i, j]))
+            quads += [[Kb[i, j], Kb[i + 1, j], Kb[i + 1, j + 1], Kb[i, j + 1]] for i in range(nu_) for j in range(nv_)]
+        blk(B[i0:e + 1], [c00] + bs + [c10], [X[nL - 1, q_] for q_ in range(nB)], [X[nL, q_] for q_ in range(nB)])
+        blk([c01] + ts + [c11], T[i0:e + du + 1], [X[nL - 1, q_] for q_ in range(nB, nr)],
+            [X[nL, q_] for q_ in range(nB, nr)])
+        blk([X[p_, nB - 1] for p_ in range(nL)], [X[p_, nB] for p_ in range(nL)], L[j0:f + 1], [c00] + ls + [c01])
+        blk([X[p_, nB - 1] for p_ in range(nL, nc)], [X[p_, nB] for p_ in range(nL, nc)], [c10] + rs + [c11],
+            R[j0:f + dv + 1])
+        # (the box's nodes onto the washer's circle, evenly spaced - turned to move them least -, and the rows
+        # within COLLAR_CELLS cells bent to follow: each node moved as the mean of its neighbours is)
+        loop = [c00] + bs + [c10] + rs + [c11] + ts[::-1] + [c01] + ls[::-1]
+        nb = len(loop)
+        LP = np.asarray([at(k) for k in loop])
+        phi = np.arctan2(LP[:, 1] - c0[1], LP[:, 0] - c0[0])
+        step = 2 * math.pi * np.arange(nb) / nb
+        th = float(np.angle(np.sum(np.exp(1j * (phi - step))))) + step
+        tgt = c0 + (r + w) * np.stack([np.cos(th), np.sin(th)], axis=1)
+        nbr: dict = {}
+        for q4 in quads:
+            for x_, y_ in zip(q4, q4[1:] + q4[:1], strict=True):
+                nbr.setdefault(x_, set()).add(y_)
+                nbr.setdefault(y_, set()).add(x_)
+        disp = {k: tgt[t] - LP[t] for t, k in enumerate(loop)}
+        seen, front, mov = set(loop), list(loop), []
+        for _s in range(COLLAR_CELLS):
+            nxt = [y_ for k in front for y_ in nbr.get(k, ()) if y_ not in seen and not seen.add(y_)]
+            mov += [k for k in nxt if isinstance(k, tuple)]
+            front = nxt
+        zero = np.zeros(2)
+        for k in mov:
+            disp[k] = zero
+        for _s in range(80):
+            for k in mov:
+                disp[k] = np.mean([disp.get(y_, zero) for y_ in nbr[k]], axis=0)
+        for k, dv_ in disp.items():
+            pts[k[1]] = pts[k[1]] + dv_
+        # (the washer: the rim laid again, each node on its outer node's radial line; its even layers)
+        rows_k = [[new(D[int(np.argmin(np.abs(np.angle(np.exp(1j * (angD - t_))))))]) for t_ in th]]
+        for m_ in range(1, layers):
+            rows_k.append([new(at(rows_k[0][t]) + (tgt[t] - at(rows_k[0][t])) * m_ / layers) for t in range(nb)])
+        rows_k.append(loop)
+        for a_, b_ in zip(rows_k[:-1], rows_k[1:], strict=True):
+            quads += [[b_[t], b_[(t + 1) % nb], a_[(t + 1) % nb], a_[t]] for t in range(nb)]
+        if _flat_folds(at, quads) or _quad_worst(np.asarray([[at(x) for x in q4] for q4 in quads],
+                                                            dtype=float)) >= 180.0:
+            _trace("split fold", (ku_b, ku_t, kv_l, kv_r))
+            continue
+        past = _flat_past(at, quads, [])
+        _trace("split", (ku_b, ku_t, kv_l, kv_r), nb, round(w, 2), past)
+        if best is None or past < best[0]:
+            best = (past, list(pts[n_base:]), quads, (ku_b, ku_t, kv_l, kv_r, nb, w))
+        if past == 0:
+            break
+    del pts[n_base:]
+    if best is None:
+        return None
+    _past, new_pts, quads, (ku_b, ku_t, kv_l, kv_r, nb, w) = best
+    pts.extend(new_pts)
+    return quads, (lp, P, True), (len(lp), nb, f"{ku_b}/{ku_t}", f"{kv_l}/{kv_r}", True, w, layers)
+
+
 def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     """The WHOLE-PANEL grid (the founder's layout): the hole's panel - its face part, out to its feature lines or free
     edges - laid again as one grid whose rows run straight across it; every hole of the panel set in a box of that
@@ -3751,13 +3953,18 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     ne = _node_elems(conn)
     ee_all = _edge_elems(conn)
     seeds = sorted({e for v in rim for e in ne.get(v, [])})
-    reg = _face_flood(mesh, cad, seeds, limit=PANEL_MAX)
-    if len(reg) >= PANEL_MAX:
-        return f"the panel is larger than {PANEL_MAX} elements"
+    # (own: a four-sided area of the panel round the hole, its corners given - _sub_panel - laid the same way)
+    own = args.get("_reg")
+    if own is not None:
+        reg = frozenset(own)
+    else:
+        reg = _face_flood(mesh, cad, seeds, limit=PANEL_MAX)
+        if len(reg) >= PANEL_MAX:
+            return f"the panel is larger than {PANEL_MAX} elements"
     loops = _loops(conn, reg)
     rim_set = set(rim)
     uv, tris = _flatten(mesh, reg)
-    tube = _tube_uv(X, conn, reg, loops)
+    tube = _tube_uv(X, conn, reg, loops) if own is None else None
     if tube is not None:
         # (a tube's wall: laid flat as the ring its two ends bound - a map that keeps its holes round)
         uv = tube
@@ -3768,6 +3975,8 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
         uv = {v: np.asarray([p[0], -p[1]]) for v, p in uv.items()}
     outer = loops[io]
     inner = [lp for i, lp in enumerate(loops) if i != io]
+    if own is not None and not any(set(lp) == rim_set for lp in inner):
+        return "the hole's rim is not wholly inside the area round it"
     if not any(set(lp) == rim_set for lp in inner):
         # (a face line crossing the rim: where it is smooth - the faces meeting tangent, alike in thickness - the faces
         # round the rim are taken as one panel, one washer across the line, as a person releases a tangent edge)
@@ -3797,8 +4006,14 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     O = np.asarray([uv[v] for v in outer])
     if _flat_area(O) < 0:
         outer, O = outer[::-1], O[::-1]
-    cs = _panel_corners(O)
     hub = None
+    if own is not None:
+        at_ = {v: k for k, v in enumerate(outer)}
+        cs = sorted(at_[v] for v in args.get("_corners", ()) if v in at_)
+        if len(cs) != 4:
+            return "the area round the hole is not four-sided"
+    else:
+        cs = _panel_corners(O)
     if cs is None:
         # (a panel with no four corners running round one hole - a flange, a boss: a ring of radial lines)
         hub = _panel_hub(O, inner, uv)
@@ -3832,8 +4047,22 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             uv[CUT0 + k] = np.asarray(p_, dtype=float)
     pts: list = [np.asarray(p_, dtype=float) for p_ in cut_pts]
     quads_all, trias_all, boxes_all, rims_all, strips_all = [], [], [], [], 0
+    split_note = ""
     for sides_pc, holes in pieces:
         wrap = hub is not None
+        if own is not None and hub is None and len(holes) == 1 and args.get("split", True):
+            # (the hole's own area with facing sides a little different in count: the difference taken at the
+            # washer - no count-change row)
+            got_s = _split_grid(sides_pc, holes[0], uv, args, pts)
+            if got_s is not None:
+                quads_all += got_s[0]
+                boxes_all.append(got_s[1])
+                rims_all.append(got_s[2])
+                Nu, Nv = (max(len(sides_pc[k]), len(sides_pc[k + 2])) - 1 for k in (0, 1))
+                hub_keep = None
+                split_note = ("; its facing sides differ in count: the lines the longer sides have more of end on "
+                              "the washer, no count-change row laid")
+                continue
         tr_tb = tr_lr = False
         hub_keep = None
         polar_strip = None
@@ -4157,7 +4386,8 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                    for (lp, *_x), (n_, nb, ku, kv, fr, w_, nl) in zip(boxes, rims_note, strict=True))
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, keep, remap),
                       on_cad_gap_mm=_gap(cad, P2),
-                      note=f"the whole panel ({len(reg)} elements, "
+                      note=("the hole's own four-sided area of the panel, bounded by the panel's mesh lines "
+                            if own is not None else "the whole panel ") + f"({len(reg)} elements, "
                            + (("four-sided" if len(pieces) == 1 else f"not four-sided: cut into {len(pieces)} four-sided pieces, "
                                  "each laid as its own grid, the counts matched across each cut")
                                 if not wrap else "a ring round its middle hole") + f", its {len(outer)} "
@@ -4170,7 +4400,105 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                            f"gently to meet it within {COLLAR_CELLS} cells: {hs}"
                            + (f"; the edges' count change(s) taken in {strips} all-quad row(s) along the panel's "
                               "far edge(s)" if strips else "")
-                           + f"; {len(trias)} triangle(s)")
+                           + f"; {len(trias)} triangle(s)" + split_note)
+
+
+#: the sub-panel grid: where the whole panel cannot be laid as one grid, the hole's own four-sided area of it - a loop
+#: of the panel's mesh lines round the hole, its nodes kept - is laid the same way; the loops tried best first, at
+#: most this many ...
+SUB_PANEL_TRIES = 8
+#: ... a loop wants this many of the panel's cells between the hole and each of its sides (the washer, and the rows
+#: bent to meet it) ...
+SUB_PANEL_ROOM = 3.0
+#: ... and is ranked on the knots it leaves on its nodes, its facing sides' difference in count (taken at the washer
+#: up to SPLIT_MAX each way; a loop differing by more would need a count-change row of knots next to the washer, and
+#: is not laid), the room it lacks and its size: these weights
+SUB_PANEL_COST = (1.0, 0.3, 1.5, 0.01)
+
+
+def _sub_panel(mesh, cad, rim: list[int], args, tries, past0: int) -> ToolResult | str:
+    """The hole's own four-sided area of its panel - a loop of the panel's mesh lines round the hole, within
+    ZONE_REACH elements of it - laid as the whole panel would be (_panel_grid): one grid between the loop's kept
+    nodes, the hole with its one washer; the rest of the panel stays. The loops ranked (SUB_PANEL_COST): no knot left
+    on the loop, facing sides alike in count (no count-change row), room for the washer and its collar, small; the
+    first that lays within Nastran's limits is kept. A loop over a face line only where the line is smooth. Why not,
+    when none lays."""
+    from scipy.spatial import cKDTree
+    got = _o_zone(mesh, cad, rim, 1, args, cands_only=True)
+    if isinstance(got, str):
+        return got
+    cands, U, h_out = got
+    if not cands:
+        return "no four-sided loop of the panel's mesh lines runs round the hole"
+    X = mesh.xyz
+    conn = _conn(mesh)
+    ne_all = _node_elems(conn)
+    ee_all = _edge_elems(conn)
+    free_nodes = {v for (_a, _b), es in ee_all.items() if len(es) == 1 for v in (_a, _b)}
+    tree = cKDTree(U)
+    w_k, w_m, w_r, w_s = SUB_PANEL_COST
+    ranked = []
+    far = 0
+    for S, lp, O, ci in cands:
+        M = len(lp)
+        Sset = set(S)
+        cset = {lp[i] for i in ci}
+        counts = [(ci[(k + 1) % 4] - ci[k]) % M for k in range(4)]
+        mism = abs(counts[0] - counts[2]) + abs(counts[1] - counts[3])
+        if max(abs(counts[0] - counts[2]), abs(counts[1] - counts[3])) > SPLIT_MAX:
+            far += 1
+            continue
+        # (laid as a grid each loop node gets two elements inside, a corner one: a node left without four is a knot)
+        knots = sum(1 for v in lp if v not in free_nodes
+                    and sum(1 for e in ne_all[v] if e not in Sset) + (1 if v in cset else 2) != 4)
+        d = tree.query(O)[0] / max(h_out, 1e-9)
+        short = sum(max(0.0, SUB_PANEL_ROOM - float(min(d[(ci[k] + t) % M] for t in range(counts[k] + 1))))
+                    for k in range(4))
+        ranked.append((w_k * knots + w_m * mism + w_r * short + w_s * len(S), S, lp, ci, (counts, knots, round(short, 1))))
+    if not ranked:
+        return (f"every four-sided loop of the panel's mesh lines round the hole ({far}) has facing sides more than "
+                f"{SPLIT_MAX} cells apart in count (the mesh round it is not laid in rows: lay it in rows first - "
+                "four_sided_area, remesh_rows -, then the washer)")
+    ranked.sort(key=lambda t: t[0])
+    layers = _layers_asked(args)
+    why = ""
+    for cost, S, lp, ci, info in ranked[:SUB_PANEL_TRIES]:
+        _trace("sub panel", round(cost, 2), len(S), *info)
+        if cad is not None and hasattr(cad, "faces_at"):
+            Fs = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in S]))).ravel().tolist()
+            if len(set(Fs)) > 1:
+                bend = _faces_smooth(mesh, conn, frozenset(S), dict(zip(S, Fs, strict=True)), ee_all)
+                if bend:
+                    why = why or f"a face line crosses the area ({bend})"
+                    continue
+        for lay, cf, sq in tries:
+            if sq == 2.0 and WASHER_SQUARE == 2.0:
+                continue
+            got = _panel_grid(mesh, cad, rim, dict(args, _layers_cap=lay, _count_first=cf, _square=sq,
+                                                   _reg=frozenset(S), _corners=[lp[i] for i in ci]))
+            _trace("sub panel try", lay, cf, sq, got if isinstance(got, str) else _limits(got.mesh)["past"])
+            if isinstance(got, str):
+                why = why or got
+            elif not got.frozen_ok:
+                why = why or "the area's grid moved a node of its loop"
+            elif "count change(s) taken" in got.note or any(e >= len(got.mesh.quads) for e in got.touched):
+                # (a count-change row or a triangle a cell or two from the washer is no cleaner than what stands:
+                # only a plain grid - or one whose count difference the washer takes - is laid here)
+                why = why or ("the hole's own area would need a count-change row next to the washer (its facing "
+                              "sides differ in count and the washer has no room to take the difference): lay the "
+                              "mesh round the hole in rows first (four_sided_area, remesh_rows), then the washer")
+            elif _zone_knots(got.mesh, got.touched) > max(4, _zone_knots(mesh, S)):
+                # (a washer's own four corner nodes always; past them, never more knots than stood there)
+                why = why or "the area's grid would leave more knots round the hole than stand there"
+            elif _limits(got.mesh)["past"] <= past0 or args.get("allow_more_past", False):
+                if sq == 2.0 and "no count-change row" not in got.note:
+                    got.note += " (the washer's outer edge round: a rounded square did not fit here)"
+                if lay < layers:
+                    got.note += " (one washer layer, not the two asked: two did not fit here)"
+                return got
+            else:
+                why = why or "the area's grid left more elements past Nastran's limits"
+    return why or "no loop of the panel's mesh lines round the hole could be laid as a grid"
 
 
 def _area_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
@@ -4949,7 +5277,7 @@ def _rim_cut(U: np.ndarray, c: np.ndarray, aims: list[np.ndarray], counts: list[
     return np.asarray([at_len(t) for t in ts])
 
 
-def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
+def _o_zone(mesh, cad, rim: list[int], rings: int, args, cands_only: bool = False) -> ToolResult | str | tuple:
     """The hole zone, structured: the rim laid again, `rings` rings round it, and rows on out to a four-sided loop of
     old nodes running along the panel's own mesh lines (or the face's edge, a feature line) - one O-grid, all quads,
     the four corner lines its only irregular lines; the loop's nodes stay. Of the loops round the hole whose elements
@@ -5089,6 +5417,10 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
             if got is not None:
                 O, ci, rev = got
                 cands.append((S, list(lp[::-1]) if rev else list(lp), O, ci))
+    if cands_only:
+        # (the loops themselves - each (its elements, its nodes in turn, their flat points, its four corners'
+        # positions) -, the rim's flat points and the panel's size there: for _sub_panel)
+        return cands, U, h_out
     if not cands:
         return ("no four-sided loop of the panel's mesh lines runs round the hole within "
                 f"{ZONE_REACH} elements (with the hole's elements whole inside it)")
@@ -6681,8 +7013,14 @@ REGION_TOOLS: dict[str, dict] = {
                                    "about": "width of each ring (default: the rim's own spacing; a washer: a quarter "
                                             "of a bolt hole's diameter, a cell per layer round a bigger hole)"},
                  "panel_only": {"type": "bool", "default": False,
-                                "about": "only the whole panel's grid with its washers - why not, when it is refused "
-                                         "(no fallback to a zone round the hole)"},
+                                "about": "only the whole panel's grid with its washers - or, where the whole panel "
+                                         "cannot be laid, the hole's own four-sided area of it laid the same way - "
+                                         "why not, when both are refused (no fallback to a rougher zone)"},
+                 "sub_panel": {"type": "bool", "default": True,
+                               "about": "where the whole panel cannot be laid as one grid, lay the hole's own "
+                                        "four-sided area of it (bounded by the panel's mesh lines, kept) the same "
+                                        "way: one washer, a small count difference between its facing sides taken "
+                                        "at the washer"},
                  "washer_layers": {"type": "int | dict", "default": 1, "range": "1-2",
                                    "about": "the washer (one ring, rings=1) in this many even concentric layers: one "
                                             "int for every hole the call lays, or per hole a dict {any rim node id "

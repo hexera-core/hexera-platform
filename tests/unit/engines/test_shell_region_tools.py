@@ -1057,7 +1057,9 @@ def test_panel_only_returns_why_the_panel_grid_was_refused_and_no_zone(monkeypat
     monkeypatch.setattr(RT, "PANEL_MAX", 10)                       # (the panel refused: too big for the grid route)
     called = []
     monkeypatch.setattr(RT, "_hole_rings_local", lambda *a, **k: called.append(1))
-    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "panel_only": True})
+    # (sub_panel off: the hole's own area of the panel is not tried either)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "panel_only": True, "sub_panel": False})
     assert not res.ok and "refused" in res.note and "larger than" in res.note and not called, res.note
     assert np.array_equal(res.mesh.xyz, mesh.xyz) and len(res.mesh.trias) == len(mesh.trias)
 
@@ -1192,3 +1194,60 @@ def test_a_rim_crossed_by_a_smooth_face_line_takes_one_washer_across_both_faces(
                         {"hole": [r0], "washer_layers": 1, "panel_only": True})
     assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
     assert res.note.count("a washer of") == 1, res.note
+
+
+def _two_density_plate():
+    """A 24 x 21 mm plate: 8 columns of quads below (y 0 to 6), 10 above (y 15 to 21), the band between - round a
+    4 mm hole in its middle - filled with triangles (a free-meshed start). (mesh, a rim node)."""
+    from scipy.spatial import Delaunay
+    Xb, Qb = _patches([((0, 0), (24, 0), (24, 6), (0, 6), 8, 2)])
+    Xt, Qt = _patches([((0, 15), (24, 15), (24, 21), (0, 21), 10, 2)])
+    Q = Qb + [[v + len(Xb) for v in q] for q in Qt]
+    side = [(x, y, 0.0) for x in (0.0, 24.0) for y in (9.0, 12.0)]
+    rim = [(12 + 2 * np.cos(a), 10.5 + 2 * np.sin(a), 0.0) for a in np.linspace(0, 2 * np.pi, 12, endpoint=False)]
+    r0 = len(Xb) + len(Xt) + len(side)
+    X = np.vstack([Xb, Xt, side, rim])
+    band = [v for v in range(len(X)) if 6 - 1e-6 <= X[v, 1] <= 15 + 1e-6]
+    T = [[band[k] for k in t] for t in Delaunay(X[band][:, :2]).simplices if not all(band[k] >= r0 for k in t)]
+    k = len(Q) + len(T)
+    return ShellMesh(xyz=X, quads=np.asarray(Q), trias=np.asarray(T), wall=np.full(k, 1.0), mid=["M"] * k,
+                     part=["P"] * k), r0
+
+
+def test_a_holes_own_area_is_laid_when_the_whole_panel_cannot_be(monkeypatch):
+    # (the whole panel refused - here: too large -, the hole's own four-sided area of it, bounded by the panel's
+    # mesh lines, takes the same grid and one washer; the rest of the panel stays)
+    monkeypatch.setattr(RT, "PANEL_MAX", 10)
+    c = np.array([12.5, 7.5])
+    mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "panel_only": True})
+    assert res.ok and res.frozen_ok and "own four-sided area" in res.note and "washer of" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    _washer_check(res, 1)
+    rim, outer, washer = _washer_of(res, c)
+    assert 8 <= len(rim) <= 16 and len(washer) == len(rim), res.note
+    # (only the area round the hole is laid again: the plate's far corners keep their elements)
+    assert len(res.touched) < 0.6 * res.mesh.n_elements, (len(res.touched), res.mesh.n_elements)
+
+
+def test_an_area_whose_facing_sides_differ_in_count_takes_the_difference_at_its_washer(monkeypatch):
+    # (8 columns below the hole, 10 above: the two more lines end on the washer - no count-change row, no knot
+    # but the washer's own four)
+    monkeypatch.setattr(RT, "PANEL_MAX", 10)
+    c = np.array([12.0, 10.5])
+    mesh, r0 = _two_density_plate()
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "panel_only": True})
+    assert res.ok and res.frozen_ok and "own four-sided area" in res.note, res.note
+    assert "no count-change row" in res.note and "washer of" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    _washer_check(res, 1)
+    X = res.mesh.xyz[:, :2]
+    rim, outer, washer = _washer_of(res, c)
+    assert 8 <= len(rim) <= 14 and len(washer) == len(rim), res.note
+    # (ONE ring: its outer nodes on a circle, evenly spaced, each on its rim node's radial line)
+    ro = np.linalg.norm(X[outer] - c, axis=1)
+    assert ro.std() < 0.02 * ro.mean(), ro
+    da = np.angle(np.exp(1j * (np.arctan2(*(X[outer] - c).T[::-1]) - np.arctan2(*(X[rim] - c).T[::-1]))))
+    assert np.abs(np.degrees(da)).max() < 3.0, da
