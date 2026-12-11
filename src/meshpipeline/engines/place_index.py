@@ -308,6 +308,21 @@ def for_workspace(mesh: Mapping | None, workspace: Any, *, units: str = "m",
     import json
     from pathlib import Path
     try:
+        from meshpipeline.engines.shell_delivery import is_shell_workspace
+        if is_shell_workspace(workspace):
+            # STAGE 3: a shell, a shell with thick regions kept solid, or swept bricks - drawn as its elements and
+            # indexed by smooth region (engines/place_index_polys); a stand-in (no volume here) brings the index
+            # written beside it while the volume was there
+            stand_in = mesh is not None and not mesh.get("cells") and not mesh.get("tets")
+            if stand_in and (Path(workspace) / FILE).is_file():
+                try:
+                    got = json.loads((Path(workspace) / FILE).read_text())
+                    return got if isinstance(got, dict) and got.get("rule") == RULE else None
+                except (OSError, ValueError):
+                    return None
+            from meshpipeline.engines import place_index_polys
+            return place_index_polys.build(mesh, units=units, quality_fields=quality_fields, workspace=workspace,
+                                           kind=place_index_polys.kind_of(workspace))
         if mesh is not None and not mesh.get("tets"):
             try:
                 got = json.loads((Path(workspace) / FILE).read_text())

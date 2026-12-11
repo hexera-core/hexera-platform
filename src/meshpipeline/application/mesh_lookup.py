@@ -16,6 +16,7 @@ lookup's. Pure functions over plain dicts; never raise.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -44,6 +45,13 @@ MEANS = {
                   "elements through it",
     "next_to": "the faces sharing an edge with it and their median element size in mm",
     "centre_mm": "where the face is (area-weighted middle, mm in the delivered mesh's frame)",
+    # STAGE 3: shells and bricks, indexed by smooth region of the drawn surface (engines/place_index_polys)
+    "elements": "elements of the drawn surface in that region (quads and trias: plate elements on a shell, brick "
+                "faces on a solid of bricks)",
+    "bricks": "the result's own brick rows for the bricks carrying that region's faces: per measure the worst, the "
+              "limit and its direction (op), past_limit = bricks past it (bricks_measured: how many)",
+    "thickness_mm": "the shell's plate thickness on that mid-face (the midsurface's own measure)",
+    "matched": "a pick on a shell or brick mesh: the region where the picked face is",
 }
 #: what a pick the index does not hold is said as
 NOT_HELD = "the delivered mesh's place index holds no numbers for this pick"
@@ -108,9 +116,60 @@ def _nearest_name(faces: Mapping, pid: str) -> str:
     return min(same, key=lambda n: abs(int(_NUM.search(n).group(1)) - want))  # type: ignore[union-attr]
 
 
+#: the index kinds grouped by region rather than CAD face (engines/place_index_polys)
+POLY_KINDS = ("shell", "brick")
+#: a pick is on a region when the region's box is within this share of the mesh's size of where the picked face is
+SIG_REACH = 0.05
+MATCHED = ("the delivered mesh groups its surface by region, not by CAD face: this is the region where the picked face "
+           "is (matched by its centre and area)")
+
+
+def _sig_mm(pick: Any) -> tuple[list[float], float] | None:
+    """Where a picked face is (its centre, mm) and its area (mm2), from the signature the pick carries (metres)."""
+    sig = pick.get("sig") if isinstance(pick, Mapping) else None
+    try:
+        c = [float(v) * 1e3 for v in sig["centroid_m"]][:3]  # type: ignore[index]
+        a = float(sig.get("area_m2") or 0.0) * 1e6  # type: ignore[union-attr]
+        return (c, a) if len(c) == 3 else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _at_sig(index: Mapping, pick: Any) -> tuple[str, bool]:
+    """The region of a shell or brick index (engines/place_index_polys) where a picked CAD face is: (name, on it).
+    A shell's mid-face named by the picked face (shell.json's pairs) is it exactly; else the region whose box holds the
+    picked face's centre, the nearest centre and the closest area winning. ("", False) with nothing to match by."""
+    faces = index.get("faces") or {}
+    pid = str(pick.get("id") or "") if isinstance(pick, Mapping) else str(pick or "")
+    for mid, row in (index.get("mid_faces") or {}).items():
+        if pid in (row.get("faces") or ()) and mid in faces:
+            return str(mid), True
+    got = _sig_mm(pick)
+    if not got or not faces:
+        return "", False
+    c, area = got
+    boxes = [f.get("box_mm") for f in faces.values() if len(f.get("box_mm") or ()) == 2]
+    if not boxes:
+        return "", False
+    lo = [min(b[0][i] for b in boxes) for i in range(3)]
+    hi = [max(b[1][i] for b in boxes) for i in range(3)]
+    diag = max(math.dist(lo, hi), 1e-9)
+    best, best_score, best_gap = "", math.inf, math.inf
+    for name, f in faces.items():
+        gap = _box_gap(f, c)
+        cen = f.get("centre_mm") or c
+        score = math.dist(cen, c) / diag + gap / diag
+        if area > 0 and float(f.get("area_mm2") or 0) > 0:
+            score += 0.5 * abs(math.log(float(f["area_mm2"]) / area))
+        if score < best_score:
+            best, best_score, best_gap = str(name), score, gap
+    return best, best_gap <= SIG_REACH * diag
+
+
 def _together(rows: Sequence[Mapping]) -> dict:
     """Several faces as one place (a body, or several picks): counts summed, the extremes of their sizes and quality."""
-    out: dict[str, Any] = {"faces": len(rows), "tris": sum(int(r.get("tris") or 0) for r in rows)}
+    out: dict[str, Any] = {"faces": len(rows),
+                           "tris": sum(int(r.get("tris") or r.get("elements") or 0) for r in rows)}
     edges = [r["edge_mm"] for r in rows if len(r.get("edge_mm") or ()) == 3]
     if edges:
         out["edge_mm_range"] = [min(e[0] for e in edges), max(e[2] for e in edges)]
@@ -154,7 +213,14 @@ def built_at(index: Mapping | None, picks: Iterable[Any] | None) -> dict:
         if mine:
             bodies[pid] = {**({"label": labels[pid]} if pid in labels else {}), **_together(mine)}
             continue
-        near = _nearest_name(faces, pid)
+        pick = next((p for p in picks or () if isinstance(p, Mapping) and str(p.get("id") or "") == pid), pid)
+        region, on = _at_sig(index, pick) if index.get("kind") in POLY_KINDS else ("", False)
+        if region and on:
+            # STAGE 3: a shell or brick mesh is indexed by region - the region where the picked face is
+            got[pid] = {**({"label": labels[pid]} if pid in labels else {}), **dict(faces[region]),
+                        "matched": {"region": region, "how": MATCHED}}
+            continue
+        near = region or _nearest_name(faces, pid)
         missing.append({"pick": labels.get(pid) or pid, "why": NOT_HELD,
                         **({"nearest_held": near, "nearest_numbers": dict(faces[near])} if near else {})})
     if got:
@@ -205,6 +271,17 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
                        "past_limit": q["past_limit"]} for f, q in rows[:n]]
     if worst:
         out["worst_faces_by_measure"] = worst
+    if index.get("bricks"):
+        # STAGE 3: the result's own brick rows for the whole mesh, and the regions holding each worst brick
+        out["bricks_whole_mesh"] = dict(index["bricks"])
+        by: dict[str, list[dict]] = {}
+        for key, whole in index["bricks"].items():
+            rows = [(str(f), v["bricks"][key]) for f, v in faces.items() if key in (v.get("bricks") or {})]
+            rows.sort(key=lambda fq: fq[1]["worst"], reverse=whole.get("op") != ">=")
+            by[key] = [{"region": f, "worst": q["worst"], "past_limit": q["past_limit"]} for f, q in rows[:n]]
+        out["worst_regions_by_brick_measure"] = by
+    if index.get("mid_faces"):
+        out["plate_thickness_by_mid_face"] = {k: v.get("thickness_mm") for k, v in index["mid_faces"].items()}
     if out:
         out["what_this_is"] = ("measured on the delivered mesh, place by place (no face was picked): the thinnest "
                                "walls and the worst faces; a pick gives any face's own numbers")
@@ -359,6 +436,9 @@ def by_kind(index: Mapping | None, kind: str, n: int = 6) -> dict:
             "flange": "part"}.get(kind, kind)
     faces = (index.get("faces") or {}) if index else {}
     got = [(str(k), v) for k, v in faces.items() if any(z.get("kind") == kind for z in v.get("planned") or ())]
+    if not got and index and index.get("kind") in POLY_KINDS and kind in ("hole", "bore", "fillet", "round"):
+        # STAGE 3: a shell or brick mesh has no plan zones by face - its round regions are its bores and fillets
+        got = [(str(k), v) for k, v in faces.items() if v.get("radius_mm")]
     if not got:
         return {}
     got.sort(key=lambda kv: (kv[1].get("edge_mm") or [0, 0])[1])
