@@ -7,7 +7,8 @@
 
 import { esc } from "../core/format.js";
 import { faceOnMesh, getJob, getSurface } from "../api/endpoints.js";
-import { lightOn } from "./face_pick.js";
+import * as chips from "../shell/chips.js";
+import { bindDelivered, lightOn } from "./face_pick.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
 import { sendChange } from "./dispute.js";
 
@@ -17,7 +18,11 @@ import { sendChange } from "./dispute.js";
  * ("anything else"). Send puts their ask in the chat as their message, switches pointing off and holds this mesh as
  * "being changed" - the run's one progress box in the chat is the only progress. Cancel stops that run and leaves this
  * mesh as it was. The new mesh opens with each changed place ringed, a plain sentence of what was done there, a Show
- * that flies to it and Before / After. */
+ * that flies to it and Before / After.
+ * ONE SELECTION, TWO USES (CHAT-llm13): a plain click on a face of the mesh picks it too, with no button pressed, and
+ * every picked face is also a chip above the chat box, as at the plan step - so "what's the size here?" carries that
+ * face, and a change asked in words there goes the chat's way. The chip's ✕ drops the face; dropping the face drops
+ * its chip. A chat message takes the chips and leaves the faces picked here. */
 
 export const ASKS = [["finer", "Finer here"], ["coarser", "Coarser here"], ["quality", "Fix the quality here"]];
 const ASK_WORDS = Object.fromEntries(ASKS);
@@ -198,6 +203,7 @@ export function bindChanges(ctx) {
   }
   function addFace(f, hit, light) {
     if (busy || full()) return null;
+    if (chips.items("chat").filter((i) => i.kind === "face").length >= ctx.maxFlags) return null;
     const col = nextCol();
     // the face lit in a paler shade of its mark's colour, so the numbered pin on it still stands out
     const actors = lightOn(ctx.entries.map((e) => e.pd), light.pts, light.tris, rgbOf(col).map((v) => v * 0.62 + 0.3));
@@ -205,11 +211,26 @@ export function bindChanges(ctx) {
     const it = { kind: "face", x: hit.c[0], y: hit.c[1], z: hit.c[2], nrm: hit.nrm, r: light.r, span: light.r * ctx.spanF,
       patch: hit.patch, col, actors, faces: [{ id: f.id, label: String(f.label || "").slice(0, 120) }],
       light, label: faceWords(f.label), ask: "", note: "" };
+    chipFor(it, f);
     pin(it); items.push(it);
     rw.render(); render();
     return it;
   }
+  /* the same chip the plan step puts above the chat box: the next message carries the face */
+  function chipFor(it, f) {
+    const label = String(f.label || f.id).slice(0, 80);
+    it.chip = chips.add("chat", { kind: "face", label, title: label, value: { id: f.id, label },
+      onRemove: () => { it.chip = null; if (items.includes(it)) { drop(it); rw.render(); render(); } } });
+  }
+  const chipLive = (it) => !!it.chip && chips.items("chat").some((i) => i.key === it.chip);
+  /** A click on a face already picked: its chip again when a message took it (asked about it again), else dropped. */
+  function again(it, f) {
+    if (!chipLive(it)) { chipFor(it, f); return { picked: f.id }; }
+    drop(it); rw.render(); render();
+    return { dropped: f.id };
+  }
   function drop(it) {
+    if (it.chip) { const k = it.chip; it.chip = null; chips.clear("chat", { keys: [k] }); }
     it.actors.forEach((a) => ren.removeActor(a));
     if (it.off) it.off();
     if (it.el) it.el.remove();
@@ -285,18 +306,39 @@ export function bindChanges(ctx) {
     if (!got) { say(OFF_FACE); return null; }
     say("");
     const had = picked(got.f.id);
-    if (had) { drop(had); rw.render(); render(); return { dropped: got.f.id }; }
+    if (had) return again(had, got.f);
     if (!got.light) { say(FACE_FAILED); return null; }
     clearHover();
-    addFace(got.f, { c: ctx.cellCenter(en, cid), nrm: ctx.cellNormal(en, cid), patch: en.patch }, got.light);
+    if (!addFace(got.f, { c: ctx.cellCenter(en, cid), nrm: ctx.cellNormal(en, cid), patch: en.patch }, got.light)) return { full: true };
     return { picked: got.f.id };
   }
+
+  /** A pick at a point on the mesh (metres, as the plan step's pickAt takes it): the face there picked, or dropped
+   *  when it already was - for the browser tier's window._vdbg.facepick.pickAt on this screen. */
+  async function pickAtPoint(hit) {
+    if (!host.isConnected || busy || !faces || !hit || !hit.point) return null;
+    let f = null;
+    try { f = await faceOnMesh(job, hit.point, hit.normal || null); } catch { say(FACE_FAILED); return null; }
+    if (f && f.unavailable) { facesOff(); return null; }
+    if (!f) { say(OFF_FACE); return null; }
+    say("");
+    const had = picked(f.id);
+    if (had) return again(had, f);
+    const light = lightOf(f);
+    if (!light) { say(FACE_FAILED); return null; }
+    const c = hit.point.map((v) => v / toM);
+    if (!addFace(f, { c, nrm: hit.normal || null, patch: null }, light)) return { full: true };
+    return { picked: f.id };
+  }
+  bindDelivered(pickAtPoint, () => host.isConnected);
 
   /* a click (not a drag) while pointing: capture phase, as vtk's interactor stops the bubble */
   let down = null;
   host.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; }, true);
   host.addEventListener("pointerup", (e) => {
-    if (!mode || !down || e.button > 0) return;
+    // with no mode, a plain click on a face picks it (the view's own clicks - measuring, the heatmap's numbers - first)
+    const plain = !mode && faces && !busy && (!ctx.clickFree || ctx.clickFree());
+    if ((!mode && !plain) || !down || e.button > 0) return;
     if (e.target && e.target.closest && e.target.closest(ctx.ignore)) return;
     if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
     if (mode === "spot") ctx.pickCell(e, addSpot);
@@ -382,6 +424,10 @@ export function bindChanges(ctx) {
     const marks = items.map((it, i) => ({ n: i + 1, kind: it.kind, x: it.x, y: it.y, z: it.z, r: it.r, nrm: it.nrm ? Array.from(it.nrm) : null,
       label: it.label, ask: it.ask, note: it.note, col: it.col, light: it.light || null }));
     say("");
+    // the change goes as its own message: the faces' chips are spent with it (the faces stay picked here)
+    const spent = items.map((it) => it.chip).filter(Boolean);
+    items.forEach((it) => { it.chip = null; });
+    if (spent.length) chips.clear("chat", { keys: spent });
     sendChange(job, flags, comment, { said: saidOf(items, comment), marks, busy: (on) => setBusy(on) });
   };
   cancelBtn.onclick = () => { if (!busy) { setMode(null); clearAll(); } };
