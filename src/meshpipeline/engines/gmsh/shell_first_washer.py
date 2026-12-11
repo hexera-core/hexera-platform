@@ -211,8 +211,9 @@ def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layer
 
 
 def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np.ndarray, *, brep=None,
-                      mm: float = 1.0, log=None, low_mm: float | None = None, said: dict | None = None):
+                      mm: float = 1.0, log=None, low_mm: float | None = None, said: dict | None = None, skip=None):
     """Every face with holes: the face laid as one panel by the tool when it can be, else each hole's own area.
+    skip: faces left as they are (built whole, each hole already in its one ring, by shell_plate_build).
     Returns (xyz, Q, T, face_of, info); a per-node array of the input is carried on with `carry`."""
     X = np.asarray(xyz, dtype=float)
     Q = np.asarray(Q, dtype=np.int64).reshape(-1, 4)
@@ -221,7 +222,7 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
     info: dict = {"faces": 0, "holes": 0, "laid": 0, "layers": {}, "per_hole": [], "kept": [], "n_in": len(X),
                   "remap": np.arange(len(X))}
     conn = _elements(Q, T)
-    todo = holes_of(conn, F)
+    todo = {k: v for k, v in holes_of(conn, F).items() if int(k) not in set(skip or ())}
     if not todo:
         return X, Q, T, F, info
     surface = None

@@ -32,6 +32,7 @@ from meshpipeline.engines.gmsh import shell_features as SF
 from meshpipeline.engines.gmsh import shell_first_washer as SFW
 from meshpipeline.engines.gmsh import shell_join as SJ
 from meshpipeline.engines.gmsh import shell_layout as SL
+from meshpipeline.engines.gmsh import shell_plate_build as SPB
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh, edge_census, orient
@@ -9675,6 +9676,24 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 row_s[shape_s + "_beyond"] = int((sc_s >= shell_quality.AIM_OUTER).sum())
             step_lines.append(row_s)
     first_washers: dict = {}
+    plates: dict = {}
+    said_k = (requirements or {}).get("kind") or {}
+    if (SPB.PLATE_BUILD and SFW.FIRST_WASHER and kind != "triangles" and structure != "free" and len(Q)
+            and not said_k.get("hole_rings") and not said_k.get("washer_mm")
+            and not any(SL.hole_wishes(f_) for f_ in ("washer_layers", "ring_mm", "rings"))):
+        # every FLAT face with holes built directly in sections (rows round a bore, straight grids at corners, each
+        # hole in ONE ring), its shared edge nodes kept; taken only when its own verdict is ok and it has no more
+        # triangles than the first mesh had there - else the face keeps these cells, and says why. A hole wish
+        # (the user's words, the plan) is met by the washers step below instead.
+        xyz, Q, T, face_of, plates = SPB.build_faces(
+            xyz, Q, T, face_of, log=log, low_mm=(sizing or {}).get("low_mm") if _edge_hard(requirements)[0] else None)
+        if plates.get("built"):
+            held_n = SFW.carry(held_n, True, plates)
+            kind_n = SFW.carry(kind_n, HELD_KINDS.index("ring"), plates)
+            node_why = list(SFW.carry(np.asarray(node_why, dtype=object), "a node of a face built in sections", plates))
+            q_face = [int(f) for f in face_of[:len(Q)]]
+            t_face = [int(f) for f in face_of[len(Q):]]
+        plates = {k_: v_ for k_, v_ in plates.items() if k_ not in ("remap", "n_in")}
     if SFW.FIRST_WASHER and kind != "triangles" and structure != "free" and len(Q):
         # SHMESH-191: every hole of the first mesh in the founder's washer - the fix-after tool's own concentric
         # washer, its face (or, on a big face, the hole's own area) laid again as one straight grid; a face the tool
@@ -9683,7 +9702,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         xyz, Q, T, face_of, first_washers = SFW.lay_first_washers(
             xyz, Q, T, face_of, brep=brep, mm=mm, log=log,
             low_mm=(sizing or {}).get("low_mm") if _edge_hard(requirements)[0] else None,
-            said=(requirements or {}).get("kind") or {})
+            said=said_k, skip={b_["face"] for b_ in plates.get("built", [])})
         if first_washers.get("laid"):
             held_n = SFW.carry(held_n, True, first_washers)
             kind_n = SFW.carry(kind_n, HELD_KINDS.index("ring"), first_washers)
@@ -9692,6 +9711,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             t_face = [int(f) for f in face_of[len(Q):]]
         first_washers = {k_: v_ for k_, v_ in first_washers.items() if k_ not in ("remap", "n_in")}
         first_washers["quads_before"] = n_q0
+    if plates.get("faces"):
+        first_washers["plates"] = plates
     mids = {m["id"]: m for m in record["mids"]}
     pairs = {p["id"]: p for p in record["pairs"]}
     mid_of = [owners[k] for k in face_of.tolist()]
