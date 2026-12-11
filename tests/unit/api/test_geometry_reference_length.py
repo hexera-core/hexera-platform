@@ -222,3 +222,29 @@ async def test_a_body_confirmed_around_stores_no_openings_even_when_the_rows_cam
     out = await route.confirm_check(SID, _external(scale_to_m=0.0254, unit="in", openings=kept), "alice", "org-1")
     assert "No openings" in out["message"]
     assert _recorded(store)["openings"] == [] and _recorded(store)["patches"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_amendment_replaces_the_answer_in_place_and_runs_no_chat_turn(confirming, monkeypatch):
+    """The stage's information tab sends a change made after the confirmation again, with `amend`: the stored
+    copy and the declaration are replaced where they stand, and the intake is not moved on a second time."""
+    from meshpipeline.api.v1 import chat as chatmod
+    store = confirming(_scout())
+    first = await route.confirm_check(SID, _external(scale_to_m=0.0254, unit="in"), "alice", "org-1")
+    assert first["next"] == {"reply": "next"} and "amended" not in first
+    session = await route._owned_session(SID, "alice", "org-1")
+    session.messages = [*session.messages, {"role": "user", "content": "and later words"}]
+    turns = []
+
+    async def _turn(body, owner_id, organization_id):
+        turns.append(body)
+        return SimpleNamespace(model_dump=lambda mode="json": {"reply": "again"})
+    monkeypatch.setattr(chatmod, "chat_message", _turn)
+    out = await route.confirm_check(SID, _external(scale_to_m=0.0254, unit="in", reference_length_mm=18621.0,
+                                                   amend=True), "alice", "org-1")
+    assert out["amended"] is True and out["next"] is None and turns == []
+    assert _recorded(store)["reference_length_mm"] == 18621.0
+    # the declaration re-worded where it stood, before the words that came after it - not moved to the end
+    assert session.messages[-1] == {"role": "user", "content": "and later words"}
+    assert "Reference length: 18621 mm" in session.messages[-2]["content"]
+    assert sum("Reference length" in m["content"] for m in session.messages) == 1

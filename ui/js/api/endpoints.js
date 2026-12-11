@@ -330,6 +330,13 @@ export async function confirmGeometryCheck(sessionId, body) {
   return r.json();
 }
 
+/** A change on the picture AFTER it was confirmed (the information tab, Areen 11 Dec): the same answer sent again
+ *  with `amend`, so the server replaces what it holds in place and runs no chat turn. Refused (409) once the run
+ *  has started. */
+export async function amendGeometryCheck(sessionId, body) {
+  return confirmGeometryCheck(sessionId, { ...body, amend: true });
+}
+
 /** Run a step of the geometry check again - the scout when the part was never measured, the
  *  naming when it was; `step` left out runs the one the check reports. Resolves to the check as
  *  it then stands, the same shape getGeometryCheck returns. */

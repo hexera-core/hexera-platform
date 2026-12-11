@@ -245,12 +245,40 @@ export function rowHtml(o, p) {
     ? `<input class="gc-num gc-dia" type="number" min="0" step="any" placeholder="${unitOf(p)} across" aria-label="diameter of opening ${id}">`
     : o.shape === "circle" ? `${esc(shown(o.diameter_mm, p))} ${sym(p)} across` : `${esc(shown(o.width_mm, p))} x ${esc(shown(o.height_mm, p))} ${sym(p)}`;
   const at = (o.centroid_mm || []).map((v) => shown(v, p)).join(", ");
-  return `<tr data-id="${id}"${o.added ? ' data-added="1"' : ""}><td class="gc-n" title="opening ${id}"><span class="gc-badge">${id}</span></td>
+  // NOT AN OPENING IS NOT SHOWN (Areen, 11 Dec): its row stays, hidden, so the confirm still sends it as it was
+  return `<tr data-id="${id}"${o.added ? ' data-added="1"' : ""}${o.role === CLOSED ? " hidden" : ""}><td class="gc-n" title="opening ${id}"><span class="gc-badge">${id}</span></td>
       <td><input class="gc-name" value="${attr(o.name || "")}" maxlength="40" aria-label="name of opening ${id}"></td>
       <td>${sel("gc-role", ROLES, o.role)}${o.role_reason && o.role_reason.guess ? `<span class="gc-guess" title="${attr(o.role_reason.reason || "")}">a guess - check it</span>` : ""}</td>
       <td class="gc-dim">${size}</td><td class="gc-dim gc-pos">(${esc(at)}) ${sym(p)}</td>
       <td class="gc-conf" title="how sure the check is">${o.added ? "you" : Math.round((o.confidence || 0) * 100) + "%"}</td>
-      <td class="gc-del"><button class="gc-x" type="button" title="remove this opening" aria-label="remove opening ${id}">×</button></td></tr>`;
+      <td class="gc-del"><button class="gc-x" type="button" title="remove this opening" aria-label="remove opening ${id}"><span class="gc-x-i" aria-hidden="true">×</span><span class="gc-x-w">Remove</span></button></td></tr>`;
+}
+
+/* A HOLE THAT IS NOT AN OPENING IS NOT MARKED (Areen, 11 Dec: "if its not an opening it shudnt be marked"). An
+   opening the check (or the user's Remove) calls "not an opening" has no sticker and no line - its row stays in the
+   form, hidden, so the confirm sends it as before - and "Add an opening" on that hole brings it back. */
+export const CLOSED = "not_an_opening";
+const closedWords = (n, none) => (none ? `No openings yet: ${n} hole${n === 1 ? " is" : "s are"} treated as closed.`
+  : `${n} other hole${n === 1 ? " is" : "s are"} treated as closed.`) + " Add an opening to change one.";
+
+/** Hide the rows that are not openings, and say how many are shown and how many holes are treated as closed. Call
+ *  after the form is drawn and whenever a role or a row changes. Returns the number of openings shown. */
+export function followOpenings(root) {
+  const trs = [...root.querySelectorAll(".gc-table tbody tr")];
+  let n = 0;
+  trs.forEach((tr) => {
+    const off = (tr.querySelector(".gc-role") || {}).value === CLOSED;
+    if (tr.hidden !== off) tr.hidden = off;
+    if (!off) n += 1;
+  });
+  const head = root.querySelector(".gc-open-n"); if (head) head.textContent = String(n);
+  const note = root.querySelector(".gc-closed-note");
+  if (note) {
+    const k = trs.length - n, words = k ? closedWords(k, n === 0) : "";
+    if (note.textContent !== words) note.textContent = words;
+    note.hidden = !k;
+  }
+  return n;
 }
 
 /** The openings table's header row - one copy, for the form and for the first opening added. */
@@ -311,6 +339,8 @@ export function airRegionHtml(p) {
  *  one action. Every row carries its opening id so the reader can find it again. */
 export function formHtml(p) {
   const rows = (p.openings || []).map((o) => rowHtml(o, p)).join("");
+  const closed = (p.openings || []).filter((o) => o.role === CLOSED).length;
+  const shownOpenings = (p.openings || []).length - closed;
   // the direction's own note says what the "Flow along" row and its "check" tag already say
   const notes = (p.notes || []).filter((n) => !String(n).startsWith(DIRECTION_NOTE_LEAD))
     .map((n) => `<div class="gc-note">${esc(n)}</div>`).join("");
@@ -338,7 +368,9 @@ export function formHtml(p) {
     ${p.openings_reason ? `<div class="gc-note gc-why">${esc(sentence(p.openings_reason))}</div>` : ""}
     ${p.part_doubt ? `<div class="gc-ask gc-doubt">${esc(p.part_doubt)}</div>` : ""}
     ${p.roles_question && rows ? `<div class="gc-ask gc-roles-ask">${esc(p.roles_question)}</div>` : ""}
-    ${rows ? `<table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>`
+    ${rows ? `<div class="fea-sub-h gc-open-h">Openings <span class="fea-spot-n gc-open-n">${shownOpenings}</span></div>
+      <table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>
+      <div class="gc-closed-note"${closed ? "" : " hidden"}>${closed ? esc(closedWords(closed, !shownOpenings)) : ""}</div>`
            : `<div class="gc-note">No openings found. Add one below if the fluid flows through this part.</div>`}
     ${p.fitting_note ? `<div class="gc-note gc-fitting">${esc(p.fitting_note)}</div>` : ""}
     <div class="gc-tools"><button class="gc-add v-btn" type="button">Add an opening</button><span class="gc-tools-hint">then click the part where it is</span></div>
@@ -656,57 +688,6 @@ export function editsLine(served, body, p) {
   if (!out.length) return "";
   const listed = out.slice(0, MAX_EDITS), more = out.length - listed.length;
   return "Changed on the picture: " + listed.join("; ") + (more ? `; and ${more} more` : "") + ".";
-}
-
-/* THE INFORMATION TAB (Areen, 10 Dec): once the user's words opened the route's screen it asks nothing, but what the
-   check found on the part still shows beside it - read off the form as it stands (the model's names, a change said in
-   the chat), with no control in it and no question. `busy` is one short line while the check is still at work. */
-export function flowInfoHtml(root, p, busy) {
-  const el = (s) => root.querySelector(s);
-  const picked = (s) => { const o = el(s) && el(s).selectedOptions && el(s).selectedOptions[0]; return o ? o.textContent : ""; };
-  const row = (k, v) => (v ? `<div class="rc-row"><div class="rc-k">${k}</div><div class="rc-v">${v}</div></div>` : "");
-  const unit = (el(".gc-unit") || {}).value || "";
-  const external = (el(".gc-flow") || {}).value === "external";
-  let html = busy ? `<div class="fea-line fea-muted gc-info-busy"><span class="gc-spin" aria-hidden="true"></span> ${esc(busy)}</div>` : "";
-  html += row("Flow", esc(picked(".gc-flow"))) + row("File", esc(picked(".gc-kind"))) + row("Unit", esc(UNIT_WORDS[unit] || ""));
-  const ar = p && p.air_region;
-  if (ar && ar.line) html += `<div class="fea-line fea-muted">${esc(ar.line)}</div>`;
-  if (external) {
-    const axis = (el(".gc-axis") || {}).value || "unknown", ref = num((el(".gc-ref") || {}).value, 0);
-    const far = [...root.querySelectorAll(".gc-extents input[data-k]")]
-      .map((i) => `${esc(fmt3(num(i.value, 5)))} ${esc(SHORT_EXTENT[i.dataset.k] || "")}`).join(" · ");
-    const g = el(".gc-ground");
-    html += row("Flow along", esc(axis === "unknown" ? "not known yet" : axis))
-      + row("Ref. length", ref > 0 ? `${esc(fmt3(ref))} ${sym(p)}` : "")
-      + row("Far field", far ? `${far} <span class="gc-u">part lengths</span>` : "")
-      + row("On the ground", g ? (g.checked ? "yes" : "no") : "");
-  } else {
-    const items = [...root.querySelectorAll(".gc-table tbody tr")].map((tr) => {
-      const id = Number(tr.dataset.id), role = tr.querySelector(".gc-role");
-      const name = ((tr.querySelector(".gc-name") || {}).value || "").trim() || `opening ${id}`;
-      const dim = tr.querySelector(".gc-dim"), dia = dim && dim.querySelector(".gc-dia");
-      const size = dia ? (num(dia.value, 0) > 0 ? `${fmt3(num(dia.value, 0))} ${unitOf(p)} across` : "size not given")
-        : (dim ? dim.textContent.trim() : "");
-      const r = role ? role.value : "", roleWords = role && role.selectedOptions[0] ? role.selectedOptions[0].textContent : "";
-      return `<li class="gc-info-open${r === "not_an_opening" ? " off" : ""}" data-id="${id}" title="Show it on the part">
-          <span class="gc-badge">${id}</span><span class="gc-info-name">${esc(name)}</span>
-          <span class="gc-info-role">${esc(roleWords)}</span>
-          <span class="gc-info-size">${esc(size)}</span></li>`;
-    });
-    html += items.length
-      ? `<div class="fea-sub-h gc-info-h">Openings <span class="fea-spot-n">${items.length}</span></div><ul class="gc-info-list" aria-label="Openings">${items.join("")}</ul>`
-      : `<div class="fea-line fea-muted">No openings found.</div>`;
-    if (p && p.openings_reason) html += `<div class="fea-line fea-muted">${esc(sentence(p.openings_reason))}</div>`;
-    if (p && p.fitting_note) html += `<div class="fea-line fea-muted">${esc(p.fitting_note)}</div>`;
-    const lk = p && p.leaks, on = el(".gc-leak-on"), upTo = num((el(".gc-leak-size") || {}).value, 0);
-    if (lk && Number(lk.found) && on) {
-      const n = Number(lk.found);
-      html += row("Leaks", esc(`${n} found, ` + (on.checked && upTo > 0 ? `closed up to ${fmt3(upTo)} ${unitOf(p)} for the mesh` : "left open")));
-    }
-  }
-  const notes = ((p && p.notes) || []).filter((n) => !String(n).startsWith(DIRECTION_NOTE_LEAD));
-  html += notes.map((n) => `<div class="fea-line fea-muted">${esc(n)}</div>`).join("");
-  return html;
 }
 
 /** Lock a form after it was accepted, and say so where the action was. */

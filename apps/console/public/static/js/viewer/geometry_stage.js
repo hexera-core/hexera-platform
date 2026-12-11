@@ -19,10 +19,10 @@
  * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
  * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
  */
-import { getGeometrySkin, getShellSurface } from "../api/endpoints.js";
+import { amendGeometryCheck, getGeometrySkin, getShellSurface } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, flowInfoHtml, followSuggestion, followUnit,
-  formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
+import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
+  followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
@@ -212,8 +212,9 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
       <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
       <div class="gc-lead">${leadHtml(p)}</div>
-      <div class="gc-info" aria-label="What we found on your part"></div>
+      <div class="gc-info" role="status"></div>
       <div class="gc-form">${formHtml(p)}</div>
+      <div class="gc-amend fea-line" role="status" hidden></div>
     </div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
@@ -269,19 +270,50 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     form.classList.toggle("gc-naming", naming);
     drawInfo();
   }
-  /* INFO_TAB: the information tab says what the form holds now, read-only - drawn again whenever the form is (a
-     later reading, the model's names, a perforated plate's answer) and whenever a value in it moves (the chat) */
+  /* INFO_TAB: the information tab is the form itself, its questions out of sight (theme.css) and every value still
+     the user's to change. The banner is a question's place, so the tab says only that the naming is at work. */
   const info = panel.querySelector(".gc-info");
   function drawInfo() {
-    if (!info || !box.classList.contains("info-tab")) return;
-    const html = flowInfoHtml(form, p, naming ? "Naming the openings…" : "");
+    if (!info) return;
+    const html = naming && box.classList.contains("info-tab")
+      ? `<span class="gc-spin" aria-hidden="true"></span> Naming the openings…` : "";
     if (info.innerHTML !== html) info.innerHTML = html;
   }
-  if (box.classList.contains("info-tab")) {
-    new MutationObserver(drawInfo).observe(form, { childList: true });
-    form.addEventListener("change", drawInfo); form.addEventListener("input", drawInfo);
-  }
   drawInfo();
+  /* AN EDIT AFTER THE SCREEN WENT ON (Areen, 11 Dec: "can u still remove stuff, add openings, etc?"). Before Proceed
+     an edit is simply on the form, and Proceed (pressed by itself or by the user) sends it. After it, each change is
+     sent again as an amendment a moment later - the server replaces the answer it holds, in place, with no chat turn -
+     and one quiet line under the tab says it was kept. Once the run has started the server refuses it, and the line
+     says the change was not used. */
+  let saved = null, amendTimer = null;            // the answer the server holds (JSON), once confirmed
+  const amendLine = panel.querySelector(".gc-amend");
+  function sayAmend(text, state) {
+    amendLine.hidden = !text; amendLine.textContent = text || ""; amendLine.dataset.state = state || "";
+  }
+  function queueAmend() {
+    if (saved === null) return;
+    clearTimeout(amendTimer);
+    amendTimer = setTimeout(amend, opts.amendMs == null ? 700 : opts.amendMs);
+  }
+  async function amend() {
+    if (!box.isConnected || saved === null) return;
+    const blank = [...form.querySelectorAll(".gc-table tbody tr:not([hidden]) .gc-dia")].find((i) => !(Number(i.value) > 0));
+    if (blank) { sayAmend(`Type how many ${unitOf(p)} across opening ${blank.closest("tr").dataset.id} is to keep it.`, "warn"); return; }
+    const body = readForm(form, p), text = JSON.stringify(body);
+    if (text === saved) return;
+    sayAmend("Saving your change…", "busy");
+    try {
+      await (opts.amend || amendGeometryCheck)(sessionId, body);
+      saved = text;
+      sayAmend("Change saved. The mesh will use it.", "ok");
+    } catch (e) {
+      const why = (e && e.message) || "";
+      sayAmend(/dispatched|already started/i.test(why)
+        ? "The run has already started, so this change was not used. Say it in the chat to change the next run."
+        : `Not saved: ${why || "try again"}`, "warn");
+    }
+  }
+  form.addEventListener("change", queueAmend);
   // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while
   // the banner says so and stops waiting. The model's names still fill any row the user has
   // not touched when they do arrive.
@@ -352,7 +384,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     btn.onclick = async () => {
       // an opening placed off any measured face has no size until the user types one; the
       // confirm never receives a mouth of no size
-      const blank = [...form.querySelectorAll(".gc-dia")].find((i) => !(Number(i.value) > 0));
+      const blank = [...form.querySelectorAll("tr:not([hidden]) .gc-dia")].find((i) => !(Number(i.value) > 0));
       if (blank) {
         const tr = blank.closest("tr");
         hint.textContent = `Opening ${tr ? tr.dataset.id : ""} needs a size first: type how many mm across.`;
@@ -370,7 +402,13 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       btn.disabled = true; btn.textContent = "Confirming…";
       try {
         await confirm(body, editsLine(served, body, p));     // the chat says back what the user changed
-        markConfirmed(form);
+        if (box.classList.contains("info-tab")) {
+          // the tab stays editable: what is changed from now on is sent as an amendment (amend, above) - and a
+          // change made while this confirm was on its way goes at once
+          saved = JSON.stringify(body);
+          const acts = form.querySelector(".gc-actions"); if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed</span>';
+          if (JSON.stringify(readForm(form, p)) !== saved) queueAmend();
+        } else markConfirmed(form);
         settleIntake(box);               // the form goes; the part stays beside the conversation
       } catch (e) {
         btn.disabled = false; btn.textContent = "Proceed";
@@ -666,10 +704,12 @@ function initScene(sessionId, box, surf, p) {
     el.title = "opening " + o.id + " - click to select";
     el.onclick = (ev) => { ev.stopPropagation(); select(o.id); };
     const pn = { id: o.id, o: { id: o.id, c, n }, el };
+    // a hole that is not an opening has no sticker (Areen, 11 Dec), and a body in a flow has none at all
     marks.add({ id: "o:" + o.id, el, at: () => pn.o.c, normal: () => pn.o.n,
-      hidden: () => (form.querySelector(".gc-flow") || {}).value === "external" });
+      hidden: () => (form.querySelector(".gc-flow") || {}).value === "external" || roleOf(o.id) === CLOSED });
     pins.push(pn);
   }
+  function roleOf(id) { return (form.querySelector(`.gc-table tr[data-id="${Number(id)}"] .gc-role`) || {}).value || ""; }
   function removePin(id) {
     const k = pins.findIndex((pn) => pn.id === id); if (k < 0) return;
     marks.remove("o:" + id); pins.splice(k, 1);
@@ -686,25 +726,18 @@ function initScene(sessionId, box, surf, p) {
       pn.el.textContent = pinText(pn.id, name ? name.value : "", role ? role.value : "");
     });
   }
-  form.addEventListener("input", labelPins); form.addEventListener("change", labelPins);
+  // a role set to "not an opening" (the keyboard can still reach it) is a Remove: its line and sticker go
+  const followRows = () => { followOpenings(form); if (sel != null && roleOf(sel) === CLOSED) select(sel); marks.bump(); rw.render(); };
+  form.addEventListener("input", labelPins);
+  form.addEventListener("change", (e) => { labelPins(); if (e.target && e.target.classList && e.target.classList.contains("gc-role")) followRows(); });
   function select(id) {
     sel = sel === id ? null : id;
     pins.forEach((pn) => pn.el.classList.toggle("sel", pn.id === sel));
     marks.select(sel == null ? null : "o:" + sel);
     rows().forEach((tr) => { const on = Number(tr.dataset.id) === sel; tr.classList.toggle("sel", on);
       if (on) { tr.scrollIntoView({ block: "nearest" }); const inp = tr.querySelector(".gc-name"); if (inp && !inp.disabled) inp.focus({ preventScroll: true }); } });
-    // the information tab's line for it lights too
-    panel.querySelectorAll(".gc-info-open").forEach((li) => {
-      const on = Number(li.dataset.id) === sel; li.classList.toggle("sel", on);
-      if (on && li.offsetParent) li.scrollIntoView({ block: "nearest" });
-    });
     rw.render();
   }
-  // a line of the information tab clicked: its sticker on the part is chosen
-  panel.addEventListener("click", (e) => {
-    const li = e.target && e.target.closest ? e.target.closest(".gc-info-open") : null;
-    if (li && panel.contains(li)) select(Number(li.dataset.id));
-  });
   /* AN FEA PART'S MARKS (the server's fea.measure, FEA build step 3, with the assembly's joins and the
      shell's regions in the same shape): a mark on every hole, fillet, notch and sharp inside corner
      the mesh will be refined at, every place two parts meet, every region not in the shell. Shown
@@ -956,26 +989,68 @@ function initScene(sessionId, box, surf, p) {
     return place({ id, name: `opening_${id}`, role: "outlet", shape: "unknown", kind: "picked", confidence: 0.3,
       centroid_m: point.slice(), centroid_mm: point.map((v) => r2(v * 1000)), normal: normal.slice(), added: true });
   }
-  /** The new opening's row and pin, selected. */
+  /** The new opening's row and pin, selected - or, when the place clicked is a hole already read as not an
+   *  opening, THAT opening brought back (its own number, an outlet again) rather than a second one beside it. */
   function place(o) {
+    const back = closedAt(o);
+    if (back) return revive(back);
     p.openings = [...(p.openings || []), o];
     const tbody = form.querySelector(".gc-table tbody");
     if (tbody) { tbody.insertAdjacentHTML("beforeend", rowHtml(o, p)); }
     else {
       // the first opening on a part that had none: the table takes the "no openings" note's
       // place, and the Add button beside it stays
-      const table = `<table class="gc-table">${tableHead()}<tbody>${rowHtml(o, p)}</tbody></table>`;
+      const table = `<div class="fea-sub-h gc-open-h">Openings <span class="fea-spot-n gc-open-n">1</span></div>
+        <table class="gc-table">${tableHead()}<tbody>${rowHtml(o, p)}</tbody></table><div class="gc-closed-note" hidden></div>`;
       const note = form.querySelector(".gc-int .gc-note");
       if (note) note.outerHTML = table; else form.querySelector(".gc-int").insertAdjacentHTML("afterbegin", table);
     }
     addPin(o); rebind(); select(o.id); rw.render();
+    edited();
     return o;
   }
-  function remove(id) {
-    p.openings = (p.openings || []).filter((o) => Number(o.id) !== Number(id));
-    form.querySelector(`.gc-table tr[data-id="${id}"]`)?.remove();
-    removePin(Number(id));
+  /** A hidden opening (not an opening) at the place of a new one: the same hole - their centres closer than half
+   *  the larger of the two - or null. */
+  function closedAt(o) {
+    const c = centreOf(o), size = (q) => Math.max(q.diameter_mm || 0, q.width_mm || 0, q.height_mm || 0) / 1000;
+    let best = null, bestD = Infinity;
+    (p.openings || []).forEach((q) => {
+      if (roleOf(q.id) !== CLOSED) return;
+      const qc = centreOf(q), dd = Math.hypot(c[0] - qc[0], c[1] - qc[1], c[2] - qc[2]);
+      const reach = Math.max(0.5 * Math.max(size(o), size(q)), 1e-3 * diag);
+      if (dd <= reach && dd < bestD) { best = q; bestD = dd; }
+    });
+    return best;
   }
+  function revive(q) {
+    const role = form.querySelector(`.gc-table tr[data-id="${Number(q.id)}"] .gc-role`);
+    if (role) role.value = "outlet";
+    q.role = "outlet";
+    followOpenings(form); labelPins(); marks.bump();
+    if (sel !== Number(q.id)) select(Number(q.id));
+    rw.render();
+    edited();
+    return q;
+  }
+  /** REMOVE: an opening the user added goes altogether; one the check found becomes "not an opening" - its line and
+   *  its sticker go at once, and the confirm still sends it as such (a hole the fluid does not pass). */
+  function remove(id) {
+    const tr = form.querySelector(`.gc-table tr[data-id="${id}"]`);
+    if (tr && !tr.dataset.added) {
+      const role = tr.querySelector(".gc-role"); if (role) role.value = CLOSED;
+      if (sel === Number(id)) select(Number(id));
+      followOpenings(form); marks.bump(); rw.render();
+      edited();
+      return;
+    }
+    p.openings = (p.openings || []).filter((o) => Number(o.id) !== Number(id));
+    tr?.remove();
+    removePin(Number(id));
+    followOpenings(form);
+    edited();
+  }
+  // an opening added, removed or brought back is a change to the answer, as a typed one is (amend, after Proceed)
+  function edited() { form.dispatchEvent(new Event("change")); }
   host.addEventListener("pointerdown", (e) => { downXY = [e.clientX, e.clientY]; }, true);
   host.addEventListener("pointerup", (e) => {
     if (!(addMode || measuring) || !downXY) return;
@@ -1117,13 +1192,24 @@ function initScene(sessionId, box, surf, p) {
     rows().forEach((tr) => {
       const n = tr.querySelector(".gc-n"); if (n) { n.title = "click to look into this opening"; n.onclick = () => look(Number(tr.dataset.id)); }
       const x = tr.querySelector(".gc-x"); if (x) x.onclick = () => remove(Number(tr.dataset.id));
-      if (!tr.dataset.bound) { tr.dataset.bound = "1"; tr.addEventListener("focusin", () => { const id = Number(tr.dataset.id); if (sel !== id) select(id); }); }
+      if (!tr.dataset.bound) {
+        tr.dataset.bound = "1";
+        tr.addEventListener("focusin", () => { const id = Number(tr.dataset.id); if (sel !== id) select(id); });
+        // a line clicked anywhere opens it (its editor, in the information tab) and lights its sticker
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest && e.target.closest(".gc-n,.gc-x")) return;
+          const id = Number(tr.dataset.id); if (sel !== id) select(id);
+        });
+      }
     });
     const addBtn = form.querySelector(".gc-add"); if (addBtn) addBtn.onclick = () => setAddMode(!addMode);
     // pins follow the rows: a row without a pin gets one, a pin without a row goes
     const ids = new Set(rows().map((tr) => Number(tr.dataset.id)));
     pins.slice().forEach((pn) => { if (!ids.has(pn.id)) removePin(pn.id); });
     (p.openings || []).forEach((o) => { if (ids.has(Number(o.id)) && !pins.some((pn) => pn.id === Number(o.id))) addPin(o); });
+    // the stickers say the names the rows hold now (a re-draw brings the model's names), and the rows that are not
+    // openings go out of sight
+    labelPins(); followOpenings(form); marks.bump();
   }
   rebind();
 
