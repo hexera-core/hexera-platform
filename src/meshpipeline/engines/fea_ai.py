@@ -30,6 +30,8 @@ The rules turn it into sizes (AI-fea-n, docs/RULES.md):
             rules' own plan, said in one line (and in the why record).
   AI-fea-7  a joint suggestion is shown for the user to confirm, never applied.
   AI-fea-8  after a failed pass the AI may pick one lever from the ones the ladder allows there.
+  AI-fea-12 a count through the wall the notes ask for ONE place is set there by the AI's choice (AI-fea-11) and
+            then not on the whole mesh; nothing placed: the whole mesh, the nearest, and said.
   AI-fea-11 an edge band (a wall that thins towards an edge) and a thin run are each ONE row the AI decides:
             refine (3 through the wall along the whole of it) or a count through the wall of 2, 3 or 4; the rules
             apply it to every band of that edge. No choice: the rules' 2.
@@ -633,6 +635,7 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
                     told_bands.add(gid)
                     applied.append({"id": gid, "choice": "refine", "done": True, "reason": why, "rule": "AI-fea-11",
                                     "before_m": before, "after_m": z["size_m"],
+                                    "through": n_ai if n_ai in THROUGH else REFINE_WALL,
                                     "words": f"{gid}: refined to {how} in every band along it"})
         elif choice in ("coarser", "set_aside"):
             got2 = _coarser(z)
@@ -667,6 +670,25 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
         applied.append({"id": f"M{i}", "choice": "keep", "done": True, "reason": f["reason"], "rule": "AI-fea-3",
                         "after_m": _r(size * 1e-3), "words": f"M{i}: kept, elements its own size"})
     return out, applied
+
+
+def placed_controls(applied: list[dict] | None, asked: Mapping | None) -> dict[str, str]:
+    """AI-fea-12: the controls the AI's choices already applied AT THE PLACE the user named, key -> what was built,
+    in plain words - so the plan seam (engines/control_appliers.apply) does not also set them on the whole mesh.
+    Today: elements through the wall (`wall_elements`) asked for one place, when the AI set that same count on at
+    least one edge band or thin run (AI-fea-11). `asked`: control_appliers.asked's entries. Nothing placed: {} and
+    the seam does what it always did (the whole mesh, the nearest, said)."""
+    e = (asked or {}).get("wall_elements") or {}
+    place = str(e.get("place") or "").strip()
+    v = e.get("value")
+    if not place or isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) != v:
+        return {}
+    k = sum(1 for a in applied or [] if a.get("rule") == "AI-fea-11" and a.get("done") and a.get("through") == int(v))
+    if not k:
+        return {}
+    return {"wall_elements": f"{int(v)} elements through the wall along {k} thin edge{'s' if k != 1 else ''} "
+                             f"(the place you named: {place}), in bands along {'them' if k != 1 else 'it'} - "
+                             "the other walls keep their own count"}
 
 
 def refines(decision: Mapping | None) -> bool:
@@ -982,6 +1004,6 @@ async def choose_lever(options: list[dict], facts: Mapping, *, ai: Mapping | Non
     return chosen, {"status": "used", "picked": pick, "reason": reason, "options": ids}
 
 
-__all__ = ["ANALYSES", "FEA_AI", "KEEP_MIN", "REFINE_FLOOR", "SETTLED_FACT", "SETTLED_KEY", "SET_ASIDE_MAX", "apply_zones", "brief",
+__all__ = ["placed_controls", "ANALYSES", "FEA_AI", "KEEP_MIN", "REFINE_FLOOR", "SETTLED_FACT", "SETTLED_KEY", "SET_ASIDE_MAX", "apply_zones", "brief",
            "refines", "without_refines", "choose_lever", "decide", "decision_tool", "decisions", "lever_tool", "messages_for",
            "section", "validate", "words"]

@@ -94,3 +94,28 @@ def test_a_band_choice_is_kept_on_a_change_run():
     ids = {z["id"] for z in _zones()} | {g for g in (FA.band_of(z) for z in _zones()) if g}
     now = FA.section({"zones": {}, "features": {}}, [], status="used", key="k")
     assert FA.carried(now, prev, zone_ids=ids)["decision"]["zones"]["BF4_1"]["through"] == 4
+
+
+def test_a_count_asked_for_one_place_is_set_there_and_not_on_every_wall():
+    """AI-fea-12."""
+    from meshpipeline.engines import control_appliers as CA
+    decision = {"zones": {"BF4_1": {"priority": "refine", "reason": "r", "through": 4}}, "features": {}}
+    out, applied = FA.apply_zones(_zones(), decision, RECORD, diag_m=0.1)
+    asked = {"wall_elements": {"id": "c1", "value": 4, "choice": "", "place": "the trailing edge"}}
+    placed = FA.placed_controls(applied, asked)
+    assert "4 elements through the wall along 1 thin edge" in placed["wall_elements"]
+    assert "the trailing edge" in placed["wall_elements"]
+    knobs = {"zones": out, "growth": 1.3, "gentle": False}
+    got = CA.apply("fea_solid", {"controls": asked}, knobs, placed=placed)["wall_elements"]
+    assert got["status"] == "applied" and got["placed"] and "value" not in got
+    sizes = {z["id"]: z["size_m"] for z in knobs["zones"]}
+    assert sizes["W1"] == 0.001 and sizes["BF4_1_1"] == pytest.approx(0.0001)   # the other wall keeps its 2
+    assert CA.asked_count({"controls": {"wall_elements": got}}) is None
+    # nothing placed (another count than asked, or no place named): the whole mesh, as it always was
+    assert FA.placed_controls(applied, {"wall_elements": {"value": 3, "place": "the trailing edge"}}) == {}
+    assert FA.placed_controls(applied, {"wall_elements": {"value": 4, "place": ""}}) == {}
+    assert FA.placed_controls([], asked) == {}
+    knobs = {"zones": [dict(z) for z in _zones()], "growth": 1.3, "gentle": False}
+    got = CA.apply("fea_solid", {"controls": asked}, knobs, placed={})["wall_elements"]
+    assert got["status"] == "nearest" and got["value"] == 4
+    assert {z["id"]: z["size_m"] for z in knobs["zones"]}["W1"] == pytest.approx(0.0005)
