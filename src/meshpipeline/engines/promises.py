@@ -398,6 +398,11 @@ def check_solid(promises: list[dict], sizes: dict, *, req: Mapping | None, part_
                 res(p, MET)
             elif v == "leave_out":
                 res(p, DIFFERENTLY, f"You asked {p['told_as']}: {LEAVE_OUT_ON_SOLID}.")
+            elif v == "solid_hex":
+                # NOTE-spec21: a hex ask reaches this route only when no brick could be made (engines/model_route
+                # to_solid): the next best, said - never "this run meshes every part as a solid, say shell"
+                res(p, DIFFERENTLY, f"You asked {p['told_as']}: it could not be meshed with bricks, so it is meshed "
+                                    "with tetrahedra, with the sizes you set.")
             else:
                 res(p, NOT_MET, f"You asked {p['told_as']}: not done - this run meshes every part as a solid. Say "
                                 "\"mesh it as a shell\" (or set it on Your model) to have that part a shell.")

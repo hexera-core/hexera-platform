@@ -294,9 +294,14 @@ def _ring_rows(gmsh, cap: int, origin, e1, e2, centre, r: float, big: float, siz
     return sorted(set(corners))
 
 
-def mesh_mixed(solid, prism: pp.Prism | None, work: Path | str, *, size_mm: float) -> Solid:
+class NoBricks(Exception):
+    """NOTE-spec21: the bricks-and-tetrahedra mesh could not be made and the caller asked for no whole-tetrahedra mesh
+    in its place (mesh_mixed `whole_tets` False)."""
+
+
+def mesh_mixed(solid, prism: pp.Prism | None, work: Path | str, *, size_mm: float, whole_tets: bool = True) -> Solid:
     """Bricks in the prism pieces, tetrahedra (and pyramids at their quads) in the rest; the whole body in
-    tetrahedra when this cannot be done (said in the record)."""
+    tetrahedra when this cannot be done (said in the record) - or NoBricks raised, `whole_tets` False."""
     work = Path(work)
     try:
         got = _mesh_mixed(solid, work, size_mm=size_mm)
@@ -309,6 +314,9 @@ def mesh_mixed(solid, prism: pp.Prism | None, work: Path | str, *, size_mm: floa
         return got
     except Exception as exc:  # noqa: BLE001 - never a failed body: tetrahedra whole, said
         _gmsh_reset()
+        if not whole_tets:
+            raise NoBricks(f"the bricks-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
+                           f"{str(exc)[:200]})") from exc
         got = mesh_tets(solid, work, size_mm=size_mm)
         got.record["fallback"] = (f"the bricks-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
                                   f"{str(exc)[:200]}): the body is meshed with tetrahedra whole")
