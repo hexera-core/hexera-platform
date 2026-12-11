@@ -190,3 +190,42 @@ def test_a_bricks_and_tetrahedra_mesh_that_is_not_the_body_is_not_kept(tmp_path,
     monkeypatch.setattr(pf, "_mesh_mixed", lambda solid, work, size_mm: half)
     got = pf.mesh_mixed(solid, None, tmp_path, size_mm=5.0)
     assert "-50.0% off the body's" in got.record["fallback"] and len(got.blocks["CTETRA"]) > 0
+
+
+def test_a_section_mesh_that_runs_across_a_blind_bores_floor_is_not_swept(tmp_path, monkeypatch):
+    """PLAN-hex5: the section mesher gave the whole rectangle as one cell (no element on the bore's circle): swept,
+    the blind bore is full of material. Such a mesh is not used - the section is meshed plain, cell by cell."""
+    pytest.importorskip("gmsh")
+    from types import SimpleNamespace
+
+    from meshpipeline.engines import plate_sweep as ps
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    s = _cut(_plate(), _cyl(-1, 50, 10, 7.0, 61, axis=(1, 0, 0)))               # a blind bore along the sweep
+    pr = pp.read(pp.solids_of(s)[0])
+    assert len(pr.cells) >= 2
+
+    def one_face(work, **kw):
+        ys, zs = np.linspace(0.0, 100.0, 51), np.linspace(0.0, 20.0, 11)
+        x = float(pr.origin @ pr.axis) + float(pr.levels[0])
+        pts = pr.axis * x + np.array([[0.0, y, z] for z in zs for y in ys])
+        quads = [[j * 51 + i, j * 51 + i + 1, (j + 1) * 51 + i + 1, (j + 1) * 51 + i]
+                 for j in range(10) for i in range(50)]
+        return SimpleNamespace(xyz=pts, quads=quads, trias=[], mid=["Mid_1"] * len(quads), notes=[]), {}
+
+    monkeypatch.setattr(sa, "mesh_run", one_face)
+    flat = ps.mesh_flat(pr, tmp_path, size_mm=2.0)
+    assert "cells got no element" in flat.applied["plain_section"]["why"]
+    sw = ps.sweep(pr, flat, 2.0)
+    assert ps.not_the_body(pr, sw) == ""
+    # the check itself: a mesh of the cells is kept, one that crosses a cell's edge is not
+    assert ps.cells_lost(pr, flat) == ""
+    moved = ps.Flat(xyz=flat.xyz, quads=flat.quads, trias=flat.trias, cell=np.zeros_like(flat.cell),
+                    level=flat.level, notes=[], applied={})
+    assert "cells got no element" in ps.cells_lost(pr, moved)
+    swap = flat.cell.copy()
+    swap[flat.cell == 1] = 0
+    swap[np.flatnonzero(flat.cell == 0)[:3]] = 1
+    crossed = ps.Flat(xyz=flat.xyz, quads=flat.quads, trias=flat.trias, cell=swap, level=flat.level, notes=[],
+                      applied={})
+    assert "lie across the edge of their cell" in ps.cells_lost(pr, crossed)
