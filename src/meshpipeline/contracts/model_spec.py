@@ -817,8 +817,8 @@ def body_line(bid: str, b: Mapping) -> str:
 def name_of(bid: str, spec: Mapping, names: Mapping[str, str] | None = None) -> str:
     """A body by its spec name, else its file name, else "part k" as the Parts list says it (NOTE-52)."""
     from meshpipeline.contracts import body_names as BN
-    b = (spec.get("bodies") or {}).get(bid) or {}
-    own = str(b.get("name") or "")
+    b = BN.name_in(bid, spec.get("bodies") or {}) or {}      # keyed "6" or "Part_6"
+    own = str(b.get("name") or "") if isinstance(b, Mapping) else ""
     return own if own and not BN.is_id_said(own) else BN.said(bid, names)
 
 

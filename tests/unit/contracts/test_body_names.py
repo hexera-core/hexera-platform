@@ -132,3 +132,13 @@ def test_a_body_id_the_facts_give_as_a_bare_number_is_said_part_k():
     card's "Shell: 1; solid: 9", 11 Dec)."""
     assert BN.said("9") == "part 9" and BN.listed(["1", "9"], {"1": ""}) == "part 1 and part 9"
     assert BN.said("9", {"9": "Block"}) == "Block"
+
+
+def test_a_name_kept_under_the_bare_number_names_part_k():
+    """H02 (dev, 11 Dec): the spec keeps "Block" under "6"; the result asked for Part_6 and said "Mesh part 6 as a
+    solid" and "Part_6 tied to the shells"."""
+    spec = {"bodies": {"6": {"name": "Block", "treatment": "solid"}}}
+    assert BN.said("Part_6", BN.of_spec(spec)) == "Block"
+    assert PR._body_name(spec, "Part_6") == "Block"
+    from meshpipeline.engines import body_treatment as BT
+    assert BT.said_names(["Part_6"], spec) == {"Part_6": "Block"}

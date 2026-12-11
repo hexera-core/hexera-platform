@@ -632,7 +632,7 @@ _KIND_WORDS = {"shell": "a shell", "solid": "a solid", "solid_hex": "a hex solid
 
 
 def _body_name(spec: Mapping | None, bid: str, rec: Mapping | None = None) -> str:
-    b = ((spec or {}).get("bodies") or {}).get(bid)
+    b = BN.name_in(bid, (spec or {}).get("bodies") or {})       # NOTE-52: keyed "6" or "Part_6"
     name = str((b or {}).get("name") or "") if isinstance(b, Mapping) else ""
     if name and not BN.is_id_said(name):         # NOTE-52: never "Part_6" for a body with a name
         return name

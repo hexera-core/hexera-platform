@@ -37,10 +37,21 @@ def number(bid: str) -> str:
     return m.group(1) if m else ""
 
 
+def name_in(bid: str, names: Mapping[str, object] | None) -> object:
+    """The name `names` holds for a body under any of its ids: "Part_6", or "6" as the facts and the model spec key it
+    (H02, 11 Dec: the spec's "Block" under "6" was missed for Part_6, and the result said "Mesh part 6 as a solid")."""
+    names = names or {}
+    k = number(str(bid))
+    for key in (str(bid), k, f"Part_{k}" if k else ""):
+        if key and names.get(key):
+            return names[key]
+    return None
+
+
 def said(bid: str, names: Mapping[str, object] | None = None, *, one: bool = False) -> str:
     """The body as the user knows it: its file name when that reads as one, else "your part" on a one-body model
     (`one`), else "part k". An id of another kind is returned as it is."""
-    own = readable((names or {}).get(str(bid)))
+    own = readable(name_in(bid, names))
     if own:
         return own
     if one:
@@ -76,4 +87,4 @@ def of_rows(rows: Iterable[object] | None) -> dict[str, str]:
             if isinstance(r, Mapping) and r.get("id") and r.get("name")}
 
 
-__all__ = ["RULE", "is_id_said", "listed", "number", "of_rows", "of_spec", "readable", "said"]
+__all__ = ["RULE", "is_id_said", "listed", "name_in", "number", "of_rows", "of_spec", "readable", "said"]
