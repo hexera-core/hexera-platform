@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -759,6 +760,153 @@ def treatment_rows(spec: Mapping | None, rec: Mapping | None) -> list[dict]:
     return rows
 
 
+#: NOTE-spec24 (dev, 11 Dec, job 0207a014: "make the mesh hexahedral, 2 mm elements" ended "Of the 1 thing you asked
+#: for" - the 2 mm had no row): A SIZE ASKED ON THE ANALYSIS MODEL IS JUDGED ON THE DELIVERED MESH. Each size promise
+#: (typed for the whole mesh, set on a part in the model, or set on a picked face) gets a row: the size MEASURED on
+#: the body's own elements (engines/model_route.built_sizes: the median edge across its bricks) against the size
+#: asked - met inside the whole-mesh band, finer than asked, met differently (a size in one place used for the whole
+#: brick part, NOTE-spec22; a part's own size before the whole mesh's, NOTE-spec1) or not met. Solid bodies only.
+RULE_MODEL_SIZE = "NOTE-spec24"
+_FACE_OF = re.compile(r"^(Part_\d+)_Face_\d+$")
+ONE_SIZE = "this mesh is built at one size per part"
+
+
+def _mm_said(v: Any) -> str:
+    return f"{float(f'{float(v):.3g}'):g}"
+
+
+def _built_words(made: Mapping) -> str:
+    """What a body's elements measure, in words: "bricks are about 2 mm" (", 1.67 mm along the stack" when the
+    layers differ from the rows by more than the whole-mesh band)."""
+    built = made.get("built_mm") or {}
+    across, through = float(built.get("across") or 0.0), float(built.get("through") or 0.0)
+    bricks = int(made.get("hexa") or 0) > 0
+    said = f"{'bricks' if bricks else 'elements'} are about {_mm_said(across)} mm"
+    if bricks and through and abs(through - across) > MR.GLOBAL_MET_BAND * across:
+        said += f" across and {_mm_said(through)} mm along the stack"
+    return said
+
+
+def _size_on_body(asked: float, made: Mapping, place: str) -> dict:
+    """One body's elements against one size asked (`place`: "whole", "body" or "face")."""
+    across = float((made.get("built_mm") or {}).get("across") or 0.0)
+    words = _built_words(made)
+    whole = made.get("local_as_whole") if isinstance(made.get("local_as_whole"), Mapping) else None
+    own = float(made.get("size_mm") or 0.0) if made.get("size_from") == "your model" else 0.0
+    if place == "face":
+        if whole and abs(float(whole.get("asked_mm") or 0.0) - asked) <= 1e-6 * asked:
+            if whole.get("capped"):
+                return {"met": None, "differently": True, "measured": across,
+                        "delivered": f"the whole part is built finer instead ({words}): {_mm_said(asked)} mm on all "
+                                     "of it would pass 3 million bricks"}
+            return {"met": None, "differently": True, "measured": across,
+                    "delivered": f"used for the whole part ({words}): {ONE_SIZE}"}
+        if across <= asked * (1.0 + MR.GLOBAL_MET_BAND):
+            return {"met": None, "differently": True, "already_finer": True, "measured": across,
+                    "delivered": f"the whole part is already that fine ({words})"}
+        return {"met": False, "applied": False, "excess": 1, "measured": across,
+                "delivered": f"not applied ({words}): {ONE_SIZE}"}
+    if MR.global_met(asked, across):
+        return {"met": True, "excess": 0, "measured": across, "delivered": words}
+    if whole and across < asked:
+        return {"met": None, "differently": True, "measured": across,
+                "delivered": f"{words}: the {_mm_said(whole.get('asked_mm'))} mm you set in one place is used for "
+                             "the whole part"}
+    if place == "whole" and own and not MR.global_met(asked, own):
+        return {"met": None, "differently": True, "measured": across,
+                "delivered": f"{words}: the {_mm_said(own)} mm set for that part in your model is used"}
+    if across < asked:
+        return {"met": None, "finer_than_asked": True, "measured": across,
+                "delivered": f"{words}, finer than the {_mm_said(asked)} mm asked: the rows and rings are fitted to "
+                             "the part's edges and holes"}
+    return {"met": False, "excess": 1, "measured": across, "delivered": words}
+
+
+def with_typed_size(kept: Mapping | None, req: Mapping | None) -> dict:
+    """NOTE-spec24: the promise list with the size the notes typed for the whole mesh on it. The list of a shell or
+    model run is built without the notes' reading (check_shell), so "2 mm elements" typed beside "hex" was no promise
+    at all. Left out when a promise already holds that row, or the same size on a part or the whole mesh (the model
+    read the same words into the part's own size: one ask, one row). Pure."""
+    out = dict(kept or {})
+    promises = [dict(p) for p in out.get("promises") or [] if isinstance(p, Mapping)]
+    results = [dict(r) for r in out.get("results") or [] if isinstance(r, Mapping)]
+    for p in _from_requirements(req):
+        v = p.get("value")
+        if p["kind"] != "size" or not p["where"].get("whole") or not isinstance(v, (int, float)) or v <= 0:
+            continue
+        same = [q for q in promises if q.get("kind") == "size" and (
+            (p.get("row") and q.get("row") == p.get("row"))
+            or (not (q.get("where") or {}).get("faces") and isinstance(q.get("value"), (int, float))
+                and abs(float(q["value"]) - float(v)) <= 1e-6 * float(v)))]
+        if same:
+            continue
+        p["id"] = f"P{len(promises) + 1}"
+        promises.append(p)
+        results.append({"id": p["id"], "kind": p["kind"], "quote": p["quote"], "told_as": p["told_as"],
+                        "outcome": AFTER, "said": "judged on the delivered mesh"})
+    out["promises"], out["results"] = promises, results
+    return out
+
+
+def model_size_rows(spec: Mapping | None, rec: Mapping | None, kept: Mapping | None,
+                    req: Mapping | None = None) -> list[dict]:
+    """NOTE-spec24: one report row per size promise of an analysis-model run (`rec`: engines/model_route's record),
+    judged on the delivered mesh; a promise that came from a row of the notes' reading (`req`) keeps that row's own
+    words and id. [] on any other run, or when no solid body was measured. Each row carries "promise" (its id). Pure."""
+    rec = rec or {}
+    if not (rec.get("model_route") and rec.get("made")):
+        return []
+    solid = {str(b): m for b, m in (rec.get("bodies_made") or {}).items() if isinstance(m, Mapping)
+             and isinstance(m.get("built_mm"), Mapping) and float(m["built_mm"].get("across") or 0.0) > 0.0}
+    if not solid:
+        return []
+    asked_rows = {str(r.get("id")): r for r in (req or {}).get("rows") or [] if isinstance(r, Mapping) and r.get("id")}
+    order = [NOT_MET, DIFFERENTLY, MET]
+    rows: list[dict] = []
+    for p in (kept or {}).get("promises") or []:
+        if not isinstance(p, Mapping) or p.get("kind") != "size":
+            continue
+        try:
+            asked = float(p.get("value"))
+        except (TypeError, ValueError):
+            continue
+        where = p.get("where") or {}
+        if asked <= 0:
+            continue
+        if where.get("faces"):
+            place = "face"
+            bodies = sorted({m.group(1) for m in (_FACE_OF.match(str(f)) for f in where["faces"]) if m} & set(solid))
+            what = f"{_mm_said(asked)} mm on {where_words({'faces': where['faces']})}"
+        elif where.get("bodies"):
+            place = "body"
+            bodies = [str(b) for b in where["bodies"] if str(b) in solid]
+            what = f"{_mm_said(asked)} mm elements on " + ", ".join(_body_name(spec, b, rec) for b in bodies[:3])
+        elif where.get("whole"):
+            place, bodies = "whole", list(solid)
+            what = f"{_mm_said(asked)} mm elements on the whole mesh"
+        else:
+            continue
+        if not bodies:
+            continue
+        judged = [(b, _size_on_body(asked, solid[b], place)) for b in bodies]
+        body, worst = min(judged, key=lambda bj: order.index(MR.bucket(bj[1])))
+        if len(judged) > 1:
+            # several parts: the row stands as its worst part, each said by name
+            worst = {**worst, "delivered": "; ".join(f"{_body_name(spec, b, rec)}: {j['delivered']}"
+                                                     for b, j in judged[:4])}
+        base = dict(asked_rows.get(str(p.get("row"))) or {})
+        row = {**base, "id": str(base.get("id") or f"size_{p.get('id')}"),
+               "field": str(base.get("field") or "promise:size"), "asked": str(base.get("asked") or what),
+               "rule": RULE_MODEL_SIZE, "promise": p.get("id"), "body": body}
+        if p.get("quote") and not row.get("quote"):
+            row["quote"] = p["quote"]
+        for k in ("met", "differently", "finer_than_asked", "already_finer", "applied", "excess", "unchecked"):
+            row.pop(k, None)
+        row.update(worst)
+        rows.append(row)
+    return rows
+
+
 def check_shell(ws: Path | str, state: Mapping | None, *, route: str, req: Mapping | None = None) -> list[dict]:
     """NOTE-36 / NOTE-40 before a shell or mixed run: each body's treatment promise is in the model the run is handed
     (state["model_spec"], which the bodies route meshes body by body, engines/body_treatment) and is judged on the
@@ -793,13 +941,31 @@ def settle_shell(ws: Path | str, spec: Mapping | None, rec: dict) -> list[dict]:
     promise list's results settled with them, and one line said with the result. Returns the rows. Never raises."""
     try:
         rows = treatment_rows(spec, rec)
-        if not rows:
+        kept = read(ws)
+        # NOTE-spec24: on the analysis model each size asked is judged on the delivered mesh too
+        try:
+            asked = MR.requirements_of(MR.read(ws)) if rec.get("model_route") else None
+            if asked:
+                kept = with_typed_size(kept, asked)
+            sized = model_size_rows(spec, rec, kept, asked)
+        except Exception as exc:  # noqa: BLE001 - the treatments' rows as before
+            logger.warning("promises: the sizes were not judged (%s: %s)", type(exc).__name__, str(exc)[:200])
+            sized = []
+        if not rows and not sized:
             return []
         req = dict(rec.get("requirements") or {})
-        req["rows"] = [*[r for r in req.get("rows") or [] if isinstance(r, Mapping) and r.get("field") != "treatment"],
-                       *rows]
+        mine = {r["id"] for r in sized}
+        req["rows"] = [*[r for r in req.get("rows") or [] if isinstance(r, Mapping) and r.get("field") != "treatment"
+                         and r.get("id") not in mine], *rows, *sized]
         rec["requirements"] = req
-        kept = read(ws)
+        by_promise = {r["promise"]: r for r in sized}
+        for res in kept.get("results") or []:
+            if res.get("id") in by_promise:
+                res.update(outcome=MR.bucket(by_promise[res["id"]]), said=MR.line(by_promise[res["id"]]))
+        if not rows:
+            if kept:
+                write(ws, kept)
+            return sized
         by_body = {r["body"]: r for r in rows}
         for res in kept.get("results") or []:
             if res.get("kind") == "treatment":
@@ -812,7 +978,7 @@ def settle_shell(ws: Path | str, spec: Mapping | None, rec: dict) -> list[dict]:
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, "Each part as you set it: " + " ".join(MR.line(r) for r in rows), by="body_treatment",
                       whole=True)
-        return rows
+        return [*rows, *sized]
     except Exception as exc:  # noqa: BLE001 - the mesh is the result; the rows are said where they can be
         logger.warning("promises: the parts' treatments were not judged (%s: %s)", type(exc).__name__, str(exc)[:200])
         return []
@@ -854,4 +1020,4 @@ def settle(rows: list[dict], kept: Mapping | None) -> list[dict]:
 
 
 __all__ = ["AFTER", "DIFFERENTLY", "FILE", "MET", "NOT_CHECKED", "NOT_MET", "RULE_CHECK", "RULE_LIST",
-           "RULE_TREATMENT", "build", "check_shell", "check_solid", "delivered_bodies", "settle_shell", "treatment_rows", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]
+           "RULE_MODEL_SIZE", "RULE_TREATMENT", "build", "model_size_rows", "with_typed_size", "check_shell", "check_solid", "delivered_bodies", "settle_shell", "treatment_rows", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]

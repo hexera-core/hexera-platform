@@ -634,6 +634,41 @@ def plan_kinds(session: Any) -> list[str]:
         return []
 
 
+#: NOTE-spec23 (dev, 11 Dec, job 0207a014, "make the mesh hexahedral, 2 mm elements"): THE PLAN CARD SHOWS THE SIZE THE
+#: MODEL SETS. The card said "Base size: 18.4 mm: our default" beside "Use 2 mm elements" on the model card - the
+#: tetrahedral plan's default, while the bricks were built at the 2 mm typed.
+RULE_PLAN_SIZE = "NOTE-spec23"
+
+
+def plan_sizes(session: Any) -> dict[str, float]:
+    """NOTE-spec23: the element size the session's model sets on each solid body that is meshed (hex or not), in mm,
+    as it stands; {} while the words have moved on from the reading, or when none is set. Never raises."""
+    try:
+        sid = str(getattr(session, "id", "") or "")
+        record = load(sid) if sid else {}
+        if not record or record.get("route") == ROUTE_FLOW:
+            return {}
+        facts = _facts(sid)
+        if facts is None or record.get("key") != key_of(words_of(session), facts):
+            return {}
+        spec = spec_of(record, facts)
+        kinds = MS.treatments(spec)
+        out: dict[str, float] = {}
+        for bid, b in (spec.get("bodies") or {}).items():
+            if not isinstance(b, Mapping) or kinds.get(str(bid)) not in ("solid", "solid_hex"):
+                continue
+            try:
+                v = float(b.get("size_mm") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if v > 0:
+                out[str(bid)] = v
+        return out
+    except Exception as exc:  # noqa: BLE001 - the plan card as before
+        logger.warning("model spec: the plan's sizes were not read (%s)", type(exc).__name__)
+        return {}
+
+
 def plan_mix(session: Any) -> str:
     """mix_words for the session's model as it stands (the reading with the user's edits on top); "" while the words
     have moved on from the reading, or when nothing is held. Never raises."""

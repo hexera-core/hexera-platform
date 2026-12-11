@@ -289,6 +289,7 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                 # NOTE-spec21: said = applied, or told why not
                 told.append(BRICK_LOCAL.format(where=_local))
         hexa = int(counts.get("CHEXA", 0))
+        _built = built_sizes(m)
         rec.update(made=all((ws / f).exists() for f in ("shell.bdf", "shell.inp", "shell_abaqus.inp", SR.MSH)),
                    nodes=len(x), elements=n_el, quads=int(counts.get("CQUAD4", 0)),
                    trias=int(counts.get("CTRIA3", 0)), walls_mm=walls, faces=faces,
@@ -304,11 +305,15 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                                           "overlap_elements": 0}},
                    model={k: built.get(k) for k in ("joints_found", "bolt_circles", "constraints", "cad_volume_mm3",
                                                     "filled_cross_holes_mm3", "analysis", "modes", "fmax_hz")},
-                   bodies_made={k: {kk: v.get(kk) for kk in ("treatment", "mesh", "hexa", "penta", "tetra",
-                                                               "pyramids", "hex_share", "quads", "trias",
-                                                               "thickness_mm", "material", "fallback", "seeded",
-                                                               "mid_surface", "shell_not_projected")
-                                    if v.get(kk) is not None} for k, v in built["bodies"].items()},
+                   # (NOTE-spec24: with the size each body was set to, whose it was, and the size measured on it)
+                   bodies_made={k: {**{kk: v.get(kk) for kk in ("treatment", "mesh", "hexa", "penta", "tetra",
+                                                                  "pyramids", "hex_share", "quads", "trias",
+                                                                  "thickness_mm", "material", "fallback", "seeded",
+                                                                  "mid_surface", "shell_not_projected", "size_mm",
+                                                                  "size_from", "local_as_whole")
+                                       if v.get(kk) is not None},
+                                    **({"built_mm": _built[k]} if k in _built else {})}
+                                for k, v in built["bodies"].items()},
                    spec_outcome=result, treatments=_treatments(built), hexa=hexa)
         rec["words"] = words(rec, told)
         rec["spec_told"] = told
@@ -334,6 +339,45 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         # results (a few hundred MB on a 40k-element model) are not kept
         shutil.rmtree(out, ignore_errors=True)
     return rec
+
+
+#: the edges of a solid element, by its corner nodes: (across its two swept faces, along the sweep). A brick and a
+#: wedge are the lower face's corners then the upper face's (engines/plate_sweep.Swept)
+_EDGES = {"CHEXA": (((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)), ((0, 4), (1, 5), (2, 6), (3, 7))),
+          "CPENTA": (((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)), ((0, 3), (1, 4), (2, 5))),
+          "CTETRA": (((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)), ()),
+          "CPYRAM": (((0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)), ())}
+
+
+def built_sizes(m) -> dict[str, dict]:
+    """NOTE-spec24: the size each body's solid elements were BUILT at, measured on the mesh (mm): {"across": the
+    median edge of its bricks' and wedges' swept faces - of every edge when it has no brick, "through": the median
+    edge along the sweep (bricks only)}. A body with no solid element is left out. Never raises."""
+    try:
+        x = np.asarray(m.nodes, float)
+        got: dict[str, dict[str, list]] = {}
+        for bl in m.blocks:
+            pairs = _EDGES.get(bl.kind)
+            if pairs is None or not len(bl.conn):
+                continue
+            conn = np.asarray(bl.conn, int) - 1
+            swept = bl.kind in ("CHEXA", "CPENTA")
+            d = got.setdefault(str(bl.body), {"across": [], "through": [], "other": []})
+            for key, ps in zip(("across" if swept else "other", "through"), pairs, strict=True):
+                for i, j in ps:
+                    d[key].append(np.linalg.norm(x[conn[:, i]] - x[conn[:, j]], axis=1))
+        out: dict[str, dict] = {}
+        for body, d in got.items():
+            across = d["across"] or d["other"]
+            if not across:
+                continue
+            out[body] = {"across": round(float(np.median(np.concatenate(across))), 4)}
+            if d["across"] and d["through"]:
+                out[body]["through"] = round(float(np.median(np.concatenate(d["through"]))), 4)
+        return out
+    except Exception as exc:  # noqa: BLE001 - a reading; the mesh is made
+        logger.warning("model route: the built sizes were not measured (%s)", type(exc).__name__)
+        return {}
 
 
 def no_bricks_why(br: Mapping) -> str:
@@ -574,5 +618,5 @@ def _plain(v):
 
 
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
-           "no_bricks_why", "to_solid", "whole_size_mm", "local_sizes", "local_by_body",
+           "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "local_sizes", "local_by_body",
            "wanted", "write_msh"]

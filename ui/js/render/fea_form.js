@@ -363,7 +363,7 @@ export function planHtml(pl) {
    confirmed card for good). Once the part is confirmed while the mesh was still being sized, the line says what happens
    now - the run sizes it - and no later poll draws "Sizing" back. */
 const SETTLED = "settled";
-export const PLAN_SETTLED_WORDS = "The run sizes the mesh when it starts and takes the recommended one.";
+export const PLAN_SETTLED_WORDS = "The run sizes the mesh when it starts: the sizes you set, and our rules for the rest.";
 
 /** The size line once the part is confirmed: a line still "sizing" is replaced by what the run does; a sized line
  *  (the user's pick, or nothing to choose) is left as it is. True when it changed. */

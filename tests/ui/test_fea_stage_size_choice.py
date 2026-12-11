@@ -91,7 +91,7 @@ def test_while_sizing_the_panel_says_so_and_proceed_stays_on(live):
     # and a later poll that still reads "sizing" (the stage told the confirmed check) does not draw it back
     live.wait_for(f"!document.querySelector('#gstage-{sid} .fea-plan').textContent.includes('Sizing')", timeout=30,
                   what="the sizing line to settle")
-    assert _line(_plan(live, sid)) == "The run sizes the mesh when it starts and takes the recommended one."
+    assert _line(_plan(live, sid)) == "The run sizes the mesh when it starts: the sizes you set, and our rules for the rest."
     check = _check({"sizing": True})
     live.evaluate(f"window.__stages['{sid}'].update({{...{json.dumps(check)}, confirmed: {{unit: 'mm'}}}})")
     assert "Sizing" not in _plan(live, sid)["text"]
@@ -107,7 +107,7 @@ def test_a_reload_after_proceed_never_shows_sizing_for_good(live):
     live.evaluate(f"window.__stages['{sid}'].update({{...{json.dumps(_check({'sizing': True}))}, confirmed: {{unit: 'mm'}}}})")
     p = _plan(live, sid)
     assert "Sizing" not in p["text"], p["text"]
-    assert _line(p) == "The run sizes the mesh when it starts and takes the recommended one."
+    assert _line(p) == "The run sizes the mesh when it starts: the sizes you set, and our rules for the rest."
     assert_clean(live, "an FEA part reloaded after Proceed")
 
 
