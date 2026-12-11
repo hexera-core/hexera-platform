@@ -147,6 +147,25 @@ CFD_TOOLS: dict[str, dict] = {
                                  "about": "how far from the patch, mm (default: 3 local cells)"},
                  "levels": {"type": "int | None", "range": "1-2", "default": 1,
                             "about": "times the cells are halved"}}},
+    "edge_band": {
+        "description": f"Make the cells along the wall edge that runs through the section smaller, in bands by "
+                       f"distance from that edge - a strip that follows the edge, never a ball round a point "
+                       f"(engines/cfd_edge_band.edge_band: the edge is read from the mesh's own walls, where two "
+                       f"wall faces meet at more than 30 degrees - a straight edge, a rim's circle or a curved "
+                       f"edge alike; the band at the edge is halved `levels` times, each band further out once "
+                       f"less; the cells are split or re-filled the same way as refine_box, every cell outside "
+                       f"kept exactly, wall-layer cells never touched). New wall points stay on the wall's flat "
+                       f"faces: it does not sharpen a rounded edge or move the wall. [{LOCAL}]",
+        "use_when": "the cells along a sharp edge of the wall are too coarse for the flow there: a trailing or "
+                    "leading edge, a lip, a step's corner, a hole's or an inlet's rim",
+        "args": {"levels": {"type": "int | None", "range": "1-2", "default": 1,
+                            "about": "bands: times the cells at the edge are halved (each one more is about 8 "
+                                     "times the cells there)"},
+                 "reach_mm": {"type": "float | None", "range": "0.001-100000",
+                              "about": "how far from the edge the bands hold, mm (default: 3 local cells a band)"},
+                 "whole_edge": {"type": "bool | None", "default": False,
+                                "about": "true: follow the edge beyond the section to its ends, until it turns a "
+                                         "corner; false: only the part in the section"}}},
 }
 
 
@@ -158,7 +177,8 @@ SERVES: dict[str, dict[str, set[str]]] = {
             "remesh_size": {"finer", "coarser"}, "improve_quality": {"quality_refill"},
             "n_through_wall": {"through"}, "edge_band": {"through", "finer"}},
     "cfd": {"size_on_faces": {"wall_finer", "wall_coarser"}, "wake_box": {"volume_finer"}, "layers_here": {"layers"},
-            "better_quality_here": {"quality"}, "refine_box": {"volume_finer"}, "refine_near_patch": {"volume_finer"}},
+            "better_quality_here": {"quality"}, "refine_box": {"volume_finer"}, "refine_near_patch": {"volume_finer"},
+            "edge_band": {"volume_finer"}},
 }
 
 

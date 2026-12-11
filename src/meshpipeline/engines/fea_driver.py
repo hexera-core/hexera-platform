@@ -1154,6 +1154,7 @@ def carried_choices(ws: Path, state: Mapping | None, ai: dict, record: Mapping) 
                         "choices", job)
             return ai
         zone_ids = {str(z.get("id")) for z in P.zones(record) if z.get("id")}
+        zone_ids |= {g for g in (FA.band_of(z) for z in P.zones(record) if z.get("id")) if g}   # AI-fea-11
         feats = {str(k) for k in (((prev.get("ai") or {}).get("decision") or {}).get("features") or {})}
         return FA.carried(ai, prev.get("ai"), zone_ids=zone_ids, feature_ids=feats)
     except Exception:  # noqa: BLE001 - nothing carried: this run's own choices

@@ -30,6 +30,9 @@ The rules turn it into sizes (AI-fea-n, docs/RULES.md):
             rules' own plan, said in one line (and in the why record).
   AI-fea-7  a joint suggestion is shown for the user to confirm, never applied.
   AI-fea-8  after a failed pass the AI may pick one lever from the ones the ladder allows there.
+  AI-fea-11 an edge band (a wall that thins towards an edge) and a thin run are each ONE row the AI decides:
+            refine (3 through the wall along the whole of it) or a count through the wall of 2, 3 or 4; the rules
+            apply it to every band of that edge. No choice: the rules' 2.
 """
 from __future__ import annotations
 
@@ -149,12 +152,18 @@ by its id, calling fea_lever once. Each option says what it changes. Prefer the 
 the failure described; the first option is the fixed rules' default."""
 
 
-def decision_tool(with_notes: bool = False) -> dict:
+def decision_tool(with_notes: bool = False, with_bands: bool = False) -> dict:
     """The decision tool; `with_notes` (the user left notes) adds the optional one-line remark on
     what was done with them - only then, so a run without notes asks exactly the question it always
-    did and the decision cache keeps answering it."""
+    did and the decision cache keeps answering it. `with_bands` (the part has an edge band or a thin run,
+    AI-fea-11) adds a zone's optional count through the wall, only then for the same reason."""
     reason = {"type": "string", "description": "short, concrete"}
     tool = _decision_tool(reason)
+    if with_bands:
+        tool["function"]["parameters"]["properties"]["zones"]["items"]["properties"]["through_wall"] = {
+            "type": "integer", "enum": list(THROUGH),
+            "description": "only on a row of kind edge_band or thin_run: the elements through the wall along the "
+                           "whole of it. Leave out unless the user's words or the analysis give a reason."}
     if with_notes:
         from meshpipeline.contracts.user_notes import REMARK_DESCRIPTION
         tool["function"]["parameters"]["properties"]["notes_remark"] = {
@@ -198,6 +207,72 @@ def lever_tool(ids: list[str]) -> dict:
         "parameters": {"type": "object", "additionalProperties": False, "required": ["lever", "reason"],
                        "properties": {"lever": {"type": "string", "enum": list(ids)},
                                       "reason": {"type": "string"}}}}}
+
+
+#: AI-fea-11: a band is shown as ONE row - a whole edge (kind edge_band) or a whole thin run (kind thin_run), never
+#: a row a band or a ball - and the counts through its wall the AI may choose there
+BAND_KINDS = ("edge_band", "thin_run")
+THROUGH = (2, 3, 4)
+MAX_BANDS = 60
+BANDS_KEY = "edge_bands_fea"
+BANDS_FACT = (
+    "Rows of kind edge_band are a wall that thins towards an edge (a blade's leading or trailing edge, a lip, a knife "
+    "edge, a rim): the rules size it in bands that run along that edge, between the two faces named, each band "
+    "wider and coarser than the one before (wall_mm: the thinnest and thickest wall banded, reach_mm: how far from "
+    "the edge the bands hold). Rows of kind thin_run are a wall that thins with no edge along it, banded round its "
+    "thinnest line (box_mm: where). One row is the whole edge or run. The rules hold 2 elements through the wall "
+    "in every band. You decide each one: priority refine = 3 through the wall along the whole of it; through_wall "
+    "(2, 3 or 4) sets that count yourself. Do it where the user's words name that edge or place (\"finer along the "
+    "trailing edge\", \"the lip matters\", \"4 elements through the tip\") or the analysis needs the stress there; "
+    "leave the row out to keep the rules' 2. A band the notes ask finer is yours to decide, not the rules'. When "
+    "the words fit several rows and do not tell them apart, choose for every row that fits. Rows that share a face "
+    "name are stretches of ONE edge, or its two sides (along: a stretch of the edge, at_mm and stretch_mm: where "
+    "and how long): what the user says of that edge goes for every one of them alike, the thinnest too.")
+
+
+def band_of(z: Mapping) -> str | None:
+    """AI-fea-11: the band a zone is one piece of - a taper's edge (PLAN-fea-42: its id without the band's own
+    number) or a thin run (PLAN-fea-43) - else None."""
+    if z.get("kind") == "taper":
+        return str(z["id"]).rsplit("_", 1)[0]
+    if z.get("run"):
+        return str(z["run"])
+    return None
+
+
+def band_rows(zone_list: list[dict]) -> list[dict]:
+    """AI-fea-11: the bands as the model is shown them, one row an edge or a run, in id order."""
+    groups: dict[str, list[Mapping]] = {}
+    for z in zone_list:
+        g = band_of(z)
+        if g:
+            groups.setdefault(g, []).append(z)
+    rows = []
+    for gid in sorted(groups)[:MAX_BANDS]:
+        zs = groups[gid]
+        taper = zs[0].get("kind") == "taper"
+        row: dict = {"id": gid, "kind": BAND_KINDS[0] if taper else BAND_KINDS[1],
+                     "faces": [str(f) for f in zs[0].get("faces") or []][:2],
+                     "bands": len({float(f"{float(z['size_m']):.6g}") for z in zs}),
+                     "rule_size_mm": _mm(min(float(z["size_m"]) for z in zs))}
+        t = [float(z["thickness_m"]) for z in zs if z.get("thickness_m")]
+        if t:
+            row["wall_mm"] = [_mm(min(t)), _mm(max(t))]
+        if taper:
+            row["reach_mm"] = _mm(max(float(z.get("reach_m") or 0.0) for z in zs))
+            w = next((z["within_m"] for z in zs if len(z.get("within_m") or []) == 4), None)
+            if w:
+                # (a run along a stretch of the edge only: where that stretch is, and how long)
+                row["along"] = "a stretch of the edge"
+                row["at_mm"] = [_mm(v) for v in w[:3]]
+                row["stretch_mm"] = _mm(2.0 * float(w[3]))
+        else:
+            at = [[float(v) for v in z["at_m"]] for z in zs if len(z.get("at_m") or []) == 3]
+            if at:
+                row["box_mm"] = [[_mm(min(a[k] for a in at)) for k in range(3)],
+                                 [_mm(max(a[k] for a in at)) for k in range(3)]]
+        rows.append(row)
+    return rows
 
 
 def _zone_row(z: Mapping, spots: Mapping[str, Mapping]) -> dict:
@@ -244,7 +319,9 @@ def brief(record: Mapping, state: Mapping, zone_list: list[dict], *, diag_m: flo
     round by it: the same part and the same words give the same message)."""
     base = diag_m / P.MIN_DIVISIONS
     spots = {str(h.get("id")): h for h in record.get("hot_spots") or []}
-    ranked = sorted(zone_list, key=lambda z: (float(z["size_m"]), str(z["id"])))
+    # AI-fea-11: a band (an edge's, a thin run's) is one row whatever it holds; every other zone is its own row
+    bands = band_rows(zone_list)
+    ranked = sorted((z for z in zone_list if band_of(z) is None), key=lambda z: (float(z["size_m"]), str(z["id"])))
     binding = [z for z in ranked if float(z["size_m"]) < base or z["kind"] in ("hole", "fillet", "notch", "corner")]
     shown = binding[:MAX_ZONES]
     micro = list(record.get("micro") or [])[:MAX_MICRO]
@@ -257,11 +334,13 @@ def brief(record: Mapping, state: Mapping, zone_list: list[dict], *, diag_m: flo
                  "bodies": record.get("bodies"),
                  "thinnest_wall_mm": (record.get("thickness") or {}).get("min_mm"),
                  "hot_spots": len(spots), "element_limit": int(limit)},
-        "zones": [_zone_row(z, spots) for z in sorted(shown, key=lambda z: str(z["id"]))],
-        "zones_not_shown": max(0, len(zone_list) - len(shown)),
+        "zones": [_zone_row(z, spots) for z in sorted(shown, key=lambda z: str(z["id"]))] + bands,
+        "zones_not_shown": max(0, len(ranked) - len(shown)),
         "micro_details": [{"id": f"M{i}", "kind": m.get("kind"), "size_mm": m.get("size_mm"),
                            "faces": list(m.get("faces") or [])[:4]} for i, m in enumerate(micro, start=1)],
     }
+    if bands:
+        out[BANDS_KEY] = BANDS_FACT          # (only then: a part with no band is asked what it always was)
     # THE USER'S OWN NOTES, word for word (contracts/user_notes, NOTE-2): guidance for the judgement
     # calls - which zones matter, what to set aside, a budget they named. Only when there are some,
     # so a run without notes is shown exactly what it always was (the decision cache keys on it).
@@ -375,6 +454,7 @@ def _validate(arguments: str, b: Mapping) -> tuple[dict | None, list[str]]:
         return None, [f"the analysis {analysis!r} is not one of {ANALYSES}"]
     known_zones = {str(z["id"]) for z in b.get("zones") or []}
     known_features = known_zones | {str(m["id"]) for m in b.get("micro_details") or []}
+    band_ids = {str(z["id"]) for z in b.get("zones") or [] if z.get("kind") in BAND_KINDS}
     zones: dict[str, dict] = {}
     for z in _list_of_objects(raw, "zones"):
         zid, pr = str(z.get("id") or ""), str(z.get("priority") or "")
@@ -384,7 +464,17 @@ def _validate(arguments: str, b: Mapping) -> tuple[dict | None, list[str]]:
         if pr not in PRIORITIES:
             notes.append(f"zone {zid}: priority {pr!r} is not a choice: ignored")
             continue
-        zones[zid] = {"priority": pr, "reason": str(z.get("reason") or "")[:300]}
+        row: dict = {"priority": pr, "reason": str(z.get("reason") or "")[:300]}
+        n = z.get("through_wall")
+        if n is not None:
+            # AI-fea-11: a count through the wall, on a band row only and from the declared counts only
+            if zid not in band_ids or isinstance(n, bool) or n not in THROUGH:
+                notes.append(f"zone {zid}: through_wall {n!r} is not a choice there: ignored")
+            elif int(n) > P.WALL_ELEMENTS:
+                row.update({"priority": "refine", "through": int(n)})
+            elif pr == "refine":
+                row["priority"] = "standard"            # (the rules' own count, asked by number)
+        zones[zid] = row
     features: dict[str, dict] = {}
     for f in _list_of_objects(raw, "features"):
         fid, act = str(f.get("id") or ""), str(f.get("action") or "")
@@ -431,7 +521,7 @@ def _floor_size(z: Mapping) -> float | None:
     return min(sizes) if sizes else None
 
 
-def _targets(z: Mapping, size: float) -> dict:
+def _targets(z: Mapping, size: float, through: int = 0) -> dict:
     """What a refined zone's own size gives, as the measured checks read it (engines/fea_checks):
     elements per quarter-turn of a hot spot, elements through a wall."""
     out: dict = {}
@@ -441,11 +531,11 @@ def _targets(z: Mapping, size: float) -> dict:
         if t:
             out["wall_elements"] = float(f"{min(REFINE_STRESS_WALL, t / size):.3g}")
     elif z["kind"] in ("wall", "wall_spot", "taper") and t:
-        out["wall_elements"] = float(f"{min(REFINE_WALL, t / size):.3g}")
+        out["wall_elements"] = float(f"{min(through if through in THROUGH else REFINE_WALL, t / size):.3g}")
     return out
 
 
-def _refined(z: Mapping) -> tuple[float, str] | None:
+def _refined(z: Mapping, through: int = 0) -> tuple[float, str] | None:
     k, size = z["kind"], float(z["size_m"])
     t, r = _f(z.get("thickness_m")), _f(z.get("radius_m"))
     if k in _SPOTS and r:
@@ -454,7 +544,8 @@ def _refined(z: Mapping) -> tuple[float, str] | None:
             new = min(new, t / REFINE_STRESS_WALL)
         how = f"{REFINE_PER_QUARTER} elements per quarter-turn" + (f" and {REFINE_STRESS_WALL} through the wall" if t else "")
     elif k in ("wall", "wall_spot", "taper") and t:
-        new, how = t / REFINE_WALL, f"{REFINE_WALL} elements through the wall"
+        n = through if through in THROUGH else REFINE_WALL        # (AI-fea-11: the count the AI chose for a band)
+        new, how = t / n, f"{n} elements through the wall"
     elif k == "round" and r:
         new, how = P.QUARTER * r / REFINE_ROUND_PER_QUARTER, f"{REFINE_ROUND_PER_QUARTER} elements per quarter-turn"
     else:
@@ -489,6 +580,7 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
     feats = dict(decision.get("features") or {})
     applied: list[dict] = []
     out: list[dict] = []
+    told_bands: set[str] = set()         # AI-fea-11: a band's choice is said once, not once a band or a ball
     # PLAN-fea-36: the areas asked "finer" with no number - sized by that rule, never refined here
     settled = {str(f): a for a in (record.get(SETTLED_KEY) or {}).values() for f in a.get("faces") or []}
     for z in zone_list:
@@ -498,7 +590,8 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
         choice, why = None, ""
         zf = [str(f) for f in z.get("faces") or []]
         area = settled.get(zf[0]) if zf and all(f in settled for f in zf) else None
-        p0 = pri.get(zid)
+        gid = band_of(z)
+        p0 = pri.get(zid) or (pri.get(gid) if gid else None)
         if area is not None and p0 and p0["priority"] == "refine" and not (feats.get(zid) or {}).get("action") == "set_aside":
             applied.append({"id": zid, "choice": "refine", "done": False, "reason": p0["reason"], "rule": "AI-fea-1",
                             "settled_by": "PLAN-fea-36",
@@ -515,11 +608,12 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
             else:
                 applied.append({"id": zid, "choice": "set_aside", "done": False, "reason": f["reason"],
                                 "rule": "AI-fea-3", "words": f"{zid} is not a small detail (or is a wall): kept as the rules size it"})
-        p = pri.get(zid)
+        p = p0
         if choice is None and p and p["priority"] != "standard":
             choice, why = p["priority"], p["reason"]
         if choice == "refine":
-            got = _refined(z)
+            n_ai = int((p or {}).get("through") or 0)
+            got = _refined(z, n_ai)
             if got is None:
                 applied.append({"id": zid, "choice": "refine", "done": False, "reason": why, "rule": "AI-fea-1",
                                 "words": (f"{zid}: a sharp corner's stress never settles, so refining it would only add elements"
@@ -527,9 +621,15 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
             else:
                 z["size_m"], how = _r(min(before, got[0])), got[1]
                 z["ai"] = "refine"
-                z.update(_targets(z, float(z["size_m"])))
-                applied.append({"id": zid, "choice": "refine", "done": True, "reason": why, "rule": "AI-fea-1",
-                                "before_m": before, "after_m": z["size_m"], "words": f"{zid}: refined to {how}"})
+                z.update(_targets(z, float(z["size_m"]), n_ai))
+                if gid is None:
+                    applied.append({"id": zid, "choice": "refine", "done": True, "reason": why, "rule": "AI-fea-1",
+                                    "before_m": before, "after_m": z["size_m"], "words": f"{zid}: refined to {how}"})
+                elif gid not in told_bands:
+                    told_bands.add(gid)
+                    applied.append({"id": gid, "choice": "refine", "done": True, "reason": why, "rule": "AI-fea-11",
+                                    "before_m": before, "after_m": z["size_m"],
+                                    "words": f"{gid}: refined to {how} in every band along it"})
         elif choice in ("coarser", "set_aside"):
             got2 = _coarser(z)
             if got2 is None:
@@ -769,7 +869,7 @@ async def decide(record: Mapping, state: Mapping, zone_list: list[dict], *, diag
         return section(None, [], status="off", note="")
     b = brief(record, state, zone_list, diag_m=diag_m, limit=limit)
     msgs = messages_for(b)
-    tool = decision_tool(with_notes="user_notes" in b)
+    tool = decision_tool(with_notes="user_notes" in b, with_bands=BANDS_KEY in b)
     key = _key(msgs, tool)
     user_id = str((state or {}).get("user_id") or "")
     if kept:

@@ -164,8 +164,9 @@ def _grow(adj, mask: np.ndarray, rings: int) -> np.ndarray:
 
 
 def region_cells(v: VolumeMesh, region: dict) -> np.ndarray:
-    """The cells whose centre lies in the region (mm): {"box": [[x0,y0,z0],[x1,y1,z1]]} or {"patch": name,
-    "distance_mm": d} (cells within d of that patch's faces)."""
+    """The cells whose centre lies in the region (mm): {"box": [[x0,y0,z0],[x1,y1,z1]]}, {"patch": name,
+    "distance_mm": d} (cells within d of that patch's faces) or {"edge": pieces (n, 2, 3), "distance_mm": d} (cells
+    within d of a run of straight pieces: the band along an edge)."""
     _vol, cc = v.cell_geometry
     if "box" in region:
         lo, hi = (np.asarray(x, float) for x in region["box"])
@@ -178,7 +179,30 @@ def region_cells(v: VolumeMesh, region: dict) -> np.ndarray:
         C = v.face_geometry[0][p["start"]: p["start"] + p["n"]]
         d = cKDTree(C).query(cc)[0]
         return np.flatnonzero(d <= float(region.get("distance_mm", 0.0)))
+    if "edge" in region:
+        return np.flatnonzero(near_segments(cc, region["edge"], float(region.get("distance_mm", 0.0))))
     return np.zeros(0, np.int64)
+
+
+#: an edge is read as points this share of the asked distance apart (a cell is then never taken from further than
+#: the distance, and missed only in its last 1%), and as at most this many points
+EDGE_STEP, EDGE_POINTS = 0.25, 400_000
+
+
+def near_segments(points: np.ndarray, segments, distance: float) -> np.ndarray:
+    """Which points lie within `distance` of a run of straight pieces ((n, 2, 3): each piece's two ends) - the band
+    along an edge (AIVOL-10), not a ball round a point."""
+    from scipy.spatial import cKDTree
+    seg = np.asarray(segments, float).reshape(-1, 2, 3)
+    if not len(seg) or distance <= 0.0:
+        return np.zeros(len(points), bool)
+    L = np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1)
+    step = max(EDGE_STEP * distance, float(L.sum()) / EDGE_POINTS, 1e-12)
+    n = np.maximum(np.ceil(L / step).astype(np.int64), 1) + 1
+    which = np.repeat(np.arange(len(seg)), n)
+    t = (np.arange(len(which)) - np.repeat(np.cumsum(n) - n, n)) / np.repeat(n - 1, n)
+    S = seg[which, 0] + t[:, None] * (seg[which, 1] - seg[which, 0])
+    return np.isfinite(cKDTree(S).query(points, distance_upper_bound=distance)[0])
 
 
 def pick_cells(v: VolumeMesh, region: dict, *, aspect: np.ndarray | None = None,
@@ -1233,6 +1257,6 @@ CHECK = "checkMesh -constant"
 
 
 __all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "green_fill", "keep_verdict", "local_refine", "smooth_split", "zone_fill", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
-           "pick_cells", "refine", "region_cells", "prism_cells", "split_cells", "tet_cells", "write_cell_set", "write_split"]
+           "near_segments", "pick_cells", "refine", "region_cells", "prism_cells", "split_cells", "tet_cells", "write_cell_set", "write_split"]
 
 
