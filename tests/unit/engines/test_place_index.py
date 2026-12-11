@@ -308,3 +308,39 @@ def test_an_index_that_fails_never_costs_the_view_or_the_stand_ins(tmp_path, mon
     assert PI.build({"points": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], "tets": [[[0, 1, 2, 3]]],
                      "patches": [("Face_1", [[0, 1, 2]])]}, units="m") is None
     assert PI.write(ws, {"points": [], "tets": [[[0, 1, 2, 3]]], "patches": [("Face_1", [[0, 1, 2]])]}) is False
+
+
+def test_a_wall_of_two_faces_is_counted_as_the_checks_count_it_and_said_with_its_place(tmp_path):
+    # dev job 21840e4c (11 Dec): the result's 0.86 was put on "Face 3" by one source and "Face_7" by the index - the
+    # wall lies BETWEEN its two faces, counted over both faces' sizes (engines/fea_checks.measure), said as one place
+    ws = _ws(tmp_path, "plate_holes")
+    top, bottom = _flat_face(ws, 0.002), _flat_face(ws, 0.0)
+    hole = _round_face(ws, 0.00225)
+    plan = {"base_size_m": 0.003, "zones": [
+        {"id": "W1", "kind": "wall", "faces": [top, bottom], "size_m": 0.001, "thickness_m": 0.002, "rule": "PLAN-fea-3"},
+        {"id": "H1", "kind": "hole", "faces": [hole], "size_m": 0.001, "radius_m": 0.00225, "rule": "PLAN-fea-4"}]}
+    (ws / "fea_plan.json").write_text(json.dumps(plan))
+    rules = fea_checks.measure(_checks_mesh(ws), plan)
+    (ws / "quality.json").write_text(json.dumps({"fea": {"rules": rules}}))
+    idx = _hook(ws)["place_index"]
+    (wall,) = idx["walls"]
+    checks = {w["zone"]: w for w in rules["through_wall"]["short"]}
+    assert wall["faces"] == [top, bottom] and wall["through_wall"] == pytest.approx(checks["W1"]["elements"], abs=0.01)
+    assert idx["faces"][top]["through_wall"] == idx["faces"][bottom]["through_wall"] == wall["through_wall"]
+    from meshpipeline.application import mesh_lookup
+    seen = mesh_lookup.overview(idx)
+    assert seen["thinnest_walls"][0]["where"] == f"the wall between {top} and {bottom}"
+    # the result's whole-mesh figure carries its place in the same row
+    assert seen["through_wall_whole_mesh"]["min"] == rules["through_wall"]["min"]
+    assert seen["through_wall_whole_mesh"]["where"] == f"the wall between {top} and {bottom}"
+    # a hole: the checks' count and the element edges counted round each rim; measured and planned sizes apart
+    (rnd,) = idx["round_places"]
+    spot = rules["hot_spots"]["short"][0] if rules["hot_spots"]["short"] else None
+    if spot:
+        assert rnd["per_quarter_turn"] == pytest.approx(spot["per_quarter_turn"], abs=0.01)
+    assert len(rnd["rim_edges"]) == 2 and all(n >= 6 for n in rnd["rim_edges"])
+    # (the checks' count is circumference over the median edge; the rim count is what the eye counts - both carried)
+    assert rnd["measured_size_mm"] == idx["faces"][hole]["measured_size_mm"] and rnd["planned_size_mm"] == 1.0
+    assert idx["faces"][hole]["planned"][0]["planned_size_mm"] == 1.0
+    holes = mesh_lookup.look(idx, {"kind": "hole"})["by_kind"]
+    assert holes["places"][0]["rim_edges"] == rnd["rim_edges"]
