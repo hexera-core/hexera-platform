@@ -169,7 +169,16 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
             for p in e.get("parts", []):
                 if p in features and p in out:
                     out[p]["spot_m"] = [float(x) for x in e["spot_m"]]
+                    if e.get("spot_along"):
+                        out[p]["spot_along"] = True               # VER-mark35: along the edge through the spot
     return out
+
+
+def _spot(v: Mapping) -> dict:
+    """VER-mark13 / VER-mark35: the spot an area is sized in, and whether its ask runs along the edge through it."""
+    if not v.get("spot_m"):
+        return {}
+    return {"spot_m": v["spot_m"], **({"spot_along": True} if v.get("spot_along") else {})}
 
 
 #: NOTE-xx: "finer at/around/near the edges" - the EDGES of the part (every sharp edge), not the whole part: words that
@@ -281,7 +290,7 @@ def resolve_scales(sizes: Mapping[str, Mapping], zones, *, base_m: float,
         out[k] = {"min_m": float(f"{low:.6g}"), "max_m": float(f"{2.0 * target - low:.6g}"), "scale": float(scale),
                   "rule_m": float(f"{base:.6g}"), "quote": v.get("quote") or "", "rest": bool(v.get("rest")),
                   **({"faces": sorted(faces), "name": v.get("name") or k} if faces else {}),
-                  **({"spot_m": v["spot_m"]} if v.get("spot_m") else {})}
+                  **_spot(v)}
     if changes:
         # every other size as the plan holds it: the user's sizes for parts and the whole mesh, and the asks just
         # resolved (an area asked finer at its half, a kept area at the rules' sizes)
@@ -321,7 +330,7 @@ def _finer_area(v: Mapping, faces: set[str], own: list, *, around_m: float, scal
             "there_m": float(f"{there:.6g}"), "there_low_m": float(f"{there_low:.6g}"),
             "around_m": float(f"{around_m:.6g}"), "yours": yours, "kept": kept,
             "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
-            "name": v.get("name") or "", **({"spot_m": v["spot_m"]} if v.get("spot_m") else {})}
+            "name": v.get("name") or "", **_spot(v)}
 
 
 def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, Mapping], *, in_part: str,
@@ -367,7 +376,7 @@ def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, 
             "kept": False, "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
             "name": v.get("name") or "", **{k: v[k] for k in _MARKED if k in v},
             **({"last_measured": True} if measured > 0 else {}),
-            **({"spot_m": v["spot_m"]} if v.get("spot_m") else {})}
+            **_spot(v)}
 
 
 #: VER-mark23
@@ -428,7 +437,8 @@ def finer_outcomes(scaled: Mapping[str, Mapping] | None) -> list[dict]:
                **({"marked": int(v["marked"]), "finding": str(v.get("finding") or ""),
                    "where": str(v.get("marked_where") or "")} if v.get("marked") else {}),
                **({"floor_mm": float(f"{float(v['floor_m']) * 1e3:.4g}")} if v.get("floor_m") else {}),
-               **({"spot_m": list(v["spot_m"])} if v.get("spot_m") else {})}
+               **({"spot_m": list(v["spot_m"])} if v.get("spot_m") else {}),
+               **({"spot_along": True} if v.get("spot_m") and v.get("spot_along") else {})}
         row["words"] = finer_words(row)
         out.append(row)
     return out

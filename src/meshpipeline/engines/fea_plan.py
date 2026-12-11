@@ -756,6 +756,11 @@ def _raises(v: Mapping) -> bool:
     return not v.get("min_flexible") and v.get("min_m") is not None
 
 
+#: VER-mark35: A MARK ASKED FINER ALONG AN EDGE IS A BAND ALONG THAT EDGE ON THE WHOLE RE-MESH TOO (VER-mark33 was the
+#: local change only, and that is off by default: the same words on a whole re-mesh made a ball)
+RULE_MARK_EDGE = "VER-mark35"
+
+
 def _spot_ball(v: Mapping) -> bool:
     """VER-mark13: an area that is a spot marked by a click and asks for smaller elements than were there."""
     spot = v.get("spot_m")
@@ -892,7 +897,10 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
                 out.append({"id": f"UM{str(k).rsplit('_', 1)[-1]}_{i}", "kind": "mark_spot", "faces": [str(f)],
                             "size_m": _r(mid), "reach_m": _r(AREA_REACH * mid), "radius_m": _r(r),
                             "at_m": [x, y, z], "user": k, "user_min_m": lo, "user_max_m": hi,
-                            "rule_size_m": _r(mid), "rule": "VER-mark13"})
+                            "rule_size_m": _r(mid), "rule": "VER-mark13",
+                            # VER-mark35: asked ALONG THE EDGE through the spot - held along that whole edge, as far
+                            # in from it as the mark is big (the mesher finds the edge; none there: the ball)
+                            **({"along": "edge", "rule": RULE_MARK_EDGE} if v.get("spot_along") else {})})
             continue
         # a face picked on the model (NOTE-17, Pick_n) never shares its zone id with an area found (Feature_n)
         tag = "UP" if str(k).startswith("Pick_") else "U"

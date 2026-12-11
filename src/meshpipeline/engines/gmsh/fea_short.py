@@ -120,7 +120,12 @@ def along_sources(gmsh, plan: dict, tags_of) -> list[dict]:
         if g.get("part"):
             out.append({"size": size, "part": set(tags)})
             continue
-        if g.get("edge"):
+        if g.get("along"):
+            # VER-mark35: a mark asked along the edge through it - that edge's curves; none there: its faces (a ball)
+            from meshpipeline.engines.gmsh.fea_adapter import edge_at
+            src = edge_at(gmsh, tags, [float(v) for v in g["along"]]) if tags else []
+            dim, src = (1, src) if src else (2, tags)
+        elif g.get("edge"):
             dim, src = 1, sorted({c for a, b in (fs for fs in g.get("edges") or [] if len(fs) == 2)
                                   for ta in tags_of(a) for tb in tags_of(b) for c in _shared_curves(gmsh, ta, tb)})
         else:

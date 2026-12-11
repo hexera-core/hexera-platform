@@ -153,6 +153,14 @@ def apply_surface_switch(gmsh, run: dict) -> None:
 _ALGO_3D: list[str | None] = [None]
 #: MESH-25: whether the last build's size fields hold a size through a volume, and the algorithm it filled with
 _VOLUME_SIZED = [False]
+#: VER-mark35: the edges found through marks asked "along the edge" in the last size_fields (told in quality.json)
+_MARK_EDGES: list[dict] = []
+#: ...an edge is followed through every joint that turns by less than this (degrees; VER-mark33's EDGE_TURN, the
+#: estimate's fea_size_field.MARK_EDGE_TURN), over at most this many CAD curves
+MARK_EDGE_TURN = 30.0
+MARK_EDGE_CURVES = 400
+#: ...points sampled along a curve to find how near the mark it runs
+MARK_EDGE_SAMPLES = 64
 _FILLED: list[str | None] = [None]
 #: what the last build applied of a returned STEP's mesh-size hints (engines/gmsh/staged_hints.py), or None:
 #: written into quality.json as `mesh_hints` beside MESH-25's record
@@ -248,6 +256,88 @@ def _shared_curves(gmsh, a: int, b: int) -> list[int]:
     return sorted(ca & cb)
 
 
+def edge_at(gmsh, tags: list[int], at: list[float]) -> list[int]:
+    """VER-mark35: THE EDGE THROUGH A MARK - the CAD curves of the edge of faces `tags` that runs nearest the mark
+    `at` ([x, y, z, radius], the model's units) and inside its radius, followed both ways through every joint that
+    turns by less than MARK_EDGE_TURN degrees (a rim comes back to itself, a corner of the part ends it). A face's
+    seam is no edge. [] when no edge of those faces runs through the mark."""
+    import numpy as np
+
+    p, r = np.asarray(at[:3], dtype=float), float(at[3])
+
+    def ends(c: int):
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        return float(lo[0]), float(hi[0])
+
+    def seam(c: int, t: int) -> bool:
+        return sum(1 for _d, k in gmsh.model.getBoundary([(2, t)], oriented=True, combined=False) if abs(k) == c) > 1
+
+    def gap(c: int, t: int) -> float:
+        """How near the mark the curve runs (inf for a seam of its face, or a curve gmsh cannot evaluate)."""
+        try:
+            if seam(c, t):
+                return float("inf")
+            lo, hi = ends(c)
+            u = np.linspace(lo, hi, MARK_EDGE_SAMPLES)
+            q = np.asarray(gmsh.model.getValue(1, c, [float(v) for v in u]), dtype=float).reshape(-1, 3)
+        except Exception:  # noqa: BLE001
+            return float("inf")
+        return float(np.linalg.norm(q - p, axis=1).min())
+
+    best, start = float("inf"), 0
+    seen: set[int] = set()
+    for t in tags:
+        for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False, combined=False):
+            c = abs(int(c))
+            if c in seen:
+                continue
+            seen.add(c)
+            d = gap(c, t)
+            if d < best:
+                best, start = d, c
+    if not start or best > r:
+        return []
+
+    def leaving(c: int, v: int):
+        """The curve's direction AT vertex v, pointing off the curve past v (None when it has none there)."""
+        try:
+            lo, hi = ends(c)
+            at_v = np.asarray(gmsh.model.getValue(0, v, []), dtype=float)
+            a, b = (np.asarray(gmsh.model.getValue(1, c, [u]), dtype=float) for u in (lo, hi))
+            u, sign = (lo, -1.0) if np.linalg.norm(a - at_v) <= np.linalg.norm(b - at_v) else (hi, 1.0)
+            d = sign * np.asarray(gmsh.model.getDerivative(1, c, [u]), dtype=float)[:3]
+        except Exception:  # noqa: BLE001 - a curve gmsh cannot evaluate ends the edge
+            return None
+        n = float(np.linalg.norm(d))
+        return None if n < 1e-14 else d / n
+
+    took = [start]
+    for _d, v0 in gmsh.model.getBoundary([(1, start)], oriented=False, combined=False):
+        c, v = start, abs(int(v0))
+        while len(took) < MARK_EDGE_CURVES:
+            out = leaving(c, v)
+            if out is None:
+                break
+            up, _down = gmsh.model.getAdjacencies(0, v)
+            nxt, turn = 0, MARK_EDGE_TURN
+            for k in (int(k) for k in up):
+                back = None if k in took else leaving(k, v)
+                if back is None:
+                    continue
+                ang = float(np.degrees(np.arccos(np.clip(float(-(back @ out)), -1.0, 1.0))))
+                if ang < turn:
+                    nxt, turn = k, ang
+            if not nxt:
+                break
+            took.append(nxt)
+            far = [abs(int(w)) for _dd, w in gmsh.model.getBoundary([(1, nxt)], oriented=False, combined=False)
+                   if abs(int(w)) != v]
+            if not far:
+                break
+            c, v = nxt, far[0]
+    return sorted(set(took))
+
+
 def _sampling(gmsh, tags: list[int], size: float) -> int:
     longest = 0.0
     for t in tags:
@@ -334,6 +424,7 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     base = float(plan["base_size_m"])
     g1 = float(plan.get("growth") or 1.3) - 1.0
     ids = []
+    _MARK_EDGES.clear()
     # what each field can be at its lowest, entity by entity (MESH-6, reach_restricted)
     bounds: list[dict] = []
     coarse: list[dict] = []
@@ -348,6 +439,23 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
             continue
         if size >= base:
             continue
+        if g.get("along"):
+            # VER-mark35: a mark asked finer ALONG THE EDGE through it - the size held along that whole edge, out to
+            # the mark's radius from it; no edge of its faces through the mark: the mark's ball, as VER-mark13
+            a_tags = list(dict.fromkeys(t for f in g["faces"] for t in tags_of(f)))
+            found = edge_at(gmsh, a_tags, [float(v) for v in g["along"]]) if a_tags else []
+            length = 0.0
+            for c in found:
+                x0, y0, z0, x1, y1, z1 = gmsh.model.getBoundingBox(1, c)
+                length += math.dist((x0, y0, z0), (x1, y1, z1))
+            _MARK_EDGES.append({"user": g.get("user"), "curves": len(found), "span": float(f"{length:.6g}"),
+                                "size": size, "reach": float(g["reach"]) if found else float(g["spot_reach"]),
+                                "made": "edge" if found else "ball"})
+            if found:
+                g = {**g, "curves": found}
+            else:
+                g = {**g, "edge": False, "reach": float(g["spot_reach"]), "balls": [list(g["along"])],
+                     "ball_sizes": [size], "links": []}
         if g.get("balls"):
             # PLAN-fea-3's thin spots: the wall's Threshold off its face, held only inside the spots'
             # balls (each its size inside, growing at the plan's rate outside) - the larger of the two
@@ -421,9 +529,9 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
                                    "dist_max": (base - size) / max(g1, 1e-6), "sampling": int(n)})
         dists = []
         if g["edge"]:
-            curves = sorted({c for a, b in (fs for fs in g["edges"] if len(fs) == 2)
-                             for ta in tags_of(a) for tb in tags_of(b)
-                             for c in _shared_curves(gmsh, ta, tb)})
+            curves = g.get("curves") or sorted({c for a, b in (fs for fs in g["edges"] if len(fs) == 2)
+                                                for ta in tags_of(a) for tb in tags_of(b)
+                                                for c in _shared_curves(gmsh, ta, tb)})
             if not curves:
                 continue
             dist = gmsh.model.mesh.field.add("Distance")
@@ -1893,6 +2001,9 @@ def _build(gmsh, ws: Path, plan: dict, geom: Path, asm: dict | None, sidecar: di
     note_stage(ws, "sizing", "setting the element sizes")
     _VOLUME_SIZED[0] = False
     bg = size_fields(gmsh, sized, surfaces, face_tags, part_volumes, whole=whole, short=short)
+    for m in _MARK_EDGES:
+        print(f"[GMSH-FEA] mark asked along the edge: {m['made']} ({m['curves']} CAD curve(s)) (VER-mark35)",
+              file=sys.stderr)
     # A RETURNED STEP'S MESH-SIZE HINTS (engines/gmsh/staged_hints.py), when the run staged them for these exact
     # bytes: under one Min with the plan's own field, so a hint only refines the faces it names. None staged:
     # nothing here touches gmsh, the same mesh
@@ -2693,6 +2804,8 @@ def _mesh(workspace) -> int:
                if scale != 1.0 else {}),
             # MESH-24: the short edges and narrow faces sized at their own size
             **({"fea_short_edges": _short_record(built["short"], scale, face_tags)} if built.get("short") else {}),
+            # VER-mark35: the marks asked along an edge - the edge found through each (or the ball, none there)
+            **({"fea_mark_edges": [dict(m) for m in _MARK_EDGES]} if _MARK_EDGES else {}),
             # MESH-9: the tiny faces meshed as part of a neighbour, and into which named face each went
             **({"fea_tiny": tiny_out} if tiny_out else {}),
             # MESH-mmg-1: what the MMG post-pass did, volume by volume

@@ -80,9 +80,9 @@ def _record(pr: pp.Prism, size_mm: float, part: str) -> dict:
     for k in range(len(pr.cells)):
         t, _ = pr.column(k)
         mid, pair = f"Mid_{k + 1}", f"P{k + 1}"
-        mids.append({"id": mid, "pair": pair, "body": part, "faces": [], "thickness_mm": round(t, 6), "shell": True,
+        mids.append({"id": mid, "pair": pair, "body": part, "faces": [], "thickness_mm": float(size_mm), "shell": True,
                      "area_mm2": round(float(pr.cell_areas[k]), 4), "kind": "plane", "extended": []})
-        pairs.append({"id": pair, "faces": [], "thickness_mm": round(t, 6), "spread": 0.0, "rays": 0, "even": True,
+        pairs.append({"id": pair, "faces": [], "thickness_mm": float(size_mm), "spread": 0.0, "rays": 0, "even": True,
                       "why": "", "sheet": "S1", "size_mm": span, "width_mm": round(t, 6), "ratio": span / max(t, 1e-9),
                       "shell": True, "mids": [mid]})
     return {"mids": mids, "pairs": pairs, "surface_faces": [m["id"] for m in mids], "source": part,
