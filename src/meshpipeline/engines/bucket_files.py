@@ -236,11 +236,16 @@ def write_stand_ins(workspace) -> list[str]:
                 logger.warning("kept files: the viewer's heatmap was not measured", exc_info=True)
             save_viewer_mesh(ws / VIEWER_MESH_FILE, mesh, fields)
             made.append(VIEWER_MESH_FILE)
-            # CHAT-llm13: the mesh place by place, indexed now while the volume is here (the chat's lookups)
-            from meshpipeline.engines import place_index
-            from meshpipeline.engines.shell_delivery import is_shell_workspace as _shell
-            if not _shell(ws) and place_index.write(ws, mesh, fields):
-                made.append(PLACE_INDEX_FILE)
+            # CHAT-llm13: the mesh place by place, indexed now while the volume is here (the chat's lookups) - never a
+            # reason to lose the stand-ins or the mesh: a failure leaves the file out, and the chat says it holds only
+            # the whole-mesh numbers
+            try:
+                from meshpipeline.engines import place_index
+                from meshpipeline.engines.shell_delivery import is_shell_workspace as _shell
+                if not _shell(ws) and place_index.write(ws, mesh, fields):
+                    made.append(PLACE_INDEX_FILE)
+            except Exception:  # noqa: BLE001
+                logger.warning("kept files: the place index was not written", exc_info=True)
     except Exception:  # noqa: BLE001 - a stand-in is a view, never a reason to lose the mesh
         logger.warning("kept files: the viewer's surface was not written", exc_info=True)
     try:

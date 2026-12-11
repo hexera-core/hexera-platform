@@ -1064,7 +1064,7 @@ MODE_FREE, MODE_PLAN, MODE_ANSWER, MODE_ANSWER_THEN_PLAN, MODE_READ_THEN_PLAN = 
 #: names (the engine is chosen, never asked) - never the admission check or the submission, which put
 #: a step in front of the user
 READ_ONLY_TOOLS = frozenset({"web_search", "recommend_compatible_engines", "propose_engine_selection",
-                             "confirm_engine_selection"})
+                             "confirm_engine_selection", "look_up_mesh"})
 
 
 def turn_mode(messages, *, approval_live: bool, plan_was_shown: bool) -> str:
