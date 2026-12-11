@@ -671,7 +671,8 @@ SIZES_AT_RUN = ("The overall element size is worked out from the measured part w
 SIZES_BEING_PLANNED = ("The check is still sizing the mesh, so the overall element size and the element count will "
                        "be on the stage in a moment.")
 #: the zone kinds of the FEA plan (engines/fea_plan.zones) in the words the answer names them by
-_ZONE_WORDS = {"wall": "the thin walls", "wall_spot": "thin spots in a wall", "corner": "the sharp inside corners",
+_ZONE_WORDS = {"wall": "the thin walls", "wall_spot": "thin spots in a wall", "taper": "the walls that thin towards an edge",
+               "corner": "the sharp inside corners",
                "round": "the rounded edges", "relief": "the raised or sunk detail", "fillet": "the fillets",
                "hole": "the holes", "notch": "the notches", "groove": "the grooves", "area": "an area you named"}
 

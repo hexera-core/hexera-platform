@@ -810,7 +810,7 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
     pairs = pairs if pairs is not None else ff.edge_pairs(s)
     complete = True
     if len(s.tris) <= max_ray_triangles:
-        thick = ff.wall_thickness(s)
+        thick = ff.wall_thickness(s, pairs=pairs)
     else:
         thick = {"per_label": {}, "min": None, "rays": 0}
         complete = False
@@ -862,6 +862,27 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
                 row["thin_spots"] = [{"at_mm": _pt(sp["at"]), "radius_mm": _r(sp["radius"]),
                                       "thickness_mm": _r(sp["thickness"])}
                                      for i, sp in enumerate(thin[k]["spots"]) if (k, i) in kept_set]
+                # PLAN-fea-42: the thin readings that run along an edge of the face - bands by the distance from it
+                if thin[k].get("tapers"):
+                    row["tapers"] = [{"edge": [name, s.names[tp["other"]]], "length_mm": _r(tp["length"]),
+                                      "readings": int(tp["readings"]),
+                                      **({"within_mm": [*_pt(tp["within"][0]), _r(tp["within"][1])]}
+                                         if tp.get("within") else {}),
+                                      "bands": [{"reach_mm": _r(b["reach"]), "thickness_mm": _r(b["thickness"])}
+                                                for b in tp["bands"]]} for tp in thin[k]["tapers"]]
+                # PLAN-fea-43: the thin runs with no edge along them - bands round each one's thinnest part
+                if thin[k].get("runs"):
+                    row["thin_runs"] = [{"readings": int(rn["readings"]),
+                                         "bands": [{"thickness_mm": _r(b["thickness"]), "reach_mm": _r(b["reach"]),
+                                                    "radius_mm": _r(b["radius"]),
+                                                    "at_mm": [_pt(c) for c in b["at"]]} for b in rn["bands"]]}
+                                        for rn in thin[k]["runs"]]
+                # ...and the thinnest spot the two caps left out, if any (the plan holds the face's own wall to it)
+                out_of = [sp["thickness"] for i, sp in enumerate(thin[k]["spots"]) if (k, i) not in kept_set]
+                if thin[k].get("dropped") is not None:
+                    out_of.append(thin[k]["dropped"])
+                if out_of:
+                    row["thin_dropped_mm"] = _r(min(out_of))
         faces[name] = row
 
     def face_wall(k: int) -> float:

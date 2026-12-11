@@ -409,7 +409,8 @@ class _Group:
 
 #: the zone kinds held along the edge their two faces share: a capped corner, an edge the user asked finer (NOTE-xx), a
 #: junction (PLAN-fea-38) and the section it runs into (PLAN-fea-40)
-EDGE_KINDS = ("corner", "edge", "junction", "section")
+#: (PLAN-fea-42: a taper's bands are held along the edge the wall thins towards)
+EDGE_KINDS = ("corner", "edge", "junction", "section", "taper")
 
 
 def group_zones(zones: list[dict]) -> list[dict]:
@@ -423,6 +424,7 @@ def group_zones(zones: list[dict]) -> list[dict]:
     buckets: dict[tuple[int, bool, int], list[dict]] = {}
     spots: dict[tuple[int, str], list[dict]] = {}
     parts: list[dict] = []
+    stretches: list[dict] = []
     for z in zones:
         size = float(z["size_m"])
         if size <= 0 or not math.isfinite(size):
@@ -431,6 +433,11 @@ def group_zones(zones: list[dict]) -> list[dict]:
             parts.append(z)
             continue
         b = int(math.floor(math.log(size) / math.log(GROUP_RATIO)))
+        if z.get("kind") == "taper" and z.get("within_m"):
+            # PLAN-fea-42: a taper along a STRETCH of an edge is a group of its own - held along the edge, but only
+            # inside the ball round its stretch (the larger of the two laws, as a thin spot's)
+            stretches.append(z)
+            continue
         if z.get("kind") in ("wall_spot", "mark_spot"):     # (VER-mark13: a marked spot is a ball on its face)
             # PLAN-fea-41: ONE GROUP PER FACE, each ball at its own size (a size band per group gave neighbouring
             # spots of one trailing edge different sizes: round patches, not a band)
@@ -460,11 +467,16 @@ def group_zones(zones: list[dict]) -> list[dict]:
         zs = sorted(zs, key=lambda z: (float(z["size_m"]), [float(v) for v in z["at_m"]]))
         balls = [[*[float(v) for v in z["at_m"]], float(z["radius_m"])] for z in zs]
         # (only measured thin spots are linked: a user's marked spot is a ball of its own, VER-mark13)
-        thin = [k for k, z in enumerate(zs) if z.get("kind") == "wall_spot"]
+        # (...nor a run's balls, PLAN-fea-43: they stand close enough along it to read as one band already)
+        thin = [k for k, z in enumerate(zs) if z.get("kind") == "wall_spot" and not z.get("run")]
         links = sorted(sorted([thin[i], thin[j]]) for i, j in spot_links([balls[k] for k in thin]))
         out.append({"size": min(float(z["size_m"]) for z in zs),
                     "reach": max(float(z.get("reach_m") or 0.0) for z in zs), "edge": False, "faces": [face],
                     "edges": [], "balls": balls, "ball_sizes": [float(z["size_m"]) for z in zs], "links": links})
+    for z in sorted(stretches, key=lambda z: (float(z["size_m"]), str(z.get("id")))):
+        out.append({"size": float(z["size_m"]), "reach": float(z.get("reach_m") or 0.0), "edge": True,
+                    "faces": sorted({str(f) for f in z.get("faces") or []}, key=_face_key),
+                    "edges": [list(z.get("faces") or [])[:2]], "within": [float(v) for v in z["within_m"]]})
     # PLAN-fea-17: AN ASSEMBLY PART'S BASE holds THROUGH THE PART (a ceiling inside its volume, not only
     # on its faces), growing only outside it; one group per part, never merged with another part's
     for z in parts:
@@ -653,7 +665,13 @@ class SizeField:
                 key = (aa.tobytes(), bb.tobytes(), float(spacing))
                 edge = self._edge_sets.get(key) or self._edge_was.get(key) or _EdgeDistance(aa, bb, spacing)
                 self._edge_sets[key] = edge
-                out.append(_Group(g["size"], g["reach"], None, edge, lo=both.min(axis=0), hi=both.max(axis=0)))
+                lo, hi, held = both.min(axis=0), both.max(axis=0), None
+                if g.get("within"):
+                    # PLAN-fea-42: a stretch of the edge - the edge's law only inside the ball round the stretch
+                    c, r = np.asarray(g["within"][:3], dtype=float), float(g["within"][3])
+                    held = _BallDistance([g["within"]], None, None, g["size"], self.growth - 1.0)
+                    lo, hi = np.maximum(lo, c - r), np.minimum(hi, c + r)
+                out.append(_Group(g["size"], g["reach"], None, edge, held, lo=lo, hi=hi))
             else:
                 # ONE GROUP PER PART of an assembly (a face group spans every part with a zone of that
                 # size): each has its own box, so a point far from a part never measures its faces

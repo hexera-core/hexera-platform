@@ -89,6 +89,38 @@ def junction_size(mesh, tags_a: list[int], tags_b: list[int]) -> float | None:
     return float(np.median(np.linalg.norm(xyz[e[:, 1]] - xyz[e[:, 0]], axis=1)))
 
 
+def band_size(mesh, tags_a: list[int], tags_b: list[int], lo_m: float, hi_m: float,
+              within_m=None) -> float | None:
+    """PLAN-fea-42: the element size in one band along the edge faces a and b share - the median edge of face a's
+    triangles whose middle lies more than `lo_m` and at most `hi_m` from the nodes of that edge; None when the
+    faces share no node or no triangle of a lies in the band. `within_m`: [x, y, z, R] of a taper along a stretch of
+    the edge - only the edge's nodes inside that ball."""
+    from scipy.spatial import cKDTree
+
+    index = {int(n): i for i, n in enumerate(np.asarray(mesh.node_ids).tolist())}
+    xyz = np.asarray(mesh.xyz, dtype=float)
+
+    def tris(tags):
+        blocks = [np.asarray(mesh.faces[t])[:, :3] for t in tags if mesh.faces.get(t) is not None and len(mesh.faces[t])]
+        return np.vectorize(index.get, otypes=[np.int64])(np.concatenate(blocks)) if blocks else None
+
+    a, b = tris(tags_a), tris(tags_b)
+    if a is None or b is None:
+        return None
+    shared = np.intersect1d(np.unique(a), np.unique(b))
+    if within_m is not None and len(shared):
+        w = np.asarray(within_m, dtype=float)
+        shared = shared[np.linalg.norm(xyz[shared] - w[:3], axis=1) <= w[3]]
+    if not len(shared):
+        return None
+    d = cKDTree(xyz[shared]).query(xyz[a].mean(axis=1))[0]
+    row = a[(d > lo_m) & (d <= hi_m)]
+    if not len(row):
+        return None
+    e = np.unique(np.sort(np.vstack([row[:, [0, 1]], row[:, [1, 2]], row[:, [2, 0]]]), axis=1), axis=0)
+    return float(np.median(np.linalg.norm(xyz[e[:, 1]] - xyz[e[:, 0]], axis=1)))
+
+
 def face_tag(name: str) -> int | None:
     try:
         return int(str(name).rsplit("_", 1)[-1])
@@ -104,7 +136,7 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
     # a hot spot or a corner only where its zone binds (finer than the base)
     # (VER-mark13: a spot the user marked is measured at the spot by the result's own row, not here)
     zones = [z for z in plan.get("zones") or [] if z["kind"] != "mark_spot"
-             and (z["kind"] in ("wall", "wall_spot") or float(z["size_m"]) < base)]
+             and (z["kind"] in ("wall", "wall_spot", "taper") or float(z["size_m"]) < base)]
     names = sorted({f for z in zones for f in z.get("faces") or []})
     if tags_by_name is not None:
         # an assembly: Part_k_Face_j is the mesh surfaces that carry that name
@@ -113,7 +145,32 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
         sizes = face_sizes(mesh, {n: t for n in names if (t := face_tag(n)) is not None})
     per_quarter = P.HOT_SPOT_PER_QUARTER
     walls, spots, corners, short = [], [], [], []
+    inner: dict[tuple[str, str, str], float] = {}     # PLAN-fea-42: how far the bands nearer the edge reach
     for z in zones:
+        if z["kind"] == "taper":
+            # a band of a wall that thins towards an edge: the size on the thin face between the band before it
+            # and its own reach from the edge (the zones come nearest the edge first)
+            pair = (str(z["faces"][0]), str(z["faces"][1]))
+            run = (*pair, str(z.get("id", "")).rsplit("_", 1)[0])       # (two runs on one edge: each its own bands)
+            lo, hi = inner.get(run, 0.0), float(z["reach_m"])
+            inner[run] = hi
+            tg = [list(tags_by_name.get(f) or []) if tags_by_name is not None else [face_tag(f)] for f in pair]
+            try:
+                h_band = band_size(mesh, [int(x) for x in tg[0] if x is not None],
+                                   [int(x) for x in tg[1] if x is not None], lo, hi, z.get("within_m"))
+            except Exception:  # noqa: BLE001 - a place that cannot be read is left out, never a failed check
+                h_band = None
+            if h_band is None:
+                continue
+            n = float(z["thickness_m"]) / h_band
+            need = _wall_need(z)
+            ok = n >= need * TOLERANCE
+            walls.append({"zone": z["id"], "face": pair[0], "thickness_mm": round(z["thickness_m"] * 1e3, 4),
+                          "elements": round(n, 2), "needed": need, "ok": ok, "band": True,
+                          "from_edge_mm": [round(lo * 1e3, 3), round(hi * 1e3, 3)]})
+            if not ok:
+                short.append(z["id"])
+            continue
         if z["kind"] == "wall_spot":
             # a thin spot: the element size on its face within its ball
             face = z["faces"][0]
@@ -232,4 +289,4 @@ def _wall_need(z: Mapping) -> float:
     return float(z.get("wall_elements") or P.WALL_ELEMENTS)
 
 
-__all__ = ["TOLERANCE", "face_sizes", "face_tag", "junction_size", "measure", "spot_size"]
+__all__ = ["TOLERANCE", "band_size", "face_sizes", "face_tag", "junction_size", "measure", "spot_size"]

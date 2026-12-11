@@ -138,7 +138,7 @@ def fea_wall_elements(target: dict, value) -> tuple[str, str]:
         if not t:
             continue
         before = float(z["size_m"])
-        if z.get("kind") in ("wall", "wall_spot"):
+        if z.get("kind") in ("wall", "wall_spot", "taper"):
             z["size_m"] = float(t) / n
             z["wall_elements"] = n
             z["why"] = f"{z.get('why', '').split(':')[0]}: {n} elements through it, as your notes ask"
@@ -154,7 +154,7 @@ def fea_wall_elements(target: dict, value) -> tuple[str, str]:
         lo = z.get("user_min_m")
         if lo is not None and float(z["size_m"]) < float(lo) * (1 - 1e-6):
             z["count_wins"] = n          # fea_plan.user_words says why it is finer than the range
-            if z.get("kind") in ("wall", "wall_spot"):
+            if z.get("kind") in ("wall", "wall_spot", "taper"):
                 under_min.append(float(lo))
     if not walls:
         return "applied", "no wall of this part is thin enough to set the element size; its own size gives more"
