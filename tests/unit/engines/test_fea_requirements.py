@@ -40,7 +40,8 @@ def test_a_global_size_is_every_parts_own_size():
     got = FR.whole_sizes({}, _sizes(**{"global": 10}), ["Part_1"], base_m=0.02)
     # FEAREQ-new2: the mesher is set a little under the size typed, so it builds at it; NOTE-xx: the size is said as
     # the user typed it, never as the band it holds
-    assert got == {"Part_1": {"min_m": 0.005, "max_m": 0.015, "name": "the whole mesh", "whole": True,
+    # PLAN-fea-33 (11 Dec, "Yes, hold 5 mm"): the size typed is held - no zone below it unless it would not build
+    assert got == {"Part_1": {"min_m": 0.010, "max_m": 0.010, "name": "the whole mesh", "whole": True,
                               "asked": "10 mm elements", "set_m": pytest.approx(0.010 * FR.SET_PER_BUILT)}}
     # with their own shortest edge, no zone is held coarser than it; the part's size is still the global size
     got = FR.whole_sizes({}, _sizes(**{"global": 10, "min_edge": 2}), ["Part_1"], base_m=0.02)
@@ -91,7 +92,12 @@ def test_the_whole_mesh_is_held_like_a_sized_part_and_said_once():
             "spot": "H2"}
     sizes = FR.whole_sizes({}, _sizes(**{"global": 10}), FR.part_ids([wall, hole]), base_m=0.02)
     zs = {z["id"]: z for z in P.user_sized([wall, hole], sizes)}
-    assert zs["W3"]["size_m"] == pytest.approx(0.005) and zs["H2"]["size_m"] == pytest.approx(0.005)
+    # the typed 10 mm holds on the thin wall too, and on a hole wide enough to keep 3 per quarter-turn at it (PLAN-fea-30)
+    assert zs["W3"]["size_m"] == pytest.approx(0.010) and zs["H2"]["size_m"] == pytest.approx(0.010)
+    # a hole too small for that is held at what builds valid, and named
+    small = {**hole, "id": "H3", "radius_m": 0.004}
+    (z,) = P.user_sized([small], sizes)
+    assert z["size_m"] < 0.010 and z.get("valid_held") == "curve"
     assert P.user_base(sizes) == pytest.approx(0.010 * FR.SET_PER_BUILT)       # FEAREQ-new2: set to build at 10 mm
     said = P.user_words({"user_sizes": sizes, "zones": list(zs.values())})
     # NOTE-new2: the size quoted as asked, never the range held round it ("5-15 mm")
