@@ -241,8 +241,7 @@ def write_stand_ins(workspace) -> list[str]:
             # the whole-mesh numbers
             try:
                 from meshpipeline.engines import place_index
-                from meshpipeline.engines.shell_delivery import is_shell_workspace as _shell
-                if not _shell(ws) and place_index.write(ws, mesh, fields):
+                if place_index.write(ws, mesh, fields):
                     made.append(PLACE_INDEX_FILE)
             except Exception:  # noqa: BLE001
                 logger.warning("kept files: the place index was not written", exc_info=True)

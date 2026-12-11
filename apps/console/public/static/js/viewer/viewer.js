@@ -792,6 +792,8 @@ function initViewer(job,surf,uiCfg){
     noFaces:!!surf.thermal,opts:_openOpts[job]||{},
     // marking and measuring both take the click: one at a time
     onArm:()=>{if(measuring&&tb)tb.close();},
+    // a plain click picks a face (CHAT-llm13) only when no other tool has the click
+    clickFree:()=>!measuring&&!activeMetric,
     hint:t=>{hintEl.textContent=t||(activeMetric?HEAT_HINT:MOUSE_HINT);},
     settle:()=>{clampCam();ren.resetCameraClippingRange();rw.render();},
     buildBefore:old=>(old.patches||[]).map((p,i)=>patchActor(p,i).actor)});
