@@ -411,9 +411,28 @@ def resolve(ws: Path | str, state: Any, *, route: str) -> int:
                 first["also"] = new[1:]
             notes[i] = {**n, "mark": {**n["mark"], "ask": first}}
         return turned
-    except Exception:  # noqa: BLE001 - the asks as they were
+    except Exception:  # noqa: BLE001 - never the asks as they were: a route with no tool for them would answer nothing
         logger.warning("mark intent: even / smooth not resolved", exc_info=True)
-        return 0
+        return _as_quality(state, route=route)
+
+
+def _as_quality(state: Any, *, route: str) -> int:
+    """The floor under resolve: when the size round a mark could not be worked out, an "even" (and, off the solid
+    route, a "smooth") is made as better shapes there - the next best every route has a tool for - so the mark is
+    never left with an ask no tool answers (a row with no words). Never raises."""
+    turned = 0
+    try:
+        notes = (state or {}).get("user_notes") if isinstance(state, Mapping) else None
+        for i, n in enumerate(notes or ()):
+            if not (isinstance(n, Mapping) and isinstance(n.get("mark"), Mapping)):
+                continue
+            a = n["mark"].get("ask")
+            if isinstance(a, Mapping) and (a.get("kind") == "even" or (a.get("kind") == "smooth" and route != "solid")):
+                notes[i] = {**n, "mark": {**n["mark"], "ask": {**a, "kind": "quality", "intent": str(a["kind"])}}}
+                turned += 1
+    except Exception:  # noqa: BLE001
+        logger.warning("mark intent: the floor under even / smooth failed", exc_info=True)
+    return turned
 
 
 # #

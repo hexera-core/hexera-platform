@@ -59,6 +59,10 @@ def test_end_to_end_flow_a_marks_look_reaches_the_result(monkeypatch, tmp_path):
         {"x": 1.5, "y": 1.5, "z": 1.5, "span": 2.0, "note": "the cells here are clumped, spread them out"}]})
     assert r.status_code == 202 and r.json()["kind"] == "change"
     notes = dispatched["user_notes"]
+    # VER-any7, as the run does before a route reads its requirements (application/pipeline_run): "even" with no
+    # delivered mesh to measure round the mark is made as better shapes there, the tool the flow route has
+    from meshpipeline.application import mark_intent as MI
+    assert MI.resolve(tmp_path, {"user_notes": notes}, route="flow") == 1
     req, _d, _n = MR.check(_reading(), "\n".join(n["text"] for n in notes), MR.FLOW)
     req = MR.bind_picks(req, notes, cells=True)
     _box(tmp_path)
@@ -66,7 +70,7 @@ def test_end_to_end_flow_a_marks_look_reaches_the_result(monkeypatch, tmp_path):
     (tmp_path / "bashrc").write_text("")
     MRW.rework(tmp_path, bashrc=str(tmp_path / "bashrc"))
     rows = MRS.rows({"user_notes": UN.clean(notes), "openfoam_workspace": str(tmp_path)})
-    assert len(rows) == 1 and rows[0]["asked"]["kind"] == "even"       # VER-any7: "clumped, spread them out" is evening out
+    assert len(rows) == 1 and rows[0]["asked"]["kind"] == "quality"    # (asked as "even": made as better shapes here)
     assert rows[0]["status"] in ("done", "partly", "not_done") and rows[0]["said"]
     assert rows[0]["measured"], "a quality ask is answered with the numbers at the mark"
 
