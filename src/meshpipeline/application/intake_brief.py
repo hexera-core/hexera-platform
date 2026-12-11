@@ -286,7 +286,7 @@ def _shell_numbers(facts: Any, stage_plan: dict | None) -> dict[str, Any]:
 
 
 def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict | None = None, *,
-                 triangles: bool = False) -> dict | None:
+                 triangles: bool = False, costing: bool = False) -> dict | None:
     """NOTE-xx: THE PLAN CARD'S MESH ROWS before Proceed - {"elements" (plain words), "base_size_mm", "base_size_why"
     ("from you" when the user's count or sizes set it, else "our default"), "finest_size_mm", "planned" (the count),
     "noun" ("elements" / "shell elements" / "cells")}, each only when the product holds it; None when it holds none.
@@ -327,6 +327,9 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         n = int(facts.get("elements") or after.get("elements") or 0)
         if n:
             out["planned"] = n
+        if costing:
+            out["base_size_why"] += UPDATING
+            out.pop("planned", None)
     elif isinstance(stage_plan, dict) and stage_plan.get("known"):
         held = stage_plan.get("element_order")
         if held in _TET_WORDS:
@@ -338,7 +341,26 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
             out["finest_size_mm"] = _mm(stage_plan.get("finest_mm"))
         if int(stage_plan.get("planned") or 0):
             out["planned"] = int(stage_plan["planned"])
+        if costing and out.get("base_size_why"):
+            out["base_size_why"] += UPDATING
+            out.pop("planned", None)
     return out if len(out) > 1 else None
+
+
+#: NOTE-50: WHAT WAS TYPED IS STILL BEING COSTED (the reading runs, or its cost does: about 30 s on a small part). The
+#: card said "Base size 11.5 mm: our default ... about 360k" for the 23 s between "5 mm nominal element size" and Proceed
+#: (dev, 11 Dec, K01) - numbers the typed size had already replaced, shown as the plan. Until the cost lands the base
+#: row says it is being updated, and no count is shown
+RULE_COSTING = "NOTE-50"
+UPDATING = " - updating for what you typed"
+
+
+def costing_now(part_matches: dict | None, typed: bool) -> bool:
+    """NOTE-50: whether the user's typed asks are still being read or costed (the card's numbers are about to change).
+    Pure."""
+    pm = part_matches if isinstance(part_matches, dict) else {}
+    return bool(typed) and (bool(pm.get("cost_pending")) or pm.get("status") in ("reading", "ready")
+                            or bool(pm.get("stale")))
 
 
 def build_brief(session: Any, *, part_matches: dict | None = None,
@@ -427,7 +449,8 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
         brief["part_matches"] = part_matches
     # NOTE-xx: THE PLAN CARD'S MESH ROWS, before Proceed and again after every typed ask (its cost rides on the checklist)
     if goal != "standalone":
-        plan = mesh_plan_of(brief, part_matches, stage_plan, triangles=triangles)
+        plan = mesh_plan_of(brief, part_matches, stage_plan, triangles=triangles,
+                            costing=costing_now(part_matches, bool(brief.get("user_notes"))))
         if plan:
             brief["mesh_plan"] = plan
     brief["checks"] = build_checks(brief)

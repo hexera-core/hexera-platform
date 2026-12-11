@@ -82,6 +82,8 @@ _SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(mm|cm|m|in)\b\s*(?:elements?|element siz
                    r"(?:element size|mesh size|size|fineness|resolution)\s*(?:of|=|:|to)?\s*(\d+(?:\.\d+)?)\s*(mm|cm|m|in)\b",
                    re.I)
 _UNIT_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
+#: a length with its unit, alone in an ask (NOTE-45: "0.5 mm here" with a pick)
+_ONE_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(mm|cm|in)\b", re.I)
 _MATERIALS = re.compile(r"\b(alumin(?:i)?um|al\s?\d{4}|aa\s?\d{4}|\d{4}[- ]t\d+|steel|stainless(?: steel)?|titanium|"
                         r"ti-?6al-?4v|copper|cfrp|carbon fib(?:re|er)|plastic)\b", re.I)
 #: words that say a body is THIS one picked on the model
@@ -558,6 +560,11 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 _set(spec, ids, "thickness_mm", round(v, 4))
                 done.append(f"{v:g} mm thick")
             sz = _SIZE.search(ask)
+            one = _ONE_SIZE.findall(ask)
+            if not sz and len(one) == 1 and any(str(f.get("id") or "") for f in faces) and \
+                    re.search(r"\bhere\b|\bth(?:is|ese|at|ose)\b", low) and not MS.read_options(ask):
+                # NOTE-45: a size typed with a pick and no element word ("FEA, 0.5 mm here") sizes the picked faces
+                sz = _SIZE.search(f"{one[0][0]} {one[0][1]} elements")
             if sz:
                 v = round(_mm(sz.group(1) or sz.group(3), sz.group(2) or sz.group(4)), 4)
                 picked = [f for f in faces if str(f.get("id") or "")]
@@ -565,6 +572,11 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                     for f in picked:
                         spec["faces"][str(f["id"])] = {"size_mm": v, "role": ""}
                     done.append(f"{v:g} mm on {len(picked)} picked face{'s' if len(picked) != 1 else ''}")
+                elif not B.named(ask, faces) and _names_a_place(ask):
+                    # NOTE-48: a size at a place not found waits for the click - never every body
+                    next_best = "the place for this size was not found - click it on the model"
+                    question = question or f"Where should the {v:g} mm elements go? Click it on the model."
+                    done.append(f"{v:g} mm elements, at the place you click")
                 else:
                     ids = B.named(ask, faces) or B.ids
                     _set(spec, ids, "size_mm", v)
@@ -808,7 +820,7 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
             report["why"] = f"the reader failed ({type(exc).__name__}: {str(exc)[:120]})"
             spec = None
         if spec is not None:
-            spec = with_missed_treatments(spec, words, facts)
+            spec = with_meshable_sizes(with_missed_treatments(spec, words, facts), facts)
             places = _places(facts, spec)
             if places:
                 spec["places"] = places
@@ -816,7 +828,8 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
         why = str(report.get("why") or "the model gave no reading")
         logger.warning("model spec: the model gave no reading (%s) - the simple word rules read the words", why)
     # the last resort: fixed word rules, said on the card as the simple reading
-    draft = rules_read([w for w in words if not str(w.get("source") or "").startswith("document")] or words, facts)
+    draft = with_meshable_sizes(rules_read([w for w in words if not str(w.get("source") or "").startswith("document")]
+                                           or words, facts), facts)
     draft["by"] = "rules"
     if why:
         draft["by_why"] = why
@@ -826,6 +839,123 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
 #: NOTE-spec15: a body's treatment the words name that the model's reading left out
 RULE_MISSED = "NOTE-spec15"
 MISSED_POINT = "{name}: {what}"
+#: NOTE-46 (11 Dec, fault 6): the same for a whole-model setting the words state - "use 5 mm on the whole part" was
+#: told "set" by the plan while the card's row set nothing, and the chat then said the size "was not committed"
+RULE_MISSED_OPTION = "NOTE-46"
+
+
+#: NOTE-48: words that put a size somewhere ("on the threads", "around the holes") - unless that somewhere is the whole
+_PLACE_AT = re.compile(r"\b(?:on|at|around|near|along|across|in|over|to)\s+(?:the\s+|all\s+(?:the\s+)?|each\s+|every\s+|"
+                       r"its\s+|both\s+)?([a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,2})", re.I)
+_WHOLE_NOUNS = {"part", "parts", "model", "mesh", "assembly", "thing", "things", "everything", "whole", "entire", "body",
+                "bodies", "solid", "component", "geometry", "it", "all", "everywhere", "overall", "least", "most",
+                "general", "total", "this", "that", "these", "those", "me", "you", "us", "elements", "element", "size",
+                "mm", "default", "place", "places", "spot", "here", "there"}
+
+
+def _names_a_place(ask: str) -> bool:
+    """NOTE-48: whether a size's words put it at a named place other than the whole ("1 mm elements on the threads")."""
+    from meshpipeline.engines.mesh_requirements import says_whole_mesh
+    if says_whole_mesh(ask) or _ALL.search(ask):
+        return False
+    for m in _PLACE_AT.finditer(ask):
+        w = m.group(1).lower().split()
+        if w and w[0] not in _WHOLE_NOUNS and w[-1] not in _WHOLE_NOUNS:
+            return True
+    return False
+
+
+#: NOTE-49 (11 Dec, fault 5): a whole-mesh size no machine can mesh - more than BEYOND times the elements the largest
+#: machine holds - is one clear row, "not possible: about N elements; the finest we can do here is X mm", and the whole
+#: mesh keeps the size it had ("0.001 mm everywhere" was told set, then "not retained" on the next turn). A size
+#: past the largest machine but within BEYOND is the user's, planned as any plan over its limit (PLAN-fea-8) and said.
+RULE_NOT_MESHABLE = "NOTE-49"
+BEYOND = 100.0
+#: regular tetrahedra of edge h fill h^3 / (6 sqrt 2) each: about 8.5 / h^3 elements per unit volume
+TETS_PER_CUBE = 8.5
+
+
+def _count_words(n: float) -> str:
+    if n >= 1e12:
+        return f"{n:.1e}".replace("e+", " x 10^")
+    if n >= 1e9:
+        return f"{n / 1e9:,.0f} billion"
+    return f"{n / 1e6:,.0f} million"
+
+
+def not_meshable(size_mm: float, facts: Mapping, limit: int | None = None) -> str:
+    """NOTE-49: "" when a whole-mesh size of `size_mm` can be meshed somewhere; else the one plain reason. The volume is
+    the bodies' boxes (an upper bound: the count is "about"). Pure but for the largest machine's limit."""
+    try:
+        vol = 0.0
+        for b in facts.get("bodies") or []:
+            lo, hi = (b.get("box_mm") or [None, None])[:2]
+            if lo and hi:
+                vol += max(0.0, (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]))
+        h = float(size_mm)
+        if vol <= 0.0 or h <= 0.0:
+            return ""
+        if limit is None:
+            from meshpipeline.engines.fea_driver import element_limit
+            limit = int(element_limit({})[0])
+        n = TETS_PER_CUBE * vol / h ** 3
+        if n <= BEYOND * limit:
+            return ""
+        finest = (TETS_PER_CUBE * vol / limit) ** (1.0 / 3.0)
+        finest = float(f"{finest * 1.05:.2g}")
+        return f"not possible: about {_count_words(n)} elements; the finest we can do here is {finest:g} mm"
+    except Exception:  # noqa: BLE001 - not judged: planned as asked
+        return ""
+
+
+def with_meshable_sizes(spec: dict, facts: Mapping, limit: int | None = None) -> dict:
+    """NOTE-49: the spec with a whole-mesh size no machine can mesh turned into its one not-possible row (the brief's
+    rows and the rules' said rows alike) and taken off the whole mesh, which keeps the size the other rows give it."""
+    size = (spec.get("options") or {}).get("global_size_mm")
+    why = not_meshable(size, facts, limit) if size is not None else ""
+    if not why:
+        return spec
+    out = dict(spec)
+    rows = [dict(r) for r in spec.get("brief") or [] if isinstance(r, Mapping)]
+    gone: set[str] = set()
+    for r in rows:
+        if any(s.get("path") == "options.global_size_mm" and _num_eq(s.get("value"), size) for s in r.get("set") or []):
+            r.update(status="not_possible", why=why, set=[])
+            gone.add(_norm(str(r.get("quote") or "")))
+    opts = {k: v for k, v in (spec.get("options") or {}).items() if k != "global_size_mm"}
+    if rows:
+        bodies = [str(b.get("id")) for b in facts.get("bodies") or [] if b.get("id")] or None
+        kept = MS.fold(MS.brief_rows(rows), bodies=bodies).get("options") or {}
+        if kept.get("global_size_mm") is not None:
+            opts["global_size_mm"] = kept["global_size_mm"]
+        out["brief"] = MS.brief_rows(rows)
+    out["options"] = opts
+    said = []
+    for s in spec.get("said") or []:
+        s = dict(s)
+        if _norm(str(s.get("text") or "")) in gone or (not rows and _mm_words(size) in str(s.get("applied_as") or "")):
+            s.update(status="not_possible", why=why, applied_as="")
+        said.append(s)
+    out["said"] = said
+    logger.info("model spec: a whole-mesh size of %g mm is not meshable (%s) - %s", float(size), RULE_NOT_MESHABLE, why)
+    return out
+
+
+def _num_eq(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(b)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _mm_words(v) -> str:
+    """The said row's own words for a whole-mesh size."""
+    return f"elements about {float(v):g} mm"
+
+
+def _same_quote(a, b) -> bool:
+    x, y = _norm(str(a or "")), _norm(str(b or ""))
+    return bool(x and y) and (x in y or y in x)
 
 
 def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping) -> dict:
@@ -838,6 +968,7 @@ def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping)
         rows = [dict(r) for r in spec.get("brief") or [] if isinstance(r, Mapping)]
         texts = [w for w in words if not str(w.get("source") or "").startswith("document")] or list(words)
         added: list[dict] = []
+        upgraded: list[str] = []
         for w in texts:
             text = str(w.get("text") or "")
             for ask in asks_of(text):
@@ -853,7 +984,29 @@ def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping)
                                   "weight": "stated", "quote": quote[:MS.MAX_TEXT], "source": "",
                                   "status": "applied", "why": "",
                                   "set": [{"path": f"bodies.{pid}.treatment", "value": t}]})
-        if not added:
+                # NOTE-46: a whole-model setting the words state ("use 5 mm on the whole part") that the model's
+                # reading left unset - never over its own value, never where it placed those words on a part
+                opts = spec.get("options") or {}
+                for key, value, told in MS.read_options(ask):
+                    path = f"options.{key}"
+                    if key in opts or any(s.get("path") == path for r in added for s in r["set"]):
+                        continue
+                    if any((r.get("about") or {}).get("ids") and _same_quote(r.get("quote"), ask) for r in rows):
+                        continue
+                    told_row = next((r for r in rows if _same_quote(r.get("quote"), ask) and not r.get("set")
+                                     and (r.get("about") or {}).get("kind") in ("model", "general")), None)
+                    if told_row is not None:
+                        # the model's own row for these words, kept as a note only: it sets the value now
+                        told_row.update(status="applied", why="", set=[{"path": path, "value": value}])
+                        upgraded.append(told_row["id"])
+                        continue
+                    added.append({"id": f"B{len(rows) + len(added) + 1}",
+                                  "about": {"kind": "model", "ids": [], "name": ""},
+                                  "point": told[:1].upper() + told[1:], "weight": "stated",
+                                  "quote": (ask if ask in text else text)[:MS.MAX_TEXT],
+                                  "source": str(w.get("source") or ""),
+                                  "status": "applied", "why": "", "set": [{"path": path, "value": value}]})
+        if not added and not upgraded:
             return spec
         rows = MS.brief_rows(rows + added)
         bodies = [str(b.get("id")) for b in facts.get("bodies") or [] if b.get("id")] or None
@@ -863,10 +1016,13 @@ def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping)
         out["bodies"] = {**{k: dict(v) for k, v in (spec.get("bodies") or {}).items()},
                          **{k: {**(spec.get("bodies") or {}).get(k, {}), **v} for k, v in out["bodies"].items()}}
         out["brief"] = rows
-        out["said"] = [*list(spec.get("said") or []),
+        now = {a["id"] for a in added} | set(upgraded)
+        quotes = {_norm(r["quote"]) for r in rows if r["id"] in upgraded}
+        out["said"] = [*(s for s in spec.get("said") or [] if _norm(str(s.get("text") or "")) not in quotes),
                        *({"text": r["quote"], "applied_as": r["point"], "status": "applied", "why": ""}
-                         for r in rows if r["id"] in {a["id"] for a in added})]
-        logger.info("model spec: %d body treatment(s) the model left out were read from the words", len(added))
+                         for r in rows if r["id"] in now)]
+        logger.info("model spec: %d setting(s) the model left out were read from the words (%s, %s)", len(now),
+                    RULE_MISSED, RULE_MISSED_OPTION)
         return out
     except Exception as exc:  # noqa: BLE001 - the model's reading stands as it was
         logger.warning("model spec: the missed treatments were not filled (%s)", type(exc).__name__)

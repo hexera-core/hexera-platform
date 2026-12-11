@@ -2557,7 +2557,16 @@ def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") ->
         rows.append({"id": rid, "field": field, "quote": quotes.get(f"options.{key}") or "(Your model)", "asked": asked})
         return rid
 
-    if (opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None
+    # NOTE-48: a whole-mesh size from a row about a place not found ("1 mm on the threads") is never the whole mesh's
+    def _at_place(r: Mapping) -> bool:
+        a = r.get("about") or {}
+        return a.get("kind") in ("part", "feature", "face") and not a.get("ids") and not says_whole_mesh(r.get("quote"))
+
+    by_row = [(_at_place(r), s.get("value")) for r in spec.get("brief") or [] if isinstance(r, Mapping)
+              for s in r.get("set") or [] if isinstance(s, Mapping) and s.get("path") == "options.global_size_mm"]
+    at_place = any(p for p, _v in by_row) and not any(not p and _f(v) == _f(opts.get("global_size_mm"))
+                                                    for p, v in by_row)
+    if (opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None and not at_place
             and not count_made_size(quotes.get("options.global_size_mm") or "", rows)):
         req["sizes"]["global_mm"] = float(opts["global_size_mm"])
         # NOTE-33: the row is THE global row ("global", the field every route's report and bind_picks read) - as

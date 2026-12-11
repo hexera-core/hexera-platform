@@ -1808,6 +1808,22 @@ def _base_why(plan: Mapping) -> str:
     return "a tenth of the part's diagonal"
 
 
+def _base_words(plan: Mapping) -> str:
+    """The base size's line. NOTE-50: a size typed for the whole mesh is said as typed - the mesher is set a little
+    under it (FEAREQ-new2: gmsh builds a little over the size set), and "Base size 4 mm: from the sizes you asked for"
+    after "5 mm nominal element size" read as a size nobody asked for (dev, 11 Dec, K01)."""
+    base_mm = float(plan["base_size_m"]) * 1e3
+    why = _base_why(plan)
+    whole = [v for v in (plan.get("user_sizes") or {}).values() if isinstance(v, Mapping) and not v.get("faces")
+             and v.get("set_m") and v.get("max_m")]
+    if why == "from the sizes you asked for" and whole:
+        asked = max(float(v["max_m"]) for v in whole) * 1e3
+        if abs(asked - base_mm) > 1e-6 * asked and abs(max(float(v["set_m"]) for v in whole) * 1e3 - base_mm) < 1e-6 * asked:
+            return (f"Base size {asked:.3g} mm: from the sizes you asked for (the mesher is set to {base_mm:.3g} mm, as it "
+                    "builds a little over the size it is set to), the rules refine below it.")
+    return f"Base size {base_mm:.3g} mm: {why}, the rules refine below it."
+
+
 def decisions(record: Mapping, plan: Mapping) -> list[dict]:
     """The why-record entries the plan makes (contracts/decision_record.cite shape), one per rule
     that decided something on this part."""
@@ -1822,7 +1838,7 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
          "inputs": {"solid_only": True}, "words": "Version 1 meshes the solid with 10-node tetrahedra."},
         {"stage": "fea_plan", "decided": "base size", "value": plan["base_size_m"], "rule": "PLAN-fea-14",
          "inputs": {"min_divisions": MIN_DIVISIONS, "per_h3": PER_H3},
-         "words": f"Base size {plan['base_size_m'] * 1e3:.3g} mm: {_base_why(plan)}, the rules refine below it."},
+         "words": _base_words(plan)},
     ]
     base = float(plan.get("base_size_m") or 0.0)
     for rule, kinds, what in (("PLAN-fea-3", ("wall", "wall_spot", "taper"), "walls"), ("PLAN-fea-4", ("hole", "fillet", "notch"), "hot spots"),
