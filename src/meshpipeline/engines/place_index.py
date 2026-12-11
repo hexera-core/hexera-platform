@@ -129,7 +129,8 @@ def _engine_walls(rules: Mapping | None) -> tuple[dict[str, list[dict]], dict]:
     for w in (tw or {}).get("short") or ():
         if isinstance(w, Mapping) and w.get("face"):
             by_face.setdefault(str(w["face"]), []).append(
-                {k: w[k] for k in ("thickness_mm", "elements", "needed", "ok", "spot", "band") if k in w})
+                {k: w[k] for k in ("thickness_mm", "elements", "needed", "ok", "spot", "band", "from_edge_mm")
+                 if k in w})
     whole = {k: tw[k] for k in ("min", "needed", "walls") if tw and tw.get(k) is not None}
     return by_face, whole
 
