@@ -1230,7 +1230,7 @@ def _render_outcome(fr: FinalResult) -> str:
             if asks:
                 # WORD-tmp1: the headline's own words, the count from the one tally
                 from meshpipeline.engines.mesh_requirements import asks_missed_words
-                verdict = f"delivered, but {asks_missed_words(asks['missed'], asks['total'])}"
+                verdict = f"delivered, but {asks_missed_words(asks['missed'], asks['total'], asks.get('unchecked', 0))}"
             elif measured is not None and measured.get("outcome") == "concerns" and GATE_CONCERN not in all_kinds:
                 # VER-new3: a limit missed is never "passed": the verdict says how many were not met (a check that
                 # did not pass keeps the run's own "delivered with concerns": the check leads, RESULT-1)
@@ -1834,7 +1834,9 @@ def asks_of(fr: Mapping | None) -> dict | None:
         return None
     got = measured.get("asks")
     if isinstance(got, Mapping) and int(got.get("total") or 0) > 0:
-        return {"missed": int(got.get("missed") or 0), "total": int(got.get("total") or 0)}
+        return {"missed": int(got.get("missed") or 0), "total": int(got.get("total") or 0),
+                # NOTE-33: asks the run could not check, said so (asks_missed_words)
+                **({"unchecked": int(got["unchecked"])} if int(got.get("unchecked") or 0) else {})}
     typed = [r for r in measured.get("missed") or [] if isinstance(r, Mapping)
              and str(r.get("key") or "").startswith("asked_") and not str(r.get("label") or "").startswith("Our default")]
     return {"missed": len(typed), "total": 0} if typed else None
@@ -2427,7 +2429,7 @@ def measured_concerns_closing(fr: FinalResult) -> str:
     asks = asks_of(fr.to_dict())
     if asks and asks["missed"]:
         from meshpipeline.engines.mesh_requirements import asks_missed_words
-        w = asks_missed_words(asks["missed"], asks["total"])
+        w = asks_missed_words(asks["missed"], asks["total"], asks.get("unchecked", 0))
         return (f"{_valid_words(fr)}, but {w}: each is listed above. Weigh them before you rely on the results, or "
                 "tell me what to change for a new run.")
     return (f"{_valid_words(fr)}. The figures above are past the limits we aim for: weigh them before you rely on the "

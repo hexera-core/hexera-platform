@@ -803,7 +803,8 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
         if field == "local" and places is not None:
             from meshpipeline.engines import shell_places as SP
             placed = SP.row(row["id"], places, mesh)
-        flow = MR.elements_row(field, req, n, "shell") if field in MR.FLOW_FIELDS and placed is None else None
+        flow = (MR.elements_row(field, req, n, "shell") if field in MR.FLOW_FIELDS and placed is None else
+                MR.unplaced_row(field))
         if placed is not None:
             got = placed
         elif flow is not None:

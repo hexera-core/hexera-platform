@@ -86,6 +86,38 @@ def without_picked_words(ps: Mapping | None, notes, req: Mapping | None = None) 
     return {**ps, "entries": keep, "dropped": dropped}
 
 
+def spec_body_sizes(spec: Mapping | None, notes, *, one_part: bool) -> tuple[dict, list[str]]:
+    """NOTE-34: the model spec's sizes per body the run applies - less, on a model of one part (its body IS the whole
+    mesh), a body size the spec's reader made from words sent WITH faces picked: those words are the pick's
+    (engines/mesh_requirements.bind_picks), never the whole part's (finding 9 of the promise audit, 11 Dec). Returns
+    (body id -> mm, the lines to tell: only when no plain size of the pick's own note holds the words)."""
+    from meshpipeline.contracts import model_spec as SPEC
+    from meshpipeline.contracts.user_notes import own_notes, said
+    from meshpipeline.engines import mesh_requirements as MR
+
+    bodies = {k: float(v) for k, v in SPEC.per_body(spec, "size_mm").items()}
+    if not bodies or not one_part:
+        return bodies, []
+    own = [n for n in own_notes(notes or []) if isinstance(n, Mapping) and n.get("faces")]
+    if not own:
+        return bodies, []
+    told: list[str] = []
+    for r in (spec or {}).get("brief") or []:
+        if not isinstance(r, Mapping):
+            continue
+        quote = str(r.get("quote") or "")
+        owner = None if MR.says_whole_mesh(quote) else MR.owner_note(quote, own)
+        if owner is None:
+            continue
+        for s in r.get("set") or []:
+            p = str((s or {}).get("path") or "").split(".")
+            if len(p) == 3 and p[0] == "bodies" and p[2] == "size_mm" and p[1] in bodies:
+                bodies.pop(p[1])
+                if MR.plain_size_mm(said(owner)) is None:
+                    told.append(f'"{" ".join(quote.split())[:200]}": {NOT_ON_PICK_WORDS}')
+    return bodies, told
+
+
 def without_whole_change(scaled: Mapping[str, Mapping], req: Mapping | None) -> dict[str, dict]:
     """VER-mark20: the whole parts asked "finer" or "coarser" by the parts reader, less those it read from the words
     a whole-mesh change was made of (engines/mesh_requirements.whole_change): those words step EVERY size of the

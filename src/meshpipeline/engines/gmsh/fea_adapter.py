@@ -2621,6 +2621,12 @@ def _mesh(workspace) -> int:
                     asked_report = _mmg_told.tell(asked_report, mmg)
         except Exception as exc:  # noqa: BLE001 - told as not measured, never a failed mesh
             print(f"[GMSH-FEA] the notes' requirements were not measured: {exc}", file=sys.stderr)
+            # NOTE-33: asks that could not be checked are said so and counted - never a clean "Passed"
+            try:
+                from meshpipeline.engines import fea_requirements, shell_run
+                asked_report = fea_requirements.unchecked(shell_run.requirements_in(ws))
+            except Exception:  # noqa: BLE001 - nothing more to say than the line above
+                asked_report = None
         # MESH ONCE, EXPORT MANY (design 8): the Nastran and Ansys files from the same mesh, with the
         # deck's numbers and face names; the user picks one at download
         if not asm:                                    # an assembly's were written with its deck, above

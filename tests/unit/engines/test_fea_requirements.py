@@ -175,8 +175,7 @@ def test_the_solid_report_measures_each_requirement_on_the_tetrahedra():
     assert MR.line(rows["max_edge"]) == ("Longest element edge under 15 mm: not fully met - 1 of 10 elements have an "
                                          "edge over 15 mm; the longest is 60 mm.")
     assert FR.report(_tets([REGULAR]), None) is None and FR.report(_tets([REGULAR]), MR.empty()) is None
-    assert FR.summary(rep).startswith("Of the 6 things you asked for: 3 met, 2 not fully met;")
-    assert "could not be applied to a solid mesh" in FR.summary(rep) and "aspect ratio" not in FR.summary(rep)
+    assert FR.summary(rep) == "Of the 6 things you asked for: 3 met, 3 not met."      # NOTE-33: three buckets
     # each ask is said after the counts, whole, with its outcome
     assert MR.line(rows["limit:aspect_ratio"]) in MR.closing(FR.summary(rep), rep)
 

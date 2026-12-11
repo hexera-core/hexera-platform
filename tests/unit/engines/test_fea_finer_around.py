@@ -152,7 +152,7 @@ def test_the_asked_against_built_row_says_what_was_done():
     assert got["applied"] is False and got["already_finer"] is True
     assert MR.told_status(got)[1] == "Already finer - nothing changed"
     assert MR.summary({"rows": [{**got, "asked": "finer at the fillets"}]}, kind="solid") == (
-        "Of the 1 thing you asked for: 0 met; 1 already finer, so nothing changed.")
+        "Of the 1 thing you asked for: 0 met, 1 met differently.")
     changed = {**kept, "changed": True, "there_mm": 3.0}
     got = FR._finer_row(req["rows"][0], req, [changed], mesh, face_tags=None, mm_per_unit=1000.0)
     assert got["delivered"] == "made about 1.5 mm there, half of your 3 mm"
