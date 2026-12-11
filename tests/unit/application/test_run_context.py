@@ -180,3 +180,27 @@ def test_the_asks_typed_before_the_run_are_beside_the_runs_own_asks():
     got = asyncio.run(RC.for_chat("job-1", reader=read, notes=notes))
     assert got["asked_before_the_run"] == ["use 2 mm on the whole part"]
     assert "was not in this run" in got["where_each_part_came_from"]["asked_before_the_run"]
+
+
+def _b64(values):
+    import array
+    import base64
+    return base64.b64encode(array.array("f", values).tobytes()).decode()
+
+
+def test_where_each_measure_is_worst_by_face_when_no_element_is_past_its_limit():
+    # dev job 4bf3e81c, 11 Dec: no hot spots (nothing past a limit), so "where is the mesh worst?" had no place
+    fields = {"metrics": {"scaled_jacobian": {"label": "scaled Jacobian", "limit": 0.01, "low": True, "min": 0.1314,
+                                              "n_over": 0},
+                          "aspect_ratio": {"label": "aspect ratio", "limit": 20.0, "max": 6.06, "n_over": 0}},
+              "patches": {"Face_5": {"scaled_jacobian_b64": _b64([0.9, 0.1314]), "aspect_ratio_b64": _b64([2.0, 3.0]),
+                                     "count": 2},
+                          "Face_10": {"scaled_jacobian_b64": _b64([0.1335, 0.7]), "aspect_ratio_b64": _b64([6.06, 1.1]),
+                                      "count": 2},
+                          "Face_63": {"scaled_jacobian_b64": _b64([0.5]), "aspect_ratio_b64": _b64([5.2]), "count": 1}},
+              "hotspots": []}
+    got = {r["measure"]: r for r in RC.worst_faces(fields)}
+    assert got["scaled Jacobian"]["worst_on_faces"][:2] == ["Face 5: 0.1314", "Face 10: 0.1335"]
+    assert got["aspect ratio"]["worst_on_faces"][0] == "Face 10: 6.06" and got["aspect ratio"]["past_the_limit"] == 0
+    m = RC.measured_of({"surface": {"quality_fields": fields, "mesh_units": "m"}})
+    assert m["worst_by_face"][0]["worst_on_faces"] and "worst_elements" not in m

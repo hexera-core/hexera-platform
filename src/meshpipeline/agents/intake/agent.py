@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 from collections.abc import Callable, Mapping
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import meshpipeline.settings.policy as polcfg
@@ -1685,6 +1686,21 @@ async def node_intake(state: PipelineState) -> dict:
         assistant_text = await conditions_reply.said_back(
             _said, _exec_state.submit_args, assistant_text, first_plan=not state.get("request_txt"),
             session_id=_ctx.session_id, user_id=_ctx.owner_id)
+    if (_exec_state.submit_args and fea_path(_exec_state) and _mode != flow.MODE_FREE
+            and state.get("previous_run") and assistant_text.lstrip().startswith("Changed from the last run")):
+        # CHAT-llm12: A CHANGE ASKED AFTER DELIVERY IS ANSWERED BY THE MODEL - what will change and where, from the
+        # delivered mesh's numbers and the card's rows for this message - before the plan line (the app's "Changed
+        # from the last run: ..." line alone when it cannot)
+        _head, _sep, _plan = assistant_text.strip().rpartition("\n\n")
+        _prev_run = state.get("previous_run")
+        _prev_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
+        _rev = await _rw.revision_reply(
+            _said, SimpleNamespace(id=_ctx.session_id, owner_id=_ctx.owner_id, messages=_said,
+                                   user_notes=list(state.get("user_notes") or []), job_id=None,
+                                   intake_gate=None),
+            job_id=_prev_job, user_id=_ctx.owner_id)
+        if _rev and _sep:
+            assistant_text = f"{_rev}\n\n{_plan}"
     # CHAT-llm11: the stage's stored record (read by this loop) is never words for the user - a paragraph quoting it
     # is left out of the answer
     if _rw.leaks(assistant_text):

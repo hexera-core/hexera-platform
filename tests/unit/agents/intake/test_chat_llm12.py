@@ -297,36 +297,77 @@ def test_a_question_about_cfd_or_fea_is_about_the_part():
     assert not RW.wants_views("ok thanks", [{"role": "user"}] * 3)
 
 
-def test_a_turn_about_the_part_waits_for_its_look(monkeypatch):
-    calls = {"n": 0}
-
-    def seen(_sid):
-        calls["n"] += 1
-        return {"summary": "a bracket"} if calls["n"] >= 3 else None
-    monkeypatch.setattr(RW, "part_seen_of", seen)
-    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
-    monkeypatch.setattr(RW, "SEEN_POLL_S", 0.01)
-    b = {"their_message": {"words": "what can you tell me about this part?"}, "part": {"bodies": [{"name": "B"}]}}
-    got = asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1", wait_s=2.0))
-    assert got["part"]["seen"] == {"summary": "a bracket"} and "seen_pending" not in got["part"]
+ABOUT = {"their_message": {"words": "what can you tell me about this part?"}, "part": {"bodies": [{"name": "B"}]}}
+LOOK = {"summary": "a Y-shaped manifold with three lugs", "how_it_was_got": "looked at from renders"}
 
 
-def test_a_look_still_not_there_is_said_as_being_looked_at(monkeypatch):
+def test_a_turn_about_the_part_takes_the_look_when_none_is_stored(monkeypatch):
+    # dev, 11 Dec: asked 25 s after the upload, no look stored and a chat route that takes no pictures - the look is
+    # taken now, on the pictures as they stand, not waited for
+    took = []
     monkeypatch.setattr(RW, "part_seen_of", lambda _sid: None)
     monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
-    monkeypatch.setattr(RW, "SEEN_POLL_S", 0.01)
-    b = {"their_message": {"words": "what can you tell me about this part?"}}
-    got = asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1", wait_s=0.05))
-    assert got["part"]["seen_pending"] == RW.SEEN_PENDING
+    monkeypatch.setattr(RW, "chat_sees_pictures", lambda: False)
+    monkeypatch.setattr(RW, "_look_now", lambda sid, owner: took.append((sid, owner)) or dict(LOOK))
+    got = asyncio.run(RW.with_part_seen(ABOUT, [{"role": "user"}] * 2, "s1", owner_id="u1"))
+    assert got["part"]["seen"] == LOOK and took == [("s1", "u1")] and "seen_pending" not in got["part"]
 
 
-def test_no_wait_off_topic_or_without_pictures(monkeypatch):
-    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: (_ for _ in ()).throw(AssertionError("no wait")))
+def test_a_stored_look_is_used_and_none_is_taken(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: dict(LOOK))
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "chat_sees_pictures", lambda: False)
+    monkeypatch.setattr(RW, "_look_now", lambda *_a: (_ for _ in ()).throw(AssertionError("no look")))
+    assert asyncio.run(RW.with_part_seen(ABOUT, [{"role": "user"}] * 2, "s1"))["part"]["seen"] == LOOK
+
+
+def test_a_chat_that_sees_pictures_gets_the_renders_with_the_turn(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: None)
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "chat_sees_pictures", lambda: True)
+    monkeypatch.setattr(RW, "_look_now", lambda *_a: (_ for _ in ()).throw(AssertionError("no look")))
+    got = asyncio.run(RW.with_part_seen(ABOUT, [{"role": "user"}] * 2, "s1"))
+    assert got["part"]["seen_with_this_turn"] == RW.SEEN_WITH_TURN
+
+
+def test_a_look_that_fails_or_runs_past_its_cap_is_said_as_not_known(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: None)
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "chat_sees_pictures", lambda: False)
+    monkeypatch.setattr(RW, "_look_now", lambda *_a: None)
+    assert asyncio.run(RW.with_part_seen(ABOUT, [{"role": "user"}] * 2, "s1"))["part"]["seen_pending"] ==         RW.SEEN_PENDING
+    monkeypatch.setattr(RW, "_look_now", lambda *_a: time.sleep(0.5) or dict(LOOK))
+    t0 = time.monotonic()
+    got = asyncio.run(RW.with_part_seen(ABOUT, [{"role": "user"}] * 2, "s1", cap_s=0.05))
+    assert got["part"]["seen_pending"] == RW.SEEN_PENDING and time.monotonic() - t0 < 1.0
+
+
+def test_no_look_off_topic_or_without_pictures(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: None)
+    monkeypatch.setattr(RW, "_look_now", lambda *_a: (_ for _ in ()).throw(AssertionError("no look")))
     monkeypatch.setattr(RW, "_has_pictures", lambda _sid: False)
     b = {"their_message": {"words": "what can you tell me about this part?"}}
     assert asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1")) == b
     b2 = {"their_message": {"words": "ok thanks"}}
     assert asyncio.run(RW.with_part_seen(b2, [{"role": "user"}] * 3, "s1")) == b2
+
+
+def test_the_look_now_takes_the_scouts_look_on_the_pictures_as_they_stand(monkeypatch):
+    from meshpipeline.application import geometry_check as GC
+    from meshpipeline.application import part_seen as PS
+    store = {}
+    monkeypatch.setattr(PS, "load", lambda sid: store.get(sid))
+    monkeypatch.setattr(GC, "read_check", lambda sid: {"preview": True, "snapshots": [
+        {"name": "iso", "object_key": "k/iso.png"}]})
+    seen = []
+
+    def scout_look(sid, owner, record, ask_fn=None, timeout_s=None):
+        seen.append(record)
+        store[sid] = {"summary": "a manifold"}
+        return store[sid]
+    monkeypatch.setattr(PS, "after_scout", scout_look)
+    assert PS.look_now("s9", "u")["summary"] == "a manifold" and seen[0]["preview"] is False
+    assert PS.look_now("s9", "u")["summary"] == "a manifold" and len(seen) == 1        # stored: no second look
 
 
 def test_the_plans_element_wins_over_a_hex_treatment():
@@ -589,3 +630,41 @@ def test_the_count_bubble_reads_the_card_itself(monkeypatch):
 def test_c1_the_writer_is_told_what_it_can_act_on():
     p = RW.compose_system()
     assert "only this console's work" in p and "cannot look up or check anything else" in p and "weather" in p
+
+
+# F2 (dev, 11 Dec): a change asked after delivery got only the app's "Changed from the last run" line
+
+HOLES = {"target": {"kind": "feature", "ids": ["Holes_1"], "name": "Bolt holes (4 x 6.6 mm)"},
+         "what": "About half the element size around the bolt holes", "status": "applied", "why": "",
+         "source": "said", "weight": "stated", "quote": "make it finer around the bolt holes, about half the size there"}
+
+
+def test_a_change_after_delivery_is_answered_by_the_model_from_the_mesh_and_the_card(monkeypatch):
+    from meshpipeline.application import fea_check, run_context
+    FakeCard([HOLES, GENERAL], delay=0.05).install(monkeypatch)
+    monkeypatch.setattr(RW, "part_facts", lambda _sid: dict(PART))
+    monkeypatch.setattr(RW, "parts_as_set", lambda _sid: None)
+    monkeypatch.setattr(RW, "part_names", lambda _sid: {})
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: False)
+    monkeypatch.setattr(fea_check, "planned_sizes", lambda _sid, facts=None: {"coarsest_mm": 2.0, "finest_mm": 1.0})
+    delivered = {"status": "succeeded", "measured": {"elements_or_cells": 18936},
+                 "asks": [{"asked": "2 mm on the whole part", "delivered": "1.89 mm", "met": True}]}
+
+    async def for_chat(job_id, session_id="", **_k):
+        assert job_id == "job-1"
+        return delivered
+    monkeypatch.setattr(run_context, "for_chat", for_chat)
+    words = "make it finer around the bolt holes, about half the size there"
+    msgs = [{"role": "assistant", "content": "Done: 18,936 elements."}, {"role": "user", "content": words}]
+    session = SimpleNamespace(id="s-rev", owner_id="u", messages=msgs, user_notes=[], job_id=None, intake_gate=None)
+    stub = Stub("I'll halve the size around the four 6.6 mm bolt holes - from about 1.9 mm to about 1 mm there.")
+    got = asyncio.run(RW.revision_reply(msgs, session, job_id="job-1", user_id="u", ask_fn=stub))
+    assert got.startswith("I'll halve the size")
+    body = _note(stub.sent[0])
+    did = body["did_this_turn"]
+    assert did[0]["what"] == RW.REVISION_NEW_PLAN and did[1]["status"] == RW.SET
+    assert did[1]["where"] == "Bolt holes (4 x 6.6 mm)"
+    assert body["facts"]["the_delivered_mesh"]["measured"]["elements_or_cells"] == 18936
+    assert body["stage"] == RW.REVISION_STAGE and body["plan"]["finest_mm"] == 1.0
+    # no model: the app's own line stands
+    assert asyncio.run(RW.revision_reply(msgs, session, job_id="job-1", ask_fn=Stub(RuntimeError("down")))) == ""

@@ -36,6 +36,7 @@ import hashlib
 import json
 import logging
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -271,6 +272,36 @@ def after_scout(session_id: str, owner_id: str, record: Mapping, *, ask_fn: Call
         return None
 
 
+_LOOK_GUARD = threading.Lock()
+_LOOK_LOCKS: dict[str, threading.Lock] = {}
+
+
+def look_now(session_id: str, owner_id: str, *, timeout_s: float | None = None,
+             ask_fn: Callable | None = None) -> dict | None:
+    """CHAT-llm12: THE LOOK, TAKEN WHEN THE CHAT ASKS FOR IT. Asked about the part 25 s after the upload, the chat had
+    no look yet (the scout's own look comes after the part is fully measured) and could not see the pictures itself
+    (dev, 11 Dec). This takes the same look (`after_scout`: the owner's cache by the file's bytes first, else one vision
+    call) on the pictures the record holds as it stands - the part's first drawing included - and stores it as the
+    scout's would be. The stored look when there is one; one look at a time per session in this process. Blocking.
+    Never raises."""
+    with _LOOK_GUARD:
+        lock = _LOOK_LOCKS.setdefault(str(session_id), threading.Lock())
+    try:
+        with lock:
+            got = load(session_id)
+            if got:
+                return got
+            from meshpipeline.application.geometry_check import read_check
+            record = dict(read_check(str(session_id)) or {})
+            if not pick_views(record.get("snapshots")):
+                return None
+            return after_scout(session_id, owner_id, {**record, "preview": False}, ask_fn=ask_fn,
+                               timeout_s=timeout_s)
+    except Exception as exc:  # noqa: BLE001 - no look: the chat has the numbers
+        logger.info("part understanding: no look for the chat (%s) - session=%s", type(exc).__name__, session_id)
+        return None
+
+
 def load(session_id: str) -> dict | None:
     """The stored understanding of the session's part, or None. Never raises."""
     if not session_id:
@@ -314,4 +345,5 @@ def view_urls(session_id: str, limit: int = MAX_VIEWS) -> list[str]:
 
 
 __all__ = ["FILE", "FROM", "MAX_VIEWS", "RULE", "SYSTEM", "TOOL", "VERSION", "VIEWS", "after_scout", "cache_key",
+           "look_now",
            "facts_text", "for_chat", "load", "pick_views", "sanitized", "view_urls"]
