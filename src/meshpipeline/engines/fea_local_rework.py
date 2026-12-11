@@ -49,6 +49,19 @@ RULE_AI = "VER-mark29"
 #: where rework leaves the plain sentence of why the whole part was re-meshed (read by the driver: whole_said)
 WHOLE_FILE = "fea_local_whole.json"
 _FACE = re.compile(r"^Face_(\d+)$")
+#: VER-mark33, A MARK ASKED FINER ALONG AN EDGE IS A BAND ALONG THAT EDGE, NEVER A ROUND PATCH ON IT (11 Dec; Areen:
+#: "refinement: bands, not blobs", on send-backs as on the first mesh). The reader of the mark's words says so
+#: (application/mark_intent: "along": "edge"); the edge is the one through the mark, followed until the part turns a
+#: corner (fea_region_tools.edge_of whole); the band reaches in from it as far as the mark is big (a picked pair of
+#: faces: BAND_REACH elements of the size there now). No edge through the mark, or the band refused: made at the spot
+#: as before, and said. Coarser is never banded.
+RULE_BAND = "VER-mark33"
+BAND_REACH = 3.0
+#: the word rules' reading when no model read the mark (the model's "along" stands when it did)
+_ALONG = re.compile(r"\balong\b[^.;]*\b(edge|rim|lip)\b|\b(trailing|leading)[ -]edge\b"
+                    r"|\b(whole|entire|full|all the) (edge|rim)\b", re.I)
+BAND_NO_EDGE = "no edge of the part runs through the mark, so it was made at the spot"
+BAND_REFUSED = "a band along the edge was tried first and could not be made, so it was made at the spot"
 
 
 MODES = ("off", "on")
@@ -115,8 +128,48 @@ def local_asks(state: Mapping | None) -> list[dict] | None:
                     "radius_m": m.get("radius_m"), "faces": faces, "picked": bool(m.get("picked")),
                     "words": str(n.get("text") or a.get("words") or ""),
                     # VER-any6..8: what the model understood there, and an "even" / "smooth" behind a size or quality
-                    **{k: a[k] for k in ("intent", "understood", "around_mm") if a.get(k)}})
+                    **{k: a[k] for k in ("intent", "understood", "around_mm", "along") if a.get(k)}})
     return out or None
+
+
+def along_edge(ask: Mapping) -> bool:
+    """VER-mark33: whether a mark's finer / size ask runs along the edge at it: the model's reading ("along": "edge"),
+    else - no model read it - the words themselves."""
+    if ask.get("kind") not in ("finer", "size"):
+        return False
+    if ask.get("along") == "edge":
+        return True
+    return not ask.get("understood") and bool(_ALONG.search(str(ask.get("words") or "")))
+
+
+def band_plan(RT, mesh, ask: Mapping, core, spot: Mapping) -> dict | str:
+    """VER-mark33: the mark's change as a band along the edge through it (the tool's own plan, its share known before
+    it runs), or a plain sentence when no edge runs through the mark. `spot`: the change planned at the spot."""
+    import numpy as np
+    two = ask.get("picked") and len(ask.get("faces") or ()) == 2
+    r = float(ask.get("radius_m") or 0.0)
+    reach = r if (r and not ask.get("picked")) else BAND_REACH * float(spot["h0_m"])
+    args = {"size_mm": float(spot["target_m"]) * 1e3, "reach_mm": reach * 1e3, "whole_edge": True,
+            "typed": bool(spot.get("typed")), **({"faces": list(ask["faces"])} if two else {})}
+    areas = [core]
+    c = ask.get("center_m")
+    if c is not None and r and not ask.get("picked"):
+        areas.append(RT.region_from_ball(mesh, np.asarray(c, float), 2.0 * r))      # a mark just off the edge
+    ep: dict | str = BAND_NO_EDGE
+    for area in areas:
+        if not area.elements:
+            continue
+        ep = RT.plan_edge_band(mesh, {**args, "region": area})
+        if not isinstance(ep, str):
+            args["region"] = area
+            break
+    if isinstance(ep, str):
+        return BAND_NO_EDGE
+    return {"core": ep["band"], "region": ep["region"], "share": ep["share"], "target_m": ep["target_m"],
+            "h0_m": ep["h0_m"], "typed": args["typed"], "tool": "edge_band", "tool_args": {**args, "plan": ep},
+            "band": {"length_mm": round(float(ep["edge"]["length_m"]) * 1e3, 3), "reach_mm": round(reach * 1e3, 3),
+                     "size_mm": round(float(ep["target_m"]) * 1e3, 4)},
+            "spot": dict(spot)}
 
 
 def _area(RT, mesh, ask: Mapping):
@@ -141,7 +194,13 @@ def _plan(RT, mesh, ask: Mapping) -> dict | None:
     core = _area(RT, mesh, ask)
     if core is None:
         return None
-    return plan_core(RT, mesh, core, ask)
+    p = plan_core(RT, mesh, core, ask)
+    if along_edge(ask) and p.get("target_m") and p.get("h0_m") and p["target_m"] < p["h0_m"]:
+        b = band_plan(RT, mesh, ask, core, p)             # VER-mark33
+        if isinstance(b, dict):
+            return b
+        p["band_why"] = b
+    return p
 
 
 def plan_core(RT, mesh, core, ask: Mapping) -> dict:
@@ -210,6 +269,14 @@ def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
     p = made if made is not None else _plan(RT, mesh, ask)
     if p is None:
         return None
+    if p.get("tool") == "edge_band":
+        # VER-mark33: bands along the edge through the mark; refused -> at the spot, as before, and said
+        res = RT.apply_tool(mesh, cad, "edge_band", p["tool_args"])
+        if res.ok:
+            return res
+        tried = res.note
+        p = {**p["spot"], "band_why": BAND_REFUSED}
+        logger.info("fea local rework: the band along the edge was not made (%s) - made at the spot", tried[:300])
     if p.get("smooth"):
         return RT.apply_tool(mesh, cad, "smooth_sizes", {"region": p["region"], "core": p["core"]})
     if p["target_m"] is None:
@@ -234,8 +301,11 @@ def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
             return r3
         res.note += "; tried: " + ", ".join(tried)
         return res
-    return RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
-                                                    "size_mm": p["target_m"] * 1e3, "typed": p.get("typed", False)})
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
+                                                   "size_mm": p["target_m"] * 1e3, "typed": p.get("typed", False)})
+    if p.get("band_why"):
+        res.measured = {**(res.measured or {}), "band_why": p["band_why"]}
+    return res
 
 
 #: VER-any6: a better-quality ask made by its fallback - said in the row
@@ -324,7 +394,10 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
     rows, made, n0 = [], 0, int(len(mesh.elements))
     first = mesh
     for ask, p in zip(asks, plans, strict=True):
-        res = _one(RT, mesh, cad, ask, p if mesh is first else None)
+        if mesh is not first:
+            p = _plan(RT, mesh, ask)                      # planned again on the mesh as the marks before left it
+        res = _one(RT, mesh, cad, ask, p)
+        band = (p or {}).get("band") if res is not None and res.ok and "bands_mm" in (res.measured or {}) else None
         if res is None:
             rows.append({"ordinal": ask["ordinal"], "kind": ask["kind"], "status": "not_done", "rule": RULE,
                          "said": "the mark is on no element of the mesh", "measured": []})
@@ -337,9 +410,13 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
                      **{k: ask[k] for k in ("intent", "understood") if ask.get(k)},
                      **({"around_mm": round(float(p["around_m"]) * 1e3, 4)}
                         if p and p.get("around_m") else {}),
+                     # VER-mark33: made as a band along the edge (its length, how far in, its size), or why not
+                     **({"band": dict(band), "rule_band": RULE_BAND} if band else {}),
+                     **({"band_why": str(res.measured["band_why"])} if (res.measured or {}).get("band_why") else {}),
                      "measured": [{"what": k, "before": v[0], "after": v[1]}
                                   for k, v in (res.measured or {}).items()
-                                  if isinstance(v, list | tuple) and len(v) == 2 and k != "elements"],
+                                  if isinstance(v, list | tuple) and len(v) == 2
+                                  and k not in ("elements", "bands_mm", "layers")],
                      # the elements taken out of the delivered mesh there and the ones put in their place
                      **({"replaced": [int(swap[0]), int(swap[1])]} if res.ok and isinstance(swap, list | tuple)
                         and len(swap) == 2 else {}),
@@ -583,9 +660,20 @@ def _made_words(r: Mapping) -> str:
                    else "") + f": {shape}.")
     if r.get("kind") == "quality" and shape:
         return f"Re-meshed there with better shapes: {shape}."
+    b = r.get("band") if isinstance(r.get("band"), Mapping) else None
+    if b:
+        # VER-mark33: a band along the edge through the mark
+        return (f"Re-meshed in a band along the edge through the mark ({float(b['length_mm']):.3g} mm of edge, "
+                f"{float(b['reach_mm']):.2g} mm in from it)"
+                + (f": elements about {float(s['before']):.3g} mm -> {float(s['after']):.3g} mm."
+                   if s.get("before") and s.get("after") else f" at about {float(b['size_mm']):.2g} mm."))
+    tail = ""
+    if r.get("band_why"):
+        why = str(r["band_why"])
+        tail = " " + why[:1].upper() + why[1:] + "."
     if s.get("before") and s.get("after"):
-        return f"Re-meshed there: elements about {float(s['before']):.3g} mm -> {float(s['after']):.3g} mm."
-    return "Re-meshed there."
+        return f"Re-meshed there: elements about {float(s['before']):.3g} mm -> {float(s['after']):.3g} mm.{tail}"
+    return "Re-meshed there." + tail
 
 
 def rows_for_result(done: Mapping) -> list[dict]:

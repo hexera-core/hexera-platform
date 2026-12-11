@@ -61,6 +61,13 @@ _ABOUT = {
     "layers": '{"kind": "layers", "layers": 5} or {"kind": "layers", "layers_more": 2} or '
               '{"kind": "layers", "first_mm": 0.01} or {"kind": "layers", "first_factor": 0.5} - the wall layers there',
 }
+#: VER-mark33: on these routes a finer / size ask may run ALONG THE EDGE at the mark (engines/fea_local_rework makes
+#: it as bands parallel to that edge), told to the model as one more line
+ALONG_ROUTES = ("solid",)
+ALONG = ('- on a "finer" or "size" ask only, add "along": "edge" when they want it ALONG AN EDGE of the part that runs '
+         'through the mark, not just at the spot ("finer along this edge", "refine the trailing edge", "the whole '
+         'rim", "all along here"): it is then made in bands parallel to that whole edge, as far in from it as the mark '
+         'is big. Leave it out for a spot ("finer here").')
 #: what a person can say at a mark instead, when their words map to nothing a mark can do
 SAY_INSTEAD = ('You can say "finer here", "coarser here", a size such as "2 mm here", "better shapes here", "even it out '
                'with the cells around it" or "smoother sizes here".')
@@ -129,6 +136,7 @@ def messages(items: Sequence[Mapping], *, route: str, engine: str = "") -> list[
         "experienced meshing engineer would, and answer with the exact asks this product can make at a mark. The mesh "
         f"is {what}{f', made by {engine}' if engine else ''}. The asks you may use (no others):\n"
         + "\n".join(f"- {_ABOUT[k]}" for k in kinds)
+        + (f"\n{ALONG}" if route in ALONG_ROUTES else "")
         + "\nRules: one or more asks per mark, in the order they matter; never invent a number they did not give or "
           "plainly imply (a factor for \"finer\" / \"coarser\" is fine). If they only doubt the mesh or ask a question "
           "about it, give no asks and \"look\": true. If they want something none of these asks can do at a spot, give "
@@ -184,6 +192,8 @@ def _one(raw: Any, route: str) -> dict | None:
             out["layers_more"] = 2
     if not out.get("metric"):
         out.pop("metric", None)
+    if k in ("finer", "size") and route in ALONG_ROUTES and str(raw.get("along") or "").strip().lower() == "edge":
+        out["along"] = "edge"                             # VER-mark33
     return out
 
 

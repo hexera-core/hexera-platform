@@ -2236,6 +2236,9 @@ EDGE_WALL_LINES = 600
 EDGE_MET = 0.95
 #: ...and a second try is never finer than this share of the first's sizes
 EDGE_RETRY_MIN = 0.6
+#: VER-mark33: the WHOLE edge through an area is followed from the area on, piece by piece, through every joint that
+#: turns by less than this (degrees): a curved rim comes back to itself, a corner of the part ends it
+EDGE_TURN = 30.0
 
 
 def _edge_points(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -2243,12 +2246,14 @@ def _edge_points(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.concatenate([a + f * (b - a) for f in (0.0, 0.25, 0.5, 0.75, 1.0)])
 
 
-def edge_of(mesh, region, faces: Iterable[int] | None = None) -> dict | None:
+def edge_of(mesh, region, faces: Iterable[int] | None = None, *, whole: bool = False) -> dict | None:
     """VER-mark31: the edge of the part an area runs along: {"faces": the two CAD faces that meet there, "a", "b": its
     segments (metres; the stretch beside the area only, when "stretch"), "reach_m": how far in from it the area
     reaches, "length_m": the edge beside the area, "whole_m": the whole edge, "stretch": bool}. The edge two given
     `faces` share, else the one with the most of its length inside the area. None when the area touches no edge
-    between two faces or is not EDGE_LONG times longer along it than it reaches in (a spot, not a run)."""
+    between two faces or is not EDGE_LONG times longer along it than it reaches in (a spot, not a run).
+    whole (VER-mark33): the edge THROUGH the area, all of it - followed from the area on through every joint that
+    turns under EDGE_TURN degrees, across CAD faces, until the part turns a corner; a spot on it is enough."""
     from scipy.spatial import cKDTree
     ix = _Ix(mesh)
     rows = _rows(region)
@@ -2268,6 +2273,7 @@ def edge_of(mesh, region, faces: Iterable[int] | None = None) -> dict | None:
     t1, t2 = np.minimum(tg[at], tg[at + 1]), np.maximum(tg[at], tg[at + 1])
     seg_len = np.linalg.norm(ix.X[a] - ix.X[b], axis=1)
     want = sorted({int(f) for f in faces}) if faces is not None else []
+    inside = np.ones(len(a), bool)
     if len(want) == 2:
         keep = (t1 == want[0]) & (t2 == want[1])
     else:
@@ -2281,6 +2287,14 @@ def edge_of(mesh, region, faces: Iterable[int] | None = None) -> dict | None:
         keep = key == u[int(np.argmax(np.bincount(inv, weights=seg_len[inside])))]
     if not keep.any():
         return None
+    if whole:
+        from meshpipeline.engines.cfd_edge_band import follow
+        took = follow(ix.X, np.c_[a, b], np.flatnonzero(keep & inside), EDGE_TURN)
+        A, B, L = ix.X[a[took]], ix.X[b[took]], seg_len[took]
+        mid = ix.X[ix.C[rows]].mean(axis=1)
+        reach = float(np.percentile(cKDTree(_edge_points(A, B)).query(mid)[0], EDGE_REACH_PCT))
+        return {"faces": (int(t1[keep][0]), int(t2[keep][0])), "a": A, "b": B, "reach_m": reach,
+                "length_m": float(L.sum()), "whole_m": float(L.sum()), "stretch": False}
     A, B, L = ix.X[a[keep]], ix.X[b[keep]], seg_len[keep]
     mid = ix.X[ix.C[rows]].mean(axis=1)
     reach = float(np.percentile(cKDTree(_edge_points(A, B)).query(mid)[0], EDGE_REACH_PCT))
@@ -2338,9 +2352,12 @@ def plan_edge_band(mesh, args: dict) -> dict | str:
     asked) or None, "est_added": about how many elements it adds, "law": the size wanted at any point}; a plain
     sentence when there is nothing to make.
     args: region, faces?, size_mm? (the size at the edge, held out to reach_mm) | n? (elements through the wall,
-    band by band; default 2), reach_mm? (default: as far as the area reaches in)."""
+    band by band; default 2), reach_mm? (default: as far as the area reaches in), whole_edge? (VER-mark33: the whole edge
+    through the area, see edge_of)."""
     from scipy.spatial import cKDTree
-    edge = edge_of(mesh, args["region"], args.get("faces"))
+    edge = edge_of(mesh, args["region"], args.get("faces"), whole=bool(args.get("whole_edge")))
+    if edge is None and args.get("whole_edge"):
+        return "no edge of the part runs through the area"
     if edge is None:
         return ("the area runs along no edge of the part (it must run at least "
                 f"{EDGE_LONG:g} times farther along an edge than it reaches in from it)")
