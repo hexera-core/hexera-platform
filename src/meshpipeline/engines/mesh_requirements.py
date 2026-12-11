@@ -2338,7 +2338,9 @@ def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") ->
 
     if opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None:
         req["sizes"]["global_mm"] = float(opts["global_size_mm"])
-        add("size:global", "global_size_mm", f"elements about {_g(float(opts['global_size_mm']))} mm")
+        # NOTE-33: the row is THE global row ("global", the field every route's report and bind_picks read) - as
+        # "size:global" the solid report told a size it had applied "not applied - a solid is meshed with tetrahedra"
+        add("global", "global_size_mm", f"elements about {_g(float(opts['global_size_mm']))} mm")
     if flow and opts.get("layers") is not None and req["layers"].get("count") is None:
         req["layers"]["count"] = int(opts["layers"])
         add("layers:count", "layers", f"{int(opts['layers'])} boundary layers")
@@ -3035,6 +3037,31 @@ def line(row: Mapping) -> str:
     return f"{asked}: {row.get('delivered')}."
 
 
+#: NOTE-33: EVERY ASK ENDS IN EXACTLY ONE OF THREE: met; met differently (the next best, a setting not measured, a
+#: shell's aim, a limit said flexible, finer than asked with its why - each said how, with its number); not met (said
+#: why - measured and missed, not applied, or not checked at all). There is no fourth bucket: "applied as a setting"
+#: is met differently, never met, and never silently nothing.
+RULE_THREE_WAYS = "NOTE-33"
+MET, DIFFERENTLY, NOT_MET = "met", "met_differently", "not_met"
+#: what a row of a report that could not be worked out says (engines/fea_requirements.unchecked)
+UNCHECKED_WORDS = "could not be checked on the built mesh"
+
+
+def bucket(row: Mapping) -> str:
+    """NOTE-33: which of the three a report row is (MET, DIFFERENTLY, NOT_MET). Pure."""
+    if row.get("unchecked"):
+        return NOT_MET
+    if row.get("aim_not_reached"):
+        return DIFFERENTLY             # SHELL-new1: a shell's aim not reached is told as what it is
+    if row.get("met") is True:
+        return MET
+    if row.get("met") is False:
+        return NOT_MET
+    if row.get("applied") is False and not row.get("already_finer"):
+        return NOT_MET
+    return DIFFERENTLY
+
+
 def asks_tally(rep: Mapping | None) -> dict:
     """WORD-tmp1: THE ONE COUNT OF THE TYPED ASKS a finished run reads - the headline, the review line and the closing
     message all count from here: {"total": the things someone typed (a row we proposed ourselves, `proposed`, is no ask
@@ -3045,19 +3072,29 @@ def asks_tally(rep: Mapping | None) -> dict:
     # here too (case 6, 10 Dec: one mark read "1 of the 3 things you asked for was not met")
     rows = [r for r in ((rep or {}).get("rows") or [] if isinstance(rep, Mapping) else [])
             if isinstance(r, Mapping) and r.get("proposed") is not True and not r.get("mark")]
-    missed = [r for r in rows if not r.get("aim_not_reached") and (
-              r.get("met") is False
-              or (r.get("met") is None and r.get("applied") is False and not r.get("already_finer")))]
-    return {"total": len(rows), "missed": len(missed)}
+    missed = [r for r in rows if bucket(r) == NOT_MET]
+    unchecked = sum(1 for r in missed if r.get("unchecked"))
+    return {"total": len(rows), "missed": len(missed), **({"unchecked": unchecked} if unchecked else {})}
 
 
-def asks_missed_words(missed: int, total: int = 0) -> str:
+def asks_missed_words(missed: int, total: int = 0, unchecked: int = 0) -> str:
     """WORD-tmp1: the typed asks the built mesh missed, in the words the headline, the review line and the closing
     message share: "1 of the 3 things you asked for was not met" ("2 things you asked for were not met" when the
-    total is not known). "" with none missed."""
-    n, of = int(missed or 0), int(total or 0)
+    total is not known). NOTE-33: asks the run could not check at all are said so ("the 2 things you asked for could
+    not be checked") - never a pass. "" with none missed. (ui/js/render/outcome.js asksWords says the same.)"""
+    n, of, u = int(missed or 0), int(total or 0), max(0, min(int(unchecked or 0), int(missed or 0)))
     if n <= 0:
         return ""
+    if u:
+        if u == n:
+            if of == n:
+                return ("the one thing you asked for could not be checked" if n == 1 else
+                        f"the {n} things you asked for could not be checked")
+            return f"{n} of the {of} things you asked for could not be checked" if of > n else \
+                f"{n} thing{'' if n == 1 else 's'} you asked for could not be checked"
+        miss = n - u
+        head = f"{miss} of the {of} things you asked for" if of >= n else f"{miss} thing{'' if miss == 1 else 's'} you asked for"
+        return f"{head} {'was' if miss == 1 else 'were'} not met and {u} could not be checked"
     verb = "was" if n == 1 else "were"
     if of == 1 and n == 1:
         return "the one thing you asked for was not met"
@@ -3242,60 +3279,17 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     if not rows:
         alone = (extra + ".").replace(" other thing", " thing") if extra else ""
         return " ".join(x for x in (alone, ours) if x)
-    # EVERY LINE THE USER WROTE IS COUNTED, each in one group: met, not fully met, an edge-length target reported
-    # with its share, applied as a setting, or not applied to this kind of mesh ("Of the 10 things you asked for:
-    # 8 met; 2 edge-length targets: ...") - never "all 8 met" over a list of 10
-    met = [r for r in rows if r.get("met") is True]
-    missed = [r for r in rows if r.get("met") is False]
-    targets = [r for r in rows if r.get("met") is None and r.get("target")]
-    aside = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is False
-             and not r.get("already_finer")]
-    # NOTE-xx: a place asked finer the rules had already made finer - nothing changed, never "applied"
-    already = [r for r in rows if r.get("met") is None and r.get("already_finer")]
-    settings = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is not False
-                and not r.get("nearest") and not r.get("finer_than_asked") and not r.get("layer_cells")]
-    # CFDREQ-11: a limit for even cells on a mesh with prism layers - told, not judged
-    layered = [r for r in rows if r.get("met") is None and r.get("layer_cells")]
-    # NOTE-14: a size for the whole mesh the part's shape made finer (finer_global) - information, with its why
-    finer = [r for r in rows if r.get("met") is None and r.get("finer_than_asked")]
-    # a size asked on a piece of a part that is no face of its own, set on the whole part (SHMESH-52)
-    nearest = [r for r in rows if r.get("met") is None and r.get("nearest") and r.get("applied") is not False]
+    # NOTE-33: EVERY LINE THE USER WROTE IS COUNTED IN ONE OF THREE: met, met differently, not met (`bucket`) - each
+    # ask with what was built, the next best's how and the miss's why, is said after it (`asks_said`, never cut).
+    # "Of the 2 things you asked for: 0 met; 1 applied as a setting; 1 finer than asked" read as a pass (dev, 11 Dec)
     n = len(rows)
-    # COUNTS ONLY: the line is short and whole; each ask with what was built is said after it (`asks_said`, in the
-    # same remark, never cut) - a line carrying the first asks' figures was cut mid-sentence at 400 characters
-    out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {len(met)} met"
+    got = [bucket(r) for r in rows]
+    met, other, missed = got.count(MET), got.count(DIFFERENTLY), got.count(NOT_MET)
+    out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {met} met"
+    if other:
+        out += f", {other} met differently"
     if missed:
-        out += f", {len(missed)} not fully met"
-    # SHELL-new1: a shell's ask of its elements missed - an edge length or a quality limit - is an aim not reached
-    short = [r for r in targets if r.get("aim_not_reached")]
-    if short:
-        out += f"; {len(short)} aim{'' if len(short) == 1 else 's'} not reached"
-    edges = [r for r in targets if r.get("field") in ("min_edge", "max_edge") and not r.get("flexible")
-             and r not in short]
-    if edges:
-        out += f"; {len(edges)} edge-length target{'' if len(edges) == 1 else 's'}"
-    aims = [r for r in targets if r.get("aim") and r not in short]
-    if aims:
-        # NOTE-14 (amended): a shell's aim past what was allowed - met on nearly all elements, never "not met"
-        out += f"; {len(aims)} met on {'most' if any(r.get('aim_status') == 'Most' for r in aims) else 'nearly all'} " \
-               "elements"
-    flexible = [r for r in targets if r not in edges and r not in aims and r not in short]
-    if flexible:
-        # NOTE-14: a limit the user said is flexible (an edge length too) - information, never "not met"
-        out += f"; {len(flexible)} flexible limit{'' if len(flexible) == 1 else 's'}"
-    if settings:
-        out += f"; {len(settings)} applied as {'a setting' if len(settings) == 1 else 'settings'}"
-    if nearest:
-        out += f"; {len(nearest)} nearest there is"
-    if finer:
-        out += f"; {len(finer)} finer than asked"
-    if layered:
-        out += (f"; {len(layered)} limit{'' if len(layered) == 1 else 's'} for even cells told, not judged, on a mesh "
-                "with prism layers")
-    if already:
-        out += f"; {len(already)} already finer, so nothing changed"
-    if aside:
-        out += f"; {len(aside)} could not be applied to a {kind} mesh"
+        out += f", {missed} not met"
     if extra:
         out += f". {extra}"
     return out + "." + (f" {ours}" if ours else "")
