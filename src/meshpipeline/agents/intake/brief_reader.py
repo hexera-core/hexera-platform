@@ -685,12 +685,26 @@ ACROSS_WHY = ("kept in your model's settings; the mesher has no count for one fe
               "from your other sizes")
 
 
+#: NOTE-48: the settings that size the whole mesh - never the next best for a place that was not found
+RULE_PLACE_NOT_WHOLE = "NOTE-48"
+WHOLE_MODEL_SIZES = ("options.global_size_mm",)
+
+
 def placed(rows: list[dict]) -> list[dict]:
     """The model's rows made consistent with what the platform can do (NOTE-spec6): a part, feature or face it could
     not find is the next best - clicked on the model - never "not possible"; a count across one feature is the next
     best, said why."""
+    from meshpipeline.engines.mesh_requirements import says_whole_mesh
     for r in rows:
         if r["about"]["kind"] in ("part", "feature", "face") and not r["about"]["ids"] and r["status"] == "not_possible":
+            r["status"], r["why"] = "next_best", CLICK_WHY
+        if r["about"]["kind"] in ("part", "feature", "face") and not r["about"]["ids"] and \
+                any(str(s.get("path")) in WHOLE_MODEL_SIZES for s in r.get("set") or []) and \
+                not says_whole_mesh(r.get("quote")):
+            # NOTE-48: A SIZE ASKED AT A PLACE NOT FOUND IS NEVER THE WHOLE MESH'S. "put 1 mm elements on the threads"
+            # was read as "1 mm globally is the closest available setting" and the whole part went to 1 mm (dev, 11 Dec):
+            # it waits for the click, and the whole mesh keeps its size
+            r["set"] = [s for s in r["set"] if str(s.get("path")) not in WHOLE_MODEL_SIZES]
             r["status"], r["why"] = "next_best", CLICK_WHY
         if any(str(s.get("path")) == "options.elements_across" for s in r.get("set") or []) and r["status"] == "applied":
             r["status"], r["why"] = "next_best", ACROSS_WHY

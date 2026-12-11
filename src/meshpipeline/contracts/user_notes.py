@@ -378,6 +378,15 @@ def clicked(text: Any, asked: Any, offered: Callable[[str], Iterable[Mapping]] |
     return any(said in (_norm(c.get("send")), _norm(c.get("label"))) for c in choices if isinstance(c, Mapping))
 
 
+#: NOTE-45 (11 Dec, fault 6): a first message typed before any route ("FEA, 5 mm overall", "FEA, 0.5 mm here" with a
+#: face picked, "I want this solid, everything else a shell" with the Block picked) is read twice - for the route, and
+#: then as the user's own note for the plan, exactly as if typed at the plan step. Nothing typed is dropped
+RULE_FIRST_MESSAGE = "NOTE-45"
+#: a size or count in the words: "5 mm", "0.5mm", "300k elements", "2 M cells"
+_ASKS_SIZE = re.compile(r"\d\s*(?:mm|cm|m|µm|um|in|inch(?:es)?|millimet\w*|k|m)?\s*(?:elements?|cells?|nodes?)\b|"
+                        r"\d(?:\.\d+)?\s*(?:mm|cm|µm|um|millimet\w*)\b", re.I)
+
+
 def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: str = "intake",
             offered: Callable[[str], Iterable[Mapping]] | None = None,
             route_question: Callable[[str], bool] | None = None,
@@ -406,6 +415,10 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
                 with_files[turn] = m
             route = route_question is not None and route_question(asked_before)
             more = route and asks_more is not None and asks_more(text)
+            if turn == 1 and not route and asks_more is not None and (asks_more(text) or _ASKS_SIZE.search(text)):
+                # NOTE-45: THE FIRST MESSAGE, typed before any route is set, sets the route AND keeps what it asks of the
+                # mesh, whether or not the intake quoted it ("FEA, 5 mm overall" was used for the route only)
+                more = True
             if more:
                 # NOTE-29: kept whether or not the intake quoted it - the ask rode in on the route's answer
                 route_asks[turn] = text
