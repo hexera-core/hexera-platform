@@ -712,6 +712,7 @@ INVENTORY: list[Group] = [
 
     Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was. Off by default; off, every change re-meshes the whole part.", vars=[
         EnvVar("FEA_REGION_OPT", "Relocate3D,,Netgen", exposure="internal", help="the gmsh optimisers, comma-separated, run in turn over a local re-mesh's new elements (engines/gmsh/fea_region_tools; an empty entry is gmsh's default); a lab knob"),
+        EnvVar("FEA_REGION_SEED", "on", exposure="internal", help="on | off: the local re-mesh's surface pass first cuts a triangle into four like it where half its size is wanted (VER-mark34); off: edge by edge only"),
         EnvVar("FEA_REGION_TRACE", "", exposure="internal", help="any value: the local re-mesh's surface pass prints each round's steps to stderr (lab tracing)"),
         EnvVar("FEA_REGION_DEBUG", "", kind="path", exposure="internal", help="a file path: the local re-mesh's fill child saves its input surface there and prints gmsh's log (lab debugging)"),
         EnvVar("FEA_LOCAL_REWORK", "off", help="off | on: a change run whose every note is a mark asking finer, coarser, a size or better shapes re-meshes only the marked area of the delivered solid mesh; anything else, or nothing made there, re-meshes the whole part as before"),
