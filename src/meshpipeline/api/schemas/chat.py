@@ -107,6 +107,11 @@ class ChatResponse(BaseModel):
     # A REQUIREMENT'S REPLY STILL ON ITS WAY (NOTE-19): its reading takes longer than the send waits, so the console
     # keeps "Reading…" and the reply comes with the card's poll of the reading (GET .../check/parts, its `reply`)
     reply_later: bool = False
+    # A CHANGE ASKED IN THE CHAT ON THE DELIVERED MESH (CHAT-llm13): the run it started (job_id) revises this finished
+    # run - the console runs it as a change from the Changes box runs (that mesh held as "being changed", its faces
+    # ringed on the new one, the one progress box); `change_faces`: the faces it was sent on, in mark order
+    change_of: uuid.UUID | None = None
+    change_faces: list[str] = []
 
     @model_validator(mode="after")
     def _no_tool_names(self) -> ChatResponse:

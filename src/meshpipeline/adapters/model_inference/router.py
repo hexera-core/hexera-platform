@@ -250,9 +250,11 @@ async def call_intake_model(messages: Conversation, job_id: str = "", user_id: s
 
 
 async def call_chat_model(messages: Conversation, job_id: str = "", user_id: str = "",
-                          name: str = "ChatReply") -> ModelRoundResult:
+                          name: str = "ChatReply",
+                          tools: list[ToolDefinition] | None = None) -> ModelRoundResult:
     """CHAT-llm7: the chat writer's own role - the intake route unless CHAT_PROVIDER / CHAT_MODEL point it elsewhere,
-    the intake's sampling with CHAT_EFFORT and CHAT_MAX_TOKENS when set. No tools: it only writes words."""
+    the intake's sampling with CHAT_EFFORT and CHAT_MAX_TOKENS when set. `tools` (CHAT-llm13: look_up_mesh, read only)
+    only on a route that declares tools; without them it writes words."""
     from dataclasses import replace
 
     from meshpipeline.adapters.model_inference.tracing import langfuse_kwargs
@@ -265,9 +267,10 @@ async def call_chat_model(messages: Conversation, job_id: str = "", user_id: str
 
     async def _invoke(target: RouteTarget):
         return await protocol_for(target.provider).invoke(
-            target, messages, tools=None, tool_choice="auto", spec=spec, parallel_tool_calls=None,
+            target, messages, tools=offered, tool_choice="auto", spec=spec, parallel_tool_calls=None,
             on_reasoning=None, label=name, trace=langfuse_kwargs(session_id=job_id, user_id=user_id, name=name))
 
+    offered = tools if tools and Capability.TOOLS in route.required_capabilities else None
     from meshpipeline.contracts.inference_telemetry import calling
 
     with calling(name):

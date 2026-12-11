@@ -87,8 +87,9 @@ def test_with_no_pick_the_thinnest_walls_and_worst_faces_are_there_place_by_plac
     first = seen["thinnest_walls"][0]
     assert (first["through_wall"], first["face"], first["at_mm"]) == (0.82, "Face_1", [-6.8, 26.3, 13.3])
     assert seen["thinnest_walls"][1]["through_wall"] == 0.86 and seen["thinnest_walls"][1]["at_mm"] == [1.0, 2.0, 3.0]
-    # the result's whole-mesh figure carries its place in the same row
-    assert seen["through_wall_whole_mesh"] == {"min": 0.86, "needed": 2, "walls": 98, "where": "a thin spot on the face",
+    # the result's whole-mesh figure carries its place in the same row, the face named (dev, 61b1cb74)
+    assert seen["through_wall_whole_mesh"] == {"min": 0.86, "needed": 2, "walls": 98, "where": "a thin spot on Face_2",
+                                               "face": "Face_2", "wall_mm": 1.6, "size_mm": 1.86,
                                                "at_mm": [1.0, 2.0, 3.0]}
     assert seen["worst_faces_by_measure"]["scaled_jacobian"][0] == {"face": "Part_6_Face_7", "worst": 0.05,
                                                                     "typical": 0.66, "limit": 0.01, "past_limit": 0}
@@ -338,11 +339,12 @@ def test_the_intake_model_can_call_look_up_mesh_and_gets_the_index_numbers(monke
     got = asyncio.run(ex.run("look_up_mesh", {"kind": "hole"}))
     assert got.accepted and not got.advanced
     assert json.loads(got.content)["by_kind"]["faces"]["Face_2"]["elements_around"] == 7.4
-    # before any run: nothing measured to look up, said so
+    # before any run: the plan for the next run is read there (test_chat_plan_lookup); with no plan held, said so
+    monkeypatch.setattr(ML, "kept_plan", lambda _sid: {})
     st2 = IntakeExecutionState(session_id="s", owner_id="u")
     none = asyncio.run(IntakeToolExecutor(state=st2, job_id="j", implemented_engines=["gmsh"], search_tool=None)
                        .run("look_up_mesh", {"faces": ["Face_1"]}))
-    assert "no run has delivered a mesh" in json.loads(none.content)["not_held"]
+    assert json.loads(none.content)["not_held"] == ML.NO_PLAN
 
 
 def test_a_follow_up_in_words_is_answered_through_the_tool_in_the_after_run_turn(monkeypatch):

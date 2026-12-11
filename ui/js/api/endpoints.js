@@ -280,9 +280,10 @@ export async function requestChange(jobId, { flags = [], comment = "" } = {}) {
 /** The CAD face under a click on a FINISHED run's mesh: {id, label, sig, highlight} as the intake's face finder
  *  answers, null when the click is on no face, or {unavailable: true} when the part has no face map (404: an ECXML
  *  model, say) - there only a round mark can say where. `point` and `normal` are the hit in metres. */
-export async function faceOnMesh(jobId, point, normal) {
+export async function faceOnMesh(jobId, point, normal, patch = "") {
+  // `patch`: the drawn patch the click hit - a shell's mid-surface (Mid_k) is resolved by it, not by distance (CHAT-llm13)
   const r = await apiFetch(`/api/v1/simulation/${jobId}/faces/at`,
-    { method: "POST", headers: headers(), body: JSON.stringify({ point_m: point, normal: normal || null }) });
+    { method: "POST", headers: headers(), body: JSON.stringify({ point_m: point, normal: normal || null, ...(patch ? { patch } : {}) }) });
   if (r.status === 404) return { unavailable: true };
   if (!r.ok) throw await readError(r);
   const d = await r.json();

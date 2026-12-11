@@ -33,7 +33,9 @@ MEANS = {
     "behind_mm": "edge lengths of the volume elements right behind that face: [smallest, median, largest] in mm",
     "tris": "surface elements on that face", "behind": "volume elements touching that face",
     "quality": "each quality measure over the elements at that face: worst and typical (median), the limit the "
-               "result holds it to, low=true when smaller is worse, past_limit = how many elements there are past it",
+               "result holds it to, low=true when smaller is worse, past_limit = how many elements there are past it "
+               "(a CFD wall region: the cell behind each wall face; boundary_limit = checkMesh's own skewness bar on "
+               "the boundary, beside the engine's limit inside)",
     "measured_size_mm": "the element size there AS BUILT (the median surface edge, measured on the delivered mesh) - "
                         "the size to say for the place",
     "planned": "what the plan aimed for on that face BEFORE the run and by which rule (planned_size_mm, rule, why) - a "
@@ -60,6 +62,18 @@ MEANS = {
               "limit and its direction (op), past_limit = bricks past it (bricks_measured: how many)",
     "thickness_mm": "the shell's plate thickness on that mid-face (the midsurface's own measure)",
     "matched": "a pick on a shell or brick mesh: the region where the picked face is",
+    # STAGE 3b: a CFD mesh's walls, indexed by region (engines/place_index_cfd)
+    "face_width_mm": "a CFD wall region: the surface faces' width there (square root of each face's area), "
+                     "[smallest, median, largest] in mm - the median is the surface cell size there",
+    "first_cell_mm": "a CFD wall region: the height of the wall's first cell, layer or not, [p10, median, p90] in mm "
+                     "over its faces (measured on the delivered mesh)",
+    "first_layer_mm": "a CFD wall region: the first layer's height where the wall has a layer (area median, mm)",
+    "layers": "a CFD wall region: the layers counted on the delivered mesh there - asked (the run's count), mean_found, "
+              "the share of the area with all asked (area_with_all_asked) and with any (area_with_any), and "
+              "area_by_count {layers: share of the area}",
+    "y_plus": "a CFD wall region: y+ at the first cell from the run's own viscous length - the share of the area "
+              "resolved / buffer / band / over and the median; there is none when the run recorded no viscous length",
+    "wall_faces": "a CFD wall region: the mesh's wall faces in it", "patch": "the wall patch the region is on",
 }
 #: what a pick the index does not hold is said as
 NOT_HELD = "the delivered mesh's place index holds no numbers for this pick"
@@ -125,7 +139,7 @@ def _nearest_name(faces: Mapping, pid: str) -> str:
 
 
 #: the index kinds grouped by region rather than CAD face (engines/place_index_polys)
-POLY_KINDS = ("shell", "brick")
+POLY_KINDS = ("shell", "brick", "polymesh")
 #: a pick is on a region when the region's box is within this share of the mesh's size of where the picked face is
 SIG_REACH = 0.05
 MATCHED = ("the delivered mesh groups its surface by region, not by CAD face: this is the region where the picked face "
@@ -244,8 +258,16 @@ def built_at(index: Mapping | None, picks: Iterable[Any] | None) -> dict:
 
 
 #: said with the whole mesh's through-the-wall figure when no row of the index is that wall
-WALL_NOT_PLACED = ("not held: no wall in this index carries this figure - say the figure, say plainly that the place of "
-                   "that wall is not known here, and never name a face for it")
+WALL_NOT_PLACED = ("place not held: no wall in this index carries this figure - say the figure and say plainly that "
+                   "where that wall is is not known here (\"place not held\"); never name a face or a place for it")
+
+def _wall_words(faces: Sequence[Any]) -> str:
+    """A wall of the index said by its faces: between two or more, under one."""
+    names = [str(f) for f in faces]
+    if len(names) >= 2:
+        return "the wall between " + " and ".join(names)
+    return f"the wall under {names[0]}" if names else "a wall"
+
 
 def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     """With no pick: the thinnest walls (count through them, where) and the worst faces by each quality measure.
@@ -257,18 +279,19 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
         # the checks' own walls: the wall lies between its faces, said together with its count (one row, one place)
         walls = [{"faces": w.get("faces"), "through_wall": w["through_wall"], "wall_mm": w.get("thickness_mm"),
                   "size_mm": w.get("measured_size_mm"), "at_mm": w.get("at_mm"),
-                  "where": "the wall between " + " and ".join(str(f) for f in w.get("faces") or ())}
+                  "where": _wall_words(w.get("faces") or ())}
                  for w in index["walls"]]
     else:
         walls = [{"face": str(k), "through_wall": v["through_wall"], "wall_mm": v.get("wall_mm"),
-                  "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"), "where": "the face"}
+                  "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"),
+                  "where": f"the wall under {k}"}
                  for k, v in faces.items() if v.get("through_wall") is not None]
     walls += [{"face": str(k), "through_wall": s["through_wall"], "wall_mm": s.get("thickness_mm"),
-               "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": "a thin spot on the face"}
+               "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": f"a thin spot on {k}"}
               for k, v in faces.items() for s in v.get("thin_spots") or ()]
     walls += [{"face": str(k), "through_wall": b["through_wall"], "wall_mm": b.get("thickness_mm"),
                "size_mm": b.get("size_mm"), "at_mm": b.get("at_mm"),
-               "where": f"a band of the face along its edge with {b.get('edge_with')}, "
+               "where": f"a band of {k} along its edge with {b.get('edge_with')}, "
                         f"{(b.get('from_edge_mm') or [0, 0])[0]}-{(b.get('from_edge_mm') or [0, 0])[1]} mm from it"}
               for k, v in faces.items() for b in v.get("bands") or ()]
     walls.sort(key=lambda w: w["through_wall"])
@@ -298,9 +321,15 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
             whole["wall_mm"] = w.get("thickness_mm")
             whole["at_mm"] = (faces.get(w["face"]) or {}).get("centre_mm")
         elif there:
-            # the result's figure WITH its place, in the same row
-            whole["where"] = there[0]["where"]
-            whole["at_mm"] = there[0].get("at_mm")
+            # the result's figure WITH its place, in the same row: where in words with the face named, the wall's own
+            # thickness and the size there (dev, 11 Dec, 61b1cb74: "a thin spot on the face" with no face was said as
+            # "the thinnest wall", no place)
+            w = there[0]
+            whole["where"] = w["where"]
+            for key, val in (("face", w.get("face")), ("faces", w.get("faces")), ("wall_mm", w.get("wall_mm")),
+                             ("size_mm", w.get("size_mm")), ("at_mm", w.get("at_mm"))):
+                if val not in (None, "", [], ()):
+                    whole[key] = val
         else:
             whole["where"] = WALL_NOT_PLACED
         out["through_wall_whole_mesh"] = whole
@@ -323,6 +352,23 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
             rows.sort(key=lambda fq: fq[1]["worst"], reverse=whole.get("op") != ">=")
             by[key] = [{"region": f, "worst": q["worst"], "past_limit": q["past_limit"]} for f, q in rows[:n]]
         out["worst_regions_by_brick_measure"] = by
+    if index.get("kind") == "polymesh":
+        # STAGE 3b: a CFD mesh's wall regions - where the layers are fewest and the first cell tallest
+        regs = [(str(k), v) for k, v in faces.items() if isinstance(v, Mapping)]
+        lay = [(k, v) for k, v in regs if isinstance((v.get("layers") or {}).get("mean_found"), (int, float))]
+        if lay:
+            lay.sort(key=lambda kv: kv[1]["layers"]["mean_found"])
+            out["fewest_layers"] = [{"region": k, "centre_mm": v.get("centre_mm"), **v["layers"]} for k, v in lay[:n]]
+        tall = [(k, v) for k, v in regs if len(v.get("first_cell_mm") or ()) == 3]
+        if tall:
+            tall.sort(key=lambda kv: kv[1]["first_cell_mm"][1], reverse=True)
+            out["tallest_first_cell"] = [{"region": k, "centre_mm": v.get("centre_mm"),
+                                          "first_cell_mm": v["first_cell_mm"]} for k, v in tall[:n]]
+            meds = sorted(v["first_cell_mm"][1] for _k, v in tall)
+            out["first_cell_over_the_wall_mm"] = [meds[0], meds[len(meds) // 2], meds[-1]]
+        for key in ("layers_asked", "layers_not_measured", "y_plus_not_held", "y_plus_from"):
+            if index.get(key) not in (None, ""):
+                out[key] = index[key]
     if index.get("mid_faces"):
         out["plate_thickness_by_mid_face"] = {k: v.get("thickness_mm") for k, v in index["mid_faces"].items()}
     if out:
@@ -532,6 +578,125 @@ def look(index: Mapping | None, where: Mapping | None) -> dict:
         return {"not_held": f"the lookup failed ({type(exc).__name__})"}
 
 
+#: CHAT-llm13: what a lookup at the plan step is told (before any run: the plan's own numbers, never measured ones)
+PLANNED_LOOK_NOTE = ("the run has not made the mesh yet: these are the PLANNED numbers at that place, from the check's "
+                     "plan for the next run - say them as planned, never as built. planned_size_mm: the element size "
+                     "planned there; planned_through_wall: the wall's thickness over that size (the plan's rule asks "
+                     "at least `needed`); planned_per_quarter_turn: a round place's radius over that size, a quarter "
+                     "of the way round")
+#: said when the plan holds nothing for the place asked
+NO_PLAN = ("no plan is held for this part yet (the part check has not sized it): there are no planned numbers to look up "
+           "- say so")
+
+
+def _zone_row(z: Mapping) -> dict:
+    """One plan zone in the chat's words: kind, faces, planned size and, for a wall or a round place, the count the
+    plan gives it there."""
+    from meshpipeline.engines import fea_plan as FR
+    row: dict[str, Any] = {"kind": str(z.get("kind") or ""), "faces": [str(f) for f in z.get("faces") or ()][:6]}
+    size = _zone_size(z)
+    if size:
+        row["planned_size_mm"] = round(size, 4)
+    if z.get("thickness_m"):
+        t = float(z["thickness_m"]) * 1e3
+        row["wall_mm"] = round(t, 4)
+        if size:
+            row["planned_through_wall"] = round(t / size, 2)
+            row["needed"] = float(z.get("wall_elements") or FR.WALL_ELEMENTS)
+    if z.get("radius_m"):
+        r = float(z["radius_m"]) * 1e3
+        row["radius_mm"] = round(r, 4)
+        if size:
+            row["planned_per_quarter_turn"] = round(FR.QUARTER * r / size, 2)
+            row["needed_per_quarter"] = float(z.get("per_quarter") or FR.HOT_SPOT_PER_QUARTER)
+    if z.get("rule"):
+        row["rule"] = str(z["rule"])
+    if z.get("why"):
+        row["why"] = str(z["why"])[:200]
+    return row
+
+
+def _kind_word(kind: str) -> str:
+    kind = str(kind or "").strip().lower().replace(" ", "_").rstrip("s")
+    return {"thin_wall": "wall", "thin_spot": "wall_spot", "spot": "wall_spot", "band": "taper", "hole_wall": "hole",
+            "flange": "part", "thinnest_wall": "wall"}.get(kind, kind)
+
+
+def planned_look(plan: Mapping | None, where: Mapping | None, *, rows: Iterable[Mapping] = (),
+                 names: Mapping[str, str] | None = None, face_at_mm: Any = None) -> dict:
+    """ONE LOOKUP AT THE PLAN STEP (look_up_mesh before a run): the same places as `look` - faces or a body (its id or
+    the name the user sees, `names` {id: name}), a point in mm (`face_at_mm(point) -> face id or None`, the part's
+    face map), a kind of place, or nothing (the thinnest planned walls and the tightest round places) - answered
+    from the check's plan for the next run. Pure but for `face_at_mm`; never raises."""
+    try:
+        w = dict(where or {})
+        if not isinstance(plan, Mapping) or not plan:
+            return {"not_held": NO_PLAN}
+        n = max(1, min(int(w.get("n") or OVERVIEW_N), 12))
+        zones = [z for z in plan.get("zones") or () if isinstance(z, Mapping)]
+        base = float(plan["base_size_m"]) * 1e3 if plan.get("base_size_m") else None
+        out: dict[str, Any] = {"what_this_is": PLANNED_LOOK_NOTE}
+        if base:
+            out["planned_base_size_mm"] = round(base, 4)
+        ids = [str(f).strip().replace(" ", "_") for f in (w.get("faces") or ()) if str(f).strip()]
+        body = str(w.get("body") or "").strip()
+        if body:
+            by_name = {str(v).casefold(): k for k, v in (names or {}).items()}
+            ids.append(by_name.get(body.casefold(), body.replace(" ", "_")))
+        if w.get("point_mm") and face_at_mm is not None:
+            hit = face_at_mm([float(v) for v in list(w["point_mm"])[:3]])
+            out["at_point"] = ({"face": hit} if hit else
+                               {"not_held": "no face of the part is at that point"})
+            if hit:
+                ids.append(str(hit))
+        if ids:
+            got = planned_at(plan, [{"id": i} for i in ids], rows)
+            out["at_faces"] = got.get("faces") if got else {
+                "not_held": "the plan names none of these faces or bodies: " + ", ".join(ids[:6])}
+            mine = [z for z in zones if any(str(f) in ids or any(str(f).startswith(i + "_") for i in ids)
+                                            for f in z.get("faces") or ())]
+            counted = [_zone_row(z) for z in mine if z.get("thickness_m") or z.get("radius_m")]
+            if counted:
+                out["counts_there"] = counted[:n]
+        if w.get("kind"):
+            kind = _kind_word(str(w["kind"]))
+            mine = [_zone_row(z) for z in zones if str(z.get("kind") or "") == kind]
+            if kind == "wall":
+                mine += [_zone_row(z) for z in zones if str(z.get("kind") or "") in ("wall_spot", "taper")]
+            key = "planned_through_wall" if kind in ("wall", "wall_spot", "taper") else "planned_per_quarter_turn"
+            mine.sort(key=lambda r: (r.get(key) is None, r.get(key) or 0.0, r.get("planned_size_mm") or 0.0))
+            out["by_kind"] = ({"kind": kind, "places": mine[:n], "how_many": len(mine)} if mine else
+                              {"not_held": f"the plan made no {w['kind']} of place on this part"})
+        if not ids and not w.get("kind") and not w.get("point_mm"):
+            walls = sorted((_zone_row(z) for z in zones if z.get("thickness_m")),
+                           key=lambda r: r.get("planned_through_wall") or 0.0)
+            rounds = sorted((_zone_row(z) for z in zones if z.get("radius_m")),
+                            key=lambda r: r.get("planned_per_quarter_turn") or 0.0)
+            sizes = sorted(s for s in (_zone_size(z) for z in zones) if s)
+            out["overview"] = {**({"thinnest_walls": walls[:n]} if walls else {}),
+                               **({"tightest_round_places": rounds[:n]} if rounds else {}),
+                               **({"finest_planned_size_mm": round(sizes[0], 4)} if sizes else {})}
+        return out
+    except Exception as exc:  # noqa: BLE001 - a lookup that fails is said, never a guess
+        return {"not_held": f"the lookup failed ({type(exc).__name__})"}
+
+
+
+async def plan_step_look(session_id: str, where: Mapping | None, *, rows: Iterable[Mapping] = (),
+                         names: Mapping[str, str] | None = None) -> dict:
+    """`planned_look` on the session's kept plan, a point placed by the part's own face map. Never raises."""
+    import asyncio
+
+    def face_at_mm(at: Sequence[float]) -> str | None:
+        from meshpipeline.application import face_pick
+        got = face_pick.face_at(str(session_id), [v / 1e3 for v in at])
+        return str(got["id"]) if isinstance(got, Mapping) and got.get("id") else None
+    try:
+        plan = await asyncio.to_thread(kept_plan, str(session_id)) if session_id else {}
+        return await asyncio.to_thread(planned_look, plan, where, rows=rows, names=names, face_at_mm=face_at_mm)
+    except Exception as exc:  # noqa: BLE001 - a lookup that fails is said, never a guess
+        return {"not_held": f"the lookup failed ({type(exc).__name__})"}
+
 #: what a lookup on a mesh with no place index is told
 NO_INDEX = ("this delivered mesh carries no place-by-place numbers (its run came before them, its index could not be "
             "built, or its kind is not indexed yet): only the whole-mesh figures are held - say so, and give the "
@@ -555,4 +720,5 @@ def at_mark(index: Mapping | None, mark: Mapping | None) -> dict:
 
 __all__ = ["BUILT_NOTE", "MAX_PICKS", "MEANS", "NOT_HELD", "PLANNED_NOTE", "RULE", "built_at", "index_of",
            "overview", "pick_ids", "planned_at", "kept_plan", "delivered_index", "at_plan_step", "KINDS", "NO_INDEX",
-           "at_mark", "by_kind", "look", "near_point", "worst_by", "NO_PLACE", "picked_named"]
+           "at_mark", "by_kind", "look", "near_point", "worst_by", "NO_PLACE", "picked_named", "planned_look", "plan_step_look",
+           "PLANNED_LOOK_NOTE", "NO_PLAN"]

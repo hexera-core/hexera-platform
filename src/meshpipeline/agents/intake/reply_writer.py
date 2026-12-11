@@ -36,6 +36,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -754,6 +755,98 @@ def plan_now(view: Mapping | None, plan: Mapping | None = None, *, set_now: bool
     return first
 
 
+#: CHAT-llm13 (dev, 11 Dec, ae02afd5: "FEA, static stress, hex mesh, 4 mm on the whole part" was answered "Say go ... to
+#: create the quadratic tetrahedral mesh ... 10-node (quadratic) tetrahedra" beside a card saying "Engine: hex mesh
+#: (bricks where the part sweeps)"): THE PLAN THE CHAT IS TOLD IS THE CARD'S. When the user's model makes parts of
+#: bricks (or shells beside solids), the plan names that engine and those elements, as the card does (the same source:
+#: model_spec.plan_kinds / plan_sizes, the notes' whole-mesh ask); the tetrahedral costing's count, element and
+#: default sizes are kept apart, plainly labelled as not this plan
+RULE_MODEL_ENGINE = "CHAT-llm13"
+TET_ONLY = ("elements", "elements_at_least", "elements_before_this_message", "element_order", "element", "time",
+            "finest_mm", "finest_where", "coarsest_mm", "parts_mm")
+NOT_THIS_PLAN = ("the tetrahedral costing the part check made - NOT this plan: the user's model makes these parts of "
+                 "{what}, so this count, element and these default sizes do not apply; never say them as the plan")
+BRICK_SIZE_LATER = "worked out from the part when the run starts (the bricks are not sized by the tetrahedral plan)"
+
+
+def model_plan(session: Any, view: Mapping | None = None) -> dict:
+    """What the user's model sets for the plan, from the card's own sources: {"kinds" (model_spec.plan_kinds), "sizes"
+    (plan_sizes, mm by body), "whole_mm" (the notes' whole-mesh size ask, as the checklist reads it)}; {} when the model
+    sets nothing the stage's own plan does not already say. Blocking; never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        kinds = SPEC.plan_kinds(session)
+        if not SPEC.plan_engine_words(kinds):
+            return {}
+        out: dict[str, Any] = {"kinds": list(kinds), "sizes": dict(SPEC.plan_sizes(session))}
+        if view is None:
+            from meshpipeline.application import part_matches
+            view = part_matches.view(session)
+        for a in (view or {}).get("asks") or () if isinstance(view, Mapping) else ():
+            if isinstance(a, Mapping) and a.get("field") == "global" and a.get("how") == "set":
+                try:
+                    mm = float(a.get("mm") or 0.0)
+                except (TypeError, ValueError):
+                    mm = 0.0
+                if mm > 0:
+                    out["whole_mm"] = mm
+                    break
+        return out
+    except Exception as exc:  # noqa: BLE001 - the plan as the stage made it
+        logger.info("chat reply: the model's plan was not read (%s)", type(exc).__name__)
+        return {}
+
+
+def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
+    """CHAT-llm13: `plan` (plan_now / plan_numbers) as the card says it for a model of bricks or of shells and solids: the
+    engine and elements the model makes, the size it sets (its own size on a part, else the size typed for the whole
+    mesh, else the plan's size when the user typed it, else worked out at the run), and the tetrahedral costing's own
+    figures under tetrahedral_costing_not_this_plan. Unchanged with no such model. Pure."""
+    plan = dict(plan or {})
+    kinds = set((model or {}).get("kinds") or ())
+    from meshpipeline.application import model_spec as SPEC
+    engine = SPEC.plan_engine_words(sorted(kinds))
+    if not engine:
+        return plan
+    if "solid_hex" in kinds:
+        element = SPEC.PLAN_HEX_ELEMENTS + ("; tetrahedra on the other solid parts" if "solid" in kinds else "")
+        what = "bricks"
+    else:
+        element = "plate elements on the shell parts, tetrahedra on the solid parts"
+        what = "shells and solids"
+    sizes = sorted(float(v) for v in ((model or {}).get("sizes") or {}).values() if v)
+    whole = (model or {}).get("whole_mm")
+
+    def one(p: Mapping) -> dict:
+        p = dict(p)
+        tet = {k: p.pop(k) for k in TET_ONLY if k in p}
+        p["engine"] = engine
+        p["element"] = element
+        if "solid_hex" in kinds:
+            typed = "sizes" in set(p.get("set_by_the_user") or ())
+            if sizes:
+                p["size_mm"] = sizes[-1]
+                if sizes[0] < sizes[-1]:
+                    p["finest_mm"] = sizes[0]
+            elif whole:
+                p["size_mm"] = float(whole)
+            elif not typed:
+                tet["size_mm"] = p.pop("size_mm", None)
+                p["size"] = BRICK_SIZE_LATER
+        tet = {k: v for k, v in tet.items() if v not in (None, "", [], {})}
+        if tet:
+            p["tetrahedral_costing_not_this_plan"] = {**tet, "what_this_is": NOT_THIS_PLAN.format(what=what)}
+        return p
+    nested = [k for k in ("last_worked_out_plan", "before_this_message") if isinstance(plan.get(k), Mapping)]
+    if nested:
+        for k in nested:
+            plan[k] = one(plan[k])
+        plan.setdefault("engine", engine)
+        plan.setdefault("element", element)
+        return plan
+    return one(plan)
+
+
 _MM = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(?:mm|millimet(?:er|re)s?)\b", re.I)
 #: how far a size the plan holds may be from the size asked and still be that size (a whole-part size is planned at
 #: the middle of its band, plan_cost.plan_facts)
@@ -889,7 +982,9 @@ SYSTEM_PROMPT = (
     "invent facts about this part, or numbers for its mesh, that the note does not hold.\n\n"
     # CHAT-llm12: what the app can act on, as a fact (asked the weather, the chat offered to check it for a postcode)
     "What you can act on: only this console's work - the part they uploaded, its mesh plan and their requirements for "
-    "it, and the meshes made from it. You have no other tools and no connection to anything outside this console: you "
+    "it, and the meshes made from it. When look_up_mesh is offered you may call it to read the mesh, or its plan, at a "
+    "place (a face, a body, a kind of place such as a hole or the thinnest wall); you have no other tools and no "
+    "connection to anything outside this console: you "
     "cannot look up or check anything else (the weather, the news, the time, the web, their files or accounts) and "
     "you know nothing about them beyond what the conversation says.\n"
 )
@@ -1063,6 +1158,55 @@ async def _ask_model(messages: list[dict], *, job_id: str, user_id: str) -> str:
 _ask = _ask_model
 
 
+#: CHAT-llm13: how many look_up_mesh calls one reply may make before it must answer from what it has
+MAX_LOOKUPS = 4
+
+
+async def _round_model(messages: list[dict], *, tools: list[dict] | None, job_id: str, user_id: str) -> Any:
+    from meshpipeline.contracts import model_inference as llm_router
+    return await llm_router.call_chat_model(messages=messages, job_id=job_id, user_id=user_id, name=MODEL_NAME,
+                                            tools=tools)
+
+
+#: one model round that may call a tool (tests replace it: no live model there)
+_round = _round_model
+
+
+def asker_with_lookup(lookup: Callable[[Mapping], Any], *, max_calls: int = MAX_LOOKUPS) -> Callable:
+    """CHAT-llm13: THE WRITER'S TOOL LOOP - an `ask` (as `_ask`) whose model may call look_up_mesh: each call is
+    answered by `lookup(args)` (async, a dict) and the model asked again, until it writes its words (after
+    `max_calls` it is asked with no tool). The answer is the model's words alone."""
+    async def ask(messages: list[dict], *, job_id: str = "", user_id: str = "") -> str:
+        from meshpipeline.agents.intake.agent import LOOK_UP_MESH_TOOL
+        from meshpipeline.agents.loop.provider_round import assistant_turn
+        msgs, calls = list(messages), 0
+        while True:
+            got = await _round(msgs, tools=[LOOK_UP_MESH_TOOL] if calls < max_calls else None, job_id=job_id,
+                               user_id=user_id)
+            if not getattr(got, "ok", True):
+                raise RuntimeError(str(getattr(got, "failure_marker", "") or "no answer"))
+            asked = list(getattr(got, "tool_calls", None) or ())
+            if not asked or calls >= max_calls:
+                return str(getattr(got, "assistant_text", "") or "").strip()
+            msgs.append(assistant_turn(got))
+            for c in asked:
+                calls += 1
+                try:
+                    args = json.loads(c.arguments or "{}") if isinstance(c.arguments, str) else dict(c.arguments)
+                except (TypeError, ValueError):
+                    args = {}
+                if c.name != "look_up_mesh":
+                    res: Any = {"not_held": f"no tool named {c.name} here: answer in words"}
+                elif calls > max_calls:
+                    res = {"not_held": "look_up_mesh limit reached for this reply: answer from what you have"}
+                else:
+                    res = await lookup(args if isinstance(args, Mapping) else {})
+                logger.info("chat reply: look_up_mesh %s", sorted(args) if isinstance(args, Mapping) else "?")
+                msgs.append({"role": "tool", "tool_call_id": c.id,
+                             "content": json.dumps(res, ensure_ascii=False, default=str)})
+    return ask
+
+
 def _clean(said: str) -> str:
     return str(said or "").strip()
 
@@ -1160,7 +1304,8 @@ def one_story(b: Mapping) -> dict:
     rows = []
     for row in each.get("each_part") or ():
         row = dict(row)
-        if row.get("meshed_as") == _TREATMENT_WORDS["solid_hex"] and "hex" not in element.casefold():
+        if row.get("meshed_as") == _TREATMENT_WORDS["solid_hex"] and not any(
+                w in element.casefold() for w in ("hex", "brick")):
             row["meshed_as"] = ONE_SOLID
         rows.append(row)
     plain_solid = all(str(r.get("meshed_as") or "").startswith("a solid") for r in rows)
@@ -1240,13 +1385,16 @@ async def with_part_seen(b: Mapping, conversation: Sequence[Any], session_id: st
 async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, where: str = "chat",
                 session_id: str = "", user_id: str = "", ask_fn: Callable | None = None,
                 extra_check: Callable[[str], str] | None = None, timeout_s: float = TIMEOUT_S,
-                retry_timeout_s: float = RETRY_TIMEOUT_S) -> dict[str, str]:
+                retry_timeout_s: float = RETRY_TIMEOUT_S,
+                lookup: Callable[[Mapping], Any] | None = None) -> dict[str, str]:
     """The reply to one turn: {"text", "source" (model | model_retry | fallback), "why" (a miss still standing, or
     the failure), "raw"}. The model writes it as it likes; `check` (and `extra_check`, a caller's own truth check)
     may name a false claim about what the app did, which is sent back ONCE for the model to correct - its corrected
     reply is said as written, and a miss still in it is logged and counted, not replaced. `fallback` is said only
-    when the model call itself fails or times out. Logged and counted under `where`. Never raises."""
-    ask = ask_fn or _ask
+    when the model call itself fails or times out. Logged and counted under `where`. Never raises. `lookup` (async
+    args -> dict): the model may call look_up_mesh this turn, answered by it (CHAT-llm13)."""
+    # the tool loop rides the live model call; a caller or a test that replaced the words-only call keeps it
+    ask = ask_fn or (asker_with_lookup(lookup) if lookup is not None and _ask is _ask_model else _ask)
     b = one_story(await with_part_check(b, conversation, session_id))
     if session_id:
         b = with_part_names(b, await asyncio.to_thread(part_names, str(session_id)))
@@ -1355,8 +1503,22 @@ RUNNING_FALLBACK = ("The mesh is still being made, so nothing can change in this
                     "once it finishes, ask about the result or tell me what to change.")
 
 
+
+def model_engine_block(model: Mapping | None) -> str:
+    """CHAT-llm13: what the intake loop is told when the user's model makes bricks (or shells and solids): the plan's
+    engine and elements as the card names them, over the FEA block's default tetrahedra. "" with no such model. Pure."""
+    plan = with_model_engine({}, model)
+    if not plan.get("engine"):
+        return ""
+    said = {k: v for k, v in plan.items() if k in ("engine", "element", "size_mm", "finest_mm", "size")}
+    return ("\n\n## THE PLAN'S ENGINE AND ELEMENTS (the user's model, as the plan card names them): "
+            + json.dumps(said, ensure_ascii=False)
+            + ". This is what the plan builds: say this engine and these elements. The FEA notes' 'quadratic 10-node "
+              "tetrahedra' is the default for an all-tetrahedral part, not this plan; a tetrahedral count or element "
+              "is never this plan's.\n")
+
 async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_id: str = "",
-                    ask_fn: Callable | None = None) -> str:
+                    ask_fn: Callable | None = None, notes: Sequence[Any] = ()) -> str:
     """CHAT-llm6: the model's own words on the plan just made for an FEA part, given the plan's numbers and the part's
     facts - said before the plan's line. "" when the plan's numbers are not known yet or the model cannot write it
     (the line alone stands, as before). Never raises."""
@@ -1365,6 +1527,9 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
         plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, str(session_id)))
         if not plan or plan.get("not_known_yet"):
             return ""
+        # CHAT-llm13: the plan as the card names it when the user's model makes bricks (or shells and solids)
+        plan = with_model_engine(plan, await asyncio.to_thread(model_plan, SimpleNamespace(
+            id=str(session_id), messages=list(conversation or ()), user_notes=list(notes or ()))))
         part = await asyncio.to_thread(part_facts, str(session_id))
         msgs = [m for m in conversation or () if isinstance(m, Mapping)]
         words = next((str(m.get("content") or "") for m in reversed(msgs) if m.get("role") == "user"), "")
@@ -1407,7 +1572,8 @@ async def revision_reply(conversation: Sequence[Any], session: Any, *, job_id: s
         did = [item(REVISION_NEW_PLAN, SET, how="the plan card shows it"), *did]
         from meshpipeline.application import fea_check, run_context
         delivered = await run_context.for_chat(str(job_id), sid) if job_id else {}
-        plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, sid))
+        plan = with_model_engine(plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, sid)),
+                                 await asyncio.to_thread(model_plan, session))
         part = await asyncio.to_thread(part_facts, sid)
         b = brief(words=words, stage=REVISION_STAGE, did=did, part=part, plan=plan,
                   facts={**({"the_delivered_mesh": delivered} if delivered else {}),

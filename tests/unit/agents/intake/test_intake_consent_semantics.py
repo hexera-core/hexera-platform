@@ -218,8 +218,9 @@ def test_submit_then_a_no_op_call_preserves_the_approval(h, monkeypatch):
 def test_the_terminal_priority_is_selection_then_submission(monkeypatch):
     from meshpipeline.agents.intake.loop_policy import TERMINAL_PRIORITY
     # An impossible admission is no terminal: it goes back to the model as a tool result (see the
-    # test below for the voiding it still does). Only the application's own two texts end a turn.
-    assert TERMINAL_PRIORITY == ("selection_prompt", "notes_prompt", "submit_summary")
+    # test below for the voiding it still does). Only the application's own two texts end a turn - and, after delivery,
+    # a change sent the send-back way (CHAT-llm13), which the route answers from that path.
+    assert TERMINAL_PRIORITY == ("send_back_line", "selection_prompt", "notes_prompt", "submit_summary")
     # a FRESH state each time: resolving a higher-priority terminal deliberately voids the
     # submission below it, so the same state cannot be reused to probe the next rung
     def _resolve(**kw):

@@ -124,6 +124,42 @@ def face_at(session_id: str, point_m, normal=None) -> dict | None:
             "highlight": {"points_b64": _b64(pts), "tris_b64": _b64(tris), "units": "m"}}
 
 
+def face_among(session_id: str, point_m, names) -> dict | None:
+    """CHAT-llm13: the face under a click on a DRAWN patch that stands for known CAD faces (a shell's mid-surface Mid_k,
+    shell.json's pairs): of those faces, the one nearest the click - with no distance limit, since a mid-surface lies
+    half a plate's thickness from its faces. The same answer as face_at; {"id": None} when none of the names is on the
+    map; None when the session has no face map."""
+    import numpy as np
+
+    from meshpipeline.cad import face_map as FM
+
+    fm, scale = current(session_id)
+    if fm is None:
+        return None
+    ks = [fm.names.index(str(n)) for n in names or () if str(n) in fm.names]
+    try:
+        p = np.asarray(point_m, dtype=float).reshape(3) / float(scale)
+    except (TypeError, ValueError):
+        return {"id": None}
+    if not ks or not np.all(np.isfinite(p)):
+        return {"id": None}
+    xyz = fm.xyz.astype(float)
+    best, best_d = None, float("inf")
+    for k in ks:
+        tris = fm.tris[fm.label == k]
+        if not len(tris):
+            continue
+        q = FM._closest_on_triangles(p, xyz[tris[:, 0]], xyz[tris[:, 1]], xyz[tris[:, 2]])
+        d = float(np.min(np.linalg.norm(q - p, axis=1)))
+        if d < best_d:
+            best, best_d = k, d
+    if best is None:
+        return {"id": None}
+    pts, tris = FM.highlight(fm, best, scale=scale)
+    return {"id": fm.names[best], "label": FM.label(fm, best), "sig": FM.signature(fm, best, scale=scale),
+            "highlight": {"points_b64": _b64(pts), "tris_b64": _b64(tris), "units": "m"}}
+
+
 def verify(session_id: str, faces: list) -> tuple[list[dict], list[str]]:
     """The picked faces sent with a message or note, re-read against the session's face map: (kept, dropped labels).
     Kept faces carry the map's own label and signature (the client's words are never trusted for either)."""

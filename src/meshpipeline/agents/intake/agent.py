@@ -90,18 +90,26 @@ LOOK_UP_MESH_TOOL: dict = {
     "function": {
         "name": "look_up_mesh",
         "description": (
-            "Look up what the DELIVERED mesh is at a place: element sizes on and behind the faces there, each quality "
-            "measure's worst and typical value with its limit, what the plan put there, elements through the wall "
-            "and round holes, and the neighbouring faces. Measured on the mesh the last run delivered; before any run "
-            "it holds nothing. Give the place as any of: faces (ids such as Face_12, Part_3_Face_2, or a body such as "
-            "Part_3), a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin "
-            "spot, band, corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral). With "
-            "none of them it returns the thinnest walls and worst faces. Read only: it changes nothing."),
+            "Look up the mesh at a place. After a run: what the DELIVERED mesh is there, measured - element sizes on "
+            "and behind the faces, each quality measure's worst and typical value with its limit, what the plan put "
+            "there, elements through the wall and round holes, the neighbouring faces; on a CFD mesh, the wall there - the "
+            "surface face width, the first cell and first layer height, the layers counted, and y+ only where the run "
+            "holds it. Before any run: what the PLAN "
+            "for the next run puts there - the planned element size, the planned count through a wall and per quarter "
+            "turn of a hole or fillet (say these as planned, never as built). Give the place as any of: faces (ids "
+            "such as Face_12, Part_3_Face_2, or a body such as Part_3), body (a body's id or the name the user sees), "
+            "a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin spot, band, "
+            "corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral; after a run). With "
+            "none of them it returns the thinnest walls and the tightest places. After a run, close_up: true also looks at a "
+            "picture of the mesh at that place and says what it looks like there (rows, grading, how it follows the "
+            "CAD's edges, anything that looks wrong) - for how the mesh looks there; it takes some seconds. Read only: "
+            "it changes nothing."),
         "parameters": {
             "type": "object",
             "properties": {
                 "faces": {"type": "array", "items": {"type": "string"},
                           "description": "Face or body ids, e.g. [\"Face_12\"] or [\"Part_3\"]."},
+                "body": {"type": "string", "description": "A body by its id (Part_3) or the name the user sees."},
                 "point_mm": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "A place by where it is, in mm in the delivered mesh's frame."},
                 "radius_mm": {"type": "number", "description": "How far round point_mm to look (default 2)."},
@@ -109,7 +117,36 @@ LOOK_UP_MESH_TOOL: dict = {
                                                           "wall, thin spot, band, corner, round, edge, area."},
                 "worst_by": {"type": "string", "description": "A quality measure: the worst faces by it."},
                 "n": {"type": "integer", "description": "How many places to return (default 3, at most 12)."},
+                "close_up": {"type": "boolean", "description": "After a run: also look at a close-up picture of "
+                                                               "the mesh at that place."},
             },
+            "additionalProperties": False,
+        },
+    },
+}
+
+#: CHAT-llm13: A CHANGE ASKED IN THE CHAT ON THE DELIVERED MESH goes the send-back way - the same new run the Changes
+#: box's Send starts (api/v1/simulation.dispute_job), on the faces the message carries. Offered only on a turn after a
+#: delivered run whose message carries picked faces; the model calls it when the words ask the mesh to change there,
+#: never for a question (a question is answered, and starts nothing)
+SEND_BACK_CHANGE_TOOL: dict = {
+    "type": "function",
+    "function": {
+        "name": "send_back_change",
+        "description": (
+            "Start the change the user asks for on the DELIVERED mesh, at the faces their message carries: a new run "
+            "of the same part with their words as the change on those faces (the same as sending it from the result "
+            "screen's Changes box). Call it only when their words ask the mesh to be different there (finer, "
+            "coarser, a size, more layers, better quality, 'fix this'). Never for a question about the mesh, its "
+            "numbers or why it is so - answer those in words; a question never starts a run. Their own words are "
+            "sent as the change; the application writes the reply."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "understood": {"type": "string",
+                               "description": "What you understood they want changed there, in a few words."},
+            },
+            "required": ["understood"],
             "additionalProperties": False,
         },
     },
@@ -1500,6 +1537,7 @@ async def node_intake(state: PipelineState) -> dict:
     # CHAT-llm10: THE DELIVERED MESH, on every turn after a run (as measured, the asks and what each became, the
     # reviewer's notes, a revision's before and after, the earlier runs summarised) - never a gate
     _run_job = str((state.get("previous_run") or {}).get("job_id") or "") if not _awaiting_confirmation else ""
+    _change_faces: list = []
     if _run_job:
         from meshpipeline.application import run_context as _rc
         # CHAT-llm13: the faces or bodies picked on this message - that place's numbers from the delivered mesh
@@ -1509,6 +1547,7 @@ async def node_intake(state: PipelineState) -> dict:
                                                     notes=state.get("user_notes"),
                                                     picked=_last_user.get("faces"),
                                                     mark=_mark_of_turn(state, _last_user), this_turn=True))
+        _change_faces = [f for f in (_last_user.get("faces") or ()) if isinstance(f, Mapping) and f.get("id")]
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
@@ -1529,6 +1568,11 @@ async def node_intake(state: PipelineState) -> dict:
     _part = (await _rw.with_part_check({"part": _part} if _part else {}, state.get("messages") or [],
                                        str(state.get("session_id") or ""))).get("part") or {}
     system += _rw.intake_next_step_block(state, _part)
+    if state.get("session_id") and not _run_job:
+        # CHAT-llm13: a model of bricks (or shells and solids) - the plan's engine and elements as the card names them
+        system += _rw.model_engine_block(await asyncio.to_thread(_rw.model_plan, SimpleNamespace(
+            id=str(state.get("session_id")), messages=list(state.get("messages") or []),
+            user_notes=list(state.get("user_notes") or [])), None))
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages, place_held=bool(_run_job))
 
@@ -1603,6 +1647,8 @@ async def node_intake(state: PipelineState) -> dict:
     # CHAT-llm13: the delivered run the look_up_mesh tool reads (none before a run)
     _prev_run = state.get("previous_run")
     _exec_state.delivered_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
+    # CHAT-llm13: the faces this message carries on the delivered mesh - where a change asked in words would go
+    _exec_state.change_faces = list(_change_faces)
     _executor = IntakeToolExecutor(
         state=_exec_state, job_id=str(job_id), implemented_engines=_IMPLEMENTED_ENGINES,
         search_tool=_execute_intake_tool, trace=_trace_publisher)
@@ -1669,7 +1715,8 @@ async def node_intake(state: PipelineState) -> dict:
                                         caption="Pictures of the delivered mesh, from the AI reviewer's look at it: "
                                                 + "; ".join(f"{i + 1}. {c}" for i, (c, _u) in enumerate(_shots)))
     _loop_result = await run_agent_loop(
-        driver=_policy, provider_call=_script, messages=llm_messages, tools=INTAKE_TOOLS,
+        driver=_policy, provider_call=_script, messages=llm_messages,
+        tools=INTAKE_TOOLS + [SEND_BACK_CHANGE_TOOL] if _change_faces else INTAKE_TOOLS,
         job_id=str(job_id), user_id=_ctx.owner_id,
         append_tool_result=lambda m, cid, c: m.append(
             {"role": "tool", "tool_call_id": cid, "content": c}),
@@ -1686,6 +1733,13 @@ async def node_intake(state: PipelineState) -> dict:
     if _loop_result.exit is _LoopExit.provider_failed:
         return turn.provider_failure_patch(_loop_result.failure_marker,
                                            _sanitize_run_record(_loop_result.record))
+    if _exec_state.send_back is not None:
+        # CHAT-llm13: A CHANGE ASKED IN WORDS ON THE DELIVERED MESH - the route sends it the send-back way and the
+        # reply is that path's own (one model-written reply): this turn says nothing of its own and stores nothing
+        logger.info("Intake: a change on the delivered mesh, sent the send-back way (%s) - job_id=%s",
+                    _exec_state.send_back.get("understood", "")[:80], job_id)
+        return {"send_back_change": dict(_exec_state.send_back),
+                "_public_trace": _public_trace_of(_trace_publisher)}
 
     # THE PLAN AFTER THE ANSWER (agents/intake/flow): the model answered what the user asked - or read a
     # change to a plan that stood and did not submit it - and the plan is due: the application submits it
@@ -1767,7 +1821,8 @@ async def node_intake(state: PipelineState) -> dict:
             and not state.get("request_txt") and assistant_text.strip() in ap.PROCEED_ASKS):
         # CHAT-llm6: THE FIRST PLAN IS SAID IN THE MODEL'S OWN WORDS - one or two sentences on what the plan is, from
         # its own numbers, before the plan's line (nothing when the model cannot: the line alone, as before)
-        _lead = await _rw.plan_lead(_said, session_id=_ctx.session_id, user_id=_ctx.owner_id)
+        _lead = await _rw.plan_lead(_said, session_id=_ctx.session_id, user_id=_ctx.owner_id,
+                                    notes=list(state.get("user_notes") or []))
         if _lead:
             assistant_text = f"{_lead}\n\n{assistant_text.strip()}"
     _then_ask = ""
