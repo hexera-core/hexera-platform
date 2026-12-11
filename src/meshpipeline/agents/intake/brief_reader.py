@@ -136,6 +136,12 @@ SYSTEM = (
     "Words sent with faces picked are about those faces: they are found - never ask about them. \"Finer\" or "
     "\"coarser\" with no number is a complete ask (we choose the size): `question` never asks for a size, a count or "
     "any number.\n"
+    "Words sent with faces picked that say what a part should be (solid, shell, hex or left out - \"this\", \"this "
+    "one\", \"this part\", \"this plate\") are about the bodies those faces are on: `picked_bodies` gives their "
+    "ids. Set bodies.<id>.treatment on those bodies (about: kind \"part\", ids those bodies), \"applied\". "
+    "\"Everything else\", \"the rest\" or \"the others\" is every other body in the FACTS, with its own setting. "
+    "Only when the picked body is the only body in the FACTS is there nothing else to treat: then set it \"shell\" "
+    "(the shell mesh keeps its thick regions solid by itself), \"next_best\", and say that in `why`.\n"
     "Mesh asks are settings, not \"not_possible\": an element size (overall or \"elsewhere\" -> options.global_size_mm; "
     "for one body -> bodies.<id>.size_mm), \"at least N elements through the thickness/wall\" -> "
     "options.wall_elements, \"N elements across\" a bend, fillet, radius or slot -> options.elements_across, \"N cells "
@@ -157,10 +163,27 @@ SYSTEM = (
     "most.\n")
 
 
+def picked_bodies(faces: Sequence[Any], facts: Mapping) -> list[str]:
+    """NOTE-17c (render first, 11 Dec): the ids of the bodies the picked faces are on, in pick order - so "this solid,
+    everything else a shell" sent with a click is read as that body and the others, not as a region of one part
+    (panels.step, 11 Dec: Part 4 picked, read as "regional treatment is unavailable"). A face id is
+    "<body>_Face_<n>"; on a one-body part it is "Face_<n>" and the body is the only one."""
+    ids = [str(b.get("id")) for b in facts.get("bodies") or [] if isinstance(b, Mapping) and b.get("id")]
+    out: list[str] = []
+    for f in faces:
+        fid = str(f.get("id") or "") if isinstance(f, Mapping) else ""
+        head, sep, _ = fid.rpartition("_Face_")
+        body = head if sep else (ids[0] if len(ids) == 1 else "")
+        if body and (not ids or body in ids) and body not in out:
+            out.append(body)
+    return out
+
+
 def messages_for(items: Sequence[Mapping], facts: Mapping, *, section: str = "") -> list[dict]:
     body = {"FACTS": facts_for_model(facts),
             "INPUT": [{"index": i, "from": str(w.get("source") or "chat message"), "text": str(w.get("text") or ""),
-                       **({"picked_faces": [str(f.get("label") or f.get("id")) for f in w.get("faces") or []]}
+                       **({"picked_faces": [str(f.get("label") or f.get("id")) for f in w.get("faces") or []],
+                           "picked_bodies": picked_bodies(w.get("faces") or [], facts)}
                           if w.get("faces") else {})} for i, w in enumerate(items)]}
     if section:
         body["SECTION"] = section
@@ -612,5 +635,5 @@ def placed(rows: list[dict]) -> list[dict]:
 
 
 __all__ = ["ACROSS_WHY", "CLICK_WHY", "MODEL_NAME", "ModelFailed", "RULE", "Reply", "SECTION_CHARS", "SYSTEM",
-           "checked_rows", "facts_for_model", "found", "halves", "merged", "messages_for", "parse", "placed", "read",
+           "checked_rows", "facts_for_model", "found", "halves", "merged", "messages_for", "parse", "picked_bodies", "placed", "read",
            "reply_of", "salvage", "sections_of"]
