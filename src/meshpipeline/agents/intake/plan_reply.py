@@ -707,6 +707,9 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         planned = RW.plan_now(view, plan, set_now=any(i.get("status") in RW.SETS for i in did),
                               cost=await asyncio.to_thread(cost_state, session, view))
         did = RW.agree_with_plan(did, planned)
+        # CHAT-llm13: the plan as the card names it when the user's model makes bricks (or shells and solids) - its
+        # engine and elements, never the tetrahedral costing said as the plan
+        planned = RW.with_model_engine(planned, await asyncio.to_thread(RW.model_plan, session, view))
         b = RW.brief(words=words, stage=stage, did=did, faces=faces, pictures=pictures, route=_route_words(messages),
                      part=part, plan=planned, facts=facts, next_step=next_step or RW.PLAN_NEXT, plain=plain,
                      open_question=await asyncio.to_thread(RW.reader_question, sid) if sid else "")

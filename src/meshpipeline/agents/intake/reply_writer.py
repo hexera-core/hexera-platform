@@ -36,6 +36,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -754,6 +755,98 @@ def plan_now(view: Mapping | None, plan: Mapping | None = None, *, set_now: bool
     return first
 
 
+#: CHAT-llm13 (dev, 11 Dec, ae02afd5: "FEA, static stress, hex mesh, 4 mm on the whole part" was answered "Say go ... to
+#: create the quadratic tetrahedral mesh ... 10-node (quadratic) tetrahedra" beside a card saying "Engine: hex mesh
+#: (bricks where the part sweeps)"): THE PLAN THE CHAT IS TOLD IS THE CARD'S. When the user's model makes parts of
+#: bricks (or shells beside solids), the plan names that engine and those elements, as the card does (the same source:
+#: model_spec.plan_kinds / plan_sizes, the notes' whole-mesh ask); the tetrahedral costing's count, element and
+#: default sizes are kept apart, plainly labelled as not this plan
+RULE_MODEL_ENGINE = "CHAT-llm13"
+TET_ONLY = ("elements", "elements_at_least", "elements_before_this_message", "element_order", "element", "time",
+            "finest_mm", "finest_where", "coarsest_mm", "parts_mm")
+NOT_THIS_PLAN = ("the tetrahedral costing the part check made - NOT this plan: the user's model makes these parts of "
+                 "{what}, so this count, element and these default sizes do not apply; never say them as the plan")
+BRICK_SIZE_LATER = "worked out from the part when the run starts (the bricks are not sized by the tetrahedral plan)"
+
+
+def model_plan(session: Any, view: Mapping | None = None) -> dict:
+    """What the user's model sets for the plan, from the card's own sources: {"kinds" (model_spec.plan_kinds), "sizes"
+    (plan_sizes, mm by body), "whole_mm" (the notes' whole-mesh size ask, as the checklist reads it)}; {} when the model
+    sets nothing the stage's own plan does not already say. Blocking; never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        kinds = SPEC.plan_kinds(session)
+        if not SPEC.plan_engine_words(kinds):
+            return {}
+        out: dict[str, Any] = {"kinds": list(kinds), "sizes": dict(SPEC.plan_sizes(session))}
+        if view is None:
+            from meshpipeline.application import part_matches
+            view = part_matches.view(session)
+        for a in (view or {}).get("asks") or () if isinstance(view, Mapping) else ():
+            if isinstance(a, Mapping) and a.get("field") == "global" and a.get("how") == "set":
+                try:
+                    mm = float(a.get("mm") or 0.0)
+                except (TypeError, ValueError):
+                    mm = 0.0
+                if mm > 0:
+                    out["whole_mm"] = mm
+                    break
+        return out
+    except Exception as exc:  # noqa: BLE001 - the plan as the stage made it
+        logger.info("chat reply: the model's plan was not read (%s)", type(exc).__name__)
+        return {}
+
+
+def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
+    """CHAT-llm13: `plan` (plan_now / plan_numbers) as the card says it for a model of bricks or of shells and solids: the
+    engine and elements the model makes, the size it sets (its own size on a part, else the size typed for the whole
+    mesh, else the plan's size when the user typed it, else worked out at the run), and the tetrahedral costing's own
+    figures under tetrahedral_costing_not_this_plan. Unchanged with no such model. Pure."""
+    plan = dict(plan or {})
+    kinds = set((model or {}).get("kinds") or ())
+    from meshpipeline.application import model_spec as SPEC
+    engine = SPEC.plan_engine_words(sorted(kinds))
+    if not engine:
+        return plan
+    if "solid_hex" in kinds:
+        element = SPEC.PLAN_HEX_ELEMENTS + ("; tetrahedra on the other solid parts" if "solid" in kinds else "")
+        what = "bricks"
+    else:
+        element = "plate elements on the shell parts, tetrahedra on the solid parts"
+        what = "shells and solids"
+    sizes = sorted(float(v) for v in ((model or {}).get("sizes") or {}).values() if v)
+    whole = (model or {}).get("whole_mm")
+
+    def one(p: Mapping) -> dict:
+        p = dict(p)
+        tet = {k: p.pop(k) for k in TET_ONLY if k in p}
+        p["engine"] = engine
+        p["element"] = element
+        if "solid_hex" in kinds:
+            typed = "sizes" in set(p.get("set_by_the_user") or ())
+            if sizes:
+                p["size_mm"] = sizes[-1]
+                if sizes[0] < sizes[-1]:
+                    p["finest_mm"] = sizes[0]
+            elif whole:
+                p["size_mm"] = float(whole)
+            elif not typed:
+                tet["size_mm"] = p.pop("size_mm", None)
+                p["size"] = BRICK_SIZE_LATER
+        tet = {k: v for k, v in tet.items() if v not in (None, "", [], {})}
+        if tet:
+            p["tetrahedral_costing_not_this_plan"] = {**tet, "what_this_is": NOT_THIS_PLAN.format(what=what)}
+        return p
+    nested = [k for k in ("last_worked_out_plan", "before_this_message") if isinstance(plan.get(k), Mapping)]
+    if nested:
+        for k in nested:
+            plan[k] = one(plan[k])
+        plan.setdefault("engine", engine)
+        plan.setdefault("element", element)
+        return plan
+    return one(plan)
+
+
 _MM = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(?:mm|millimet(?:er|re)s?)\b", re.I)
 #: how far a size the plan holds may be from the size asked and still be that size (a whole-part size is planned at
 #: the middle of its band, plan_cost.plan_facts)
@@ -1160,7 +1253,8 @@ def one_story(b: Mapping) -> dict:
     rows = []
     for row in each.get("each_part") or ():
         row = dict(row)
-        if row.get("meshed_as") == _TREATMENT_WORDS["solid_hex"] and "hex" not in element.casefold():
+        if row.get("meshed_as") == _TREATMENT_WORDS["solid_hex"] and not any(
+                w in element.casefold() for w in ("hex", "brick")):
             row["meshed_as"] = ONE_SOLID
         rows.append(row)
     plain_solid = all(str(r.get("meshed_as") or "").startswith("a solid") for r in rows)
@@ -1355,8 +1449,22 @@ RUNNING_FALLBACK = ("The mesh is still being made, so nothing can change in this
                     "once it finishes, ask about the result or tell me what to change.")
 
 
+
+def model_engine_block(model: Mapping | None) -> str:
+    """CHAT-llm13: what the intake loop is told when the user's model makes bricks (or shells and solids): the plan's
+    engine and elements as the card names them, over the FEA block's default tetrahedra. "" with no such model. Pure."""
+    plan = with_model_engine({}, model)
+    if not plan.get("engine"):
+        return ""
+    said = {k: v for k, v in plan.items() if k in ("engine", "element", "size_mm", "finest_mm", "size")}
+    return ("\n\n## THE PLAN'S ENGINE AND ELEMENTS (the user's model, as the plan card names them): "
+            + json.dumps(said, ensure_ascii=False)
+            + ". This is what the plan builds: say this engine and these elements. The FEA notes' 'quadratic 10-node "
+              "tetrahedra' is the default for an all-tetrahedral part, not this plan; a tetrahedral count or element "
+              "is never this plan's.\n")
+
 async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_id: str = "",
-                    ask_fn: Callable | None = None) -> str:
+                    ask_fn: Callable | None = None, notes: Sequence[Any] = ()) -> str:
     """CHAT-llm6: the model's own words on the plan just made for an FEA part, given the plan's numbers and the part's
     facts - said before the plan's line. "" when the plan's numbers are not known yet or the model cannot write it
     (the line alone stands, as before). Never raises."""
@@ -1365,6 +1473,9 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
         plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, str(session_id)))
         if not plan or plan.get("not_known_yet"):
             return ""
+        # CHAT-llm13: the plan as the card names it when the user's model makes bricks (or shells and solids)
+        plan = with_model_engine(plan, await asyncio.to_thread(model_plan, SimpleNamespace(
+            id=str(session_id), messages=list(conversation or ()), user_notes=list(notes or ()))))
         part = await asyncio.to_thread(part_facts, str(session_id))
         msgs = [m for m in conversation or () if isinstance(m, Mapping)]
         words = next((str(m.get("content") or "") for m in reversed(msgs) if m.get("role") == "user"), "")
@@ -1407,7 +1518,8 @@ async def revision_reply(conversation: Sequence[Any], session: Any, *, job_id: s
         did = [item(REVISION_NEW_PLAN, SET, how="the plan card shows it"), *did]
         from meshpipeline.application import fea_check, run_context
         delivered = await run_context.for_chat(str(job_id), sid) if job_id else {}
-        plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, sid))
+        plan = with_model_engine(plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, sid)),
+                                 await asyncio.to_thread(model_plan, session))
         part = await asyncio.to_thread(part_facts, sid)
         b = brief(words=words, stage=REVISION_STAGE, did=did, part=part, plan=plan,
                   facts={**({"the_delivered_mesh": delivered} if delivered else {}),

@@ -1558,6 +1558,11 @@ async def node_intake(state: PipelineState) -> dict:
     _part = (await _rw.with_part_check({"part": _part} if _part else {}, state.get("messages") or [],
                                        str(state.get("session_id") or ""))).get("part") or {}
     system += _rw.intake_next_step_block(state, _part)
+    if state.get("session_id") and not _run_job:
+        # CHAT-llm13: a model of bricks (or shells and solids) - the plan's engine and elements as the card names them
+        system += _rw.model_engine_block(await asyncio.to_thread(_rw.model_plan, SimpleNamespace(
+            id=str(state.get("session_id")), messages=list(state.get("messages") or []),
+            user_notes=list(state.get("user_notes") or [])), None))
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages, place_held=bool(_run_job))
 
@@ -1806,7 +1811,8 @@ async def node_intake(state: PipelineState) -> dict:
             and not state.get("request_txt") and assistant_text.strip() in ap.PROCEED_ASKS):
         # CHAT-llm6: THE FIRST PLAN IS SAID IN THE MODEL'S OWN WORDS - one or two sentences on what the plan is, from
         # its own numbers, before the plan's line (nothing when the model cannot: the line alone, as before)
-        _lead = await _rw.plan_lead(_said, session_id=_ctx.session_id, user_id=_ctx.owner_id)
+        _lead = await _rw.plan_lead(_said, session_id=_ctx.session_id, user_id=_ctx.owner_id,
+                                    notes=list(state.get("user_notes") or []))
         if _lead:
             assistant_text = f"{_lead}\n\n{assistant_text.strip()}"
     _then_ask = ""
