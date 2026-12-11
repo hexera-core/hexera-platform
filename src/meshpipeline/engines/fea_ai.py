@@ -440,7 +440,7 @@ def _targets(z: Mapping, size: float) -> dict:
         out["per_quarter"] = float(f"{min(REFINE_PER_QUARTER, P.QUARTER * r / size):.3g}")
         if t:
             out["wall_elements"] = float(f"{min(REFINE_STRESS_WALL, t / size):.3g}")
-    elif z["kind"] in ("wall", "wall_spot") and t:
+    elif z["kind"] in ("wall", "wall_spot", "taper") and t:
         out["wall_elements"] = float(f"{min(REFINE_WALL, t / size):.3g}")
     return out
 
@@ -453,7 +453,7 @@ def _refined(z: Mapping) -> tuple[float, str] | None:
         if t:
             new = min(new, t / REFINE_STRESS_WALL)
         how = f"{REFINE_PER_QUARTER} elements per quarter-turn" + (f" and {REFINE_STRESS_WALL} through the wall" if t else "")
-    elif k in ("wall", "wall_spot") and t:
+    elif k in ("wall", "wall_spot", "taper") and t:
         new, how = t / REFINE_WALL, f"{REFINE_WALL} elements through the wall"
     elif k == "round" and r:
         new, how = P.QUARTER * r / REFINE_ROUND_PER_QUARTER, f"{REFINE_ROUND_PER_QUARTER} elements per quarter-turn"

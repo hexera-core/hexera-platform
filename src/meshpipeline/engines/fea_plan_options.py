@@ -62,7 +62,7 @@ PLANS_FILE = "fea_plans.json"
 STAND_FILE = "fea_stand.json"
 _KIND_WORDS = {"round": "rounds kept for their shape", "relief": "raised or sunk lettering and texture",
                "corner": "capped sharp corners (their stress never settles however fine)", "wall": "walls",
-               "wall_spot": "thin spots", "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets",
+               "wall_spot": "thin spots", "taper": "walls that thin towards an edge", "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets",
                "notch": "notches", "junction": "roots and necks", "section": "sections at roots and necks",
                "blend": "blends at roots and necks"}
 

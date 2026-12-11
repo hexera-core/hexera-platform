@@ -19,7 +19,7 @@ RULE = "NOTE-30"
 #: a place -> (its words, the zone kinds it is found among, its plain name)
 PLACES: dict[str, tuple[re.Pattern, tuple[str, ...], str]] = {
     "thin_edges": (re.compile(r"\b(?:leading|trailing|knife|cutting)[\s-]+edges?\b", re.I),
-                   ("wall_spot", "corner"), "thin edges"),
+                   ("taper", "wall_spot", "corner"), "thin edges"),
     "roots": (re.compile(r"\b(?:roots?|necks?|transitions?|blends?\s+into)\b", re.I),
               ("junction",), "roots and necks"),
 }

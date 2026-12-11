@@ -34,6 +34,13 @@ QUALITY_LAYERS = 1
 #: a local change: the whole part is re-meshed as before, with the size asked at the mark, and said so
 WHOLE_SHARE = 0.5
 RULE_WHOLE = "VER-mark27"
+#: VER-mark29, for changes the AI orders on its own (no user asked): an area (with its room to grade) over this share
+#: of the part is not a local fix - it is a whole-part setting, said as such and never kept as a local change
+AI_LOCAL_SHARE = 0.25
+#: VER-mark29: the AI's kept local fixes on one part may add at most this share of the part's elements as it came
+#: (all kept fixes together); a user's element limit or typed count, when given, is the cap instead
+AI_GROWTH_SHARE = 0.25
+RULE_AI = "VER-mark29"
 #: where rework leaves the plain sentence of why the whole part was re-meshed (read by the driver: whole_said)
 WHOLE_FILE = "fea_local_whole.json"
 _FACE = re.compile(r"^Face_(\d+)$")
@@ -110,12 +117,21 @@ def _area(RT, mesh, ask: Mapping):
 def _plan(RT, mesh, ask: Mapping) -> dict | None:
     """One mark's change as it would be made: {core, region (with its room to grade), target_m}; None when the mark
     is on no element."""
-    import numpy as np
     core = _area(RT, mesh, ask)
     if core is None:
         return None
+    return plan_core(RT, mesh, core, ask)
+
+
+def plan_core(RT, mesh, core, ask: Mapping) -> dict:
+    """One change on a known core as it would be made: {core, region (with its room to grade), target_m, h0_m,
+    share (of the part's elements the region replaces)}. The product's marks and the AI loop's orders both plan here
+    (VER-mark29), so the share is known before the tool runs. ask: kind finer|coarser|size|quality, factor, size_mm."""
+    import numpy as np
+    n = max(len(mesh.elements), 1)
     if ask["kind"] == "quality":
-        return {"core": core, "region": RT.grow(mesh, core, QUALITY_LAYERS), "target_m": None}
+        region = RT.grow(mesh, core, QUALITY_LAYERS)
+        return {"core": core, "region": region, "target_m": None, "h0_m": None, "share": len(region.elements) / n}
     ix = RT._Ix(mesh)
     h0 = float(np.median(RT._edge_len(ix.X, ix.C[sorted(core.elements)])))
     if ask["kind"] == "size" and ask.get("size_mm"):
@@ -123,7 +139,11 @@ def _plan(RT, mesh, ask: Mapping) -> dict | None:
     else:
         f = float(ask.get("factor") or (0.5 if ask["kind"] == "finer" else 2.0))
         target = h0 * f
-    return {"core": core, "region": RT.with_room(mesh, core, target), "target_m": target}
+    region = RT.with_room(mesh, core, target)
+    # VER-mark30: a size the user typed on the mark is met as typed (the tool's own step under a size is for ours)
+    typed = ask["kind"] == "size" and bool(ask.get("size_mm"))
+    return {"core": core, "region": region, "target_m": target, "h0_m": h0, "share": len(region.elements) / n,
+            "typed": typed}
 
 
 def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
@@ -134,7 +154,7 @@ def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
     if p["target_m"] is None:
         return RT.apply_tool(mesh, cad, "improve_quality", {"region": p["region"]})
     return RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
-                                                    "size_mm": p["target_m"] * 1e3})
+                                                    "size_mm": p["target_m"] * 1e3, "typed": p.get("typed", False)})
 
 
 def whole_share(RT, mesh, plans: list[dict | None]) -> float:
@@ -523,6 +543,7 @@ def replace_rows(ws: Path, done: Mapping) -> None:
         logger.warning("fea local rework: the marks' rows were not replaced", exc_info=True)
 
 
-__all__ = ["GOOD_SHAPE", "LOCAL_KINDS", "RULE", "RULE_QUALITY", "RULE_WHOLE", "SETTING", "TRY_LARGER", "WHOLE_SHARE",
-           "enabled", "local_asks", "quality_only", "replace_rows", "rework", "rows_for_result", "say_local", "summary", "whole_said", "whole_share",
-           "will_be_local"]
+__all__ = ["AI_GROWTH_SHARE", "AI_LOCAL_SHARE", "GOOD_SHAPE", "LOCAL_KINDS", "RULE", "RULE_AI", "RULE_QUALITY",
+           "RULE_WHOLE", "SETTING", "TRY_LARGER", "WHOLE_SHARE", "enabled", "local_asks", "plan_core",
+           "quality_only", "replace_rows", "rework", "rows_for_result", "say_local", "summary", "whole_said",
+           "whole_share", "will_be_local"]

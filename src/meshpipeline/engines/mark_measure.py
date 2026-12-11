@@ -270,7 +270,7 @@ def change_words(where: str, direction: str, before: float | None, after: float 
 
 
 _FEATURE = {"hole": "a hole", "round": "a round edge", "fillet": "a round edge", "corner": "a sharp inside corner",
-            "edge": "a sharp edge", "wall_spot": "a thin spot", "hot_spot": "a stress spot", "mark_spot": "a marked spot"}
+            "edge": "a sharp edge", "wall_spot": "a thin spot", "taper": "a thin edge", "hot_spot": "a stress spot", "mark_spot": "a marked spot"}
 
 
 def held_by(plan: Mapping | None, faces: Iterable[str], after: float | None) -> str:
