@@ -498,6 +498,10 @@ def apply_zones(zone_list: list[dict], decision: Mapping | None, record: Mapping
         choice, why = None, ""
         zf = [str(f) for f in z.get("faces") or []]
         area = settled.get(zf[0]) if zf and all(f in settled for f in zf) else None
+        if area is not None and area.get("change"):
+            # VER-mark32: a place asked finer or coarser on a delivered mesh is sized by its own zone over what that
+            # mesh had there - the AI's refinement of a zone there (a hole it refined) stays, as the mesh was built
+            area = None
         p0 = pri.get(zid)
         if area is not None and p0 and p0["priority"] == "refine" and not (feats.get(zid) or {}).get("action") == "set_aside":
             applied.append({"id": zid, "choice": "refine", "done": False, "reason": p0["reason"], "rule": "AI-fea-1",
