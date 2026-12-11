@@ -1,0 +1,353 @@
+# Responsibility: Verify CHAT-llm12 with a stubbed model: a turn where the app did nothing with the message gives the
+# writer their message and the context only (no did-list, next step or plain sentence to read back); words before any
+# route are answered by the writer, not the intake's questionnaire; the reader's click question is never returned to
+# be posted as a bubble; the thinnest wall is the part panel's (value and face) and a body's wall is labelled typical;
+# the plan is said as the plan only when it is the cost of the notes as they stand; and the did-list agrees with it
+# before the model speaks.
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import meshpipeline.agents.intake.message as msg
+from meshpipeline.agents.intake import plan_reply as PR
+from meshpipeline.agents.intake import reply_writer as RW
+from meshpipeline.application import geometry_hold as gh
+
+PART = {"bodies": [{"name": "exercise jion", "size_mm": [76.0, 74.0, 42.0], "typical_wall_mm": 9.94}],
+        "body_count": 1}
+
+
+class Stub:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.sent: list = []
+
+    async def __call__(self, messages, *, job_id="", user_id=""):
+        self.sent.append(messages)
+        got = self.answers.pop(0)
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+
+def _note(sent) -> dict:
+    return json.loads(sent[-1]["content"].split("\n", 1)[1])
+
+
+# 3. a turn where nothing was set
+
+def test_a_nothing_turn_is_their_message_and_the_context_only():
+    b = RW.brief(words="roughly how many elements will that be", stage="plan",
+                 did=[RW.item("roughly how many elements", RW.NOTHING)], part=PART,
+                 plan={"elements": 110890}, next_step=RW.PLAN_NEXT, plain="Nothing changed. Say go or press Proceed.")
+    for gone in ("did_this_turn", "nothing_was_set", "next_step", "plain_truth"):
+        assert gone not in b, gone
+    assert b["their_message"]["words"].startswith("roughly") and b["part"] == PART and b["plan"]
+
+
+def test_a_turn_that_did_something_keeps_its_did_list_and_next_step():
+    did = [RW.item("2 mm on face 3", RW.SET, where="face 3")]
+    b = RW.brief(words="2 mm here", stage="plan", did=did, next_step=RW.PLAN_NEXT, plain="I've set 2 mm on face 3.")
+    assert b["did_this_turn"] == did and b["nothing_was_set"] is False
+    assert b["next_step"] == RW.PLAN_NEXT and b["plain_truth"]
+
+
+def test_a_set_claim_on_a_nothing_turn_is_still_caught():
+    b = RW.brief(words="what size would you use?", stage="plan", did=[RW.item("what size", RW.NOTHING)])
+    assert RW.check("I've set 2 mm on the whole part.", b)
+
+
+# 4. before a route
+
+def test_words_before_a_route_are_answered_by_the_writer_with_no_did_list():
+    stub = Stub("Ha, fair. Whenever you like, tell me what you want to do with it.")
+    convo = [{"role": "assistant", "content": "Got your part. What are you meshing this for?"},
+             {"role": "user", "content": "lol fair enough"}]
+    got = asyncio.run(RW.before_route(convo, "lol fair enough", ask_fn=stub))
+    assert got.startswith("Ha, fair")
+    note = _note(stub.sent[0])
+    assert "did_this_turn" not in note and "next_step" not in note and note["stage"] == RW.BEFORE_ROUTE_STAGE
+    # the model sees the question was already asked: it is in the conversation it is given
+    assert any("What are you meshing this for?" in str(m.get("content")) for m in stub.sent[0])
+
+
+def test_words_before_a_route_fall_back_to_one_plain_line():
+    got = asyncio.run(RW.before_route([], "hi", ask_fn=Stub(RuntimeError("down"))))
+    assert got == RW.BEFORE_ROUTE_FALLBACK
+
+
+SID = uuid.UUID("dddd1111-2222-4222-b222-ddddddddddd1")
+
+
+async def _settle_before_route(monkeypatch, content: str, *, note: str = ""):
+    monkeypatch.setattr(gh, "hold_applies", lambda sid: "queue")
+    monkeypatch.setattr(gh, "stored_thermal", lambda sid: (False, ""))
+    monkeypatch.setattr(gh, "upload_check_mode", AsyncMock(return_value="solid"))
+    queued: list = []
+    monkeypatch.setattr(gh, "queue_naming", lambda *a: queued.append(a) or True)
+    repo = MagicMock(); repo.append_message = AsyncMock()
+    inbound = msg.InboundMessage(session_id=SID, owner_id="alice", content=content, organization_id="org-1")
+    messages = [{"role": "assistant", "content": "Got your part."}, {"role": "user", "content": content}]
+    locked = SimpleNamespace(id=SID, owner_id="alice", job_id=None, intake_gate={}, messages=messages)
+    out = await msg._settle_geometry_hold(inbound, AsyncMock(), locked=locked, messages=messages, revision="r1",
+                                          session_repo=repo, logger=MagicMock(), note=note)
+    return out, repo, queued
+
+
+@pytest.mark.asyncio
+async def test_small_talk_before_a_route_goes_to_the_writer_not_the_questionnaire(monkeypatch):
+    out, repo, queued = await _settle_before_route(monkeypatch, "lol fair enough")
+    assert out is not None and out.status is msg.MessageStatus.before_route_talk and out.answered
+    assert out.write_reply == msg.STAGE_BEFORE_ROUTE and not out.reply
+    assert repo.append_message.await_count == 0 and not queued        # the route writes and keeps the reply
+
+
+@pytest.mark.asyncio
+async def test_a_unit_before_a_route_still_goes_to_the_intake(monkeypatch):
+    out, _repo, _q = await _settle_before_route(monkeypatch, "the file is in inches")
+    assert out is None
+
+
+# 2. the reader's click question
+
+def test_the_model_read_never_returns_a_question_to_post(monkeypatch):
+    from meshpipeline.api.v1 import geometry as G
+    from meshpipeline.application import model_spec as SPEC
+    monkeypatch.setattr(G, "_owned_session", AsyncMock(return_value=SimpleNamespace(job_id=None)))
+    monkeypatch.setattr(SPEC, "read_now", lambda session, owner_id="": {
+        "status": "ready", "ask": "Please click the bolt holes."})
+    got = asyncio.run(G.read_check_model(SID, owner_id="alice", organization_id="org-1"))
+    assert got == {"status": "ready"}
+
+
+def test_the_readers_open_question_is_in_the_note_for_the_model(monkeypatch):
+    from meshpipeline.application import model_spec as SPEC
+    monkeypatch.setattr(SPEC, "load", lambda sid: {"read": {"question": "Which holes are the bolt holes?"}})
+    assert RW.reader_question("s-1") == "Which holes are the bolt holes?"
+    monkeypatch.setattr(SPEC, "load", lambda sid: (_ for _ in ()).throw(RuntimeError("store")))
+    assert RW.reader_question("s-1") == ""
+    b = RW.brief(words="ok", stage="plan", open_question="Which holes are the bolt holes?")
+    assert b["open_question"] == "Which holes are the bolt holes?"
+
+
+# 1. the part's numbers
+
+def test_the_thinnest_wall_is_the_panels_value_and_face(monkeypatch):
+    from meshpipeline.application import geometry_check as GC
+    check = {"facts": {"fea_measure": {"measured": True, "thickness": {"min_mm": 1.99555, "face": "Face_3"},
+                                       "counts": {"hole": 14, "fillet": 12, "notch": 2, "sharp_corner": 36}}}}
+    monkeypatch.setattr(GC, "read_check", lambda sid: check)
+    got = RW._check_facts("s-1")
+    assert got["thinnest_wall"]["mm"] == 2.0 and got["thinnest_wall"]["where"] == "face 3"
+    assert got["stress_raisers_found"] == "14 holes, 12 fillets, 2 notches or grooves and 36 sharp inside corners"
+
+
+def test_a_bodys_wall_is_labelled_typical_never_thinnest(monkeypatch):
+    from meshpipeline.application import model_spec as SPEC
+    monkeypatch.setattr(SPEC, "_facts", lambda sid: {"bodies": [
+        {"id": "Part_1", "name": "exercise jion", "size_mm": [76, 74, 42], "thickness_mm": 9.94}]})
+    monkeypatch.setattr(RW, "_check_facts", lambda sid: {"thinnest_wall": {"mm": 2.0, "where": "face 3"}})
+    monkeypatch.setattr(RW, "part_seen_of", lambda sid: None)
+    got = RW.part_facts("s-1")
+    assert "thinnest_wall_mm" not in got and got["bodies"][0]["typical_wall_mm"] == 9.94
+    assert "not its thinnest" in got["typical_wall_is"] and got["thinnest_wall"]["mm"] == 2.0
+
+
+@pytest.mark.parametrize("face, words", [("Face_3", "face 3"), ("Part_2_Face_7", "part 2, face 7"),
+                                         ("Spec_Face_1", "Spec Face 1")])
+def test_a_face_is_named_as_the_screen_names_it(face, words):
+    assert RW.face_words(face) == words
+
+
+# 5. the plan and the did-list agree
+
+COST = {"after": {"elements": 110890, "plan": {"base_mm": 1.0, "from_you": ["sizes"]}},
+        "before": {"elements": 360324}}
+
+
+def test_a_plan_not_yet_worked_out_for_the_newest_words_is_never_said_as_the_plan():
+    got = RW.plan_now({"cost": COST}, None, cost=PR.COST_PENDING)
+    assert "planned" not in got and got["last_worked_out_plan"]["elements"] == 110890
+    assert got["with_their_newest_requirement"] == RW.PLAN_UPDATING and "updating" in RW.PLAN_UPDATING
+    none = RW.plan_now({"cost": COST}, None, cost=PR.COST_NONE)
+    assert none["with_their_newest_requirement"] == RW.PLAN_NOT_COSTED
+    assert RW.plan_now({"cost": COST}, None)["planned"]
+
+
+def test_the_stage_plan_is_said_as_the_last_one_while_the_newest_words_are_worked_out(monkeypatch):
+    monkeypatch.setattr(RW, "plan_numbers", lambda plan: {"elements": 360324, "size_mm": 11.5, "planned": "x"})
+    got = RW.plan_now(None, {"x": 1}, cost=PR.COST_PENDING)
+    assert got == {"last_worked_out_plan": {"elements": 360324, "size_mm": 11.5},
+                   "with_their_newest_requirement": RW.PLAN_UPDATING}
+    assert RW.plan_now(None, {"x": 1})["planned"] == "x"
+
+
+def test_a_size_said_set_that_the_plan_holds_differently_is_set_differently():
+    planned = RW.plan_now({"cost": COST}, None)
+    did = RW.agree_with_plan([RW.item("0.001 mm everywhere", RW.SET, where="the whole part")], planned)
+    assert did[0]["status"] == RW.SET_DIFFERENTLY and "1 mm" in did[0]["why"] and "0.001 mm" in did[0]["why"]
+    same = RW.agree_with_plan([RW.item("1 mm everywhere", RW.SET)], planned)
+    assert same[0]["status"] == RW.SET
+
+
+def test_words_the_plan_matched_to_no_setting_are_not_possible_and_a_set_claim_is_then_caught():
+    cost = {"after": {"elements": 360324, "plan": {"base_mm": 11.5, "not_applied": ["make it 0.001 mm everywhere"]}}}
+    planned = RW.plan_now({"cost": cost}, None)
+    did = RW.agree_with_plan([RW.item("make it 0.001 mm everywhere", RW.SET)], planned)
+    assert did[0]["status"] == RW.NOT_POSSIBLE
+    b = RW.brief(words="make it 0.001 mm everywhere", stage="plan", did=did, plan=planned)
+    assert b["nothing_was_set"] is True
+    assert RW.check("The global element size is now set to 0.001 mm everywhere.", b)
+
+
+def test_a_plan_still_being_worked_out_changes_no_did_item():
+    planned = RW.plan_now({"cost": COST}, None, cost=PR.COST_PENDING)
+    did = [RW.item("0.001 mm everywhere", RW.SET)]
+    assert RW.agree_with_plan(did, planned) == did
+
+
+def test_the_cost_is_current_only_for_the_notes_as_they_stand(monkeypatch):
+    from meshpipeline.application import geometry_check as GC
+    from meshpipeline.application import part_matches as PM
+    monkeypatch.setattr(GC, "read_check", lambda sid: {})
+    monkeypatch.setattr(PM, "parts_seen", lambda check: {"table": []})
+    monkeypatch.setattr(PM, "notes_of", lambda notes, req: "make it 0.001 mm everywhere")
+    monkeypatch.setattr(PM, "key_of", lambda notes, table: "k-new")
+    session = SimpleNamespace(id="s-1", user_notes=[], request_txt="")
+    stored: dict = {}
+    monkeypatch.setattr(PM, "_read", lambda sid, name: dict(stored) or None)
+    assert PR.cost_state(session, {"cost": COST}) == PR.COST_PENDING             # not read yet
+    stored.update(key="k-old", status="done", cost=COST)
+    assert PR.cost_state(session, {"cost": COST}) == PR.COST_PENDING             # an older reading's cost
+    stored.update(key="k-new", status="done", cost_pending=True)
+    stored.pop("cost")
+    assert PR.cost_state(session, {"cost": COST}) == PR.COST_PENDING             # still costing
+    stored.pop("cost_pending")
+    assert PR.cost_state(session, {}) == PR.COST_NONE                            # read, no cost could be worked out
+    stored["cost"] = COST
+    assert PR.cost_state(session, {"cost": COST}) == PR.COST_CURRENT
+    monkeypatch.setattr(PM, "notes_of", lambda notes, req: "")
+    assert PR.cost_state(session, {}) == PR.COST_CURRENT                         # no words: the stage's plan
+
+
+# 6. a size put on a place the part does not have
+
+def test_the_cards_not_placed_is_said_as_not_placed():
+    did = RW.did_from_turn([{"asked": "1 mm on the threads", "status": "not_placed",
+                             "why": "the part check found no threads"}])
+    assert did[0]["status"] == RW.NOT_PLACED
+    b = RW.brief(words="put 1 mm elements on the threads", stage="plan", did=did)
+    assert b["nothing_was_set"] is True and RW.check("I've set 1 mm on the threads.", b)
+
+
+# the coordinator's mix case: how parts are joined, and a part called by its name
+
+def test_a_shell_and_solid_model_is_said_as_tied_never_as_shared_nodes(monkeypatch):
+    from meshpipeline.application import model_spec as SPEC
+    from meshpipeline.contracts import model_spec as MS
+    monkeypatch.setattr(SPEC, "for_run", lambda sid: {"x": 1})
+    monkeypatch.setattr(MS, "treatments", lambda spec: {"Part_1": "shell", "Part_6": "solid"})
+    monkeypatch.setattr(SPEC, "_facts", lambda sid: {"bodies": [{"id": "Part_1", "name": "Panel A"},
+                                                                {"id": "Part_6", "name": "Block"}]})
+    each = RW.parts_as_set("s-1")
+    assert "not by shared nodes" in each["how_parts_are_joined"] and "*EQUATION" in each["how_parts_are_joined"]
+    convo = [{"role": "user", "content": RW.INTERNAL_MARKS[0] + " a solid part for structural analysis. 6 bodies. "
+                                         "Parts connected: bonded."}]
+    got = RW.part_check_of(convo, each)
+    assert "shared nodes" not in got["parts_joined"].replace("not shared nodes", "")
+    monkeypatch.setattr(MS, "treatments", lambda spec: {"Part_1": "solid", "Part_6": "solid"})
+    assert "how_parts_are_joined" not in RW.parts_as_set("s-1")
+
+
+def test_a_part_is_named_as_the_user_sees_it_never_by_its_number(monkeypatch):
+    from meshpipeline.application import model_spec as SPEC
+    monkeypatch.setattr(SPEC, "_facts", lambda sid: {"bodies": [{"id": "Part_6", "name": "Block"},
+                                                                {"id": "Part_2", "name": "Part_2"}]})
+    names = RW.part_names("s-1")
+    assert names == {"Part_6": "Block"}
+    b = {"their_message": {"words": "5 mm on part 6"},
+         "did_this_turn": [RW.item("5 mm", RW.SET, where="part 6")],
+         "part": {"thinnest_wall": {"where": "part 6, face 7"}}}
+    got = RW.with_part_names(b, names)
+    assert got["did_this_turn"][0]["where"] == "Block" and got["part"]["thinnest_wall"]["where"] == "Block, face 7"
+    assert got["their_message"]["words"] == "5 mm on part 6"            # their own words as they wrote them
+
+
+def test_the_cards_not_possible_row_is_said_as_not_possible():
+    why = "not possible: about 9.1 billion elements; the finest we can do here is 0.4 mm"
+    did = RW.did_from_turn([{"asked": "0.001 mm elements", "status": "not_placed", "why": why}])
+    assert did[0]["status"] == RW.NOT_POSSIBLE and did[0]["why"] == why
+    b = RW.brief(words="make it 0.001 mm everywhere", stage="plan", did=did)
+    assert RW.check("The global element size is now set to 0.001 mm everywhere.", b)
+
+
+# 7. a turn about the part has its look; 8. the note tells one story of the elements; 10/9 in test_run_context
+
+def test_a_question_about_cfd_or_fea_is_about_the_part():
+    assert RW.wants_views("is this more of a CFD part or an FEA part, would you say?", [{"role": "user"}] * 3)
+    assert RW.wants_views("what kind of thing is it?", [{"role": "user"}] * 3)
+    assert not RW.wants_views("ok thanks", [{"role": "user"}] * 3)
+
+
+def test_a_turn_about_the_part_waits_for_its_look(monkeypatch):
+    calls = {"n": 0}
+
+    def seen(_sid):
+        calls["n"] += 1
+        return {"summary": "a bracket"} if calls["n"] >= 3 else None
+    monkeypatch.setattr(RW, "part_seen_of", seen)
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "SEEN_POLL_S", 0.01)
+    b = {"their_message": {"words": "what can you tell me about this part?"}, "part": {"bodies": [{"name": "B"}]}}
+    got = asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1", wait_s=2.0))
+    assert got["part"]["seen"] == {"summary": "a bracket"} and "seen_pending" not in got["part"]
+
+
+def test_a_look_still_not_there_is_said_as_being_looked_at(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: None)
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: True)
+    monkeypatch.setattr(RW, "SEEN_POLL_S", 0.01)
+    b = {"their_message": {"words": "what can you tell me about this part?"}}
+    got = asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1", wait_s=0.05))
+    assert got["part"]["seen_pending"] == RW.SEEN_PENDING
+
+
+def test_no_wait_off_topic_or_without_pictures(monkeypatch):
+    monkeypatch.setattr(RW, "part_seen_of", lambda _sid: (_ for _ in ()).throw(AssertionError("no wait")))
+    monkeypatch.setattr(RW, "_has_pictures", lambda _sid: False)
+    b = {"their_message": {"words": "what can you tell me about this part?"}}
+    assert asyncio.run(RW.with_part_seen(b, [{"role": "user"}] * 2, "s1")) == b
+    b2 = {"their_message": {"words": "ok thanks"}}
+    assert asyncio.run(RW.with_part_seen(b2, [{"role": "user"}] * 3, "s1")) == b2
+
+
+def test_the_plans_element_wins_over_a_hex_treatment():
+    b = {"plan": {"element": "10-node (quadratic) tetrahedra", "elements": "about 360,000"},
+         "part": {"part_check": {"confirmed": True, "meshed_as": "each part as the user set it (each_part)"},
+                  "each_part": {"each_part": [{"part": "Part_1", "meshed_as": RW._TREATMENT_WORDS["solid_hex"]}],
+                                "from": "x"}}}
+    got = RW.one_story(b)
+    assert "each_part" not in got["part"]                     # one plain solid: the plan says it all
+    assert got["part"]["part_check"]["meshed_as"] == RW.ONE_SOLID
+    assert "hex" not in json.dumps(got["part"]).casefold()
+    # a mixed model keeps its rows; a hex row there says the plan's elements
+    b["part"]["each_part"]["each_part"].append({"part": "Skin", "meshed_as": "a shell"})
+    got = RW.one_story(b)
+    rows = got["part"]["each_part"]["each_part"]
+    assert rows[0]["meshed_as"] == RW.ONE_SOLID and rows[1]["meshed_as"] == "a shell"
+    # a plan still being worked out: its last worked-out element counts
+    b2 = {"plan": {"last_worked_out_plan": {"element": "4-node (linear) tetrahedra"}}, "part": b["part"]}
+    assert RW.one_story(b2)["part"]["each_part"]["each_part"][0]["meshed_as"] == RW.ONE_SOLID
+    # no element known: the note as it was
+    assert RW.one_story({"part": b["part"]}) == {"part": b["part"]}
+
+
+def test_the_stage_plan_names_its_element():
+    got = RW.plan_numbers({"coarsest_mm": 2.0, "element_order": 2})
+    assert got["element"] == "10-node (quadratic) tetrahedra"

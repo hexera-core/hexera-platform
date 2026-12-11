@@ -39,14 +39,20 @@ def store():
 
 
 VIEWER = {
-    "quality": {"cell_count": 117000},
+    "quality": {"cell_count": 117000, "mesh_units": "m"},
     "surface": {
         "quality": {"tetra10": 117000},
         "fea": {"check": {"rows": [{"label": "scaled Jacobian", "measured": 0.21, "limit": 0.1, "ok": True}]},
                 "through_wall": {"short": [{"face": "Face 12", "thickness_mm": 1.5, "elements": 1}]},
                 "hot_spots": [{"id": 1, "shape": "sliver", "faces": ["Face 31"], "at_m": [0.01, 0.02, 0.0]}],
                 "target": {"whole_mm": 2.0}},
-        "quality_fields": {"aspect": {"max": 9.1, "n_over": 4, "values": list(range(500))}},
+        # (as engines/fea_view_quality builds them: each measure under "metrics", the worst elements under "hotspots")
+        "quality_fields": {"basis": "element_behind", "noun": "element",
+                           "metrics": {"aspect": {"label": "Aspect ratio", "unit": "", "limit": 5.0, "max": 9.1,
+                                                  "n_over": 4, "n_faces": 900, "from": "result"}},
+                           "patches": {"free": {"aspect_b64": "AAAA" * 200, "count": 900}},
+                           "hotspots": [{"metric": "aspect", "value": 9.1, "x": 0.0121, "y": -0.004, "z": 0.03,
+                                         "patch": None}]},
     },
     "asked": {"rows": [{"asked": "2 mm on the whole part", "delivered": "2 mm", "met": True},
                        {"asked": "finer at the bolt holes", "delivered": "1.1 mm", "met": None, "flexible": True}]},
@@ -68,7 +74,10 @@ def test_the_block_holds_the_measured_mesh_the_asks_the_reviewer_and_the_revisio
     m = got["measured"]
     assert m["elements_or_cells"] == 117000 and m["element_types"] == {"tetra10": 117000}
     assert m["through_the_wall"]["short"][0]["face"] == "Face 12" and m["hot_spots"][0]["faces"] == ["Face 31"]
-    assert m["worst_by_measure"] == {"aspect": {"max": 9.1, "n_over": 4}}          # the per-face array left out
+    assert m["worst_by_measure"] == {"aspect": {"label": "Aspect ratio", "limit": 5.0, "max": 9.1,
+                                                "n_over": 4, "n_faces": 900, "from": "result"}}   # no per-face arrays
+    # CHAT-llm12: the worst element and where it is, in mm
+    assert m["worst_elements"] == [{"measure": "aspect", "value": 9.1, "at_mm": [12.1, -4.0, 30.0]}]
     assert [a["met"] for a in got["asks"]] == [True, None]
     assert got["reviewer"]["verdict"] == "PASS" and "one element across" in got["reviewer"]["reasoning"]
     assert got["revision_before_after"][0]["measured"][0] == {"what": "size", "before": 2.0, "after": 1.0,
@@ -110,7 +119,9 @@ def test_a_job_that_cannot_be_read_gives_nothing():
     assert got["status"] == "succeeded" and "measured" not in got
 
 
-def test_the_reviewers_pictures_are_kept_with_captions_and_read_back(tmp_path, store):
+def test_the_reviewers_pictures_are_kept_with_captions_and_read_back(tmp_path, store, monkeypatch):
+    # (whether a picture shows mesh lines is tests/unit/application/test_chat_views.py's: these bytes are stand-ins)
+    monkeypatch.setattr(CV, "shows_lines", lambda _p: True)
     review = tmp_path / "review_1"
     (review / "cad_compare").mkdir(parents=True)
     (review / "cad_compare" / "cad_compare_thin.png").write_bytes(b"thin")
@@ -118,13 +129,15 @@ def test_the_reviewers_pictures_are_kept_with_captions_and_read_back(tmp_path, s
         (review / f"{i:03d}.png").write_bytes(f"shot{i}".encode())
     scratch: list[Path] = []
     planned = CV.planned("job-1", tmp_path, scratch)
-    assert [p[0] for p in planned] == ["chat_view_0", "chat_view_1", "chat_view_2", "chat_views_index"]
+    assert [p[0] for p in planned] == ["chat_view_0", "chat_view_1", "chat_view_2", "chat_view_3",
+                                       "chat_views_index"]
     for _logical, key, _ctype, path in planned:
         store.blobs[key] = Path(path).read_bytes()
     got = CV.view_urls("job-1")
     assert [c for c, _u in got] == ["the delivered mesh at its thinnest place, against the CAD",
                                     "the reviewer's first view of the delivered mesh",
-                                    "the reviewer's last view of the delivered mesh (where it looked last)"]
+                                    "the reviewer's last view of the delivered mesh (where it looked last)",
+                                    "another of the reviewer's views of the delivered mesh"]
     assert all(u.startswith("data:image/png;base64,") for _c, u in got)
     assert CV.planned("job-2", tmp_path / "none", []) == [] and CV.view_urls("job-2") == []
 
@@ -152,3 +165,18 @@ def test_the_turn_after_a_run_and_a_mark_reply_carry_it(monkeypatch, store):
     # the turn after a run: wants the pictures on a question about how it came out, not on every line
     assert RW.wants_mesh_views("how did it come out?") and RW.wants_mesh_views("where is it worst")
     assert not RW.wants_mesh_views("thanks")
+
+
+def test_the_asks_typed_before_the_run_are_beside_the_runs_own_asks():
+    # CHAT-llm12: "2 mm on the whole part" was said set, then read after the run had started - the chat sees it plainly
+    notes = [{"text": "use 2 mm on the whole part", "at": "2026-12-11T09:58:00"},
+             {"text": "make it finer around the bolt holes", "at": "2026-12-11T10:30:00"}]
+    assert RC.asked_before(notes, "2026-12-11 10:00:00+00:00") == ["use 2 mm on the whole part"]
+    assert RC.asked_before(notes, None) == ["use 2 mm on the whole part", "make it finer around the bolt holes"]
+
+    async def read(_job):
+        return SimpleNamespace(status=SimpleNamespace(value="succeeded"), final_result={}, completed_at=None,
+                               updated_at=None, created_at="2026-12-11T10:00:00"), {"asked": {"rows": []}}
+    got = asyncio.run(RC.for_chat("job-1", reader=read, notes=notes))
+    assert got["asked_before_the_run"] == ["use 2 mm on the whole part"]
+    assert "was not in this run" in got["where_each_part_came_from"]["asked_before_the_run"]

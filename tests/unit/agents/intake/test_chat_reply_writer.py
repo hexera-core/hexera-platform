@@ -249,6 +249,8 @@ def no_store(monkeypatch):
         "elements": "about 360k elements"})
     monkeypatch.setattr(RW, "card_rows", lambda _s: [])
     monkeypatch.setattr(RW, "turn_spec", lambda _sid: None)       # no stored card: the run's own rule for a pick
+    # (the plan given is the plan as it stands: whether it is current is tests/.../test_chat_llm12.py's)
+    monkeypatch.setattr(PR, "cost_state", lambda _s, _v: PR.COST_CURRENT)
 
 
 def _session(messages=CONVERSATION):
@@ -267,7 +269,8 @@ def test_off_topic_at_the_plan_step_gets_the_models_reply_not_a_route_question(n
     assert got["source"] == RW.SOURCE_MODEL and "weather" in got["text"]
     assert "CFD" not in got["text"] and "FEA" not in got["text"]
     body = json.loads(stub.sent[0][-1]["content"].split("\n", 1)[1])
-    assert body["did_this_turn"][0]["status"] == RW.NOTHING and body["part"] == PART
+    # CHAT-llm12: nothing was done with it, so the note is their message and the context - no did-list to read back
+    assert "did_this_turn" not in body and "next_step" not in body and body["part"] == PART
     assert body["plan"]["coarsest_mm"] == 11.5
 
 

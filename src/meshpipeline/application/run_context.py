@@ -84,6 +84,37 @@ def _get(m: Any, *path: str) -> Any:
     return m
 
 
+#: what is kept of each quality measure: its name, unit, limit, worst value, how many elements are past the limit
+WORST_KEYS = ("label", "unit", "limit", "min", "max", "low", "n_over", "n_faces", "from")
+#: the worst elements kept (the worst first, at most this many in all)
+WORST_MAX = 8
+_TO_MM = {"m": 1000.0, "mm": 1.0, "cm": 10.0, "in": 25.4}
+
+
+def worst_places(spots: Any, units: Any = None) -> list[dict]:
+    """CHAT-llm12: the worst elements the delivered mesh's quality fields list - each measure, its value and the
+    element's centre in mm (from the mesh's own unit; as the mesh holds it when that is not known) - at most WORST_MAX, in the order the fields hold them (the worst
+    of each measure first). [] when there are none. Pure."""
+    if not isinstance(spots, (list, tuple)):
+        return []
+    k = _TO_MM.get(str(units).lower()) if units else None     # an unknown unit: the place as the mesh holds it
+    out = []
+    for h in spots:
+        if not isinstance(h, Mapping) or h.get("metric") is None:
+            continue
+        row: dict[str, Any] = {"measure": str(h["metric"]), "value": h.get("value")}
+        xyz = [h.get(c) for c in ("x", "y", "z")]
+        nums = [float(c) for c in xyz if isinstance(c, (int, float))]
+        if len(nums) == 3:
+            row["at_mm" if k else "at"] = [round(c * (k or 1.0), 2) for c in nums]
+        if h.get("patch"):
+            row["on"] = str(h["patch"])
+        out.append(row)
+        if len(out) >= WORST_MAX:
+            break
+    return out
+
+
 def measured_of(viewer: Mapping | None) -> dict:
     """What the delivered mesh measured, from its viewer payload. Pure."""
     v = dict(viewer or {})
@@ -103,13 +134,17 @@ def measured_of(viewer: Mapping | None) -> dict:
         if fea.get(src) not in (None, "", [], {}):
             out[dst] = fea[src]
     fields = _map(surface.get("quality_fields"))
-    spots = fields.get("hotspots") if isinstance(fields.get("hotspots"), (list, tuple)) else None
-    if spots and "hot_spots" not in out:
-        out["hot_spots"] = spots
-    metrics = {k: {kk: vv for kk, vv in m.items() if kk in ("max", "min", "n_over", "limit", "label")}
-               for k, m in fields.items() if isinstance(m, Mapping) and k != "hotspots"}
+    # CHAT-llm12: THE WORST OF THE MESH, AND WHERE. The quality fields hold each measure under "metrics" (its worst value,
+    # its limit, how many elements are past it) and the worst elements themselves under "hotspots" (the measure, the
+    # value and the element's centre) - the measures were read one level too high, so "where is the mesh worst?" had
+    # nothing to answer from (dev, 11 Dec)
+    metrics = {k: {kk: vv for kk, vv in m.items() if kk in WORST_KEYS}
+               for k, m in _map(fields.get("metrics")).items() if isinstance(m, Mapping)}
     if any(metrics.values()):
         out["worst_by_measure"] = {k: m for k, m in metrics.items() if m}
+    worst = worst_places(fields.get("hotspots"), _map(v.get("quality")).get("mesh_units"))
+    if worst:
+        out["worst_elements"] = worst
     for key in ("layers", "layer_coverage_pct", "per_patch_layers", "wrap"):
         if v.get(key) not in (None, "", [], {}):
             out[key] = v[key]
@@ -236,7 +271,28 @@ async def _read(job_id: str) -> tuple[Any, Mapping | None]:
     return job, viewer
 
 
-async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None) -> dict:
+FROM_NOTES = ("what the user asked in their own words before this run started (their notes) - compare it with "
+              "asks, the run's own list of what it took: an ask here that asks does not hold was not in this run")
+
+
+def asked_before(notes: Any, started: Any) -> list[str]:
+    """CHAT-llm12: the user's own asks (contracts/user_notes, their words as typed) from before the run started -
+    so the chat sees plainly an ask it acknowledged that the run never had ("2 mm on the whole part" said set, read
+    after the run had started - dev, 11 Dec). All of them when the start is not known. Pure."""
+    out = []
+    when = str(started or "")[:19].replace(" ", "T")
+    for n in notes or ():
+        if not isinstance(n, Mapping) or not str(n.get("text") or "").strip():
+            continue
+        at = str(n.get("at") or "")[:19].replace(" ", "T")
+        if when and at and at > when:
+            continue
+        out.append(" ".join(str(n["text"]).split())[:TEXT_MAX])
+    return out[-LIST_MAX:]
+
+
+async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None,
+                   notes: Any = None) -> dict:
     """CHAT-llm10: the delivered run's block for the chat, with the session's earlier runs summarised. {} when the job
     cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload)."""
     if not job_id:
@@ -251,6 +307,11 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
         from meshpipeline.application.run_facts import of_final_result
         engine = of_final_result(fr).get("engine", "")
         block = build(status=status, engine=engine, viewer=viewer, final_result=fr, told=told)
+        before = asked_before(notes, getattr(job, "created_at", None)) if notes else []
+        if before:
+            block["asked_before_the_run"] = before
+            block["where_each_part_came_from"] = {**(block.get("where_each_part_came_from") or {}),
+                                                  "asked_before_the_run": FROM_NOTES}
         ended = getattr(job, "completed_at", None) or getattr(job, "updated_at", None)
         if ended is not None:
             block["ended_at"] = str(ended)[:16]

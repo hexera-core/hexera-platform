@@ -687,12 +687,15 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         if plan is None and sid:
             from meshpipeline.application import fea_check
             plan = await asyncio.to_thread(fea_check.planned_sizes, sid)
+        # CHAT-llm11: the plan as it stands now (with the requirements so far: what the card is drawn from), never
+        # the check's first plan once a requirement moved it; CHAT-llm12: said as the plan only when it is the cost of
+        # the notes as they stand, and the did-list made to agree with it before the model speaks
+        planned = RW.plan_now(view, plan, set_now=any(i.get("status") in RW.SETS for i in did),
+                              cost=await asyncio.to_thread(cost_state, session, view))
+        did = RW.agree_with_plan(did, planned)
         b = RW.brief(words=words, stage=stage, did=did, faces=faces, pictures=pictures, route=_route_words(messages),
-                     # CHAT-llm11: the plan as it stands now (with the requirements so far: what the card is drawn
-                     # from), never the check's first plan once a requirement moved it
-                     part=part, plan=RW.plan_now(view, plan, set_now=any(i.get("status") in RW.SETS for i in did)),
-                     facts=facts, next_step=next_step or RW.PLAN_NEXT,
-                     plain=plain)
+                     part=part, plan=planned, facts=facts, next_step=next_step or RW.PLAN_NEXT, plain=plain,
+                     open_question=await asyncio.to_thread(RW.reader_question, sid) if sid else "")
         return await RW.write(b, conversation=messages, fallback=plain, where=where, session_id=sid,
                               user_id=owner_id, ask_fn=ask_fn)
     except Exception as exc:  # noqa: BLE001 - the plain sentence stands
@@ -744,6 +747,38 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
         from meshpipeline.application import part_matches as PM
         await asyncio.to_thread(PM.count_said, str(getattr(session, "id", "") or ""), count_key)
     return got["text"], got["source"]
+
+
+#: CHAT-llm12: the plan cost on the view, matched against the notes as they stand
+COST_CURRENT, COST_PENDING, COST_NONE = "current", "being worked out", "could not be worked out"
+
+
+def cost_state(session: Any, view: Mapping | None) -> str:
+    """CHAT-llm12: whether the plan cost on `view` is the cost of the notes AS THEY STAND (this message included):
+    COST_CURRENT when the reading under the notes' current key was costed and the view holds that cost;
+    COST_NONE when that reading is done and no cost could be worked out for it; else COST_PENDING (still being read
+    or costed - the cost on the view is then an older reading's and is never said as the plan with this message:
+    0.001 mm was said set while the card still held the 1 mm plan). Never raises."""
+    try:
+        from meshpipeline.application import part_matches as PM
+        from meshpipeline.application.geometry_check import read_check
+        sid = str(getattr(session, "id", "") or "")
+        notes = PM.notes_of(getattr(session, "user_notes", None), getattr(session, "request_txt", None))
+        if not sid or not notes.strip():
+            return COST_CURRENT                     # no words to read: the stage's own plan is the plan
+        seen = PM.parts_seen(read_check(sid)) or PM.NOTES_ONLY
+        stored = PM._read(sid, PM.MATCHES)
+        if not stored or stored.get("status") != "done" or stored.get("key") != PM.key_of(notes, seen["table"]):
+            return COST_PENDING
+        if not stored.get("cost"):
+            return COST_PENDING if stored.get("cost_pending") else COST_NONE
+        cost = (view or {}).get("cost")
+        if isinstance(cost, Mapping) and dict(stored["cost"]) != dict(cost):
+            return COST_PENDING
+        return COST_CURRENT
+    except Exception as exc:  # noqa: BLE001 - unknown: said as still being worked out
+        logger.info("plan reply: the plan's cost not matched to the notes (%s)", type(exc).__name__)
+        return COST_PENDING
 
 
 def _count_now(session: Any, view: Mapping | None, note: Mapping, note_id: str) -> tuple[str, str]:

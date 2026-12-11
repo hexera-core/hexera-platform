@@ -1413,7 +1413,8 @@ async def node_intake(state: PipelineState) -> dict:
     _run_job = str((state.get("previous_run") or {}).get("job_id") or "") if not _awaiting_confirmation else ""
     if _run_job:
         from meshpipeline.application import run_context as _rc
-        system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or "")))
+        system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or ""),
+                                                    notes=state.get("user_notes")))
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
