@@ -472,6 +472,12 @@ def _amount(pct: float) -> str:
     return "less than 0.001%" if abs(pct) < 0.0005 else f"{pct:.3f}%"
 
 
+def _by_solid(verification: Mapping) -> bool:
+    """Whether the check judged the part solid by solid (an assembly: cad/simplify/verify.verify_by_solid)."""
+    driver = verification.get("driver")
+    return isinstance(driver, Mapping) and bool(driver.get("by_solid"))
+
+
 def _said(n: int, count: dict, verification: Mapping, load: str = "standard", why: str = "", *,
           marks_lost: bool = False) -> str:
     est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
@@ -483,6 +489,15 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", wh
         if why == "picks_lost":
             moved += (" Some of the faces you marked could not be matched on the part; no feature where they were marked "
                       "was removed.")
+    elif _by_solid(verification):
+        # an assembly is checked solid by solid, each against its own limit (cad/simplify/verify.verify_by_solid): the
+        # figure is the solid that changed most, and is said to be
+        moved = (f" Each of the part's separate solids was checked under its own standard test load; a local simulation "
+                 f"estimates the stiffness of the one that changes most changes by {_amount(est)} (limit "
+                 f"{_limit(budget)} for each solid); loads on or next to a removed feature can move your result more.")
+        moved += MARKS_FELL_BACK.get(why, "")
+        if marks_lost and why in ("one_role", "load_case_invalid"):
+            moved += MARKS_ALSO_LOST
     else:
         moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {_amount(est)} "
                  f"(limit {_limit(budget)}); loads on or next to a removed feature can move your result more.")

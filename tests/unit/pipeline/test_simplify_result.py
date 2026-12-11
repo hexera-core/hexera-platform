@@ -228,6 +228,16 @@ def test_a_run_checked_under_the_customers_marked_loads_says_so_without_the_stan
     assert plain["load_source"] == "standard" and "could not all be matched" not in plain["said"]
 
 
+def test_an_assembly_checked_solid_by_solid_says_the_figure_is_its_most_changed_solid_s():
+    by_solid = {**SIMPLIFIED, "verification": {**SIMPLIFIED["verification"],
+                                               "driver": {"by_solid": True, "solids": [{}, {}]}}}
+    s = section({"simplify_requested": True, "simplify_attempt": by_solid})
+    assert "Each of the part's separate solids was checked under its own standard test load" in s["said"]
+    assert "the one that changes most" in s["said"] and "for each solid" in s["said"]
+    plain = section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
+    assert "separate solids" not in plain["said"] and "Under a standard test load" in plain["said"]
+
+
 def test_a_package_check_the_clock_stopped_claims_nothing_about_the_features_it_had_judged():
     m = {"budget": 0.001, "check_s": 120.0, "check_stopped": "package", "operations": [
         {"feature": "hole2", "kind": "hole", "status": "rejected", "reason": "package_not_verified", "estimate": -1e-5}]}

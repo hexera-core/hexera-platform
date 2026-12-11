@@ -4543,3 +4543,8 @@ the same blends at 0.16-0.51%, over the screen. The stricter answer stands: each
 solid, and a removal that matters to one direction of bending is not one to make on the other's word. Four assemblies
 whose every feature sits at its own solid's ends now refuse in about a second ("no candidate feature may be removed")
 where they spent 8-118 s; the check's seconds over all 114: median +0.0, mean +5.6. No crash on either side.
+
+**Live, dev-raymond at 0cf27276.** abc_00014654_002 (three solids; the whole-part check refused it, "not joined") ticked:
+removed 2 holes, the check 27 s, simplify 32.1 s, as the bench kept them. It told the customer "the stiffness changes by
+0.041%" under "a standard test load", which for an assembly is the solid that changed most under its own; the sentence
+now says each solid was checked under its own load and the figure is the most-changed one's, against the limit for each.
