@@ -4432,5 +4432,27 @@ to keep. The reactions the check reads (non-zero tests, and the cut mismatch aga
 tolerance. A unit test holds the shipped tolerance to under 1e-7 relative energy against a tight solve, with fewer
 iterations.
 
-**Bench A/B (114 parts, old and new code run at once on one machine): pending.** The rows are on the bench and could
-not be pulled before this commit; the results go in a later entry.
+**Bench A/B (114 parts, old and new code run at once on one machine).**
+
+| | old | new |
+|---|---|---|
+| simplified | 31 | 32 |
+| same outcome and accepted set | 111 of 114 | |
+| driver solve, median (70 pairs) | 32.5 s | 25.1 s (new/old 0.83) |
+| original's solve, median (52 pairs) | 31.4 s | 24.7 s (new/old 0.83) |
+| check, the 30 parts both simplified, median | 59.5 s | 51.5 s (new/old 0.88) |
+| check, the 74 refused on the clock, median | 117.9 s | 117.8 s |
+
+Across the corpus the solves are 17% shorter, not the 25-37% of the two parts the tolerance was chosen on: assembly and
+the multigrid setup, which the tolerance does not touch, are a larger share of a smaller mesh. The driver meshes are
+identical on all 85 that report one. On the 30 parts both codes simplified with the same set, the package's measured
+change moved by at most 1.4e-8 on 29 and by 3.0e-7 on abc_00018575_000 (-0.019900% to -0.019930%), against a budget of
+1e-3 read with a margin of 0.8. The three flips are the clock's edge: abc_00016029_003 (refused at 61.6 s, then
+simplified at 102.2 s; it changes every round, 8 Dec) and abc_00019465_000 gained, abc_00016461_001 lost at 118 s.
+
+**Live, dev-raymond at 93324f8 (nist_ctc_05, the same words, unticked then ticked).** Both runs succeeded. The ticked run
+did what the 8 Dec run did: 22 features tried, refused on the 120 s clock, the same meshes (driver 119,465 tets,
+original 170,451). Its solves read 18.4 s and 39.1 s against 19.1 s and 32.3 s on 8 Dec. One pair on a shared
+four-core worker does not resolve a 17% change, and the original's solve, beside the driver, moved 7 s the other way.
+The console asked "CFD or FEA?" on both runs, though the words say "no fluid"; on 8 Dec it did not. That is the planner,
+before simplification; the driver now answers FEA.
