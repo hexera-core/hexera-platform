@@ -741,7 +741,10 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
         # CHAT-new3: the user's words whole (the card wraps them), never cut with "…"
         rows.append({"phrase": e.get("phrase"), "words": " ".join(str(e.get("quote") or "").split()),
                      "quote": e.get("quote") or "", "parts": ids,
-                     "parts_text": "the edges" if edges else _where(e, ids, names, one_part),
+                     # NOTE-54: the holes our reading took for "the bolt holes", by their sizes
+                     "parts_text": "the edges" if edges else (str(e["chosen"]) if e.get("chosen") else
+                                                              _where(e, ids, names, one_part)),
+                     **({"chosen": True} if e.get("chosen") else {}),
                      "size": size_words(e), "picked": e.get("why") == "picked by you",
                      **({"edges": True} if edges else {}),
                      **({"rest": True} if one_part and e.get("rest_parts") and not e.get("parts") and not edges

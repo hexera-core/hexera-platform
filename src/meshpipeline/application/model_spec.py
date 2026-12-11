@@ -180,12 +180,18 @@ def facts_of(check: Mapping | None, model: Mapping | None = None) -> dict | None
         bodies.append(b)
         by_id[b["id"]] = b
     for r in table:
+        owner = by_id.get(str(r.get("in_part") or ""))
+        if r.get("feature") and str(r.get("kind") or "") == "flange" and owner is not None:
+            # NOTE-54: a flange - a plate-like region with bolt holes through it, and its thickness
+            owner.setdefault("flanges", []).append(
+                {"id": str(r["id"]), "name": str(r.get("name") or ""),
+                 **({"thickness_mm": r["thickness_mm"]} if r.get("thickness_mm") else {})})
         if not r.get("feature") or str(r.get("kind") or "") not in ("hole", "hole group", "bore"):
             continue
-        owner = by_id.get(str(r.get("in_part") or ""))
         if owner is None:
             continue
-        h: dict[str, Any] = {"id": str(r["id"]), "name": str(r.get("name") or ""), "count": int(r.get("count") or 1)}
+        h: dict[str, Any] = {"id": str(r["id"]), "name": str(r.get("name") or ""), "count": int(r.get("count") or 1),
+                             **({"bolt": True} if r.get("bolt") else {})}     # NOTE-54: holes a bolt would use
         m = _DIAM.search(h["name"])
         if m:
             h["diameter_mm"] = float(m.group(1))

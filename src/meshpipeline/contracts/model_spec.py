@@ -546,7 +546,15 @@ def _brief_row(raw: Any, k: int) -> dict | None:
                                                                      "name": _text(about.get("name"), 120)},
             "point": point, "weight": _pick(raw.get("weight"), WEIGHTS) or "stated", "quote": quote,
             "source": _text(raw.get("source"), 120), "status": status, "why": why,
-            "set": sets if status in ("applied", "next_best") else []}
+            "set": sets if status in ("applied", "next_best") else [],
+            # NOTE-54: a place's finer or size ask the notes reading carries out on the run (cad/part_words, the
+            # owner of sizes at areas) - applied with no setting of the spec's own
+            **({"carried": CARRIED_BY_NOTES} if raw.get("carried") == CARRIED_BY_NOTES and kind == "feature" and ids
+               else {})}
+
+
+#: NOTE-54: a brief row whose ask the notes reading carries out on the run
+CARRIED_BY_NOTES = "notes"
 
 
 def brief_rows(raw: Any) -> list[dict]:
@@ -1186,6 +1194,8 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
             name = "All parts"
         elif tkind == "face" and str(about.get("name") or "").endswith("you picked"):
             name = str(about["name"])                   # NOTE-38: the group of a row the pick placed
+        elif tkind == "feature" and r.get("carried") == CARRIED_BY_NOTES and about.get("name"):
+            name = str(about["name"])                   # NOTE-54: the holes or flanges bound, by their sizes
         else:
             name = ", ".join(nm.get(i, i.replace("_", " ")) for i in ids[:3]) + (
                 f" and {len(ids) - 3} more" if len(ids) > 3 else "")
@@ -1194,7 +1204,7 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
         gap = _gap(spec, sets) if status == "applied" else ""
         if gap:
             status, why = ("not_possible" if gap in (*NOT_IN_FILE.values(), NOT_BUILT_WHY) else "next_best"), gap
-        if status == "applied" and not sets:
+        if status == "applied" and not sets and r.get("carried") != CARRIED_BY_NOTES:
             status, why = "not_possible", NO_SETTING_WHY        # said to be done, but nothing does it: never faked
         if status in ("next_best", "not_possible") and not why:
             why = NO_SETTING_WHY

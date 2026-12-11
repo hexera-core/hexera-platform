@@ -29,6 +29,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.cad import bolt_places as BP
 from meshpipeline.contracts.event_stream import StaleExecutionPublish
 
 logger = logging.getLogger(__name__)
@@ -199,11 +200,13 @@ only which part is which ("the long tube is the inlet duct"): "name". For each:
   about WHICH parts or areas only: whether the words mean all of a part or a piece of it is extent, never a reason
   for a lower confidence (on a model of one part, the part is never in doubt).
 Some rows are AREAS INSIDE A PART (feature: true): a hole or a group of alike holes, a bore, a notch, fillets,
-bosses or shafts, thin walls (ribs, flanges), a large flat face - each with a plain name, how many, its size and the
-part it is in (in_part); in the pictures each area has its own colour and an F number (F3 is Feature_3), the rest of
-the part grey. Words about such an area ("1 mm at the mounting holes", "fine on the fillets", "coarser on the big
-flat face") take the area's id; words about a whole part take the part's id; "elsewhere" or "everything else" means
-the rest of the parts (everything_else true), never the areas.
+bosses or shafts, a flange (kind "flange": a plate-like region with bolt holes through it, its thickness_mm), thin
+walls (ribs), a large flat face - each with a plain name, how many, its size and the part it is in (in_part); in the
+pictures each area has its own colour and an F number (F3 is Feature_3), the rest of the part grey. Words about such
+an area ("1 mm at the mounting holes", "fine on the fillets", "coarser on the big flat face") take the area's id;
+words about a whole part take the part's id; "elsewhere" or "everything else" means the rest of the parts
+(everything_else true), never the areas. A hole row with bolt true is one a bolt would use: "the bolt holes", "the
+mounting holes" take the bolt rows; "the flanges" take the flange rows.
 A large flat face says how it lies in the pictures (z is up there): "upright", or "level" at the top or bottom of
 its part. Words that name a piece of a part take the area that is that piece when one is listed ("the vertical
 leg" of a bent bracket: its upright flat face; "the top face": the level one at the top).
@@ -387,16 +390,27 @@ def _check(arguments: str, table: list[dict], notes: str,
                            + ", so nothing was applied until you click the face you mean")
             continue
         holes = _holes_named(quote, rows)
+        flanges = [] if holes else _flanges_named(quote, rows)
         tied_by_us = False
-        if holes and (conf is None or conf < MIN_CONFIDENCE
-                      or not any(str(p) in rows for p in e.get("parts") or [])):
+        chosen = ""
+        if (holes or flanges) and (conf is None or conf < MIN_CONFIDENCE
+                                   or not any(str(p) in rows for p in e.get("parts") or [])):
             tied_by_us = True
             # NOTE-6: words about the holes are tied by our own hole finding, the same every run: every area of the
             # hole kinds (holes, hole groups, bores). A reader unsure whether "the holes" meant the one bore it saw
-            # left a place that exists on the part "could not be applied" (fea0184, m483 round 10)
-            e = {**e, "parts": holes, "everything_else": False}
+            # left a place that exists on the part "could not be applied" (fea0184, m483 round 10). NOTE-54: words
+            # that name the holes a bolt uses ("the bolt holes") take those (a flange's, the small repeated ones),
+            # and words that name the flanges take the flanges - our reading, told so
+            e = {**e, "parts": holes or flanges, "everything_else": False}
             conf = max(float(conf or 0.0), MIN_CONFIDENCE)
-            why = (f"{why} - " if why else "") + "tied to the part's holes as our own hole finding found them"
+            if holes and _BOLT_WORDS.search(quote) and any(rows[p].get("bolt") for p in holes):
+                from meshpipeline.cad.bolt_places import holes_words
+                chosen = holes_words([rows[p] for p in holes])
+                why = (f"{why} - " if why else "") + f"taken as the holes a bolt would use: {chosen}"
+            elif holes:
+                why = (f"{why} - " if why else "") + "tied to the part's holes as our own hole finding found them"
+            else:
+                why = (f"{why} - " if why else "") + "tied to the part's flanges as our own finding found them"
         bodies = [str(i) for i, r in rows.items() if not r.get("feature")]
         if ((conf is None or conf < MIN_CONFIDENCE) and len(bodies) == 1
                 and [str(p) for p in e.get("parts") or []] == bodies and not e.get("everything_else")):
@@ -445,7 +459,9 @@ def _check(arguments: str, table: list[dict], notes: str,
                 continue
         entry: dict[str, Any] = {"phrase": i, "parts": [], "everything_else": rest, "ask": ask, "quote": quote, "why": why,
                  "confidence": round(float(conf), 2),
-                 **({"min_mm": _g(lo_mm), "max_mm": _g(hi_mm), "unit": unit, "asked": [lo, hi]} if ask == "size" else {})}
+                 **({"min_mm": _g(lo_mm), "max_mm": _g(hi_mm), "unit": unit, "asked": [lo, hi]} if ask == "size" else {}),
+                 # NOTE-54: the holes our reading took for "the bolt holes", said with the result
+                 **({"chosen": chosen, "rule": BOLT_RULE} if chosen else {})}
         ids, whole = _by_geometry(ids, rows)
         every = [str(k) for k, r in rows.items() if not r.get("feature")]
         if (not rest and len(every) > 1 and ids and set(ids) != set(every) and all(p in every for p in ids)
@@ -526,15 +542,37 @@ def _mm(v: float) -> str:
 
 #: NOTE-6: the areas our own code finds as holes (cad/part_features), and the words the user's quote names them by
 HOLE_KINDS = ("hole", "hole group", "bore")
-_HOLE_WORDS = re.compile(r"\b(?:holes?|bores?|bolt ?holes?|through ?holes?)\b", re.I)
+_HOLE_WORDS = BP.HOLE_WORDS
+
+
+#: NOTE-54: words that name the holes a bolt uses, and words that name flanges (cad/bolt_places)
+BOLT_RULE = "NOTE-54"
+_BOLT_WORDS = BP.BOLT_WORDS
+_FLANGE_WORDS = BP.FLANGE_WORDS
 
 
 def _holes_named(quote: str, rows: Mapping[str, Mapping]) -> list[str]:
     """The ids of every hole area of the table when the user's words name holes ("on the holes", "around the bolt
-    holes") - our hole finding's, not a reading's guess; [] when the words name none or the part has none."""
-    if not _HOLE_WORDS.search(str(quote or "")):
+    holes") - our hole finding's, not a reading's guess; [] when the words name none or the part has none. NOTE-54:
+    words that name the holes a bolt uses ("the bolt holes", "the mounting holes", "the bolt circle") take the holes
+    a bolt would use (cad/bolt_places: a flange's through holes, else the small repeated ones), the natural reading
+    when the part does not mark them - every hole only when it has none of those."""
+    q = str(quote or "")
+    if not (_HOLE_WORDS.search(q) or _BOLT_WORDS.search(q)):
         return []
-    return [str(i) for i, r in rows.items() if r.get("feature") and str(r.get("kind") or "") in HOLE_KINDS]
+    every = [str(i) for i, r in rows.items() if r.get("feature") and str(r.get("kind") or "") in HOLE_KINDS]
+    if _BOLT_WORDS.search(q):
+        bolts = [i for i in every if rows[i].get("bolt")]
+        return bolts or every
+    return every
+
+
+def _flanges_named(quote: str, rows: Mapping[str, Mapping]) -> list[str]:
+    """NOTE-54: the ids of the flange areas when the words name flanges ("2 mm on the flanges", "the mounting
+    flange"); [] when they name none or the part has none (then NOTE-23 / a click, as before)."""
+    if not _FLANGE_WORDS.search(str(quote or "")):
+        return []
+    return [str(i) for i, r in rows.items() if r.get("feature") and str(r.get("kind") or "") == "flange"]
 
 
 #: NOTE-21: words that name ONE place are never spread over several (rulebook 88)
@@ -558,11 +596,12 @@ NONE_HERE_RULE = "NOTE-23"
 _KIND_WORDS = (
     ("hole", r"holes?", HOLE_KINDS), ("bore", r"bores?", HOLE_KINDS), ("notch", r"notch(?:es)?", ("notch",)),
     ("fillet", r"fillets?", ("fillets",)), ("boss", r"boss(?:es)?", ("bosses",)), ("shaft", r"shafts?", ("bosses",)),
-    ("thin wall", r"thin[\s-]*walls?", ("thin wall",)), ("flange", r"flanges?", ("thin wall", "flat face")),
+    ("thin wall", r"thin[\s-]*walls?", ("thin wall",)),
+    ("flange", r"flanges?", ("flange", "thin wall", "flat face")),
     ("rib", r"ribs?", ("thin wall", "flat face")), ("bend", r"bends?", ("fillets", "thin wall", "flat face")))
 #: what was found, as the reply names it: (area kinds, noun)
 _FOUND = ((("hole", "hole group"), "hole"), (("bore",), "bore"), (("notch",), "notch"), (("fillets",), "fillet"),
-          (("bosses",), "boss"))
+          (("bosses",), "boss"), (("flange",), "flange"))
 
 
 #: NOTE-48: a size asked at a place the model's own rows do not have is never the whole mesh's
@@ -1095,6 +1134,34 @@ async def decide(ws: Path, record: Mapping, surface, state: Mapping, *, consumer
     got = await ask(ws, table, pictures, state, consumer=consumer, purpose=purpose, job_id=job_id, run=run,
                     wait_s=wait_s)
     got["features"] = dict(faces_of)
+    return with_change_of(got, state)
+
+
+#: VER-9 for typed words: "finer there" written on a delivered mesh is against what that mesh had there
+CHANGE_RULE = "NOTE-54b"
+
+
+def with_change_of(got: dict, state: Mapping | None) -> dict:
+    """NOTE-54b: each area asked finer or coarser in words sent back on a delivered mesh (a note carrying that run's
+    `change_of`, application/change_request) is asked against that mesh, as a marked spot is (VER-9): "make it finer
+    around the bolt holes, about half the size there" is half the size those holes had in the delivered mesh
+    (engines/fea_part_sizes measures it), never half the size round them. In place; returns `got`."""
+    try:
+        notes = [n for n in (state or {}).get("user_notes") or () if isinstance(n, Mapping) and n.get("change_of")]
+        if not notes or got.get("status") != "used":
+            return got
+        feats = set(got.get("features") or {})
+        for e in got.get("entries") or []:
+            if e.get("change_of") or str(e.get("ask") or "") not in ("refine", "coarsen"):
+                continue
+            if not any(p in feats for p in e.get("parts") or []):
+                continue                        # (a whole part asked finer keeps its own rule, PLAN-fea-36)
+            note = next((n for n in reversed(notes) if quoted_in(str(e.get("quote") or ""), str(n.get("text") or ""))),
+                        None)
+            if note is not None:
+                e["change_of"] = str(note["change_of"])
+    except Exception:  # noqa: BLE001 - the reading as it was
+        logger.warning("part words: a change's areas were not tied to the delivered mesh", exc_info=True)
     return got
 
 
