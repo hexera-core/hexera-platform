@@ -63,7 +63,9 @@ def _scouted(session: str) -> dict:
     base = f"sessions/{session}/geometry_check/"
     return {"status": "scouted", "named": False, "facts": {"size_mm": [279.95, 689.75, 380.0], "validity": {}},
             "proposal": {"openings": []}, "skin_key": base + "skin.json",
-            "snapshots": [{"name": "iso", "object_key": base + "iso.png"}], "source": _source()}
+            "snapshots": [{"name": "iso", "object_key": base + "iso.png"}], "source": _source(),
+            # NOTE-17b: the scout tried to keep the upload's face map (none kept here)
+            reuse.EARLY_FACES: False}
 
 
 # ------------------------------------------------------------------------ the same bytes, again ----

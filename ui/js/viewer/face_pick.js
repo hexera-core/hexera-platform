@@ -138,7 +138,15 @@ export async function pickAt(hit) {
   if (!ready() || !hit || asking) return null;
   asking = true;
   let f = null;
-  try { f = await faceAt(stage.sessionId, hit.point, hit.normal); }
+  try {
+    f = await faceAt(stage.sessionId, hit.point, hit.normal);
+    // NOTE-17b (render first): the part is drawn a moment before its faces are read - a click in that moment
+    // waits for them (a few tries) instead of doing nothing
+    for (let i = 0; f === null && i < 4 && ready(); i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      f = await faceAt(stage.sessionId, hit.point, hit.normal);
+    }
+  }
   catch (e) { console.warn("face pick: the face could not be read", e && e.message); }
   finally { asking = false; }
   if (!f || !f.id || !ready()) return null;

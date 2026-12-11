@@ -34,8 +34,10 @@ def store(monkeypatch):
     return s
 
 
-def _record():
-    return {"status": "scouted", "source": {"sha256": "ab" * 32}, "facts": {"input_kind": "fluid-domain"}}
+def _record(**more):
+    # (the scout tried to keep the upload's face map - NOTE-17b - and kept none)
+    return {"status": "scouted", "source": {"sha256": "ab" * 32}, "facts": {"input_kind": "fluid-domain"},
+            gr.EARLY_FACES: False, **more}
 
 
 def test_the_same_file_under_the_same_rulebook_gets_the_same_check(store):
@@ -52,3 +54,23 @@ def test_a_check_made_under_an_older_rulebook_is_read_again(store, monkeypatch):
     monkeypatch.setattr(dr, "RULES_VERSION", "138")
     assert gr.reuse_scout("s2", "owner", {"sha256": "ab" * 32}, None) is None
     assert "-r138-" in gr.unit_key(None) and "-r137-" not in gr.unit_key(None)
+
+
+# ------------------------------------------------------ NOTE-17b: the face map goes with the reused scout ----
+def test_a_scout_remembered_before_the_face_map_was_kept_is_read_again(store):
+    old = _record()
+    old.pop(gr.EARLY_FACES)
+    gr.remember_scout("s1", "owner", old, None)
+    assert gr.reuse_scout("s2", "owner", {"sha256": "ab" * 32}, None) is None
+
+
+def test_the_face_map_is_copied_with_the_scout_and_a_lost_one_reads_again(store):
+    from meshpipeline.application.face_pick import early_name
+
+    name = early_name("ab" * 32)
+    gr.remember_scout("s1", "owner", _record(**{gr.EARLY_FACES: True}), None)
+    store.objects[f"sessions/s1/geometry_check/{name}"] = b"map"
+    got = gr.reuse_scout("s2", "owner", {"sha256": "ab" * 32}, None)
+    assert got is not None and store.objects[f"sessions/s2/geometry_check/{name}"] == b"map"
+    del store.objects[f"sessions/s1/geometry_check/{name}"]
+    assert gr.reuse_scout("s3", "owner", {"sha256": "ab" * 32}, None) is None
