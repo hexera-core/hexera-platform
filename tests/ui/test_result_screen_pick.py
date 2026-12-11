@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 HARNESS = """(async () => {
+  const { loadVtk } = await import('/static/js/viewer/scene/vtk_load.js');
+  await loadVtk();
   const chips = await import('/static/js/shell/chips.js');
   const ch = await import('/static/js/viewer/changes.js');
   const job = 'T1';
