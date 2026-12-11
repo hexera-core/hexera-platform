@@ -167,6 +167,31 @@ REQUIREMENT_READ_WAIT_S = 12.0
 REQUIREMENT_POLL_S = 0.25
 
 
+async def _read_kept_notes(session, owner_id: str, organization_id) -> None:
+    """NOTE-50: THE PLAN CARD COSTS WHAT WAS TYPED BEFORE IT. Asks kept as notes when the plan was made - the first
+    message's "5mm elements overall" (NOTE-45), a size in the route's answer - were read for the checklist and costed
+    only at Proceed, so the card showed "our default" beside them to the end (dev, 11 Dec, F01). Once the plan stands
+    with the user's own notes unread, their reading starts now (what a requirement typed at the plan step starts).
+    Never fails the turn."""
+    import asyncio
+
+    from meshpipeline.application import part_matches as PM
+    try:
+        if session is None or not getattr(session, "request_txt", None) or getattr(session, "job_id", None) is not None \
+                or not getattr(session, "user_notes", None):
+            return
+        view = await asyncio.to_thread(lambda: PM.view(session, owner_id=owner_id))
+        if not isinstance(view, dict) or view.get("status") != "ready":
+            return
+        from meshpipeline.application import meshing_standard_service as MSS
+        standard = await MSS.for_reading(get_db, organization_id=organization_id)
+        await asyncio.to_thread(lambda: PM.finalize(session, owner_id=owner_id, **PM.with_standard(standard)))
+    except Exception as exc:  # noqa: BLE001 - the yes reads them as before
+        import logging
+        logging.getLogger(__name__).warning("chat: the kept notes were not read for the plan (%s)",
+                                            type(exc).__name__)
+
+
 async def _requirement_reply(outcome, session_repo, owner_id: str, session_id, organization_id) -> ChatResponse:
     """NOTE-18: a requirement typed at the plan step - kept as a note by the authority - is read for the checklist
     now (what Finalize notes did), and answered with what the checklist took from it - written by the intake's model
@@ -418,6 +443,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     async with get_db() as db:
         _sess = await session_repo.get_for_owner(db, session_id, owner_id,
                                                   organization_id=organization_id)
+    await _read_kept_notes(_sess, owner_id, organization_id)
     from meshpipeline.application.purpose_map import choices_for
     _reply = _extract_reply(result)
     _then = str(result.get("then_ask") or "") if _reply.strip() else ""

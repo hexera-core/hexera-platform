@@ -232,6 +232,15 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         (ws / "shell.json").write_text(json.dumps({"mids": [{"id": f["name"], "body": f["part"]} for f in faces]},
                                                   indent=1))
         counts = m.count()
+        try:
+            # NOTE-spec19: every solid element's shape measured (a "passed" on positive volumes alone said nothing
+            # of a brick's corners); a measure that cannot run is said as not measured, never the end of the run
+            from meshpipeline.engines import solid_shape as SS
+
+            solid_q = SS.measure(m)
+        except Exception as e:  # noqa: BLE001 - the measure is a reading, the mesh is made
+            logger.warning("model route: solid shape not measured: %s", e)
+            solid_q = {}
         n_el = int(sum(v for k, v in counts.items() if k.startswith(("C", "S")) and k not in ("CBUSH",)))
         shell_el = int(counts.get("CQUAD4", 0) + counts.get("CTRIA3", 0))
         x = m.nodes
@@ -245,7 +254,7 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                            "elements": f["elements"], "mids": [f["name"]], "properties": [], "tags": [f["tag"]]}
                           for f in faces],
                    bounds_m=[float(v) for v in (*(x.min(axis=0) / 1000), *(x.max(axis=0) / 1000))],
-                   quality=None, counts=counts, units="mm-t-s (the decks)", files_unit="mm",
+                   quality=None, solid_quality=solid_q, counts=counts, units="mm-t-s (the decks)", files_unit="mm",
                    exports={k: {"file": n} for k, n in DECKS if k in (decks or {})},
                    kept_solid={"regions": 0, "bodies": [b for b, r in built["bodies"].items()
                                                          if r.get("mesh") and "shell" not in r["mesh"]],
