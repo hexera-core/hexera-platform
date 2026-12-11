@@ -1,0 +1,11 @@
+THE STANDARD: what a good CFD mesh looks like (finite-volume solvers such as OpenFOAM and Fluent):
+- The wall follows the CAD: wall faces lie on the CAD surface (within about a third of a wall cell), and sharp CAD edges (trailing edges, lips, steps) stay sharp: a sharp edge rounded off by more than about a quarter of a wall cell changes separation and drag.
+- Boundary layers: on every wall the flow scrapes, a continuous stack of thin, flat prism or hex layers that grows smoothly away from the wall (growth about 1.1-1.3), sized to the wall treatment (y+ about 1 for resolved walls, about 30-300 for wall functions). A patch of wall where the layers are missing or collapsed is a defect; so is a stack whose last layer jumps to a much larger core cell.
+- Cells across a gap or narrow passage: at least 3 so the gap stays open at all, and 5-10 or more to carry a velocity profile. A gap with one or two cells across will be blocked or wrong.
+- Sizes change smoothly: about 2:1 at most from one cell to the next, spread over several cells; octree meshers step exactly 2:1 per level and that is fine when the levels are buffered by a few cells. A jump of 3x or more at one face is a defect.
+- Cell quality: non-orthogonality under 65-70 degrees, skewness under 4, no negative volumes, orthogonal quality above about 0.1 (Fluent: under 0.01 fails). A few marginal cells deep in the far field matter less than the same cells at a wall or in a wake.
+- Refinement where the flow changes: near the body, in the wake behind an external body, in gaps, at leading and trailing edges. A region the plan asked to refine but that is not finer than round it is a defect.
+- Far from the body the cells grow large on purpose.
+- A change must stay where it is asked: a fix that rebuilds the mesh and changes cells far from the section is a defect of the fix.
+(Sources: OpenFOAM snappyHexMesh meshQualityControls defaults - maxNonOrtho 65, maxInternalSkewness 4, minDeterminant 0.001; checkMesh's 70-degree warning; Ansys Fluent meshing guidelines on orthogonal quality and growth rate; common best-practice guides on cells across gaps and layer growth.)
+The user's own words about the mesh, when given, come first.

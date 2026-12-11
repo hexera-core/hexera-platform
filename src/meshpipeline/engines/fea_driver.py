@@ -1179,6 +1179,7 @@ def carried_choices(ws: Path, state: Mapping | None, ai: dict, record: Mapping) 
                         "choices", job)
             return ai
         zone_ids = {str(z.get("id")) for z in P.zones(record) if z.get("id")}
+        zone_ids |= {g for g in (FA.band_of(z) for z in P.zones(record) if z.get("id")) if g}   # AI-fea-11
         feats = {str(k) for k in (((prev.get("ai") or {}).get("decision") or {}).get("features") or {})}
         return FA.carried(ai, prev.get("ai"), zone_ids=zone_ids, feature_ids=feats)
     except Exception:  # noqa: BLE001 - nothing carried: this run's own choices
@@ -1656,7 +1657,10 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
     # size range - the saved meshing standard's "shortest edge over 0.5 x the global size" held a 1 mm wall's
     # elements at 5 mm, so the 5 through it the notes asked became 0.2 (job 4b1ee697)
     knobs: dict = {"zones": zone_list, "growth": growth, "gentle": growth < P.GROWTH}
-    controls = CA.apply("fea_solid", record.get(CA.RECORD_KEY), knobs)
+    # AI-fea-12: a count asked for one place that the AI set there (an edge band, a thin run) is not also set on
+    # every wall
+    controls = CA.apply("fea_solid", record.get(CA.RECORD_KEY), knobs,
+                        placed=FA.placed_controls(applied, CA.asked(record.get(CA.RECORD_KEY))))
     zone_list, growth = knobs["zones"], float(knobs["growth"])
     # NOTE-xx: "finer at the edges" - a zone along every sharp edge, at the one step of the part's own size (the
     # user's base when their sizes set one); relative, so under a count it moves with the count
