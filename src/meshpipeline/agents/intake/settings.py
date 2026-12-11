@@ -48,3 +48,24 @@ INTAKE_ROUTE = route_from_catalogue(
     circuit_group="intake",
     capabilities={Capability.TOOLS, Capability.REASONING_CONTROL},
 )
+
+# THE CHAT WRITER'S OWN ROLE (CHAT-llm7, agents/intake/reply_writer). The words the user reads are written by this
+# role; the readers that decide what a message is and what it sets stay on the intake route. Each setting left blank
+# is the intake role's own, so by default nothing changes; set CHAT_MODEL (and CHAT_PROVIDER, CHAT_EFFORT) to point
+# the chat at a stronger model or more thinking without moving the readers.
+CHAT_PROVIDER: str = optional_env("CHAT_PROVIDER", "").strip()
+CHAT_MODEL: str = optional_env("CHAT_MODEL", "").strip()
+CHAT_MAX_TOKENS: int = int(optional_env("CHAT_MAX_TOKENS", "").strip() or 0)
+if CHAT_MAX_TOKENS < 0:
+    raise ConfigurationError(f"CHAT_MAX_TOKENS must be 0 (the intake's) or a positive number, got {CHAT_MAX_TOKENS}")
+
+
+def chat_route():
+    """The chat writer's route: the intake route, with its provider and model replaced by CHAT_PROVIDER / CHAT_MODEL
+    when set (its own circuit then, so a chat model's outage never opens the readers' circuit)."""
+    from dataclasses import replace
+    if not (CHAT_PROVIDER or CHAT_MODEL):
+        return INTAKE_ROUTE
+    p = INTAKE_ROUTE.primary
+    return replace(INTAKE_ROUTE, standby=None, primary=replace(
+        p, provider=CHAT_PROVIDER or p.provider, model=CHAT_MODEL or p.model, circuit_group="chat"))

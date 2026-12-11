@@ -1399,6 +1399,11 @@ async def node_intake(state: PipelineState) -> dict:
     # mesh's size (or that it is not computed yet) - the chat answers from these, never a guess
     from meshpipeline.agents.intake import chat_facts
     system += chat_facts.facts_block(state)
+    # CHAT-llm3: with the plan standing, the answer ends on the next step in its own words (no fixed line appended)
+    from meshpipeline.agents.intake import reply_writer as _rw
+    _part = await asyncio.to_thread(_rw.part_facts, str(state.get("session_id") or "")) \
+        if state.get("session_id") else {}
+    system += _rw.intake_next_step_block(state, _part)
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages)
 
@@ -1589,6 +1594,13 @@ async def node_intake(state: PipelineState) -> dict:
             _appr is not None and not _turn_moved_the_summary(_exec_state)
             and ap.revivable(_appr, user_msg_count=_ctx.user_msg_count))
         _back = flow.return_line(_said, approval_live=_live, silent=_said_nothing)
+        if _back and _live and not _said_nothing and ap.is_live(
+                (state.get("intake_gate") or {}).get("approval")):
+            # CHAT-llm3: THE PLAN STANDS and the model answered: its own words steer back to the plan (the system's
+            # next-step block) - the fixed plan line is no longer pasted under every answer
+            logger.info("Intake: the answer ends in its own words, no plan line appended (CHAT-llm3) - job_id=%s",
+                        job_id)
+            _back = ""
         if _back:
             # a turn that said nothing is the step's own line alone, never "I could not settle this"
             assistant_text = _back if _said_nothing else flow.closed_with(assistant_text, _back)
@@ -1609,6 +1621,13 @@ async def node_intake(state: PipelineState) -> dict:
             if _f:
                 _ack = await _SA.sentence(_f, session_id=_ctx.session_id, user_id=_ctx.owner_id)
                 assistant_text = _SA.before_plan_line(assistant_text, _ack)
+    if (_exec_state.submit_args and fea_path(_exec_state) and _mode != flow.MODE_FREE
+            and not state.get("request_txt") and assistant_text.strip() in ap.PROCEED_ASKS):
+        # CHAT-llm6: THE FIRST PLAN IS SAID IN THE MODEL'S OWN WORDS - one or two sentences on what the plan is, from
+        # its own numbers, before the plan's line (nothing when the model cannot: the line alone, as before)
+        _lead = await _rw.plan_lead(_said, session_id=_ctx.session_id, user_id=_ctx.owner_id)
+        if _lead:
+            assistant_text = f"{_lead}\n\n{assistant_text.strip()}"
     _then_ask = ""
     if (_exec_state.submit_args and _mode != flow.MODE_FREE and not fea_path(_exec_state)
             and flow.cfd_declared(_said) and assistant_text.rstrip().endswith(ap.PROCEED_ASK)

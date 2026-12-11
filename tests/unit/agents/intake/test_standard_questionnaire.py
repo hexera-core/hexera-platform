@@ -413,10 +413,11 @@ CASES = {
                              ("say", "Vibration (modal)"), ("say", "yes")], "", [P, PC, S, C, PL, PL, ST]),
     "fea_off_script_at_analysis": ([("say", "FEA"), ("stage", FEA_DECL),
                                     ("say", "what is the difference between modal and static?"),
-                                    ("say", "Buckling"), ("say", "Proceed")], "", [P, S, C, PL, ANS, PL, PL, ST]),
+                                    ("say", "Buckling"), ("say", "Proceed")], "", [P, S, C, PL, ANS, PL, ST]),
     "fea_off_script_at_plan": ([("say", "FEA"), ("stage", FEA_DECL),
                                 ("say", "what element type will it use?"), ("say", "Proceed")],
-                               "", [P, S, C, PL, ANS, PL, ST]),
+                               # CHAT-llm3: the answer steers back in its own words, no plan line pasted
+                               "", [P, S, C, PL, ANS, ST]),
     "fea_hedge_at_plan": ([("say", "FEA"), ("stage", FEA_DECL), ("say", "maybe"),
                            ("say", "yes")], "", [P, S, C, PL, PL, ST]),
     "fea_change_mind_analysis": ([("say", "FEA"), ("stage", FEA_DECL),
@@ -461,7 +462,7 @@ CASES = {
                                          ("say", "what is y+?"), ("say", "OK"), ("say", "Proceed")],
                                         # the question under the plan stays open over the answer: the OK keeps
                                         # the conditions, and the plan's line answers it
-                                        "", [P, S, C, PL, F, ANS, PL, PL, ST]),
+                                        "", [P, S, C, PL, F, ANS, PL, ST]),
     "cfd_internal_model_misbehaves": ([("say", "water flowing through this elbow"), ("stage", INTERNAL_DECL),
                                        ("say", "OK"), ("say", "Proceed")], "cfd_second_question", [P, S, C, PL, F, PL, ST]),
     "cfd_off_script_at_plan": ([("say", "water flowing through this elbow"), ("stage", INTERNAL_DECL),

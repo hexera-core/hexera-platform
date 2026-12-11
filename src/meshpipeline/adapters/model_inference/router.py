@@ -249,6 +249,31 @@ async def call_intake_model(messages: Conversation, job_id: str = "", user_id: s
                            max_tokens=max_tokens)
 
 
+async def call_chat_model(messages: Conversation, job_id: str = "", user_id: str = "",
+                          name: str = "ChatReply") -> ModelRoundResult:
+    """CHAT-llm7: the chat writer's own role - the intake route unless CHAT_PROVIDER / CHAT_MODEL point it elsewhere,
+    the intake's sampling with CHAT_EFFORT and CHAT_MAX_TOKENS when set. No tools: it only writes words."""
+    from dataclasses import replace
+
+    from meshpipeline.adapters.model_inference.tracing import langfuse_kwargs
+    from meshpipeline.settings import providers as provcfg
+
+    route = icfg.chat_route()
+    spec = replace(spec_for(route.role), effort=provcfg.CHAT_EFFORT)
+    if icfg.CHAT_MAX_TOKENS:
+        spec = replace(spec, max_tokens=icfg.CHAT_MAX_TOKENS)
+
+    async def _invoke(target: RouteTarget):
+        return await protocol_for(target.provider).invoke(
+            target, messages, tools=None, tool_choice="auto", spec=spec, parallel_tool_calls=None,
+            on_reasoning=None, label=name, trace=langfuse_kwargs(session_id=job_id, user_id=user_id, name=name))
+
+    from meshpipeline.contracts.inference_telemetry import calling
+
+    with calling(name):
+        return await _run(route, _invoke, job_id=job_id)
+
+
 # repair review (non-streaming): the proposer and the redirect interpreter, and the investigator's
 # native tool mode. It rides the intake route - a short interactive reply on the same chat model -
 # under its own trace label. No tools is today's call exactly; tools need a route that declares them.

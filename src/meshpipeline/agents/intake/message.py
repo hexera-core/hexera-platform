@@ -152,6 +152,11 @@ class MessageOutcome:
     stage_flow: dict | None = None
     #: the note a requirement message was kept as (NOTE-18): its words, files and faces
     note: dict | None = None
+    #: CHAT-llm2: a plan_question that is small talk or off topic - answered like a person, nothing read or kept
+    chat: bool = False
+    #: CHAT-llm5: the stage the route's reply writer answers this message at ("" = `reply` is the answer, already
+    #: kept); `reply` is then the fallback, kept by the route with whatever it says
+    write_reply: str = ""
 
     @property
     def answered(self) -> bool:
@@ -166,6 +171,23 @@ class MessageOutcome:
                                MessageStatus.unit_recorded)
 
 
+#: CHAT-llm5: the part check is being drawn (MessageOutcome.write_reply)
+STAGE_CHECKING = "checking"
+
+
+def _words_owed_an_answer(text: str) -> bool:
+    """CHAT-llm5: a message with words of its own - not a button's text, not a bare "ok" - gets the model's answer
+    while the part is drawn."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.application.geometry_hold import CONTINUE_TEXT
+    t = str(text or "").strip()
+    words = PT.words_of(t).split()
+    return bool(words) and t != CONTINUE_TEXT and not (len(words) <= 2 and set(words) <= _ACKS)
+
+
+_ACKS = frozenset({"ok", "okay", "k", "yes", "yep", "sure", "fine", "cool", "go", "proceed", "continue", "next"})
+
+
 def _revision(messages) -> str:
     from meshpipeline.agents.intake import admission_token as at
     return at.revision_of(messages)
@@ -174,8 +196,9 @@ def _revision(messages) -> str:
 #: The answer while this session's run is still in flight. It says what the user CAN do; the
 #: line it replaces ("already running") named nothing, and stood forever - it was the answer to
 #: every message for the rest of the session's life, hours after the run had ended.
+#: (CHAT-llm5: no job id in it - the route has the model write the reply to the message, this is its fallback)
 STILL_RUNNING_REPLY = (
-    "Mesh generation is still running for this session (job {job_id}). You can watch it here. "
+    "The mesh is still being made. You can watch it here. "
     "Once it finishes, tell me in this chat whether to run the same requirements again or what "
     "to change, and I will set up the next run. To mesh a different file, start a new session.")
 
@@ -408,12 +431,19 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                 asked=PT.asked_last(messages[:-1]),
                 consent=_consent.reading(inbound.content, named=(engine,) if engine else ()), engine=engine,
                 last_line=last_line, user_id=inbound.owner_id, session_id=str(inbound.session_id),
-                analysis=_flow.analysis_said(messages[:-1]))
+                analysis=_flow.analysis_said(messages[:-1]), recent=list(messages[:-1])[-6:])
             talk = got.reading
             logger.info("intake message: plan step read as %s (%s, by %s: %s) - session=%s", talk, PT.RULE, got.by,
                         got.why, inbound.session_id)
             if got.by == PG.BY_MODEL and talk != PT.GO and intent == ap.APPROVE_INTENT:
                 # the model read it as no start: the yes-words reader may not start it either
+                intent = ap.QUESTION_INTENT
+            if talk == PT.INTAKE and intent == ap.CORRECTION_INTENT and (
+                    PG.label_of(got.raw) in ("question", PG.CHAT)
+                    or (PG.asks_advice(inbound.content) and PG.label_of(got.raw) not in ("requirement", "go"))):
+                # CHAT-llm2: a question ("why did you pick that engine", "what if I used hexes?") never withdraws the
+                # plan as a correction would - with the model's reading, or with none: the plan stands and the
+                # intake answers it. A change asked for ("use cfMesh instead") still remakes the plan.
                 intent = ap.QUESTION_INTENT
         if talk in (PT.NOTE, PT.BOTH) and uc.stated_unit(inbound.content) is not None:
             # A UNIT NAMED BESIDE A REQUEST ("the file is in metres, and make the mesh finer"): the turn answers
@@ -452,9 +482,19 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                     status=MessageStatus.approval_deferred, reply=reply, awaiting_confirmation=True,
                     transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                               approval_status=ap.AWAITING))
-        if talk in (PT.NOTE, PT.ASK, PT.HOLD, PT.QUESTION):
+        if talk in (PT.NOTE, PT.ASK, PT.HOLD, PT.QUESTION, PG.CHAT):
             # the plan stands, one turn further on, and stays fresh while the user talks it through
             gate["approval"] = {**(ap.defer(approval) or {}), "expires_at": time.time() + ap.APPROVAL_TTL_S}
+            if talk == PG.CHAT:
+                # CHAT-llm2: small talk or an off-topic message - nothing kept, nothing started; the route answers it
+                # like a person would and steers back (agents/intake/plan_reply.answer_question, chat=True)
+                await session_repo.set_intake_gate(db, inbound.session_id, gate)
+                logger.info("intake message: small talk or off topic at the plan step (%s) - session=%s",
+                            PG.CHAT_RULE, inbound.session_id)
+                return MessageOutcome(
+                    status=MessageStatus.plan_question, awaiting_confirmation=True, chat=True,
+                    transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
+                                              approval_status=ap.AWAITING))
             if talk == PT.QUESTION:
                 # NOTE-20: a question about the mesh - nothing kept, nothing started; the route answers it from the
                 # numbers the product holds before the run (agents/intake/plan_reply.answer_question)
@@ -1039,6 +1079,13 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
         reply = gh.wait_reply(thermal, None if thermal else pm.reading_for(messages[:-1]))
         if note:
             reply = f"{note} {reply}"           # a note this turn owes (UNIT-6) is never swallowed by the hold
+        if not note and _words_owed_an_answer(inbound.content):
+            # CHAT-llm5: words while the part is drawn get a real answer - written by the route after this lock is
+            # let go (the model is never called under it), with this line as its fallback
+            logger.info("intake message: held for the geometry check, answer owed (CHAT-llm5) - session=%s",
+                        inbound.session_id)
+            return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply, write_reply=STAGE_CHECKING,
+                                  transition=GateTransition(revision=revision))
         await session_repo.append_message(db, inbound.session_id, "assistant", reply)
         logger.info("intake message: still held for the geometry check - session=%s", inbound.session_id)
         return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply,

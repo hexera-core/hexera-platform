@@ -378,6 +378,14 @@ class CachingModelRouter:
             messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools, **extra),
             messages=messages, tools=tools, tool_choice=name, job_id=job_id, user_id=user_id)
 
+    async def call_chat_model(self, messages, job_id="", user_id="", name="ChatReply"):
+        # CHAT-llm7: the chat writer's role, kept under its own step (its model may differ from the intake's)
+        inner = getattr(self._inner, "call_chat_model", None)
+        if inner is None:
+            return await self.call_intake_model(messages, job_id=job_id, user_id=user_id, name=name)
+        return await self._round("chat", lambda: inner(messages=messages, job_id=job_id, user_id=user_id, name=name),
+                                 messages=messages, tools=None, tool_choice=name, job_id=job_id, user_id=user_id)
+
     async def call_reviewer_with_tools(self, messages, tools, job_id="", user_id="",
                                        parallel_tool_calls=None, on_reasoning=None):
         return await self._round("reviewer", lambda: self._inner.call_reviewer_with_tools(

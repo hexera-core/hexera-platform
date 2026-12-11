@@ -124,6 +124,12 @@ def check(reply: str, facts: Mapping) -> str:
     why = PR.check(reply, facts)
     if why:
         return why
+    return own_check(reply, facts)
+
+
+def own_check(reply: str, facts: Mapping) -> str:
+    """A change request's own truth checks (a new run said only when one starts, never a verdict, the marks left out
+    said): what the reply writer runs beside its guard (CHAT-llm1). "" when the reply may be said."""
     text = " ".join(str(reply or "").split())
     if _VERDICT.search(text):
         return "a verdict on the old mesh"
@@ -154,11 +160,45 @@ def check(reply: str, facts: Mapping) -> str:
     return ""
 
 
+def did_of(facts: Mapping) -> list[dict]:
+    """CHAT-llm1: what the system did with a change request, as the reply writer's did-list: a new run started (or
+    nothing started, and why), each ask aimed at its marks for that run, a mark left out. Pure."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    happens = str(facts.get("what_happens") or "")
+    out: list[dict] = []
+    if happens.startswith("nothing starts"):
+        cannot = isinstance(facts.get("cannot_at_a_spot"), Mapping)
+        out.append(RW.item("no new run", RW.NOT_POSSIBLE if cannot else RW.NOT_PLACED, why=happens))
+    else:
+        out.append(RW.item("started a new run of the same part" if "new run" in happens
+                           else "started a second look at the marked spots", RW.SET, why=happens))
+    for a in facts.get("applied") or ():
+        if isinstance(a, Mapping):
+            out.append(RW.item(str(a.get("what") or ""), RW.KEPT, where=str(a.get("where") or ""),
+                               why="asked of the new run at their marks; the result says what came of it"))
+    for key in ("marks_not_on_the_part", "marks_not_used", "flow_limit"):
+        if facts.get(key):
+            out.append(RW.item(key.replace("_", " "), RW.NOT_POSSIBLE, why=str(facts.get(key))))
+    return out
+
+
 async def written(facts: Mapping, *, session_id: str = "", user_id: str = "", ask_fn=None,
                   timeout_s: float = PR.TIMEOUT_S) -> dict[str, Any]:
     """{"text": what is said, "source": model | fallback, "why": the guard's refusal or the failure}. Never
     raises."""
     plain = str(facts.get("plain_version_that_is_exactly_right") or "")
+    if ask_fn is None:
+        # CHAT-llm1: the one reply writer, with this request's own truth checks beside its guard
+        from meshpipeline.agents.intake import reply_writer as RW
+        b = RW.brief(words=str((facts.get("message") or {}).get("words") or ""), stage="a finished mesh: they asked "
+                     "for a change on it", did=did_of(facts), faces=list((facts.get("message") or {}).get(
+                         "faces_picked") or ()), facts={k: v for k, v in facts.items()
+                                                       if k not in ("message", "plain_version_that_is_exactly_right")},
+                     next_step=RW.AFTER_RUN_NEXT, plain=plain)
+        got = await RW.write(b, fallback=plain, where="change_request", session_id=session_id, user_id=user_id,
+                             extra_check=lambda t: own_check(t, facts))
+        return {"text": got["text"], "source": SOURCE_FALLBACK if got["source"] == RW.SOURCE_FALLBACK
+                else SOURCE_MODEL, "why": got["why"]}
     try:
         said = await asyncio.wait_for((ask_fn or PR._ask)(messages_for(facts), job_id=f"change-reply-{session_id}",
                                                           user_id=user_id), timeout=timeout_s)
