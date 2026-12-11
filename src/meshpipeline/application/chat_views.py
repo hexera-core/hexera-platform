@@ -22,6 +22,15 @@ CAD_VIEWS = (("cad_compare_body", "the whole delivered mesh against the CAD"),
              ("cad_compare_thin", "the delivered mesh at its thinnest place, against the CAD"),
              ("cad_compare_edge", "the delivered mesh at a sharp edge, against the CAD"))
 INDEX = "index.json"
+#: CHAT-llm12: a picture the chat is shown must show the mesh's lines. Measured as the share of the drawn pixels where
+#: the brightness jumps (an element edge) - a flat fill with no lines is about 1% (its outline only), a meshed view
+#: 12% and up (the reviewer's own screens and the solid skin of a swept-brick body, measured 11 Dec). Below this the
+#: picture is a flat fill: the reviewer's whole-body CAD comparison draws the mesh without its lines on purpose
+#: (agents/reviewer/cad_views.render), and a model-route review came back as flat blue fills (job 7e97c3eb).
+MIN_LINE_SHARE = 0.04
+#: brightness steps (0-255) that count as a line, and the fewest drawn pixels a picture needs at all
+LINE_STEP = 20
+MIN_DRAWN = 500
 
 
 def prefix(job_id: str) -> str:
@@ -31,6 +40,34 @@ def prefix(job_id: str) -> str:
 def _latest_review(workspace: Path) -> Path | None:
     dirs = [d for d in Path(workspace).glob("review_*") if d.is_dir()]
     return max(dirs, key=lambda d: d.stat().st_mtime) if dirs else None
+
+
+def line_share(path) -> float:
+    """The share of a picture's drawn pixels (those unlike its corner, the background) where the brightness jumps by
+    more than LINE_STEP to the next pixel - how much of it is element edges. 0.0 when nothing is drawn or it cannot be
+    read. Never raises."""
+    try:
+        import numpy as np
+        from PIL import Image
+        with Image.open(path) as im:
+            img = np.asarray(im.convert("RGB")).astype(np.int32)
+        drawn = np.any(np.abs(img - img[0, 0]) > 24, axis=2)
+        n = int(drawn.sum())
+        if n < MIN_DRAWN:
+            return 0.0
+        lum = img @ np.array([0.299, 0.587, 0.114])
+        jump = np.zeros(drawn.shape, dtype=bool)
+        jump[:, :-1] |= np.abs(np.diff(lum, axis=1)) > LINE_STEP
+        jump[:-1, :] |= np.abs(np.diff(lum, axis=0)) > LINE_STEP
+        return float((jump & drawn).sum()) / n
+    except Exception as exc:  # noqa: BLE001 - unread: not shown
+        logger.info("chat views: a picture was not measured (%s)", type(exc).__name__)
+        return 0.0
+
+
+def shows_lines(path) -> bool:
+    """Whether a picture shows the mesh's lines (MIN_LINE_SHARE) - a flat fill tells the chat nothing about the mesh."""
+    return line_share(path) >= MIN_LINE_SHARE
 
 
 def pick(workspace) -> list[tuple[Path, str]]:
@@ -50,7 +87,18 @@ def pick(workspace) -> list[tuple[Path, str]]:
             out.append((shots[0], "the reviewer's first view of the delivered mesh"))
             if len(shots) > 1:
                 out.append((shots[-1], "the reviewer's last view of the delivered mesh (where it looked last)"))
-        return out[:MAX_VIEWS]
+        kept = [(p, c) for p, c in out if shows_lines(p)]
+        if len(kept) < len(out):
+            logger.info("chat views: %d of %d pictures left out - no mesh lines in them (CHAT-llm12)",
+                        len(out) - len(kept), len(out))
+        if len(kept) < MAX_VIEWS and len(shots) > 2:
+            # the reviewer's other screens, from the last back, stand in for pictures left out
+            for shot in reversed(shots[1:-1]):
+                if len(kept) >= MAX_VIEWS:
+                    break
+                if shows_lines(shot):
+                    kept.append((shot, "another of the reviewer's views of the delivered mesh"))
+        return kept[:MAX_VIEWS]
     except Exception as exc:  # noqa: BLE001 - no pictures: the chat has the numbers
         logger.info("chat views: none picked (%s)", type(exc).__name__)
         return []
@@ -96,4 +144,5 @@ def view_urls(job_id: str, limit: int = MAX_VIEWS) -> list[tuple[str, str]]:
         return []
 
 
-__all__ = ["CAD_VIEWS", "INDEX", "MAX_VIEWS", "RULE", "pick", "planned", "prefix", "view_urls"]
+__all__ = ["CAD_VIEWS", "INDEX", "MAX_VIEWS", "MIN_LINE_SHARE", "RULE", "line_share", "pick", "planned", "prefix",
+           "shows_lines", "view_urls"]

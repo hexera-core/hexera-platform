@@ -107,6 +107,10 @@ def did_from_turn(entries: Iterable[Mapping]) -> list[dict]:
             continue
         status = _TURN_STATUS.get(str(e.get("status") or ""), NOT_PLACED)
         why = str(e.get("why") or "")
+        if status == NOT_PLACED and why.casefold().startswith("not possible"):
+            # CHAT-llm12 / NOTE-49: the card's "not possible: about N elements; the finest we can do here is X mm" row
+            # is not a place still to click: it cannot be done as asked (the whole size is unchanged)
+            status = NOT_POSSIBLE
         if status == WAITING and not why:
             why = "one click on the model says where; then send it again"
         out.append(item(str(e.get("asked") or e.get("quote") or ""), status, where=str(e.get("where") or ""),
@@ -313,10 +317,11 @@ def part_facts(session_id: str) -> dict:
     seen = part_seen_of(str(session_id))
     if not bodies:
         return {"seen": seen} if seen else {}
-    walls = [b["typical_wall_mm"] for b in bodies if isinstance(b.get("typical_wall_mm"), float)]
     out: dict[str, Any] = {"bodies": bodies, "body_count": len(got.get("bodies") or ())}
-    if walls:
-        out["thinnest_wall_mm"] = min(walls)
+    if any("typical_wall_mm" in b for b in bodies):
+        # CHAT-llm12: a body's typical wall is the middle of its walls, not its thinnest (the thinnest is
+        # `thinnest_wall`, measured face by face)
+        out["typical_wall_is"] = "the body's typical (middle) wall thickness - not its thinnest"
     if seen:
         out["seen"] = seen
     return {**out, **extra}
@@ -380,6 +385,17 @@ def part_views(session_id: str, words: str, conversation: Sequence[Any] = ()) ->
         return []
 
 
+_FACE_ID = re.compile(r"^(?:Part_(\d+)_)?Face_(\d+)$", re.I)
+
+
+def face_words(face_id: str) -> str:
+    """A CAD face as the screen names it ("Face_3" -> "face 3", "Part_2_Face_7" -> "part 2, face 7"). Pure."""
+    m = _FACE_ID.match(str(face_id or "").strip())
+    if not m:
+        return str(face_id or "").replace("_", " ")
+    return f"{'part ' + m.group(1) + ', ' if m.group(1) else ''}face {m.group(2)}"
+
+
 def _check_facts(session_id: str) -> dict:
     """What else the stored part check measured, for describing the shape: its features by kind (bores, fillets,
     flat faces...) with their names, whether the CAD was found clean, and the check's own one-line reading when it has
@@ -400,6 +416,21 @@ def _check_facts(session_id: str) -> dict:
         if kinds:
             out["features_by_kind"] = kinds
             out["feature_names"] = names
+        # CHAT-llm12: THE THINNEST WALL, AS THE PART PANEL SHOWS IT (cad/fea_measure: rays along the inward normal
+        # from every face) - its value and its face; the bodies' typical walls are labelled typical, never smallest
+        from meshpipeline.cad.fea_measure import FACT_KEY
+        rec = (check.get("facts") or {}).get(FACT_KEY)
+        if isinstance(rec, Mapping):
+            got_t = rec.get("thickness")
+            thick: Mapping = got_t if isinstance(got_t, Mapping) else {}
+            if thick.get("min_mm") is not None:
+                out["thinnest_wall"] = {"mm": round(float(thick["min_mm"]), 2),
+                                        **({"where": face_words(str(thick["face"]))} if thick.get("face") else {}),
+                                        "measured": "the part check's wall measurement, as the part panel shows it"}
+            counts = {str(k): int(v) for k, v in (rec.get("counts") or {}).items() if v}
+            if counts:
+                from meshpipeline.application.fea_check import hot_spot_words
+                out["stress_raisers_found"] = hot_spot_words(counts)
         prop = check.get("proposal") or {}
         if "defect_code" in prop:
             out["cad_clean"] = not prop.get("defect_code")
@@ -424,6 +455,13 @@ _INTERNAL = re.compile(r"GEOMETRY CHECK \((?:confirmed by the user|drawing your 
 _TREATMENT_WORDS = {"shell": "a shell (mid-surface, plate elements)", "solid": "a solid (tetrahedra)",
                     "solid_hex": "a solid, hex asked", "leave_out": "left out of the mesh"}
 _JOINED = re.compile(r"Parts connected: (bonded|contact|not joined)")
+#: CHAT-llm12: how a shell-and-solid model is joined, as the run builds it (engines/shell_links SHLINK-1/2,
+#: engines/body_treatment TIED_WORDS): ties, never shared nodes - a model told only "bonded" said "sharing nodes"
+MIX_JOINED = ("each solid part is tied to the shells where they meet by constraint equations (CalculiX / Abaqus "
+              "*EQUATION, Nastran MPC, Ansys CE) - not by shared nodes; the result counts the ties. A solid that "
+              "meets no shell edge or face is not tied, and bolted or contact joins are not tied either - the result "
+              "says which")
+_SHELLISH, _SOLIDISH = {"shell"}, {"solid", "solid_hex"}
 
 
 def is_internal(m: Any) -> bool:
@@ -467,6 +505,9 @@ def parts_as_set(session_id: str) -> dict | None:
         joins = (spec or {}).get("connections")
         if joins:
             out["joins"] = joins[:12] if isinstance(joins, list) else joins
+        kinds = set(said.values())
+        if kinds & _SHELLISH and kinds & _SOLIDISH:
+            out["how_parts_are_joined"] = MIX_JOINED
         return out
     except Exception as exc:  # noqa: BLE001 - the part check's words alone
         logger.info("chat reply: the parts' treatments were not read (%s)", type(exc).__name__)
@@ -495,7 +536,10 @@ def part_check_of(conversation: Sequence[Any], each_part: Mapping | None = None)
     if n:
         out["bodies"] = int(n.group(1))
     j = _JOINED.search(body)
-    if j:
+    if isinstance(each_part, Mapping) and each_part.get("how_parts_are_joined"):
+        # CHAT-llm12: a shell-and-solid model is joined by ties, whatever the record's one word for the parts says
+        out["parts_joined"] = "as each_part.how_parts_are_joined says (ties, not shared nodes)"
+    elif j:
         out["parts_joined"] = {"bonded": "bonded where they touch (shared nodes)",
                                "contact": "contact where they touch (each part meshed on its own)",
                                "not joined": "not joined - the parts do not touch"}[j.group(1)]
@@ -516,21 +560,34 @@ def part_check_of(conversation: Sequence[Any], each_part: Mapping | None = None)
     return out
 
 
-def plan_now(view: Mapping | None, plan: Mapping | None = None, *, set_now: bool = False) -> dict:
+#: CHAT-llm12: the plan with their newest words, before its numbers land - in the plan card's own words (NOTE-50: the
+#: card's base row says "updating for what you typed" and shows no count meanwhile)
+PLAN_UPDATING = "being worked out now - the plan card says it is updating for what they typed and shows no count yet"
+PLAN_NOT_COSTED = "could not be worked out; the run works its count out when it starts"
+
+
+def _pending_words(state: str) -> str:
+    return PLAN_NOT_COSTED if state == "could not be worked out" else PLAN_UPDATING
+
+
+def plan_now(view: Mapping | None, plan: Mapping | None = None, *, set_now: bool = False,
+             cost: str = "current") -> dict:
     """CHAT-llm11: THE PLAN AS IT STANDS NOW, for the reply - the plan with the user's requirements so far (the cost
     the reading keeps, application/plan_cost: what the card is redrawn from), never the check's first plan once a
     requirement has moved it. When this message set something and that plan is not worked out yet, the first plan is
     given only as what it was before, with the new one said to be coming. Pure."""
+    state = cost
+
     def _m(v: Any) -> dict:
         return dict(v) if isinstance(v, Mapping) else {}
-    cost = _m((view or {}).get("cost"))
-    after = _m(cost.get("after"))
+    held = _m((view or {}).get("cost"))
+    after = _m(held.get("after"))
     p = _m(after.get("plan"))
-    before = _m(cost.get("before"))
+    before = _m(held.get("before"))
     if after.get("elements") or p:
         out: dict[str, Any] = {}
         if after.get("elements"):
-            out["elements" if not cost.get("floor") else "elements_at_least"] = int(after["elements"])
+            out["elements" if not held.get("floor") else "elements_at_least"] = int(after["elements"])
         for k, name in (("base_mm", "size_mm"), ("finest_mm", "finest_mm"), ("finest_where", "finest_where"),
                         ("edges_mm", "edges_mm"), ("element", "element"), ("from_you", "set_by_the_user"),
                         ("not_applied", "not_matched_by_any_setting"), ("sizes_mm", "sizes_mm")):
@@ -538,13 +595,84 @@ def plan_now(view: Mapping | None, plan: Mapping | None = None, *, set_now: bool
                 out[name] = p[k]
         if before.get("elements"):
             out["elements_before_this_message"] = int(before["elements"])
+        if state != "current":
+            # CHAT-llm12: the cost on the view is an older reading's - the plan with their newest words is not known
+            # (still being worked out, or it could not be worked out), so it is never said as the plan now
+            out.pop("elements_before_this_message", None)
+            return {"last_worked_out_plan": out, "with_their_newest_requirement": _pending_words(state)}
         out["planned"] = "with the user's requirements so far - the plan the card shows"
         return out
     first = plan_numbers(plan)
+    pending = _pending_words(state)
     if set_now and first and not first.get("not_known_yet"):
         return {"before_this_message": {k: v for k, v in first.items() if k != "planned"},
-                "with_this_message": "being worked out now; the card shows it when it is"}
+                "with_this_message": pending}
+    if state != "current" and first and not first.get("not_known_yet"):
+        # CHAT-llm12: their newest requirement is not in these numbers yet (a turn after it, before its cost lands)
+        return {"last_worked_out_plan": {k: v for k, v in first.items() if k != "planned"},
+                "with_their_newest_requirement": pending}
     return first
+
+
+_MM = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(?:mm|millimet(?:er|re)s?)\b", re.I)
+#: how far a size the plan holds may be from the size asked and still be that size (a whole-part size is planned at
+#: the middle of its band, plan_cost.plan_facts)
+SIZE_TOLERANCE = 0.3
+
+
+def _sizes_in(v: Any) -> list[float]:
+    if isinstance(v, bool):
+        return []
+    if isinstance(v, (int, float)):
+        return [float(v)]
+    if isinstance(v, Mapping):
+        return [x for w in v.values() for x in _sizes_in(w)]
+    if isinstance(v, (list, tuple)):
+        return [x for w in v for x in _sizes_in(w)]
+    return []
+
+
+def reader_question(session_id: str) -> str:
+    """CHAT-llm12: what the model reader (application/model_spec) still needs from a click on the part - its open
+    question, kept with its reading. It is never posted as a bubble of its own; it is in the writer's note, for the
+    model to mention when it matters, in its own words. "" when there is none. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        got = SPEC.load(str(session_id)) if session_id else {}
+        q = (got.get("read") or {}).get("question") if isinstance(got, Mapping) else ""
+        return " ".join(str(q or "").split())[:300]
+    except Exception as exc:  # noqa: BLE001 - none said
+        logger.info("chat reply: no reader question (%s)", type(exc).__name__)
+        return ""
+
+
+def agree_with_plan(did: Sequence[Mapping], planned: Mapping | None) -> list[dict]:
+    """CHAT-llm12: THE DID-LIST AGREES WITH THE PLAN before the model speaks. Only against a plan worked out WITH the
+    user's requirements so far (plan_now's "planned"): an item said set whose words the plan matched to no setting
+    (its not_matched_by_any_setting quotes) is not possible as asked; one said set at a size in mm the plan holds at
+    no size near (sizes, finest, edges; SIZE_TOLERANCE) is set differently, with the plan's sizes as the why. Any
+    other plan (still being worked out, or none) changes nothing. Pure."""
+    out = [dict(i) for i in did or ()]
+    p = planned if isinstance(planned, Mapping) else {}
+    if not p.get("planned"):
+        return out
+    unmatched = [" ".join(str(q).split()).casefold() for q in p.get("not_matched_by_any_setting") or ()]
+    held = [x for k in ("size_mm", "finest_mm", "edges_mm", "sizes_mm") for x in _sizes_in(p.get(k)) if x > 0]
+    for i in out:
+        if i.get("status") not in SETS:
+            continue
+        what = " ".join(str(i.get("what") or "").split()).casefold()
+        if what and any(q and (q in what or what in q) for q in unmatched):
+            i["status"] = NOT_POSSIBLE
+            i["why"] = "the plan matched these words to no setting, so they are not in it"
+            continue
+        asked = [float(m) for m in _MM.findall(what)]
+        if i.get("status") == SET and len(asked) == 1 and held and asked[0] > 0 and not any(
+                abs(h - asked[0]) <= SIZE_TOLERANCE * asked[0] for h in held):
+            i["status"] = SET_DIFFERENTLY
+            i["why"] = (f"the plan as worked out holds {', '.join(f'{h:g}' for h in sorted(set(held)))} mm, "
+                        f"not {asked[0]:g} mm")
+    return out
 
 
 def plan_numbers(plan: Mapping | None) -> dict:
@@ -566,16 +694,22 @@ def plan_numbers(plan: Mapping | None) -> dict:
 def brief(*, words: str, stage: str, did: Sequence[Mapping] = (), faces: Sequence[Any] = (), pictures: int = 0,
           route: str = "", part: Mapping | None = None, plan: Mapping | None = None, facts: Mapping | None = None,
           next_step: str = "", open_question: str = "", plain: str = "") -> dict:
-    """Everything the writer is told about this turn. Pure."""
+    """Everything the writer is told about this turn. On a turn where the app did nothing with the message (a
+    question, a remark, small talk) the note is their message and the context only - no did-list, next step or plain
+    sentence for the model to read back ("nothing changed", "say go or press Proceed"): CHAT-llm12. Pure."""
     labels = [str(f.get("label") or f.get("id") or "") if isinstance(f, Mapping) else str(f) for f in faces or ()]
     did = [dict(i) for i in did or ()]
+    acted = any(i.get("status") != NOTHING for i in did)
     out: dict[str, Any] = {
         "stage": stage, "route": route,
         "their_message": {"words": str(words or ""), **({"faces_picked": labels} if labels else {}),
                           **({"pictures": int(pictures)} if pictures else {})},
-        "did_this_turn": did,
-        "nothing_was_set": not any(i.get("status") in SETS for i in did),
     }
+    if acted:
+        out["did_this_turn"] = did
+        out["nothing_was_set"] = not any(i.get("status") in SETS for i in did)
+    else:
+        next_step = plain = ""
     if part:
         out["part"] = dict(part)
     if plan:
@@ -603,8 +737,8 @@ SYSTEM_PROMPT = (
     "pictures, not read from the CAD) - on some turns the renders themselves come with the note; what the user "
     "confirmed on the part check (part.part_check) and how each part is to be meshed, by name (part.each_part); the "
     "mesh plan as it stands now and its numbers (plan); where things stand and what the mesh is for, once known "
-    "(stage, route); what the app actually did with this message (did_this_turn - each item set, set_differently, kept_for_the_run, "
-    "not_placed, waiting_for_a_click, not_possible or nothing_to_set, with where and why); other facts the app holds "
+    "(stage, route); what the app actually did with this message, when it did something (did_this_turn - each "
+    "item set, set_differently, kept_for_the_run, not_placed, waiting_for_a_click, not_possible or nothing_to_set, with where and why); other facts the app holds "
     "(facts); the same facts said plainly (plain_truth); and what the user can do next at this step (next_step). The "
     "user sees the part, the plan card and the conversation on their screen; they do not see the note.\n\n"
     "Be truthful about the mesh: say something was set, changed or meshed only when did_this_turn says so, and do not "
@@ -805,6 +939,49 @@ async def with_part_check(b: Mapping, conversation: Sequence[Any] = (), session_
     return out
 
 
+_PART_ID = re.compile(r"\bpart[_ ](\d+)\b", re.I)
+
+
+def part_names(session_id: str) -> dict[str, str]:
+    """CHAT-llm12: each body's id and the name the user sees for it ({"Part_6": "Block"}); only real names (never an id
+    for itself). {} when there are none. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        facts = SPEC._facts(str(session_id)) or {}
+        out = {}
+        for b in facts.get("bodies") or ():
+            if not isinstance(b, Mapping):
+                continue
+            bid, name = str(b.get("id") or ""), " ".join(str(b.get("name") or "").split())
+            if bid and name and not _PART_ID.fullmatch(name) and name.casefold() != bid.casefold():
+                out[bid] = name
+        return out
+    except Exception as exc:  # noqa: BLE001 - the note as it is
+        logger.info("chat reply: no part names (%s)", type(exc).__name__)
+        return {}
+
+
+def with_part_names(b: Mapping, names: Mapping[str, str]) -> dict:
+    """CHAT-llm12: every part the note names by its id ("Part_6", "part 6") named as the user sees it ("Block"), so the
+    model never calls a body by a number the screen does not show. Their own words are left as they wrote them.
+    Pure."""
+    if not names:
+        return dict(b)
+
+    def _name(m: re.Match) -> str:
+        return names.get(f"Part_{m.group(1)}", m.group(0))
+
+    def _walk(v: Any) -> Any:
+        if isinstance(v, str):
+            return _PART_ID.sub(_name, v)
+        if isinstance(v, Mapping):
+            return {k: _walk(w) for k, w in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [_walk(w) for w in v]
+        return v
+    return {k: (v if k == "their_message" else _walk(v)) for k, v in b.items()}
+
+
 async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, where: str = "chat",
                 session_id: str = "", user_id: str = "", ask_fn: Callable | None = None,
                 extra_check: Callable[[str], str] | None = None, timeout_s: float = TIMEOUT_S,
@@ -816,6 +993,8 @@ async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, 
     when the model call itself fails or times out. Logged and counted under `where`. Never raises."""
     ask = ask_fn or _ask
     b = await with_part_check(b, conversation, session_id)
+    if session_id:
+        b = with_part_names(b, await asyncio.to_thread(part_names, str(session_id)))
     views: list[str] = []
     if session_id:
         # CHAT-llm9: the part's renders, on the turns they help and when the chat route sees pictures
@@ -967,6 +1146,32 @@ async def while_checking(conversation: Sequence[Any], text: str, *, fallback: st
     except Exception as exc:  # noqa: BLE001 - the hold's own line stands
         logger.info("chat reply: the part-check reply fell back (%s) - session=%s", type(exc).__name__, session_id)
     return plain
+
+
+#: said only when the model cannot answer a message before a route (CHAT-llm12)
+BEFORE_ROUTE_FALLBACK = ("Your part is on screen. Ask me anything about it, or tell me what the mesh is for when you "
+                         "are ready.")
+BEFORE_ROUTE_STAGE = ("the part is on screen and measured; no analysis is chosen yet and nothing is meshed. Their "
+                      "words stay in the conversation and are read into the plan once they say what the mesh is for; "
+                      "the app asks that itself when they ask to start")
+
+
+async def before_route(conversation: Sequence[Any], text: str, *, session_id: str = "", user_id: str = "",
+                       faces: Sequence[Any] = (), ask_fn: Callable | None = None) -> str:
+    """CHAT-llm12: the reply to words before any route is chosen that do not choose one ("lol fair enough", "thanks",
+    "what's the weather", "what is this part?") - written by the writer from the conversation and the part, as a
+    person would answer them. Whether and when to come back to what the mesh is for is the model's call: it sees
+    the conversation, so it sees whether that was asked. Never raises."""
+    try:
+        part = await asyncio.to_thread(part_facts, str(session_id)) if session_id else {}
+        b = brief(words=text, stage=BEFORE_ROUTE_STAGE, faces=faces, part=part,
+                  did=[item(text, NOTHING, why="no analysis chosen yet")])
+        got = await write(b, conversation=conversation, fallback=BEFORE_ROUTE_FALLBACK, where="before_route",
+                          session_id=session_id, user_id=user_id, ask_fn=ask_fn)
+        return got["text"] or BEFORE_ROUTE_FALLBACK
+    except Exception as exc:  # noqa: BLE001 - the plain line
+        logger.info("chat reply: the before-route reply fell back (%s) - session=%s", type(exc).__name__, session_id)
+        return BEFORE_ROUTE_FALLBACK
 
 
 def run_facts(job: Any, *, now: Any = None) -> dict:

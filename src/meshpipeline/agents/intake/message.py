@@ -70,6 +70,9 @@ class MessageStatus(str, enum.Enum):
     #: a bare yes with no plan awaiting it: never the model's - our fixed line with the true state, and the plan
     #: offered again when there is one (a run that did not start, a plan that expired)
     yes_nothing_pending = "yes_nothing_pending"
+    #: CHAT-llm12: words before any route that do not choose one - answered by the route's reply writer as a person
+    #: would answer them (write_reply = STAGE_BEFORE_ROUTE), never with the questionnaire's next question
+    before_route_talk = "before_route_talk"
     #: THE PLAN STEP'S CONVERSATION (NOTE-18): a mesh requirement typed in the chat while the plan stands - kept as a
     #: note; the route reads it for the checklist and answers with what was taken in (agents/intake/plan_talk)
     requirement = "requirement"
@@ -163,7 +166,8 @@ class MessageOutcome:
         return self.status in (MessageStatus.approval_deferred, MessageStatus.unit_question,
                                MessageStatus.already_dispatched, MessageStatus.geometry_hold,
                                MessageStatus.unit_changed, MessageStatus.purpose_question,
-                               MessageStatus.reading_first, MessageStatus.yes_nothing_pending)
+                               MessageStatus.reading_first, MessageStatus.yes_nothing_pending,
+                               MessageStatus.before_route_talk)
 
     @property
     def continues_to_intake(self) -> bool:
@@ -173,6 +177,8 @@ class MessageOutcome:
 
 #: CHAT-llm5: the part check is being drawn (MessageOutcome.write_reply)
 STAGE_CHECKING = "checking"
+#: CHAT-llm12: the part is on screen and no route is chosen (MessageOutcome.write_reply)
+STAGE_BEFORE_ROUTE = "before_route"
 
 
 def _words_owed_an_answer(text: str) -> bool:
@@ -1101,8 +1107,15 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
         question = pm.question_for(reading, messages)
         if question and not go_without_route(inbound.content):
             # RENDER FIRST (Areen, 10 Dec): words that do not say CFD or FEA are never met with a question. The part
-            # stays on screen, the intake answers in its own words (agents/intake/agent), the words are kept for the
-            # model (application/model_spec), and the ONE question waits for a go that cannot start without it
+            # stays on screen, the words are kept for the model (application/model_spec), and the ONE question waits
+            # for a go that cannot start without it. CHAT-llm12: they are answered by the reply writer as a person
+            # would answer them - not by the intake's questionnaire, which met "lol" with a route guess and ended
+            # every reply on the use question. A note this turn owes, a unit named or files sent go to the intake.
+            if not note and not inbound.attachments and uc.stated_unit(inbound.content) is None:
+                logger.info("intake message: before a route, answered by the reply writer (CHAT-llm12) - session=%s",
+                            inbound.session_id)
+                return MessageOutcome(status=MessageStatus.before_route_talk, write_reply=STAGE_BEFORE_ROUTE,
+                                      transition=GateTransition(revision=revision))
             return None
         # (THROUGH OR AROUND is never asked here, before the naming: the naming decides it again with these
         # words and the pictures, and the question follows only what is still undecided then - ask_flow_kind)

@@ -110,7 +110,9 @@ def test_a_job_that_cannot_be_read_gives_nothing():
     assert got["status"] == "succeeded" and "measured" not in got
 
 
-def test_the_reviewers_pictures_are_kept_with_captions_and_read_back(tmp_path, store):
+def test_the_reviewers_pictures_are_kept_with_captions_and_read_back(tmp_path, store, monkeypatch):
+    # (whether a picture shows mesh lines is tests/unit/application/test_chat_views.py's: these bytes are stand-ins)
+    monkeypatch.setattr(CV, "shows_lines", lambda _p: True)
     review = tmp_path / "review_1"
     (review / "cad_compare").mkdir(parents=True)
     (review / "cad_compare" / "cad_compare_thin.png").write_bytes(b"thin")
@@ -118,13 +120,15 @@ def test_the_reviewers_pictures_are_kept_with_captions_and_read_back(tmp_path, s
         (review / f"{i:03d}.png").write_bytes(f"shot{i}".encode())
     scratch: list[Path] = []
     planned = CV.planned("job-1", tmp_path, scratch)
-    assert [p[0] for p in planned] == ["chat_view_0", "chat_view_1", "chat_view_2", "chat_views_index"]
+    assert [p[0] for p in planned] == ["chat_view_0", "chat_view_1", "chat_view_2", "chat_view_3",
+                                       "chat_views_index"]
     for _logical, key, _ctype, path in planned:
         store.blobs[key] = Path(path).read_bytes()
     got = CV.view_urls("job-1")
     assert [c for c, _u in got] == ["the delivered mesh at its thinnest place, against the CAD",
                                     "the reviewer's first view of the delivered mesh",
-                                    "the reviewer's last view of the delivered mesh (where it looked last)"]
+                                    "the reviewer's last view of the delivered mesh (where it looked last)",
+                                    "another of the reviewer's views of the delivered mesh"]
     assert all(u.startswith("data:image/png;base64,") for _c, u in got)
     assert CV.planned("job-2", tmp_path / "none", []) == [] and CV.view_urls("job-2") == []
 

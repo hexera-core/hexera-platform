@@ -290,6 +290,27 @@ async def _while_checking_reply(session_repo, owner_id: str, session_id, organiz
     return reply
 
 
+async def _before_route_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
+                             faces=()) -> str:
+    """CHAT-llm12: words before any route, answered by the reply writer and kept in the conversation."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    messages: list = []
+    try:
+        async with get_db() as db:
+            held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        messages = list(getattr(held, "messages", None) or [])
+    except Exception:  # noqa: BLE001 - answered without the conversation
+        pass
+    reply = await RW.before_route(messages, text, session_id=str(session_id), user_id=owner_id, faces=faces)
+    try:
+        async with get_db() as db:
+            await session_repo.append_message(db, session_id, "assistant", reply)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - said, not kept: the next message is answered all the same
+        logger.warning("chat: the before-route reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
+    return reply
+
+
 def _require_session(session, session_id):
     if session is None:
         raise HTTPException(
@@ -342,6 +363,11 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
         return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
                             reply=await _while_checking_reply(session_repo, owner_id, session_id, organization_id,
                                                               text=body.content, fallback=outcome.reply))
+    if getattr(outcome, "write_reply", "") == msg.STAGE_BEFORE_ROUTE:
+        # CHAT-llm12: words before any route that choose none: the writer answers them as a person would
+        return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
+                            reply=await _before_route_reply(session_repo, owner_id, session_id, organization_id,
+                                                            text=body.content, faces=faces))
     if outcome.answered:
         # A turn the authority settled with no model call: the deferral question, or the units
         # question. The reply is the authority's; the route only carries it.
