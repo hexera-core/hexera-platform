@@ -4454,5 +4454,7 @@ simplified at 102.2 s; it changes every round, 8 Dec) and abc_00019465_000 gaine
 did what the 8 Dec run did: 22 features tried, refused on the 120 s clock, the same meshes (driver 119,465 tets,
 original 170,451). Its solves read 18.4 s and 39.1 s against 19.1 s and 32.3 s on 8 Dec. One pair on a shared
 four-core worker does not resolve a 17% change, and the original's solve, beside the driver, moved 7 s the other way.
-The console asked "CFD or FEA?" on both runs, though the words say "no fluid"; on 8 Dec it did not. That is the planner,
-before simplification; the driver now answers FEA.
+The console asked "CFD or FEA?" on both runs, as it did on 8 Dec (the run's chat history): the purpose reader
+(application/purpose_map) counts "fluid" in "no fluid" as a flow cue, and with the FEA cues that makes the words read
+"both". It is unchanged since 30 Nov and outside simplification. The driver rebuilt after the reboot did not answer it at
+first, so that pair never started; it now answers FEA.
