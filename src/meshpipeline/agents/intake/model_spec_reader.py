@@ -801,6 +801,49 @@ def _places(facts: Mapping, spec: Mapping) -> dict:
 
 
 # #
+# NOTE-53: the asks, never the questions
+# #
+
+def _is_document(w: Mapping) -> bool:
+    return str(w.get("source") or "").startswith("document")
+
+
+async def labelled(words: Sequence[Mapping], *, session_id: str = "", owner_id: str = "",
+                   use_model: bool = True) -> list[dict]:
+    """NOTE-53: the words, each typed one with `kind` (contracts/said_kind: ask, question or chat - the model's reading,
+    the code's when it gives none). A document is information: always an ask. Never raises."""
+    from meshpipeline.contracts import said_kind as SK
+    out = [dict(w) for w in words]
+    typed = [i for i, w in enumerate(out) if not _is_document(w) and not w.get("kind")]
+    if typed:
+        try:
+            kinds = await SK.read([out[i] for i in typed], session_id=session_id, user_id=owner_id,
+                                  use_model=use_model)
+        except Exception:  # noqa: BLE001 - the code reads them
+            kinds = [SK.by_code(out[i].get("text")) for i in typed]
+        for i, k in zip(typed, kinds, strict=True):
+            out[i]["kind"] = k
+    return out
+
+
+def asks_only(words: Sequence[Mapping]) -> list[dict]:
+    """NOTE-53: the words the readers may set anything from - a question or small talk left out, and in a message that
+    mixes them ("is 5 mm ok? if so use it everywhere") only its sentences that ask for something."""
+    from meshpipeline.contracts import said_kind as SK
+    out = []
+    for w in words:
+        if not SK.asks(w):
+            continue
+        text = str(w.get("text") or "")
+        parts = asks_of(text)
+        keep = [p for p in parts if SK.clause_kind(p) == SK.ASK]
+        if len(parts) > 1 and keep and len(keep) < len(parts) and not _is_document(w):
+            w = {**w, "text": " ".join(keep)}
+        out.append(dict(w))
+    return out
+
+
+# #
 # the reading: the model first, the rules when it gives none
 # #
 
@@ -810,6 +853,7 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
     the documents they attached) and the model's facts - the model reads it first, into open rows (brief_reader); the
     fixed rules read it only when the model gives no answer. Never raises."""
     why = ""
+    words = await labelled(words, session_id=session_id, owner_id=owner_id, use_model=use_model and ask_fn is None)
     if use_model and any(str(w.get("text") or "").strip() for w in words):
         from meshpipeline.agents.intake import brief_reader as BR
         report: dict = {}
@@ -827,9 +871,10 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
             return spec
         why = str(report.get("why") or "the model gave no reading")
         logger.warning("model spec: the model gave no reading (%s) - the simple word rules read the words", why)
-    # the last resort: fixed word rules, said on the card as the simple reading
-    draft = with_meshable_sizes(rules_read([w for w in words if not str(w.get("source") or "").startswith("document")]
-                                           or words, facts), facts)
+    # the last resort: fixed word rules, said on the card as the simple reading - of the asks only (NOTE-53)
+    draft = with_meshable_sizes(rules_read(asks_only([w for w in words
+                                                      if not str(w.get("source") or "").startswith("document")]
+                                                     or words), facts), facts)
     draft["by"] = "rules"
     if why:
         draft["by_why"] = why
@@ -966,7 +1011,8 @@ def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping)
     try:
         have = MS.treatments(spec)
         rows = [dict(r) for r in spec.get("brief") or [] if isinstance(r, Mapping)]
-        texts = [w for w in words if not str(w.get("source") or "").startswith("document")] or list(words)
+        # NOTE-53: the asks only - a question ("how does a tet mesh differ from a hex mesh?") sets no treatment
+        texts = asks_only([w for w in words if not str(w.get("source") or "").startswith("document")] or list(words))
         added: list[dict] = []
         upgraded: list[str] = []
         for w in texts:

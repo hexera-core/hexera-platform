@@ -390,8 +390,11 @@ _ASKS_SIZE = re.compile(r"\d\s*(?:mm|cm|m|µm|um|in|inch(?:es)?|millimet\w*|k|m)
 def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: str = "intake",
             offered: Callable[[str], Iterable[Mapping]] | None = None,
             route_question: Callable[[str], bool] | None = None,
-            asks_more: Callable[[str], bool] | None = None) -> tuple[list[dict], list[str]]:
-    """The conversation's notes, and the quotes that matched no message of the user's.
+            asks_more: Callable[[str], bool] | None = None,
+            kind_of: Callable[[str], str] | None = None) -> tuple[list[dict], list[str]]:
+    """The conversation's notes, and the quotes that matched no message of the user's. `kind_of`: what a message is
+    (contracts/said_kind: the model's reading; the remembered or code reading when not given) - a question or small
+    talk is never a note (NOTE-53).
 
     Two ways in, both the user's WHOLE message verbatim: the answer to the question (unless it
     says no), and every message the intake quoted as saying something specific. A quote that
@@ -445,8 +448,15 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
     for t, m in with_files.items():
         if t not in clicks:
             picked.setdefault(t, str(m.get("content") or ""))
+    # NOTE-53: A QUESTION OR SMALL TALK IS NEVER KEPT AS AN ASK, on any way in (the route's answer, the first message,
+    # the intake's quotes, a pick): "how does a tet mesh differ from a hex mesh?" was kept and run as a hex solid
+    # (dev, 11 Dec, fault 8). A document attached to it is still the user's information, and stays.
+    from meshpipeline.contracts import said_kind as SK
+    read = kind_of or SK.of
+    asked_only = {t for t, text in picked.items()
+                  if not SK.asks(read(text)) and not (carried(with_files.get(t)).get("attachments"))}
     return [make(text, source=SOURCE_CHAT, turn=t, **carried(with_files.get(t)))
-            for t, text in sorted(picked.items())], unmatched
+            for t, text in sorted(picked.items()) if t not in asked_only], unmatched
 
 
 def clean(raw: Any) -> list[dict]:

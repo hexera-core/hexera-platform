@@ -1185,9 +1185,13 @@ class IntakeToolExecutor:
         # and every message the model quoted as saying something specific, kept whole and verbatim -
         # never a click on a button the application offered (its words are ours, not a note)
         from meshpipeline.agents.intake.flow import route_answer_asks_more, route_question
+        from meshpipeline.contracts import said_kind as SK
+        # NOTE-53: what each message is - an ask, a question, small talk - as the model read it for the "Your model"
+        # card when the words were typed (remembered; the code's reading when it did not): a question is never kept
+        # as the user's note. No model call of its own here: the intake's turn waits on none.
         notes, unmatched = un.capture(st.conversation, args.get("user_note_quotes") or (),
                                        consumer="intake", offered=_offered_choices, route_question=route_question,
-                                       asks_more=route_answer_asks_more)
+                                       asks_more=route_answer_asks_more, kind_of=SK.of)
         if st.thermal and not notes and not un.asked(st.conversation):
             # THE NOTES ARE THE PLAN CARD'S BOX on every route (agents/intake/flow PLAN): never a chat
             # question, which asked an FEA user about "cells" and "a layer count". A whole thermal
