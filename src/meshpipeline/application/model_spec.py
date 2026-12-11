@@ -549,6 +549,54 @@ def for_shell_run(spec: Mapping | None) -> dict | None:
     return out
 
 
+#: NOTE-spec17 (11 Dec): THE PLAN SAYS A MIX THE USER ASKED FOR. "This one solid, everything else a shell" showed on
+#: the "Your model" card only; the plan card beside it said "Shell" on one run and "solid mesh" on the next.
+RULE_PLAN_SAYS_THE_MIX = "NOTE-spec17"
+_MIX_WORDS = {"shell": "shell", "solid": "solid", "solid_hex": "solid (hex)", "leave_out": "left out"}
+
+
+def _named(ids: Sequence[str], names: Mapping[str, str]) -> str:
+    """One or two parts by name, more by their count."""
+    if len(ids) > 2:
+        return f"{len(ids)} parts"
+    return " and ".join(names.get(i) or f"part {i}" for i in ids)
+
+
+def mix_words(spec: Mapping | None, facts: Mapping | None) -> str:
+    """NOTE-spec17: the plan card's "Mesh as" row for a model whose parts are said to be meshed differently - "Shell:
+    5 parts; solid: Z_Panel". "" unless some part is said a shell and another something else (one kind for every part
+    is the stage's own row). Pure."""
+    said = MS.treatments(spec)
+    if "shell" not in said.values() or len(set(said.values())) < 2:
+        return ""
+    names = {str(b["id"]): str(b.get("name") or "") for b in (facts or {}).get("bodies") or []}
+    order = [i for i in names if i in said] + [i for i in said if i not in names]
+    rows = []
+    for kind, word in _MIX_WORDS.items():
+        ids = [i for i in order if said[i] == kind]
+        if ids:
+            rows.append(f"{word}: {_named(ids, names)}")
+    text = "; ".join(rows)
+    return text[:1].upper() + text[1:]
+
+
+def plan_mix(session: Any) -> str:
+    """mix_words for the session's model as it stands (the reading with the user's edits on top); "" while the words
+    have moved on from the reading, or when nothing is held. Never raises."""
+    try:
+        sid = str(getattr(session, "id", "") or "")
+        record = load(sid) if sid else {}
+        if not record or record.get("route") == ROUTE_FLOW:
+            return ""
+        facts = _facts(sid)
+        if facts is None or record.get("key") != key_of(words_of(session), facts):
+            return ""
+        return mix_words(spec_of(record, facts), facts)
+    except Exception as exc:  # noqa: BLE001 - the plan card as before
+        logger.warning("model spec: the plan's mix was not read (%s)", type(exc).__name__)
+        return ""
+
+
 def for_run(session_id: str) -> dict | None:
     """The spec the run obeys: the reading with the edits on top, or None when it says nothing (NOTE-9). Never raises."""
     try:
@@ -565,5 +613,5 @@ def for_run(session_id: str) -> dict | None:
 
 
 __all__ = ["READING_WORDS", "RULE", "RULE_FLOW_BRIEF", "RULE_READ_AT_RUN", "SPEC_FILE", "UNREAD_WORDS", "edit",
-           "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "neighbours",
-           "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
+           "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "mix_words",
+           "neighbours", "plan_mix", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]

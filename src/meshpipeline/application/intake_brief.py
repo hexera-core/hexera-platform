@@ -309,6 +309,10 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         plates = _TRIA_WORDS if triangles else _SHELL_WORDS
         if mesh_as == CARD_LABELS.get(pm.MESH_MIXED):
             return {"elements": f"{plates}; tets where it is thick", "noun": "elements"}
+        if mesh_as not in CARD_LABELS.values():
+            # NOTE-spec17: the user's own mix of parts (application/model_spec.mix_words)
+            solid = "; tets on the solid parts" if "solid" in mesh_as.lower() else ""
+            return {"elements": f"{plates} on the shell parts{solid}", "noun": "elements"}
         return {"elements": plates, "noun": "shell elements", **_shell_numbers(facts, stage_plan)}
     out: dict[str, Any] = {"noun": "elements"}
     if isinstance(facts, dict) and facts.get("base_mm"):
@@ -392,6 +396,10 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
         if brief["mesh_as"] and brief.get("engine_params"):
             brief["engine_params_label"] = _clean(card_engine_settings(brief["mesh_as"], brief["engine_params"],
                                                                        elements=card_elements(_declared)))
+        # NOTE-spec17: parts the user said to mesh differently ("this one solid, everything else a shell") - the
+        # plan says which, the same as the "Your model" card beside it
+        from meshpipeline.application.model_spec import plan_mix
+        brief["mesh_as"] = _clean(plan_mix(session)) or brief["mesh_as"]
     # THE CELL-LIMIT ANSWER IN WORDS on the card, never the parameter's own ("narrow gaps: within_limit")
     if brief.get("engine_params") and not brief.get("engine_params_label"):
         brief["engine_params_label"] = _clean(_params_words(brief["engine_params"]))
