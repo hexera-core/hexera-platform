@@ -698,6 +698,10 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
     if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
         return {}
     out: dict = {"rule": "RUN-19", "cells": int(cells), "noun": _quality_noun(q, outcome.purpose)}
+    _model = (q.get("fea") or {}).get("model") if isinstance(q.get("fea"), Mapping) else None
+    if isinstance(_model, Mapping) and _model.get("engine"):
+        # NOTE-spec18: an analysis model is named by what it is made of, never by the engine key's default words
+        out["engine_words"] = str(_model["engine"])
     # CFDREQ-908: what the mesh is made of, by cell kind ({kind: {count, pct}}), on every engine's delivery
     from meshpipeline.engines import cell_census as CC
     cen = q.get("cell_census") if isinstance(q.get("cell_census"), Mapping) else CC.census(q)
@@ -817,6 +821,8 @@ def _engine_line(fr: FinalResult) -> str:
     from meshpipeline.contracts.display_names import engine_builds
     name = engine_builds(fr.engine)
     size = fr.mesh_size or {}
+    if size.get("engine_words"):
+        return f"Engine: {size['engine_words']}"
     cen = size.get("cell_census")
     if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
         # LAD-cfd-tmp3: the name only when the mesh has a cube core; otherwise what it is (cell_census.engine_words)
@@ -2391,6 +2397,9 @@ def _quality_noun(q: Mapping, purpose: str) -> str:
     a flow mesh's cells (as the run box says it, contracts/narration)."""
     raw = q.get("fea")
     fea: Mapping = raw if isinstance(raw, Mapping) else {}
+    model = fea.get("model")
+    if isinstance(model, Mapping) and model.get("noun"):
+        return str(model["noun"])             # NOTE-spec18: an analysis model's own word (bricks are "elements")
     if fea.get("shell"):
         return "shell elements"
     if fea or _is_fea_purpose(purpose):

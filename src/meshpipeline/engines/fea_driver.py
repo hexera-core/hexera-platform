@@ -4053,8 +4053,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 from meshpipeline.engines import mesh_requirements as MR
                 from meshpipeline.engines.meshing_standard import remark as led
                 from meshpipeline.engines.shell_requirements import summary as asked_summary
-                notes_line = MR.closing(led(asked, asked_summary(shelled.get("requirements"),
-                                                                 list(MR.not_applied_words(asked)))),
+                _left = list(MR.not_applied_words(asked))
+                if shelled.get("model_route"):
+                    # NOTE-spec18: an ask the model applied (a hex body) is never also told "could not be applied"
+                    from meshpipeline.engines.model_route import not_taken as _not_taken
+                    _left = _not_taken(_left, (state or {}).get("model_spec"))
+                notes_line = MR.closing(led(asked, asked_summary(shelled.get("requirements"), _left)),
                                         shelled.get("requirements"))
                 if notes_line:
                     # the AI's own remark (above) says what it did with the notes for the SOLID plan, which is not

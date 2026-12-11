@@ -646,6 +646,37 @@ def delivered_bodies(rec: Mapping | None) -> dict[str, str]:
     return out
 
 
+def _model_row(want: str, made: Mapping) -> dict:
+    """NOTE-40 on the analysis model (engines/model_route, its record's bodies_made): what the body was built as,
+    against what was asked. Hex: swept bricks is met (wedges said); bricks with tetrahedra round the rest, or
+    tetrahedra alone, is the next best, said."""
+    mesh = str(made.get("mesh") or "")
+    hexa, penta, tets, pyr = (int(made.get(k) or 0) for k in ("hexa", "penta", "tetra", "pyramids"))
+    plates = int(made.get("quads") or 0) + int(made.get("trias") or 0)
+    if not mesh:
+        return {"met": False, "excess": 1, "delivered": "it is not in the delivered mesh"}
+    if want == "solid_hex":
+        if mesh == "swept hexahedra" and hexa:
+            share = hexa / max(hexa + penta, 1)
+            return {"met": True, "excess": 0,
+                    "delivered": f"swept bricks: {hexa:,} bricks" + (f" and {penta:,} wedges ({share:.0%} bricks)"
+                                                                      if penta else ", no wedges")}
+        if hexa:
+            return {"met": None, "differently": True, "excess": 0,
+                    "delivered": f"bricks where it sweeps ({hexa:,}), with {tets:,} tetrahedra joined by {pyr:,} "
+                                 "pyramids round the rest"}
+        why = str(made.get("fallback") or "no part of it sweeps")[:160]
+        return {"met": None, "differently": True, "excess": 0, "delivered": f"meshed with tetrahedra instead: {why}"}
+    if want == "shell":
+        if "shell" in mesh:
+            return {"met": True, "excess": 0, "delivered": f"a shell, {plates:,} plate elements"}
+        why = str(made.get("shell_not_projected") or "its mid-surface could not be meshed")[:160]
+        return {"met": None, "differently": True, "excess": 0, "delivered": f"kept as a solid instead: {why}"}
+    if "shell" in mesh:
+        return {"met": None, "differently": True, "excess": 0, "delivered": "meshed as a shell instead"}
+    return {"met": True, "excess": 0, "delivered": f"a solid ({mesh})"}
+
+
 def treatment_rows(spec: Mapping | None, rec: Mapping | None) -> list[dict]:
     """NOTE-40: one report row per body whose treatment the user's model sets, judged on the delivered shell run
     (`rec`): met; met differently - the next best, said with its reason (a body with no plate kept solid, a solid
@@ -675,6 +706,12 @@ def treatment_rows(spec: Mapping | None, rec: Mapping | None) -> list[dict]:
                # (the ask first: the line capitalises its first letter, never a part's own name - "mY_Panel")
                "asked": f"leave {name} out of the mesh" if want == "leave_out" else
                f"mesh {name} as {_KIND_WORDS.get(want, want)}"}
+        made = (rec.get("bodies_made") or {}).get(bid) if rec.get("model_route") else None
+        if isinstance(made, Mapping) and want != "leave_out":
+            # the analysis model's own record of the body (bricks, wedges, tetrahedra, plates): judged on that
+            row.update(_model_row(want, made))
+            rows.append(row)
+            continue
         if want == "leave_out":
             ok = have in ("out", "")
             row.update(met=ok, excess=0 if ok else 1,

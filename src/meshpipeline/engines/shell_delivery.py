@@ -333,12 +333,31 @@ def quality_of(rec: Mapping, parts: Mapping | None = None) -> dict:
         **({"requirements": rec["requirements"]} if rec.get("requirements") else {}),
         **({"element_counts": kept_counts(rec)} if kept_counts(rec) else {}),
         "fea": {"plan": True, "shell": True, "walls_mm": list(rec.get("walls_mm") or []),
+                # NOTE-spec18: an analysis model's own make-up (bricks, plates, both): its noun and engine words
+                **({"model": _model_made(rec)} if _model_made(rec) else {}),
                 # SURF-3: a shell made on a surface file, and whether the user gave its thickness
                 **({"surface": True, "thickness_set": bool(_map(rec.get("surface")).get("thickness_set"))}
                    if _map(rec.get("surface")).get("kind") == "surface" else {}),
                 "face_tags": {str(f["name"]): [int(f["tag"])] for f in faces if f.get("tag")},
                 **({"part_tags": {str(k): [int(t) for t in v] for k, v in parts.items()}} if parts else {})},
     }
+
+
+def _model_made(rec: Mapping) -> dict:
+    from meshpipeline.engines.model_route import made_of
+
+    return made_of(rec)
+
+
+def is_model_workspace(workspace) -> bool:
+    """Whether the workspace's delivered run is the analysis model's (engines/model_route)."""
+    return bool(_read(Path(workspace) / "shell_run.json").get("model_route"))
+
+
+#: NOTE-spec18: a model with no plate element is said as the solid it is
+SOLID_MODEL_SUMMARY = "A solid mesh: {n:,} elements ({words})."
+SOLID_MODEL_CHECK = ("No element is folded or flat. The shape limits (Jacobian, skew, warp) are measured on plate "
+                     "elements only: they were not measured on these solid elements.")
 
 
 def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
@@ -363,8 +382,13 @@ def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
     from meshpipeline.engines import mesh_requirements as _MR
     from meshpipeline.engines.meshing_standard import elements_of
 
-    plan["elements"] = elements_of(_MR.read(ws))
-    plan["words"] = [*plan["words"][:1], plan["elements"]["words"], *plan["words"][1:]]
+    solid_model = _model_made(rec).get("kind") == "solid"
+    if solid_model:
+        # NOTE-spec18: a model of bricks has no plate element to choose: never "Quads, the default."
+        plan["elements"] = {"from": "model", "kind": "solid", "words": ""}
+    else:
+        plan["elements"] = elements_of(_MR.read(ws))
+        plan["words"] = [*plan["words"][:1], plan["elements"]["words"], *plan["words"][1:]]
     if rec.get("requirements"):
         # SHMESH-26: what the user's notes asked for, against what this mesh delivers
         from meshpipeline.engines.shell_requirements import words as asked_words
@@ -379,6 +403,12 @@ def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
     if strict:
         plan["words"] = [*list(plan["words"] or []), *strict]
     told = MR.told_words(MR.read(ws))
+    if rec.get("model_route"):
+        # NOTE-spec18: an ask the model applied (a hex body, say) is never also told "not applied"
+        from meshpipeline.contracts import model_spec as _SPEC
+        from meshpipeline.engines.model_route import not_taken
+
+        told = not_taken(list(told), _SPEC.read(ws))
     if told:
         # NOTE-8 / NOTE-12: what the notes asked that was not applied, or is no mesh setting, stays with the result
         plan["not_applied"] = told
@@ -636,10 +666,19 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     # NOTE-new5: what the shell is made of and its size, for the result panel's one line (the panel adds the thickness
     # from shell.walls_mm); the size is the one the global-size row is judged on (shell_requirements.flat_size)
     extra["element_words"] = element_words(q_n, t_n)
+    title = "FEA shell mesh"
+    model = _map(_map(q.get("fea")).get("model"))
+    if model.get("kind") == "solid":
+        # NOTE-spec18: bricks are said as bricks - the title, the first line, the elements, and what was measured
+        title = "FEA solid mesh"
+        summary = SOLID_MODEL_SUMMARY.format(n=cells, words=str(model.get("words") or "solid elements"))
+        extra["element_words"] = str(model.get("words") or "solid elements")
+        if outcome == "pass":
+            said = SOLID_MODEL_CHECK
     if float(rec.get("size_mm") or 0) > 0:
         extra["typical_size_mm"] = float(rec["size_mm"])
     return {**extra,
-            "title": "FEA shell mesh",
+            "title": title,
             "shell": {"walls_mm": walls, "quads": q_n, "trias": t_n,
                       **({"elements": dict(elements)} if elements else {}),
                       **({"plate_elements": apart["shell"], "solid_elements": apart["solid"]} if apart else {})},
@@ -668,5 +707,5 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
 __all__ = ["TRIA_S3_WARNING", "calculix_s6", "design", "element_words", "CONTAINS", "COVER_SHARE", "KEPT_FILE", "LABELS", "MARKER_SOURCE", "SUMMARY", "SURFACE_SUMMARY", "WORST_KEY",
            "also_measured", "asked_rows", "cover_short", "cover_words", "coverage", "header_row", "kept_share",
            "mesh_area_mm2", "user_limits", "deliver", "is_shell", "part_names", "part_tags", "write_kept",
-           "is_shell_workspace",
+           "is_shell_workspace", "is_model_workspace", "SOLID_MODEL_SUMMARY", "SOLID_MODEL_CHECK",
            "limits", "quality_of", "results"]
