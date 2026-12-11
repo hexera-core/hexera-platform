@@ -435,6 +435,11 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
             talk = got.reading
             logger.info("intake message: plan step read as %s (%s, by %s: %s) - session=%s", talk, PT.RULE, got.by,
                         got.why, inbound.session_id)
+            if got.by == PG.BY_MODEL:
+                # NOTE-53: the model's reading of the message is the one every later reader of it takes (the spec)
+                from meshpipeline.contracts import said_kind as SK
+                SK.remember(inbound.content, {"requirement": SK.ASK, "question": SK.QUESTION,
+                                              PG.CHAT: SK.CHAT}.get(PG.label_of(got.raw), ""))
             if got.by == PG.BY_MODEL and talk != PT.GO and intent == ap.APPROVE_INTENT:
                 # the model read it as no start: the yes-words reader may not start it either
                 intent = ap.QUESTION_INTENT
@@ -524,6 +529,12 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                 status=MessageStatus.requirement, awaiting_confirmation=True, note=note,
                 transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                           approval_status=ap.AWAITING))
+        if intent == ap.APPROVE_INTENT:
+            # NOTE-53: WORDS ASKED AFTER THE LAST RUN REACH THIS ONE - "make it finer around the bolt holes" typed
+            # after a delivery, answered with a question and then "go", was in no note, and the run made the same
+            # mesh again in silence (dev, 11 Dec, fault 8)
+            await keep_asks_since_run(inbound, db, locked=locked, messages=messages, session_repo=session_repo,
+                                      logger=logger)
         if intent == ap.APPROVE_INTENT and not (approval or {}).get("notes_read_first") \
                 and await notes_unread(inbound, locked):
             # A YES BEFORE THE NOTES WERE FINALIZED (NOTE-5): the words are read now - the card shows
@@ -1557,6 +1568,67 @@ async def _keep_requirement(inbound: InboundMessage, db, *, locked, messages: li
                 faces=list(last.get("faces") or ()), answers=answers)
     await session_repo.set_user_notes(db, inbound.session_id, [note])
     return note
+
+
+def asks_since_run(messages: list) -> list[tuple[int, dict]]:
+    """NOTE-53: the user's messages after the last run started (the turn that carries its job id), less the turn being
+    answered now, a turn the application wrote, a click on a button we offered and a plain go - as (the note's turn,
+    the message). [] when no run started in this conversation."""
+    from meshpipeline.agents.intake import plan_go as PG
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.contracts.user_notes import system_written
+    own = [m for m in messages if isinstance(m, dict) and not m.get("_synthetic")]
+    marks = [i for i, m in enumerate(own) if m.get("role") == "user" and m.get("job_id")]
+    if not marks:
+        return []
+    out, turn = [], 0
+    for i, m in enumerate(own[:-1]):
+        if m.get("role") != "user" or system_written(m.get("content")):
+            continue
+        turn += 1
+        text = str(m.get("content") or "")
+        if i <= marks[-1] or not (text.strip() or m.get("faces") or m.get("attachments")):
+            continue
+        if _ours(text, own[:i + 1]) or PG._PLAIN_GO.match(PT.words_of(text)):
+            continue
+        out.append((turn, m))
+    return out
+
+
+async def keep_asks_since_run(inbound: InboundMessage, db, *, locked, messages: list, session_repo, logger) -> list:
+    """NOTE-53: AT A GO, every ask said since the last run started that is no note yet is kept as one now, so the run
+    that starts reads it (questions and small talk are not: contracts/said_kind). Returns the notes kept. Never
+    raises: nothing kept when unsure."""
+    try:
+        from meshpipeline.contracts import said_kind as SK
+        from meshpipeline.contracts.user_notes import SOURCE_CHAT, make, own_notes
+        since = asks_since_run(messages)
+        if not since:
+            return []
+        kept = {n.get("turn") for n in own_notes(getattr(locked, "user_notes", None) or [])
+                if n.get("source") == SOURCE_CHAT}
+        todo = [(t, m) for t, m in since if t not in kept]
+        if not todo:
+            return []
+        items = []
+        for _t, m in todo:
+            at = next(i for i, x in enumerate(messages) if x is m)
+            last = next((str(x.get("content") or "") for x in reversed(messages[:at])
+                         if isinstance(x, dict) and x.get("role") == "assistant"), "")
+            items.append({"text": str(m.get("content") or ""), "before": last})
+        kinds = await SK.read(items, session_id=str(inbound.session_id), user_id=str(inbound.owner_id or ""))
+        notes = [make(str(m.get("content") or ""), source=SOURCE_CHAT, turn=t,
+                      attachments=list(m.get("attachments") or ()), faces=list(m.get("faces") or ()))
+                 for (t, m), k in zip(todo, kinds, strict=True) if k == SK.ASK]
+        if notes:
+            await session_repo.set_user_notes(db, inbound.session_id, notes)
+            logger.info("intake message: %d ask(s) said since the last run kept for this one (%s) - session=%s",
+                        len(notes), SK.RULE, inbound.session_id)
+        return notes
+    except Exception as exc:  # noqa: BLE001 - the run goes on the notes it has
+        logger.warning("intake message: the asks since the last run were not kept (%s: %s) - session=%s",
+                       type(exc).__name__, str(exc)[:200], inbound.session_id)
+        return []
 
 
 async def keep_one_place_ask(db, session: Any, waiting: dict, *, session_repo) -> None:

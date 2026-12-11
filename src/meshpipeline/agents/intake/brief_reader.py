@@ -131,6 +131,10 @@ SYSTEM = (
     "where they sit. A part or feature you cannot find: about.ids [] and ask ONE short plain question about it in "
     "`question` (else \"\"). One row per point: merge repeats (keep the strongest weight). Skip greetings, signatures, "
     "pleasantries and filler. Keep numbers and units exactly as written.\n"
+    "A QUESTION SETS NOTHING. An input item marked asks_nothing is a question or small talk (\"how does a tet mesh "
+    "differ from a hex mesh?\", \"is 5 mm sensible here?\", \"roughly how many elements will that be?\", \"lol\"): it is "
+    "never a row and never a setting - a number or a mesh word in it is what they asked about. Read it only to "
+    "understand the items after it (\"ok, do that\").\n"
     "A named face, hole, edge, bend or weld you cannot find in the FACTS is never \"not_possible\": give the row its "
     "setting if one fits, status \"next_best\", about.ids [], and ask the user to click it in `question`.\n"
     "Words sent with faces picked are about those faces: they are found - never ask about them. \"Finer\" or "
@@ -182,6 +186,7 @@ def picked_bodies(faces: Sequence[Any], facts: Mapping) -> list[str]:
 def messages_for(items: Sequence[Mapping], facts: Mapping, *, section: str = "") -> list[dict]:
     body = {"FACTS": facts_for_model(facts),
             "INPUT": [{"index": i, "from": str(w.get("source") or "chat message"), "text": str(w.get("text") or ""),
+                       **({"asks_nothing": True} if w.get("kind") in ASKS_NOTHING else {}),
                        **({"picked_faces": [str(f.get("label") or f.get("id")) for f in w.get("faces") or []],
                            "picked_bodies": picked_bodies(w.get("faces") or [], facts)}
                           if w.get("faces") else {})} for i, w in enumerate(items)]}
@@ -537,6 +542,37 @@ async def _ask_model(messages: list[dict], *, session_id: str, owner_id: str) ->
     return got
 
 
+#: NOTE-53: the readings of a message (contracts/said_kind) that ask for nothing - a question, small talk
+ASKS_NOTHING = ("question", "chat")
+
+
+def without_questions(rows: list[dict], items: Sequence[Mapping]) -> list[dict]:
+    """NOTE-53: the rows less those whose words are a question or small talk - the item they quote is marked so
+    (asks_nothing), or the sentence they quote, inside a message that also asks for something, asks about something
+    ("is 5 mm ok? if so use it": the first half sets nothing). A row whose words an ask also holds stays."""
+    from meshpipeline.contracts import said_kind as SK
+    asking = [str(w.get("text") or "") for w in items if w.get("kind") not in ASKS_NOTHING]
+    talking = [str(w.get("text") or "") for w in items if w.get("kind") in ASKS_NOTHING]
+    out = []
+    for r in rows:
+        quote = str(r.get("quote") or "")
+        at = found(quote, asking) if quote else None
+        if at is not None:
+            sentences = [s for s in re.split(r"(?<=[.?!;])\s+|\n+", asking[at]) if s.strip()]
+            q = _norm(quote).strip(" .,;:")
+            holding = [s for s in sentences if q and (q in _norm(s) or (
+                len(bare := _norm(s).strip(" .,;:-*")) >= 3 and bare in q))]
+            if not holding or any(SK.clause_kind(s) == SK.ASK for s in holding) or not any(
+                    SK.clause_kind(s) == SK.ASK for s in sentences):
+                out.append(r)
+                continue
+        elif not (quote and talking and found(quote, talking) is not None):
+            out.append(r)
+            continue
+        logger.info("brief reader: a row from a question or small talk left out (%s): %r", SK.RULE, quote[:80])
+    return out
+
+
 def _failed_words(exc: BaseException, timeout_s: float | None) -> tuple[str, bool]:
     """(why a call gave nothing, in plain words; whether a smaller part might do better)."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
@@ -616,7 +652,7 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
         report["why"] = "; ".join(whys)
     if not done:
         return None
-    rows = merged([a["rows"] for a in done])
+    rows = without_questions(merged([a["rows"] for a in done]), items)
     counts = {k: sum(a["counts"][k] for a in done) for k in done[0]["counts"]}
     if counts["dropped_unquoted"]:
         logger.info("brief reader: %d row(s) dropped - their words are not in what the user gave",
