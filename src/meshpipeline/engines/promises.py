@@ -596,6 +596,169 @@ def not_checked(ws: Path | str, state: Mapping | None, *, route: str, req: Mappi
 
 
 # #
+# (b2) THE SHELL ROUTE: each body's treatment checked before meshing and judged on the delivered mesh (NOTE-40)
+# #
+
+#: NOTE-40 (11 Dec, H02): A BODY'S TREATMENT IS A PROMISE ON EVERY ROUTE. "This solid, everything else a shell" was
+#: meshed so, yet no line said which part became what - every line said "shell", and a reader of the result could
+#: not tell. Each body the user's model sets is checked against the run's own model before meshing and judged from
+#: the delivered mesh: met, met differently (said how and why), or not met.
+RULE_TREATMENT = "NOTE-40"
+_KIND_WORDS = {"shell": "a shell", "solid": "a solid", "solid_hex": "a hex solid", "leave_out": "left out"}
+
+
+def _body_name(spec: Mapping | None, bid: str) -> str:
+    b = ((spec or {}).get("bodies") or {}).get(bid)
+    name = str((b or {}).get("name") or "") if isinstance(b, Mapping) else ""
+    if name:
+        return name
+    return f"part {bid.split('_', 1)[1]}" if bid.startswith("Part_") and bid[5:].isdigit() else bid
+
+
+def delivered_bodies(rec: Mapping | None) -> dict[str, str]:
+    """NOTE-40: what each body is in a delivered shell run's mesh (engines/shell_run's record): "shell" (plate
+    elements on its mid-surface), "solid" (kept as 10-node tetrahedra, NOTE-spec4), "out" (left out). A body with
+    none of these is not in the mesh. {} when no mesh was made. Pure."""
+    rec = rec or {}
+    if not rec.get("made"):
+        return {}
+    out: dict[str, str] = {}
+    for f in rec.get("faces") or []:
+        if isinstance(f, Mapping) and f.get("part") and not f.get("solid") and int(f.get("elements") or 0) > 0:
+            out[str(f["part"])] = "shell"
+    for b in (rec.get("kept_solid") or {}).get("bodies") or []:
+        out[str(b)] = "solid"
+    for b in (rec.get("treatments") or {}).get("out") or []:
+        out[str(b)] = "out"
+    return out
+
+
+def treatment_rows(spec: Mapping | None, rec: Mapping | None) -> list[dict]:
+    """NOTE-40: one report row per body whose treatment the user's model sets, judged on the delivered shell run
+    (`rec`): met; met differently - the next best, said with its reason (a body with no plate kept solid, a solid
+    that could not be meshed made a shell, hex made as tetrahedra, a solid not tied to the shells); not met (not in
+    the mesh). Rows in the requirement report's shape (engines/mesh_requirements.line, bucket). Pure."""
+    from meshpipeline.contracts import model_spec as MS
+
+    said = MS.treatments(spec)
+    rec = rec or {}
+    if not said or not rec.get("made"):
+        return []
+    got = delivered_bodies(rec)
+    counts = (rec.get("kept_solid") or {}).get("counts") or {}
+    tets = int(counts.get("solid_elements") or 0)
+    per_shell: dict[str, int] = {}
+    for f in rec.get("faces") or []:
+        if isinstance(f, Mapping) and f.get("part") and not f.get("solid"):
+            per_shell[str(f["part"])] = per_shell.get(str(f["part"]), 0) + int(f.get("elements") or 0)
+    ties = {str(k): int(v) for k, v in (rec.get("ties_by_body") or {}).items()}
+    alone = {str(b) for b in rec.get("not_joined") or []}
+    told = " ".join(str(t) for t in rec.get("spec_told") or [])
+    rows = []
+    for bid, want in said.items():
+        name = _body_name(spec, bid)
+        have = got.get(bid, "")
+        row = {"id": f"treatment_{bid}", "field": "treatment", "body": bid, "rule": RULE_TREATMENT,
+               # (the ask first: the line capitalises its first letter, never a part's own name - "mY_Panel")
+               "asked": f"leave {name} out of the mesh" if want == "leave_out" else
+               f"mesh {name} as {_KIND_WORDS.get(want, want)}"}
+        if want == "leave_out":
+            ok = have in ("out", "")
+            row.update(met=ok, excess=0 if ok else 1,
+                       delivered="left out" if ok else f"it is in the mesh as {_KIND_WORDS.get(have, have)}")
+        elif want in ("solid", "solid_hex"):
+            if have == "solid":
+                alone_solid = sum(v == "solid" for v in got.values()) == 1
+                built = (f"{tets:,} 10-node tetrahedra" if alone_solid else
+                         f"10-node tetrahedra ({tets:,} across the solid parts)") if tets else "10-node tetrahedra"
+                if bid in alone:
+                    row.update(met=None, differently=True, excess=0,
+                               delivered=f"a solid ({built}), but not tied to the shells: it meets no shell edge "
+                                         "and sits on no shell's face")
+                elif want == "solid_hex":
+                    row.update(met=None, differently=True, excess=0,
+                               delivered=f"a solid of {built}: an all-hex mesh of it could not be made here")
+                else:
+                    joined = f", tied to the shells ({ties[bid]:,} ties)" if ties.get(bid) else ""
+                    row.update(met=True, excess=0, delivered=f"a solid, {built}{joined}")
+            elif have == "shell":
+                why = "it could not be meshed as a solid" if "could not be meshed as a solid" in told else \
+                    "the run made it a shell"
+                row.update(met=None, differently=True, excess=0, delivered=f"meshed as a shell instead: {why}")
+            else:
+                row.update(met=False, excess=1, delivered="it is not in the delivered mesh")
+        else:
+            if have == "shell":
+                row.update(met=True, excess=0, delivered=f"a shell, {per_shell.get(bid, 0):,} plate elements")
+            elif have == "solid":
+                row.update(met=None, differently=True, excess=0,
+                           delivered="kept as a solid instead: it has no plate in it to make a shell of")
+            else:
+                row.update(met=False, excess=1, delivered="it is not in the delivered mesh")
+        rows.append(row)
+    return rows
+
+
+def check_shell(ws: Path | str, state: Mapping | None, *, route: str, req: Mapping | None = None) -> list[dict]:
+    """NOTE-36 / NOTE-40 before a shell or mixed run: each body's treatment promise is in the model the run is handed
+    (state["model_spec"], which the bodies route meshes body by body, engines/body_treatment) and is judged on the
+    delivered mesh (settle_shell); the other promises are recorded "not checked on this route" (not_checked).
+    Writes the workspace's promise list; returns the results. Never raises."""
+    try:
+        state = state or {}
+        spec = state.get("model_spec")
+        built = build(req=req, spec=spec, checklist=state.get("part_matches"), notes=state.get("user_notes") or [])
+        results = []
+        for p in built["promises"]:
+            res = {"id": p["id"], "kind": p["kind"], "quote": p["quote"], "told_as": p["told_as"]}
+            if p["kind"] == "treatment":
+                bodies = [str(b) for b in (p.get("where") or {}).get("bodies") or []]
+                res.update(outcome=AFTER, said="judged on the delivered mesh", bodies=bodies)
+                logger.info("promises: %s (%s on %s) judged on the delivered mesh (%s)", p["id"], p.get("value"),
+                            ",".join(bodies), RULE_TREATMENT)
+            else:
+                res.update(outcome=NOT_CHECKED, said=f"not checked on the {route} route before meshing")
+                logger.info("promises: %s (%s) not checked on the %s route", p["id"], p["kind"], route)
+            results.append(res)
+        write(ws, {**built, "route": route, "results": results})
+        return results
+    except Exception as exc:  # noqa: BLE001 - the run as before
+        logger.warning("promises: not recorded (%s)", type(exc).__name__)
+        return []
+
+
+def settle_shell(ws: Path | str, spec: Mapping | None, rec: dict) -> list[dict]:
+    """NOTE-40 after a shell or mixed run: each body's treatment row judged on the delivered mesh, put among the
+    run's requirement rows (rec["requirements"]["rows"], which the delivery's report and the asks tally read), the
+    promise list's results settled with them, and one line said with the result. Returns the rows. Never raises."""
+    try:
+        rows = treatment_rows(spec, rec)
+        if not rows:
+            return []
+        req = dict(rec.get("requirements") or {})
+        req["rows"] = [*[r for r in req.get("rows") or [] if isinstance(r, Mapping) and r.get("field") != "treatment"],
+                       *rows]
+        rec["requirements"] = req
+        kept = read(ws)
+        by_body = {r["body"]: r for r in rows}
+        for res in kept.get("results") or []:
+            if res.get("kind") == "treatment":
+                got = [by_body[b] for b in res.get("bodies") or [] if b in by_body]
+                if got:
+                    worst = min((MR.bucket(r) for r in got), key=[NOT_MET, DIFFERENTLY, MET].index)
+                    res.update(outcome=worst, said="; ".join(MR.line(r) for r in got))
+        if kept:
+            write(ws, kept)
+        from meshpipeline.contracts.user_notes import record_remark
+        record_remark(ws, "Each part as you set it: " + " ".join(MR.line(r) for r in rows), by="body_treatment",
+                      whole=True)
+        return rows
+    except Exception as exc:  # noqa: BLE001 - the mesh is the result; the rows are said where they can be
+        logger.warning("promises: the parts' treatments were not judged (%s: %s)", type(exc).__name__, str(exc)[:200])
+        return []
+
+
+# #
 # (c) THE VERDICT: each promise's outcome settles its row of the solid report
 # #
 
@@ -630,5 +793,5 @@ def settle(rows: list[dict], kept: Mapping | None) -> list[dict]:
     return out
 
 
-__all__ = ["AFTER", "DIFFERENTLY", "FILE", "MET", "NOT_CHECKED", "NOT_MET", "RULE_CHECK", "RULE_LIST", "build",
-           "check_solid", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]
+__all__ = ["AFTER", "DIFFERENTLY", "FILE", "MET", "NOT_CHECKED", "NOT_MET", "RULE_CHECK", "RULE_LIST",
+           "RULE_TREATMENT", "build", "check_shell", "check_solid", "delivered_bodies", "settle_shell", "treatment_rows", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]

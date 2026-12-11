@@ -1048,7 +1048,7 @@ async def _run_async(req: JobRequest) -> dict:
             if not initial_state.get("fea_mesh_as_why"):     # (a shell that cannot be made - a triangle file - stays)
                 initial_state["fea_mesh_as"] = _SPEC.run_mesh_as(_spec, _settled, edited=_edited, texts=_texts)
             if initial_state["fea_mesh_as"] in ("shell", "mixed"):
-                _spec = _SPEC.for_shell_run(_spec)
+                _spec = _SPEC.for_shell_run(_spec, await asyncio.to_thread(_SPEC.body_ids, str(session_id or "")))
             initial_state["model_spec"] = _spec
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])

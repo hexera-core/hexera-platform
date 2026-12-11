@@ -80,9 +80,9 @@ def _record(pr: pp.Prism, size_mm: float, part: str) -> dict:
     for k in range(len(pr.cells)):
         t, _ = pr.column(k)
         mid, pair = f"Mid_{k + 1}", f"P{k + 1}"
-        mids.append({"id": mid, "pair": pair, "body": part, "faces": [], "thickness_mm": round(t, 6), "shell": True,
+        mids.append({"id": mid, "pair": pair, "body": part, "faces": [], "thickness_mm": float(size_mm), "shell": True,
                      "area_mm2": round(float(pr.cell_areas[k]), 4), "kind": "plane", "extended": []})
-        pairs.append({"id": pair, "faces": [], "thickness_mm": round(t, 6), "spread": 0.0, "rays": 0, "even": True,
+        pairs.append({"id": pair, "faces": [], "thickness_mm": float(size_mm), "spread": 0.0, "rays": 0, "even": True,
                       "why": "", "sheet": "S1", "size_mm": span, "width_mm": round(t, 6), "ratio": span / max(t, 1e-9),
                       "shell": True, "mids": [mid]})
     return {"mids": mids, "pairs": pairs, "surface_faces": [m["id"] for m in mids], "source": part,
@@ -128,14 +128,14 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
         flat = Flat(xyz=np.asarray(mesh.xyz, float), quads=np.asarray(mesh.quads, int).reshape(-1, 4),
                     trias=np.asarray(mesh.trias, int).reshape(-1, 3), cell=cell, level=lev,
                     notes=list(mesh.notes), applied=applied if isinstance(applied, dict) else {})
-        why = "" if len(flat.quads) + len(flat.trias) else "it gave no element"
+        why = ("" if len(flat.quads) + len(flat.trias) else "it gave no element") or cells_lost(pr, flat)
     except Exception as exc:  # noqa: BLE001 - the section is meshed the plain way below
         why = f"{type(exc).__name__}: {str(exc)[:120]}"
     if why:
-        # PLAN-hex5: the section is never empty - meshed with free quads, said
+        # PLAN-hex5: the section is never empty, and never one that lost a cell - meshed with free quads, said
         flat = _flat_plain(pr, work, size_mm, lev, quads)
-        flat.notes.append(f"The section's quad mesher made no mesh of this section ({why}): it is meshed with free "
-                          f"quads instead ({RULE_PLAIN}).")
+        flat.notes.append(f"The section's quad mesher made no mesh of this section's cells ({why}): it is meshed "
+                          f"with free quads instead ({RULE_PLAIN}).")
         flat.applied = {"plain_section": {"rule": RULE_PLAIN, "why": why}}
     assert flat is not None
     _cells_by_point(pr, flat)
@@ -356,6 +356,33 @@ def pair_triangles(flat: Flat) -> int:
     flat.cell = np.concatenate([flat.cell[:nq], np.array(new_c, int), tcell[keep]])
     flat.trias = flat.trias[keep]
     return len(new_q)
+
+
+#: PLAN-hex5: a section's mesh keeps the cells when every cell has an element and no more than this share of the
+#: elements have their middle outside the cell they are said to be in
+CELLS_OFF_SHARE = 0.02
+
+
+def cells_lost(pr: pp.Prism, flat: Flat) -> str:
+    """PLAN-hex5: why a section's mesh does not keep the prism's cells ("" when it does). The sweep gives every
+    element its cell's own heights, so a mesh that runs across a cell's edge - a blind bore's floor meshed as part of
+    the plate round it - sweeps the bore full of material. Each cell must hold an element, and each element's middle
+    must lie in its cell."""
+    n = len(flat.quads) + len(flat.trias)
+    if not n or len(pr.cells) < 2:
+        return ""
+    have = np.bincount(flat.cell[flat.cell >= 0], minlength=len(pr.cells))
+    empty = [k + 1 for k in range(len(pr.cells)) if not have[k]]
+    if empty:
+        return f"{len(empty)} of the section's {len(pr.cells)} cells got no element"
+    elems = [flat.quads[i] for i in range(len(flat.quads))] + [flat.trias[i] for i in range(len(flat.trias))]
+    shift = -pr.axis * (flat.level - pr.levels[0])
+    tol = 1e-6 * max(pr.height, 1.0)
+    off = sum(1 for e in range(n) if flat.cell[e] >= 0
+              and not pp.inside(pr.cells[int(flat.cell[e])], flat.xyz[elems[e]].mean(axis=0) + shift, tol))
+    if off > CELLS_OFF_SHARE * n:
+        return f"{off} of its {n} elements lie across the edge of their cell"
+    return ""
 
 
 def _cells_by_point(pr: pp.Prism, flat: Flat) -> None:

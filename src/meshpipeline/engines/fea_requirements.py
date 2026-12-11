@@ -411,7 +411,8 @@ def _picked_row(row: Mapping, req: Mapping, entry: Mapping, mesh, *, places: Map
     got = (spot_mm(mesh, entry.get("picked") or [], spot, face_tags=face_tags, mm_per_unit=mm_per_unit) if at_spot
            else face_size_mm(mesh, entry.get("picked") or [], face_tags=face_tags, mm_per_unit=mm_per_unit))
     if at_spot:
-        where = "the spot you marked"
+        where = spot_words(mesh, spot, bool(local.get("spot_along") or entry.get("spot_along")),
+                           mm_per_unit=mm_per_unit)
     if got is None:
         return {"applied": True, "met": None, "delivered": f"set on {where}; not measured on the built mesh",
                 **({"area": part} if part else {}), **({"at_spot": True} if at_spot else {})}
@@ -420,6 +421,22 @@ def _picked_row(row: Mapping, req: Mapping, entry: Mapping, mesh, *, places: Map
     return {"applied": True, "met": met, "measured": float(f"{got:.4g}"),
             "delivered": f"elements on {where} are about {MR._g(round(got, 2))} mm", **({"area": part} if part else {}),
             **({"target_mm": float(asked)} if asked else {}), **({"at_spot": True} if at_spot else {})}
+
+
+def spot_words(mesh, spot, along: bool, *, mm_per_unit: float = 1000.0) -> str:
+    """Where a size at a marked spot was made, in the user's words. VER-mark35: asked along the edge - "along the edge
+    through the spot you marked" when an edge of the part runs through the spot on the built mesh (two CAD faces
+    inside it), else the spot, with why."""
+    if not along:
+        return "the spot you marked"
+    from meshpipeline.engines.fea_checks import faces_at
+    k = 1000.0 / float(mm_per_unit)
+    try:
+        two = len(faces_at(mesh, [float(c) * k for c in spot[:3]], float(spot[3]) * k)) >= 2
+    except Exception:  # noqa: BLE001 - not measured: the spot, as before
+        return "the spot you marked"
+    return ("the edge through the spot you marked (a band along the whole edge)" if two
+            else "the spot you marked (no edge of the part runs through it, so it was not made along one)")
 
 
 def spot_mm(mesh, faces: Iterable[str], spot, *, face_tags: Mapping[str, Iterable[int]] | None = None,
@@ -464,7 +481,9 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
             **({"coarser": True} if hit.get("coarser") else {}), **({"at_spot": True} if at_spot else {})}
     if hit.get("change"):
         # VER-9: against the delivered mesh the change was asked on
-        said = (f"made about {MR._g(float(hit['target_mm']))} mm {'at the spot you marked' if at_spot else 'there'}, "
+        at = spot_words(mesh, hit["spot_m"], bool(hit.get("spot_along")), mm_per_unit=mm_per_unit) if at_spot else ""
+        at = ("along " if at.startswith("the edge") else "at ") + at if at_spot else "there"
+        said = (f"made about {MR._g(float(hit['target_mm']))} mm {at}, "
                 f"{'twice' if hit.get('coarser') else 'half'} "
                 f"the {MR._g(float(hit['there_mm']))} mm the last mesh had there{there}")
         return {"applied": True, "met": None, "delivered": said,

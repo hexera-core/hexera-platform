@@ -414,6 +414,11 @@ class _Group:
 #: junction (PLAN-fea-38) and the section it runs into (PLAN-fea-40)
 #: (PLAN-fea-42: a taper's bands are held along the edge the wall thins towards)
 EDGE_KINDS = ("corner", "edge", "junction", "section", "taper")
+#: VER-mark35: a mark asked finer along the edge through it holds its size in from that edge as far as the mark is
+#: big, but never more than this many elements of its own size (PLAN-fea-44: a size a user asked for is never held
+#: over a long reach), and the edge is followed through joints that turn under this (degrees)
+MARK_EDGE_REACH = 10.0
+MARK_EDGE_TURN = 30.0
 
 
 def group_zones(zones: list[dict]) -> list[dict]:
@@ -429,6 +434,7 @@ def group_zones(zones: list[dict]) -> list[dict]:
     parts: list[dict] = []
     coarser: list[dict] = []
     stretches: list[dict] = []
+    alongs: dict[str, list[dict]] = {}
     for z in zones:
         size = float(z["size_m"])
         if size <= 0 or not math.isfinite(size):
@@ -446,6 +452,10 @@ def group_zones(zones: list[dict]) -> list[dict]:
             # PLAN-fea-42: a taper along a STRETCH of an edge is a group of its own - held along the edge, but only
             # inside the ball round its stretch (the larger of the two laws, as a thin spot's)
             stretches.append(z)
+            continue
+        if z.get("kind") == "mark_spot" and z.get("along") == "edge":
+            # VER-mark35: a mark asked along the edge through it - one group per mark, held along that edge
+            alongs.setdefault(str(z.get("user") or z.get("id")), []).append(z)
             continue
         if z.get("kind") in ("wall_spot", "mark_spot"):     # (VER-mark13: a marked spot is a ball on its face)
             # PLAN-fea-41: ONE GROUP PER FACE, each ball at its own size (a size band per group gave neighbouring
@@ -482,6 +492,15 @@ def group_zones(zones: list[dict]) -> list[dict]:
         out.append({"size": min(float(z["size_m"]) for z in zs),
                     "reach": max(float(z.get("reach_m") or 0.0) for z in zs), "edge": False, "faces": [face],
                     "edges": [], "balls": balls, "ball_sizes": [float(z["size_m"]) for z in zs], "links": links})
+    for _user, zs in sorted(alongs.items()):
+        # the size held out to the mark's radius from the edge; `spot_reach`: the ball's own reach, for a mark no edge
+        # runs through (made as VER-mark13's ball)
+        z0 = zs[0]
+        size = min(float(z["size_m"]) for z in zs)
+        out.append({"size": size, "reach": min(float(z0["radius_m"]), MARK_EDGE_REACH * size), "edge": True,
+                    "faces": sorted({str(f) for z in zs for f in z.get("faces") or []}, key=_face_key), "edges": [],
+                    "along": [*[float(v) for v in z0["at_m"]], float(z0["radius_m"])],
+                    "spot_reach": max(float(z.get("reach_m") or 0.0) for z in zs), "user": str(_user)})
     for z in coarser:
         # (VER-mark30: a place asked finer on a delivered mesh grades back to the size it had there, `graded_to`)
         out.append({"size": float(z["size_m"]), "reach": float(z.get("reach_m") or 0.0), "edge": False,
@@ -626,6 +645,37 @@ class SizeField:
             got = self._shared[(ks[0], ks[1])] = self._edges_found(ks)
         return got
 
+    def _edge_along(self, faces, along) -> tuple[np.ndarray, np.ndarray]:
+        """VER-mark35: the segments of THE EDGE THROUGH A MARK (`along`: [x, y, z, radius], metres) - of the surface's
+        edges between two CAD faces, one of them of `faces`, the one nearest the mark and inside its radius, followed
+        both ways through every joint that turns under MARK_EDGE_TURN degrees. Empty when none runs through it."""
+        from meshpipeline.engines.cfd_edge_band import follow
+        none = (np.zeros((0, 3)), np.zeros((0, 3)))
+        ks = sorted({self.index[f] for f in faces if f in self.index})
+        if not ks or not len(self.tris):
+            return none
+        t = self.tris
+        e = np.sort(np.vstack([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+        lab = np.tile(self.label, 3)
+        key = e[:, 0].astype(np.int64) * (int(e.max()) + 1) + e[:, 1]
+        o = np.argsort(key, kind="stable")
+        key, e, lab = key[o], e[o], lab[o]
+        at = np.flatnonzero((key[1:] == key[:-1]) & (lab[1:] != lab[:-1]))
+        if not len(at):
+            return none
+        pairs = e[at]
+        mine = np.isin(lab[at], ks) | np.isin(lab[at + 1], ks)
+        a, b = self.xyz[pairs[:, 0]], self.xyz[pairs[:, 1]]
+        p, r = np.asarray(along[:3], dtype=float), float(along[3])
+        ab = b - a
+        s = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0.0, 1.0)
+        d = np.where(mine, np.linalg.norm(a + s[:, None] * ab - p, axis=1), np.inf)
+        k = int(np.argmin(d))
+        if not d[k] <= r:
+            return none
+        took = follow(self.xyz, pairs, np.array([k]), MARK_EDGE_TURN)
+        return a[took], b[took]
+
     def _edges_found(self, ks: list[int]) -> tuple[np.ndarray, np.ndarray]:
         sides = []
         for k in ks:
@@ -659,6 +709,14 @@ class SizeField:
                     dist, lo, hi = self._compact(idx)
                     out.append(_Group(g["size"], g["reach"], dist, None, inside=True, lo=lo, hi=hi))
                 continue
+            found = None
+            if g.get("along"):
+                # VER-mark35: the edge through the mark, as the mesher finds it (gmsh/fea_adapter.edge_at) - the count
+                # is of the band the run builds; no edge there: the mark's ball, as the mesher makes it
+                found = self._edge_along(g["faces"], g["along"])
+                if not len(found[0]):
+                    g = {**g, "edge": False, "reach": float(g["spot_reach"]), "balls": [list(g["along"])],
+                         "ball_sizes": [g["size"]], "links": []}
             if g.get("balls"):
                 idx = self._tris_of(g["faces"])
                 if not len(idx):
@@ -669,7 +727,9 @@ class SizeField:
                                                 self.growth - 1.0), lo=lo, hi=hi))
                 continue
             if g["edge"]:
-                ends = [self._edges_of(fs) for fs in g["edges"]]
+                ends = [found] if found is not None else [self._edges_of(fs) for fs in g["edges"]]
+                if not ends:
+                    continue
                 aa = np.vstack([a for a, _b in ends])
                 bb = np.vstack([b for _a, b in ends])
                 if not len(aa):

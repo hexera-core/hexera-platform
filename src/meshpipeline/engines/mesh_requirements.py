@@ -1459,16 +1459,28 @@ _LAYER_KEYS = {"count": "count", "first_height": "first_mm", "total_thickness": 
 RULE_SPOT = "VER-mark13"
 
 
-def _spot_of(m: Mapping) -> dict:
+def _spot_of(m: Mapping, words: str = "") -> dict:
     """VER-mark13: a mark placed by a click (no faces picked) is a SPOT - {"spot_m": [x, y, z, radius]} (metres), so a
-    route that can size inside a ball changes the spot only, never the whole face it lies on; {} for picked faces."""
+    route that can size inside a ball changes the spot only, never the whole face it lies on; {} for picked faces.
+    VER-mark35: "spot_along" when its finer / size ask runs ALONG THE EDGE through it (the reader's "along": "edge",
+    else the words themselves: engines/fea_local_rework.along_edge) - a band along that edge, not a ball."""
     c, r = m.get("center_m"), m.get("radius_m")
     if m.get("picked") or not isinstance(c, (list, tuple)) or len(c) != 3 or not r:
         return {}
     try:
-        return {"spot_m": [float(c[0]), float(c[1]), float(c[2]), float(r)]}
+        out: dict = {"spot_m": [float(c[0]), float(c[1]), float(c[2]), float(r)]}
     except (TypeError, ValueError):
         return {}
+    got = m.get("ask")
+    ask: Mapping = got if isinstance(got, Mapping) else {}
+    try:
+        from meshpipeline.engines.fea_local_rework import along_edge
+        if along_edge({"kind": ask.get("kind"), "along": ask.get("along"), "understood": ask.get("understood"),
+                       "words": words or ask.get("words") or ""}):
+            out["spot_along"] = True
+    except Exception:  # noqa: BLE001 - not read: the spot, as before
+        pass
+    return out
 
 
 def _marked(notes) -> list[tuple[str, dict, dict]]:
@@ -1538,7 +1550,7 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
                 unsized.append(e)
                 continue
             e["mark"] = int(m.get("ordinal") or 0)
-            e.update(_spot_of(m))
+            e.update(_spot_of(m, str(_n.get("text") or "")))
             ask = m.get("ask") or {}
             if ask.get("kind") in ("finer", "coarser") and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
                 # VER-mark19: the mark's own direction wins over the reading's ("coarser" typed, read as "finer")
@@ -1565,7 +1577,7 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
         rid = f"mark_{k}"
         e = {"id": rid, "where": "the spot you marked", "what": kind, "mm": mm, "quote": quote, "mark": k,
              "rule": RULE_MARK_SCOPE, **({"factor": float(ask["factor"])} if ask.get("factor") and mm is None else {}),
-             **_spot_of(m)}
+             **_spot_of(m, quote)}
         req["local"].append(e)
         rows.append({"id": rid, "field": "local", "quote": quote,
                      "asked": _local_words(e["where"], kind, mm, "mm", mm or 0.0, cells=cells), "mark": k,
@@ -3276,6 +3288,9 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
                 f"about {_g(float(built))} mm" if isinstance(built, (int, float)) else "")
     if r.get("applied") is False:
         return "not_applied", "Not applied", ""
+    if r.get("differently"):
+        # NOTE-33 / NOTE-40: the next best, made and said how (a part kept solid with no plate in it, ...)
+        return "differently", "Met differently", ""
     return "setting", "Applied (a setting)", ""
 
 
