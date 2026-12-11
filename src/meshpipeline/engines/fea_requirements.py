@@ -340,7 +340,7 @@ def _place_row(row: Mapping, req: Mapping, entry: Mapping, mesh, m: Mapping, *, 
             "delivered": said}
 
 
-def replaced_global(plan: Mapping | None) -> dict | None:
+def replaced_global(plan: Mapping | None, global_mm: float | None = None) -> dict | None:
     """NOTE-33: the size that replaced the user's size for the whole mesh on EVERY part - {"mm", "quote"} - or None
     while the size for the whole mesh is in force somewhere (an assembly part the user sized on its own keeps its size,
     the rest take the whole mesh's). A size the whole mesh did not get must never be told "finer than asked: its walls,
@@ -349,13 +349,17 @@ def replaced_global(plan: Mapping | None) -> dict | None:
     if not isinstance(us, Mapping):
         return None
     parts = [v for v in us.values() if isinstance(v, Mapping) and not v.get("faces")]
-    if not parts or any(v.get("whole") for v in parts):
+    # NOTE-41: the parts reader's "the rest" is the size for the whole mesh read again (on a one-part file it is the
+    # part): the same ask, never what replaced it (F01, 11 Dec: "5 mm ... replaced on the part by 5 mm")
+    if not parts or any(v.get("whole") or v.get("rest") for v in parts):
         return None
     v = parts[0]
     try:
         mm = 0.5 * (float(v["min_m"]) + float(v["max_m"])) * 1000.0
     except (KeyError, TypeError, ValueError):
         return None
+    if global_mm and abs(mm - float(global_mm)) <= 1e-3 * float(global_mm):
+        return None                           # the same size: one ask, one row
     return {"mm": float(f"{mm:.4g}"), "quote": " ".join(str(v.get("quote") or "").split())[:200]}
 
 
@@ -486,7 +490,8 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
 def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None = None,
                  plan: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None) -> float:
     """NOTE-new5: THE SOLID MESH'S ELEMENT SIZE (mm) - the one number the global-size row is judged on and the result
-    shows ("about 2.5 mm"), so the two never disagree: the median over elements of each element's mean edge.
+    shows ("about 2.5 mm"), so the two never disagree: the median over the surface's triangles of each one's mean
+    corner edge (NOTE-41: what the user measures; the elements' recorded edges only for a mesh with no tetrahedra).
     FEAREQ-new2: with the plan, only the elements AWAY FROM ITS REFINED ZONES count (`away_from_refined`): holes,
     fillets, corners and thin walls are finer by design, and they are many small elements - over every element a 2 mm
     ask read 1.6 mm with 2 mm flats. 0.0 for an empty mesh. `measures`: _measures(mesh), when already read."""
@@ -498,19 +503,60 @@ def _typical(mesh, m: Mapping, plan: Mapping | None, face_tags, mm_per_unit: flo
     thin-walled part, every wall a zone): the median away from the user's OWN finer places at least (the faces they
     picked, the areas they sized, and the distance their sizes grow back over) - never dragged down by their own
     0.5 mm faces (dev, 11 Dec: "about 0.7459 mm" told for the 5 mm typed)."""
-    size = _element_size(m)
+    # NOTE-41: on the part's surface - the edge the user sees and measures; the tetrahedra inside grow past it by
+    # design (F01, 11 Dec: a 5 mm surface, 4.95 mm measured, was told "about 6.52 mm" from the inner tetrahedra)
+    surf = _surface_size(mesh)
+    size, centre = surf if surf is not None else (_element_size(m), None)
     if not len(size):
         return 0.0, False
-    away = away_from_refined(mesh, plan, face_tags=face_tags) if plan else None
+    at = {"centre": centre} if centre is not None else {}
+    away = away_from_refined(mesh, plan, face_tags=face_tags, **at) if plan else None
     used = bool(away is not None and len(away) == len(size) and int(away.sum()) >= AWAY_MIN_SHARE * len(size)
                 and int(away.sum()) < len(size))
     if used:
         size = size[away]
     elif plan and _own_zones(plan):
-        own = away_from_refined(mesh, {**plan, "zones": _own_zones(plan)}, face_tags=face_tags)
+        own = away_from_refined(mesh, {**plan, "zones": _own_zones(plan)}, face_tags=face_tags, **at)
         if own is not None and len(own) == len(size) and 0 < int(own.sum()) < len(size):
             size = size[own]
     return float(np.median(size)) * float(mm_per_unit), used
+
+
+#: NOTE-41 (11 Dec, F01): A SIZE FOR THE WHOLE MESH IS JUDGED ON WHAT THE USER MEASURES - the edges of the elements
+#: on the part's surface (each boundary triangle's corners), away from the user's finer places and the rules' refined
+#: ones. The tetrahedra inside a quadratic mesh grow past the size by design and are no measure of it.
+RULE_SURFACE_SIZE = "NOTE-41"
+
+
+def _surface_size(mesh) -> tuple[np.ndarray, np.ndarray] | None:
+    """NOTE-41: (each surface triangle's mean corner edge, its centre), in the mesh's units - the surface read off the
+    tetrahedra themselves (the corner faces used by one element only), so it never depends on which faces were named;
+    None when the mesh holds no tetrahedra (their recorded edges are measured instead)."""
+    els = np.asarray(getattr(mesh, "elements", None) if getattr(mesh, "elements", None) is not None else [])
+    if els.ndim != 2 or els.shape[1] < 4 or not len(els):
+        return None
+    ids = np.asarray(mesh.node_ids)
+    index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
+    index[ids] = np.arange(len(ids))
+    c = els[:, :4].astype(np.int64)
+    if c.max() >= len(index) or c.min() < 0:
+        return None
+    c = index[c]
+    if (c < 0).any():
+        return None
+    f = np.concatenate([c[:, [0, 1, 2]], c[:, [0, 1, 3]], c[:, [0, 2, 3]], c[:, [1, 2, 3]]])
+    key = np.sort(f, axis=1)
+    n = len(ids)
+    if n < 2_000_000:
+        _, inv, cnt = np.unique((key[:, 0] * n + key[:, 1]) * n + key[:, 2], return_inverse=True, return_counts=True)
+    else:
+        _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    t = f[cnt[np.ravel(inv)] == 1]
+    if not len(t):
+        return None
+    X = np.asarray(mesh.xyz, dtype=float)[t]
+    edges = np.stack([np.linalg.norm(X[:, b] - X[:, a], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+    return edges.mean(axis=0), X.mean(axis=1)
 
 
 def _own_zones(plan: Mapping) -> list[dict]:
@@ -559,11 +605,13 @@ def _element_size(m: Mapping) -> np.ndarray:
     return 0.5 * (lo + hi)
 
 
-def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Iterable[int]] | None = None):
+def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Iterable[int]] | None = None,
+                      centre: np.ndarray | None = None):
     """FEAREQ-new2: per element, whether it sits where the plan asks for its base size - its centre farther from every
     zone the plan made finer than the base than that zone's size field reaches (the zone's reach, then grown back to
-    the base at the plan's growth: engines/gmsh/fea_adapter.size_fields' DistMax). None when the plan or the mesh's
-    faces cannot say."""
+    the base at the plan's growth: engines/gmsh/fea_adapter.size_fields' DistMax). `centre`: the points to judge
+    instead of the elements' centres (NOTE-41: the surface triangles'). None when the plan or the mesh's faces cannot
+    say."""
     if not plan or getattr(mesh, "faces", None) is None:
         return None
     try:
@@ -575,8 +623,9 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
     index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
     index[ids] = np.arange(len(ids))
     xyz = np.asarray(mesh.xyz, dtype=float)
-    els = index[np.asarray(mesh.elements)[:, :4]]
-    centre = xyz[els].mean(axis=1)
+    if centre is None:
+        els = index[np.asarray(mesh.elements)[:, :4]]
+        centre = xyz[els].mean(axis=1)
     faces = mesh.faces or {}
 
     def tags_of(name: str) -> list[int]:
@@ -696,7 +745,7 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    **({"measured_on": "away from the refined zones"} if away else {})}
             # the cap the plan was built with (a rebuild after an edge over it sets it lower), else the one typed
             cap = (plan_cap_m((plan or {}).get("user_sizes")) if cap_set_m(req) is not None else None) or cap_set_m(req)
-            gone = replaced_global(plan)
+            gone = replaced_global(plan, G)
             if gone is not None and not got["met"]:
                 # NOTE-33: the size for the whole mesh held on no part - what replaced it, said, and not met
                 by = f" from your words \"{gone['quote']}\"" if gone["quote"] else ""
