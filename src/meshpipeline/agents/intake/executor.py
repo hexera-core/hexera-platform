@@ -730,11 +730,23 @@ class IntakeToolExecutor:
             return IntakeToolResult(tool="look_up_mesh", accepted=False,
                                     content="look_up_mesh limit reached for this turn: answer from what you have.")
         from meshpipeline.application import mesh_lookup
+        close_up = bool(args.get("close_up"))
+        where = {k: v for k, v in args.items() if k != "close_up"}
         if not st.delivered_job:
             # CHAT-llm13: before any run, the same places answered from the check's plan for the next run
-            got: dict = await mesh_lookup.plan_step_look(str(st.session_id or ""), args)
+            got: dict = await mesh_lookup.plan_step_look(str(st.session_id or ""), where)
+            if close_up:
+                got["seen_close_up"] = {"not_held": "no mesh has been made yet, so there is none to picture"}
         else:
-            got = mesh_lookup.look(await mesh_lookup.delivered_index(st.delivered_job), args)
+            index = await mesh_lookup.delivered_index(st.delivered_job)
+            got = mesh_lookup.look(index, where)
+            if close_up:
+                # CHAT-llm13 2b: the model asked to see the mesh there - one picture, looked at (application/
+                # mesh_closeup); its words come back beside the numbers, marked as from a picture
+                from meshpipeline.application import mesh_closeup
+                got["seen_close_up"] = await mesh_closeup.look(
+                    str(st.delivered_job), str(st.session_id or ""), str(st.owner_id or ""), index, where, got,
+                    picks=list(st.change_faces or ()))
         logger.info("Intake: look_up_mesh %s - job_id=%s", sorted(args), self._job_id)
         return IntakeToolResult(tool="look_up_mesh", accepted=True,
                                 content=json.dumps(got, ensure_ascii=False, default=str))

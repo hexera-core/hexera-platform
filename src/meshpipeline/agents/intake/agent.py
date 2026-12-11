@@ -100,7 +100,10 @@ LOOK_UP_MESH_TOOL: dict = {
             "such as Face_12, Part_3_Face_2, or a body such as Part_3), body (a body's id or the name the user sees), "
             "a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin spot, band, "
             "corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral; after a run). With "
-            "none of them it returns the thinnest walls and the tightest places. Read only: it changes nothing."),
+            "none of them it returns the thinnest walls and the tightest places. After a run, close_up: true also looks at a "
+            "picture of the mesh at that place and says what it looks like there (rows, grading, how it follows the "
+            "CAD's edges, anything that looks wrong) - for how the mesh looks there; it takes some seconds. Read only: "
+            "it changes nothing."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -114,6 +117,8 @@ LOOK_UP_MESH_TOOL: dict = {
                                                           "wall, thin spot, band, corner, round, edge, area."},
                 "worst_by": {"type": "string", "description": "A quality measure: the worst faces by it."},
                 "n": {"type": "integer", "description": "How many places to return (default 3, at most 12)."},
+                "close_up": {"type": "boolean", "description": "After a run: also look at a close-up picture of "
+                                                               "the mesh at that place."},
             },
             "additionalProperties": False,
         },
