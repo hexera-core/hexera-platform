@@ -27,6 +27,11 @@ select:focus-visible, [role="button"]:focus-visible, [tabindex]:focus-visible, .
   /* the geometry check's live line: a still mark and plain text; the words still change */
   .gp[data-live] .gp-mark:empty::before{animation:none}
   .gp[data-live] .gp-now{animation:none;background:none;color:var(--text)}
+  /* the chat's working mark: each drawing stands finished and still, plain text; the drawing and the word still change */
+  .tk-mark,.tk-d1,.tk-d2,.tk-sp,.tk-pl,.tk-np,.tk-c{animation:none}
+  .tk-d1,.tk-d2,.tk-sp,.tk-pl{stroke-dashoffset:0}
+  .tk-c0,.tk-c2,.tk-c4{opacity:.45}
+  .tk-w{animation:none;background:none;color:var(--text-faint)}
   /* the progress hairline jumps straight to its new width; the fraction still reads */
   .gp-bar > i{transition:none}
   /* a receipt opens and closes at once, with no eased colour or chevron sweep */
