@@ -8857,7 +8857,7 @@ def _rebuild_face(mesh, cad, args) -> ToolResult:
     ne = _node_elems(conn)
     seeds = sorted({e for v in rim for e in ne[v]})
     face = _face_flood(mesh, cad, seeds, limit=SPB.PLATE_MAX + 1)
-    got = SPB.build_one(mesh.xyz, conn, sorted(face), _edge_elems(conn), judge_triangles=False)
+    got = SPB.build_one(mesh.xyz, conn, sorted(face), _edge_elems(conn), judge_triangles=False, judge_size=False)
     if isinstance(got, str):
         return ToolResult(False, mesh, note=f"the face keeps its cells: {got}")
     new, ids, _old = _rebuild(mesh, frozenset(face), got["new_pts"], got["quads"], got["trias"])
@@ -8866,7 +8866,10 @@ def _rebuild_face(mesh, cad, args) -> ToolResult:
                       note=f"the whole face built in sections: {st['cells']} cells ({got['cells_before']} before), "
                            f"{st['triangles']} triangles ({got['triangles_before']} before), {got['holes']} hole(s) each "
                            f"in one ring, quad angles {st['quad_angles_deg'][0]}-{st['quad_angles_deg'][1]} deg, "
-                           f"{got['shared_loops']} shared edge loop(s) kept node for node")
+                           f"{got['shared_loops']} shared edge loop(s) kept node for node"
+                           + (f"; {got['off_size_pct']:g} % of its edges are outside half to one and a half times the "
+                              f"face's cell size ({got['h']:.1f} mm): the cells are graded out from a shared edge "
+                              "with its own spacing - judge by the picture" if got["off_size_pct"] else ""))
 
 
 REGION_TOOLS: dict[str, dict] = {

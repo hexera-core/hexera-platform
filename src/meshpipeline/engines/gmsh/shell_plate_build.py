@@ -457,9 +457,22 @@ def _build_plate(U, loops, h: float, keep=(), turn: bool = True) -> dict:
                     continue
                 own[kq] = i
                 TP[i], HS[i] = O[kq], float(Sv[kq])
+        # (lines that spread on their way out - a bore's rows out to a round edge - : each row as much deeper than
+        # the one before as its cells are wider, so the cells stay near square from the bore to the edge)
+        s_in = 0.5 * np.linalg.norm(np.roll(Q, -1, axis=0) - np.roll(Q, 1, axis=0), axis=1)
+        s_out = 0.5 * np.linalg.norm(np.roll(TP, -1, axis=0) - np.roll(TP, 1, axis=0), axis=1)
+        thr3 = through & np.roll(through, 1) & np.roll(through, -1)
+        rho = np.where(thr3, np.clip(s_out / np.maximum(s_in, 1e-9), 0.6, 2.5), 1.0)
+        for _ in range(4):
+            rho = 0.25 * np.roll(rho, 1) + 0.5 * rho + 0.25 * np.roll(rho, -1)
+
+        def frac(i, j, rho=rho, k=k):
+            x = j / k[i]
+            return x if abs(rho[i] - 1.0) < 0.05 else float((rho[i] ** x - 1.0) / (rho[i] - 1.0))
+
         g = []
         for i in range(N):
-            col = [new(Q[i] + (TP[i] - Q[i]) * j / k[i], fix=(j == 0 or (j == k[i] and bool(through[i])))) for j in range(k[i] + 1)]
+            col = [new(Q[i] + (TP[i] - Q[i]) * frac(i, j), fix=(j == 0 or (j == k[i] and bool(through[i])))) for j in range(k[i] + 1)]
             if through[i]:
                 out_reg.append((float(HS[i]) % Lt, col[-1]))
             g.append(col)
@@ -1717,12 +1730,13 @@ def conform(res: dict, U, loops, keep) -> dict:
 
 
 def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *, low_mm: float | None = None,
-              wished=(), judge_triangles: bool = True):
+              wished=(), judge_triangles: bool = True, judge_size: bool = True):
     """One FLAT face (its elements `reg` of the mesh X / conn; ee: edge -> elements) built again in sections.
     Returns the why it keeps its cells (a string), or {"new_pts": (n, 3) rows for nodes numbered len(X), len(X)+1,
     ..., "quads", "trias" (node indices, the face's own way round), "stats", "holes", "shared_loops",
     "triangles_before"}. judge_triangles=False: a plate with more triangles than the first mesh is returned too
-    (whoever asked judges it)."""
+    (whoever asked judges it). judge_size=False: so is a plate whose ONLY fault is the share of its edges off the
+    size asked (cells graded out from a shared edge with its own spacing); "off_size_pct" says how many."""
     from meshpipeline.engines.gmsh import shell_region_tools as RT
     if len(reg) > PLATE_MAX:
         return f"{len(reg)} cells, over the {PLATE_MAX} this step takes"
@@ -1759,7 +1773,9 @@ def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *,
     res = build_plate(uv, [[loc[v] for v in lp] for lp in loops], h, keep=shared)
     st = res["stats"]
     tri_old = sum(1 for e in reg if len(conn[e]) == 3)
-    if st["verdict"] != "ok":
+    off = st.get("edges_outside_half_to_1.5_h_pct", 0.0)
+    size_only = st["verdict"] == f"keep the first mesh: {off} % of its edges far off the size asked"
+    if st["verdict"] != "ok" and not (size_only and not judge_size):
         return st["verdict"].replace("keep the first mesh: ", "the built plate had ")
     if judge_triangles and st["triangles"] > tri_old + max(2.0, TRI_ROOM * st["cells"]):
         return f"the built plate had {st['triangles']} triangles, the first mesh {tri_old}"
@@ -1778,7 +1794,9 @@ def build_one(X: np.ndarray, conn: list[list[int]], reg: list[int], ee: dict, *,
     cells = [[gid[int(v)] for v in cl] for cl in res["cells"]]
     return {"new_pts": np.asarray([P3[v] for v in fresh], dtype=float).reshape(-1, 3),
             "quads": [cl for cl in cells if len(cl) == 4], "trias": [cl for cl in cells if len(cl) == 3],
-            "stats": st, "holes": len(loops) - 1, "shared_loops": len(shared), "triangles_before": tri_old,
+            "stats": st, "holes": sum(1 for i in range(1, len(loops)) if i not in shared),
+            "shared_loops": len(shared), "triangles_before": tri_old,
+            "off_size_pct": off if size_only else 0.0, "h": h,
             "cells_before": len(reg)}
 
 
