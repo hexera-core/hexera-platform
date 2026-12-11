@@ -784,6 +784,31 @@ def hold_sides(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = frozen
             note("sides", eid, "count", "changed", why, value=n)
 
 
+def _curves_on_run(gmsh, run: list[str]) -> list[int]:
+    """SHMESH-192c: the gmsh curves lying on a run of edges the mesher joined into one (SHMESH-144): every sampled
+    point of the curve on one of the run's edges."""
+    es = [e for e in (_edge(i) for i in run) if e is not None and not e["degenerate"]]
+    if len(es) < 2:
+        return []
+    lo = np.min([e["poly"].min(axis=0) for e in es], axis=0)
+    hi = np.max([e["poly"].max(axis=0) for e in es], axis=0)
+    tol = max(_tol(e) for e in es)
+    out = []
+    for _d, c in gmsh.model.getEntities(1):
+        try:
+            b0, b1 = gmsh.model.getParametrizationBounds(1, int(c))
+            X = np.asarray(gmsh.model.getValue(1, int(c), list(np.linspace(b0[0], b1[0], 9)[1:8])),
+                           dtype=float).reshape(-1, 3)
+        except Exception:  # noqa: BLE001, S112 - a curve gmsh cannot evaluate lies on no run
+            continue
+        if np.any(X < lo - tol) or np.any(X > hi + tol):
+            continue
+        d = np.min([_seg_dist(X, e["poly"]) for e in es], axis=0)
+        if float(d.max()) <= tol:
+            out.append(int(c))
+    return out
+
+
 def hold_counts(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = frozenset()) -> None:
     """SHMESH-192: the part-wide count plan's count on every edge (the plan's "counts") into the quad mesher's held
     counts (in place): each edge's curves take its count, spread by length where the edge is cut in pieces, every
@@ -796,7 +821,8 @@ def hold_counts(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = froze
         except (TypeError, ValueError):
             note("counts", eid, "count", "not possible", "the count is not a whole number")
             continue
-        cs = sorted(curves_on(gmsh, eid))
+        run = [str(x).strip().upper() for x in (k.get("run") or [])] if isinstance(k, dict) else []
+        cs = sorted({c for i in (run or [eid]) for c in curves_on(gmsh, i)} | set(_curves_on_run(gmsh, run)))
         if not cs:
             note("counts", eid, "count", "not possible", "this edge is not in the mesh (no such edge, or left out)")
             continue
@@ -1112,7 +1138,14 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
             entries.append({"kind": "counts", "id": key, "field": "count", "status": "unknown id",
                             "why": "no edge has this id" if e is None else "a count is a whole number"})
             continue
-        got = _segments(xyz, e, mm, tol)
+        run = [ids["edges"].get(str(x).strip().upper()) for x in (w.get("run") or [])] if isinstance(w, dict) else []
+        run = [x for x in run if x is not None and not x["degenerate"]]
+        if len(run) > 1:
+            # (a run of edges counted as one: the mesh's nodes on any of them)
+            on = np.unique(np.concatenate([_on_edge(xyz, x, mm, tol) for x in run]))
+            got = max(int(len(on)) - 1, 0)
+        else:
+            got = _segments(xyz, e, mm, tol)
         add("counts", key, "count", want, got, got == want)
     return _summed(entries)
 
@@ -1199,6 +1232,11 @@ def _mapped(Qf: np.ndarray, Tf: np.ndarray, owner: np.ndarray, Q: np.ndarray, T:
 
 # ------------------------------------------------------------------------------------------------ the draft
 
+def _unit(v) -> list[float]:
+    n = float(np.linalg.norm(v))
+    return [float(x) / n for x in v] if n > 0 else [0.0, 0.0, 0.0]
+
+
 def describe_layout(brep: Path | str, record: dict, requirements: dict | None = None,
                     mm_per_unit: float = 1.0) -> dict:
     """The draft layout a model edits (module notes). Raises only when the mid-surface cannot be read; each default
@@ -1244,7 +1282,9 @@ def describe_layout(brep: Path | str, record: dict, requirements: dict | None = 
         sz = [size_of.get(k - 1) for k in e["faces"] if size_of.get(k - 1)]
         P = e["poly"]
         edges_out.append({"id": e["id"], "kind": e["kind"], "length_mm": round(e["length"] * mm, 3),
-                          "faces": [f"F{k}" for k in e["faces"]], "free": e["free"],
+                          "faces": [f"F{k}" for k in e["faces"]], "free": e["free"], "closed": e["closed"],
+                          "ends": [[float(x) * mm for x in P[0]], [float(x) * mm for x in P[-1]]],
+                          "dirs": [_unit(P[1] - P[0]), _unit(P[-1] - P[-2])],
                           "at": [round(float(x) * mm, 4) for x in P[len(P) // 2]],
                           "default": {"count": max(1, int(round(e["length"] * mm / min(sz)))) if sz else None}})
     holes_out = _holes_out(idx, mm, defaults.get("holes") or {})
