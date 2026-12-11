@@ -720,18 +720,23 @@ def solid_route_told(spec, kind: str) -> list[str]:
     return out
 
 
-def spec_sizes(part_sizes: dict | None, state) -> dict | None:
+def spec_sizes(part_sizes: dict | None, state, *, one_part: bool = False) -> dict | None:
     """NOTE-spec1: the element sizes the model spec gives a body or a picked face, added to the parts reading as sized
     entries (a body by its id, a face as an area of its own) - the spec's own, so they stand before a size the notes'
     reading gave the same place (the panel is where the user saw and set them). None or the reading as it was when the
     spec sizes nothing."""
     from meshpipeline.contracts import model_spec as SPEC
     spec = (state or {}).get("model_spec")
-    bodies = SPEC.per_body(spec, "size_mm")
+    # NOTE-34: on one part, a body size read from words sent with a pick is the pick's, never the whole part's
+    bodies, told = PS.spec_body_sizes(spec, (state or {}).get("user_notes") or [], one_part=one_part)
     faces = SPEC.face_sizes(spec)
     if not bodies and not faces:
+        if told and isinstance(part_sizes, dict) and part_sizes.get("status") == "used":
+            return {**part_sizes, "dropped": [*(part_sizes.get("dropped") or []), *told]}
         return part_sizes
     got = dict(part_sizes or {})
+    if told:
+        got["dropped"] = [*(got.get("dropped") or []), *told]
     entries = [{"parts": [pid], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
                 "quote": f"{float(v):g} mm (Your model)"} for pid, v in bodies.items()]
     features = dict(got.get("features") or {})
@@ -3927,7 +3932,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     part_sizes = (read_early if read_early is not None else
                   await PS.decide(ws, record, surface, state or {}, job_id=job_id, run=run, wait_s=ai_wait_s(run)))
     # NOTE-spec1: the sizes the model spec gives a body or a picked face hold there, as a sized part or area does
-    part_sizes = spec_sizes(part_sizes, state)
+    from meshpipeline.engines.fea_requirements import part_ids as _part_ids
+    part_sizes = spec_sizes(part_sizes, state, one_part=len(_part_ids(P.zones(record))) <= 1)
     # THE PLANNER'S INPUTS FROM THE REQUIREMENTS, as the plan step's cost takes them (requirement_inputs, NOTE-26).
     # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface) - here
     # unless the shell's early reading applied them. VER-18: a spot marked for a second look is made finer there,

@@ -604,7 +604,8 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
         why = count_why(plan.get("target"), int((plan.get("estimate") or {}).get("elements") or 0), n)
     for row in req["rows"]:
         field = str(row["field"])
-        flow = MR.elements_row(field, req, n, "solid", why=why) if field in MR.FLOW_FIELDS else None
+        flow = (MR.elements_row(field, req, n, "solid", why=why) if field in MR.FLOW_FIELDS else
+                MR.unplaced_row(field))
         picked = field == "local" and any(e.get("faces") for e in req.get("local") or [] if e.get("id") == row["id"])
         sized = _picked_entry(row, req, places) if picked else None
         if sized is not None and places is not None:
