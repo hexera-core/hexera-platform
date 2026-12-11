@@ -1177,6 +1177,11 @@ def asked_not_made(workspace: Path | str | None, *, delivered: bool = True) -> s
         for rec, what in ((read(ws), "shell"), (mixed_run.read(ws), "shell-and-solid")):
             if not rec:
                 continue
+            if not rec.get("made") and rec.get("model_to_solid"):
+                # NOTE-spec25 (dev, 11 Dec, job f7e474b9): a hex model no brick could be made of is a solid run
+                # (engines/model_route.to_solid, NOTE-spec21) - nobody asked for a shell. The first line is the
+                # hand-over's own sentence, as it is
+                return str(rec.get("why") or "").strip()
             if rec.get("made") and what != "shell":
                 return ""
             why = str(rec.get("why") or "").strip().rstrip(".") if not rec.get("made") else \

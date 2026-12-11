@@ -49,7 +49,10 @@ HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra
 #: NOTE-spec21: one plain sentence - why bricks were not possible, what was made instead. The mesher's own error text
 #: is ours (the record's `why`, the log), never the user's (dev, 11 Dec: "... (Exception: No corresponding point 882
 #: for periodic connection of surface 553 to 555 (min. distance = 0.0002001): meshed with tetrahedra instead")
-HEX_TETS = "{name}: it could not be meshed with bricks - {why}. It is meshed with tetrahedra instead."
+#: (one sentence: the result's first line keeps a line's first sentence, and "meshed with tetrahedra" is the news)
+HEX_TETS = "{name} could not be meshed with bricks, so it is meshed with tetrahedra instead: {why}."
+#: NOTE-spec25: a part the file gives no name is "Your part" (the only one) or "Part 2" - never the id "Part_1"
+ONE_PART = "Your part"
 NO_SWEEP = "our brick mesh stacks one cross-section straight through a part, and this shape has none"
 NO_FIT = "stacking one cross-section straight through it does not give its shape"
 #: NOTE-spec21: a size asked in one place, in a model whose bodies are all solids (bricks, or bricks and tetrahedra):
@@ -151,7 +154,8 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
             else:
                 why = str(br.get("fallback") or "no prism part")[:160]
                 row.update(status="next_best", why=f"meshed with tetrahedra: {why}")
-                told.append(HEX_TETS.format(name=name, why=no_bricks_why(br)))
+                told.append(HEX_TETS.format(name=said_name(labels, pid, len(rec.get("bodies") or {})),
+                                            why=no_bricks_why(br)))
         elif t == "shell" and br.get("shell_not_projected"):
             row.update(status="next_best", why=str(br["shell_not_projected"]))
             told.append(SHELL_SOLID.format(name=name, why=str(br["shell_not_projected"])))
@@ -380,6 +384,17 @@ def built_sizes(m) -> dict[str, dict]:
         return {}
 
 
+def said_name(labels: Mapping, pid: str, count: int) -> str:
+    """NOTE-spec25: how a body is named in a sentence to the user: the name the file or the model gives it, else
+    "Your part" when it is the only one, else "Part N" - never the builder's own id."""
+    name = str(labels.get(pid) or "").strip()
+    if name and name != pid:
+        return name
+    if count <= 1:
+        return ONE_PART
+    return f"Part {pid.split('_', 1)[1]}" if pid.startswith("Part_") and pid[5:].isdigit() else pid
+
+
 def no_bricks_why(br: Mapping) -> str:
     """NOTE-spec21: why a body asked as hex has no brick, in the user's words (never the mesher's error text)."""
     return NO_SWEEP if br.get("not_prismatic") or not br.get("levels_mm") else NO_FIT
@@ -397,8 +412,9 @@ def to_solid(built: Mapping | None) -> list[str]:
     if not built.get("handed"):
         return []
     labels = dict(built.get("labels") or {})
-    return [HEX_TETS.format(name=labels.get(pid, pid), why=no_bricks_why(br))
-            for pid, br in (built.get("bodies") or {}).items() if br.get("treatment") == "solid_hex"]
+    bodies = built.get("bodies") or {}
+    return [HEX_TETS.format(name=said_name(labels, pid, len(bodies)), why=no_bricks_why(br))
+            for pid, br in bodies.items() if br.get("treatment") == "solid_hex"]
 
 
 def whole_size_mm(ws: Path | str) -> float | None:
@@ -618,5 +634,5 @@ def _plain(v):
 
 
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
-           "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "local_sizes", "local_by_body",
+           "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "said_name", "local_sizes", "local_by_body",
            "wanted", "write_msh"]

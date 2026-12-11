@@ -44,8 +44,9 @@ def test_a_shape_no_brick_can_be_made_of_is_handed_over_before_any_tetrahedron(t
                       whole_size_mm=2.0, hand_over=True)
     assert rec["handed"] is True and _counts(m) == {}          # nothing meshed here: the solid route's to make
     lines = MRT.to_solid(rec)
-    assert len(lines) == 1 and lines[0].startswith("Part_1: it could not be meshed with bricks - ")
-    assert lines[0].endswith("It is meshed with tetrahedra instead.")
+    # NOTE-spec25: one sentence, and a part the file does not name is "Your part" - never the id
+    assert lines == [f"Your part could not be meshed with bricks, so it is meshed with tetrahedra instead: "
+                     f"{MRT.NO_SWEEP}."]
     assert not any(w in lines[0] for w in RAW)
     assert rec["bodies"]["Part_1"]["fallback"]                 # the mesher's own words: kept for us
 
@@ -137,8 +138,12 @@ def test_a_hex_ask_no_brick_could_be_made_of_is_a_solid_run_with_the_typed_size(
     every = " ".join([*(str(r) for r in read_remarks(ws)), *(line for _k, line, _o in said),
                       *(str(w) for w in plan["words"]), json.dumps(results(ws))])
     assert "could not be meshed with bricks" in every
-    why = [str(r) for r in read_remarks(ws) if MRT.NO_SWEEP in str(r)]
-    assert len(why) == 1 and why[0].startswith("Part_1: it could not be meshed with bricks")     # said once
+    # NOTE-spec25: said once, as the result's first line - with no "No shell mesh was made" round it (nobody asked
+    # for a shell) and not again among the notes' lines
+    lead = results(ws)["lead"]
+    assert lead == f"Your part could not be meshed with bricks, so it is meshed with tetrahedra instead: {MRT.NO_SWEEP}."
+    assert not [r for r in read_remarks(ws) if MRT.NO_SWEEP in str(r)]
+    assert "No shell mesh" not in every and "Part_1" not in lead
     # the hex ask has its own row: met differently, never "not done - say shell"
     hexrow = rows["promise:treatment"]
     assert hexrow["met"] is None and "meshed with tetrahedra" in hexrow["delivered"]
@@ -161,3 +166,140 @@ def test_a_size_set_in_one_place_on_a_brick_body_is_told_not_applied(tmp_path):
     line = MRT.BRICK_LOCAL.format(where=where)
     assert line.startswith("The size you set on 2 picked faces and at the bolt holes is not applied: ")
     assert "Face_3" not in line
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# NOTE-spec25: the real path (dev, 11 Dec, job f7e474b9, exercise_jion.igs, "FEA, static stress, hex mesh, 2 mm on the
+# whole part"). The mesh was right; the words were not: the result opened "No shell mesh was made: Part_1: ...", and
+# ended "Of the 1 thing you asked for: 1 met. 1 other thing your notes say about the mesh could not be applied: "hex
+# mesh"". The lab run meshed in the driver's own folder, with a reading that listed no "hex mesh"; on dev the mesh is
+# made on another machine from the payload alone, and the notes' reader does list it.
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _drive_on_a_mesh_machine(ws, monkeypatch, state, router):
+    """tests/unit/engines/test_fea_requirements._drive with the mesher run as the cloud mesher runs it: in a folder
+    of its own that holds ONLY the files of the payload (engines/fea_driver.PAYLOAD), its files then brought back."""
+    import asyncio
+    import shutil
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from tests.unit.engines import test_fea_requirements as TR
+
+    from meshpipeline.contracts import decision_cache
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import runtime
+    from meshpipeline.engines.gmsh import fea_adapter
+    from meshpipeline.engines.gmsh.gmsh_runner import BUDGET_FILE
+
+    def far_mesh(w, timeout):
+        w = Path(w)
+        far = w.parent / f"{w.name}_machine"
+        shutil.rmtree(far, ignore_errors=True)
+        far.mkdir()
+        for name in (*FD.PAYLOAD, BUDGET_FILE):
+            if (w / name).is_file():
+                shutil.copy2(w / name, far / name)
+        rc = fea_adapter.mesh(far)
+        for p in far.iterdir():
+            if p.is_file():
+                shutil.copy2(p, w / p.name)
+        return {"rc": rc}
+
+    monkeypatch.setattr(decision_cache, "recorded_answer", lambda *a, **k: None)
+    monkeypatch.setattr(TR.llm, "_router", router)
+    monkeypatch.setattr(runtime, "get_engine", lambda _n: SimpleNamespace(run_cartesian_mesh=far_mesh))
+    monkeypatch.setattr(FD, "_cite", lambda job_id, entries: None)
+    publish = TR._Publish()
+    ok, marker, _o = asyncio.run(FD.drive(ws, state, job_id=f"t-{ws.name}", publish=publish, run=TR._DriveRun()))
+    return ok, marker, publish.said
+
+
+def test_hex_typed_in_the_notes_and_handed_to_tetrahedra_is_told_right_on_the_real_path(tmp_path, monkeypatch):
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests import fea_fixtures as fx
+    from tests.unit.engines.test_fea_driver import _stage
+    from tests.unit.engines.test_fea_requirements import _ToolRouter
+
+    from meshpipeline.application.pipeline_run import _asked_not_made
+    from meshpipeline.contracts.model_inference import ModelRoundResult, ToolCallRequest
+    from meshpipeline.contracts.user_notes import read_remarks
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines import promises as PK
+    from meshpipeline.engines.fea_results import results
+
+    notes = "FEA, static stress, hex mesh, 5 mm on the whole part"
+    # the notes' reader as it answers on dev: the size placed, "hex mesh" listed as words about the mesh it holds no
+    # setting for
+    answer = {"stated_unit": "none", "element_kind": [], "limits": [],
+              "other": [{"quote": "hex mesh", "kind": "mesh"}],
+              "sizes": [{"what": "global", "value": 5, "unit": "mm", "quote": "5 mm on the whole part"}]}
+    router = _ToolRouter(ModelRoundResult(tool_calls=(ToolCallRequest(
+        id="call_abcdef123", name=MR.TOOL, arguments=json.dumps(answer)),)))
+    ws = _stage(fx.bent_tube_with_flanges(), tmp_path / "tube")
+    state = {"purpose": "structural", "user_notes": [{"text": notes, "source": "console"}], "user_id": "u1",
+             "model_spec": HEX}
+    ok, marker, said = _drive_on_a_mesh_machine(ws, monkeypatch, state, router)
+    assert ok, marker
+    q = json.loads((ws / "quality.json").read_text())
+    rows = {r["field"]: r for r in q["requirements"]["rows"]}
+    # the hex ask has its own row, met differently - on the machine that only had the payload
+    hexrow = rows["promise:treatment"]
+    assert MR.bucket(hexrow) == MR.DIFFERENTLY and "meshed with tetrahedra" in hexrow["delivered"]
+    assert MR.bucket(rows["global"]) in (MR.MET, MR.DIFFERENTLY)
+    remarks = [str(r) for r in read_remarks(ws)]
+    every = " ".join([*remarks, *(line for _k, line, _o in said), json.dumps(results(ws))])
+    tally = next(r for r in remarks if "things you asked for" in r)
+    assert tally.startswith("Of the 2 things you asked for:") and "met differently" in tally
+    # "hex mesh" is the model's ask, told by that row: never "could not be applied"
+    assert "could not be applied" not in every and "no mesh setting of ours matches" not in every
+    # the first line of the result: the one sentence, no shell words, no id
+    lead = f"Your part could not be meshed with bricks, so it is meshed with tetrahedra instead: {MRT.NO_SWEEP}."
+    assert results(ws)["lead"] == lead
+    assert _asked_not_made({"openfoam_workspace": str(ws)}, delivered=True) == [lead]
+    assert "No shell mesh" not in every and "Part_1" not in every and every.count(MRT.NO_SWEEP) == 1
+    assert not any(w in every for w in RAW), [w for w in RAW if w in every]
+    assert PK.FILE in FD.PAYLOAD                                  # the promises ride to the mesh machine
+
+
+def test_what_to_mesh_a_part_as_is_the_models_ask_never_not_applied():
+    from meshpipeline.engines import notes_acted as NA
+
+    def left(quotes, spec, notes="hex mesh, 2 mm"):
+        sec = {"status": "used", "not_applied": list(quotes), "requirements": {"rows": []}}
+        return NA.apply(sec, notes, NA.facts_of({"purpose": "structural", "model_spec": spec}))["not_applied"]
+
+    assert left(["hex mesh"], HEX) == []
+    assert left(["all hexahedral elements", "8-node bricks", "swept hex mesh"], HEX) == []
+    # words that ask something else too stay the notes' reader's
+    assert left(["hex mesh with pink elements"], HEX) == ["hex mesh with pink elements"]
+    # ...unless the model's own reader set the treatment from those very words
+    said = {**HEX, "brief": [{"quote": "make it hex where you can", "status": "applied",
+                              "set": [{"path": "bodies.Part_1.treatment", "value": "solid_hex"}]}]}
+    assert left(["make it hex where you can"], said) == []
+    # no hex in the model: the words are still told as they were
+    assert left(["hex mesh"], None) == ["hex mesh"]
+    assert left(["hex mesh"], {"bodies": {"Part_1": {"treatment": "solid"}}}) == ["hex mesh"]
+
+
+def test_a_part_is_named_by_its_own_name_or_not_by_an_id():
+    assert MRT.said_name({"Part_1": "Part_1"}, "Part_1", 1) == "Your part"
+    assert MRT.said_name({}, "Part_1", 1) == "Your part"
+    assert MRT.said_name({"Part_2": "Part_2"}, "Part_2", 3) == "Part 2"
+    assert MRT.said_name({"Part_2": "Bracket"}, "Part_2", 3) == "Bracket"
+
+
+def test_a_shell_asked_and_not_made_still_says_so_and_a_handed_hex_model_does_not(tmp_path):
+    from meshpipeline.engines import shell_run as SR
+
+    a = tmp_path / "a"
+    a.mkdir()
+    (a / SR.RECORD).write_text(json.dumps({"made": False, "why": "its walls are too thick"}))
+    assert SR.asked_not_made(a) == "No shell mesh was made: its walls are too thick. A solid mesh is delivered instead."
+    b = tmp_path / "b"
+    b.mkdir()
+    (b / SR.RECORD).write_text(json.dumps({"made": False, "why": "Your part could not be meshed with bricks.",
+                                           MRT.TO_SOLID_KEY: True}))
+    assert SR.asked_not_made(b) == "Your part could not be meshed with bricks."
