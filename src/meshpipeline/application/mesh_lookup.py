@@ -243,6 +243,10 @@ def built_at(index: Mapping | None, picks: Iterable[Any] | None) -> dict:
     return out
 
 
+#: said with the whole mesh's through-the-wall figure when no row of the index is that wall
+WALL_NOT_PLACED = ("not held: no wall in this index carries this figure - say the figure, say plainly that the place of "
+                   "that wall is not known here, and never name a face for it")
+
 def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     """With no pick: the thinnest walls (count through them, where) and the worst faces by each quality measure.
     {} with no index."""
@@ -277,11 +281,28 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     if index.get("through_wall"):
         whole = dict(index["through_wall"])
         least = whole.get("min")
+        # CHAT-llm13 (dev, 11 Dec, db73348c: "0.86 elements through the wall" said with no place): the checks' OWN row
+        # for the figure - it is that number, on its face (a thin spot, a band) - else the index's wall between its
+        # faces, else the checks' wall row on its face
+        own = [w for w in short if isinstance(least, (int, float)) and isinstance(w.get("elements"), (int, float))
+               and abs(float(w["elements"]) - least) <= 0.015]
         there = [w for w in walls if isinstance(least, (int, float)) and abs(float(w["through_wall"]) - least) <= 0.015]
-        if there:
+        if own and (own[0].get("spot") or own[0].get("band") or not there):
+            # a thin spot or a band is the checks' own place; a wall the index also holds is said between its faces
+            w = own[0]
+            kind = ("a thin spot on " if w.get("spot") else
+                    "a band along an edge of " if w.get("band") else "the wall at ")
+            whole["where"] = f"{kind}{w['face']}" + (
+                f", {w['from_edge_mm'][0]}-{w['from_edge_mm'][1]} mm from the edge" if w.get("from_edge_mm") else "")
+            whole["face"] = w["face"]
+            whole["wall_mm"] = w.get("thickness_mm")
+            whole["at_mm"] = (faces.get(w["face"]) or {}).get("centre_mm")
+        elif there:
             # the result's figure WITH its place, in the same row
             whole["where"] = there[0]["where"]
             whole["at_mm"] = there[0].get("at_mm")
+        else:
+            whole["where"] = WALL_NOT_PLACED
         out["through_wall_whole_mesh"] = whole
     worst: dict[str, list[dict]] = {}
     keys = {k for v in faces.values() for k in (v.get("quality") or {})}

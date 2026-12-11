@@ -790,11 +790,42 @@ def _previous_run_block(state: Mapping[str, Any]) -> str:
     )
 
 
-def _build_llm_messages(system: str, state_messages: list) -> list[dict]:
+#: CHAT-llm13 (dev, 11 Dec, db73348c: a chip on "what's the element size on this face?" after delivery was answered
+#: "Which face do you mean? Click it on the model"): THE PICK IS PART OF WHAT THE USER SAID. The faces or bodies a
+#: message carries are named in brackets after its words, in the model's own copy of the turn - "this face" and
+#: "here" then point at them - and on the newest turn after a run, where that place's measured numbers are
+PICKED_LINE = "[Picked on the model with this message: {picks}.]"
+PICKED_NUMBERS = (" [Their measured numbers on the delivered mesh are in the system text under "
+                  "at_the_place_they_picked: \"this face\", \"here\" and \"this hole\" mean these.]")
+
+
+def _picks_named(m: Mapping) -> str:
+    out = []
+    for f in m.get("faces") or ():
+        if isinstance(f, Mapping) and f.get("id"):
+            label, fid = str(f.get("label") or "").strip(), str(f["id"])
+            out.append(f"{label} ({fid})" if label and fid not in label else (label or fid))
+        elif isinstance(f, str) and f:
+            out.append(f)
+    return "; ".join(out[:20])
+
+
+def _build_llm_messages(system: str, state_messages: list, *, place_held: bool = False) -> list[dict]:
+    """The model's messages: the system text, then the conversation's user and assistant turns as said - a user turn
+    with picks names them after its words (PICKED_LINE); `place_held`: the newest user turn's place has its numbers in
+    the system text (a turn after a run)."""
     messages: list[dict] = [{"role": "system", "content": system}]
-    for m in state_messages:
+    users = [i for i, m in enumerate(state_messages) if isinstance(m, dict) and m.get("role") == "user"]
+    newest = users[-1] if users else -1
+    for i, m in enumerate(state_messages):
         if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
-            messages.append({"role": m["role"], "content": str(m.get("content", ""))})
+            text = str(m.get("content", ""))
+            picks = _picks_named(m) if m.get("role") == "user" else ""
+            if picks:
+                text = (text.rstrip() + "\n" if text.strip() else "") + PICKED_LINE.format(picks=picks)
+                if place_held and i == newest:
+                    text += PICKED_NUMBERS
+            messages.append({"role": m["role"], "content": text})
     return messages
 
 
@@ -1499,7 +1530,7 @@ async def node_intake(state: PipelineState) -> dict:
                                        str(state.get("session_id") or ""))).get("part") or {}
     system += _rw.intake_next_step_block(state, _part)
     state_messages = state.get("messages", [])
-    llm_messages = _build_llm_messages(system=system, state_messages=state_messages)
+    llm_messages = _build_llm_messages(system=system, state_messages=state_messages, place_held=bool(_run_job))
 
     _budget = turn.assess_budget(state_messages, awaiting_confirmation=_awaiting_confirmation)
     if _budget.exhausted:
