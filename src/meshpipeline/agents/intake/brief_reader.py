@@ -297,6 +297,11 @@ def _known_path(path: str, bodies: set[str], faces_ok: Callable[[str], bool]) ->
 NOT_PLACED_WHY = "that place could not be matched on your part, so nothing was set there - pick it on the part and say it again"
 
 
+#: NOTE-37: why a row only some of whose places were matched is the next best
+PART_PLACED_WHY = ("some of the places it names could not be matched on your part, so it was set on the rest - pick the "
+                   "others on the part and say it again")
+
+
 def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tuple[list[dict], dict]:
     """The model's rows kept only where honest: the quote found in the input (else the row is dropped and counted),
     ids from the facts (a part named but not found keeps its row, unplaced), settings only of known bodies and faces.
@@ -330,10 +335,12 @@ def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tup
         ids = [str(i) for i in about.get("ids") or []]
         kind = str(about.get("kind") or "model")
         known = {"part": bodies, "feature": features | bodies, "face": {i for i in ids if face_ok(i)}}.get(kind)
+        part_placed = False
         if known is not None:
             keep = [i for i in ids if i in known]
             counts["dropped_ids"] += len(ids) - len(keep)
             about["ids"] = keep
+            part_placed = 0 < len(keep) < len(ids)
         r["about"] = about
         sets = [s for s in r.get("set") or [] if isinstance(s, Mapping)
                 and _known_path(str(s.get("path") or ""), bodies, face_ok)]
@@ -341,6 +348,11 @@ def checked_rows(raw_rows: Any, items: Sequence[Mapping], facts: Mapping) -> tup
         if (r.get("set") or []) and not sets and str(r.get("status") or "") == "applied":
             # NOTE-31: every setting of the row was dropped, so nothing was applied: never said as applied
             r["status"], r["why"] = "not_possible", NOT_PLACED_WHY
+        elif sets and len(sets) < len(r.get("set") or []) and str(r.get("status") or "") == "applied":
+            # NOTE-37: some of its places could not be matched: set on the rest, said - never "applied" whole
+            r["status"], r["why"] = "next_best", PART_PLACED_WHY
+        elif part_placed and str(r.get("status") or "") == "applied":
+            r["status"], r["why"] = "next_best", PART_PLACED_WHY
         r["set"] = sets
         r["source"] = str(items[where].get("source") or "chat message")
         out.append(r)
