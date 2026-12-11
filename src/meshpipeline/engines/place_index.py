@@ -99,7 +99,7 @@ def _planned(plan: Mapping | None) -> tuple[dict[str, list[dict]], dict[str, flo
             continue
         row: dict[str, Any] = {"kind": str(z.get("kind") or "")}
         if z.get("size_m"):
-            row["size_mm"] = _r(float(z["size_m"]) * 1e3)
+            row["planned_size_mm"] = _r(float(z["size_m"]) * 1e3)   # the plan's target before the run, not measured
         for k in ("rule", "why", "source"):
             if z.get(k):
                 row[k] = str(z[k])[:200]
@@ -178,6 +178,78 @@ def _bands(plan: Mapping | None, named: list[tuple[str, np.ndarray]], P: np.ndar
     return out
 
 
+def _rims(tris: np.ndarray) -> list[int]:
+    """The element edges round each rim of a round place (its faces' triangles together): the edges used by one of
+    its triangles only, in connected loops - the count of element edges on each rim, as one counts them by eye."""
+    e = np.sort(np.vstack([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
+    u, c = np.unique(e, axis=0, return_counts=True)
+    rim = u[c == 1]
+    if not len(rim):
+        return []
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    nodes, inv = np.unique(rim.ravel(), return_inverse=True)
+    inv = inv.reshape(-1, 2)
+    g = coo_matrix((np.ones(len(inv)), (inv[:, 0], inv[:, 1])), shape=(len(nodes), len(nodes)))
+    _k, lab = connected_components(g, directed=False)
+    counts = np.bincount(lab[inv[:, 0]])
+    return sorted(int(n) for n in counts if n >= 3)
+
+
+def _zone_counts(plan: Mapping | None, named: list[tuple[str, np.ndarray]], med: Mapping[str, float], P: np.ndarray,
+                 faces: dict[str, dict]) -> tuple[list[dict], list[dict]]:
+    """THE CHECKS' OWN COUNTS, place by place (engines/fea_checks.measure): a wall zone's elements through it are its
+    thickness over the median of its faces' median sizes, and a hole, fillet or notch's elements per quarter turn its
+    radius over the same - so the index says the result's figure and WHERE it is (the wall's faces together, never one
+    face's own size). A round place also carries the element edges counted round each rim. Each face carries its
+    places' figures. ([walls], [round places])"""
+    from meshpipeline.engines import fea_checks
+    from meshpipeline.engines import fea_plan as FR
+    tris = dict(named)
+    walls: list[dict] = []
+    rounds: list[dict] = []
+    for z in (plan or {}).get("zones") or ():
+        if not isinstance(z, Mapping):
+            continue
+        kind = str(z.get("kind") or "")
+        names = [str(f) for f in z.get("faces") or ()]
+        got = [med[f] for f in names if med.get(f)]
+        if not got:
+            continue
+        h = float(np.median(got))
+        if kind == "wall" and z.get("thickness_m"):
+            t = float(z["thickness_m"]) * 1e3
+            row = {"zone": str(z.get("id") or ""), "faces": names[:4], "thickness_mm": _r(t), "measured_size_mm": _r(h),
+                   "through_wall": _r(t / h, 2), "needed": fea_checks._wall_need(z)}
+            if names[0] in faces:
+                row["at_mm"] = faces[names[0]].get("centre_mm")
+            walls.append(row)
+            for f in names:
+                if f in faces and t / h < float(faces[f].get("through_wall", math.inf)):
+                    faces[f].update(wall_mm=_r(t), through_wall=_r(t / h, 2), wall_faces=names[:4])
+        elif kind in ROUND_KINDS and z.get("radius_m"):
+            r = float(z["radius_m"]) * 1e3
+            q = FR.QUARTER * r / h
+            row = {"zone": str(z.get("id") or ""), "kind": kind, "faces": names[:4], "radius_mm": _r(r),
+                   "measured_size_mm": _r(h), "per_quarter_turn": _r(q, 2), "elements_around": _r(4.0 * q, 1),
+                   "needed_per_quarter": float(z.get("per_quarter") or FR.HOT_SPOT_PER_QUARTER)}
+            if z.get("size_m"):
+                row["planned_size_mm"] = _r(float(z["size_m"]) * 1e3)
+            mine = [tris[f] for f in names if f in tris]
+            if mine:
+                rims = _rims(np.concatenate(mine))
+                if rims:
+                    row["rim_edges"] = rims
+            if names[0] in faces:
+                row["at_mm"] = faces[names[0]].get("centre_mm")
+            rounds.append(row)
+            for f in names:
+                if f in faces and "per_quarter_turn" not in faces[f]:
+                    faces[f].update({k: row[k] for k in ("radius_mm", "per_quarter_turn", "elements_around")
+                                     if k in row}, **({"rim_edges": row["rim_edges"]} if "rim_edges" in row else {}))
+    return walls, rounds
+
+
 def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = None,
           plan: Mapping | None = None, rules: Mapping | None = None) -> dict | None:
     """The index of a solid FEA mesh in read_msh's by-face form (`points`, `tets`, `patches` [(name, triangles)]).
@@ -247,15 +319,8 @@ def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = 
                 row["quality"] = quality[name]
             if name in zones:
                 row["planned"] = zones[name][:6]
-            if name in walls and medians[i] > 0:
-                row["wall_mm"] = _r(walls[name])
-                row["through_wall"] = _r(walls[name] / medians[i], 2)
-            if name in radii and medians[i] > 0:
-                # the checks' own count (engines/fea_checks.measure: a quarter turn of the radius over the size)
-                q = math.pi / 2.0 * radii[name] / medians[i]
-                row["radius_mm"] = _r(radii[name])
-                row["per_quarter_turn"] = _r(q, 2)
-                row["elements_around"] = _r(4.0 * q, 1)
+            if medians[i] > 0:
+                row["measured_size_mm"] = _r(medians[i])   # the size there as built: the median surface edge
             if name in spots:
                 # a thin spot: the size of the face's elements within its ball (engines/fea_checks.spot_size), and the
                 # count through it - the checks' own figure, so "where is the thinnest wall" has a place
@@ -282,6 +347,7 @@ def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = 
                     faces[name]["bands"] = sorted(rows, key=lambda g: g["through_wall"])[:MAX_SPOTS]
         except Exception as exc:  # noqa: BLE001 - the faces stand without their bands
             logger.warning("place index: taper bands not measured (%s)", type(exc).__name__)
+        walls_rows, rounds = _zone_counts(plan, named, {named[i][0]: medians[i] for i in medians}, P, faces)
         for i, (name, _t) in enumerate(named):
             near = sorted(nxt.get(i, ()), key=lambda j: medians.get(j, 0.0))[:MAX_NEXT]
             if near:
@@ -289,6 +355,10 @@ def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = 
         out = {"version": VERSION, "rule": RULE, "unit": "mm", "faces": faces,
                "elements": int(len(T)) if T is not None else None,
                "base_mm": _r(float(plan["base_size_m"]) * 1e3) if plan and plan.get("base_size_m") else None}
+        if walls_rows:
+            out["walls"] = sorted(walls_rows, key=lambda w: w["through_wall"])[:200]
+        if rounds:
+            out["round_places"] = sorted(rounds, key=lambda w: w["per_quarter_turn"])[:200]
         if whole_wall:
             out["through_wall"] = whole_wall                 # the result's own figure for the whole mesh
         if len(mesh["patches"]) > MAX_FACES:

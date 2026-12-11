@@ -34,10 +34,18 @@ MEANS = {
     "tris": "surface elements on that face", "behind": "volume elements touching that face",
     "quality": "each quality measure over the elements at that face: worst and typical (median), the limit the "
                "result holds it to, low=true when smaller is worse, past_limit = how many elements there are past it",
-    "planned": "what the plan put on that face before the run and by which rule (size_mm, rule, why)",
-    "through_wall": "elements through the wall under that face at its median size (wall_mm / median edge)",
-    "per_quarter_turn": "elements per quarter turn round that hole, fillet or notch (radius_mm) at its median size; "
-                        "elements_around = a full turn",
+    "measured_size_mm": "the element size there AS BUILT (the median surface edge, measured on the delivered mesh) - "
+                        "the size to say for the place",
+    "planned": "what the plan aimed for on that face BEFORE the run and by which rule (planned_size_mm, rule, why) - a "
+               "target, not the delivered size; say it as planned only beside the measured size",
+    "through_wall": "elements through the wall under that face, the checks' own count (the wall's thickness over the "
+                    "median size of the wall's faces together, wall_faces)",
+    "per_quarter_turn": "elements per quarter turn round that hole, fillet or notch (radius_mm), the checks' own count "
+                        "(a quarter turn of the radius over the measured size); elements_around = a full turn by the "
+                        "same rule",
+    "rim_edges": "element edges counted round each rim of that hole, fillet or notch on the delivered mesh",
+    "walls": "each wall the plan measured: its faces together (the wall lies between them), thickness, measured size, "
+             "elements through it (the checks' count), and where",
     "walls_short": "the result's own through-the-wall rows on that face that fell short of their count",
     "bands": "bands of the face where its wall thins towards an edge (edge_with, from_edge_mm): thickness, the "
              "element size there and the elements through it",
@@ -241,9 +249,16 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     if not index:
         return {}
     faces = index.get("faces") or {}
-    walls = [{"face": str(k), "through_wall": v["through_wall"], "wall_mm": v.get("wall_mm"),
-              "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"), "where": "the face"}
-             for k, v in faces.items() if v.get("through_wall") is not None]
+    if index.get("walls"):
+        # the checks' own walls: the wall lies between its faces, said together with its count (one row, one place)
+        walls = [{"faces": w.get("faces"), "through_wall": w["through_wall"], "wall_mm": w.get("thickness_mm"),
+                  "size_mm": w.get("measured_size_mm"), "at_mm": w.get("at_mm"),
+                  "where": "the wall between " + " and ".join(str(f) for f in w.get("faces") or ())}
+                 for w in index["walls"]]
+    else:
+        walls = [{"face": str(k), "through_wall": v["through_wall"], "wall_mm": v.get("wall_mm"),
+                  "size_mm": (v.get("edge_mm") or [None, None])[1], "at_mm": v.get("centre_mm"), "where": "the face"}
+                 for k, v in faces.items() if v.get("through_wall") is not None]
     walls += [{"face": str(k), "through_wall": s["through_wall"], "wall_mm": s.get("thickness_mm"),
                "size_mm": s.get("size_mm"), "at_mm": s.get("at_mm"), "where": "a thin spot on the face"}
               for k, v in faces.items() for s in v.get("thin_spots") or ()]
@@ -260,7 +275,14 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     if short:
         out["walls_short_of_their_count"] = sorted(short, key=lambda w: w.get("elements") or 0)[:n]
     if index.get("through_wall"):
-        out["through_wall_whole_mesh"] = dict(index["through_wall"])
+        whole = dict(index["through_wall"])
+        least = whole.get("min")
+        there = [w for w in walls if isinstance(least, (int, float)) and abs(float(w["through_wall"]) - least) <= 0.015]
+        if there:
+            # the result's figure WITH its place, in the same row
+            whole["where"] = there[0]["where"]
+            whole["at_mm"] = there[0].get("at_mm")
+        out["through_wall_whole_mesh"] = whole
     worst: dict[str, list[dict]] = {}
     keys = {k for v in faces.values() for k in (v.get("quality") or {})}
     for key in sorted(keys):
@@ -435,6 +457,13 @@ def by_kind(index: Mapping | None, kind: str, n: int = 6) -> dict:
     kind = {"thin_wall": "wall", "thin_spot": "wall_spot", "spot": "wall_spot", "band": "taper", "hole_wall": "hole",
             "flange": "part"}.get(kind, kind)
     faces = (index.get("faces") or {}) if index else {}
+    rounds = [r for r in (index or {}).get("round_places") or () if r.get("kind") == kind]
+    if rounds:
+        # the checks' own round places: each hole with its faces together, measured size, counts and rim edges
+        rounds = sorted(rounds, key=lambda r: r.get("per_quarter_turn") or 0)
+        return {"kind": kind, "places": rounds[:n], "how_many": len(rounds),
+                "what_this_is": f"measured on the delivered mesh: each {kind} the plan made, its faces together "
+                                f"(measured_size_mm is as built; planned_size_mm is the plan's target before the run)"}
     got = [(str(k), v) for k, v in faces.items() if any(z.get("kind") == kind for z in v.get("planned") or ())]
     if not got and index and index.get("kind") in POLY_KINDS and kind in ("hole", "bore", "fillet", "round"):
         # STAGE 3: a shell or brick mesh has no plan zones by face - its round regions are its bores and fillets
