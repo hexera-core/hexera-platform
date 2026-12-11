@@ -172,6 +172,85 @@ def _face_kind(gmsh, tag: int, d: np.ndarray) -> str:
     return "other"
 
 
+#: PLAN-hex3, A RING OF QUADS ROUND A ROUND HOLE ALONG THE SWEEP (11 Dec). The section was paved right up to a bore:
+#: irregular quads and triangles at its rim, each a crooked column of bricks down the whole sweep. Now a round hole
+#: with room gets a wall round it, coaxial, one ring away, and the ring between is meshed in rows (its bricks are
+#: square to the bore all the way down). The ring is RING_WIDTHS x the size, the widest of them for which the body is
+#: solid out to the ring and RING_ROOM x the size past it (measured on the CAD at RING_SAMPLES points round, at the
+#: hole's two ends and middle), and it is cut in four by walls that end at it, so nothing past the ring is cut;
+#: no room, a boss, or anything that fails: the hole is cut as before, no ring.
+RULE_RING = "PLAN-hex3"
+RING_WIDTHS = (1.0, 0.7, 0.5)
+RING_ROOM = 0.5
+RING_SAMPLES = 16
+RING_CUTS = (45.0, 135.0, 225.0, 315.0)      # degrees from the plane's first direction
+
+
+def _ring_width(solid, origin, e1, e2, d, centre, r: float, zs, size_mm: float) -> float:
+    """The width of the ring of quads round the round hole at `centre` (axis d, radius r); 0.0: no ring."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN
+
+    def solid_at(rho: float) -> bool:
+        for z in zs:
+            for a in np.linspace(0.0, 2 * np.pi, RING_SAMPLES, endpoint=False):
+                p = origin + e1 * (centre[0] + rho * np.cos(a)) + e2 * (centre[1] + rho * np.sin(a)) + d * z
+                c = BRepClass3d_SolidClassifier(solid, gp_Pnt(float(p[0]), float(p[1]), float(p[2])), 1e-7)
+                if c.State() != TopAbs_IN:
+                    return False
+        return True
+
+    for k in RING_WIDTHS:
+        w = k * size_mm
+        if solid_at(r + 0.3 * w) and solid_at(r + w) and solid_at(r + w + RING_ROOM * size_mm):
+            return float(w)
+    return 0.0
+
+
+def _ring_rows(gmsh, cap: int, origin, e1, e2, centre, r: float, big: float, size_mm: float) -> list[int] | None:
+    """Set the rows of a ring piece's cap (an arc on the hole, an arc on the ring - either may be in several curves,
+    cut at a seam - and two lines across the ring). Returns its four corner points; None: not such a face."""
+    occ = gmsh.model.occ
+    inner: list[tuple[int, float]] = []
+    outer: list[tuple[int, float]] = []
+    lines: list[int] = []
+    corners: list[int] = []
+    for _dd, c in gmsh.model.getBoundary([(2, cap)], oriented=False):
+        c = abs(c)
+        pts = [abs(v) for _d0, v in gmsh.model.getBoundary([(1, c)], oriented=False)]
+        if len(pts) != 2:
+            return None
+        ends = [np.asarray(gmsh.model.getValue(0, v, []), float) for v in pts]
+        ln = float(occ.getMass(1, c))
+        if ln > float(np.linalg.norm(ends[1] - ends[0])) * (1 + 1e-6):
+            q = ends[0] - origin
+            rho = float(np.hypot(q @ e1 - centre[0], q @ e2 - centre[1]))
+            if abs(rho - r) < 1e-4 * big:
+                inner.append((c, ln / r))
+            elif abs(rho - big) < 1e-4 * big:
+                outer.append((c, ln / big))
+            else:
+                return None
+        else:
+            lines.append(c)
+            corners += pts
+    turn = sum(a for _c, a in inner)
+    if not inner or not outer or len(lines) != 2 or len(set(corners)) != 4             or abs(turn - sum(a for _c, a in outer)) > 1e-3:
+        return None
+    n_arc = max(2, int(round(turn * 0.5 * (r + big) / size_mm)), len(inner), len(outer))
+    n_row = max(1, int(round((big - r) / size_mm)))
+    for group in (inner, outer):
+        left = n_arc
+        for k, (c, a) in enumerate(group):
+            n = left if k == len(group) - 1 else min(max(1, int(round(n_arc * a / turn))), left - (len(group) - 1 - k))
+            left -= n
+            gmsh.model.mesh.setTransfiniteCurve(c, n + 1)
+    for c in lines:
+        gmsh.model.mesh.setTransfiniteCurve(c, n_row + 1)
+    return sorted(set(corners))
+
+
 def mesh_mixed(solid, prism: pp.Prism | None, work: Path | str, *, size_mm: float) -> Solid:
     """Bricks in the prism pieces, tetrahedra (and pyramids at their quads) in the rest; the whole body in
     tetrahedra when this cannot be done (said in the record)."""
@@ -212,6 +291,7 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
         occ.synchronize()
         # curtains: the outline of every cap, and a box round every face that is neither cap nor side
         caps, others, bands = [], [], []
+        rings: list[tuple[np.ndarray, float, float]] = []      # (centre in the plane, hole radius, ring radius)
         for _dd, f in gmsh.model.getBoundary([(3, vols[0])], oriented=False):
             k = _face_kind(gmsh, f, d)
             (caps if k == "cap" else others if k == "other" else bands if not _vertical_curves(gmsh, f, d, tol)
@@ -236,7 +316,36 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
             bc = np.array([[x, y, z] for x in (b[0], b[3]) for y in (b[1], b[4]) for z in (b[2], b[5])])
             fuv = np.c_[(bc - origin) @ e1, (bc - origin) @ e2]
             mid = fuv.mean(axis=0)
-            tools += _rect_curtain(gmsh, origin, e1, e2, d, mid, fuv.max(axis=0) + size_mm, z_lo, z_hi - z_lo)
+            reach = fuv.max(axis=0) + size_mm
+            try:
+                # PLAN-hex3: a round hole with room gets a wall one ring away (the ring between meshed in rows)
+                ext = np.ptp(fuv, axis=0)
+                r = 0.25 * float(ext.sum())
+                zz = (bc - origin) @ d
+                h = float(zz.max() - zz.min())
+                w = 0.0
+                if gmsh.model.getType(2, f) == "Cylinder" and abs(ext[0] - ext[1]) < 1e-4 * max(r, 1e-9):
+                    w = _ring_width(solid, origin, e1, e2, d, mid, r,
+                                    (zz.min() + 0.02 * h, 0.5 * (zz.min() + zz.max()), zz.max() - 0.02 * h), size_mm)
+                if w:
+                    c0 = origin + e1 * mid[0] + e2 * mid[1] + d * z_lo
+                    circ = occ.addCircle(float(c0[0]), float(c0[1]), float(c0[2]), r + w,
+                                         zAxis=[float(v) for v in d], xAxis=[float(v) for v in e1])
+                    tools += [x for x in occ.extrude([(1, circ)], *[float(v) for v in d * (z_hi - z_lo)])
+                              if x[0] == 2]
+                    # the ring cut in four by walls that end at it (nothing past the ring is cut)
+                    for a in RING_CUTS:
+                        u = e1 * np.cos(np.radians(a)) + e2 * np.sin(np.radians(a))
+                        base = origin + e1 * mid[0] + e2 * mid[1]
+                        pts = [occ.addPoint(*[float(v) for v in base + u * rho + d * z])
+                               for rho, z in ((0.5 * r, z_lo), (r + w, z_lo), (r + w, z_hi), (0.5 * r, z_hi))]
+                        tools.append((2, occ.addPlaneSurface([occ.addCurveLoop(
+                            [occ.addLine(pts[i], pts[(i + 1) % 4]) for i in range(4)])])))
+                    rings.append((mid, r, r + w))
+                    continue
+            except Exception:  # noqa: BLE001 - no ring round this hole: cut as before
+                pass
+            tools += _rect_curtain(gmsh, origin, e1, e2, d, mid, reach, z_lo, z_hi - z_lo)
         out, _ = occ.fragment([(3, vols[0])], tools)
         occ.synchronize()
         pieces = [t for dd, t in out if dd == 3]
@@ -311,6 +420,26 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
                 tr = [1, 0, 0, d[0] * (z - z0), 0, 1, 0, d[1] * (z - z0), 0, 0, 1, d[2] * (z - z0), 0, 0, 0, 1]
                 gmsh.model.mesh.setPeriodic(2, [f], [f0], [float(v) for v in tr])
                 masters[f] = (f0, z - z0)
+        # PLAN-hex3: the ring pieces' caps in rows (a copied cap takes its master's mesh)
+        ringed = 0
+        for p, (b, t, _zl, _zh) in prism_pieces.items():
+            if not rings:
+                break
+            bb = np.array(gmsh.model.getBoundingBox(3, p))
+            bc = np.array([[x, y, z] for x in (bb[0], bb[3]) for y in (bb[1], bb[4]) for z in (bb[2], bb[5])])
+            puv = np.c_[(bc - origin) @ e1, (bc - origin) @ e2]
+            for centre, r, big in rings:
+                if np.abs(puv - centre).max() > big + 1e-4 * big + tol:
+                    continue
+                try:
+                    for cap in (b, t):
+                        four = _ring_rows(gmsh, cap, origin, e1, e2, centre, r, big, size_mm)
+                        if four and cap not in masters:
+                            gmsh.model.mesh.setTransfiniteSurface(cap, cornerTags=four)
+                            ringed += 1
+                except Exception:  # noqa: BLE001 - that piece is paved as before
+                    pass
+                break
         gmsh.model.mesh.generate(2)
         # tetrahedra only in the pieces that are not prisms
         # the prism pieces leave the model (their faces and the faces' meshes stay): gmsh fills only the rest
@@ -368,6 +497,11 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
            "free_face_area_mm2": round(free_area(xyz, blocks), 3), "cad_area_mm2": round(pp.area(solid), 3),
            "where_tets": "the pieces that are not prisms (round every face neither flat on a level nor along the "
                          "axis, one element size out), joined to the bricks by pyramids"}
+    if rings:
+        # PLAN-hex3: where the rings are (centre in the body's frame, hole and ring radius) and how many caps got rows
+        rec["hole_rings"] = {"rule": RULE_RING, "holes": len(rings), "caps_in_rows": int(ringed),
+                             "rings": [[*map(float, origin + e1 * c[0] + e2 * c[1]), float(r), float(big)]
+                                       for c, r, big in rings]}
     return Solid(xyz=xyz, blocks=blocks, record=rec)
 
 

@@ -1,5 +1,5 @@
-# Responsibility: Pin PLAN-hex1 and PLAN-hex2 (11 Dec): the prism reading never fills a hole that goes right through the body - it sweeps along the holes when that keeps everything, keeps filling a blind tapped hole in a plate's edge, and leaves a body no axis sweeps as not a prism stack; and a sweep that is empty or not the body's volume is never delivered (the bricks-and-tetrahedra mesh is).
-# Boundaries: OpenCASCADE parts built here; the last test meshes a small block (gmsh).
+# Responsibility: Pin PLAN-hex1 and PLAN-hex2 (11 Dec): the prism reading never fills a hole that goes right through the body - it sweeps along the holes when that keeps everything, keeps filling a blind tapped hole in a plate's edge, and leaves a body no axis sweeps as not a prism stack; a sweep that is empty or not the body's volume is never delivered (the bricks-and-tetrahedra mesh is); and that mesh puts a ring of quads round a round hole along the sweep when there is room (PLAN-hex3).
+# Boundaries: OpenCASCADE parts built here; the last tests mesh small blocks (gmsh).
 from __future__ import annotations
 
 import numpy as np
@@ -84,3 +84,32 @@ def test_an_empty_section_mesh_never_gives_an_empty_body(tmp_path, monkeypatch):
     r = rec["bodies"]["Part_1"]
     assert r["sweep_not_kept"]["rule"] == "PLAN-hex2" and "empty" in r["sweep_not_kept"]["why"]
     assert sum(len(b.conn) for b in m.blocks) > 0 and len(m.xyz) > 0
+
+
+def test_the_bricks_and_tetrahedra_mesh_puts_a_ring_of_quads_round_a_bore_along_the_sweep(tmp_path):
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_fallback as pf
+
+    s = _cut(_box(0, 0, 0, 20, 40, 30), _cyl(-1, 20, 15, 6.0, 22, axis=(1, 0, 0)))
+    solid = pp.solids_of(s)[0]
+    got = pf.mesh_mixed(solid, None, tmp_path, size_mm=3.0)
+    rec = got.record
+    assert "fallback" not in rec and rec["hole_rings"]["holes"] == 1 and rec["hole_rings"]["caps_in_rows"] >= 4
+    assert rec["mesh_volume_mm3"] == pytest.approx(rec["cad_volume_mm3"], rel=0.02) and rec["tetra"] == 0
+    # every node within the ring's radius lies on the bore or on the ring's circle: one row of quads between
+    rho = np.hypot(got.xyz[:, 1] - 20.0, got.xyz[:, 2] - 15.0)
+    near = rho[rho < 9.0 + 1e-6]
+    assert len(near) and np.all((np.abs(near - 6.0) < 1e-6) | (np.abs(near - 9.0) < 1e-6))
+    end = np.abs(got.xyz[:, 0]) < 1e-9
+    on_bore, on_ring = int((end & (np.abs(rho - 6.0) < 1e-6)).sum()), int((end & (np.abs(rho - 9.0) < 1e-6)).sum())
+    assert on_bore == on_ring and on_bore % 4 == 0 and on_bore >= 8
+
+
+def test_a_bore_with_no_room_gets_no_ring_and_still_meshes(tmp_path):
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_fallback as pf
+
+    s = _cut(_box(0, 0, 0, 20, 40, 14), _cyl(-1, 20, 7, 6.0, 22, axis=(1, 0, 0)))      # 1 mm above and below
+    got = pf.mesh_mixed(pp.solids_of(s)[0], None, tmp_path, size_mm=3.0)
+    assert "hole_rings" not in got.record
+    assert got.record["mesh_volume_mm3"] == pytest.approx(got.record["cad_volume_mm3"], rel=0.03)
