@@ -54,7 +54,7 @@ UNREAD_WAY_OUT = ("To go on, upload it again to read it once more, or upload the
                   "your CAD). If you meant a fluid flowing around or through it (CFD), upload it again and say so.")
 UNREAD_STOPPED = "the check stopped before the surface was read"
 UNREAD_FACES = "its faces could not be read as one surface"
-_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep")
+_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD
 
 
 def summarise(reading: dict | None) -> dict | None:

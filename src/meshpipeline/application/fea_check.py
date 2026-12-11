@@ -144,7 +144,7 @@ NOT_SOLID = ("This is a surface, not a closed solid: {why}. FEA version 1 meshes
 WAY_OUT_SOLID = ("To go on, upload the part as one closed solid (a STEP from your CAD, or a watertight "
                  "STL). If you meant a fluid flowing around or through it (CFD), upload it again and "
                  "say so.")
-_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep")
+_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD
 
 
 def has_solid(facts: dict | None) -> bool:

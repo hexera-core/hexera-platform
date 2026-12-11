@@ -3459,7 +3459,7 @@ def _start_early_fea(session_id: str, stored: dict | None, purpose_text: str,
         if not stored or not isinstance(stored.get("source"), dict) or not _is_fea(purpose_text):
             return None
         suffix = str(stored["source"].get("suffix_hint") or "").lower()
-        if suffix not in (".step", ".stp", ".iges", ".igs"):
+        if suffix not in (".step", ".stp", ".iges", ".igs", ".3dm"):
             return None
         return _EarlyFea(session_id, stored["source"], interpretation)
     except Exception as exc:  # noqa: BLE001 - measured after the scout, as before
