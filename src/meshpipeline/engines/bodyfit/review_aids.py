@@ -57,19 +57,46 @@ on that path here, which is the part that differs from the cut-cell route - it c
 index, not from the export - so a reader of a refusal over this size still gets a picture of what
 was refused.
 
-WHY THE EXPORT IS THIS PACKAGE'S OWN AND NOT THE CUT-CELL ENGINE'S, which is a deliberate refusal
+WHY THE EXPORT IS THIS PACKAGE'S OWN AND NOT THE CUT-CELL ENGINE'S, and it is no longer a refusal
 to borrow. `cfmesh_conjugate/foam_exec.export_volume_vtk` is most of a rank-merging export:
 `processor_dirs`, `_volume_from_ranks`, `export_workers`, `RANK_VTK_DIRNAME`,
 `RANK_EXPORT_PEAK_BYTES`, a merge and a `.vtm` written afterwards, all of it there because THAT
-engine "delivers the regions across N ranks with no reconstructParMesh" (its own words). This
-chain runs every stage serially - `native.stages` emits `blockMesh`, `snappyHexMesh -overwrite`,
-`topoSet`, `splitMeshRegions -cellZonesOnly -overwrite`, `checkMesh -region <name>` and nothing
-with an `mpirun` in front of it - so `constant/<region>/polyMesh` always has its `points`, and the
-serial command below is the whole of what this route needs. Borrowing the other engine's function
-would import a decomposed-delivery policy this route does not have, and the module it lives in
-reaches into `cfmesh_conjugate.pinch`, so it could not become a shared peer without taking that
-bundle with it. What IS shared is the pair of numbers that bound any foamToVTK export, and those
-are `engines/foam_export_times.py`, the peer that already names that tool's output layout.
+engine "delivers the regions across N ranks with no reconstructParMesh" (its own words).
+
+THIS CHAIN IS NOT SERIAL ANY MORE, so the reason that used to be written here is dead.
+`native.stages` ends in `_parallelise`, which inserts `decomposePar` and `redistributePar` and
+puts `snappyHexMesh`, every `refineMesh`/`topoSet` and `splitMeshRegions -cellZonesOnly` under
+mpirun, then merges ONE REGION PER STAGE. What still makes the serial command below the whole of
+what this route needs is not the absence of ranks but the ORDER: this module runs after the
+merges, `runner` proves every merged region against `native.REQUIRED_POLYMESH` and only then
+deletes the `processor*` copy, so by the time anything here opens a mesh there is exactly one
+`constant/<region>/polyMesh` and no processor directories at all. `spec.py` depends on the same
+fact from the other end: the deliverable's `must_contain` is a TWO-STAR pattern that is only safe
+because this bundle declares no `processor*` member, so a bodyfit bundle is always a merged one.
+
+AND THE DECOMPOSED-REVIEW MACHINERY IS NOT THE OTHER ENGINE'S TO BORROW. It is shared product
+code this package may already import, and partly already does:
+`engines/determinism.CONJUGATE_MERGE_REGIONS`, `render/boundary_index.index_is_decomposed` and
+`write_index_decomposed`, `render/boundary_quality`, and `engines/polymesh_surface.processor_dirs`
+/ `decomposed_region_boundary` / `decomposed_rank_spans` - `viewer.py` here already imports from
+`polymesh_surface` and `native.py` from `determinism`. Only the publisher,
+`cfmesh_conjugate/conjugate._publish_decomposed_boundaries`, is engine-private; and
+`export_volume_vtk` itself still reaches into `cfmesh_conjugate.pinch`, so that ONE function could
+not become a shared peer without taking that bundle with it.
+
+THE BLOCKER IS `measure.py`, AND IT IS NOT THE FILE FORMAT. Its header says "Everything here reads
+ASCII polyMesh with numpy and nothing else", and that is the smaller half of it: `read_points`,
+`read_faces` and `read_boundary` each `read_text()` ONE polyMesh directory, and the string
+`processor` does not occur anywhere in the module. There is no union across ranks and no rank-span
+arithmetic, so on a decomposed delivery every number this route gates on - cells across the
+passage, the wall position, the interface conformality - would describe ONE rank's partition and
+nothing would say so. The format is not what stands in the way: `dicts.case_skeleton` writes
+`writeFormat ascii` and the parallel utilities obey `system/controlDict` (measured in
+`boundary_index._foam_format`, on a case whose controlDict said binary and whose processor
+directories therefore were), so this chain's own processor directories would be ascii. NOBODY HAS
+PUT THEM THROUGH THESE READERS and nobody has measured what a decomposed bodyfit review costs.
+What IS shared already is the pair of numbers that bound any foamToVTK export, and those are
+`engines/foam_export_times.py`, the peer that already names that tool's output layout.
 
 THE CUTS ARE STILL EMPTY, and that is a stated absence rather than an oversight. The frames the
 cut-cell route draws on the mesher (`native._render_cuts`) are how a 10.4 GB interior is reviewed

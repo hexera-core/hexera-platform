@@ -32,10 +32,16 @@ that looks like success:
      zone is not optional: `splitMeshRegions -cellZonesOnly` refuses any mesh with one unzoned
      cell and names the first it finds.
 
-  5. ONE surface in `refinementSurfaces`, not two. A plate envelope CONTAINS the coolant volume, so
-     a coolant cell is inside both surfaces, the later dict entry wins, and OpenFOAM floods
-     `findCellZoneInsideWalk ... but already marked as being in zone <name>` once per cell. The
-     second material is the COMPLEMENT and `topoSet` makes it after meshing.
+  5. NO ZONED SURFACE MAY CONTAIN ANOTHER in `refinementSurfaces`, which is NOT the rule "only
+     one". A plate envelope CONTAINS the coolant volume, so a coolant cell is inside both
+     surfaces, the later dict entry wins, and OpenFOAM floods `findCellZoneInsideWalk ... but
+     already marked as being in zone <name>` once per cell. DISJOINT surfaces are fine and that is
+     measured: `snappy` writes one `refinementSurfaces` entry per `zoned` pair, and the
+     three-region deliverable's two (coolant from y 21.610 up, chip from 20.130 down) produced
+     three regions with the flood line appearing ZERO times. `plan.zones_are_separable` checks the
+     rule from bounding boxes before a run rather than after. The CONTAINING material is the one
+     that is never a zoned surface at all: it is the COMPLEMENT, and `topoSet` makes it after
+     meshing.
 
 And one that is not a trap but a lever worth 2x: `locationInMesh` goes in the SOLID, not the fluid.
 In the fluid the castellation deletes the solid and there is nothing left for a second zone to be
@@ -319,17 +325,6 @@ def min_vol_for(plan: Plan) -> float:
     return max(1e-30, cell / 6.0 * MIN_VOL_SAFETY)
 
 
-#: Every key OpenFOAM 2412 demands of `addLayersControls`, and that is not a style point: most of
-#: them are read with `get<>`, so a missing one is a FATAL ERROR raised when the layer pass STARTS,
-#: which is after the castellation and the whole snap have been paid for. Six were missing here
-#: (`nRelaxIter`, `nSmoothNormals`, `nSmoothThickness`, `maxFaceThicknessRatio`,
-#: `minMedialAxisAngle`, `nBufferCellsNoExtrude`), so any layered run on this route would have died
-#: hours in with the mesh already built. The values are the shipped
-#: `caseDicts/mesh/generation/snappyHexMeshDict`'s own defaults except where a comment says
-#: otherwise.
-#:
-#: ONE COPY, read by both the snap dict and the post-split layers-only dict. Two copies of a
-#: mandatory key list is how six of them went missing in the first place.
 #: The outermost layer, as a fraction of the local cell, with `relativeSizes true`. MEASURED AND
 #: NOT CHOSEN, so it is a parameter: at 0.5 of a 7.74 um cell the post-split pass on the 4-pitch
 #: window delivered **0.139 layers of the 4 it was asked for** - 3.69% of the stack, 344 nm - and
@@ -337,8 +332,14 @@ def min_vol_for(plan: Plan) -> float:
 #: then 57.0, 38.0, 30.5, 19.0, 16.1 ... 3.48%), with `Reducing layer thickness at 0 nodes` every
 #: time. So it is not the medial axis: the run ends at 70.39 max non-orthogonality against
 #: `maxNonOrtho 65` with `relaxed 75`, sitting on the relaxed limit and dropping extrusion to stay
-#: inside it. A thinner stack is the one lever that has not been tried, which is why this is a
-#: keyword. See `docs/semiconductor/LAYER_PATH.md`.
+#: inside it. A THINNER STACK WAS THEN TRIED AND IS THE WRONG LEVER, which is the opposite of
+#: what this comment used to say: at 0.25 the pass extruded nothing at all on iteration 0, and
+#: 1.00 is the only one of the three measured points that delivered more than one layer of the
+#: four (1.93). The table and the reason are under `MIN_LAYER_FRACTION` below. It stays a KEYWORD
+#: because 0.5 is a measured point and not a derived value, so a sweep can move it without
+#: editing this module - `add_layers_only` and `_add_layers_controls` both take it, and
+#: `native.stages` forwards `layer_final_fraction` when a caller sets one. See
+#: `docs/semiconductor/LAYER_PATH.md`.
 FINAL_LAYER_FRACTION = 0.5
 
 #: The minimum OVERALL thickness of the whole layer stack, as a fraction of the local cell.
@@ -364,6 +365,19 @@ FINAL_LAYER_FRACTION = 0.5
 MIN_LAYER_FRACTION = 0.1
 
 
+# Every key OpenFOAM 2412 demands of `addLayersControls`, and that is not a style point: most of
+# them are read with `get<>`, so a missing one is a FATAL ERROR raised when the layer pass STARTS,
+# which is after the castellation and the whole snap have been paid for. Six were missing here
+# (`nRelaxIter`, `nSmoothNormals`, `nSmoothThickness`, `maxFaceThicknessRatio`,
+# `minMedialAxisAngle`, `nBufferCellsNoExtrude`), so any layered run on this route would have died
+# hours in with the mesh already built. The values are the shipped
+# `caseDicts/mesh/generation/snappyHexMeshDict`'s own defaults except where a comment says
+# otherwise.
+#
+# ONE COPY, read by both the snap dict and the post-split layers-only dict: `snappy` and
+# `add_layers_only` both call this and neither spells a key itself. Two copies of a mandatory key
+# list is how six of them went missing in the first place. THIS COMMENT BELONGS ON THIS FUNCTION
+# and had drifted two constants above it, where it described a single float.
 def _add_layers_controls(layer_block: str, final_fraction: float = FINAL_LAYER_FRACTION,
                          min_fraction: float = MIN_LAYER_FRACTION) -> str:
     if not 0.0 < final_fraction <= 4.0:
@@ -643,10 +657,25 @@ def decompose_par(ranks: int) -> str:
     worth writing down. A conjugate SOLVE must use `simple` with a matched `n`: a face on
     `fluid_to_solid` and its partner on `solid_to_fluid` have to land on the same rank, or the
     mapped-patch map becomes a distributed all-to-all search - measured as the difference between
-    a run that never finished an iteration and one that takes 15.4 s. None of that applies to
-    MESHING, because the mapped patches do not EXIST until `splitMeshRegions` makes them, and the
-    split runs after the mesh is back together on one core. So the only thing this decomposition
-    has to do is put an equal number of cells on each rank.
+    a run that never finished an iteration and one that takes 15.4 s.
+
+    THE SPLIT RUNS DECOMPOSED NOW, so the old reason written here - "the mapped patches do not
+    EXIST until `splitMeshRegions` makes them" - is not the reason any more.
+    `native._parallelise` puts `splitMeshRegions -cellZonesOnly` under mpirun on the arrangement
+    it measured, and its own comment records what that writes: `fluid_to_solid` and
+    `solid_to_fluid` as `mappedWall` INSIDE the processor directories, before any merge. What
+    makes `scotch` safe is that nothing opens them there: NO STAGE RUNS between the split and the
+    per-region `reconstructParMesh` (the one thing the runner reads at that point is processor0's
+    `system/<region>/` dicts, not a boundary file), `checkMesh` is deliberately held until after
+    the merges so it reads the files that are delivered, and a merge leaves ZERO processor
+    patches - so the decomposition this dictionary chose is gone before anything can build a
+    mapped-patch map on it, and the solve decomposes the delivered mesh itself with `simple`.
+    NOBODY HAS MEASURED A MAPPED-PATCH MAP BUILT ON A SCOTCH DECOMPOSITION HERE, so what one would
+    cost on this chain is unknown rather than cheap. (On `_parallelise`'s fallback arrangement - a
+    plan that asks for layers, or a tail it does not recognise - the mesh is merged first and the
+    tail including the split runs on one core, so the question does not arise there at all.)
+
+    So the only thing this decomposition has to do is put an equal number of cells on each rank.
 
     It must balance CELLS and not space. The refinement is local to the plan's fine box, so a
     coordinate split of the background is already wrong before the first halving and gets worse

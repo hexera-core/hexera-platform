@@ -470,11 +470,28 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
                                     f"has been kept."}
             _merges_owed.discard(st.name)
             if not _merges_owed:
-                # THE DISK, NOT TIDINESS. The plan priced this workspace at 118 GiB and the VM it
-                # picked has 257 GB, so holding the decomposed copy alongside the merged one is
-                # most of the disk for no use. Done in Python rather than as an `rm -rf
-                # processor*` stage so the path cannot be anything but this workspace, whatever
-                # the shell would have made of the glob.
+                # THE DELIVERABLE, NOT THE DISK RUNNING OUT. The disk this run gets is DERIVED
+                # and nothing fixes it: the plan prices the workspace off
+                # `plan.WRITTEN_BYTES_PER_CELL` (1818 B/cell, which is 909 DOUBLED precisely
+                # because this chain holds the decomposed block AND the merged regions), `driver`
+                # hands that figure to `mesh_machine.choose`, and `gce_vm.disk_gb_for` then buys
+                # 4x it plus 50 GB on a 200 GB floor - 522 GB at the 118 GiB this used to quote,
+                # not the 257 GB it quoted beside it. The nearest thing to 257 anywhere in this
+                # path is the MEMORY of the n2-highmem-32 that run landed on (256 GiB), which is
+                # not a disk; and gce_vm's own finding about the 4x is that it "was never the
+                # thing that ran out". Both copies at once are what that priced disk already
+                # paid for.
+                #
+                # WHAT DOES DEPEND ON THE COPY GOING is the deliverable's own proof, and it is
+                # not the return either (`gce_vm.RETURNED_SHARE_OF_WORKSPACE` is 1.05 of the SAME
+                # doubled figure, so it has room for both copies). It is `spec.py`: `must_contain`
+                # is a TWO-STAR pattern, and two stars only guarantee `constant/<region>/polyMesh`
+                # while this bundle declares no `processor*` member - with one present,
+                # `processor0/constant/polyMesh/points` satisfies that same pattern, and that is
+                # blockMesh's unsnapped background box, which is the very thing the second star
+                # exists to refuse. Done in Python rather than as an `rm -rf processor*` stage so
+                # the path cannot be anything but this workspace, whatever the shell would have
+                # made of the glob.
                 for pdir in sorted(ws.glob("processor*")):
                     if pdir.is_dir():
                         shutil.rmtree(pdir, ignore_errors=True)
