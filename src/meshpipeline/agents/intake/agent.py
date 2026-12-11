@@ -71,6 +71,18 @@ if TYPE_CHECKING:
     from meshpipeline.contracts.pipeline_state import PipelineState
 
 
+#: CHAT-llm13: WHAT THIS CONSOLE CAN ACT ON, as a fact in the intake loop's system text on every turn (the same facts the
+#: plan step's writer is given, agents/intake/reply_writer CHAT-llm12, said for a loop that has tools)
+APP_REACH = (
+    "\n\n## WHAT THIS CONSOLE CAN ACT ON\n"
+    "Only this console's work: the part they uploaded, its mesh plan and their requirements for it, and the meshes "
+    "made from it. Your tools act on that work only - web_search looks up meshing references for this part (typical "
+    "setups for its geometry and simulation) and nothing else. Nothing here connects to anything outside this "
+    "console: it cannot look up or check anything else (the weather, the news, the time, their files or accounts), "
+    "and you know nothing about those beyond what the conversation says.\n"
+)
+
+
 #: CHAT-llm13: THE LOOKUP THE CHAT MODEL CALLS ITSELF - what the delivered mesh is at a place (application/mesh_lookup:
 #: the place index the mesh machine built), for a place named in words or a follow-up; read only
 LOOK_UP_MESH_TOOL: dict = {
@@ -1465,7 +1477,7 @@ async def node_intake(state: PipelineState) -> dict:
         system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or ""),
                                                     notes=state.get("user_notes"),
                                                     picked=_last_user.get("faces"),
-                                                    mark=_mark_of_turn(state, _last_user)))
+                                                    mark=_mark_of_turn(state, _last_user), this_turn=True))
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
@@ -1475,6 +1487,9 @@ async def node_intake(state: PipelineState) -> dict:
     # mesh's size (or that it is not computed yet) - the chat answers from these, never a guess
     from meshpipeline.agents.intake import chat_facts
     system += chat_facts.facts_block(state)
+    # CHAT-llm13: what this console can act on, as a fact on every turn (the after-run turn was asked the weather and
+    # asked back for a location - the plan step's writer has had this since CHAT-llm12)
+    system += APP_REACH
     # CHAT-llm3: with the plan standing, the answer ends on the next step in its own words (no fixed line appended)
     from meshpipeline.agents.intake import reply_writer as _rw
     _part = await asyncio.to_thread(_rw.part_facts, str(state.get("session_id") or "")) \

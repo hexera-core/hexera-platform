@@ -53,6 +53,10 @@ PLANNED_NOTE = ("the run has not made the mesh yet: these are the PLANNED sizes 
                 "its status is applied")
 BUILT_NOTE = ("measured on the delivered mesh at the faces the user picked - these are the numbers for that place; "
               "a number said for it must be one of these")
+#: a turn after a run whose message carries no pick and no mark
+NO_PLACE = ("no face, body or mark came with this message: nothing on the model was picked with it, so the app does "
+            "not know which place words like 'here' or 'this face' mean; a whole-mesh figure is not the number for "
+            "a place")
 
 
 def index_of(viewer: Mapping | None) -> dict | None:
@@ -80,6 +84,12 @@ def pick_ids(picks: Iterable[Any] | None) -> list[str]:
 def _label(picks: Iterable[Any] | None) -> dict[str, str]:
     return {str(p.get("id")): str(p.get("label") or "") for p in picks or ()
             if isinstance(p, Mapping) and p.get("id") and p.get("label")}
+
+
+def picked_named(picks: Iterable[Any] | None) -> list[dict]:
+    """The picks a message carries as [{"face", "label"?}] - which place was picked, said when no numbers are held."""
+    labels = _label(picks)
+    return [{"face": pid, **({"label": labels[pid]} if labels.get(pid) else {})} for pid in pick_ids(picks)]
 
 
 _NUM = re.compile(r"(\d+)$")
@@ -415,4 +425,4 @@ def at_mark(index: Mapping | None, mark: Mapping | None) -> dict:
 
 __all__ = ["BUILT_NOTE", "MAX_PICKS", "MEANS", "NOT_HELD", "PLANNED_NOTE", "RULE", "built_at", "index_of",
            "overview", "pick_ids", "planned_at", "kept_plan", "delivered_index", "at_plan_step", "KINDS", "NO_INDEX",
-           "at_mark", "by_kind", "look", "near_point", "worst_by"]
+           "at_mark", "by_kind", "look", "near_point", "worst_by", "NO_PLACE", "picked_named"]

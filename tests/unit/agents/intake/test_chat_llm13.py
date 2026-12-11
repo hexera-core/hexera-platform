@@ -113,7 +113,8 @@ def test_a_pick_the_index_does_not_hold_is_said_with_the_nearest_it_holds():
     assert miss["nearest_numbers"]["edge_mm"] == [4.5, 5.5, 7.0]
     # a run whose mesh carries no index: the pick is said as not held
     old = asyncio.run(RC.for_chat("job-1", reader=_reader({"kind": "stl"}), picked=[_chip("Face_1")]))
-    assert old["at_the_place_they_picked"] == {"not_held": RC.NO_INDEX}
+    assert old["at_the_place_they_picked"] == {"not_held": RC.NO_INDEX,
+                                               "picked": [{"face": "Face_1", "label": "Face 1"}]}
 
 
 def test_a_lookup_is_a_dictionary_read_on_a_big_index():
@@ -237,6 +238,68 @@ def test_the_after_run_turn_hands_the_picked_place_to_the_model_and_keeps_its_nu
     system = seen[-1]
     assert '"at_the_place_they_picked"' in system and '"edge_mm": [1.27, 2.36, 2.96]' in system
     assert out["messages"][-1]["content"] == said
+
+
+def _after_run_system(monkeypatch, viewer, last_user: dict) -> str:
+    """The intake loop's system text on an after-run turn whose newest message is `last_user` (the real node)."""
+    import uuid
+
+    import meshpipeline.adapters.model_inference.router as llm_router
+    import meshpipeline.agents.intake.agent as intake
+    from meshpipeline.contracts.model_inference import ModelRoundResult
+    seen: list = []
+
+    async def _call(**kw):
+        seen.append(kw["messages"][0]["content"])
+        return ModelRoundResult(tool_calls=(), assistant_text="ok", finish_reason="stop")
+    monkeypatch.setattr(llm_router, "call_intake_model", _call)
+    monkeypatch.setattr(RC, "_read", _reader(viewer))
+    sid = str(uuid.uuid4())
+    state = {"job_id": sid, "session_id": sid, "user_id": "alice", "request_txt": "", "engine": "gmsh",
+             "purpose": "structural", "input_kind": "solid-body", "dimensionality": "3D", "engine_params": {},
+             "intake_patches": [], "requested_mesh_fidelity": None, "intake_gate": {},
+             "previous_run": {"job_id": str(uuid.uuid4()), "status": "succeeded", "cells": 18936,
+                              "purpose": "structural"},
+             "messages": [{"role": "user", "content": "FEA please, static stress, 2 mm on the whole part"},
+                          {"role": "assistant", "content": "Your mesh is ready, with notes."}, last_user]}
+    asyncio.run(intake.node_intake(state))
+    return seen[-1]
+
+
+def _delivered(system: str) -> dict:
+    head = "## THE DELIVERED MESH"
+    line = system[system.index(head):].split("\n", 2)[1]
+    return json.loads(line)
+
+
+# the dev session on c8a2fcda9 (12:51): a pick question answered with whole-mesh numbers as if they were the face's
+
+def test_a_pick_on_a_mesh_with_no_index_is_told_plainly_with_the_face_named(monkeypatch):
+    bare = {"engine": "gmsh", "surface": {"kind": "stl", "mesh_units": "m"}, "quality": {"cell_count": 18936}}
+    block = _delivered(_after_run_system(monkeypatch, bare, {
+        "role": "user", "content": "yo what's the size here", "faces": [_chip("Face_31", "Face 31 · curved 76 × 25 mm")]}))
+    at = block["at_the_place_they_picked"]
+    assert at["not_held"] == ML.NO_INDEX
+    assert at["picked"] == [{"face": "Face_31", "label": "Face 31 · curved 76 × 25 mm"}]
+    assert block["place_by_place"] == {"not_held": ML.NO_INDEX}
+    assert "place_on_this_message" not in block
+
+
+def test_a_message_with_no_pick_after_a_run_says_no_place_came_with_it(monkeypatch):
+    # on the dev result screen the message reached the server with no face on it (no chip): "here" has no place
+    block = _delivered(_after_run_system(monkeypatch, VIEWER, {"role": "user", "content": "yo what's the size here"}))
+    assert block["place_on_this_message"] == ML.NO_PLACE
+    assert "at_the_place_they_picked" not in block and block["place_by_place"]["thinnest_walls"]
+    picked = _delivered(_after_run_system(monkeypatch, VIEWER, {
+        "role": "user", "content": "and here?", "faces": [_chip("Face_1")]}))
+    assert "place_on_this_message" not in picked and picked["at_the_place_they_picked"]
+
+
+def test_the_after_run_turn_is_told_what_the_console_can_act_on(monkeypatch):
+    # asked the weather after delivery, the loop asked back for a location: it now reads what this console can do
+    from meshpipeline.agents.intake import agent as intake
+    system = _after_run_system(monkeypatch, VIEWER, {"role": "user", "content": "what's the weather like?"})
+    assert intake.APP_REACH in system and "the weather" in intake.APP_REACH
 
 
 # STAGE 2: the model calls the lookup itself; marks; places by kind, by point, by worst

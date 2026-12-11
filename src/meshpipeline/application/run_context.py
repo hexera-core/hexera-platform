@@ -350,12 +350,13 @@ def asked_before(notes: Any, started: Any) -> list[str]:
 
 
 async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None,
-                   notes: Any = None, picked: Any = None, mark: Any = None) -> dict:
+                   notes: Any = None, picked: Any = None, mark: Any = None, this_turn: bool = False) -> dict:
     """CHAT-llm10: the delivered run's block for the chat, with the session's earlier runs summarised. {} when the job
     cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload). CHAT-llm13: `picked` (the
     faces or bodies on the user's message) adds that place's measured numbers from the mesh's place index; with or
     without a pick, the thinnest walls and worst faces place by place; `mark` (a mark on the delivered mesh the
-    newest message was made at, VER-mark1) the faces at that mark with their numbers."""
+    newest message was made at, VER-mark1) the faces at that mark with their numbers. `this_turn`: `picked` and
+    `mark` are the newest message's own (the intake loop) - a message with neither is said to carry no place."""
     if not job_id:
         return {}
     try:
@@ -375,6 +376,7 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
                                                   "asked_before_the_run": FROM_NOTES}
         from meshpipeline.application import mesh_lookup
         index = mesh_lookup.index_of(viewer)
+        has_mark = isinstance(mark, Mapping) and bool(mark.get("center_m"))
         if index:
             at = mesh_lookup.built_at(index, picked)
             if at:
@@ -386,10 +388,17 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
             if seen:
                 block["place_by_place"] = seen
         else:
+            # NO INDEX (an older run, or a kind not indexed): the place asked about is named and the model told
+            # plainly it holds no numbers for it - never the whole mesh's figures passed off as that place's
             if mesh_lookup.pick_ids(picked):
-                block["at_the_place_they_picked"] = {"not_held": NO_INDEX}
-            if isinstance(mark, Mapping) and mark.get("center_m"):
+                block["at_the_place_they_picked"] = {"picked": mesh_lookup.picked_named(picked),
+                                                     "not_held": NO_INDEX}
+            if has_mark:
                 block["at_the_mark_they_made"] = {"not_held": NO_INDEX}
+            block["place_by_place"] = {"not_held": NO_INDEX}
+        if this_turn and not mesh_lookup.pick_ids(picked) and not has_mark:
+            # a turn with no pick says so: "here" with nothing picked has no place on the server
+            block["place_on_this_message"] = mesh_lookup.NO_PLACE
         ended = getattr(job, "completed_at", None) or getattr(job, "updated_at", None)
         if ended is not None:
             block["ended_at"] = str(ended)[:16]
