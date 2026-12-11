@@ -176,7 +176,9 @@ async def read(text: str, *, carries: bool = False, asked: bool = False, consent
     # CHAT-llm2: a question with a number or a plan word in it is the model's to tell apart from a request
     advice = not carries and asks_advice(text)
     requirement = PT.requirement_content(text, carries=carries)
-    if requirement and not advice:
+    if requirement and not (advice and code == PT.NOTE):
+        # (only words that would be SET as a requirement are asked of the model: a question the intake answers
+        # already, "what element type will it use?", sets nothing)
         return Read(code, BY_CODE, why="requirement content")
     if PT.exact_go(text):
         return Read(PT.GO, BY_CODE, why="the button's text")
@@ -200,6 +202,9 @@ async def read(text: str, *, carries: bool = False, asked: bool = False, consent
     if requirement:
         # CHAT-llm2: "is 5 mm a sensible size here?" is a question about 5 mm, answered and never kept as a setting;
         # anything else with a number or a mesh word stays the requirement it was read as
+        if code != PT.NOTE:
+            # already read as a question for the intake ("what element type will it use?"): nothing would be set
+            return Read(code, BY_MODEL if label else BY_FALLBACK, raw=raw, why="requirement content")
         if label == "question":
             return Read(PT.QUESTION, BY_MODEL, raw=raw, why="a question with a number in it")
         if not label and _EVALUATES.match(PT.words_of(text)):

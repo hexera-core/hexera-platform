@@ -215,6 +215,7 @@ def part_facts(session_id: str) -> dict:
     except Exception as exc:  # noqa: BLE001 - no part facts: the reply goes without them
         logger.info("chat reply: the part facts could not be read (%s)", type(exc).__name__)
         return {}
+    extra = _check_facts(str(session_id))
     bodies = []
     for b in list(got.get("bodies") or ())[:6]:
         if not isinstance(b, Mapping):
@@ -224,7 +225,10 @@ def part_facts(session_id: str) -> dict:
             row["size_mm"] = [round(float(v), 2) for v in b["size_mm"] if isinstance(v, (int, float))]
         if b.get("thickness_mm"):
             try:
-                row["typical_wall_mm"] = round(float(b["thickness_mm"]), 3)
+                wall = round(float(b["thickness_mm"]), 3)
+                # (with no wall measured the check gives the box's smallest side: that is no wall)
+                if not row.get("size_mm") or wall < 0.999 * min(row["size_mm"]):
+                    row["typical_wall_mm"] = wall
             except (TypeError, ValueError):
                 pass
         if b.get("thin_axis"):
@@ -236,7 +240,45 @@ def part_facts(session_id: str) -> dict:
         if b.get("bore_diameters_mm"):
             row["bores_mm"] = list(b["bore_diameters_mm"])[:8]
         bodies.append(row)
-    return {"bodies": bodies, "body_count": len(got.get("bodies") or ())} if bodies else {}
+    if not bodies:
+        return {}
+    walls = [b["typical_wall_mm"] for b in bodies if isinstance(b.get("typical_wall_mm"), float)]
+    out: dict[str, Any] = {"bodies": bodies, "body_count": len(got.get("bodies") or ())}
+    if walls:
+        out["thinnest_wall_mm"] = min(walls)
+    return {**out, **extra}
+
+
+def _check_facts(session_id: str) -> dict:
+    """What else the stored part check measured, for describing the shape: its features by kind (bores, fillets,
+    flat faces...) with their names, whether the CAD was found clean, and the check's own one-line reading when it has
+    one. {} when there is nothing more. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        from meshpipeline.application.part_matches import parts_seen
+        check = read_check(session_id) or {}
+        out: dict[str, Any] = {}
+        kinds: dict[str, int] = {}
+        names: list[str] = []
+        for r in (parts_seen(check) or {}).get("table") or ():
+            if isinstance(r, Mapping) and r.get("feature"):
+                k = str(r.get("kind") or "feature")
+                kinds[k] = kinds.get(k, 0) + int(r.get("count") or 1)
+                if r.get("name") and len(names) < 12:
+                    names.append(str(r["name"]))
+        if kinds:
+            out["features_by_kind"] = kinds
+            out["feature_names"] = names
+        prop = check.get("proposal") or {}
+        if "defect_code" in prop:
+            out["cad_clean"] = not prop.get("defect_code")
+        said = prop.get("understanding")
+        if isinstance(said, str) and 0 < len(said) <= 300:
+            out["check_reads_it_as"] = said
+        return out
+    except Exception as exc:  # noqa: BLE001 - the bodies alone
+        logger.info("chat reply: no extra check facts (%s)", type(exc).__name__)
+        return {}
 
 
 def plan_numbers(plan: Mapping | None) -> dict:
@@ -291,14 +333,38 @@ def _block_role() -> str:
 
 
 def _block_answer_first() -> str:
-    return ("ANSWER THEM FIRST. A question gets a real answer in their terms. About this part ('is 5 mm sensible "
-            "here?'), use the part's numbers: its wall thickness, hole sizes and size, how many elements would fit "
-            "through a wall, the plan's sizes and count when the facts hold them. A general meshing or simulation "
-            "question (tets against hexes, what y+ means, why second-order elements) gets a short expert answer. "
-            "Small talk or something off topic gets one short, friendly line like a person would say (you have no "
-            "live data such as the weather or the news; say so lightly), then the next step for THIS part. Never "
-            "answer an off-topic remark with talk about meshing alone, and never ask whether it is CFD or FEA "
-            "unless open_question says that is the open question.\n")
+    return ("ANSWER WHAT WAS SAID, FIRST, EVERY TIME. A question gets a real answer in their terms. About this part "
+            "('is 5 mm sensible here?'), use THIS part's numbers from the facts: its size, thinnest wall, holes "
+            "(how many, how wide), bodies, the plan's sizes and count when the facts hold them. Asked what the part "
+            "is, describe it from those facts carefully ('looks like a pipe elbow with two flanges' only when the "
+            "sizes, bores and holes say so) and never invent a feature the facts do not hold. A general meshing or "
+            "simulation question (tets against hexes, what y+ means, why second-order elements) gets a short expert "
+            "answer. A QUESTION NEVER CHANGES THE MESH: answer it, then offer ('Want me to set 2 mm, or keep 5?'); "
+            "something is set only when they tell you to. Small talk or something off topic gets one light, "
+            "friendly line (you have no live data such as the weather or the news; say so lightly), then back to "
+            "the part with a nudge that fits where they are now (next_step). Never answer an off-topic remark with "
+            "meshing talk alone, and never ask whether it is CFD or FEA unless open_question says that is the open "
+            "question.\n")
+
+
+def _block_voice() -> str:
+    return ("THE VOICE - between terse and talkative: normally two or three short sentences, a little warmth, more "
+            "only when they ask for more. One reply per message: no fixed line tacked on the end. Replies in this "
+            "voice (STYLE ONLY - their numbers are not this part's; yours come from the facts):\n"
+            "- they: 'is 5 mm a sensible element size for this part?' - you: 'A bit coarse for this one. The "
+            "thinnest wall is 1.5 mm and the pipe bends are tight, so 5 mm only really shows on the flat flange "
+            "faces. Around 2 mm suits a stress run better. Want me to set 2 mm, or keep 5?'\n"
+            "- they: 'how does a tet mesh differ from a hex mesh?' - you: 'Tets are four-sided and fit any shape, so "
+            "they're the safe choice for a part like this elbow. Hex are bricks: fewer elements for the same "
+            "accuracy, but they need a sweepable shape. Is this for stress or for flow?'\n"
+            "- they: 'what can you tell me about this part?' - you: 'It's a pipe elbow with two flanges, 42 x 74 x "
+            "76 mm, one solid body, walls down to 1.5 mm, bolt holes on each flange. What are you simulating with "
+            "it?'\n"
+            "- they: 'lol' (the plan is on screen) - you: 'Ha. Whenever you're ready: tell me any sizes you want, "
+            "or say go.'\n"
+            "- they: 'roughly how many elements will that be' - you: 'About 120k with 5 mm on the whole part.'\n"
+            "- they: 'who am I talking to?' - you: 'Hexera's meshing agent, from Hexera. What would you like to "
+            "mesh?'\n")
 
 
 def _block_truth() -> str:
@@ -328,8 +394,8 @@ def _block_next() -> str:
 
 
 def _block_style() -> str:
-    return (f"STYLE: short sentences, everyday words, real numbers with units. At most {MAX_CHARS} characters, "
-            "usually two to four sentences. Plain text: no markdown, no lists, no headings. No exclamation marks, "
+    return (f"STYLE: short sentences, everyday words, real numbers with units. At most {MAX_CHARS} characters. "
+            "Plain text: no markdown, no lists, no headings. No exclamation marks, "
             "no emoji, no 'Certainly', no 'Great question', no 'As an AI'. Never name internal things: no ids other "
             "than the face names the screen shows ('Face 31'), no rule names, no 'checklist', 'payload', 'gate', "
             "'intake' or 'approval'. Answer in the language they wrote in.\n")
@@ -340,6 +406,7 @@ REPLY_WRITER_PROMPT_BLOCKS: tuple = (
     ("role", "an expert in FEA and CFD meshing, talking with the engineer about the part on screen", _block_role),
     ("answer_first", "answer what they said first: real answers from the part's numbers, short expert answers to "
                      "general questions, one human line for small talk, then this part's next step", _block_answer_first),
+    ("voice", "his approved voice (11 Dec): two or three sentences, a little warmth; style examples", _block_voice),
     ("truth", "did_this_turn is the only record of what was done; how each status is said", _block_truth),
     ("numbers", "counts, times and plan sizes only from the facts; advice numbers said as advice", _block_numbers),
     ("next", "end on the next step for this part; one question at most", _block_next),
@@ -415,7 +482,8 @@ _NEGATED = re.compile(r"(?:n't|n’t|\bnot|\bnever|\bno|\bnothing|\bnone|\bcanno
 _CONDITION = re.compile(r"(?:\bwhether|\bif|\bonce|\bwhen)\b[^.;,]{0,40}$", re.I)
 #: a sentence that offers a number as advice, not as something done
 _ADVICE = re.compile(r"\b(?:i'?d|i would|you could|you might|could|might|suggest\w*|recommend\w*|try|consider|"
-                     r"rule of thumb|typically|usually|aim for|go for|would|sensible|enough)\b", re.I)
+                     r"rule of thumb|typically|usually|aim for|go for|would|sensible|enough|suits?|better|"
+                     r"want me to|shall i|or keep|instead)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.?!])\s+")
 _CLICK = re.compile(r"\b(?:click|pick|select|mark)\w*\b", re.I)
 _NOT = re.compile(r"\b(?:not|n't|n’t|can'?t|cannot|couldn'?t|haven'?t|isn'?t|won'?t|no)\b", re.I)

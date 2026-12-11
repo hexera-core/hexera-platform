@@ -74,10 +74,13 @@ def test_the_did_list_the_part_and_the_conversation_reach_the_prompt():
 
 
 def test_the_prompt_is_composed_from_its_registry():
-    assert [n for n, _p, _b in RW.REPLY_WRITER_PROMPT_BLOCKS] == ["role", "answer_first", "truth", "numbers", "next",
-                                                                    "style"]
+    assert [n for n, _p, _b in RW.REPLY_WRITER_PROMPT_BLOCKS] == ["role", "answer_first", "voice", "truth", "numbers",
+                                                                    "next", "style"]
     system = RW.compose_system()
     assert "did_this_turn" in system and "off topic" in system and "CFD or FEA" in system
+    # his approved voice (11 Dec): two or three sentences, a question never changes the mesh, the style examples
+    assert "two or three short sentences" in system and "A QUESTION NEVER CHANGES THE MESH" in system
+    assert "Want me to set 2 mm, or keep 5?" in system and "STYLE ONLY" in system
 
 
 # the guard
@@ -90,6 +93,8 @@ def _nothing_brief():
 
 @pytest.mark.parametrize("reply", [
     "5 mm is coarser than your 3 mm wall, so you'd get about one element through it. I'd go 1.5 mm there.",
+    "A bit coarse for this one. The thinnest wall is 3 mm, so 5 mm puts barely one element through it. Around 2 mm "
+    "suits a stress run better. Want me to set 2 mm, or keep 5?",
     "The plan has about 360k elements at 11.5 mm over most of the part.",
     "Ha, I can't see the weather from here. Your plan is ready: add a size, or say go.",
 ])
@@ -101,6 +106,7 @@ def test_the_guard_lets_true_and_advice_replies_through(reply):
     ("I've set 5 mm on the whole part.", "nothing was set"),
     ("That comes to about 900k elements.", "count the facts do not hold"),
     ("Your wall is 17 mm thick.", "not in the facts"),
+    ("A bit coarse. The thinnest wall is 1.5 mm, so 5 mm only shows on the flanges.", "not in the facts"),
     ("Per CHAT-new2 I keep it short.", "rule id"),
     ("", "empty"),
 ])
