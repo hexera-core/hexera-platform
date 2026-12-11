@@ -467,13 +467,20 @@ def read_for_run(session_id: str, *, use_model: bool | None = None) -> str:
 
 def for_flow_run(spec: Mapping | None) -> dict | None:
     """NOTE-spec9: what a flow run takes from the spec - the mesh asks (options) and the brief's quotes for them; the
-    FEA rows (bodies, connections, supports, loads, analyses) belong to no flow mesh. None when it asks nothing. Pure."""
-    if not isinstance(spec, Mapping) or not spec.get("options"):
+    FEA rows (connections, supports, loads, analyses, a body's shell or solid) belong to no flow mesh. CFDREQ-66: a
+    body left out is the flow mesh's too (engines/flow_left_out takes it out of the CAD) - its name and treatment
+    only. None when it asks nothing. Pure."""
+    left = MS.left_out(spec) if isinstance(spec, Mapping) else []
+    if not isinstance(spec, Mapping) or not (spec.get("options") or left):
         return None
     out = MS.empty()
-    out["options"] = copy.deepcopy(dict(spec["options"]))
+    if spec.get("options"):
+        out["options"] = copy.deepcopy(dict(spec["options"]))
     if spec.get("brief"):
         out["brief"] = copy.deepcopy(list(spec["brief"]))
+    if left:
+        bodies = spec.get("bodies") or {}
+        out["bodies"] = {pid: {"name": (bodies.get(pid) or {}).get("name"), "treatment": "leave_out"} for pid in left}
     return out
 
 
