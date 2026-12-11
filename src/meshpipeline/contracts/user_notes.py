@@ -279,7 +279,9 @@ def _change_of(raw: Any) -> dict:
 #: delivered mesh's metres, its normal), which mark it is, and what it asks (application/mark_asks) - so each mark's
 #: ask stays on its own faces and the run can act on the spot itself (engines/mark_rework)
 RULE_MARK = "VER-mark1"
-_MARK_KINDS = ("finer", "coarser", "size", "quality", "layers", "look")
+#: ("words": the mark's own words name no change the word rules read - the run's reader reads them, VER-any1)
+#: ("even" / "smooth": evened with the cells round it, a gentler change of size - VER-any7 / VER-any8)
+_MARK_KINDS = ("finer", "coarser", "size", "quality", "layers", "look", "even", "smooth", "words")
 
 
 def _num(v: Any) -> float | None:
@@ -302,9 +304,11 @@ def _ask(raw: Any) -> dict | None:
         v = _num(raw.get(k))
         if v is not None and v == int(v) and abs(v) <= 60:
             out[k] = int(v)
-    for k in ("metric", "words", "source"):
+    for k in ("metric", "words", "source", "by", "understood", "intent"):
         if raw.get(k):
-            out[k] = str(raw[k])[:MAX_NOTE_CHARS if k == "words" else 40]
+            out[k] = str(raw[k])[:MAX_NOTE_CHARS if k in ("words", "understood") else 40]
+    if raw.get("cannot"):
+        out["cannot"] = True
     also = [a for a in (_ask(x) for x in raw.get("also") or ()) if a is not None][:4]
     if also:
         out["also"] = also

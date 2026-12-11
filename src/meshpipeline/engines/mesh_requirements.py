@@ -1417,7 +1417,9 @@ def _drop_unsized(req: dict, rows: list, entries: list[dict], owner) -> None:
                      "kind": next((k for k in kinds if k), "look"), "rule": RULE_MARK_OWN_KIND})
 
 
-_UNSIZED_ASKED = {"quality": "better element shapes", "look": "a closer look", "layers": "a change to the layers"}
+_UNSIZED_ASKED = {"quality": "better element shapes", "look": "a closer look", "layers": "a change to the layers",
+                  "words": "what its words ask", "even": "the cells evened out with those round them",
+                  "smooth": "a smoother change of size"}
 
 
 def unsized_words(req: Mapping | None) -> list[str]:

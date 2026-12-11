@@ -61,20 +61,9 @@ SMALL_FACE_SHARE = 4.0
 #: the most faces one request ties (face_pick.MAX_PICKS, the plan step's own cap)
 MAX_FACES = 20
 
-# words that ASK FOR A CHANGE of the mesh: a number, a size, finer / coarser, layers, a count, quality words
-_CHANGE = re.compile(
-    r"\d|\b(?:finer|coarser|coarse|refine\w*|denser|dense|density|smaller|bigger|larger|more|fewer|less|"
-    r"size|sizes|sizing|resolution|resolve|layers?|inflation|elements?|cells?|tets?|hex\w*|smooth\w*|"
-    r"quality|curvature|mm|cm|um|micron\w*)\b", re.I)
-# words that only DOUBT it and ask for a second look
-_DOUBT = re.compile(
-    r"\b(?:look again|take (?:another|a second) look|re-?check|check (?:it|this|that|again)|re-?review|"
-    r"review (?:it|this|that|again)|inspect|verify|double[- ]check|is (?:this|it|that) (?:ok|okay|right|fine|good)|"
-    r"looks? (?:bad|wrong|off|odd|weird|strange|broken)|seems? (?:bad|wrong|off|odd)|i (?:think|doubt|suspect))\b",
-    re.I)
-# a change the doubt words come with ("I think this should be finer") is still a change
-_CHANGE_VERB = re.compile(r"\d|\b(?:finer|coarser|refine\w*|denser|smaller|bigger|larger|more|fewer|layers?)\b",
-                          re.I)
+#: VER-any1: with "rebuild", any words that are not plainly a doubt or a question about the mesh start a change run -
+#: no list of words decides what counts as a change (application/mark_asks.plainly_doubt)
+RULE_ANY_WORDS = "VER-any1"
 # words that name ONE place, in the singular (NOTE-21's sense)
 _ONE_PLACE = re.compile(r"\b(?:this|that|the)\s+(?:\w+\s+)?(?:hole|bore|fillet|edge|face|notch|corner|spot|area|"
                         r"region|slot|boss|rib|wall|groove|chamfer)\b(?!s)", re.I)
@@ -85,20 +74,15 @@ def _words(text: Any) -> str:
 
 
 def is_change(comment: Any) -> bool:
-    """VER-9 / VER-11, decided in code from the words, as the plan step's reader tells a requirement from a
-    question (agents/intake/plan_talk): words that ask for a change of the mesh are a requirement; words that only
-    doubt it, or ask a question about it, or no words at all, are a review. A doubt that also names the change
-    ("I think it should be finer here") is a change."""
-    from meshpipeline.agents.intake import plan_talk as PT
+    """VER-9 / VER-11 / VER-any1, decided in code from the words: ANY words are a requirement of a new run (the run's
+    own readers read them: sizes, counts, shell / solid / hex, leaving a body out, element order, the analysis...),
+    except words that only doubt the mesh, ask for a second look or ask a question about it ("this looks wrong", "look
+    again", "why is it so coarse here?"), and no words at all - those are a review. A doubt that also names a change
+    ("I think it should be a shell") is a change."""
+    from meshpipeline.application import mark_asks as MA
 
     words = _words(comment)
-    if not words:
-        return False
-    if _DOUBT.search(words):
-        return bool(_CHANGE_VERB.search(words)) and not PT.mesh_question(words)
-    if PT.mesh_question(words) or (PT.asks(words) and not _CHANGE_VERB.search(words)):
-        return False
-    return bool(_CHANGE.search(words)) or PT.requirement_content(words)
+    return bool(words) and not MA.plainly_doubt(words)
 
 
 #: VER-9 / PLAN-fea-36: "finer" / "coarser" with no number, on a change request - the one step against the size the
@@ -407,8 +391,12 @@ def asks_change(flags: Sequence[Mapping], comment: Any) -> bool:
     lab's replay of a real request both ask this one function (api/v1/simulation.dispute_job)."""
     from meshpipeline.application import mark_asks as MA
 
-    asks = MA.for_flags(list(flags or ()), comment)
-    return is_change(comment) or any(a is not None and a.kind != "look" for a in asks)
+    flags = list(flags or ())
+    asks = MA.for_flags(flags, comment)
+    if is_change(comment) or any(a is not None and a.kind != "look" for a in asks):
+        return True
+    # VER-any1: a mark's own words about the whole mesh ("finer overall" typed at a mark) are a change too
+    return any(a is None and is_change((f or {}).get("note")) for f, a in zip(flags, asks, strict=False))
 
 
 def cannot_here(asks: Sequence[Any], *, engine: str, flow: bool) -> list[dict]:
@@ -496,6 +484,14 @@ REST_SAID = "The rest should stay as it is; I'll measure it and tell you if it m
 REST_LOCAL = ("only the marked area is re-meshed, on the delivered mesh; every other element stays exactly as it is "
               "(if nothing can be made there, the whole part is meshed again and the result says so)")
 REST_SAID_LOCAL = "Only the marked area is re-meshed; the rest stays as it is."
+#: VER-any2: words read by the new run's own reader into the model (shell, solid, hex, left out, order, analysis...)
+READ_BY_RUN = ("their words go to the new run as they are; the run reads them into how the part is meshed (shell, "
+               "solid, hex, a body left out, element order, analysis, sizes, counts) and meshes the whole part again; "
+               "the result says what came of each thing they asked - done, the next best and why, or not yet and the "
+               "way on")
+READ_SAID = "The whole part is meshed again, and the result will say what came of each thing you asked."
+
+
 @dataclass
 class ChangeFacts:
     """What the system really did with the request - the reply is written from this and checked against it."""
@@ -519,9 +515,15 @@ class ChangeFacts:
     whole_face_only: list[str] = field(default_factory=list)
     #: VER-mark24: the change will be made on the delivered mesh at the marks only (FEA_LOCAL_REWORK on)
     local_only: bool = False
+    #: VER-any2: words the quick rules do not read (or that ask the model for more than sizes) go to the new run's
+    #: reader, which may change how the whole part is meshed
+    read_by_run: bool = False
 
     def rest(self) -> str:
-        """What is said of the rest of the mesh: kept as it is only when the change is made there alone."""
+        """What is said of the rest of the mesh: kept as it is only when the change is made there alone; nothing promised
+        when the words go to the run's reader (VER-any3: what they set re-meshes the whole part)."""
+        if self.read_by_run:
+            return READ_BY_RUN
         return REST_LOCAL if self.local_only else REST_OF_MESH
     #: VER-mark25: the asks at marks this kind of mesh cannot make at a spot ([{"mark", "asked"}], cannot_here)
     cannot: list[dict] = field(default_factory=list)
@@ -616,6 +618,8 @@ class ChangeFacts:
             out["last_run_took_minutes"] = self.last_run_minutes
         if self.local_only and self.kind == KIND_CHANGE:
             out["local_only"] = True
+        if self.read_by_run and self.kind == KIND_CHANGE:
+            out["read_by_the_run"] = READ_BY_RUN
         out["plain_version_that_is_exactly_right"] = plain_reply(self)
         return out
 
@@ -666,13 +670,18 @@ def plain_reply(f: ChangeFacts) -> str:
     if f.each_mark:
         parts = [f"mark {m['mark']}: {m['asked']}" + (f" on {m['where']}" if m.get("where") else "")
                  for m in f.each_mark[:6]]
-        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". " + rest]
+        lead = "I'll read this into how your part is meshed - " if f.read_by_run else "I'll do this at your marks only - "
+        out = [lead + "; ".join(parts) + ". " + (READ_SAID if f.read_by_run else rest)]
     elif f.faces and f.size_change:
         step = "coarser" if f.size_change == SIZE_STEP_COARSER else "finer"
         # CHAT-new2: what changes, never filler in front of it
         out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}. {rest}"]
+    elif f.faces and f.read_by_run:
+        out = [f"I'll read that into how your part is meshed, starting from {f.where()}. {READ_SAID}"]
     elif f.faces:
         out = [f"I'll make that change on {f.where()} only. {rest}"]
+    elif f.read_by_run:
+        out = [f"I'll read that into how your part is meshed. {READ_SAID}"]
     else:
         out = ["I've kept that as a requirement of the new run, and the result will say what came of it."]
     if f.marks_lost:

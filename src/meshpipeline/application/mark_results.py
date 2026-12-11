@@ -58,17 +58,46 @@ def _words_row(state: Mapping, lines: list[str]) -> list[dict]:
     said = [ln for ln in lines if ln.strip().lower().startswith(ASKED_LEAD)]
     row: dict[str, Any] = {"ordinal": 0, "where": {"whole": True, "faces": []},
                            "asked": {"kind": "words", "words": "; ".join(words)}, "measured": []}
-    if said:
+    told = _told(state)
+    if told:
+        # VER-any4: what the words set in the model, each with its own status (next best is "partly", never "done")
+        row.update(_from_told(told, said))
+    elif said:
         row.update(status="done", said=" ".join(said))
     else:
         row.update(status="not_done", said="", why_not="Nothing in this run acted on these words.")
     return [_tidy(row)]
 
 
+def _told(state: Mapping, words: str = "") -> list[dict]:
+    """VER-any4: the rows the change's reading told (application/change_spec), those quoting `words` when given."""
+    try:
+        from meshpipeline.application.change_spec import told_rows
+        rows = told_rows(str(state.get("openfoam_workspace") or ""))
+    except Exception:  # noqa: BLE001 - none read
+        return []
+    if not words:
+        return rows
+    w = " ".join(words.lower().split())
+    return [r for r in rows if (q := " ".join(str(r.get("quote") or "").lower().split())) and (q in w or w in q)]
+
+
+def _from_told(told: list[dict], said: list[str]) -> dict:
+    """The status, line and reason of a row from the change's told rows (and the other "You asked for" lines)."""
+    st = [str(r.get("status") or "not_done") for r in told]
+    status = "done" if all(s == "done" for s in st) else "not_done" if all(s == "not_done" for s in st) else "partly"
+    lines = list(dict.fromkeys([*said, *(str(r.get("said") or "") for r in told)]))
+    out: dict[str, Any] = {"status": status, "said": " ".join(x for x in lines if x)}
+    why = [str(r.get("why") or "") for r in told if r.get("status") != "done" and r.get("why")]
+    if why:
+        out["why_not"] = _once(why)
+    return out
+
+
 def _asked(m: Mapping, n: Mapping) -> dict:
     ask = m.get("ask") or {}
     out = {"kind": ask.get("kind") or "look", "words": str(n.get("text") or "")}
-    for k in ("size_mm", "metric", "factor", "layers", "layers_more", "first_mm"):
+    for k in ("size_mm", "metric", "factor", "layers", "layers_more", "first_mm", "intent", "understood", "by"):
         if ask.get(k) not in (None, ""):
             out[k] = ask[k]
     return out
@@ -126,12 +155,18 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
                 tip = next((str(r["try"]) for r in mine if r.get("local") and r.get("try")), "")
                 if tip:
                     row["try"] = tip
+            elif row["asked"]["kind"] == "words" and _told(state or {}, str(n.get("text") or "")):
+                # VER-any4: a mark whose words were read into the model: what each thing they set became
+                row.update(_from_told(_told(state or {}, str(n.get("text") or "")), []), measured=[])
             else:
                 said = _fea_line(lines, labels, row["asked"]["kind"])
                 if said:
                     row.update(status="done", said=_sentence(said), measured=[])
                 else:
                     row.update(status="not_done", said="", measured=[], why_not=NOT_ACTED)
+            # VER-any6: what the model understood at the mark said first; words it could map to nothing said so
+            from meshpipeline.application.mark_intent import with_understood
+            with_understood(row, m.get("ask") if isinstance(m.get("ask"), Mapping) else None)
             out.append(_tidy(row))
         return _with_elsewhere(state or {}, out)
     except Exception:  # noqa: BLE001 - best effort (NOTE-3)
@@ -147,6 +182,8 @@ TRY = {"finer": 'You can try typing a size here, for example "2 mm here".',
        "coarser": 'You can try typing a size here, for example "16 mm on this face".',
        "quality": 'You can try "finer here": smaller elements there usually have better shapes.',
        "layers": "You can try saying how many layers or how thin the first one should be, in mm.",
+       "even": 'You can try a size here, for example "2 mm here", or mark a larger area so the size has room to blend.',
+       "smooth": "You can try marking a larger area, so the size has more room to change gently.",
        "words": "You can try saying it again with a size or a place, or mark the spot on the part."}
 
 

@@ -1979,6 +1979,39 @@ def _improve_quality(mesh, cad, args) -> ToolResult:
                       limits_before=res.limits_before, limits_after=res.limits_before, measured=res.measured)
 
 
+#: VER-any8: a smoother re-lay must lower the largest size step there by at least this much (x between neighbours)
+SMOOTH_GAIN = 0.02
+
+
+def _smooth_sizes(mesh, cad, args) -> ToolResult:
+    """VER-any8: the area re-laid with its sizes smoothed (the old sizes averaged over their neighbours, graded from the
+    kept elements round it at GROWTH a layer), grown a layer at a time while that does not lower the largest size step
+    there; kept only when the step falls and the mesh's worst shape holds."""
+    rows = _rows(args["region"])
+    core = _rows(args.get("core") or args["region"])
+    hold = _hold_at(mesh, rows)
+    tries: list[str] = []
+    last = None
+    for more in (0, 1, 2):
+        r = _rows(grow(mesh, Region(frozenset(rows.tolist())), more)) if more else rows
+        res = _run(mesh, cad, r, target_m=None, mode="same", core_rows=core, surface=True, optimise=True,
+                   what="smoother sizes", asked_words="a gentler change of size through the area")
+        last = res
+        if not res.ok:
+            tries.append(res.note.split(" - ", 1)[-1])
+            continue
+        jb, ja = (res.measured.get("jump") or [None, None])[:2]
+        if jb is not None and ja is not None and ja < jb - SMOOTH_GAIN and _new_worst(res) >= hold - SHAPE_SLACK:
+            res.status = "done"
+            res.note += f"; the largest size step there {jb:.2f}x -> {ja:.2f}x between neighbours"
+            return res
+        tries.append(f"the largest size step there stayed {ja:.2f}x (it was {jb:.2f}x)" if ja is not None and
+                     jb is not None else "no smoother sizes were made")
+    lb = last.limits_before if last is not None else {}
+    return ToolResult(False, mesh, note="smoother sizes: refused, nothing changed - " + " | ".join(tries[-2:]),
+                      limits_before=lb, limits_after=lb, measured=last.measured if last is not None else {})
+
+
 def _n_through_wall(mesh, cad, args) -> ToolResult:
     n = int(args.get("n") or 3)
     # VER-mark28: measured where it was marked (the core), not across the room round it, which can reach a thicker
@@ -2013,6 +2046,10 @@ REGION_TOOLS: dict[str, dict] = {
                         "description": "Re-mesh one area at the size it has with better shapes (its connections "
                                        "may change); kept only when its worst element is better.",
                         "args": {"region": {"type": "Region", "default": "the worst element and two layers"}}},
+    "smooth_sizes": {"run": _smooth_sizes,
+                     "description": "Re-mesh one area with its sizes smoothed and graded from the kept mesh round it; "
+                                    "kept only when its largest size step falls and the worst shape holds.",
+                     "args": {"region": {"type": "Region"}, "core": {"type": "Region"}}},
     "n_through_wall": {"run": _n_through_wall,
                        "description": "Re-mesh one area so n elements span its measured wall thickness.",
                        "args": {"region": {"type": "Region"}, "n": {"type": "int", "range": [1, 12], "default": 3},

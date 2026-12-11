@@ -21,13 +21,18 @@ import shutil
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 RULE = "VER-mark24"
 SETTING = "FEA_LOCAL_REWORK"
-#: the asks made locally (application/mark_asks.KINDS); any other keeps the rebuild
-LOCAL_KINDS = ("finer", "coarser", "size", "quality")
+#: the asks made locally (application/mark_asks.KINDS); any other keeps the rebuild. VER-any7: "even" arrives here as a
+#: "size" with intent "even" (application/mark_intent.resolve) and is sized again from the elements round the mark;
+#: VER-any8: "smooth" is made by the region tools' smooth_sizes
+LOCAL_KINDS = ("finer", "coarser", "size", "quality", "even", "smooth")
+#: asks made on the delivered mesh whatever FEA_LOCAL_REWORK says: a whole re-mesh cannot make them (VER-mark31)
+ALWAYS_LOCAL = ("quality", "even", "smooth")
 #: a mark's area grown by this many element layers for "better quality" (the worst element and the ones round it)
 QUALITY_LAYERS = 1
 #: VER-mark27: an area (with its room to grade) that would replace more than this share of the part's elements is not
@@ -61,13 +66,27 @@ def quality_only(asks: list[dict] | None) -> bool:
     return bool(asks) and all(a.get("kind") == "quality" for a in asks or ())
 
 
+def _get(a: Any, key: str) -> Any:
+    return a.get(key) if isinstance(a, Mapping) else getattr(a, key, None)
+
+
+def always_local(asks) -> bool:
+    """VER-mark31 / VER-any7 / VER-any8: every mark asks better shapes, an evening-out with the cells round it, or
+    smoother sizes - made on the delivered mesh whatever FEA_LOCAL_REWORK says (a whole re-mesh cannot make them)."""
+    asks = list(asks or ())
+    return bool(asks) and all(a is not None and (_get(a, "kind") in ALWAYS_LOCAL
+                                                 or _get(a, "intent") in ("even", "smooth")) for a in asks)
+
+
 def local_asks(state: Mapping | None) -> list[dict] | None:
     """The marks of this change run, each {ordinal, kind, factor, size_mm, center_m, radius_m, faces, picked, words},
     when every note of the change is a mark asking one of LOCAL_KINDS; None otherwise (not a change, a whole-part note,
     another ask, a combined ask)."""
+    from meshpipeline.application import change_spec as CS
     from meshpipeline.engines import mark_measure as MM
     job = MM.change_job_of(state)
-    if not job:
+    if not job or CS.applies(state):
+        # VER-any3: a change whose words set something of the model (hex, a shell, an order...) re-meshes the whole part
         return None
     out: list[dict] = []
     for n in (state or {}).get("user_notes") or []:
@@ -87,7 +106,9 @@ def local_asks(state: Mapping | None) -> list[dict] | None:
         out.append({"ordinal": int(m.get("ordinal") or len(out) + 1), "kind": str(a["kind"]),
                     "factor": a.get("factor"), "size_mm": a.get("size_mm"), "center_m": m.get("center_m"),
                     "radius_m": m.get("radius_m"), "faces": faces, "picked": bool(m.get("picked")),
-                    "words": str(n.get("text") or a.get("words") or "")})
+                    "words": str(n.get("text") or a.get("words") or ""),
+                    # VER-any6..8: what the model understood there, and an "even" / "smooth" behind a size or quality
+                    **{k: a[k] for k in ("intent", "understood", "around_mm") if a.get(k)}})
     return out or None
 
 
@@ -114,10 +135,24 @@ def _plan(RT, mesh, ask: Mapping) -> dict | None:
     core = _area(RT, mesh, ask)
     if core is None:
         return None
-    if ask["kind"] == "quality":
-        return {"core": core, "region": RT.grow(mesh, core, QUALITY_LAYERS), "target_m": None}
     ix = RT._Ix(mesh)
     h0 = float(np.median(RT._edge_len(ix.X, ix.C[sorted(core.elements)])))
+    if ask["kind"] == "smooth":
+        # VER-any8: the area and two layers round it, its sizes smoothed and graded from the mesh kept round it
+        return {"core": core, "region": RT.grow(mesh, core, SMOOTH_LAYERS), "target_m": None, "smooth": True,
+                "h0_m": h0}
+    if ask["kind"] == "even" or ask.get("intent") == "even":
+        # VER-any7: the size measured just round the mark, on this very mesh (its elements one to three layers out)
+        around = around_m(RT, mesh, core)
+        if around is None or abs(h0 - around) <= EVEN_SAME * around:
+            # already the size round it (or nothing round it to measure): what is left to even out is the shapes
+            return {"core": core, "region": RT.grow(mesh, core, QUALITY_LAYERS), "target_m": None, "even": True,
+                    "h0_m": h0, "around_m": around}
+        return {"core": core, "region": RT.with_room(mesh, core, around), "target_m": around, "even": True,
+                "h0_m": h0, "around_m": around}
+    if ask["kind"] == "quality":
+        return {"core": core, "region": RT.grow(mesh, core, QUALITY_LAYERS), "target_m": None, "h0_m": h0,
+                "around_m": around_m(RT, mesh, core)}
     if ask["kind"] == "size" and ask.get("size_mm"):
         target = float(ask["size_mm"]) * 1e-3
     else:
@@ -126,15 +161,73 @@ def _plan(RT, mesh, ask: Mapping) -> dict | None:
     return {"core": core, "region": RT.with_room(mesh, core, target), "target_m": target}
 
 
+#: VER-any8: the layers of elements round a mark re-laid with it for smoother sizes
+SMOOTH_LAYERS = 2
+#: VER-any7: a size round a mark within this share of the size at it is already even (application/mark_intent)
+EVEN_SAME = 0.15
+#: VER-any7: the element layers round a mark whose size is "the size round it" (the first is the seam, often graded)
+AROUND_LAYERS = (1, 3)
+
+
+def around_m(RT, mesh, core) -> float | None:
+    """VER-any7: the median edge (m) of the elements one to three layers round `core` - the size just round a mark;
+    None when there are none."""
+    import numpy as np
+    try:
+        inner = set(RT.grow(mesh, core, AROUND_LAYERS[0]).elements)
+        outer = set(RT.grow(mesh, core, AROUND_LAYERS[1]).elements)
+        ring = sorted(outer - inner)
+        if len(ring) < 4:
+            return None
+        ix = RT._Ix(mesh)
+        return float(np.median(RT._edge_len(ix.X, ix.C[ring])))
+    except Exception:  # noqa: BLE001 - unmeasured
+        return None
+
+
 def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
-    """The tool's result for one mark, or None when the mark is on no element."""
+    """The tool's result for one mark, or None when the mark is on no element. VER-any6: a better-quality ask the
+    shapes-only re-lay cannot better is tried again at the size round the mark, then with smoother sizes - the first
+    that betters the worst shape there is kept; what was tried is said."""
     p = made if made is not None else _plan(RT, mesh, ask)
     if p is None:
         return None
+    if p.get("smooth"):
+        return RT.apply_tool(mesh, cad, "smooth_sizes", {"region": p["region"], "core": p["core"]})
     if p["target_m"] is None:
-        return RT.apply_tool(mesh, cad, "improve_quality", {"region": p["region"]})
+        res = RT.apply_tool(mesh, cad, "improve_quality", {"region": p["region"]})
+        if res.ok:
+            return res
+        tried = ["re-laid at the same size with better shapes"]
+        around = p.get("around_m")
+        h0 = p.get("h0_m")
+        if around and h0 and abs(h0 - around) > EVEN_SAME * around:
+            r2 = RT.apply_tool(mesh, cad, "remesh_size", {"region": RT.with_room(mesh, p["core"], around),
+                                                          "core": p["core"], "size_mm": around * 1e3})
+            tried.append(f"at the size round it ({around * 1e3:.2g} mm)")
+            if r2.ok and _better(r2):
+                r2.note += "; " + QUALITY_FALLBACK_NOTE.format(how=tried[-1])
+                return r2
+        r3 = RT.apply_tool(mesh, cad, "smooth_sizes", {"region": RT.grow(mesh, p["core"], SMOOTH_LAYERS),
+                                                       "core": p["core"]})
+        tried.append("with smoother sizes through it")
+        if r3.ok and _better(r3):
+            r3.note += "; " + QUALITY_FALLBACK_NOTE.format(how=tried[-1])
+            return r3
+        res.note += "; tried: " + ", ".join(tried)
+        return res
     return RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
                                                     "size_mm": p["target_m"] * 1e3})
+
+
+#: VER-any6: a better-quality ask made by its fallback - said in the row
+QUALITY_FALLBACK_NOTE = "better shapes made {how}"
+
+
+def _better(res) -> bool:
+    """Whether a tool's result betters the worst element shape where it worked."""
+    w = (res.measured or {}).get("worst_shape") or [None, None]
+    return w[0] is not None and w[1] is not None and float(w[1]) > float(w[0]) + 1e-6
 
 
 def whole_share(RT, mesh, plans: list[dict | None]) -> float:
@@ -223,6 +316,9 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
         swap = (res.measured or {}).get("elements")
         rows.append({"ordinal": ask["ordinal"], "kind": ask["kind"], "status": res.status if res.ok else
                      "not_done", "said": res.note, "rule": RULE, "local": True,
+                     **{k: ask[k] for k in ("intent", "understood") if ask.get(k)},
+                     **({"around_mm": round(float(p["around_m"]) * 1e3, 4)}
+                        if p and p.get("around_m") else {}),
                      "measured": [{"what": k, "before": v[0], "after": v[1]}
                                   for k, v in (res.measured or {}).items()
                                   if isinstance(v, list | tuple) and len(v) == 2 and k != "elements"],
@@ -230,7 +326,7 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
                      **({"replaced": [int(swap[0]), int(swap[1])]} if res.ok and isinstance(swap, list | tuple)
                         and len(swap) == 2 else {}),
                      "frozen_ok": bool(res.frozen_ok), "on_cad_gap_mm": res.on_cad_gap_mm})
-    if not made and quality_only(asks):
+    if not made and always_local(asks):
         # VER-mark31: nothing better was found - the delivered mesh is kept exactly as it was (never re-made silently),
         # and each mark says so: "already good here" when its worst element is a good shape
         rows = [_kept_row(RT, first, ask, p, row) for ask, p, row in zip(asks, plans, rows, strict=True)]
@@ -260,12 +356,31 @@ def _kept_row(RT, mesh, ask: Mapping, p: dict | None, row: dict) -> dict:
            "measured": ([{"what": "worst_shape", "before": round(worst, 4), "after": round(worst, 4)}]
                         if worst is not None else [])}
     out.pop("replaced", None)
-    if worst is not None and worst >= GOOD_SHAPE:
-        out.update(status="done", said=f"already good here (worst shape {worst:.2f}, 1 is perfect), so the mesh "
-                                         "was kept exactly as it was")
+    note = str(row.get("said") or "")
+    out["tool_note"] = note[:2000]                       # the tool's own words, kept in quality.json
+    shown = f" (worst shape {worst:.2f}, 1 is perfect)" if worst is not None else ""
+    kind = str(ask.get("kind") or "")
+    even = kind == "even" or ask.get("intent") == "even"
+    m = re.search(r"tried: (.*)$", note)
+    tried = f" Tried: {m.group(1)}." if m else ""
+    # the tool's own reason in plain words, when it names one this module reads (never a guessed one)
+    reason = _plain_why(note, kind)[0]
+    reason = "" if reason == GENERIC else reason
+    if kind == "smooth":
+        out.update(said=f"the sizes here could not be made to change more gently{shown}, so the mesh was kept "
+                        f"exactly as it was" + (f". {reason}" if reason else ""),
+                   why=reason or "no smoother sizes could be made here without making the mesh worse")
+    elif even and p is not None and p.get("target_m"):
+        out.update(said=f"the area could not be re-laid at the size round it ({p['target_m'] * 1e3:.2g} mm){shown}, "
+                        f"so the mesh was kept exactly as it was" + (f". {reason}" if reason else ""),
+                   why=reason or "the size round it could not be made here without making the mesh worse")
+    elif worst is not None and worst >= GOOD_SHAPE:
+        lead = (f"already the size round it ({float(p['around_m']) * 1e3:.2g} mm) and already good here"
+                if even and p is not None and p.get("around_m") else "already good here")
+        out.update(status="done", said=f"{lead} (worst shape {worst:.2f}, 1 is perfect), so the mesh was kept "
+                                       "exactly as it was")
     else:
-        shown = f" (worst shape {worst:.2f}, 1 is perfect)" if worst is not None else ""
-        out.update(said=f"no better shape could be made here{shown}, so the mesh was kept exactly as it was",
+        out.update(said=f"no better shape could be made here{shown}, so the mesh was kept exactly as it was.{tried}",
                    why=f"no better shape could be made here{shown}")
     return out
 
@@ -386,6 +501,11 @@ def _plain_why(note: str, kind: str) -> tuple[str, str]:
         w, h = (_num(x) for x in m.groups())
         return (f"The part has a {w} mm wide strip here, narrower than its {h} mm elements, so their shapes cannot "
                 f"get better without changing the part.", TRY_FINER_FOR_SHAPES)
+    m = re.search(rf"the largest size step there stayed {_NUM}x \(it was {_NUM}x\)", t)
+    if m:
+        got, was = (_num(x) for x in m.groups())
+        return (f"Re-laid, the largest size step between neighbours there stayed about {got}x (it was {was}x), so "
+                f"this area was left as it was.", TRY_LARGER)
     if "on no element of the mesh" in t:
         return "The mark is not on the mesh.", TRY_AGAIN
     m = re.search(rf"{_NUM} new element\(s\) would be inside out", t)
@@ -423,9 +543,28 @@ GENERIC_PARTLY = "It was made only in part there: going further would have made 
 def _made_words(r: Mapping) -> str:
     """The plain line for a mark the tool changed, from its measurement on the mesh written."""
     m = {x.get("what"): x for x in r.get("measured") or [] if isinstance(x, Mapping)}
-    w, s = m.get("worst_shape") or {}, m.get("size_mm") or {}
-    if r.get("kind") == "quality" and w.get("before") is not None and w.get("after") is not None:
-        return f"Re-meshed there with better shapes: worst shape {float(w['before']):.2f} -> {float(w['after']):.2f}."
+    w, s, j = m.get("worst_shape") or {}, m.get("size_mm") or {}, m.get("jump") or {}
+    shape = (f"worst shape {float(w['before']):.2f} -> {float(w['after']):.2f}"
+             if w.get("before") is not None and w.get("after") is not None else "")
+    even = r.get("kind") == "even" or r.get("intent") == "even"
+    if even and s.get("before") and s.get("after") and r.get("around_mm"):
+        # VER-any7: the size there against the size round it, measured on the mesh written
+        return (f"Elements in the marked area went from about {float(s['before']):.2g} mm to "
+                f"{float(s['after']):.2g} mm, the same as around it ({float(r['around_mm']):.2g} mm)"
+                + (f"; {shape}." if shape else "."))
+    if r.get("kind") == "smooth" or "smoother sizes" in str(r.get("said") or ""):
+        # VER-any8: the largest size step between neighbours there, before and after
+        step = (f"the largest size step between neighbours there went from {float(j['before']):.2f}x to "
+                f"{float(j['after']):.2f}x" if j.get("before") is not None and j.get("after") is not None else "")
+        lead = ("Re-meshed there with smoother sizes" if r.get("kind") == "smooth" else
+                "Re-meshed there with better shapes, made with smoother sizes")
+        return lead + (f": {step}" if step else "") + (f"; {shape}." if shape else ".")
+    if r.get("kind") == "quality" and "at the size round it" in str(r.get("said") or "") and shape:
+        return ("Re-meshed there with better shapes, at the size round it"
+                + (f" ({float(s['before']):.2g} -> {float(s['after']):.2g} mm)" if s.get("before") and s.get("after")
+                   else "") + f": {shape}.")
+    if r.get("kind") == "quality" and shape:
+        return f"Re-meshed there with better shapes: {shape}."
     if s.get("before") and s.get("after"):
         return f"Re-meshed there: elements about {float(s['before']):.3g} mm -> {float(s['after']):.3g} mm."
     return "Re-meshed there."
@@ -494,17 +633,22 @@ def say_local(ws: Path, done: Mapping, plan: Mapping | None = None) -> None:
         logger.warning("fea local rework: the change's lines were not said", exc_info=True)
 
 
-def will_be_local(*, purpose: str, mesh_as: str = "", input_kind: str = "", asks=(), all_tied: bool = True) -> bool:
+def will_be_local(*, purpose: str, mesh_as: str = "", input_kind: str = "", asks=(), all_tied: bool = True,
+                  words: str = "") -> bool:
     """Whether a change about to start will be made on the delivered mesh at the marks (the reply before the run may
     then say the rest stays as it is): the setting on, a solid FEA part of one body, every mark tied to the part and
-    asking one of LOCAL_KINDS alone. The run still re-meshes the whole part when nothing can be made there (said by
-    the result, measured)."""
+    asking one of LOCAL_KINDS alone, and no words that ask the model for more than sizes (VER-any3: `words`, every
+    word of the request - "finer here and make it a shell" is a whole rebuild). The run still re-meshes the whole part
+    when nothing can be made there (said by the result, measured)."""
     from meshpipeline.engines.fea_review import FEA_PURPOSE
     asks = list(asks or ())
-    only_quality = bool(asks) and all(getattr(a, "kind", None) == "quality" for a in asks)   # VER-mark31
+    only_quality = always_local(asks)                                   # VER-mark31, VER-any7, VER-any8
     if not (enabled() or only_quality) or purpose != FEA_PURPOSE or not all_tied:
         return False
     if str(mesh_as or "").lower() in ("shell", "mixed", "surface") or input_kind not in ("", "solid-body"):
+        return False
+    from meshpipeline.application.change_spec import asks_more_than_sizes
+    if asks_more_than_sizes(words):
         return False
     return bool(asks) and all(a is not None and getattr(a, "kind", None) in LOCAL_KINDS and not getattr(a, "also", ())
                               for a in asks)

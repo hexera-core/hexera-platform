@@ -1017,6 +1017,28 @@ async def _run_async(req: JobRequest) -> dict:
                 await _say_reading(_SPEC.READING_WORDS, "model-read")
             if await asyncio.to_thread(_SPEC.read_for_run, str(session_id)) == "failed":
                 await _say_reading(_SPEC.UNREAD_WORDS, "model-unread")
+            # VER-any2: a change sent back on a delivered mesh - its words read into the spec by the same reader, once
+            # per job (a retry takes the reading kept), said on the run while it reads; a reading that fails leaves the
+            # run as it was and is said with the result (application/change_spec.tell)
+            from meshpipeline.application import change_spec as _CS
+            from meshpipeline.engines.fea_review import FEA_PURPOSE as _FEA
+            _route = (_SPEC.ROUTE_FEA if purpose == _FEA else
+                      _SPEC.ROUTE_FLOW if initial_state.get("flow_topology") else "")
+            from meshpipeline.application import mark_intent as _MI
+            # (the thermal stage has no spec: its notes as before)
+            if _route and (_CS.words_of(req.user_notes)[1] or _MI.items_of(req.user_notes)):
+                await _say_reading(_SPEC.READING_WORDS, "change-read")
+                # VER-any6: the marks' own words read for what they mean, with the route the mesh was made on
+                _mroute = ("flow" if _route == _SPEC.ROUTE_FLOW else
+                           "shell" if str(initial_state.get("fea_mesh_as") or "") in ("shell", "mixed") else "solid")
+                _change = await asyncio.to_thread(
+                    _CS.at_run_start, str(session_id), req.user_notes, job_id=str(job_id or ""),
+                    owner_id=str(owner_id or ""), route=_route, mark_route=_mroute,
+                    engine=str(_pinned_engine or "") if _route == _SPEC.ROUTE_FLOW else "")
+                if _change:
+                    initial_state["change_spec"] = _change             # (_CS.STATE_KEY)
+                    if _change.get("marks"):
+                        initial_state["user_notes"] = _MI.fold(req.user_notes, _change["marks"])
         _spec = await asyncio.to_thread(_SPEC.for_run, str(session_id or ""))
         if _spec is not None:
             # NOTE-spec7: the spec moves shell or solid only where the user's words or clicks back it

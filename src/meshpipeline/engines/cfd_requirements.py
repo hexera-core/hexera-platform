@@ -131,6 +131,10 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     from meshpipeline.engines import meshing_standard as MS
 
     ws = Path(workspace)
+    # VER-any7 / VER-any8: a mark's "even" becomes the size measured round it, its "smooth" better shapes there (the
+    # flow route has no local size-smoothing tool) - before the requirements read the marks
+    from meshpipeline.application import mark_intent as _MI
+    _MI.resolve(ws, state, route="flow")
     try:
         # STD-2: the notes merged with the team's meshing standard (settings < notes, field by field); with no
         # standard this is the notes' own reading, exactly as before (STD-3)
@@ -153,6 +157,12 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     # never told or counted as not applied, whatever the reading made of it
     from meshpipeline.engines import notes_acted as NA
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state, engine))
+    # VER-any4: what a change's words set in the model is told by its own lines - on a flow mesh, what it cannot take
+    # (shell, solid, hex bodies, an element order, an analysis) said as not for a flow mesh, with the way on; a body
+    # left out is made (CFDREQ-66). Never also "not applied" by the notes' reader
+    from meshpipeline.application import change_spec as CS
+    sec = CS.absorb(sec, state)
+    CS.tell(ws, state, flow=True)
     # NOTE-xx: the count the chat said (read in code, as the checklist's row) is the count every CFD engine aims at
     sec = MR.with_typed_count(sec, state, cells=True) or sec
     # CFDREQ-34: a size typed with faces picked on the model is for those faces, resolved to their own triangles
