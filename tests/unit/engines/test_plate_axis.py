@@ -1,4 +1,4 @@
-# Responsibility: Pin PLAN-hex1 and PLAN-hex2 (11 Dec): the prism reading never fills a hole that goes right through the body - it sweeps along the holes when that keeps everything, keeps filling a blind tapped hole in a plate's edge, and leaves a body no axis sweeps as not a prism stack; a sweep that is empty or not the body's volume is never delivered (the bricks-and-tetrahedra mesh is); that mesh and the plain section put a ring of quads round a round hole along the sweep when there is room (PLAN-hex3); a mesh after a failed one is a real mesh (PLAN-hex4); and a section its mesher leaves empty is meshed plain (PLAN-hex5).
+# Responsibility: Pin PLAN-hex1 and PLAN-hex2 (11 Dec): the prism reading never fills a hole that goes right through the body - it sweeps along the holes when that keeps everything, keeps filling a blind tapped hole in a plate's edge, and leaves a body no axis sweeps as not a prism stack; a sweep that is empty or not the body's volume is never delivered (the bricks-and-tetrahedra mesh is); that mesh and the plain section put a ring of quads round a round hole along the sweep when there is room (PLAN-hex3); a mesh after a failed one is a real mesh (PLAN-hex4); a section its mesher leaves empty is meshed plain (PLAN-hex5); and a rectangle with round holes is laid out in rows with one ring a hole, no mesher (PLAN-hex6).
 # Boundaries: OpenCASCADE parts built here; the last tests mesh small blocks (gmsh).
 from __future__ import annotations
 
@@ -139,6 +139,10 @@ def test_a_section_its_mesher_leaves_empty_is_meshed_plain_with_rings_and_swept_
         return SimpleNamespace(xyz=np.zeros((0, 3)), quads=[], trias=[], mid=[], notes=[]), {}
 
     monkeypatch.setattr(sa, "mesh_run", nothing)
+    def no_rows(*a, **kw):                                  # (PLAN-hex6's layout is not what this test is about)
+        raise ValueError("not laid out")
+
+    monkeypatch.setattr(ps, "_flat_rows", no_rows)
     s = _plate()
     for y in (30.0, 70.0):
         s = _cut(s, _cyl(-1, y, 10, 5.0, 152, axis=(1, 0, 0)))
@@ -214,6 +218,10 @@ def test_a_section_mesh_that_runs_across_a_blind_bores_floor_is_not_swept(tmp_pa
         return SimpleNamespace(xyz=pts, quads=quads, trias=[], mid=["Mid_1"] * len(quads), notes=[]), {}
 
     monkeypatch.setattr(sa, "mesh_run", one_face)
+    def no_rows(*a, **kw):                                  # (PLAN-hex6's layout is not what this test is about)
+        raise ValueError("not laid out")
+
+    monkeypatch.setattr(ps, "_flat_rows", no_rows)
     flat = ps.mesh_flat(pr, tmp_path, size_mm=2.0)
     assert "cells got no element" in flat.applied["plain_section"]["why"]
     sw = ps.sweep(pr, flat, 2.0)
@@ -229,3 +237,103 @@ def test_a_section_mesh_that_runs_across_a_blind_bores_floor_is_not_swept(tmp_pa
     crossed = ps.Flat(xyz=flat.xyz, quads=flat.quads, trias=flat.trias, cell=swap, level=flat.level, notes=[],
                       applied={})
     assert "lie across the edge of their cell" in ps.cells_lost(pr, crossed)
+
+
+def _rows(tmp_path, monkeypatch, shape, size):
+    """mesh_flat on a body whose section's quad mesher must not be run."""
+    from meshpipeline.engines import plate_sweep as ps
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    def never(work, **kw):
+        raise AssertionError("the section's quad mesher was run")
+
+    monkeypatch.setattr(sa, "mesh_run", never)
+    pr = pp.read(pp.solids_of(shape)[0])
+    return ps, pr, ps.mesh_flat(pr, tmp_path, size_mm=size)
+
+
+def _valence(flat):
+    return np.bincount(flat.quads.ravel(), minlength=len(flat.xyz))
+
+
+def test_a_rectangle_with_round_holes_is_laid_out_in_rows_with_one_ring_each(tmp_path, monkeypatch):
+    """PLAN-hex6: no mesher on such a section - straight rows, ONE ring round each hole on the hole's own radial
+    lines, no triangle, the rows square again a few cells away; swept, every element is a brick."""
+    pytest.importorskip("gmsh")
+    s = _box(0, 0, 0, 150, 160, 40)
+    for y in (40.0, 120.0):
+        s = _cut(s, _cyl(-1, y, 20, 5.0, 152, axis=(1, 0, 0)))
+    ps, pr, flat = _rows(tmp_path, monkeypatch, s, 2.0)
+    rec = flat.applied["rows_and_rings"]
+    assert rec["rule"] == "PLAN-hex6" and len(flat.trias) == 0 and rec["worst_corner"] > 0.6
+    assert [(r["layers"], r["to_edge"], r["disc"]) for r in rec["rings"]] == [(1, [], False)] * 2
+    for r in rec["rings"]:
+        assert r["cells_round"] % 4 == 0 and 12 <= r["cells_round"] <= 24
+        assert r["width"][0] == pytest.approx(2.0) and r["width"][1] == pytest.approx(2.0)   # one round ring
+    # the ring's nodes: on the hole's circle and on the ring's, in pairs on one radial line
+    for y in (40.0, 120.0):
+        d = np.linalg.norm(flat.xyz - (pr.origin + pr.axis * flat.level) - _in_plane(pr, y, 20.0), axis=1)
+        inner, outer = np.flatnonzero(np.abs(d - 5.0) < 1e-6), np.flatnonzero(np.abs(d - 7.0) < 1e-6)
+        assert len(inner) == len(outer) == rec["rings"][0]["cells_round"]
+    # knots: 4 a hole at most (the ring's four corners), every other inner node has four elements
+    inside = np.ones(len(flat.xyz), bool)
+    edges = np.vstack([flat.quads[:, [k, (k + 1) % 4]] for k in range(4)])
+    key, cnt = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    inside[np.unique(key[cnt == 1])] = False
+    odd = int((_valence(flat)[inside] != 4).sum())
+    assert odd <= 4 * 2
+    sw = ps.sweep(pr, flat, 2.0)
+    assert len(sw.penta) == 0 and len(sw.hexa) > 5000 and not ps.not_the_body(pr, sw)
+
+
+def _in_plane(pr, y, z):
+    """The point (any x, y, z) dropped on the section's plane through the prism's origin, from that origin."""
+    p = np.array([0.0, y, z]) - pr.origin
+    return p - pr.axis * float(p @ pr.axis)
+
+
+def test_a_blind_bores_floor_is_laid_out_inside_its_ring_and_the_bore_stays_open(tmp_path, monkeypatch):
+    """PLAN-hex6 with a round inner face: its circle keeps its ring, the face inside is rows and rings too, and the
+    sweep leaves the bore empty (the volume is the body's)."""
+    pytest.importorskip("gmsh")
+    s = _cut(_box(0, 0, 0, 150, 100, 30), _cyl(-1, 50, 15, 7.0, 61, axis=(1, 0, 0)))
+    ps, pr, flat = _rows(tmp_path, monkeypatch, s, 2.0)
+    rec = flat.applied["rows_and_rings"]
+    assert [r["disc"] for r in rec["rings"]] == [True] and len(flat.trias) == 0
+    assert set(flat.cell.tolist()) == set(range(len(pr.cells))) and not ps.cells_lost(pr, flat)
+    sw = ps.sweep(pr, flat, 2.0)
+    assert len(sw.penta) == 0 and not ps.not_the_body(pr, sw)
+    assert abs(ps.volume(sw) - pr.volume_mm3) < 0.01 * pr.volume_mm3
+
+
+def test_a_hole_with_no_room_for_rows_past_it_has_its_ring_run_to_the_edge(tmp_path, monkeypatch):
+    """PLAN-hex6: a hole 71% of the section's height - the ring runs out to both edges, cut into layers of about one
+    element, still no triangle."""
+    pytest.importorskip("gmsh")
+    s = _plate()
+    for y in (30.0, 70.0):
+        s = _cut(s, _cyl(-1, y, 10, 7.15, 152, axis=(1, 0, 0)))
+    ps, pr, flat = _rows(tmp_path, monkeypatch, s, 2.0)
+    rec = flat.applied["rows_and_rings"]
+    assert len(flat.trias) == 0 and rec["worst_corner"] > 0.5
+    for r in rec["rings"]:
+        assert len(r["to_edge"]) == 2 and r["layers"] == 2
+    sw = ps.sweep(pr, flat, 2.0)
+    assert len(sw.penta) == 0 and not ps.not_the_body(pr, sw)
+
+
+def test_a_section_that_is_no_rectangle_with_round_holes_goes_to_the_mesher(tmp_path, monkeypatch):
+    """PLAN-hex6 is for rectangles with round holes only: a slot's section is meshed as before."""
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_ring_grid as rg
+    from meshpipeline.engines import plate_sweep as ps
+
+    with pytest.raises(rg.NoLayout):
+        rg.mesh((0, 40, 0, 20), [rg.Circle(20, 2.5, 2.0)], 2.0)            # a hole nearly on the edge: no ring
+    with pytest.raises(rg.NoLayout):
+        rg.mesh((0, 40, 0, 20), [rg.Circle(17, 10, 3.0), rg.Circle(23.5, 10, 3.0)], 2.0)   # two holes too near
+    s = _cut(_plate(), _box(-1, 40, 8, 152, 20, 4))                   # a rectangular window through the plate
+    pr = pp.read(pp.solids_of(s)[0])
+    pp.write_cells(pr, tmp_path / "cells.brep", level=pr.levels[0])
+    with pytest.raises(rg.NoLayout):
+        ps._flat_rows(pr, tmp_path, 2.0, pr.levels[0])
