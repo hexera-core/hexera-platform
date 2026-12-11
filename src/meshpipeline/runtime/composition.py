@@ -103,6 +103,10 @@ def _route_model(step: str) -> str:
         from meshpipeline.agents.reviewer.settings import VISUAL_REVIEWER_ROUTE as route
     elif step == "shell_fixer":
         from meshpipeline.engines.shell_ai_settings import SHELL_FIXER_ROUTE as route
+    elif step == "chat":
+        # CHAT-llm7: the chat writer's role (the intake route unless CHAT_MODEL / CHAT_PROVIDER say otherwise)
+        from meshpipeline.agents.intake.settings import chat_route
+        route = chat_route()
     else:
         return ""
     return f"{route.primary.provider}:{route.primary.model}"

@@ -69,6 +69,8 @@ def _effort(name: str, raw: str) -> str:
 
 
 INTAKE_EFFORT: str = _effort("INTAKE_EFFORT", optional_env("INTAKE_EFFORT", "low"))
+#: CHAT-llm7: how hard the chat writer thinks; blank is the intake's own
+CHAT_EFFORT: str = _effort("CHAT_EFFORT", optional_env("CHAT_EFFORT", "").strip() or INTAKE_EFFORT)
 BUILDER_EFFORT: str = _effort("BUILDER_EFFORT", optional_env("BUILDER_EFFORT", "high"))
 VISUAL_REVIEWER_EFFORT: str = _effort(
     "VISUAL_REVIEWER_EFFORT", optional_env("VISUAL_REVIEWER_EFFORT", "medium"))

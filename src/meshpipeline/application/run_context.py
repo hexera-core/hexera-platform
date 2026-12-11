@@ -1,0 +1,278 @@
+# Responsibility: THE DELIVERED MESH, FOR THE CHAT (CHAT-llm10) - what a finished run actually delivered, gathered into
+#       one bounded block the chat model gets on every turn after delivery: the numbers the run measured, what the
+#       user asked and what each ask became, the AI reviewer's own notes, a revision's before and after, and the runs
+#       before it in this session, summarised. Every part says where it came from.
+# Owns: the block's shape and its budget, and the session's short log of its runs (sessions/<id>/chat_runs.json).
+# Boundaries: reads the job's durable records only (the viewer payload jobs/<job>/viewer_data.json, the job row's
+#       final_result); decides nothing, invents nothing - a missing piece is simply absent. Never raises.
+# Collaborates with: agents/intake/agent.py (the turn after a run), agents/intake/change_reply.py (a mark + words),
+#       application/chat_views.py (the pictures), application/run_facts.py (the same viewer payload).
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import tempfile
+import uuid
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+RULE = "CHAT-llm10"
+#: the budget: list items kept per list, characters per string, levels kept, earlier runs kept
+LIST_MAX, TEXT_MAX, DEPTH_MAX, EARLIER_MAX = 8, 240, 4, 4
+RUNS_LOG = "chat_runs.json"
+
+FROM_MEASURED = "measured on the delivered mesh"
+FROM_ASKS = "what the user asked, and what the run measured for each"
+FROM_REVIEWER = "the AI reviewer's own notes on this mesh"
+FROM_REVISION = "measured before and after, at the places the user marked"
+FROM_TOLD = "what the user was told when the run ended"
+FROM_LOG = "a summary kept from each earlier run in this conversation"
+
+
+#: what the budget cut (left out of the block; an ask's None - "met differently" - is kept)
+_CUT = object()
+
+
+def _empty(v: Any) -> bool:
+    return v is _CUT or (isinstance(v, (str, list, dict)) and not v)
+
+
+def compact(value: Any, depth: int = 0) -> Any:
+    """`value` within the budget: lists cut to LIST_MAX, strings to TEXT_MAX, no deeper than DEPTH_MAX, numbers
+    rounded, big arrays (a heat map's values) left out. Pure."""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return round(value, 4)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= TEXT_MAX else value[:TEXT_MAX - 1] + "…"
+    if depth >= DEPTH_MAX:
+        return _CUT
+    if isinstance(value, Mapping):
+        out = {}
+        for k, v in value.items():
+            if isinstance(v, (list, tuple)) and len(v) > 64 and all(isinstance(x, (int, float)) for x in v[:64]):
+                continue                          # per-face arrays: the pictures and the summaries say it
+            got = compact(v, depth + 1)
+            if not _empty(got):
+                out[str(k)] = got
+        return out
+    if isinstance(value, (list, tuple)):
+        items = [compact(v, depth + 1) for v in list(value)[:LIST_MAX]]
+        items = [v for v in items if not _empty(v) and v is not None]
+        if len(value) > LIST_MAX:
+            items.append(f"(and {len(value) - LIST_MAX} more)")
+        return items
+    return compact(str(value), depth)
+
+
+def _map(v: Any) -> dict:
+    return dict(v) if isinstance(v, Mapping) else {}
+
+
+def _get(m: Any, *path: str) -> Any:
+    for p in path:
+        if not isinstance(m, Mapping):
+            return None
+        m = m.get(p)
+    return m
+
+
+def measured_of(viewer: Mapping | None) -> dict:
+    """What the delivered mesh measured, from its viewer payload. Pure."""
+    v = dict(viewer or {})
+    out: dict[str, Any] = {}
+    q = _map(v.get("quality"))
+    if q.get("cell_count"):
+        out["elements_or_cells"] = q["cell_count"]
+    if isinstance(q.get("criteria"), (list, tuple)) or isinstance(q.get("rows"), (list, tuple)):
+        out["quality_checks"] = q.get("criteria") or q.get("rows")
+    surface = _map(v.get("surface"))
+    if isinstance(surface.get("quality"), Mapping):
+        out["element_types"] = surface["quality"]
+    fea = _map(surface.get("fea"))
+    for src, dst in (("check", "checks"), ("through_wall", "through_the_wall"), ("hot_spots", "hot_spots"),
+                     ("target", "sizes_aimed_at"), ("part_sizes", "sizes_by_part"), ("merged_faces", "merged_faces"),
+                     ("skins_left_out", "skins_left_out")):
+        if fea.get(src) not in (None, "", [], {}):
+            out[dst] = fea[src]
+    fields = _map(surface.get("quality_fields"))
+    spots = fields.get("hotspots") if isinstance(fields.get("hotspots"), (list, tuple)) else None
+    if spots and "hot_spots" not in out:
+        out["hot_spots"] = spots
+    metrics = {k: {kk: vv for kk, vv in m.items() if kk in ("max", "min", "n_over", "limit", "label")}
+               for k, m in fields.items() if isinstance(m, Mapping) and k != "hotspots"}
+    if any(metrics.values()):
+        out["worst_by_measure"] = {k: m for k, m in metrics.items() if m}
+    for key in ("layers", "layer_coverage_pct", "per_patch_layers", "wrap"):
+        if v.get(key) not in (None, "", [], {}):
+            out[key] = v[key]
+    return compact(out)
+
+
+def asks_of(viewer: Mapping | None) -> list:
+    """What the user asked and what each became (met / met differently / not met, with the measured value). Pure."""
+    rows = _get(viewer, "asked", "rows") or _get(viewer, "surface", "fea", "check", "rows") or []
+    keep = ("asked", "delivered", "met", "applied", "from", "flexible", "measured", "target_mm", "label", "words",
+            "where", "limit", "ok")
+    return compact([{k: r[k] for k in keep if k in r} for r in rows if isinstance(r, Mapping)])
+
+
+def reviewer_of(viewer: Mapping | None, final_result: Mapping | None) -> dict:
+    """The AI reviewer's own verdict and notes on this mesh. Pure."""
+    out: dict[str, Any] = {}
+    review = _get(viewer, "review")
+    if isinstance(review, Mapping):
+        for k in ("verdict", "reasoning", "patch_checks", "axis_findings"):
+            if review.get(k) not in (None, "", [], {}):
+                out[k] = review[k]
+    try:
+        from meshpipeline.application import final_result as FR
+        fr = dict(final_result or {})
+        for name, fn in (("notes", "review_notes_of"), ("concerns", "review_concerns_of")):
+            got = getattr(FR, fn, None)
+            said = got(fr) if callable(got) else None
+            if said:
+                out[name] = said
+    except Exception as exc:  # noqa: BLE001 - the viewer's copy alone
+        logger.info("run context: no reviewer notes from the result (%s)", type(exc).__name__)
+    return compact(out)
+
+
+def revision_of(final_result: Mapping | None) -> list:
+    """A revision's measured before and after at the marked places (final_result.mark_results). Pure."""
+    return compact([r for r in (dict(final_result or {}).get("mark_results") or []) if isinstance(r, Mapping)])
+
+
+def summary_of(block: Mapping) -> dict:
+    """The one-line summary kept for a run, for the turns after a later one. Pure."""
+    m = block.get("measured") or {}
+    asks = block.get("asks") or []
+    met = [a for a in asks if isinstance(a, Mapping) and a.get("met") is True]
+    out = {"status": block.get("status"), "engine": block.get("engine"),
+           "elements_or_cells": m.get("elements_or_cells"), "sizes_aimed_at": m.get("sizes_aimed_at"),
+           "asks_met": f"{len(met)} of {len([a for a in asks if isinstance(a, Mapping)])}" if asks else None,
+           "hot_spots": len(m.get("hot_spots") or []) or None, "ended_at": block.get("ended_at")}
+    return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+
+
+def _runs_key(session_id: str) -> str:
+    return f"sessions/{session_id}/{RUNS_LOG}"
+
+
+def _log_runs(session_id: str, job_id: str, summary: Mapping) -> list[dict]:
+    """Keep this run's summary in the session's log, and return the EARLIER runs (oldest first, at most EARLIER_MAX).
+    Never raises."""
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+        store = get_object_store()
+        try:
+            log = json.loads(store.get_bytes(object_key=_runs_key(session_id)))
+        except Exception:  # noqa: BLE001 - the first run of the session
+            log = {}
+        runs = [r for r in (log.get("runs") or []) if isinstance(r, Mapping)]
+        earlier = [dict(r) for r in runs if r.get("job_id") != job_id]
+        if not any(r.get("job_id") == job_id for r in runs):
+            runs.append({"job_id": job_id, **summary})
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+                json.dump({"runs": runs[-12:]}, fh)
+                tmp = Path(fh.name)
+            try:
+                store.upload_file(local_path=tmp, object_key=_runs_key(session_id), content_type="application/json")
+            finally:
+                tmp.unlink(missing_ok=True)
+        for r in earlier:
+            r.pop("job_id", None)                 # no ids in what the chat is told
+        return earlier[-EARLIER_MAX:]
+    except Exception as exc:  # noqa: BLE001 - no history: this run alone
+        logger.info("run context: the runs log was not kept (%s)", type(exc).__name__)
+        return []
+
+
+def build(*, status: str, engine: str, viewer: Mapping | None, final_result: Mapping | None,
+          told: str = "") -> dict:
+    """The block for one delivered run, each part with where it came from. Pure."""
+    out: dict[str, Any] = {"status": status, "engine": engine}
+    measured = measured_of(viewer)
+    if measured:
+        out["measured"] = measured
+    asks = asks_of(viewer)
+    if asks:
+        out["asks"] = asks
+    reviewer = reviewer_of(viewer, final_result)
+    if reviewer:
+        out["reviewer"] = reviewer
+    revision = revision_of(final_result)
+    if revision:
+        out["revision_before_after"] = revision
+    if told:
+        out["told_when_it_ended"] = compact(told)
+    out["where_each_part_came_from"] = {k: v for k, v in (
+        ("measured", FROM_MEASURED), ("asks", FROM_ASKS), ("reviewer", FROM_REVIEWER),
+        ("revision_before_after", FROM_REVISION), ("told_when_it_ended", FROM_TOLD),
+        ("earlier_runs", FROM_LOG)) if k in out or k == "earlier_runs"}
+    return out
+
+
+async def _read(job_id: str) -> tuple[Any, Mapping | None]:
+    from meshpipeline.application.viewer_payload import VIEWER_LOGICAL_KEY
+    from meshpipeline.contracts.object_storage import get_object_store
+    from meshpipeline.persistence.repositories.artifact_repository import ArtifactRepository
+    from meshpipeline.persistence.repositories.job_repository import JobRepository
+    from meshpipeline.persistence.session import get_db
+    async with get_db() as db:
+        job = await JobRepository().get_internal(db, uuid.UUID(str(job_id)))
+        row = await ArtifactRepository().get_by_logical_key(db, uuid.UUID(str(job_id)), VIEWER_LOGICAL_KEY)
+    viewer = None
+    if row is not None:
+        raw = await asyncio.to_thread(lambda: get_object_store().get_bytes(object_key=row.storage_key))
+        viewer = json.loads(raw)
+    return job, viewer
+
+
+async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None) -> dict:
+    """CHAT-llm10: the delivered run's block for the chat, with the session's earlier runs summarised. {} when the job
+    cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload)."""
+    if not job_id:
+        return {}
+    try:
+        job, viewer = await (reader or _read)(str(job_id))
+        if job is None:
+            return {}
+        raw = getattr(job, "status", None)
+        status = str(getattr(raw, "value", raw) or "")
+        fr = getattr(job, "final_result", None) or {}
+        from meshpipeline.application.run_facts import of_final_result
+        engine = of_final_result(fr).get("engine", "")
+        block = build(status=status, engine=engine, viewer=viewer, final_result=fr, told=told)
+        ended = getattr(job, "completed_at", None) or getattr(job, "updated_at", None)
+        if ended is not None:
+            block["ended_at"] = str(ended)[:16]
+        if session_id:
+            earlier = await asyncio.to_thread(_log_runs, str(session_id), str(job_id), summary_of(block))
+            if earlier:
+                block["earlier_runs"] = earlier
+        return block
+    except Exception as exc:  # noqa: BLE001 - context for the chat, never a gate
+        logger.info("run context: none for %s (%s)", job_id, type(exc).__name__)
+        return {}
+
+
+def block_text(block: Mapping) -> str:
+    """The block as the intake loop's system text. "" when empty. Pure."""
+    if not block:
+        return ""
+    return ("\n\n## THE DELIVERED MESH - what the last run actually delivered, as measured and as the reviewer saw it, "
+            "with the runs before it (each part says where it came from; nothing here is a guess):\n"
+            + json.dumps(dict(block), ensure_ascii=False, default=str) + "\n")
+
+
+__all__ = ["EARLIER_MAX", "FROM_ASKS", "FROM_LOG", "FROM_MEASURED", "FROM_REVIEWER", "FROM_REVISION", "RULE",
+           "asks_of", "block_text", "build", "compact", "for_chat", "measured_of", "reviewer_of", "revision_of",
+           "summary_of"]

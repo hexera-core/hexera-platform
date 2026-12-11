@@ -922,7 +922,8 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
                                                                key=operation)
         except Exception as exc:
             raise HTTPException(500, _DISPATCH_FAILED) from exc
-    said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id)
+    said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id,
+                                      job_id=str(job_id))
     return _out(new_job.id if new_job is not None else None, said["text"]), said_by_them
 
 
@@ -1142,7 +1143,8 @@ async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *
     if mode == "accept":
         # the same mesh judged again against the bar they stated: nothing is rebuilt, so nothing of a rebuild is said
         return _out(new_job.id, CR.ACCEPT_REPLY), said_by_them
-    said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id)
+    said = await change_reply.written(facts.as_dict(), session_id=_intake.session_id, user_id=owner_id,
+                                      job_id=str(job_id))
     return _out(new_job.id, said["text"]), said_by_them
 
 

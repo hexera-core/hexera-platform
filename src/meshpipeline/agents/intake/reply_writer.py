@@ -1,0 +1,1016 @@
+# Responsibility: THE CONVERSATIONAL REPLY WRITER (CHAT-llm1..llm6): one model call per chat turn that answers what the
+#       user actually said, as a meshing and simulation expert, from the conversation, the part's facts, the plan's
+#       numbers and the list of what the system really did with the message - then a narrow truth check, one
+#       correction ask when a reply claims something not done, and the code's plain sentence only when the call fails.
+# Owns: the turn brief (did-list, part facts, plan numbers, stage, next step), the writer's system prompt, the truth
+#       guard, the retry, the fallback log and its counters, the did-list built from the plan step's checklist facts
+#       and the "Your model" card's rows.
+# Boundaries: it changes nothing - what was set is decided elsewhere (the checklist, the card, the approval authority)
+#       and handed in as the did-list. The model is the intake's own (contracts/model_inference.call_intake_model).
+#       Never raises.
+"""ONE REPLY WRITER, MODEL FIRST (CHAT-llm1).
+
+The chat used to answer a message with a sentence built in code ("I've set 5 mm elements on the whole part.",
+"That doesn't set anything on the mesh, so nothing on the plan changes.") whenever a strict guard or a short clock
+refused the model's. Now every turn after a user message is written by the model, the way an expert colleague
+answers in chat:
+
+- the model gets the conversation so far, the user's message (with the faces they picked, named as the screen names
+  them), the part's facts (size, bodies, wall thickness, holes), the stage and route, the plan's numbers, and
+  WHAT THE SYSTEM DID WITH THIS MESSAGE - the did-list: each item set / kept for the run / not placed / not possible
+  / waiting for a click / nothing - plus what the user can do next;
+- THE SYSTEM PROMPT (`SYSTEM_PROMPT`) says only who it is, what it can see, and to be truthful about the mesh. No
+  length, tone, examples or required closing line (Areen, 11 Dec: "just make it feel like an actual LLM and
+  meshing/sim expert"); nothing is appended to, swapped in or filtered out of what it writes;
+- THE TRUTH CHECK (`check`) is mechanical and narrow - only claims that the app DID something: a "set / applied /
+  changed" claim when the did-list set nothing, a length claimed as set that the did-list does not hold as set, and
+  an element or cell count stated for this mesh that the note does not hold. Advice ("around 2 mm suits it"),
+  general knowledge and textbook numbers are never checked. A miss is named to the model ONCE and its corrected
+  reply is said as written (a miss still in it is logged and counted). The code's plain sentence is said only when
+  the model call fails or times out - logged and counted in `STATS`.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+RULE = "CHAT-llm1"
+#: the first try may take this long, the retry this long (the route's own 120 s per attempt is far longer)
+TIMEOUT_S = 25.0
+RETRY_TIMEOUT_S = 15.0
+#: how much of the conversation the writer sees (messages, and characters per message)
+HISTORY = 12
+HISTORY_CHARS = 2000
+#: the name the call is traced under
+MODEL_NAME = "ChatReply"
+
+SOURCE_MODEL, SOURCE_RETRY, SOURCE_FALLBACK = "model", "model_retry", "fallback"
+#: counted (not a source) when a corrected reply still claims something the did-list does not hold
+SOURCE_MISSED = "still_missed"
+
+# what the system did with one item of the message (the did-list's statuses)
+SET = "set"                     # really set now: the plan / card carries it
+KEPT = "kept_for_the_run"       # kept; the run reads it and the result says whether it was applied
+NOT_PLACED = "not_placed"       # nothing set: the place could not be found - a click on the model places it
+WAITING = "waiting_for_a_click"  # nothing set: several places fit - one click says which
+NOT_POSSIBLE = "not_possible"   # nothing set: no setting of ours makes it (with why)
+NOTHING = "nothing_to_set"      # the words set nothing (context, a question, small talk)
+SET_DIFFERENTLY = "set_differently"  # set, but the nearest there is to what was asked (with why)
+STATUSES = (SET, SET_DIFFERENTLY, KEPT, NOT_PLACED, WAITING, NOT_POSSIBLE, NOTHING)
+#: the statuses that set something now
+SETS = (SET, SET_DIFFERENTLY)
+
+#: how often each source was used since the process started, per place (measured, never shown)
+STATS: dict[str, dict[str, int]] = {}
+
+
+def _count(where: str, source: str) -> None:
+    STATS.setdefault(where, {}).setdefault(source, 0)
+    STATS[where][source] += 1
+
+
+# #
+# the did-list
+# #
+
+def item(what: str, status: str, *, where: str = "", why: str = "", how: str = "") -> dict:
+    """One thing the system did (or could not do) with the message."""
+    out = {"what": " ".join(str(what or "").split()), "status": status if status in STATUSES else NOTHING}
+    if where:
+        out["where"] = " ".join(str(where).split())
+    if why:
+        out["why"] = " ".join(str(why).split())
+    if how:
+        out["how_the_place_was_found"] = how
+    return out
+
+
+_PLACE_HOW = {"they clicked it on the model": "they clicked it",
+              "the whole model": "the whole part"}
+
+#: engines/promises.turn_outcome's statuses, as the did-list says them
+_TURN_STATUS = {"set": SET, "set_differently": SET_DIFFERENTLY, "not_placed": NOT_PLACED, "waiting": WAITING}
+
+
+def did_from_turn(entries: Iterable[Mapping]) -> list[dict]:
+    """CHAT-llm4: the did-list from the card's own account of one message (engines/promises.turn_outcome: one entry
+    per ask read from its words - set, set differently, not placed, waiting). Pure."""
+    out = []
+    for e in entries or ():
+        if not isinstance(e, Mapping):
+            continue
+        status = _TURN_STATUS.get(str(e.get("status") or ""), NOT_PLACED)
+        why = str(e.get("why") or "")
+        if status == WAITING and not why:
+            why = "one click on the model says where; then send it again"
+        out.append(item(str(e.get("asked") or e.get("quote") or ""), status, where=str(e.get("where") or ""),
+                        why=why))
+    return out
+
+
+def plain_of(did: Iterable[Mapping]) -> str:
+    """The did-list said plainly, one short sentence per item - the fallback when the model cannot write. Pure."""
+    said = []
+    for i in did or ():
+        what, where, why = (str(i.get(k) or "").rstrip(".") for k in ("what", "where", "why"))
+        status = i.get("status")
+        if not what:
+            continue
+        if status == SET:
+            said.append(f"{what}: set{' on ' + where if where else ''}.")
+        elif status == SET_DIFFERENTLY:
+            said.append(f"{what}: the nearest there is{' on ' + where if where else ''}{' - ' + why if why else ''}.")
+        elif status == KEPT:
+            said.append(f"{what}: kept for the run; the result will say if it was applied.")
+        elif status in (NOT_PLACED, WAITING):
+            said.append(f"{what}: not set yet{' - ' + why if why else ''}. Click the place on the model and send "
+                        "it again.")
+        elif status == NOT_POSSIBLE:
+            said.append(f"{what}: can't be done{' - ' + why if why else ''}.")
+    return " ".join(said)
+
+
+def turn_spec(session_id: str) -> dict | None:
+    """The session's model spec with its card rows ("brief"), as engines/promises.turn_outcome reads it; None when
+    there is none yet. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        facts = SPEC._facts(str(session_id))
+        if facts is None:
+            return None
+        return SPEC.spec_of(SPEC.load(str(session_id)), facts)
+    except Exception as exc:  # noqa: BLE001 - the run's own rule for a typed size stands
+        logger.info("chat reply: no model spec for the turn (%s)", type(exc).__name__)
+        return None
+
+
+def turn_did(note: Mapping, session_id: str) -> list[dict]:
+    """What one message really set, by the card's account (engines/promises.turn_outcome); [] when it holds no ask
+    from these words (the plan step's own facts then say it). Never raises."""
+    try:
+        from meshpipeline.engines import promises as PK
+        return did_from_turn(PK.turn_outcome(note, turn_spec(session_id)))
+    except Exception as exc:  # noqa: BLE001 - the plan step's facts alone
+        logger.info("chat reply: no turn outcome (%s)", type(exc).__name__)
+        return []
+
+
+def did_from_plan_facts(f: Mapping) -> list[dict]:
+    """The did-list from the plan step's checklist facts (agents/intake/plan_reply.facts): what was applied and where,
+    every other ask with how it is met, what could not be placed, what waits for a click, what sets nothing. Pure."""
+    out: list[dict] = []
+    for a in f.get("applied") or ():
+        place = str(a.get("place") or "")
+        how = "your guess from their words: say it as your guess, and that a click on the model moves it" \
+            if place.startswith("YOUR guess") else _PLACE_HOW.get(place, place)
+        out.append(item(str(a.get("what") or ""), SET, where=str(a.get("where") or ""), how=how))
+    for a in f.get("asks_in_this_message") or ():
+        if a.get("will_be") == "applied as a setting":
+            out.append(item(str(a.get("what") or ""), SET))
+        else:
+            out.append(item(str(a.get("what") or ""), NOT_POSSIBLE, why=str(a.get("why_not") or "")))
+    for line in f.get("flow_lines") or ():
+        out.append(item(str(line), KEPT, why="the flow mesher reads it when the run starts; the result says if it "
+                                              "was applied"))
+    waiting = {str(w.get("words") or "") for w in f.get("which_one") or ()}
+    none = {str(n.get("words") or "") for n in f.get("none_found") or ()}
+    for w in f.get("which_one") or ():
+        out.append(item(str(w.get("words") or ""), WAITING,
+                        why=f"the part has {w.get('how_many_there_are')} {w.get('noun') or 'places'} like that; one "
+                            "click on the model says which, then send it again"))
+    for n in f.get("none_found") or ():
+        has = str(n.get("what_the_part_has") or "")
+        out.append(item(str(n.get("words") or ""), NOT_PLACED,
+                        why=f"the part has no {n.get('kind_asked_for') or 'such places'}"
+                            + (f" (it has {has})" if has else "")
+                            + "; a click on the face they mean places it"))
+    for words in f.get("could_not_place") or ():
+        if words in waiting or words in none:
+            continue
+        out.append(item(str(words), NOT_PLACED, why="could not tell where that is; a click on the model places it"))
+    if f.get("kept_for_the_run") and not any(i["status"] in SETS for i in out):
+        out.append(item(str((f.get("message") or {}).get("words") or ""), KEPT,
+                        why="nothing reads it before the run on this route; the result says whether this mesher "
+                            "could apply it"))
+    nothing = f.get("sets_nothing")
+    if isinstance(nothing, Mapping):
+        out.append(item(str((f.get("message") or {}).get("words") or ""), NOTHING,
+                        why=str(nothing.get("what_happens") or "")))
+    if f.get("not_by_meshing"):
+        out.append(item(str((f.get("message") or {}).get("words") or ""), NOT_POSSIBLE,
+                        why=str(f.get("not_by_meshing"))))
+    return out
+
+
+def _squash(text: Any) -> str:
+    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+
+
+def downgrade_by_card(did: list[dict], card_rows: Iterable[Mapping], said: str) -> list[dict]:
+    """CHAT-llm4: a SET item is never said as set while the "Your model" card holds the same words as not found yet
+    ("Not found yet: ...", an unplaced row) or not possible: it becomes NOT_PLACED (NOT_POSSIBLE) with the card's
+    why. A row is these words' when its quote stands in them (or they in it). Pure."""
+    words = _squash(said)
+    if not words:
+        return list(did)
+    bad: list[Mapping] = []
+    for r in card_rows or ():
+        if not isinstance(r, Mapping):
+            continue
+        quote = _squash(r.get("quote") or "")
+        if not quote or not (quote in words or words in quote):
+            continue
+        kind = str((r.get("target") or {}).get("kind") or "")
+        if kind == "unplaced" or str(r.get("status") or "") == "not_possible":
+            bad.append(r)
+    if not bad:
+        return list(did)
+    r = bad[0]
+    unplaced = str((r.get("target") or {}).get("kind") or "") == "unplaced"
+    why = str(r.get("why") or "") or ("not found on the part yet; a click on the model places it" if unplaced
+                                      else "no setting of ours makes it")
+    out = []
+    for i in did:
+        if i.get("status") in SETS:
+            i = {**i, "status": NOT_PLACED if unplaced else NOT_POSSIBLE, "why": why}
+        out.append(i)
+    return out
+
+
+_ASKS_ADVICE = re.compile(r"^\W*(?:what|whats|what's|how|hows|how's|why|which|is|are|does|do|should|would)\b", re.I)
+
+
+def their_asks(view: Mapping | None) -> dict | None:
+    """CHAT-llm4: the card's list as the user's own asks: a row whose words were a question for advice ("what would
+    you recommend around the bolt holes?", "is 5 mm sensible?") is not something they asked for, and is never said as
+    one ("your 5 mm and finer mesh on 6 areas"). A request in question form ("can you do 1 mm on the bore?") stays.
+    The view with those rows left out (None stays None). Pure."""
+    if not isinstance(view, Mapping):
+        return None
+    rows = [r for r in view.get("rows") or () if not (isinstance(r, Mapping) and _ASKS_ADVICE.match(
+        str(r.get("quote") or r.get("words") or "")))]
+    return {**view, "rows": rows}
+
+
+def card_rows(session: Any) -> list[dict]:
+    """The "Your model" card's rows as they stand (application/model_spec.view: no model call); [] when there is no
+    card or it cannot be read."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        got = SPEC.view(session) or {}
+        rows = got.get("rows") or (got.get("view") or {}).get("rows") or []
+        return [dict(r) for r in rows if isinstance(r, Mapping)]
+    except Exception as exc:  # noqa: BLE001 - no card: nothing to downgrade by
+        logger.info("chat reply: the card could not be read (%s)", type(exc).__name__)
+        return []
+
+
+# #
+# the part's facts
+# #
+
+def part_facts(session_id: str) -> dict:
+    """What the geometry check measured, trimmed for a reply: each body's size, wall thickness and thin axis, its
+    holes (diameter and how many). {} when nothing is measured yet. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        got = SPEC._facts(str(session_id)) or {}
+    except Exception as exc:  # noqa: BLE001 - no part facts: the reply goes without them
+        logger.info("chat reply: the part facts could not be read (%s)", type(exc).__name__)
+        seen = part_seen_of(str(session_id))
+        return {"seen": seen} if seen else {}
+    extra = _check_facts(str(session_id))
+    bodies = []
+    for b in list(got.get("bodies") or ())[:6]:
+        if not isinstance(b, Mapping):
+            continue
+        row: dict[str, Any] = {"name": str(b.get("name") or b.get("id") or "")}
+        if b.get("size_mm"):
+            row["size_mm"] = [round(float(v), 2) for v in b["size_mm"] if isinstance(v, (int, float))]
+        if b.get("thickness_mm"):
+            try:
+                wall = round(float(b["thickness_mm"]), 3)
+                # (with no wall measured the check gives the box's smallest side: that is no wall)
+                if not row.get("size_mm") or wall < 0.999 * min(row["size_mm"]):
+                    row["typical_wall_mm"] = wall
+            except (TypeError, ValueError):
+                pass
+        if b.get("thin_axis"):
+            row["thin_along"] = b["thin_axis"]
+        holes = [{"diameter_mm": h.get("diameter_mm"), "count": h.get("count")}
+                 for h in b.get("holes") or () if isinstance(h, Mapping) and h.get("diameter_mm")]
+        if holes:
+            row["holes"] = holes[:8]
+        if b.get("bore_diameters_mm"):
+            row["bores_mm"] = list(b["bore_diameters_mm"])[:8]
+        bodies.append(row)
+    seen = part_seen_of(str(session_id))
+    if not bodies:
+        return {"seen": seen} if seen else {}
+    walls = [b["typical_wall_mm"] for b in bodies if isinstance(b.get("typical_wall_mm"), float)]
+    out: dict[str, Any] = {"bodies": bodies, "body_count": len(got.get("bodies") or ())}
+    if walls:
+        out["thinnest_wall_mm"] = min(walls)
+    if seen:
+        out["seen"] = seen
+    return {**out, **extra}
+
+
+def part_seen_of(session_id: str) -> dict | None:
+    """CHAT-llm9: what the part looks like, from the look the app took at its pictures after the upload
+    (application/part_seen) - marked as an impression from pictures. None when there is none. Never raises."""
+    try:
+        from meshpipeline.application import part_seen as PS
+        return PS.for_chat(PS.load(str(session_id)))
+    except Exception as exc:  # noqa: BLE001 - the numbers alone
+        logger.info("chat reply: no understanding of the part (%s)", type(exc).__name__)
+        return None
+
+
+#: a message about the part itself - its shape, what it is - is answered with the part's views in sight
+_ABOUT_THE_PART = re.compile(r"\b(?:what(?:'s| is)? (?:this|it|that)\b|this part|the part|shape|look(?:s|ing)? like|"
+                             r"geometry|the model|the cad|feature|describe|see)", re.I)
+
+
+def wants_views(words: str, conversation: Sequence[Any] = ()) -> bool:
+    """Whether this turn is one where the part's pictures help: the user's first message, or one about the part's
+    shape or what it is. Every other turn goes on the stored understanding alone (the context budget). Pure."""
+    users = [m for m in conversation or () if isinstance(m, Mapping) and m.get("role") == "user"]
+    first = len(users) <= 1
+    return first or bool(_ABOUT_THE_PART.search(str(words or "")))
+
+
+#: a message about how a delivered mesh came out - the turn its pictures help (CHAT-llm10)
+_ABOUT_THE_RESULT = re.compile(r"\b(?:how (?:did|does|is) (?:it|the mesh|that)|came out|turn(?:ed)? out|look(?:s|ing)?|"
+                               r"show|see|worst|quality|hot ?spots?|bad|ugly|good|where|picture|finer|coarser|"
+                               r"changed?|differen\w*|compare|before|after|last time)\b", re.I)
+
+
+def wants_mesh_views(words: str) -> bool:
+    """Whether this turn after delivery is one where the delivered mesh's pictures help (a question on how it came
+    out, where it is worst, what changed); every other turn goes on its numbers alone (the context budget). Pure."""
+    return bool(_ABOUT_THE_RESULT.search(str(words or "")))
+
+
+def chat_sees_pictures() -> bool:
+    """Whether the chat role's route takes pictures."""
+    try:
+        from meshpipeline.agents.intake.settings import chat_route
+        from meshpipeline.contracts.model_routing import Capability
+        return Capability.MULTIMODAL in chat_route().required_capabilities
+    except Exception:  # noqa: BLE001 - not known: no pictures
+        return False
+
+
+def part_views(session_id: str, words: str, conversation: Sequence[Any] = ()) -> list[str]:
+    """The part's views (data URLs) for this turn, when the chat route sees pictures and the turn is one they help.
+    [] otherwise. Never raises."""
+    if not session_id or not chat_sees_pictures() or not wants_views(words, conversation):
+        return []
+    try:
+        from meshpipeline.application import part_seen as PS
+        return PS.view_urls(str(session_id))
+    except Exception:  # noqa: BLE001 - the words alone
+        return []
+
+
+def _check_facts(session_id: str) -> dict:
+    """What else the stored part check measured, for describing the shape: its features by kind (bores, fillets,
+    flat faces...) with their names, whether the CAD was found clean, and the check's own one-line reading when it has
+    one. {} when there is nothing more. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        from meshpipeline.application.part_matches import parts_seen
+        check = read_check(session_id) or {}
+        out: dict[str, Any] = {}
+        kinds: dict[str, int] = {}
+        names: list[str] = []
+        for r in (parts_seen(check) or {}).get("table") or ():
+            if isinstance(r, Mapping) and r.get("feature"):
+                k = str(r.get("kind") or "feature")
+                kinds[k] = kinds.get(k, 0) + int(r.get("count") or 1)
+                if r.get("name") and len(names) < 12:
+                    names.append(str(r["name"]))
+        if kinds:
+            out["features_by_kind"] = kinds
+            out["feature_names"] = names
+        prop = check.get("proposal") or {}
+        if "defect_code" in prop:
+            out["cad_clean"] = not prop.get("defect_code")
+        said = prop.get("understanding")
+        if isinstance(said, str) and 0 < len(said) <= 300:
+            out["check_reads_it_as"] = said
+        return out
+    except Exception as exc:  # noqa: BLE001 - the bodies alone
+        logger.info("chat reply: no extra check facts (%s)", type(exc).__name__)
+        return {}
+
+
+# #
+# CHAT-llm11: what the part check settled, and each part's treatment, as the chat is told them
+# #
+
+#: the app's internal record of a stage (application/geometry_confirmation, the console's geometry form): read by the
+#: intake, never words for the user
+INTERNAL_MARKS = ("GEOMETRY CHECK (confirmed by the user):", "GEOMETRY CHECK (drawing your part):")
+_INTERNAL = re.compile(r"GEOMETRY CHECK \((?:confirmed by the user|drawing your part)\)|\binput_kind\b|"
+                       r"\bmesh_fidelity\b|\b(?:solid|fluid|body)-(?:body|assembly|domain|surface)\b", re.I)
+_TREATMENT_WORDS = {"shell": "a shell (mid-surface, plate elements)", "solid": "a solid (tetrahedra)",
+                    "solid_hex": "a solid, hex asked", "leave_out": "left out of the mesh"}
+_JOINED = re.compile(r"Parts connected: (bonded|contact|not joined)")
+
+
+def is_internal(m: Any) -> bool:
+    """A stored message that is the app's own record of a stage, not words anyone said. Pure."""
+    return isinstance(m, Mapping) and str(m.get("content") or "").lstrip().startswith(INTERNAL_MARKS)
+
+
+def leaks(text: str) -> str:
+    """The app's internal record quoted in a reply ("" when none is): the stage marks, its enum words. Pure."""
+    m = _INTERNAL.search(str(text or ""))
+    return m.group(0) if m else ""
+
+
+def without_internal(text: str) -> str:
+    """`text` with any paragraph that quotes the app's internal record left out (the intake loop's answer, which reads
+    that record and has no correction ask). Pure."""
+    paras = re.split(r"\n\s*\n", str(text or ""))
+    return "\n\n".join(p for p in paras if not leaks(p)).strip()
+
+
+def parts_as_set(session_id: str) -> dict | None:
+    """CHAT-llm11: each part's treatment as the user's model sets it for the run (application/model_spec.for_run, the
+    "Your model" card with the user's edits) - which part is a shell, which a solid, which left out - by the part's
+    name, with the joins the model holds. None when the model sets no treatment. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as SPEC
+        from meshpipeline.contracts import model_spec as MS
+        spec = SPEC.for_run(str(session_id))
+        said = MS.treatments(spec)
+        if not said:
+            return None
+        facts = SPEC._facts(str(session_id)) or {}
+        names = {str(b.get("id")): str(b.get("name") or "") for b in facts.get("bodies") or () if isinstance(b, Mapping)}
+        rows = [{"part": names.get(bid) or bid, "meshed_as": _TREATMENT_WORDS.get(kind, kind)}
+                for bid, kind in said.items()]
+        others = [n or bid for bid, n in names.items() if bid not in said]
+        out: dict[str, Any] = {"each_part": rows[:24],
+                               "from": "the user's model for the run (the 'Your model' card, with their edits)"}
+        if others:
+            out["parts_with_none_said"] = others[:24]
+        joins = (spec or {}).get("connections")
+        if joins:
+            out["joins"] = joins[:12] if isinstance(joins, list) else joins
+        return out
+    except Exception as exc:  # noqa: BLE001 - the part check's words alone
+        logger.info("chat reply: the parts' treatments were not read (%s)", type(exc).__name__)
+        return None
+
+
+def part_check_of(conversation: Sequence[Any], each_part: Mapping | None = None) -> dict | None:
+    """CHAT-llm11: what the part check settled, from the stage's stored record, in fields the model can say in its own
+    words - never the record's text. With each part's treatment set (`each_part`), the record's one "meshed as" for
+    the whole model is left out: the parts' own treatments say it. None before the part is confirmed. Pure."""
+    decl = next((str(m.get("content") or "") for m in reversed(list(conversation or ()))
+                 if is_internal(m) and str(m.get("content") or "").lstrip().startswith(INTERNAL_MARKS[0])), "")
+    if not decl:
+        return None
+    body = decl.split(":", 1)[1].strip() if ":" in decl else decl
+    out: dict[str, Any] = {"confirmed": True}
+    if body.startswith("a solid part for structural analysis"):
+        out["for"] = "structural analysis (FEA)"
+    elif body.startswith("the thermal model"):
+        out["for"] = "electronics cooling (thermal)"
+    elif "the fluid flows through it" in body:
+        out["for"] = "a flow through the part (CFD)"
+    elif "the fluid flows around it" in body:
+        out["for"] = "a flow around the part (CFD)"
+    n = re.search(r"\b(\d+) bodies\.", body)
+    if n:
+        out["bodies"] = int(n.group(1))
+    j = _JOINED.search(body)
+    if j:
+        out["parts_joined"] = {"bonded": "bonded where they touch (shared nodes)",
+                               "contact": "contact where they touch (each part meshed on its own)",
+                               "not joined": "not joined - the parts do not touch"}[j.group(1)]
+    size = re.search(r"Part size: ([\d.]+ x [\d.]+ x [\d.]+ mm)", body)
+    if size:
+        out["size"] = size.group(1)
+    if each_part:
+        out["meshed_as"] = "each part as the user set it (each_part)"
+    elif "Meshed as: shell where thin" in body:
+        out["meshed_as"] = "shell where thin, solid where thick"
+    elif "Meshed as: a shell" in body:
+        out["meshed_as"] = "a shell (mid-surface, plate elements)"
+    elif out.get("for") == "structural analysis (FEA)":
+        out["meshed_as"] = "a solid (tetrahedra)"
+    clean = re.search(r"Clean check: ([^.]*)", body)
+    if clean:
+        out["clean_check"] = clean.group(1).strip()
+    return out
+
+
+def plan_now(view: Mapping | None, plan: Mapping | None = None, *, set_now: bool = False) -> dict:
+    """CHAT-llm11: THE PLAN AS IT STANDS NOW, for the reply - the plan with the user's requirements so far (the cost
+    the reading keeps, application/plan_cost: what the card is redrawn from), never the check's first plan once a
+    requirement has moved it. When this message set something and that plan is not worked out yet, the first plan is
+    given only as what it was before, with the new one said to be coming. Pure."""
+    def _m(v: Any) -> dict:
+        return dict(v) if isinstance(v, Mapping) else {}
+    cost = _m((view or {}).get("cost"))
+    after = _m(cost.get("after"))
+    p = _m(after.get("plan"))
+    before = _m(cost.get("before"))
+    if after.get("elements") or p:
+        out: dict[str, Any] = {}
+        if after.get("elements"):
+            out["elements" if not cost.get("floor") else "elements_at_least"] = int(after["elements"])
+        for k, name in (("base_mm", "size_mm"), ("finest_mm", "finest_mm"), ("finest_where", "finest_where"),
+                        ("edges_mm", "edges_mm"), ("element", "element"), ("from_you", "set_by_the_user"),
+                        ("not_applied", "not_matched_by_any_setting"), ("sizes_mm", "sizes_mm")):
+            if p.get(k) not in (None, "", [], {}):
+                out[name] = p[k]
+        if before.get("elements"):
+            out["elements_before_this_message"] = int(before["elements"])
+        out["planned"] = "with the user's requirements so far - the plan the card shows"
+        return out
+    first = plan_numbers(plan)
+    if set_now and first and not first.get("not_known_yet"):
+        return {"before_this_message": {k: v for k, v in first.items() if k != "planned"},
+                "with_this_message": "being worked out now; the card shows it when it is"}
+    return first
+
+
+def plan_numbers(plan: Mapping | None) -> dict:
+    """The plan's own numbers (application/fea_check.planned_sizes), as the reply may say them. Pure."""
+    plan = dict(plan or {})
+    keep = ("coarsest_mm", "parts_mm", "finest_mm", "finest_where", "elements", "time", "element_order")
+    out = {k: plan[k] for k in keep if plan.get(k)}
+    if out:
+        out["planned"] = "by the part check, before the user's own requirements"
+    elif plan.get("why"):
+        out["not_known_yet"] = str(plan["why"])
+    return out
+
+
+# #
+# the brief and the prompt
+# #
+
+def brief(*, words: str, stage: str, did: Sequence[Mapping] = (), faces: Sequence[Any] = (), pictures: int = 0,
+          route: str = "", part: Mapping | None = None, plan: Mapping | None = None, facts: Mapping | None = None,
+          next_step: str = "", open_question: str = "", plain: str = "") -> dict:
+    """Everything the writer is told about this turn. Pure."""
+    labels = [str(f.get("label") or f.get("id") or "") if isinstance(f, Mapping) else str(f) for f in faces or ()]
+    did = [dict(i) for i in did or ()]
+    out: dict[str, Any] = {
+        "stage": stage, "route": route,
+        "their_message": {"words": str(words or ""), **({"faces_picked": labels} if labels else {}),
+                          **({"pictures": int(pictures)} if pictures else {})},
+        "did_this_turn": did,
+        "nothing_was_set": not any(i.get("status") in SETS for i in did),
+    }
+    if part:
+        out["part"] = dict(part)
+    if plan:
+        out["plan"] = dict(plan)
+    if facts:
+        out["facts"] = dict(facts)
+    if next_step:
+        out["next_step"] = next_step
+    if open_question:
+        out["open_question"] = open_question
+    if plain:
+        out["plain_truth"] = plain
+    return out
+
+
+#: THE CHAT WRITER'S WHOLE SYSTEM PROMPT (Areen, 11 Dec: "just make it feel like an actual LLM and meshing/sim
+#: expert" - who it is, what it can see, and the one thing that is not style: the truth about the mesh. No length,
+#: tone, examples or closing line: the model answers as itself.)
+SYSTEM_PROMPT = (
+    "You are Hexera's meshing agent: an expert in FEA and CFD meshing and in the simulations those meshes are for. "
+    "You are working with the user on the part they uploaded, in the chat of Hexera's console.\n\n"
+    "With each of their messages you get the conversation so far and a note from the app about the newest one. The "
+    "note holds: their message, with any faces they picked on the part (their_message); the part's measured facts "
+    "(part), with what it looks like when the app has looked at renders of it (part.seen: an impression from "
+    "pictures, not read from the CAD) - on some turns the renders themselves come with the note; what the user "
+    "confirmed on the part check (part.part_check) and how each part is to be meshed, by name (part.each_part); the "
+    "mesh plan as it stands now and its numbers (plan); where things stand and what the mesh is for, once known "
+    "(stage, route); what the app actually did with this message (did_this_turn - each item set, set_differently, kept_for_the_run, "
+    "not_placed, waiting_for_a_click, not_possible or nothing_to_set, with where and why); other facts the app holds "
+    "(facts); the same facts said plainly (plain_truth); and what the user can do next at this step (next_step). The "
+    "user sees the part, the plan card and the conversation on their screen; they do not see the note.\n\n"
+    "Be truthful about the mesh: say something was set, changed or meshed only when did_this_turn says so, and do not "
+    "invent facts about this part, or numbers for its mesh, that the note does not hold.\n"
+)
+
+
+def compose_system() -> str:
+    return SYSTEM_PROMPT
+
+
+def _history(conversation: Sequence[Any]) -> list[dict]:
+    """The conversation as the writer sees it: the last HISTORY messages before the user's latest, each trimmed; a
+    turn the application sent in the user's name is said as what the user did."""
+    def system_written(text: Any) -> bool:
+        try:
+            from meshpipeline.contracts.user_notes import system_written as said_by_the_app
+        except Exception:  # noqa: BLE001 - no such reader: every turn as typed
+            return False
+        return bool(said_by_the_app(text))
+    msgs = [m for m in conversation or () if isinstance(m, Mapping) and m.get("role") in ("user", "assistant")]
+    if msgs and msgs[-1].get("role") == "user":
+        msgs = msgs[:-1]
+    out = []
+    for m in msgs[-HISTORY:]:
+        text = str(m.get("content") or "").strip()
+        if not text:
+            continue
+        if is_internal(m):
+            # CHAT-llm11: the stage's stored record is the app's, never words the writer said: what it settled is in
+            # the note (part.part_check), in fields
+            out.append({"role": "user", "content": "(confirmed the part on the part check - what it settled is in "
+                                                   "the note: part.part_check)"
+                        if text.startswith(INTERNAL_MARKS[0]) else "(the part check is drawing the part)"})
+            continue
+        if m.get("role") == "user" and system_written(text):
+            text = "(pressed Proceed on the part check)"
+        out.append({"role": m["role"], "content": text[:HISTORY_CHARS]})
+    return out
+
+
+def messages_for(b: Mapping, conversation: Sequence[Any] = (), views: Sequence[str] = ()) -> list[dict]:
+    """What the model is sent: the system text, the conversation so far, then this turn's brief - with the part's
+    renders after it when `views` (data URLs) are given (CHAT-llm9)."""
+    text = "Their new message, and what the system did with it:\n" + json.dumps(b, ensure_ascii=False)
+    if views:
+        content: Any = [{"type": "text", "text": text + f"\n(Renders of their part follow: {len(views)} views.)"},
+                        *({"type": "image_url", "image_url": {"url": u}} for u in views)]
+    else:
+        content = text
+    return [{"role": "system", "content": compose_system()}, *_history(conversation),
+            {"role": "user", "content": content}]
+
+
+# #
+# the truth guard
+# #
+
+_UNIT = (r"mm|millimet(?:re|er)s?|cm|µm|um|microns?|m/s|met(?:re|er)s?|m|inch(?:es)?|%|°\s*c|deg(?:rees)?|"
+         r"sec(?:onds?)?|min(?:utes?)?|hours?|k|thousand|million|elements?|cells?|tets?|hexes|nodes?")
+#: a number with its unit ("0.5 mm", "360k", "1.2 million elements", "20 m/s")
+_WITH_UNIT = re.compile(rf"(?<![\w.])(\d+(?:[.,]\d+)?)\s*(?:x\s*\d+(?:[.,]\d+)?\s*)*({_UNIT})(?![\w/])", re.I)
+_LENGTH = re.compile(r"^(?:mm|millimet|cm|µm|um|micron|m$|met|in$|inch)", re.I)
+_MAGNITUDE = re.compile(r"^(?:k|thousand|million)$", re.I)
+_COUNT_NOUN = re.compile(r"^(?:elements?|cells?|tets?|hexes|nodes?)$", re.I)
+#: "2 elements through the wall" is talk about a wall, not a mesh size: a count is a size from here up
+COUNT_FROM = 100.0
+
+
+def _countish(num: str, unit: str) -> bool:
+    """A number that states a mesh size: a magnitude ("360k", "1.2 million") or a count of elements from COUNT_FROM."""
+    u = unit.strip()
+    if _MAGNITUDE.match(u):
+        return True
+    try:
+        return bool(_COUNT_NOUN.match(u)) and float(num) >= COUNT_FROM
+    except ValueError:
+        return False
+
+
+#: a claim that the app DID something to this mesh (first person, or "is now set")
+_CLAIM = re.compile(r"\b(?:i(?:'| ha)ve (?:set|put|applied|added|changed|made|refined|coarsened)|i set|i applied|"
+                    r"i changed|i refined|(?:is|are) now (?:set|applied)|(?:is|are) (?:set|applied)(?! (?:when|once|at|"
+                    r"during|by|in|later|before))|has been (?:set|applied|changed)|have been (?:set|applied|changed))\b",
+                    re.I)
+_NEGATED = re.compile(r"(?:n't|n’t|\bnot|\bnever|\bno|\bnothing|\bnone|\bcannot|\byet to)\b[^.;]{0,30}$", re.I)
+_CONDITION = re.compile(r"(?:\bwhether|\bif|\bonce|\bwhen|\bwant me to|\bshall i|\bcould|\bwould)\b[^.;,]{0,40}$",
+                        re.I)
+#: a sentence about THIS mesh's size (not a textbook figure): "the plan has", "your mesh", "that comes to"
+_THIS_MESH = re.compile(r"\b(?:the plan|this mesh|your mesh|the mesh will|it(?:'ll| will) (?:be|have|come)|"
+                        r"that(?:'ll| will) (?:be|give|come)|comes? to|you(?:'ll| will) get|planned|we(?:'ll| will) "
+                        r"get)\b", re.I)
+_SENTENCE = re.compile(r"(?<=[.?!])\s+")
+
+
+def _norm_num(n: str) -> str:
+    n = n.replace(",", ".")
+    if "." in n:
+        n = n.rstrip("0").rstrip(".")
+    return n or "0"
+
+
+def _numbers(text: str) -> set[str]:
+    return {_norm_num(n) for n in re.findall(r"\d+(?:[.,]\d+)?", str(text or ""))}
+
+
+def _set_values(b: Mapping) -> set[str]:
+    """The numbers really set this turn: all of a set item's; of an item set differently, only those of what was set
+    instead (its why and place) - never the value asked for."""
+    out: set[str] = set()
+    for i in b.get("did_this_turn") or ():
+        if i.get("status") == SET:
+            out |= _numbers(json.dumps(i, ensure_ascii=False))
+        elif i.get("status") == SET_DIFFERENTLY:
+            out |= _numbers(f"{i.get('why') or ''} {i.get('where') or ''}")
+    return out
+
+
+def _claims(sentence: str) -> bool:
+    return any(not (_NEGATED.search(sentence[:m.start()]) or _CONDITION.search(sentence[:m.start()]))
+               for m in _CLAIM.finditer(sentence))
+
+
+def check(reply: str, b: Mapping, *, conversation: Sequence[Any] = ()) -> str:
+    """THE TRUTH CHECK, and only that (CHAT-llm1): what in the reply claims the app DID something it did not, in
+    words the model can act on ("" when nothing does). A claim that something was set when did_this_turn set nothing;
+    a size claimed as set that did_this_turn does not hold as set; an element or cell count stated for THIS mesh that
+    the note, the conversation or their words do not hold. Recommendations, general knowledge and textbook numbers are
+    not claims and are never checked; nor is style, length or wording."""
+    text = " ".join(str(reply or "").split())
+    if not text:
+        return "the reply was empty"
+    leaked = leaks(text)
+    if leaked:
+        # CHAT-llm11: the app's internal record is never words for the user
+        return (f"it quotes the app's internal record ('{leaked}'), which the user never sees - say what it means in "
+                "your own words (part.part_check and part.each_part hold it)")
+    did = list(b.get("did_this_turn") or ())
+    set_values = _set_values(b)
+    any_set = any(i.get("status") in SETS for i in did)
+    held = _numbers(json.dumps(b, ensure_ascii=False))
+    held |= _numbers(" ".join(str(m.get("content") or "") for m in conversation or () if isinstance(m, Mapping)))
+    for sentence in _SENTENCE.split(text):
+        claim = _claims(sentence)
+        if claim and not any_set:
+            return (f"'{sentence.strip()}' says the app set or changed something, but nothing was set by this "
+                    "message (did_this_turn)")
+        for m in _WITH_UNIT.finditer(sentence):
+            num, unit = _norm_num(m.group(1)), m.group(2)
+            if claim and _LENGTH.match(unit) and num not in set_values:
+                return (f"'{m.group(0)}' is said as set, but the values set this turn are "
+                        f"{sorted(set_values) or 'none'} (did_this_turn)")
+            if num not in held and _countish(num, unit) and _THIS_MESH.search(sentence):
+                return (f"'{m.group(0)}' is given as this mesh's count, but the note does not hold that number (the "
+                        "plan's own count, if any, is in plan)")
+    return ""
+
+
+# #
+# the call
+# #
+
+async def _ask_model(messages: list[dict], *, job_id: str, user_id: str) -> str:
+    from meshpipeline.contracts import model_inference as llm_router
+    # CHAT-llm7: the chat writer's own role (the intake's model unless CHAT_MODEL / CHAT_PROVIDER / CHAT_EFFORT say)
+    got = await llm_router.call_chat_model(messages=messages, job_id=job_id, user_id=user_id, name=MODEL_NAME)
+    if not getattr(got, "ok", True):
+        raise RuntimeError(str(getattr(got, "failure_marker", "") or "no answer"))
+    return str(getattr(got, "assistant_text", "") or "").strip()
+
+
+#: the model call (tests replace it: no live model there)
+_ask = _ask_model
+
+
+def _clean(said: str) -> str:
+    return str(said or "").strip()
+
+
+async def with_part_check(b: Mapping, conversation: Sequence[Any] = (), session_id: str = "") -> dict:
+    """CHAT-llm11: the note with what the part check settled (part.part_check) and each part's treatment as the user's
+    model sets it (part.each_part) - so a mixed model is said as the parts really are, never as the stage's one
+    "meshed as". The note unchanged when neither is known. Never raises."""
+    out = dict(b)
+    try:
+        each = await asyncio.to_thread(parts_as_set, str(session_id)) if session_id else None
+        check_ = part_check_of(conversation, each)
+        if not each and not check_:
+            return out
+        part = dict(out.get("part") or {})
+        if check_:
+            part["part_check"] = check_
+        if each:
+            part["each_part"] = each
+        out["part"] = part
+    except Exception as exc:  # noqa: BLE001 - the note as it was
+        logger.info("chat reply: no part check in the note (%s)", type(exc).__name__)
+    return out
+
+
+async def write(b: Mapping, *, conversation: Sequence[Any] = (), fallback: str, where: str = "chat",
+                session_id: str = "", user_id: str = "", ask_fn: Callable | None = None,
+                extra_check: Callable[[str], str] | None = None, timeout_s: float = TIMEOUT_S,
+                retry_timeout_s: float = RETRY_TIMEOUT_S) -> dict[str, str]:
+    """The reply to one turn: {"text", "source" (model | model_retry | fallback), "why" (a miss still standing, or
+    the failure), "raw"}. The model writes it as it likes; `check` (and `extra_check`, a caller's own truth check)
+    may name a false claim about what the app did, which is sent back ONCE for the model to correct - its corrected
+    reply is said as written, and a miss still in it is logged and counted, not replaced. `fallback` is said only
+    when the model call itself fails or times out. Logged and counted under `where`. Never raises."""
+    ask = ask_fn or _ask
+    b = await with_part_check(b, conversation, session_id)
+    views: list[str] = []
+    if session_id:
+        # CHAT-llm9: the part's renders, on the turns they help and when the chat route sees pictures
+        words = str((b.get("their_message") or {}).get("words") or "")
+        views = await asyncio.to_thread(part_views, str(session_id), words, conversation)
+    msgs = messages_for(b, conversation, views)
+    raw, why = "", ""
+
+    def _miss(text: str) -> str:
+        got = check(text, b, conversation=conversation)
+        if not got and extra_check is not None:
+            try:
+                got = extra_check(text) or ""
+            except Exception as exc:  # noqa: BLE001 - a broken extra check refuses nothing
+                logger.info("chat reply: extra check failed (%s)", type(exc).__name__)
+        return got
+
+    for attempt, cap in ((1, timeout_s), (2, retry_timeout_s)):
+        try:
+            raw = _clean(await asyncio.wait_for(ask(msgs, job_id=f"chat-reply-{session_id}", user_id=user_id),
+                                                timeout=cap))
+        except Exception as exc:  # noqa: BLE001 - the model call failed or ran out of time: the plain sentence
+            why = f"no answer ({type(exc).__name__})"
+            break
+        miss = _miss(raw)
+        if not raw:
+            why = miss
+            continue
+        if attempt == 2 and leaks(raw):
+            why = miss
+            break                                 # the internal record is never said: the plain sentence instead
+        if not miss or attempt == 2:
+            if miss:
+                _count(where, SOURCE_MISSED)
+                logger.warning("chat reply: the corrected reply still claims something not done (%s, %s): %s - said "
+                               "as written - session=%s", RULE, where, miss, session_id)
+            source = SOURCE_MODEL if attempt == 1 else SOURCE_RETRY
+            _count(where, source)
+            logger.info("chat reply: written by the model (%s, %s, try %d) - session=%s", RULE, where, attempt,
+                        session_id)
+            return {"text": raw, "source": source, "why": miss, "raw": raw}
+        why = miss
+        logger.info("chat reply: the model's reply claims something not done (%s, %s): %s - asked once to correct "
+                    "it - session=%s", RULE, where, why, session_id)
+        msgs = [*msgs, {"role": "assistant", "content": raw},
+                {"role": "user", "content": f"One thing in that reply isn't true: {why}. Please write your reply "
+                                            "again with that corrected."}]
+    _count(where, SOURCE_FALLBACK)
+    logger.warning("chat reply: FALLBACK TEXT USED (%s, %s): %s - session=%s", RULE, where, why, session_id)
+    said = str(fallback or "")
+    return {"text": without_internal(said) if leaks(said) else said, "source": SOURCE_FALLBACK, "why": why, "raw": raw}
+
+
+# #
+# the plan step's next step, and the intake loop's block
+# #
+
+PLAN_NEXT = ("add any mesh requirement in the chat (a size, a finer spot, a count), click faces on the part and say "
+             "what they need, or say go / press Proceed to start the mesh")
+RUNNING_NEXT = ("watch the run in the box above; once it finishes they can ask about the result or ask for a change "
+                "on it")
+AFTER_RUN_NEXT = "look at the result, ask about it, or ask for a change on the finished mesh"
+
+
+BEFORE_ROUTE_NEXT = ("say what the mesh is for in their own words (a flow through or around the part, or its "
+                     "strength, stress or vibration), or click faces on the part and say what they need")
+
+
+def _part_block(part: Mapping | None) -> str:
+    if not part:
+        return ""
+    return ("\n\n## THE PART ON SCREEN, as measured - answer questions about it from these numbers (size in mm, wall "
+            "thickness, holes), never from guesses: " + json.dumps(dict(part), ensure_ascii=False) + "\n")
+
+
+def intake_next_step_block(state: Mapping, part: Mapping | None = None) -> str:
+    """CHAT-llm3: what the intake loop is told about where things stand - context, not steering (Areen, 11 Dec): the
+    part's measured facts and, with the plan standing or before any route, what is on screen and what the user can
+    do. The app adds nothing after the model's answer. `part`: part_facts."""
+    from meshpipeline.agents.intake import approval as ap
+    if ap.is_live((state.get("intake_gate") or {}).get("approval")):
+        return (_part_block(part) + "\n\n## WHERE THINGS STAND: the mesh plan is on the card on screen, and it stays "
+                f"as it is unless a tool you call changes it. The user can {PLAN_NEXT}. The app adds nothing after "
+                "your reply.\n")
+    try:
+        from meshpipeline.application import purpose_map as pm
+        settled = pm.reading_for(list(state.get("messages") or [])).settled
+    except Exception:  # noqa: BLE001 - no reading: the part alone
+        return _part_block(part)
+    if settled:
+        return _part_block(part)
+    return (_part_block(part) + "\n\n## WHERE THINGS STAND: the part is on screen; no analysis is chosen yet and "
+            "nothing is meshed. The app asks what the mesh is for only when they ask to start; until then they can "
+            f"{BEFORE_ROUTE_NEXT}, whenever they like. The app adds nothing after your reply.\n")
+
+
+#: CHAT-llm1: said when the model cannot reply to small talk or an off-topic message at the plan step
+CHAT_FALLBACK = ("I can only help with this part's mesh here. Add a requirement, ask about the plan, or say go to "
+                 "start the mesh.")
+#: said to a message while a run is going, when the model cannot write the reply (no ids: CHAT-llm5)
+RUNNING_FALLBACK = ("The mesh is still being made, so nothing can change in this run now. Watch it in the box above; "
+                    "once it finishes, ask about the result or tell me what to change.")
+
+
+async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_id: str = "",
+                    ask_fn: Callable | None = None) -> str:
+    """CHAT-llm6: the model's own words on the plan just made for an FEA part, given the plan's numbers and the part's
+    facts - said before the plan's line. "" when the plan's numbers are not known yet or the model cannot write it
+    (the line alone stands, as before). Never raises."""
+    try:
+        from meshpipeline.application import fea_check
+        plan = plan_numbers(await asyncio.to_thread(fea_check.planned_sizes, str(session_id)))
+        if not plan or plan.get("not_known_yet"):
+            return ""
+        part = await asyncio.to_thread(part_facts, str(session_id))
+        msgs = [m for m in conversation or () if isinstance(m, Mapping)]
+        words = next((str(m.get("content") or "") for m in reversed(msgs) if m.get("role") == "user"), "")
+        b = brief(words=words, stage="the mesh plan was just made and is on the card",
+                  did=[item("made the mesh plan shown on the card", SET)], part=part, plan=plan,
+                  facts={"what_this_message_is": "the words that go with the plan the app just made; the app's own "
+                                                 "line follows them on screen: \"Here's the plan. Tell me any mesh "
+                                                 "requirements here, then say go or press Proceed.\""})
+        got = await write(b, conversation=[*msgs, {"role": "user", "content": words}], fallback="",
+                          where="plan_lead", session_id=session_id, user_id=user_id, ask_fn=ask_fn)
+        return got["text"] if got["source"] != SOURCE_FALLBACK else ""
+    except Exception as exc:  # noqa: BLE001 - the line alone stands
+        logger.info("chat reply: no plan lead (%s) - session=%s", type(exc).__name__, session_id)
+        return ""
+
+
+async def while_checking(conversation: Sequence[Any], text: str, *, fallback: str, session_id: str = "",
+                         user_id: str = "", ask_fn: Callable | None = None) -> str:
+    """CHAT-llm5: the reply to words sent while the part check is being drawn - what they said answered first, then
+    what is happening and what to do, kept as the part check's own step (it starts with the drawing mark, which the
+    console holds the chat box on). `fallback`: the hold's own line. Never raises."""
+    from meshpipeline.application.geometry_hold import DRAWING_MARK
+    plain = str(fallback or "")
+    said = plain[len(DRAWING_MARK):].strip() if plain.startswith(DRAWING_MARK) else plain
+    try:
+        part = await asyncio.to_thread(part_facts, str(session_id)) if session_id else {}
+        b = brief(words=text, stage="the part check is being drawn on screen; nothing is meshed yet",
+                  did=[item(text, NOTHING, why="the part is still being checked: nothing is set until they confirm "
+                                               "the check")],
+                  part=part, next_step=said, plain=said)
+        got = await write(b, conversation=conversation, fallback="", where="checking", session_id=session_id,
+                          user_id=user_id, ask_fn=ask_fn)
+        if got["text"] and got["source"] != SOURCE_FALLBACK:
+            return f"{DRAWING_MARK} {got['text']}"
+    except Exception as exc:  # noqa: BLE001 - the hold's own line stands
+        logger.info("chat reply: the part-check reply fell back (%s) - session=%s", type(exc).__name__, session_id)
+    return plain
+
+
+def run_facts(job: Any, *, now: Any = None) -> dict:
+    """The run's real state for a reply (the job's own row): waiting to start or being made, and for how many minutes.
+    {} when there is no row. Pure; never raises."""
+    if job is None:
+        return {}
+    from datetime import UTC, datetime
+    raw = getattr(job, "status", None)
+    status = str(getattr(raw, "value", raw) or "")
+    started = getattr(job, "started_at", None)
+    out: dict[str, Any] = {"state": "being made" if started is not None and status == "running" else "waiting to start"}
+    try:
+        since = started or getattr(job, "created_at", None)
+        if since is not None:
+            mins = ((now or datetime.now(UTC)) - since).total_seconds() / 60.0
+            out["minutes_so_far"] = max(0, int(round(mins)))
+    except Exception:  # noqa: BLE001 - no clock: the state alone
+        pass
+    if int(getattr(job, "current_attempt", 0) or 0) > 1:
+        out["note"] = "this is a second try of the run (the first stopped early)"
+    return out
+
+
+async def while_running(conversation: Sequence[Any], text: str, *, fallback: str = "", session_id: str = "",
+                        user_id: str = "", ask_fn: Callable | None = None, run: Mapping | None = None) -> str:
+    """CHAT-llm5: the reply to a message sent while the run is going - what they said answered first, then where the
+    run really is (`run`: run_facts), that nothing in this run can change now and what they can do. `fallback`: the
+    authority's own line. Never raises."""
+    plain = fallback or RUNNING_FALLBACK
+    try:
+        b = brief(words=text, stage="the mesh is being made now",
+                  did=[item(text, NOTHING, why="the run is already going; nothing in it can change now")],
+                  facts={"the_run": dict(run)} if run else None, next_step=RUNNING_NEXT, plain=RUNNING_FALLBACK)
+        got = await write(b, conversation=conversation, fallback=plain, where="running", session_id=session_id,
+                          user_id=user_id, ask_fn=ask_fn)
+        return got["text"]
+    except Exception as exc:  # noqa: BLE001 - the plain line stands
+        logger.info("chat reply: the running reply fell back (%s) - session=%s", type(exc).__name__, session_id)
+        return plain
+
+
+__all__ = ["AFTER_RUN_NEXT", "while_running", "CHAT_FALLBACK", "KEPT", "MODEL_NAME", "NOTHING", "NOT_PLACED",
+           "NOT_POSSIBLE", "PLAN_NEXT", "SYSTEM_PROMPT", "RULE", "RUNNING_FALLBACK", "RUNNING_NEXT",
+           "SET", "SOURCE_FALLBACK", "SOURCE_MISSED", "SOURCE_MODEL", "SOURCE_RETRY", "STATS", "STATUSES", "WAITING", "brief",
+           "card_rows", "check", "compose_system", "did_from_plan_facts", "downgrade_by_card", "intake_next_step_block",
+           "item", "messages_for", "part_facts", "plan_numbers", "write"]
