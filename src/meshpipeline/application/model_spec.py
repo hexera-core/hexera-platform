@@ -60,6 +60,20 @@ def save(session_id: str, record: Mapping) -> None:
 # the words
 # #
 
+def only_starts_the_run(text: str) -> bool:
+    """NOTE-48, ONE READING: a message that only starts the run ("Proceed", "go", "yes do it", "ok let's mesh it") adds
+    no ask, so it is no word of the model's: the card, the cost and the run keep the reading of the last message that
+    said something. Typing "Proceed" moved the words on from the model reading's key, the card read for it held no
+    model, and the plan card said "Engine: tetrahedral or shell mesh / Elements: Tetrahedra, 10-node" for "hex mesh,
+    5 mm" while the run went the brick route (dev, 11 Dec, job 19ec1c38). Never a message with a number, a unit or a
+    mesh word in it (plan_talk.requirement_content), never a question, never a go with a condition. Pure."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    t = str(text or "")
+    if not t.strip() or "?" in t or PT.requirement_content(t):
+        return False
+    return PT.exact_go(t) or PT._plain_go(t)
+
+
 def words_of(session: Any) -> list[dict]:
     """The user's own words, in order: every message they typed (with the faces it picked) and every note from the
     console's box. The application's own turns are never the user's."""
@@ -83,6 +97,8 @@ def words_of(session: Any) -> list[dict]:
         if system_written(text):
             continue
         faces = carried(m).get("faces") or []
+        if not faces and not carried(m).get("attachments") and only_starts_the_run(text):
+            continue                    # NOTE-48: "Proceed" / "go" adds no ask - the reading before it stands
         if text.strip() or faces:
             out.append({"text": text, **({"faces": faces} if faces else {})})
         documents(m)
@@ -92,6 +108,8 @@ def words_of(session: Any) -> list[dict]:
             documents(n)
             continue
         faces = carried(n).get("faces") or []
+        if not faces and not carried(n).get("attachments") and only_starts_the_run(str(n.get("text") or "")):
+            continue
         out.append({"text": str(n.get("text") or ""), **({"faces": faces} if faces else {})})
         documents(n)
     return out
@@ -745,4 +763,4 @@ def for_run(session_id: str) -> dict | None:
 
 __all__ = ["READING_WORDS", "RULE", "RULE_FLOW_BRIEF", "RULE_READ_AT_RUN", "SPEC_FILE", "UNREAD_WORDS", "edit",
            "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "mix_words",
-           "neighbours", "plan_mix", "body_ids", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
+           "neighbours", "only_starts_the_run", "plan_mix", "body_ids", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
