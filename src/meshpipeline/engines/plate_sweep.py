@@ -296,6 +296,43 @@ def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS
     return sw
 
 
+#: PLAN-hex2, A SWEEP THAT IS NOT THE BODY IS NEVER DELIVERED (11 Dec). The section mesher gave an empty mesh for a
+#: 100 x 20 section with two dia 14.3 bores at 2-4 mm and the build wrote "swept hexahedra" with 0 elements. A sweep
+#: is kept only when it has elements and their volume is the body's within SWEEP_VOLUME_TOL; otherwise the route's
+#: bricks-and-tetrahedra mesh is made (engines/plate_fallback) and the record says why.
+RULE_KEPT = "PLAN-hex2"
+SWEEP_VOLUME_TOL = 0.05
+
+_HEX_TETS = ((0, 1, 3, 4), (1, 2, 3, 6), (1, 4, 5, 6), (3, 4, 6, 7), (1, 3, 4, 6))
+_PENTA_TETS = ((0, 1, 2, 3), (1, 2, 3, 4), (2, 3, 4, 5))
+
+
+def volume(sw: Swept) -> float:
+    """The swept elements' volume (each brick as five tetrahedra, each wedge as three)."""
+    v = 0.0
+    for conn, tets in ((sw.hexa, _HEX_TETS), (sw.penta, _PENTA_TETS)):
+        if not len(conn):
+            continue
+        p = sw.xyz[np.asarray(conn, int)]
+        for i, j, k, m in tets:
+            v += float(np.abs(np.einsum("ij,ij->i", np.cross(p[:, j] - p[:, i], p[:, k] - p[:, i]),
+                                        p[:, m] - p[:, i])).sum()) / 6.0
+    return v
+
+
+def not_the_body(pr: pp.Prism, sw: Swept) -> str:
+    """Why this sweep is not delivered ("" when it is the body, PLAN-hex2)."""
+    if not len(sw.hexa) and not len(sw.penta):
+        return "the section's mesh came back empty"
+    want = float(pr.volume_mm3) + float(pr.filled_mm3)
+    if want <= 0:
+        return ""
+    off = volume(sw) / want - 1.0
+    if abs(off) > SWEEP_VOLUME_TOL:
+        return f"the swept elements' volume is {100 * off:+.1f}% off the body's"
+    return ""
+
+
 def plate_shell(pr: pp.Prism, flat: Flat) -> PlateShell:
     """The projected plate shell on `flat` (meshed on the plate's middle level)."""
     nq = len(flat.quads)

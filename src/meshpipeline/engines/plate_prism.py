@@ -78,6 +78,7 @@ class Prism:
     occupied: np.ndarray | None = None                      # (c, s) bool
     holes: list[Hole] = field(default_factory=list)          # through the plate, along the axis
     cross_holes: list[Hole] = field(default_factory=list)    # across the axis (filled for the sweep)
+    kept_through: list[Hole] = field(default_factory=list)   # across the axis and right through: never filled
     filled_mm3: float = 0.0
     volume_mm3: float = 0.0
     swept_volume_mm3: float = 0.0
@@ -328,9 +329,77 @@ def inside(face, p: np.ndarray, tol: float) -> bool:
 
 # ------------------------------------------------------------------------------------------------------- reading
 
-def read(solid, *, fill_cross_holes: bool = True) -> Prism:
+#: PLAN-hex1, THE SWEEP NEVER LOSES A HOLE THAT GOES RIGHT THROUGH (11 Dec). A plate with two bores along its length
+#: (dia 14.3, a customer-like part and a generated 150 x 100 x 20 plate) was swept through its thickness with both
+#: bores filled: 19% more material than the part has, and no bore in the mesh. Now (1) a hole across the sweep axis
+#: is filled only when it is BLIND (a tapped hole in a plate's edge: material past one of its ends); (2) when the
+#: largest flat face's normal cannot sweep the body with nothing filled, the other flat faces' normals and the
+#: holes' own axes are tried, at most AXIS_TRIES, and the first that sweeps the whole body (its through holes
+#: kept) is the axis; (3) none does: the first reading stands, its through holes not filled, so the body is not a prism stack
+#: there and the route's bricks-and-tetrahedra mesh (engines/plate_fallback) keeps the part as it is.
+RULE_AXIS = "PLAN-hex1"
+AXIS_TRIES = 6
+#: a hole is blind when a point this many radii past one of its ends is inside the body (past a drill's cone tip)
+BLIND_PAST = 1.2
+
+
+def _through(solid, h: Hole) -> bool:
+    """Whether hole `h` is open at both ends: a point BLIND_PAST radii past each end is outside the body."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    for end in h.ends:
+        p = h.centre + h.axis * (end + math.copysign(BLIND_PAST * h.radius, end))
+        c = BRepClass3d_SolidClassifier(solid, gp_Pnt(float(p[0]), float(p[1]), float(p[2])), 1e-6)
+        if c.State() in (TopAbs_IN, TopAbs_ON):
+            return False
+    return True
+
+
+def _axis_name(d: np.ndarray) -> str:
+    k = int(np.argmax(np.abs(d)))
+    return "XYZ"[k] if abs(abs(float(d[k])) - 1.0) < 1e-6 else "(" + ", ".join(f"{float(v):.3g}" for v in d) + ")"
+
+
+def read(solid, *, fill_cross_holes: bool = True, axis=None) -> Prism:
     """The prism reading of one solid (millimetres). Never raises for a body that is not a prism stack: it says why
-    in not_sweepable / not_prismatic and leaves `cells` empty when no arrangement can be made."""
+    in not_sweepable / not_prismatic and leaves `cells` empty when no arrangement can be made. `axis`: sweep along
+    this direction; None (PLAN-hex1): the largest flat face's normal, else - when that cannot sweep the body - the
+    first other flat face's normal or hole's axis that can."""
+    first = _read(solid, fill_cross_holes=fill_cross_holes, axis=axis)
+    if axis is not None or first.sweepable:
+        return first                    # (a blind hole filled for the sweep is the plate's own reading, as before)
+    try:
+        tried = [first.axis]
+        cands = [h.axis for h in holes_of(solid)]
+        planes = sorted(((area(f), _plane(f)) for f in faces_of(solid)), key=lambda t: -t[0])
+        cands += [pl[1] for _a, pl in planes if pl is not None]
+        normals = [np.asarray(pl[1], float) / max(float(np.linalg.norm(pl[1])), 1e-300)
+                   for _a, pl in planes if pl is not None]
+        for d in cands:
+            d = np.asarray(d, float) / max(float(np.linalg.norm(d)), 1e-300)
+            if any(abs(abs(float(np.dot(d, u))) - 1.0) < 1e-6 for u in tried):
+                continue
+            if any(1e-6 < abs(float(np.dot(d, n))) < 1.0 - 1e-6 for n in normals):
+                continue                # a flat face neither across nor along it: no prism stack along d (cheap)
+            if len(tried) > AXIS_TRIES:
+                break
+            tried.append(d)
+            got = _read(solid, fill_cross_holes=fill_cross_holes, axis=d)
+            if got.sweepable:
+                why = (f"{len(first.kept_through)} hole(s) right through the body lie across its largest flat face"
+                       if first.kept_through else "the body is not a stack of prisms along its largest flat face's "
+                                                  "normal")
+                got.notes.insert(0, f"Swept along {_axis_name(got.axis)}, not along the largest flat face's normal "
+                                    f"({_axis_name(first.axis)}): {why}, and along {_axis_name(got.axis)} the "
+                                    f"whole body is swept with every through hole kept.")
+                return got
+    except Exception:  # noqa: BLE001 - the first reading stands
+        pass
+    return first
+
+
+def _read(solid, *, fill_cross_holes: bool = True, axis=None) -> Prism:
     faces = faces_of(solid)
     lo, hi = bbox(solid)
     diag = float(np.linalg.norm(hi - lo))
@@ -345,7 +414,7 @@ def read(solid, *, fill_cross_holes: bool = True) -> Prism:
                      origin=lo, levels=[], slabs=[], not_sweepable=["the body has no flat face"],
                      volume_mm3=volume(solid))
     planes.sort(key=lambda t: -t[0])
-    d = planes[0][2][1]
+    d = planes[0][2][1] if axis is None else np.asarray(axis, float)
     d = d / np.linalg.norm(d)
     k = int(np.argmax(np.abs(d)))
     if d[k] < 0:
@@ -365,7 +434,12 @@ def read(solid, *, fill_cross_holes: bool = True) -> Prism:
             h.through = h.length >= height - 1e-3 * max(height, 1.0)
             pr.holes.append(h)
         elif along < 1e-6 and h.radius < CROSS_HOLE_SHARE * height:
-            pr.cross_holes.append(h)
+            if _through(solid, h):
+                # PLAN-hex1: open at both ends - a feature of the part, never filled (the body is then not a prism
+                # stack along this axis: another axis is tried, else bricks and tetrahedra keep it)
+                pr.kept_through.append(h)
+            else:
+                pr.cross_holes.append(h)
     body = solid
     if fill_cross_holes and pr.cross_holes:
         filled = _fill(solid, pr.cross_holes)
