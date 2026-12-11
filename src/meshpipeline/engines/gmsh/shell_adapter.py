@@ -9679,14 +9679,23 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     plates: dict = {}
     said_k = (requirements or {}).get("kind") or {}
     if (SPB.PLATE_BUILD and SFW.FIRST_WASHER and kind != "triangles" and structure != "free" and len(Q)
-            and not said_k.get("hole_rings") and not said_k.get("washer_mm")
-            and not any(SL.hole_wishes(f_) for f_ in ("washer_layers", "ring_mm", "rings"))):
+            and not said_k.get("hole_rings") and not said_k.get("washer_mm")):
         # every FLAT face with holes built directly in sections (rows round a bore, straight grids at corners, each
         # hole in ONE ring), its shared edge nodes kept; taken only when its own verdict is ok and it has no more
         # triangles than the first mesh had there - else the face keeps these cells, and says why. A hole wish
-        # (the user's words, the plan) is met by the washers step below instead.
-        xyz, Q, T, face_of, plates = SPB.build_faces(
-            xyz, Q, T, face_of, log=log, low_mm=(sizing or {}).get("low_mm") if _edge_hard(requirements)[0] else None)
+        # (the user's words; the plan's two rings or a washer so wide) is met by the washers step below instead:
+        # only the face that holds that hole is left to it.
+        wished_at = [at_ for f_ in ("washer_layers", "rings") for _h, at_, v_ in SL.hole_wishes(f_) if SFW._int_or(v_) >= 2]
+        wished_at += [at_ for _h, at_, _v in SL.hole_wishes("ring_mm")]
+        try:
+            xyz, Q, T, face_of, plates = SPB.build_faces(
+                xyz, Q, T, face_of, log=log, wished=wished_at,
+                low_mm=(sizing or {}).get("low_mm") if _edge_hard(requirements)[0] else None)
+        except Exception as exc:  # noqa: BLE001 - this step never ends a run: every face keeps its cells, told
+            plates = {"faces": 0, "built": [], "kept": [{"why": f"the step failed ({type(exc).__name__}: {str(exc)[:160]})"}]}
+            if log is not None:
+                log.append(f"plate build: the step failed ({type(exc).__name__}: {str(exc)[:160]}); every face keeps "
+                           "its cells")
         if plates.get("built"):
             held_n = SFW.carry(held_n, True, plates)
             kind_n = SFW.carry(kind_n, HELD_KINDS.index("ring"), plates)
@@ -9711,7 +9720,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             t_face = [int(f) for f in face_of[len(Q):]]
         first_washers = {k_: v_ for k_, v_ in first_washers.items() if k_ not in ("remap", "n_in")}
         first_washers["quads_before"] = n_q0
-    if plates.get("faces"):
+    if plates.get("faces") or plates.get("kept"):
         first_washers["plates"] = plates
     mids = {m["id"]: m for m in record["mids"]}
     pairs = {p["id"]: p for p in record["pairs"]}
