@@ -34,11 +34,11 @@ BEYOND_SHARE = 0.5
 #: centres on one circle: each within this share of the mean radius
 RING_SHARE = 0.03
 #: words that name holes, the holes a bolt uses, and flanges
-HOLE_WORDS = re.compile(r"(?:holes?|bores?|bolt ?holes?|through ?holes?)", re.I)
-BOLT_WORDS = re.compile(r"(?:bolt|bolting|mounting|fixing|fastener|fastening|screw|attachment|clearance)[\s-]*"
-                        r"holes?|bolt[\s-]*(?:circle|pattern|ring)s?|holes?\s+(?:for|of)\s+the\s+bolts?",
+HOLE_WORDS = re.compile(r"\b(?:holes?|bores?|bolt ?holes?|through ?holes?)\b", re.I)
+BOLT_WORDS = re.compile(r"\b(?:bolt|bolting|mounting|fixing|fastener|fastening|screw|attachment|clearance)[\s-]*"
+                        r"holes?\b|\bbolt[\s-]*(?:circle|pattern|ring)s?\b|\bholes?\s+(?:for|of)\s+the\s+bolts?\b",
                         re.I)
-FLANGE_WORDS = re.compile(r"flanges?", re.I)
+FLANGE_WORDS = re.compile(r"\bflanges?\b", re.I)
 
 
 def _v(x) -> np.ndarray | None:
