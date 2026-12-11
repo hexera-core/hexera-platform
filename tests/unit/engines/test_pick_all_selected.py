@@ -104,3 +104,57 @@ def test_a_row_whose_every_setting_was_dropped_is_never_said_as_applied():
             "quote": SAID, "status": "applied", "set": [{"path": "faces.Face_999.size_mm", "value": 0.5}]}]
     rows, counts = BR.checked_rows(raw, [{"text": SAID}], facts)
     assert counts["dropped_sets"] == 1 and rows[0]["status"] == "not_possible" and rows[0]["set"] == []
+
+
+# PLAN-fea-44: the size asked on picked faces stays at the faces - it is not held through the wall under them
+
+def _wall(fid, thick_m):
+    return {"id": f"W{fid}", "kind": "wall", "faces": [f"Face_{fid}"], "size_m": thick_m / 2, "reach_m": thick_m,
+            "thickness_m": thick_m, "rule": "PLAN-fea-3", "capped": False}
+
+
+def test_a_size_on_a_picked_face_is_not_held_through_the_thick_wall_under_it():
+    from meshpipeline.engines import fea_plan as FP
+    sizes = {"Part_1": {"min_m": 0.0025, "max_m": 0.0075, "set_m": 0.004, "whole": True},
+             "Pick_1": {"faces": ["Face_60"], "min_m": 0.0005, "max_m": 0.0005}}
+    out = {z["id"]: z for z in FP.user_sized([_wall(60, 0.0174), _wall(7, 0.0174)], sizes)}
+    # on the picked face: the asked size, held 3 elements deep - not 17.4 mm deep
+    assert out["W60"]["size_m"] == 0.0005 and out["W60"]["reach_m"] <= 3 * 0.0005 + 1e-9
+    # the picked face's own zone carries the ask
+    assert out["UP1"]["size_m"] == 0.0005 and out["UP1"]["faces"] == ["Face_60"]
+    # a wall the user did not pick keeps its reach and sits in the whole-mesh size's range, never at 0.5 mm
+    assert out["W7"]["reach_m"] == 0.0174 and out["W7"]["size_m"] >= 0.0025
+
+
+def test_a_zone_already_finer_than_the_size_asked_on_its_face_keeps_its_reach():
+    from meshpipeline.engines import fea_plan as FP
+    sizes = {"Pick_1": {"faces": ["Face_60"], "min_m": 0.0005, "max_m": 0.0005}}
+    thin = {**_wall(60, 0.0006)}                       # the rule: 0.3 mm through a 0.6 mm wall
+    out = {z["id"]: z for z in FP.user_sized([thin], sizes)}
+    assert out["W60"]["size_m"] == 0.0005 and out["W60"]["reach_m"] == 0.0006   # the user's size wins; nothing spread
+
+
+def test_finer_with_no_number_on_a_face_is_not_held_through_the_wall_either():
+    from meshpipeline.engines import fea_plan as FP
+    sizes = {"Pick_1": {"faces": ["Face_60"], "min_m": 0.001, "max_m": 0.001, "scale": 0.5}}
+    out = {z["id"]: z for z in FP.user_sized([_wall(60, 0.0174)], sizes)}
+    assert out["W60"]["size_m"] == 0.001 and out["W60"]["reach_m"] <= 3 * 0.001 + 1e-9
+
+
+def test_a_picked_face_is_sized_once_not_again_as_the_model_cards_face():
+    from meshpipeline.engines import fea_driver as FD
+    ps = {"status": "used",
+          "features": {"Spec_Face_1": ["Face_11"], "Spec_Face_2": ["Face_12"], "Spec_Face_3": ["Face_7"],
+                       "Pick_1": ["Face_11", "Face_12"]},
+          "entries": [
+              {"parts": ["Spec_Face_1"], "ask": "size", "min_mm": 0.5, "max_mm": 0.5, "quote": "0.5 mm on Face_11 (Your model)"},
+              {"parts": ["Spec_Face_2"], "ask": "size", "min_mm": 0.5, "max_mm": 0.5, "quote": "0.5 mm on Face_12 (Your model)"},
+              {"parts": ["Spec_Face_3"], "ask": "size", "min_mm": 2.0, "max_mm": 2.0, "quote": "2 mm on Face_7 (Your model)"},
+              {"parts": ["Pick_1"], "ask": "size", "min_mm": 0.5, "max_mm": 0.5, "picked": ["Face_11", "Face_12"],
+               "quote": SAID}]}
+    out = FD.spec_faces_once(ps)
+    assert [e["parts"] for e in out["entries"]] == [["Spec_Face_3"], ["Pick_1"]]      # the pick's entry, once
+    assert "Spec_Face_1" not in out["features"] and "Spec_Face_3" in out["features"]
+    # a face the card sizes differently from the pick stays the card's
+    ps["entries"][0]["min_mm"] = ps["entries"][0]["max_mm"] = 1.0
+    assert ["Spec_Face_1"] in [e["parts"] for e in FD.spec_faces_once(ps)["entries"]]
