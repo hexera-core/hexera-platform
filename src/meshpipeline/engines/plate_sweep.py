@@ -85,7 +85,9 @@ def _record(pr: pp.Prism, size_mm: float, part: str) -> dict:
         pairs.append({"id": pair, "faces": [], "thickness_mm": float(size_mm), "spread": 0.0, "rays": 0, "even": True,
                       "why": "", "sheet": "S1", "size_mm": span, "width_mm": round(t, 6), "ratio": span / max(t, 1e-9),
                       "shell": True, "mids": [mid]})
-    return {"mids": mids, "pairs": pairs, "surface_faces": [m["id"] for m in mids], "source": part,
+    # keep_faces: every cell stays its own face in the shell mesher (it joins faces on one surface, SHMESH-150 - all
+    # of a section's cells lie on one plane; each has its own heights in the sweep)
+    return {"mids": mids, "pairs": pairs, "surface_faces": [m["id"] for m in mids], "source": part, "keep_faces": True,
             "bodies": [{"body": part, "verdict": "shell", "why": "a plate read as a prism stack"}]}
 
 
