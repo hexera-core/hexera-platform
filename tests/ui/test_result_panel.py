@@ -272,3 +272,22 @@ def test_the_result_panel_never_scrolls_sideways(live, tmp_path, width):
     assert out["bar"][0] <= out["bar"][1], out
     assert out["page"][0] <= out["page"][1], out
     assert out["wide"] == [], out
+
+
+def test_the_count_under_the_viewer_is_in_the_meshs_own_word(live):
+    """NOTE-spec28 (dev, 11 Dec): "69,504 shell elements" under a mesh of bricks. The server sends the word for an
+    analysis model's count (the result block's `noun`); without one the line is as it was."""
+    got = live.evaluate("""(async () => {
+      const m = await import('/static/js/viewer/result_panel.js');
+      return [
+        m.countLabel({fea: {shell: {quads: 0}, elements: 69504, noun: 'bricks'}}, 12),
+        m.countLabel({fea: {shell: {quads: 0}, elements: 3657, noun: 'elements'}}, 12),
+        m.countLabel({fea: {shell: {quads: 685}, elements: 685}}, 12),
+        m.countLabel({fea: {elements: 19005}}, 12),
+        m.countLabel({cell_count: 1553935}, 12),
+        m.countLabel({fea: {shell: {quads: 0}, elements: 10, noun: '<b>x</b>'}}, 12),
+        m.countLabel({}, 12),
+      ];
+    })()""", timeout=60)
+    assert got == ["69,504 bricks", "3,657 elements", "685 shell elements", "19,005 elements", "1,553,935 cells",
+                   "10 shell elements", "12 boundary faces"], got

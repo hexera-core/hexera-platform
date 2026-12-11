@@ -392,8 +392,12 @@ def reader_asks(sec: Mapping | None, *, route: str, here: str = "") -> list[dict
             continue
         field = str(r.get("field") or "")
         why = MR.not_on_route(field, "flow" if flow else "fea", "" if flow else kind, r, req)
+        # (NOTE-spec27: the whole-mesh size as a number too - the plan card's size row reads it before any costing)
+        whole = (req.get("sizes") or {}).get("global_mm") if field == "global" else None
         out.append({"what": str(r["asked"]), "quote": str(r.get("quote") or ""), "field": field,
-                    "how": ASK_NOT_HERE if why else ASK_SET, **({"why": why} if why else {})})
+                    "how": ASK_NOT_HERE if why else ASK_SET, **({"why": why} if why else {}),
+                    **({"mm": float(whole)} if isinstance(whole, (int, float)) and not isinstance(whole, bool)
+                       and whole > 0 else {})})
     for d in sec.get("dropped") or ():
         text = str(d or "").strip()
         if text:

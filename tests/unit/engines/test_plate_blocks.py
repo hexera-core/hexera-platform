@@ -246,3 +246,31 @@ def test_a_part_staged_in_metres_and_scaled_back_is_still_cut_into_blocks(tmp_pa
     got = pb.mesh(solid, tmp_path / "blocks", size_mm=2.0)
     assert got is not None, pb.mesh.last_why
     assert got[1]["blocks"] == 2 and len(got[0].hexa) == 7775 and not len(got[0].penta)
+
+
+def test_a_part_staged_in_metres_still_gets_its_bricks_from_the_bricks_and_tetrahedra_mesh(tmp_path):
+    """PLAN-hex10 (dev job 19ec1c38, 11 Dec, "hex mesh, 5 mm" on bosses on two sides): the real path pads every box
+    by 1e-4 mm; the mixed mesh copied a cap onto the cap above by a shift taken from two boxes, 2e-4 mm too long,
+    the mesher refused it and the whole part went to tetrahedra - while the lab made 1,357 bricks."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
+
+    from meshpipeline.engines import model_build as MB
+    from meshpipeline.engines import plate_fallback as pf
+    from meshpipeline.engines import plate_prism as pp
+
+    shape, _n = _shape("boss_two_sides")
+    w = STEPControl_Writer()
+    w.Transfer(MB.scaled([shape], 0.001)[0], STEPControl_AsIs)
+    w.Write(str(tmp_path / "metres.step"))
+    r = STEPControl_Reader()
+    r.ReadFile(str(tmp_path / "metres.step"))
+    r.TransferRoots()
+    solid = pp.solids_of(MB.scaled([r.OneShape()], 1000.0)[0])[0]
+    lo, hi = pp.bbox(solid)
+    assert (hi - lo)[2] > 30.0 + 1e-4                              # the padding that broke it is there
+    got = pf.mesh_mixed(solid, pp.read(solid), tmp_path / "mixed", size_mm=5.0, whole_tets=False)
+    assert len(got.blocks["CHEXA"]) > 1000 and len(got.blocks["CTETRA"]) > 0   # bricks where it sweeps
+    # the level a cap stands at is the body's own, to the last digit
+    assert pf._level_of(8.0001, [0.0, 8.0, 30.0], 1e-3) == 8.0 and pf._level_of(9.0, [0.0, 8.0, 30.0], 1e-3) == 9.0

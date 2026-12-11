@@ -73,6 +73,21 @@ def test_a_size_on_a_picked_face_used_for_the_whole_brick_part_is_met_differentl
     assert MR.bucket(row) == PK.DIFFERENTLY and "would pass 3 million bricks" in row["delivered"]
 
 
+def test_a_face_of_a_one_part_file_has_its_row_too():
+    """dev job ae02afd5 (11 Dec): "hex mesh, 4 mm on the whole part", one face picked, "2 mm here". A one-part file
+    names the face "Face_9" - no part before it - and the face ask had no row: "Of the 2 things you asked for"."""
+    made = {"local_as_whole": {"asked_mm": 2.0, "built_mm": 2.0, "capped": False, "was_mm": 4.0}}
+    kept = {"promises": [_promise("P1", {"faces": ["Face_9"]}, 2.0), _promise("P2", {"whole": True}, 4.0)]}
+    face, whole = PK.model_size_rows(SPEC, _rec(**made), kept)
+    assert MR.bucket(face) == MR.DIFFERENTLY and face["delivered"].startswith("used for the whole part")
+    assert face["asked"] == "2 mm on the face you picked" and face["body"] == "Part_1"
+    assert MR.bucket(whole) == MR.DIFFERENTLY
+    # two parts: a face with no part in its id is nobody's - no row is made up for it
+    two = {"model_route": True, "made": True, "bodies_made": {
+        k: {"built_mm": {"across": 2.0, "through": 2.0}, "mesh": "swept hexahedra"} for k in ("Part_1", "Part_2")}}
+    assert PK.model_size_rows(SPEC, two, {"promises": [_promise("P1", {"faces": ["Face_9"]}, 2.0)]}) == []
+
+
 def test_a_coarser_face_size_and_a_size_not_built_say_so():
     kept = {"promises": [_promise("P1", {"faces": ["Part_1_Face_3"]}, 5.0)]}
     (row,) = PK.model_size_rows(SPEC, _rec(), kept)                # the part is finer than the place asked

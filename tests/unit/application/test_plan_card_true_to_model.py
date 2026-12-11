@@ -43,6 +43,31 @@ def test_a_hex_models_plan_rows_say_bricks_and_no_tetrahedral_count():
     assert both["elements"].endswith("; tetrahedra on the other solid parts")
 
 
+def test_a_size_typed_for_a_hex_part_is_on_the_card_as_soon_as_the_words_are_read():
+    """NOTE-spec27 (dev, 11 Dec): "FEA, static stress, hex mesh, 2 mm" showed "Base size 2 mm: from you" on 3 parts of
+    7. The row rode on the costing of the tetrahedral plan, which lands later or not at all on a brick part; the
+    notes' own reading holds the size as soon as the words are read."""
+    from meshpipeline.application import part_matches as PM
+
+    sec = {"status": "used", "requirements": {
+        "rows": [{"field": "global", "asked": "global element size 2 mm", "quote": "2 mm", "from": "notes"}],
+        "sizes": {"global_mm": 2.0}}}
+    asks = PM.reader_asks(sec, route="fea")
+    assert asks[0]["field"] == "global" and asks[0]["mm"] == 2.0
+    hexed = {"purpose": "structural", "model_kinds": ["solid_hex"], "model_sizes": {}}
+    # no costing has landed (no "cost"), the model holds no size of its own: the size typed is still shown
+    got = IB.mesh_plan_of(hexed, {"status": "done", "asks": asks}, STAGE)
+    assert (got["base_size_mm"], got["base_size_why"]) == (2.0, "from you")
+    assert "planned" not in got and "finest_size_mm" not in got
+    # the model's own size on the part comes first; nothing typed: no size row (the run sizes the bricks)
+    own = IB.mesh_plan_of({**hexed, "model_sizes": {"Part_1": 3.0}}, {"status": "done", "asks": asks}, STAGE)
+    assert own["base_size_mm"] == 3.0
+    assert "base_size_mm" not in IB.mesh_plan_of(hexed, {"status": "done", "asks": []}, STAGE)
+    # an ask this kind of mesh does not take is not a size set
+    off = [{**asks[0], "how": "not_here"}]
+    assert "base_size_mm" not in IB.mesh_plan_of(hexed, {"status": "done", "asks": off}, STAGE)
+
+
 def test_a_mix_with_a_hex_part_never_says_tets_for_it():
     brief = {"purpose": "structural", "mesh_as": "Shell: 5 parts; solid (hex): Block",
              "model_kinds": ["shell", "solid_hex"]}

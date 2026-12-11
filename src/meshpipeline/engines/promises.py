@@ -772,6 +772,13 @@ _FACE_OF = re.compile(r"^(Part_\d+)_Face_\d+$")
 ONE_SIZE = "this mesh is built at one size per part"
 
 
+def _face_body(face: Any, bodies: Mapping) -> str:
+    """The body a face id is on: the part its id names ("Part_2_Face_7"), else the only body there is ("Face_9" on a
+    one-part file); "" when it cannot be told."""
+    m = _FACE_OF.match(str(face))
+    return m.group(1) if m else next(iter(bodies)) if len(bodies) == 1 else ""
+
+
 def _mm_said(v: Any) -> str:
     return f"{float(f'{float(v):.3g}'):g}"
 
@@ -876,7 +883,9 @@ def model_size_rows(spec: Mapping | None, rec: Mapping | None, kept: Mapping | N
             continue
         if where.get("faces"):
             place = "face"
-            bodies = sorted({m.group(1) for m in (_FACE_OF.match(str(f)) for f in where["faces"]) if m} & set(solid))
+            # (a one-part file names its faces "Face_9", with no part before it: dev job ae02afd5, 11 Dec - the face
+            # ask had no row at all and the tally said 2 things of 3)
+            bodies = sorted({_face_body(f, solid) for f in where["faces"]} & set(solid))
             what = f"{_mm_said(asked)} mm on {where_words({'faces': where['faces']})}"
         elif where.get("bodies"):
             place = "body"

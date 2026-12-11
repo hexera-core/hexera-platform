@@ -617,6 +617,24 @@ def plan_engine_words(kinds: Sequence[str] | None) -> str:
     return ""
 
 
+#: NOTE-spec28: why, beside the engine on the run box's "Choosing the engine" (dev, 11 Dec: every brick run said
+#: "Tetrahedral or shell mesh - it meshes any solid or thin-walled part", then "Engine: Swept hex mesh (bricks)")
+RUN_HEX_WHY = "you asked for bricks; a part that cannot be bricks is meshed with tetrahedra"
+RUN_MIX_WHY = "each part is meshed the way your model sets it"
+RULE_RUN_ENGINE = "NOTE-spec28"
+
+
+def run_engine_line(spec: Mapping | None) -> str:
+    """NOTE-spec28: the run box's engine line ("Mesh engine: <what it builds> - <why>") for a run whose model sets its
+    parts to something other than all-tetrahedra or all-shell; "" when the engine's own line stands. Pure."""
+    kinds = sorted(set(MS.treatments(spec).values()) - {"leave_out"})
+    words = plan_engine_words(kinds)
+    if not words:
+        return ""
+    why = RUN_HEX_WHY if set(kinds) <= {"solid_hex", "solid"} else RUN_MIX_WHY
+    return f"Mesh engine: {words[0].upper()}{words[1:]} - {why}"
+
+
 def plan_kinds(session: Any) -> list[str]:
     """The treatments the session's model sets, as it stands (plan_mix's own reading); [] while the words have moved
     on from the reading, or when nothing is held. Never raises."""
