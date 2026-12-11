@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -393,11 +395,11 @@ def plan_step(monkeypatch):
     monkeypatch.setattr(PT, "fixed_reply", lambda _n, _v: "")
     monkeypatch.setattr(PR, "facts", lambda _n, _v, note_id="": {})
     monkeypatch.setattr(PR, "_count_now", lambda *_a: (COUNT, "k1"))
-    monkeypatch.setattr(RW, "CARD_POLL_S", 0.01)
 
     def run(words, card, turn_said, *, faces=()):
         monkeypatch.setattr(RW, "turn_did", lambda _n, _sid: [dict(i) for i in turn_said])
-        monkeypatch.setattr(RW, "card_view", card if callable(card) else (lambda _s: dict(card)))
+        if card is not None:                    # None: the card store of the test (FakeCard) answers
+            monkeypatch.setattr(RW, "card_view", card if callable(card) else (lambda _s: dict(card)))
         stub = Stub("ok")
         old, RW._ask = RW._ask, stub
         try:
@@ -436,6 +438,7 @@ def test_c4_the_count_bubble_is_not_said_for_a_message_the_card_holds_as_setting
     monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "ready", "rows": [FIVE, BLOCK]})
     assert RW.card_sets_nothing(SimpleNamespace(id="s"), "use 5 mm on the whole part") is False
     monkeypatch.setattr(RW, "card_view", lambda _s: {"status": "stale", "rows": []})
+    monkeypatch.setattr(RW, "read_card", lambda _s: {"status": "stale", "rows": []})     # its read failed
     assert RW.card_sets_nothing(SimpleNamespace(id="s"), "use 5 mm on the whole part") is None
 
 
@@ -447,42 +450,119 @@ def test_c5_the_whole_model_as_the_card_holds_it_not_the_picked_body(plan_step):
     assert "Block" not in json.dumps(did)
 
 
-def test_the_card_still_reading_the_message_is_waited_for(plan_step):
-    looks = iter([{"status": "stale", "rows": [GENERAL]}, {"status": "stale", "rows": [GENERAL]},
-                  {"status": "ready", "rows": [TINY, GENERAL]}])
-    last = {}
+class FakeCard:
+    """The card's store (application/model_spec) with no console polling it: the words' reading is stored only when
+    somebody calls the read; the read is a model call of `delay` seconds."""
 
-    def card(_s):
-        last["v"] = next(looks, None) or last["v"]
-        return dict(last["v"])
-    body, _ = plan_step("make it 0.001 mm everywhere", card,
+    def __init__(self, rows, *, delay=0.0, stored_key="older words"):
+        self.rows, self.delay, self.key, self.reads, self.mark = list(rows), delay, stored_key, 0, {}
+        self.lock = threading.Lock()
+
+    def words_key(self, session):
+        return "k:" + "|".join(str(m.get("content")) for m in session.messages)
+
+    def view(self, session):
+        if self.key != self.words_key(session):
+            return {"status": "stale", "rows": [GENERAL]}
+        return {"status": "ready", "rows": list(self.rows)}
+
+    def read_now(self, session, owner_id=""):
+        with self.lock:
+            self.reads += 1
+        time.sleep(self.delay)
+        self.key = self.words_key(session)
+        return {**self.view(session), "ask": "Which faces are the threads? Click them."}
+
+    def install(self, monkeypatch):
+        from meshpipeline.application import card_read as CR_
+        from meshpipeline.application import model_spec as SPEC
+        monkeypatch.setattr(SPEC, "_facts", lambda _sid: {"bodies": [{"id": "Part_1"}]})
+        monkeypatch.setattr(SPEC, "words_of", lambda s: [{"text": str(m.get("content"))} for m in s.messages])
+        monkeypatch.setattr(SPEC, "key_of", lambda words, _f: "k:" + "|".join(w["text"] for w in words))
+        monkeypatch.setattr(SPEC, "load", lambda _sid: {"key": self.key})
+        monkeypatch.setattr(SPEC, "view", self.view)
+        monkeypatch.setattr(SPEC, "read_now", self.read_now)
+        monkeypatch.setattr(CR_, "_mark", lambda _sid: dict(self.mark))
+        monkeypatch.setattr(CR_, "_set_mark", lambda _sid, key, done: self.mark.update(key=key, at=time.time(),
+                                                                                       done=done))
+        return self
+
+
+def test_no_poll_ever_comes_and_the_reply_still_holds_the_cards_rows(plan_step, monkeypatch):
+    # CHAT-llm12: the reply calls the card's read itself - nothing waits for the console's poll
+    fake = FakeCard([TINY, GENERAL], delay=0.3).install(monkeypatch)
+    t0 = time.monotonic()
+    body, _ = plan_step("make it 0.001 mm everywhere", None,
                         [RW.item("0.001 mm global element size", RW.SET, where="the whole part")])
+    took = time.monotonic() - t0
+    assert [i["status"] for i in body["did_this_turn"]] == [RW.NOT_POSSIBLE] and fake.reads == 1
+    # the added time is the read itself (0.3 s here), once - say() finds the card read and does not read again
+    assert 0.3 <= took < 0.3 + 0.5, took
+
+
+def test_the_added_time_is_the_read_and_nothing_when_the_card_is_current(plan_step, monkeypatch):
+    fake = FakeCard([TINY, GENERAL], delay=0.3).install(monkeypatch)
+    fake.key = "k:make it 0.001 mm everywhere"                 # the poll (or an earlier reply) read it already
+    t0 = time.monotonic()
+    body, _ = plan_step("make it 0.001 mm everywhere", None,
+                        [RW.item("0.001 mm global element size", RW.SET, where="the whole part")])
+    assert time.monotonic() - t0 < 0.25 and fake.reads == 0
     assert [i["status"] for i in body["did_this_turn"]] == [RW.NOT_POSSIBLE]
 
 
-def test_a_card_that_never_reads_it_in_time_says_nothing_set(plan_step, monkeypatch):
-    monkeypatch.setattr(RW, "CARD_WAIT_S", 0.05)
-    body, _ = plan_step("make it 0.001 mm everywhere", {"status": "stale", "rows": [GENERAL]},
+def test_one_read_per_message_shared_by_the_reply_and_the_poll(monkeypatch):
+    from meshpipeline.application import card_read as CR_
+    fake = FakeCard([TINY], delay=0.2).install(monkeypatch)
+    session = SimpleNamespace(id="s-share", messages=[{"role": "user", "content": "make it 0.001 mm everywhere"}])
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(CR_.read_shared(session))) for _ in range(3)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert fake.reads == 1 and all(g["status"] == "ready" for g in got)
+
+
+def test_another_processs_read_of_the_same_words_is_waited_for_not_repeated(monkeypatch):
+    from meshpipeline.application import card_read as CR_
+    fake = FakeCard([TINY]).install(monkeypatch)
+    monkeypatch.setattr(CR_, "WAIT_POLL_S", 0.02)
+    session = SimpleNamespace(id="s-other", messages=[{"role": "user", "content": "make it 0.001 mm everywhere"}])
+    fake.mark = {"key": "k:make it 0.001 mm everywhere", "at": time.time(), "done": False}
+    threading.Timer(0.15, lambda: setattr(fake, "key", "k:make it 0.001 mm everywhere")).start()
+    got = CR_.read_shared(session)
+    assert got["status"] == "ready" and fake.reads == 0
+
+
+def test_a_read_past_its_cap_says_the_message_is_still_being_read(plan_step, monkeypatch):
+    FakeCard([TINY, GENERAL], delay=0.5).install(monkeypatch)
+    monkeypatch.setattr(RW, "CARD_READ_CAP_S", 0.05)
+    written_at = []
+    write = RW.write
+
+    async def timed(*a, **k):
+        written_at.append(time.monotonic())
+        return await write(*a, **k)
+    monkeypatch.setattr(RW, "write", timed)
+    t0 = time.monotonic()
+    body, _ = plan_step("make it 0.001 mm everywhere", None,
                         [RW.item("0.001 mm global element size", RW.SET, where="the whole part")])
     did = body["did_this_turn"]
     assert [i["status"] for i in did] == [RW.WAITING] and did[0]["why"] == RW.CARD_READING
     assert body["part"]["each_part_pending"] == RW.CARD_READING
+    # the reply is written once the cap passes (0.05 s, once: say() reuses the reply's card), never after
+    # the 0.5 s read
+    assert written_at and written_at[0] - t0 < 0.3, written_at[0] - t0
 
 
 def test_c2_the_question_is_answered_from_the_card_once_it_has_read_the_pick(plan_step, monkeypatch):
-    # "how will the parts be meshed and joined?" asked while the card still read "I want this to be solid": the
-    # treatments come once it has (Block solid, the rest shells, joined by ties) - never the case's first body
-    looks = iter([{"status": "stale"}, {"status": "ready", "rows": [BLOCK]}])
-    monkeypatch.setattr(RW, "card_view", lambda _s: dict(next(looks, {"status": "ready", "rows": [BLOCK]})))
-    each = {"each_part": [{"part": "Bottom_Plate", "meshed_as": RW._TREATMENT_WORDS.get("shell", "a shell")},
-                          {"part": "Block", "meshed_as": RW._TREATMENT_WORDS.get("solid", "a solid")}],
+    # "how will the parts be meshed and joined?" asked before any poll read "I want this to be solid": the reply reads
+    # the card itself, so the treatments are the card's (Block solid, the rest shells, joined by ties)
+    fake = FakeCard([BLOCK], delay=0.1).install(monkeypatch)
+    each = {"each_part": [{"part": "Bottom_Plate", "meshed_as": RW._TREATMENT_WORDS["shell"]},
+                          {"part": "Block", "meshed_as": RW._TREATMENT_WORDS["solid"]}],
             "how_parts_are_joined": RW.MIX_JOINED}
-    read = {"n": 0}
-
-    def parts(_sid):
-        read["n"] += 1
-        return each
-    monkeypatch.setattr(RW, "parts_as_set", parts)
+    monkeypatch.setattr(RW, "parts_as_set", lambda _sid: each if fake.reads else None)
     stub = Stub("ok")
     old, RW._ask = RW._ask, stub
     try:
@@ -493,10 +573,17 @@ def test_c2_the_question_is_answered_from_the_card_once_it_has_read_the_pick(pla
     finally:
         RW._ask = old
     body = _note(stub.sent[0])
+    assert fake.reads == 1
     rows = body["part"]["each_part"]["each_part"]
-    assert {"part": "Block", "meshed_as": RW._TREATMENT_WORDS.get("solid", "a solid")} in rows
+    assert {"part": "Block", "meshed_as": RW._TREATMENT_WORDS["solid"]} in rows
     assert "*EQUATION" in body["part"]["each_part"]["how_parts_are_joined"]
     assert "each_part_pending" not in body["part"]
+
+
+def test_the_count_bubble_reads_the_card_itself(monkeypatch):
+    fake = FakeCard([GENERAL, FLANGES, THREADS], delay=0.05).install(monkeypatch)
+    session = SimpleNamespace(id="s-count", messages=[{"role": "user", "content": "put 1 mm elements on the threads"}])
+    assert RW.card_sets_nothing(session, "put 1 mm elements on the threads") is True and fake.reads == 1
 
 
 def test_c1_the_writer_is_told_what_it_can_act_on():

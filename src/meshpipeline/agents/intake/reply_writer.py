@@ -262,10 +262,9 @@ def their_asks(view: Mapping | None) -> dict | None:
     return {**view, "rows": rows}
 
 
-#: CHAT-llm12: how long a reply waits for the "Your model" card to read the newest message (it is read when the console
-#: polls the card: a few seconds), and how often it looks
-CARD_WAIT_S = 20.0
-CARD_POLL_S = 1.0
+#: CHAT-llm12: the hard cap on the card's read of the newest message made for a reply (the reading's model call; past
+#: it the reply goes with the card as it stands, its newest words said as still being read)
+CARD_READ_CAP_S = 25.0
 #: the card still reading this message when the reply is written: nothing of it is said as set
 CARD_READING = ("still being read into the user's model - the 'Your model' card shows what it becomes in a moment; "
                 "nothing of it is set yet")
@@ -284,20 +283,37 @@ def card_view(session: Any) -> dict:
         return {"status": "none"}
 
 
-async def card_now(session: Any, *, wait_s: float | None = None) -> dict:
-    """CHAT-llm12: THE CARD AS IT STANDS WITH THIS MESSAGE. The reply is written from the "Your model" card's rows, so
-    while the card is still reading the newest words (status "stale") it is waited for (CARD_WAIT_S - the console's
-    poll reads it in seconds); a card still stale after that is handed back as it is (its rows are an older
-    reading's). Never raises."""
-    loop = asyncio.get_running_loop()
-    end = loop.time() + (CARD_WAIT_S if wait_s is None else wait_s)
+def read_card(session: Any) -> dict:
+    """The card's read of the words as they stand, made here when nobody has made it yet - the same read the console's
+    poll makes, shared with it (application/card_read: one model call per message). The reader's question is kept with
+    the reading, never handed on. Blocking. Never raises."""
+    try:
+        from meshpipeline.application import card_read
+        got = dict(card_read.read_shared(session) or {})
+        got.pop("ask", None)
+        if got.get("failed"):
+            return {**card_view(session), "failed": True}
+        return got
+    except Exception as exc:  # noqa: BLE001 - the card as it stands
+        logger.info("chat reply: the card was not read (%s)", type(exc).__name__)
+        return card_view(session)
+
+
+async def card_now(session: Any, *, cap_s: float | None = None) -> dict:
+    """CHAT-llm12: THE CARD AS IT STANDS WITH THIS MESSAGE. The reply is written from the "Your model" card's rows; when
+    the card has not read the newest words yet (status "stale") the reply makes that read itself (`read_card`, shared
+    with the console's poll - no poll is waited for), within CARD_READ_CAP_S; a read that fails or runs past the cap
+    leaves the card as it stands (stale: the newest words said as still being read). Never raises."""
     got = await asyncio.to_thread(card_view, session)
-    while got.get("status") == CARD_STALE and loop.time() < end:
-        await asyncio.sleep(CARD_POLL_S)
+    if got.get("status") != CARD_STALE:
+        return got
+    try:
+        got = await asyncio.wait_for(asyncio.to_thread(read_card, session),
+                                     timeout=CARD_READ_CAP_S if cap_s is None else cap_s)
+    except Exception as exc:  # noqa: BLE001 - past the cap: the card as it stands
+        logger.info("chat reply: the card's read of the newest words did not finish in time (%s) - session=%s",
+                    type(exc).__name__, getattr(session, "id", ""))
         got = await asyncio.to_thread(card_view, session)
-    if got.get("status") == CARD_STALE:
-        logger.info("chat reply: the card has not read the newest words yet - session=%s",
-                    getattr(session, "id", ""))
     return got
 
 
@@ -373,6 +389,8 @@ def card_sets_nothing(session: Any, said: str) -> bool | None:
     """CHAT-llm12: whether the card holds these words as setting nothing (every row from them not placed or not
     possible): True / False; None while it is still reading them (or off its route: False). Never raises."""
     card = card_view(session)
+    if card.get("status") == CARD_STALE:
+        card = read_card(session)               # the same shared read the reply makes (no poll waited for)
     if card.get("status") == CARD_STALE:
         return None
     if card.get("status") != "ready":

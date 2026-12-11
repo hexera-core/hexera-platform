@@ -675,7 +675,8 @@ def _route_words(messages: Sequence[Any]) -> str:
 async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, owner_id: str, where: str,
               faces: Sequence[Any] = (), pictures: int = 0, plan: Mapping | None = None,
               facts: Mapping | None = None, stage: str = "plan, before the mesh is made",
-              next_step: str = "", ask_fn=None, view: Mapping | None = None) -> dict[str, str]:
+              next_step: str = "", ask_fn=None, view: Mapping | None = None,
+              card: Mapping | None = None) -> dict[str, str]:
     """CHAT-llm1: the reply to the plan step's latest message, written by the reply writer from the conversation, the
     part's facts, the plan's numbers and `did` (what the system did with the message), with `plain` as the fallback.
     Never raises: {"text", "source", "why"}."""
@@ -685,7 +686,8 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
     try:
         # CHAT-llm12: the card as it stands with this message (each part's treatment, what was set): waited for while
         # it still reads the newest words - said before it, the solid was named as the case's first body
-        card = await RW.card_now(session) if sid else {"status": "none"}
+        if card is None:
+            card = await RW.card_now(session) if sid else {"status": "none"}
         part = await asyncio.to_thread(RW.part_facts, sid) if sid else {}
         if card.get("status") == RW.CARD_STALE:
             part = {**part, "each_part_pending": RW.CARD_READING}
@@ -751,6 +753,7 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
         # second message after it
         plain = f"{plain} {count_line}"
     got = await say(session, words=said, did=did, plain=plain, owner_id=owner_id, where="plan_requirement", view=view,
+                    card=card if not fixed else None,
                     faces=list(note.get("faces") or ()), pictures=len(PT.pictures_of(note)),
                     facts={**({"element_count_now": count_line} if count_line else {}), "already_set_before":[{"what": PT.row_what(r), "where": PT.row_place(r)[0]}
                                                   for r in (RW.their_asks(view) or {}).get("rows") or ()
