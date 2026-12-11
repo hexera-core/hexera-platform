@@ -321,11 +321,16 @@ def fea_export_plan(job_id: uuid.UUID, workspace: Path) -> list[_Planned]:
     from meshpipeline.engines.bucket_files import kept
     held = kept(workspace)
     out = []
-    from meshpipeline.engines.shell_delivery import is_shell_workspace
+    from meshpipeline.engines.shell_delivery import is_model_workspace, is_shell_workspace
     shell = is_shell_workspace(workspace)
+    model = is_model_workspace(workspace)
     for logical, file_name, _label in EXPORT_ARTIFACTS:
         if shell and file_name.startswith("mesh."):
             # SHSTAGE-7: a delivered shell's mesh.inp is its own shell.inp, the delivery's marker - offered once
+            continue
+        if model and file_name.startswith("shell"):
+            # NOTE-spec18: an analysis model's shell.* files are copies of its first decks (model_*), kept for the
+            # delivery's own steps: offered they read "Shell mesh: ... CQUAD4 / CTRIA3" on a mesh of bricks
             continue
         src = workspace / file_name
         if src.exists() and src.stat().st_size > 0:

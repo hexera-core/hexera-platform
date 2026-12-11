@@ -438,6 +438,9 @@ def count_noun(q: dict | None) -> str:
     fea = q["fea"] if isinstance(q.get("fea"), dict) else {}
     if _num(q.get("min_sicn")) is None and not fea:
         return "cells"
+    model = fea["model"] if isinstance(fea.get("model"), dict) else {}
+    if model.get("noun"):
+        return str(model["noun"])             # NOTE-spec18: an analysis model's own word (bricks are "elements")
     return "shell elements" if fea.get("shell") else "elements"
 
 

@@ -38,7 +38,12 @@ DECKS = (("nastran_sol103", "model_sol103_modal.bdf"), ("nastran_sol101", "model
 PRIMARY = {"modal": ("nastran_sol103", "calculix_modal", "abaqus_modal"),
            "static": ("nastran_sol101", "calculix_static", "abaqus_static")}
 
-HEX_MADE = "{name}: swept hexahedra ({hexa:,} bricks, {penta:,} wedges; {share:.0%} bricks)."
+HEX_MADE = "{name}: swept hexahedra ({hexa:,} bricks, {penta:,} wedges; {share:.0%} bricks).{along}"
+#: NOTE-spec18: the sweep's direction said in plain words - it is where the rows of bricks run, and when it is not
+#: through the part's largest flat face the reason is the holes it keeps (dev, 11 Dec: the note was in no line)
+HEX_ALONG = " The bricks are stacked along {axis}."
+HEX_ALONG_HOLES = " The bricks are stacked along {axis}, the direction its holes run, so every hole is kept open."
+RULE_WORDS = "NOTE-spec18"
 HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra joined by {pyr:,} pyramids "
              "round the spots that do not sweep.")
 HEX_TETS = ("{name}: hex was asked, but no part of it sweeps ({why}): meshed with tetrahedra instead.")
@@ -121,7 +126,7 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
         if t == "solid_hex":
             if mesh == "swept hexahedra":
                 told.append(HEX_MADE.format(name=name, hexa=int(br.get("hexa") or 0), penta=int(br.get("penta") or 0),
-                                            share=float(br.get("hex_share") or 0)))
+                                            share=float(br.get("hex_share") or 0), along=along_words(br)))
             elif "fallback" in mesh and not br.get("fallback"):
                 row.update(status="next_best", why="hex where it sweeps, tetrahedra + pyramids round the rest")
                 told.append(HEX_LOCAL.format(name=name, hexa=int(br.get("hexa") or 0), tets=int(br.get("tetra") or 0),
@@ -278,6 +283,89 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
     return rec
 
 
+def along_words(br: Mapping) -> str:
+    """NOTE-spec18: a swept body's direction as the user reads it ("" when the record holds none)."""
+    v = [float(x) for x in br.get("sweep_axis") or [] if isinstance(x, (int, float))]
+    if len(v) != 3:
+        return ""
+    k = max(range(3), key=lambda i: abs(v[i]))
+    axis = "XYZ"[k] if abs(v[k]) > 0.99 else "a slanted direction"
+    turned = any(str(n).startswith("Swept along") for n in br.get("prism_notes") or [])
+    return (HEX_ALONG_HOLES if turned else HEX_ALONG).format(axis=axis)
+
+
+def made_of(rec: Mapping | None) -> dict:
+    """NOTE-spec18: what a delivered analysis model is made of, from its record's element counts: {"kind": "solid" |
+    "shell" | "mixed", "engine": the engine line's words, "noun": what its count counts, "words": the elements named,
+    counts}. {} for a run that is not the model route's or made nothing. The model is delivered the way a shell run
+    is (module docstring), so without this every word about it said "shell" (dev, 11 Dec: a 99%-brick mesh told as
+    "60,900 shell elements", engine "Tetrahedral or shell mesh")."""
+    rec = rec or {}
+    c = rec.get("counts") or {}
+    if not rec.get("model_route") or not isinstance(c, Mapping):
+        return {}
+    hexa, penta, tets, pyr = (int(c.get(k) or 0) for k in ("CHEXA", "CPENTA", "CTETRA", "CPYRAM"))
+    plates = int(c.get("CQUAD4") or 0) + int(c.get("CTRIA3") or 0)
+    solid = hexa + penta + tets + pyr
+    if not plates + solid:
+        return {}
+    named = [f"{n:,} {w}" for n, w in ((hexa, "bricks"), (penta, "wedges"), (tets, "tetrahedra"), (pyr, "pyramids"),
+                                        (plates, "plate elements")) if n]
+    if not plates:
+        kind, noun = "solid", "elements"
+        engine = ("Swept hex mesh (bricks)" if not tets + pyr else
+                  "Hex mesh (bricks where the part sweeps, tetrahedra round the rest)" if hexa else "Tetrahedral mesh")
+    elif not solid:
+        kind, noun, engine = "shell", "shell elements", "Shell mesh"
+    else:
+        kind, noun, engine = "mixed", "elements", "Shell and solid mesh"
+    return {"kind": kind, "engine": engine, "noun": noun, "words": ", ".join(named), "rule": RULE_WORDS,
+            "bricks": hexa, "wedges": penta, "tetrahedra": tets, "pyramids": pyr, "plates": plates}
+
+
+#: NOTE-spec18: a hex ask in the notes' own words (the last resort: the model's own record of what it applied first)
+_HEX_ASK = re.compile(r"\bhex\w*|\bbricks?\b", re.IGNORECASE)
+#: a quote and an applied ask are the same ask when one holds the other and is at least this share of its length
+_SAME_SHARE = 0.6
+
+
+def taken(spec: Mapping | None) -> list[str]:
+    """The user's own words the model applied (its `said` rows with something built, its brief rows that set
+    something): an ask among them was applied, whatever the notes' reader made of it."""
+    out: list[str] = []
+    for s in (spec or {}).get("said") or []:
+        if (isinstance(s, Mapping) and s.get("status") in ("applied", "next_best")
+                and str(s.get("applied_as") or "").strip()):
+            out.append(str(s.get("text") or ""))
+    for r in (spec or {}).get("brief") or []:
+        if isinstance(r, Mapping) and r.get("status") in ("applied", "next_best") and r.get("set"):
+            out.append(str(r.get("quote") or ""))
+    return [t for t in out if t.strip()]
+
+
+def not_taken(lines: list[str], spec: Mapping | None) -> list[str]:
+    """NOTE-spec18: the notes' "Not applied: ..." lines less the asks the model applied - "make the mesh
+    hexahedral" read by the model as a hex body, built as 99% bricks, was told "no mesh setting of ours matches it
+    yet" on the same screen (dev, 11 Dec). An ask is the model's when its words are among `taken`, or (the last
+    resort) when it asks for hex and the model has a hex body. Every other line stays (NOTE-8)."""
+    from meshpipeline.contracts import model_spec as MS
+    from meshpipeline.engines.mesh_requirements import _squash
+
+    took = [t for t in (_squash(x) for x in taken(spec)) if len(t) >= 4]
+    hexed = "solid_hex" in MS.treatments(spec).values()
+
+    def mine(line: str) -> bool:
+        m = re.match(r'Not applied: "(.*)"', str(line))
+        if not m:
+            return False
+        q = _squash(m.group(1))
+        if q and any(q == t or (q in t and len(q) >= _SAME_SHARE * len(t)) or (t in q and len(t) >= _SAME_SHARE * len(q))
+                     for t in took):
+            return True
+        return hexed and bool(_HEX_ASK.search(m.group(1)))
+    return [w for w in lines if not mine(w)]
+
+
 def _treatments(built: Mapping) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {"shell": [], "solid": [], "out": []}
     for pid, r in (built.get("bodies") or {}).items():
@@ -337,4 +425,5 @@ def _plain(v):
     return str(v)
 
 
-__all__ = ["DECKS", "FOLDER", "RULE", "outcome", "run", "wanted", "write_msh"]
+__all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken",
+           "wanted", "write_msh"]
