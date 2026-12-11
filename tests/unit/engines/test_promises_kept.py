@@ -235,3 +235,31 @@ def test_the_report_settles_a_promise_the_check_found_not_met():
     rep = FR.report(_tets(0.68), TONIGHT_REQ, places=TONIGHT_PLACES, plan=TONIGHT_PLAN, promises=kept)
     assert MR.asks_tally(rep) == {"total": 3, "missed": 2}
     assert MR.summary(rep).startswith("Of the 3 things you asked for: 0 met, 1 met differently, 2 not met")
+
+
+def test_the_plan_cards_cost_plans_with_the_notes_and_the_same_check_as_the_run(monkeypatch):
+    # the card said "about 360k, finest 0.442 mm" for the 104k built: its cost planned the pick's words on the part
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_plan as P
+    from meshpipeline.engines import fea_plan_options as PO
+    seen = {}
+    raw = {"Part_1": {"min_m": 0.0005, "max_m": 0.0005, "quote": SAID}}
+
+    def inputs(record, asked, part_sizes, surface, diag_m, **kw):
+        seen["state"] = kw.get("state")
+        return {"part_sizes": {"dropped": []}, "sizes": raw, "record": dict(record), "finer": []}
+
+    def choice(state, record, surface, diag_m, **kw):
+        seen["sizes"] = kw.get("sizes")
+        return {"zones": []}, None
+
+    monkeypatch.setattr(FD, "requirement_inputs", inputs)
+    monkeypatch.setattr(FD, "size_choice", choice)
+    monkeypatch.setattr(P, "zones", lambda record, **k: [])
+    monkeypatch.setattr(FR, "part_ids", lambda zones: ["Part_1"])
+    state = {"user_notes": NOTES}
+    PO.requirements_plan({}, None, 0.05, asked={"status": "used", "requirements": READ}, part_sizes=None,
+                         state=state)
+    assert seen["state"]["user_notes"] == NOTES
+    assert next(v for v in seen["sizes"].values() if v.get("faces"))["faces"] == FACE_IDS
+    assert seen["sizes"]["Part_1"] == FR.whole_sizes({}, READ, ["Part_1"], base_m=P.base_size(0.05))["Part_1"]

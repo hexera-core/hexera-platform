@@ -462,6 +462,31 @@ def held_reach(ws: Path | str, plan: dict) -> dict:
         return plan
 
 
+def mend_solid(state: Mapping | None, asked: Mapping | None, part_sizes: Mapping | None, sizes: dict | None,
+               record: Mapping, surface, diag_m: float) -> tuple[dict | None, dict | None]:
+    """NOTE-36's check on the solid route, with no workspace: (the sizes to plan with, {promises, disagreements,
+    results} or None when nothing was promised). THE ONE COPY the run (keep_solid) and the plan step's cost
+    (engines/fea_plan_options.requirements_plan) both use, so the count on the plan card is the run's own. Raises
+    only what its callers guard."""
+    from meshpipeline.engines import fea_plan as P
+    from meshpipeline.engines import fea_requirements as FR
+    state = state or {}
+    req = MR.requirements_of(asked or {}) or {}
+    built = build(req=req, spec=state.get("model_spec"), checklist=state.get("part_matches"),
+                  notes=state.get("user_notes") or [])
+    if not built["promises"]:
+        return sizes, None
+    parts = FR.part_ids(P.zones(record))
+    names = getattr(surface, "names", None)
+    results, mended = check_solid(built["promises"], sizes or {}, req=req, part_ids=parts,
+                                  known_faces=list(names) if names else None,
+                                  gone=[str(d) for d in (part_sizes or {}).get("dropped") or []], fm=surface)
+    if any(r.get("mended") or r.get("lost") for r in results):
+        # the whole mesh's own size back on every part a pick's words were taken off (PLAN-fea-33)
+        mended = FR.whole_sizes(mended, req, parts, base_m=P.base_size(diag_m))
+    return mended, {**built, "results": results}
+
+
 async def keep_solid(ws: Path | str, state: Mapping | None, asked: Mapping | None, part_sizes: Mapping | None,
                      sizes: dict, record: Mapping, surface, diag_m: float, *, publish=None) -> dict:
     """NOTE-35/36 ON THE SOLID ROUTE, before the first planning: the promise list built from the run's state and its
@@ -470,24 +495,10 @@ async def keep_solid(ws: Path | str, state: Mapping | None, asked: Mapping | Non
     promise not held as asked said on the progress line BEFORE the mesh starts. Returns the sizes to plan with; the
     sizes as given when nothing was promised or the guard itself fails (logged, never fatal)."""
     try:
-        from meshpipeline.engines import fea_plan as P
-        from meshpipeline.engines import fea_requirements as FR
-        state = state or {}
-        req = MR.requirements_of(asked or {}) or {}
-        built = build(req=req, spec=state.get("model_spec"), checklist=state.get("part_matches"),
-                      notes=state.get("user_notes") or [])
-        if not built["promises"]:
+        mended, kept = mend_solid(state, asked, part_sizes, sizes, record, surface, diag_m)
+        if kept is None:
             return sizes
-        parts = FR.part_ids(P.zones(record))
-        names = getattr(surface, "names", None)
-        results, mended = check_solid(built["promises"], sizes or {}, req=req, part_ids=parts,
-                                      known_faces=list(names) if names else None,
-                                      gone=[str(d) for d in (part_sizes or {}).get("dropped") or []], fm=surface)
-        if any(r.get("mended") for r in results):
-            # the whole mesh's own size back on every part a pick's words were taken off (PLAN-fea-33)
-            mended = FR.whole_sizes(mended, req, parts, base_m=P.base_size(diag_m))
-        else:
-            mended = sizes
+        built, results = kept, kept["results"]
         write(ws, {**built, "route": "solid", "results": results})
         for d in built["disagreements"]:
             logger.info("promises: the readers disagreed on %r - kept %s", d["quote"][:80], d["kept"])
@@ -499,6 +510,51 @@ async def keep_solid(ws: Path | str, state: Mapping | None, asked: Mapping | Non
     except Exception as exc:  # noqa: BLE001 - the run as before, said in the log
         logger.warning("promises: not checked before meshing (%s)", type(exc).__name__, exc_info=True)
         return sizes
+
+
+#: what became of one ask of a chat turn (turn_outcome)
+SET, SET_DIFFERENTLY, NOT_PLACED, WAITING = "set", "set_differently", "not_placed", "waiting"
+
+
+def turn_outcome(note: Mapping | None, spec: Mapping | None = None) -> list[dict]:
+    """NOTE-35 FOR THE CHAT: what ONE message (a user note, with its picked faces) actually set, from the card's own
+    rows - the one source a chat reply is written from, so it never says "I've set" beside a card row that set nothing.
+    One entry per ask read from the message's words: {"asked": what (the card's point), "where": in words, "status":
+    SET | SET_DIFFERENTLY (the next best, said why) | NOT_PLACED (nothing set: why) | WAITING (the user's click or the
+    reading is still to come), "why", "quote", "words": one plain sentence}. Before the card has read the message, the
+    run's own rule for a size typed with a pick (from_pick) is the one entry, SET. Pure; [] when nothing was asked."""
+    if not isinstance(note, Mapping):
+        return []
+    text = str(note.get("text") or "")
+    rows = [r for r in (spec or {}).get("brief") or [] if isinstance(r, Mapping)
+            and r.get("quote") and _same_words(r["quote"], text) and len(_squash(r["quote"])) <= len(_squash(text))]
+    out = []
+    for r in rows:
+        about = r.get("about") or {}
+        kind, ids = str(about.get("kind") or "model"), list(about.get("ids") or [])
+        where = (str(about.get("name") or "") if kind in ("face", "feature", "part") and about.get("name") else
+                 "the whole model" if kind == "model" else (f"{len(ids)} place{'s' if len(ids) != 1 else ''}"
+                                                              if ids else "a place not found yet"))
+        status = str(r.get("status") or "noted")
+        sets = list(r.get("set") or [])
+        got = (SET if status == "applied" and sets else
+               SET_DIFFERENTLY if status == "next_best" and sets else
+               WAITING if kind in ("face", "feature", "part") and not ids else
+               NOT_PLACED)
+        why = str(r.get("why") or "")
+        point = str(r.get("point") or "").rstrip(".")
+        words = {SET: f"{point}: set on {where}.", SET_DIFFERENTLY: f"{point}: the nearest there is on {where} - {why}.",
+                 WAITING: f"{point}: not set yet - {why or 'pick the place on the model'}.",
+                 NOT_PLACED: f"{point}: not set - {why or 'nothing in the model takes it yet'}."}[got]
+        out.append({"asked": point, "where": where, "status": got, "why": why, "quote": str(r["quote"]),
+                    "words": words})
+    if not out:
+        p = from_pick(note)
+        if p is not None:
+            out.append({"asked": f"{_g(p['value'])} mm elements", "where": p["where"]["words"], "status": SET,
+                        "why": "", "quote": p["quote"], "words": f"{_g(p['value'])} mm elements: set on "
+                                                                  f"{p['where']['words']}."})
+    return out
 
 
 def lines(results: Iterable[Mapping]) -> list[str]:
@@ -575,4 +631,4 @@ def settle(rows: list[dict], kept: Mapping | None) -> list[dict]:
 
 
 __all__ = ["AFTER", "DIFFERENTLY", "FILE", "MET", "NOT_CHECKED", "NOT_MET", "RULE_CHECK", "RULE_LIST", "build",
-           "check_solid", "from_pick", "held_reach", "keep_solid", "lines", "not_checked", "read", "settle", "where_words", "write"]
+           "check_solid", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]

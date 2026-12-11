@@ -1145,6 +1145,8 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
             name = f"Not found yet: {about.get('name') or 'a part you named'}"
         elif order and tkind == "bodies" and set(ids) == set(order):
             name = "All parts"
+        elif tkind == "face" and str(about.get("name") or "").endswith("you picked"):
+            name = str(about["name"])                   # NOTE-38: the group of a row the pick placed
         else:
             name = ", ".join(nm.get(i, i.replace("_", " ")) for i in ids[:3]) + (
                 f" and {len(ids) - 3} more" if len(ids) > 3 else "")
