@@ -62,6 +62,12 @@ RULE_REAL = "PLAN-hex4"
 MIXED_VOLUME_TOL = 0.03
 
 
+def gmsh_reset() -> None:
+    """PLAN-hex4, for any tool that meshes with gmsh in this process: call after a failed mesh, before the next one
+    (gmsh left by a failure gives every later mesh no element and no error), and treat no element as an error."""
+    _gmsh_reset()
+
+
 def _gmsh_reset() -> None:
     """Close gmsh (PLAN-hex4): after a failed mesh it refuses the next one without saying so."""
     import gmsh

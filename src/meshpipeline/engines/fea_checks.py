@@ -48,6 +48,21 @@ def face_sizes(mesh, tags_by_name: Mapping[str, int | list[int]]) -> dict[str, f
     return out
 
 
+def faces_at(mesh, at_m, radius_m: float) -> list[int]:
+    """The mesh surfaces (CAD faces) with a triangle whose middle lies within `radius_m` of `at_m`: two or more means
+    an edge of the part runs through the spot (VER-mark35)."""
+    index = {int(n): i for i, n in enumerate(np.asarray(mesh.node_ids).tolist())}
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    out = []
+    for tag, rows in (mesh.faces or {}).items():
+        if rows is None or not len(rows):
+            continue
+        t = np.vectorize(index.get, otypes=[np.int64])(np.asarray(rows)[:, :3])
+        if (np.linalg.norm(xyz[t].mean(axis=1) - np.asarray(at_m, dtype=float), axis=1) <= radius_m).any():
+            out.append(int(tag))
+    return sorted(out)
+
+
 def spot_size(mesh, tag: int | list[int] | None, at_m, radius_m: float) -> float | None:
     """Median length of the edges of the face's triangles that lie within `radius_m` of `at_m`
     (a thin spot's element size); None when no triangle of the face is there. An assembly's face

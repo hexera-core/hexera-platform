@@ -886,6 +886,7 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
             g.update(phrase=None, rule="NOTE-17", picked=kept,
                      # VER-mark13: a spot marked by a click - sized in its ball, not on the whole face
                      **({"spot_m": [float(x) for x in e["spot_m"]]} if e.get("spot_m") else {}),
+                     **({"spot_along": True} if e.get("spot_m") and e.get("spot_along") else {}),     # VER-mark35
                      # VER-9: asked on a delivered mesh - "finer" is against the size that run had here
                      **({"change_of": str(e["change_of"])} if e.get("change_of") else {}),
                      # VER-18: the mark it answers, and what the second look found there
