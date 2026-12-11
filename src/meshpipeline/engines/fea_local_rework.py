@@ -211,7 +211,17 @@ def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
     if p is None:
         return None
     if p.get("smooth"):
-        return RT.apply_tool(mesh, cad, "smooth_sizes", {"region": p["region"], "core": p["core"]})
+        res = RT.apply_tool(mesh, cad, "smooth_sizes", {"region": p["region"], "core": p["core"]})
+        if res.ok:
+            return res
+        # VER-any9: no gentler sizes could be made - the next best there, said: the shapes made better / more even
+        r2 = RT.apply_tool(mesh, cad, "move_nodes", {"region": p["region"]})
+        if r2.ok:
+            jb = ((res.measured or {}).get("jump") or [None])[0]
+            r2.note += "; " + SMOOTH_FALLBACK_NOTE.format(
+                step=f" (the largest size step there is {float(jb):.2f}x)" if jb is not None else "")
+            return r2
+        return res
     if p["target_m"] is None:
         res = RT.apply_tool(mesh, cad, "improve_quality", {"region": p["region"]})
         if res.ok:
@@ -234,18 +244,60 @@ def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
             return r3
         res.note += "; tried: " + ", ".join(tried)
         return res
-    return RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
-                                                    "size_mm": p["target_m"] * 1e3, "typed": p.get("typed", False)})
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
+                                                   "size_mm": p["target_m"] * 1e3, "typed": p.get("typed", False)})
+    if not p.get("even"):
+        return res
+    # VER-any9: "even" is met when the sizes there grow more alike; a re-lay at the size round the mark that spreads
+    # them wider (and leaves more poor shapes) is not kept - the shapes are evened in place instead, said
+    worse = _less_even(res) if res.ok else ""
+    if res.ok and not worse:
+        return res
+    r2 = RT.apply_tool(mesh, cad, "improve_quality", {"region": RT.grow(mesh, p["core"], QUALITY_LAYERS)})
+    if r2.ok and _better(r2):
+        r2.note += "; " + EVEN_FALLBACK_NOTE.format(mm=f"{p['target_m'] * 1e3:.2g}",
+                                                    why=worse or "it could not be made there")
+        return r2
+    if res.ok:
+        return type(res)(False, mesh, note=f"the size round it ({p['target_m'] * 1e3:.2g} mm) was not kept: {worse}; "
+                                             "the mesh is as it was", limits_before=res.limits_before,
+                         limits_after=res.limits_before, measured=res.measured)
+    return res
 
 
 #: VER-any6: a better-quality ask made by its fallback - said in the row
 QUALITY_FALLBACK_NOTE = "better shapes made {how}"
+#: VER-any9: a "smooth" ask whose sizes could not change more gently, made better in shape instead - said in the row
+SMOOTH_FALLBACK_NOTE = ("no gentler sizes could be made here{step} without worse shapes, so the shapes there were "
+                        "made better instead")
+#: VER-any9: an "even" ask whose re-lay at the size round it was not kept, evened in shape instead - said in the row
+EVEN_FALLBACK_NOTE = "the size round it ({mm} mm) was not kept: {why}; the shapes there were evened out instead"
+
+
+def _less_even(res) -> str:
+    """VER-any9: plain words when a re-lay left the sizes there spread wider than they were ("" when not, or
+    unmeasured)."""
+    m = dict(res.measured or {})
+    sp = m.get("size_spread") or [None, None]
+    if sp[0] is None or sp[1] is None or float(sp[1]) <= float(sp[0]):
+        return ""
+    lo = m.get("shape_low_n") or [None, None]
+    return (f"it left the sizes there less even (spread {float(sp[0]):.2f}x -> {float(sp[1]):.2f}x, 90th over 10th "
+            f"percentile)" + (f" and {int(lo[1])} elements under 0.4 (there were {int(lo[0])})"
+                              if lo[0] is not None and lo[1] is not None and lo[1] > lo[0] else ""))
 
 
 def _better(res) -> bool:
-    """Whether a tool's result betters the worst element shape where it worked."""
+    """Whether a tool's result betters the shapes where it worked: its worst element, or (VER-any6) the area's shapes
+    clearly more even with the worst held (engines/gmsh/fea_region_tools.more_even)."""
+    from meshpipeline.engines.gmsh.fea_region_tools import more_even
     w = (res.measured or {}).get("worst_shape") or [None, None]
-    return w[0] is not None and w[1] is not None and float(w[1]) > float(w[0]) + 1e-6
+    if w[0] is not None and w[1] is not None and float(w[1]) > float(w[0]) + 1e-6:
+        return True
+    ev = more_even(dict(res.measured or {}))
+    if ev and "more even" not in str(res.note or ""):
+        res.note += f"; {ev}"
+    return bool(ev)
 
 
 def whole_share(RT, mesh, plans: list[dict | None]) -> float:
@@ -565,15 +617,45 @@ def _made_words(r: Mapping) -> str:
     shape = (f"worst shape {float(w['before']):.2f} -> {float(w['after']):.2f}"
              if w.get("before") is not None and w.get("after") is not None else "")
     even = r.get("kind") == "even" or r.get("intent") == "even"
+    said = str(r.get("said") or "")
+    lo = m.get("shape_low_n") or {}
+    low = (f"elements under 0.4 there {int(lo['before'])} -> {int(lo['after'])}"
+           if lo.get("before") is not None and lo.get("after") is not None else "")
+    nums = "; ".join(x for x in ((f"{shape} (1 is perfect)" if shape else ""), low) if x)
+    if "no gentler sizes could be made here" in said:
+        # VER-any9: "smooth" where the sizes cannot change more gently - the next best made, said with its numbers
+        st = re.search(r"no gentler sizes could be made here( \(the largest size step there is [0-9.]+x\))?", said)
+        return (f"The sizes here could not change more gently{st.group(1) if st and st.group(1) else ''} without "
+                f"worse shapes, so the shapes were made better instead" + (f": {nums}." if nums else "."))
+    nk = re.search(r"the size round it \(([0-9.]+) mm\) was not kept: ([^;]*)", said)
+    if even and nk:
+        # VER-any9: the size round the mark spread the sizes wider - not kept; the shapes evened in place, said
+        return (f"Re-laying at the size round it ({nk.group(1)} mm) {nk.group(2).removeprefix('it ')}, so it was not "
+                f"kept; the shapes there were evened out instead" + (f": {nums}." if nums else "."))
+    if ("node(s) of the area moved" in said and "smoother sizes" not in said
+            and r.get("kind") in ("quality", "even", "smooth") and nums):
+        # VER-any9: the nodes moved, the elements kept as they are joined
+        return f"Nodes moved there for better shapes, the elements kept as they are joined: {nums}."
     if even and s.get("before") and s.get("after") and r.get("around_mm"):
         # VER-any7: the size there against the size round it, measured on the mesh written
         return (f"Elements in the marked area went from about {float(s['before']):.2g} mm to "
                 f"{float(s['after']):.2g} mm, the same as around it ({float(r['around_mm']):.2g} mm)"
                 + (f"; {shape}." if shape else "."))
-    if r.get("kind") == "smooth" or "smoother sizes" in str(r.get("said") or ""):
-        # VER-any8: the largest size step between neighbours there, before and after
-        step = (f"the largest size step between neighbours there went from {float(j['before']):.2f}x to "
-                f"{float(j['after']):.2f}x" if j.get("before") is not None and j.get("after") is not None else "")
+    ev = re.search(r"the shapes there are more even: ([^;]*(?:; the single worst element [0-9.]+ -> [0-9.]+)?)", said)
+    if ev and r.get("kind") in ("quality", "even") and "smoother sizes" not in said:
+        # VER-any6: the area's shapes more even though its one worst element is not better - said with the numbers
+        return f"Re-meshed there, the shapes are more even: {ev.group(1)} (1 is perfect)."
+    if r.get("kind") == "smooth" or "smoother sizes" in said:
+        # VER-any8: the size spread there (or the largest step between neighbours), before and after
+        sp = m.get("size_spread") or {}
+        if sp.get("before") and sp.get("after") and "size spread there" in said:
+            step = (f"the spread of element sizes there went from {float(sp['before']):.2f}x to "
+                    f"{float(sp['after']):.2f}x")
+        elif j.get("before") is not None and j.get("after") is not None:
+            step = (f"the largest size step between neighbours there went from {float(j['before']):.2f}x to "
+                    f"{float(j['after']):.2f}x")
+        else:
+            step = ""
         lead = ("Re-meshed there with smoother sizes" if r.get("kind") == "smooth" else
                 "Re-meshed there with better shapes, made with smoother sizes")
         return lead + (f": {step}" if step else "") + (f"; {shape}." if shape else ".")
