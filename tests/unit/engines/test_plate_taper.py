@@ -825,12 +825,14 @@ def test_a_section_kept_from_before_the_count_rule_is_made_again(tmp_path):
 
 
 # ---- PLAN-hex21, the same lesson at two more comparisons -----------------------------------------------------------
-@pytest.mark.parametrize(("size", "levelled", "most"), [(2.2, 4, 0), (2.0, 0, 8)])
-def test_two_levels_just_under_half_an_element_apart_are_one_and_at_half_they_are_two(tmp_path, size, levelled, most):
+@pytest.mark.parametrize(("size", "levelled", "layered"), [(2.2, 4, 0), (2.0, 0, 4)])
+def test_two_levels_just_under_half_an_element_apart_are_one_and_at_half_they_are_two(tmp_path, size, levelled,
+                                                                                    layered):
     """Measured 12 Dec once every count was firm (PLAN-hex21): this plate's chamfer and countersink levels are 1 mm
     apart. At 2.2 mm that is 0.45 of an element: left as two levels it gave 172 elements past a limit, as one level
-    none. At 2 mm it is exactly half: two layers, 8 elements past (as one level 16). Both all hexahedra, every
-    chamfer corner mitred."""
+    none - every chamfer corner mitred. At 2 mm it is exactly half: two layers, and as steps 8 elements past (as one
+    level 16); there the chamfers are made by tapered layers (PLAN-hex23) and nothing is past a limit. Both all
+    hexahedra."""
     pytest.importorskip("OCP")
     pytest.importorskip("gmsh")
     from meshpipeline.engines import solid_shape as ss
@@ -838,9 +840,10 @@ def test_two_levels_just_under_half_an_element_apart_are_one_and_at_half_they_ar
     m, r, kinds = _build(_chamfered_and_sunk(), tmp_path, size)
     th = r["tapered_holes"]
     assert set(kinds) == {"CHEXA"} and th["kept"] and th["on_a_level"] == levelled, (kinds, th)
-    assert th["mitres"] == {"corners": 4, "left": 0} and th["past_a_limit"] <= most, th
+    assert th["mitres"] == {"corners": 0 if layered else 4, "left": 0} and th["past_a_limit"] == 0, th
+    assert (th["layers"] or {}).get("edges", 0) == layered and (th.get("instead_of_past") or 0) == (8 if layered else 0)
     got = ss.measure(m)
-    assert got["invalid"] == 0 and got["figures"]["aspect"]["worst"] < 7.0       # (10.4 before the skin's rows held)
+    assert got["invalid"] == 0 and got["past_any"] == 0 and got["figures"]["aspect"]["worst"] <= 5.0
 
 
 def test_a_chamfer_exactly_at_the_small_share_of_the_size_is_small_on_every_edge(tmp_path):
@@ -857,3 +860,149 @@ def test_a_chamfer_exactly_at_the_small_share_of_the_size_is_small_on_every_edge
     th = r["tapered_holes"]
     assert th["kept"] and th["edges"] == 4 and th["small_edges"] == 4 and "CTETRA" not in kinds, (kinds, th)
     assert ss.measure(m)["invalid"] == 0 and th["past_a_limit"] == 0
+
+
+# ---- PLAN-hex23: a chamfer on an end face's edge by tapered layers --------------------------------------------------
+def _top_ramp(width=2.0, height=2.0, top=4.0, at=0.0, run=(-1e9, 1e9), flip=False):
+    """The chamfer on the x = `at` top edge of a block whose top is z = `top` (read with its two faces either way
+    round), marked as made by tapered layers."""
+    from meshpipeline.engines import plate_taper as pt
+
+    z, x = np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
+    if flip:
+        return pt.Ramp(up=-x, out=z, along=np.cross(-x, z), up_lo=-at - width, up_hi=-at, out_lo=top - height,
+                       out_hi=top, run=run, fill=True, taper=True)
+    return pt.Ramp(up=z, out=-x, along=np.cross(z, -x), up_lo=top - height, up_hi=top, out_lo=-at - width, out_hi=-at,
+                   run=run, fill=True, taper=True)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_each_layers_outline_moves_in_onto_the_chamfer_and_the_rows_near_it_follow(flip):
+    """A 12 x 3 x 4 block of unit hexahedra, a 2 x 2 chamfer on its x = 0 top edge: the outline's nodes go in by their
+    height above the chamfer's lower edge (z = 2), the rows within six chamfer widths follow - squeezed most at the
+    outline (to 0.7 of their spacing or more) and not at all where the reach ends, so the spacing grades with no
+    jump - no node at or under the lower edge moves, and none moves up or along the edge."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(12, 3, 4)
+    r = _top_ramp(flip=flip)
+    z = np.array([0.0, 0, 1])
+    out, rec, on = pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [r], z, 1e-9)
+    assert rec["edges"] == 1 and rec["reach_mm"] == [12.0] and rec["moved_mm"] == 2.0
+    assert pt.layer_lines([r], z) == [2.0]
+    low = xyz[:, 2] <= 2.0
+    assert np.allclose(out[low], xyz[low]) and np.allclose(out[:, 1:], xyz[:, 1:])
+    far = xyz[:, 0] >= 12.0
+    assert np.allclose(out[far], xyz[far])
+    edge = (xyz[:, 0] == 0.0) & ~low
+    assert np.allclose(out[edge, 0], xyz[edge, 2] - 2.0) and (on == edge).all()   # on the chamfer's own line
+    row = (xyz[:, 2] == 4.0) & (xyz[:, 1] == 0.0)
+    gaps = np.diff(np.sort(out[row, 0]))
+    assert gaps[0] > 0.7 and (np.diff(gaps) > 0.0).all() and 0.93 < gaps[-1] < 1.0    # graded, no jump at the end
+    p = out[hexa]
+    vol = np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 3] - p[:, 0]), p[:, 4] - p[:, 0])
+    assert (vol > 0.0).all()
+
+
+def test_a_chamfer_with_no_room_for_its_rows_or_no_layer_line_on_its_lower_edge_is_not_tapered():
+    """The rows stop at the nearest face that the move would carry off its place: with less than two chamfer widths to
+    it (here the block's far side, 3 mm from a 2 mm chamfer) the layers are not tapered. Nor without a layer line on
+    the chamfer's lower edge."""
+    from meshpipeline.engines import plate_taper as pt
+
+    z = np.array([0.0, 0, 1])
+    xyz, hexa = _grid(3, 3, 4)
+    with pytest.raises(ValueError, match="room"):
+        pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [_top_ramp()], z, 1e-9)
+    xyz, hexa = _grid(12, 3, 4)
+    with pytest.raises(ValueError, match="layer line"):
+        pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [_top_ramp(height=1.5)], z, 1e-9)
+    # a hole's wall nearer than four widths ends the reach there: its nodes stay where they are
+    open_ = hexa[~((xyz[hexa].mean(1)[:, 0] > 5.0) & (xyz[hexa].mean(1)[:, 0] < 7.0) & (xyz[hexa].mean(1)[:, 1] > 1.0)
+                   & (xyz[hexa].mean(1)[:, 1] < 2.0))]
+    out, rec, _on = pt.taper_layers(xyz, open_, np.zeros((0, 6), int), [_top_ramp()], z, 1e-9)
+    assert rec["reach_mm"] == [5.0] and np.allclose(out[xyz[:, 0] >= 5.0], xyz[xyz[:, 0] >= 5.0])
+
+
+def test_a_layer_line_is_put_on_a_chamfers_lower_edge_and_no_slab_gets_fewer_layers():
+    """A 24 mm block: at 4 mm a line at 20 mm is one of its six layers already; at 5 mm (five layers) the line at 20
+    leaves four layers under it and one over; a line at 22 mm at 4 mm is a seventh layer of 2 mm."""
+    pytest.importorskip("OCP")
+    from tests.fea_fixtures import _box
+
+    from meshpipeline.engines import plate_prism as pp
+    from meshpipeline.engines import plate_sweep as ps
+
+    pr = pp.read(_solid(_box(0, 0, 0, 40.0, 30.0, 24.0)), axis=np.array([0.0, 0, 1]))
+    base = float(pr.origin @ pr.axis)                    # (levels are counted from the prism's own origin)
+
+    def at(size, lines):
+        return np.array(ps.layers_through(pr, size, None, 2, [v - base for v in lines])) + base
+
+    assert np.allclose(at(4.0, [20.0]), [0, 4, 8, 12, 16, 20, 24], atol=1e-6)
+    assert np.allclose(at(5.0, [20.0]), [0, 5, 10, 15, 20, 24], atol=1e-6)
+    assert np.allclose(at(4.0, [22.0]), [0, 22 / 6, 44 / 6, 11, 88 / 6, 110 / 6, 22, 24], atol=1e-6)
+    assert np.allclose(at(4.0, [24.0, 0.0, 30.0]), [0, 4, 8, 12, 16, 20, 24], atol=1e-6)
+
+
+def test_only_a_chamfer_on_an_end_faces_edge_that_is_not_small_is_made_by_tapered_layers():
+    """The four top edges of the drilled block (4 mm) are; the same chamfers at a size they are smaller than an
+    element at stay one line of nodes; a chamfer on an upright edge is part of the section and is never one."""
+    pytest.importorskip("OCP")
+    from meshpipeline.engines import plate_prism as pp
+    from meshpipeline.engines import plate_taper as pt
+
+    z = np.array([0.0, 0, 1])
+    solid = _solid(_chamfered(4.0, _top(24.0)))
+    body, feats = pt.tapering(solid, z, 2.0)
+    assert sum(isinstance(f, pt.Ramp) and f.taper and f.fill for f in feats) == 4
+    assert abs(pp.volume(body) - (100 * 60 * 24 - 2 * math.pi * 36 * 24)) < 1e-3 * pp.volume(body)   # the edges sharp
+    assert pt.layer_lines(feats, z) == [20.0] and pt.layer_lines(feats, -z) == [-20.0]
+    assert pt.tapering(solid, z, 12.0) is None
+    assert pt.tapering(solid, np.array([1.0, 0, 0]), 2.0) is not None      # (seen along x, two of them are end edges)
+    assert pt.tapering(_solid(_chamfered(4.0, _upright)), z, 2.0) is None
+
+
+def test_a_wide_chamfer_on_a_fine_mesh_is_tapered_layers_with_nothing_past_a_limit(tmp_path):
+    """Measured 12 Dec: a 4 mm chamfer at 1.5 mm built as a step with mitred corners left 40 elements past the edge
+    ratio limit (152 at 1 mm) - each mitre's corner element is the chamfer's width and one element long. In tapered
+    layers nothing is past a limit, the mesh is the body, and its skin is on the CAD."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.contracts.decision_record import limit_met
+    from meshpipeline.engines import solid_shape as ss
+
+    shape = _chamfered(4.0, _top(24.0))
+    m, r, kinds = _build(shape, tmp_path, 1.5)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["layers"]["edges"] == 4, (kinds, th)
+    assert th["past_a_limit"] == 0 and th["instead_of_past"] >= 1 and th["small_edges"] == 0, th
+    assert th["mitres"] in ({}, {"corners": 0, "left": 0}) and "size_fitted" not in r and r["size_mm"] == 1.5
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["past_any"] == 0 and got["figures"]["aspect"]["worst"] < 3.0
+    assert not [row for row in ss.rows(got) if limit_met(row["measured"], row["op"], row["limit"]) is False]
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
+    x = np.asarray(m.nodes, float)
+    shell = TopExp_Explorer(_solid(shape), TopAbs_SHELL).Current()
+    rim = np.flatnonzero(((x[:, 2] > 20.0 - 1e-6) & ((x[:, 0] < 4.0 + 1e-6) | (x[:, 1] < 4.0 + 1e-6)))
+                         & ((x[:, 2] - 20.0 >= np.minimum(x[:, 0], x[:, 1]) - 1e-6) | (x[:, 2] > 24.0 - 1e-6)))
+    assert len(rim) > 300 and max(BRepExtrema_DistShapeShape(
+        BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(), shell).Value() for n in rim) < 1e-5
+
+
+def test_a_chamfer_meshed_well_as_a_step_stays_a_step(tmp_path):
+    """Tapered layers are only made when the step's mesh has an element past a limit: at 4 mm it has none, and the
+    mesh is the one it was (1,924 hexahedra, four mitred corners)."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    _m, r, kinds = _build(_chamfered(4.0, _top(24.0)), tmp_path, 4.0)
+    th = r["tapered_holes"]
+    assert kinds == {"CHEXA": 1924} and th["kept"] and not th["layers"] and "layers_tried" not in th, (kinds, th)
+    assert th["mitres"] == {"corners": 4, "left": 0} and th["past_a_limit"] == 0
+

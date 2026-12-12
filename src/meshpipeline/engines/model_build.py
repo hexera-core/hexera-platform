@@ -319,6 +319,12 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
                                            "why": pbk.FITTED_WORDS.format(asked=asked)}
                 b.record["size_mm"] = b.size
             break
+        if not b.edge_bolts and not b.washers:
+            # PLAN-hex23: a chamfer on an end face's edge by TAPERED LAYERS - made when the mesh above has elements
+            # past a quality limit (or is not all hexahedra), kept only when it has fewer
+            got_l = _layered(b, work, pr, asked, sw is not None or blocks is not None)
+            if got_l is not None:
+                sect, sw, blocks = got_l[0], got_l[1], None
         if blocks is not None and b.record.get("tapered_holes", {}).get("kept"):
             blocks[1]["mesh_volume_mm3"] = round(ps.volume(blocks[0]), 3)
             blocks[1]["cad_volume_mm3"] = round(pp.volume(b.solid), 3)
@@ -381,7 +387,62 @@ TAPER_SPREAD_SJ = 0.5
 TAPER_FOLLOW = (1.0, 0.5)
 
 
-def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
+def _layered(b: Body, work: Path, pr, asked: float, hexahedra: bool) -> tuple | None:
+    """PLAN-hex23: (the section, the sweep) of the body with its end-face chamfers made by tapered layers, at the size
+    asked; None - and the body's record and size as they were - when the body has no such chamfer, the mesh already
+    made has nothing past a quality limit, or this one is not the body or has no fewer elements past a limit."""
+    from meshpipeline.engines import plate_taper as pt
+
+    now = b.record.get("tapered_holes") or {}
+    if hexahedra and now.get("kept") and not int(now.get("past_a_limit") or 0):
+        return None
+    if hexahedra and not now.get("kept"):
+        return None                                   # (hexahedra with no slanted face squared: nothing to do here)
+    if pr is None:
+        return None
+    past_now = int(now.get("past_a_limit") or 0) if hexahedra else None
+    rec0, size0, washers0 = dict(b.record), b.size, list(b.washers)
+    got = None
+    try:
+        filled = pt.tapering(b.solid, pr.axis, float(asked))
+        if filled is not None:
+            pr_f = pp.read(filled[0], axis=pr.axis)
+            if pr_f.sweepable:
+                b.size = float(asked)
+                _seed(b, pr_f, bolts=b.edge_bolts)
+                least = max(ps.MIN_LAYERS, int(b.wall_layers or 0))
+                sect = ps.mesh_flat(pr_f, work / b.name / "layered", size_mm=b.size, part=b.name, washers=b.washers)
+                if ps.laid_in_rows(sect):
+                    base = float(pr_f.origin @ pr_f.axis)
+                    at = ps.layers_through(pr_f, b.size, sect, least,
+                                           [v - base for v in pt.layer_lines(filled[1], pr_f.axis)])
+                    sw = ps.sweep(pr_f, sect, b.size, least, layers_at=at)
+                    if not ps.not_the_body(pr_f, sw) and not _onto_tapers(b, sw, filled[1], axis=pr_f.axis):
+                        past = int(b.record["tapered_holes"]["past_a_limit"])
+                        if past_now is None or past < past_now:
+                            got = (sect, sw)
+                            b.record["tapered_holes"]["instead_of_past"] = past_now
+    except Exception as exc:  # noqa: BLE001 - the mesh already made stands
+        logger.debug("chamfers were not made by tapered layers (%s: %s)", type(exc).__name__, exc)
+        got = None
+    if got is None:
+        tried = b.record.get("tapered_holes") or {}
+        b.record.clear()
+        b.record.update(rec0)
+        b.size, b.washers = size0, washers0
+        if tried.get("layers") and tried is not now and "tapered_holes" in b.record:
+            # (made and not kept: how many of its elements were past a limit, or why it was not the body)
+            b.record["tapered_holes"]["layers_tried"] = {"rule": pt.RULE_LAYERS, "kept": False,
+                                                         "past_a_limit": tried.get("past_a_limit"),
+                                                         "why": tried.get("why") or ""}
+        return None
+    for key in ("sweep_not_kept", "size_fitted", "swept_blocks"):
+        b.record.pop(key, None)
+    b.record["size_mm"] = b.size
+    return got
+
+
+def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
     """PLAN-hex14: `made` (bricks of the body with its tapered holes squared) with the steps' nodes moved onto the
     cones, in place. "" when the moved mesh is the body; else why it is not (and `made` is left as it was)."""
     from meshpipeline.engines import plate_taper as pt
@@ -404,22 +465,41 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
                 past += int(bad.sum())
         return sj, past
 
+    # PLAN-hex23: the chamfers made by tapered layers first (each layer's outline moved in onto its chamfer); the
+    # steps of the others are then moved as before
+    layered = [t for t in tapers if isinstance(t, pt.Ramp) and t.taper]
+    start, layers, on_chamfer = made.xyz, {}, None
+    if layered:
+        try:
+            start, layers, on_chamfer = pt.taper_layers(made.xyz, made.hexa, made.penta, layered, axis, tol)
+        except Exception as exc:  # noqa: BLE001 - not this way: the caller keeps the mesh it had
+            b.record["tapered_holes"] = {"rule": pt.RULE_LAYERS, "kept": False, "layers": {"edges": len(layered)},
+                                         "why": f"its layers could not be tapered ({str(exc)[:120]})"}
+            return b.record["tapered_holes"]["why"]
+        tapers = [t for t in tapers if not (isinstance(t, pt.Ramp) and t.taper)]
     # PLAN-hex18: where two chamfers' steps share a corner, that corner is mitred first (an element edge on the line
     # between the two chamfers; else one face there is folded 60 degrees)
-    base, hexa0, penta0, mitres = made.xyz, np.asarray(made.hexa, int), np.asarray(made.penta, int), {}
+    base, hexa0, penta0, mitres = start, np.asarray(made.hexa, int), np.asarray(made.penta, int), {}
     try:
-        base, hexa0, penta0, mitres = pt.mitred(made.xyz, made.hexa, made.penta, tapers, tol)
+        base, hexa0, penta0, mitres = pt.mitred(start, made.hexa, made.penta, tapers, tol)
     except Exception as exc:  # noqa: BLE001 - the corner as it was
         logger.debug("a corner where two chamfers meet was not mitred (%s)", exc)
+    # (PLAN-hex23: the elements on the tapered layers' chamfers stay as they lie when another step's rows are moved)
+    stay = None
+    if layered and len(base) == len(made.xyz):
+        stay = np.zeros(len(base), bool)
+        for conn in (hexa0, penta0):
+            if len(conn):
+                stay[np.unique(conn[on_chamfer[conn].any(axis=1)])] = True
     xyz, recs = pt.move_onto(base, tapers, tol)
     worst, past = shape_of(xyz)
     spread, smooth = 0.0, False
     tried: list = [past]
     # (PLAN-hex20: last, one smooth move of every node near the steps - kept on the same terms)
-    for part in (*TAPER_FOLLOW, "smooth"):
+    for part in (*TAPER_FOLLOW, "smooth") if tapers else ():
         try:
             # the rows behind each step follow it (plate_taper._spread) - kept when fewer bricks end past a limit
-            wide, _recs = pt.move_onto(base, tapers, tol, hexa=hexa0, penta=penta0, follow=part)
+            wide, _recs = pt.move_onto(base, tapers, tol, hexa=hexa0, penta=penta0, follow=part, stay=stay)
             w_sj, w_past = shape_of(wide)
             tried.append(w_past)
             if w_sj >= min(worst, TAPER_SPREAD_SJ) - 1e-9 and (w_past < past or (w_past == past and w_sj > worst + 0.01)):
@@ -455,24 +535,29 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     fillets = sum(isinstance(t, pt.Ramp) and t.arc for t in tapers)
     small = sum(isinstance(t, pt.Ramp) and t.fill for t in tapers)
     levelled = sum(isinstance(t, pt.Ramp) and bool(t.lift or t.inset) for t in tapers)
-    edges = sum(isinstance(t, pt.Ramp) for t in tapers) - fillets
+    edges = sum(isinstance(t, pt.Ramp) for t in tapers) - fillets + len(layered)
     holes = len(tapers) - edges - fillets
     b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges,
                                  "fillets": fillets, "small_edges": small, "on_a_level": levelled, "mitres": mitres,
-                                 "creases": creases,
+                                 "creases": creases, "layers": {"rule": pt.RULE_LAYERS, **layers} if layered else {},
                                  "past_a_limit": past, "why": why,
                                  "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
                                  "rows_move": "smooth" if smooth else "nearest step",
                                  # (elements past a quality limit: step nodes alone, per share tried, the smooth move)
                                  "rows_follow_past": tried,
-                                 "moved_mm": max((r["moved_mm"] for r in recs), default=0.0)}
+                                 "moved_mm": max([r["moved_mm"] for r in recs] + [layers.get("moved_mm", 0.0)])}
     if not why:
         made.xyz, made.hexa, made.penta = xyz, hexa0, penta0
         said = " and ".join(x for x in (f"{holes} tapered hole(s) (countersinks)" if holes else "",
-                                        f"{edges} chamfered edge(s)" if edges else "",
+                                        f"{edges - len(layered)} chamfered edge(s)" if edges > len(layered) else "",
                                         f"{fillets} filleted corner(s)" if fillets else "") if x)
-        made.notes.append(f"{said} are hexahedra: each is built as a step and its nodes moved onto the slanted or "
-                          f"round face ({pt.RULE_TAPER}, {pt.RULE_RAMP}, {pt.RULE_FILLET}).")
+        if len(tapers):
+            made.notes.append(f"{said} are hexahedra: each is built as a step and its nodes moved onto the slanted "
+                              f"or round face ({pt.RULE_TAPER}, {pt.RULE_RAMP}, {pt.RULE_FILLET}).")
+        if layered:
+            made.notes.append(f"{len(layered)} chamfered edge(s) of an end face are hexahedra in tapered layers: each "
+                              f"layer's outline lies on the chamfer and its rows run straight to the corners "
+                              f"({pt.RULE_LAYERS}).")
         if small:
             made.notes.append(f"{small} chamfer(s) are smaller than an element at this size: each is one line of nodes "
                               f"on the chamfer, not a row of thin elements ({pt.RULE_CREASE}). A finer size gives them "
