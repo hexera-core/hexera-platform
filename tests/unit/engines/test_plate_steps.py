@@ -147,10 +147,24 @@ def test_a_small_holes_ring_stays_round_and_a_ring_run_out_to_an_edge_is_not_squ
     assert rg.squareness(14.0, 1.0) == pytest.approx(0.5) and rg.squareness(40.0, 1.0) == rg.SQUARE_MOST
     cases = [((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, 4.0), 2.0),          # 2 elements in radius
              ((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, 6.0), 4.0),
-             ((0.0, 120.0, 0.0, 34.0), rg.Circle(60.0, 17.0, 14.0), 1.5)]         # run out to both long edges
+             ((0.0, 120.0, 0.0, 32.0), rg.Circle(60.0, 16.0, 14.0), 1.5)]         # run out to both long edges
     now = [rg.mesh(rect, [c], size) for rect, c, size in cases]
     assert now[2][2]["rings"][0]["to_edge"]
     monkeypatch.setattr(rg, "SQUARE_MOST", 0.0)
     for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
         uv0, q0, _ = rg.mesh(rect, [c], size)
         assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)
+
+
+def test_a_big_hole_near_an_edge_keeps_its_free_ring_and_is_only_wider_where_there_is_room():
+    """PLAN-hex25. The wider ring of a big hole is for a hole with room on every side. A hole of radius 20 standing
+    2 mm from an edge, 1 mm elements: asked 1.5 elements wide its ring had to run out to the edge and a cell there
+    was 14 times as long as wide; it keeps the one-element ring, free and part-way square."""
+    near = rg.mesh((0.0, 120.0, 0.0, 80.0), [rg.Circle(60.0, 22.0, 20.0)], 1.0)
+    roomy = rg.mesh((0.0, 120.0, 0.0, 80.0), [rg.Circle(60.0, 40.0, 20.0)], 1.0)
+    for (uv, q, rec), least in ((near, 1.0), (roomy, 1.5)):
+        lo, hi, long_ = _corners(uv, q)
+        assert lo.min() > 50.0 and hi.max() < 130.0 and long_.max() < 4.0
+        assert not rec["rings"][0]["to_edge"] and rec["rings"][0]["width"][0] == pytest.approx(least, abs=0.05)
+    uv, q, rec = rg.mesh((0.0, 120.0, 0.0, 80.0), [rg.Circle(22.0, 22.0, 20.0)], 1.0)      # 2 mm from two edges
+    assert _corners(uv, q)[0].min() > 50.0 and not rec["rings"][0]["to_edge"]

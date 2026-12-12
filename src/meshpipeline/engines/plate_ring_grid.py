@@ -83,14 +83,20 @@ def whole(x: float) -> int:
 
 
 #: PLAN-hex25: the ring round a hole of RING_BIG[0] elements in radius or more is RING_BIG[1] elements wide (it is
-#: in two layers from about there: at one element wide its layers were half an element thin at the sides)
+#: in two layers from about there: at one element wide its layers were half an element thin at the sides) - where
+#: it has the room for that on every side and beside every other hole; else it is the ring it was (a hole of radius
+#: 20 standing 2 mm from an edge, 1 mm elements: the wider ring had to run out to the edge, and a cell there was 14
+#: times as long as wide)
 RING_BIG = (7.0, 1.5)
 
 
 def ring_width(r: float, size: float) -> float:
-    if r >= RING_BIG[0] * size:
-        return RING_BIG[1] * size
     return min(size, max(RING_FLOOR * size, RING_OF_RADIUS * r))
+
+
+def _roomy_width(r: float, size: float) -> float:
+    """PLAN-hex25: the ring's width where it has the room: RING_BIG[1] elements round a big hole."""
+    return RING_BIG[1] * size if r >= RING_BIG[0] * size else ring_width(r, size)
 
 
 def _sides(c: Circle, rect, size: float):
@@ -109,6 +115,9 @@ def _sides(c: Circle, rect, size: float):
             raise NoLayout("a hole stands too near the section's edge for a ring")
     if (out[0] is not None or out[2] is not None) and (out[1] is not None or out[3] is not None):
         raise NoLayout("a hole stands in a corner of the section")
+    roomy = _roomy_width(c.r, size)
+    if all(h is None for h in out) and min(u1 - c.u, v1 - c.v, c.u - u0, c.v - v0) - c.r >= roomy + ROW_ROOM * size:
+        w = roomy                                                     # (PLAN-hex25: free on every side with room)
     return out, w
 
 
@@ -122,8 +131,11 @@ def _beside(circles, size: float) -> list[float]:
         for j in range(i + 1, len(circles)):
             b = circles[j]
             room = math.hypot(a.u - b.u, a.v - b.v) - a.r - b.r - ROW_ROOM * size
+            if _roomy_width(a.r, size) + _roomy_width(b.r, size) <= room:
+                continue
             wa, wb = ring_width(a.r, size), ring_width(b.r, size)
             if wa + wb <= room:
+                cap[i], cap[j] = min(cap[i], wa), min(cap[j], wb)     # (PLAN-hex25: no room for the wider rings)
                 continue
             if room < 2.0 * RING_FLOOR * size:
                 raise NoLayout("two holes stand too near each other for a ring each")
