@@ -799,3 +799,61 @@ def test_a_part_read_in_metres_and_scaled_is_meshed_as_the_part_itself(tmp_path)
     _m2, r2, kinds2 = _build(there_and_back, tmp_path / "scaled", 2.0)
     assert kinds1 == kinds2 and set(kinds1) == {"CHEXA"}, (kinds1, kinds2)
     assert r1["layers"] == r2["layers"] and r1["tapered_holes"]["on_a_level"] == r2["tapered_holes"]["on_a_level"] == 0
+
+
+def test_a_section_kept_from_before_the_count_rule_is_made_again(tmp_path):
+    """PLAN-hex21, found in the lab the same day: a work folder that held a section laid out before the count rule
+    gave the old rows back (two of four corners not mitred, 72 elements past a limit that a fresh folder did not
+    have). The kept section's key names the count rule; one without it is not this section."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_ring_grid as rg
+
+    reused = "the plate's quad mesh made earlier is reused"
+    _m, first, kinds1 = _build(_sunk(), tmp_path, 4.0)
+    _m, again, kinds2 = _build(_sunk(), tmp_path, 4.0)
+    assert kinds1 == kinds2 and reused not in " ".join(first["flat_notes"]) and reused in " ".join(again["flat_notes"])
+    kept = sorted(tmp_path.rglob("flat.npz"))
+    assert kept
+    for p in kept:
+        z = dict(np.load(p, allow_pickle=False))
+        assert rg.RULE_COUNT in str(z["key"])
+        z["key"] = np.array(str(z["key"]).replace(f"|{rg.RULE_COUNT}", ""))          # (as written before the rule)
+        np.savez(p, **z)
+    _m, third, kinds3 = _build(_sunk(), tmp_path, 4.0)
+    assert kinds3 == kinds1 and reused not in " ".join(third["flat_notes"])
+
+
+# ---- PLAN-hex21, the same lesson at two more comparisons -----------------------------------------------------------
+@pytest.mark.parametrize(("size", "levelled", "most"), [(2.2, 4, 0), (2.0, 0, 8)])
+def test_two_levels_just_under_half_an_element_apart_are_one_and_at_half_they_are_two(tmp_path, size, levelled, most):
+    """Measured 12 Dec once every count was firm (PLAN-hex21): this plate's chamfer and countersink levels are 1 mm
+    apart. At 2.2 mm that is 0.45 of an element: left as two levels it gave 172 elements past a limit, as one level
+    none. At 2 mm it is exactly half: two layers, 8 elements past (as one level 16). Both all hexahedra, every
+    chamfer corner mitred."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import solid_shape as ss
+
+    m, r, kinds = _build(_chamfered_and_sunk(), tmp_path, size)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["on_a_level"] == levelled, (kinds, th)
+    assert th["mitres"] == {"corners": 4, "left": 0} and th["past_a_limit"] <= most, th
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["figures"]["aspect"]["worst"] < 7.0       # (10.4 before the skin's rows held)
+
+
+def test_a_chamfer_exactly_at_the_small_share_of_the_size_is_small_on_every_edge(tmp_path):
+    """Found in the lab, 12 Dec: 1 mm chamfers at 2.5 mm are exactly FILL_BELOW of the size; edge by edge they
+    measured either side of it - two edges filled, two not, one corner mitred, a hexahedron inside out, and the part
+    fell to tetrahedra. AT the share is under it, on every edge."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_taper as pt
+    from meshpipeline.engines import solid_shape as ss
+
+    assert abs(pt.FILL_BELOW * 2.5 - 1.0) < 1e-12
+    m, r, kinds = _build(_chamfered(1.0, _top(24.0)), tmp_path, 2.5)
+    th = r["tapered_holes"]
+    assert th["kept"] and th["edges"] == 4 and th["small_edges"] == 4 and "CTETRA" not in kinds, (kinds, th)
+    assert ss.measure(m)["invalid"] == 0 and th["past_a_limit"] == 0
