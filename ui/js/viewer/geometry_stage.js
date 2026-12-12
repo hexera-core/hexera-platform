@@ -19,12 +19,12 @@
  * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
  * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
  */
-import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface, getThickness } from "../api/endpoints.js";
+import { addNote, amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface, getThickness, removeNote } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
   followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
-import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
+import { bindFeaPanel, bindMeasure, bindOffers, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
@@ -43,7 +43,7 @@ import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng,
 // VIEW-1: the part's open and branching edges and its loose faces, on a switch on the bar
 import { hasProblems, mountHealth } from "./health_view.js";
 // VIEW-2: the plan's element size face by face, before Proceed, on a switch beside it
-import { mountSizes } from "./sizes_view.js";
+import { mountFacePaint, mountSizes } from "./sizes_view.js";
 // VIEW-3: the wall the check measured under every face, before the run, on a third switch
 import { mountThickness } from "./thick_view.js";
 
@@ -1356,7 +1356,7 @@ function initScene(sessionId, box, surf, p) {
      as before. Read from what the check stored (cad/edge_health); a stage opened on the quick preview asks again when
      the full reading lands (`loadHealth`, from the stage's update). */
   let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
-  let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-2 (below)
+  let sizes = null, sizesBtn = null, sizesBusy = false, sizesGot = null;     // VIEW-2 (below)
   let thick = null, thickBtn = null, thickBusy = false;     // VIEW-3 (below)
   async function loadHealth() {
     if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
@@ -1391,6 +1391,7 @@ function initScene(sessionId, box, surf, p) {
     if (!got || !host.isConnected) return;
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
+    sizesGot = got;
     sizes = mountSizes(sizeScene, got, p);
     shield(sizes.legend);
     sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
@@ -1424,6 +1425,26 @@ function initScene(sessionId, box, surf, p) {
       loadThickness(true);
     });
     if (show || was) { offHealth(); offSizes(); thick.set(true); thickBtn.set(true); }
+  }
+
+  /* PLAN-fea-46: AN OFFER'S FACES LIT while its line is pointed at - the Sizes payload's own faces (the face paint
+     VIEW-2 and VIEW-3 use), those faces in the accent and the rest the part's grey; the view that was on comes back
+     after. Nothing when the plan's faces are not loaded. */
+  let lit = null, litKey = "", litHid = null;
+  function lightFaces(ids) {
+    const key = (ids || []).join(",");
+    if (key === litKey) return;
+    litKey = key;
+    if (lit) { lit.set(false); lit.stop(); lit = null; }
+    if (litHid) { litHid.set(true); litHid = null; }
+    if (!ids || !ids.length || !sizesGot || !host.isConnected) { rw.render(); return; }
+    const want = new Set(ids.map(String));
+    const acc = themeRgb("--accent", [0.886, 0.173, 0.173]);
+    litHid = [sizes, thick].find((v) => v && v.on()) || null;
+    if (litHid) litHid.set(false);
+    lit = mountFacePaint({ ...sizeScene, plain: BODY }, sizesGot, { colour: (f) => (want.has(String(f.id)) ? acc : null),
+                                                                    legendHtml: "", cls: "gs-lit", label: "", p, quiet: true });
+    lit.set(true);
   }
 
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
@@ -1466,6 +1487,8 @@ function initScene(sessionId, box, surf, p) {
       legend: thick.legend.hidden ? "" : thick.legend.textContent.trim(),
       skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
     thickLineAt: (x, y) => (thick ? thick.lineAt(x, y) : ""),
+    // PLAN-fea-46: the faces an offer lights now, and each face's colour while lit
+    lit: () => (lit ? litKey.split(",") : []), litColour: (id) => (lit ? lit.colourOf(id) : null),
     thickColour: (id) => (thick ? thick.colourOf(id) : null),
     sizesColour: (id) => (sizes ? sizes.colourOf(id) : null),
     screenOf: (xyz) => { const r = host.getBoundingClientRect(), sz = apiRW.getSize(), a = sz[0] / Math.max(sz[1], 1);
@@ -1476,9 +1499,9 @@ function initScene(sessionId, box, surf, p) {
   };
   let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
-    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); if (thick) thick.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
+    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); if (thick) thick.stop(); if (lit) lit.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
     rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt, loadHealth, loadSizes,
-    hasSizes: () => !!sizes, loadThickness, hasThickness: () => !!thick,
+    hasSizes: () => !!sizes, loadThickness, hasThickness: () => !!thick, lightFaces,
   };
   /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
    *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
@@ -1662,6 +1685,23 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     confirm: (body, edits) => confirm(body, edits),
     done: () => { closed = true; settleIntake(box); drawNote(); refreshModel(sessionId, { read: true }); },
   });
+  // PLAN-fea-46: AN OFFER PRESSED IS THE USER'S OWN ASK - its words with its faces picked, kept as a note through the
+  // notes box (the card, its cost line and the run take it from there); Undo takes that note back. The card is
+  // redrawn from the answer and the model re-reads the words, as for any note.
+  const notesMoved = (r) => {
+    if (r && r.brief) window.dispatchEvent(new CustomEvent("hexera:brief", { detail: r.brief }));
+    refreshModel(sessionId, { read: true });
+  };
+  bindOffers(panel, () => f.plan, p, {
+    take: async (o) => {
+      const r = await addNote(sessionId, o.ask, { faces: (o.faces || []).map((id) => ({ id, label: "" })) });
+      notesMoved(r);
+      const mine = ((r && r.user_notes) || []).filter((n) => n.text === o.ask);
+      return mine.length ? mine[mine.length - 1].id : "";
+    },
+    undo: async (o) => { notesMoved(await removeNote(sessionId, o.taken)); },
+    light: (faces) => { if (scene && scene.lightFaces) scene.lightFaces(faces); },
+  });
   try {
     await loadVtk();
     const surf = await getGeometrySkin(sessionId);
@@ -1711,7 +1751,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       if (d2 && d2.fea) { Object.assign(f, d2.fea); follow(() => followClean(panel, f)); }
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
-      if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan));
+      if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan, p));
       // VIEW-2: the plan is ready - its sizes can be shown on the part
       if (scene && !closed && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
       // VIEW-3: the part is measured - its walls can be shown on it

@@ -75,7 +75,8 @@ export function mountSizes(s, got, p) {
  * tris_b64, face_b64 - each triangle's face - faces [{line}], marks [{at_m, words}]) coloured face by face by
  * `opts.colour(face)` ([r, g, b] in 0..1, or null: the part's own grey, nothing said in colour), the marks as small
  * stone dots, the legend `opts.legendHtml` in the corner, and one line under the pointer for the face it is over,
- * its lengths said in `opts.p`'s unit (fea_form.lengthsIn).
+ * its lengths said in `opts.p`'s unit (fea_form.lengthsIn). `opts.quiet`: the paint alone - no legend, no hover line
+ * (PLAN-fea-46's offer lighting its faces while its line is pointed at).
  */
 export function mountFacePaint(s, got, opts) {
   const pts = b64f32(got.points_b64), tri = b64u32(got.tris_b64), face = b64u32(got.face_b64);
@@ -108,7 +109,7 @@ export function mountFacePaint(s, got, opts) {
   paint.setVisibility(false); s.ren.addActor(paint);
 
   // the marks (the plan's thinnest walls and smallest holes; the thin spots): small stone dots, said in the hover line
-  const marks = (got.marks || []).filter((m) => m && m.at_m && m.at_m.length === 3);
+  const marks = opts.quiet ? [] : (got.marks || []).filter((m) => m && m.at_m && m.at_m.length === 3);
   let dots = null;
   if (marks.length) {
     const mpd = vtk.Common.DataModel.vtkPolyData.newInstance();
@@ -134,7 +135,7 @@ export function mountFacePaint(s, got, opts) {
     on = !!v;
     paint.setVisibility(on); if (dots) dots.setVisibility(on);
     (s.skins || []).forEach((a) => a.setVisibility(!on));
-    legend.hidden = !on; if (!on) tip.hidden = true;
+    legend.hidden = !on || !!opts.quiet; if (!on) tip.hidden = true;
     s.rw.render();
   }
   /** The line for the face under a screen point, or "" (off the part). A mark within a few pixels' worth of the
@@ -167,9 +168,11 @@ export function mountFacePaint(s, got, opts) {
     });
   }
   const hide = () => { tip.hidden = true; queued = null; };
-  s.host.addEventListener("pointermove", show);
-  s.host.addEventListener("click", show);
-  s.host.addEventListener("pointerleave", hide);
+  if (!opts.quiet) {
+    s.host.addEventListener("pointermove", show);
+    s.host.addEventListener("click", show);
+    s.host.addEventListener("pointerleave", hide);
+  }
   return {
     set, on: () => on, lineAt, legend, tip,
     faceLine: (i) => (faces[i] ? lengthsIn(faces[i].line, opts.p) : ""),

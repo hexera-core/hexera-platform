@@ -52,6 +52,10 @@ let deps = {
   sessionStarted() {},
 };
 export function configureComposer(d) { deps = { ...deps, ...d }; }
+// PLAN-fea-46: the stage's offer pressed (or taken back) moved the notes - the card as it now stands
+if (typeof window !== "undefined") {
+  window.addEventListener("hexera:brief", (e) => { if (e && e.detail && deps.brief) deps.brief(e.detail); });
+}
 
 export function enableInput() {
   const i = $("chat-input");
