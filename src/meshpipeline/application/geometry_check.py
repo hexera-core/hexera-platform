@@ -2798,7 +2798,10 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
             # only and stay as they are.
             _rescale_skin(session_id, k)
 
-    gp.mark(gp.NAMING)
+    # SURF-19: a CAD file the scout read no closed solid from is read as a surface for a shell mesh, and its line says so
+    from meshpipeline.application.fea_check import has_solid as _has_solid
+
+    gp.mark(gp.NAMING, **({"no_solid": True} if not _is_thermal(facts) and not _has_solid(facts) else {}))
     if _is_thermal(facts):
         # the file names every part and says which way is up: nothing is asked of a model
         proposal = _proposal(facts, {})
@@ -2816,6 +2819,10 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         from meshpipeline.cad.fea_measure import FACT_KEY
 
         facts[FACT_KEY] = fea_measurements(stored, facts, interpretation, early=early, owner_id=owner_id)
+        if facts[FACT_KEY].get("walls_measured") is False:
+            gp.note_work(sheet=True)            # SURF-19: read as a sheet - no wall was measured through it
+        elif not _has_solid(facts):
+            gp.note_work(sheet=False)           # faces that close: measured as a solid's are
         # NOTE-17: the faces a click on the settled stage can pick
         keep_face_map(session_id, stored, facts, interpretation)
         # PLAN-fea-22: A CAD PART'S MESH IS SIZED once the stage is shown (the size choice lands on it after)
@@ -3191,8 +3198,7 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
     prepared, _note = _prepared_coordinates(path, interp_ref, ref)
     mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
     shape = read_cad(path)
-    record, surface = measure_cad_surface(shape, mm_per_unit=mm_per_unit)
-    sheet = False
+    sheet, flat, reading = False, False, None
     from meshpipeline.cad.surface_model import has_solid
     if not has_solid(shape):
         # SURF-1: A FILE WITH NO SOLID is read as a surface once, here, with the measurement (so a reused
@@ -3200,10 +3206,20 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
         from meshpipeline.application import surface_check
 
         reading = surface_check.measure(shape, mm_per_unit=mm_per_unit)
-        if reading is not None:
-            record[surface_check.KEY] = reading
-            # (its sheets are no assembly of solids: nothing touches, nothing is bonded)
-            sheet = reading.get("kind") in (surface_check.SURFACE, surface_check.GAP)
+        # (its sheets are no assembly of solids: nothing touches, nothing is bonded)
+        sheet = reading is not None and reading.get("kind") in (surface_check.SURFACE, surface_check.GAP)
+        flat = reading is not None and reading.get("kind") == surface_check.SURFACE
+    # SURF-19: A SHEET HAS NO WALL TO MEASURE THROUGH (a shell's thickness is the shell's own): no rays are cast through
+    # it - on an 8 m Rhino surface model they held the check on "Measuring the walls" for minutes (dev, 11 Dec). A skin
+    # that nearly closes (it may still be closed and meshed solid), faces that close, and every solid are measured as
+    # before
+    record, surface = measure_cad_surface(shape, mm_per_unit=mm_per_unit, walls=not flat)
+    if reading is not None:
+        from meshpipeline.application import surface_check
+
+        record[surface_check.KEY] = reading
+    if flat:
+        record["walls_measured"] = False
     if int(record.get("bodies") or 0) > 1 and not sheet:
         # AN ASSEMBLY: its parts, where they touch or pass into each other, and every
         # face named Part_k_Face_j - the names the delivered files use
