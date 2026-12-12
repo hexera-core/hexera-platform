@@ -293,7 +293,11 @@ def warnings(facts: dict | None) -> list[str]:
     f = facts or {}
     if not has_solid(f):
         return []
-    out = ICC.problem_lines(f)
+    from meshpipeline.application import loose_surface
+
+    # LOOSE-1: surfaces in no solid, which a solid mesh leaves out - said first, with what share of the model they are
+    loose = loose_surface.stage_warning(f)
+    out = ([loose] if loose else []) + ICC.problem_lines(f)
     names, many = _part_names(f), (body_count(f) or 0) > 1
     seen: set = set()
     for sus in _suspects(f):
@@ -390,6 +394,13 @@ def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list
     if blocked:
         return "Not a closed solid"
     f = facts or {}
+    from meshpipeline.application import loose_surface
+
+    loose = loose_surface.of_facts(f)
+    if loose and loose_surface.most_missing(loose):
+        # LOOSE-1: most of the model is surfaces a solid mesh leaves out - that is the line, before any problem count
+        return (f"{loose_surface._pct(loose.get('area_share') or 0)} of the model is loose surfaces - a solid mesh "
+                "leaves them out")
     names, many = _part_names(f), (body_count(f) or 0) > 1
     whos: dict[str, set] = {}
     for sus in _suspects(f):

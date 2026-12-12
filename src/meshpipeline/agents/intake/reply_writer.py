@@ -581,6 +581,11 @@ def _check_facts(session_id: str) -> dict:
         file_fact = surface_check.chat_fact(check.get("facts") or {}, live=check_live(check))
         if file_fact:
             out["the_file"] = file_fact
+        # LOOSE-1: solids with surfaces in no solid beside them - what a solid mesh leaves out, by share of the area
+        from meshpipeline.application import loose_surface
+        loose = loose_surface.chat_fact(check.get("facts") or {})
+        if loose:
+            out["surfaces_in_no_solid"] = loose
         prop = check.get("proposal") or {}
         if "defect_code" in prop:
             out["cad_clean"] = not prop.get("defect_code")

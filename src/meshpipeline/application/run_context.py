@@ -288,6 +288,26 @@ def _log_runs(session_id: str, job_id: str, summary: Mapping) -> list[dict]:
         return []
 
 
+#: LOOSE-1: where the left-out fact comes from, as the chat is told it
+FROM_LEFT_OUT = ("the result record: the part check counted the faces in no solid beside the solids and their share "
+                 "of the model's surface area; the solid mesh was built from the solids only, so those faces are not in "
+                 "it - never say they were meshed, refined or kept")
+
+
+def left_out_of(final_result: Mapping | None) -> dict:
+    """LOOSE-1: what the delivered solid mesh left out of the model (application/loose_surface.left_out_caveat), as
+    facts for the chat: the faces in no solid, their share of the model's surface area, the solids meshed, and the
+    way out. {} when nothing was left out."""
+    for c in (final_result or {}).get("requirement_caveats") or ():
+        if isinstance(c, Mapping) and c.get("rule") == "LOOSE-1":
+            share = c.get("area_share")
+            return {"faces_in_no_solid": c.get("loose_faces"), "solids_meshed": c.get("solids"),
+                    "share_of_surface_area_left_out": (f"{100.0 * float(share):.1f}%"
+                                                       if isinstance(share, (int, float)) else None),
+                    "passed": c.get("kind") != "gate_concern", "said_on_the_result": c.get("words")}
+    return {}
+
+
 def build(*, status: str, engine: str, viewer: Mapping | None, final_result: Mapping | None,
           told: str = "") -> dict:
     """The block for one delivered run, each part with where it came from. Pure."""
@@ -306,10 +326,13 @@ def build(*, status: str, engine: str, viewer: Mapping | None, final_result: Map
         out["revision_before_after"] = revision
     if told:
         out["told_when_it_ended"] = compact(told)
+    left = left_out_of(final_result)
+    if left:
+        out["left_out_of_the_mesh"] = left
     out["where_each_part_came_from"] = {k: v for k, v in (
         ("measured", FROM_MEASURED), ("asks", FROM_ASKS), ("reviewer", FROM_REVIEWER),
         ("revision_before_after", FROM_REVISION), ("told_when_it_ended", FROM_TOLD),
-        ("earlier_runs", FROM_LOG)) if k in out or k == "earlier_runs"}
+        ("left_out_of_the_mesh", FROM_LEFT_OUT), ("earlier_runs", FROM_LOG)) if k in out or k == "earlier_runs"}
     return out
 
 
