@@ -4780,3 +4780,11 @@ re-measure disagrees, one of the pair is kept on the clusters; an assembly repor
 
 **Live at 0e6e5729.** abc_00017571_016 3 holes (0.039%), abc_00018528_000 6 fillets (0.001%) and nist_ftc_06_e2 3 holes
 (0.044%, a 223.8 s check): each as at 60983130.
+
+**A second live regression sample at 0e6e5729: 10 parts the bench at 5206be3 simplified**, the most features and the
+clusters. 9 kept exactly the bench's count: abc_00010039_000 10, abc_00012794_001 24, abc_00013893_002 13,
+abc_00014204_001 16, abc_00018574_000 8, cs_00001969 8, nist_ctc_05 14, kicad_IDC_Header_2x07 14, abc_00019465_000 16.
+abc_00016879_000 was refused on the clock (298.2 s, the package unmeasured): its bench check took 271.2 s of the 300 and
+the live worker is slower, and it flipped at the clock's edge before (the per-solid A/B, 11 Dec) - its path here (a
+whole-part reading beside one cluster) is the old rule again, so this is the clock, not the change. With the first
+sample, 15 of 16 simplified parts as on the bench.
