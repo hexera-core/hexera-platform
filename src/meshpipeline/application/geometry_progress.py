@@ -46,6 +46,10 @@ _FEA_WORDS = {
     OPENINGS: ("Reading the surface…", "Read the surface"),
     NAMING: ("Measuring the walls and hot spots…", "Found the walls and hot spots"),
 }
+#: Y2 (dev, 11 Dec, the yacht as external CFD: "Still naming - the model is slow right now" at 1 min 4 s, while the
+#: worker was measuring and converting the 20 MB model itself): what the naming step is doing, as the worker records it
+#: (its work's "doing"), so the slow line says what is true - the model's answer awaited, or our own measuring
+NAMING_ASKS_MODEL, NAMING_MEASURES = "asking_model", "measuring"
 #: What a failed step is said as: "Reading your CAD took too long" / "Couldn't finish reading your CAD".
 _DOING = {QUEUED: "starting", READING: "reading your CAD", MEASURING: "measuring the shape",
           OPENINGS: "finding the openings", PICTURES: "drawing the pictures", NAMING: "naming what it sees"}
@@ -388,7 +392,13 @@ def _slow_note(key: str, work: dict, thermal: bool, fea: bool = False) -> str:
     if key == PICTURES:
         return "Still drawing - a big part takes longer to draw"
     if key == NAMING:
-        return "Still naming - the model is slow right now"
+        doing = work.get("doing")
+        if doing == NAMING_MEASURES:
+            return (f"Still measuring the model for the mesh - big file ({size}), this can take a few minutes" if big
+                    else "Still measuring the model for the mesh - a model with many faces takes longer")
+        if doing == NAMING_ASKS_MODEL:
+            return "Still naming - waiting for the answer on the pictures, which is taking longer than usual"
+        return "Still naming - this part takes longer than most"
     return ""
 
 
@@ -582,7 +592,9 @@ def _progress_view(stored: dict | None, requested: dict | None, progress: dict |
     elapsed = max(0.0, at - float(started if started is not None else picked))
     nm["seconds"] = _round(elapsed)
     view.update(state="running", live=True, current=nm["doing"], elapsed_s=_round(elapsed))
-    _add_slow_note(view, NAMING, elapsed, work, thermal, remaining=picked + naming_limit_s - at, fea=fea)
+    # Y2: the naming's own record of what it is doing beside the file's size (the scout's work)
+    _add_slow_note(view, NAMING, elapsed, {**work, **{k: v for k, v in named_work.items() if k == "doing"}}, thermal,
+                   remaining=picked + naming_limit_s - at, fea=fea)
     return view
 
 

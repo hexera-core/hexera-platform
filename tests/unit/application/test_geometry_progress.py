@@ -110,14 +110,24 @@ def test_a_naming_no_worker_has_picked_up_says_it_is_waiting_to_start():
     assert view["state"] == "running" and view["current"] == "Waiting to start naming…"
 
 
-def test_the_naming_running_is_the_current_step_and_a_slow_model_is_said():
+def test_the_naming_running_is_the_current_step_and_a_slow_step_says_what_it_is_doing():
+    # Y2 (dev, 11 Dec, the yacht: "the model is slow right now" while the worker measured the model itself): the slow
+    # line says what the naming's own record says it is doing - never blames a model it is not waiting on
     asked = {"requested_at": T0 + 200}
     rec = _scout_record("pictures", DONE_STEPS)
     rec["naming"] = {"picked_at": T0 + 201, "current": "naming", "steps": {"naming": {"at": T0 + 202}}}
     view = _view(_scouted(), asked, rec, now=T0 + 210)
     assert view["current"] == "Naming what it sees…" and view["elapsed_s"] == 8.0 and view["live"] is True
-    slow = _view(_scouted(), asked, rec, now=T0 + 202 + gp.soft_limit_s("naming", {}) + 1)
-    assert slow["note"] == "Still naming - the model is slow right now"
+    late = T0 + 202 + gp.soft_limit_s("naming", {}) + 1
+    slow = _view(_scouted(), asked, rec, now=late)
+    assert slow["note"] == "Still naming - this part takes longer than most" and "model" not in slow["note"]
+    rec["naming"]["work"] = {"doing": gp.NAMING_ASKS_MODEL}
+    assert "waiting for the answer on the pictures" in _view(_scouted(), asked, rec, now=late)["note"]
+    rec["naming"]["work"] = {"doing": gp.NAMING_MEASURES}
+    measuring = _view(_scouted(), asked, rec, now=late)["note"]
+    assert measuring.startswith("Still measuring the model for the mesh") and "model is slow" not in measuring
+    rec["scout"]["work"] = {**dict(rec["scout"].get("work") or {}), "size_bytes": 20_000_000}
+    assert "big file (20 MB)" in _view(_scouted(), asked, rec, now=late)["note"]
 
 
 def test_a_ready_check_collapses_to_one_line_with_the_time_the_work_took():
