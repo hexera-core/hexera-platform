@@ -764,6 +764,23 @@ async def get_check_edge_health(session_id: uuid.UUID, owner_id: str = Depends(o
     return Response(content=raw, media_type="application/json")
 
 
+@router.get("/{session_id}/check/plan-sizes")
+async def get_check_plan_sizes(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                               organization_id: str = Depends(org_dep)) -> dict:
+    """VIEW-sizes1: the planned element size of every face, for the stage's Sizes view before Proceed - the face map
+    the check kept, each face's size from the plan the next run would make and why, in plain words
+    (application/plan_sizes). Read from what is stored; nothing about the CAD is measured here (API-NO-CAD). 404 when
+    the part has no plan face by face (a flow part, a check still sizing)."""
+    if not gcfg.GEOMETRY_CHECK_ENABLED:
+        raise HTTPException(404, "The geometry check is not enabled on this deployment")
+    await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import plan_sizes
+    got = await asyncio.to_thread(plan_sizes.payload, str(session_id))
+    if got is None:
+        raise HTTPException(404, "No planned sizes for this part yet.")
+    return got
+
+
 class PartPickIn(BaseModel):
     #: the phrase of the notes the row stands for (its index in the reading), and the parts the user picked for it
     phrase: int = Field(ge=0, le=500)
