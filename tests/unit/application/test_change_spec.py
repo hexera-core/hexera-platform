@@ -322,8 +322,15 @@ def test_the_marks_row_reads_the_told_rows(tmp_path):
 # #
 
 def test_elsewhere_says_no_change_when_only_the_asked_place_moved(monkeypatch):
+    import numpy as np
+
     from meshpipeline.engines import mark_measure as MM
-    faces = {f"Face_{i}": {} for i in range(1, 20)}
+    # as the real surface() carries them: each face's triangles as rows of node indices, shared along a common edge
+    # (CHAT-N3: "elsewhere" is measured on the faces neither marked nor next to the mark - here Face_11 and Face_13
+    # share nodes with the marked Face_12; the other 16 faces are away from it)
+    faces = {f"Face_{i}": np.array([[3 * i, 3 * i + 1, 3 * i + 2]]) for i in range(1, 20)}
+    faces["Face_11"] = np.array([[33, 34, 36]])
+    faces["Face_13"] = np.array([[38, 39, 40]])
     monkeypatch.setattr(MM, "surface", lambda p: {"cells": 117766 if p == "prev" else 151990, "faces": faces})
     sizes = {"prev": 2.45, "now": 2.40}
     monkeypatch.setattr(MM, "size_at", lambda p, fs: sizes[str(p)])
