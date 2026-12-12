@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -253,7 +254,84 @@ def _cad_to_step(src: Path, key: str, dest: Path) -> CanonicalGeometry:
                              notes=tuple(notes), stats=stats)
 
 
+#: INGEST-3dm-cache (dev, 11 Dec, a 20 MB yacht of 20,641 faces): the Rhino model is rebuilt as exact CAD once per
+#: upload on a worker, not once per step. The check read it in 325 s, then its FEA naming (the walls, the face map)
+#: and its CFD naming (the flow parts, the face map) each converted it again - 881 s and 551 s of naming with no
+#: model call in the first. The STEP written is kept on the worker's disk under the file's own digest, for a while.
+RHINO_CACHE_DIR = Path(tempfile.gettempdir()) / "hexera_3dm_steps"
+RHINO_CACHE_KEEP_S = 3 * 3600.0
+RHINO_CACHE_MAX = 6
+#: bumped when the conversion itself changes, so a kept STEP of the old one is never served
+RHINO_CACHE_VERSION = "1"
+
+
+def _rhino_key(src: Path) -> str:
+    import hashlib
+    h = hashlib.sha256(RHINO_CACHE_VERSION.encode())
+    with open(src, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _rhino_kept(key: str, dest: Path) -> CanonicalGeometry | None:
+    """The conversion kept for this file, copied to `dest`; None when none is kept (or it cannot be read). Never
+    raises."""
+    import json
+    import shutil
+    import time
+    try:
+        step, meta = RHINO_CACHE_DIR / f"{key}.step", RHINO_CACHE_DIR / f"{key}.json"
+        if not (step.is_file() and meta.is_file()) or time.time() - meta.stat().st_mtime > RHINO_CACHE_KEEP_S:
+            return None
+        m = json.loads(meta.read_text(encoding="utf-8"))
+        shutil.copyfile(step, dest)
+        return CanonicalGeometry(path=dest, kind=GeometryKind.cad, source_format="3dm", converted=True,
+                                 regions=tuple(m.get("regions") or ()), notes=tuple(m.get("notes") or ()),
+                                 stats=dict(m.get("stats") or {}))
+    except Exception:  # noqa: BLE001 - converted again, as before
+        return None
+
+
+def _rhino_keep(key: str, got: CanonicalGeometry) -> None:
+    """Keep a conversion for the next step on this worker (written whole, then renamed in: a step reading meanwhile
+    never sees half a file); the oldest past RHINO_CACHE_MAX go. Best effort."""
+    import json
+    import os
+    import shutil
+    import time
+    try:
+        RHINO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tag = f".{os.getpid()}.{time.time_ns()}.tmp"
+        step, meta = RHINO_CACHE_DIR / f"{key}.step", RHINO_CACHE_DIR / f"{key}.json"
+        shutil.copyfile(got.path, step.with_name(step.name + tag))
+        os.replace(step.with_name(step.name + tag), step)
+        meta.with_name(meta.name + tag).write_text(json.dumps(
+            {"regions": list(got.regions), "notes": list(got.notes), "stats": got.stats}, default=str), encoding="utf-8")
+        os.replace(meta.with_name(meta.name + tag), meta)
+        kept = sorted(RHINO_CACHE_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for old in kept[RHINO_CACHE_MAX:]:
+            for f in (old, old.with_suffix(".step")):
+                f.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 - not kept: the next step converts it again
+        return
+
+
 def _3dm_to_step(src: Path, dest: Path) -> CanonicalGeometry:
+    try:
+        key = _rhino_key(src)
+    except OSError:
+        key = ""
+    got = _rhino_kept(key, dest) if key else None
+    if got is not None:
+        return got
+    got = _3dm_convert(src, dest)
+    if key and got.kind is GeometryKind.cad:
+        _rhino_keep(key, got)
+    return got
+
+
+def _3dm_convert(src: Path, dest: Path) -> CanonicalGeometry:
     """A Rhino model as exact CAD (cad/ingest/rhino_cad): every Brep, extrusion and surface on its
     own NURBS, one named body per object, written as one STEP in the file's own numbers - the path
     a STEP upload takes from here on. A mesh object, or an object whose exact read fails, is
