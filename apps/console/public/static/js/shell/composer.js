@@ -197,6 +197,9 @@ const CHECK_OFFLINE_AFTER = 5;
    same words are sent again here, after these waits, with the working mark standing where the answer will be. */
 const CONTINUE_TEXT = "I confirmed the geometry check. Go on.";      // application/geometry_hold.CONTINUE_TEXT
 const PICKUP_WAITS_MS = [2000, 8000, 20000];
+/* ...and no try starts once this long has passed since Proceed: a turn that keeps running past the server's request
+   limit (a 20,000-face yacht, 12 Dec: 503 after 300 s) is asked for once more, not three times over a quarter hour */
+const PICKUP_BUDGET_MS = 6 * 60 * 1000;
 const PICKUP_FAILED = "Your part is confirmed, but the plan did not come back. Type go to carry on.";
 let _pickupWaits = PICKUP_WAITS_MS;
 /* support hook for the ui tier: shorter waits between the tries */
@@ -205,8 +208,13 @@ export function setPickupWaits(ms) { _pickupWaits = ms || PICKUP_WAITS_MS; }
 function saysSomething(d) {
   return !!(d && (d.reply || startsRun(d) || (d.choices || []).length || d.reply_later || (d.then && d.then.reply)));
 }
-async function pickUpAfterConfirm(sessionId) {
+/** The confirmation the server holds for this session's check, or null: asked when the confirm request itself died. */
+async function landedConfirmation(sessionId) {
+  try { const d = await getGeometryCheck(sessionId); return d && d.confirmed ? d.confirmed : null; } catch { return null; }
+}
+async function pickUpAfterConfirm(sessionId, since) {
   for (const wait of _pickupWaits) {
+    if (Date.now() - since > PICKUP_BUDGET_MS) return null;
     await new Promise((r) => setTimeout(r, wait));
     if (getState.sessionId() !== sessionId) return null;
     try {
@@ -335,12 +343,20 @@ export async function watchGeometryCheck(sessionId) {
     // stands in the chat meanwhile (a change sent after the confirmation moves nothing on, and shows nothing)
     let waiting = body && body.amend ? null : deps.pending();
     const clear = () => { if (waiting && waiting.remove) waiting.remove(); waiting = null; };
+    const since = Date.now();
     let reply;
-    try { reply = await confirmGeometryCheck(sessionId, body); } catch (e) { clear(); throw e; }
+    try { reply = await confirmGeometryCheck(sessionId, body); } catch (e) {
+      // THE REQUEST DIED BUT THE CONFIRMATION LANDED (dev, 12 Dec: the turn it carries ran past the server's request
+      // limit, 503 after 300 s, with the confirmation already kept): the check says so, and the way on is that of a
+      // turn that came back empty - never an error on a panel that has already gone
+      const held = body && body.amend ? null : await landedConfirmation(sessionId);
+      if (!held) { clear(); throw e; }
+      reply = { ok: true, message: held.message || "", next: null };
+    }
     clear();
     // the confirmation's short card says what stands; a second line listing the edits only repeated it
     void edits;
-    deps.chat("assistant", reply.message);
+    if (reply.message) deps.chat("assistant", reply.message);
     // THE INTAKE PICKS UP: the confirm ran one chat turn for the user, and its reply is the next
     // question - or the dispatch, when nothing was left to ask. The turn's own words are the
     // application's ("continued_with"), never the user's: the Confirmed card above already says it.
@@ -351,7 +367,7 @@ export async function watchGeometryCheck(sessionId) {
       // NOTHING CAME WITH THE CONFIRMATION: the turn is asked for again, and if it still does not come the chat says
       // so with the way on - the screen never sits with no plan, no question and nothing to press
       waiting = deps.pending();
-      const again = await pickUpAfterConfirm(sessionId);
+      const again = await pickUpAfterConfirm(sessionId, since);
       clear();
       if (getState.sessionId() !== sessionId) return reply;
       if (again) next = again;
