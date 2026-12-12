@@ -90,6 +90,27 @@ class Taper:
         return abs(self.z_wide - self.z_narrow)
 
 
+#: PLAN-hex23: A CHAMFER ON AN END FACE'S EDGE IS MADE BY TAPERING THE LAYERS. Built as a step with its corners
+#: mitred (PLAN-hex15, PLAN-hex18), the element in each corner is the chamfer's width and an element long: its edge
+#: ratio is about n + 1 below the chamfer and 1.4 (n + 1) on it, n the chamfer's width in elements. Measured 12 Dec
+#: on a 4 mm chamfer: 40 elements past the limit at 1.5 mm, 152 at 1 mm, worse the finer the mesh. Here the body is
+#: meshed with the chamfer FILLED (a sharp edge), a layer line on the chamfer's lower edge, and each layer above it
+#: has its outline moved in by its height above that edge (times the chamfer's slope), the rows within TAPER_REACH
+#: chamfer widths of the outline following (never past a hole or another face: with less room than TAPER_ROOM
+#: widths this is not done). The rows follow by (1 - depth / reach) ** p: p = 1 squeezes every row in the reach the
+#: same and leaves a jump in the spacing where the reach ends (seen 12 Dec: 1.1 mm rows beside 1.5 mm ones); p above
+#: 1 squeezes the rows at the outline most and none at the reach's end. p is TAPER_SQUEEZE x reach / width - so
+#: the rows at the outline keep 1 - TAPER_SQUEEZE of their spacing - within 1 to TAPER_EASE.
+#: No step, no mitre, no wedge; the line between two chamfers is the column of
+#: corner nodes. The elements on the chamfer have its own angle as their corner (45 degrees on an even chamfer: AT
+#: the limit, not past it). The builder keeps this mesh only when fewer elements end past a limit than the step's.
+RULE_LAYERS = "PLAN-hex23"
+TAPER_REACH = 6.0
+TAPER_ROOM = 2.0
+TAPER_SQUEEZE = 0.3
+TAPER_EASE = 1.5
+
+
 @dataclass(frozen=True)
 class Ramp:
     """PLAN-hex15: one flat chamfer between two of the body's flat faces at right angles (`up` and `out` are their
@@ -115,6 +136,9 @@ class Ramp:
     #: (out_lo is the step's wall, the edge is at out_lo + inset). Either may be negative (a shallower step).
     lift: float = 0.0
     inset: float = 0.0
+    #: PLAN-hex23: a chamfer on an edge of an END face of the sweep, made by tapering the layers - the body is built
+    #: with it filled (as `fill`), a layer line lies on its lower edge, and each layer's outline is moved in onto it
+    taper: bool = False
 
     @property
     def floor(self) -> float:
@@ -480,6 +504,95 @@ def squared(solid, size_mm: float | None = None, *, levels: bool = True) -> tupl
         return None
 
 
+def _end_leg(r: Ramp, axis: np.ndarray):
+    """PLAN-hex23: a chamfer seen from the END face it lies on - (that face's outward normal c, the level of the
+    chamfer's lower edge along c, the side face's outward normal d, that face's position along d, the chamfer's width
+    in from it, its height); None when neither of its faces is an end face of a sweep along `axis`."""
+    for c in (r.up, r.out):
+        if abs(float(c @ axis)) > 1.0 - 1e-9:
+            level, d, at, width = _legs(r, c)
+            return c, float(level), d, float(at), float(width), float(r.wall if c is r.up else r.floor)
+    return None
+
+
+def tapering(solid, axis: np.ndarray, size_mm: float | None = None) -> tuple[object, list] | None:
+    """PLAN-hex23: (the solid with every chamfer on an edge of an end face of a sweep along `axis` FILLED and every
+    other slanted face squared as `squared` does, the tapers - those chamfers with `taper` set); None when the body
+    has no such chamfer or the cut does not leave one solid. Never raises."""
+    try:
+        axis = np.asarray(axis, float)
+        ramps = [*ramps_of(solid), *fillets_of(solid)]
+        ramps = [replace(r, fill=True, taper=True) if not r.arc and _end_leg(r, axis) is not None else r
+                 for r in ramps]
+        if not any(r.taper for r in ramps):
+            return None
+        if size_mm:
+            # (a chamfer smaller than an element stays PLAN-hex18's: one line of nodes, no thin layer of its own)
+            ramps = [replace(r, taper=False) if not r.arc
+                     and min(r.floor, r.wall) <= FILL_BELOW * float(size_mm) * (1.0 + 1e-6) else r for r in ramps]
+            if not any(r.taper for r in ramps):
+                return None
+        return _cut_steps(solid, tapers_of(solid), ramps)
+    except Exception as exc:  # noqa: BLE001 - no such body: the step's mesh stands
+        _log.info("chamfers not filled for tapered layers (%s: %s)", type(exc).__name__, exc)
+        return None
+
+
+def layer_lines(tapers: list, axis: np.ndarray) -> list[float]:
+    """PLAN-hex23: where a layer line must lie for the tapered chamfers - each one's lower edge, as x . axis."""
+    out: list[float] = []
+    for r in tapers:
+        if isinstance(r, Ramp) and r.taper:
+            c, level, *_rest = _end_leg(r, np.asarray(axis, float))
+            out.append(level * float(c @ axis))
+    return sorted({round(v, 9) for v in out})
+
+
+def taper_layers(xyz: np.ndarray, hexa, penta, tapers: list, axis: np.ndarray, tol: float) -> tuple:
+    """PLAN-hex23: (the nodes of a mesh of the body with its tapered chamfers FILLED, each layer's outline moved in
+    onto its chamfer and the rows near the outline following; {"edges", "reach_mm" (per chamfer), "moved_mm"}; the
+    nodes now on a chamfer, above its lower edge).
+    Every move is read from the nodes as they are given (two chamfers at a corner each move the corner's nodes their
+    own way: the corner's column is the line between them). Raises ValueError when a chamfer has no room for its
+    rows to follow (a hole or another face nearer than TAPER_ROOM of its widths) or no layer line on its lower
+    edge."""
+    xyz = np.asarray(xyz, float)
+    axis = np.asarray(axis, float)
+    faces, normals = _skin(xyz, hexa, penta)
+    total = np.zeros_like(xyz)
+    reaches: list[float] = []
+    on = np.zeros(len(xyz), bool)
+    for r in tapers:
+        if not (isinstance(r, Ramp) and r.taper):
+            continue
+        c, level, d, at, width, height = _end_leg(r, axis)
+        up, depth, run = xyz @ c - level, at - xyz @ d, xyz @ r.along
+        inside = (run >= r.run[0] - tol) & (run <= r.run[1] + tol) & (depth >= -tol)
+        above = inside & (up > tol)
+        if not (inside & (np.abs(up) <= tol) & (np.abs(depth) <= tol)).any():
+            raise ValueError("no layer line on a chamfer's lower edge")
+        # the room: the nearest node of the skin, over the lower edge, on a face this move would carry off its place
+        room = np.inf
+        for fc, nm in zip(faces, normals, strict=True):
+            other = fc[np.abs(nm @ d) > 1e-6].ravel()
+            other = other[above[other] & (depth[other] > 10.0 * tol)]
+            if len(other):
+                room = min(room, float(depth[other].min()))
+        reach = min(TAPER_REACH * width, room)
+        if reach < TAPER_ROOM * width - tol:
+            raise ValueError(f"a chamfer {width:.3g} mm wide has {room:.3g} mm of room for its rows")
+        ease = float(np.clip(TAPER_SQUEEZE * reach / width, 1.0, TAPER_EASE))
+        follow = np.clip(1.0 - depth / reach, 0.0, 1.0) ** ease
+        shift = np.where(above, np.clip(up, 0.0, height) * (width / height) * follow, 0.0)
+        total -= d[None, :] * shift[:, None]
+        on |= above & (np.abs(depth) <= tol)
+        reaches.append(round(float(reach), 4))
+    if not reaches:
+        return xyz.copy(), {"edges": 0, "reach_mm": [], "moved_mm": 0.0}, on
+    return xyz + total, {"edges": len(reaches), "reach_mm": reaches,
+                         "moved_mm": round(float(np.linalg.norm(total, axis=1).max()), 4)}, on
+
+
 def _cut_steps(solid, tapers: list, ramps: list) -> tuple[object, list] | None:
     """`squared`'s cut: None when it does not leave one solid with no taper, chamfer or fillet left."""
     try:
@@ -773,13 +886,16 @@ def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.nda
 
 
 def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=None,
-              follow: float | str = 1.0) -> tuple[np.ndarray, list[dict]]:
+              follow: float | str = 1.0, stay: np.ndarray | None = None) -> tuple[np.ndarray, list[dict]]:
     """The nodes of a mesh of the squared solid with each step's floor and wall nodes moved onto its cone or its
     chamfer: a node s along floor-then-wall (of length floor + wall) goes to the same share of the way along the
     slanted line; on a cone, at its own angle round the axis. With the mesh's bricks (`hexa`, `penta`) given, the
     nodes behind each step follow it (`_spread`, by the share `follow` of their full move); without, no other node
     moves. A node on two chamfers that meet at a corner of the
-    body takes both moves, and along the direction they share the smaller one (the corner's own ridge). Returns
+    body takes both moves, and along the direction they share the smaller one (the corner's own ridge). `stay`
+    (PLAN-hex23): nodes no step's rows take with them - the elements ON a chamfer made by tapered layers, whose
+    corners are AT the limit as they lie (measured: a countersink's smooth move 12 mm away turned them 2 degrees,
+    120 elements past; a step's own nodes still go onto its face). Returns
     (the moved nodes, one record per taper or chamfer: {"floor_nodes", "wall_nodes", "moved_mm" (the furthest)})."""
     out = np.array(xyz, float)
     start = out.copy()
@@ -827,13 +943,17 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
         picks[k] = pick
         recs.append({"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()), "moved_mm": round(moved, 4)})
     if hexa is not None and follow == "smooth":
-        return _smooth(start, out, np.logical_or.reduce([picks[k] for k in range(len(tapers))]), hexa,
+        own = np.logical_or.reduce([picks[k] for k in range(len(tapers))])
+        return _smooth(start, out, own if stay is None else own | np.asarray(stay, bool), hexa,
                        penta if penta is not None else np.zeros((0, 6), int),
                        SPREAD_REACH * max(max(f.floor, f.wall) for f in tapers),
                        _mitre_lines(start, list(tapers), tol)), recs
     if hexa is not None:
-        out = out + float(follow) * _spread(start, list(tapers), [picks[k] for k in range(len(tapers))], tol, hexa,
-                                            penta if penta is not None else np.zeros((0, 6), int))
+        more = float(follow) * _spread(start, list(tapers), [picks[k] for k in range(len(tapers))], tol, hexa,
+                                       penta if penta is not None else np.zeros((0, 6), int))
+        if stay is not None:
+            more[np.asarray(stay, bool)] = 0.0
+        out = out + more
     return out, recs
 
 
