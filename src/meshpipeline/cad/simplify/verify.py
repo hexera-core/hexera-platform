@@ -171,6 +171,12 @@ PACKAGE_RESERVE_DRIVERS = 2.5
 #: of one accepted hole (nearly the original, 40 s) ran out of a reserve made for the driver (25 s) under the check's
 #: 120 s clock (nist_ctc_05, 1 Dec), and the features it had verified were all lost
 PACKAGE_RESERVE_LARGER = 1.5
+#: once the bound has meshed the original past what the check solves (TOO_MANY_TETS), the package has no whole-part
+#: reading to make (it would mesh the same original again) and its clusters decide alone (_unread_whole): it is reserved
+#: this many driver solves for the clusters' pieces when two features' regions overlap, and nothing when none do (each
+#: feature is then its own cluster, read from its piece). nist_ftc_06_e2 live (11 Dec): its 13 features' pieces never
+#: started under the 2.5 driver solves kept for two whole-part solves, the original then meshing 567k tets
+PACKAGE_RESERVE_UNREAD = 1.0
 #: how much slower each of the driver and the original solves when the two run side by side (verify_package, two
 #: solver threads each) than alone on four - measured at the worker's two cores on 2 Dec: nist_ctc_05 1.21 and 1.18.
 #: The reserve is for ONE package solve, made alone, so it is sized on their times divided by this
@@ -1950,6 +1956,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     _stop_whole(runner)
                 return _abstain(features, UNREACHED, budget=budget, margin=margin, driver=driver_info)
         known_original: tuple[float, int] | None = None
+        # why the original cannot be solved whole (TOO_MANY_TETS), once the bound has meshed it so: '' while it can
+        original_unread = ""
         original_s = 0.0
         side_by_side = False
         # a group the bound measured inside the budget on its own: kept without pieces, and the ledger starts
@@ -1963,6 +1971,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             original_solve = ((solved, 0) if solved and mode == 0 and solved.get("ok") and solved.get("energy")
                               else None)
             side_by_side = original_solve is not None
+            if original_solve is None and solved is not None and mode == 0 and TOO_MANY_TETS in str(solved.get("why")):
+                # an original meshed past what the check solves meshes so again: the bound does not mesh it once more
+                original_solve = (solved, 0)
             if solved is not None:
                 driver_info["original"] = {"elements": solved.get("elements"), "mesh_s": solved.get("mesh_s"),
                                            "solve_s": solved.get("solve_s"), "side_by_side": True, "threads": half}
@@ -1993,6 +2004,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             if bound.get("w_original"):
                 known_original = (float(bound["w_original"]), int(bound["w_original_mode"]))
                 original_s = float(bound.get("original_s") or 0.0)
+            elif TOO_MANY_TETS in str(bound.get("why")):
+                original_unread = str(bound["why"])
             mixed = any(f.adds for f in features) and not all(f.adds for f in features)
             if mixed:
                 for adds, key in ((True, "adds"), (False, "removes")):
@@ -2015,8 +2028,13 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         elif known_original:
             alone = SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0
             reserve = PACKAGE_RESERVE_LARGER * max(driver_s, original_s) / alone
+        elif original_unread:
+            regions = {f.id: region for f, region, _, _ in cuts}
+            overlapping = any(len(g) > 1 for g in _clusters([f for f in features if f.id in regions], regions))
+            reserve = PACKAGE_RESERVE_UNREAD * driver_s if overlapping else 0.0
         else:
             reserve = PACKAGE_RESERVE_DRIVERS * driver_s
+        driver_info["reserve_s"] = round(reserve, 1)
 
         memory = TetBudget(max_tets)
 
@@ -2133,6 +2151,12 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left,
                                known_original=known_original), kept, budget))
             cut = cut_clusters() if PACKAGE_BY_CLUSTERS and wanted(package) else None
+            local = by_clusters(cut) if cut is not None else None
+        elif original_unread:
+            # NO WHOLE-PART READING TO MAKE: the bound meshed the original past what the check solves, and the package
+            # would mesh it again - the clusters decide alone (_unread_whole)
+            package = {"ok": False, "why": original_unread, "unread": True}
+            cut = cut_clusters() if PACKAGE_BY_CLUSTERS else None
             local = by_clusters(cut) if cut is not None else None
         elif left() <= 0:
             # writing the package is a whole-part defeature, and meshing it more: never started past the clock

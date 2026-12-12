@@ -1418,6 +1418,39 @@ def test_a_whole_part_too_large_to_solve_with_no_cluster_reading_keeps_nothing(m
     assert V.TOO_MANY_TETS in pv.package["why"]
 
 
+class _BoundOriginalTooLarge(_VolumeRunner):
+    """The bound's runner, its driver taking `solve_s`, and the original meshing larger than the check solves."""
+
+    def __init__(self, solve_s: float):
+        super().__init__()
+        self.solve_s = solve_s
+
+    def __call__(self, spec, budget_s):
+        if spec["kind"] == V.DRIVER and Path(spec.get("brep", "")).stem == "package_original":
+            self.specs.append(dict(spec))
+            return {"ok": False, "why": f"627000 {V.TOO_MANY_TETS}", "elements": 627000, "mesh_s": 1.0}
+        out = super().__call__(spec, budget_s)
+        return {**out, "mesh_s": 0.0, "solve_s": self.solve_s} if spec["kind"] == V.DRIVER else out
+
+
+@pytest.mark.parametrize(("xs", "reserve"), [((40.0, 160.0), 0.0), ((95.0, 105.0), 60.0)])
+def test_an_original_the_bound_meshed_too_large_reserves_only_the_clusters_and_is_not_meshed_again(xs, reserve):
+    # nist_ftc_06_e2 live: the bound's original meshed 567k tets, and no piece started under the 2.5 driver solves
+    # kept for two whole-part solves that could not be made
+    plate = _plate_with_holes_at(*xs)
+    simplified, feats = _features(plate)
+    assert all(f.adds for f in feats) and len(feats) == 2
+    runner = _BoundOriginalTooLarge(solve_s=60.0)     # 2.5 driver solves (150 s) would leave the pieces nothing
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
+    assert pv.driver["reserve_s"] == reserve        # the clusters' pieces when the two regions overlap, else none
+    whole = [Path(s["brep"]).stem for s in runner.specs if s["kind"] == V.DRIVER]
+    assert sorted(whole) == ["driver", "package_original"]      # meshed once, beside the driver; no package solve
+    assert [s["kind"] for s in runner.specs].count(V.PIECE) >= 2 * len(feats)
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.package["method"] == "clusters" and pv.package["whole"]["unread"] is True
+    assert V.TOO_MANY_TETS in pv.package["whole"]["why"]
+
+
 def test_a_cluster_that_cannot_be_cut_leaves_the_package_to_the_whole_part_solve(monkeypatch):
     plate = _plate_with_holes_at(95.0, 105.0)
     simplified, feats = _unlabelled(plate)

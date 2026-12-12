@@ -4670,3 +4670,19 @@ is checked on its other feature alone and keeps it: 2 kept where 1 was. The remo
 **Live, dev-raymond at 2cb92179.** abc_00012119_026 ticked: removed 1 hole and 1 chamfer (chamfer28 and hole2 - the
 bench's two; hole5, the pinned one, put back), the solid that moved most 0.043% against 0.10% for each, a 30.3 s
 check, simplify 42.5 s.
+
+## 2026-12-12 - an original too large to solve leaves its reserve to the pieces
+
+**The waste.** The pieces start only while the package's whole-part solves are left their time (2.5 driver solves,
+PACKAGE_RESERVE_DRIVERS). On 8 of the 114 parts the bound has by then meshed the original past what the check solves
+(TOO_MANY_TETS: nist_ftc_06's 231k estimate read 567k), and the package would mesh the same original again only to be
+`unread` (`verify._unread_whole`, 11 Dec): the reserve kept a clock for a reading that cannot be made. Those 8 all ended with
+time on the clock - their checks 120 s to 263 s of the 300 - and pieces "out of time"; live, nist_ftc_06_e2 started
+none of its 13.
+
+**Now.** Once the bound has meshed the original too large (and once the original meshed beside the driver has, which the
+bound no longer meshes again), the package takes the clusters alone without a whole-part solve, and the reserve is one
+driver solve for the clusters' pieces when two features' regions overlap, none when none do (PACKAGE_RESERVE_UNREAD).
+The reserve is in the driver's record (`reserve_s`). Test: the bound's original too large, with the driver at 60 s of a
+120 s clock - 2.5 solves would have started no piece - the regions apart reserve 0 s and overlapping 60 s, the original
+meshed once, no package solve, both holes kept by the clusters.
