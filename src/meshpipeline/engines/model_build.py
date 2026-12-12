@@ -247,31 +247,79 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
     if b.treatment == "solid_hex":
         sect: ps.Flat | None = None
         sw: ps.Swept | None = None
-        if pr is not None and pr.sweepable:
-            # PLAN-hex2: a sweep that is not the body (empty, or its volume off) is never delivered - the bricks-and-
-            # tetrahedra mesh below is, and the record says why
-            try:
-                _seed(b, pr, bolts=b.edge_bolts)
-                sect = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name, washers=b.washers)
-                # NOTE-spec14: at least the elements through the thickness the user asked (ours, MIN_LAYERS,
-                # otherwise)
-                sw = ps.sweep(pr, sect, b.size, max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
-                why = ps.not_the_body(pr, sw)
-            except Exception as exc:  # noqa: BLE001 - never a failed body: the next mesh is made
-                why = f"the sweep could not be made ({type(exc).__name__}: {str(exc)[:160]})"
-            if why:
-                sw = None
-                b.record["sweep_not_kept"] = {"rule": ps.RULE_KEPT, "why": why}
         blocks = None
-        if sw is None and not b.edge_bolts and not b.washers:
-            # PLAN-hex8: no one sweep makes the body - swept blocks that share a face node for node (an L-bracket
-            # drilled in both legs, a U-channel, a boss on a side); None when it is not cut that way
-            from meshpipeline.engines import plate_blocks as pb
+        # PLAN-hex14: a body with tapered holes (countersinks) is first built on the same body with each cone squared
+        # into a step, its step nodes then moved onto the cone - kept only when that mesh is the body; else as before
+        tries: list[tuple] = []
+        if not b.edge_bolts and not b.washers:
+            from meshpipeline.engines import plate_blocks as pbk
+            from meshpipeline.engines import plate_taper as pt
 
-            blocks = pb.mesh(b.solid, work / b.name / "blocks", size_mm=b.size,
-                             min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+            sq = pt.squared(b.solid)
+            if sq is not None:
+                # (at the size set, else a step finer - PLAN-hex11's steps and floor - when the squared holes' rings
+                # do not fit there: a hole near an edge or a corner)
+                pr_q, floor = pp.read(sq[0]), (pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0)
+                tries += [(sq[0], pr_q, sq[1], b.size * share, True) for share in (1.0, *pbk.FITTED_STEPS)
+                          if share == 1.0 or b.size * share >= floor - 1e-9]
+                tries.append((sq[0], pr_q, sq[1], b.size, False))       # (no size lays rows: free quads, if they hold)
+        asked = float(b.size)
+        tries.append((b.solid, pr, [], asked, False))
+        for solid_h, pr_h, tapers, size_h, rows_only in tries:
+            sect, sw, blocks = None, None, None
+            b.size = float(size_h)
+            work_h = work / b.name / "squared" if tapers else work / b.name       # (the squared body's own files)
+            if pr_h is not None and pr_h.sweepable:
+                # PLAN-hex2: a sweep that is not the body (empty, or its volume off) is never delivered - the bricks-and-
+                # tetrahedra mesh below is, and the record says why
+                try:
+                    _seed(b, pr_h, bolts=b.edge_bolts)
+                    sect = ps.mesh_flat(pr_h, work_h, size_mm=b.size, part=b.name, washers=b.washers)
+                    # NOTE-spec14: at least the elements through the thickness the user asked (ours, MIN_LAYERS,
+                    # otherwise)
+                    sw = ps.sweep(pr_h, sect, b.size, max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+                    why = ps.not_the_body(pr_h, sw)
+                except Exception as exc:  # noqa: BLE001 - never a failed body: the next mesh is made
+                    why = f"the sweep could not be made ({type(exc).__name__}: {str(exc)[:160]})"
+                if why:
+                    sw = None
+                    b.record["sweep_not_kept"] = {"rule": ps.RULE_KEPT, "why": why}
+            blocks = None
+            if sw is None and not b.edge_bolts and not b.washers:
+                # PLAN-hex8: no one sweep makes the body - swept blocks that share a face node for node (an L-bracket
+                # drilled in both legs, a U-channel, a boss on a side); None when it is not cut that way
+                from meshpipeline.engines import plate_blocks as pb
+
+                # PLAN-hex11: at the size set, else at the first finer size its rows and rings fit at (said by the route;
+                # never finer than LOCAL_WHOLE_BRICKS bricks' worth)
+                blocks = pb.mesh_fitted(solid_h, work_h / "blocks", size_mm=b.size,
+                                        min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)),
+                                        floor_mm=(pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0))
+            if rows_only and sw is not None and not (sect is not None and ps.laid_in_rows(sect)):
+                sw = None                                # (rows and rings at a finer size before free quads here)
+            if tapers and (sw is not None or blocks is not None):
+                why_t = _onto_tapers(b, sw if sw is not None else blocks[0], tapers)
+                if why_t:
+                    sw, blocks = None, None
+            if tapers and sw is None and blocks is None:
+                b.record.pop("sweep_not_kept", None)
+                b.record.setdefault("tapered_holes", {"rule": "PLAN-hex14", "kept": False,
+                                                      "why": "the body with its tapered holes squared is not all bricks"})
+                continue
+            if tapers and size_h < asked - 1e-9:
+                b.record["size_fitted"] = {"rule": pbk.RULE_FITTED, "asked_mm": asked, "built_mm": round(size_h, 4),
+                                           "why": pbk.FITTED_WORDS.format(asked=asked)}
+                b.record["size_mm"] = b.size
+            break
+        if blocks is not None and b.record.get("tapered_holes", {}).get("kept"):
+            blocks[1]["mesh_volume_mm3"] = round(ps.volume(blocks[0]), 3)
+            blocks[1]["cad_volume_mm3"] = round(pp.volume(b.solid), 3)
         if blocks is not None:
-            got, brec = blocks
+            got, brec, built_at = blocks
+            if brec.get("size_fitted"):
+                b.record["size_fitted"] = dict(brec["size_fitted"])
+                b.size = float(built_at)
+                b.record["size_mm"] = b.size
             ids = m.add_nodes(got.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(got.hexa):
@@ -305,6 +353,41 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
         _add_solid(m, b, got)
         b.record.update(mesh="tetrahedra", **got.record)
     b.record["mesh_s"] = round(time.time() - t0, 1)
+
+
+#: PLAN-hex14: the moved mesh is kept when no brick of it is worse than this (scaled Jacobian) ...
+TAPER_MIN_SJ = 0.2
+
+
+def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
+    """PLAN-hex14: `made` (bricks of the body with its tapered holes squared) with the steps' nodes moved onto the
+    cones, in place. "" when the moved mesh is the body; else why it is not (and `made` is left as it was)."""
+    from meshpipeline.engines import plate_taper as pt
+    from meshpipeline.engines import solid_shape as ss
+
+    lo, hi = pp.bbox(b.solid)
+    xyz, recs = pt.move_onto(made.xyz, tapers, 1e-5 * float(np.linalg.norm(hi - lo)) + 1e-6)
+    why = ""
+    if any(not r["floor_nodes"] or not r["wall_nodes"] for r in recs):
+        why = "a squared hole's step has no nodes of its own"
+    worst = 1.0
+    for conn, kind in ((made.hexa, "CHEXA"), (made.penta, "CPENTA")):
+        if len(conn):
+            worst = min(worst, float(ss.element_measures(xyz, np.asarray(conn, int), kind)["scaled_jacobian"].min()))
+    if not why and worst < TAPER_MIN_SJ:
+        why = f"a brick at a tapered hole would be too skewed (scaled Jacobian {worst:.2f})"
+    cad = pp.volume(b.solid)
+    vol = ps.volume(ps.Swept(xyz=xyz, hexa=made.hexa, penta=made.penta, layers=made.layers))
+    if not why and abs(vol - cad) > ps.SWEEP_VOLUME_TOL * cad:
+        why = f"its volume is {(vol - cad) / cad:+.2%} off the body's"
+    b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": len(tapers), "why": why,
+                                 "worst_scaled_jacobian": round(worst, 3),
+                                 "moved_mm": max((r["moved_mm"] for r in recs), default=0.0)}
+    if not why:
+        made.xyz = xyz
+        made.notes.append(f"{len(tapers)} tapered hole(s) (countersinks) are bricks: each is built as a step and its "
+                          f"nodes moved onto the cone ({pt.RULE_TAPER}).")
+    return why
 
 
 def _not_flat_plate(b: Body) -> str:

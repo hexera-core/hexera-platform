@@ -96,6 +96,13 @@ def _record(pr: pp.Prism, size_mm: float, part: str) -> dict:
 QUADS = {"shell": "quads", "tria_percent_max": 0.0}
 
 
+def laid_in_rows(flat: Flat) -> bool:
+    """Whether this section is our own rows and rings (PLAN-hex6), also when it was made earlier and reused (a
+    reused section keeps its notes, not its `applied`)."""
+    return bool((flat.applied or {}).get("rows_and_rings")) or any(
+        "laid out directly" in n and f"({RULE_ROWS})" in n for n in flat.notes)
+
+
 def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | None = None,
               part: str = "Part_1", quads: bool = True, washers: list | None = None) -> Flat:
     """The shell mesher's quad mesh of the arrangement's cells, laid on `level` (the first level when None)."""
@@ -386,6 +393,15 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float, *, meet: 
         raise rg.NoLayout("the section is no set of rectangles with round holes")
     circles = [rg.Circle(float((m - p0) @ a), float((m - p0) @ b), float(r), bool(dk))
                for (m, r, _cs), dk in zip(whole, discs, strict=True)]
+    # PLAN-hex13: a hole in the middle of a round face (two circles on one centre) is that face's own bore
+    bored: set[int] = set()
+    for i, big in enumerate(circles):
+        for j, small in enumerate(circles):
+            if (i != j and big.disc and not small.disc and not big.bore and j not in bored and small.r < big.r
+                    and np.hypot(big.u - small.u, big.v - small.v) < 1e-6 * big.r + 1e-9):
+                circles[i] = big = rg.Circle(big.u, big.v, big.r, True, float(small.r))
+                bored.add(j)
+    circles = [c for j, c in enumerate(circles) if j not in bored]
     for i in range(len(circles)):
         for j in range(i + 1, len(circles)):
             if np.hypot(circles[i].u - circles[j].u, circles[i].v - circles[j].v) < circles[i].r + circles[j].r:

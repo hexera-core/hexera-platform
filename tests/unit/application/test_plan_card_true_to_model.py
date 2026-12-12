@@ -132,3 +132,70 @@ def test_a_model_of_solids_is_held_to_the_cad_and_one_with_plates_says_why_not(t
     # a model of solid elements only goes on to the measure itself (here: nothing on disk to measure)
     solid = why({"kind": "solid", "plates": 0, "bricks": 10})
     assert "mid-surface" not in str(solid.get("why")) and "plate" not in str(solid.get("why"))
+
+
+class _Session:
+    id = "s-card-waits"
+    job_id = None
+    intake_gate = None
+    messages = [{"role": "user", "content": "FEA, static stress, hex mesh, 2 mm"}]
+    user_notes = None
+
+
+def test_the_card_says_the_notes_are_being_read_until_the_first_reading_lands(monkeypatch):
+    """NOTE-spec30 (dev, 11 Dec): for about 50 s after "hex mesh, 2 mm" the card read "tetrahedral or shell mesh /
+    Tetrahedra, 10-node", then changed to the hex card. Until the words are read the first time the engine and
+    element rows say so, with no size or count of a plan that was not asked for."""
+    from meshpipeline.application import card_read as CR
+
+    reading = {"purpose": "structural", "model_reading": True, "engine": "gmsh", "engine_label": "x"}
+    cost = {"cost": {"after": {"plan": {"base_mm": 18.4, "elements": 5000, "element": "10-node tetrahedra"}}}}
+    assert IB.mesh_plan_of(reading, cost, STAGE) == {"elements": "Reading your notes…", "noun": "elements"}
+    IB._add_display_labels(reading)
+    assert reading["engine_label"] == "Reading your notes…"
+
+    state: dict = {"record": {}, "mark": {}}
+    monkeypatch.setattr(CR, "current_key", lambda s: "k1")
+    monkeypatch.setattr(CR, "_mark", lambda sid: state["mark"])
+    monkeypatch.setattr(AMS, "load", lambda sid: state["record"])
+    s = _Session()
+    # words said, nothing read yet, no read tried: waited for
+    assert CR.first_read_pending(s) is True
+    # the read is in flight
+    import time
+    state["mark"] = {"key": "k1", "at": time.time(), "done": False}
+    assert CR.first_read_pending(s) is True
+    # a read that was tried and gave nothing, or hangs past its time, is not waited for: the card shows what it has
+    state["mark"] = {"key": "k1", "at": time.time(), "done": True}
+    assert CR.first_read_pending(s) is False
+    state["mark"] = {"key": "k1", "at": time.time() - 10 * CR.MARK_STALE_S, "done": False}
+    assert CR.first_read_pending(s) is False
+    # a reading is held (current or of older words): the card shows it
+    state["mark"] = {}
+    state["record"] = {"key": "k0", "read": {"bodies": {}}}
+    assert CR.first_read_pending(s) is False
+    # Proceed pressed: nothing waits
+    state["record"] = {"for_run": True}
+    assert CR.first_read_pending(s) is False
+    # no words, or the parts not measured yet
+    state["record"] = {}
+    monkeypatch.setattr(CR, "current_key", lambda s: None)
+    assert CR.first_read_pending(s) is False
+    assert CR.first_read_pending(None) is False
+
+
+def test_the_card_keeps_the_last_reading_while_newer_words_are_read(monkeypatch):
+    """NOTE-spec30: once "Proceed" (or anything more) was typed the words had moved on from the reading, and the card
+    of a hex ask went back to "tetrahedral or shell mesh". The reading held stands until the new one lands."""
+    facts = {"bodies": [{"id": "Part_1", "name": ""}]}
+    record = {"key": "the-key-of-older-words", "route": "fea",
+              "read": {"bodies": {"Part_1": {"treatment": "solid_hex", "size_mm": 2.0}}}}
+    monkeypatch.setattr(AMS, "load", lambda sid: record)
+    monkeypatch.setattr(AMS, "_facts", lambda sid: facts)
+    s = _Session()
+    s.messages = [*_Session.messages, {"role": "user", "content": "Proceed"}]
+    assert AMS.plan_kinds(s) == ["solid_hex"]
+    assert AMS.plan_sizes(s) == {"Part_1": 2.0}
+    # nothing held: nothing said
+    monkeypatch.setattr(AMS, "load", lambda sid: {})
+    assert AMS.plan_kinds(s) == [] and AMS.plan_sizes(s) == {} and AMS.plan_mix(s) == ""

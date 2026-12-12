@@ -675,8 +675,8 @@ def _model_row(want: str, made: Mapping) -> dict:
                                                                       if penta else ", no wedges")}
         if hexa:
             return {"met": None, "differently": True, "excess": 0,
-                    "delivered": f"bricks where it sweeps ({hexa:,}), with {tets:,} tetrahedra joined by {pyr:,} "
-                                 "pyramids round the rest"}
+                    "delivered": f"bricks where it sweeps ({hexa:,}" + (f", and {penta:,} wedges" if penta else "")
+                                 + f"), with {tets:,} tetrahedra joined by {pyr:,} pyramids round the rest"}
         why = str(made.get("fallback") or "no part of it sweeps")[:160]
         return {"met": None, "differently": True, "excess": 0, "delivered": f"meshed with tetrahedra instead: {why}"}
     if want == "shell":
@@ -816,6 +816,12 @@ def _size_on_body(asked: float, made: Mapping, place: str) -> dict:
                 "delivered": f"not applied ({words}): {ONE_SIZE}"}
     if MR.global_met(asked, across):
         return {"met": True, "excess": 0, "measured": across, "delivered": words}
+    fitted = made.get("size_fitted") if isinstance(made.get("size_fitted"), Mapping) else None
+    if fitted and across < asked:
+        # PLAN-hex11: built finer so the whole part is bricks - said with why
+        return {"met": None, "differently": True, "measured": across,
+                "delivered": f"{words}: {fitted.get('why') or 'it does not fit at that size'}, so the part is built "
+                             "finer and is all bricks"}
     if whole and across < asked:
         return {"met": None, "differently": True, "measured": across,
                 "delivered": f"{words}: the {_mm_said(whole.get('asked_mm'))} mm you set in one place is used for "

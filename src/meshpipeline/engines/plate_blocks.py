@@ -41,6 +41,17 @@ MAX_BLOCKS = 8
 LAYOUT_TRIES = 4
 
 
+#: PLAN-hex11 (dev, 11 Dec, job 583b58ed, bosses on two sides at "hex mesh, 5 mm"): THE SIZE THE BLOCKS FIT AT. The
+#: rings and rows are laid out in whole elements, so a coarse size can leave no room for a ring beside an edge or a
+#: step ("a hole stands in a corner of the section") while a size a step finer fits - and the part was given a mesh of
+#: bricks, tetrahedra and pyramids with 7 shape limits past instead of the all-brick mesh it has at 4 mm. A layout
+#: refused FOR ITS SIZE is tried again at these shares of the size asked (never a finer one than the caller's floor);
+#: the caller says the size built. A body refused for its shape is not tried again.
+RULE_FITTED = "PLAN-hex11"
+FITTED_STEPS = (0.8, 0.65, 0.5)
+FITTED_WORDS = "at {asked:g} mm its rows and rings do not fit round the part's holes and steps"
+
+
 class _No(Exception):
     """This body is not cut into blocks this way (why in the message)."""
 
@@ -366,4 +377,42 @@ def mesh(solid, work: Path | str, *, size_mm: float, min_layers: int = ps.MIN_LA
     return None
 
 
-__all__ = ["RULE", "mesh"]
+def size_refused(why) -> bool:
+    """PLAN-hex11: whether a body was refused for the layout at this element size (plate_ring_grid.NoLayout: a finer
+    size may fit) and not only for its shape."""
+    return any("NoLayout" in str(w) for w in why or ())
+
+
+def mesh_fitted(solid, work: Path | str, *, size_mm: float, min_layers: int = ps.MIN_LAYERS,
+                floor_mm: float = 0.0) -> tuple[ps.Swept, dict, float] | None:
+    """PLAN-hex11: `mesh` at the size asked, else - when it was refused for its size - at the first of FITTED_STEPS
+    that fits and is not under `floor_mm`. Returns (the bricks, the record, the size built); the record of a finer
+    build holds "size_fitted" {rule, asked_mm, built_mm, why (plain words)}. None when no
+    size fits (why in `mesh.last_why`: the first try's). Never raises."""
+    work = Path(work)
+    got = mesh(solid, work, size_mm=size_mm, min_layers=min_layers)
+    if got is not None:
+        return got[0], got[1], float(size_mm)
+    first = list(getattr(mesh, "last_why", []) or [])
+    try:
+        if size_refused(first):
+            for share in FITTED_STEPS:
+                size = float(size_mm) * share
+                if size < float(floor_mm) - 1e-9:
+                    break
+                got = mesh(solid, work / f"fitted_{int(round(100 * share))}", size_mm=size, min_layers=min_layers)
+                if got is not None:
+                    # (our own reasons go to the log: the record is read by the user)
+                    logger.warning("plate blocks: cut into swept blocks at %.3g mm, not the %.3g mm asked (%s): %s",
+                                   size, float(size_mm), RULE_FITTED, "; ".join(first[:4]))
+                    got[1]["size_fitted"] = {"rule": RULE_FITTED, "asked_mm": float(size_mm),
+                                             "built_mm": round(size, 4),
+                                             "why": FITTED_WORDS.format(asked=float(size_mm))}
+                    return got[0], got[1], size
+    except Exception as exc:  # noqa: BLE001 - never raises: the caller's own mesh is made
+        logger.warning("plate blocks: no finer size tried (%s)", type(exc).__name__)
+    mesh.last_why = first                 # type: ignore[attr-defined]
+    return None
+
+
+__all__ = ["FITTED_STEPS", "RULE", "RULE_FITTED", "mesh", "mesh_fitted", "size_refused"]
