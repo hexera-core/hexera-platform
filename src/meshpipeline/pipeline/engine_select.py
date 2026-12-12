@@ -122,6 +122,7 @@ _FIRST_PICK_WHY = {
     "ENG-13": "the file is not one closed solid, so it is wrapped into one clean wall and meshed on it",
     "ENG-12": "the part is one closed CAD solid, so its wall is meshed on the CAD's own faces",
     "ENG-16": "the fluid is built from the CAD part between its confirmed openings",
+    "ENG-17": "it is first for this file either way, and how it meshes is decided as the run measures the part",
 }
 
 

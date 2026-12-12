@@ -113,7 +113,7 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     work.mkdir(parents=True, exist_ok=True)
     lev = pr.levels[0] if level is None else float(level)
     key = (f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
-           f"|{RULE_ROWS}|{RULE_STEPS}|{RULE_HELD}")
+           f"|{RULE_ROWS}|{RULE_STEPS}|{RULE_HELD}|{_rg.RULE_COUNT}")   # (a section kept from before a rule is made again)
     kept = work / "flat.npz"
     if kept.exists():
         try:
@@ -680,6 +680,31 @@ def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None, min_lay
         if not changed:
             break
     return n
+
+
+def layers_through(pr: pp.Prism, size_mm: float, flat: Flat | None, min_layers: int, through: list[float]) -> list[float]:
+    """PLAN-hex23: every layer position of the sweep (for `sweep(layers_at=...)`) with a layer line at each height of
+    `through` that lies inside a slab: the slab is cut there and each piece takes its own count (its height over the
+    size, at least one), never fewer in all than the slab had (`layer_counts`: the size, and the elements through
+    the thickness asked)."""
+    counts = layer_counts(pr, size_mm, flat, min_layers)
+    tol = 1e-7 * max(pr.height, 1.0)
+    out: list[float] = []
+    for s, k in zip(pr.slabs, counts, strict=True):
+        marks = [s.lo, *sorted(float(g) for g in through if s.lo + 100.0 * tol < float(g) < s.hi - 100.0 * tol), s.hi]
+        marks = [m for i, m in enumerate(marks) if i == 0 or m - marks[i - 1] > 100.0 * tol]
+        n = [max(1, _rg.whole((b - a) / size_mm)) for a, b in zip(marks, marks[1:], strict=False)]
+        while sum(n) < k:
+            j = max(range(len(n)), key=lambda i: (marks[i + 1] - marks[i]) / n[i])
+            n[j] += 1
+        for a, b, c in zip(marks, marks[1:], n, strict=False):
+            out += [a + (b - a) * i / c for i in range(c)]
+        out.append(s.hi)
+    kept: list[float] = []
+    for v in sorted(out):
+        if not kept or v - kept[-1] > tol:
+            kept.append(v)
+    return kept
 
 
 def _normals(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray) -> np.ndarray:
