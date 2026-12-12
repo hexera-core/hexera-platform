@@ -1594,6 +1594,26 @@ class NoteStatus(str, enum.Enum):
     not_found = "not_found"
     empty = "empty"
     running = "running"          # the run has started: a note can no longer reach it
+    removed = "removed"          # PLAN-fea-46: the note was taken back
+    gone = "gone"                # no such note (taken back already, or another one now)
+
+
+async def remove_console_note(session_id: uuid.UUID, owner_id: str, note_id: str, *, session_repo, db_factory,
+                              organization_id: str = "", text: str = "") -> tuple[NoteStatus, Any]:
+    """PLAN-fea-46: THE USER TAKES A NOTE BACK before the run (the stage's Undo of an offer they pressed): that note
+    goes, every other stays word for word, and the notes are read again as for any change of them (the card's
+    reading is keyed by the notes). Not while a run is linked - it already has them."""
+    async with db_factory() as db:
+        session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        if session is None:
+            return NoteStatus.not_found, None
+        if getattr(session, "job_id", None):
+            return NoteStatus.running, session
+        if not await session_repo.remove_user_note(db, session_id, str(note_id), text):
+            return NoteStatus.gone, session
+        await db.commit()
+        fresh = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    return NoteStatus.removed, fresh
 
 
 async def add_console_note(session_id: uuid.UUID, owner_id: str, text: str, *, session_repo,

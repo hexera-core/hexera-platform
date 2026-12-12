@@ -430,7 +430,8 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         # step's decision): kept, it is shown; not yet, it is asked for on the geometry worker
         _facts = await _with_stand(str(session_id), payload.get("facts"), session, owner_id, organization_id)
         payload["fea"] = await asyncio.to_thread(fea_check.fea_view, _facts,
-                                                 getattr(session, "messages", None), live=_live)
+                                                 getattr(session, "messages", None), live=_live,
+                                                 notes=getattr(session, "user_notes", None))
         # SHSTAGE-2: A SHELL ONLY WHEN THE USER'S WORDS ASKED FOR ONE - the shell check as it stands (started now when
         # it was asked for after the naming); nothing at all for a solid, the stage from before shell existed
         from meshpipeline.application import shell_check

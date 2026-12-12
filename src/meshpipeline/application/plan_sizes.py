@@ -85,6 +85,17 @@ def _typed(plan: Mapping) -> str:
     return length(lo) if abs(hi - lo) <= 1e-9 * max(hi, 1.0) else f"{length(lo)} to {length(hi)}"
 
 
+def plain_lengths(text: str) -> str:
+    """The words with their length tokens said in mm ("{mm:4.5} hole" -> "4.5 mm hole"), for a reader with no stage
+    unit (the chat's facts). Pure."""
+    import re
+
+    def said(m: re.Match) -> str:
+        v = float(m.group(1))
+        return f"{v:.3g} mm" if v < 100 else f"{round(v)} mm"
+    return re.sub(r"\{mm:([-+0-9.eE]+)\}", said, str(text or ""))
+
+
 def why_words(zone: Mapping | None, plan: Mapping) -> str:
     """Why a face has its size, in plain words: "finest zone here, from the 4.5 mm hole", "the size you typed for the
     whole part", "the part's overall size" (lengths as `length` tokens). Never a zone id or a rule. Pure."""

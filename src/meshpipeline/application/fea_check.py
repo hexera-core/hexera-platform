@@ -435,7 +435,7 @@ def _said(note) -> str:
     return t[:1].upper() + t[1:].rstrip(".") + "."
 
 
-def fea_view(facts: dict | None, messages=None, *, live: bool = True) -> dict:
+def fea_view(facts: dict | None, messages=None, *, live: bool = True, notes=None) -> dict:
     """What the FEA stage shows beside the part (the size and unit come with the proposal); for an
     assembly also its parts, their interfaces and the connection question. SURF-18: while a CAD file with no solid
     is still being read as a surface, `waiting` says so and Proceed waits - no stop and no way out is shown."""
@@ -477,7 +477,7 @@ def fea_view(facts: dict | None, messages=None, *, live: bool = True) -> dict:
     asm = None if blocked or waiting else assembly_view(facts)
     if asm is not None:
         out["assembly"] = asm
-    plan = None if blocked or waiting else plan_view(facts)
+    plan = None if blocked or waiting else plan_view(facts, notes)
     if plan is not None:
         out["plan"] = plan
     return out
@@ -593,7 +593,7 @@ def _option(row: dict, key: str, recommended: str) -> dict:
             "short": list(row.get("short") or [])[:6], "short_kinds": list(row.get("short_kinds") or [])}
 
 
-def plan_view(facts: dict | None) -> dict | None:
+def plan_view(facts: dict | None, notes=None) -> dict | None:
     """PLAN-fea-22, the size choice as the stage shows it: "sizing" while the check plans the mesh, then the two
     meshes with the one the evidence recommends (preselected) and why - or, when the full-rules mesh fits the
     standard machine, that there is nothing to choose; "not sized" when the check could not plan it in time
@@ -633,6 +633,11 @@ def plan_view(facts: dict | None) -> dict | None:
     out: dict = {"state": "sized", "choice": len(options) > 1, "recommended": rec,
                  "why": " ".join(w for w in (why, RETRY_WORDS) if w),
                  "question": PLAN_QUESTION, "options": options}
+    # PLAN-fea-46: the offers to mesh over small features, with their cost - each taken or not by the user's notes
+    from meshpipeline.engines import fea_feature_offers as FO
+    offers = FO.view(got.get("offers"), notes)
+    if offers:
+        out["offers"] = offers
     if len(options) == 1:
         # NOTHING TO CHOOSE: ONE PLAIN LINE (s06, 3 Dec: the count's line and a "full-rules mesh ... nothing to choose"
         # note under it each said "A retry can take longer.") - the count and the time, and the machine only when it

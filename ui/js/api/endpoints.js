@@ -124,6 +124,15 @@ export async function addNote(sessionId, text, extra = {}) {
   return r.json();
 }
 
+/** PLAN-fea-46: take one of the user's notes back before the run (the stage's Undo of an offer they pressed), by
+ *  the id the stage was served with it. Resolves to {user_notes, brief}. */
+export async function removeNote(sessionId, noteId) {
+  const r = await apiFetch(`/api/v1/chat/notes/${sessionId}/${encodeURIComponent(noteId)}`,
+    { method: "DELETE", headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** One file attached to the chat or the notes box: resolves to the stored row {id, kind: "image" | "text", name,
  *  mime, bytes, pages?, chars?, cut?, width?, height?}. Throws with the server's one plain line (too big, not a
  *  picture or a text file, a PDF with no text). */

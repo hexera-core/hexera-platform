@@ -521,6 +521,18 @@ def merge(existing: Any, new: Any) -> list[dict]:
     return clean(out)
 
 
+def without(existing: Any, note_id: str, text: str = "") -> tuple[list[dict], bool]:
+    """PLAN-fea-46: THE USER TAKES ONE NOTE BACK (the stage's Undo of an offer they pressed) - the notes without the
+    one with this id, and whether it was there. With `text`, the note must still say it (ids are numbered by place,
+    so a note added meanwhile never makes another one go). Every other note is kept as it was, word for word. Pure."""
+    notes = clean(existing)
+    want = " ".join(str(text or "").split())
+    for n in notes:
+        if n["id"] == str(note_id) and (not want or " ".join(n["text"].split()) == want):
+            return clean([{k: v for k, v in m.items() if k != "id"} for m in notes if m is not n]), True
+    return notes, False
+
+
 # #
 # reading them (NOTE-2)
 # #
