@@ -29,7 +29,7 @@ import { bindFeaPanel, bindMeasure, bindOffers, effectiveMeshAs, feaPanelHtml, f
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
-import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
+import { KEPT_TOKEN, attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
 import { aspectOf, fitBounds } from "./scene/fit.js";
@@ -1457,8 +1457,9 @@ function initScene(sessionId, box, surf, p) {
   }
 
   /* PLAN-fea-46: AN OFFER'S FACES LIT while its line is pointed at - the Sizes payload's own faces (the face paint
-     VIEW-2 and VIEW-3 use), those faces in the accent and the rest the part's grey; the view that was on comes back
-     after. Nothing when the plan's faces are not loaded. */
+     VIEW-2 and VIEW-3 use), those faces in the quiet light a picked face keeps (face_pick KEPT_TOKEN: an offer is no
+     fault, never the accent red) and the rest the part's grey; the view that was on comes back after. Nothing when
+     the plan's faces are not loaded. */
   let lit = null, litKey = "", litHid = null;
   function lightFaces(ids) {
     const key = (ids || []).join(",");
@@ -1468,7 +1469,7 @@ function initScene(sessionId, box, surf, p) {
     if (litHid) { litHid.set(true); litHid = null; }
     if (!ids || !ids.length || !sizesGot || !host.isConnected) { rw.render(); return; }
     const want = new Set(ids.map(String));
-    const acc = themeRgb("--accent", [0.886, 0.173, 0.173]);
+    const acc = themeRgb(KEPT_TOKEN[0], KEPT_TOKEN[1]);
     litHid = [sizes, thick].find((v) => v && v.on()) || null;
     if (litHid) litHid.set(false);
     lit = mountFacePaint({ ...sizeScene, plain: BODY }, sizesGot, { colour: (f) => (want.has(String(f.id)) ? acc : null),

@@ -372,15 +372,24 @@ const planSig = (pl) => (pl ? `${pl.state}/${(pl.options || []).length}/${pl.rec
    that sends the user's own ask for them (a note with their faces picked); keeping them fine is doing nothing. Taken,
    the line says so with Undo. More than one: "and 1 more" opens the rest. Lengths as the panel says them. */
 export const OFFER_USE = "Use the coarser size";
-export const OFFER_TAKEN = "meshed at the size around them";
+/* What the user gives up, said with every offer: the stress at those features reads less exactly (FIX B, 12 Dec). */
+export const offerTradeOff = (n) => `Stress at ${n === 1 ? "it" : "them"} will read less exact.`;
+/** Taken: the size its faces really get - the size around them, or finer where their elements would not build valid
+ *  coarser (the tee's fillets asked 5 mm get 2.62 mm: said as that, never as 5). */
+export function offerTakenText(o, p) {
+  const n = Number(o.count) || 0, them = n === 1 ? "it" : "them";
+  const size = Number(o.size_mm) || 0, held = Number(o.held_mm) || size;
+  const why = held < size * 0.995 ? `the coarsest ${them === "it" ? "it meshes" : "they mesh"} validly` : `the size around ${them}`;
+  return `${lengthsIn(o.short, p)}: meshed at ${lengthText(held, p)}, ${why}.`;
+}
 function oneOfferHtml(o, p) {
   const n = Number(o.count) || 0;
   if (o.taken) {
-    return `<div class="fea-offer fea-offer-taken" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(lengthsIn(o.short, p))}: ${OFFER_TAKEN}.</span> <button type="button" class="fea-offer-undo">Undo</button></div>`;
+    return `<div class="fea-offer fea-offer-taken" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(offerTakenText(o, p))}</span> <button type="button" class="fea-offer-undo">Undo</button></div>`;
   }
   const line = `${lengthsIn(o.words, p)} ${n === 1 ? "costs" : "cost"} about ${Number(o.saving_pct) || 0}% of the elements. `
-    + `Mesh ${n === 1 ? "it" : "them"} at the size around ${n === 1 ? "it" : "them"}?`;
-  return `<div class="fea-offer" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(line)}</span> <button type="button" class="v-btn v-quiet fea-offer-use" title="The stress right at them is then not resolved">${OFFER_USE}</button></div>`;
+    + `Mesh ${n === 1 ? "it" : "them"} at the size around ${n === 1 ? "it" : "them"}? ${offerTradeOff(n)}`;
+  return `<div class="fea-offer" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(line)}</span> <button type="button" class="v-btn v-quiet fea-offer-use">${OFFER_USE}</button></div>`;
 }
 export function offerHtml(pl, p) {
   const offers = (pl && pl.state === "sized" && pl.offers) || [];

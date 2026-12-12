@@ -1,8 +1,10 @@
 # Responsibility: Verify PLAN-fea-46 in a real browser - on the FEA stage, under "Mesh size", one quiet line for the
 # biggest offer to mesh over small features ("2 fillets under 1 mm cost about 40% of the elements. Mesh them at the
-# size around them?") with one small button; pointing at the line lights those faces on the part; the button sends the
-# offer's own words with its faces picked as a note (the notes box's request, nothing else); taken, the line says so
-# with Undo, and Undo takes that note back; "and 1 more" opens the rest. Lengths in the panel's unit.
+# size around them? Stress at them will read less exact.") with one small button; pointing at the line lights those
+# faces on the part in the quiet light a picked face keeps (never the fault red); the button sends the offer's own
+# words with its faces picked as a note (the notes box's request, nothing else); taken, the line says the size its
+# faces really get, with Undo, and Undo takes that note back; "and 1 more" opens the rest. Lengths in the panel's
+# unit.
 # Boundaries: the faces are the server's own Sizes payload (application/plan_sizes on a made-up plan and face map); the
 # offers are a made-up plan view; only the network is stood in for.
 from __future__ import annotations
@@ -22,18 +24,18 @@ FILLETS = "Mesh these 2 fillets at 4 mm, the size around them"
 HOLES = "Mesh these 6 holes at 2 mm, the size around them"
 
 
-def _offers(taken: str = "") -> list[dict]:
+def _offers(taken: str = "", held: float = 4.0) -> list[dict]:
     return [{"id": "o1", "kind": "fillet", "count": 2, "words": "2 fillets under {mm:1}", "short": "Fillets under {mm:1}",
              "ask": FILLETS, "faces": ["Face_1", "Face_3"], "saving_pct": 40, "elements_with": 41000,
-             "elements_without": 24600, "size_mm": 4.0, "taken": taken},
+             "elements_without": 24600, "size_mm": 4.0, "held_mm": held, "taken": taken},
             {"id": "o2", "kind": "hole", "count": 6, "words": "6 holes under {mm:2}", "short": "Holes under {mm:2}",
              "ask": HOLES, "faces": ["Face_2"], "saving_pct": 12, "elements_with": 41000, "elements_without": 36080,
              "size_mm": 2.0, "taken": ""}]
 
 
-def _with_offers(check: dict, taken: str = "", unit: str = "mm") -> dict:
+def _with_offers(check: dict, taken: str = "", unit: str = "mm", held: float = 4.0) -> dict:
     c = copy.deepcopy(check)
-    c["fea"]["plan"]["offers"] = _offers(taken)
+    c["fea"]["plan"]["offers"] = _offers(taken, held)
     if unit == "in":
         c["proposal"].update(unit="in", unit_basis="user", scale_to_m=0.0254)
     return c
@@ -96,16 +98,19 @@ def test_the_offer_line_lights_its_faces_and_its_button_sends_the_users_own_ask(
     _open(live, _with_offers(_check()))
     # one quiet line under "Mesh size", the biggest offer, one small button; the rest behind "and 1 more"
     assert _offer_lines(live) == ["2 fillets under 1 mm cost about 40% of the elements. Mesh them at the size around "
-                                  "them? Use the coarser size"]
+                                  "them? Stress at them will read less exact. Use the coarser size"]
     order = live.evaluate(f"[...{_q(live, '.fea-plan')}.children].map((e) => e.className)")
     assert order[0] == "rc-row" and order[1] == "fea-offers", order
     assert live.evaluate(f"{_q(live, '.fea-offer-more')}.textContent") == "and 1 more"
 
-    # pointing at the line lights the two fillets' faces in the accent, the rest the part's grey; away, unlit
+    # pointing at the line lights the two fillets' faces in the quiet light a picked face keeps (--pick-kept, never
+    # the accent red a fault is drawn in), the rest the part's grey; away, unlit
     _point(live, ".fea-offer", True)
     assert _h(live, "lit()") == ["Face_1", "Face_3"]
     lit, other = _h(live, "litColour('Face_1')"), _h(live, "litColour('Face_2')")
-    assert lit[0] > lit[1] + 60 and abs(other[0] - other[1]) < 12, (lit, other)
+    kept = live.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--pick-kept').trim()")
+    want = [int(kept[i:i + 2], 16) for i in (1, 3, 5)]
+    assert all(abs(a - b) <= 3 for a, b in zip(lit, want)) and abs(other[0] - other[1]) < 12, (lit, want, other)
     _shot(live, "feature_offers_hover.png")
     _point(live, ".fea-offer", False)
     assert _h(live, "lit()") == []
@@ -118,7 +123,7 @@ def test_the_offer_line_lights_its_faces_and_its_button_sends_the_users_own_ask(
     assert sent[0]["body"] == {"session_id": SESSION, "text": FILLETS,
                                "faces": [{"id": "Face_1", "label": ""}, {"id": "Face_3", "label": ""}]}
     assert live.evaluate("window.__briefs") == 1
-    assert _offer_lines(live)[0] == "Fillets under 1 mm: meshed at the size around them. Undo"
+    assert _offer_lines(live)[0] == "Fillets under 1 mm: meshed at 4 mm, the size around them. Undo"
     _shot(live, "feature_offers_taken.png")
 
     # Undo takes that note back (the id the notes box answered with) and the offer is offered again
@@ -131,13 +136,14 @@ def test_the_offer_line_lights_its_faces_and_its_button_sends_the_users_own_ask(
     # "and 1 more" opens the rest
     live.evaluate(f"{_q(live, '.fea-offer-more')}.click()")
     assert _offer_lines(live)[1] == ("6 holes under 2 mm cost about 12% of the elements. Mesh them at the size around "
-                                     "them? Use the coarser size")
+                                     "them? Stress at them will read less exact. Use the coarser size")
     assert_clean(live, "the offers")
 
 
 def test_an_offer_already_taken_reads_as_taken_in_the_panels_unit(live):
-    _open(live, _with_offers(_check(), taken="n4", unit="in"))
-    assert _offer_lines(live)[0] == "Fillets under 0.0394 in: meshed at the size around them. Undo"
+    # validity holds the fillets finer than the size around them: the line says the size they really get
+    _open(live, _with_offers(_check(), taken="n4", unit="in", held=0.5))
+    assert _offer_lines(live)[0] == "Fillets under 0.0394 in: meshed at 0.0197 in, the coarsest they mesh validly. Undo"
     live.evaluate(f"{_q(live, '.fea-offer-undo')}.click()")
     live.wait_for(f"!{_q(live, '.fea-offer-taken')}", timeout=10, what="the offer offered again")
     assert live.evaluate("window.__sent")[0]["url"].endswith(f"/chat/notes/{SESSION}/n4")
