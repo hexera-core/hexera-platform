@@ -10,6 +10,8 @@ A hole is not right while the band round its ring block has triangles or knots b
 
 Never "better": uneven layers or a stack of three or more rings round a hole (one ring is right; two even layers only where one ring could not be near square; a stack looks skewed and out of proportion, however neat each ring is), 2:1 transition rows next to a washer, or a panel left with more knots or less like straight rows. The code refuses these before you look; if you still see one, say "worse".
 
+A WHOLE-FACE relay is judged as a whole. When the text says the tool redid a whole face, look at the face, not at one hole: it is "better" when the face's rows are clearly straighter and its triangles and knots clearly fewer, even when a few washers that were there before came out worse (less concentric, or with 2:1 cells beside them) - the text names them, and each of those holes is redone next, on its own, by the hole tools. Say "better" then, and name those holes in the reason so they are worked on next. It is still "worse" when the rows are not clearly straighter, when most of the face's washers came out worse, or when a stack of three or more rings appeared.
+
 Only "better" keeps the edit; "same" and "worse" undo it. Say "better" only when a skilled person looking at the two pictures would prefer the right one: fewer triangles or knots where they show, straighter rows, rings with clean rows round them, gentler size steps. An edit that measures better but looks the same is "same".
 
 Answer by calling the function `judge` exactly once: verdict "better", "same" or "worse", and a one-sentence reason in plain words.

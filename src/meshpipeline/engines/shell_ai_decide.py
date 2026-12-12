@@ -637,12 +637,15 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
 
 async def judge(*, before_after_png: bytes, figures_before: dict, figures_after: dict, notes: str, region_sig: str,
                 geometry: str, menu: dict, usage: Usage, tool: str, job_id: str = "", user_id: str = "",
-                call: Call | None = None, examples: bool = False, themes: tuple[str, ...] | None = None
-                ) -> Judgement:
-    """AILOOP-4: the second look. No usable answer is "worse" (the edit is undone)."""
+                call: Call | None = None, examples: bool = False, themes: tuple[str, ...] | None = None,
+                whole_face: str = "") -> Judgement:
+    """AILOOP-4: the second look. No usable answer is "worse" (the edit is undone).
+
+    AILOOP-16: `whole_face` - said when the tool redid a whole face (which washers that were there came out worse,
+    or that none did): the judge then weighs the face as a whole, as its prompt says."""
     text = "\n".join([
         key_line(geometry=geometry, region_sig=region_sig, menu=menu, prompt="judge"),
-        f"The tool used: {tool}.",
+        f"The tool used: {tool}." + (f" {whole_face}" if whole_face else ""),
         "Measured in the redone area and the ring round it, before -> after: "
         + "; ".join(f"{k} {figures_before.get(k)} -> {figures_after.get(k)}" for k in sorted(figures_before)),
         "The user's notes about the mesh: " + (notes.strip() if notes and notes.strip() else "(none)")])

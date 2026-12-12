@@ -502,3 +502,50 @@ def test_a_panel_with_no_hole_is_laid_as_rows_not_paved():
     assert ev["facts"][0].startswith("A WHOLE PANEL")
     assert all(name != "remesh_free" for name, _ in tools.calls[:1])
     assert ev["decision"]["tool"] == "remesh_rows"
+
+
+class RefusesThenRows(FakeTools):
+    """remesh_free refuses (it changes nothing and says why); remesh_rows hands back the clean grid"""
+
+    def apply(self, mesh, cad, name, args):
+        self.calls.append((name, sorted(args.get("region") or ())))
+        if name == "remesh_free":
+            return Res(False, mesh, note="the area is not one this tool can refill")
+        return Res(True, self.patch, touched=_near(self.patch))
+
+
+class Scripted(Model):
+    """the decisions in order, the last one for ever after"""
+
+    def __init__(self, decisions: list[dict], judge: str = "better"):
+        super().__init__(decisions[0], judge)
+        self.decisions, self.asked = decisions, 0
+
+    async def __call__(self, *, messages, tools, job_id="", user_id=""):
+        if tools[0]["function"]["name"] == "decide":
+            self.decide = self.decisions[min(self.asked, len(self.decisions) - 1)]
+            self.asked += 1
+        return await super().__call__(messages=messages, tools=tools, job_id=job_id, user_id=user_id)
+
+
+def test_a_tool_that_refuses_does_not_use_up_the_areas_attempts():
+    # AILOOP-16: three tools in a row refused the area (nothing changed). Before, that was the area's three attempts
+    # and it was set aside with the tool that works never tried; now the fourth choice still runs.
+    free = [{"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": k}, "reason": "refill", "sure": True}
+            for k in (2.0, 2.5, 3.0)]
+    rows = {"verdict": "fix", "tool": "remesh_rows", "args": {}, "reason": "lay rows", "sure": True}
+    tools = RefusesThenRows(CLEAN)
+    r = _run(tools, Scripted([*free, rows]))
+    assert [c[0] for c in tools.calls] == ["remesh_free"] * 3 + ["remesh_rows"]
+    assert r.kept == 1 and len(r.mesh.trias) == 0
+    assert [e["outcome"] for e in r.log["events"]] == ["undone"] * 3 + ["kept"]
+
+
+def test_refusals_are_free_only_so_many_times():
+    # (a tool that keeps refusing under new arguments does not hold the loop for ever: the area is set aside)
+    free = [{"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": 2.0 + 0.25 * k}, "reason": "refill",
+             "sure": True} for k in range(12)]
+    tools = RefusesThenRows(CLEAN)
+    r = _run(tools, Scripted(free))
+    assert r.kept == 0 and len(tools.calls) == L.LoopSettings().max_attempts + L.FREE_REFUSALS
+    assert r.stop.startswith("every flagged area was tried")

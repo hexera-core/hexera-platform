@@ -361,28 +361,61 @@ def region_from_box(mesh: ShellMesh, centre_xyz, u_dir, half_u_mm: float, half_v
 
 
 def _loops(conn: list[list[int]], region: frozenset[int]) -> list[list[int]]:
-    """The region's boundary edges (used once inside it) chained into closed loops, in the elements' own direction."""
+    """The region's boundary edges (used once inside it) chained into closed loops, in the elements' own direction.
+
+    AILOOP-16: every boundary edge is walked exactly once, and each loop is a run of real edges whose last node is
+    joined to its first - also where
+      - the outline touches itself at a node (two holes sharing a node, a hole whose rim meets the outer edge, a
+        face pinched to a point): a walk that comes back to a node it already holds closes a loop there, so such an
+        outline comes out as simple loops that share the node;
+      - the elements are not all turned one way (a mesh earlier edits left with a few elements flipped): an edge is
+        followed in its element's own direction where it can be, and against it where that is the only way on; the
+        finished loop runs the way most of its elements do.
+    (Before, both cases gave open runs, and a caller's 'closing edge' was then no edge of the mesh: a KeyError.)
+    A region whose elements are turned one way and whose outline never touches itself gets the loops it always got."""
     use = _edge_elems(conn, region)
     nxt: dict[int, list[int]] = {}
+    und: dict[int, list[int]] = {}
     for e in region:
         c = conn[e]
         for k in range(len(c)):
             a, b = c[k], c[(k + 1) % len(c)]
             if len(use[(min(a, b), max(a, b))]) == 1:
                 nxt.setdefault(a, []).append(b)
-    loops, seen = [], set()
-    for a0 in sorted(nxt):
-        if a0 in seen:
-            continue
-        lp, a = [], a0
-        while True:
-            seen.add(a)
-            lp.append(a)
-            cand = [b for b in nxt.get(a, []) if b not in seen]
-            if not cand:
-                break
-            a = cand[0]
-        loops.append(lp)
+                und.setdefault(a, []).append(b)
+                und.setdefault(b, []).append(a)
+    done: set[tuple[int, int]] = set()
+
+    def take(a: int) -> int | None:
+        for group in (nxt.get(a, ()), und.get(a, ())):
+            for b in group:
+                if (min(a, b), max(a, b)) not in done:
+                    return b
+        return None
+
+    def own_way(lp: list[int]) -> list[int]:
+        with_it = sum(1 for a, b in zip(lp, lp[1:] + lp[:1], strict=True) if b in nxt.get(a, ()))
+        return lp if 2 * with_it >= len(lp) else [lp[0], *lp[:0:-1]]
+
+    loops: list[list[int]] = []
+    for a0 in sorted(und):
+        while (to := take(a0)) is not None:
+            path, at, here = [a0], {a0: 0}, a0
+            while to is not None:
+                done.add((min(here, to), max(here, to)))
+                back = at.get(to)
+                if back is None:
+                    at[to] = len(path)
+                    path.append(to)
+                else:                                  # back at a node of this walk: the run since then is a loop
+                    loops.append(own_way(path[back:]))
+                    for v in path[back + 1:]:
+                        del at[v]
+                    del path[back + 1:]
+                here = to
+                to = take(here)
+            if len(path) > 1:                          # (an edge that ends nowhere - three elements on one edge)
+                loops.append(path)
     return loops
 
 
@@ -9084,6 +9117,9 @@ REGION_TOOLS.update({
                                    "lies on)"}, **_LAY_ARGS},
         "whole_panel": True,
         "own_face": True,
+        # AILOOP-16: it redoes a whole face, so the keep step judges the face as a whole - a washer that came out
+        # worse is named to the second look, not a refusal on its own
+        "judged_whole": True,
         "run": _clean_tool("face_rows_lattice")},
     "area_rows_lattice": {
         "description": "Relay the picked area only (its edge nodes kept): rows of cells along its edge, one ring "

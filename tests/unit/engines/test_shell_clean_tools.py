@@ -302,3 +302,124 @@ def test_a_hole_with_no_ring_before_is_not_a_washer_the_edit_spoilt():
     assert L.look_refusal(_seen(bare=["H1"]), after) == ""                # (it had no ring at all: not refused)
     assert L.look_refusal(_seen(bare=["H1"]), _seen(fanned=["H1"])) == ""
     assert "square box" in L.look_refusal(_seen(), _seen(fanned=["H1"]))
+
+
+def _two_holes(t1, t2, bare=(), total=None):
+    """what the finder saw: two holes, each washer with so many 2:1 cells beside it (None: the hole has no washer)"""
+    holes = [SimpleNamespace(label="H1", centre=(5.0, 5.0, 0.0), look=[]),
+             SimpleNamespace(label="H2", centre=(25.0, 5.0, 0.0), look=[])]
+    washers = {lab: SimpleNamespace(transition=list(range(t))) for lab, t in (("H1", t1), ("H2", t2)) if t is not None}
+    return SimpleNamespace(holes=holes, washers=washers,
+                           summary={"holes_without_rings": list(bare),
+                                    "washer_transition_cells": sum(t or 0 for t in (t1, t2)) if total is None else total})
+
+
+def test_a_washer_the_edit_made_brings_its_own_two_to_one_cells_and_is_not_charged_to_it():
+    # AILOOP-16: H2 had no ring; the edit gave it a washer with three 2:1 cells beside it. The total rises (2 -> 5),
+    # the washer that was there before is as it was: kept.
+    assert L.look_refusal(_two_holes(2, None, bare=["H2"]), _two_holes(2, 3)) == ""
+    # (the same rise at the washer that was there before: refused, and it names the hole)
+    why = L.look_refusal(_two_holes(2, None, bare=["H2"]), _two_holes(5, 0))
+    assert "2:1 transition cells" in why and "H1" in why and "2 -> 5" in why
+    # (fewer at the old washer, a new washer elsewhere: kept)
+    assert L.look_refusal(_two_holes(4, None, bare=["H2"]), _two_holes(1, 6)) == ""
+    # (a finding without its washers - an older record - is still judged by the total)
+    old = SimpleNamespace(holes=[], summary={"washer_transition_cells": 2})
+    new = SimpleNamespace(holes=[], summary={"washer_transition_cells": 5})
+    assert "2 -> 5" in L.look_refusal(old, new)
+
+
+def _closed(conn, loops) -> bool:
+    """every loop a run of real edges, its last node joined to its first, no node twice in one loop"""
+    ee = RT._edge_elems(conn)
+    return all(len(lp) >= 3 and len(set(lp)) == len(lp)
+               and all((min(a, b), max(a, b)) in ee for a, b in zip(lp, lp[1:] + lp[:1], strict=True)) for lp in loops)
+
+
+def _grid_without(nx, ny, gone):
+    """an nx by ny grid of quads (node (i, j) = j * (nx + 1) + i) with the cells in `gone` left out"""
+    quads = [[j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i]
+             for j in range(ny) for i in range(nx) if (i, j) not in gone]
+    return quads
+
+
+def test_a_plain_region_gets_the_loops_it_always_got():
+    conn = _grid_without(5, 5, {(2, 2)})
+    loops = RT._loops(conn, frozenset(range(len(conn))))
+    assert sorted(len(lp) for lp in loops) == [4, 20] and _closed(conn, loops)
+    outer = max(loops, key=len)
+    assert outer[0] == 0 and outer[1] == 1                    # (from its lowest node, the way the elements run)
+
+
+def test_two_holes_that_share_a_node_come_out_as_closed_loops():
+    # AILOOP-16: the holes at cells (1, 1) and (2, 2) touch at one node. Before, that node was walked once only and
+    # the second hole's loop came out open - a caller then looked up a 'closing edge' that is no edge (KeyError).
+    conn = _grid_without(5, 5, {(1, 1), (2, 2)})
+    loops = RT._loops(conn, frozenset(range(len(conn))))
+    assert sorted(len(lp) for lp in loops) == [4, 4, 20] and _closed(conn, loops)
+    shared = 2 * 6 + 2
+    assert sum(1 for lp in loops if shared in lp) == 2
+
+
+def test_a_hole_whose_rim_meets_the_outer_edge_at_a_node_is_its_own_closed_loop():
+    conn = _grid_without(4, 4, {(0, 0), (1, 1)})              # (the corner cell gone: the outline passes node 6 twice)
+    loops = RT._loops(conn, frozenset(range(len(conn))))
+    assert _closed(conn, loops) and sorted(len(lp) for lp in loops) == [4, 16]
+
+
+def test_a_few_elements_turned_the_other_way_do_not_open_the_loops():
+    # AILOOP-16: a mesh earlier edits left with some elements flipped. Before: open runs of two nodes.
+    conn = _grid_without(6, 6, {(2, 2), (4, 3)})
+    want = sorted(sorted(lp) for lp in RT._loops(conn, frozenset(range(len(conn)))))
+    flipped = [q[::-1] if k in (0, 3, 7, 12, 13, 20, 33) else q for k, q in enumerate(conn)]
+    loops = RT._loops(flipped, frozenset(range(len(flipped))))
+    assert _closed(flipped, loops) and sorted(sorted(lp) for lp in loops) == want
+    # (each loop runs the way most of its elements do: the outer one still counter-clockwise from node 0)
+    outer = max(loops, key=len)
+    assert outer[0] == 0 and outer[1] == 1
+
+
+def test_a_whole_face_relay_is_judged_as_a_whole_and_the_worse_washers_are_named(monkeypatch):
+    # AILOOP-16: the relay took every triangle off its face; one washer that was there came out worse. With the
+    # washer veto (every other tool; no second look) that alone undoes it. Judged as a whole it goes on to the
+    # second look, with the washer named in the numbers.
+    old, new = _bent(((3, 10), (0, 6))), _bent(((0, 0), (0, 0)))
+    f_old, f_new = F.find(old), F.find(new)
+    C_new = F.element_geometry(new, F.conn_of(new))[0]
+    touched = [e for e in range(new.n_elements) if C_new[e][0] > 3.0 and C_new[e][2] < 1e-9]
+    res = SimpleNamespace(ok=True, frozen_ok=True, touched=touched, note="", mesh=new)
+    kw = {"old": old, "new": new, "cad": None, "res": res, "f_old": f_old, "f_new": f_new,
+          "area_old": list(range(len(old.quads), old.n_elements)), "settings": L.LoopSettings(), "median_size": 1.0,
+          "validity_old": L._validity(old)}
+    monkeypatch.setattr(L, "washer_refusal", lambda a, b: "it leaves a washer that is not concentric (H9)")
+    monkeypatch.setattr(L, "spoilt_washers", lambda a, b: [SimpleNamespace(label="H9")])
+    strict = L.check_edit(**kw)
+    assert not strict.ok and "not concentric (H9)" in strict.why
+    whole = L.check_edit(**kw, washer_veto=False)
+    assert whole.ok, whole.why
+    assert whole.numbers["washers_worse"] == {"first": "it leaves a washer that is not concentric (H9)",
+                                              "holes": ["H9"]}
+    # (the panel half of the founder's eye is no washer matter: it still refuses a whole-face relay)
+    monkeypatch.setattr(L, "panel_refusal", lambda a, b: "it lowers the share of regular nodes on panel P1 (90% -> 80%)")
+    assert "regular nodes" in L.check_edit(**kw, washer_veto=False).why
+
+
+def test_the_whole_face_relay_says_it_is_judged_whole_and_the_area_tool_does_not():
+    assert RT.REGION_TOOLS["face_rows_lattice"].get("judged_whole") is True
+    assert not RT.REGION_TOOLS["area_rows_lattice"].get("judged_whole")
+
+
+def test_a_hole_whose_rim_was_divided_anew_is_still_the_same_hole():
+    # (a squashed hole built round again: its rim's centre moves a little; it is matched by place, within a quarter
+    # of its own width)
+    old = SimpleNamespace(holes=[SimpleNamespace(label="H1", centre=(5.0, 5.0, 0.0), state="full", rings=1)],
+                          washers={}, summary={})
+    of = L._old_hole_of(old)
+    assert of(SimpleNamespace(centre=(5.3, 5.0, 0.0), across_mm=2.0)).label == "H1"
+    assert of(SimpleNamespace(centre=(5.8, 5.0, 0.0), across_mm=2.0)) is None
+    # (the washer that had a whole ring and has none now is named; a hole that had none before never is)
+    new = SimpleNamespace(holes=[SimpleNamespace(label="H7", centre=(5.2, 5.0, 0.0), across_mm=2.0, state="broken",
+                                                 rings=0, look=[])], washers={}, summary={})
+    assert [h.label for h in L.spoilt_washers(old, new)] == ["H1"]
+    old.holes[0].state = "broken"
+    assert L.spoilt_washers(old, new) == []

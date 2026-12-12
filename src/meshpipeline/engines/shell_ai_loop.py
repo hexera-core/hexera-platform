@@ -605,9 +605,75 @@ class Checks:
 
 #: AILOOP-12: a panel's regular-node share may not drop by more than this in an edit
 REGULAR_SLACK = 0.005
+#: AILOOP-16: tools that refuse an area (nothing changed) before the area's attempts start to count
+FREE_REFUSALS = 3
+
+
+def _washer_transitions(f: F.Findings) -> dict[str, int]:
+    """each washer's 2:1 transition cells, by its hole's label in this finding"""
+    out: dict[str, int] = {}
+    for h in f.holes:
+        w = (getattr(f, "washers", None) or {}).get(h.label)
+        if w is not None:
+            out[h.label] = len(getattr(w, "transition", ()) or ())
+    return out
+
+
+def _old_hole_of(f_old: F.Findings):
+    """new hole -> the old hole it is, or None. A hole is known by its place: the rim's centre. A rim that an edit
+    divided anew (a squashed hole built round again) moves its centre a little, so the nearest old centre within a
+    quarter of the hole's own width is the same hole."""
+    olds = list(f_old.holes)
+    C = np.asarray([h.centre for h in olds], dtype=float).reshape(-1, 3)
+
+    def of(h):
+        if not olds:
+            return None
+        d = np.linalg.norm(C - np.asarray(h.centre, dtype=float), axis=1)
+        i = int(np.argmin(d))
+        return olds[i] if float(d[i]) <= max(0.011, 0.25 * float(getattr(h, "across_mm", 0.0) or 0.0)) else None
+
+    return of
+
+
+def spoilt_washers(f_old: F.Findings, f_new: F.Findings) -> list:
+    """AILOOP-16: the OLD holes whose washer an edit spoilt - a hole that had a whole ring and now has none, is
+    newly fanned to a box or not concentric, has a ring more, or has more 2:1 cells beside it. They are named to the
+    second look when a whole-face relay is judged as a whole; a hole that had no whole ring before was no washer and
+    is never named."""
+    so, sn = f_old.summary, f_new.summary
+    of = _old_hole_of(f_old)
+    w_old, w_new = _washer_transitions(f_old), _washer_transitions(f_new)
+    out: dict[str, Any] = {}
+    for h in f_new.holes:
+        o = of(h)
+        if o is None or getattr(o, "state", "") != "full":
+            continue
+        worse = getattr(h, "state", "full") != "full" or int(getattr(h, "rings", 0)) > int(getattr(o, "rings", 0))
+        for key in ("holes_fanned_box", "holes_not_concentric"):
+            worse = worse or (h.label in (sn.get(key) or []) and o.label not in (so.get(key) or []))
+        worse = worse or w_new.get(h.label, 0) > w_old.get(o.label, 0)
+        if worse:
+            out[o.label] = o
+    return list(out.values())
 
 
 def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
+    """AILOOP-12, the founder's eye in the keep step: its washer half, then its panel half."""
+    return washer_refusal(f_old, f_new) or panel_refusal(f_old, f_new)
+
+
+def panel_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
+    """AILOOP-12: an edit that lowers a panel's share of regular nodes is never kept."""
+    po, pn = f_old.summary.get("panel_regular") or {}, f_new.summary.get("panel_regular") or {}
+    worse = sorted(k for k in po if k in pn and pn[k] < po[k] - REGULAR_SLACK)
+    if worse:
+        k = worse[0]
+        return f"it lowers the share of regular nodes on panel {k} ({100 * po[k]:.0f}% -> {100 * pn[k]:.0f}%)"
+    return ""
+
+
+def washer_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
     """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for (one ring is the
     default; two EVEN layers only where one ring could not be near square; uneven or 3+ stacked rings never), fans a ring out to a square box, leaves a washer not
     concentric, adds 2:1 cells next to a washer, or lowers a panel's regular-node share is never kept.
@@ -617,6 +683,7 @@ def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
     the measured half and the second look still judge the edit)."""
     so, sn = f_old.summary, f_new.summary
     bare = set(so.get("holes_without_rings") or [])
+    of = _old_hole_of(f_old)
     rings_old = so.get("ring_counts") or {}
     extra = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_new.holes if "extra_rings" in h.look}
     added = [k for k, n in (sn.get("ring_counts") or {}).items() if n > rings_old.get(k, 0) and k in extra]
@@ -625,32 +692,46 @@ def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
                 "even layers only where one ring could not be near square)")
     for key, words in (("holes_fanned_box", "fans a ring out to a square box"),
                        ("holes_not_concentric", "leaves a washer that is not concentric")):
-        cent = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_old.holes
-                if h.label in so.get(key, []) or h.label in bare}
-        new_bad = [h for h in f_new.holes if h.label in sn.get(key, [])
-                   and "@" + ",".join(f"{c:.2f}" for c in h.centre) not in cent]
+        was = set(so.get(key) or []) | bare
+        new_bad = [h for h in f_new.holes if h.label in (sn.get(key) or [])
+                   and getattr(of(h), "label", None) not in was]
         if new_bad:
             return f"it {words} ({', '.join(h.label for h in new_bad[:3])})"
-    t_old, t_new = so.get("washer_transition_cells", 0), sn.get("washer_transition_cells", 0)
-    if t_new > t_old:
-        return f"it adds 2:1 transition cells next to a washer ({t_old} -> {t_new})"
-    po, pn = so.get("panel_regular") or {}, sn.get("panel_regular") or {}
-    worse = sorted(k for k in po if k in pn and pn[k] < po[k] - REGULAR_SLACK)
-    if worse:
-        k = worse[0]
-        return f"it lowers the share of regular nodes on panel {k} ({100 * po[k]:.0f}% -> {100 * pn[k]:.0f}%)"
+    w_old, w_new = _washer_transitions(f_old), _washer_transitions(f_new)
+    if w_old or w_new:
+        # AILOOP-16, like for like: the 2:1 cells are counted washer by washer. A washer the edit MADE (its hole had
+        # no full ring before) brings its own count with it and is not charged to the edit - only a washer that was
+        # there before and now has more of them is.
+        more = []
+        for h in f_new.holes:
+            o = of(h)
+            if (o is not None and o.label not in bare and h.label in w_new and o.label in w_old
+                    and w_new[h.label] > w_old[o.label]):
+                more.append((w_old[o.label] - w_new[h.label], h.label, w_old[o.label], w_new[h.label]))
+        if more:
+            _d, lab, n_old, n_new = sorted(more)[0]
+            return (f"it adds 2:1 transition cells next to a washer that was there before ({lab}: "
+                    f"{n_old} -> {n_new})")
+    else:
+        t_old, t_new = so.get("washer_transition_cells", 0), sn.get("washer_transition_cells", 0)
+        if t_new > t_old:
+            return f"it adds 2:1 transition cells next to a washer ({t_old} -> {t_new})"
     return ""
 
 
 def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f_new: F.Findings,
                area_old: list[int], settings: LoopSettings, median_size: float,
-               validity_old: tuple[int, int]) -> Checks:
+               validity_old: tuple[int, int], washer_veto: bool = True) -> Checks:
     """AILOOP-5, the measured half: everything but the second look.
 
     AILOOP-15, like for like: a tool that relays a whole face redoes more than the area the model marked. 'Before'
     is measured on the old elements the edit really replaced (never fewer than the area marked) plus the same one
     ring of neighbours that 'after' is measured with - so an edit is not charged with the bend at its face's own
-    edge, nor with the badness of elements the 'before' never counted."""
+    edge, nor with the badness of elements the 'before' never counted.
+
+    AILOOP-16, a whole face judged as a whole: `washer_veto` False (the loop passes it for a tool that redoes a whole
+    face, while a second look is on) - a washer that came out worse does not refuse the edit on its own; it is noted
+    in the numbers (`washers_worse`) for the second look, and every other check stands."""
     if not getattr(res, "ok", False):
         return Checks(False, "the tool did not act: " + str(getattr(res, "note", "")))
     if not getattr(res, "frozen_ok", True):
@@ -680,7 +761,12 @@ def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f
         return Checks(False, f"{inv_new - inv_old} elements became invalid", nums)
     if past_new > past_old:
         return Checks(False, f"{past_new - past_old} more elements past Nastran's own limits", nums)
-    look = look_refusal(f_old, f_new)
+    look = washer_refusal(f_old, f_new)
+    if look and not washer_veto:
+        worse = spoilt_washers(f_old, f_new)
+        nums["washers_worse"] = {"first": look, "holes": [h.label for h in worse]}
+        look = ""
+    look = look or panel_refusal(f_old, f_new)
     if look:
         return Checks(False, look, nums)
     cr_old, cr_new = _crease(old, ring_old), _crease(new, ring_new)
@@ -1135,8 +1221,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             continue
         new = getattr(res, "mesh", mesh) if res is not None else mesh
         f_new = find(new) if (res is not None and getattr(res, "ok", False)) else f
+        spec_now = tb.menu.get(dec.tool) or {}
+        whole = bool(s.second_look and isinstance(spec_now, dict) and spec_now.get("judged_whole"))
         checks = (check_edit(old=mesh, new=new, cad=cad, res=res, f_old=f, f_new=f_new, area_old=area,
-                             settings=s, median_size=median, validity_old=validity)
+                             settings=s, median_size=median, validity_old=validity, washer_veto=not whole)
                   if res is not None else Checks(False, ev["tool"]["note"]))
         ev["checks"] = {"ok": checks.ok, "why": checks.why, **checks.numbers}
         verdict = None
@@ -1145,8 +1233,16 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             ba = P.before_after(mesh, new, pics.camera, before_tint=area, after_tint=touched, cad=disp,
                                 knots_before=np.flatnonzero(f.irregular), knots_after=np.flatnonzero(f_new.irregular))
             ev["pictures"]["before_after"] = _write(rdir / f"a{len(hist) + 1}_before_after.png" if rdir else None, ba)
+            said = ""
+            if whole:
+                # (the whole face was redone: the judge is told so, and which washers that were there came out worse)
+                ww = checks.numbers.get("washers_worse") or {}
+                said = "It redid a WHOLE FACE. " + (
+                    f"Washers that were there before and came out worse: {', '.join(ww.get('holes') or []) or 'one'} "
+                    f"(the first: {ww.get('first')}); each is redone next by the hole tools." if ww else
+                    "No washer that was there before came out worse.")
             verdict = await D.judge(before_after_png=ba, figures_before=checks.numbers.get("area_before", {}),
-                                    figures_after=checks.numbers.get("area_after", {}), notes=notes,
+                                    figures_after=checks.numbers.get("area_after", {}), notes=notes, whole_face=said,
                                     region_sig=sig, geometry=geometry, menu=tb.menu, usage=usage, tool=dec.tool,
                                     job_id=job_id, user_id=user_id, call=call, examples=s.examples,
                                     themes=D.themes_for(region) if s.examples else None)
@@ -1187,15 +1283,21 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                        else f"it measured better but looked {verdict.verdict}: {verdict.reason}")
             else:
                 why = checks.why
-            hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
+            acted = bool(res is not None and not isinstance(res, Stalled) and getattr(res, "ok", False))
+            hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why,
+                         **({} if acted else {"no_act": True})})
             tried_here[tkey] = undone_any[gkey] = why[:200]
             if not isinstance(res, Stalled) and area_refusal(dec.tool, why):
                 # AILOOP-11: a refusal that is the area's own: the tool is not offered there again
                 blocked[bkey] = why[:200]
                 ev["blocked"] = bkey
             ev.update(outcome="undone", why=why)
-            if len(hist) >= s.max_attempts:
-                set_aside(f"{s.max_attempts} attempts undone")
+            # AILOOP-16: a tool that refused (it changed nothing and said why) has not used up one of the area's
+            # attempts - the next tool is still to be tried there - for up to FREE_REFUSALS refusals
+            n_acted = sum(1 for h in hist if not h.get("no_act"))
+            if n_acted >= s.max_attempts or len(hist) >= s.max_attempts + FREE_REFUSALS:
+                set_aside(f"{n_acted} attempts undone" + (f", {len(hist) - n_acted} tools refused"
+                                                          if len(hist) > n_acted else ""))
         events.append(ev)
         entries.append(_entry(rule=RULE_KEEP, decided="region_edit", value=ev["outcome"], source=_src(dec),
                               inputs={"region": sig, "tool": dec.tool, "args": dec.args, "box": dec.box,
