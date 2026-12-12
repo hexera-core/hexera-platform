@@ -677,11 +677,22 @@ PLAN_WALL_NOTE = ("the thinnest wall the plan holds, from the check's own measur
                   "count through it. Say this place when asked about the thinnest wall, as planned, never as built")
 
 
-def planned_thinnest_wall(plan: Mapping | None) -> dict:
+#: PLAN-fea-45: how a wall the user's typed size holds is told at the plan step
+PLAN_WALL_HELD_NOTE = ("the size you typed holds on this wall too (it is your size, not ours): the elements there are "
+                       "that size, so fewer than our 2 go through it. Say it as a warning before the run, with the way "
+                       "to get the finer size there; never say the rules' finer size as what will be built")
+
+
+def planned_thinnest_wall(plan: Mapping | None, held: Mapping | None = None) -> dict:
     """CHAT-F3 (dev, 11 Dec, exercise_jion at 2 mm): the plan step said "the 2 mm thinnest wall would have about 1
     element" - the part panel's wall rays (2 mm) - while the plan holds a 1.68 mm thin spot on Face_7. The plan's
     thinnest wall (wall, thin spot or taper zone, by thickness): {"mm", "where", "face", "at_mm", "planned_size_mm",
-    "planned_through_wall", "needed", "what_this_is"}; {} when the plan holds none. Pure."""
+    "planned_through_wall", "needed", "what_this_is"}; {} when the plan holds none.
+    PLAN-fea-45 (dev, 12 Dec: "2 mm on the whole part" - the chat said 0.7603 mm and 2 through at Face_7, the mesh was
+    built at 2 mm): a wall the user's typed size holds coarser - marked so in the plan (`crossed`, engines/fea_plan.
+    user_sized), or `held` (fea_plan.held_walls of the plan the notes were costed with) when this plan was made
+    before the notes - is said at the size held and the count it gives, with "held_by_your_size", "rules_size_mm" and
+    the warning. Pure."""
     try:
         zones = [z for z in (plan or {}).get("zones") or () if isinstance(z, Mapping)
                  and str(z.get("kind") or "") in ("wall", "wall_spot", "taper") and z.get("thickness_m")]
@@ -695,9 +706,36 @@ def planned_thinnest_wall(plan: Mapping | None) -> dict:
                **({"face": faces[0]} if faces else {}),
                **{k: row[k] for k in ("at_mm", "planned_size_mm", "planned_through_wall", "needed") if k in row},
                "what_this_is": PLAN_WALL_NOTE}
+        from meshpipeline.engines import fea_plan as FR
+        mine = FR.held_walls([z])
+        if mine is None and isinstance(held, Mapping) and held.get("size_mm") and not (plan or {}).get("with_your_notes"):
+            # a plan made before the notes: the size the notes hold the walls at, from the plan they were costed with
+            size = float(held["size_mm"])
+            if row.get("planned_size_mm") and float(row["planned_size_mm"]) < size * (1 - 1e-6) and row.get("wall_mm"):
+                t = float(row["wall_mm"])
+                mine = {**dict(held), "thickness_mm": t, "size_mm": size, "through": round(t / size, 2),
+                        "rules_size_mm": row["planned_size_mm"], **({"faces": faces[:4]} if faces else {})}
+        if mine:
+            out.update(planned_size_mm=round(float(mine["size_mm"]), 4),
+                       planned_through_wall=round(float(mine["through"]), 2), held_by_your_size=True,
+                       **({"rules_size_mm": round(float(mine["rules_size_mm"]), 4)} if mine.get("rules_size_mm") else {}),
+                       warning=FR.held_walls_words(mine), what_this_is=f"{PLAN_WALL_NOTE}. {PLAN_WALL_HELD_NOTE}")
         return out
     except Exception:  # noqa: BLE001 - no place said
         return {}
+
+
+def costed_held_walls(session_id: str) -> dict | None:
+    """PLAN-fea-45: the walls the latest costed reading of the notes holds under 2 through (the plan facts' own
+    `thin_walls_held`, application/plan_cost.plan_facts); None with none. Never raises."""
+    try:
+        from meshpipeline.application import part_matches as PM
+        reading = PM._read(str(session_id), PM.MATCHES) or {}
+        plan = ((reading.get("cost") or {}).get("after") or {}).get("plan") or {}
+        got = plan.get("thin_walls_held")
+        return dict(got) if isinstance(got, Mapping) and got.get("size_mm") else None
+    except Exception:  # noqa: BLE001 - none said
+        return None
 
 
 def _kind_word(kind: str) -> str:

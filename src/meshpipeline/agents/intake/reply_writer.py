@@ -577,7 +577,9 @@ def _check_facts(session_id: str) -> dict:
         # CHAT-F3: THE PLAN'S OWN THINNEST WALL - a thin spot the panel's wall rays miss (exercise_jion: 1.68 mm on
         # Face_7 under a panel's 2 mm) is the thinnest wall said, with its face, its point and the planned count there
         from meshpipeline.application import mesh_lookup
-        planned = mesh_lookup.planned_thinnest_wall(mesh_lookup.kept_plan(session_id))
+        # PLAN-fea-45: a wall the size typed holds coarser is said at that size and the count it gives (a warning)
+        planned = mesh_lookup.planned_thinnest_wall(mesh_lookup.kept_plan(session_id),
+                                                    held=mesh_lookup.costed_held_walls(session_id))
         rays = out.get("thinnest_wall") or {}
         if planned.get("mm") and (not rays.get("mm") or float(planned["mm"]) < float(rays["mm"]) - 0.005):
             if rays:

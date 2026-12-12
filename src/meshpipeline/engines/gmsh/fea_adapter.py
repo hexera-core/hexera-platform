@@ -2774,6 +2774,10 @@ def _mesh(workspace) -> int:
         # otherwise)
         from meshpipeline.engines.control_appliers import asked_count
         asked_through = asked_count(plan)
+        # PLAN-fea-45: the walls a size the user typed holds under 2 through - the check and the result are held to
+        # the count that size gives, and say it as a note (never "2 planned" on a mesh built as asked)
+        from meshpipeline.engines.fea_plan import held_walls
+        held_through = held_walls(plan.get("zones") or []) if asked_through is None else None
         # EVERY CAD FACE ACCOUNTED FOR (engines/fea_review.face_accounting): named in the files, or left out for a
         # measured reason - a skin of no thickness (MESH-8) or a tiny face merged into its neighbour (MESH-9)
         try:
@@ -2851,6 +2855,7 @@ def _mesh(workspace) -> int:
                        if plan.get("coarsened") else {}),
                     "through_wall_min": tw, "rules": rules, "quality": shape, "exports": exports,
                     **({"through_wall_asked": asked_through} if asked_through is not None else {}),
+                    **({"through_wall_held": held_through} if held_through else {}),
                     # PLAN-fea-17: the parts, how they are joined, and every joint as written
                     **({"assembly": assembly_out} if asm else {}),
                     # LAD-fea-9: the parts fTetWild meshed, how close to the CAD, the faces it affected

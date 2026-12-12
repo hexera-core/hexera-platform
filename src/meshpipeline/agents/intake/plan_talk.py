@@ -725,6 +725,10 @@ def plan_facts_line(f: Mapping) -> str:
                     else f"{_mm_words(e[0])} to {_mm_words(e[1])} at the edges")
     if bits:
         out.append(f"That is {_and(bits)}.")
+    if f.get("thin_walls"):
+        # PLAN-fea-45: the walls the size typed holds under 2 through, said before the run with the way back
+        t = str(f["thin_walls"])
+        out.append(t[:1].upper() + t[1:])
     if f.get("element_asked"):
         out.append(f"You asked for {f['element_asked']} elements; the plan has {f.get('element') or 'another kind'}, "
                    "so that is not applied.")
