@@ -420,9 +420,11 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     vol = ps.volume(ps.Swept(xyz=xyz, hexa=made.hexa, penta=made.penta, layers=made.layers))
     if not why and abs(vol - cad) > ps.SWEEP_VOLUME_TOL * cad:
         why = f"its volume is {(vol - cad) / cad:+.2%} off the body's"
-    edges = sum(isinstance(t, pt.Ramp) for t in tapers)
-    holes = len(tapers) - edges
-    b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges, "why": why,
+    fillets = sum(isinstance(t, pt.Ramp) and t.arc for t in tapers)
+    edges = sum(isinstance(t, pt.Ramp) for t in tapers) - fillets
+    holes = len(tapers) - edges - fillets
+    b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges,
+                                 "fillets": fillets, "why": why,
                                  "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
                                  # (bricks past a quality limit: step nodes alone, then per share tried)
                                  "rows_follow_past": tried,
@@ -430,9 +432,10 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     if not why:
         made.xyz = xyz
         said = " and ".join(x for x in (f"{holes} tapered hole(s) (countersinks)" if holes else "",
-                                        f"{edges} chamfered edge(s)" if edges else "") if x)
-        made.notes.append(f"{said} are hexahedra: each is built as a step and its nodes moved onto the slanted face "
-                          f"({pt.RULE_TAPER}, {pt.RULE_RAMP}).")
+                                        f"{edges} chamfered edge(s)" if edges else "",
+                                        f"{fillets} filleted corner(s)" if fillets else "") if x)
+        made.notes.append(f"{said} are hexahedra: each is built as a step and its nodes moved onto the slanted or "
+                          f"round face ({pt.RULE_TAPER}, {pt.RULE_RAMP}, {pt.RULE_FILLET}).")
     return why
 
 

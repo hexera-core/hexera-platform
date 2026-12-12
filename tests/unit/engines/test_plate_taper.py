@@ -382,3 +382,131 @@ def test_a_body_that_is_a_prism_as_it_stands_is_never_squared_into_free_quads(tm
     assert set(kinds) == {"CHEXA"}
     th = r.get("tapered_holes") or {}
     assert not th.get("kept") or "laid out directly" in " ".join(r.get("flat_notes") or [])
+
+
+# ---- PLAN-hex17: fillets in inner corners ----------------------------------------------------------------------------
+
+def _rounded(shape, r, pick):
+    """`shape` with the edges `pick(a, b)` says (by their two end points) rounded `r` mm."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    mk, seen, ex = BRepFilletAPI_MakeFillet(shape), [], TopExp_Explorer(shape, TopAbs_EDGE)
+    while ex.More():
+        e = TopoDS.Edge_s(ex.Current())
+        ex.Next()
+        if any(e.IsSame(s) for s in seen):
+            continue
+        seen.append(e)
+        c = BRepAdaptor_Curve(e)
+        a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+        if pick((a.X(), a.Y(), a.Z()), (b.X(), b.Y(), b.Z())):
+            mk.Add(r, e)
+    return mk.Shape()
+
+
+def _foot(x):
+    """The edge along y at height 10 and this x (the foot of an upright wall on a 10 mm base)."""
+    return lambda a, b: all(abs(p[0] - x) < 1e-6 and abs(p[2] - 10.0) < 1e-6 for p in (a, b))
+
+
+def _filleted_bracket(r, holes=True):
+    """An L-bracket (80 x 50, 10 mm legs, 60 high) with a fillet of radius r in its inside corner."""
+    from tests.fea_fixtures import _box, _cut, _cyl, _fuse
+
+    s = _rounded(_fuse(_box(0, 0, 0, 80, 50, 10), _box(0, 0, 10, 10, 50, 50)), r, _foot(10.0))
+    for y in ((15.0, 35.0) if holes else ()):
+        s = _cut(s, _cyl(50, y, 0, 4.0, 10.0))
+    return s
+
+
+def test_a_fillet_in_an_inner_corner_is_read_and_a_rounded_outer_edge_is_not():
+    pytest.importorskip("OCP")
+    from tests.fea_fixtures import _box
+
+    from meshpipeline.engines import plate_taper as pt
+
+    got = pt.fillets_of(_solid(_filleted_bracket(6.0)))
+    assert len(got) == 1 and got[0].arc
+    f = got[0]
+    assert f.floor == pytest.approx(6.0) and f.wall == pytest.approx(6.0) and f.run[1] - f.run[0] == pytest.approx(50.0)
+    assert sorted((round(f.up_lo, 6), round(f.out_lo, 6))) == [10.0, 10.0]           # the sharp corner it fills
+    assert pt.ramps_of(_solid(_filleted_bracket(6.0))) == []
+    # an outer edge rounded: the open space is not on the round face's axis side
+    block = _rounded(_box(0, 0, 0, 60, 40, 20), 5.0, lambda a, b: all(abs(p[0]) < 1e-6 and abs(p[2] - 20) < 1e-6 for p in (a, b)))
+    assert pt.fillets_of(_solid(block)) == []
+    # squared, the corner is sharp again and nothing is left to square
+    sq = pt.squared(_solid(_filleted_bracket(6.0)))
+    assert sq is not None and len(sq[1]) == 1 and pt.fillets_of(sq[0]) == []
+
+
+def test_the_corners_nodes_go_round_the_fillet_in_their_own_order():
+    """PLAN-hex17, the move alone: floor then wall of a corner at (up 10, out 10), radius 6, laid round the quarter
+    circle centred at (16, 16). Its two ends stay where they are (the round face is tangent there)."""
+    from meshpipeline.engines import plate_taper as pt
+
+    f = pt.Ramp(up=np.array([0.0, 0, 1]), out=np.array([1.0, 0, 0]), along=np.array([0.0, 1, 0]), up_lo=10.0,
+                up_hi=16.0, out_lo=10.0, out_hi=16.0, run=(0.0, 50.0), arc=True)
+    floor = [[x, 5.0, 10.0] for x in (16.0, 14.0, 12.0, 10.0)]                       # from its outer edge to the corner
+    wall = [[10.0, 5.0, z] for z in (12.0, 14.0, 16.0)]
+    other = [[30.0, 5.0, 10.0], [10.0, 5.0, 30.0], [5.0, 5.0, 5.0]]
+    xyz = np.array(floor + wall + other)
+    out, recs = pt.move_onto(xyz, [f], 1e-6)
+    centre = np.array([16.0, 5.0, 16.0])
+    assert np.linalg.norm(out[:7] - centre, axis=1) == pytest.approx(6.0)             # all on the round face
+    assert np.array_equal(out[0], xyz[0]) and out[6] == pytest.approx(xyz[6])          # its two ends stay
+    turn = np.degrees(np.arctan2(centre[0] - out[:7, 0], centre[2] - out[:7, 2]))
+    assert turn == pytest.approx(np.arange(7) * 15.0, abs=1e-6)                      # even steps, in their order
+    assert np.array_equal(out[7:], xyz[7:])                                          # no other node moves
+    assert recs[0]["floor_nodes"] == 4
+
+
+@pytest.mark.parametrize(("name", "make", "size", "fillets"), [
+    ("6 mm fillet, 4 mm", lambda: _filleted_bracket(6.0), 4.0, 1),
+    ("6 mm fillet, 2 mm", lambda: _filleted_bracket(6.0), 2.0, 1),
+    ("a fillet smaller than an element (2 mm at 4 mm)", lambda: _filleted_bracket(2.0), 4.0, 1),
+    ("a wide fillet (16 mm at 4 mm)", lambda: _filleted_bracket(16.0), 4.0, 1),
+    ("no holes: the fillet runs along the sweep", lambda: _filleted_bracket(6.0, holes=False), 4.0, 1),
+])
+def test_a_filleted_corner_is_all_hexahedra_on_its_round_face(tmp_path, name, make, size, fillets):
+    """PLAN-hex17: before, one fillet put the whole bracket on hexahedra-and-tetrahedra (lab, 4 mm: 990 hexahedra,
+    2,148 tetrahedra, 80 of them under 0.2). Now all hexahedra, and the mesh is the body with its fillet: the
+    volume, and where the corner's nodes lie."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import plate_prism as pp
+    from meshpipeline.engines import plate_taper as pt
+    from meshpipeline.engines import solid_shape as ss
+
+    solid = _solid(make())
+    f = pt.fillets_of(solid)[0]
+    m, r, kinds = _build(solid, tmp_path, size)
+    assert set(kinds) == {"CHEXA"}, (name, kinds, r.get("tapered_holes"))
+    th = r["tapered_holes"]
+    assert th["kept"] and th["fillets"] == fillets and th["edges"] == 0 and th["holes"] == 0
+    sq = ss.measure(m)
+    assert sq["invalid"] == 0 and sq["past_any"] == 0 and sq["figures"]["scaled_jacobian_brick"]["worst"] > 0.7, name
+    assert abs(r["mesh_volume_mm3"] / pp.volume(solid) - 1.0) < 0.005
+    # no node in the open space the round face looks into, and whole lines of nodes on it
+    x = np.asarray(m.nodes, float)
+    up, side = x @ f.up, x @ f.out
+    away = np.hypot(up - f.up_hi, side - f.out_hi)
+    boxed = (up < f.up_hi - 1e-6) & (side < f.out_hi - 1e-6)
+    assert away[boxed].min() > f.floor - 1e-6
+    assert int((np.abs(away[boxed] - f.floor) < 1e-6).sum()) >= 3
+
+
+def test_a_wall_with_a_fillet_at_its_foot_on_both_sides_is_all_hexahedra(tmp_path):
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from tests.fea_fixtures import _box, _cut, _cyl, _fuse
+
+    s = _fuse(_box(0, 0, 0, 100, 50, 10), _box(45, 0, 10, 10, 50, 40))
+    s = _rounded(s, 5.0, lambda a, b: _foot(45.0)(a, b) or _foot(55.0)(a, b))
+    for x in (20.0, 80.0):
+        s = _cut(s, _cyl(x, 25, 0, 4.0, 10.0))
+    _m, r, kinds = _build(s, tmp_path, 4.0)
+    assert set(kinds) == {"CHEXA"} and r["tapered_holes"]["fillets"] == 2 and r["tapered_holes"]["kept"]

@@ -32,6 +32,13 @@ RULE_TAPER = "PLAN-hex14"
 #: body's flat faces at right angles is that corner with a slice cut off: SQUARE it (cut the box the chamfer spans)
 #: and the body is a stepped prism; then the step's floor and wall nodes are moved onto the chamfer.
 RULE_RAMP = "PLAN-hex15"
+#: PLAN-hex17 (12 Dec, the next piece: fillets): A FILLET IN AN INNER CORNER IS HEXAHEDRA, the same way. A quarter-round
+#: face that fills the corner between two of the body's flat faces at right angles (tangent to both) is that corner
+#: with material added: SQUARE it (cut the box the fillet spans - the corner is sharp again) and the body is a stepped
+#: prism; then the nodes of the corner's two faces, within the fillet's radius of the corner, are moved onto the
+#: round face in the order they lie, and the rows behind them follow. The round face meets both flat faces smoothly,
+#: so no element is folded at its ends. (A ROUNDED OUTER EDGE is not this: its ends would fold flat - not built yet.)
+RULE_FILLET = "PLAN-hex17"
 #: a cone is a tapered hole when its faces close all the way round (share of a full turn)
 FULL_TURN = 0.999
 #: the cone's narrow end is a hole or a floor, never a point: its radius is at least this share of the wide one
@@ -71,6 +78,9 @@ class Ramp:
     out_lo: float
     out_hi: float
     run: tuple[float, float]
+    #: PLAN-hex17: not a flat chamfer but a FILLET in an inner corner - the quarter-round face of radius floor = wall
+    #: centred at (up_hi, out_hi), tangent to the corner's floor (up_lo) and its wall (out_lo)
+    arc: bool = False
 
     @property
     def floor(self) -> float:
@@ -272,6 +282,71 @@ def _ramp(solid, m: np.ndarray, up: np.ndarray, side: np.ndarray, pts: np.ndarra
     return r if all(_state(solid, p, tol) == want for p, want in checks) else None
 
 
+def fillets_of(solid) -> list[Ramp]:
+    """PLAN-hex17: every quarter-round face of `solid` that is a fillet in an inner corner between two of its flat
+    faces at right angles: open space on the round face's axis side, material in the corner behind it, the two flat
+    faces going on past it, and the fillet running to the body's end both ways. Never raises."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.GeomAbs import GeomAbs_Cylinder
+
+    lo, hi = pp.bbox(solid)
+    tol = 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-7
+    out: list[Ramp] = []
+    for f in pp.faces_of(solid):
+        try:
+            s = BRepAdaptor_Surface(f)
+            if s.GetType() != GeomAbs_Cylinder:
+                continue
+            cyl = s.Cylinder()
+            rad = float(cyl.Radius())
+            at, ax = pp._v(cyl.Axis().Location()), pp._v(cyl.Axis().Direction())
+            u0, u1, v0, v1 = BRepTools.UVBounds_s(f)
+            if abs(abs(u1 - u0) - 0.5 * math.pi) > 1e-6 or rad <= tol:
+                continue
+            p0, p1, far = pp._v(s.Value(u0, v0)), pp._v(s.Value(u1, v0)), pp._v(s.Value(u0, v1))
+            centre = at + ax * float((p0 - at) @ ax)
+            up, side = (centre - p0) / rad, (centre - p1) / rad        # (from each end of the arc towards the axis)
+            if abs(float(up @ side)) > 1e-6:
+                continue
+            along = np.cross(up, side)
+            c = sorted((float(p0 @ along), float(far @ along)))
+            r = Ramp(up=up, out=side, along=along, up_lo=float(centre @ up) - rad, up_hi=float(centre @ up),
+                     out_lo=float(centre @ side) - rad, out_hi=float(centre @ side), run=(c[0], c[1]), arc=True)
+            if r.run[1] - r.run[0] <= tol:
+                continue
+            eps, mid = 0.05 * rad, 0.5 * (r.run[0] + r.run[1])
+            checks = [
+                (r.point(r.up_hi - 0.15 * rad, r.out_hi - 0.15 * rad, mid), "out"),      # open on the axis side
+                (r.point(r.up_lo + 0.1 * rad, r.out_lo + 0.1 * rad, mid), "in"),         # the fillet's own material
+                (r.point(r.up_lo - eps, r.out_hi + eps, mid), "in"),                     # the floor goes on past it
+                (r.point(r.up_lo + eps, r.out_hi + eps, mid), "out"),
+                (r.point(r.up_hi + eps, r.out_lo - eps, mid), "in"),                     # and so does the wall
+                (r.point(r.up_hi + eps, r.out_lo + eps, mid), "out"),
+                (r.point(r.up_lo - eps, r.out_lo - eps, mid), "in"),                     # material in the corner
+                (r.point(r.up_lo - eps, r.out_lo - eps, r.run[1] + eps), "out"),         # it runs to the body's end
+                (r.point(r.up_lo - eps, r.out_lo - eps, r.run[0] - eps), "out"),         # both ways
+            ]
+            if all(_state(solid, p, tol) == want for p, want in checks):
+                out.append(r)
+        except Exception as exc:  # noqa: BLE001 - a face that cannot be read is no fillet
+            _log.debug("round face not read (%s)", exc)
+    return out
+
+
+def _onto(feat, s):
+    """Where the point `s` along a step's floor-then-wall (from the floor's outer edge) goes: (up the wall from the
+    floor's level, along the floor from its outer edge). A cone or a chamfer: the same share of the way along the
+    slanted line. A fillet (PLAN-hex17): the same share of the way round the quarter circle, which leaves the floor
+    and reaches the wall smoothly."""
+    floor, wall = feat.floor, feat.wall
+    share = np.clip(np.asarray(s, float) / (floor + wall), 0.0, 1.0)
+    if isinstance(feat, Ramp) and feat.arc:
+        turn = share * (0.5 * math.pi)
+        return wall * (1.0 - np.cos(turn)), floor * np.sin(turn)
+    return share * wall, share * floor
+
+
 def _step_of(r: Ramp, solid, tol: float):
     """The box that squares this chamfer: from the step's inner corner out past both faces and both ends (open
     space there, by the reading)."""
@@ -290,7 +365,7 @@ def squared(solid) -> tuple[object, list] | None:
     leave one solid. Never raises."""
     try:
         tapers = tapers_of(solid)
-        ramps = ramps_of(solid)
+        ramps = [*ramps_of(solid), *fillets_of(solid)]
         if not tapers and not ramps:
             return None
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
@@ -327,7 +402,7 @@ def squared(solid) -> tuple[object, list] | None:
         u = ShapeUpgrade_UnifySameDomain(op.Shape(), True, True, True)
         u.Build()
         got = pp.solids_of(u.Shape())
-        if len(got) != 1 or tapers_of(got[0]) or ramps_of(got[0]):
+        if len(got) != 1 or tapers_of(got[0]) or ramps_of(got[0]) or fillets_of(got[0]):
             return None
         return got[0], [*tapers, *ramps]
     except Exception as exc:  # noqa: BLE001 - no squared solid: the body is meshed as it is
@@ -407,10 +482,12 @@ def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, h
         under = (a < -tol) & (t >= -tol) & (t <= floor + tol)                 # under the floor
         behind = (t > floor + tol) & (a >= -tol) & (a <= wall + tol)          # behind the wall
         corner = (a < -tol) & (t > floor + tol)
-        full = floor * wall / (floor + wall)
-        size = np.where(under, np.clip(t, 0.0, floor) * wall / (floor + wall),
-                        np.where(behind, floor * (wall - np.clip(a, 0.0, wall)) / (floor + wall),
-                                 np.where(corner, full, 0.0)))
+        # the step point nearest each node (s along floor-then-wall) and where that point goes
+        s_near = np.where(under, np.clip(t, 0.0, floor), np.where(behind, floor + np.clip(a, 0.0, wall), floor))
+        to_a, to_t = _onto(feat, s_near)
+        d_a = to_a - np.where(behind, np.clip(a, 0.0, wall), 0.0)
+        d_t = to_t - np.where(under, np.clip(t, 0.0, floor), floor)
+        size = np.where(under | behind | corner, np.maximum(np.abs(d_a), np.abs(d_t)), 0.0)
         deep = np.where(under, -a, np.where(behind, t - floor, np.where(corner, np.maximum(-a, t - floor), np.inf)))
         reach = SPREAD_REACH * max(floor, wall)
         near = (under | behind | corner) & within & (size > tol) & (deep < reach)
@@ -445,7 +522,7 @@ def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, h
         share = np.where(here > 1e-9, np.clip(1.0 - deep[sup] / np.maximum(here, 1e-9), 0.0, 1.0), 0.0)
         share = share * np.interp(c[sup], cs, rise)
         share[held[sup]] = 0.0
-        extra[sup] += (size[sup] * share)[:, None] * (e_a[sup] - e_t[sup])
+        extra[sup] += (d_a[sup] * share)[:, None] * e_a[sup] + (d_t[sup] * share)[:, None] * e_t[sup]
     return extra
 
 
@@ -457,12 +534,13 @@ def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.nda
     floor = inside & (np.abs(up - r.up_lo) <= tol) & (side >= r.out_lo - tol) & (side <= r.out_hi + tol)
     wall = inside & (np.abs(side - r.out_lo) <= tol) & (up >= r.up_lo - tol) & (up <= r.up_hi + tol) & ~floor
     s = np.where(floor, r.out_hi - side, r.floor + (up - r.up_lo))
-    share = np.clip(s / (r.floor + r.wall), 0.0, 1.0)
+    to_up, to_in = _onto(r, s)
     pick = floor | wall
     move = np.zeros_like(xyz)
-    move[pick] = (r.up[None, :] * (r.up_lo + share[pick] * r.wall - up[pick])[:, None]
-                  + r.out[None, :] * (r.out_hi - share[pick] * r.floor - side[pick])[:, None])
-    return pick, move, {"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()),
+    move[pick] = (r.up[None, :] * (r.up_lo + to_up[pick] - up[pick])[:, None]
+                  + r.out[None, :] * (r.out_hi - to_in[pick] - side[pick])[:, None])
+    # (a fillet smaller than an element has the corner's own line of nodes and no other: that line carries it)
+    return pick, move, {"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()) + (int(floor.sum()) if r.arc else 0),
                         "moved_mm": round(float(np.linalg.norm(move, axis=1).max()) if pick.any() else 0.0, 4)}
 
 
