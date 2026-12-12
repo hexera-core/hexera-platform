@@ -60,6 +60,10 @@ def test_elements_through_the_walls_asked_get_the_finer_zone_with_or_without_a_t
         thin = next(z for z in target["zones"] if z["id"] == "T7_1")
         assert status == "applied" and thin["size_m"] == pytest.approx(THIN / 2)
         assert not thin.get("crossed") and P.held_walls(target["zones"]) is None
+        thick = next(z for z in target["zones"] if z["id"] == "W2")
+        # both asks met: the 8 mm wall keeps the 2 mm typed (4 through), never the count's coarser 4 mm (lab, 12 Dec:
+        # the 6.5 mm walls went to 3.25 mm under a 2 mm typed size)
+        assert thick["size_m"] == pytest.approx(TYPED if thick.get("user") else THICK / 2)
 
 
 def test_the_check_and_the_result_are_held_to_what_the_typed_size_gives_and_say_it_as_a_note():
