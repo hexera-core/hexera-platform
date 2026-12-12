@@ -762,6 +762,12 @@ def test_no_face_is_twisted_inside_the_corner_where_two_chamfers_meet(tmp_path):
     assert th["rows_move"] == "smooth" and th["past_a_limit"] == 0 and th["rows_follow_past"][0] == 8, th
     got = ss.measure(m)
     assert got["invalid"] == 0 and got["past_any"] == 0 and got["figures"]["warp_deg"]["worst"] < 10.0
+    # ... and the verdict's own comparison lists no row as past (dev, job e3465b85: "measured 45, limit at least 45"
+    # stood under past a limit - a mitre's corners are AT 45 and 135 degrees)
+    from meshpipeline.contracts.decision_record import limit_met
+
+    missed = [row for row in ss.rows(got) if limit_met(row["measured"], row["op"], row["limit"]) is False]
+    assert not missed, missed
     assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
     x = np.asarray(m.nodes, float)
     shell = TopExp_Explorer(_solid(shape), TopAbs_SHELL).Current()
