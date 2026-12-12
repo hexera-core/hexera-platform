@@ -597,7 +597,8 @@ class IntakeToolExecutor:
         # reading (measured_choice.upload_form: the staged file first, then the source's name).
         # Every engine check below asks the engine whether it takes THIS file for the flow; ''
         # (no upload, or a name that says nothing) claims nothing, and nothing is refused on it.
-        return measured_choice.upload_form(self._staged_upload(), self.state.source_ref)
+        return measured_choice.upload_form(self._staged_upload(), self.state.source_ref,
+                                           str(self.state.session_id or ""))
 
     def _with_measured_locations(self, patches):
         # near_mm from the confirmed openings (geometry_confirmation.confirmed_port_locations), never over one sent
@@ -882,7 +883,11 @@ class IntakeToolExecutor:
         # as purpose_incompatible - the model was then handed the turn (slug crsv5rv, 0057)
         from meshpipeline.agents.intake import flow as _flow
         repair_only = _flow.repair_only(st.conversation)
+        # API-NO-CAD: only a ranking made on the MEASURED geometry (the traits the geometry worker kept) overrides the
+        # model's capable pick - one made on the flow and the file's kind alone does not (it chose cfMesh over the
+        # snappyHexMesh / Gmsh the case had, and the "cannot mesh what the user confirmed" refusal never ran)
         if (not chosen_by_user and not repair_only and recd is not None and recd.engine
+                and measured_choice.measured(recd)
                 and recd.engine in self._engines and recd.engine != eng
                 and es.state_of(sel) != es.CONFIRMED):
             logger.info("Intake: the model proposed %s; the measured recommendation %s is "

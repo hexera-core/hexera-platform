@@ -293,7 +293,11 @@ def warnings(facts: dict | None) -> list[str]:
     f = facts or {}
     if not has_solid(f):
         return []
-    out = ICC.problem_lines(f)
+    from meshpipeline.application import loose_surface
+
+    # LOOSE-1: surfaces in no solid, which a solid mesh leaves out - said first, with what share of the model they are
+    loose = loose_surface.stage_warning(f)
+    out = ([loose] if loose else []) + ICC.problem_lines(f)
     names, many = _part_names(f), (body_count(f) or 0) > 1
     seen: set = set()
     for sus in _suspects(f):
@@ -390,6 +394,13 @@ def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list
     if blocked:
         return "Not a closed solid"
     f = facts or {}
+    from meshpipeline.application import loose_surface
+
+    loose = loose_surface.of_facts(f)
+    if loose and loose_surface.most_missing(loose):
+        # LOOSE-1: most of the model is surfaces a solid mesh leaves out - that is the line, before any problem count
+        return (f"{loose_surface._pct(loose.get('area_share') or 0)} of the model is loose surfaces - a solid mesh "
+                "leaves them out")
     names, many = _part_names(f), (body_count(f) or 0) > 1
     whos: dict[str, set] = {}
     for sus in _suspects(f):
@@ -609,6 +620,11 @@ def plan_view(facts: dict | None) -> dict | None:
         full = {**full, **{k: v for k, v in stand.items() if k in (
             "elements", "at_least", "where", "machine", "cpus", "cores", "memory_gib", "standard", "minutes",
             "usual_minutes")}}
+        if stand.get("source") == "asked":
+            # NOTE-61: the count the notes state, before it is costed: the run aims at it - its time and machine are
+            # the run's to say, never the other count's
+            full = {k: v for k, v in full.items() if k not in ("minutes", "usual_minutes")}
+            full["asked"] = str(stand.get("mode") or "about")
     rec = PLAN_QUICKER if got.get("recommended") == PLAN_QUICKER else PLAN_FULL
     options = [_option(full, PLAN_FULL, rec)]
     if got.get("choice") and isinstance(got.get("quicker"), dict):
@@ -622,6 +638,9 @@ def plan_view(facts: dict | None) -> dict | None:
         # note under it each said "A retry can take longer.") - the count and the time, and the machine only when it
         # is not the standard one (RUN-10: a faster machine to finish sooner)
         count = _elements_words(int(full.get("elements") or 0), bool(full.get("at_least")))
+        if full.get("asked"):
+            bound = {"at_most": "at most", "at_least": "at least"}.get(str(full["asked"]), "about")
+            count = f"{bound} {count.split(' ', 1)[1]}, as you asked"
         where = "" if full.get("standard", True) else f" on {_machine_words(full)}"
         when = _time_words(full.get("minutes"), full.get("usual_minutes"))
         out["words"] = f"{count[:1].upper()}{count[1:]}{where}{f', {when}' if when else ''}."

@@ -56,6 +56,9 @@ FACT_KEY = "fea_measure"
 #: The CAD surface is tessellated for the measurement at a chord of this fraction of the part's
 #: diagonal and this angle (radians, about 9 degrees): a 20 mm hole gets about 40 sides.
 CHORD_FRACTION = 1.0 / 3000.0
+#: SURF-19: what the record says of a sheet's walls (measure_cad_surface(walls=False))
+SHEET_NO_WALLS = ("No wall was measured through: the file has no closed solid, so it is a surface meshed as a "
+                  "shell, whose thickness is the shell's own.")
 ANGULAR_DEFLECTION = 0.15
 #: Past this many triangles the walls are not ray-traced (the record says so); hot spots still are.
 MAX_RAY_TRIANGLES = 600_000
@@ -109,11 +112,12 @@ def measure_cad(shape, *, mm_per_unit: float) -> dict:
 
 
 def measure_cad_surface(shape, *, mm_per_unit: float,
-                        max_ray_triangles: int = MAX_RAY_TRIANGLES) -> tuple[dict, ff.Surface]:
+                        max_ray_triangles: int = MAX_RAY_TRIANGLES, walls: bool = True) -> tuple[dict, ff.Surface]:
     """measure_cad, and the labelled triangle surface it measured (millimetres, label k is
     Face_{k+1}): the FEA plan (engines/fea_*.py) sizes its zones on the same triangles. The plan
     measures the walls of a larger surface than the geometry check does (`max_ray_triangles`): it
-    cannot hold walls to a rule it did not measure."""
+    cannot hold walls to a rule it did not measure. `walls=False` (SURF-19: a file with no closed solid, read as a
+    sheet to mesh as a shell) measures no wall through it - a shell's thickness is its own - and says so."""
     started = time.time()
     surface, faces, kinds = _brep_surface(shape, float(mm_per_unit))
     arcs = []
@@ -136,7 +140,7 @@ def measure_cad_surface(shape, *, mm_per_unit: float,
         if groups is not None:
             sewn = groups[1]
     record = _record(surface, arcs, bodies=bodies, basis="cad", kinds=kinds, started=started,
-                     max_ray_triangles=max_ray_triangles, curvature=curvature)
+                     max_ray_triangles=max_ray_triangles, curvature=curvature, walls=walls)
     if sewn is not None:
         record["bodies_sewn"] = int(sewn)
     record["cusps"] = cad_cusps(shape, float(mm_per_unit))
@@ -805,11 +809,16 @@ def triangle_regions(tris_mm) -> tuple[ff.Surface, ff.EdgePairs, np.ndarray, np.
 # --------------------------------------------------------------------------------- record ----
 def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds: list[str] | None,
             started: float, pairs: ff.EdgePairs | None = None,
-            max_ray_triangles: int = MAX_RAY_TRIANGLES, curvature: dict[int, float] | None = None) -> dict:
+            max_ray_triangles: int = MAX_RAY_TRIANGLES, curvature: dict[int, float] | None = None,
+            walls: bool = True) -> dict:
     notes: list[str] = []
     pairs = pairs if pairs is not None else ff.edge_pairs(s)
     complete = True
-    if len(s.tris) <= max_ray_triangles:
+    if not walls:
+        # SURF-19: a sheet has no wall to measure through (a shell's thickness is the shell's own): no rays are cast
+        thick = {"per_label": {}, "min": None, "rays": 0}
+        notes.append(SHEET_NO_WALLS)
+    elif len(s.tris) <= max_ray_triangles:
         thick = ff.wall_thickness(s, pairs=pairs)
     else:
         thick = {"per_label": {}, "min": None, "rays": 0}
@@ -894,19 +903,29 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
         return _r(min(vals)) if vals else None
 
     body_tri: np.ndarray | None = None
+    tri_order: np.ndarray | None = None
+    label_start: np.ndarray | None = None
+    body_verts: dict[tuple[int, ...], np.ndarray] = {}
 
     def body_of(labels, axis) -> tuple[float, float]:
         # the extents of the body the face belongs to, along and across: the CAD's own solid, or for a triangle
-        # file the welded triangles' connected piece
-        nonlocal body_tri
+        # file the welded triangles' connected piece. SURF-19: the triangles by face and the bodies' vertices are
+        # worked out once (a sheet of 250 000 triangles spent 20 s here, one whole-surface pass per round)
+        nonlocal body_tri, tri_order, label_start
         if body_tri is None:
             fb = getattr(s, "body", None)
             body_tri = (np.asarray(fb)[s.label] if fb is not None and len(fb) == len(s.names)
                         else ff.components(len(s.tris), pairs.tri_a, pairs.tri_b))
-        mine = np.isin(s.label, sorted(labels))
-        if not mine.any():
+            tri_order = np.argsort(s.label, kind="stable")
+            label_start = np.searchsorted(s.label[tri_order], np.arange(len(s.names) + 1))
+        mine = np.concatenate([tri_order[label_start[k]:label_start[k + 1]] for k in sorted(labels)
+                               if 0 <= int(k) < len(s.names)] or [np.zeros(0, dtype=np.int64)])
+        if not len(mine):
             return 0.0, 0.0
-        verts = np.unique(s.tris[np.isin(body_tri, np.unique(body_tri[mine]))])
+        key = tuple(int(b) for b in np.unique(body_tri[mine]))
+        verts = body_verts.get(key)
+        if verts is None:
+            verts = body_verts[key] = np.unique(s.tris[np.isin(body_tri, key)])
         return ff.body_extent(s.xyz[verts], axis)
 
     spots: list[dict] = []

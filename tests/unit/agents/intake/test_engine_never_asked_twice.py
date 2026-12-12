@@ -173,6 +173,30 @@ def test_an_engine_that_can_mesh_the_confirmed_geometry_is_proposed_as_before(ki
     assert sel["state"] == es.CONFIRMED and sel["engine"] == engine and sel["via"] == es.VIA_AUTO
 
 
+def test_only_a_ranking_on_the_measured_geometry_overrides_the_models_capable_pick(monkeypatch):
+    # API-NO-CAD: a turn ranks on the traits the geometry worker kept. Kept (measured), the ranking's engine is the
+    # one selected - as when the turn measured the upload itself. Not kept, the engines are ranked on the flow and
+    # the file's kind alone: that ranking never overrides the model's capable pick (it put cfMesh over snappyHexMesh)
+    import dataclasses
+
+    from meshpipeline.agents.intake import measured_choice as mc
+    flow_only = mc.rank(path="", purpose="internal_cfd", input_kind="fluid-domain", form="",
+                        engines=intake._IMPLEMENTED_ENGINES, measure=False)
+    assert flow_only is not None and not mc.measured(flow_only)
+    other = next(e for e in flow_only.ranking if e != flow_only.engine)
+    kept = dataclasses.replace(flow_only, traits={**dict(flow_only.traits), "notes": ["measured on the worker"]})
+    assert mc.measured(kept)
+    for rec, expected in ((flow_only, other), (kept, flow_only.engine)):
+        async def _rec(state, msgs, rec=rec):
+            return rec
+        monkeypatch.setattr(intake, "_measured_recommendation", _rec)
+        out, _ = _run([_confirmed("fluid-domain", "through"), {"role": "user", "content": "which one do you suggest?"}],
+                      [_resp([_tool_call("propose_engine_selection", json.dumps({"engine": other}))]),
+                       _resp(content="What flow speed?")])
+        sel = out["intake_gate"]["selection"]
+        assert sel["state"] == es.CONFIRMED and sel["engine"] == expected, (mc.measured(rec), sel["engine"])
+
+
 def test_the_confirmed_case_is_read_back_from_the_stage_sentence_only():
     from meshpipeline.api.v1.geometry import ConfirmIn
     from meshpipeline.application.geometry_confirmation import confirmation_message, declared_case

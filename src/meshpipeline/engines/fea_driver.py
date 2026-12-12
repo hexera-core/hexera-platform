@@ -2097,7 +2097,7 @@ def typed_count(state: Mapping | None) -> dict | None:
     from meshpipeline.agents.intake import plan_talk as PT
     from meshpipeline.contracts.user_notes import own_notes
     for n in reversed(own_notes((state or {}).get("user_notes") or [])):
-        for c in PT.count_asks(str(n.get("text") or "")):
+        for c in PT.count_asks(str(n.get("text") or ""), n.get("counts_before") or ()):
             return {"elements": int(c["value"]), "mode": {"ceiling": "at_most", "floor": "at_least"}.get(
                 str(c["what"]), "about"), "quote": str(n.get("text") or "")[:200], "source": "notes"}
     return None

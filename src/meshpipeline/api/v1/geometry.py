@@ -326,6 +326,12 @@ async def _with_stand(session_id: str, facts, session, owner_id: str, organizati
     try:
         from meshpipeline.application import part_matches as PM
         from meshpipeline.application import plan_cost
+        # NOTE-61: ONE NUMBER FOR THE MESH - with a count in the notes (or a cost of them landed), the card shows the
+        # count the run plans with them, never the count for nothing typed (the yacht, 11 Dec: the card said about
+        # 632,262, the run planned about 422k for the 400k he typed)
+        now = await asyncio.to_thread(PM.count_now, session) if session is not None else None
+        if now:
+            return {**facts, fea_check.PLAN_FACT_KEY: {**got, "stand": now}}
         standard = await _meshing_standard_of(organization_id)
         held = await asyncio.to_thread(plan_cost.stand_for, session_id, facts, standard)
         if held is None:
@@ -537,6 +543,11 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                                         db_factory=get_db, logger=logger)
             if asked:
                 payload["ask"] = {"reply": asked, "choices": choices_for(asked)}
+    if isinstance(payload.get("proposal"), dict) and "notes" in payload["proposal"]:
+        # NOTE-shown: the screen gets the notes in plain words - the openings finder's own working and rule ids stay
+        # in the stored proposal, for the model and the chat
+        from meshpipeline.application.check_notes import shown as _shown_notes
+        payload["proposal"] = {**payload["proposal"], "notes": _shown_notes(payload["proposal"]["notes"])}
     # THE LIVE LINE the chat shows while the part is checked: the step running now, the steps
     # done with their times, a note when one runs long, and the way on when one fails - held to
     # this check's own limits (sized to its file)

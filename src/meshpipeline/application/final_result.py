@@ -748,6 +748,15 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
         ts = _true_size(workspace)
         if ts.get("words"):
             out["true_size"] = {k: ts.get(k) for k in ("rule", "status", "confirmed_mm", "measured_mm", "words")}
+            from meshpipeline.application import loose_surface
+            why = loose_surface.size_words(outcome.loose_surface)
+            if why and ts.get("status") in ("near", "match"):
+                # LOOSE-1: a solid mesh smaller than the part because most of the model was left out is no "near"
+                # size: the size line says why, never "check it is the part you meant"
+                said = str(ts.get("words") or "")
+                cut = said.find(" The mesh is ")
+                out["true_size"].update(status="part_left_out",
+                                        words=f"{said[:cut] if cut > 0 else said} {why}".strip())
     told = [str(x) for x in (q.get("told") or []) if str(x).strip()] if isinstance(q.get("told"), list) else []
     if told:
         # PLAN-cfd-11 / LAD-cfd-33 / TIME-28: what the engine says about this mesh (cells against the plan, a step that
@@ -1405,6 +1414,8 @@ class RunOutcome:
     layers_planned: bool = False
     #: the wrap the delivered mesh was built on (pipeline/cfd_wrap.delivered), None for any other
     cfd_wrap: Any = None
+    #: LOOSE-1: the check's measure of faces in no solid beside the solids (application/loose_surface), None for none
+    loose_surface: Any = None
     #: A STANDALONE repair job's ending (pipeline/repair_deliver.py), None on every other run. That
     #: branch never reaches the builder, executor or reviewer, so its status is read from here.
     standalone_delivery: Any = None
@@ -1442,6 +1453,8 @@ class RunOutcome:
                                              if isinstance(c, Mapping)),
                    layers_planned=_layers_planned(state),
                    cfd_wrap=_delivered_wrap(state),
+                   loose_surface=(dict(state["loose_surface"]) if isinstance(state.get("loose_surface"), Mapping)
+                                  else None),
                    standalone_delivery=_standalone_delivery(state))
 
 
@@ -2212,6 +2225,15 @@ def fluid_gap_named_caveat(outcome: RunOutcome) -> dict | None:
 #: failed on the surface as drawn, and the CFD ladder's last rung (pipeline/cfd_wrap, LAD-cfd-5)
 #: meshed a wrapped copy of it. The delivery says how far the wrap lies from the CAD.
 WRAPPED_SURFACE = "wrapped_surface"
+
+
+def loose_surface_caveat(outcome: RunOutcome) -> dict | None:
+    """LOOSE-1: the surfaces in no solid a delivered solid mesh left out (application/loose_surface.left_out_caveat):
+    above LEFT_OUT_SHARE of the model's surface area a check that did not pass (delivered with concerns), under it a
+    note. None when the check measured none or no mesh was delivered."""
+    from meshpipeline.application import loose_surface
+    return loose_surface.left_out_caveat(outcome.loose_surface,
+                                         delivered=bool(outcome.executor_success and not outcome.failed_gate))
 
 
 def wrapped_surface_caveat(outcome: RunOutcome) -> dict | None:

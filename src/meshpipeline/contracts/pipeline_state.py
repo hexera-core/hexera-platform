@@ -172,6 +172,7 @@ class PipelineState(TypedDict):
     closed_holes:       list           # INS-54: the holes marked "not an opening" on the stage ({name, near_mm, size}); [] = none
     leak_closing:       dict | None    # INS-8: {"close_up_to_m", "rule"} as confirmed on the stage; None = the surface as drawn
     check_said:         list           # CHECK-1/3: what the check told the user about the part, kept for the result; [] = nothing
+    loose_surface:      dict | None    # LOOSE-1: faces in no solid beside the solids, from the check; None = none
     cfd_wrap:           dict           # LAD-cfd-5: the wrap rung's record (tried, engine, attempt, after); {} = never on it
     fea_connection:     str            # an FEA assembly: "bonded" | "contact", as confirmed on the stage ("" otherwise)
     fea_gap_joins:      bool           # an FEA assembly: parts across a small gap joined there (PLAN-fea-18); True unless switched off

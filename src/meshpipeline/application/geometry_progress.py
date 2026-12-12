@@ -50,6 +50,10 @@ _FEA_WORDS = {
 _DOING = {QUEUED: "starting", READING: "reading your CAD", MEASURING: "measuring the shape",
           OPENINGS: "finding the openings", PICTURES: "drawing the pictures", NAMING: "naming what it sees"}
 _FEA_DOING = {OPENINGS: "reading the surface", NAMING: "measuring the walls and hot spots"}
+#: SURF-19: AN FEA PART WITH NO CLOSED SOLID (the naming's work says `no_solid`): its naming reads the surface for a
+#: shell mesh - a sheet has no wall to measure through (cad/fea_measure SHEET_NO_WALLS), and the line says so; faces
+#: that close into a solid (`sheet` False) are measured as a solid's are, under its own words
+SHEET_WORDS = ("Reading the surface for a shell mesh…", "Read the surface for a shell mesh - no walls to measure")
 
 #: What the line says while the part is shown but still being measured, and once its full
 #: reading did not finish and the quick drawing stands.
@@ -535,6 +539,11 @@ def _progress_view(stored: dict | None, requested: dict | None, progress: dict |
         # a check stored before the steps were recorded: its whole scout time, on the first step
         by_key[READING]["seconds"] = _round(float(stored["seconds"]))
     nm = by_key[NAMING]
+    named_work = (naming or {}).get("work") or {}
+    if fea and named_work.get("no_solid"):
+        nm["doing"] = SHEET_WORDS[0]
+        if named_work.get("sheet") is not False:
+            nm["label"] = SHEET_WORDS[1]
     if confirmed and status != "ready":
         nm.update(state="skipped", seconds=None)    # the user proceeded on the measuring step's names
     if status == "ready" or confirmed:
