@@ -62,12 +62,24 @@ function hitTriangle(T, o, d) {
  * lineAt(clientX, clientY), faceLine(i), legend, stop()} - drawn off until `set(true)`.
  */
 export function mountSizes(s, got) {
+  const lo = Number(got.min_mm), hi = Number(got.max_mm);
+  return mountFacePaint(s, got, { colour: (f) => sizeColour(Number(f.size_mm), lo, hi), legendHtml: sizesLegendHtml(got),
+                                   cls: "gs-sizes", label: "Planned sizes" });
+}
+
+/**
+ * EVERY FACE PAINTED BY ONE NUMBER (VIEW-sizes1, VIEW-thick1): the served faces' triangles (`got`: points_b64,
+ * tris_b64, face_b64 - each triangle's face - faces [{line}], marks [{at_m, words}]) coloured face by face by
+ * `opts.colour(face)` ([r, g, b] in 0..1, or null: the part's own grey, nothing said in colour), the marks as small
+ * stone dots, the legend `opts.legendHtml` in the corner, and one line under the pointer for the face it is over.
+ */
+export function mountFacePaint(s, got, opts) {
   const pts = b64f32(got.points_b64), tri = b64u32(got.tris_b64), face = b64u32(got.face_b64);
   const faces = got.faces || [];
-  const lo = Number(got.min_mm), hi = Number(got.max_mm);
   const nt = tri.length / 3;
   const polys = new Uint32Array(nt * 4), colours = new Uint8Array(nt * 3);
-  const faceRgb = faces.map((f) => sizeColour(Number(f.size_mm), lo, hi).map((v) => Math.round(v * 255)));
+  const plain = (s.plain || [0.525, 0.522, 0.486]).map((v) => Math.round(v * 255));
+  const faceRgb = faces.map((f) => { const c = opts.colour(f); return c ? c.map((v) => Math.round(v * 255)) : plain; });
   const T = new Float64Array(nt * 9);
   for (let t = 0; t < nt; t++) {
     polys[t * 4] = 3;
@@ -81,7 +93,7 @@ export function mountSizes(s, got) {
   }
   const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
   pd.getPoints().setData(pts, 3); pd.getPolys().setData(polys);
-  pd.getCellData().setScalars(vtk.Common.Core.vtkDataArray.newInstance({ name: "size", values: colours, numberOfComponents: 3 }));
+  pd.getCellData().setScalars(vtk.Common.Core.vtkDataArray.newInstance({ name: "paint", values: colours, numberOfComponents: 3 }));
   const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
   mp.setScalarModeToUseCellData(); mp.setColorModeToDirectScalars(); mp.setScalarVisibility(true);
   // the part's dark edge lines stay drawn over the paint (they lie on its face borders)
@@ -91,7 +103,7 @@ export function mountSizes(s, got) {
   const pr = paint.getProperty(); pr.setAmbient(0.35); pr.setDiffuse(0.7); pr.setSpecular(0.05);
   paint.setVisibility(false); s.ren.addActor(paint);
 
-  // the plan's thinnest walls and smallest holes: small stone dots on their faces, what each is in the hover line
+  // the marks (the plan's thinnest walls and smallest holes; the thin spots): small stone dots, said in the hover line
   const marks = (got.marks || []).filter((m) => m && m.at_m && m.at_m.length === 3);
   let dots = null;
   if (marks.length) {
@@ -105,9 +117,9 @@ export function mountSizes(s, got) {
   }
 
   const legend = document.createElement("div");
-  legend.className = "gs-legend gs-sizes"; legend.hidden = true;
-  legend.setAttribute("role", "group"); legend.setAttribute("aria-label", "Planned sizes");
-  legend.innerHTML = sizesLegendHtml(got);
+  legend.className = `gs-legend ${opts.cls}`; legend.hidden = true;
+  legend.setAttribute("role", "group"); legend.setAttribute("aria-label", opts.label);
+  legend.innerHTML = opts.legendHtml;
   s.host.appendChild(legend);
   const tip = document.createElement("div");
   tip.className = "gs-tip"; tip.hidden = true; tip.setAttribute("role", "status");

@@ -364,6 +364,14 @@ export async function getEdgeHealth(sessionId) {
   return r.json();
 }
 
+/** VIEW-thick1: the wall the check measured under every face, and the thin spots (application/wall_map) - the
+ *  stage's Thickness view. Rejects (404) when no wall was measured. */
+export async function getThickness(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/thickness`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** VIEW-sizes1: every face's planned element size and why, from the plan the next run would make
  *  (application/plan_sizes) - the stage's Sizes view. Rejects (404) when the part has no plan face by face. */
 export async function getPlanSizes(sessionId) {
