@@ -640,3 +640,77 @@ def test_a_value_at_its_limit_is_not_past_it():
 
     assert ss._past(np.array([135.0000001, 135.01, 120.0]), "<=", 135.0).tolist() == [False, True, False]
     assert ss._past(np.array([44.9999999, 44.9, 60.0]), ">=", 45.0).tolist() == [False, True, False]
+
+
+# ---- PLAN-hex19: two features' levels a fraction of an element apart are one layer line -----------------------------
+def _chamfered_and_sunk():
+    """A 120 x 80 x 12 plate: its four top edges chamfered 3 mm (lower edge at 9 mm), four through holes countersunk
+    4 mm deep (narrow end at 8 mm)."""
+    from tests.fea_fixtures import _cut, _cyl
+
+    s = _chamfered(3.0, _top(12.0), box=(120.0, 80.0, 12.0), holes=())
+    for x, y in FOUR:
+        s = _cut(_cut(s, _cyl(x, y, 0, 4.0, 12.0)), _cone(x, y, 8.0, 4.0, 8.0, 4.0))
+    return s
+
+
+def test_a_chamfers_step_is_cut_on_the_level_a_countersink_beside_it_has():
+    """At 4 mm the chamfer's lower edge and the countersink's narrow end are a quarter of an element apart: each
+    chamfer's step is cut to 8 mm and knows its edge is 1 mm above. The chamfer's own line is unchanged. At 1 mm the
+    two are a whole element apart and nothing is changed."""
+    pytest.importorskip("OCP")
+    from meshpipeline.engines import plate_taper as pt
+
+    solid = _solid(_chamfered_and_sunk())
+    ramps = [f for f in pt.squared(solid, 4.0)[1] if isinstance(f, pt.Ramp)]
+    assert len(ramps) == 4
+    for r in ramps:
+        # (which of a chamfer's two faces is `up` is only the order they were read in)
+        assert sorted((round(r.lift, 6), round(r.inset, 6))) == [0.0, 1.0], (r.lift, r.inset)
+        a0, t0 = pt._onto(r, 0.0)
+        a1, t1 = pt._onto(r, r.floor + r.wall)
+        ends = [r.point(r.up_lo + float(a), r.out_hi - float(t), 0.0) for a, t in ((a0, t0), (a1, t1))]
+        assert sorted(round(float(p[2]), 6) for p in ends) == [9.0, 12.0], ends
+    assert not any(f.lift or f.inset for f in pt.squared(solid, 1.0)[1] if isinstance(f, pt.Ramp))
+
+
+def test_a_step_is_not_cut_deeper_than_the_material_under_it():
+    """A 3 mm chamfer on the top edges of a plate 4 mm thick, at 4 mm: the bottom face is 1 mm under the chamfer's
+    lower edge, but a step cut down to it would be a cut right through - the step stays where the chamfer ends."""
+    pytest.importorskip("OCP")
+    from meshpipeline.engines import plate_taper as pt
+
+    got = pt.squared(_solid(_chamfered(3.0, _top(4.0), box=(100.0, 60.0, 4.0), holes=())), 4.0)
+    assert got is not None and len(got[1]) == 4 and not any(r.lift or r.inset for r in got[1])
+
+
+def test_between_a_chamfer_and_a_countersink_a_millimetre_apart_there_is_no_thin_layer(tmp_path):
+    """Read on dev (12 Dec): edge ratio 8.4 on 194 elements of this plate at 4 mm, a 1 mm layer between the two
+    features' levels. Now one layer line serves both: all hexahedra, no edge ratio past its limit, every node of the
+    skin on the body, and the notes say so."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.engines import solid_shape as ss
+
+    shape = _chamfered_and_sunk()
+    m, r, kinds = _build(shape, tmp_path, 4.0)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["on_a_level"] == 4 and th["holes"] == 4, (kinds, th)
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["figures"]["aspect"]["past"] == 0 and got["figures"]["aspect"]["worst"] < 5.0
+    assert th["past_a_limit"] <= 16
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
+    x = np.asarray(m.nodes, float)
+    shell = TopExp_Explorer(_solid(shape), TopAbs_SHELL).Current()
+    # the nodes of the two side faces above 7.5 mm and of the top face's first 3.5 mm: where the chamfers' edges are
+    low = (x[:, 0] < 3.5) | (x[:, 1] < 3.5)
+    rim = np.flatnonzero(((x[:, 2] > 7.5) & ((x[:, 0] < 1e-6) | (x[:, 1] < 1e-6))) | ((x[:, 2] > 12.0 - 1e-6) & low))
+    assert len(rim) > 20 and max(BRepExtrema_DistShapeShape(
+        BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(), shell).Value() for n in rim) < 1e-5
+    assert any("no thin layer" in n for n in r.get("sweep_notes") or [])

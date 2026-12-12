@@ -260,6 +260,13 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
                 # (at the size set, else a step finer - PLAN-hex11's steps and floor - when the squared holes' rings
                 # do not fit there: a hole near an edge or a corner)
                 pr_q, floor = pp.read(sq[0]), (pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0)
+                if any(isinstance(x, pt.Ramp) and (x.lift or x.inset) for x in sq[1]):
+                    # PLAN-hex19: with a chamfer's step cut on a level beside it - at the size set only; when that
+                    # mesh is not kept, the body squared as it reads is next
+                    tries.append((sq[0], pr_q, sq[1], b.size, True))
+                    sq = pt.squared(b.solid, b.size, levels=False)
+                    pr_q = pp.read(sq[0]) if sq is not None else None
+            if sq is not None:
                 tries += [(sq[0], pr_q, sq[1], b.size * share, True) for share in (1.0, *pbk.FITTED_STEPS)
                           if share == 1.0 or b.size * share >= floor - 1e-9]
                 if pr is None or not pr.sweepable:                      # (no size lays rows: free quads, if they hold
@@ -445,10 +452,12 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
             creases = {}
     fillets = sum(isinstance(t, pt.Ramp) and t.arc for t in tapers)
     small = sum(isinstance(t, pt.Ramp) and t.fill for t in tapers)
+    levelled = sum(isinstance(t, pt.Ramp) and bool(t.lift or t.inset) for t in tapers)
     edges = sum(isinstance(t, pt.Ramp) for t in tapers) - fillets
     holes = len(tapers) - edges - fillets
     b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges,
-                                 "fillets": fillets, "small_edges": small, "mitres": mitres, "creases": creases,
+                                 "fillets": fillets, "small_edges": small, "on_a_level": levelled, "mitres": mitres,
+                                 "creases": creases,
                                  "past_a_limit": past, "why": why,
                                  "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
                                  # (bricks past a quality limit: step nodes alone, then per share tried)
@@ -465,6 +474,10 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
             made.notes.append(f"{small} chamfer(s) are smaller than an element at this size: each is one line of nodes "
                               f"on the chamfer, not a row of thin elements ({pt.RULE_CREASE}). A finer size gives them "
                               "rows of their own.")
+        if levelled:
+            made.notes.append(f"{levelled} chamfer(s) end within half an element of a level another feature already "
+                              f"has: the layer line there bends onto the chamfer's edge, so no thin layer of elements "
+                              f"lies between the two ({pt.RULE_LEVEL}).")
         if mitres.get("corners"):
             made.notes.append(f"{mitres['corners']} corner(s) where two chamfers meet are mitred: an element edge lies "
                               f"on the line between the two chamfers ({pt.RULE_CREASE}).")

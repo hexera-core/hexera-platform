@@ -55,6 +55,14 @@ RULE_CREASE = "PLAN-hex18"
 #: a chamfer is filled, not squared, when it is narrower than this share of the element size (squared, its column
 #: is half the chamfer wide: an edge ratio past 5)
 FILL_BELOW = 0.4
+#: PLAN-hex19: TWO FEATURES' LEVELS A FRACTION OF AN ELEMENT APART ARE ONE LAYER LINE, NOT A THIN LAYER. A 3 mm
+#: chamfer beside a 4 mm countersink on a 12 mm plate: squared, one step's floor is at 9 mm and the other's at 8 mm,
+#: and every element between is 1 mm thick whatever the size asked (edge ratio 8.4 at 4 mm, on 194 elements). So a
+#: chamfer's step is cut ON a level the body already has when that level is within LEVEL_SNAP of the element size
+#: of its own (deeper, or shallower by no more than half the step), and its nodes are moved the difference with the
+#: rest of their move: the layer line bends that much at the chamfer and nowhere is there a thin layer.
+RULE_LEVEL = "PLAN-hex19"
+LEVEL_SNAP = 0.45
 #: a four-sided face is folded when its two halves are this far (degrees) from one plane: the panel's own limit
 CREASE_WARP_DEG = 10.0
 #: a cone is a tapered hole when its faces close all the way round (share of a full turn)
@@ -102,6 +110,11 @@ class Ramp:
     #: PLAN-hex18: a chamfer smaller than an element - the body is built with it FILLED (a sharp edge), and the nodes
     #: left outside it are moved straight onto it
     fill: bool = False
+    #: PLAN-hex19: the step is cut on a level the body already has - its floor `lift` below the chamfer's lower edge
+    #: (up_lo is the step's floor, the edge is at up_lo + lift), its wall `inset` behind the chamfer's upper edge
+    #: (out_lo is the step's wall, the edge is at out_lo + inset). Either may be negative (a shallower step).
+    lift: float = 0.0
+    inset: float = 0.0
 
     @property
     def floor(self) -> float:
@@ -365,6 +378,10 @@ def _onto(feat, s):
     if isinstance(feat, Ramp) and feat.arc:
         turn = share * (0.5 * math.pi)
         return wall * (1.0 - np.cos(turn)), floor * np.sin(turn)
+    if isinstance(feat, Ramp) and (feat.lift or feat.inset):
+        # PLAN-hex19: the chamfer's own line, from its lower edge (`lift` above the step's floor) to its upper edge
+        # (`inset` short of the step's wall)
+        return feat.lift + share * (wall - feat.lift), share * (floor - feat.inset)
     return share * wall, share * floor
 
 
@@ -394,10 +411,52 @@ def _fill_of(r: Ramp):
     return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire).Face(), gp_Vec(*[float(v) for v in length])).Shape()
 
 
-def squared(solid, size_mm: float | None = None) -> tuple[object, list] | None:
+def _on_levels(solid, tapers: list, ramps: list, size_mm: float, tol: float) -> list:
+    """PLAN-hex19: the chamfers with each step's floor and wall cut on a level the body already has, where one lies
+    within LEVEL_SNAP of the element size: a flat face's, a cone's narrow end, or the step of a chamfer taken before
+    it (larger first). A deeper step must still have material in its corner. Fillets and filled chamfers: as read."""
+    reach = LEVEL_SNAP * float(size_mm)
+    have: list[tuple[np.ndarray, float]] = []
+    for f in pp.faces_of(solid):
+        try:
+            got = _outward(f)
+        except Exception as exc:  # noqa: BLE001 - a face that cannot be read gives no level
+            _log.debug("flat face not read (%s)", exc)
+            continue
+        if got is not None:
+            have.append((got[1], float(got[0] @ got[1])))
+    for t in tapers:
+        have.append((t.axis, float((t.at + t.axis * t.z_narrow) @ t.axis)))
+
+    def shift(d: np.ndarray, lo: float, span: float) -> float:
+        at = [float(n @ d) * level for n, level in have if abs(float(n @ d)) > 1.0 - 1e-9]
+        deeper = [lo - x for x in at if tol < lo - x < reach - tol]       # (half an element apart: two layers)
+        if deeper:
+            return min(deeper)
+        shallower = [x - lo for x in at if tol < x - lo < min(reach, 0.5 * span) - tol]
+        return -min(shallower) if shallower else 0.0
+
+    out: list = list(ramps)
+    order = sorted(range(len(ramps)), key=lambda k: (-round(min(ramps[k].floor, ramps[k].wall), 9), k))
+    for k in order:
+        r = ramps[k]
+        if not r.arc and not r.fill:
+            lift, inset = shift(r.up, r.up_lo, r.wall), shift(r.out, r.out_lo, r.floor)
+            if lift or inset:
+                cut = replace(r, up_lo=r.up_lo - lift, out_lo=r.out_lo - inset, lift=lift, inset=inset)
+                eps = 0.05 * min(r.floor, r.wall)
+                mid = 0.5 * (r.run[0] + r.run[1])
+                if _state(solid, cut.point(cut.up_lo - eps, cut.out_lo - eps, mid), tol) == "in":
+                    out[k] = r = cut
+        have.extend(((r.up, r.up_lo), (r.out, r.out_lo)))
+    return out
+
+
+def squared(solid, size_mm: float | None = None, *, levels: bool = True) -> tuple[object, list] | None:
     """(the solid with every tapered hole squared into a step, the tapers); None when it has none or the cut does not
-    leave one solid. With the element size given, a chamfer smaller than an element is filled instead (PLAN-hex18).
-    Never raises."""
+    leave one solid. With the element size given, a chamfer smaller than an element is filled instead (PLAN-hex18)
+    and, with `levels`, a step is cut on a level the body already has within half an element (PLAN-hex19; as read
+    when that cut does not leave one solid). Never raises."""
     try:
         tapers = tapers_of(solid)
         ramps = [*ramps_of(solid), *fillets_of(solid)]
@@ -406,6 +465,22 @@ def squared(solid, size_mm: float | None = None) -> tuple[object, list] | None:
         if size_mm:
             ramps = [replace(r, fill=True) if not r.arc and min(r.floor, r.wall) < FILL_BELOW * float(size_mm) else r
                      for r in ramps]
+        if size_mm and levels:
+            lo, hi = pp.bbox(solid)
+            on = _on_levels(solid, tapers, ramps, float(size_mm), 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-7)
+            if any(a is not b for a, b in zip(on, ramps, strict=True)):
+                got = _cut_steps(solid, tapers, on)
+                if got is not None:
+                    return got
+        return _cut_steps(solid, tapers, ramps)
+    except Exception as exc:  # noqa: BLE001 - no squared solid: the body is meshed as it is
+        _log.info("tapered holes not squared (%s: %s)", type(exc).__name__, exc)
+        return None
+
+
+def _cut_steps(solid, tapers: list, ramps: list) -> tuple[object, list] | None:
+    """`squared`'s cut: None when it does not leave one solid with no taper, chamfer or fillet left."""
+    try:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
         from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
