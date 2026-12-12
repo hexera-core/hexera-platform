@@ -454,7 +454,9 @@ def part_facts(session_id: str) -> dict:
         bodies.append(row)
     seen = part_seen_of(str(session_id))
     if not bodies:
-        return {"seen": seen} if seen else {}
+        # a file of surfaces has no body: what the check read of the file still reaches the chat (SURF-20)
+        bare = {"the_file": extra["the_file"]} if extra.get("the_file") else {}
+        return {**({"seen": seen} if seen else {}), **bare}
     out: dict[str, Any] = {"bodies": bodies, "body_count": len(got.get("bodies") or ())}
     if any("typical_wall_mm" in b for b in bodies):
         # CHAT-llm12: a body's typical wall is the middle of its walls, not its thinnest (the thinnest is
@@ -572,6 +574,13 @@ def _check_facts(session_id: str) -> dict:
             if counts:
                 from meshpipeline.application.fea_check import hot_spot_words
                 out["stress_raisers_found"] = hot_spot_words(counts)
+        # SURF-20: A FILE WITH NO CLOSED SOLID - the check's own reading (the part panel's "No closed solid" line):
+        # its FEA mesh can only be a shell, and that is still an FEA mesh (dev, 11 Dec, sample_hard_top.3dm)
+        from meshpipeline.application import surface_check
+        from meshpipeline.application.fea_check import check_live
+        file_fact = surface_check.chat_fact(check.get("facts") or {}, live=check_live(check))
+        if file_fact:
+            out["the_file"] = file_fact
         prop = check.get("proposal") or {}
         if "defect_code" in prop:
             out["cad_clean"] = not prop.get("defect_code")

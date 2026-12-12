@@ -1149,11 +1149,14 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
         # CFDREQ-37: A TYPED ANSWER TO "WHAT ARE YOU MESHING THIS FOR?" IS SAID BACK - what the stage is opened
         # under (the route, and the flow or the analysis when the words gave it), before the stage line, in one
         # short sentence the model writes under a guard; the naming is already queued, so the stage never waits on it
+        import asyncio as _asyncio
+
         from meshpipeline.agents.intake import step_ack as SA
         from meshpipeline.application import purpose_map as pm
         said = await SA.sentence(SA.facts(
             SA.PURPOSE, words=inbound.content, route=reading.route, flow=reading.topology,
-            analysis=reading.analysis, analysis_label=pm.ANALYSIS_LABELS.get(reading.analysis, "")),
+            analysis=reading.analysis, analysis_label=pm.ANALYSIS_LABELS.get(reading.analysis, ""),
+            the_file=await _asyncio.to_thread(_file_fact, session_id, messages)),
             session_id=session_id, user_id=inbound.owner_id)
         reply = SA.before_stage_line(reply, said)
     try:
@@ -1165,6 +1168,19 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
     logger.info("intake message: held for the geometry check - session=%s", inbound.session_id)
     return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply, queued_naming=True,
                           transition=GateTransition(revision=revision))
+
+
+def _file_fact(session_id: str, messages) -> dict | None:
+    """SURF-20: the part check's reading of a file with no closed solid (application/surface_check.chat_fact), from the
+    check as it stands (the scout's record is there before the naming). None for any other file. Never raises."""
+    try:
+        from meshpipeline.application import surface_check
+        from meshpipeline.application.fea_check import check_live
+        from meshpipeline.application.geometry_check import read_check
+        check = read_check(str(session_id)) or {}
+        return surface_check.chat_fact(check.get("facts") or {}, messages, live=check_live(check))
+    except Exception:  # noqa: BLE001 - said without it
+        return None
 
 
 async def withdraw_proposal_for_unit_change(db, session, *, session_repo=None) -> bool:
