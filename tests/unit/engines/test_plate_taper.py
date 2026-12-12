@@ -343,6 +343,23 @@ def test_a_chamfered_block_is_all_bricks_on_its_chamfers(tmp_path, name, d, pick
         assert th["rows_follow"] > 0.0 and sq["figures"]["min_angle_quad"]["worst"] >= 45.0, (name, th)
 
 
+def test_beside_a_corner_where_two_chamfers_meet_the_rows_still_follow(tmp_path):
+    """PLAN-hex15: at the corner the step's nodes are shared by both chamfers and the rows behind take no move; their
+    share rises evenly over one reach along the edge. (Before: a steep rise twisted 400 faces past 10 degrees and the
+    rows were left where they were: 144 of 16,296 bricks at 36.9 degrees on this block at 2 mm; now 42.)"""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import solid_shape as ss
+
+    m, r, kinds = _build(_chamfered(4.0, _top(24.0)), tmp_path, 2.0)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["edges"] == 4
+    past = th["rows_follow_past"]
+    assert th["rows_follow"] > 0.0 and min(past[1:]) < 0.6 * past[0], th
+    sq = ss.measure(m)["figures"]
+    assert sq["min_angle_quad"]["past"] <= 60 and sq["warp_deg"]["past"] <= 60, sq
+
+
 def test_a_chamfered_and_countersunk_plate_is_all_bricks(tmp_path):
     pytest.importorskip("OCP")
     pytest.importorskip("gmsh")

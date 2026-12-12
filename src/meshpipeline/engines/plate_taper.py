@@ -341,6 +341,8 @@ def squared(solid) -> tuple[object, list] | None:
 #: times the step's size - and sooner wherever a node that must stay where it is (one on another face of the body,
 #: on a hole, on another step) stands nearer. No node on the body's surface leaves its face.
 SPREAD_REACH = 3.0
+#: ... and beside a corner where two chamfers meet, the length (in reaches) over which the rows' share rises from none
+SPREAD_RISE = 1.0
 _HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
 _PENTA_QUADS = ((0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5))
 _PENTA_TRIS = ((0, 2, 1), (3, 4, 5))
@@ -423,20 +425,25 @@ def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, h
             for fc, nm in zip(faces, normals, strict=True):
                 bad = np.linalg.norm(np.cross(nm, feat.along), axis=1) > 1e-6
                 held[fc[bad].ravel()] = True
-        # ... and the nodes this step shares with another (two chamfers at a corner of the body: there the step's
-        # own nodes take the lesser move, so the rows behind them take none)
-        shared = own & np.logical_or.reduce([p for p in picks if p is not own] or [np.zeros(n, bool)])
-        stay = near & (held | steps) & ~own | shared
-        depth = np.where(shared, 0.0, deep)
+        stay = near & (held | steps) & ~own
         cs = np.linspace(float(c[sup].min()), float(c[sup].max()), 257)
         room = np.full(len(cs), reach)
+
+        def along(mask: np.ndarray, cs=cs, c=c, round_=round_) -> np.ndarray:
+            gap = np.abs(cs[:, None] - c[mask][None, :])
+            return np.minimum(gap, round_ - gap) if round_ > 0.0 else gap
+
         if stay.any():
-            gap = np.abs(cs[:, None] - c[stay][None, :])
-            if round_ > 0.0:
-                gap = np.minimum(gap, round_ - gap)
-            room = np.minimum(room, (depth[stay][None, :] + gap).min(axis=1))
+            room = np.minimum(room, (deep[stay][None, :] + along(stay)).min(axis=1))
+        # ... and where this step shares nodes with another (two chamfers at a corner of the body: there the step's
+        # own nodes take the lesser move), the rows behind take none AT the corner and their full share only a
+        # reach away from it, rising evenly along the step - not steeply, which twists the faces beside the corner
+        shared = own & np.logical_or.reduce([p for p in picks if p is not own] or [np.zeros(n, bool)])
+        rise = (np.clip(along(shared).min(axis=1) / (SPREAD_RISE * reach), 0.0, 1.0) if shared.any()
+                else np.ones(len(cs)))
         here = np.interp(c[sup], cs, room)
         share = np.where(here > 1e-9, np.clip(1.0 - deep[sup] / np.maximum(here, 1e-9), 0.0, 1.0), 0.0)
+        share = share * np.interp(c[sup], cs, rise)
         share[held[sup]] = 0.0
         extra[sup] += (size[sup] * share)[:, None] * (e_a[sup] - e_t[sup])
     return extra
