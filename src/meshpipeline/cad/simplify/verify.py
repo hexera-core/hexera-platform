@@ -1940,7 +1940,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         cut_t0 = time.monotonic()
         cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root,
                                     go_on=go_on, runner=runner, left=left)
-        cut_s = (time.monotonic() - cut_t0) / max(1, len(features))
+        # per feature actually cut: the rest were never started once the clock or the driver stopped them
+        cut_s = (time.monotonic() - cut_t0) / max(1, len(cuts) + sum(1 for e in results.values()
+                                                                    if not out_of_time(e.why)))
         drv, mode = driving.result()
         ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
@@ -2079,8 +2081,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 return 0.0
             tets = max(sum(est_of.get(f.id, 0) for f in g) for g in groups)
             rounds = math.ceil(2 * len(groups) / max(1, jobs))
-            per_tet = (max(t / max(n, 1) for t, n in piece_rates) if piece_rates
-                       else driver_s / max(int(est_mesh or 0), 1))
+            with answers_lock:
+                rates = list(piece_rates)
+            per_tet = (max(t / max(n, 1) for t, n in rates) if rates else driver_s / max(int(est_mesh or 0), 1))
             return min(reserve, CLUSTER_RESERVE_SLACK * (len(groups) * cut_s + rounds * tets * per_tet))
 
         def solve_pieces(items, keep_back: float | Callable[[], float]) -> dict[str, FeatureEstimate]:
@@ -2112,9 +2115,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     try:
                         t0 = time.monotonic()
                         answer = runner(spec, budget_s)
-                        if answer.get("ok") and spec.get("est_tets"):
-                            piece_rates.append((time.monotonic() - t0, int(spec["est_tets"])))
                         with answers_lock:
+                            if answer.get("ok") and spec.get("est_tets"):
+                                piece_rates.append((time.monotonic() - t0, int(spec["est_tets"])))
                             answered[str(spec["work"])] = answer
                         return answer
                     except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
@@ -2179,6 +2182,12 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             # stands only where the clusters decide alone (`dropped`); beside a whole-part reading of every member
             # the clusters are as before - out of time, or not measured here (`fallback`)
             fallback: dict | None = None
+            for e in [*cfailed.values(), *measured.values()]:
+                if not e.ok and out_of_time(e.why):
+                    fallback = {"ok": False, "method": "clusters", "why": f"{e.id}: {e.why}"}
+                    break
+                if not e.ok or e.estimate is None or (e.cut_mismatch or 0.0) > CUT_MISMATCH_LIMIT:
+                    break
             dropped: dict[str, str] = {}
             readings: list[tuple[FeatureToVerify, list[FeatureToVerify], FeatureEstimate]] = []
             for c, g in zip(together, (g for g in groups if len(g) > 1), strict=True):
@@ -2187,8 +2196,6 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     readings.append((c, g, e))
                     continue
                 why = (e.why or "its pieces' cuts disagree") if e is not None else "its pieces were not solved"
-                if e is not None and not e.ok and out_of_time(e.why) and fallback is None:
-                    fallback = {"ok": False, "method": "clusters", "why": f"{c.id}: {e.why}"}
                 dropped.update({f.id: why for f in g})
             lone_groups = [g for g in groups if len(g) == 1]
             # ...and of a cluster held back, the members whose regions meet no other kept feature's are kept after
@@ -2267,8 +2274,15 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS): a whole-part reading inside the budget is kept only when the
         # clusters' is too, and one read against its sign is replaced by theirs; one over the budget refuses. A
         # package that is one bounded group was measured whole by the bound
-        if local is not None and local.get("dropped") and not (package.get("noise") or package.get("unread")):
-            local = local["fallback"]
+        # a partial clusters' reading (`dropped`) stands at once only beside an unread whole part; beside any other
+        # whole-part reading the clusters are as before (`fallback`), and beside one read against its sign it is
+        # taken only once the re-measure below has left the package without a reading
+        partial: dict | None = None
+        if local is not None and local.get("dropped"):
+            partial = {k: v for k, v in local.items() if k != "fallback"}
+            if not package.get("unread"):
+                local = local["fallback"]
+        noise_whole = package if package.get("noise") else None
         if local is not None and wanted(package):
             package = _with_clusters(package, {k: v for k, v in local.items() if k != "fallback"})
         if package.get("noise") and PACKAGE_REMEASURE:
@@ -2279,6 +2293,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             pair_s = REMEASURE_SLOWER * alone * (SIDE_BY_SIDE_SLOWDOWN if beside else 2.0)
             package = _remeasure(package, kept, t_orig=t_orig, budget=budget, runner=runner, root=root, h=h, lc=lc,
                                  max_tets=max_tets, left=left, beside=beside, pair_s=pair_s)
+        if partial is not None and noise_whole is not None and (not package.get("ok") or package.get("noise")):
+            package = {**partial, "whole": noise_whole}
     if not package.get("ok") or abs(float(package.get("change") or 0.0)) > budget:
         # THE PACKAGE DECIDES. The sum of the members is not a bound (KP08 measured 1.16x it, the
         # devlog), so a package that measures over the budget - or that could not be measured - keeps
@@ -2962,7 +2978,7 @@ def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[F
               "solve_s": (sum(float(d.get("solve_s") or 0.0) for d in drivers)
                           if any(d.get("solve_s") is not None for d in drivers) else None)}
     # the package that decided the most: one that refused its solid's features first, else the worst solid's
-    refused = [v for _, v in each if any(x.reason.startswith("package_") for x in v.verdicts)]
+    refused = [v for _, v in each if any(x.reason.startswith("package_") for x in v.verdicts) and not v.accepted]
     decided = refused[0] if refused else worst[1] if worst is not None else None
     package = dict(decided.package) if decided is not None else {}
     return PackageVerdict(tuple(judged[f.id][0] for f in features), tuple(judged[f.id][1] for f in features),

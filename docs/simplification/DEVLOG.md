@@ -4761,3 +4761,19 @@ spans most of the part at the pieces' finer size, so it costs more than the whol
 alone when a cluster runs out of time would loosen the guard against a whole part that reads low (KFL08), so it waits for
 the bench. abc_00016543_083: gmsh meshed its 88k-tet driver in 165 s and the original in 125 s - a mesher slowdown, not
 the check.
+
+**A review of today's changes, and what it found.** An independent read of 5269a7c..e658ac6 (verify.py and its tests)
+found no crash, race or ledger error that keeps a feature on an invalid reading where the changes were meant to act - and
+three behaviour changes outside it, now put back:
+- *A package read against its sign with an unmeasurable cluster had lost its re-measure.* The clusters' partial reading
+  replaced the noise package before `_remeasure` could run, where before the re-measure at two other sizes could keep every
+  feature. The partial reading now stands at once only beside an unread whole part; beside one read against its sign it
+  is taken only once the re-measure has left no reading.
+- *Beside a whole-part reading, any cluster out of time refused the package*, where before the first cluster that failed
+  decided (out of time: unmeasured; otherwise: the whole part alone). The fallback is the old rule again, exactly.
+- *An assembly reported the package of a solid that had held a member back as the one that refused* (any `package_`
+  reason), losing `check_stopped` and the "together" figure of the solid that really refused. A refusing solid is now one
+  with a `package_` reason and nothing kept.
+Also: the piece rates are read and written under the answers' lock, and the cut seconds are per feature actually cut.
+Tests: an unmeasurable cluster beside a reading against its sign is measured again first and keeps both; when the
+re-measure disagrees, one of the pair is kept on the clusters; an assembly reports the refusing solid's package.

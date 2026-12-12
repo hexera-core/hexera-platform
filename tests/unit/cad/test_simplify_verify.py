@@ -1368,6 +1368,32 @@ def test_the_clusters_solve_beside_the_whole_part_package_on_half_its_threads():
     assert [s.get("threads") for s in whole] == [V.WHOLE_THREADS // 2]
 
 
+def _noisy_pair(monkeypatch, changes):
+    """Two holes whose regions meet, their cluster unmeasurable, the whole part read against its sign."""
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _features(plate)
+    real = V._cluster_feature
+    monkeypatch.setattr(V, "_cluster_feature",
+                        lambda n, members: dataclasses.replace(real(n, members), radius=1000.0))
+    runner = _NoisyRunner(changes)
+    return feats, runner, _bound_verify(plate, simplified, feats, runner, budget=0.001)
+
+
+def test_a_reading_against_its_sign_with_an_unmeasurable_cluster_is_measured_again_first(monkeypatch):
+    # the re-measure at two other sizes decides first, as it did before clusters could hold members back: it agrees,
+    # so both holes are kept on it
+    feats, runner, pv = _noisy_pair(monkeypatch, {1.0: +0.001076, 1.02: -0.000070, 0.98: -0.000041})
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert [r["scale"] for r in pv.package["remeasured"]] == [1.02, 0.98] and "dropped" not in pv.package
+
+
+def test_a_re_measure_that_leaves_no_reading_falls_to_the_clusters_that_could_be_measured(monkeypatch):
+    # the two other sizes disagree: no whole-part reading, so the clusters decide alone - one hole of the pair kept
+    feats, runner, pv = _noisy_pair(monkeypatch, {1.0: +0.001076, 1.02: -0.000010, 0.98: -0.000900})
+    assert len(pv.accepted) == 1 and pv.package["method"] == "clusters"
+    assert pv.package["whole"]["noise"] is True and len(pv.package["dropped"]) == 1
+
+
 def test_a_whole_part_reading_against_its_sign_is_replaced_by_the_clusters():
     runner = _NoisyRunner({1.0: +0.001076})                    # nist_ctc_05's two holes, read the impossible way
     plate = _plate_with_holes()
@@ -2115,6 +2141,26 @@ def test_an_assembly_is_judged_solid_by_solid_each_under_its_own_load_and_its_ow
     assert v.abstained == "" and v.driver["by_solid"] and len(v.driver["solids"]) == 2
     assert v.driver["solve_s"] == pytest.approx(4.0) and v.driver["elements"] == 200
     assert v.package == {"ok": True, "change": pytest.approx(-2e-4)}
+
+
+def test_an_assembly_reports_the_package_of_the_solid_that_refused_not_one_that_held_a_member_back():
+    comp, parts, untouched, feats, solid_of = _assembly()
+
+    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None, prepared=None):
+        ids = [f.id for f in features]
+        if load.axis == 0:      # solid 0 keeps a1 and holds a2 back: its package passed
+            verdicts = (V.FeatureVerdict("a1", True, "accepted", -1e-4),
+                        V.FeatureVerdict("a2", False, "package_not_verified", -1e-4, "removed with the features"))
+            package = {"ok": True, "change": -1e-4, "dropped": {"a2": "PLC Error"}}
+        else:                   # solid 1 refused its package: out of time
+            verdicts = tuple(V.FeatureVerdict(i, False, "package_not_verified", -1e-4, "out of time") for i in ids)
+            package = {"ok": False, "why": "out of time"}
+        est = tuple(V.FeatureEstimate(i, True, estimate=-1e-4, cut_mismatch=0.0) for i in ids)
+        return V.PackageVerdict(verdicts, est, budget, margin, spent=1e-4, estimated_change=-1e-4,
+                                driver={"elements": 100, "mesh_s": 1.0, "solve_s": 2.0}, package=package)
+    v = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                          deadline=time.monotonic() + 100, max_tets=10 ** 6, verifier=verify)
+    assert v.accepted == ("a1",) and v.package == {"ok": False, "why": "out of time"}
 
 
 def test_a_feature_too_costly_for_its_own_small_solid_is_refused_however_stiff_its_neighbour():
