@@ -252,7 +252,7 @@ PENDING = {"pending": True}
 PENDING_WORDS = {
     "typed": "Your typed sizes go into the plan once the part check is confirmed.",
 }
-PENDING_WORKING = "Working out the sizes with what you typed..."
+PENDING_WORKING = "Working out the sizes with what you typed…"     # (the stage's own ellipsis, one character)
 
 
 def pending_payload(state: str) -> dict:

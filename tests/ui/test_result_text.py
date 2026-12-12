@@ -36,6 +36,20 @@ What each attempt did:
   - Attempt 2 (Netgen): the volume mesh failed at the contact between the two bodies."""
 
 
+#: NOTE-spec32 - dev, 12 Dec (madeup_ch_small.step, "hex mesh, 4 mm"): two told lines for one part
+TOLD = ("Part_1: swept hex mesh (1,992 hexahedra, 48 wedges; 98% hexahedra). The hexahedra are stacked along Z. The 48 "
+        "wedges are in the 4 corner columns where two slanted faces meet: an element edge follows the line between the "
+        "two faces, so no element is folded across it.",
+        "Part_1: 4 chamfers are smaller than one element at this size, so each is a single line of nodes on the "
+        "chamfer, not a row of elements. A finer size gives them a row of their own.")
+MODEL = f"""Mesh generation completed successfully.
+Your part: 100 x 60 x 24 mm; the mesh: 100 x 60 x 24 mm.
+From your model: {TOLD[0]} {TOLD[1]}
+From your notes: Of the 2 things you asked for: 2 met.
+Engine: Swept hex mesh (hexahedra)
+Review: passed"""
+
+
 def _render(live, text: str, concerns: bool = False) -> dict:
     return live.evaluate("""(async () => {
       const { outcomeHtml } = await import('/static/js/render/outcome.js');
@@ -101,6 +115,15 @@ def test_a_failed_run_keeps_its_reason_and_its_way_forward_on_the_summary(live):
     assert "Merge them in your CAD" in out["shown"], "the way forward was folded away"
     assert out["titles"] == ["What each attempt did"]
     assert len(out["rows"]) == 2
+
+
+def test_every_line_told_from_the_model_is_on_the_summary_whole(live):
+    # the summary cut the paragraph to its first sentence: the second told line and why there are 48 wedges were only
+    # under Details, folded away
+    out = _render(live, MODEL)
+    for told in TOLD:
+        assert told in out["shown"], (told, out["shown"])
+        assert out["all"].count(told) == 1, out["all"]
 
 
 def test_a_one_line_ending_stays_a_plain_chat_line(live):

@@ -135,15 +135,31 @@ def test_words_typed_before_the_plan_is_made_are_not_in_any_plans_sizes():
     assert asyncio.run(ML.next_run_plan(s.id, session=s, wait_s=5)) == {"pending": ML.NOTES_TYPED}
     got = asyncio.run(PS.next_payload(s.id, s))
     assert got["pending"] is True and got["pending_why"] == ML.NOTES_TYPED and got["words"], got
+    assert PS.PENDING_WORKING.endswith("…") and "..." not in PS.PENDING_WORKING
     assert "faces" not in got
     # words that ask nothing of the mesh leave the check's plan the plan
     plain = _session("n8-plain", words="FEA please, static stress", made=False)
     _check(plain.id, SIZED)
     assert ML.notes_state(plain.id, plain) == ML.NOTES_NONE
-    # once the check is confirmed the words are the intake's to keep as notes: the plan's state is theirs
+
+
+def test_between_the_confirm_and_the_intake_keeping_the_notes_the_words_are_still_only_typed():
+    """CHAT-N10: confirming the check writes no notes (application/geometry_confirmation) - until the intake's turn
+    after it keeps them, the words are still only typed: no window where the check's plan is served unmarked."""
+    s = _session("n10-window", made=False)
+    _check(s.id, SIZED)
     GC._store_json(GC.check_object_key(s.id, "scout.json"),
                    {**GC.read_check(s.id), "confirmed": {"confirmed_at": time.time()}})
-    assert ML.notes_state(s.id, s) == ML.NOTES_NONE
+    assert ML.notes_state(s.id, s) == ML.NOTES_TYPED
+    assert asyncio.run(ML.next_run_plan(s.id, session=s, wait_s=0)) == {"pending": ML.NOTES_TYPED}
+    assert asyncio.run(PS.next_payload(s.id, s))["pending"] is True
+    # the intake submits with the words kept as notes: from then on the notes' own reading and cost say the state
+    kept = SimpleNamespace(id=s.id, user_notes=UN.clean([UN.make(WORDS, source=UN.SOURCE_CHAT, turn=1)]),
+                           request_txt=WORDS, job_id=None, messages=s.messages)
+    assert ML.notes_state(s.id, kept) == ML.NOTES_UNREAD
+    assert asyncio.run(ML.next_run_plan(s.id, session=kept, wait_s=0)).get("pending")
+    # and a run dispatched (its request cleared) never reads its first words as typed again
+    assert ML.notes_state(s.id, SimpleNamespace(**{**vars(s), "job_id": "j1"})) == ML.NOTES_NONE
 
 
 def test_a_question_while_the_plan_is_worked_out_is_given_no_figure_of_the_plan_before_the_notes(monkeypatch):

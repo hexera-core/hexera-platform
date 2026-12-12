@@ -40,7 +40,12 @@ DECKS = (("nastran_sol103", "model_sol103_modal.bdf"), ("nastran_sol101", "model
 PRIMARY = {"modal": ("nastran_sol103", "calculix_modal", "abaqus_modal"),
            "static": ("nastran_sol101", "calculix_static", "abaqus_static")}
 
-HEX_MADE = "{name}: swept hex mesh ({hexa:,} hexahedra, {penta:,} wedges; {share:.0%} hexahedra).{along}"
+HEX_MADE = "{name}: swept hex mesh ({hexa:,} hexahedra, {penta:,} wedges; {share:.0%} hexahedra).{along}{wedges}"
+#: NOTE-spec32: why a swept body has wedges, in the line that counts them - the corner columns where two slanted faces
+#: meet (engines/model_build: creases). dev, 12 Dec (madeup_ch_small, 4 mm): "48 wedges" was said with no reason
+HEX_WEDGES_WHY = (" {head} where two slanted faces meet: an element edge follows the line between the two "
+                  "faces, so no element is folded across it.")
+RULE_WEDGES = "NOTE-spec32"
 #: NOTE-spec18: the sweep's direction said in plain words - it is where the rows of bricks run, and when it is not
 #: through the part's largest flat face the reason is the holes it keeps (dev, 11 Dec: the note was in no line)
 HEX_ALONG = " The hexahedra are stacked along {axis}."
@@ -161,7 +166,8 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
         if t == "solid_hex":
             if mesh == "swept hexahedra":
                 told.append(HEX_MADE.format(name=name, hexa=int(br.get("hexa") or 0), penta=int(br.get("penta") or 0),
-                                            share=float(br.get("hex_share") or 0), along=along_words(br)))
+                                            share=float(br.get("hex_share") or 0), along=along_words(br),
+                                            wedges=wedges_why(br)))
             elif "fallback" in mesh and not br.get("fallback"):
                 row.update(status="next_best", why="hex where it sweeps, tetrahedra + pyramids round the rest")
                 told.append(HEX_LOCAL.format(name=name, tets=int(br.get("tetra") or 0),
@@ -574,6 +580,20 @@ def local_by_body(ws: Path | str, spec: Mapping | None, bodies: list[str]) -> di
 
 class _Handed(Exception):
     """The model is handed to the standard solid route (to_solid): nothing more is built here."""
+
+
+def wedges_why(br: Mapping) -> str:
+    """NOTE-spec32: the sentence that says why a swept body has wedges - the corner columns where two slanted faces
+    meet are built of them - or "" (no wedges, or none of them from such a column)."""
+    cr = (br.get("tapered_holes") or {}).get("creases") if isinstance(br.get("tapered_holes"), Mapping) else None
+    if not isinstance(cr, Mapping) or not cr.get("kept"):
+        return ""
+    w, c, penta = int(cr.get("wedges") or 0), int(cr.get("columns") or 0), int(br.get("penta") or 0)
+    if w <= 0 or c <= 0 or penta <= 0:
+        return ""
+    head = (f"The {penta:,} wedges are" if w >= penta else f"{w:,} of the wedges are") + (
+        " in the corner column" if c == 1 else f" in the {c} corner columns")
+    return HEX_WEDGES_WHY.format(head=head)
 
 
 def along_words(br: Mapping) -> str:
