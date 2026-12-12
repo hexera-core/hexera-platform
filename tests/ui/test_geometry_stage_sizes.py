@@ -173,3 +173,14 @@ def test_the_switch_lets_go_when_turned_off_while_waiting(live):
     live.evaluate(f"{sw}.click()")
     off = _h(live, "sizes()")
     assert off["waiting"] == "" and off["on"] is False and off["pressed"] is False and off["skinShown"] is True, off
+
+
+def test_a_stage_opened_while_the_notes_are_costed_gets_its_switch_when_the_plan_lands(live):
+    # notes typed with the upload: the first asks find the plan with them still being worked out
+    _open(live, _sizes(), _check(), pending=(1, 2))
+    assert _h(live, "sizes()") is None                      # no switch yet, and nothing painted
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes()", timeout=20, what="the Sizes switch, by itself")
+    s = _h(live, "sizes()")
+    assert s["button"] is True and s["on"] is False and s["pressed"] is False and s["waiting"] == "", s
+    assert live.evaluate("window.__sizeAsks") >= 3
+    assert_clean(live, "a stage opened while the notes were costed")

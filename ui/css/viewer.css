@@ -155,8 +155,10 @@
 .gs-sw-dot{width:7px;height:7px;border-radius:50%;margin:0 3.5px}
 /* VIEW-2: the planned-size ramp, its range, and the one line under the pointer */
 .gs-lg-ramp{display:flex;align-items:center;gap:8px;padding:3px 6px}
-.gs-ramp{flex:none;width:96px;height:8px;border-radius:2px}
-.gs-lg-v{color:var(--text);font-variant-numeric:tabular-nums}
+/* the range never wraps ("1.05 mm – 13 mm" on one line): in a narrow pane the label gives way first, then the ramp */
+.gs-lg-ramp>span:first-child{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gs-ramp{flex:0 1 96px;width:96px;min-width:32px;height:8px;border-radius:2px}   /* width: its whole size when there is room */
+.gs-lg-v{flex:none;white-space:nowrap;color:var(--text);font-variant-numeric:tabular-nums}
 .gs-lg-note{display:flex;align-items:center;gap:8px;margin:0;padding:1px 6px 3px}
 .gs-sw-mark{background:#ece9e0}
 .gs-tip{position:absolute;z-index:9;pointer-events:none;padding:3px 8px;border:1px solid var(--border);
