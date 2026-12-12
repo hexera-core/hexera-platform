@@ -78,8 +78,9 @@ MEANS = {
 #: what a pick the index does not hold is said as
 NOT_HELD = "the delivered mesh's place index holds no numbers for this pick"
 PLANNED_NOTE = ("the run has not made the mesh yet: these are the PLANNED sizes for the picked faces - say them as "
-                "planned, never as built. planned_size_mm is THE size at that face (the finest zone reaching it - "
-                "say this one; the other zones listed reach the face but do not set its size); plan_made says "
+                "planned, never as built. planned_size_mm is THE size at that face - say this one size, with its "
+                "reason in a few words (set_by); other_zones_here only counts the coarser zones that also reach the "
+                "face and do not set its size - name them only when the user asks what else sizes it; plan_made says "
                 "whether the plan holds the user's notes; a requirement of theirs on that face "
                 "(your_requirements_here) is what the run will use there when its status is applied")
 BUILT_NOTE = ("measured on the delivered mesh at the faces the user picked - these are the numbers for that place; "
@@ -385,9 +386,13 @@ def _zone_size(z: Mapping) -> float | None:
         return None
 
 
-def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable[Mapping] = ()) -> dict:
-    """Before a run: per picked face, what the check's plan put there (its zones: kind, size, rule, why - the base
-    size where none is), and the card's rows naming that face (the user's requirement, its status). {} with no pick."""
+def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable[Mapping] = (), *,
+               all_zones: bool = False) -> dict:
+    """Before a run: per picked face, what the plan for the next run puts there - ONE size, the one the mesh will have
+    (the finest zone reaching the face, else the base size), and what sets it (CHAT-N5: "0.4418 mm ... Other planned
+    sizing checks there are: Hole curvature 0.589 mm, Junction 0.9159 mm, Section 1.0723 mm, Wall 3.2167 mm" - every
+    zone said for a one-size question); the other zones reaching it are listed only with `all_zones` (asked for) -
+    and the card's rows naming that face (the user's requirement, its status). {} with no pick."""
     ids = pick_ids(picks)
     if not ids:
         return {}
@@ -404,11 +409,18 @@ def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable
         sized = [s for s in (_zone_size(z) for z in here) if s]
         row: dict[str, Any] = {**({"label": labels[pid]} if pid in labels else {})}
         if here:
-            # CHAT-F4: the zones reaching the face, finest first - the FIRST is the one the mesher holds there
-            row["plan_zones"] = [{"kind": str(z.get("kind") or ""),
-                                  **({"size_mm": round(s, 4)} if (s := _zone_size(z)) else {}),
-                                  **({"rule": str(z["rule"])} if z.get("rule") else {}),
-                                  **({"why": str(z["why"])[:200]} if z.get("why") else {})} for z in here[:6]]
+            # CHAT-F4: the zones reaching the face, finest first - the FIRST is the one the mesher holds there;
+            # CHAT-N5: that one is said (its count through a wall or round it too); the rest only when asked
+            first = _zone_row(here[0])
+            row["set_by"] = {k: first[k] for k in ("kind", "rule", "why", "wall_mm", "planned_through_wall", "radius_mm",
+                                                   "planned_per_quarter_turn") if k in first}
+            if all_zones:
+                row["plan_zones"] = [{"kind": str(z.get("kind") or ""),
+                                      **({"size_mm": round(s, 4)} if (s := _zone_size(z)) else {}),
+                                      **({"rule": str(z["rule"])} if z.get("rule") else {}),
+                                      **({"why": str(z["why"])[:200]} if z.get("why") else {})} for z in here[:6]]
+            elif len(here) > 1:
+                row["other_zones_here"] = len(here) - 1
         if sized:
             row["planned_size_mm"] = round(min(sized), 4)
             row["planned_size_is"] = (f"the size at this face: the finest zone reaching it ({here[0].get('kind')}) - "
@@ -437,8 +449,14 @@ BEFORE_NOTES = ("this plan is the check's own sizing, made BEFORE the user's not
                 "will hold them")
 
 
+#: CHAT-N5: the check's plan when the user typed nothing for it to hold
+NO_NOTES = "this plan is the part check's own: the user has typed nothing that changes its sizes"
+
+
 def _plan_basis(plan: Mapping) -> dict:
     """CHAT-F4: the plan's basis for the words - with the notes (and their whole-part size), or before them. Pure."""
+    if plan.get("no_notes"):
+        return {"plan_made": NO_NOTES}
     if plan.get("with_your_notes"):
         whole = plan.get("whole_mm")
         return {"plan_made": WITH_NOTES,
@@ -489,6 +507,101 @@ def kept_plan(session_id: str) -> dict:
         return {}
 
 
+#: CHAT-N5 (dev, 12 Dec, exercise_jion, "2 mm on the whole part": "what will the size be here?" at Face 13 got
+#: 0.4418 mm "set by the curved blend zone" and four more zones - the check's sizing BEFORE the typed 2 mm, read because
+#: the plan with the notes had not landed yet (the check took 6 s, the question came straight after); the mesh holds
+#: the typed 2 mm and goes finer only where it must to build valid, 1.18 mm there). EVERY PLAN-STEP LOOKUP BY PLACE
+#: READS THE PLAN AS IT WILL BE MESHED WITH THE USER'S NOTES: waited for while their reading or its costing is under
+#: way, then said plainly as not worked out yet - never the check's earlier numbers as the plan.
+RULE_NEXT_PLAN = "CHAT-N5"
+#: how long a lookup waits for the plan with the notes, and how often it looks
+PLAN_WAIT_S = 20.0
+PLAN_POLL_S = 1.0
+#: notes no reading is under way for are waited for this long only (for a reading to start), never PLAN_WAIT_S
+UNREAD_GRACE_S = 3.0
+#: the notes' state for the plan (notes_state)
+NOTES_NONE, NOTES_CURRENT, NOTES_PENDING, NOTES_UNREAD, NOTES_NOT_COSTED, NOTES_UNKNOWN = (
+    "none", "current", "pending", "unread", "not_costed", "unknown")
+PLAN_PENDING = ("the plan with the user's notes (the sizes they typed) is still being worked out, so no planned size is "
+                "held for this place yet: say that plainly - it shows on the plan card in a moment, and they can ask "
+                "again - and never give the part check's earlier sizes (made before their notes) as the plan")
+
+
+def notes_state(session_id: str, session: Any = None) -> str:
+    """CHAT-N5: where the plan with the user's notes stands. With `session`: NOTES_NONE (no notes: the check's plan is
+    the plan), NOTES_UNREAD (notes the latest reading is not of - a reading is started for them), NOTES_PENDING (being
+    read, or costed), NOTES_CURRENT (the reading of the notes as they stand is costed), NOTES_NOT_COSTED (read, and no
+    cost could be worked out). Without one, the same from the latest reading alone (NOTES_UNKNOWN with none). Never
+    raises (NOTES_UNKNOWN)."""
+    try:
+        from meshpipeline.application import part_matches as PM
+        sid = str(session_id)
+        stored = PM._read(sid, PM.MATCHES) or {}
+        if session is not None:
+            notes = PM.notes_of(getattr(session, "user_notes", None), getattr(session, "request_txt", None))
+            if not notes.strip():
+                return NOTES_NONE
+            from meshpipeline.application.geometry_check import read_check
+            seen = PM.parts_seen(read_check(sid)) or PM.NOTES_ONLY
+            if stored.get("key") != PM.key_of(notes, seen["table"]):
+                return NOTES_UNREAD
+        elif not stored:
+            return NOTES_UNKNOWN
+        status = str(stored.get("status") or "")
+        if status == "reading":
+            return NOTES_PENDING
+        if status != "done":
+            return NOTES_UNREAD
+        if stored.get("cost"):
+            return NOTES_CURRENT
+        return NOTES_PENDING if stored.get("cost_pending") else NOTES_NOT_COSTED
+    except Exception:  # noqa: BLE001 - not known: the kept plan as before
+        return NOTES_UNKNOWN
+
+
+async def next_run_plan(session_id: str, *, session: Any = None, wait_s: float | None = None) -> dict:
+    """CHAT-N5: THE PLAN AS THE NEXT RUN WILL MESH IT. The plan with the user's notes when it is there; the check's own
+    when they typed nothing (marked `no_notes`), or when their reading has no cost (said as made before the notes,
+    as kept_plan marks it); while the notes are being read or costed, waited for up to `wait_s` (PLAN_WAIT_S) and then
+    {"pending": NOTES_PENDING} - never the check's earlier plan said as this one. Never raises."""
+    import asyncio
+    import time
+    wait = PLAN_WAIT_S if wait_s is None else float(wait_s)
+    t0 = time.monotonic()
+    under_way = False
+    while True:
+        state = await asyncio.to_thread(notes_state, session_id, session)
+        under_way = under_way or state == NOTES_PENDING
+        if state == NOTES_NONE:
+            plan = await asyncio.to_thread(kept_plan, session_id)
+            return {**plan, "no_notes": True} if plan else {}
+        if state in (NOTES_NOT_COSTED, NOTES_UNKNOWN):
+            return await asyncio.to_thread(kept_plan, session_id)
+        if state == NOTES_CURRENT:
+            # the costing keeps the plan with the notes BEFORE it marks the reading costed (application/plan_cost): a
+            # costed reading with none kept has none to come (a shell's count) - the kept plan, marked as before them
+            plan = await asyncio.to_thread(notes_plan, session_id)
+            return plan or await asyncio.to_thread(kept_plan, session_id)
+        if time.monotonic() - t0 >= (wait if under_way else min(wait, UNREAD_GRACE_S)):
+            return {"pending": state}
+        await asyncio.sleep(PLAN_POLL_S)
+
+
+#: the plan's own numbers on the thinnest wall (planned_thinnest_wall) - not said while the plan is worked out
+_WALL_PLAN_KEYS = ("planned_size_mm", "planned_through_wall", "needed", "held_by_your_size", "rules_size_mm", "warning")
+
+
+def wall_while_pending(wall: Mapping | None) -> dict:
+    """CHAT-N5: the thinnest wall while the plan with the notes is worked out: where it is and how thick (the part's
+    own measure, true whatever the plan) - the plan's numbers on it dropped, and said as not held yet. Pure."""
+    if not isinstance(wall, Mapping):
+        return {}
+    if not any(k in wall for k in _WALL_PLAN_KEYS):
+        return dict(wall)
+    out = {k: v for k, v in wall.items() if k not in _WALL_PLAN_KEYS and k != "what_this_is"}
+    return {**out, "planned": PLAN_PENDING}
+
+
 async def delivered_index(job_id: str, *, reader=None) -> dict | None:
     """The place index of a job's delivered mesh, or None. `reader` (tests): async job_id -> (job, viewer payload).
     Never raises."""
@@ -504,14 +617,21 @@ async def delivered_index(job_id: str, *, reader=None) -> dict | None:
 
 
 async def at_plan_step(session_id: str, picks: Iterable[Any] | None, rows: Iterable[Mapping] = (), *,
-                       job_id: str = "", reader=None) -> dict:
+                       job_id: str = "", reader=None, session: Any = None, plan: Mapping | None = None) -> dict:
     """The facts for a pick at the plan step: what is PLANNED there and, when a run has delivered a mesh already, what
-    that mesh IS there. {} with no pick. Never raises."""
+    that mesh IS there. `session` (CHAT-N5): the plan is the one with the user's notes as they stand, waited for while
+    it is worked out (next_run_plan); `plan`: that plan, already had. {} with no pick. Never raises."""
     if not pick_ids(picks):
         return {}
     import asyncio
     out: dict[str, Any] = {}
-    planned = planned_at(await asyncio.to_thread(kept_plan, session_id), picks, rows) if session_id else {}
+    if plan is None and session_id:
+        plan = (await next_run_plan(session_id, session=session) if session is not None
+                else await asyncio.to_thread(kept_plan, session_id))
+    if isinstance(plan, Mapping) and plan.get("pending"):
+        planned: dict = {"not_held": PLAN_PENDING, "picked": picked_named(picks)}
+    else:
+        planned = planned_at(plan, picks, rows) if plan else {}
     if planned:
         out["planned_for_the_next_run"] = planned
     built = built_at(await delivered_index(job_id, reader=reader), picks) if job_id else {}
@@ -775,12 +895,14 @@ def planned_look(plan: Mapping | None, where: Mapping | None, *, rows: Iterable[
             if hit:
                 ids.append(str(hit))
         if ids:
-            got = planned_at(plan, [{"id": i} for i in ids], rows)
+            got = planned_at(plan, [{"id": i} for i in ids], rows, all_zones=bool(w.get("all_zones")))
             out["at_faces"] = got.get("faces") if got else {
                 "not_held": "the plan names none of these faces or bodies: " + ", ".join(ids[:6])}
             mine = [z for z in zones if any(str(f) in ids or any(str(f).startswith(i + "_") for i in ids)
                                             for f in z.get("faces") or ())]
-            counted = [_zone_row(z) for z in mine if z.get("thickness_m") or z.get("radius_m")]
+            # CHAT-N5: the governing zone's count is on the face's own row (set_by); every zone's only when asked
+            counted = [_zone_row(z) for z in mine if (z.get("thickness_m") or z.get("radius_m"))
+                       and w.get("all_zones")]
             if counted:
                 out["counts_there"] = counted[:n]
         if w.get("kind"):
@@ -814,8 +936,10 @@ def planned_look(plan: Mapping | None, where: Mapping | None, *, rows: Iterable[
 
 
 async def plan_step_look(session_id: str, where: Mapping | None, *, rows: Iterable[Mapping] = (),
-                         names: Mapping[str, str] | None = None) -> dict:
-    """`planned_look` on the session's kept plan, a point placed by the part's own face map. Never raises."""
+                         names: Mapping[str, str] | None = None, session: Any = None) -> dict:
+    """`planned_look` on the plan for the next run - with the user's notes as they stand (CHAT-N5, next_run_plan:
+    waited for while it is worked out, said as not held yet after that) - a point placed by the part's own face map.
+    Never raises."""
     import asyncio
 
     def face_at_mm(at: Sequence[float]) -> str | None:
@@ -823,7 +947,9 @@ async def plan_step_look(session_id: str, where: Mapping | None, *, rows: Iterab
         got = face_pick.face_at(str(session_id), [v / 1e3 for v in at])
         return str(got["id"]) if isinstance(got, Mapping) and got.get("id") else None
     try:
-        plan = await asyncio.to_thread(kept_plan, str(session_id)) if session_id else {}
+        plan = await next_run_plan(str(session_id), session=session) if session_id else {}
+        if plan.get("pending"):
+            return {"not_held": PLAN_PENDING}
         return await asyncio.to_thread(planned_look, plan, where, rows=rows, names=names, face_at_mm=face_at_mm)
     except Exception as exc:  # noqa: BLE001 - a lookup that fails is said, never a guess
         return {"not_held": f"the lookup failed ({type(exc).__name__})"}

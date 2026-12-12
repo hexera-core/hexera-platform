@@ -29,7 +29,11 @@ def test_the_plan_is_read_at_a_wall_a_hole_a_body_a_point_and_overall():
     assert wall["wall_mm"] == 1.2 and wall["planned_through_wall"] == 2.0 and wall["needed"] == 2.0
     hole = ML.planned_look(PLAN, {"faces": ["Face_13"]})
     assert hole["at_faces"]["Face_13"]["planned_size_mm"] == 0.8
-    assert hole["counts_there"][0]["planned_per_quarter_turn"] == round(1.5707963 * 2.25 / 0.8, 2)
+    # CHAT-N5: the zone that sets the face's size carries its count; every zone's counts only when asked
+    assert hole["at_faces"]["Face_13"]["set_by"]["planned_per_quarter_turn"] == round(1.5707963 * 2.25 / 0.8, 2)
+    assert "counts_there" not in hole
+    every = ML.planned_look(PLAN, {"faces": ["Face_13"], "all_zones": True})
+    assert every["counts_there"][0]["planned_per_quarter_turn"] == round(1.5707963 * 2.25 / 0.8, 2)
     body = ML.planned_look(PLAN, {"body": "Clamp"}, names={"Part_2": "Clamp"})
     assert body["at_faces"]["Part_2"]["planned_size_mm"] == 3.0
     at = ML.planned_look(PLAN, {"point_mm": [1, 2, 3]}, face_at_mm=lambda p: "Face_13" if p == [1, 2, 3] else None)

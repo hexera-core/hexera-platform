@@ -32,7 +32,10 @@ def test_the_size_at_the_picked_face_is_the_finest_zone_and_said_as_that():
     got = ML.planned_at(CHECK_PLAN, [{"id": "Face_13", "label": "Face 13"}])
     face = got["faces"]["Face_13"]
     assert face["planned_size_mm"] == 0.442 and "blend" in face["planned_size_is"], face
-    assert [z["kind"] for z in face["plan_zones"]][:2] == ["blend", "hole"], face
+    # CHAT-N5: one size and what sets it; the other zones are counted, listed only when asked (all_zones)
+    assert face["set_by"]["kind"] == "blend" and face["other_zones_here"] == 4 and "plan_zones" not in face, face
+    every = ML.planned_at(CHECK_PLAN, [{"id": "Face_13"}], all_zones=True)["faces"]["Face_13"]
+    assert [z["kind"] for z in every["plan_zones"]][:2] == ["blend", "hole"], every
     # the check's plan is said as made before the notes
     assert got["plan_made"] == ML.BEFORE_NOTES
 
