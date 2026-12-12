@@ -576,6 +576,21 @@ export function flowArrow(bounds, axis) {
   return { pts, lines: [2, 0, 1, 2, 1, 2, 2, 1, 3], dir };
 }
 
+/* WHAT THE CAMERA FRAMES (dev, 12 Dec, the yacht: the arrow sat ahead of the bow but its tail was cut off by the
+   viewer's edge - the camera framed the part only): the part's box grown to hold the flow arrow, when one is drawn.
+   `bounds` [x0, x1, y0, y1, z0, z1], `arrow` flowArrow's result or null. Pure. */
+export function frameBounds(bounds, arrow) {
+  const out = bounds.slice();
+  const pts = arrow && arrow.pts ? arrow.pts : [];
+  for (let i = 0; i + 2 < pts.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      out[2 * k] = Math.min(out[2 * k], pts[i + k]);
+      out[2 * k + 1] = Math.max(out[2 * k + 1], pts[i + k]);
+    }
+  }
+  return out;
+}
+
 export function pinText(id, name, role) {
   const n = String(name || "").trim(), r = String(role || "");
   const said = r === "not_an_opening" ? "not an opening" : r;
@@ -653,6 +668,8 @@ function initScene(sessionId, box, surf, p) {
   // THE FIT IS THE PART'S. The far-field box, when drawn, is many part-lengths wide; framing on
   // it would leave the part a speck in the middle.
   const partBounds = bs.slice();
+  // what is framed: the part, and the flow arrow ahead of it on an external flow (frameBounds; set by refreshExternal)
+  let frame = partBounds.slice();
   const centre = [(bs[0] + bs[1]) / 2, (bs[2] + bs[3]) / 2, (bs[4] + bs[5]) / 2];
 
   // THE FRAMING FOLLOWS THE CANVAS. The workbench grid gives the canvas its size a tick after
@@ -660,7 +677,7 @@ function initScene(sessionId, box, surf, p) {
   // until the user has moved the camera re-fits, and after that only "Fit" does.
   // The whole part on screen with a margin, for the canvas's real shape (scene/fit.js).
   function fit() {
-    if (!fitBounds(cam, partBounds, aspectOf(apiRW))) ren.resetCamera(partBounds);
+    if (!fitBounds(cam, frame, aspectOf(apiRW))) ren.resetCamera(frame);
     ren.resetCameraClippingRange();
     rw.render(); }
   /* THE OPENING VIEW: the drawing-office three-quarter view, framed on the part, with the axis the
@@ -1252,12 +1269,18 @@ function initScene(sessionId, box, surf, p) {
     const pp = ac.getProperty(); pp.setColor(...color); pp.setLineWidth(width); pp.setLighting(false);
     ren.addActor(ac); decor.push(ac); return ac;
   }
+  /* the framed box changed (the arrow drawn, moved or gone): re-fit while the user has not taken the camera */
+  function reframe(next) {
+    if (next.every((v, i) => v === frame[i])) return;
+    frame = next;
+    if (!canvas.touched) fit();
+  }
   function refreshExternal() {
     clearDecor();
     const flowSel = form.querySelector(".gc-flow");
     const external = !!flowSel && flowSel.value === "external";
     marks.bump();                       // an external case hides the stickers (their `hidden`)
-    if (!external) { rw.render(); return; }
+    if (!external) { reframe(partBounds.slice()); rw.render(); return; }
     const ex = readExternal(form, p);
     const axis = ex.flow_axis && ex.flow_axis !== "unknown" ? ex.flow_axis : "+x";
     const k = { x: 0, y: 1, z: 2 }[axis[1]], sign = axis[0] === "-" ? -1 : 1;
@@ -1265,6 +1288,7 @@ function initScene(sessionId, box, surf, p) {
     const L = (ex.reference_length_mm || 0) > 0 ? ex.reference_length_mm / 1000 : (size[k] || diag);
     arrowNow = flowArrow(partBounds, axis);
     lineActor(arrowNow.pts, arrowNow.lines, SEL, 3);
+    reframe(frameBounds(partBounds, arrowNow));       // the arrow is framed with the part, never cut off
     const e = ex.extents || {};
     const lo = partBounds.filter((_, i) => i % 2 === 0), hi = partBounds.filter((_, i) => i % 2 === 1);
     const up = (sign > 0 ? e.upstream : e.downstream) || 5, down = (sign > 0 ? e.downstream : e.upstream) || 5;
@@ -1328,7 +1352,8 @@ function initScene(sessionId, box, surf, p) {
     measuring: () => measuring, measured: () => measuredNow(), measureAt, screenOf,
     openings: () => (p.openings || []).map((o) => Number(o.id)),
     external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length,
-                       arrowPts: arrowNow ? Array.from(arrowNow.pts) : null, partBounds: partBounds.slice() }),
+                       arrowPts: arrowNow ? Array.from(arrowNow.pts) : null, partBounds: partBounds.slice(),
+                       frame: frame.slice() }),
     visible: () => { marks.layout(); return pins.filter((pn) => pn.el.style.display !== "none").length; },
     // what the marks draw now: {marks, single (drawn on their own), merged: [count of each merged mark]}
     marks: () => { marks.layout(); return marks.state(); },

@@ -136,6 +136,38 @@ def test_the_flow_arrow_stands_ahead_of_the_part_and_points_along_the_flow(live,
     assert_clean(live, "the flow arrow ahead of the part")
 
 
+@pytest.mark.parametrize("axis", ["-x", "+x", "+z"])
+def test_the_camera_frames_the_part_and_the_whole_arrow(live, axis):
+    """N4 (dev, 12 Dec, the yacht as external CFD): the arrow sat ahead of the bow, but its tail was cut off by the
+    viewer's right edge - the camera framed the part only. The framed box holds the part and every arrow point, and
+    each arrow point is drawn inside the canvas."""
+    check = _check()
+    check["proposal"].update(flow_axis=axis, flow_axis_guessed=False)
+    _open_stage(live, check)
+    got = live.evaluate(f"""(() => {{
+      const h = window._vdbg['gstage:{SESSION}'];
+      const root = document.getElementById('gstage-{SESSION}');
+      const a = root.querySelector('.gc-axis'); a.value = '{axis}'; a.dispatchEvent(new Event('change', {{bubbles: true}}));
+      h.iso();
+      const ex = h.external(), pts = ex.arrowPts || [];
+      const host = document.getElementById('gs-canvas-{SESSION}').getBoundingClientRect();
+      const on = [];
+      for (let i = 0; i + 2 < pts.length; i += 3) on.push(h.screenOf([pts[i], pts[i + 1], pts[i + 2]]));
+      return {{...ex, on, host: [host.left, host.top, host.right, host.bottom]}};
+    }})()""")
+    pts, b, f = got["arrowPts"], got["partBounds"], got["frame"]
+    assert pts and len(pts) == 12, got
+    for i in range(3):
+        assert f[2 * i] <= b[2 * i] and f[2 * i + 1] >= b[2 * i + 1], (f, b)               # the part, whole
+    for j in range(0, len(pts), 3):
+        q = pts[j:j + 3]
+        assert all(f[2 * i] - 1e-12 <= q[i] <= f[2 * i + 1] + 1e-12 for i in range(3)), (q, f)  # the arrow, whole
+    x0, y0, x1, y1 = got["host"]
+    for s in got["on"]:
+        assert s is not None and x0 <= s[0] <= x1 and y0 <= s[1] <= y1, (s, got["host"])   # drawn inside the canvas
+    assert_clean(live, "the arrow framed with the part")
+
+
 def test_the_reference_length_follows_the_turned_axis_through_the_models_labels(live):
     """The demo gate: the NASA CRM read along +y got its 30.4 m span as the reference length, and
     the user's turn to +x kept it - a far field half the size. The length follows the axis, and
