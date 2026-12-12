@@ -423,12 +423,21 @@ def _num(v) -> float | None:
         return None
 
 
+def wall_count(tw: float) -> str:
+    """The elements through a wall as ONE figure on every screen - two significant figures: "0.86", "2.6", "12"
+    (CHAT-N6, dev 12 Dec: the panel's "0.9" beside the note's and the chat's "0.86" for the same wall). The result
+    panel rounds the same way (ui/js/viewer/result_panel.js wallCount)."""
+    x = float(tw)
+    n = round(x, 2 if abs(x) < 1 else 1 if abs(x) < 10 else 0)
+    return f"{n:g}"
+
+
 def wall_across(tw: float) -> str:
     """The thinnest wall in elements across it, ONE number and one wording on every screen (owner, 10 Dec: the chat
-    said "2 elements thick" beside the panel's "2.6 elements across"): "2.6 elements across", "1 element across" -
-    one decimal, as the result panel shows it (ui/js/viewer/result_panel.js)."""
-    n = round(float(tw), 1)
-    return f"{n:g} element{'' if n == 1 else 's'} across"
+    said "2 elements thick" beside the panel's "2.6 elements across"): "2.6 elements across", "0.86 elements across",
+    "1 element across" - the figure as wall_count gives it, as the result panel shows it."""
+    n = wall_count(tw)
+    return f"{n} element{'' if n == '1' else 's'} across"
 
 
 def count_noun(q: dict | None) -> str:

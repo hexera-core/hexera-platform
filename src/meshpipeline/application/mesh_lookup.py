@@ -100,7 +100,17 @@ def index_of(viewer: Mapping | None) -> dict | None:
     got = surface.get("place_index") if isinstance(surface, Mapping) else None
     if got is None:
         got = viewer.get("place_index")
-    return dict(got) if isinstance(got, Mapping) and isinstance(got.get("faces"), Mapping) else None
+    if not (isinstance(got, Mapping) and isinstance(got.get("faces"), Mapping)):
+        return None
+    out = dict(got)
+    # CHAT-N6: the walls the user's typed size held under 2 through (the result's own record, engines/fea_results
+    # through_wall.held) - so the wall figures are said as their size held, never as a target missed
+    fea = surface.get("fea") if isinstance(surface, Mapping) else None
+    tw = fea.get("through_wall") if isinstance(fea, Mapping) else None
+    held = tw.get("held") if isinstance(tw, Mapping) else None
+    if isinstance(held, Mapping) and held.get("size_mm") and "through_wall_held" not in out:
+        out["through_wall_held"] = dict(held)
+    return out
 
 
 def pick_ids(picks: Iterable[Any] | None) -> list[str]:
@@ -271,6 +281,24 @@ def _wall_words(faces: Sequence[Any]) -> str:
     return f"the wall under {names[0]}" if names else "a wall"
 
 
+#: CHAT-N6: how a wall the user's typed size held is told after the run
+WALL_HELD_BUILT_NOTE = ("the user typed this size and it was HELD on the thin walls as they asked (their size, not "
+                        "ours): fewer than 2 elements through them is what their size gives, not a target this run "
+                        "missed. Say their size was held and the measured count it gives there; never call 2 a target, "
+                        "the aim or a miss. planned_through_wall is the plan's figure at the plan's thinnest spot - say "
+                        "it only as planned. To refine them they can say: ")
+
+
+def held_said(held: Mapping) -> dict:
+    """CHAT-N6: the walls the user's typed size held, as the chat is told them after the run. Pure."""
+    from meshpipeline.engines import fea_plan as FR
+    out = {"your_size_mm": held.get("size_mm"), "walls_held": held.get("walls"),
+           **({"planned_through_wall": held["through"], "planned_at_wall_mm": held.get("thickness_mm")}
+              if held.get("through") else {}),
+           "what_this_is": WALL_HELD_BUILT_NOTE + f'"{FR.WALL_ELEMENTS} elements through the thin walls"'}
+    return {k: v for k, v in out.items() if v not in (None, "", [])}
+
+
 def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     """With no pick: the thinnest walls (count through them, where) and the worst faces by each quality measure.
     {} with no index."""
@@ -334,7 +362,17 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
                     whole[key] = val
         else:
             whole["where"] = WALL_NOT_PLACED
+        held = index.get("through_wall_held")
+        if isinstance(held, Mapping) and held.get("size_mm"):
+            # CHAT-N6: the user's own size held on the walls - the rule's 2 is not this run's target
+            whole.pop("needed", None)
+            whole["your_size_held"] = held_said(held)
         out["through_wall_whole_mesh"] = whole
+    held = index.get("through_wall_held")
+    if isinstance(held, Mapping) and held.get("size_mm") and out.get("walls_short_of_their_count"):
+        # the walls under 2 through ARE the walls their size held: never listed as short of a count this run aimed at
+        out["walls_under_2_at_your_size"] = [{k: v for k, v in w.items() if k not in ("needed", "ok")}
+                                             for w in out.pop("walls_short_of_their_count")]
     worst: dict[str, list[dict]] = {}
     keys = {k for v in faces.values() for k in (v.get("quality") or {})}
     for key in sorted(keys):

@@ -79,6 +79,14 @@ const three = (v) => {
   return Math.abs(n) >= 1e21 ? n.toString() : n.toLocaleString("en-US", { maximumSignificantDigits: 3, useGrouping: false });
 };
 
+/* CHAT-N6: the elements through a wall as ONE figure on every screen - two significant figures ("0.86", "2.6", "12"),
+   as the result note and the chat say it (contracts/narration.wall_count); the panel read "0.9" beside their "0.86" */
+const wallCount = (v) => {
+  const x = Number(v);
+  const d = Math.abs(x) < 1 ? 2 : Math.abs(x) < 10 ? 1 : 0;
+  return `${Number(x.toFixed(d))}`;
+};
+
 /** What the mesh is made of, in the route's own word (the run box's, contracts/narration.count_noun): a shell's
  *  "shell elements", an FEA mesh's "elements", a flow mesh's "cells". */
 export function countNoun(surf = {}) {
@@ -126,8 +134,8 @@ export function keyNumbers(surf = {}, opts = {}) {
       out.push({ k: WORST_ELEMENT[sj.key], v: three(sj.measured),
                  sub: `1 is perfect · limit ${three(sj.limit)}`, bad: sj.ok === false });
     const tw = fea.through_wall || {};
-    // the thinnest wall in elements across it, one decimal ("2.6 elements across", never "All 2.56+ across")
-    if (tw.ok) out.push({ k: "Thinnest wall", v: tw.min != null ? `${Number(Number(tw.min).toFixed(1))}` : "OK",
+    // the thinnest wall in elements across it, two figures ("2.6", "0.86" elements across, never "All 2.56+ across")
+    if (tw.ok) out.push({ k: "Thinnest wall", v: tw.min != null ? wallCount(tw.min) : "OK",
                           sub: tw.min != null ? "elements across" : "2 or more elements across" });
     else if ((tw.short || []).length) out.push({ k: "Thin walls", v: `${tw.short.length}`, sub: "under 2 elements across", bad: true });
   } else if (typeof q.max_non_ortho === "number") {

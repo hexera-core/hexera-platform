@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from meshpipeline.engines import plate_prism as pp
+from meshpipeline.engines import plate_ring_grid as _rg
 from meshpipeline.engines import plate_sweep as ps
 
 logger = logging.getLogger(__name__)
@@ -204,7 +205,7 @@ def _layers(pr: pp.Prism, size_mm: float, min_layers: int, hard: list[float], to
         if len(cuts) == 2:
             pts = np.linspace(s.lo, s.hi, max(k, 1) + 1)
         else:
-            pts = np.concatenate([np.linspace(a, b, max(1, int(round((b - a) / size_mm))) + 1)[:-1]
+            pts = np.concatenate([np.linspace(a, b, max(1, _rg.whole((b - a) / size_mm)) + 1)[:-1]
                                   for a, b in zip(cuts[:-1], cuts[1:], strict=True)] + [np.array([s.hi])])
         for x in pts:
             if not out or x - out[-1] > tol:

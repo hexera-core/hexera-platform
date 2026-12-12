@@ -775,3 +775,27 @@ def test_no_face_is_twisted_inside_the_corner_where_two_chamfers_meet(tmp_path):
     rim = np.flatnonzero((x[:, 0] < 1e-6) | (x[:, 1] < 1e-6) | ((x[:, 2] > 24.0 - 1e-6) & (x[:, 0] < 16.0)))
     assert len(rim) > 100 and max(BRepExtrema_DistShapeShape(
         BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(), shell).Value() for n in rim) < 1e-5
+
+
+# ---- PLAN-hex21: the same part gives the same count on every path ---------------------------------------------------
+def test_a_count_a_hair_either_side_of_a_half_is_the_same_count():
+    from meshpipeline.engines import plate_ring_grid as rg
+
+    assert [rg.whole(v) for v in (1.5, 1.4999999999, 1.5000000001, 2.5, 2.4999999999)] == [2, 2, 2, 3, 3]
+    assert [rg.whole(v) for v in (1.49, 1.51, 0.2, 3.0, 2.9999999999)] == [1, 2, 0, 3, 3]
+
+
+def test_a_part_read_in_metres_and_scaled_is_meshed_as_the_part_itself(tmp_path):
+    """Read on dev (12 Dec, job 7eb48893): this plate at 2 mm was 17,390 hexahedra through the product (its file in
+    metres, scaled to millimetres) and 16,935 built from the shape - its 3 mm chamfer steps are 1.5 elements wide,
+    and 2.9999999999 / 2 rounded the other way. Both paths now lay the same rows."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import model_build as mb
+
+    shape = _chamfered_and_sunk()
+    there_and_back = mb.scaled(mb.scaled([shape], 0.001), 1000.0)[0]
+    _m1, r1, kinds1 = _build(shape, tmp_path / "as_it_is", 2.0)
+    _m2, r2, kinds2 = _build(there_and_back, tmp_path / "scaled", 2.0)
+    assert kinds1 == kinds2 and set(kinds1) == {"CHEXA"}, (kinds1, kinds2)
+    assert r1["layers"] == r2["layers"] and r1["tapered_holes"]["on_a_level"] == r2["tapered_holes"]["on_a_level"] == 0
