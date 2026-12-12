@@ -141,11 +141,17 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
             "min_angle_tria": t_lo, "max_angle_tria": t_hi, "warp_cos": wc, "warp_deg": np.degrees(np.arccos(wc))}
 
 
+def _eps(limit: float) -> float:
+    """How near its limit a value is AT it: one part in a million (a 45 degree chamfer's own corner measures
+    135.0000001)."""
+    return 1e-6 * max(1.0, abs(float(limit)))
+
+
 def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
     v = np.asarray(v, float)
     ok = ~np.isnan(v)
-    # (a value AT its limit is not past it: a 45 degree chamfer's own corner measures 135.0000001)
-    eps = 1e-6 * max(1.0, abs(float(limit)))
+    # (a value AT its limit is not past it)
+    eps = _eps(limit)
     if op == ">=":
         return ok & (v < limit - eps)
     if op == "<=":
@@ -191,6 +197,11 @@ def measure(model) -> dict:
             marks[n] |= gone
             pick = int(np.nanargmin(v) if op == ">=" else np.nanargmax(v))
             worst = float(v[pick])
+            if abs(worst - float(limit)) <= _eps(limit):
+                # PLAN-hex18, read on dev (12 Dec): the row's worst value is compared with its limit again by the
+                # verdict (contracts/decision_record.limit_met, exactly), so "measured 135, limit at most 135" was
+                # listed as past with no element past. A worst value AT its limit is reported as the limit.
+                worst = float(limit)
             if best is None or (worst < best["worst"] if op == ">=" else worst > best["worst"]):
                 best = {"worst": worst, "at": [round(float(t), 3) for t in cen[pick]], "body": body, "kind": kind}
         if best is not None:
@@ -215,7 +226,7 @@ def measure(model) -> dict:
 
 
 def places(model, cap: int = 500) -> dict[str, dict]:
-    """RESULT-tmp4: where each row's elements past their limit are - the result's rows (`rows`), keyed as they are:
+    """RESULT-4: where each row's elements past their limit are - the result's rows (`rows`), keyed as they are:
     {row key: {"past": the true count, "worst": [[x, y, z, value], ...] at most `cap`, worst first, at the element's
     centre (mm)}}, and "solid_nastran_past" the elements past any of Nastran's own checks (value: the scaled
     Jacobian). The same measures and limits as `measure`; {} for a model with no solid element. Pure."""
@@ -288,7 +299,7 @@ def rows(sq: Mapping | None) -> list[dict]:
                     "past": int(f.get("past") or 0), "at": list(f.get("at") or [])})
     raw = sq.get("nastran_past")
     past: Mapping = raw if isinstance(raw, Mapping) else {}
-    # RESULT-tmp4: the ELEMENTS past any of the checks, each once (an element past two checks was counted twice, so the
+    # RESULT-4: the ELEMENTS past any of the checks, each once (an element past two checks was counted twice, so the
     # row said 4 where 3 elements are - and the panel's count, the elements themselves, said 3); a record from before
     # it adds the checks' counts as it did. Past or not is unchanged: any element past any check.
     n = sq.get("nastran_elements")

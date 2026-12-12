@@ -862,7 +862,7 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         # whether the upload is CLEAN (cad/validity): the contract a mesh is promised on
         facts["validity"] = clean_verdict(fetched, canonical, started=early_verdict)
         _publish_validity(session_id, ref, facts["validity"])
-        # VIEW-health1: the edges' classes and the clean check's places, stored for the stage's Health view
+        # VIEW-1: the edges' classes and the clean check's places, stored for the stage's Health view
         _keep_edge_health(session_id, facts)
         facts[intake_cad_check.FACT_KEY] = intake_cad_check.collect(cad_check, cad_task)
         # THE PART'S NAME FROM THE FILE (cad/part_name): a STEP's own product name, else the upload's
@@ -2477,7 +2477,7 @@ def _scout_triangles(local_path: Path, work: Path, interp_ref, ref,
     facts = result.as_dict()
     facts.update(getattr(result, "extra", {}) or {})
     if not file_scale:
-        # VIEW-health1: the skin's own triangle edges, by how many triangles use each (a thermal model's placed parts
+        # VIEW-1: the skin's own triangle edges, by how many triangles use each (a thermal model's placed parts
         # are the file's own boxes: nothing to show)
         _read_triangle_health(facts, skin)
     facts["read_as"] = "mesh"
@@ -2613,7 +2613,7 @@ MOSTLY_LOOSE = 0.5
 
 
 def _read_edge_health(facts: dict, meshed_shape, *, place_scale: float | None) -> None:
-    """VIEW-health1: the part's edges by how many faces use each, and its loose faces, read from the view copy the
+    """VIEW-1: the part's edges by how many faces use each, and its loose faces, read from the view copy the
     skin was written from (cad/edge_health). The counts go on the facts; the drawing payload rides on them under
     PAYLOAD_KEY until `_keep_edge_health` stores it. Never raises: a part not read has no Health view."""
     from meshpipeline.cad import edge_health as EH
@@ -2628,7 +2628,7 @@ def _read_edge_health(facts: dict, meshed_shape, *, place_scale: float | None) -
 
 
 def _read_triangle_health(facts: dict, skin: Path) -> None:
-    """VIEW-health1 for a triangle file, from its view skin (metres). Never raises."""
+    """VIEW-1 for a triangle file, from its view skin (metres). Never raises."""
     try:
         import numpy as np
 
@@ -2645,7 +2645,7 @@ def _read_triangle_health(facts: dict, skin: Path) -> None:
 
 
 def _keep_edge_health(session_id: str, facts: dict) -> None:
-    """VIEW-health1: the drawing payload stored beside the skin (OBJECT_NAME), with the clean check's own places on
+    """VIEW-1: the drawing payload stored beside the skin (OBJECT_NAME), with the clean check's own places on
     it, and its key on the facts' counts. The payload never stays on the facts. Never raises."""
     from meshpipeline.cad import edge_health as EH
 

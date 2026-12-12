@@ -119,6 +119,9 @@ LOOK_UP_MESH_TOOL: dict = {
                 "n": {"type": "integer", "description": "How many places to return (default 3, at most 12)."},
                 "close_up": {"type": "boolean", "description": "After a run: also look at a close-up picture of "
                                                                "the mesh at that place."},
+                "all_zones": {"type": "boolean", "description": "Before a run, with faces: also every plan zone "
+                                                                "reaching them (only when the user asks what else "
+                                                                "sizes the place; the size there is the one given)."},
             },
             "additionalProperties": False,
         },

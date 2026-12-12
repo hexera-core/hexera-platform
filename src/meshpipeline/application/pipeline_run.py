@@ -1751,7 +1751,7 @@ async def _run_async(req: JobRequest) -> dict:
                 # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
                 lead=_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip())
-        # RESULT-tmp5: THE SIGN-OFF REPORT of a delivered mesh, written from the very result the terminal commit below
+        # RESULT-5: THE SIGN-OFF REPORT of a delivered mesh, written from the very result the terminal commit below
         # renders (the same assembly) and bound to the job before it - a page that cannot be written never touches the
         # outcome; only being fenced stops this worker, as at artifact registration
         if final_status == JobStatus.succeeded:

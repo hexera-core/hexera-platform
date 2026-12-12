@@ -92,3 +92,25 @@ def test_the_viewer_mesh_is_one_group_per_body(tmp_path):
     assert text.startswith("$MeshFormat\n2.2 0 8") and " 0.05\n" in text           # metres
     n_el = int(text.split("$Elements\n")[1].split("\n")[0])
     assert n_el == 6 + 1                                                         # the brick's 6 skin faces + 1 quad
+
+
+def test_a_chamfer_too_small_for_the_size_is_said_in_plain_words():
+    """PLAN-hex18: the builder carries a chamfer smaller than an element on one line of nodes; the user is told so,
+    and what to do, with no rule id and no mesher's word. A part with none says nothing of it."""
+    import re
+
+    spec = _spec(Part_1="solid_hex", Part_2="solid_hex", Part_3="solid_hex")
+    body = {"mesh": "swept hexahedra", "hexa": 1992, "penta": 48, "hex_share": 0.98}
+    rec = {"labels": {"Part_1": "Block"}, "bodies": {
+        "Part_1": {**body, "tapered_holes": {"kept": True, "small_edges": 4}},
+        "Part_2": {**body, "tapered_holes": {"kept": True, "small_edges": 1}},
+        "Part_3": {**body, "tapered_holes": {"kept": True, "small_edges": 0}}}}
+    _out, told = MR.outcome(spec, rec)
+    small = [x for x in told if "smaller than one element" in x]
+    assert len(small) == 2, told
+    assert small[0].startswith("Block: 4 chamfers are smaller than one element") and "A finer size" in small[0]
+    assert "1 chamfer is smaller" in small[1] and "so it is a single line of nodes" in small[1]
+    assert not any(re.search(r"PLAN-|NOTE-|brick", x) for x in told)
+    # a chamfer mesh that was not kept says nothing
+    rec["bodies"]["Part_1"]["tapered_holes"]["kept"] = False
+    assert len([x for x in MR.outcome(spec, rec)[1] if "smaller than one element" in x]) == 1

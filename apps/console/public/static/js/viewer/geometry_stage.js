@@ -40,9 +40,9 @@ import { endIntake, holdIntake, intakeBox, settleIntake, takeOver } from "./inta
 import { UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upVector } from "./view_controls.js";
 // the viewer's floating toolbar (View, Measure, Snapshot here) and the part's theme colours
 import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
-// VIEW-health1: the part's open and branching edges and its loose faces, on a switch on the bar
+// VIEW-1: the part's open and branching edges and its loose faces, on a switch on the bar
 import { hasProblems, mountHealth } from "./health_view.js";
-// VIEW-sizes1: the plan's element size face by face, before Proceed, on a switch beside it
+// VIEW-2: the plan's element size face by face, before Proceed, on a switch beside it
 import { mountSizes } from "./sizes_view.js";
 
 // the loader and the decoders moved to the one module every scene shares; they are re-exported
@@ -428,7 +428,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
    *  here. Positions and sizes are the code's and do not move; the stickers stay where they are. */
   function update(d2) {
     if (!d2) return;
-    if (scene && d2.preview !== "running") scene.loadHealth();    // VIEW-health1: stored with the full reading
+    if (scene && d2.preview !== "running") scene.loadHealth();    // VIEW-1: stored with the full reading
     unitNeeded = !!d2.unit_needed;
     const q = d2.proposal || {};
     if (d2.proposal) served = servedProposal(served, d2.proposal);
@@ -1348,13 +1348,13 @@ function initScene(sessionId, box, surf, p) {
 
   setRenderScale(); iso();
 
-  /* VIEW-health1: THE PART'S HEALTH, the way a CAD pre-processor colours a part's edges on import - where the file is
+  /* VIEW-1: THE PART'S HEALTH, the way a CAD pre-processor colours a part's edges on import - where the file is
      open (edges one face uses), badly joined (edges more than two faces meet at) and which faces are in no solid. One
      switch on the bar; on by itself only when the check found something, off otherwise, and off the stage is exactly
      as before. Read from what the check stored (cad/edge_health); a stage opened on the quick preview asks again when
      the full reading lands (`loadHealth`, from the stage's update). */
   let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
-  let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-sizes1 (below)
+  let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-2 (below)
   async function loadHealth() {
     if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
     healthBusy = true; healthTries += 1;
@@ -1370,31 +1370,60 @@ function initScene(sessionId, box, surf, p) {
   }
   loadHealth();
 
-  /* VIEW-sizes1: THE PLANNED SIZES, before Proceed - each face painted by the size the plan puts there, the plan's
+  /* VIEW-2: THE PLANNED SIZES, before Proceed - each face painted by the size the plan puts there, the plan's
      thinnest walls and smallest holes marked, one line under the pointer saying the size and why. Read from the plan
      the next run would make (application/plan_sizes); asked for when the stage's plan is ready (`loadSizes`, from the
-     FEA stage) and again each time it is turned on, so a plan the user's notes changed is the one shown. No plan face
-     by face (a flow part): no switch. Off by itself; Health and Sizes are never on together. */
+     FEA stage) and again each time it is turned on, so a plan the user's notes changed is the one shown: the paint
+     comes on only with the answer of that asking, and while the plan with the notes is still worked out the stage
+     says so and asks again - the sizes from before the notes are never shown as the plan. No plan face by face (a
+     flow part): no switch. Off by itself; Health and Sizes are never on together. */
   const sizeScene = { ren, rw, host, diag, skins: skins.map((k) => k.actor), rayAt };
-  function offSizes() { if (sizes && sizes.on()) { sizes.set(false); if (sizesBtn) sizesBtn.set(false); } }
+  function offSizes() {
+    if (sizesBtn && (sizesBtn.getAttribute("aria-pressed") === "true" || (sizes && sizes.on()))) {
+      clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true;
+      if (sizes) sizes.set(false);
+      sizesBtn.set(false);
+    }
+  }
   function offHealth() { if (health && health.on()) { health.set(false); if (healthBtn) healthBtn.set(false); } }
+  const sizesWait = document.createElement("div");      // said while the plan with the notes is worked out
+  sizesWait.className = "gs-legend gs-sizes-wait"; sizesWait.hidden = true; sizesWait.setAttribute("role", "status");
+  sizesWait.innerHTML = '<p class="gs-lg-note">Working out the sizes with your notes…</p>';
+  host.appendChild(sizesWait);
+  const SIZES_ASKS = 40, SIZES_ASK_MS = 1500;           // a minute of asking again, then the switch lets go
+  let sizesTries = 0, sizesTimer = 0;
+  const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
+  function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
   async function loadSizes(show = false) {
     if (sizesBusy) return;
     sizesBusy = true;
     let got = null;
     try { got = await getPlanSizes(sessionId); } catch { got = null; }
     sizesBusy = false;
-    if (!got || !host.isConnected) return;
+    if (!host.isConnected) return;
+    const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
+    if (got && got.pending) {
+      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on
+      if (sizes && sizes.on()) sizes.set(false);
+      if (!wanted) return;
+      if (++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
+      sizesWait.hidden = false;
+      clearTimeout(sizesTimer);
+      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); }, SIZES_ASK_MS);
+      return;
+    }
+    sizesIdle();
+    if (!got) { if (wanted) sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
     sizes = mountSizes(sizeScene, got);
     shield(sizes.legend);
     sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
-      if (!on) { sizes.set(false); return; }
-      offHealth(); sizes.set(true);
+      if (!on) { sizesIdle(); sizes.set(false); return; }
+      offHealth();
       loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
     });
-    if (show || was) { offHealth(); sizes.set(true); sizesBtn.set(true); }
+    if (wanted || was) { offHealth(); sizes.set(true); sizesBtn.set(true); }
   }
 
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
@@ -1419,16 +1448,17 @@ function initScene(sessionId, box, surf, p) {
     material: () => { const pp = skins[0].actor.getProperty(); return { color: pp.getDiffuseColor().slice(), ambient: pp.getAmbient(), specular: pp.getSpecular() }; },
     background: () => ren.getBackground().slice(),
     here: () => hereActors.length,
-    // VIEW-health1: the Health view as drawn - {on, rows, actors: {class: visible}} - its switch, and a row's framing
+    // VIEW-1: the Health view as drawn - {on, rows, actors: {class: visible}} - its switch, and a row's framing
     health: () => (health ? { on: health.on(), rows: health.rows(), actors: health.actors(),
       legend: health.legend.hidden ? "" : health.legend.textContent.trim(), button: !!healthBtn,
       focal: cam.getFocalPoint().slice(),
       pressed: healthBtn ? healthBtn.getAttribute("aria-pressed") === "true" : false } : null),
     setHealth: (on) => { if (healthBtn) healthBtn.click(); return health ? health.on() === !!on : false; },
-    // VIEW-sizes1: the Sizes view as drawn, and the line a screen point would show
+    // VIEW-2: the Sizes view as drawn, and the line a screen point would show
     sizes: () => (sizes ? { on: sizes.on(), button: !!sizesBtn, marks: sizes.marks(),
       pressed: sizesBtn ? sizesBtn.getAttribute("aria-pressed") === "true" : false,
       legend: sizes.legend.hidden ? "" : sizes.legend.textContent.trim(),
+      waiting: sizesWait.hidden ? "" : sizesWait.textContent.trim(),
       skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
     sizesLineAt: (x, y) => (sizes ? sizes.lineAt(x, y) : ""),
     sizesColour: (id) => (sizes ? sizes.colourOf(id) : null),
@@ -1533,7 +1563,7 @@ export async function openPartView(sessionId, d, opts) {
   }
   return {
     release, settle: () => settleIntake(box), awaitsShell: () => false,
-    // VIEW-health1: the part drawn before the check landed asks for its Health once the full reading is stored
+    // VIEW-1: the part drawn before the check landed asks for its Health once the full reading is stored
     update: (d2) => { if (scene && d2 && d2.preview !== "running") scene.loadHealth(); },
     preset: (v) => scene && scene.preset && scene.preset(v), isNaming: () => false, view: true,
   };
@@ -1633,7 +1663,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     scene = initScene(sessionId, box, surf, p);
     document.getElementById("gs-load-" + sessionId)?.remove();
     loadOverlay();
-    // VIEW-sizes1: a plan already made when the stage opens can be shown on the part at once
+    // VIEW-2: a plan already made when the stage opens can be shown on the part at once
     if (f.plan && f.plan.state !== "sizing") scene.loadSizes();
     // NOTE-spec1: a "Your model" row pointed at marks its place on the part
     const onHover = (e) => {
@@ -1656,7 +1686,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     update: (d2) => {
       const q = (d2 && d2.proposal) || {};
       followUnit(panel, p, q.unit, q.unit_basis);
-      if (scene && d2 && d2.preview !== "running") scene.loadHealth();   // VIEW-health1: stored with the full reading
+      if (scene && d2 && d2.preview !== "running") scene.loadHealth();   // VIEW-1: stored with the full reading
       // THE MEASUREMENT CAN LAND AFTER THE STAGE OPENED (the check was still naming): its lines and
       // tags are drawn then
       const m = d2 && d2.fea && d2.fea.measure;
@@ -1674,7 +1704,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
       if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan));
-      // VIEW-sizes1: the plan is ready - its sizes can be shown on the part
+      // VIEW-2: the plan is ready - its sizes can be shown on the part
       if (scene && !closed && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
       // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
       // line says what the run does now, never "Sizing" for good

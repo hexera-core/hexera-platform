@@ -681,7 +681,7 @@ def _lookup_for(session: Any, card: Mapping | None) -> Callable:
         from meshpipeline.agents.intake import reply_writer as RW
         from meshpipeline.application import mesh_lookup
         planned = await mesh_lookup.plan_step_look(sid, args, rows=RW.rows_of_card(card or {}),
-                                                   names=await asyncio.to_thread(RW.part_names, sid))
+                                                   names=await asyncio.to_thread(RW.part_names, sid), session=session)
         job = str(getattr(session, "job_id", "") or "")
         if not job:
             return planned
@@ -706,14 +706,20 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         # it still reads the newest words - said before it, the solid was named as the case's first body
         if card is None:
             card = await RW.card_now(session) if sid else {"status": "none"}
+        from meshpipeline.application import mesh_lookup
+        # CHAT-N5: THE PLAN AS THE NEXT RUN WILL MESH IT - with the user's notes as they stand: a question waits for it
+        # while it is worked out; a requirement's reply never waits (its cost comes after it, NOTE-26)
+        next_plan = await mesh_lookup.next_run_plan(sid, session=session,
+                                                    wait_s=0.0 if where == "plan_requirement" else None) if sid else {}
         part = await asyncio.to_thread(RW.part_facts, sid) if sid else {}
+        if next_plan.get("pending") and part.get("thinnest_wall"):
+            part = {**part, "thinnest_wall": mesh_lookup.wall_while_pending(part["thinnest_wall"])}
         if card.get("status") == RW.CARD_STALE:
             part = {**part, "each_part_pending": RW.CARD_READING}
         if faces and sid:
             # CHAT-llm13: the picked place's numbers - what is planned there, and what the last delivered mesh is there
-            from meshpipeline.application import mesh_lookup
             here = await mesh_lookup.at_plan_step(sid, faces, RW.rows_of_card(card),
-                                                  job_id=str(getattr(session, "job_id", "") or ""))
+                                                  job_id=str(getattr(session, "job_id", "") or ""), plan=next_plan)
             if here:
                 facts = {**dict(facts or {}), "at_the_faces_they_picked": here}
         if plan is None and sid:

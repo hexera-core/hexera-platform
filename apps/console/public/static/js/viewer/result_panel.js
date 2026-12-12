@@ -172,7 +172,7 @@ function cfdPastRows(surf = {}) {
   const q = (surf && surf.quality) || {}, m = (surf && surf.quality_fields && surf.quality_fields.metrics) || {};
   const named = (re) => (said) => (said || []).some((t) => re.test(String(t || "")));
   const noun = (md, dflt) => (md && md.spread && md.spread.noun) || dflt;
-  // ONE NUMBER (RESULT-tmp4): the count is the stored spread's - the same the scale's line, the areas and the chat say
+  // ONE NUMBER (RESULT-4): the count is the stored spread's - the same the scale's line, the areas and the chat say
   const counted = (md, dflt) => (md && md.spread && typeof md.spread.past === "number" ? md.spread.past : dflt);
   const out = [];
   const no = m.non_ortho, lim = no && no.limit;
@@ -188,7 +188,7 @@ function cfdPastRows(surf = {}) {
   return out;
 }
 
-/** RESULT-tmp4: EVERY QUALITY ROW PAST ITS LIMIT, as the Notes list shows it - its words (the server's), its count
+/** RESULT-4: EVERY QUALITY ROW PAST ITS LIMIT, as the Notes list shows it - its words (the server's), its count
  *  past the limit and, when the view can take the user there, `go` and its `key`. An FEA mesh's rows are its check's
  *  rows judged not met (ok === false): a row the heatmap reads (`metric`, linked on the worker at the same limit) or
  *  whose elements were placed (`places`) can be gone to; a row with neither is listed with its count when it has one.
@@ -282,7 +282,7 @@ export function downloadsHtml(job, files = [], { report = "" } = {}) {
   const trig = `<button type="button" class="rp-dltrig" id="v-dltrig-${attr(job)}" aria-haspopup="menu" aria-expanded="false"`
     + ` aria-controls="v-dlmenu-${attr(job)}">${ICON.down}<b>Download</b>`
     + (all ? `<span>${fmtBytes(all.size)}</span>` : "") + `<i class="rp-dlcaret" aria-hidden="true"></i></button>`;
-  // RESULT-tmp5: the sign-off report sits beside Download, one press away
+  // RESULT-5: the sign-off report sits beside Download, one press away
   return (report ? `<div class="rp-dlrow">${trig}${report}</div>` : trig)
     + `<div class="rp-dlmenu" id="v-dlmenu-${attr(job)}" role="menu" hidden>`
     + bundle.map((f) => row(f, true)).join("") + solver.map((f) => row(f, false)).join("")
@@ -291,7 +291,7 @@ export function downloadsHtml(job, files = [], { report = "" } = {}) {
     + small.map((f) => row(f, false)).join("") + `</div>`;
 }
 
-/** RESULT-tmp5: the "Report" button - the delivered run's sign-off report, the page to print and sign. Only on a result
+/** RESULT-5: the "Report" button - the delivered run's sign-off report, the page to print and sign. Only on a result
  *  that holds it (the worker writes it for a delivered mesh) and never while a run is going: "" otherwise, never a
  *  dead button. A click asks for a fresh link like every download (render/download.js). */
 export function signoffHtml(job, files = [], { live = false } = {}) {
@@ -335,7 +335,7 @@ export function noteParts(text) {
   return { title: roundNumbers(title), why: roundNumbers(why), measured: roundNumbers(measured) };
 }
 
-/* RESULT-tmp4: how many are past a limit, in the measure's own word ("4 elements past the limit", "1 face") */
+/* RESULT-4: how many are past a limit, in the measure's own word ("4 elements past the limit", "1 face") */
 export function pastWords(count, noun = "element") {
   const n = Number(count);
   if (!Number.isFinite(n) || n < 0) return "";

@@ -1,4 +1,4 @@
-# Responsibility: Write the sign-off report of a delivered run (RESULT-tmp5) on the worker at the end of the run, store
+# Responsibility: Write the sign-off report of a delivered run (RESULT-5) on the worker at the end of the run, store
 #                 it and bind it to the job, so the result screen's Report button and the Download menu hand it over.
 # Boundaries: The page is render/signoff_report.py's; its rows are the final result's own (final_result.signoff_lines,
 #             from the same TerminalAssembly the terminal commit renders) and the manifest's requirement report. This

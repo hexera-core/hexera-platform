@@ -1,4 +1,4 @@
-# Responsibility: Verify RESULT-tmp4 in a real browser - a quality row past its limit says how many elements and takes the view to them (coloured by that measure, outlined, the rest dimmed, the camera on them), a second click or Esc comes back; the histogram under the colour scale (its bars, the limit line, one line of words) and a bar that chooses its elements; a model's solid-element row placed by the worker's own places.
+# Responsibility: Verify RESULT-4 in a real browser - a quality row past its limit says how many elements and takes the view to them (coloured by that measure, outlined, the rest dimmed, the camera on them), a second click or Esc comes back; the histogram under the colour scale (its bars, the limit line, one line of words) and a bar that chooses its elements; a model's solid-element row placed by the worker's own places.
 # Boundaries: the surface is the backend's own (three unit hexes, the last one sheared past the non-orthogonality limit) with the spread the worker stores; only the network is stood in for. It asserts what the page holds; one screenshot is saved when FEATURE_SHOTS names a folder.
 from __future__ import annotations
 

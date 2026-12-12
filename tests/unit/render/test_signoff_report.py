@@ -1,4 +1,4 @@
-# Responsibility: Verify RESULT-tmp5 - the sign-off report prints every ask and every limit past of a delivered result
+# Responsibility: Verify RESULT-5 - the sign-off report prints every ask and every limit past of a delivered result
 #                 exactly once, in the very words and numbers the result screen's closing message says them, with the
 #                 quality table's counts from the worker's spread; one self-contained page, nothing for a failed run.
 # Boundaries: a made-up result built through the terminal assembly the worker uses; pure page and facts, plus the
