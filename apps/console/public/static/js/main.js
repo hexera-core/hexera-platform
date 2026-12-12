@@ -207,13 +207,14 @@ setResultHandler((data, anchor) => {
           ? (data.concerns || []) : null,
         // WORD-tmp1: a typed ask the mesh did not meet is said as that, never as "Passed with notes."
         asks: data.reviewOutcome === "asks_not_met" ? (data.asks || { missed: 1, total: 0 }) : null,
-        notes: data.notes || [], replaces, changes, markResults: data.markResults || null });
+        notes: data.notes || [], replaces, changes, markResults: data.markResults || null,
+        earlier: replaces || data.changedFrom || null });
   } else if (surface === "unreviewed") {
     openViewer(job, anchor,
       { metrics: { attempts: data.attempts, pass: false }, files: data.files || [],
         createdAt: data.createdAt, endedAt: data.endedAt,
         unreviewed: true, findings: data.findings || [], reasoning: data.reasoning || "", replaces,
-        changes, markResults: data.markResults || null });
+        changes, markResults: data.markResults || null, earlier: replaces || data.changedFrom || null });
   } else {
     // A TERMINAL failure - no valid mesh was ever produced. Any mesh file left in the workspace
     // is structurally INVALID; showing it as "your mesh" would be a lie, and the outcome message

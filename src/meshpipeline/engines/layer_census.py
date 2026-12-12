@@ -343,7 +343,7 @@ def extruded_layer_cells(polymesh, geo, cstart, cf_face) -> tuple[int, int] | No
 
 def census(polymesh, n_layers: int, patches, planned_first_m: float | None = None, *,
            plain_cell_m: float | None = None, wall_cell_m: float | None = None,
-           visc_m: float | None = None) -> tuple[dict, str]:
+           visc_m: float | None = None, per_face: dict | None = None) -> tuple[dict, str]:
     """(per-patch figures, "") - or ({}, why) when the mesh cannot be measured. Figures per named
     wall patch: faces, area_m2, area_with_any_layer, area_with_full_layers, mean_layers (each face
     capped at `n_layers`), mean_layers_found (uncapped), coverage_pct, layers_by_area {count: area
@@ -361,7 +361,10 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
     A STACK SIZED ON EACH FACE (CFDREQ-33): with `plain_cell_m` (the plain wall cell of a relative snappyHexMesh
     stack, planned_plain_cell_of) a face k levels finer than that cell (its width, to the nearest level) was planned
     a first layer 2^k times thinner, and is judged against that: the first cell 4 times thinner on a face 4 times
-    finer is the plan, not a miss."""
+    finer is the plan, not a miss.
+
+    RESULT-9: `per_face`, a dict, is filled with each measured set's own faces: {name: {"ids": the global face ids in
+    the order walked, "count": the layers found on each (uncapped)}} - for the view that colours the walls."""
     if n_layers <= 0:
         return {}, "no layers were asked for"
     mesh, why = _read_mesh(polymesh)
@@ -435,6 +438,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             cur_cell[nxt] = np.where(o == cur_cell[nxt], nb, o)
             cur_c[nxt] = far_c[rows[go]]
         capped = np.minimum(count, n_layers)
+        if per_face is not None:
+            per_face[name] = {"ids": np.asarray(wall, dtype=np.int64), "count": count.copy()}
         total = float(A.sum())
         with_any = count >= 1
         two = count >= 2

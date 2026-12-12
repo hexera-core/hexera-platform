@@ -188,9 +188,19 @@ def part_ids(zone_list: Iterable[Mapping]) -> list[str]:
     return seen or ["Part_1"]
 
 
-def _measures(mesh) -> dict[str, np.ndarray]:
+def ask_figures(X: np.ndarray) -> dict[str, np.ndarray]:
+    """The figures a typed limit on tetrahedra reads (FIGURES), for coordinates X (E, 4|10, 3): the report's rows and
+    the result screen's count past a typed limit (engines/fea_view_quality) read these, so they say one number."""
     from meshpipeline.engines.fea_quality import element_measures
 
+    m = element_measures(X)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        jac = np.where(np.isfinite(m["jac_ratio"]) & (m["jac_ratio"] > 0), 1.0 / m["jac_ratio"], 0.0)
+    return {"edge_ratio": m["edge_ratio"], "jacobian": jac, "min_face_angle": m["min_face_angle"],
+            "max_face_angle": m["max_face_angle"]}
+
+
+def _measures(mesh) -> dict[str, np.ndarray]:
     ids = np.asarray(mesh.node_ids)
     index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
     index[ids] = np.arange(len(ids))
@@ -200,12 +210,9 @@ def _measures(mesh) -> dict[str, np.ndarray]:
     pairs = ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))
     for s in range(0, len(els), _CHUNK):
         X = xyz[els[s:s + _CHUNK]]
-        m = element_measures(X)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            jac = np.where(np.isfinite(m["jac_ratio"]) & (m["jac_ratio"] > 0), 1.0 / m["jac_ratio"], 0.0)
+        m = ask_figures(X)
         edges = np.stack([np.linalg.norm(X[:, b] - X[:, a], axis=1) for a, b in pairs])
-        for k, v in (("edge_ratio", m["edge_ratio"]), ("jacobian", jac), ("min_face_angle", m["min_face_angle"]),
-                     ("max_face_angle", m["max_face_angle"]), ("min_edge", edges.min(axis=0)),
+        for k, v in (*m.items(), ("min_edge", edges.min(axis=0)),
                      ("max_edge", edges.max(axis=0)), ("mean_edge", edges.mean(axis=0))):
             parts.setdefault(k, []).append(np.asarray(v, dtype=float))
     return {k: np.concatenate(v) if v else np.zeros(0) for k, v in parts.items()}

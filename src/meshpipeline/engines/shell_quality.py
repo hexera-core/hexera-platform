@@ -36,6 +36,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from meshpipeline.contracts.solver_limits import nastran_geomcheck
 from meshpipeline.engines.shell_mesh import ShellMesh
 
 #: SHMESH-21j: the clean-up steps' work, counted as it is done (a pass of the relaxing, a triangle walked, a cap tried,
@@ -92,16 +93,14 @@ RELAX_PARALLELOGRAM = True
 #: Nastran Quick Reference Guide, GEOMCHECK). Every delivered element is held inside these; the tighter Femap /
 #: industry targets above are notes. Q4_WARP is Nastran's warping coefficient 2H / (D1 + D2) held at 0.05, as
 #: Nastran computes it (Altair's "element quality calculations, Nastran"), not an angle: the 5-degree angle held
-#: here before was 4.5 times stricter than the solver. (shape, figure, op, limit, GEOMCHECK name)
-NASTRAN_LIMITS = (
-    ("quad", "skew_deg", ">=", 30.0, "Q4_SKEW"),
-    ("quad", "taper", "<=", 0.5, "Q4_TAPER"),
-    ("quad", "warp_coef", "<=", 0.05, "Q4_WARP"),
-    ("quad", "min_angle_quad", ">=", 30.0, "Q4_IAMIN"),
-    ("quad", "max_angle_quad", "<=", 150.0, "Q4_IAMAX"),
-    ("tria", "skew_deg", ">=", 10.0, "T3_SKEW"),
-    ("tria", "max_angle_tria", "<=", 160.0, "T3_IAMAX"),
-)
+#: here before was 4.5 times stricter than the solver. (shape, figure, op, limit, GEOMCHECK name) - op the side that
+#: is WITHIN. THE ONE NASTRAN TABLE (contracts/solver_limits.nastran_geomcheck): the same rows the solids' row and the
+#: "Check against: Nastran" view read.
+_WITHIN = {">": "<=", "<": ">="}
+_FIG = {("quad", "min_angle"): "min_angle_quad", ("quad", "max_angle"): "max_angle_quad",
+        ("tria", "min_angle"): "min_angle_tria", ("tria", "max_angle"): "max_angle_tria"}
+NASTRAN_LIMITS = tuple((el, _FIG.get((el, fig), fig), _WITHIN[op], lim, name)
+                       for el, fig, op, lim, name, _src in nastran_geomcheck() if el in ("quad", "tria"))
 
 
 #: SHMESH-24: THE LIMITS IN FORCE while a shell mesh is tidied. `hard` is the solver's own (Nastran's, above): no
@@ -2807,12 +2806,18 @@ def measure(mesh: ShellMesh, *, aims: bool = False) -> dict:
         if past:
             out["notes"].append(f"{past} of {len(vals)} elements are past the {key} limit ({op} {limit}; {source}).")
     out["nastran_past"] = {}
+    each = {"quad": np.zeros(len(mesh.quads), bool), "tria": np.zeros(len(mesh.trias), bool)}
     for shape, key, op, limit, card in NASTRAN_LIMITS:
         d = q if shape == "quad" else t
         if key in d:
-            past = int(solver_past(d[key], op, limit).sum())       # (SHMESH-89e: the steps' own margin)
+            gone = solver_past(d[key], op, limit)                  # (SHMESH-89e: the steps' own margin)
+            each[shape] |= gone
+            past = int(gone.sum())
             if past:
                 out["nastran_past"][card] = past
+    # RESULT-7: the ELEMENTS past any of Nastran's checks, each once - the count the row and "Check against: Nastran"
+    # both say (the row added the checks' counts: a plate past two was counted twice)
+    out["nastran_elements"] = int(each["quad"].sum() + each["tria"].sum())
     out["within_nastran"] = bool(out["valid"]) and not out["nastran_past"]
     if out["nastran_past"]:
         out["notes"].insert(0, "Past Nastran's own GEOMCHECK limits: " + ", ".join(

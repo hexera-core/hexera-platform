@@ -462,6 +462,7 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                         and job.dispatch_payload.get("session_id")
                         else None),
             repair=repair_section_of(job, _fr_dict),
+            changed_from=changed_from_of(job),
         )
 
 
@@ -481,6 +482,17 @@ def repair_section_of(job, final_result: dict | None) -> dict:
         choice, bypass = "meshing", False
     return {"choice": choice, "ran": False, "needs_review": False, "auto_accepted": False,
             "review_bypass": bypass}
+
+
+def changed_from_of(job) -> str | None:
+    """RESULT-8: the run a change run was made from (its dispatch payload's user_dispute.of_job_id, mode "rebuild"),
+    so the result screen can show the earlier mesh beside this one after a reload too; None on any other run."""
+    p = getattr(job, "dispatch_payload", None)
+    d = p.get("user_dispute") if isinstance(p, dict) else None
+    if not isinstance(d, dict) or d.get("mode", "rebuild") != "rebuild":
+        return None
+    of = d.get("of_job_id")
+    return of if isinstance(of, str) and of and of != str(getattr(job, "id", "")) else None
 
 
 def geometry_filename_of(job) -> str | None:
@@ -617,6 +629,41 @@ async def get_mesh_report(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
     return Response(content=body.encode("utf-8"), media_type="text/html; charset=utf-8",
                     headers={"Content-Disposition":
                              f'attachment; filename="mesh_report_{str(job_id)[:8]}.html"',
+                             "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/{job_id}/signoff.html")
+async def get_signoff_with_check(job_id: uuid.UUID, check: str, owner_id: str = Depends(owner_dep),
+                                 organization_id: str = Depends(org_dep)):
+    """RESULT-7: THE SIGN-OFF REPORT as downloaded with a solver chosen on the result screen ("Check against:
+    Nastran"): the stored page, with that solver's table (written into it on the worker, hidden) shown and its header
+    saying so. Without a solver the stored page's own download link is used. Served as an attachment."""
+    from fastapi.responses import Response
+
+    from meshpipeline.application.signoff_delivery import SIGNOFF_LOGICAL_KEY
+    from meshpipeline.contracts.object_storage import get_object_store
+    from meshpipeline.contracts.solver_limits import SOLVERS
+    from meshpipeline.persistence.repositories.artifact_repository import ArtifactRepository
+    from meshpipeline.render.signoff_report import with_check
+
+    if check not in SOLVERS:
+        raise HTTPException(404, "No such solver")
+    async with get_db() as db:
+        job = await svc.get_job(db, job_id, owner_id, organization_id=organization_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        row = await ArtifactRepository().get_by_logical_key(db, job_id, SIGNOFF_LOGICAL_KEY)
+    if row is None:
+        raise HTTPException(404, "No sign-off report was stored for this job")
+    try:
+        raw = await asyncio.to_thread(lambda: get_object_store().get_bytes(object_key=row.storage_key))
+    except Exception as exc:  # noqa: BLE001 - the object store is a dependency, not the caller
+        logger.warning("sign-off report unreadable for job %s: %s", job_id, type(exc).__name__)
+        raise HTTPException(503, "The report is temporarily unavailable") from exc
+    body = with_check(raw.decode("utf-8", "replace"), check, SOLVERS[check])
+    return Response(content=body.encode("utf-8"), media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="signoff_{str(job_id)[:8]}_{check}.html"',
                              "X-Content-Type-Options": "nosniff"})
 
 

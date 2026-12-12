@@ -231,6 +231,9 @@ def _model(mixed: bool = False) -> tuple[dict, dict]:
     surf = polygon_response(mesh, {}, "mm")
     surf["is_mesh"] = True                                    # as application/viewer_payload marks a delivered mesh
     surf["quality_fields"] = shell_fields(pts, mesh["patches"], {}, skin=True)
+    # RESULT-7: the solver checks, as engines/fea_view_quality.attach adds them
+    from meshpipeline.render.solver_checks import attach_fea
+    attach_fea(surf["quality_fields"], mesh, shell=True)  # noqa: S604 - a shell mesh, not a subprocess
     model = SimpleNamespace(nodes=pts, blocks=[SimpleNamespace(kind="CHEXA", body="b", conn=cells[0] + 1)]
                             + ([SimpleNamespace(kind="CTETRA", body="b", conn=cells[1] + 1)] if tets else []))
     sq = SS.measure(model)

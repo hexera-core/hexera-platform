@@ -175,6 +175,21 @@ function cfdPastRows(surf = {}) {
   // ONE NUMBER (RESULT-4): the count is the stored spread's - the same the scale's line, the areas and the chat say
   const counted = (md, dflt) => (md && md.spread && typeof md.spread.past === "number" ? md.spread.past : dflt);
   const out = [];
+  // RESULT-4: a limit the user typed on the cells, past somewhere: its own count and places at THAT limit (the run's
+  // closing message lists it, so it is never a note only this page found)
+  const asks = (surf && surf.quality_fields && surf.quality_fields.asks) || {};
+  Object.values(asks).forEach((a) => {
+    const s = a && a.spread;
+    if (!s || !(s.past > 0)) return;
+    const metric = a.metric && m[a.metric] ? a.metric : null;
+    const own = metric && Math.abs(Number(m[metric].limit) - Number(a.limit)) <= 1e-9 * Math.max(1, Math.abs(Number(a.limit)));
+    out.push({ key: `ask:${a.id}`, said: () => true, count: s.past, noun: s.noun || "cell", yours: true, metric,
+      places: Array.isArray(s.worst) && s.worst.length ? { worst: s.worst } : null,
+      ask: { limit: Number(a.limit), op: a.op }, spread: own ? null : s,
+      // (the worst placed is the worst there is: the spread keeps the worst first)
+      // the report's own line ("Non-orthogonality under 5: not fully met - 33.3% of cells (2) are over 5°")
+      text: a.line || a.said || "Your limit" });
+  });
   const no = m.non_ortho, lim = no && no.limit;
   if (typeof q.max_non_ortho === "number" && typeof lim === "number" && q.max_non_ortho > lim)
     out.push({ key: "max_non_ortho", metric: "non_ortho", said: named(/non-?orthogonal/i),
@@ -207,7 +222,10 @@ export function pastRows(surf = {}, said = []) {
     const count = typeof r.past_count === "number" ? r.past_count
       : /_nastran_past$/.test(String(r.key || "")) && typeof r.measured === "number" ? r.measured : null;
     // (a count the worker took from the measure's spread says that spread's word: "surface face" on a model's skin)
+    // RESULT-4: a limit the user typed counts and places its elements past THEIR limit ("4 elements past your limit")
+    const yours = r.past_of === "yours";
     return { text: r.words || r.label, key: String(r.key || ""), count, noun: String(r.past_noun || "element"), metric, places,
+             yours, ask: r.ask || null, spread: r.spread || null,
              go: !!(metric || places), quality: count != null || !!metric || !!places };
   });
 }
@@ -315,7 +333,7 @@ export function bindDownloadMenu(root) {
 /* A NOTE as a title and a short why. The server's words carry a list of places ("... . At (1, 2, 3) mm; (4, 5, 6) mm"
    - verdict_limits.words, or the older "measured (1, 2, 3) mm, ...") and long reasons after a dash; the places go
    to the report, the reason is cut to its first part. */
-export function noteParts(text) {
+export function noteParts(text, { asTyped = false, withLimit = false } = {}) {
   let t = String(text || "").trim().replace(/^important\s*[:-]\s*/i, "").replace(/^reviewer note:\s*/i, "");
   let places = false;
   const at = t.match(/^(.*?)\.\s+At\s+\(\s*-?\d.*$/);
@@ -324,37 +342,151 @@ export function noteParts(text) {
   let measured = "";
   if (m) {
     t = m[1];
-    if (/\(\s*-?\d/.test(m[2])) places = true; else measured = m[2];
+    // RESULT-7: a solver's row says its limit beside the measured value ("0.552 · limit at least 0.707")
+    if (/\(\s*-?\d/.test(m[2])) places = true; else measured = withLimit && m[3] ? `${m[2]} · limit ${m[3]}` : m[2];
   }
   const dash = t.indexOf(" - ");
   let title = dash > 0 ? t.slice(0, dash) : t, why = dash > 0 ? t.slice(dash + 3) : "";
   why = why.split(/;\s+/)[0];
   if (places) why = (why ? why.replace(/[.\s]+$/, "") + ". " : "") + "Each place is in the Mesh report.";
-  title = title.charAt(0).toUpperCase() + title.slice(1);
-  if (why) why = why.charAt(0).toUpperCase() + why.slice(1);
+  // a name the user gave (an opening, a part) stays as they typed it
+  if (!asTyped) {
+    title = title.charAt(0).toUpperCase() + title.slice(1);
+    if (why) why = why.charAt(0).toUpperCase() + why.slice(1);
+  }
   return { title: roundNumbers(title), why: roundNumbers(why), measured: roundNumbers(measured) };
 }
 
 /* RESULT-4: how many are past a limit, in the measure's own word ("4 elements past the limit", "1 face") */
-export function pastWords(count, noun = "element") {
+export function pastWords(count, noun = "element", yours = false) {
   const n = Number(count);
   if (!Number.isFinite(n) || n < 0) return "";
   const word = String(noun || "element");
-  return `${n.toLocaleString("en-US")} ${n === 1 ? word : `${word}s`} past the limit`;
+  return `${n.toLocaleString("en-US")} ${n === 1 ? word : `${word}s`} past ${yours ? "your" : "the"} limit`;
 }
 
 /** A note: the server's words (a string), or a row past its limit ({text, count, noun, key, go}) - its count said
  *  under its title and, when `go`, a button that takes the view to those elements (data-row = its key). */
 function noteItemHtml(it) {
   const row = it && typeof it === "object" ? it : { text: it };
-  const p = noteParts(row.text);
-  const cnt = row.count != null ? pastWords(row.count, row.noun) : "";
+  const p = noteParts(row.text, { asTyped: !!row.asTyped, withLimit: !!row.withLimit });
+  const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun, !!row.yours) : "");
   const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
-    + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "");
+    + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + (row.keyHtml || "");
   return row.go && row.key
     ? `<button type="button" class="rp-kind rp-past" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
     : `<div class="rp-kind">${inner}</div>`;
+}
+
+/* RESULT-9: WHERE, ON A FLOW MESH. The wall layers as the run counted them, face by face (place_index_cfd.
+   wall_layer_state: 0 none, 1 fewer than asked, 2 every layer asked), and the openings the user placed that the mesh
+   does not have, each where it was placed when the run knows it. The colours the view paints the walls with: */
+export const LAYER_RGB = { 2: [120, 160, 150], 1: [236, 180, 92], 0: [226, 44, 44] };
+const n0 = (n) => Number(n).toLocaleString("en-US");
+const dot = (k) => `<i style="background:rgb(${LAYER_RGB[k].join(",")})"></i>`;
+
+/** The wall layers' row: the run box's own figure in its own words (contracts/narration.layer_cover_words: snappy's
+ *  "98% of the wall-layer cells asked were built" is no share of the walls), then the wall faces with none and with
+ *  fewer than asked OUT OF the wall faces counted, so the numbers add up on the row; null when the result holds no
+ *  layer per face. A click colours the walls and frames the largest place without layers. */
+export function layerRow(surf = {}) {
+  const L = surf && surf.quality_fields && surf.quality_fields.layers;
+  if (!L || !L.faces || !L.patches || !Object.keys(L.patches).length) return null;
+  const f = L.faces, asked = Number(L.asked) || 0;
+  const said = String(L.coverage_words || "");
+  const text = said ? said.charAt(0).toUpperCase() + said.slice(1)
+    : typeof L.coverage_pct === "number" ? `Wall layers on ${Math.round(L.coverage_pct)}% of the walls`
+    : `Every layer asked on ${Math.round((L.area_pct && L.area_pct.all) || 0)}% of the walls`;
+  const total = (Number(f.none) || 0) + (Number(f.fewer) || 0) + (Number(f.all) || 0);
+  // "171 of 49,709 wall faces have none, 1,632 have fewer than the 8 asked" - the first count names the total
+  const has = (n) => (n === 1 ? "has" : "have");
+  const parts = [];
+  if (f.none) parts.push(`${n0(f.none)} of ${n0(total)} wall faces ${has(f.none)} none`);
+  if (f.fewer) parts.push(`${n0(f.fewer)}${parts.length ? "" : ` of ${n0(total)} wall faces`} ${has(f.fewer)} fewer than the ${
+    asked} asked`);
+  return { text, key: "layers", view: "layers", go: true, hint: "Wall layers",
+           countText: parts.length ? parts.join(", ") : `All ${asked} layers on every wall face`,
+           keyHtml: `<span class="rp-lkey">${dot(2)}All asked${dot(1)}Fewer${dot(0)}None</span>` };
+}
+
+/** The openings the user placed that were not meshed: a row each, its name and the sentence the run told; one the run
+ *  knows the place of rings it on the mesh. */
+export function openingRows(surf = {}) {
+  return ((surf && surf.openings_missed) || []).filter((o) => o && o.name).map((o) => {
+    const at = Array.isArray(o.at) && o.at.length === 3 && o.at.every(Number.isFinite) ? o.at : null;
+    return { text: `${o.name}${o.words ? ` - ${o.words}` : ""}`, key: `opening:${o.name}`, view: "opening", go: !!at,
+             asTyped: true, hint: o.name,
+             places: at ? { worst: [[...at, 0]] } : null, ring: Number(o.radius) > 0 ? Number(o.radius) : 0,
+             countText: at ? "" : "The run did not record where it was placed" };
+  });
+}
+
+/** The groups these rows are listed in, after the rows past a limit. */
+export function whereGroups(surf = {}) {
+  const lay = layerRow(surf), op = openingRows(surf);
+  return [{ kind: "Wall layers", items: lay ? [lay] : [] },
+          { kind: "Openings you placed that were not meshed", items: op }];
+}
+
+/** RESULT-7: THE SOLVERS a result can be checked against - [{key, name, checks}] counted on the worker against each
+ *  solver's own default limits (render/solver_checks; quality_fields.solver_checks). [] when none were counted. */
+export function solverChecks(surf = {}) {
+  const s = surf && surf.quality_fields && surf.quality_fields.solver_checks;
+  return ((s && s.solvers) || []).filter((x) => x && x.key && Array.isArray(x.checks) && x.checks.length);
+}
+
+/** The solver the user's own words named ("for Nastran", "Abaqus deck"), when the result can be checked against it;
+ *  "" otherwise. `texts`: the run's notes as the notes reader wrote them. */
+export function namedSolver(texts = [], solvers = []) {
+  const said = (texts || []).map((t) => String((t && t.text) || t || "")).join(" ");
+  const names = { nastran: /\b(msc\s*)?nastran\b/i, abaqus: /\babaqus\b/i, ansys: /\b(ansys|mapdl)\b(?!\s*fluent)/i,
+                  openfoam: /\bopen\s*foam\b/i };
+  const hit = solvers.find((s) => names[s.key] && names[s.key].test(said));
+  return hit ? hit.key : "";
+}
+
+const OP_WORDS = { "<": "at least", "<=": "above", ">": "at most", ">=": "under" };
+const fig = (v) => (typeof v === "number" && Number.isFinite(v) ? String(Number(v.toPrecision(4))) : "-");
+
+/** One solver's checks as the Notes list's rows (pastRows' form): each check past its limit with its true count and
+ *  the way to its elements, then one plain line for the checks it meets. `test` outlines a flow mesh's faces past
+ *  the solver's own limit when its figure is the heatmap's. */
+export function presetRows(solver) {
+  const checks = (solver && solver.checks) || [];
+  const past = checks.filter((c) => c.past > 0);
+  const rows = past.map((c) => {
+    const u = c.unit || "";
+    const lim = c.limit;
+    const n = Number(c.past);
+    const places = c.places && Array.isArray(c.places.worst) && c.places.worst.length ? c.places : null;
+    const metric = c.metric || null;
+    // a value AT the limit, to one part in a million, is judged as at it (contracts/solver_limits.at_limit)
+    const e = 1e-6 * Math.max(1, Math.abs(Number(lim))), L = Number(lim);
+    const past = { ">": (v) => v > L + e, ">=": (v) => v >= L - e, "<": (v) => v < L - e, "<=": (v) => v <= L + e }[c.op];
+    return { text: `${c.words}, ${c.elements}: measured ${fig(c.worst)}${u}, limit ${OP_WORDS[c.op] || c.op} ${fig(lim)}${u}`,
+             key: `check:${solver.key}:${c.key}`, count: n, noun: c.element,
+             countText: `${n.toLocaleString("en-US")} ${n === 1 ? c.element : c.elements} past ${solver.name}'s limit`,
+             metric, test: metric && past ? past : null,
+             places, go: !!(places || metric), quality: true, withLimit: true };
+  });
+  const ok = checks.length - past.length;
+  // (only the checks measured here: never read as every check the solver has)
+  if (ok) rows.push({ met: true, text: past.length
+    ? `The other ${ok} ${solver.name} check${ok === 1 ? "" : "s"} we measure ${ok === 1 ? "is" : "are"} met`
+    : `Every ${solver.name} check we measure is met (${ok})` });
+  return rows;
+}
+
+/** The quiet choice above the Notes: "Check against: Our limits / Nastran / ...", and when a solver is chosen one
+ *  line saying the result itself is unchanged. "" when the result holds no solver's counts. */
+export function checkChoiceHtml(job, solvers = [], chosen = "") {
+  if (!solvers.length) return "";
+  const opt = (v, t) => `<option value="${attr(v)}"${v === chosen ? " selected" : ""}>${esc(t)}</option>`;
+  return `<div class="rp-check"><label for="v-check-${attr(job)}">Check against</label>`
+    + `<select id="v-check-${attr(job)}" class="rp-checksel">${opt("", "Our limits")}${solvers.map((s) => opt(s.key, s.name)).join("")}</select>`
+    + (chosen ? `<p class="rp-checknote">The result stays judged on the run's own limits.</p>` : "")
+    + `</div>`;
 }
 
 /** The Notes dropdown, grouped by kind: [{kind, items: [text | {text, count, noun, key, go}]}]. Starts closed. */

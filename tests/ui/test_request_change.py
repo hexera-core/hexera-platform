@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from conftest import assert_clean
 from test_heatmap import _payload
+from test_worst_elements import _shot
 
 pytestmark = pytest.mark.ui
 
@@ -216,11 +217,30 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
         assert now[k] == pytest.approx(cam[k], abs=0.05), (k, cam, now)
     assert now["angle"] == cam["angle"] and now["parallel"] == cam["parallel"], (cam, now)
     assert "The cells at your mark are finer now." in _chat(live)
-    # BEFORE / AFTER: the old mesh read back in, on the same camera, and away again
-    live.evaluate(f"document.querySelector('#v-done-{NEW} .d-b[data-ba=before]').click()")
-    live.wait_for(f"document.getElementById('viewer-{NEW}').classList.contains('v-before')", timeout=30, what="before")
-    live.evaluate(f"document.querySelector('#v-done-{NEW} .d-b[data-ba=after]').click()")
-    live.wait_for(f"!document.getElementById('viewer-{NEW}').classList.contains('v-before')", what="after")
+    # BEFORE | AFTER (RESULT-8): one control; the old mesh read back in on the same camera, left of a line across the
+    # canvas, the new one right of it, the marked place still ringed; the line moves; Esc closes it
+    assert live.evaluate(f"document.querySelector('#v-done-{NEW} .d-ba').textContent") == "Before | After"
+    assert live.evaluate(f"window._vdbg['{NEW}:done'].split()") is None          # off by default
+    live.evaluate(f"document.querySelector('#v-done-{NEW} .d-ba').click()")
+    live.wait_for(f"document.getElementById('viewer-{NEW}').classList.contains('v-split-on')", timeout=30, what="split")
+    sp = live.evaluate(f"""(() => {{ const s = window._vdbg['{NEW}:done'].split(), c = window._vdbg['{NEW}:tools'].camera();
+      const d = [0, 1, 2].map(k => c.focal[k] - c.position[k]), u = c.up;
+      const right = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      return {{...s, rightDot: dot(s.right, right), leftDot: dot(s.left, right),
+               line: !!document.querySelector('#v-canvas-{NEW} .v-split .v-split-h'),
+               pressed: document.querySelector('#v-done-{NEW} .d-ba').getAttribute('aria-pressed')}}; }})()""")
+    assert sp["fx"] == 0.5 and sp["before"] > 0 and sp["after"] > 0 and sp["line"] and sp["pressed"] == "true", sp
+    assert sp["rightDot"] > 0 > sp["leftDot"], sp                     # the new mesh kept right of the line, the old left
+    assert live.evaluate(f"window._vdbg['{NEW}:done'].rings()") == 1
+    live.evaluate(f"window._vdbg['{NEW}:done'].to(0.3)")
+    assert live.evaluate(f"window._vdbg['{NEW}:done'].split().fx") == 0.3
+    assert live.evaluate(f"document.querySelector('#v-canvas-{NEW} .v-split').style.left") == "30%"
+    _shot(live, "featureB_before_after.png")
+    live.press("Escape", vk=27)
+    live.wait_for(f"!document.getElementById('viewer-{NEW}').classList.contains('v-split-on')", what="closed")
+    assert live.evaluate(f"window._vdbg['{NEW}:done'].split()") is None
+    assert not live.evaluate(f"!!document.querySelector('#v-canvas-{NEW} .v-split')")
     assert_clean(live, "the change request")
 
 

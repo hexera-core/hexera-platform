@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -142,8 +143,9 @@ def build(polymesh: Any, *, roles: Mapping[str, str] | None, quality_fields: Map
             if q:
                 rows[name]["quality"] = q
         # the census's own figures, on each region's faces (one walk for them all)
+        pf: dict | None = {} if layers_asked else None
         per, why = LC.census(Path(polymesh), max(int(layers_asked or 0), 1), sets, planned_first_m=planned_first_m,
-                             visc_m=visc_m if visc_m and visc_m > 0 else None)
+                             visc_m=visc_m if visc_m and visc_m > 0 else None, per_face=pf)
         for name, c in (per or {}).items():
             row = rows.get(name)
             if row is None:
@@ -164,6 +166,9 @@ def build(polymesh: Any, *, roles: Mapping[str, str] | None, quality_fields: Map
                                "wall_patches": walls, "layers_asked": int(layers_asked or 0)}
         if not per:
             out["layers_not_measured"] = why or "the census did not measure this mesh"
+        elif pf:
+            # RESULT-9: each wall face's layers, for the view (moved onto the browser's quality fields by attach)
+            out["_wall_layers"] = wall_layer_state(pf, walls, bnd, int(layers_asked), area, gid)
         if visc_m and visc_m > 0:
             out["y_plus_from"] = "the run's own viscous length at the wall (wall_visc_m)"
         else:
@@ -173,6 +178,38 @@ def build(polymesh: Any, *, roles: Mapping[str, str] | None, quality_fields: Map
     except Exception as exc:  # noqa: BLE001 - the delivery never waits on it
         logger.warning("cfd place index: not built (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
+
+
+#: RESULT-9: a wall face's layers against the count asked (the view's three colours); NOT_MEASURED where no walk ran
+LAYERS_NONE, LAYERS_FEWER, LAYERS_ALL, NOT_MEASURED = 0, 1, 2, 255
+
+
+def wall_layer_state(per_face: Mapping, walls: list, bnd: Mapping, asked: int, area: np.ndarray,
+                     gid: np.ndarray) -> dict:
+    """RESULT-9: {asked, patches: {wall patch: {state_b64 (one byte per face in polyMesh order: 0 no layer, 1 fewer
+    than asked, 2 every layer asked, 255 not measured), count}}, faces: {none, fewer, all}, area_pct: {none, fewer,
+    all}} from census(per_face=...) on the wall's regions. The counts are faces, exact; the shares are of the wall's
+    measured area."""
+    import base64
+    state = {p: np.full(int(bnd[p][1]), NOT_MEASURED, dtype=np.uint8) for p in walls}
+    for name, v in per_face.items():
+        patch = str(name).rsplit("@", 1)[0]
+        arr = state.get(patch)
+        if arr is None:
+            continue
+        local = np.asarray(v["ids"], dtype=np.int64) - int(bnd[patch][0])
+        c = np.asarray(v["count"])
+        ok = (local >= 0) & (local < len(arr))
+        arr[local[ok]] = np.where(c[ok] <= 0, LAYERS_NONE, np.where(c[ok] < asked, LAYERS_FEWER, LAYERS_ALL))
+    every = np.concatenate([state[p] for p in walls]) if walls else np.zeros(0, dtype=np.uint8)
+    A = np.asarray(area, dtype=float)[: len(every)]
+    seen = float(A[every != NOT_MEASURED].sum()) or 1.0
+    words = (("none", LAYERS_NONE), ("fewer", LAYERS_FEWER), ("all", LAYERS_ALL))
+    return {"asked": int(asked),
+            "patches": {p: {"state_b64": base64.b64encode(state[p].tobytes()).decode("ascii"), "count": int(len(state[p]))}
+                        for p in walls},
+            "faces": {w: int(np.count_nonzero(every == k)) for w, k in words},
+            "area_pct": {w: round(100.0 * float(A[every == k].sum()) / seen, 2) for w, k in words}}
 
 
 def _layers_asked(manifest: Mapping | None, workspace: Path) -> tuple[int, float | None, float | None]:
@@ -233,9 +270,74 @@ def attach(resp: dict | None, workspace: Any, manifest: Mapping | None = None) -
             p.get("name"): p.get("type") for p in resp.get("patches") or () if isinstance(p, Mapping)},
                     quality_fields=resp.get("quality_fields"), layers_asked=n, planned_first_m=first, visc_m=visc)
         if got:
+            lay = got.pop("_wall_layers", None)
+            qf = resp.get("quality_fields")
+            if lay and isinstance(qf, dict):
+                # RESULT-9: only the wall patches the viewer draws face for face (the heatmap's own count)
+                drawn = qf.get("patches") if isinstance(qf.get("patches"), Mapping) else {}
+                lay["patches"] = {p: v for p, v in lay["patches"].items()
+                                  if isinstance(drawn.get(p), Mapping) and drawn[p].get("count") == v["count"]}
+                if lay["patches"]:
+                    # the run box's own figure, in the run box's own words (contracts/narration.layer_cover_words:
+                    # snappy's figure is the layer cells built of those asked, not a share of the walls)
+                    from meshpipeline.contracts.narration import layer_cover_words
+                    q = (manifest or {}).get("quality") if isinstance((manifest or {}).get("quality"), Mapping) else {}
+                    cov = q.get("layer_coverage_pct")
+                    if isinstance(cov, (int, float)) and not isinstance(cov, bool):
+                        lay["coverage_pct"] = float(cov)
+                        lay["coverage_words"] = layer_cover_words(q)
+                    qf["layers"] = lay
             resp["place_index"] = got
+        missed = openings_missed(ws, manifest, str(resp.get("mesh_units") or "m"))
+        if missed:
+            resp["openings_missed"] = missed
     except Exception as exc:  # noqa: BLE001
         logger.warning("cfd place index: not attached (%s)", type(exc).__name__)
 
 
-__all__ = ["KIND", "MAX_REGIONS", "RULE", "VERSION", "attach", "build"]
+_UNIT_PER_MM = {"m": 1e-3, "cm": 0.1, "mm": 1.0, "um": 1e3}
+_AT_MM = re.compile(r"\(\s*(-?[\d.]+(?:e-?\d+)?)\s*,\s*(-?[\d.]+(?:e-?\d+)?)\s*,\s*(-?[\d.]+(?:e-?\d+)?)\s*\)\s*mm",
+                    re.I)
+
+
+def openings_missed(workspace: Any, manifest: Mapping | None, units: str = "m") -> list[dict]:
+    """RESULT-9: the openings the user placed that the mesh does not have (INS-40, INT-tmp9), each with where it was
+    placed when the run knows it: [{name, words, at (mesh units) | None, radius (mesh units) | None}]. The place is the
+    user's own point (port_declaration's near_mm), else the one the sentence told names ("(x, y, z) mm"); never
+    guessed. No leak PATH is recorded anywhere in a run, so none is drawn. [] when every opening was meshed."""
+    try:
+        from meshpipeline.cad.fluid_passages import openings_not_meshed
+        from meshpipeline.engines.workspace_facts import port_declaration
+        ws = Path(workspace)
+        told = dict(openings_not_meshed(ws))
+        q = (manifest or {}).get("quality") if isinstance((manifest or {}).get("quality"), Mapping) else {}
+        for n in q.get("openings_not_meshed") or ():
+            told.setdefault(str(n), "")
+        if not told:
+            return []
+        k = _UNIT_PER_MM.get(units.lower(), 1e-3)
+        decl = {str(p.get("name")): p for p in port_declaration(ws) if isinstance(p, Mapping) and p.get("name")}
+        out = []
+        for name in sorted(told):
+            words, p = told[name], decl.get(name) or {}
+            at = p.get("near_mm")
+            if not (isinstance(at, (list, tuple)) and len(at) == 3 and all(isinstance(c, (int, float)) for c in at)):
+                m = _AT_MM.search(words or "")
+                at = [float(m.group(i)) for i in (1, 2, 3)] if m else None
+            r = None
+            if isinstance(p.get("diameter_mm"), (int, float)) and p["diameter_mm"] > 0:
+                r = 0.5 * float(p["diameter_mm"])
+            elif isinstance(p.get("area_mm2"), (int, float)) and p["area_mm2"] > 0:
+                r = float(np.sqrt(float(p["area_mm2"]) / np.pi))
+            elif all(isinstance(p.get(x), (int, float)) and p[x] > 0 for x in ("width_mm", "height_mm")):
+                r = 0.5 * max(float(p["width_mm"]), float(p["height_mm"]))
+            out.append({"name": name, "words": words,
+                        "at": [float(c) * k for c in at] if at else None, "radius": r * k if r else None})
+        return out
+    except Exception as exc:  # noqa: BLE001 - never costs a delivery
+        logger.warning("cfd openings missed: not attached (%s)", type(exc).__name__)
+        return []
+
+
+__all__ = ["KIND", "LAYERS_ALL", "LAYERS_FEWER", "LAYERS_NONE", "MAX_REGIONS", "NOT_MEASURED", "RULE", "VERSION",
+           "attach", "build", "openings_missed", "wall_layer_state"]
