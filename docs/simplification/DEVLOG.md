@@ -4713,3 +4713,11 @@ the same without them: they are kept on their own clusters' reading, and the unm
 Beside a whole-part reading of every member nothing changes: a cluster out of time leaves the package unmeasured, and one
 that cannot be measured leaves it to the whole part. Test: three holes, two overlapping and one apart, the whole part
 too large to solve and the pair's cluster unmeasurable - the lone hole kept, the pair held back.
+
+**Live at 81824add, the rest of the 9.** abc_00013571_004 removed 1 fillet (0.044%, a 218.5 s check) and
+abc_00013283_003 1 fillet (0.036%, 207.6 s), both refused on the bench at 5206be3 with every feature out of time; with
+abc_00015983_000 above, 3 of the 9 gained live. Still out of the clock: nist_ftc_06_rd, abc_00015612_004 (204 s, 8
+unstarted) and abc_00012380_006 (218 s, 22 unstarted) - each a live driver of 101 s to 139 s - and the kicad terminal
+block's run outlasted the driver script's 40 min poll. The ones that gained solved their drivers in 25 s to 70 s. Why the
+slow-driver parts stop 80 s to 100 s before the clock with features unstarted wants the worker's log (the reserve as each
+piece may start), which waits for the gcloud login.
