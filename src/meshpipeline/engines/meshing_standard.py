@@ -517,7 +517,8 @@ async def decide_and_base(state: Mapping, *, route: str = "", job_id: str = "", 
     std = standard_of(state)
     if std is None:
         got = await MR.decide(state, route=route, job_id=job_id, run=run, enabled=enabled, wait_s=wait_s)
-        return got, MR.section("none")
+        # NOTE-spec6: the brief's mesh asks (a document's too) where the notes left the field unset
+        return MR.with_spec(got, state, route=route) or got, MR.section("none")
     started = time.monotonic()
     user_id = str((state or {}).get("user_id") or "")
     here = here_of(state, route)
@@ -536,6 +537,7 @@ async def decide_and_base(state: Mapping, *, route: str = "", job_id: str = "", 
         settings = switched(settings, chosen)
     left = max(0.0, float(wait_s) - (time.monotonic() - started))
     notes = await MR.decide(state, route=route, job_id=job_id, run=run, enabled=enabled, wait_s=left)
+    notes = MR.with_spec(notes, state, route=route) or notes
     return (merge(settings, notes, route=route, here=here),
             merge(settings, MR.section("none"), route=route, here=here))
 
@@ -736,6 +738,29 @@ def _not_here_words(req: Mapping, not_here: list[dict], route: str, *, everythin
     return (f"{len(not_here)} line{'s' if len(not_here) != 1 else ''} of your saved meshing standard "
             f"{'are' if len(not_here) != 1 else 'is'} written for {names} meshes and {'were' if len(not_here) != 1 else 'was'} "
             f"not applied to {this}: {asked}.")
+
+
+#: the rule a line naming only the run's own kind of mesh is kept quiet under
+KIND_HERE_RULE = "STD-5b"
+#: STD-5b: the words that only name the kind of FEA mesh ("Shell mesh.", "solid tets"), and the words round them
+_KIND_ONLY = {"shell": frozenset("shell shells midsurface mid surface surfaces 2d plate plates".split()),
+              "solid": frozenset("solid solids tet tets tetra tetrahedra tetrahedral tetrahedron 3d volume".split())}
+_KIND_FILLER = frozenset("mesh meshes meshed meshing element elements use used using a an the please as it make made "
+                         "only we want always with of in for be is are should must type kind model".split())
+
+
+def kind_said_here(quote: str, here: str) -> bool:
+    """STD-5b: whether `quote` only names the kind of mesh this run builds (`here`: "shell", "solid", "mixed") - an
+    ask the run met by being that kind, never told as not applied (8 Dec: a shell run's result said "Not applied (your
+    settings): "Shell mesh."" under the shell it delivered)."""
+    toks = re.findall(r"[a-z0-9]+", str(quote or "").lower())
+    if not toks or any(t.isdigit() for t in toks):
+        return False
+    kinds = {k for k, ws in _KIND_ONLY.items() if any(t in ws for t in toks)}
+    if not kinds or not all(t in _KIND_FILLER or any(t in ws for ws in _KIND_ONLY.values()) for t in toks):
+        return False
+    built = {"shell": {"shell"}, "solid": {"solid"}, "mixed": {"shell", "solid"}}.get(str(here or ""), set())
+    return bool(built) and kinds <= built
 
 
 def _gone(line: str, rows: list[dict]) -> bool:
@@ -963,8 +988,9 @@ def lines(settings: Mapping, notes: Mapping, merged: Mapping, *, told_s=(), told
     if s_used:
         out += [f"Not applied (your settings): {d}." for d in settings.get("dropped") or []]
         out += [f"Not applied (your settings): {d}." for d in told_s]
+        # (STD-5b: the kind of mesh the run IS - "Shell mesh." on a shell run - is met, never told as not applied)
         out += [f'Not applied (your settings): "{MR._short(q)}" - {ELSEWHERE_WORDS}.'
-                for q in settings.get("elsewhere") or []]
+                for q in settings.get("elsewhere") or [] if not kind_said_here(str(q), here)]
         # STD-6 (and NOTE-12 for the standard): a line that is no setting ("we care about fatigue at the fillets",
         # "this goes into a crash model") is handed to the run's AI steps as guidance and told so, never lost
         got = guidance_split(settings, "")[0] if guidance is None else guidance

@@ -172,6 +172,7 @@ class PipelineState(TypedDict):
     closed_holes:       list           # INS-54: the holes marked "not an opening" on the stage ({name, near_mm, size}); [] = none
     leak_closing:       dict | None    # INS-8: {"close_up_to_m", "rule"} as confirmed on the stage; None = the surface as drawn
     check_said:         list           # CHECK-1/3: what the check told the user about the part, kept for the result; [] = nothing
+    loose_surface:      dict | None    # LOOSE-1: faces in no solid beside the solids, from the check; None = none
     cfd_wrap:           dict           # LAD-cfd-5: the wrap rung's record (tried, engine, attempt, after); {} = never on it
     fea_connection:     str            # an FEA assembly: "bonded" | "contact", as confirmed on the stage ("" otherwise)
     fea_gap_joins:      bool           # an FEA assembly: parts across a small gap joined there (PLAN-fea-18); True unless switched off
@@ -183,6 +184,8 @@ class PipelineState(TypedDict):
     fea_mesh_as_why:    str            # a shell asked for that is meshed as a solid: the one sentence the result says ("" = none)
     fea_shell_elements: str            # a shell's elements clicked on the stage: "quads" | "triangles" | "" (no click: notes and settings decide, STD-4)
     fea_shell_thickness_mm: float | None   # a surface file's wall thickness (mm) as settled on the stage from the user's words (SURF-4); None = none given
+    model_spec:         dict | None    # NOTE-spec1: the model spec from the user's words, clicks and panel edits (contracts/model_spec); None = nothing said
+    change_spec:        dict | None    # VER-any2: a change sent back - its words as read into the model spec at the run's start (application/change_spec); None = no change
     mesh_manifest:      dict
     reviewer_result:         str
     reviewer_verdict:        str

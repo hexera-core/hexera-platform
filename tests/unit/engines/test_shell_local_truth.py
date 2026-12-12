@@ -53,7 +53,7 @@ def test_with_no_reading_handed_to_it_a_size_in_a_named_place_is_not_applied_on_
     row = MR.elements_row("local", _bracket(), 1000, "shell")
     assert row["applied"] is False and row["delivered"].startswith("not applied - a size in one named place")
     rep = {"rows": [{**r, **MR.elements_row(r["field"], _bracket(), 1000, "shell")} for r in _bracket()["rows"]]}
-    assert "1 could not be applied to a shell mesh" in MR.summary(rep, kind="shell")
+    assert MR.summary(rep, kind="shell").endswith("1 not met.")      # NOTE-33: three buckets
 
 
 def test_a_solid_still_sets_it_part_by_part():
@@ -254,7 +254,7 @@ def test_a_piece_of_a_part_that_is_no_face_of_its_own_is_set_on_the_whole_part_a
                                 "(25 elements)")
     assert MR.line(row) == ("Elements of 3 mm at the vertical leg: applied to the whole part, the nearest there is - "
                             "bracket: elements are about 3 mm (25 elements).")
-    assert MR.summary(rep) == "Of the 1 thing you asked for: 0 met; 1 nearest there is."
+    assert MR.summary(rep) == "Of the 1 thing you asked for: 0 met, 1 met differently."
     # the checked reading keeps the flag only on a part, never on an area (an area is the place itself)
     table = [{"id": "Part_1", "name": "plate"}, {"id": "Feature_1", "feature": True, "kind": "hole", "name": "a hole"}]
     phrase = {"everything_else": False, "ask": "size", "min": 3, "max": 3, "unit": "mm", "why": "the plate",
@@ -431,7 +431,7 @@ def test_an_area_inside_a_part_takes_its_size_and_a_hole_says_why_it_cannot(tmp_
     assert rec["elements"] > 1.5 * rules["elements"]
     hole = rows["elements of 1 mm at the hole"]
     assert hole["applied"] is False and "a hole is only an edge on a shell" in hole["delivered"]
-    assert "1 could not be applied to a shell mesh" in SR.summary(rec["requirements"])
+    assert SR.summary(rec["requirements"]).endswith("1 not met.")      # NOTE-33: three buckets
 
 
 def _round_hole_nodes(ws: Path, cx: float, cy: float, r: float) -> int:

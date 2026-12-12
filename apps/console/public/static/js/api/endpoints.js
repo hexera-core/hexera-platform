@@ -154,6 +154,31 @@ export async function faceAt(sessionId, point, normal) {
   return r.json();
 }
 
+/** NOTE-spec1: the "Your model" card - what each body will be, the joints, supports, loads and analysis read from the
+ *  user's words and edits ({status: "none" | "waiting" | "stale" | "ready", bodies, connections, ...}). */
+export async function getModelSpec(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/model`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
+/** Read the user's words as they stand into the model (after a message, after Proceed); `ask` is the one question,
+ *  the first time it comes up. */
+export async function readModelSpec(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/model/read`, { method: "POST", headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
+/** NOTE-spec3: the user's edits on the card ([{path: "bodies.Part_1.treatment", value: "solid"}]); resolves to the
+ *  card as it now stands. */
+export async function editModelSpec(sessionId, edits) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/model`,
+    { method: "POST", headers: headers(), body: JSON.stringify({ edits }) });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** The parts checklist under the notes: which parts the notes mean ({status: "none" | "waiting" | "reading" |
  *  "done", rows, unsure, parts, picture}). */
 export async function getPartMatches(sessionId) {
@@ -252,6 +277,19 @@ export async function requestChange(jobId, { flags = [], comment = "" } = {}) {
            session_id: d.session_id || null };
 }
 
+/** The CAD face under a click on a FINISHED run's mesh: {id, label, sig, highlight} as the intake's face finder
+ *  answers, null when the click is on no face, or {unavailable: true} when the part has no face map (404: an ECXML
+ *  model, say) - there only a round mark can say where. `point` and `normal` are the hit in metres. */
+export async function faceOnMesh(jobId, point, normal, patch = "") {
+  // `patch`: the drawn patch the click hit - a shell's mid-surface (Mid_k) is resolved by it, not by distance (CHAT-llm13)
+  const r = await apiFetch(`/api/v1/simulation/${jobId}/faces/at`,
+    { method: "POST", headers: headers(), body: JSON.stringify({ point_m: point, normal: normal || null, ...(patch ? { patch } : {}) }) });
+  if (r.status === 404) return { unavailable: true };
+  if (!r.ok) throw await readError(r);
+  const d = await r.json();
+  return d && d.id ? d : null;
+}
+
 /** Flag findings, or accept an unreviewed mesh against a stated bar. `mode` distinguishes
  *  them; both re-review the same mesh and return the new job. */
 export async function disputeReview(jobId, { flags = [], comment = "", mode } = {}) {
@@ -293,6 +331,13 @@ export async function confirmGeometryCheck(sessionId, body) {
   return r.json();
 }
 
+/** A change on the picture AFTER it was confirmed (the information tab, Areen 11 Dec): the same answer sent again
+ *  with `amend`, so the server replaces what it holds in place and runs no chat turn. Refused (409) once the run
+ *  has started. */
+export async function amendGeometryCheck(sessionId, body) {
+  return confirmGeometryCheck(sessionId, { ...body, amend: true });
+}
+
 /** Run a step of the geometry check again - the scout when the part was never measured, the
  *  naming when it was; `step` left out runs the one the check reports. Resolves to the check as
  *  it then stands, the same shape getGeometryCheck returns. */
@@ -323,19 +368,6 @@ export async function getShellSurface(sessionId) {
 export async function getSurface(jobId) {
   const r = await fetch(`/api/v1/simulation/${jobId}/surface`, { headers: headers() });
   if (!r.ok) throw new Error(`surface ${r.status}`);
-  return r.json();
-}
-
-/** The boundary of the mesh as it is BEING built - the newest frame this run published, in the
- *  same structure a delivered surface has but marked `partial: true, is_mesh: false`. The key is
- *  never passed: the route resolves it from the run's own event log.
- *
- *  Answers null instead of throwing when the server has none - 404 (this deployment publishes no
- *  frames, nothing is published yet, or the exchange was tidied) and 503 (the exchange could not
- *  be read) both mean "show what you have". It is a progress nicety and may never fail a run. */
-export async function getMeshPartial(jobId) {
-  const r = await apiFetch(`/api/v1/simulation/${jobId}/mesh/partial`, { headers: headers() });
-  if (!r.ok) return null;
   return r.json();
 }
 

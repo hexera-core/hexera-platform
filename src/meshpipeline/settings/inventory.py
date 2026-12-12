@@ -128,7 +128,7 @@ REMOVED: dict[str, str] = {
 }
 
 
-#: THE route matrix. Five roles, twelve settings each: sixty explicit names, declared here and
+#: THE route matrix. Six roles, twelve settings each: seventy-two explicit names, declared here and
 #: nowhere else. settings/routes.py used to build these names with f"{prefix}_{suffix}", which
 #: meant the supported configuration surface existed only as a formula: nothing could list it,
 #: the template could not carry it, and a typo in an operator's .env was indistinguishable from a
@@ -162,6 +162,10 @@ ROUTE_MATRIX: list[tuple[str, str, str, str, str, str, str, str, str, str]] = [
      "60.0",   "2", "2.0",  "15.0",  "24", "10.0"),
     ("planner",    "PLANNER",           "openai",    "gpt-5.6-terra",
      "1800.0", "3", "15.0", "120.0", "16", "30.0"),
+    # AILOOP-11: the shell AI fix loop's eyes (engines/shell_ai_decide), its own role so it can be
+    # pointed at another model without moving the visual reviewer. Shares terra's domain, so 16.
+    ("shell_fixer", "SHELL_FIXER",      "openai",    "gpt-5.6-terra",
+     "300.0",  "2", "5.0",  "60.0",  "16", "30.0"),
 ]
 
 #: suffix -> (kind, help). The per-route default comes from ROUTE_MATRIX; everything else about
@@ -266,7 +270,7 @@ def retired_present(environ) -> list[tuple[str, str]]:
 
 
 INVENTORY: list[Group] = [
-    Group("LLM: OpenAI (every role)", note="A real key is the one thing you must set for a live job: all five shipped routes resolve to the openai provider.", vars=[
+    Group("LLM: OpenAI (every role)", note="A real key is the one thing you must set for a live job: all six shipped routes resolve to the openai provider.", vars=[
         EnvVar("OPENAI_API_KEY", "", required=True, secret=True, help="real key from platform.openai.com"),
         EnvVar("OPENAI_BASE_URL", "https://api.openai.com/v1", help="override only to reach an OpenAI-compatible gateway"),
     ]),
@@ -277,10 +281,12 @@ INVENTORY: list[Group] = [
         EnvVar("ANTHROPIC_THINKING_DISPLAY", "omitted", exposure="internal", help="omitted (Claude's thinking comes back empty) or summarized (readable summaries feed the live reasoning trace, and also ride in the agents' kept conversation, because thinking must be sent back unchanged)"),
         EnvVar("ANTHROPIC_THINKING_HEADROOM_TOKENS", "16000", kind="int", exposure="internal", help="tokens added to a role's output ceiling on a Claude call, because thinking cannot be turned off and counts against that ceiling; the repair proposer's hard ceiling is never raised"),
         EnvVar("INTAKE_EFFORT", "low", help="how hard Claude thinks for intake: low, medium, high, xhigh or max; read only when intake is served by anthropic"),
+        EnvVar("CHAT_EFFORT", "", help="the same for the chat writer (the words the user reads); blank is INTAKE_EFFORT"),
         EnvVar("BUILDER_EFFORT", "high", help="the same for the builder"),
         EnvVar("VISUAL_REVIEWER_EFFORT", "medium", help="the same for the visual reviewer"),
         EnvVar("SEARCH_SUMMARIZER_EFFORT", "low", help="the same for the search summarizer"),
         EnvVar("PLANNER_EFFORT", "high", help="the same for the planner"),
+        EnvVar("SHELL_FIXER_EFFORT", "medium", help="the same for the shell AI fix loop (SHELL_FIXER_PROVIDER=anthropic, SHELL_FIXER_MODEL=claude-opus-5-5)"),
     ]),
     Group("LLM: DeepSeek (supported, unused by the shipped routes)", note="Selectable, not selected: point a role's *_PROVIDER at deepseek and this key becomes required. Leave it blank if none is.", vars=[
         EnvVar("DEEPSEEK_API_KEY", "", secret=True, help="required only when a route resolves to the deepseek provider"),
@@ -385,6 +391,11 @@ INVENTORY: list[Group] = [
                help="scout every CAD upload on the worker and show the labelled picture to confirm"),
         EnvVar("GEOMETRY_CHECK_VISION_TIMEOUT_S", "60", kind="int", exposure="internal",
                help="seconds the vision naming step may take before the check ships with the code's own names"),
+        EnvVar("PART_UNDERSTANDING_ENABLED", "true", kind="bool", exposure="internal",
+               help="after the scout, the naming step's vision model looks at a few pictures and stores what the "
+                    "part looks like for the chat (once per new file per owner)"),
+        EnvVar("PART_UNDERSTANDING_TIMEOUT_S", "60", kind="int", exposure="internal",
+               help="seconds that look may take; past it the chat works from the numbers alone"),
     ]),
     Group("Progressive mesh snapshots", note="Whether a mesh that is still running publishes a decimated boundary surface of the mesh-so-far, so the console viewer shows the mesh arriving instead of holding the CAD part. Read on the mesher's side only. With it off, nothing about a mesh run changes. NOT REACHABLE ON ITS OWN: a frame is only read from a serial snappyHexMesh, and every deployed environment meshes with 8 ranks, so this must be paired with MESH_SNAPPY_RANKS=1 (a serial mesh, slower) or it changes nothing at all.", vars=[
         EnvVar("MESH_PROGRESSIVE_SNAPSHOT_ENABLED", "false", kind="bool",
@@ -431,9 +442,9 @@ INVENTORY: list[Group] = [
                help="CRS v5: run the agent entrant tier (model-proposed repairs inside each problem's tournament); off for the beta"),
         EnvVar("CRS_V5_FALLBACK", "true", kind="bool", exposure="internal",
                help="CRS v5: run the broader repair (the v4 AI search from the best state) when the class repairs leave the part unclean"),
-        EnvVar("CRS_V5_FILE_WALL_S", "1800", kind="float", exposure="internal",
+        EnvVar("CRS_V5_FILE_WALL_S", "5400", kind="float", exposure="internal",
                help="CRS v5: seconds the whole file may take (read, heal, class repairs, broader repair, delivery); the repair node waits this plus CAD_REPAIR_TIMEOUT_S so the v3 fallback keeps its own clock"),
-        EnvVar("CRS_V5_SEARCH_WALL_S", "600", kind="float", exposure="internal",
+        EnvVar("CRS_V5_SEARCH_WALL_S", "1800", kind="float", exposure="internal",
                help="CRS v5: seconds of the broader repair's search (the class loop gets limits.CLASS_LOOP_SHARE of it on top), inside CRS_V5_FILE_WALL_S"),
         EnvVar("CRS_V5_FORCE_FAIL", "false", kind="bool", exposure="internal",
                help="verification hook only: the v5 engine raises before reading the file, so the automatic v3 fallback can be proved on a deployed environment; never set in production"),
@@ -699,6 +710,23 @@ INVENTORY: list[Group] = [
                     "bare wall patch keeps the failure a failure"),
     ]),
 
+    Group("Shell AI fix", note="The AI tidy of a finished shell mesh (engines/shell_ai_loop.py, AILOOP-11): areas with triangles, knots, size jumps or holes without rings are looked at by the shell_fixer model route, redone one at a time and kept only when they measure and look better. Off by default. When on, shell and surface runs are made on the worker (the mesh job holds no model key).", vars=[
+        EnvVar("SHELL_AI_FIX", "off", help="off | on: tidy every finished shell mesh with the AI fix loop before its files are written"),
+        EnvVar("SHELL_AI_FIX_MAX_SECONDS", "600", kind="int", help="the most one run's tidy may take, seconds; counted apart from the shell mesh's own time (the run's stop moves out by it)"),
+        EnvVar("SHELL_AI_FIX_MAX_CALLS", "60", kind="int", help="the most model calls one run's tidy may make (answers replayed from the decision record are free)"),
+    ]),
+
+    Group("FEA local change", note="A change asked at marks on a delivered solid FEA mesh made there, on that mesh (engines/fea_local_rework.py, docs/RULES.md VER-mark24): only the marked area is re-meshed and every other element stays as it was. Off by default; off, every change re-meshes the whole part.", vars=[
+        EnvVar("FEA_REGION_OPT", "Relocate3D,,Netgen", exposure="internal", help="the gmsh optimisers, comma-separated, run in turn over a local re-mesh's new elements (engines/gmsh/fea_region_tools; an empty entry is gmsh's default); a lab knob"),
+        EnvVar("FEA_REGION_TRACE", "", exposure="internal", help="any value: the local re-mesh's surface pass prints each round's steps to stderr (lab tracing)"),
+        EnvVar("FEA_REGION_DEBUG", "", kind="path", exposure="internal", help="a file path: the local re-mesh's fill child saves its input surface there and prints gmsh's log (lab debugging)"),
+        EnvVar("FEA_LOCAL_REWORK", "off", help="off | on: a change run whose every note is a mark asking finer, coarser, a size or better shapes re-meshes only the marked area of the delivered solid mesh; anything else, or nothing made there, re-meshes the whole part as before"),
+    ]),
+
+    Group("Shell mark change", note="A change asked by marks on a finished shell mesh (engines/shell_mark.py, docs/RULES.md VER-shmark1..4). Off: every change meshes the part again, keeping the finished run's plan and sizing each mark from what stood there. On: a change whose every note is a mark asking finer, coarser, a size or better shapes is made on the finished mesh itself, only round the marks, everything else kept as it was.", vars=[
+        EnvVar("SHELL_LOCAL_REWORK", "on", help="on (default) | off: make a mark-only change on the finished shell mesh, only round the marks (VER-shmark7)"),
+    ]),
+
     Group("Verdict", note="Who decides pass, delivered with concerns or fail. Off by default while the measured-limits verdict runs in shadow beside the review-led one; the rules are docs/RULES.md VER-1..4.", vars=[
         EnvVar("VERDICT_BY_LIMITS", "false", kind="bool",
                help="true = only measured quality limits decide the verdict and the AI reviewer "
@@ -751,9 +779,13 @@ INVENTORY: list[Group] = [
 
     Group("Mesh toolchain", vars=[
         EnvVar("VMTK_BIN", "vmtk", help="vmtk runs as an isolated subprocess: its conda VTK cannot coexist with the app's"),
+        EnvVar("CCX_BIN", "", kind="path", exposure="internal", help="the CalculiX binary the analysis model's own checks run (engines/model_check: modes, gravity reactions, rigid modes); blank = ccx on the PATH, and with none the checks are skipped and said"),
+        EnvVar("CCX_THREADS", "2", kind="int", exposure="internal", help="OpenMP threads of those CalculiX checks (handed to ccx as its own OMP_NUM_THREADS)"),
         EnvVar("BUILDER_AI", "on", exposure="internal", help="on | off: cfMesh, VMTK, gmsh (CFD) and snappy multi-region attempts are built by the builder model, and by the rules plan whenever it gives no mesh (engines/rules_plan.py, AIG-1); off = the rules plan only"),
         EnvVar("FEA_AI", "on", exposure="internal", help="on | off: the FEA builder asks the builder model for its judgement calls (zone priority, small features, the user's budget), which the rules make exact (engines/fea_ai.py); off = the rules' own plan"),
         EnvVar("FEA_MMG", "on", exposure="internal", help="on | off: the FEA quality post-pass (MESH-mmg-1, engines/fea_mmg.py): mmg3d improves the inside of a volume that still holds an element the production limits would note, its surface frozen, kept only when better; off = the gmsh mesh as filled and optimised. Needs mmg3d in the mesh image (skipped, and said, where it is not)"),
+        EnvVar("FEA_SHAPE_MEND", "on", exposure="internal", help="on | off: the FEA stretched-element mend (LAD-fea-20, engines/fea_mend.py): an element still past the shape limits after the quality pass is reshaped in place, or set aside and named when the CAD forces it; off = the mesh as the quality pass left it"),
+        EnvVar("FEA_SHORT_ALONG", "on", exposure="internal", help="on | off: a narrow CAD face is held against the size planned ALONG it (MESH-24, engines/gmsh/fea_short.py), so a long thin strip near no fine zone still gets elements of its own width; off = the zone box floor alone"),
     ]),
 
     Group("Repeatability", note="INTERNAL. Same clean file in, same result out (engines/determinism.py, contracts/decision_cache.py). Every native run is stamped with what it ran under (reproducibility.json beside the mesh); every AI decision is keyed by what the model was shown.", vars=[
@@ -777,6 +809,11 @@ INVENTORY: list[Group] = [
         EnvVar("INTAKE_TEMPERATURE", "1.0", kind="float", exposure="internal"),
         EnvVar("INTAKE_MIN_P", "0.05", kind="float", exposure="internal"),
         EnvVar("INTAKE_MAX_TOKENS", "2048", kind="int", exposure="internal"),
+        EnvVar("INTAKE_BRIEF_MAX_TOKENS", "12000", kind="int", exposure="internal",
+               help="answer allowance of one section of the brief reader; a cut-off answer is read again in halves"),
+        EnvVar("CHAT_PROVIDER", "", help="which provider writes the chat's replies (the words the user reads); blank is INTAKE_PROVIDER. The readers that decide what a message sets stay on the intake route"),
+        EnvVar("CHAT_MODEL", "", help="the model that writes the chat's replies; blank is INTAKE_MODEL"),
+        EnvVar("CHAT_MAX_TOKENS", "", kind="int", exposure="internal", help="answer allowance of one chat reply; blank is INTAKE_MAX_TOKENS"),
         EnvVar("PLANNER_TEMPERATURE", "0.3", kind="float", exposure="internal"),
         EnvVar("PLANNER_TOP_P", "0.95", kind="float", exposure="internal"),
         EnvVar("PLANNER_MIN_P", "0.05", kind="float", exposure="internal"),
@@ -816,6 +853,15 @@ INVENTORY: list[Group] = [
         EnvVar("ALEMBIC_CONFIG", "", kind="path", exposure="external", consumer="app", help="alembic's own variable; the migration wrapper honours it when set"),
         EnvVar("HEXERA_SHELL_RUN_CAP", "", kind="float", exposure="external", consumer="app", help="set by the FEA driver / the surface run for one shell or surface run (engines/gmsh/shell_adapter.py run_following), never in .env: the most that run can be given, in seconds since the epoch; a shell mesh priced past its usual limit is given its price up to this (SHMESH-21e). Unset = no cap but the price"),
         EnvVar("HEXERA_SHELL_RUN_END", "", kind="float", exposure="external", consumer="app", help="set by the FEA driver for one shell-mesh run (engines/fea_driver.py shell_pass), never in .env: when that run is stopped, in seconds since the epoch; the shell mesh starts no pass that cannot finish before it (SHMESH-31g). Unset = the shell mesh's own limit only"),
+        EnvVar("HEXERA_SHELL_REREAD", "", exposure="external", consumer="app", help="set to 1 by the shell extraction's warm process (cad/midsurface.py run_warm), never in .env: that process keeps a part's extraction stages to answer a second reading of the same part. Unset = nothing kept"),
+    ]),
+    Group("Advanced: shell route", note="INTERNAL. Lab and support switches of the shell route, read where the work is done (each process reads its own); the shipped behaviour needs none of them set.", vars=[
+        EnvVar("HEXERA_SHELL_WORKERS", "", kind="int", exposure="internal", consumer="app", help="the children the shell extraction (cad/fork_map.py workers) and the shell mesh's per-part steps (engines/gmsh/shell_by_part.py workers) share their pieces among; 0 or 1 = none, every piece made in one process. Unset = from the CPUs and memory the container allows"),
+        EnvVar("HEXERA_SHELL_MEMORY_MB", "", kind="float", exposure="internal", consumer="app", help="the memory, MB, a shell extraction may plan its children in, for a machine whose own files cannot say it (a sandbox with no readable cgroup; cad/fork_map.py limits). Unset = the cgroup's limit; with none readable, no children"),
+        EnvVar("HEXERA_SHELL_CACHE", "", kind="path", exposure="internal", consumer="app", help="the folder the shell extraction keeps its finished mid-surfaces in (cad/shell_cache.py cache_dir); 'off' = no cache (the unit tests' setting). Unset = ~/.cache/hexera/shell"),
+        EnvVar("HEXERA_SHELL_BRIDGES", "1", exposure="internal", consumer="app", help="0/off turns the mid-surface junction bridges off for a run (cad/two_skins.py, lab and support only). 1 = on"),
+        EnvVar("HEXERA_SHELL_SNAP", "1", exposure="internal", consumer="app", help="0/off turns the mid-surface's near-coincident seam snap off for a run (cad/two_skins.py SNAP, lab and support only). 1 = on"),
+        EnvVar("HEXERA_SHELL_SLIVERS", "1", exposure="internal", consumer="app", help="0/off turns the shell mesh's sliver absorb off for a run (engines/gmsh/shell_join.py SHMESH-151, lab and support only). 1 = on"),
     ]),
     Group("Inference overrides", note="Two structured settings, each one declared name. They replace the MODEL_PRICE_<PROVIDER>_<MODEL> and MODEL_BUDGET_<DOMAIN> namespaces, where the variable NAME was built from provider and model data: so the supported surface was unlistable and a typo was indistinguishable from an unsupported setting.", vars=[
         EnvVar("MODEL_PRICE_OVERRIDES", "", help=(

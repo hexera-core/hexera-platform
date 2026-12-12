@@ -60,12 +60,13 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import copy
 import hashlib
 import json
 import logging
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from meshpipeline.contracts import mesh_controls as _MC
 from meshpipeline.contracts.event_stream import StaleExecutionPublish
@@ -466,6 +467,20 @@ _WORDS = {"zero": 0.0, "no": 0.0, "half": 0.5, "quarter": 0.25, "one": 1.0, "two
           "three": 3.0, "four": 4.0, "five": 5.0, "six": 6.0, "seven": 7.0, "eight": 8.0, "nine": 9.0, "ten": 10.0,
           "twelve": 12.0, "fifteen": 15.0, "twenty": 20.0, "thirty": 30.0, "forty": 40.0, "fifty": 50.0,
           "sixty": 60.0, "ninety": 90.0, "hundred": 100.0}
+
+
+#: NOTE-54: the number words that say a share of a size already there, never a size of their own
+_RELATIVE_WORDS = re.compile(r"\b(?:half|quarter|twice|double)\b", re.I)
+
+
+def _relative_only(value: float, quote: str) -> bool:
+    """NOTE-54: a size read off a share word alone ("about half the size there" -> 0.5) - no digit in the words is that
+    number. Pure."""
+    q = str(quote or "")
+    if not _RELATIVE_WORDS.search(q):
+        return False
+    digits = [float(m.group(0).replace(",", ".")) for m in _NUM.finditer(q)]
+    return not any(abs(d - float(value)) <= 1e-9 * max(1.0, abs(d)) for d in digits)
 
 
 def _norm(text: str) -> str:
@@ -1112,7 +1127,9 @@ def is_empty(req: Mapping | None) -> bool:
             and not any(v is not None for v in (r.get("kind") or {}).values()) and not r.get("limits")
             and not any(v is not None for v in (r.get("cells") or {}).values())
             and not any(v is not None for v in (r.get("layers") or {}).values()) and not r.get("local")
-            and not r.get("controls"))
+            and not r.get("controls") and not r.get(WHOLE_CHANGE)
+            # CFDREQ-64: boundary layers typed with faces picked
+            and not r.get("layers_local"))
 
 
 def check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str], list[str]]:
@@ -1131,14 +1148,34 @@ def check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str],
 # #
 RULE_PICKED = "NOTE-17"
 #: words that say a size typed with a pick is for the whole mesh all the same
-_WHOLE = re.compile(r"\b(?:global(?:ly)?|whole|overall|everywhere|entire|all\s+over|everything|rest\s+of)\b", re.I)
+_WHOLE = re.compile(r"\b(?:global(?:ly)?|whole|overall|everywhere|entire|all\s+over|everything|rest\s+of|"
+                    r"elsewhere|every\s*where\s+else|everything\s+else|the\s+rest)\b", re.I)
 
 
 def picked_where(faces) -> str:
-    """The place as the user saw it: "the face you picked (Face 12 · round Ø15 mm)"."""
-    labels = [str(f.get("label") or f.get("id") or "") for f in faces or ()]
-    head = "the face you picked" if len(labels) == 1 else f"the {len(labels)} faces you picked"
-    return f"{head} ({'; '.join(labels[:3])}{'; ...' if len(labels) > 3 else ''})"
+    """The place as the user saw it, in the face picker's own words: "the face you picked (the round face, Ø15 mm)";
+    a face known only by its id is not named ("the face you picked")."""
+    from meshpipeline.cad.part_words import face_said
+    faces = list(faces or ())
+    said = [w for w in (face_said(str(f.get("label") or "")) for f in faces) if w]
+    head = "the face you picked" if len(faces) == 1 else f"the {len(faces)} faces you picked"
+    return f"{head} ({'; '.join(said[:3])}{'; ...' if len(said) > 3 else ''})" if said else head
+
+
+def spot_where(faces) -> str:
+    """A spot marked by a click, as the user saw it: "the place you marked (on the curved face, 876 × 545 mm)"."""
+    from meshpipeline.cad.part_words import face_said
+    said = [w for w in (face_said(str(f.get("label") or "")) for f in faces or ()) if w]
+    return f"the place you marked (on {said[0]})" if len(said) == 1 else "the place you marked"
+
+
+def _is_spot(notes, ordinal: int) -> bool:
+    from meshpipeline.contracts.user_notes import mark_of
+    for n in notes or ():
+        m = mark_of(n) if isinstance(n, Mapping) else None
+        if m and int(m.get("ordinal") or 0) == ordinal:
+            return not m.get("picked")
+    return False
 
 
 def _carrying(notes) -> list[tuple[str, list]]:
@@ -1148,9 +1185,46 @@ def _carrying(notes) -> list[tuple[str, list]]:
             for n in notes or () if isinstance(n, Mapping) and n.get("faces")]
 
 
-def _faces_in(carrying: list[tuple[str, list]], quote) -> list | None:
+def _faces_in(carrying: list[tuple[str, list]], quote, notes=None) -> list | None:
     q = _squash(str(quote or ""))
-    return next((f for text, f in carrying if len(q) >= 2 and q in text), None)
+    hit = next((f for text, f in carrying if len(q) >= 2 and q in text), None)
+    if hit is not None or notes is None:
+        return hit
+    owner = owner_note(quote, notes)
+    return list(owner.get("faces") or ()) if owner is not None else None
+
+
+#: NOTE-34: a quote the reader paraphrased (a typo mended, two sentences joined, a word dropped) still belongs to the
+#: note it was read from: the note with faces that holds this share of its words and every one of its numbers
+OWNER_SHARE = 0.75
+_TOKEN = re.compile(r"[a-z]{3,}|\d+(?:[.,]\d+)?")
+
+
+def _tokens(text) -> set[str]:
+    return {t.replace(",", ".") for t in _TOKEN.findall(str(text or "").lower())}
+
+
+def owner_note(quote, notes) -> Mapping | None:
+    """NOTE-34: the own note sent with faces picked that the reading's `quote` was read from - word for word, else the
+    one holding OWNER_SHARE of its words and all its numbers (the reader mends typos and joins sentences: "selected"
+    for "sslected" is still the pick's) - or None. Never a mark's note (scope_marks owns those). Pure."""
+    from meshpipeline.contracts.user_notes import mark_of, said
+    cands = [n for n in notes or () if isinstance(n, Mapping) and n.get("faces") and not mark_of(n)]
+    q = _squash(str(quote or ""))
+    hit = next((n for n in cands if len(q) >= 2 and q in _squash(said(n))), None)
+    if hit is not None:
+        return hit
+    qt = _tokens(quote)
+    nums = {t for t in qt if t[0].isdigit()}
+    if len(qt) < 2:
+        return None
+    best, share = None, 0.0
+    for n in cands:
+        nt = _tokens(said(n))
+        s = len(qt & nt) / len(qt)
+        if nums <= nt and s > share:
+            best, share = n, s
+    return best if share >= OWNER_SHARE else None
 
 
 def change_of(quote, notes) -> str:
@@ -1164,7 +1238,7 @@ def change_of(quote, notes) -> str:
 def faces_for(quote, notes) -> list | None:
     """NOTE-17: the faces picked with the own note whose words hold `quote` - the match bind_picks makes - or None.
     `notes` as bind_picks takes them."""
-    return _faces_in(_carrying(notes), quote)
+    return _faces_in(_carrying(notes), quote, notes)
 
 
 #: VER-10: words that say ONLY THERE ("nowhere else", "just that", "only here") - they beat a whole-mesh word, so
@@ -1178,15 +1252,81 @@ _ONLY_THERE = re.compile(r"\b(?:no\s*where\s+else|not?\s+(?:any\s*where|elsewher
 def flow_sizes_picked_faces(engine: str) -> bool:
     """NOTE-17: whether a FLOW engine sizes a picked face on its own triangles - snappyHexMesh and cfMesh do
     (engines/cfd_requirements.snappy_picked / cfmesh_picked, CFDREQ-34); the others tell it with the next best
-    (VER-12 says so up front)."""
-    return str(engine or "").strip().lower() in ("snappy", "cfmesh")
+    (VER-12 says so up front). VER-mark7: the body-fitted / hex-core engine too (engines/bodyfit/mark_sizing)."""
+    return str(engine or "").strip().lower() in ("snappy", "cfmesh", "bodyfit")
+
+
+#: NOTE-31: a whole-mesh word that only counts the user's own pick ("everything I've selected here", "all the faces I
+#: picked", "all of these", "the whole selection") is THE PICK, never the whole mesh. dev, 11 Dec: "on everything ive
+#: sslected here, mesh at 0.5mm" sent with 5 faces picked was read as the whole mesh for its "everything", the faces
+#: were never tied to it, and the part came out at 0.5 mm everywhere (606,418 elements for a 5 mm ask). No number may
+#: stand between the two words: "the whole part at 5 mm and these at 1 mm" is two asks, and stays so.
+RULE_ALL_OF_THE_PICK = "NOTE-31"
+_PICK_WORD = (r"(?:s+e?l+e?ct\w*|pick(?:ed|s)?|click(?:ed)?|chosen?|highlight(?:ed)?|marked|tagged|these|those|"
+              r"selection)")
+_ALL_OF_THE_PICK = re.compile(
+    r"\b(?:every\s*thing|all|each|every|whole|entire)\b[^.;,\n\d]{0,40}?\b" + _PICK_WORD + r"\b"
+    r"|\b(?:every\s*thing|all)\s+(?:(?:in|around|on)\s+)?here\b", re.I)
 
 
 def says_whole_mesh(quote) -> bool:
     """Words that keep a size typed with a pick for the whole mesh all the same ("2 mm overall") - never when they
-    also say only there (RULE_ONLY_THERE)."""
+    also say only there (RULE_ONLY_THERE), and never when the whole-mesh word only counts the pick itself
+    ("everything I've selected here", RULE_ALL_OF_THE_PICK)."""
     words = str(quote or "")
-    return bool(_WHOLE.search(words)) and not _ONLY_THERE.search(words)
+    return bool(_WHOLE.search(words)) and not _ONLY_THERE.search(words) and not _ALL_OF_THE_PICK.search(words)
+
+
+#: NOTE-43 (11 Dec, F13): WORDS TYPED WITH A PICK THAT SIZE THE BODY the picked faces lie on - "this part at 3 mm",
+#: "these two bodies", the body's own name ("the block") - the one way a size typed with faces picked reaches more than
+#: those faces. Anything else typed with a pick ("all of these at 3mm") is for the faces only, on one part or many: the
+#: bodies the faces lie on keep the whole mesh's size. Words naming faces ("this part's faces") stay the faces'.
+RULE_BODY_WORDS = "NOTE-43"
+_BODY_WORDS = re.compile(r"\b(?:th(?:is|at|ese|ose)|the|whole|entire|both|each|every|all(?:\s+of)?(?:\s+the)?)\s+"
+                         r"(?:(?:whole|entire|two|three|four)\s+)?(?:parts?|bod(?:y|ies)|components?|solids?|pieces?)\b",
+                         re.I)
+_FACE_WORDS = re.compile(r"\b(?:faces?|surfaces?|sides?|areas?|regions?)\b", re.I)
+
+
+def says_body(quote, names: Iterable[str] = ()) -> bool:
+    """NOTE-43: whether words typed with faces picked size the BODY (RULE_BODY_WORDS): a body word, or one of the
+    bodies' own names (`names`, "Y_Panel" read as "y panel"), and no face word. Pure."""
+    words = _norm(str(quote or ""))
+    if not words or _FACE_WORDS.search(words):
+        return False
+    if _BODY_WORDS.search(words):
+        return True
+    plain = " " + re.sub(r"[^\w]+", " ", words.replace("_", " ")) + " "
+    for n in names or ():
+        n = " ".join(re.sub(r"[^\w]+", " ", str(n or "").casefold().replace("_", " ")).split())
+        if len(n) >= 3 and f" {n} " in plain:
+            return True
+    return False
+
+
+def one_per_pick(req: dict) -> dict:
+    """NOTE-43: one ask per pick - the reader may read "all of these at 3mm" sent with three faces picked as three
+    asks, each bound to all three faces (F13, 11 Dec: the faces listed three times, three areas planned). A local
+    entry with the same faces, kind and size as one before it is the same ask: dropped, with its row. In place."""
+    if not isinstance(req, dict):
+        return req
+    seen: set = set()
+    gone: set = set()
+    kept = []
+    for e in req.get("local") or []:
+        if isinstance(e, Mapping) and e.get("faces") and not e.get("mark"):
+            key = (tuple(sorted(str(f) for f in e["faces"])), str(e.get("what") or "size"),
+                   None if e.get("mm") is None else round(float(e["mm"]), 9))
+            if key in seen:
+                gone.add(str(e.get("id")))
+                continue
+            seen.add(key)
+        kept.append(e)
+    if gone:
+        req["local"] = kept
+        req["rows"] = [r for r in req.get("rows") or [] if not (isinstance(r, Mapping) and r.get("field") == "local"
+                                                                and str(r.get("id")) in gone)]
+    return req
 
 
 def picked_for(quote, notes) -> list | None:
@@ -1196,21 +1336,62 @@ def picked_for(quote, notes) -> list | None:
     return None if says_whole_mesh(quote) else faces_for(quote, notes)
 
 
+#: VER-mark16: the requirements' key for a step of the whole mesh's size asked on a delivered mesh (whole_change)
+WHOLE_CHANGE = "whole_change"
+#: ...the routes whose planners apply it (engines/fea_requirements.whole_sizes)
+WHOLE_CHANGE_ROUTES = ("fea",)
+
+
+def whole_change(req: dict, not_applied: list[str], notes) -> list[str]:
+    """VER-mark16: a note asked on a delivered mesh ("Request a change") with no mark and no picked faces, whose words
+    step the WHOLE mesh with no number ("make the mesh a bit finer overall"), is a requirement like any other: req
+    gets {WHOLE_CHANGE: {scale, change_of, quote}} - the share of the size the last mesh had, every size of the plan
+    scaled by it on the routes that read it (engines/fea_requirements.whole_sizes) - unless the reading already set a
+    size for the whole mesh. The note's words are taken off `not_applied` (returned). In code, never the model."""
+    from meshpipeline.application.mark_asks import whole_scale
+    from meshpipeline.contracts.user_notes import mark_of, said
+    if not isinstance(req, dict) or (req.get("sizes") or {}).get("global_mm") is not None:
+        return list(not_applied or [])
+    left = list(not_applied or [])
+    for n in notes or ():
+        if not isinstance(n, Mapping) or not n.get("change_of") or n.get("faces") or mark_of(n):
+            continue
+        words = said(n)
+        f = whole_scale(words)
+        if f is None:
+            continue
+        req[WHOLE_CHANGE] = {"scale": float(f), "change_of": str(n["change_of"]), "quote": words[:200]}
+        w = _squash(words)
+        left = [q for q in left if not (_squash(str(q)) and _squash(str(q)) in w)]
+        # VER-mark20: "a bit" in "a bit finer overall" is the size of the step, not how strict a limit is - a reading
+        # of it as a strictness made the result say "your note set no limit, so nothing in the mesh changed" beside
+        # the change it made (dev, 10 Dec)
+        req["strictness"] = [e for e in req.get("strictness") or []
+                             if not (isinstance(e, Mapping) and quote_in(e.get("quote"), [w]))]
+    return left
+
+
 def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
     """NOTE-17: a size or a refinement typed in a note (or a chat message kept as one) sent with faces picked on the
     model is for THOSE faces (picked_for). A place entry gets the faces, whatever place its words name ("here", "the
     bore"); a global size typed with a pick becomes a size on those faces, never the global size; words that say the
     whole mesh are left as written. Done in code from the note that carries the faces - the model is never asked which face "here" is.
     `notes`: the user's own notes (contracts/user_notes.own_notes), each with its `faces` [{id, label, sig}]."""
+    if isinstance(req, dict):
+        scope_marks(req, notes, cells=cells)
     carrying = _carrying(notes)
     if not carrying or not isinstance(req, dict):
         return req
 
-    def faces_of(quote) -> list | None:
-        return None if says_whole_mesh(quote) else _faces_in(carrying, quote)
+    def faces_of(quote, where: str = "") -> list | None:
+        # NOTE-34: a place entry is the pick's unless ITS OWN place words say the whole mesh - a quote holding two asks
+        # ("1 mm here and 5 mm on the rest of the part") is split by the reader's entries, never by the quote's words
+        whole = says_whole_mesh(where) if str(where or "").strip() else says_whole_mesh(quote)
+        return None if whole else _faces_in(carrying, quote, notes)
 
     def bind(e: dict, faces: list) -> None:
-        where = picked_where(faces)
+        # VER-mark24: a spot marked by a click is "the place you marked", never "the face you picked" (case 6, 10 Dec)
+        where = spot_where(faces) if e.get("mark") and _is_spot(notes, int(e["mark"])) else picked_where(faces)
         # the signatures go with the ids: the run re-checks each face is still the one picked (cad/face_map.same_face)
         e.update(where=where, faces=[str(f.get("id")) for f in faces], labels=[str(f.get("label") or "") for f in faces],
                  sigs=[f.get("sig") for f in faces], rule=RULE_PICKED)
@@ -1221,7 +1402,7 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
 
     req.setdefault("local", [])
     for e in req["local"]:
-        faces = faces_of(e.get("quote"))
+        faces = faces_of(e.get("quote"), str(e.get("where") or ""))
         if faces:
             bind(e, faces)
             # VER-9: words asked on a delivered mesh ("Request a change") carry the run they were asked on
@@ -1232,12 +1413,408 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
     if sizes.get("global_mm") is not None:
         r = next((r for r in req.get("rows") or () if r.get("field") == "global"), None)
         faces = faces_of(r["quote"]) if r else None
+        if faces and any(x.get("faces") and owner_note(x.get("quote"), notes) is owner_note(r["quote"], notes)
+                         and x.get("mm") is not None and abs(float(x["mm"]) - float(sizes["global_mm"])) > 1e-9
+                         for x in req["local"]):
+            faces = None                 # NOTE-34: the same note's here-ask has its own size: this one is the rest
         if r and faces:
             e = {"id": r["id"], "where": "", "what": "size", "mm": float(sizes["global_mm"]), "quote": r["quote"]}
             sizes["global_mm"] = None
             req["local"].append(e)
             bind(e, faces)
+    _picked_floor(req, notes, bind, cells=cells)
+    _picked_kinds(req, notes, bind, cells=cells)
+    return one_per_pick(req)
+
+
+#: NOTE-34: ANYTHING TYPED WITH A PICK IS FOR THE PICK - a longest edge, a shortest edge, a quality limit, a growth
+#: rate, elements through the wall, layers, the element order or kind - never the whole mesh. A longest edge there is
+#: a size on those faces (the one thing the planners place on faces); the rest no mesher places on some faces only, so
+#: it is NOT applied to the whole mesh either: told not met, with the way on. Only words that point at the pick count
+#: ("here", "these", "the selected faces", "this hole") - "growth 1.2" typed beside a pick stays the whole mesh's.
+RULE_PICK_OWNS_ALL = "NOTE-34"
+_POINTS_AT_PICK = re.compile(
+    r"\b(?:here|these|those|s+e?l+e?ct\w*|pick(?:ed|s)?|click(?:ed)?|highlight\w*|"
+    r"this\s+(?:face|area|region|spot|edge|hole|fillet|bore|surface|wall|corner|place|feature|part))\b", re.I)
+#: the field of a row so moved: what it was, never applied anywhere (engines/*_requirements report it, unplaced_row)
+NOT_PLACED = "not_placed:"
+NOT_PLACED_WHY = ("this mesh cannot set that on some faces only, so it was not applied - and not applied to the whole "
+                  "mesh either; say it for the whole mesh to have it everywhere")
+
+
+def _unset(req: dict, row: Mapping) -> bool:
+    """Take the setting of one row off the whole mesh; False when the row is no such setting."""
+    f, rid = str(row.get("field") or ""), row.get("id")
+    sizes, kind, layers = req.get("sizes") or {}, req.get("kind") or {}, req.get("layers") or {}
+    if f in ("min_edge", "growth", "near_wall"):
+        key = {"min_edge": "min_edge_mm", "growth": "growth", "near_wall": "near_wall_mm"}[f]
+        if sizes.get(key) is None:
+            return False
+        sizes[key] = None
+    elif f.startswith("limit:"):
+        req["limits"] = [x for x in req.get("limits") or [] if not (isinstance(x, Mapping) and x.get("id") == rid)]
+    elif f.startswith("control:"):
+        c = dict(req.get("controls") or {})
+        if c.pop(f.split(":", 1)[1], None) is None:
+            return False
+        req["controls"] = c
+    elif f in ("linear", "quadratic"):
+        kind["order"] = None
+    elif f in ("quads_only", "triangles_only"):
+        kind["shell"] = None
+    elif f == "max_triangle_percent":
+        kind["tria_percent_max"] = None
+    elif f.startswith("layers:"):
+        key = f.split(":", 1)[1]
+        key = {"first_height": "first_mm", "total": "total_mm"}.get(key, key)
+        if layers.get(key) is None:
+            return False
+        layers[key] = None
+    else:
+        return False
+    return True
+
+
+def _picked_kinds(req: dict, notes, bind, *, cells: bool) -> None:
+    """NOTE-34 (RULE_PICK_OWNS_ALL), after the sizes are bound. A flow mesh's own lanes are left as they are (a flow
+    engine sizes picked faces itself, CFDREQ-34): this is the solid's and the shell's."""
+    if cells:
+        return
+    sizes = req.get("sizes") or {}
+    for r in list(req.get("rows") or ()):
+        f, quote = str(r.get("field") or ""), str(r.get("quote") or "")
+        if f in ("global", "local") or f.startswith(("cells:", NOT_PLACED)) or r.get("mark") or r.get("proposed"):
+            continue
+        if r.get("from", "notes") != "notes" or says_whole_mesh(quote) or not _POINTS_AT_PICK.search(quote):
+            continue
+        owner = owner_note(quote, notes)
+        if owner is None:
+            continue
+        faces = list(owner.get("faces") or ())
+        if f == "max_edge" and sizes.get("max_edge_mm") is not None:
+            # the longest edge asked there: the size on those faces (an element at the size is at or under it)
+            e = {"id": r["id"], "where": "", "what": "size", "mm": float(sizes["max_edge_mm"]), "quote": quote,
+                 "rule": RULE_PICK_OWNS_ALL}
+            sizes["max_edge_mm"] = None
+            req.setdefault("local", []).append(e)
+            bind(e, faces)
+            # the row is the local entry's: measured on those faces, never as a cap on the whole mesh
+            r["field"], r["rule"] = "local", RULE_PICK_OWNS_ALL
+            r["asked"] = f"{str(r.get('asked') or quote).rstrip('.')} on {picked_where(faces)}"
+            continue
+        if _unset(req, r):
+            r["asked"] = f"{str(r.get('asked') or quote).rstrip('.')} on {picked_where(faces)}"
+            r["field"] = NOT_PLACED + f
+            r["rule"] = RULE_PICK_OWNS_ALL
+
+
+def unplaced_row(field: str) -> dict | None:
+    """NOTE-34: the report row of an ask typed with a pick that no mesher places on some faces only: not met, why and
+    the way on. None for any other field."""
+    if not str(field or "").startswith(NOT_PLACED):
+        return None
+    return {"applied": False, "met": None, "delivered": f"not applied - {NOT_PLACED_WHY}"}
+
+
+#: NOTE-32: one plain size typed with faces picked is a size on those faces whether or not the reading made an entry
+#: of it - the pick is where, the number is what, and neither needs a model (the floor under the reading, as a mark's
+#: typed ask is under it, VER-mark3)
+RULE_PICKED_FLOOR = "NOTE-32"
+_ONE_MM = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*mm\b", re.I)
+
+
+def plain_size_mm(text: str) -> float | None:
+    """The one size in millimetres a short message holds and nothing else numeric ("mesh at 0.5mm", "1 mm on these
+    too"); None for a range, two sizes, a count or no size."""
+    text = str(text or "")
+    sizes = _ONE_MM.findall(text)
+    if len(sizes) != 1 or len(re.findall(r"\d+(?:[.,]\d+)?", text)) != 1:
+        return None
+    try:
+        v = float(sizes[0].replace(",", "."))
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def _picked_floor(req: dict, notes, bind, *, cells: bool) -> None:
+    from meshpipeline.contracts.user_notes import mark_of, said
+    for n in notes or ():
+        if not isinstance(n, Mapping) or not n.get("faces") or mark_of(n):
+            continue                     # (a mark's own ask has its own floor, scope_marks)
+        words = said(n)
+        text = _squash(words)
+        if not text or says_whole_mesh(words):
+            continue
+        held = any(e.get("faces") and _squash(str(e.get("quote") or "")) and
+                   (_squash(str(e.get("quote") or "")) in text) for e in req.get("local") or ())
+        mm = plain_size_mm(str(n.get("text") or words))
+        if held or mm is None:
+            continue
+        rid = f"p{len(req.get('local') or []) + 1}"
+        e = {"id": rid, "where": "", "what": "size", "mm": mm, "quote": " ".join(str(words).split())[:300],
+             "rule": RULE_PICKED_FLOOR}
+        req["local"].append(e)
+        req.setdefault("rows", []).append({"id": rid, "field": "local", "asked": "", "quote": e["quote"]})
+        bind(e, list(n["faces"]))
+        # the same words read as a size somewhere else on the whole mesh are the pick's now, not both
+        sizes = req.get("sizes") or {}
+        for key in ("global_mm", "min_edge_mm", "max_edge_mm"):
+            if sizes.get(key) is not None and abs(float(sizes[key]) - mm) < 1e-9:
+                row = next((r for r in req.get("rows") or () if r.get("id") != rid and
+                            _squash(str(r.get("quote") or "")) and _squash(str(r.get("quote") or "")) in text and
+                            str(r.get("field") or "") in ("global", "min_edge", "max_edge", key)), None)
+                if row is not None:
+                    sizes[key] = None
+                    req["rows"] = [r for r in req["rows"] if r is not row]
+
+
+#: VER-mark1 / VER-mark3: the words of a note made from ONE MARK speak to that mark only - a layer setting or a quality limit
+#: read from them is the mark's (engines/mark_rework acts on it there), never the whole mesh's; and a size ask the mark
+#: carries is always a place entry on the mark's faces, read or not by the model (the reading is a model; the mark's
+#: typed ask is the floor under it)
+RULE_MARK_SCOPE = "VER-mark3"
+#: where a mark-scoped requirement goes: kept off the whole-mesh fields, for the mark's own step
+MARK_LOCAL = "mark_local"
+_LAYER_KEYS = {"count": "count", "first_height": "first_mm", "total_thickness": "total_mm", "growth": "growth",
+               "y_plus": "y_plus"}
+
+
+#: VER-mark13: a mark placed by a click is a SPOT, sized in its ball where the route can; a picked face is the face
+RULE_SPOT = "VER-mark13"
+
+
+def _spot_of(m: Mapping, words: str = "") -> dict:
+    """VER-mark13: a mark placed by a click (no faces picked) is a SPOT - {"spot_m": [x, y, z, radius]} (metres), so a
+    route that can size inside a ball changes the spot only, never the whole face it lies on; {} for picked faces.
+    VER-mark35: "spot_along" when its finer / size ask runs ALONG THE EDGE through it (the reader's "along": "edge",
+    else the words themselves: engines/fea_local_rework.along_edge) - a band along that edge, not a ball."""
+    c, r = m.get("center_m"), m.get("radius_m")
+    if m.get("picked") or not isinstance(c, (list, tuple)) or len(c) != 3 or not r:
+        return {}
+    try:
+        out: dict = {"spot_m": [float(c[0]), float(c[1]), float(c[2]), float(r)]}
+    except (TypeError, ValueError):
+        return {}
+    got = m.get("ask")
+    ask: Mapping = got if isinstance(got, Mapping) else {}
+    try:
+        from meshpipeline.engines.fea_local_rework import along_edge
+        if along_edge({"kind": ask.get("kind"), "along": ask.get("along"), "understood": ask.get("understood"),
+                       "words": words or ask.get("words") or ""}):
+            out["spot_along"] = True
+    except Exception:  # noqa: BLE001 - not read: the spot, as before
+        pass
+    return out
+
+
+def _marked(notes) -> list[tuple[str, dict, dict]]:
+    from meshpipeline.contracts.user_notes import mark_of, said
+    out = []
+    for n in notes or ():
+        m = mark_of(n) if isinstance(n, Mapping) else None
+        if m:
+            out.append((_squash(said(n)), dict(n), m))
+    return out
+
+
+def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
+    """VER-mark3: the requirements read from a mark's own note kept to that mark. A `layers:*` or `limit:*` row whose
+    quote is in a mark's words leaves the whole-mesh fields for `mark_local` ({id, field, quote, mark, faces, value |
+    limit}); a place entry read from a mark's words carries the mark (`mark`, its `factor`); a mark whose ask is finer,
+    coarser or a size and whose words the reading put in no place entry gets one (the mark's own ask, its words as
+    the quote). Changes `req` in place; returns it."""
+    marked = _marked(notes)
+    if not marked:
+        return req
+
+    def owner(quote) -> tuple[dict, dict] | None:
+        q = _squash(str(quote or ""))
+        if len(q) < 2:
+            return None
+        return next(((n, m) for text, n, m in marked if q in text), None)
+
+    req.setdefault("local", [])
+    scoped = req.setdefault(MARK_LOCAL, [])
+    rows = req.get("rows") or []
+    for r in rows:
+        field = str(r.get("field") or "")
+        # a solid or shell mesh's quality pass (fea_mmg) works only around the elements past a limit, so a limit typed
+        # at a mark stays one it aims at; only the flow route's step after the mesher (mark_rework) reads mark_local
+        if not (field.startswith("layers:") or (cells and field.startswith("limit:"))):
+            continue
+        got = owner(r.get("quote"))
+        if got is None:
+            continue
+        n, m = got
+        e = {"id": r.get("id"), "field": field, "quote": r.get("quote"), "mark": int(m.get("ordinal") or 0),
+             "faces": [str(f.get("id")) for f in n.get("faces") or ()], "rule": RULE_MARK_SCOPE}
+        if field.startswith("layers:"):
+            key = _LAYER_KEYS.get(field.split(":", 1)[1])
+            lay = req.get("layers") or {}
+            if key and lay.get(key) is not None:
+                e["value"] = lay[key]
+                lay[key] = None
+        else:
+            lims = req.get("limits") or []
+            hit = next((x for x in lims if x.get("id") == r.get("id")), None)
+            if hit is not None:
+                e["limit"] = dict(hit)
+                req["limits"] = [x for x in lims if x is not hit]
+        r["field"] = MARK_LOCAL
+        r["mark"] = e["mark"]
+        scoped.append(e)
+    unsized: list[dict] = []
+    for e in req["local"]:
+        got = owner(e.get("quote"))
+        if got is not None:
+            _n, m = got
+            if not mark_sizes(m):
+                # VER-mark19: the mark's own typed ask (better shapes, layers, a look) wins over a reading of its words
+                # as a size: no size from it, and said
+                unsized.append(e)
+                continue
+            e["mark"] = int(m.get("ordinal") or 0)
+            e.update(_spot_of(m, str(_n.get("text") or "")))
+            ask = m.get("ask") or {}
+            if ask.get("kind") in ("finer", "coarser") and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
+                # VER-mark19: the mark's own direction wins over the reading's ("coarser" typed, read as "finer")
+                e["what"] = ask["kind"]
+            f = ask.get("factor")
+            if f and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
+                e["factor"] = float(f)
+    if unsized:
+        _drop_unsized(req, rows, unsized, owner)
+    # VER-mark19: nor does a size, an edge length or a count read from such a mark's words change the whole mesh
+    for r in list(rows):
+        got = owner(r.get("quote"))
+        if got is not None and not mark_sizes(got[1]) and _whole_size_field(str(r.get("field") or "")):
+            _drop_unsized(req, rows, [{"id": r.get("id"), "quote": r.get("quote")}], owner)
+    _tag_rows(rows, req["local"])
+    have = {int(e.get("mark") or 0) for e in req["local"] if e.get("mark")}
+    for _text, n, m in marked:
+        ask, k = m.get("ask") or {}, int(m.get("ordinal") or 0)
+        kind = ask.get("kind")
+        if k in have or kind not in ("finer", "coarser", "size") or (kind == "size" and not ask.get("size_mm")):
+            continue
+        quote = str(n.get("text") or "")[:400]
+        mm = float(ask["size_mm"]) if kind == "size" else None
+        rid = f"mark_{k}"
+        e = {"id": rid, "where": "the spot you marked", "what": kind, "mm": mm, "quote": quote, "mark": k,
+             "rule": RULE_MARK_SCOPE, **({"factor": float(ask["factor"])} if ask.get("factor") and mm is None else {}),
+             **_spot_of(m, quote)}
+        req["local"].append(e)
+        rows.append({"id": rid, "field": "local", "quote": quote,
+                     "asked": _local_words(e["where"], kind, mm, "mm", mm or 0.0, cells=cells), "mark": k,
+                     **({"spot": True} if e.get("spot_m") else {})})
+    req["rows"] = rows
     return req
+
+
+#: VER-mark26: the kinds of a mark's own ask the flow route meets at the mark after the mesher (engines/mark_rework) and
+#: tells on the mark's row - never "not applied" in the plan (c07, 10 Dec: "make the first layer thinner here" was
+#: said "Not applied ... no mesh setting of ours matches it yet" while the wall stage built it at the spot)
+MARK_STEP_KINDS = ("layers", "quality", "look")
+
+
+def mark_told(not_applied, notes) -> list:
+    """VER-mark26: `not_applied` without the words of a mark whose own ask is one the mark's step meets (MARK_STEP_KINDS)
+    - those words ARE that ask, told on the mark's row. Other words stay."""
+    from meshpipeline.application.mark_asks import asks_of
+    left = list(not_applied or [])
+    texts = [text for text, _n, m in _marked(notes)
+             if any(str(a.get("kind") or "") in MARK_STEP_KINDS for a in asks_of((m or {}).get("ask")))]
+    if not texts or not left:
+        return left
+    return [q for q in left if not (len(_squash(str(q))) >= 2 and any(_squash(str(q)) in t for t in texts))]
+
+
+#: VER-mark19: A MARK'S OWN ASK WINS. A mark whose typed ask (its button, or its own words as application/mark_asks reads
+#: them) is better shapes, layers or a look asks no element size: a size, "finer", "coarser", an edge length or a count
+#: a reader made of its words is not applied - never at the mark, never to the whole mesh - and the result says so.
+RULE_MARK_OWN_KIND = "VER-mark19"
+#: the kinds of a mark's ask that ARE a size (application/mark_asks.KINDS)
+SIZE_KINDS = ("finer", "coarser", "size")
+#: where the asks a mark's own kind overruled are kept (said by unsized_words)
+MARK_UNSIZED = "mark_unsized"
+
+
+def mark_sizes(m: Mapping | None) -> bool:
+    """VER-mark19: whether a mark's own ask (its first and every `also`) asks for a size. A mark with no ask typed at all
+    is left to the reading (True)."""
+    from meshpipeline.application.mark_asks import asks_of
+    ask = (m or {}).get("ask") if isinstance(m, Mapping) else None
+    kinds = [str(a.get("kind") or "") for a in asks_of(ask)] if ask else []
+    return not kinds or any(k in SIZE_KINDS for k in kinds)
+
+
+def _whole_size_field(field: str) -> bool:
+    return field in ("global", "min_edge", "max_edge", "near_wall", "thickness") or field.startswith("cells:")
+
+
+def _drop_unsized(req: dict, rows: list, entries: list[dict], owner) -> None:
+    """VER-mark19: the entries read from a size-less mark's words taken out of `req` (a place entry, or a whole-mesh size
+    or count with its row) and kept under MARK_UNSIZED with the mark and what it asked instead."""
+    ids = {str(e.get("id")) for e in entries if e.get("id") is not None}
+    req["local"] = [e for e in req.get("local") or [] if not any(e is x for x in entries)
+                    and str(e.get("id")) not in ids]
+    for r in [r for r in rows if str(r.get("id")) in ids]:
+        field = str(r.get("field") or "")
+        if field.startswith("cells:"):
+            (req.get("cells") or {})[field.split(":", 1)[1]] = None
+        elif _whole_size_field(field):
+            (req.get("sizes") or {})[f"{field}_mm"] = None
+        rows.remove(r)
+    kept = req.setdefault(MARK_UNSIZED, [])
+    for e in entries:
+        got = owner(e.get("quote"))
+        m = got[1] if got else {}
+        from meshpipeline.application.mark_asks import asks_of
+        kinds = [str(a.get("kind") or "") for a in asks_of(m.get("ask"))] if m.get("ask") else []
+        kept.append({"mark": int(m.get("ordinal") or 0), "quote": str(e.get("quote") or "")[:200],
+                     "kind": next((k for k in kinds if k), "look"), "rule": RULE_MARK_OWN_KIND})
+
+
+_UNSIZED_ASKED = {"quality": "better element shapes", "look": "a closer look", "layers": "a change to the layers",
+                  "words": "what its words ask", "even": "the cells evened out with those round them",
+                  "smooth": "a smoother change of size"}
+
+
+def unsized_words(req: Mapping | None) -> list[str]:
+    """VER-mark19: one line per mark whose own ask overruled a reading of its words as a size ("" with none)."""
+    out = []
+    for m in sorted({int(e.get("mark") or 0): e for e in (req or {}).get(MARK_UNSIZED) or []
+                     if isinstance(e, Mapping)}.items()):
+        k, e = m
+        # VER-mark23: what the mesh did elsewhere is said as measured (engines/mark_measure.elsewhere), never assumed
+        # here ("no element size was changed ... anywhere else" beside 32 % fewer elements, c4 10 Dec)
+        out.append(f"From your marks: at mark {k} you asked for {_UNSIZED_ASKED.get(str(e.get('kind')), 'no size')}, "
+                   "so no element size was set for it.")
+    return out
+
+
+def unsized_mark_words(notes) -> list[str]:
+    """VER-mark19: the words (squashed) of every mark note whose own ask asks no size - a reader's entry quoting them is
+    no size ask (engines/fea_part_sizes.without_unsized_marks)."""
+    return [text for text, _n, m in _marked(notes) if text and not mark_sizes(m)]
+
+
+def quote_in(quote, texts) -> bool:
+    """Whether a quote (squashed) lies inside one of `texts` (already squashed), or one of them inside it."""
+    q = _squash(str(quote or ""))
+    return len(q) >= 2 and any(t and (q in t or t in q) for t in texts or ())
+
+
+def _tag_rows(rows: list, local: list) -> None:
+    """VER-mark12: a requirement row that is a mark's ask carries the mark (`mark`, and `spot` for a spot marked by a
+    click), so the result reports it once - in the mark's own row - and never again in the notes' count."""
+    by_id = {e.get("id"): e for e in local if e.get("mark")}
+    for r in rows:
+        e = by_id.get(r.get("id"))
+        if e is not None:
+            r["mark"] = int(e["mark"])
+            if e.get("spot_m"):
+                r["spot"] = True
 
 
 #: a count of elements through or across something ("3 elements through the thickness", "two rows across the flange")
@@ -1275,8 +1852,36 @@ def _later(earlier: str, quote: str) -> None:
     logger.info("mesh requirements: %r replaced by the later %r", _short(earlier), _short(quote))
 
 
+def counts_before_in(block: str) -> list[float]:
+    """NOTE-60: the counts a rendered note's context line gives (contracts/user_notes COUNTS_BEFORE_MARK)."""
+    from meshpipeline.contracts.user_notes import COUNTS_BEFORE_MARK
+
+    at = str(block or "").find(COUNTS_BEFORE_MARK)
+    if at < 0:
+        return []
+    line = block[at + len(COUNTS_BEFORE_MARK):].split("]", 1)[0]
+    return [float(v.replace(",", "")) for v in re.findall(r"\d[\d,]*", line)]
+
+
+def read_by_turn_before(value: float | None, quote: str, before: Sequence[float]) -> float | None:
+    """NOTE-60: A SHORT COUNT READ WITH THE TURN BEFORE IT. Our message proposed "about 800,000 elements" and the
+    answer was "okay, so tagret 800 cells": 800 is no mesh size, and 800 thousand is the count just named. The count
+    is that one when the user's own figure, times a thousand or a million, is a count our message just before named
+    and the reader's value is either; else None (the count is read as written, and told as it is)."""
+    if value is None or not before:
+        return None
+    for q in _counts(quote):
+        if q >= COUNT_RANGE[0]:
+            continue
+        for n in before:
+            for mult in (1e3, 1e6):
+                if abs(q * mult - n) <= 1e-6 * n and (abs(value - n) <= 1e-6 * n or abs(value - q) <= 1e-9 * max(q, 1)):
+                    return float(n)
+    return None
+
+
 def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], stated: str, *, cells: bool,
-                 order=None) -> None:
+                 order=None, before_of=None) -> None:
     """NOTE-10: the flow fields of the reading, checked like the sizes - the quote is the user's, every number is in
     it, the unit is theirs, ranges are sane, the LATEST of two is kept (`order` puts the entries in the order the
     user wrote them), a number named as the one being replaced is no request, contradictions are told."""
@@ -1290,6 +1895,14 @@ def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], state
             continue
         quote = got[0]
         what, value, tag = str(e.get("what") or ""), _f(e.get("value")), f'"{_short(quote)}"'
+        by_turn = read_by_turn_before(value, quote, before_of(int(e.get("_note") or 0)) if before_of else [])
+        if by_turn is not None and what in COUNTS:
+            # NOTE-60: "800 cells" right after we named 800,000 is that count, as the chat took it
+            logger.info("mesh requirements: %r read as %s cells with the turn before it", _short(quote), _count(by_turn))
+            if what in counts:
+                _later(counts[what][1], quote)
+            counts[what] = (float(round(by_turn)), quote, _seq(e), int(e.get("_note") or 0))
+            continue
         if what not in COUNTS:
             dropped.append(f"{tag}: not a cell count this step reads: not applied")
         elif value is None or not _in_quote(value, _counts(quote)):
@@ -1421,6 +2034,11 @@ def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], state
             dropped.append(f"{tag}: no place named for it: not applied")
             continue
         mm = None
+        if what == "size" and value is not None and _relative_only(value, quote):
+            # NOTE-54: "about half the size there" is no size: "half" passed the every-number check as 0.5, and the row
+            # read "Elements of 0.5 mm at the bolt holes" with no source (exercise_jion, dev 11 Dec). It is finer
+            # (coarser for "twice"), measured against the mesh the user was looking at (VER-9)
+            what = "finer" if value < 1.0 else "coarser"
         if what == "size":
             if value is None or value <= 0 or not _in_quote(value, numbers):
                 dropped.append(f"{tag}: the number {e.get('value')!r} is not in those words: not applied")
@@ -1593,7 +2211,13 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
 
     # where each of the user's notes starts, in the same squashed text (a note is one message or one box entry)
     starts, run = [], 0
-    for block in re.split(r"(?=\[n\d+\] \()", str(notes or "")):
+    blocks = re.split(r"(?=\[n\d+\] \()", str(notes or ""))
+
+    def before_of(k: int) -> list[float]:
+        """NOTE-60: the cell counts our message just before note `k` named (its context line), [] for none."""
+        return counts_before_in(blocks[k]) if 0 <= k < len(blocks) else []
+
+    for block in blocks:
         starts.append(run)
         run += len(_squash(block))
 
@@ -1707,7 +2331,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
         row(what, quote, words)
     # NOTE-10: the count, the boundary layers and the sizes in a place - read the same on every route (the route
     # that applies the set says what it does with each, and what it cannot)
-    _flow_fields(raw, out, quoted, row, dropped, stated, cells=flow, order=order)
+    _flow_fields(raw, out, quoted, row, dropped, stated, cells=flow, order=order, before_of=before_of)
 
     # the element kind - of two, the one written later (NOTE-7)
     for e in order(_rows_of(raw, "element_kind")):
@@ -2034,6 +2658,98 @@ def section(status: str, *, requirements: Mapping | None = None, dropped=None, n
             "source": source}
 
 
+#: NOTE-44 (11 Dec, F04): AN ELEMENT COUNT IS NOT A SIZE. The model spec's reader may turn "about 300k elements" into a
+#: size for the whole mesh (2.5 mm); taken, that size froze every size of the plan (the count only moves sizes the
+#: user did not set, PLAN-fea-29), was told as a second ask the user never made, and built 170,258 of the 300,000.
+#: A spec size whose own words hold no length and are the words of a count the reading already holds is not taken:
+#: the count sizes the mesh (PLAN-fea-27), re-aimed once on the built count (PLAN-fea-31).
+RULE_COUNT_NOT_SIZE = "NOTE-44"
+
+
+def count_made_size(quote: str, rows) -> bool:
+    """NOTE-44: whether a size's words (`quote`) are only a count the reading's rows already hold ("cells:..." rows):
+    no length in them, and the same words as such a row. Pure."""
+    q = _squash(str(quote or ""))
+    if not q or _ONE_MM.search(str(quote or "")):
+        return False                     # a length in the words: a size the user typed
+    for r in rows or ():
+        if isinstance(r, Mapping) and str(r.get("field") or "").startswith("cells:"):
+            c = _squash(str(r.get("quote") or ""))
+            if c and (c in q or q in c):
+                return True
+    return False
+
+
+def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") -> dict | None:
+    """NOTE-spec6: THE MESH ASKS OF THE MODEL SPEC (the brief read from what the user gave - an attached document
+    included, which the notes do not hold) put in the run's reading where it left the same field unset: the size for
+    the whole mesh, boundary layers and the first layer's height (flow), elements through each wall (solid FEA), cells
+    across a passage (flow). The notes' own value always stands; each value taken gets a row quoting the brief's
+    words, so it is told like any other. The section as given when the spec asks none of these. Pure."""
+    from meshpipeline.contracts import model_spec as SPEC
+
+    spec = (state or {}).get("model_spec")
+    if not isinstance(spec, Mapping):
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    opts = SPEC.clean(spec).get("options")
+    if not opts:
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    flow = route == FLOW
+    quotes = {str(s.get("path")): str(r.get("quote") or "") for r in (spec.get("brief") or []) if isinstance(r, Mapping)
+              for s in r.get("set") or [] if isinstance(s, Mapping)}
+    base = dict(sec) if isinstance(sec, Mapping) else section("none")
+    req = copy.deepcopy(dict(base.get("requirements") or empty()))
+    for k, v in empty().items():
+        req.setdefault(k, copy.deepcopy(v))
+    rows = req.setdefault("rows", [])
+    taken = 0
+
+    def add(field: str, key: str, asked: str) -> str:
+        nonlocal taken
+        taken += 1
+        rid = f"spec{taken}"
+        rows.append({"id": rid, "field": field, "quote": quotes.get(f"options.{key}") or "(Your model)", "asked": asked})
+        return rid
+
+    # NOTE-48: a whole-mesh size from a row about a place not found ("1 mm on the threads") is never the whole mesh's
+    def _at_place(r: Mapping) -> bool:
+        a = r.get("about") or {}
+        return a.get("kind") in ("part", "feature", "face") and not a.get("ids") and not says_whole_mesh(r.get("quote"))
+
+    by_row = [(_at_place(r), s.get("value")) for r in spec.get("brief") or [] if isinstance(r, Mapping)
+              for s in r.get("set") or [] if isinstance(s, Mapping) and s.get("path") == "options.global_size_mm"]
+    at_place = any(p for p, _v in by_row) and not any(not p and _f(v) == _f(opts.get("global_size_mm"))
+                                                    for p, v in by_row)
+    if (opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None and not at_place
+            and not count_made_size(quotes.get("options.global_size_mm") or "", rows)):
+        req["sizes"]["global_mm"] = float(opts["global_size_mm"])
+        # NOTE-33: the row is THE global row ("global", the field every route's report and bind_picks read) - as
+        # "size:global" the solid report told a size it had applied "not applied - a solid is meshed with tetrahedra"
+        add("global", "global_size_mm", f"elements about {_g(float(opts['global_size_mm']))} mm")
+    if flow and opts.get("layers") is not None and req["layers"].get("count") is None:
+        req["layers"]["count"] = int(opts["layers"])
+        add("layers:count", "layers", f"{int(opts['layers'])} boundary layers")
+    if flow and opts.get("first_layer_mm") is not None and req["layers"].get("first_mm") is None:
+        req["layers"]["first_mm"] = float(opts["first_layer_mm"])
+        add("layers:first_height", "first_layer_mm", f"first layer {_g(float(opts['first_layer_mm']))} mm")
+    controls = dict(req.get("controls") or {})
+    for key, on in (("wall_elements", not flow), ("cells_across", flow)):
+        if on and opts.get(key) is not None and key not in controls:
+            c = _MC.CONTROLS[key]
+            words = _MC.asked_words(c, value=opts[key])
+            controls[key] = {"value": int(opts[key]), "quote": quotes.get(f"options.{key}") or "(Your model)",
+                             "strict": False, "id": add(f"control:{key}", key, words)}
+    if controls:
+        req["controls"] = controls
+    if not taken:
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    out = dict(base)
+    out["requirements"] = req
+    if out.get("status") != "used":
+        out.update(status="used", source=str(out.get("source") or "model spec"))
+    return out
+
+
 def with_typed_count(sec: Mapping | None, state: Mapping | None, *, cells: bool = True) -> dict | None:
     """NOTE-xx: THE COUNT THE CHAT SAID IS THE COUNT THE RUN USES - the whole-mesh count the user's own words state,
     read in code (agents/intake/plan_talk.count_asks: the checklist's row, the reply's number), put in the reading in
@@ -2044,7 +2760,7 @@ def with_typed_count(sec: Mapping | None, state: Mapping | None, *, cells: bool 
     from meshpipeline.contracts.user_notes import own_notes
     got = None
     for n in reversed(own_notes((state or {}).get("user_notes") or [])):
-        asks = PT.count_asks(str(n.get("text") or ""))
+        asks = PT.count_asks(str(n.get("text") or ""), n.get("counts_before") or ())        # NOTE-60
         if asks:
             got = (asks[0], str(n.get("text") or ""))
             break
@@ -2073,9 +2789,20 @@ def requirements_of(sec: Mapping | None) -> dict | None:
     return None if is_empty(req) else dict(req)
 
 
-def not_applied_words(sec: Mapping | None) -> list[str]:
-    """The lines of words() that say what was NOT applied (NOTE-8): they stay with the result."""
-    return [w for w in words(sec) if w.startswith("Not applied")] if sec and sec.get("status") == "used" else []
+def not_applied_words(sec: Mapping | None, *, marks: tuple | list = ()) -> list[str]:
+    """The lines of words() that say what was NOT applied (NOTE-8): they stay with the result. VER-mark24: never a
+    mark's own words (`marks`: told once, in the mark's row of the result) nor a sentence about what to mesh the part
+    as (_MESH_AS: the purpose, applied by the intake - case 6/7, 10 Dec: "CFD mesh of the flow inside this pipe
+    elbow, hex core with wall layers." told "could not be applied" on a hex-core internal-flow mesh)."""
+    if not sec or sec.get("status") != "used":
+        return []
+    told = {_squash(m) for m in marks if str(m or "").strip()}
+
+    def theirs(line: str) -> bool:
+        q = re.match(r'Not applied: "(.*)"', line)
+        quote = q.group(1) if q else ""
+        return bool(quote) and (_squash(quote) in told or bool(_MESH_AS.search(quote)))
+    return [w for w in words(sec) if w.startswith("Not applied") and not theirs(w)]
 
 
 #: the application's own marks in a notes block (contracts/user_notes.render): "[n1] (typed in the notes box)", the
@@ -2504,13 +3231,27 @@ def finer_global(row: Mapping, asked_mm: float, typical_mm: float, extent_mm: fl
 
 def carried(row: Mapping) -> dict:
     """NOTE-14: what a route's report row carries over from its requirement row: the strictness the user said."""
-    return {"strictness": row["strictness"]} if row.get("strictness") in STRICTNESS else {}
+    return {**({"strictness": row["strictness"]} if row.get("strictness") in STRICTNESS else {}),
+            # VER-mark12: a mark's ask is reported in the mark's own row (mark_rows), not in the notes' count
+            **({"mark": int(row["mark"])} if row.get("mark") else {}),
+            **({"spot": True} if row.get("spot") else {})}
 
 
 def finish_report(rows: list[dict], n: int, definitions: str) -> dict:
     """The report every route gives: its rows, each with the elements outside what was asked (`excess`: 0 when
     met - what the result's row and the verdict read), how many were met and missed, and how the figures are
     measured."""
+    # VER-shmark7: a row said word for word by an earlier row is told once (c05, 10 Dec: one mark on a flat face and a
+    # hole's wall read "Finer elements at the place you marked: not fully met - ..." twice, and the count said 2)
+    seen: set[tuple] = set()
+    once = []
+    for r in rows:
+        key = (str(r.get("asked") or ""), str(r.get("delivered") or ""), r.get("met"), bool(r.get("mark")))
+        if key[0] and key in seen:
+            continue
+        seen.add(key)
+        once.append(r)
+    rows[:] = once
     for r in rows:
         _strict_report(r)
         r["excess"] = 0 if r["met"] is not False else max(
@@ -2617,6 +3358,8 @@ def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = N
     FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (a skew limit on a
     solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements never_here)."""
     f = str(field or "")
+    if f.startswith(NOT_PLACED):
+        return NOT_PLACED_WHY            # NOTE-34: typed with a pick, placed nowhere (_picked_kinds)
     if route == "fea" and (f == "near_wall" or f.startswith("layers:")):
         return _NO_LAYERS_HERE
     if route == "fea" and here in ("solid", "shell") and row is not None:
@@ -2671,14 +3414,42 @@ def line(row: Mapping) -> str:
     elif row.get("from"):
         # a run with a team meshing standard (engines/meshing_standard): each row says where it came from
         asked += f" (from your {row['from']})"
+    # (what was delivered may be a whole sentence of its own: one full stop, never two - dev, 11 Dec, "... with the
+    # sizes you set..")
+    tail = str(row.get("delivered") or "").rstrip()
+    tail = tail[:-1] if tail.endswith(".") and not tail.endswith("..") else tail
     if row.get("met") is True:
-        tail = str(row.get("delivered") or "")
         return f"{asked}: met" + (f" - {tail}." if tail and tail != "every element is inside it" else ".")
     if row.get("met") is False:
         # NOTE-new6: a count is one number - met or not met, never "not fully"
         how = "not met" if str(row.get("field") or "").startswith("cells:") else "not fully met"
-        return f"{asked}: {how} - {row.get('delivered')}."
-    return f"{asked}: {row.get('delivered')}."
+        return f"{asked}: {how} - {tail if row.get('delivered') is not None else None}."
+    return f"{asked}: {tail if row.get('delivered') is not None else None}."
+
+
+#: NOTE-33: EVERY ASK ENDS IN EXACTLY ONE OF THREE: met; met differently (the next best, a setting not measured, a
+#: shell's aim, a limit said flexible, finer than asked with its why - each said how, with its number); not met (said
+#: why - measured and missed, not applied, or not checked at all). There is no fourth bucket: "applied as a setting"
+#: is met differently, never met, and never silently nothing.
+RULE_THREE_WAYS = "NOTE-33"
+MET, DIFFERENTLY, NOT_MET = "met", "met_differently", "not_met"
+#: what a row of a report that could not be worked out says (engines/fea_requirements.unchecked)
+UNCHECKED_WORDS = "could not be checked on the built mesh"
+
+
+def bucket(row: Mapping) -> str:
+    """NOTE-33: which of the three a report row is (MET, DIFFERENTLY, NOT_MET). Pure."""
+    if row.get("unchecked"):
+        return NOT_MET
+    if row.get("aim_not_reached"):
+        return DIFFERENTLY             # SHELL-new1: a shell's aim not reached is told as what it is
+    if row.get("met") is True:
+        return MET
+    if row.get("met") is False:
+        return NOT_MET
+    if row.get("applied") is False and not row.get("already_finer"):
+        return NOT_MET
+    return DIFFERENTLY
 
 
 def asks_tally(rep: Mapping | None) -> dict:
@@ -2687,21 +3458,33 @@ def asks_tally(rep: Mapping | None) -> dict:
     of theirs), "missed": those the built mesh did not meet - measured and not met, or not applied at all}. A shell's
     aim not reached (SHELL-new1: met None) and a limit the user said is flexible are not misses: they are told as what
     they are. {"total": 0, "missed": 0} with nothing typed."""
+    # VER-mark24: a mark's ask is counted once, by the change's own rows (final_result.marks_not_made_words) - never
+    # here too (case 6, 10 Dec: one mark read "1 of the 3 things you asked for was not met")
     rows = [r for r in ((rep or {}).get("rows") or [] if isinstance(rep, Mapping) else [])
-            if isinstance(r, Mapping) and r.get("proposed") is not True]
-    missed = [r for r in rows if not r.get("aim_not_reached") and (
-              r.get("met") is False
-              or (r.get("met") is None and r.get("applied") is False and not r.get("already_finer")))]
-    return {"total": len(rows), "missed": len(missed)}
+            if isinstance(r, Mapping) and r.get("proposed") is not True and not r.get("mark")]
+    missed = [r for r in rows if bucket(r) == NOT_MET]
+    unchecked = sum(1 for r in missed if r.get("unchecked"))
+    return {"total": len(rows), "missed": len(missed), **({"unchecked": unchecked} if unchecked else {})}
 
 
-def asks_missed_words(missed: int, total: int = 0) -> str:
+def asks_missed_words(missed: int, total: int = 0, unchecked: int = 0) -> str:
     """WORD-tmp1: the typed asks the built mesh missed, in the words the headline, the review line and the closing
     message share: "1 of the 3 things you asked for was not met" ("2 things you asked for were not met" when the
-    total is not known). "" with none missed."""
-    n, of = int(missed or 0), int(total or 0)
+    total is not known). NOTE-33: asks the run could not check at all are said so ("the 2 things you asked for could
+    not be checked") - never a pass. "" with none missed. (ui/js/render/outcome.js asksWords says the same.)"""
+    n, of, u = int(missed or 0), int(total or 0), max(0, min(int(unchecked or 0), int(missed or 0)))
     if n <= 0:
         return ""
+    if u:
+        if u == n:
+            if of == n:
+                return ("the one thing you asked for could not be checked" if n == 1 else
+                        f"the {n} things you asked for could not be checked")
+            return f"{n} of the {of} things you asked for could not be checked" if of > n else \
+                f"{n} thing{'' if n == 1 else 's'} you asked for could not be checked"
+        miss = n - u
+        head = f"{miss} of the {of} things you asked for" if of >= n else f"{miss} thing{'' if miss == 1 else 's'} you asked for"
+        return f"{head} {'was' if miss == 1 else 'were'} not met and {u} could not be checked"
     verb = "was" if n == 1 else "were"
     if of == 1 and n == 1:
         return "the one thing you asked for was not met"
@@ -2746,6 +3529,9 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
                 f"about {_g(float(built))} mm" if isinstance(built, (int, float)) else "")
     if r.get("applied") is False:
         return "not_applied", "Not applied", ""
+    if r.get("differently"):
+        # NOTE-33 / NOTE-40: the next best, made and said how (a part kept solid with no plate in it, ...)
+        return "differently", "Met differently", ""
     return "setting", "Applied (a setting)", ""
 
 
@@ -2801,7 +3587,10 @@ def ask_said(r: Mapping) -> str:
     built = str(r.get("delivered") or "")
     if r.get("met") in (True, False) or not built:
         return said
-    head = said[:len(said) - len(built) - 3]        # line(): "<asked><from>: <delivered>."
+    # (line(): "<asked><from>: <delivered>." - delivered without its own full stop when it is a sentence)
+    built = built.rstrip()
+    built = built[:-1] if built.endswith(".") and not built.endswith("..") else built
+    head = said[:len(said) - len(built) - 3]
     status = told_status(r)[1].lower()
     built = built.replace("a target - ", "", 1)     # the status says so
     # (a limit said loose or hard says so after its figures, WORD-tmp5: no "flexible - " in front of them)
@@ -2813,7 +3602,49 @@ def asks_said(rep: Mapping | None) -> str:
     """Every ask of the report, one after another (`ask_said`); "" with none. Said after `summary` in the closing
     message, whole: the user reads each thing asked for with its outcome."""
     return " ".join(ask_said(r) for r in (rep or {}).get("rows") or []
-                    if isinstance(r, Mapping) and r.get("asked") and r.get("proposed") is not True)
+                    if isinstance(r, Mapping) and r.get("asked") and r.get("proposed") is not True
+                    and not r.get("mark"))
+
+
+def mark_rows(rep: Mapping | None, *, spot_kinds: tuple[str, ...] = ()) -> list[dict]:
+    """VER-mark12 / VER-mark13: the report's rows that are a mark's ask, as the mark's row of the result
+    (engines/mark_rework.RESULTS: {ordinal, kind, status, said, measured}). Done only when the numbers show it: met, or a
+    size measured at or under (over, for coarser) the size aimed at; partly when built but short of it, or when a spot
+    marked by a click was sized on the whole face (`spot_kinds`: the asks this route sizes inside the spot's ball - the
+    others are made on the whole face, and said so). [] with none."""
+    out = []
+    for r in (rep or {}).get("rows") or []:
+        if not isinstance(r, Mapping) or not r.get("mark"):
+            continue
+        coarser = bool(r.get("coarser"))
+        kind = "coarser" if coarser else "size"
+        got, target, before = r.get("measured"), r.get("target_mm"), r.get("before_mm")
+        said = str(r.get("delivered") or "")
+        if r.get("applied") is False:
+            status = "not_done"
+        elif r.get("met") is True:
+            status = "done"
+        elif r.get("met") is False:
+            status = "partly"
+        elif got is not None and target:
+            ok = float(got) >= 0.75 * float(target) if coarser else float(got) <= 1.3 * float(target)
+            status = "done" if ok else "partly"
+            if not ok:
+                said += f" - short of the {_g(float(target))} mm aimed at"
+        else:
+            status = "partly"
+            said += (" (not measured on the built mesh)" if got is None else
+                     "; the size the last mesh had there is not known, so the change is not confirmed")
+        if r.get("spot") and status != "not_done" and kind not in spot_kinds and not r.get("at_spot"):
+            status = "partly"
+            said += "; made on the whole face, not only the spot you marked"
+        measured = []
+        if got is not None:
+            measured.append({"what": "element size at the mark", "before": before, "after": float(got), "unit": "mm"})
+        out.append({"ordinal": int(r["mark"]), "kind": kind, "status": status, "said": said.strip(),
+                    "measured": measured, "rule": "VER-mark12",
+                    **({"why": said.strip()} if status == "not_done" else {})})
+    return out
 
 
 def closing(said: str, rep: Mapping | None) -> str:
@@ -2826,7 +3657,8 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     """The short line the closing message carries ("From your notes: ..."): how many of the things asked for there
     are, by outcome (counts only; `closing` adds each ask with what was built), and how many things the notes say
     about the mesh that no setting of ours matches (`not_applied`, NOTE-8). "" with nothing to say."""
-    every = [r for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping)]
+    # VER-mark12: a mark's ask is said once, in the mark's own row of the result (mark_rows), never counted here too
+    every = [r for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping) and not r.get("mark")]
     # NOTE-xx: ONLY WHAT SOMEONE TYPED IS "YOU ASKED FOR": a row nobody typed (`proposed`, our own default - a flow
     # condition the plan assumed, say) is listed apart as ours; with nothing typed there is no count line at all
     rows = [r for r in every if r.get("proposed") is not True]
@@ -2843,60 +3675,17 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     if not rows:
         alone = (extra + ".").replace(" other thing", " thing") if extra else ""
         return " ".join(x for x in (alone, ours) if x)
-    # EVERY LINE THE USER WROTE IS COUNTED, each in one group: met, not fully met, an edge-length target reported
-    # with its share, applied as a setting, or not applied to this kind of mesh ("Of the 10 things you asked for:
-    # 8 met; 2 edge-length targets: ...") - never "all 8 met" over a list of 10
-    met = [r for r in rows if r.get("met") is True]
-    missed = [r for r in rows if r.get("met") is False]
-    targets = [r for r in rows if r.get("met") is None and r.get("target")]
-    aside = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is False
-             and not r.get("already_finer")]
-    # NOTE-xx: a place asked finer the rules had already made finer - nothing changed, never "applied"
-    already = [r for r in rows if r.get("met") is None and r.get("already_finer")]
-    settings = [r for r in rows if r.get("met") is None and not r.get("target") and r.get("applied") is not False
-                and not r.get("nearest") and not r.get("finer_than_asked") and not r.get("layer_cells")]
-    # CFDREQ-11: a limit for even cells on a mesh with prism layers - told, not judged
-    layered = [r for r in rows if r.get("met") is None and r.get("layer_cells")]
-    # NOTE-14: a size for the whole mesh the part's shape made finer (finer_global) - information, with its why
-    finer = [r for r in rows if r.get("met") is None and r.get("finer_than_asked")]
-    # a size asked on a piece of a part that is no face of its own, set on the whole part (SHMESH-52)
-    nearest = [r for r in rows if r.get("met") is None and r.get("nearest") and r.get("applied") is not False]
+    # NOTE-33: EVERY LINE THE USER WROTE IS COUNTED IN ONE OF THREE: met, met differently, not met (`bucket`) - each
+    # ask with what was built, the next best's how and the miss's why, is said after it (`asks_said`, never cut).
+    # "Of the 2 things you asked for: 0 met; 1 applied as a setting; 1 finer than asked" read as a pass (dev, 11 Dec)
     n = len(rows)
-    # COUNTS ONLY: the line is short and whole; each ask with what was built is said after it (`asks_said`, in the
-    # same remark, never cut) - a line carrying the first asks' figures was cut mid-sentence at 400 characters
-    out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {len(met)} met"
+    got = [bucket(r) for r in rows]
+    met, other, missed = got.count(MET), got.count(DIFFERENTLY), got.count(NOT_MET)
+    out = f"Of the {n} thing{'' if n == 1 else 's'} you asked for: {met} met"
+    if other:
+        out += f", {other} met differently"
     if missed:
-        out += f", {len(missed)} not fully met"
-    # SHELL-new1: a shell's ask of its elements missed - an edge length or a quality limit - is an aim not reached
-    short = [r for r in targets if r.get("aim_not_reached")]
-    if short:
-        out += f"; {len(short)} aim{'' if len(short) == 1 else 's'} not reached"
-    edges = [r for r in targets if r.get("field") in ("min_edge", "max_edge") and not r.get("flexible")
-             and r not in short]
-    if edges:
-        out += f"; {len(edges)} edge-length target{'' if len(edges) == 1 else 's'}"
-    aims = [r for r in targets if r.get("aim") and r not in short]
-    if aims:
-        # NOTE-14 (amended): a shell's aim past what was allowed - met on nearly all elements, never "not met"
-        out += f"; {len(aims)} met on {'most' if any(r.get('aim_status') == 'Most' for r in aims) else 'nearly all'} " \
-               "elements"
-    flexible = [r for r in targets if r not in edges and r not in aims and r not in short]
-    if flexible:
-        # NOTE-14: a limit the user said is flexible (an edge length too) - information, never "not met"
-        out += f"; {len(flexible)} flexible limit{'' if len(flexible) == 1 else 's'}"
-    if settings:
-        out += f"; {len(settings)} applied as {'a setting' if len(settings) == 1 else 'settings'}"
-    if nearest:
-        out += f"; {len(nearest)} nearest there is"
-    if finer:
-        out += f"; {len(finer)} finer than asked"
-    if layered:
-        out += (f"; {len(layered)} limit{'' if len(layered) == 1 else 's'} for even cells told, not judged, on a mesh "
-                "with prism layers")
-    if already:
-        out += f"; {len(already)} already finer, so nothing changed"
-    if aside:
-        out += f"; {len(aside)} could not be applied to a {kind} mesh"
+        out += f", {missed} not met"
     if extra:
         out += f". {extra}"
     return out + "." + (f" {ours}" if ours else "")
@@ -2962,6 +3751,18 @@ def live_words(sec: Mapping | None, *, told_elsewhere: tuple[str, ...] = ()) -> 
 # asking
 # #
 
+class _Blank:
+    """A reading that read nothing (VER-mark3: the marks' own asks still stand on it)."""
+
+    class _Call:
+        name = TOOL
+        arguments = json.dumps({"stated_unit": "none", "sizes": [], "counts": [], "layers": [], "local": [],
+                                "physics": [], "element_kind": [], "limits": [], "other": [], "controls": [],
+                                "strictness": [], "applies_to": {"whole": [], "lines": []}})
+
+    tool_calls = (_Call(),)
+
+
 def _args_of(rr) -> str | None:
     for c in getattr(rr, "tool_calls", ()) or ():
         if getattr(c, "name", "") == TOOL:
@@ -2997,6 +3798,16 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
         # NOTE-17: what was typed with picked faces is for those faces (never the global size)
         from meshpipeline.contracts.user_notes import own_notes
         req = bind_picks(req, own_notes((state or {}).get("user_notes") or []), cells=route == FLOW)
+        if route == FLOW:
+            # CFDREQ-64: boundary layers typed with faces picked are for those faces, never every wall
+            from meshpipeline.engines import cfd_layers_here as LH
+            not_applied = LH.scope(req, own_notes((state or {}).get("user_notes") or []), not_applied)
+            # VER-mark26: a mark's own layer or cell ask is met at the mark after the mesher and told on its row
+            not_applied = mark_told(not_applied, own_notes((state or {}).get("user_notes") or []))
+        # VER-mark16: "finer overall" asked on a delivered mesh with no mark is a step of the whole mesh's size (on
+        # the routes that apply it; elsewhere it stays told as not applied)
+        if route in WHOLE_CHANGE_ROUTES:
+            not_applied = whole_change(req, not_applied, own_notes((state or {}).get("user_notes") or []))
         return section("used", requirements=req, dropped=dropped, not_applied=not_applied, key=key, source=source)
 
     def without(status: str, why: str) -> dict:
@@ -3009,6 +3820,14 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
         if saved is not None:
             saved["note"] = f"The AI was not available just now ({why}); its saved reading of these same words was used."
             return saved
+        marked = answered(_Blank(), "marks")
+        got = requirements_of(marked) or {}
+        if marked is not None and (got.get("local") or got.get(MARK_LOCAL) or got.get(WHOLE_CHANGE)):
+            # VER-mark3: a mark's typed ask (finer, coarser, a size there) is met even with no reading of the words;
+            # VER-mark20: so is a step of the whole mesh asked on a delivered mesh ("a bit finer overall") - read in code
+            marked["note"] = (f"The AI was not available just now ({why}); what each mark asked, and a step of the "
+                              "whole mesh's size, were still applied.")
+            return marked
         logger.warning("mesh requirements: no reading (%s) and none saved - nothing applied - job_id=%s", why, job_id)
         return section(status, key=key, source="rules (nothing saved)", note=UNREAD_WORDS)
 

@@ -200,6 +200,10 @@ class FinalResult:
     # and never a check (NOTE-3). Added without a schema bump: it defaults to [] and an older
     # reader ignores the key.
     notes_remarks: list = field(default_factory=list)
+    # VER-mark12: WHAT WAS DONE AT EACH MARK of a change sent back from a finished mesh (application/mark_results): one row
+    # per mark - where, what was asked, done / partly / not done, the plain line, the numbers there before and after.
+    # Added without a schema bump: it defaults to [] and an older reader ignores the key.
+    mark_results: list = field(default_factory=list)
     # THE REPAIR, AS THE CUSTOMER SEES IT (CRS v5 beta, pipeline/repair_result.section): the
     # three-way choice, the engine's result in plain words (problems, counts, largest change vs
     # allowed, meshers passing, volume and size change, flags, time), and whether it needed a
@@ -211,6 +215,10 @@ class FinalResult:
     # called it, what a fitting's flow region leaves out), said once on the result as "Checked before meshing: ...".
     # Added without a schema bump: it defaults to [] and an older reader ignores the key.
     check_said: list = field(default_factory=list)
+    # WHAT WAS ASKED AND NOT MADE, SAID FIRST (SHSTAGE-7b): a shell (or mixed) mesh asked for and a solid mesh delivered
+    # instead - the reason is the message's first line, the report's and the chat's (8 Dec: an 11.6M-element solid came
+    # back for a 4 mm shell with no word of why). Added without a schema bump: it defaults to [].
+    lead: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # THE invariant, enforced at construction so no path can violate it.
@@ -274,8 +282,10 @@ class FinalResult:
                          if isinstance(d.get("review_left"), Mapping) else {}),
             review_truncated=int(d.get("review_truncated", 0) or 0),
             notes_remarks=[str(r) for r in (d.get("notes_remarks") or []) if str(r).strip()],
+            mark_results=[dict(r) for r in (d.get("mark_results") or []) if isinstance(r, Mapping)],
             repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}),
-            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()])
+            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()],
+            lead=[str(r) for r in (d.get("lead") or []) if str(r).strip()])
 
 
 # WHAT A CRASH STILL KNOWS.
@@ -688,6 +698,12 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
     if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
         return {}
     out: dict = {"rule": "RUN-19", "cells": int(cells), "noun": _quality_noun(q, outcome.purpose)}
+    _model = (q.get("fea") or {}).get("model") if isinstance(q.get("fea"), Mapping) else None
+    if isinstance(_model, Mapping) and _model.get("engine"):
+        # NOTE-spec18: an analysis model is named by what it is made of, never by the engine key's default words
+        out["engine_words"] = str(_model["engine"])
+    elif out["noun"] == "elements" and isinstance(q.get("fea"), Mapping) and q["fea"].get("shell"):
+        out["engine_words"] = "Shell and solid mesh"   # NOTE-spec20: a shell that kept its thick parts solid
     # CFDREQ-908: what the mesh is made of, by cell kind ({kind: {count, pct}}), on every engine's delivery
     from meshpipeline.engines import cell_census as CC
     cen = q.get("cell_census") if isinstance(q.get("cell_census"), Mapping) else CC.census(q)
@@ -726,6 +742,21 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
                                                 "sharp_edges_p95_mm", "sharp_edges_max_mm", "bare_spots",
                                                 "bare_area_share", "first_cells", "words", "first_cell_words")
                        if wrap.get(k) is not None}
+    if workspace:
+        # UNIT-7: the part as confirmed and the mesh wall as delivered, said on every delivery (pipeline/true_size_gate)
+        from meshpipeline.pipeline.true_size_gate import said as _true_size
+        ts = _true_size(workspace)
+        if ts.get("words"):
+            out["true_size"] = {k: ts.get(k) for k in ("rule", "status", "confirmed_mm", "measured_mm", "words")}
+            from meshpipeline.application import loose_surface
+            why = loose_surface.size_words(outcome.loose_surface)
+            if why and ts.get("status") in ("near", "match"):
+                # LOOSE-1: a solid mesh smaller than the part because most of the model was left out is no "near"
+                # size: the size line says why, never "check it is the part you meant"
+                said = str(ts.get("words") or "")
+                cut = said.find(" The mesh is ")
+                out["true_size"].update(status="part_left_out",
+                                        words=f"{said[:cut] if cut > 0 else said} {why}".strip())
     told = [str(x) for x in (q.get("told") or []) if str(x).strip()] if isinstance(q.get("told"), list) else []
     if told:
         # PLAN-cfd-11 / LAD-cfd-33 / TIME-28: what the engine says about this mesh (cells against the plan, a step that
@@ -764,6 +795,10 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
         w = need_words(need)
         line += f" {w[0].upper()}{w[1:]}."
+    ts = s.get("true_size") if isinstance(s.get("true_size"), Mapping) else None
+    if ts and ts.get("words"):
+        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh: 1,201 x 1,352 x 128 mm."
+        line += "\n" + str(ts["words"])
     wrap = s.get("wrap") if isinstance(s.get("wrap"), Mapping) else None
     # WRAP-told: when the wrapped-surface note carries the wrap's sentence, the size line does not say it twice
     noted = any((c or {}).get("kind") == WRAPPED_SURFACE and (c or {}).get("source") == "mesh"
@@ -791,18 +826,24 @@ def _mesh_size_line(fr: FinalResult) -> str:
 
 
 def _engine_line(fr: FinalResult) -> str:
-    """The engine as what it builds ("CAD-fitted mesh (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
+    """The engine as what it builds ("Hex core (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
     WORD-tmp5, contracts/display_names.engine_builds), never the key. CFDREQ-908: the hex core's name says cubes; a
     delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
     from meshpipeline.contracts.display_names import engine_builds
     name = engine_builds(fr.engine)
     size = fr.mesh_size or {}
+    if size.get("engine_words"):
+        return f"Engine: {size['engine_words']}"
     cen = size.get("cell_census")
     if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
         # LAD-cfd-tmp3: the name only when the mesh has a cube core; otherwise what it is (cell_census.engine_words)
         from meshpipeline.engines import cell_census as CC
-        return f"Engine: {CC.engine_words(name, cen, layered=True)}"
-    return f"Engine: {name}"
+        vol = size.get("cell_census_volume_pct") if isinstance(size.get("cell_census_volume_pct"), Mapping) else None
+        return f"Engine: {CC.engine_words(name, cen, layered=True, volume=vol)}"
+    # c07 (10 Dec): with no census, the CAD-fitted mesher on a flow it builds no cube core for is named by what it
+    # builds - a pipe elbow's prisms and tetrahedra were shown as "Hex core (wall layers + cube core)"
+    from meshpipeline.engines import cell_census as CC
+    return f"Engine: {CC.planned_engine_words(str(fr.engine or ''), str(fr.purpose or ''), name)}"
 
 
 def with_repair_lineage(fr: FinalResult, record: Mapping | None) -> FinalResult:
@@ -838,6 +879,28 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     """What the steps that read the user's notes said they did with them (best effort)."""
     import dataclasses
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
+
+
+def marks_not_made_words(rows: list | None) -> str:
+    """VER-mark24: "the mesh passed its checks, but 1 change you asked for was not made." when a change's rows hold
+    any not (fully) done; "" otherwise."""
+    n = sum(1 for r in rows or () if isinstance(r, Mapping) and r.get("status") in ("not_done", "partly"))
+    if not n:
+        return ""
+    return (f"the mesh passed its checks, but {n} change{'' if n == 1 else 's'} you asked for "
+            f"{'was' if n == 1 else 'were'} not made.")
+
+
+def with_mark_results(fr: FinalResult, rows: list | None) -> FinalResult:
+    """VER-mark12: what was done at each mark (best effort)."""
+    import dataclasses
+    return dataclasses.replace(fr, mark_results=[dict(r) for r in (rows or []) if isinstance(r, Mapping)])
+
+
+def with_lead(fr: FinalResult, lines: list | None) -> FinalResult:
+    """SHSTAGE-7b: what was asked and not made (a shell, a solid delivered instead), said first."""
+    import dataclasses
+    return dataclasses.replace(fr, lead=[str(r).strip() for r in (lines or []) if str(r).strip()])
 
 
 def with_check_said(fr: FinalResult, lines: list | None) -> FinalResult:
@@ -886,8 +949,10 @@ def _render_parked(count: int) -> str:
 def render_message(fr: FinalResult) -> str:
     """The closing message: the account of the outcome, then the fallback ladder's line - on a
     success that another engine built, which one and why; on a mesh failure, the one offer. No rule id
-    reaches it (RESULT-2): they stay in the record."""
-    return _plain_rule_ids(_render_message(fr))
+    reaches it (RESULT-2): they stay in the record. SHSTAGE-7b: what was asked and not made comes first."""
+    text = _render_message(fr)
+    lead = [x for x in (fr.lead or []) if str(x).strip()] if fr.status != TerminalStatus.cancelled else []
+    return _plain_rule_ids("\n".join([*lead, text]) if lead else text)
 
 
 def _render_message(fr: FinalResult) -> str:
@@ -1182,13 +1247,16 @@ def _render_outcome(fr: FinalResult) -> str:
             if asks:
                 # WORD-tmp1: the headline's own words, the count from the one tally
                 from meshpipeline.engines.mesh_requirements import asks_missed_words
-                verdict = f"delivered, but {asks_missed_words(asks['missed'], asks['total'])}"
+                verdict = f"delivered, but {asks_missed_words(asks['missed'], asks['total'], asks.get('unchecked', 0))}"
             elif measured is not None and measured.get("outcome") == "concerns" and GATE_CONCERN not in all_kinds:
                 # VER-new3: a limit missed is never "passed": the verdict says how many were not met (a check that
                 # did not pass keeps the run's own "delivered with concerns": the check leads, RESULT-1)
                 n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
                 verdict = (f"delivered with {n_missed} limit{'' if n_missed == 1 else 's'} not met" if n_missed
                            else "delivered with limits not met")
+            # VER-mark24: a change's mark not made never stands under a bare "passed" (case 7, 10 Dec: the only ask
+            # not done, "Verdict: passed") - said once, beside it
+            verdict = (marks_not_made_words(fr.mark_results) or verdict) if verdict == "passed" else verdict
             lines.append("Verdict: " + verdict)
         elif fr.reviewer_verdict is ReviewVerdict.passed:
             lines.append("Review: passed")
@@ -1346,6 +1414,8 @@ class RunOutcome:
     layers_planned: bool = False
     #: the wrap the delivered mesh was built on (pipeline/cfd_wrap.delivered), None for any other
     cfd_wrap: Any = None
+    #: LOOSE-1: the check's measure of faces in no solid beside the solids (application/loose_surface), None for none
+    loose_surface: Any = None
     #: A STANDALONE repair job's ending (pipeline/repair_deliver.py), None on every other run. That
     #: branch never reaches the builder, executor or reviewer, so its status is read from here.
     standalone_delivery: Any = None
@@ -1383,6 +1453,8 @@ class RunOutcome:
                                              if isinstance(c, Mapping)),
                    layers_planned=_layers_planned(state),
                    cfd_wrap=_delivered_wrap(state),
+                   loose_surface=(dict(state["loose_surface"]) if isinstance(state.get("loose_surface"), Mapping)
+                                  else None),
                    standalone_delivery=_standalone_delivery(state))
 
 
@@ -1783,7 +1855,9 @@ def asks_of(fr: Mapping | None) -> dict | None:
         return None
     got = measured.get("asks")
     if isinstance(got, Mapping) and int(got.get("total") or 0) > 0:
-        return {"missed": int(got.get("missed") or 0), "total": int(got.get("total") or 0)}
+        return {"missed": int(got.get("missed") or 0), "total": int(got.get("total") or 0),
+                # NOTE-33: asks the run could not check, said so (asks_missed_words)
+                **({"unchecked": int(got["unchecked"])} if int(got.get("unchecked") or 0) else {})}
     typed = [r for r in measured.get("missed") or [] if isinstance(r, Mapping)
              and str(r.get("key") or "").startswith("asked_") and not str(r.get("label") or "").startswith("Our default")]
     return {"missed": len(typed), "total": 0} if typed else None
@@ -1903,12 +1977,12 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
 
 
 #: the rule that keeps a review's FAIL on a run delivered with a check's concern (docs/RULES.md)
-VER_GATE_CONCERN_KEEPS_FAIL = "VER-new1"
+VER_GATE_CONCERN_KEEPS_FAIL = "VER-new4"
 
 
 def recorded_review_rule(outcome: RunOutcome) -> str:
     """The rule the recorded review verdict follows when it is not simply the review's own: VER-6 when the measured
-    PASS replaced the model's call, VER-new1 when a run delivered with a check's concern kept the review's FAIL,
+    PASS replaced the model's call, VER-new4 when a run delivered with a check's concern kept the review's FAIL,
     "" otherwise."""
     raw, recorded = str(outcome.reviewer_verdict or ""), recorded_review_verdict(outcome)
     if recorded != raw:
@@ -2153,6 +2227,15 @@ def fluid_gap_named_caveat(outcome: RunOutcome) -> dict | None:
 WRAPPED_SURFACE = "wrapped_surface"
 
 
+def loose_surface_caveat(outcome: RunOutcome) -> dict | None:
+    """LOOSE-1: the surfaces in no solid a delivered solid mesh left out (application/loose_surface.left_out_caveat):
+    above LEFT_OUT_SHARE of the model's surface area a check that did not pass (delivered with concerns), under it a
+    note. None when the check measured none or no mesh was delivered."""
+    from meshpipeline.application import loose_surface
+    return loose_surface.left_out_caveat(outcome.loose_surface,
+                                         delivered=bool(outcome.executor_success and not outcome.failed_gate))
+
+
 def wrapped_surface_caveat(outcome: RunOutcome) -> dict | None:
     """THE one predicate for the wrapped-surface note (pipeline/cfd_wrap.caveat_of), read at
     terminal assembly: None unless the executor validated a mesh built on the wrap. Like the size
@@ -2338,6 +2421,12 @@ def _quality_noun(q: Mapping, purpose: str) -> str:
     a flow mesh's cells (as the run box says it, contracts/narration)."""
     raw = q.get("fea")
     fea: Mapping = raw if isinstance(raw, Mapping) else {}
+    model = fea.get("model")
+    if isinstance(model, Mapping) and model.get("noun"):
+        return str(model["noun"])             # NOTE-spec18: an analysis model's own word (bricks are "elements")
+    counts = q.get("element_counts")
+    if fea.get("shell") and isinstance(counts, Mapping) and int(counts.get("solid") or 0) > 0:
+        return "elements"                     # NOTE-spec20: plates AND tetrahedra are not all "shell elements"
     if fea.get("shell"):
         return "shell elements"
     if fea or _is_fea_purpose(purpose):
@@ -2376,7 +2465,7 @@ def measured_concerns_closing(fr: FinalResult) -> str:
     asks = asks_of(fr.to_dict())
     if asks and asks["missed"]:
         from meshpipeline.engines.mesh_requirements import asks_missed_words
-        w = asks_missed_words(asks["missed"], asks["total"])
+        w = asks_missed_words(asks["missed"], asks["total"], asks.get("unchecked", 0))
         return (f"{_valid_words(fr)}, but {w}: each is listed above. Weigh them before you rely on the results, or "
                 "tell me what to change for a new run.")
     return (f"{_valid_words(fr)}. The figures above are past the limits we aim for: weigh them before you rely on the "

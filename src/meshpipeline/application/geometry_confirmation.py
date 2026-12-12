@@ -446,6 +446,17 @@ FEA_CONNECTION_WORDS = {
 }
 
 
+#: PLAN-fea-17: the stage measured the parts and none touches another
+FEA_APART_WORDS = ("Parts connected: not joined - the parts do not touch each other, so each is a separate piece in "
+                   "the mesh. To make them one structure, add the part that holds them together in your CAD, or hold "
+                   "each piece with its own support in your solver.")
+#: how an assembly's parts are meshed, by what the stage settled (fea_mesh_as)
+ASSEMBLY_HOW = {"solid": "meshed together as solids",
+                "shell": "meshed together as one shell model (each part's mid-surface; a part with no plate in it "
+                         "kept solid)",
+                "mixed": "meshed together as shells and solids in one model"}
+
+
 def fea_confirmation_message(body) -> str:
     """The declaration of a part confirmed on the FEA stage: the part, meshed as a solid for
     structural analysis, how many bodies the file has, what the clean check found, its size and
@@ -459,9 +470,18 @@ def fea_confirmation_message(body) -> str:
     said_parts = str(getattr(body, "parts_summary", "") or "").strip().rstrip(".")
     connection = str(getattr(body, "fea_connection", "") or "").strip()
     if connection:
-        parts.append(f"An assembly of {said_parts}, meshed together as solids." if said_parts
-                     else "An assembly of several parts, meshed together as solids.")
-        parts.append(FEA_CONNECTION_WORDS.get(connection, FEA_CONNECTION_WORDS["bonded"]))
+        # SHSTAGE-5: said as settled at Proceed - a shell stage's assembly is never "meshed together as solids"
+        how = ASSEMBLY_HOW.get(str(getattr(body, "fea_mesh_as", "") or "").strip().lower(), ASSEMBLY_HOW["solid"])
+        mix = str(getattr(body, "fea_mix_summary", "") or "").strip().rstrip(".")
+        if mix:
+            # CHAT-llm11: the user's own mix of parts, said part by part (application/model_spec.mix_words)
+            how = f"meshed together in one model, each part as the user set it ({mix})"
+        parts.append(f"An assembly of {said_parts}, {how}." if said_parts else f"An assembly of several parts, {how}.")
+        if getattr(body, "parts_apart", False):
+            # PLAN-fea-17: measured - no part touches another, so whatever was asked nothing is joined
+            parts.append(FEA_APART_WORDS)
+        else:
+            parts.append(FEA_CONNECTION_WORDS.get(connection, FEA_CONNECTION_WORDS["bonded"]))
         # where they meet, counted as the stage counts them (application/fea_check.joints_words)
         joints_said = str(getattr(body, "joints_summary", "") or "").strip().rstrip(".")
         if joints_said:
@@ -956,6 +976,72 @@ FLOW_KIND_RULE = "INS-3"
 NO_INSIDE_QUESTION = "This part has no openings or inside for fluid. Did you mean flow around it?"
 ONE_MOUTH_QUESTION = ("The space inside this part has only one opening, so the fluid has no way through it. "
                       "Did you mean flow around it?")
+
+#: FLOW-said (docs/RULES.md): A FLOW THE USER STATED IS NEVER SILENTLY REPLACED. The stage opens on a preview of the part
+#: before it is measured, drawn as a body in a flow ("around the part", no openings) because nothing is measured yet;
+#: pressed then, Proceed declared flow around it although the user had typed "the flow inside this pipe elbow" and the
+#: chat had said "with the flow through the part" (dev, 10 Dec, case 6: an outside-flow mesh, nothing said). The
+#: preview's "around" is nobody's answer: while the part is still measured, a stated inside flow holds Proceed with one
+#: plain line; once measured, the check's proposal follows the words (FLOW-1) and a flip the user makes is theirs.
+#: VER-hold: Proceed on the stage's unmeasured preview is held this long from the preview's writing (the stage's
+#: own wait, ui/js/viewer/geometry_stage.HOLD_MS); past it the user was told what is not known yet and goes on
+PREVIEW_HOLD_S = 60.0
+STILL_MEASURING = "Still measuring your part - a few seconds. Proceed again when its openings show."
+
+
+def preview_hold(stored_check: dict | None, now: float) -> str:
+    """VER-hold: the line that holds Proceed while the stored check is still the stage's quick preview - its
+    "solid body, flow around it, no openings" are defaults, nobody's answer (case 6, 10 Dec) - for PREVIEW_HOLD_S
+    from its writing; "" once the full reading landed, the preview was left standing ("kept": nothing more is
+    coming), or the wait is over."""
+    check = stored_check if isinstance(stored_check, dict) else {}
+    facts = check.get("facts") if isinstance(check.get("facts"), dict) else {}
+    if facts.get("preview") is not True or check.get("preview") == "kept":
+        return ""
+    try:
+        written = float(check.get("written_at") or 0.0)
+    except (TypeError, ValueError):
+        written = 0.0
+    return STILL_MEASURING if written and now - written < PREVIEW_HOLD_S else ""
+
+
+FLOW_SAID_RULE = "FLOW-said"
+SAID_INSIDE_STILL_MEASURING = ("You said the fluid flows inside the part, and its open ends are still being found. "
+                               "Wait a moment for them to show, then press Proceed - or pick \"around the part\" "
+                               "again once they show if you meant the flow outside it.")
+SAID_INSIDE_NO_ENDS = ("You said the fluid flows inside the part, but its open ends were not found. Mark the two "
+                       "ends as inlet and outlet on the part, or pick \"around the part\" to mesh the flow outside "
+                       "it instead.")
+
+
+def _user_words(messages) -> str:
+    return " ".join(str((m or {}).get("content") or "") for m in messages or ()
+                    if isinstance(m, dict) and m.get("role") == "user")
+
+
+def said_flow_held(flow: str | None, openings, stored_check: dict | None, messages) -> str:
+    """FLOW-said: the one plain line that holds Proceed when the form would replace a flow the user stated in words,
+    else "". Held: flow "around" while the part is still being measured (the preview's default, not an answer), and
+    flow "through" with fewer than two open ends on a part with a way through it (the ends cannot be guessed)."""
+    from meshpipeline.application.flow_kind import INTERNAL, words_reading
+    said = words_reading(_user_words(messages))
+    if said.tier != "said" or said.kind != INTERNAL:
+        return ""
+    check = stored_check if isinstance(stored_check, dict) else {}
+    facts = check.get("facts") if isinstance(check.get("facts"), dict) else {}
+    # still measured: the preview is up and the full reading has not landed (a reading that failed leaves the
+    # preview "kept": nothing more is coming, so nothing is waited for)
+    measuring = facts.get("preview") is True and check.get("preview") != "kept"
+    if flow == "external":
+        return SAID_INSIDE_STILL_MEASURING if measuring else ""
+    if flow == "internal" and not measuring:
+        def role(o) -> str:
+            return str((o.get("role") if isinstance(o, dict) else getattr(o, "role", "")) or "")
+        ports = [o for o in openings or () if role(o) in ("inlet", "outlet")]
+        inside = facts.get("inside") if isinstance(facts.get("inside"), dict) else {}
+        if len(ports) < 2 and inside.get("has_inside"):
+            return SAID_INSIDE_NO_ENDS
+    return ""
 
 
 #: INS-7: an internal-flow part with no way through whose surface is open or in loose pieces is

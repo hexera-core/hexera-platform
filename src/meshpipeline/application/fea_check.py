@@ -81,14 +81,26 @@ def piece_count(facts: dict | None) -> int | None:
 
 
 def clean_words(facts: dict | None) -> tuple[bool | None, str]:
-    """The clean check (cad/validity, #224) in plain words: (clean yes/no/unknown, one sentence)."""
-    v = (facts or {}).get("validity") or {}
+    """The CAD check in plain words: (clean yes/no/unknown, one sentence). The verdict is the CAD repair's own
+    inspection (application/intake_cad_check), so the stage and the repair never disagree about what is wrong."""
+    from meshpipeline.application import intake_cad_check as ICC
+
+    f = facts or {}
+    if ICC.FACT_KEY not in f:
+        # A CHECK MADE BEFORE THE REPAIR'S INSPECTION JOINED IT (a stored or reused check, Dec 2026) has no
+        # `cad_check`: its own clean check (cad/validity, #224) still says what it found - never "not checked"
+        v = f.get("validity") or {}
+        clean, summary = v.get("clean"), str(v.get("summary") or "").strip()
+        if v.get("kind") in ("unchecked", "check_failed") or clean not in (True, False):
+            return None, summary or ICC.UNCHECKED_SUMMARY
+        return clean, summary or (ICC.CLEAN_SUMMARY if clean else "The geometry is not clean.")
+    v = f.get(ICC.FACT_KEY) or {}
     clean = v.get("clean")
     summary = str(v.get("summary") or "").strip()
-    if v.get("kind") in ("unchecked", "check_failed") or clean not in (True, False):
-        return None, summary or "The clean check did not run on this file."
+    if clean not in (True, False):
+        return None, summary or ICC.UNCHECKED_SUMMARY
     if clean is True:
-        return True, summary or "The geometry is clean."
+        return True, summary or ICC.CLEAN_SUMMARY
     return False, summary or "The geometry is not clean."
 
 
@@ -132,7 +144,7 @@ NOT_SOLID = ("This is a surface, not a closed solid: {why}. FEA version 1 meshes
 WAY_OUT_SOLID = ("To go on, upload the part as one closed solid (a STEP from your CAD, or a watertight "
                  "STL). If you meant a fluid flowing around or through it (CFD), upload it again and "
                  "say so.")
-_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep")
+_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD
 
 
 def has_solid(facts: dict | None) -> bool:
@@ -270,41 +282,40 @@ TRY_ANYWAY = ("The mesh will be tried anyway: if it fails at that spot, the part
 
 
 def warnings(facts: dict | None) -> list[str]:
-    """MESH-1: what the broken-CAD checks found on a part a closed solid can be read from - each a
-    WARNING the user can go on past, never a stop: a face crossing another of its body, a paper-thin
-    fold, and what the clean check calls not closed or not valid. Confirmed only when two independent
-    measures agree (cad/suspect_defects)."""
+    """MESH-1: what the CAD check found on a part a closed solid can be read from - each a WARNING the user can go
+    on past, never a stop: every problem the CAD repair's own inspection reports (application/intake_cad_check),
+    in its words, with where it is - and what our own measure finds that valid CAD can still hold and a mesh
+    cannot (a face crossing another of its body, a paper-thin fold or knife edge: cad/suspect_defects, confirmed
+    only when two independent measures agree). The repair finds no defect in those, so they are said here."""
+    from meshpipeline.application import intake_cad_check as ICC
     from meshpipeline.cad import suspect_defects as SD
-    from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
-    from meshpipeline.cad.fea_measure import FACT_KEY
 
     f = facts or {}
     if not has_solid(f):
         return []
-    raw = f.get(FACT_KEY)
-    measured: dict = raw if isinstance(raw, dict) else {}
-    rec = measured.get(ASM_KEY) if isinstance(measured, dict) else None
-    names = {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or [] if isinstance(p, dict)}
-    many = (body_count(f) or 0) > 1
-    out: list[str] = []
+    from meshpipeline.application import loose_surface
+
+    # LOOSE-1: surfaces in no solid, which a solid mesh leaves out - said first, with what share of the model they are
+    loose = loose_surface.stage_warning(f)
+    out = ([loose] if loose else []) + ICC.problem_lines(f)
+    names, many = _part_names(f), (body_count(f) or 0) > 1
     seen: set = set()
-    for sus in (measured or {}).get("suspects") or []:
-        if not isinstance(sus, dict):
-            continue
+    for sus in _suspects(f):
         key = (sus.get("kind"), int(sus.get("body") or 0), tuple(sorted(sus.get("faces") or [])))
         if key in seen:
             continue
         seen.add(key)
-        who = (_part_label(f"Part_{int(sus.get('body') or 0)}", names.get(f"Part_{int(sus.get('body') or 0)}", ""))
-               if many and sus.get("body") else "The part")
-        out.append(SD.words(sus, who))
-    v = f.get("validity") or {}
-    found = {str(r.get("code")) for r in v.get("reasons") or []
-             if isinstance(r, dict) and str(r.get("severity") or "error") == "error"}
-    said = [words for code, words in NOT_SOLID_REASONS if code in found
-            and not (code == "bodies_overlap" and many)]
-    if said:
-        out.append(f"The clean check says {' and '.join(said[:2])}, though a solid can be read from the file.")
+        pid = f"Part_{int(sus.get('body') or 0)}"
+        out.append(SD.words(sus, _part_label(pid, names.get(pid, "")) if many and sus.get("body") else "The part"))
+    if ICC.FACT_KEY not in f:
+        # an older stored check (no repair inspection): its own clean check's findings, as they were said
+        v = f.get("validity") or {}
+        found = {str(r.get("code")) for r in v.get("reasons") or []
+                 if isinstance(r, dict) and str(r.get("severity") or "error") == "error"}
+        said = [words for code, words in NOT_SOLID_REASONS if code in found
+                and not (code == "bodies_overlap" and many)]
+        if said:
+            out.append(f"The clean check says {' and '.join(said[:2])}, though a solid can be read from the file.")
     if out:
         out.append(TRY_ANYWAY)
     return out
@@ -350,28 +361,54 @@ def blocker(facts: dict | None, messages=None, *, live: bool = True) -> tuple[st
 _SUSPECT_SHORT = {"fold": "a paper-thin fold", "self_overlap": "self-crossing faces"}
 
 
-def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list[str] | None = None) -> str:
-    """The clean check in ONE short line for the stage ("Clean", "Part_7 may have self-crossing faces - we'll still
-    try", "Not a closed solid"); the full words open under it (fea_view's clean_details)."""
+def _suspects(facts: dict) -> list[dict]:
+    """What the stage still says from cad/suspect_defects (the FEA measure's `suspects`) beside the repair's own
+    inspection: a paper-thin fold or knife edge (a measured angle between two faces - valid CAD the repair finds
+    nothing in, and one no mesh resolves), and faces crossing that two independent measures CONFIRM. A crossing
+    one measure alone suspects stays off the stage: those were the old check's false alarms. When the repair's
+    inspection already names problems, a confirmed crossing is left to its words (the same place, said once)."""
+    from meshpipeline.application import intake_cad_check as ICC
+    from meshpipeline.cad.fea_measure import FACT_KEY
+
+    raw = facts.get(FACT_KEY)
+    repair_said = int((facts.get(ICC.FACT_KEY) or {}).get("count") or 0) > 0
+    return [s for s in (raw.get("suspects") or [] if isinstance(raw, dict) else [])
+            if isinstance(s, dict) and (s.get("kind") == "fold" or (s.get("confirmed") and not repair_said))]
+
+
+def _part_names(facts: dict) -> dict[str, str]:
+    """Each assembly part's id and its name from the file (cad/fea_assembly's record)."""
     from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
     from meshpipeline.cad.fea_measure import FACT_KEY
+
+    raw = facts.get(FACT_KEY)
+    rec = raw.get(ASM_KEY) if isinstance(raw, dict) else None
+    return {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or [] if isinstance(p, dict)}
+
+
+def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list[str] | None = None) -> str:
+    """The CAD check in ONE short line for the stage ("Clean", "2 problems - we'll still try", "Not a closed
+    solid"); the full words open under it (fea_view's clean_details)."""
+    from meshpipeline.application import intake_cad_check as ICC
 
     if blocked:
         return "Not a closed solid"
     f = facts or {}
-    raw = f.get(FACT_KEY)
-    measured: dict = raw if isinstance(raw, dict) else {}
-    rec = measured.get(ASM_KEY)
-    names = {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or [] if isinstance(p, dict)}
-    many = (body_count(f) or 0) > 1
+    from meshpipeline.application import loose_surface
+
+    loose = loose_surface.of_facts(f)
+    if loose and loose_surface.most_missing(loose):
+        # LOOSE-1: most of the model is surfaces a solid mesh leaves out - that is the line, before any problem count
+        return (f"{loose_surface._pct(loose.get('area_share') or 0)} of the model is loose surfaces - a solid mesh "
+                "leaves them out")
+    names, many = _part_names(f), (body_count(f) or 0) > 1
     whos: dict[str, set] = {}
-    for sus in measured.get("suspects") or []:
-        if not isinstance(sus, dict):
-            continue
+    for sus in _suspects(f):
         pid = f"Part_{int(sus.get('body') or 0)}"
         who = (names.get(pid) or pid) if many and sus.get("body") else ("A part" if many else "The part")
         whos.setdefault(who, set()).add(str(sus.get("kind") or "self_overlap"))
-    if whos:
+    if whos and not int((f.get(ICC.FACT_KEY) or {}).get("count") or 0):
+        # what our measure found on valid CAD (a fold, a knife edge, faces crossing), the repair having nothing
         kinds = set().union(*whos.values())
         what = _SUSPECT_SHORT.get(next(iter(kinds)), "faces to check") if len(kinds) == 1 else "faces to check"
         who = next(iter(whos)) if len(whos) == 1 else f"{len(whos)} parts"
@@ -380,7 +417,8 @@ def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list
         return "Clean"
     if clean is None:
         return "Not checked"
-    return "Not clean - we'll still try"
+    n = int(((facts or {}).get(ICC.FACT_KEY) or {}).get("count") or 0)
+    return f"{n} problem{'s' if n != 1 else ''} - we'll still try" if n else "Not clean - we'll still try"
 
 
 def clean_details(said: str, clean: bool | None, found: list[str]) -> list[str]:
@@ -389,6 +427,12 @@ def clean_details(said: str, clean: bool | None, found: list[str]) -> list[str]:
     out = [] if clean is True or not said else [said]
     out += [w for w in found if w != TRY_ANYWAY]
     return out
+
+
+def _said(note) -> str:
+    """A reading note as a sentence: capital first letter, one full stop."""
+    t = str(note).strip()
+    return t[:1].upper() + t[1:].rstrip(".") + "."
 
 
 def fea_view(facts: dict | None, messages=None, *, live: bool = True) -> dict:
@@ -418,6 +462,11 @@ def fea_view(facts: dict | None, messages=None, *, live: bool = True) -> dict:
     sewn = sewn_body_count(facts)
     if sewn is not None:
         out["bodies_sewn"] = sewn
+    # RHINO-2: WHAT THE FILE'S READING SAYS, on the stage under the check (objects carried as their triangles,
+    # objects left out and why), never only in the record
+    said_notes = [_said(n) for n in list((facts or {}).get("file_notes") or [])[:4] if str(n).strip()]
+    if said_notes:
+        out["file_notes"] = said_notes
     if surface_check.is_surface(facts, messages):
         # SURF-6: A SURFACE'S OPEN EDGES ARE ITS OWN - the check row says what the file is, not that it is broken;
         # and the solid measurement (a thinnest wall, hot spots to refine) is not said of a sheet: it has no wall
@@ -571,6 +620,11 @@ def plan_view(facts: dict | None) -> dict | None:
         full = {**full, **{k: v for k, v in stand.items() if k in (
             "elements", "at_least", "where", "machine", "cpus", "cores", "memory_gib", "standard", "minutes",
             "usual_minutes")}}
+        if stand.get("source") == "asked":
+            # NOTE-61: the count the notes state, before it is costed: the run aims at it - its time and machine are
+            # the run's to say, never the other count's
+            full = {k: v for k, v in full.items() if k not in ("minutes", "usual_minutes")}
+            full["asked"] = str(stand.get("mode") or "about")
     rec = PLAN_QUICKER if got.get("recommended") == PLAN_QUICKER else PLAN_FULL
     options = [_option(full, PLAN_FULL, rec)]
     if got.get("choice") and isinstance(got.get("quicker"), dict):
@@ -584,6 +638,9 @@ def plan_view(facts: dict | None) -> dict | None:
         # note under it each said "A retry can take longer.") - the count and the time, and the machine only when it
         # is not the standard one (RUN-10: a faster machine to finish sooner)
         count = _elements_words(int(full.get("elements") or 0), bool(full.get("at_least")))
+        if full.get("asked"):
+            bound = {"at_most": "at most", "at_least": "at least"}.get(str(full["asked"]), "about")
+            count = f"{bound} {count.split(' ', 1)[1]}, as you asked"
         where = "" if full.get("standard", True) else f" on {_machine_words(full)}"
         when = _time_words(full.get("minutes"), full.get("usual_minutes"))
         out["words"] = f"{count[:1].upper()}{count[1:]}{where}{f', {when}' if when else ''}."
@@ -643,8 +700,12 @@ SIZES_AT_RUN = ("The overall element size is worked out from the measured part w
                 "it, and the element count, once the run starts.")
 SIZES_BEING_PLANNED = ("The check is still sizing the mesh, so the overall element size and the element count will "
                        "be on the stage in a moment.")
+#: NOTE-57: the check sized the model all solid; with some parts shells its numbers are not this model's
+SIZES_FOR_THE_MIX = ("The check's element count was for every part as a solid; with some parts as shells, the count "
+                     "for the parts as you set them is worked out now and shows on the plan card.")
 #: the zone kinds of the FEA plan (engines/fea_plan.zones) in the words the answer names them by
-_ZONE_WORDS = {"wall": "the thin walls", "wall_spot": "thin spots in a wall", "corner": "the sharp inside corners",
+_ZONE_WORDS = {"wall": "the thin walls", "wall_spot": "thin spots in a wall", "taper": "the walls that thin towards an edge",
+               "corner": "the sharp inside corners",
                "round": "the rounded edges", "relief": "the raised or sunk detail", "fillet": "the fillets",
                "hole": "the holes", "notch": "the notches", "groove": "the grooves", "area": "an area you named"}
 
@@ -688,6 +749,13 @@ def planned_sizes(session_id: str, facts: dict | None = None) -> dict:
         if not isinstance(got, dict) or not got.get("sized"):
             if isinstance(got, dict) and got.get("sizing"):
                 out["why"] = SIZES_BEING_PLANNED
+            return out
+        from meshpipeline.application.plan_cost import mix_of
+        if mix_of(session_id) is not None:
+            # NOTE-57: the stage sized every body as a solid (panels.step: "at least 8.3 million elements, about 65
+            # minutes, down to about 1 mm at the thin walls") - never said for a model of shells and a solid; its
+            # count is the reading's cost (application/plan_cost.mix_side)
+            out["why"] = SIZES_FOR_THE_MIX
             return out
         pick = confirmed_plan_choice(session_id) or str(got.get("recommended") or PLAN_FULL)
         chosen, full = got.get(pick), got.get("full")

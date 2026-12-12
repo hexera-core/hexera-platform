@@ -40,6 +40,11 @@ export function verdictOf(opts = {}, fea = null) {
     const missed = asksWords(opts.asks) || "something you asked for was not met";
     return { cls: "warn", head: `Delivered, but ${missed}.`, sub: "Your mesh is ready. Each one is listed in the chat." };
   }
+  // VER-mark24: A CHANGE NOT MADE is never a bare "Passed." (case 7, 10 Dec: the only ask not done) - said once
+  const notMade = (opts.markResults || []).filter((r) => r && (r.status === "not_done" || r.status === "partly")).length;
+  if (notMade)
+    return { cls: "warn", head: `Passed its checks, but ${notMade} change${notMade === 1 ? "" : "s"} you asked for `
+      + `${notMade === 1 ? "was" : "were"} not made.`, sub: "Your mesh is ready. See Your change below." };
   // ...and a figure only this page measured (`pageNotes`), or the reviewer's notes, are listed under Notes here
   const notes = (opts.withNotes || []).length || opts.outcome === "passed_with_notes"
     || outcome === "concerns" || outcome === "unmeasured" || Number(opts.pageNotes) > 0;
@@ -66,12 +71,21 @@ export function tookWords(from, to) {
 /* THREE FIGURES, AS THE CHAT SAYS THEM (S05-04: the panel read 0.582, the chat 0.583 for one value): the server
    writes a measure to four figures (verdict_limits.words, ":.4g") and the chat rounds that to three, so the panel
    rounds the same way - through four figures - and both say 0.583 */
-const three = (v) => Number(Number(Number(v).toPrecision(4)).toPrecision(3)).toString();
+// three significant figures, in plain digits: a figure too small to matter reads 0, never "1.35e-10"
+const three = (v) => {
+  const n = Number(Number(Number(v).toPrecision(4)).toPrecision(3));
+  if (!Number.isFinite(n)) return String(v);
+  if (Math.abs(n) < 1e-4) return "0";
+  return Math.abs(n) >= 1e21 ? n.toString() : n.toLocaleString("en-US", { maximumSignificantDigits: 3, useGrouping: false });
+};
 
 /** What the mesh is made of, in the route's own word (the run box's, contracts/narration.count_noun): a shell's
  *  "shell elements", an FEA mesh's "elements", a flow mesh's "cells". */
 export function countNoun(surf = {}) {
   const fea = surf && surf.fea;
+  // NOTE-spec28: the server's own word for this mesh's count when it sends one (a brick mesh: "bricks")
+  const own = fea && typeof fea.noun === "string" ? fea.noun.trim() : "";
+  if (/^[a-z][a-z ]{2,30}$/.test(own)) return own;
   return !fea ? "cells" : fea.shell ? "shell elements" : "elements";
 }
 

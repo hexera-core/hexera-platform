@@ -572,6 +572,7 @@ def test_a_first_layer_for_y_plus_1_is_said_as_the_resolved_wall_it_is(tmp_path)
     fit = CR.wall_fit(ask, first, 0.004)
     assert fit["treatment"] == "resolved" and not CR.wall_moved(ask, fit)
     words = CR.wall_words(ask, fit, 10, 1.2)
-    # y+ is said at the first cell's centre, where a solver reads it: half the layer sized for y+ 1
-    assert words.startswith("a resolved wall: first layer") and "centre sits at y+ about 0.5 " in words, words
+    # CFDREQ-tmp22: said in plain words (the y+ at the first cell's centre stays in the row's facts)
+    assert words.startswith("first layer about ") and "sized for a resolved wall" in words and "y+" not in words, words
+    assert fit["y_plus"] == pytest.approx(0.5, rel=0.05)
     assert "wall functions" not in words

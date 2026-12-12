@@ -117,11 +117,17 @@ def build_checks(brief: dict[str, Any]) -> list[dict[str, Any]]:
                 # LAD-cfd-tmp3: no "hex core" on a flow the CAD-fitted mesher builds no cube core for
                 label = engine_label(str(engine), start=True)
                 who = planned_engine_words(str(engine), str(purpose), label)
+                # NOTE-spec20: a model with hex or mixed parts is named by what will be built
+                from meshpipeline.application.model_spec import plan_engine_words
+                who = plan_engine_words(brief.get("model_kinds")) or who
                 if who != label:
                     who = who[:1].upper() + who[1:]
-                add("engine_compatible",
-                    f"{who} can mesh this part for {purpose_label(str(purpose))}",
-                    PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
+                said = f"{who} can mesh this part for {purpose_label(str(purpose))}"
+                if ok and brief.get("loose_surfaces") and str(purpose) == "external_cfd":
+                    # LOOSE-3: a wrapped mesh is never silent - how loose surfaces are meshed for flow around them
+                    from meshpipeline.application.loose_surface import meshed_words
+                    said = meshed_words(str(engine))
+                add("engine_compatible", said, PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
         except Exception:
             # A gate that cannot run is not a gate that passed.
             add("engine_compatible", "Engine, purpose and input are compatible",
@@ -285,8 +291,20 @@ def _shell_numbers(facts: Any, stage_plan: dict | None) -> dict[str, Any]:
     return {}
 
 
+RULE_WHOLE_ASK = "NOTE-spec27"
+
+
+def _whole_ask_mm(part_matches: dict | None) -> float | None:
+    """NOTE-spec27: the element size the user's notes set for the whole mesh, as the checklist's reading holds it
+    (application/part_matches.reader_asks: the "global" ask, applied as a setting), in mm; None with none. Pure."""
+    for a in (part_matches or {}).get("asks") or () if isinstance(part_matches, dict) else ():
+        if isinstance(a, dict) and a.get("field") == "global" and a.get("how") == "set" and _mm(a.get("mm")):
+            return _mm(a.get("mm"))
+    return None
+
+
 def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict | None = None, *,
-                 triangles: bool = False) -> dict | None:
+                 triangles: bool = False, costing: bool = False) -> dict | None:
     """NOTE-xx: THE PLAN CARD'S MESH ROWS before Proceed - {"elements" (plain words), "base_size_mm", "base_size_why"
     ("from you" when the user's count or sizes set it, else "our default"), "finest_size_mm", "planned" (the count),
     "noun" ("elements" / "shell elements" / "cells")}, each only when the product holds it; None when it holds none.
@@ -299,6 +317,10 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
     if not _is_fea(purpose):
         words = _FLOW_WORDS.get(str(brief.get("engine") or "").lower().replace("_", "").replace("-", ""))
         return {"elements": words, "noun": "cells"} if words else None
+    if brief.get("model_reading"):
+        # NOTE-spec30: the words are being read into the model - no element, size or count of a plan not asked for
+        from meshpipeline.application.model_spec import READING_WORDS
+        return {"elements": READING_WORDS, "noun": "elements"}
     mesh_as = str(brief.get("mesh_as") or "")
     got = ((part_matches or {}).get("cost") or {}).get("after") if isinstance(part_matches, dict) else None
     after: dict = got if isinstance(got, dict) else {}
@@ -309,6 +331,16 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         plates = _TRIA_WORDS if triangles else _SHELL_WORDS
         if mesh_as == CARD_LABELS.get(pm.MESH_MIXED):
             return {"elements": f"{plates}; tets where it is thick", "noun": "elements"}
+        if mesh_as not in CARD_LABELS.values():
+            # NOTE-spec17: the user's own mix of parts (application/model_spec.mix_words)
+            kinds = set(brief.get("model_kinds") or ())
+            if kinds:
+                # NOTE-spec20: each kind of part by what it is built of (a hex part is not "tets")
+                solid = ("; hexahedra on the hex parts" if "solid_hex" in kinds else "") + (
+                    "; tets on the solid parts" if "solid" in kinds else "")
+            else:
+                solid = "; tets on the solid parts" if "solid" in mesh_as.lower() else ""
+            return {"elements": f"{plates} on the shell parts{solid}", "noun": "elements"}
         return {"elements": plates, "noun": "shell elements", **_shell_numbers(facts, stage_plan)}
     out: dict[str, Any] = {"noun": "elements"}
     if isinstance(facts, dict) and facts.get("base_mm"):
@@ -323,6 +355,9 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         n = int(facts.get("elements") or after.get("elements") or 0)
         if n:
             out["planned"] = n
+        if costing:
+            out["base_size_why"] += UPDATING
+            out.pop("planned", None)
     elif isinstance(stage_plan, dict) and stage_plan.get("known"):
         held = stage_plan.get("element_order")
         if held in _TET_WORDS:
@@ -334,7 +369,57 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
             out["finest_size_mm"] = _mm(stage_plan.get("finest_mm"))
         if int(stage_plan.get("planned") or 0):
             out["planned"] = int(stage_plan["planned"])
+        if costing and out.get("base_size_why"):
+            out["base_size_why"] += UPDATING
+            out.pop("planned", None)
+    if "solid_hex" in set(brief.get("model_kinds") or ()):
+        # NOTE-spec20: a hex model's rows - bricks, at the size held; the count and the finest size planned are the
+        # tetrahedral plan's and are not shown for bricks (none is planned before the run)
+        from meshpipeline.application.model_spec import PLAN_HEX_ELEMENTS
+
+        hexed = PLAN_HEX_ELEMENTS + ("; tetrahedra on the other solid parts"
+                                     if "solid" in set(brief.get("model_kinds") or ()) else "")
+        out["elements"] = hexed
+        out.pop("planned", None)
+        out.pop("finest_size_mm", None)
+        # NOTE-spec23: the size the bricks are built at - the model's own size on a part before a size typed for the
+        # whole mesh (engines/model_build.read_bodies, NOTE-spec1). With neither, the bricks are sized from the part
+        # when the run starts (its widest plate), not by the tetrahedral plan: that plan's default is not shown
+        held = brief.get("model_sizes")
+        mine = sorted(v for v in (_mm(s) for s in (held.values() if isinstance(held, dict) else ())) if v)
+        typed = isinstance(facts, dict) and "sizes" in set(facts.get("from_you") or ())
+        # NOTE-spec27 (dev, 11 Dec: "hex mesh, 2 mm" showed "Base size 2 mm: from you" on 3 parts of 7): the size
+        # typed for the whole mesh is read from the notes' own reading (the checklist's asks), which is there as soon
+        # as the words are read - the costing that carried it lands later, or not at all on a brick part
+        asked = _whole_ask_mm(part_matches)
+        if mine:
+            out["base_size_mm"] = mine[-1]
+            out["base_size_why"] = "from you"
+            if mine[0] < mine[-1]:
+                out["finest_size_mm"] = mine[0]
+        elif asked:
+            out["base_size_mm"] = asked
+            out["base_size_why"] = "from you"
+        elif not typed:
+            out.pop("base_size_mm", None)
+            out.pop("base_size_why", None)
     return out if len(out) > 1 else None
+
+
+#: NOTE-50: WHAT WAS TYPED IS STILL BEING COSTED (the reading runs, or its cost does: about 30 s on a small part). The
+#: card said "Base size 11.5 mm: our default ... about 360k" for the 23 s between "5 mm nominal element size" and Proceed
+#: (dev, 11 Dec, K01) - numbers the typed size had already replaced, shown as the plan. Until the cost lands the base
+#: row says it is being updated, and no count is shown
+RULE_COSTING = "NOTE-50"
+UPDATING = " - updating for what you typed"
+
+
+def costing_now(part_matches: dict | None, typed: bool) -> bool:
+    """NOTE-50: whether the user's typed asks are still being read or costed (the card's numbers are about to change).
+    Pure."""
+    pm = part_matches if isinstance(part_matches, dict) else {}
+    return bool(typed) and (bool(pm.get("cost_pending")) or pm.get("status") in ("reading", "ready")
+                            or bool(pm.get("stale")))
 
 
 def build_brief(session: Any, *, part_matches: dict | None = None,
@@ -392,6 +477,18 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
         if brief["mesh_as"] and brief.get("engine_params"):
             brief["engine_params_label"] = _clean(card_engine_settings(brief["mesh_as"], brief["engine_params"],
                                                                        elements=card_elements(_declared)))
+        # NOTE-spec17: parts the user said to mesh differently ("this one solid, everything else a shell") - the
+        # plan says which, the same as the "Your model" card beside it
+        from meshpipeline.application.model_spec import plan_kinds, plan_mix, plan_sizes
+        brief["mesh_as"] = _clean(plan_mix(session)) or brief["mesh_as"]
+        # NOTE-spec20: the treatments the model sets, so the card names the engine and the elements truly
+        brief["model_kinds"] = plan_kinds(session)
+        # NOTE-spec23: ...and the sizes it sets, so the card's base size is the one the bricks are built at
+        brief["model_sizes"] = plan_sizes(session)
+        # NOTE-spec30: until the words are read into the model the first time, the card says so - never a
+        # tetrahedral plan for words that may have asked for bricks or a shell
+        from meshpipeline.application.card_read import first_read_pending
+        brief["model_reading"] = first_read_pending(session)
     # THE CELL-LIMIT ANSWER IN WORDS on the card, never the parameter's own ("narrow gaps: within_limit")
     if brief.get("engine_params") and not brief.get("engine_params_label"):
         brief["engine_params_label"] = _clean(_params_words(brief["engine_params"]))
@@ -419,9 +516,15 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
         brief["part_matches"] = part_matches
     # NOTE-xx: THE PLAN CARD'S MESH ROWS, before Proceed and again after every typed ask (its cost rides on the checklist)
     if goal != "standalone":
-        plan = mesh_plan_of(brief, part_matches, stage_plan, triangles=triangles)
+        plan = mesh_plan_of(brief, part_matches, stage_plan, triangles=triangles,
+                            costing=costing_now(part_matches, bool(brief.get("user_notes"))))
         if plan:
             brief["mesh_plan"] = plan
+    # LOOSE-3: a model that is mostly loose surfaces says so on the card (its Input row, and how flow around it is meshed)
+    from meshpipeline.application import loose_surface
+    count = loose_surface.of_session(str(getattr(session, "id", "") or ""))
+    if count:
+        brief["loose_surfaces"] = count
     brief["checks"] = build_checks(brief)
     _add_display_labels(brief)
     return brief
@@ -495,6 +598,19 @@ def _add_display_labels(brief: dict[str, Any]) -> None:
         raw = brief.get(key)
         if raw:
             brief[f"{key}_label"] = to_label(raw)
+    if isinstance(brief.get("loose_surfaces"), dict) and brief.get("input_kind") in ("solid-body", "solid-assembly"):
+        # LOOSE-3: never "Solid body" on a model that is mostly loose surfaces
+        from meshpipeline.application.loose_surface import input_words
+        brief["input_kind_label"] = input_words(brief["loose_surfaces"])
+    # NOTE-spec20: a model with hex or mixed parts is named by what will be built
+    from meshpipeline.application.model_spec import plan_engine_words
+
+    if brief.get("engine_label") and plan_engine_words(brief.get("model_kinds")):
+        brief["engine_label"] = plan_engine_words(brief.get("model_kinds"))
+    if brief.get("engine_label") and brief.get("model_reading"):
+        # NOTE-spec30: the engine is named once the words are read
+        from meshpipeline.application.model_spec import READING_WORDS
+        brief["engine_label"] = READING_WORDS
 
     # The tier always applies, so the brief states it even when defaulted rather than omitting the
     # row. Derived from the declared authority, not a second copy of the default rule.

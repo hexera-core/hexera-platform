@@ -133,6 +133,10 @@ def prepare_surface(workspace, *, geometry_file: str,
         else:
             _write_solid(fh, wall_patch, body)
         _write_solid(fh, farfield_patch, _box_triangles(domain_min, domain_max))
+    # CFDREQ-64: boundary layers typed with faces picked - the walls' triangles on those faces become solids (patches)
+    # of their own before the edges are read, folded back into their wall after meshing
+    _split_picked_layers(ws, stl_path, walls=list(regions) if regions else [wall_patch],
+                         names=[*(list(regions) if regions else [wall_patch]), farfield_patch], box=(bb_min, bb_max))
 
     # Persist the REQUESTED far-field box corners. The domain-extent gate
     # must measure the box the builder prepared - NOT the octree-padded mesh
@@ -202,8 +206,24 @@ def _to_fms(ws: Path, feature_angle: float, bashrc: str) -> str:
     return "geom.stl"
 
 
+def _split_picked_layers(ws: Path, stl_path: Path, *, walls: list, names: list, box) -> None:
+    """CFDREQ-64 on cfMesh: geom.stl's wall solids cut where they lie on the faces picked for layers (in place: the
+    patches come from its solids); the rows are told by render_cfmesh_case from the record. Never raises."""
+    from meshpipeline.engines import cfd_layers_here as LH
+    from meshpipeline.engines import cfd_requirements as CR
+    try:
+        ask = CR.Ask.of(ws, "cfmesh")
+        if ask is None or not LH.count_entries(ask.req):
+            LH.save(ws, None)
+            return
+        LH.split_surface(ask, ws, stl_path, str(walls[0]), names, box=box, walls=walls, in_place=True)
+    except Exception:  # noqa: BLE001 - one bad spot never ends a run: the faces keep the wall's layers, told
+        logger.warning("cfMesh: the wall was not split on the faces picked for layers", exc_info=True)
+        LH.save(ws, None)
+
+
 def prepare_surface_internal(workspace, *, surfaces_src: dict, feature_angle: float = 30.0,
-                             bashrc: str = _DEFAULT_BASHRC) -> dict:
+                             bashrc: str = _DEFAULT_BASHRC, wall_name: str | None = None) -> dict:
     ws = Path(workspace)
     if not surfaces_src:
         raise ValueError("internal topology needs named boundary surfaces "
@@ -224,6 +244,9 @@ def prepare_surface_internal(workspace, *, surfaces_src: dict, feature_angle: fl
 
     bb_min = [min(v[i] for t in all_tris for v in t) for i in range(3)]
     bb_max = [max(v[i] for t in all_tris for v in t) for i in range(3)]
+    if wall_name:
+        # CFDREQ-64: the wall's triangles on the faces picked for layers, solids of their own (see prepare_surface)
+        _split_picked_layers(ws, stl_path, walls=[wall_name], names=list(surfaces_src), box=(bb_min, bb_max))
     surface = _to_fms(ws, feature_angle, bashrc)
     return {"surface_file": surface, "body_bbox": [bb_min, bb_max],
             "patch_names": list(surfaces_src)}
@@ -256,15 +279,20 @@ def domain_from_strategy(body_bbox, L: float, strategy: dict | None = None,
     before, and every body whose largest extent is not streamwise failed that gate: a rotor came
     back with 47.8 lengths downstream where 8 were asked (2026-10-04). It is kept in the signature
     for callers only."""
-    from meshpipeline.engines.far_field import far_field_box, margins_from
+    from meshpipeline.engines.far_field import chosen_ruler, far_field_box, margins_from
     (bmin, bmax) = body_bbox
     s = strategy or {}
     req = request or {}
+    # PLAN-cfd-new2: a body flat across the flow (a rotor) is measured in its largest extent across it; a strategy's
+    # own reference length stands as before
+    ref_m, flat, ruler_words = chosen_ruler(bmin, bmax, req.get("flow_axis"), req)
+    ref_m = s.get("reference_length_m") or ref_m
+    flat = flat and not s.get("reference_length_m")
+    logger.info("far field sized in %s", ruler_words)
     margins = margins_from(s.get("domain_margin"), req.get("requested_extents"),
-                           req.get("request_txt"))
+                           req.get("request_txt"), flat=flat)
     return far_field_box(bmin, bmax, margins, flow_axis=req.get("flow_axis"),
-                         reference_length_m=(s.get("reference_length_m")
-                                             or req.get("reference_length_m")), up_axis=req.get("up_axis"))
+                         reference_length_m=ref_m, up_axis=req.get("up_axis"))
 
 
 def _render_object_refinements(features: list, *, cell_floor: float = 0.0) -> str:
@@ -1285,7 +1313,17 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                 **({"over_limit": True} if est > _limit else {})}
 
     n_layers = max(0, int(strategy.get("n_layers", 0)))
-    if n_layers > 0:
+    # CFDREQ-64: the walls' patches cut on the faces picked for layers (prepare_surface), each with its own count
+    from meshpipeline.engines import cfd_layers_here as _LH
+    _lh_split = _LH.from_record(ws) if _ask is not None else None
+    _lh_n: dict = {}
+    if _ask is not None:
+        _LH.tell_heights(_ask)
+        if _lh_split is not None:
+            _lh_n = _LH.counts(_ask, _lh_split, {}, default=n_layers)
+        else:
+            _LH.tell_unsplit(_ask, ws)
+    if n_layers > 0 or any(int(v) > 0 for v in _lh_n.values()):
         ratio = float(strategy.get("thickness_ratio", 1.2))
         first = strategy.get("first_layer_thickness")
         first_line = (f" maxFirstLayerThickness {float(first):.6g};" if first else "")
@@ -1302,8 +1340,11 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
                                  and str(p.get("name")) != wall_patch
                                  and not is_ground(str(p.get("name")), "wall")]
         _entries = "".join(
-            f"        {w}\n        {{ nLayers {n_layers}; thicknessRatio {ratio:g};"
-            f"{first_line} allowedDiscontinuity 0; }}\n" for w in dict.fromkeys(_walls))
+            f"        {w}\n        {{ nLayers {_lh_n.get(w, n_layers)}; thicknessRatio {ratio:g};"
+            f"{first_line} allowedDiscontinuity 0; }}\n" for w in dict.fromkeys(_walls)
+            if int(_lh_n.get(w, n_layers)) > 0)
+        if _lh_split is not None:
+            _entries += _LH.cfmesh_entries(_lh_split, _lh_n, ratio=ratio, first_line=first_line)
         # CFDREQ-30: the layer optimiser's parameters in full - its relThicknessTol is what holds a layer to
         # the height asked (one layer is otherwise ~0.63 of the wall cell, whatever maxFirstLayerThickness says)
         from meshpipeline.engines.cfd_requirements import CFMESH_LAYER_OPTIMISATION
@@ -1325,6 +1366,9 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
             continue
         of_type = _ROLE_TO_OF_TYPE.get(role, "patch")
         entries.append(f"        {nm} {{ newName {nm}; type {of_type}; }}")
+    if _lh_split is not None:
+        # CFDREQ-64: the picked patches keep their names (and are walls) until createPatch folds them back
+        entries += [f"        {r} {{ newName {r}; type wall; }}" for r in _lh_split.source]
     # 2D (default_boundary=False): NO defaultName/defaultType. cartesian2DMesh's
     # generated front/back planes do NOT match newPatchNames entries (live-proven:
     # even identity entries missed them and defaultName absorbed all 34k faces into
@@ -1338,6 +1382,11 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
 
     (ws / "system").mkdir(parents=True, exist_ok=True)
     (ws / "system" / "meshDict").write_text("".join(dict_parts))
+    if _lh_split is not None:
+        # CFDREQ-64: folded back into the wall after meshing (engines/cfmesh/native runs createPatch on it)
+        _LH.write_create_patch(ws, _LH.fold_patches(_lh_split),
+                               "FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }\n")
+        _LH.told(_ask, _lh_split, {**{w: n_layers for w in _lh_split.names if w not in _lh_split.source}, **_lh_n}, ws)
     if _ask is not None:
         _ask.write(ws)
         CR.say_sync(ws, _ask.lines())
@@ -1983,7 +2032,7 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
     _srcs = _staged["srcs"]
     prep = prepare_surface_internal(
         workspace, surfaces_src=_srcs,
-        feature_angle=float(args.get("feature_angle", 30.0)))
+        feature_angle=float(args.get("feature_angle", 30.0)), wall_name=str(_wall_key))
     if _staged.get("bbox"):
         prep["body_bbox"] = _staged["bbox"]          # the domain is every passage's
     # the local passage radius of the staged boundary (wall + port caps close it) sizes the
@@ -2191,9 +2240,11 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
             _ax, _ = flow_axis_of(_req.get("flow_axis"))
             if _areas:
                 dmin, dmax = list(dmin), list(dmax)
+                from meshpipeline.engines.far_field import chosen_ruler
                 _rec = grow_for_blockage(dmin, dmax, _ax, _areas[_ax], ruler_m=ruler_of(
                     body_bbox[0], body_bbox[1], _req.get("flow_axis"),
-                    strategy.get("reference_length_m") or _req.get("reference_length_m")))
+                    strategy.get("reference_length_m") or chosen_ruler(body_bbox[0], body_bbox[1],
+                                                                       _req.get("flow_axis"), _req)[0]))
                 if _rec is not None:
                     logger.warning("far field: %s", blockage_words(_rec))
     from meshpipeline.engines.declared_boundary import body_walls, farfield_name

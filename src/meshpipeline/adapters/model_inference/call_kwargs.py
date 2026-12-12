@@ -88,9 +88,17 @@ def spec_for(role: str) -> SamplingSpec:
         return SamplingSpec(max_tokens=provcfg.SEARCH_SUMMARIZER_MAX_TOKENS,
                             temperature=provcfg.SEARCH_SUMMARIZER_TEMPERATURE,
                             thinking_off=True, effort=provcfg.SEARCH_SUMMARIZER_EFFORT)
+    if role == "shell_fixer":
+        # AILOOP-11: the shell AI fix loop asks what the visual reviewer asks (pictures, one tool call), so it
+        # samples as the reviewer does; how hard Claude thinks is its own
+        return SamplingSpec(max_tokens=rcfg.REVIEWER_MAX_TOKENS,
+                            temperature=rcfg.REVIEWER_TEMPERATURE,
+                            top_p=rcfg.REVIEWER_TOP_P, top_k=rcfg.REVIEWER_TOP_K,
+                            presence_penalty=rcfg.REVIEWER_PRESENCE_PENALTY, stream=True,
+                            effort=provcfg.SHELL_FIXER_EFFORT)
     raise KeyError(
         f"no sampling spec for role {role!r}; roles that have one: "
-        "['builder', 'intake', 'planner', 'summarizer', 'visual_reviewer']")
+        "['builder', 'intake', 'planner', 'shell_fixer', 'summarizer', 'visual_reviewer']")
 
 
 def _openai_wire(target: RouteTarget, spec: SamplingSpec) -> dict:

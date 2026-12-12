@@ -174,7 +174,7 @@ def test_a_size_set_but_not_built_is_not_applied_with_the_number_built(tmp_path)
     p = {"status": "applied", "built": "cells of 0.5 mm on the body's walls", "built_m": 0.0005, "patches": ["wall"]}
     got = CR._place_row(tmp_path, req, req["rows"][0], p)
     assert got["applied"] is False and got["met"] is False and got["measured"] == pytest.approx(1.0)
-    assert got["delivered"].startswith("not applied - asked 0.5 mm, built 1 mm")
+    assert got["delivered"] == "not applied - asked 0.5 mm, built about 1 mm"
     req["local"][0]["mm"] = 2.0
     ok = CR._place_row(tmp_path, req, req["rows"][0], {**p, "built_m": 0.002})
     assert ok["applied"] is True and ok["met"] is True
@@ -392,7 +392,7 @@ def test_a_relative_ask_is_judged_against_the_cell_before_it(tmp_path):
     p = {"status": "applied", "built": "cells of 0.5 mm on the body's walls", "built_m": 0.0005,
          "patches": ["wall"], "before_m": 0.001}
     got = CR._place_row(tmp_path, finer, finer["rows"][0], p)
-    assert got["applied"] is False and "1 mm without the ask" in got["delivered"]
+    assert got["applied"] is False and got["delivered"] == "not applied - about 1 mm before, about 1 mm now"
     same = CR._place_row(tmp_path, finer, finer["rows"][0], {**p, "built_m": 0.001})
     assert same["applied"] is False                               # planned at the size it already had: not finer
     ok = CR._place_row(tmp_path, finer, finer["rows"][0], {**p, "built_m": 0.001, "before_m": 0.002})

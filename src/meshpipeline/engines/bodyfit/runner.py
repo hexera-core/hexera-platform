@@ -314,6 +314,52 @@ def _check(ws: Path, *, bashrc: str) -> dict:
     return check_mesh(ws, bashrc=bashrc)
 
 
+def _check_mended(ws: Path, *, bashrc: str) -> tuple[dict, dict]:
+    """checkMesh, and LAD-cfd-tmp83 when it found highly skewed faces on a sound mesh: those faces mended where they
+    are (engines/bodyfit/skew_mend) and the mesh checked again. (the check, the mend's record or {})."""
+    q = _check(ws, bashrc=bashrc)
+    if q.get("fatal") or not int(q.get("skew_faces") or 0):
+        return q, {}
+    from meshpipeline.engines.bodyfit import skew_mend as SM
+    skip = SM.gate(int(q.get("skew_faces") or 0), q.get("max_skewness"))
+    if skip:
+        # many faces, or far past the line: a small move squares few of them (lab: 10-40 min for a few percent) -
+        # nothing changed, nothing said beyond the check's own note
+        return q, {"rule": SM.RULE, "changed": False, "skipped": skip}
+    t = time.monotonic()
+    rec = SM.mend(ws)
+    if rec.get("changed"):
+        shutil.rmtree(ws / "constant" / "polyMesh" / "sets", ignore_errors=True)
+        again = _check(ws, bashrc=bashrc)
+        if again.get("fatal") or int(again.get("failed_checks") or 0) > int(q.get("failed_checks") or 0):
+            # never expected (every moved cell is checked the right way out): the mesh as built is put back
+            logger.warning("bodyfit: the skew mend did not pass the check; the mesh as built is kept")
+            SM.restore(ws)
+            again = _check(ws, bashrc=bashrc)
+            rec.update(changed=False, undone=True)
+        else:
+            rec.update(skew_faces_before=int(q.get("skew_faces") or 0),
+                       skew_faces_after=int(again.get("skew_faces") or 0),
+                       max_skewness_before=q.get("max_skewness"), max_skewness_after=again.get("max_skewness"))
+        SM.drop_backup(ws)
+        q = again
+    rec["seconds"] = round(time.monotonic() - t, 1)
+    return q, rec
+
+
+def _skew_words(recs: list) -> str:
+    """LAD-cfd-tmp83: one sentence for the skew mends a delivered mesh went through (a route's, the rooms cut's)."""
+    from meshpipeline.engines.bodyfit import skew_mend as SM
+    done = [r for r in recs if isinstance(r, dict) and r.get("changed") and r.get("faces_mended")]
+    if not done:
+        return ""
+    return SM.words({"changed": True, "faces_mended": sum(int(r["faces_mended"]) for r in done),
+                     "faces_left": int(done[-1].get("skew_faces_after") or 0),
+                     "moved_max_mm": max(float(r.get("moved_max_mm") or 0.0) for r in done),
+                     "layers_moved": any(r.get("layers_moved") for r in done),
+                     "places_mm": [p for r in done for p in (r.get("places_mm") or [])]})
+
+
 def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> dict:
     from meshpipeline.engines.layer_census import census, first_layer_quality
     if layers <= 0:
@@ -498,7 +544,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, 
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
                                           "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit",
                                           "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells",
-                                          "fill_points_mm", "band_flat_lowered")
+                                          "fill_points_mm", "band_flat_lowered", "sharp_edge_nodes",
+                                          "sharp_edge_mm", "sharp_edge_places_mm", "sharp_edge_words")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -560,7 +607,10 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, 
                 entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
                 return entry
     shutil.rmtree(pm / "sets", ignore_errors=True)
-    q = _check(ws, bashrc=bashrc)
+    # LAD-cfd-tmp83: a handful of highly skewed faces are mended where they are before the route is weighed
+    q, mended = _check_mended(ws, bashrc=bashrc)
+    if mended:
+        entry["skew_mend"] = mended
     entry["mesh_ok"] = bool(q.get("mesh_ok"))
     entry["fatal"] = list(q.get("fatal") or [])
     entry["failed_checks"] = int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1))
@@ -1148,16 +1198,32 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         if rooms:
             record["enclosed_air"] = rooms
             if rooms.get("changed"):
-                q = dict(_check(ws, bashrc=bashrc))
+                q, mended_cut = _check_mended(ws, bashrc=bashrc)
+                q = dict(q)
+                if mended_cut:
+                    record["skew_mend_cut"] = mended_cut
                 record["pick"]["rooms_words"] = rooms["words"]
                 if isinstance(chosen, dict):
                     entry: dict = chosen
                     entry.update(quality=q, cells=q.get("cells"),
                                  cell_types={k: q[k] for k in CELL_TYPES if q.get(k) is not None})
+        # LAD-cfd-tmp83: the skewed faces squared up where they were, said with the mesh (the route's mend and the
+        # rooms cut's, added up)
+        skew_words = _skew_words([(chosen or {}).get("skew_mend"), record.get("skew_mend_cut")])
+        if skew_words:
+            record["pick"]["skew_words"] = skew_words
+        if isinstance(chosen, dict) and chosen.get("sharp_edge_words"):
+            # LAD-cfd-tmp84: where the layers end before a sharp edge, said with the mesh
+            record["pick"]["sharp_edge_words"] = str(chosen["sharp_edge_words"])
         if spec.get("box_patches"):
             # LAD-cfd-912: the box's inlet, outlet, sides and top in place of the one far-field patch
             from meshpipeline.engines.bodyfit.box_patches import split_far_patch
             record["box"] = split_far_patch(ws / "constant" / "polyMesh", spec)
+        # VER-mark8..11: the marks' asks met on the built mesh HERE, where OpenFOAM is (the finalizing worker has none);
+        # the mesh checked again when a mark changed it
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        if rework_beside_mesher(ws, bashrc=bashrc):
+            q.update(_check(ws, bashrc=bashrc))
         t = time.monotonic()
         # WALL-tmp4: route P built fewer layers for the machine's memory - counted against what was built, and said
         got = chosen.get("memory_fit") if isinstance(chosen, dict) else None

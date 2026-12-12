@@ -162,8 +162,9 @@ def test_the_stage_opens_greyed_out_while_naming_then_takes_the_models_labels_an
 
     # ADD: a click near the centre of the two concentric top faces snaps to the inner one; a
     # click 100 mm out, past the inner face, snaps to the outer one; a point off any measured
-    # face lands where it is, with a box for the size. DELETE: the row's button takes the row
-    # and its pin.
+    # face lands where it is, with a box for the size. REMOVE on an opening the check found: it
+    # becomes "not an opening" - its line and its sticker go out of sight at once (Areen, 11 Dec:
+    # a hole that is not an opening is not marked), its row stays for the confirmation.
     edited = live.evaluate(f"""(() => {{
       const h = window._vdbg['gstage:{SESSION}'], root = document.getElementById('gstage-{SESSION}');
       const snapped = h.add([0.51, 0.26, 0.5], [0, 0, 1]);
@@ -175,15 +176,34 @@ def test_the_stage_opens_greyed_out_while_naming_then_takes_the_models_labels_an
       return {{snapped: {{id: snapped.id, on: !!snapped.snapped, d: snapped.diameter_mm, at: snapped.centroid_mm}},
                outer: {{id: outer.id, on: !!outer.snapped, d: outer.diameter_mm}},
                free: {{id: free.id, on: !!free.snapped, shape: free.shape, box: !!freeRow.querySelector('.gc-dia')}},
-               ids: h.openings(), pins: h.pins(), selected: h.selected(),
-               rows: [...root.querySelectorAll('.gc-table tbody tr')].map(tr => tr.dataset.id),
-               pinEls: [...root.querySelectorAll('.gc-pin')].map(p => p.textContent)}};
+               ids: h.openings(), selected: h.selected(),
+               rows: [...root.querySelectorAll('.gc-table tbody tr:not([hidden])')].map(tr => tr.dataset.id),
+               role2: root.querySelector('tr[data-id="2"] .gc-role').value,
+               count: root.querySelector('.gc-open-n').textContent,
+               note: root.querySelector('.gc-closed-note').textContent}};
     }})()""")
+    pin_els = live.evaluate(f"""[...document.querySelectorAll('#gstage-{SESSION} .gc-pin')]
+      .map(p => p.textContent).filter(t => !t.startsWith('2 '))""")
+    # sticker 2 is out of sight even when chosen (a chosen mark is never merged into a cluster, so only the rule
+    # hides it); then the choice goes back to opening 5
+    gone = live.evaluate(f"""(() => {{
+      const h = window._vdbg['gstage:{SESSION}'];
+      h.select(2); h.marks();
+      const pin = [...document.querySelectorAll('#gstage-{SESSION} .gc-pin')].find(p => p.textContent.startsWith('2 '));
+      const out = pin.style.display; h.select(5); return out;
+    }})()""")
+    assert gone == "none", gone
     assert edited["snapped"] == {"id": 3, "on": True, "d": 100.0, "at": [500.0, 250.0, 500.0]}, edited
     assert edited["outer"] == {"id": 4, "on": True, "d": 300.0}, edited
     assert edited["free"] == {"id": 5, "on": False, "shape": "unknown", "box": True}, edited
-    assert edited["ids"] == [1, 3, 4, 5] and edited["pins"] == 4 and edited["rows"] == ["1", "3", "4", "5"], edited
-    assert sorted(edited["pinEls"]) == ["1", "3", "4", "5"] and edited["selected"] == 5, edited
+    assert edited["ids"] == [1, 2, 3, 4, 5] and edited["rows"] == ["1", "3", "4", "5"], edited
+    assert edited["role2"] == "not_an_opening" and edited["count"] == "4", edited
+    assert edited["note"] == "1 other hole is treated as closed. Add an opening to change one.", edited
+    assert edited["selected"] == 5, edited
+    # the stickers say each opening's number and the name the row holds now (the model's, once it landed - the
+    # old expectation of bare numbers predates CHECK-2's named stickers), and none for the removed one
+    assert sorted(pin_els) == ["1 water_in (inlet)", "3 opening_3 (outlet)", "4 opening_4 (outlet)",
+                               "5 drain (outlet)"], pin_els
 
     # PROCEED refuses while the free opening has no size, and says which one
     refused = live.evaluate(f"""(() => {{
@@ -197,7 +217,7 @@ def test_the_stage_opens_greyed_out_while_naming_then_takes_the_models_labels_an
     assert refused["focused"] is True and refused["enabled"] is True, refused
 
     # with the size typed, PROCEED sends what is on the table: the model's name for 1, the
-    # snapped faces' sizes for 3 and 4, the typed size for 5, and nothing of 2
+    # snapped faces' sizes for 3 and 4, the typed size for 5, and 2 as not an opening (no patch, the server's rule)
     live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{SESSION}');
       root.querySelector('tr[data-id="5"] .gc-dia').value = '55';
@@ -205,11 +225,12 @@ def test_the_stage_opens_greyed_out_while_naming_then_takes_the_models_labels_an
     }})()""")
     live.wait_for("window.__confirmed !== null", timeout=30, what="the confirmation to be sent")
     body = live.evaluate("window.__confirmed")
-    assert [o["id"] for o in body["openings"]] == [1, 3, 4, 5]
-    assert [o["name"] for o in body["openings"]] == ["water_in", "opening_3", "opening_4", "drain"]
-    assert body["openings"][1]["diameter_mm"] == 100.0 and body["openings"][1]["centroid_mm"] == [500.0, 250.0, 500.0]
-    assert body["openings"][2]["diameter_mm"] == 300.0
-    assert body["openings"][3]["diameter_mm"] == 55 and body["openings"][3]["centroid_mm"] == [200.0, 0.0, 100.0]
+    assert [o["id"] for o in body["openings"]] == [1, 2, 3, 4, 5]
+    assert [o["role"] for o in body["openings"]] == ["inlet", "not_an_opening", "outlet", "outlet", "outlet"]
+    assert [o["name"] for o in body["openings"]] == ["water_in", "air_out", "opening_3", "opening_4", "drain"]
+    assert body["openings"][2]["diameter_mm"] == 100.0 and body["openings"][2]["centroid_mm"] == [500.0, 250.0, 500.0]
+    assert body["openings"][3]["diameter_mm"] == 300.0
+    assert body["openings"][4]["diameter_mm"] == 55 and body["openings"][4]["centroid_mm"] == [200.0, 0.0, 100.0]
     assert body["part"] == "test duct" and body["flow"] == "internal"
     assert body["unit"] == "mm" and body["scale_to_m"] is None      # the unit box, untouched, says what was assumed
     # answered, the stage settles: the form goes, the part stays beside the conversation until the run starts

@@ -121,6 +121,10 @@ def assembly_block(asm: Mapping) -> dict | None:
              "tie": "Bonded, tied: each part meshed on its own and tied where they touch (the parts could not be "
                     "fused into one mesh, or a pair is set not to be bonded)."}.get(mode, "")
     from meshpipeline.cad import fea_pairs as FP
+    from meshpipeline.engines.fea_plan import apart_words
+
+    # PLAN-fea-17: parts that touch nowhere are said as they are - separate pieces, not joined - never "bonded"
+    words = apart_words(asm) or words
 
     # PLAN-fea-19/20: every pair's type and every overlap's owner, as the run joined them
     pairs = [{"key": c.get("key"), "parts": c.get("parts"), "kind": c.get("kind"), "type": c.get("type"),
@@ -179,6 +183,31 @@ def _asked_words(q) -> list[str]:
     """PLAN-fea-34: each requirement of the user's notes, asked against delivered ([] with none)."""
     from meshpipeline.engines.mesh_requirements import report_words
     return report_words(q.get("requirements"))
+
+
+def roots_block(rules: Mapping) -> dict | None:
+    """PLAN-fea-38 / PLAN-fea-40 as built, in plain words: the elements through the thin wall where each root meets the
+    thicker part, and through the section it runs into (the neck) - each the fewest measured against the number
+    planned. None when the part has no root."""
+    j, s = rules.get("junctions") or {}, rules.get("sections") or {}
+    if not j.get("places") and not s.get("places"):
+        return None
+
+    def part(row: Mapping, what: str) -> str:
+        n, need = row.get("min"), row.get("needed")
+        if n is None:
+            return ""
+        short = len(row.get("short") or [])
+        return (f"at least {float(n):.2g} elements through {what} ({need} planned"
+                + (f"; {short} place(s) a little under it)" if short else ")"))
+
+    said = [w for w in (part(j, "the thin wall where it meets the thicker part"), part(s, "the section it runs into"))
+            if w]
+    if not said:
+        return None
+    places = max(int(j.get("places") or 0), int(s.get("places") or 0))
+    return {"places": places, "junction_min": j.get("min"), "section_min": s.get("min"),
+            "words": f"Roots and necks ({places} place(s)): " + "; ".join(said) + "."}
 
 
 def results(workspace) -> dict | None:
@@ -252,6 +281,7 @@ def results(workspace) -> dict | None:
                                               f"{s.get('thickness_mm')} mm wall" for s in short[:5])
                           if short else "Not measured on this mesh."))}
 
+    roots = roots_block(rules)
     spot_rows = {s.get("spot"): s for s in (rules.get("hot_spots") or {}).get("short") or []}
     spots = []
     for h in plan.get("hot_spots") or []:
@@ -330,6 +360,11 @@ def results(workspace) -> dict | None:
         extra["typical_size_mm"] = float(fea["typical_size_mm"])
     # FEAW-new1: 4-node tetrahedra when the user asked for linear elements - said as built, in every line
     tets = "4-node tetrahedra (linear)" if order == 1 else "quadratic tetrahedra (10-node)"
+    # SHSTAGE-7b: a shell asked for and this solid delivered instead - why, the report's first line
+    from meshpipeline.engines.shell_run import asked_not_made
+    lead = asked_not_made(ws)
+    if lead:
+        extra["lead"] = lead
     return {**extra,
         "title": "FEA mesh",
         "summary": (f"{cells:,} {tets}, a solid mesh"
@@ -343,7 +378,9 @@ def results(workspace) -> dict | None:
         "elements": cells,
         "through_wall": through,
         "plan_words": (list(plan.get("words") or []) + ([net["words"]] if net and net.get("words") else [])
-                       + [w for w in [tiny_words(tiny), faces_said] if w] + _asked_words(q)),
+                       + [w for w in [tiny_words(tiny), faces_said, (roots or {}).get("words")] if w]
+                       + _asked_words(q)),
+        **({"roots": roots} if roots else {}),
         "hot_spots": spots,
         "faces": faces,
         "download": {"words": "The full download holds:",
@@ -356,5 +393,6 @@ def results(workspace) -> dict | None:
     }
 
 
-__all__ = ["CONTAINS", "CONTAINS_LINEAR", "JOINT_WORDS", "SAME_NUMBERS", "assembly_block", "results", "safety_net_block",
+__all__ = ["CONTAINS", "CONTAINS_LINEAR", "JOINT_WORDS", "SAME_NUMBERS", "assembly_block", "results", "roots_block",
+           "safety_net_block",
            "viewer_face_names"]

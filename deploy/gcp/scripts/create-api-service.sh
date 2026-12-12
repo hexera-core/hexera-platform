@@ -129,6 +129,7 @@ for pair in "POSTGRES_PASSWORD:POSTGRES_PASSWORD_SECRET" \
             "DEEPSEEK_API_KEY:DEEPSEEK_API_KEY_SECRET" \
             "MESH_API_KEY:MESH_API_KEY_SECRET" \
             "OPENAI_API_KEY:OPENAI_API_KEY_SECRET" \
+            "ANTHROPIC_API_KEY:ANTHROPIC_API_KEY_SECRET" \
             "USER_TOKEN_SECRET:USER_TOKEN_SECRET_SECRET" \
             "STRIPE_API_KEY:STRIPE_API_KEY_SECRET" \
             "STRIPE_WEBHOOK_SECRET:STRIPE_WEBHOOK_SECRET_SECRET" \
@@ -312,6 +313,11 @@ fi
   || API_ENV_PAIRS+=("CAD_REPAIR_STANDALONE_JOBS=${CAD_REPAIR_STANDALONE_JOBS}")
 [ -z "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] \
   || API_ENV_PAIRS+=("CAD_REPAIR_INVESTIGATION_TRACE=${CAD_REPAIR_INVESTIGATION_TRACE}")
+# The FEA local change (VER-mark24), only when stated: the worker makes it; the API's reply to a change request says
+# "the rest stays as it is" only when it is on and the change will be made there.
+[ -z "${FEA_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("FEA_LOCAL_REWORK=${FEA_LOCAL_REWORK}")
+# ...and the shell local change (VER-shmark3/4), for a reply that may promise the rest only when it is used.
+[ -z "${SHELL_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("SHELL_LOCAL_REWORK=${SHELL_LOCAL_REWORK}")
 # UNTICKED IS A STATED INTENT TOO. The live-setting check below refuses to drop a name this run
 # does not declare, so a revision that once had repair on could never be deployed with it off: the
 # rollout stopped and the old revision kept serving with repair enabled. An unset opt-in is named
@@ -347,6 +353,8 @@ OPT_IN_DROPPABLE=()
 [ -n "${CAD_REPAIR_MESH_HANDBACK:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_MESH_HANDBACK)
 [ -n "${CAD_REPAIR_STANDALONE_JOBS:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_STANDALONE_JOBS)
 [ -n "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_INVESTIGATION_TRACE)
+[ -n "${FEA_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(FEA_LOCAL_REWORK)
+[ -n "${SHELL_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(SHELL_LOCAL_REWORK)
 # The database this deployment migrated. POSTGRES_* and not DATABASE_URL: a DSN carries the
 # password, and DATABASE_URL is declared secret precisely because it does.
 if [ -n "${MIGRATE_DB_HOST:-}" ]; then

@@ -392,8 +392,12 @@ def reader_asks(sec: Mapping | None, *, route: str, here: str = "") -> list[dict
             continue
         field = str(r.get("field") or "")
         why = MR.not_on_route(field, "flow" if flow else "fea", "" if flow else kind, r, req)
+        # (NOTE-spec27: the whole-mesh size as a number too - the plan card's size row reads it before any costing)
+        whole = (req.get("sizes") or {}).get("global_mm") if field == "global" else None
         out.append({"what": str(r["asked"]), "quote": str(r.get("quote") or ""), "field": field,
-                    "how": ASK_NOT_HERE if why else ASK_SET, **({"why": why} if why else {})})
+                    "how": ASK_NOT_HERE if why else ASK_SET, **({"why": why} if why else {}),
+                    **({"mm": float(whole)} if isinstance(whole, (int, float)) and not isinstance(whole, bool)
+                       and whole > 0 else {})})
     for d in sec.get("dropped") or ():
         text = str(d or "").strip()
         if text:
@@ -741,7 +745,10 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
         # CHAT-new3: the user's words whole (the card wraps them), never cut with "…"
         rows.append({"phrase": e.get("phrase"), "words": " ".join(str(e.get("quote") or "").split()),
                      "quote": e.get("quote") or "", "parts": ids,
-                     "parts_text": "the edges" if edges else _where(e, ids, names, one_part),
+                     # NOTE-54: the holes our reading took for "the bolt holes", by their sizes
+                     "parts_text": "the edges" if edges else (str(e["chosen"]) if e.get("chosen") else
+                                                              _where(e, ids, names, one_part)),
+                     **({"chosen": True} if e.get("chosen") else {}),
                      "size": size_words(e), "picked": e.get("why") == "picked by you",
                      **({"edges": True} if edges else {}),
                      **({"rest": True} if one_part and e.get("rest_parts") and not e.get("parts") and not edges
@@ -795,18 +802,12 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
     return out
 
 
-_JUNK_NAME = re.compile(r"^(?:p|pt|part|body|solid|shape|component|comp|feature|brep|item|mesh|object|obj|unnamed|"
-                        r"default|copy|instance|occurrence|occ)?[\s_\-.#:]*\d*(?:\s*[(\[<]\d+[)\]>])?$", re.I)
-
-
 def readable(name: str) -> str:
     """A CAD part name shown to the user only when it reads as a name ("Bolt M8", "Rail"); "p5 (3)", "Body1",
-    "Solid_12" and the like say nothing and are left out."""
-    n = " ".join(str(name or "").split())
-    letters = re.sub(r"[^A-Za-z]", "", n)
-    if len(letters) < 3 or _JUNK_NAME.match(n) or re.fullmatch(r"[A-Za-z]{0,2}[\d\W_]+", n):
-        return ""
-    return n[:40]
+    "Solid_12" and the like say nothing and are left out. The one rule every body name follows (contracts/body_names,
+    NOTE-52)."""
+    from meshpipeline.contracts.body_names import readable as _readable
+    return _readable(name)
 
 
 def card_picture(session_id: str, name: str) -> bytes | None:
@@ -1085,6 +1086,33 @@ def for_run(session_id: str, user_notes, request_txt) -> dict | None:
 
 #: NOTE-26: the reading whose count line was said (one line per reading, never one for notes since changed)
 COUNT_SAID = "part_cost_said.json"
+
+
+def count_now(session: Any) -> dict | None:
+    """NOTE-61: the count the run would plan with the notes as they stand - the cost of their current reading ("after",
+    the run's own "Estimated before meshing", NOTE-26) - else, while it is not costed, the count the notes state in
+    code (fea_driver.typed_count: the count the run aims at). {"elements", "at_least", ..., "source": "cost" | "asked",
+    "mode"} or None when the notes set no count and no cost has landed. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        sid = str(getattr(session, "id", "") or "")
+        own = getattr(session, "user_notes", None)
+        seen = parts_seen(read_check(sid))
+        stored = _read(sid, MATCHES)
+        if seen is not None and stored is not None and stored.get("status") == "done" and stored.get("cost"):
+            notes = notes_of(own, getattr(session, "request_txt", None))
+            after = (stored["cost"] or {}).get("after") or {}
+            if stored.get("key") == key_of(notes, seen["table"]) and int(after.get("elements") or 0) > 0:
+                return {**dict(after), "source": "cost",
+                        "at_least": bool(after.get("at_least") or (stored["cost"] or {}).get("floor"))}
+        from meshpipeline.engines.fea_driver import typed_count
+        typed = typed_count({"user_notes": own or []})
+        if typed and int(typed.get("elements") or 0) > 0:
+            return {"elements": int(typed["elements"]), "mode": typed.get("mode") or "about", "source": "asked"}
+        return None
+    except Exception as exc:  # noqa: BLE001 - the card shows its own count
+        logger.warning("part matches: the count now was not read (%s)", type(exc).__name__)
+        return None
 
 
 def count_owed(session: Any) -> dict | None:

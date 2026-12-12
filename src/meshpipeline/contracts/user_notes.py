@@ -275,15 +275,110 @@ def _change_of(raw: Any) -> dict:
     return {"change_of": job} if job else {}
 
 
+#: VER-mark1: a note made from ONE MARK on a delivered mesh carries the mark: where it is (its centre and radius in the
+#: delivered mesh's metres, its normal), which mark it is, and what it asks (application/mark_asks) - so each mark's
+#: ask stays on its own faces and the run can act on the spot itself (engines/mark_rework)
+RULE_MARK = "VER-mark1"
+#: ("words": the mark's own words name no change the word rules read - the run's reader reads them, VER-any1)
+#: ("even" / "smooth": evened with the cells round it, a gentler change of size - VER-any7 / VER-any8)
+_MARK_KINDS = ("finer", "coarser", "size", "quality", "layers", "look", "even", "smooth", "words")
+
+
+def _num(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and abs(f) != float("inf") else None
+
+
+def _ask(raw: Any) -> dict | None:
+    if not isinstance(raw, Mapping) or str(raw.get("kind") or "") not in _MARK_KINDS:
+        return None
+    out: dict[str, Any] = {"kind": str(raw["kind"])}
+    for k in ("factor", "size_mm", "first_mm", "first_factor"):
+        v = _num(raw.get(k))
+        if v is not None and v > 0:
+            out[k] = v
+    for k in ("layers", "layers_more"):
+        v = _num(raw.get(k))
+        if v is not None and v == int(v) and abs(v) <= 60:
+            out[k] = int(v)
+    for k in ("metric", "words", "source", "by", "understood", "intent"):
+        if raw.get(k):
+            out[k] = str(raw[k])[:MAX_NOTE_CHARS if k in ("words", "understood") else 40]
+    if raw.get("cannot"):
+        out["cannot"] = True
+    also = [a for a in (_ask(x) for x in raw.get("also") or ()) if a is not None][:4]
+    if also:
+        out["also"] = also
+    return out
+
+
+def _mark(raw: Any) -> dict:
+    if not isinstance(raw, Mapping):
+        return {}
+    c = raw.get("center_m")
+    centre = [_num(v) for v in c][:3] if isinstance(c, (list, tuple)) and len(c) >= 3 else None
+    if centre is None or any(v is None for v in centre):
+        return {}
+    out: dict[str, Any] = {"ordinal": int(_num(raw.get("ordinal")) or 0), "center_m": centre,
+                           "radius_m": max(0.0, _num(raw.get("radius_m")) or 0.0)}
+    n = raw.get("normal")
+    if isinstance(n, (list, tuple)) and len(n) >= 3 and all(_num(v) is not None for v in n[:3]):
+        out["normal"] = [float(v) for v in n[:3]]
+    ask = _ask(raw.get("ask"))
+    if ask:
+        out["ask"] = ask
+    if raw.get("picked"):
+        out["picked"] = True
+    return {"mark": out}
+
+
+def mark_of(note: Any) -> dict | None:
+    """VER-mark1: the mark a note was made from ({ordinal, center_m, radius_m, normal?, ask?}), or None."""
+    return (_mark(note.get("mark")).get("mark") if isinstance(note, Mapping) else None) or None
+
+
+#: NOTE-60: THE CELL COUNTS OUR MESSAGE JUST BEFORE A NOTE NAMED (dev, 11 Dec: we proposed "about 800,000 elements",
+#: he answered "okay, so tagret 800 cells", which was read alone as 800 cells and dropped while the chat said 800k
+#: was kept). Kept beside the note, never in its words; the count reader may read a short count by them
+RULE_COUNTS_BEFORE = "NOTE-60"
+_COUNT_SAID = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|thousand|m|mio|million)?[\s-]*"
+                         r"(?:tet(?:rahedral)?\s+|hex(?:ahedral)?\s+|solid\s+|mesh\s+)?(?:elements?|cells?)\b", re.I)
+_SAID_MULT = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mio": 1e6, "million": 1e6}
+MAX_COUNTS_BEFORE = 6
+
+
+def counts_said(text: Any) -> list[float]:
+    """The cell or element counts a text names ("about 800,000 elements", "800k elements", "1.2 million cells"), each
+    once, in order; counts under a thousand are no mesh size and are left out."""
+    out: list[float] = []
+    for m in _COUNT_SAID.finditer(str(text or "")):
+        try:
+            v = float(m.group(1).replace(",", "")) * _SAID_MULT.get((m.group(2) or "").lower(), 1.0)
+        except ValueError:
+            continue
+        if v >= 1000 and v not in out:
+            out.append(v)
+    return out[:MAX_COUNTS_BEFORE]
+
+
+def _counts_before(raw: Any) -> dict:
+    got = [float(v) for v in (raw or ()) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1000]
+    return {"counts_before": got[:MAX_COUNTS_BEFORE]} if got else {}
+
+
 def make(text: str, *, source: str, turn: int | None = None, at: str = "",
-         attachments: Iterable[Any] = (), faces: Iterable[Any] = (), answers: str = "", change_of: str = "") -> dict:
+         attachments: Iterable[Any] = (), faces: Iterable[Any] = (), answers: str = "", change_of: str = "",
+         mark: Mapping | None = None, counts_before: Iterable[float] = ()) -> dict:
     """One note: the user's words exactly as typed (only cut past MAX_NOTE_CHARS), with the files they attached and
     the faces they picked when it has them (a note of a picture alone has no words). `answers` (NOTE-22): the user's
     earlier words a click sent alone answers ("make it finer in this hole"), kept beside the words, never in them."""
     return {"text": str(text or "")[:MAX_NOTE_CHARS], "source": source,
             "turn": int(turn) if turn is not None else None, "at": at or _now(),
             **carried({"attachments": list(attachments or ()), "faces": list(faces or ())}), **_answers(answers),
-            **_change_of(change_of)}
+            **_change_of(change_of), **_mark(mark), **_counts_before(counts_before)}
 
 
 def said(note: Any) -> str:
@@ -312,10 +407,23 @@ def clicked(text: Any, asked: Any, offered: Callable[[str], Iterable[Mapping]] |
     return any(said in (_norm(c.get("send")), _norm(c.get("label"))) for c in choices if isinstance(c, Mapping))
 
 
+#: NOTE-45 (11 Dec, fault 6): a first message typed before any route ("FEA, 5 mm overall", "FEA, 0.5 mm here" with a
+#: face picked, "I want this solid, everything else a shell" with the Block picked) is read twice - for the route, and
+#: then as the user's own note for the plan, exactly as if typed at the plan step. Nothing typed is dropped
+RULE_FIRST_MESSAGE = "NOTE-45"
+#: a size or count in the words: "5 mm", "0.5mm", "300k elements", "2 M cells"
+_ASKS_SIZE = re.compile(r"\d\s*(?:mm|cm|m|µm|um|in|inch(?:es)?|millimet\w*|k|m)?\s*(?:elements?|cells?|nodes?)\b|"
+                        r"\d(?:\.\d+)?\s*(?:mm|cm|µm|um|millimet\w*)\b", re.I)
+
+
 def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: str = "intake",
             offered: Callable[[str], Iterable[Mapping]] | None = None,
-            route_question: Callable[[str], bool] | None = None) -> tuple[list[dict], list[str]]:
-    """The conversation's notes, and the quotes that matched no message of the user's.
+            route_question: Callable[[str], bool] | None = None,
+            asks_more: Callable[[str], bool] | None = None,
+            kind_of: Callable[[str], str] | None = None) -> tuple[list[dict], list[str]]:
+    """The conversation's notes, and the quotes that matched no message of the user's. `kind_of`: what a message is
+    (contracts/said_kind: the model's reading; the remembered or code reading when not given) - a question or small
+    talk is never a note (NOTE-53).
 
     Two ways in, both the user's WHOLE message verbatim: the answer to the question (unless it
     says no), and every message the intake quoted as saying something specific. A quote that
@@ -324,23 +432,36 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
     8.0 M" was kept as one and read as his cell count over the 3 M he typed after it (14 Nov).
     NOR IS AN ANSWER TO A ROUTE QUESTION (`route_question`: what the mesh is for, the analysis, through or around)
     with no number in it: "FEA shell mesh" was kept as a note and the solid AI remarked on it on a shell run with
-    nothing typed (round 4, L1)."""
+    nothing typed (round 4, L1). BUT AN ANSWER THAT ALSO ASKS SOMETHING OF THE MESH (`asks_more`, NOTE-29) is kept whole:
+    "Structural FEA mesh of this propeller for Nastran. Fine elements at the leading and trailing edges and the blade
+    roots", typed as the answer to "What are you meshing this for?", was dropped and its ask never reached the plan."""
     _reader(consumer)
     turns, turn, asked_before, clicks, with_files = [], 0, "", set(), {}
+    route_asks: dict[int, str] = {}
+    before: dict[int, list[float]] = {}
     for m in _own(messages):
         if m.get("role") == "user":
             turn += 1
             text = str(m.get("content") or "")
             turns.append((turn, text))
+            if asked_before:
+                before[turn] = counts_said(asked_before)          # NOTE-60
             if carried(m):
                 with_files[turn] = m
-            if clicked(text, asked_before, offered) or (
-                    route_question is not None and route_question(asked_before)
-                    and not any(ch.isdigit() for ch in text)):
+            route = route_question is not None and route_question(asked_before)
+            more = route and asks_more is not None and asks_more(text)
+            if turn == 1 and not route and asks_more is not None and (asks_more(text) or _ASKS_SIZE.search(text)):
+                # NOTE-45: THE FIRST MESSAGE, typed before any route is set, sets the route AND keeps what it asks of the
+                # mesh, whether or not the intake quoted it ("FEA, 5 mm overall" was used for the route only)
+                more = True
+            if more:
+                # NOTE-29: kept whether or not the intake quoted it - the ask rode in on the route's answer
+                route_asks[turn] = text
+            if clicked(text, asked_before, offered) or (route and not any(ch.isdigit() for ch in text) and not more):
                 clicks.add(turn)
         else:
             asked_before = str(m.get("content") or "")
-    picked: dict[int, str] = {}
+    picked: dict[int, str] = dict(route_asks)
     got = answer(messages)
     if got is not None and got[1].strip() and not is_skip(got[1]) and got[0] not in clicks:
         picked[got[0]] = got[1]
@@ -359,20 +480,28 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
     for t, m in with_files.items():
         if t not in clicks:
             picked.setdefault(t, str(m.get("content") or ""))
-    return [make(text, source=SOURCE_CHAT, turn=t, **carried(with_files.get(t)))
-            for t, text in sorted(picked.items())], unmatched
+    # NOTE-53: A QUESTION OR SMALL TALK IS NEVER KEPT AS AN ASK, on any way in (the route's answer, the first message,
+    # the intake's quotes, a pick): "how does a tet mesh differ from a hex mesh?" was kept and run as a hex solid
+    # (dev, 11 Dec, fault 8). A document attached to it is still the user's information, and stays.
+    from meshpipeline.contracts import said_kind as SK
+    read = kind_of or SK.of
+    asked_only = {t for t, text in picked.items()
+                  if not SK.asks(read(text)) and not (carried(with_files.get(t)).get("attachments"))}
+    return [make(text, source=SOURCE_CHAT, turn=t, counts_before=before.get(t, ()), **carried(with_files.get(t)))
+            for t, text in sorted(picked.items()) if t not in asked_only], unmatched
 
 
 def clean(raw: Any) -> list[dict]:
     """Stored notes as notes: anything that is not one is left out, and the ids are numbered."""
     out = []
     for n in raw or ():
-        if isinstance(n, Mapping) and (str(n.get("text") or "").strip() or carried(n)):
+        if isinstance(n, Mapping) and (str(n.get("text") or "").strip() or carried(n) or _mark(n.get("mark"))):
             out.append({"text": str(n.get("text") or "")[:MAX_NOTE_CHARS],
                         "source": str(n.get("source") or SOURCE_CHAT),
                         "turn": n.get("turn") if isinstance(n.get("turn"), int) else None,
                         "at": str(n.get("at") or ""), **carried(n), **_answers(n.get("answers")),
-                        **_change_of(n.get("change_of"))})
+                        **_change_of(n.get("change_of")), **_mark(n.get("mark")),
+                        **_counts_before(n.get("counts_before"))})
     return [{"id": f"n{i}", **n} for i, n in enumerate(out, start=1)]
 
 
@@ -383,7 +512,9 @@ def merge(existing: Any, new: Any) -> list[dict]:
     for n in [*clean(existing), *clean(new)]:
         key = (n["source"], n["turn"] if n["source"] == SOURCE_CHAT else None, _norm(n["text"]),
                tuple(str(a["id"]) for a in n.get("attachments") or ()),
-               tuple(str(f["id"]) for f in n.get("faces") or ()))
+               tuple(str(f["id"]) for f in n.get("faces") or ()),
+               # VER-mark3: two marks are two notes, even with the same words on the same faces
+               ((n.get("mark") or {}).get("ordinal"), n.get("change_of")) if n.get("mark") else None)
         if key not in seen:
             seen.add(key)
             out.append(n)
@@ -422,7 +553,14 @@ def _carried_lines(note: Mapping) -> str:
     if note.get("answers"):
         # NOTE-22: the click answers the user's earlier words, which are for these faces
         lines.append(f"[this click answers the user's earlier words: “{note['answers']}”]")
+    if note.get("counts_before"):
+        # NOTE-60: the counts our message just before named - context for a short count, never the user's words
+        lines.append(COUNTS_BEFORE_MARK + ", ".join(f"{int(v):,}" for v in note["counts_before"]) + "]")
     return "".join("\n" + line for line in lines)
+
+
+#: NOTE-60: how a note's context line opens (engines/mesh_requirements reads the counts back from it)
+COUNTS_BEFORE_MARK = "[our message just before this one named these cell counts (not the user's words): "
 
 
 def render(notes: Any, *, limit: int | None = None) -> str:
@@ -548,6 +686,17 @@ def record_remark(workspace: Any, remark: Any, *, by: str, whole: bool = False) 
         logger.warning("user notes: could not keep %s's remark", by, exc_info=True)
 
 
+#: VER-mark24: what never reaches the user from a model's remark - the CAD's own ids ("Face_2", "ID_1", "Body_3") and
+#: talk of internal ids ("no feature ID can be assigned", c3 10 Dec)
+_INTERNAL = re.compile(r"\b(?:face|body|solid|shell|edge|part|id|zone|mid)_\d+\b|\bfeature id\b|\bzone id\b", re.I)
+
+
+def says_internal_ids(text: Any) -> bool:
+    """Whether a remark names the CAD's own ids or internal ids: such a model sentence is not shown (the rows and the
+    rules' own lines say the same place in plain words)."""
+    return bool(_INTERNAL.search(str(text or "")))
+
+
 def drop_remark(workspace: Any, *, by: str) -> None:
     """Take a step's remark out of the workspace: the step's work was set aside, so its line would tell the user
     of something that was not made. Best effort, as record_remark; nothing kept by that step is no change."""
@@ -589,11 +738,9 @@ def given_remark(engines: Sequence[str]) -> str:
             seen.append(name)
     if len(seen) > 1:
         where = f"every attempt of this run ({', then '.join(seen)})"
-    elif seen:
-        where = f"every step that built this mesh with {seen[0]}"
-    else:
-        where = "every step that built this mesh"
-    return f"they went to {where}; no step reported a specific change for them."
+        return f"they went to {where}; no step reported a specific change for them."
+    # (c05, 10 Dec: "they went to every step that built this mesh with ...; no step reported ..." - plain words now)
+    return "they were used to build this mesh; no separate change was reported for them."
 
 
 #: RESULT-3: the lead of a remark whose asks all came from the plan the user accepted (the flow conditions' proposal),
@@ -615,7 +762,7 @@ def result_lines(remarks: Sequence[Any], *, consumer: str = "delivery") -> list[
 __all__ = ["ATTACHED_TEXT_MAX", "ATTACHMENT_KEYS", "FACE_KEYS", "carried", "for_browser", "shown", "COMMON_CONSUMERS", "CONSUMERS", "ENGINE_CONSUMERS", "GUIDANCE", "NOTES_FILE",
            "QUESTION", "REMARKS_FILE", "REMARK_DESCRIPTION", "ROUTE_CONSUMERS", "RULE_EVERY_ROUTE",
            "RULE_NEVER_FAILS", "RULE_VERBATIM", "SOURCE_CHAT", "SOURCE_CONSOLE", "SOURCE_SETTINGS", "answer",
-           "answers_now", "asked", "capture", "chat_block", "clean", "clicked", "context_block", "drop_remark", "is_skip", "make",
+           "answers_now", "asked", "capture", "chat_block", "clean", "clicked", "context_block", "drop_remark", "is_skip", "make", "says_internal_ids",
            "merge", "own_notes", "MAX_ANSWERS_CHARS", "PLAN_LEAD", "RULE_CHANGE_OF", "RULE_CLICK_ANSWERS", "said",
            "prompt_block", "SYSTEM_LEADS", "system_written",
            "read_remarks", "record_remark", "render", "result_lines", "workspace_block",

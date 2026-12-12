@@ -50,6 +50,9 @@ _ROLE_VOCAB: dict[str, tuple[str, dict[FailureCategory, str]]] = {
     "planner":         ("builder",  _RICH),
     "visual_reviewer": ("reviewer", _RICH),
     "intake":          ("intake",   _MINIMAL),
+    # the shell AI fix loop reads only whether a round answered; a failed one stops the loop with the mesh as it
+    # stands (engines/shell_ai_loop), so its markers never reach a user
+    "shell_fixer":     ("shell_fixer", _MINIMAL),
     # `summarizer` is deliberately absent: a search that cannot be distilled has never produced
     # an api_failure - it degrades the builder's context and the job continues. Asking for its
     # marker is a bug, and raises below.

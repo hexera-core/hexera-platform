@@ -65,7 +65,9 @@ def test_a_typed_overall_size_on_one_part_is_its_base_and_no_size_through_a_volu
     record, surface, diag = bracket
     sizes, _scaled, _c = FD.requirement_sizes(record, _global(3.0), {"status": "none"}, diag)
     plan = FD.choose_plan(record, surface, diag, sizes=sizes or None)
-    assert plan["base_size_m"] == pytest.approx(0.003)
+    # FEAREQ-new2: the mesher is set a little under the size typed, so it builds at the size typed
+    from meshpipeline.engines.fea_requirements import SET_PER_BUILT
+    assert plan["base_size_m"] == pytest.approx(0.003 * SET_PER_BUILT)
     assert not [z for z in plan["zones"] if z.get("kind") == "part"]
     assert _fields(plan) is False
     assert A.algorithm_3d(plan.get("mesh") or {}) == "hxt"

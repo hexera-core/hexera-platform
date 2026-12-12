@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -230,13 +231,15 @@ def _n(v: float) -> str:
     return f"{v:.3g}"
 
 
-def label(fm: FaceMap, k: int) -> str:
+def label(fm: FaceMap, k: int, names: Mapping[str, str] | None = None) -> str:
     """The chip's words for face k: its name as a person reads it and what it is - "Face 12 · round Ø20 mm",
-    "Face 7 · flat 40 × 25 mm", "Part 2 face 5 · curved R3 mm", "Region 4 · flat 120 × 80 mm"."""
+    "Face 7 · flat 40 × 25 mm", "Part 2 face 5 · curved R3 mm", "Region 4 · flat 120 × 80 mm". `names`: the parts'
+    own names (id -> name): a part with a real one is said by it, as the Parts list shows it ("Block face 5", NOTE-52)."""
+    from meshpipeline.contracts.body_names import readable
     name = fm.names[k]
     head, sep, tail = name.rpartition("_Face_")
     if sep:
-        who = f"{head.replace('_', ' ')} face {tail}"
+        who = f"{readable((names or {}).get(head)) or head.replace('_', ' ')} face {tail}"
     else:
         who = name.replace("_", " ")
     kind = fm.kind[k] if k < len(fm.kind) else ""
@@ -258,6 +261,27 @@ def label(fm: FaceMap, k: int) -> str:
     else:
         what = f"curved {size}"
     return f"{who} · {what}"[:MAX_LABEL]
+
+
+#: VER-mark14: the plain words for a face in a reply - "the round face, Ø6.35 mm" - never its number ("Face 27")
+_PLAIN_KIND = {"flat": "flat face", "round": "round face", "ball": "ball-shaped face", "tapered": "tapered face",
+               "rounded": "rounded edge", "curved": "curved face"}
+
+
+def plain_label(text: str) -> str:
+    """A face's label (`label`: "Face 27 · round Ø6.35 mm") in the words a reply uses: "the round face, Ø6.35 mm"
+    ("the flat face, 40 × 25 mm", "the rounded edge, R3 mm"); the label as given when it is not one of ours."""
+    s = str(text or "")
+    _who, sep, what = s.partition(" · ")
+    if not sep:
+        return s
+    word, _sp, rest = what.partition(" ")
+    if word == "rounded" and rest.startswith("edge"):
+        rest = rest[4:].strip()
+    kind = _PLAIN_KIND.get(word)
+    if not kind:
+        return s
+    return f"the {kind}, {rest}" if rest else f"the {kind}"
 
 
 def signature(fm: FaceMap, k: int, *, scale: float = 1.0) -> dict:

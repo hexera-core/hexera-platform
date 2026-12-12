@@ -137,3 +137,52 @@ def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypa
 def test_the_erasure_deletes_the_face_map():
     from meshpipeline.application import privacy_service
     assert face_pick.OBJECT_NAME in privacy_service._CHECK_RECORDS
+    # NOTE-17b: and the one the scout kept before any naming, found by the stored check's own digest
+    early = gc.check_object_key(SID, face_pick.early_name("0" * 64))
+    assert face_pick.erasure_keys(SID, {"source": {"sha256": "0" * 64}}) == [early]
+    assert face_pick.erasure_keys(SID, {}) == [] and face_pick.erasure_keys(SID, None) == []
+
+
+# ------------------------------------------------- NOTE-17b: a click picks a face before anything is said ----
+def _scouted(store, monkeypatch, path, sha="0" * 64) -> dict:
+    """The check as the scout leaves it - measured, nothing said, no naming - with the early face map kept."""
+    _serve(monkeypatch, path)
+    stored = {"status": "scouted", "facts": {"scale_to_m": 0.001},
+              "source": {**SOURCE, "sha256": sha, "suffix_hint": path.suffix, "original_filename": f"part{path.suffix}"}}
+    assert gc.keep_early_face_map(SID, stored, None) is True
+    store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps(stored).encode()
+    return stored
+
+
+def test_a_click_picks_a_face_before_anything_is_said(store, monkeypatch, tmp_path):
+    # the real console, 11 Dec: the part was on screen with nothing said, and every click answered 404 - the map was
+    # only made by the naming, which waits for the first words
+    stored = _scouted(store, monkeypatch, _plate_step(tmp_path))
+    assert face_pick.FACT_KEY not in stored["facts"]                     # no naming has run
+    got = face_pick.face_at(SID, [0.0675, 0.030, 0.002], [1, 0, 0])
+    assert got["id"].startswith("Face_") and got["label"].endswith("round Ø15 mm")
+    kept, dropped = face_pick.verify(SID, [{"id": got["id"], "label": "anything"}, {"id": "Face_999"}])
+    assert [k["id"] for k in kept] == [got["id"]] and dropped == ["Face_999"]
+
+
+def test_an_early_map_is_only_read_for_the_bytes_it_was_made_from(store, monkeypatch, tmp_path):
+    stored = _scouted(store, monkeypatch, _plate_step(tmp_path))
+    other = {**stored, "source": {**stored["source"], "sha256": "1" * 64}}      # another file in the same session
+    store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps(other).encode()
+    face_pick._cache.clear()
+    assert face_pick.face_at(SID, [0.0675, 0.030, 0.002], [1, 0, 0]) is None
+
+
+def test_the_naming_map_is_the_one_read_once_there_is_one(store, monkeypatch, tmp_path):
+    _scouted(store, monkeypatch, _plate_step(tmp_path))
+    _checked(store, monkeypatch, _plate_step(tmp_path))                  # the naming kept its own, with a token
+    assert face_pick.face_at(SID, [0.0675, 0.030, 0.002], [1, 0, 0])["label"].endswith("round Ø15 mm")
+
+
+def test_an_early_map_that_cannot_be_made_never_fails_the_scout(store, monkeypatch, tmp_path):
+    bad = tmp_path / "bad.step"
+    bad.write_text("not a step file")
+    _serve(monkeypatch, bad)
+    stored = {"status": "scouted", "facts": {"scale_to_m": 0.001}, "source": {**SOURCE, "suffix_hint": ".step"}}
+    assert gc.keep_early_face_map(SID, stored, None) is False
+    assert gc.keep_early_face_map(SID, {"facts": {}}, None) is False     # no source, no digest

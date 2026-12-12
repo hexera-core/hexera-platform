@@ -111,6 +111,11 @@ class MeshRenderBackend:
         pv.global_theme.allow_empty_mesh = True
         self._plotter = pv.Plotter(off_screen=True, window_size=[self._limits.screenshot_w, self._limits.screenshot_h])
         _bound(self._plotter.set_background)([c / 255.0 for c in _BG_COLOR])
+        if review_palette.REVIEW_LIGHTING:
+            # VER-look1: one light fixed to the camera, from above-left, so the sides of a body differ
+            self._plotter.remove_all_lights()
+            self._plotter.add_light(pv.Light(position=review_palette.REVIEW_LIGHT_FROM, focal_point=(0.0, 0.0, 0.0),
+                                             light_type="camera light", intensity=1.0))
 
         try:
             _rw_class = type(self._plotter.render_window).__name__
@@ -135,21 +140,33 @@ class MeshRenderBackend:
         for name, mesh in self._patch_meshes.items():
             rgb = self._patch_rgb.get(name, review_palette.REVIEW_CONTEXT_COLOR)
             color_f = tuple(c / 255.0 for c in rgb)
+            # VER-look1: whole-pixel edges in the colour that contrasts with the fill, and a mostly ambient light so
+            # the sides differ (a one-group body read as a flat blue shape with half-pixel black edges, unlit)
+            edge_f = tuple(c / 255.0 for c in review_palette.edge_rgb_for(rgb))
             actor = self._plotter.add_mesh(
                 mesh,
                 color=color_f,
-                show_edges=True,
-                edge_color="black",
-                line_width=0.5,
-                opacity=1.0,
+                show_edges=review_palette.REVIEW_EDGE_VISIBLE,
+                edge_color=edge_f,
+                line_width=review_palette.REVIEW_LINE_WIDTH,
+                opacity=review_palette.REVIEW_OPACITY,
                 smooth_shading=False,
-                lighting=False,
+                lighting=review_palette.REVIEW_LIGHTING,
+                ambient=review_palette.REVIEW_AMBIENT,
+                diffuse=review_palette.REVIEW_DIFFUSE,
+                specular=0.0,
                 backface_culling=False,
             )
             import vtk as _vtk
             bp = _vtk.vtkProperty()
             bp.SetColor(*color_f)
-            bp.LightingOff()
+            if review_palette.REVIEW_LIGHTING:
+                # VER-look1: the back of a shell is lit as its front is (unlit beside a lit front it drew black)
+                bp.SetAmbient(review_palette.REVIEW_AMBIENT)
+                bp.SetDiffuse(review_palette.REVIEW_DIFFUSE)
+                bp.SetSpecular(0.0)
+            else:
+                bp.LightingOff()
             actor.SetBackfaceProperty(bp)
             self._actors[name] = actor
             self._detail_actors[name] = None

@@ -623,8 +623,8 @@ def test_a_wall_thin_only_in_places_is_refined_only_there(tmp_path):
     face held to the sliver."""
     ws = _stage(fx.sliver_block(), tmp_path / "sliver")
     record, surface, diag = FD.measure_staged(ws)
-    thin = {n: r for n, r in record["faces"].items() if r.get("thin_spots")}
-    assert thin, "the sliver is read as a thin spot"
+    thin = {n: r for n, r in record["faces"].items() if r.get("thin_spots") or r.get("thin_runs")}
+    assert thin, "the sliver is read as a thin spot (or, thinning towards one place, as a run: PLAN-fea-43)"
     name, row = min(thin.items(), key=lambda kv: kv[1]["thickness_min_mm"])
     assert row["thickness_min_mm"] < 0.8 and row["thickness_wall_mm"] > 1.0
     plan = FD.make_plan(record, surface, diag)
@@ -635,6 +635,7 @@ def test_a_wall_thin_only_in_places_is_refined_only_there(tmp_path):
     whole = json.loads(json.dumps(record))
     for r in whole["faces"].values():
         r.pop("thin_spots", None)
+        r.pop("thin_runs", None)
         r.pop("thickness_wall_mm", None)
     old = FD.make_plan(whole, surface, diag)
     assert plan["estimate"]["elements"] * 2 < old["estimate"]["elements"]

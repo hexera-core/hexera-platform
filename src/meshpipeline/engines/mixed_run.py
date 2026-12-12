@@ -221,12 +221,27 @@ def words(rec: dict) -> str:
 def _solid_mesh(shape, ws: Path, requirements: dict | None = None):
     """The solid region through the FEA path's own measure, plan and adapter (no AI pass, no ladder): mesh.inp.
     `requirements`: a size the user's notes ask for the whole mesh is held on the region too (PLAN-fea-33)."""
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import mixed_mesh as mm
+    from meshpipeline.engines.gmsh import fea_adapter
+
+    record, surface, diag_m = stage_region(shape, ws)
+    plan = region_plan(record, surface, diag_m, requirements)
+    FD.write_plan(ws, plan)
+    rc = fea_adapter.mesh(ws)
+    if rc != 0 or not (ws / "mesh.inp").exists():
+        raise ValueError(f"the solid region could not be meshed (exit {rc})")
+    return mm.read_solid_deck(ws / "mesh.inp"), json.loads((ws / "quality.json").read_text())
+
+
+def stage_region(shape, ws: Path):
+    """The solid region (a shape in millimetres) staged in metres as a run stages it, and measured: (record, surface,
+    diag_m). Shared by the mesh (_solid_mesh) and the plan card's cost (application/plan_cost.mix_counts, NOTE-57), so
+    the count said before the run is the count of the region the run meshes."""
     import gmsh
     from OCP.BRepTools import BRepTools
 
     from meshpipeline.engines import fea_driver as FD
-    from meshpipeline.engines import mixed_mesh as mm
-    from meshpipeline.engines.gmsh import fea_adapter
 
     ws.mkdir(parents=True, exist_ok=True)
     BRepTools.Write_s(shape, str(ws / "region.brep"))
@@ -245,19 +260,21 @@ def _solid_mesh(shape, ws: Path, requirements: dict | None = None):
     finally:
         if mine:
             gmsh.finalize()
-    record, surface, diag_m = FD.measure_staged(ws)
+    return FD.measure_staged(ws)
+
+
+def region_plan(record: dict, surface, diag_m: float, requirements: dict | None = None) -> dict:
+    """The solid region's plan, as its mesh is planned (no AI pass, no ladder). `requirements`: a size the user's
+    notes ask for the whole mesh is held on the region too (PLAN-fea-33)."""
+    from meshpipeline.engines import fea_driver as FD
+
     sizes = None
     if requirements:
         from meshpipeline.engines import fea_plan as P
         from meshpipeline.engines import fea_requirements as FR
 
         sizes = FR.whole_sizes(None, requirements, FR.part_ids(P.zones(record)), base_m=P.base_size(diag_m)) or None
-    plan = FD.choose_plan(record, surface, diag_m, levers=[], ceiling_s=FD.ceiling_for(None), sizes=sizes)
-    FD.write_plan(ws, plan)
-    rc = fea_adapter.mesh(ws)
-    if rc != 0 or not (ws / "mesh.inp").exists():
-        raise ValueError(f"the solid region could not be meshed (exit {rc})")
-    return mm.read_solid_deck(ws / "mesh.inp"), json.loads((ws / "quality.json").read_text())
+    return FD.choose_plan(record, surface, diag_m, levers=[], ceiling_s=FD.ceiling_for(None), sizes=sizes)
 
 
 def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "",
@@ -315,6 +332,9 @@ def build(step: Path | str, out: Path, *, mm_per_unit: float, rec: dict, require
     started = time.time()
     out.mkdir(parents=True, exist_ok=True)
     if record is None:
+        from meshpipeline.cad import shell_cache as SC
+
+        SC.seed(Path(out).parent / SC.SEED_FOLDER)      # SHELL CACHE: the stage's extraction (engines/shell_run._seed)
         record = ms.extract_file(step, out, mm_per_unit=mm_per_unit)
     ok, why = recommend(record)
     rec.update(extract_s=round(time.time() - started, 1), thin_share=round(thin_share(record), 4),

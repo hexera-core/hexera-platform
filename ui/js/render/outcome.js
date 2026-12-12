@@ -95,6 +95,17 @@ export function lead(text) {
   if (t.length <= SHORT) return t;
   const m = t.match(/^(.{20,}?[.!?])\s+(?=[A-Z("'])/);
   if (m && m[1].length <= SHORT + 60) return m[1];
+  // VER-mark24: no sentence end in reach - end on the last whole clause outside brackets, never mid-word with "…"
+  // (case 6/7, 10 Dec: "From the plan you accepted: ... Re 955800 on the body's length along the flo…"); the whole
+  // text is under Details (rest() gives it all, the lead not being its start)
+  let depth = 0, best = -1;
+  for (let i = 0; i < Math.min(t.length, SHORT + 60); i++) {
+    const ch = t[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (!depth && i >= 40 && (ch === ";" || ch === ",") && t[i + 1] === " ") best = i;
+  }
+  if (best > 0) return t.slice(0, best).replace(/[\s,;:-]+$/, "") + ".";
   const cut = t.slice(0, SHORT);
   return cut.slice(0, Math.max(cut.lastIndexOf(" "), 40)).replace(/[\s,;:-]+$/, "") + "…";
 }
@@ -127,6 +138,18 @@ const HEADLINE = { done: "Your mesh is ready.", failed: "No mesh this time." };
 export function asksWords(asks) {
   const n = Math.round(Number(asks && asks.missed) || 0), of = Math.round(Number(asks && asks.total) || 0);
   if (n <= 0) return "";
+  // NOTE-33: asks the run could not check are said so - the same words as engines/mesh_requirements.asks_missed_words
+  const u = Math.max(0, Math.min(Math.round(Number(asks && asks.unchecked) || 0), n));
+  if (u) {
+    if (u === n) {
+      if (of === n) return n === 1 ? "the one thing you asked for could not be checked" : `the ${n} things you asked for could not be checked`;
+      return of > n ? `${n} of the ${of} things you asked for could not be checked`
+        : `${n} thing${n === 1 ? "" : "s"} you asked for could not be checked`;
+    }
+    const miss = n - u;
+    const head = of >= n ? `${miss} of the ${of} things you asked for` : `${miss} thing${miss === 1 ? "" : "s"} you asked for`;
+    return `${head} ${miss === 1 ? "was" : "were"} not met and ${u} could not be checked`;
+  }
   const verb = n === 1 ? "was" : "were";
   if (of === 1 && n === 1) return "the one thing you asked for was not met";
   return of >= n ? `${n} of the ${of} thing${of === 1 ? "" : "s"} you asked for ${verb} not met`

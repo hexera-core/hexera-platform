@@ -380,7 +380,7 @@ def test_the_viewer_reads_the_stand_in_exactly_as_it_read_the_mesh(tmp_path):
     _gmsh_fea_msh(ws / "mesh.msh")
     before = surface_patches_of(read_msh(ws, by_face=True))
     made = BF.write_stand_ins(ws)
-    assert made == [BF.VIEWER_MESH_FILE, BF.REVIEW_SURFACE_FILE]
+    assert made == [BF.VIEWER_MESH_FILE, BF.PLACE_INDEX_FILE, BF.REVIEW_SURFACE_FILE]   # CHAT-llm13: the index too
     (ws / "mesh.msh").unlink()
     after = surface_patches_of(read_msh(ws, by_face=True))
     assert list(after) == list(before) == [f"Face_{k}" for k in range(1, 7)]

@@ -166,6 +166,45 @@ def spaces_count(fluid: dict) -> int:
         return 1
 
 
+#: INT-tmp16 (where): the inlet's space under this share of the largest space's volume is a pocket, not the passage
+SMALL_SPACE_SHARE = 0.05
+
+
+def _cm3(v_m3: float) -> str:
+    v = float(v_m3) * 1e6
+    return f"{v:.2g}" if v < 10 else f"{v:,.0f}"
+
+
+def inlet_space_where(spaces: list[dict], inlet: str) -> tuple[str, dict]:
+    """INT-tmp16 (where): the space the inlet opens into, in one plain sentence - its volume and a point in it
+    (millimetres) - and, when it is under SMALL_SPACE_SHARE of the largest space, that it is a small pocket the inlet
+    may be marked on by mistake. ('', {}) when the spaces carry no volume (the wording stays as it was)."""
+    import numpy as np
+    try:
+        vols = [float(sp.get("volume_m3") or 0.0) for sp in spaces]
+    except (TypeError, ValueError):
+        return "", {}
+    k = next((i for i, sp in enumerate(spaces) if inlet in (sp.get("openings") or [])), None)
+    if k is None or not vols[k] > 0.0:
+        return "", {}
+    facts: dict = {"inlet_space_cm3": round(vols[k] * 1e6, 4)}
+    words = f"The space {inlet} opens into holds about {_cm3(vols[k])} cm3"
+    pt = spaces[k].get("point")
+    try:
+        p = np.asarray(pt, float).reshape(3) * 1000.0
+        if np.isfinite(p).all():
+            facts["inlet_space_at_mm"] = [round(float(v), 1) for v in p]
+            words += " near (" + ", ".join(f"{float(v):.0f}" for v in p) + ") mm"
+    except (TypeError, ValueError):
+        pass
+    big = max(vols)
+    if big > 0.0 and vols[k] < SMALL_SPACE_SHARE * big:
+        facts["largest_space_cm3"] = round(big * 1e6, 4)
+        words += (f", far less than the largest space inside your part ({_cm3(big)} cm3), so {inlet} may be marked "
+                  "on a face that does not open into the passage")
+    return words, facts
+
+
 def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     """INT-tmp16 on the staged wall's and the inside wrap's passages (as fluid_solid does on the CAD kernel's spaces):
     the fluid is separate spaces and NONE holds an inlet and an outlet, so no flow passes and no mesh of it can be a
@@ -188,9 +227,17 @@ def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     kw = {"inlet": inlet, "outlets": " or ".join(cut_off) or "the other openings", "n": len(spaces),
           "groups": "; ".join(" + ".join(names) or "no opening" for names in held)}
     why = FS.why_words("two_fluids", **kw)
-    return {"code": "two_fluids", "words": FS.aside_words("two_fluids", **kw),
-            "problem": FS.problem_of("two_fluids", why[:1].upper() + why[1:] + ".",
-                                     {"inlet": inlet, "not_reached": cut_off, "spaces": held}),
+    where, where_facts = inlet_space_where(spaces, inlet)
+    words = FS.aside_words("two_fluids", **kw)
+    problem_words = why[:1].upper() + why[1:] + "."
+    if where:
+        # INT-tmp16 (where): the space the inlet opens into, its size and place - the stage shows it, the user sees
+        # at once whether the inlet is marked on the passage or on a pocket beside it
+        words = f"{FS.ASIDE_LEAD}{why}. {where}. {FS.ASIDE_TAIL}"
+        problem_words = f"{problem_words} {where}."
+    return {"code": "two_fluids", "words": words,
+            "problem": FS.problem_of("two_fluids", problem_words,
+                                     {"inlet": inlet, "not_reached": cut_off, "spaces": held, **where_facts}),
             "choices": [dict(c) for c in STOP_WAYS["two_fluids"]["choices"]],
             OC.WAY_KEY: dict(STOP_WAYS["two_fluids"])}
 
@@ -308,6 +355,12 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
 #: wrap each run to their end while they make progress, and give way (to the next way the staging plans) only on a
 #: stall or a crawl, said in plain words - never on a share of the job's time
 RULE_STAGING_CLOCK = "INT-tmp21"
+
+
+#: c07 (10 Dec): said when the user named the hex core on a flow inside a part, where it builds no cube core yet
+NO_CUBES_INSIDE = ("You asked for the hex core. Inside a part it does not build a cube core yet, so this mesh is "
+                   "wall-layer prisms with tetrahedra filling the middle.")
+NO_CUBES_REMARK = "bodyfit_no_cubes_inside"
 
 
 def engine_named(state) -> bool:
@@ -945,8 +998,21 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     if ask is not None:
         from meshpipeline.engines import cfd_requirements as CR
         for e in ask.local:
+            if e.get("faces"):
+                continue                                   # VER-mark7: on the picked faces (mark_sizing, below)
             ask.not_here(e["id"], "this mesher sizes every wall from its own passage; it has no setting for one "
                                   "named place")
+        # VER-mark7: finer, coarser or a size on the faces picked on the model - the wall meshed again there
+        from meshpipeline.engines.bodyfit import mark_sizing as MKS
+        try:
+            box_pts = np.asarray(pts, float).reshape(-1, 3)
+            marks = MKS.plan_marks(ask, ws, [box_pts.min(0).tolist(), box_pts.max(0).tolist()],
+                                   float(s["h_typ_m"]))
+        except Exception:  # noqa: BLE001 - a picked place that cannot be planned is told, never a failed run
+            logger.warning("bodyfit internal: the picked places were not planned", exc_info=True)
+            marks = []
+        if marks:
+            plan[MKS.PLAN_KEY] = marks
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
     from meshpipeline.contracts.user_notes import drop_remark, record_remark
@@ -961,6 +1027,17 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         record_remark(ws, said_c[:1].upper() + said_c[1:] + ".", by=CLEARANCE_REMARK)
     else:
         drop_remark(ws, by=CLEARANCE_REMARK)
+    # c07 (10 Dec): the user named the hex core, and inside a part it builds no cube core yet - said plainly, once
+    from meshpipeline.engines.bodyfit import hexcore as HX_I
+    if engine_named(state) and not HX_I.internal_cubes_on(plan):
+        record_remark(ws, NO_CUBES_INSIDE, by=NO_CUBES_REMARK)
+    else:
+        drop_remark(ws, by=NO_CUBES_REMARK)
+    # VER-mark10 built: a thinner first layer asked at a mark - the layers rebuilt there (mark_sizing.layer_marks)
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS_L
+    lay_marks = MKS_L.layer_marks(ws, plan.get("first_m"))
+    if lay_marks:
+        plan["layer_marks"] = lay_marks
     return P.write_spec(ws, plan)
 
 
@@ -994,6 +1071,10 @@ async def tell_local_fixes(ws: Path, result: dict, publish) -> None:
         said = str((s.get("pieces_dropped") or {}).get("words") or "")
         if said:
             await _tell(publish, said[:1].upper() + said[1:] + ".", "bodyfit:pieces-dropped")
+        said = str((s.get("put_back_skipped") or {}).get("words") or "")
+        if said:
+            # PUT-2: the wall meshed as the remesher laid it (internal_mesh._not_put_back)
+            await _tell(publish, said[:1].upper() + said[1:] + ".", "bodyfit:wall-not-put-back")
     gone = rep.get("spaces_not_meshed") or []
     if gone:
         from meshpipeline.cad.internal_surface import leave_as_wall
@@ -1378,7 +1459,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         logger.debug("bodyfit internal: decision record not kept", exc_info=True)
     run.note_authoring()
     note_native_pass(ws, 1)
-    note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan)] if (ws / m).exists()])
+    # VER-mark26: the marks' asks go with the case - the step beside the mesher meets and measures them there
+    from meshpipeline.engines.mark_rework import payload as mark_payload
+    note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan)] if (ws / m).exists()] + mark_payload(ws))
     await run.fence("start native mesh")
     from meshpipeline.contracts import mesh_design
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws,
@@ -1397,16 +1480,23 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
     surf = (result.get("bodyfit") or {}).get("surface") or {}
-    if not ok and rec.get("source") != "inside_wrap" and surf and not surf.get("ok"):
+    # INS-54b: the CAD faces' wall WAS made but no route filled it with a single cell (b001_022, a fan: HXT, Delaunay
+    # and the frontal filler all made nothing on it) - the same one try of the inside wrap's wall, never the end
+    tried = [r for r in (result.get("bodyfit") or {}).get("routes") or [] if isinstance(r, dict)]
+    unfilled = bool(surf.get("ok")) and bool(tried) and not any(int(r.get("cells") or 0) for r in tried)
+    if not ok and rec.get("source") != "inside_wrap" and surf and (not surf.get("ok") or unfilled):
         # INS-54, ONE TRY: the CAD fluid was built but its faces could not be meshed (gmsh "Impossible to mesh periodic
         # surface" on closed faces: 145189, 147264's finer wall) - the inside wrap's wall is triangles remeshed by mmgs,
         # so gmsh never meshes those CAD faces; the hex core meshes that before it steps aside
-        why_s = " ".join(str(surf.get("why") or "the surface step stopped").split())[:200]
+        why_s = ("no route filled the wall" if unfilled
+                 else " ".join(str(surf.get("why") or "the surface step stopped").split())[:200])
         logger.warning("bodyfit internal: the fluid's CAD faces could not be meshed (%s) - trying the inside wrap's "
                        "wall (INS-54) - job_id=%s", why_s, job_id)
         try:
             got = await asyncio.to_thread(_inside_wrap_staging, ws, state,
-                                          "the faces of the fluid built from your CAD could not be meshed")
+                                          "the wall built from your CAD's fluid faces could not be filled with cells"
+                                          if unfilled else "the faces of the fluid built from your CAD could not be "
+                                                           "meshed")
         except Exception:  # noqa: BLE001 - no wrap: the failure below stands as it was
             logger.info("bodyfit internal: the inside wrap did not build the wall", exc_info=True)
             got = None
@@ -1424,9 +1514,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 plan2 = P.write_spec(ws, {k: v for k, v in plan2.items() if k != "spaces"})
         if plan2 is not None:
             plan2 = P.write_spec(ws, {**plan2, "routes_alone": engine_named(state)})
-            note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()])
-            await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
-                                 "wrapping your part's inside instead.", "bodyfit:inside-wrap")
+            note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()]
+                                + mark_payload(ws))
+            await _tell(publish, ("The wall built from the fluid's own faces could not be filled with cells"
+                                  if unfilled else "The fluid's own faces could not be meshed")
+                        + ", so the hex core meshes the wall built by wrapping your part's inside instead.",
+                        "bodyfit:inside-wrap")
             with mesh_progress.relayed(publish, ws, 2, of=int(plan2.get("estimated_cells") or 0) or None,
                                        unit="cells"):
                 result = await asyncio.to_thread(

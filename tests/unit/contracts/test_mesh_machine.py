@@ -68,7 +68,7 @@ def test_the_vm_runs_the_jobs_own_container_and_deletes_itself():
     assert '-X DELETE' in meta["startup-script"] and "shutdown -h now" in meta["startup-script"]  # ends itself
     sched = body["scheduling"]
     assert sched["instanceTerminationAction"] == "DELETE"
-    assert int(sched["maxRunDuration"]["seconds"]) == 13800 + G.LIFETIME_MARGIN_S
+    assert int(sched["maxRunDuration"]["seconds"]) == G.machine_wall_s(13800) + G.LIFETIME_MARGIN_S
     assert body["serviceAccounts"][0]["email"] == "mesh@p.iam" and body["labels"]["purpose"] == G.LABEL
     # the same operation and machine give the same VM (a replacement worker finds it); a step up a new one
     assert G.instance_name("op1", "n2-highmem-16") == G.instance_name("op1", "n2-highmem-16")

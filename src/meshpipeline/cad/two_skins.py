@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from meshpipeline.settings.env import optional_env
+
 logger = logging.getLogger(__name__)
 
 RULE = "SURF-20"
@@ -1888,9 +1890,7 @@ JOIN_DEADLINE_S = 60.0                       # (SURF-21b: CPU seconds in one uni
 
 
 def _junctions_on() -> bool:
-    import os
-
-    return JUNCTIONS and os.environ.get(JOIN_ENV, "1").strip().lower() not in ("0", "off", "false", "no")
+    return JUNCTIONS and optional_env("HEXERA_SHELL_BRIDGES", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def _edge_samples(e, n: int):
@@ -2807,7 +2807,6 @@ def _side_strips(mids, edges, free, used, near, d_to, reach, floor, t_u, out, ma
 def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
     from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
-    import os
     from collections import Counter
 
     from OCP.BRep import BRep_Tool
@@ -3114,7 +3113,8 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             kinds = Counter(kind_of)
     count("corner and band patches")
     # 5. near-coincident seams made one (SNAP)
-    if SNAP and os.environ.get(SNAP_ENV, "1").strip().lower() not in ("0", "off") and not _unit("seams made one"):
+    if SNAP and optional_env("HEXERA_SHELL_SNAP", "1").strip().lower() not in ("0", "off") \
+            and not _unit("seams made one"):
         snapped = _snap([*mids, *out], t_u)
         if snapped is not None:
             faces_, n_seams = snapped

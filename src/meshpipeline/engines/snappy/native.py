@@ -68,6 +68,10 @@ def _measure(ws: Path, bashrc: str, out: dict, timing: dict) -> None:
     # carries no OpenFOAM, so a checkMesh there came back empty on every Cloud Run mesh (`cells=None`
     # in every log line, the reviewer refusing for missing `max_non_ortho` evidence after a mesh
     # had been built and paid for). The mesh is here, the binary is here.
+    # VER-mark8..30: the asks at each mark that are met on the built mesh (better cells, a look, layers there) - before
+    # the mesh is checked, so every step after reads the mesh as delivered
+    from meshpipeline.engines.mark_rework import rework as _mark_rework
+    _mark_rework(ws, bashrc=bashrc)
     try:
         from meshpipeline.engines.snappy.foam_exec import check_mesh
         t1 = _time.monotonic()

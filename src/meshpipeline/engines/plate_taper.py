@@ -1,0 +1,526 @@
+# Responsibility: Tapered round holes (a countersink, a chamfered hole mouth: a CONE on a hole's own axis) for the
+# brick route - find them on a solid, give the same solid with each cone SQUARED OFF into a step (a counterbore),
+# and move the nodes of a brick mesh built on that squared solid back onto the cones.
+# Boundaries: pure OpenCASCADE reading and boolean work on one body, and numpy on node coordinates; it meshes
+# nothing and decides nothing about the route (engines/model_build keeps its result only when the moved mesh is the
+# body).
+# Collaborates with: engines/model_build.py (the one caller), engines/plate_prism.py (shape helpers), engines/
+# plate_ring_grid.py (the rings a squared hole is laid out with, PLAN-hex13).
+"""TAPERED HOLES AS BRICKS (PLAN-hex14).
+
+A swept brick mesh needs every face flat on a level or straight along the sweep. A countersunk hole has a cone, so
+the whole body used to fall to bricks-and-tetrahedra. But a cone on a hole's axis is a step whose corner has been
+cut straight: SQUARE it (cut a cylinder of the cone's wide radius over the cone's own height) and the body sweeps,
+the hole a ring inside a ring. Then every node of the step's floor and wall is moved onto the cone, in the order it
+lies along floor-then-wall; no other node moves and no element is added or removed.
+"""
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from meshpipeline.engines import plate_prism as pp
+
+_log = logging.getLogger(__name__)
+
+#: PLAN-hex14 (Areen, 12 Dec, "yes, start" on real-style parts): A COUNTERSUNK HOLE IS BRICKS. See the module's text.
+RULE_TAPER = "PLAN-hex14"
+#: PLAN-hex15 (12 Dec, the next piece): A CHAMFERED EDGE IS BRICKS, the same way. A flat chamfer between two of the
+#: body's flat faces at right angles is that corner with a slice cut off: SQUARE it (cut the box the chamfer spans)
+#: and the body is a stepped prism; then the step's floor and wall nodes are moved onto the chamfer.
+RULE_RAMP = "PLAN-hex15"
+#: a cone is a tapered hole when its faces close all the way round (share of a full turn)
+FULL_TURN = 0.999
+#: the cone's narrow end is a hole or a floor, never a point: its radius is at least this share of the wide one
+POINT_SHARE = 0.02
+
+
+@dataclass(frozen=True)
+class Taper:
+    """One cone on a hole's axis. Millimetres, global coordinates; `z` is measured from `at` along `axis`."""
+    at: np.ndarray          # (3,) a point of the axis
+    axis: np.ndarray        # (3,) unit
+    z_narrow: float
+    r_narrow: float
+    z_wide: float
+    r_wide: float
+
+    @property
+    def floor(self) -> float:
+        return self.r_wide - self.r_narrow
+
+    @property
+    def wall(self) -> float:
+        return abs(self.z_wide - self.z_narrow)
+
+
+@dataclass(frozen=True)
+class Ramp:
+    """PLAN-hex15: one flat chamfer between two of the body's flat faces at right angles (`up` and `out` are their
+    outward normals). Millimetres; a point is (x . up, x . out, x . along). The chamfer runs from the edge on the
+    `up` face (up_hi, out_lo) down to the edge on the `out` face (up_lo, out_hi); squared, it is the step with its
+    floor at up_lo and its wall at out_lo."""
+    up: np.ndarray
+    out: np.ndarray
+    along: np.ndarray
+    up_lo: float
+    up_hi: float
+    out_lo: float
+    out_hi: float
+    run: tuple[float, float]
+
+    @property
+    def floor(self) -> float:
+        return self.out_hi - self.out_lo
+
+    @property
+    def wall(self) -> float:
+        return self.up_hi - self.up_lo
+
+    def point(self, up: float, out: float, along: float) -> np.ndarray:
+        return self.up * up + self.out * out + self.along * along
+
+
+def _state(solid, p: np.ndarray, tol: float) -> str:
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_OUT
+
+    s = BRepClass3d_SolidClassifier(solid, gp_Pnt(*[float(x) for x in p]), tol).State()
+    return "in" if s == TopAbs_IN else "out" if s == TopAbs_OUT else "on"
+
+
+def _across(axis: np.ndarray) -> np.ndarray:
+    k = int(np.argmin(np.abs(axis)))
+    e = np.zeros(3)
+    e[k] = 1.0
+    e = e - axis * float(e @ axis)
+    return e / np.linalg.norm(e)
+
+
+def tapers_of(solid) -> list[Taper]:
+    """Every whole cone of `solid` that is a hole's wall (void on its axis side, material outside it) and has two
+    round ends, the narrow one no point. Never raises: a face it cannot read is no taper."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.GeomAbs import GeomAbs_Cone
+
+    lo, hi = pp.bbox(solid)
+    diag = float(np.linalg.norm(hi - lo))
+    tol = 1e-6 * diag + 1e-7
+    found: dict[tuple, list] = {}
+    for f in pp.faces_of(solid):
+        try:
+            s = BRepAdaptor_Surface(f)
+            if s.GetType() != GeomAbs_Cone:
+                continue
+            cone = s.Cone()
+            at, ax = pp._v(cone.Axis().Location()), pp._v(cone.Axis().Direction())
+            u0, u1, v0, v1 = BRepTools.UVBounds_s(f)
+            ends = []
+            for v in (v0, v1):
+                p = pp._v(s.Value(0.5 * (u0 + u1), v))
+                z = float((p - at) @ ax)
+                ends.append((z, float(np.linalg.norm((p - at) - z * ax))))
+            if ax[int(np.argmax(np.abs(ax)))] < 0:      # one direction per axis line, whichever way the CAD wrote it
+                ax, ends = -ax, [(-z, r) for z, r in ends]
+            base = at - ax * float(at @ ax)             # the axis line's own point nearest the origin
+            shift = float(at @ ax)
+            (zn, rn), (zw, rw) = sorted(((z + shift, r) for z, r in ends), key=lambda e: e[1])
+            key = (*np.round(base, 5).tolist(), *np.round(ax, 6).tolist(),
+                   round(zn, 5), round(rn, 5), round(zw, 5), round(rw, 5))
+            got = found.setdefault(key, [base, ax, zn, rn, zw, rw, 0.0])
+            got[6] += abs(u1 - u0)
+        except Exception as exc:  # noqa: BLE001 - a face that cannot be read is no taper
+            _log.debug("cone face not read (%s)", exc)
+            continue
+    out: list[Taper] = []
+    for base, ax, zn, rn, zw, rw, turn in found.values():
+        if turn < FULL_TURN * 2.0 * math.pi or rw - rn <= tol or abs(zw - zn) <= tol or rn < POINT_SHARE * rw:
+            continue
+        zm, rm = 0.5 * (zn + zw), 0.5 * (rn + rw)
+        e = _across(ax)
+        try:
+            # void inside the cone, material just outside it, on four sides
+            sides = [e, np.cross(ax, e), -e, -np.cross(ax, e)]
+            inside = [_state(solid, base + ax * zm + s * (rm * 0.5), tol) for s in sides[:1]]
+            outside = [_state(solid, base + ax * zm + s * (rm + min(0.05 * rm, 0.25 * (rw - rn))), tol) for s in sides]
+        except Exception as exc:  # noqa: BLE001 - a cone that cannot be probed is no taper
+            _log.debug("cone not probed (%s)", exc)
+            continue
+        if inside == ["out"] and all(o == "in" for o in outside):
+            out.append(Taper(at=base, axis=ax, z_narrow=float(zn), r_narrow=float(rn), z_wide=float(zw),
+                             r_wide=float(rw)))
+    return out
+
+
+def _outward(face) -> tuple[np.ndarray, np.ndarray] | None:
+    """(a point, the outward unit normal) of a flat face; None for a face that is not flat. The normal is the
+    surface's own (d/du x d/dv - a plane's axis may point the other way), turned by the face's orientation."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.gp import gp_Pnt, gp_Vec
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    s = BRepAdaptor_Surface(face)
+    if s.GetType() != GeomAbs_Plane:
+        return None
+    p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+    s.D1(0.5 * (s.FirstUParameter() + s.LastUParameter()), 0.5 * (s.FirstVParameter() + s.LastVParameter()), p, du, dv)
+    n = np.cross([du.X(), du.Y(), du.Z()], [dv.X(), dv.Y(), dv.Z()])
+    n = n / np.linalg.norm(n)
+    return pp._v(p), (-n if face.Orientation() == TopAbs_REVERSED else n)
+
+
+def _corners(face) -> np.ndarray:
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    out, ex = [], TopExp_Explorer(face, TopAbs_VERTEX)
+    while ex.More():
+        out.append(pp._v(BRep_Tool.Pnt_s(TopoDS.Vertex_s(ex.Current()))))
+        ex.Next()
+    return np.array(out)
+
+
+def ramps_of(solid) -> list[Ramp]:
+    """PLAN-hex15: every flat face of `solid` that is a chamfer between two of its flat faces at right angles: the
+    material fills the corner under it, there is nothing past the two faces or over the chamfer, and the chamfer
+    runs to the body's end both ways (a rib or a ramp that stops part-way along is none). Never raises."""
+    lo, hi = pp.bbox(solid)
+    tol = 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-7
+    flats = []
+    for f in pp.faces_of(solid):
+        try:
+            got = _outward(f)
+        except Exception as exc:  # noqa: BLE001 - a face that cannot be read is no chamfer
+            _log.debug("flat face not read (%s)", exc)
+            continue
+        if got is not None:
+            flats.append((f, got[0], got[1]))
+    normals: list[np.ndarray] = []
+    for _f, _p, n in flats:
+        if not any(float(n @ u) > 1.0 - 1e-9 for u in normals):
+            normals.append(n)
+    def key(n: np.ndarray, d: float) -> tuple:
+        return (*[round(float(x), 6) for x in n], round(d / max(tol, 1e-12) / 1000.0))
+
+    cands: list[tuple[float, int, Ramp, tuple, tuple, tuple]] = []
+    for k, (f, p, m) in enumerate(flats):
+        try:
+            pts = _corners(f)
+        except Exception as exc:  # noqa: BLE001 - a face that cannot be read is no chamfer
+            _log.debug("flat face not read (%s)", exc)
+            continue
+        for i, up in enumerate(normals):
+            c1 = float(m @ up)
+            if not 1e-6 < c1 < 1.0 - 1e-9:
+                continue
+            for side in normals[i + 1:]:
+                c2 = float(m @ side)
+                if not (1e-6 < c2 < 1.0 - 1e-9 and abs(float(up @ side)) < 1e-9 and abs(c1 * c1 + c2 * c2 - 1.0) < 1e-9):
+                    continue
+                try:
+                    r = _ramp(solid, m, up, side, pts, tol)
+                except Exception as exc:  # noqa: BLE001 - a face that cannot be probed is no chamfer
+                    _log.debug("flat face not probed (%s)", exc)
+                    r = None
+                if r is not None:
+                    cands.append((float(np.hypot(r.floor, r.wall)), k, r, key(m, float(p @ m)), key(up, r.up_hi),
+                                  key(side, r.out_hi)))
+    # A side face between two chamfers reads as a chamfer between THEIR planes. The narrower face is the chamfer:
+    # taken narrowest first, a face is none when it is one of the two faces a chamfer already taken lies between,
+    # or lies between a chamfer already taken.
+    out: list[Ramp] = []
+    taken: set[tuple] = set()
+    beside: set[tuple] = set()
+    for _width, _k, r, me, a, b in sorted(cands, key=lambda c: (round(c[0], 9), c[1])):
+        if me in beside or me in taken or a in taken or b in taken:
+            continue
+        out.append(r)
+        taken.add(me)
+        beside.update((a, b))
+    return out
+
+
+def _ramp(solid, m: np.ndarray, up: np.ndarray, side: np.ndarray, pts: np.ndarray, tol: float) -> Ramp | None:
+    """The chamfer a flat face (outward normal `m`, corners `pts`) is between the faces looking `up` and `side`;
+    None when the body is not that corner with a slice off."""
+    along = np.cross(up, side)
+    a, b, c = pts @ up, pts @ side, pts @ along
+    r = Ramp(up=up, out=side, along=along, up_lo=float(a.min()), up_hi=float(a.max()), out_lo=float(b.min()),
+             out_hi=float(b.max()), run=(float(c.min()), float(c.max())))
+    if r.floor <= tol or r.wall <= tol or r.run[1] - r.run[0] <= tol:
+        return None
+    eps = 0.05 * min(r.floor, r.wall)
+    mid = 0.5 * (r.run[0] + r.run[1])
+    um, om = 0.5 * (r.up_lo + r.up_hi), 0.5 * (r.out_lo + r.out_hi)
+    checks = [
+        (r.point(r.up_lo + r.wall / 3.0, r.out_lo + r.floor / 3.0, mid), "in"),       # under the chamfer
+        (r.point(um, om, mid) + m * eps, "out"),                                      # over it
+        (r.point(um, r.out_hi + eps, mid), "out"),                                    # past the `out` face
+        (r.point(r.up_hi + eps, om, mid), "out"),                                     # past the `up` face
+        (r.point(r.up_lo - eps, r.out_lo - eps, mid), "in"),                          # material in the corner
+        (r.point(r.up_lo - eps, r.out_lo - eps, r.run[1] + eps), "out"),              # it runs to the body's end
+        (r.point(r.up_lo - eps, r.out_lo - eps, r.run[0] - eps), "out"),              # both ways (a rib is none)
+    ]
+    return r if all(_state(solid, p, tol) == want for p, want in checks) else None
+
+
+def _step_of(r: Ramp, solid, tol: float):
+    """The box that squares this chamfer: from the step's inner corner out past both faces and both ends (open
+    space there, by the reading)."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    del solid, tol
+    pad = 0.05 * min(r.floor, r.wall)
+    p = r.point(r.up_lo, r.out_lo, r.run[0] - pad)
+    ax = gp_Ax2(gp_Pnt(*[float(x) for x in p]), gp_Dir(*[float(x) for x in r.up]), gp_Dir(*[float(x) for x in r.out]))
+    return BRepPrimAPI_MakeBox(ax, float(r.floor + pad), float(r.run[1] - r.run[0] + 2.0 * pad), float(r.wall + pad)).Shape()
+
+
+def squared(solid) -> tuple[object, list] | None:
+    """(the solid with every tapered hole squared into a step, the tapers); None when it has none or the cut does not
+    leave one solid. Never raises."""
+    try:
+        tapers = tapers_of(solid)
+        ramps = ramps_of(solid)
+        if not tapers and not ramps:
+            return None
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+        from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+        from OCP.TopTools import TopTools_ListOfShape
+
+        lo, hi = pp.bbox(solid)
+        tol = 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-7
+        args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+        args.Append(solid)
+        for t in tapers:
+            up = 1.0 if t.z_wide > t.z_narrow else -1.0
+            # past the wide end only into open space (the hole's mouth): never into material
+            past = 0.05 * t.wall
+            e = _across(t.axis)
+            open_ = all(_state(solid, t.at + t.axis * (t.z_wide + up * past) + s * (0.98 * t.r_wide), tol) == "out"
+                        for s in (e, -e, np.cross(t.axis, e), -np.cross(t.axis, e)))
+            length = t.wall + (past if open_ else 0.0)
+            start = t.at + t.axis * t.z_narrow
+            tools.Append(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*[float(x) for x in start]),
+                                                         gp_Dir(*[float(x) for x in t.axis * up])),
+                                                  float(t.r_wide), float(length)).Shape())
+        for r in ramps:
+            tools.Append(_step_of(r, solid, tol))
+        op = BRepAlgoAPI_Cut()
+        op.SetArguments(args)
+        op.SetTools(tools)
+        op.SetRunParallel(False)
+        op.Build()
+        if not op.IsDone():
+            return None
+        u = ShapeUpgrade_UnifySameDomain(op.Shape(), True, True, True)
+        u.Build()
+        got = pp.solids_of(u.Shape())
+        if len(got) != 1 or tapers_of(got[0]) or ramps_of(got[0]):
+            return None
+        return got[0], [*tapers, *ramps]
+    except Exception as exc:  # noqa: BLE001 - no squared solid: the body is meshed as it is
+        _log.info("tapered holes not squared (%s: %s)", type(exc).__name__, exc)
+        return None
+
+
+#: PLAN-hex15: THE ROWS BEHIND A SLANTED FACE FOLLOW IT. Moving only the step's own nodes leaves the whole move in
+#: the first row behind them: a chamfer 1.5 elements wide or more shears that row to 30 - 37 degrees. So the nodes
+#: behind the step take a share of the move of the step point nearest them, falling to nothing over SPREAD_REACH
+#: times the step's size - and sooner wherever a node that must stay where it is (one on another face of the body,
+#: on a hole, on another step) stands nearer. No node on the body's surface leaves its face.
+SPREAD_REACH = 3.0
+#: ... and beside a corner where two chamfers meet, the length (in reaches) over which the rows' share rises from none
+SPREAD_RISE = 1.0
+_HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+_PENTA_QUADS = ((0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5))
+_PENTA_TRIS = ((0, 2, 1), (3, 4, 5))
+
+
+def _skin(xyz: np.ndarray, hexa, penta) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """The mesh's outer faces: ([quads (m, 4), triangles (k, 3)], their unit normals, either way round)."""
+    hexa = np.asarray(hexa, int).reshape(-1, 8)
+    penta = np.asarray(penta, int).reshape(-1, 6)
+    faces, normals = [], []
+    for stack, width in (([hexa[:, list(fc)] for fc in _HEX_FACES] + [penta[:, list(fc)] for fc in _PENTA_QUADS], 4),
+                         ([penta[:, list(fc)] for fc in _PENTA_TRIS], 3)):
+        every = np.vstack(stack) if stack else np.zeros((0, width), int)
+        if len(every):
+            _u, first, count = np.unique(np.sort(every, axis=1), axis=0, return_index=True, return_counts=True)
+            every = every[first[count == 1]]
+        p = xyz[every]
+        n = (np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]) if width == 4
+             else np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])) if len(every) else np.zeros((0, 3))
+        faces.append(every)
+        normals.append(n / np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None])
+    return faces, normals
+
+
+def _frame(feat, xyz: np.ndarray, tol: float):
+    """A step's own coordinates of every node: (a: up the wall from the floor's level; t: along the floor from the
+    edge that does not move toward the wall; c: along the step's length; the unit vectors of a and of t; floor;
+    wall; the length round when the step closes on itself, else 0; whether the node lies within its length)."""
+    n = len(xyz)
+    if isinstance(feat, Ramp):
+        a = xyz @ feat.up - feat.up_lo
+        t = feat.out_hi - xyz @ feat.out
+        c = xyz @ feat.along
+        within = (c >= feat.run[0] - tol) & (c <= feat.run[1] + tol)
+        return (a, t, c, np.broadcast_to(feat.up, (n, 3)), np.broadcast_to(-feat.out, (n, 3)), feat.floor, feat.wall,
+                0.0, within)
+    rel = xyz - feat.at
+    z = rel @ feat.axis
+    radial = rel - z[:, None] * feat.axis
+    rho = np.linalg.norm(radial, axis=1)
+    unit = radial / np.maximum(rho, 1e-300)[:, None]
+    sign = 1.0 if feat.z_wide > feat.z_narrow else -1.0
+    u = np.cross(feat.axis, [1.0, 0.0, 0.0] if abs(feat.axis[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u = u / np.linalg.norm(u)
+    c = np.arctan2(radial @ np.cross(feat.axis, u), radial @ u) * feat.r_wide
+    return ((z - feat.z_narrow) * sign, rho - feat.r_narrow, c, np.broadcast_to(feat.axis * sign, (n, 3)), unit,
+            feat.floor, feat.wall, 2.0 * np.pi * feat.r_wide, np.ones(n, bool))
+
+
+def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, hexa, penta) -> np.ndarray:
+    """PLAN-hex15: the move of every node that is on no step - its share of the move of the step point nearest it.
+    `picks`: per step, the nodes on it (they have their own move)."""
+    steps = np.logical_or.reduce(picks) if picks else np.zeros(len(xyz), bool)
+    faces, normals = _skin(xyz, hexa, penta)
+    n = len(xyz)
+    skin = np.zeros(n, bool)
+    for fc in faces:
+        skin[fc.ravel()] = True
+    extra = np.zeros_like(xyz)
+    for feat, own in zip(feats, picks, strict=True):
+        a, t, c, e_a, e_t, floor, wall, round_, within = _frame(feat, xyz, tol)
+        under = (a < -tol) & (t >= -tol) & (t <= floor + tol)                 # under the floor
+        behind = (t > floor + tol) & (a >= -tol) & (a <= wall + tol)          # behind the wall
+        corner = (a < -tol) & (t > floor + tol)
+        full = floor * wall / (floor + wall)
+        size = np.where(under, np.clip(t, 0.0, floor) * wall / (floor + wall),
+                        np.where(behind, floor * (wall - np.clip(a, 0.0, wall)) / (floor + wall),
+                                 np.where(corner, full, 0.0)))
+        deep = np.where(under, -a, np.where(behind, t - floor, np.where(corner, np.maximum(-a, t - floor), np.inf)))
+        reach = SPREAD_REACH * max(floor, wall)
+        near = (under | behind | corner) & within & (size > tol) & (deep < reach)
+        sup = near & ~steps
+        if not sup.any():
+            continue
+        # the nodes that must stay: on the body's surface (but for a chamfer's own end faces, where the move lies in
+        # the face), and on any other step
+        held = skin.copy()
+        if isinstance(feat, Ramp):
+            held[:] = False
+            for fc, nm in zip(faces, normals, strict=True):
+                bad = np.linalg.norm(np.cross(nm, feat.along), axis=1) > 1e-6
+                held[fc[bad].ravel()] = True
+        stay = near & (held | steps) & ~own
+        cs = np.linspace(float(c[sup].min()), float(c[sup].max()), 257)
+        room = np.full(len(cs), reach)
+
+        def along(mask: np.ndarray, cs=cs, c=c, round_=round_) -> np.ndarray:
+            gap = np.abs(cs[:, None] - c[mask][None, :])
+            return np.minimum(gap, round_ - gap) if round_ > 0.0 else gap
+
+        if stay.any():
+            room = np.minimum(room, (deep[stay][None, :] + along(stay)).min(axis=1))
+        # ... and where this step shares nodes with another (two chamfers at a corner of the body: there the step's
+        # own nodes take the lesser move), the rows behind take none AT the corner and their full share only a
+        # reach away from it, rising evenly along the step - not steeply, which twists the faces beside the corner
+        shared = own & np.logical_or.reduce([p for p in picks if p is not own] or [np.zeros(n, bool)])
+        rise = (np.clip(along(shared).min(axis=1) / (SPREAD_RISE * reach), 0.0, 1.0) if shared.any()
+                else np.ones(len(cs)))
+        here = np.interp(c[sup], cs, room)
+        share = np.where(here > 1e-9, np.clip(1.0 - deep[sup] / np.maximum(here, 1e-9), 0.0, 1.0), 0.0)
+        share = share * np.interp(c[sup], cs, rise)
+        share[held[sup]] = 0.0
+        extra[sup] += (size[sup] * share)[:, None] * (e_a[sup] - e_t[sup])
+    return extra
+
+
+def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Per node: (picked, its move) onto this chamfer - a node s along floor-then-wall, from the floor's outer edge,
+    goes to the same share of the way up the chamfer's line."""
+    up, side, run = xyz @ r.up, xyz @ r.out, xyz @ r.along
+    inside = (run >= r.run[0] - tol) & (run <= r.run[1] + tol)
+    floor = inside & (np.abs(up - r.up_lo) <= tol) & (side >= r.out_lo - tol) & (side <= r.out_hi + tol)
+    wall = inside & (np.abs(side - r.out_lo) <= tol) & (up >= r.up_lo - tol) & (up <= r.up_hi + tol) & ~floor
+    s = np.where(floor, r.out_hi - side, r.floor + (up - r.up_lo))
+    share = np.clip(s / (r.floor + r.wall), 0.0, 1.0)
+    pick = floor | wall
+    move = np.zeros_like(xyz)
+    move[pick] = (r.up[None, :] * (r.up_lo + share[pick] * r.wall - up[pick])[:, None]
+                  + r.out[None, :] * (r.out_hi - share[pick] * r.floor - side[pick])[:, None])
+    return pick, move, {"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()),
+                        "moved_mm": round(float(np.linalg.norm(move, axis=1).max()) if pick.any() else 0.0, 4)}
+
+
+def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=None,
+              follow: float = 1.0) -> tuple[np.ndarray, list[dict]]:
+    """The nodes of a mesh of the squared solid with each step's floor and wall nodes moved onto its cone or its
+    chamfer: a node s along floor-then-wall (of length floor + wall) goes to the same share of the way along the
+    slanted line; on a cone, at its own angle round the axis. With the mesh's bricks (`hexa`, `penta`) given, the
+    nodes behind each step follow it (`_spread`, by the share `follow` of their full move); without, no other node
+    moves. A node on two chamfers that meet at a corner of the
+    body takes both moves, and along the direction they share the smaller one (the corner's own ridge). Returns
+    (the moved nodes, one record per taper or chamfer: {"floor_nodes", "wall_nodes", "moved_mm" (the furthest)})."""
+    out = np.array(xyz, float)
+    start = out.copy()
+    picks: dict[int, np.ndarray] = {}
+    recs: list[dict] = []
+    # chamfers first, all read from the nodes as they are (two of them share the nodes of a corner)
+    total = np.zeros_like(out)
+    held: list[tuple[Ramp, np.ndarray, np.ndarray]] = []
+    for k, r in enumerate(tapers):
+        if not isinstance(r, Ramp):
+            continue
+        pick, move, rec = _move_ramp(out, r, tol)
+        picks[k] = pick
+        for other, opick, omove in held:
+            both = pick & opick
+            if not both.any():
+                continue
+            for c in (r.up, r.out):
+                if any(float(c @ d) > 1.0 - 1e-9 for d in (other.up, other.out)):
+                    mine, theirs = move[both] @ c, omove[both] @ c
+                    # (the shared direction counted once, at the smaller of the two moves)
+                    total[both] -= np.maximum(mine, theirs)[:, None] * c[None, :]
+        total += move
+        held.append((r, pick, move))
+        recs.append(rec)
+    out = out + total
+    for k, t in enumerate(tapers):
+        if isinstance(t, Ramp):
+            continue
+        rel = out - t.at
+        z = rel @ t.axis
+        radial = rel - z[:, None] * t.axis
+        rho = np.linalg.norm(radial, axis=1)
+        lo_z, hi_z = min(t.z_narrow, t.z_wide), max(t.z_narrow, t.z_wide)
+        floor = (np.abs(z - t.z_narrow) <= tol) & (rho >= t.r_narrow - tol) & (rho <= t.r_wide + tol)
+        wall = (np.abs(rho - t.r_wide) <= tol) & (z >= lo_z - tol) & (z <= hi_z + tol) & ~floor
+        s = np.where(floor, rho - t.r_narrow, t.floor + np.abs(z - t.z_narrow))
+        share = np.clip(s / (t.floor + t.wall), 0.0, 1.0)
+        pick = floor | wall
+        unit = radial[pick] / np.maximum(rho[pick], 1e-300)[:, None]
+        new = (t.at + t.axis * (t.z_narrow + share[pick] * (t.z_wide - t.z_narrow))[:, None]
+               + unit * (t.r_narrow + share[pick] * t.floor)[:, None])
+        moved = float(np.linalg.norm(new - out[pick], axis=1).max()) if pick.any() else 0.0
+        out[pick] = new
+        picks[k] = pick
+        recs.append({"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()), "moved_mm": round(moved, 4)})
+    if hexa is not None:
+        out = out + float(follow) * _spread(start, list(tapers), [picks[k] for k in range(len(tapers))], tol, hexa,
+                                            penta if penta is not None else np.zeros((0, 6), int))
+    return out, recs

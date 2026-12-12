@@ -152,6 +152,8 @@ class ConfirmIn(BaseModel):
     #: SET BY THE SERVER for an FEA assembly: where its parts meet, in the stage's own words
     #: (application/fea_check.joints_words), so the chat counts the joints the stage counted.
     joints_summary: str = ""
+    #: PLAN-fea-17: the stage measured the parts and none touches another (set by the server, never by the client)
+    parts_apart: bool = False
     #: PLAN-fea-18: the stage's switch for the small-gap joins (on unless the user switched it off);
     #: read into the run from the stored confirmation (application/fea_check.confirmed_gap_joins).
     fea_gap_joins: bool | None = None
@@ -165,6 +167,9 @@ class ConfirmIn(BaseModel):
     #: the declaration line that says it.
     fea_mesh_as_picked: str = ""
     mesh_as_summary: str = ""
+    #: CHAT-llm11: SET BY THE SERVER - each part's treatment when the user's model sets a mix ("Shell: 5 parts; solid:
+    #: Block", application/model_spec.plan_mix), said in the declaration in place of one "meshed as" for every part
+    fea_mix_summary: str = ""
     #: SHSTAGE-8: A SHELL'S ELEMENTS, "quads" or "triangles", from the shell line's one choice. Sent by the stage; the
     #: server keeps it only when it is the user's own click (it differs from where the control started) - "" when
     #: the control was left as it started, the notes and settings then decide as the run reads them. Read into the
@@ -200,11 +205,25 @@ class ConfirmIn(BaseModel):
     #: default), "standalone" (Repair CAD only: the run delivers a fixed STEP and meshes nothing) or
     #: "off" (Mesh only: no repair). Left out, the default. Read into the run's dispatch payload from
     #: the stored confirmation (application/geometry_confirmation.confirmed_repair_goal).
-    repair_goal: Literal["meshing", "standalone", "off"] | None = None
+    #: "off" is the form's "Mesh my file as uploaded (skip CAD repair)" box.
+    repair_goal: Literal["meshing", "standalone", "off"] | None = Field(
+        default=None,
+        description=(
+            "What this run does with your CAD. \"meshing\" (the default when omitted): check and "
+            "repair the CAD, then mesh the repaired part. \"standalone\": repair the CAD and return "
+            "the repaired STEP; no mesh. \"off\": mesh your file exactly as uploaded - the CAD "
+            "repair is skipped entirely (no repair check, no repair), and the run says \"Repair "
+            "skipped at your request; meshing your file as uploaded\". Any other value is refused "
+            "with 422."),
+        examples=["off"])
     #: "Auto-accept repairs (skip review)": only when the organisation allows it (its owner's
     #: setting, application/repair_settings) - refused with 403 otherwise. Default False: changes
     #: past the auto-accept threshold wait for the review screen.
     repair_auto_accept: bool = False
+    #: A CHANGE ON THE PICTURE AFTER IT WAS CONFIRMED (the stage's information tab, 11 Dec): the answer is replaced
+    #: where it stands - the stored copy, the patches and the declaration in place - and no chat turn is run, so an
+    #: edit never adds a message or moves the intake on. Refused like any confirm once the run has started.
+    amend: bool = False
 
     @field_validator("extents")
     @classmethod
@@ -307,6 +326,12 @@ async def _with_stand(session_id: str, facts, session, owner_id: str, organizati
     try:
         from meshpipeline.application import part_matches as PM
         from meshpipeline.application import plan_cost
+        # NOTE-61: ONE NUMBER FOR THE MESH - with a count in the notes (or a cost of them landed), the card shows the
+        # count the run plans with them, never the count for nothing typed (the yacht, 11 Dec: the card said about
+        # 632,262, the run planned about 422k for the 400k he typed)
+        now = await asyncio.to_thread(PM.count_now, session) if session is not None else None
+        if now:
+            return {**facts, fea_check.PLAN_FACT_KEY: {**got, "stand": now}}
         standard = await _meshing_standard_of(organization_id)
         held = await asyncio.to_thread(plan_cost.stand_for, session_id, facts, standard)
         if held is None:
@@ -518,6 +543,11 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                                         db_factory=get_db, logger=logger)
             if asked:
                 payload["ask"] = {"reply": asked, "choices": choices_for(asked)}
+    if isinstance(payload.get("proposal"), dict) and "notes" in payload["proposal"]:
+        # NOTE-shown: the screen gets the notes in plain words - the openings finder's own working and rule ids stay
+        # in the stored proposal, for the model and the chat
+        from meshpipeline.application.check_notes import shown as _shown_notes
+        payload["proposal"] = {**payload["proposal"], "notes": _shown_notes(payload["proposal"]["notes"])}
     # THE LIVE LINE the chat shows while the part is checked: the step running now, the steps
     # done with their times, a note when one runs long, and the way on when one fails - held to
     # this check's own limits (sized to its file)
@@ -805,6 +835,66 @@ async def pick_check_parts(session_id: uuid.UUID, body: PartPickIn, owner_id: st
     return got
 
 
+class ModelEdit(BaseModel):
+    #: one field of the model spec by its dotted path ("bodies.Part_2.treatment"), and its new value (null: Auto, or
+    #: the row removed)
+    path: str = Field(min_length=1, max_length=200)
+    value: bool | int | float | str | list | dict | None = None
+
+
+class ModelEditIn(BaseModel):
+    edits: list[ModelEdit] = Field(min_length=1, max_length=50)
+
+
+@router.get("/{session_id}/check/model")
+async def get_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                          organization_id: str = Depends(org_dep)) -> dict:
+    """NOTE-spec1: the "Your model" panel as it stands - each body's shell / solid / hex, thickness, material and
+    order, the connections, constraints, loads and analyses, what the deck will carry, and every ask told back.
+    {"status": "none"} off the FEA route, "waiting" until the parts are measured."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import model_spec as SPEC
+    return await asyncio.to_thread(SPEC.view, session)
+
+
+@router.post("/{session_id}/check/model/read")
+async def read_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    """NOTE-spec1: the user's words as they stand read into the spec (once per change of the words), answered as the
+    panel; `ask`: the one short question the words leave, the first time it comes up. Once the run started the panel
+    is answered as it stands."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import model_spec as SPEC
+    if session.job_id is not None:
+        return await asyncio.to_thread(SPEC.view, session)
+    # CHAT-llm12: the read shared with the chat's reply (application/card_read): whichever asks first reads, the
+    # other gets the stored reading - one model call per message
+    from meshpipeline.application import card_read
+    got = await asyncio.to_thread(lambda: card_read.read_shared(session, owner_id=owner_id))
+    # CHAT-llm12: the reader's question is never posted as a bubble of its own beside the chat's reply (the console
+    # posts `ask` as one: "Please click the bolt holes...", four times in a turn, every turn). What waits for a click
+    # is in the reply writer's note (did_this_turn: not_placed / waiting_for_a_click), said by the model in its own
+    # words when it matters; the question stays kept with the reading (application/model_spec "asked").
+    if isinstance(got, dict) and got.pop("ask", None):
+        logger.info("model read: the reader's question kept, not posted (CHAT-llm12) - session=%s", session_id)
+    return got
+
+
+@router.post("/{session_id}/check/model")
+async def edit_check_model(session_id: uuid.UUID, body: ModelEditIn, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    """NOTE-spec3: the user's edits on the panel, kept on top of the reading of their words for the run."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    if session.job_id is not None:
+        raise HTTPException(409, "The run has already started, so its model cannot change. "
+                                 "Change it before you approve the next run.")
+    from meshpipeline.application import model_spec as SPEC
+    got = await asyncio.to_thread(SPEC.edit, session, [e.model_dump() for e in body.edits])
+    if got is None:
+        raise HTTPException(422, "That is not something the model panel can set.")
+    return got
+
+
 class FaceAtIn(BaseModel):
     #: where the viewer's ray met the part's skin (metres, the skin's own coordinates), and the skin's normal there
     point_m: list[float] = Field(min_length=3, max_length=3)
@@ -858,7 +948,9 @@ async def get_check_shell_surface(session_id: uuid.UUID, owner_id: str = Depends
 async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = Depends(owner_dep),
                         organization_id: str = Depends(org_dep)) -> dict:
     """Record what the user confirmed: the session's declared input kind and patches, a message
-    in the conversation the intake treats as declared, and a copy in the check's folder."""
+    in the conversation the intake treats as declared, and a copy in the check's folder.
+
+    `repair_goal: "off"` meshes the file exactly as uploaded: the run skips CAD repair entirely."""
     if not gcfg.GEOMETRY_CHECK_ENABLED:
         raise HTTPException(404, "The geometry check is not enabled on this deployment")
     session = await _owned_session(session_id, owner_id, organization_id)
@@ -921,6 +1013,16 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # A WHOLE THERMAL MODEL is the stored check's to say, never the form's
     from meshpipeline.contracts.intake_formats import THERMAL_CHECK
     _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
+    # VER-hold: THE PREVIEW IS NOBODY'S ANSWER - a Proceed on the stage's quick preview waits a little for the full
+    # reading (re-read), and is held with one plain line while it is still to land (the stage holds it too)
+    from meshpipeline.application.geometry_confirmation import preview_hold
+    for _ in range(5):
+        if not preview_hold(_stored_check, time.time()):
+            break
+        await asyncio.sleep(2.0)
+        _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
+    if (_held := preview_hold(_stored_check, time.time())):
+        raise HTTPException(409, _held)
     # AN FEA PART is the user's words' to say (application/purpose_map), never the form's: the
     # part itself is meshed, so there is no fluid, no opening and no flow to confirm
     from meshpipeline.application import fea_check
@@ -952,6 +1054,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
             "fea_connection": connection,
             "parts_summary": fea_check.parts_words(asm) if asm else "",
             "joints_summary": fea_check.joints_words(asm.get("interfaces")) if asm else "",
+            # PLAN-fea-17: MEASURED and nothing touches - said on the card, never "bonded"
+            "parts_apart": bool(asm and asm.get("measured") and asm.get("parts") and not asm.get("interfaces")),
             "fea_pairs": pair_changes or None,
             "pairs_summary": fea_check.pairs_summary(pair_changes, asm),
             "fea_gap_joins": gap_on if gaps else None,
@@ -974,6 +1078,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
                 logger.warning("geometry confirm: the shell check was not started (%s)", type(exc).__name__)
             _view = await asyncio.to_thread(shell_check.view_for, str(session_id), facts, session.messages)
         _settled = shell_check.settle(_view)
+        if _settled["mesh_as"] == "solid":
+            # BACKGROUND MID-SURFACE: settled solid - the mid-surface started when FEA was picked stops, quietly
+            await asyncio.to_thread(shell_check.cancel_quietly, str(session_id))
         # SHSTAGE-8: the shell's elements - the user's click is the last word for this run; a control left where it
         # started is no pick (the notes and settings decide as the run reads them)
         from meshpipeline.application import shell_elements
@@ -981,15 +1088,20 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         if _settled["mesh_as"] == "shell":
             _started = shell_elements.start(session.messages, standard=await _meshing_standard_of(organization_id))
             _elements = shell_elements.settle(body.fea_shell_elements, _started)
-        body = body.model_copy(update={"fea_mesh_as": _settled["mesh_as"],
+        # CHAT-llm11: a model whose parts are set differently (this one solid, the rest shells) is said part by part -
+        # never "one shell model" / "You asked for a shell mesh" over the user's own mix
+        from meshpipeline.application import model_spec as _spec
+        _mix = await asyncio.to_thread(_spec.plan_mix, session) if _settled["mesh_as"] != "solid" else ""
+        body = body.model_copy(update={"fea_mesh_as": _settled["mesh_as"], "fea_mix_summary": _mix,
                                        "fea_shell_thickness_mm": (_view or {}).get("thickness_mm")
                                        if (_view or {}).get("surface") else None,
                                        "fea_mesh_as_picked": (f"{_settled['picked']} ({_settled['by']})"
                                                               if _settled["picked"] else ""),
                                        "fea_shell_elements": _elements["pick"],
                                        "fea_shell_elements_by": _elements["by"],
-                                       "mesh_as_summary": " ".join(w for w in (shell_check.declaration_words(_settled),
-                                                                               _elements["words"]) if w)})
+                                       "mesh_as_summary": " ".join(w for w in (
+                                           shell_check.mix_declaration_words(_mix) if _mix else
+                                           shell_check.declaration_words(_settled), _elements["words"]) if w)})
         proposed = _stored_check.get("proposal") or {}
         body = body.model_copy(update={
             "input_kind": "solid-body", "flow": None, "openings": [], "seed_point_mm": None,
@@ -1011,6 +1123,13 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     elif body.input_kind is None or body.flow is None:
         raise HTTPException(422, "Say what the file is (input_kind) and whether the fluid flows "
                                  "through it or around it (flow).")
+    if not body.check_mode:
+        # FLOW-said: a flow the user stated in words is never replaced by the preview's default, nor declared
+        # through the part with its ends unknown - one plain line, the way on in it
+        from meshpipeline.application.geometry_confirmation import said_flow_held
+        held = said_flow_held(body.flow, body.openings, _stored_check, session.messages)
+        if held:
+            raise HTTPException(409, held)
     if not body.check_mode and body.flow == "internal":
         # THE FLOW KIND BY RULE (INS-3): "through it" on a part with no inside to flow through, and
         # fewer than two openings on it, is asked about here - one plain question, with flowing
@@ -1109,7 +1228,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
                 # intake authority withdraw it in this same transaction.
             session.input_kind = body.input_kind
             session.intake_patches = patches
-            session.messages = with_declaration(session.messages, message)
+            # an amendment re-words the declaration where it stands; a confirm puts it last, as the newest answer
+            from meshpipeline.application.geometry_confirmation import replace_declaration
+            session.messages = (replace_declaration if body.amend else with_declaration)(session.messages, message)
             await db.commit()
     except BaseException:
         # THE STORED COPY GOES BACK: the session never took the declaration (nor the unit), so a
@@ -1117,7 +1238,11 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
         # the console would stop waiting for one.
         _take_back(store, key, ours=ours, earlier=earlier, session_id=str(session_id))
         raise
-    logger.info("geometry check confirmed - session_id=%s openings=%d", session_id, len(body.openings))
+    logger.info("geometry check %s - session_id=%s openings=%d", "amended" if body.amend else "confirmed",
+                session_id, len(body.openings))
+    if body.amend:
+        # A CHANGE AFTER THE CONFIRMATION moves nothing on: the intake already went on from the first one
+        return {"ok": True, "message": message, "patches": patches, "amended": True, "next": None}
     # THE INTAKE PICKS UP FROM HERE. The hold left the conversation waiting on this button; one
     # ordinary chat turn, in the user's name, lets the intake ask what is still missing. A turn
     # that fails leaves the confirmation in place; the user's next message runs it again.

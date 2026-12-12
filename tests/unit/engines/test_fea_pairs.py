@@ -161,7 +161,8 @@ def test_a_pair_set_off_is_not_joined_and_said(tmp_path):
                    pairs={"Part_1|Part_3": {"type": "off"}})
     assert set(_by_key(side)) == {"Part_1|Part_2"}
     assert any("Part_1 and Part_3 are not joined" in n for n in side["notes"])
-    assert any("Part_3 touches no other part it is joined to" in n for n in side["notes"])
+    # NOTE-52: a free part is said as the Parts list numbers it (or by its name), never by its id
+    assert any("Part 3 touches no other part it is joined to" in n for n in side["notes"])
 
 
 def test_a_small_gap_pair_set_contact_keeps_the_fused_mesh(tmp_path):

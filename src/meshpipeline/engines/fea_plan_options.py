@@ -62,8 +62,9 @@ PLANS_FILE = "fea_plans.json"
 STAND_FILE = "fea_stand.json"
 _KIND_WORDS = {"round": "rounds kept for their shape", "relief": "raised or sunk lettering and texture",
                "corner": "capped sharp corners (their stress never settles however fine)", "wall": "walls",
-               "wall_spot": "thin spots", "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets",
-               "notch": "notches"}
+               "wall_spot": "thin spots", "taper": "walls that thin towards an edge", "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets",
+               "notch": "notches", "junction": "roots and necks", "section": "sections at roots and necks",
+               "blend": "blends at roots and necks"}
 
 
 def standard_elements() -> int:
@@ -88,7 +89,8 @@ def _kinds_words(kinds) -> str:
 def minutes_words(usual: int | None, upper: int | None) -> str:
     """A run's time as the stage and the run say it: what it usually takes and its upper end (Areen, 28 Oct)."""
     def one(m: int) -> str:
-        return f"{max(1, m)} minutes" if m < 90 else f"{m / 60.0:.1f} hours"
+        m = max(1, m)
+        return ("1 minute" if m == 1 else f"{m} minutes") if m < 90 else f"{m / 60.0:.1f} hours"
     if not upper:
         return ""
     if usual and usual < upper:
@@ -259,11 +261,24 @@ def requirements_plan(record: dict, surface, diag_m: float, *, asked: dict | Non
     made for this solid and this code). `state`: the run's own (its fea_plan_choice). Returns (the record as
     planned, the plan, the places asked finer - fea_part_sizes.finer_outcomes)."""
     from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_plan as P
+    from meshpipeline.engines import promises as PK
+    from meshpipeline.engines.fea_requirements import part_ids
 
-    given = FD.requirement_inputs(record, asked, part_sizes, surface, diag_m)
+    # NOTE-36: THE RUN'S OWN STEPS, in the run's order (fea_driver.drive): the model spec's sizes, the inputs with the
+    # notes (a pick's words never size the whole part, NOTE-31), then the promise check - the card said "about 360k,
+    # finest 0.442 mm" for the 104k the run built, its cost planned without the notes (dev, 11 Dec)
+    part_sizes = FD.spec_sizes(part_sizes, state, one_part=len(part_ids(P.zones(record))) <= 1)
+    given = FD.requirement_inputs(record, asked, part_sizes, surface, diag_m, state=state)
+    sizes = given["sizes"]
+    try:
+        sizes, _kept = PK.mend_solid(state, asked, given["part_sizes"], sizes, given["record"], surface, diag_m)
+    except Exception:  # noqa: BLE001 - costed as before
+        import logging
+        logging.getLogger(__name__).warning("plan options: promises not checked for the cost", exc_info=True)
     plan, _said = FD.size_choice(state or {}, given["record"], surface, diag_m, levers=[],
                                  ceiling_s=FD.ceiling_for(None), ai=ai, kept=kept, key=key, target=target,
-                                 sizes=given["sizes"] or None)
+                                 sizes=sizes or None)
     return given["record"], plan, given["finer"]
 
 

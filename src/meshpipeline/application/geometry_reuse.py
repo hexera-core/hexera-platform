@@ -41,6 +41,17 @@ SCOUTED_COPY = "scouted.json"
 FEA_COPY = "fea_measure.json"
 
 
+#: NOTE-17b: whether the scout kept the upload's face map beside the check (application/face_pick.early_name) - True
+#: or False once it tried. A remembered scout from before the map was kept has no such key and is not reused: the
+#: scout runs once more and keeps one, so a re-uploaded part picks faces before the first word too.
+EARLY_FACES = "early_faces"
+#: LOOSE-2b (dev, 11 Dec, the yacht as external CFD, session bf9ec240 reused ff8c4899's scout): whether the scout
+#: counted the faces in no solid (geometry_check._note_loose_faces) - True once it did, whatever it found. A CAD scout
+#: remembered from before the count has no such key and is not reused: the scout runs once more and counts them, so
+#: a model of loose surfaces is never shown as "solid body" from an older reading.
+LOOSE_COUNTED = "loose_faces_counted"
+
+
 def _owner(owner_id: str) -> str:
     return hashlib.sha256(str(owner_id).encode()).hexdigest()[:32]
 
@@ -150,10 +161,21 @@ def reuse_scout(session_id: str, owner_id: str, source: dict, interpretation: di
         if kept.get("unit_key") != uk or not isinstance(record, dict) \
                 or (record.get("source") or {}).get("sha256") != sha:
             return None
+        if EARLY_FACES not in record:
+            return None
+        if not counted_loose(record):
+            return None
         return _copied(record, earlier, session_id, source)
     except Exception as exc:  # noqa: BLE001 - a miss: the scout runs
         logger.info("geometry reuse: no earlier scout used (%s)", type(exc).__name__)
         return None
+
+
+def counted_loose(record: dict) -> bool:
+    """LOOSE-2b: whether a remembered scout may stand for this upload's loose-face count - a CAD reading counted it;
+    a surface mesh or a thermal model has none to count. Pure."""
+    facts = record.get("facts") if isinstance(record.get("facts"), dict) else {}
+    return facts.get("read_as") != "cad" or bool(facts.get(LOOSE_COUNTED))
 
 
 def _copied(record: dict, earlier: str, session_id: str, source: dict) -> dict | None:
@@ -184,6 +206,17 @@ def _copied(record: dict, earlier: str, session_id: str, source: dict) -> dict |
             except ObjectNotFound:
                 return None
             store.upload_file(local_path=local, object_key=new + key[len(old):])
+        if out.get(EARLY_FACES):
+            # NOTE-17b: the face map goes with the scout (the same bytes, the same map)
+            from meshpipeline.application.face_pick import early_name
+
+            name = early_name(str((record.get("source") or {}).get("sha256") or ""))
+            try:
+                if name:
+                    store.download_file(object_key=old + name, destination=Path(tmp) / "faces")
+                    store.upload_file(local_path=Path(tmp) / "faces", object_key=new + name)
+            except ObjectNotFound:
+                return None
     text = json.dumps(out).replace(json.dumps(old)[1:-1], json.dumps(new)[1:-1])
     out = json.loads(text)
     # the new upload's own record of where its bytes are (the same digest, another source row)

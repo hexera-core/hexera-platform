@@ -46,7 +46,7 @@ def test_a_sized_part_holds_every_size_inside_what_was_asked():
     # a part the user did not size is the rules' own
     assert zs["W4.1"]["size_m"] == pytest.approx(OTHER["size_m"]) and not zs["W4.1"].get("user")
     words = " ".join(P.user_words({"user_sizes": SIZES, "zones": list(zs.values())}))
-    assert "You asked for 3-4 mm elements on Part_9" in words
+    assert "You asked for 3-4 mm elements on part 9" in words
     assert "fewer than 2 elements through them" in words and "cannot be built valid" in words
     assert "PLAN-fea" not in words
 
@@ -129,7 +129,7 @@ def test_a_real_part_sized_by_the_user(tmp_path):
         assert z["user"] == "Part_1"
         assert z["size_m"] >= 0.006 * (1 - 1e-6) or z.get("valid_held")
     assert plan["estimate"]["elements"] != rules["estimate"]["elements"]
-    assert any("You asked for 6-8 mm elements on Part_1" in w for w in plan["words"])
+    assert any("You asked for 6-8 mm elements on your part" in w for w in plan["words"])
     assert any(d["rule"] == "PLAN-fea-29" for d in plan["decisions"])
     # with a count as well, the sizes come first and the words say so
     both = FD.choose_plan(record, surface, diag, sizes=sizes, target={"elements": 100, "mode": "about",

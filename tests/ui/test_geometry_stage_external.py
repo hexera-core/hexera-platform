@@ -106,6 +106,36 @@ def test_a_body_in_a_flow_shows_the_arrow_and_the_box_and_confirms_the_far_field
     assert_clean(live, "the external geometry stage")
 
 
+@pytest.mark.parametrize("axis", ["-x", "+z"])
+def test_the_flow_arrow_stands_ahead_of_the_part_and_points_along_the_flow(live, axis):
+    """Y3 (dev, 11 Dec, the yacht as external CFD): the arrow was drawn through the middle of the part, so only its
+    ends showed - four red lines out of the stern and one through the bow, read as marks. It is one arrow ahead of
+    the face the flow meets first, clear of the part's box, from tail to tip along the chosen axis."""
+    check = _check()
+    check["proposal"].update(flow_axis=axis, flow_axis_guessed=False)
+    _open_stage(live, check)
+    got = live.evaluate(f"""(() => {{
+      const h = window._vdbg['gstage:{SESSION}'];
+      const root = document.getElementById('gstage-{SESSION}');
+      const a = root.querySelector('.gc-axis'); a.value = '{axis}'; a.dispatchEvent(new Event('change', {{bubbles: true}}));
+      return h.external();
+    }})()""")
+    pts, b = got["arrowPts"], got["partBounds"]
+    assert got["arrow"] is True and pts and len(pts) == 12, got          # a shaft and a two-line head: 4 points
+    points = [pts[i:i + 3] for i in range(0, len(pts), 3)]
+    k, sign = "xyz".index(axis[1]), (-1 if axis[0] == "-" else 1)
+    face = b[2 * k] if sign > 0 else b[2 * k + 1]
+    for q in points:
+        assert not all(b[2 * i] <= q[i] <= b[2 * i + 1] for i in range(3)), (q, b)       # never inside the part's box
+        assert (face - q[k]) * sign > 0, (q, face)                                      # ahead of the face it meets
+    tail, tip = points[0], points[1]
+    along = [tip[i] - tail[i] for i in range(3)]
+    assert along[k] * sign > 0 and all(abs(along[i]) < 1e-9 for i in range(3) if i != k), along
+    size = max(b[1] - b[0], b[3] - b[2], b[5] - b[4])
+    assert 0.05 * size < abs(along[k]) < size, (along, size)                           # sized from the part's box
+    assert_clean(live, "the flow arrow ahead of the part")
+
+
 def test_the_reference_length_follows_the_turned_axis_through_the_models_labels(live):
     """The demo gate: the NASA CRM read along +y got its 30.4 m span as the reference length, and
     the user's turn to +x kept it - a far field half the size. The length follows the axis, and

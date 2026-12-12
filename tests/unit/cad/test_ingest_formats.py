@@ -339,6 +339,7 @@ def test_rhino_meshes_with_names_and_unit(box, tmp_path):
     from meshpipeline.cad.unit_evidence import read_declared_unit
     from meshpipeline.contracts.geometry_units import LengthUnit
 
+    pytest.importorskip("rhino3dm")
     src = tmp_path / "box.3dm"
     _write_3dm(src, box["points"], box["tris"], box["names"], unit="Meters")
     _assert_box(canonicalise(src, tmp_path / "out", stem="source"), groups=GROUPS)
@@ -346,18 +347,20 @@ def test_rhino_meshes_with_names_and_unit(box, tmp_path):
     assert evidence.resolved and evidence.unit is LengthUnit.metre
 
 
-def test_a_rhino_surface_without_render_meshes_is_refused_with_the_export_path(tmp_path):
-    import rhino3dm
+def test_a_rhino_surface_without_render_meshes_is_read_as_cad(tmp_path):
+    """RHINO-1: what was refused (NURBS saved without render meshes) is now read exactly."""
+    rhino3dm = pytest.importorskip("rhino3dm")
 
     model = rhino3dm.File3dm()
     model.Objects.AddBrep(rhino3dm.Brep.CreateFromBox(
         rhino3dm.Box(rhino3dm.BoundingBox(0, 0, 0, 1, 2, 3))))
     src = tmp_path / "nurbs.3dm"
     model.Write(str(src), 7)
-    with pytest.raises(IngestError, match="File > Export Selected"):
-        canonicalise(src, tmp_path / "out", stem="source")
-    verdict = check_upload(src, ".3dm")
-    assert not verdict.ok and "File > Export Selected" in verdict.refusal
+    canonical = canonicalise(src, tmp_path / "out", stem="source")
+    assert canonical.kind is GeometryKind.cad and canonical.path.suffix == ".step"
+    assert canonical.stats["faces"] == 6 and canonical.stats["solids"] == 1
+    assert canonical.stats["volume"] == pytest.approx(6.0, rel=1e-6)
+    assert check_upload(src, ".3dm").ok
 
 
 # exact CAD

@@ -38,9 +38,7 @@ def report(stage: dict | None) -> None:
     # A pointer to a stored frame of the mesh-so-far (`partial_key`) is reportable on its own: the
     # beacon can carry one before the mesher has written a stage line this side can label, and a
     # frame nobody is told about is a frame nobody draws.
-    # (and so is a frame a shell run wrote in its workspace, `preview_path`: the sink that waits on that run stores it
-    # and turns it into such a pointer - engines/shell_progress.watched)
-    if not (stage.get("label") or stage.get("partial_key") or stage.get("preview_path")):
+    if not (stage.get("label") or stage.get("partial_key")):
         return
     try:
         sink(stage)

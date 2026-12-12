@@ -12,7 +12,10 @@ import re
 from dataclasses import dataclass
 
 #: The one fixed question for an undecided part (FLOW-4). The intake asks it, word for word.
-QUESTION = "Is the flow through the inside or around the outside?"
+QUESTION = "Is the flow through it or around it?"
+#: RENDER FIRST (Areen, 10 Dec): asked as one plain sentence, answered in the user's own words; the words it was asked
+#: in before, so an earlier conversation still reads as asked
+EARLIER_QUESTIONS = ("Is the flow through the inside or around the outside?",)
 #: The intake owns the buttons; whatever they send is read back here as the user's said words (FLOW-1).
 
 INTERNAL, EXTERNAL, UNDECIDED = "internal", "external", "undecided"
@@ -99,6 +102,28 @@ def words_reading(text: str) -> WordsReading:
     if outside and not inside:
         return WordsReading(EXTERNAL, "named", tuple(outside))
     return WordsReading()
+
+
+#: RENDER FIRST (Areen, 10 Dec): A SHORT ANSWER TO THE ONE QUESTION ("Is the flow through it or around it?") - it is a
+#: plain sentence now, with no buttons, so "through it", "around", "inside" are the user's whole answer
+_ANSWER_INTERNAL = _rx(r"^\s*(?:(?:it|the flow|flow)\s+(?:goes\s+|flows\s+|is\s+)?)?(?:through(?:\s+(?:it|the part))?|"
+                       r"inside|internal(?:ly)?|within)\s*[.!]*\s*$")
+_ANSWER_EXTERNAL = _rx(r"^\s*(?:(?:it|the flow|flow)\s+(?:goes\s+|flows\s+|is\s+)?)?(?:a?round(?:\s+(?:it|the part))?|"
+                       r"outside|external(?:ly)?|over\s+it|past\s+it)\s*[.!]*\s*$")
+
+
+def answer_reading(text: str) -> WordsReading:
+    """The words as the answer to QUESTION: a flow stated as `words_reading` reads it, else a short answer that only
+    reads as one beside the question ("through it", "around", "inside"); else what `words_reading` found."""
+    got = words_reading(text)
+    if got.tier == "said":
+        return got
+    said = " ".join(str(text or "").split())
+    if _ANSWER_INTERNAL.search(said):
+        return WordsReading(INTERNAL, "said", (said.lower(),))
+    if _ANSWER_EXTERNAL.search(said):
+        return WordsReading(EXTERNAL, "said", (said.lower(),))
+    return got
 
 
 def topology_of_words(text: str) -> str:
@@ -220,6 +245,15 @@ def _geometry(facts: dict) -> Reading:
     if air.get("found"):
         return Reading(EXTERNAL, SURE["body"],
                        "the file is the air round a part: the fluid flows around the part", "air_region")
+    # INS-55: THE OPENINGS PROPOSED WERE WHERE NO FLUID GETS IN (application/geometry_check.reach_openings) and no
+    # inlet-outlet pair is left: nothing flows through it - a body in a flow, or, hollow with one opening, asked
+    reach: dict = facts["reach"] if isinstance(facts.get("reach"), dict) else {}
+    if reach.get("dropped") and reach.get("pair") is False and n < 2:
+        if reach.get("hollow_one_opening"):
+            return Reading(UNDECIDED, 0.5, "it is hollow with one opening: fluid could fill it, but no opening leads "
+                                           "through it to another", "one_opening")
+        return Reading(EXTERNAL, SURE["body"], "none of its openings lets fluid into a passage that leads to another "
+                                               "opening: a body in a flow", "no_way_in")
     if scout == INTERNAL and (facts.get("openings_from") == "fluid_volume" or body == "assembly_cavity"):
         return Reading(INTERNAL, SURE["cavity"], f"the parts close off a space inside them at {n} openings", "cavity")
     if body == "rotor" or overruled == "rotor":

@@ -86,10 +86,9 @@ const HANDLERS = {
   // the mesh the run will build, and what the running mesher says it is doing
   plan:        (ev, r, st) => r.plan(st, ev.summary || ""),
   mesh_stage:  (ev, r) => r.meshStage(ev.label || ""),
-  // A FRAME OF THE MESH-SO-FAR exists. A pointer, never the geometry: the renderer asks the API
-  // for the bytes (the run's own event is what authorises that read), and the viewer swaps its
-  // content without moving the camera. A build that cannot draw one ignores it.
-  mesh_partial: (ev, r) => { if (r.meshPartial) r.meshPartial(ev.phase || "", ev.object_key || ""); },
+  // A FRAME OF THE MESH-SO-FAR, from an older run's log: ignored. The viewer shows a mesh only once it
+  // is finished and delivered (2026-12-07); until then it keeps the part it already shows.
+  mesh_partial: () => {},
   // a step row or a commentary line, already in the user's words (contracts/narration)
   narrate:     (ev, r, st) => r.narrate(st, ev),
   // THE RECEIPT for a step: a fixed-shape, durable record of what that phase decided - rows of

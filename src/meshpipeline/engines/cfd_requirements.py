@@ -131,6 +131,10 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     from meshpipeline.engines import meshing_standard as MS
 
     ws = Path(workspace)
+    # VER-any7 / VER-any8: a mark's "even" becomes the size measured round it, its "smooth" better shapes there (the
+    # flow route has no local size-smoothing tool) - before the requirements read the marks
+    from meshpipeline.application import mark_intent as _MI
+    _MI.resolve(ws, state, route="flow")
     try:
         # STD-2: the notes merged with the team's meshing standard (settings < notes, field by field); with no
         # standard this is the notes' own reading, exactly as before (STD-3)
@@ -153,11 +157,36 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     # never told or counted as not applied, whatever the reading made of it
     from meshpipeline.engines import notes_acted as NA
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state, engine))
+    # VER-any4: what a change's words set in the model is told by its own lines - on a flow mesh, what it cannot take
+    # (shell, solid, hex bodies, an element order, an analysis) said as not for a flow mesh, with the way on; a body
+    # left out is made (CFDREQ-66). Never also "not applied" by the notes' reader
+    from meshpipeline.application import change_spec as CS
+    sec = CS.absorb(sec, state)
+    CS.tell(ws, state, flow=True)
     # NOTE-xx: the count the chat said (read in code, as the checklist's row) is the count every CFD engine aims at
     sec = MR.with_typed_count(sec, state, cells=True) or sec
     # CFDREQ-34: a size typed with faces picked on the model is for those faces, resolved to their own triangles
     _with_picks(ws, sec, state)
+    # CFDREQ-66: the bodies left out of this flow mesh (taken out of the CAD at the run's start), kept beside the case
+    # for the measure (CFDREQ-67)
+    try:
+        from meshpipeline.engines import flow_left_out as FL
+        from meshpipeline.pipeline.geometry_state import geometry_path
+        FL.stage(ws, geometry_path(state or {}))
+    except Exception:  # noqa: BLE001 - the record never fails a run; the row then is not shown
+        logger.warning("cfd requirements: the left-out bodies were not staged", exc_info=True)
+    # VER-mark8..29: the asks at each mark met on the built mesh (better cells, a look, layers there) - kept for the step
+    # after the mesher (engines/mark_rework)
+    try:
+        from meshpipeline.engines import cfd_picked as CP
+        from meshpipeline.engines import mark_rework as MRW
+        MRW.write_asks(ws, (state or {}).get("user_notes") or [], CP.read(ws), sec.get("requirements"))
+    except Exception:  # noqa: BLE001 - the marks never fail a run; an ask not carried is told with the result
+        logger.warning("cfd requirements: the marks' asks were not kept", exc_info=True)
     MR.write(ws, sec)
+    # NOTE-36: the flow planners are not probed yet - each promise recorded "not checked on this route", never skipped
+    from meshpipeline.engines import promises as PK
+    PK.not_checked(ws, state, route="flow", req=MR.requirements_of(sec))
     if MR.strictness_unnamed(sec):
         # NOTE-14: a note on how strict the limits are that names none the user set: one fixed plain line
         from meshpipeline.contracts.user_notes import record_remark
@@ -196,12 +225,15 @@ def _with_picks(ws: Path, sec: Mapping, state) -> None:
         return
     try:
         CP.bind(req, (state or {}).get("user_notes") or [])
-        if CP.picked_entries(req.get("local")):
+        if CP.all_picked(req):
             from meshpipeline.pipeline.geometry_state import materialized
             g = materialized(state or {})
             source = str(g.path) if g else ""
+            # CFDREQ-66: on a run that left a body out, the faces are numbered on the upload, not the kept bodies
+            from meshpipeline.engines.flow_left_out import original
+            source = original(source) or source
             got = CP.resolve(ws, req, source)
-            if CP.built(got) < len(CP.picked_entries(req.get("local"))):
+            if CP.built(got) < len(CP.all_picked(req)):
                 # NOTE-17: a face the CAD re-read cannot name (a triangle file's Region_k, Part_k_Face_j on several
                 # solids) is looked up on the face map the click was made on; kept only when it finds more faces
                 from meshpipeline.contracts import geometry_check as GC
@@ -592,7 +624,16 @@ class Ask:
         for r in self.req.get("rows") or []:
             if r["id"] in self.rows:
                 continue
-            if str(r["field"]).startswith("limit:"):
+            if str(r["field"]) == MR.MARK_LOCAL:
+                # VER-mark3 / VER-mark10: a mark's own layer or limit ask is met on the built mesh at the mark
+                self.rows[r["id"]] = {"status": "measured", "built": "done at the spot you marked, on the built mesh; "
+                                                                     "the result gives the numbers there before and "
+                                                                     "after"}
+            elif str(r["field"]) == "layers_local":
+                # CFDREQ-64: layers typed with faces picked, on a mesher that sets one stack for every wall
+                from meshpipeline.engines import cfd_layers_here as LH
+                self.rows[r["id"]] = LH.not_built(self.engine)
+            elif str(r["field"]).startswith("limit:"):
                 self.rows[r["id"]] = {"status": "measured", "built": f"{name} has no setting for it while meshing; "
                                                                      "it is measured on the mesh"}
             elif str(r["field"]).startswith("control:"):
@@ -1222,13 +1263,11 @@ def wall_words(ask: Ask, fit: Mapping, n: int, g: float, *, engine_words: str = 
     fluid = str(ph.get("fluid") or "the fluid")
     u = ph.get("velocity_ms")
     at = f"{fluid} at {MR._g(float(u))} m/s" if u is not None else fluid
-    re_s = f", Re {MR._g(ask.how['reynolds'])} on {ask.how.get('length_from')}" if ask.how.get("reynolds") else ""
     kind = "wall functions" if fit["treatment"] == "functions" else "a resolved wall"
-    layers = f"{n} layer{'s' if n != 1 else ''}" + (f" growing {MR._g(g)}" if n > 1 else "")
-    yc = float(fit["y_plus"])
-    # y+ is said where a solver reads it, at the first cell's CENTRE, for either wall (CFDREQ-tmp20 keeps this)
-    out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first cell's centre sits at y+ about "
-           f"{MR._g(round(yc, 1) if yc >= 2 else round(yc, 2))} for {at}{re_s}")
+    layers = f"{n} layer{'s' if n != 1 else ''}" + (f", each {MR._g(g)} times the one under it" if n > 1 else "")
+    # CFDREQ-tmp22: PLAIN WORDS on the plan line - the thickness and what it is sized for ("first cell's centre sits at
+    # y+ about 50" was jargon on screen, 10 Dec); the y+ itself stays in the row's facts (fit["y_plus"])
+    out = f"first layer about {_mm(fit['first_m'])} thick, {layers}, sized for {kind} with {at}"
     if fit.get("why"):
         out += f" ({fit['why']})"
     return out + engine_words
@@ -2445,6 +2484,17 @@ def cfmesh_picked(ask: Ask, ws, *, max_cell: float, wall_cell: float, floor: flo
     return text
 
 
+def _layers_here_row(workspace, req: Mapping, row: Mapping, p: Mapping) -> dict | None:
+    """CFDREQ-65: layers typed with faces picked, judged on the built mesh (engines/cfd_layers_here.report_row).
+    Never raises: a row not measured says so in the generic line."""
+    from meshpipeline.engines import cfd_layers_here as LH
+    try:
+        return LH.report_row(workspace, req, row, p)
+    except Exception:  # noqa: BLE001 - a measure never fails the report
+        logger.warning("cfd requirements: the layers on the picked faces were not measured", exc_info=True)
+        return None
+
+
 def _place_row(workspace, req: Mapping, row: Mapping, p: Mapping) -> dict | None:
     """CFDREQ-35: a size in a place, judged on the BUILT mesh there: the median wall cell on the picked face (or the
     named patches) against the size asked - met at or under it; over it the size was not applied, said with the
@@ -2459,27 +2509,32 @@ def _place_row(workspace, req: Mapping, row: Mapping, p: Mapping) -> dict | None
     got = CP.measure(workspace, picked=p.get("picked"), patches=p.get("patches"), size_m=limit)
     if got is None or limit is None:
         return None
-    med, p90, nf = got["median_m"], got["p90_m"], got["n_faces"]
-    where = str(e.get("where") or "") or "there"
-    on = f"median of {nf:,} wall faces on {where}; 90% at or under {_mm(p90)}"
+    med = got["median_m"]
     what = str(e.get("what") or "size")
     before = float(p["before_m"]) if asked is None and p.get("before_m") else None
-    if what == "coarser" and asked is None:
-        # CFDREQ-35: "coarser" is met by cells at least as large as planned and larger than without the ask
-        met = med * CP.MET_SLACK >= limit and (before is None or med > CP.MET_SLACK * before)
+    if before is not None and what in ("finer", "coarser"):
+        # VER-mark24: "finer" / "coarser" with no number is met when the cells there MOVED that way, measured, by the
+        # share every change line uses (engines/mark_measure.CHANGED_SHARE) - not by reaching the plan's own target:
+        # 22.6 -> 14.8 mm was "not fully met - not applied" beside a mark row that said done (case 6, 10 Dec)
+        from meshpipeline.engines.mark_measure import CHANGED_SHARE
+        met = (med >= (1.0 + CHANGED_SHARE) * before) if what == "coarser" else (med <= (1.0 - CHANGED_SHARE) * before)
+    elif what == "coarser" and asked is None:
+        # CFDREQ-35: "coarser" is met by cells at least as large as planned
+        met = med * CP.MET_SLACK >= limit
     else:
-        # a size is a maximum; "finer" is also finer than the cells the place had without the ask
-        met = med <= CP.MET_SLACK * limit and (before is None or med * CP.MET_SLACK < before)
-    head = f"asked {_mm(asked)}, built {_mm(med)}" if asked is not None else f"built {_mm(med)} (planned {_mm(limit)})"
-    if before is not None:
-        head = f"asked {what}, built {_mm(med)} (planned {_mm(limit)}; {_mm(before)} without the ask)"
-    built = str(p.get("built") or "")
+        # a size is a maximum
+        met = med <= CP.MET_SLACK * limit
+    # VER-mark24: one measured size, in plain words - no statistics, no mesher settings
+    if asked is not None:
+        head = f"asked {_mm(asked)}, built about {_mm(med)}"
+    elif before is not None:
+        head = f"about {_mm(before)} before, about {_mm(med)} now"
+    else:
+        head = f"built about {_mm(med)}"
     if not met:
-        return {"applied": False, "met": False, "measured": float(f"{med * 1e3:.4g}"),
-                "delivered": f"not applied - {head} ({on}); the mesher was set for {built}" if built else
-                f"not applied - {head} ({on})"}
+        return {"applied": False, "met": False, "measured": float(f"{med * 1e3:.4g}"), "delivered": f"not applied - {head}"}
     return {"applied": True, "met": True if p.get("status") == "applied" else None,
-            "measured": float(f"{med * 1e3:.4g}"), "delivered": f"{head} ({on}): {built}" if built else f"{head} ({on})"}
+            "measured": float(f"{med * 1e3:.4g}"), "delivered": head}
 
 
 # #
@@ -3618,6 +3673,8 @@ STACK_ENGINES = frozenset({"snappy", "snappy_multiregion", "netgen"})
 CELL_GROWTH_ENGINES = frozenset({"snappy", "snappy_multiregion", "snapgrid"})
 #: a size in one named place - a face, a part, a region (snappy's surface levels, cfMesh's local refinement)
 PLACE_SIZE_ENGINES = frozenset({"snappy", "snappy_multiregion", "cfmesh"})
+#: VER-mark7: the engines that size FACES PICKED on the model (a place named in words only is not theirs)
+PICKED_SIZE_ENGINES = PLACE_SIZE_ENGINES | {"bodyfit"}
 #: the other fields one engine has no setting for
 NO_SETTING = {"gmsh": frozenset({"cells:target", "cells:ceiling", "cells:floor"}),
               "snapgrid": frozenset({"near_wall", "min_edge"})}
@@ -3639,6 +3696,10 @@ def _cannot(engine: str, field: str) -> bool:
         return engine not in CELL_GROWTH_ENGINES
     if field == "local":
         return engine not in PLACE_SIZE_ENGINES
+    if field == "layers_local":
+        # CFDREQ-64: layers on the faces picked alone - the meshers that set them on a patch of their own
+        from meshpipeline.engines.cfd_layers_here import ENGINES as _LAYERS_HERE
+        return engine not in _LAYERS_HERE
     if field.startswith("control:"):
         from meshpipeline.contracts import mesh_controls as MC
         return isinstance(MC.lane_of(LANES.get(engine, engine), field.split(":", 1)[1]), MC.NotHere)
@@ -3675,6 +3736,9 @@ def _settable(engine: str, ask: Mapping, *, functions: bool, conditions_y_plus: 
     if ask["field"] == "layers:y_plus" and engine == "vmtk" and functions and not conditions_y_plus:
         # CFDREQ-13: VMTK sizes a wall-function stack itself (_vmtk_wall); only a resolved wall is past it
         return True
+    place = ask.get("place") if isinstance(ask.get("place"), Mapping) else None
+    if ask["field"] == "local" and place is not None and place.get("faces"):
+        return engine in PICKED_SIZE_ENGINES             # VER-mark7
     return not _cannot(engine, str(ask["field"]))
 
 
@@ -4012,7 +4076,10 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
     # NOTE-15: the engine the notes chose is an ask too, met when it built this mesh
     from meshpipeline.engines import notes_acted as NA
     engine_row = NA.report_row(sec, engine)
-    if not req.get("rows") and not aside and engine_row is None:
+    # CFDREQ-66/67: a body left out of the flow mesh, shown absent on the built mesh
+    from meshpipeline.engines import flow_left_out as FL
+    left_rows = FL.report_rows(workspace) if workspace else []
+    if not req.get("rows") and not aside and engine_row is None and not left_rows:
         return None
     plan = (_plan(workspace).get("rows") or {})
     q = dict(quality or {})
@@ -4076,6 +4143,10 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
         elif field == "control:surface_level" and status in ("applied", "nearest") and (
                 lv := _level_row(workspace, req)) is not None:
             got = lv
+        elif field == "layers_local" and status in ("applied", "nearest") and (
+                lh := _layers_here_row(workspace, req, row, p)) is not None:
+            # CFDREQ-65: layers on the faces picked are applied when the built mesh has them there, measured
+            got = lh
         elif field == "local" and status in ("applied", "nearest") and (
                 pl := _place_row(workspace, req, row, p)) is not None:
             # CFDREQ-35: a size in a place is applied when the built mesh has it there, measured
@@ -4117,6 +4188,7 @@ def report(workspace, quality: Mapping, engine: str) -> dict | None:
                      "met": None, "delivered": f"not applied - {why}"})
     if engine_row is not None:
         rows.insert(0, engine_row)
+    rows.extend(left_rows)
     return MR.finish_report(rows, n_meas or n, DEFINITIONS)
 
 
@@ -5136,7 +5208,11 @@ def attach(workspace, quality: dict, engine: str) -> dict:
         sec = MR.read(workspace)
         # STD-2: the closing line says where the things asked came from ("From your settings: ..."); an ask the checks
         # set aside is a row of the report already, so it is not counted twice among the other things not applied
-        others = MR.not_applied_words(sec)[len(sec.get("dropped") or []):]     # NOTE-xx: named in the line
+        from meshpipeline.engines.mark_rework import read_asks
+        marks = [str(a.get("words") or "") for a in read_asks(workspace)]
+        kept = set(MR.not_applied_words(sec, marks=marks))
+        # NOTE-xx: named in the line
+        others = [w for w in MR.not_applied_words(sec)[len(sec.get("dropped") or []):] if w in kept]
         said = MR.closing(MS.remark(sec, summary(rep, not_applied=others)), rep)
         if said:
             record_remark(Path(workspace), said, by=CONSUMER, whole=True)

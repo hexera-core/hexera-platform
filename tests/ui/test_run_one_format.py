@@ -61,7 +61,7 @@ def _review(t, cells, unit, facts, checks=6):
     return out
 
 
-HEX = "Mesh engine: CAD-fitted mesh (wall layers + cube core) - its cells follow your CAD closely, with wall layers on every wall"
+HEX = "Mesh engine: Hex core (wall layers + cube core) - its cells follow your CAD closely, with wall layers on every wall"
 SNAPPY = "Mesh engine: Cube mesh (cut and snapped to the wall) - it copes with complex shapes and keeps their sharp edges"
 GMSH = "Mesh engine: Tetrahedral or shell mesh - it meshes any solid or thin-walled part and keeps its curved surfaces"
 GRID = "Mesh engine: Cube mesh, one per part (thermal model) - it meshes every part of a thermal model and the gaps between them"

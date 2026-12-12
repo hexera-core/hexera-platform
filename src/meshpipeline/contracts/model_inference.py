@@ -276,6 +276,11 @@ def set_model_router(router: ModelRouter) -> None:
     _router = router
 
 
+def router_installed() -> bool:
+    """Whether this process has a model router (a run's own process may have none: it then asks no model)."""
+    return _router is not None
+
+
 def _r() -> ModelRouter:
     if _router is None:
         raise ModelInferenceError(
@@ -306,10 +311,33 @@ async def call_planner_model(
 
 async def call_intake_model(
     messages: Conversation, job_id: str = "", user_id: str = "", name: str = "Intake",
-    tools: list[ToolDefinition] | None = None,
+    tools: list[ToolDefinition] | None = None, max_tokens: int | None = None,
 ) -> ModelRoundResult:
-    return await _r().call_intake_model(
-        messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools)
+    """`max_tokens`: an answer allowance above the intake's short default, for a caller whose answer is known to
+    be long (the brief reader). A router that takes no allowance is asked the way it always was."""
+    router = _r()
+    extra: dict[str, Any] = {}
+    if max_tokens:
+        try:
+            if "max_tokens" in inspect.signature(router.call_intake_model).parameters:
+                extra["max_tokens"] = int(max_tokens)
+        except (TypeError, ValueError):
+            pass
+    return await router.call_intake_model(
+        messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools, **extra)
+
+
+async def call_chat_model(messages: Conversation, job_id: str = "", user_id: str = "",
+                          name: str = "ChatReply", tools: Sequence[ToolSchema] | None = None) -> ModelRoundResult:
+    """CHAT-llm7: the chat writer's own role (the words the user reads). A router with no chat role asks the intake's,
+    which is what the chat role is by default. `tools` (CHAT-llm13): offered only to a call that takes them."""
+    router = _r()
+    call = getattr(router, "call_chat_model", None)
+    if call is None:
+        call = router.call_intake_model
+    if tools and accepts_tools(call):
+        return await call(messages=messages, job_id=job_id, user_id=user_id, name=name, tools=list(tools))
+    return await call(messages=messages, job_id=job_id, user_id=user_id, name=name)
 
 
 def accepts_tools(call: Callable[..., Any]) -> bool:
@@ -352,6 +380,19 @@ async def call_reviewer_with_tools(
 
 async def call_summarizer_model(messages: Conversation, job_id: str = "") -> ModelRoundResult:
     return await _r().call_summarizer_model(messages=messages, job_id=job_id)
+
+
+async def call_shell_fixer(
+    messages: Conversation, tools: list[ToolDefinition], job_id: str = "", user_id: str = "",
+) -> ModelRoundResult:
+    """AILOOP-11: one round of the shell AI fix loop on its own route (ROUTE_MATRIX "shell_fixer"). Optional for a
+    router, as call_repair_v4_propose is: one written before it raises ToolsUnsupported (the loop then stops and
+    the mesh is delivered as it stands)."""
+    call = getattr(_r(), "call_shell_fixer", None)
+    if call is None:
+        raise ToolsUnsupported("the installed router has no shell_fixer call kind")
+    result: ModelRoundResult = await call(messages=messages, tools=tools, job_id=job_id, user_id=user_id)
+    return result
 
 
 async def call_repair_v4_propose(

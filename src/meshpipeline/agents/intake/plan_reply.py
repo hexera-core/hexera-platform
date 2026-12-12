@@ -26,7 +26,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from meshpipeline.agents.intake import plan_talk as PT
@@ -660,6 +660,191 @@ async def written(note: Mapping, view: Mapping | None, *, note_id: str = "", las
 _LOCKS: dict[str, asyncio.Lock] = {}
 
 
+# #
+# CHAT-llm1: the plan step's replies through the one conversational reply writer
+# #
+
+def _route_words(messages: Sequence[Any]) -> str:
+    try:
+        from meshpipeline.agents.intake import flow
+        return {"fea": "FEA (structural)", "cfd": "CFD (flow)"}.get(flow.route_of(list(messages or ())), "")
+    except Exception:  # noqa: BLE001 - the reply goes without the route
+        return ""
+
+
+def _lookup_for(session: Any, card: Mapping | None) -> Callable:
+    """CHAT-llm13: look_up_mesh at the plan step - the plan for the next run at the place asked (the card's rows for
+    the user's requirements there, the bodies by the names the user sees); after a run, the delivered mesh there."""
+    sid = str(getattr(session, "id", "") or "")
+
+    async def lookup(args: Mapping) -> dict:
+        from meshpipeline.agents.intake import reply_writer as RW
+        from meshpipeline.application import mesh_lookup
+        planned = await mesh_lookup.plan_step_look(sid, args, rows=RW.rows_of_card(card or {}),
+                                                   names=await asyncio.to_thread(RW.part_names, sid))
+        job = str(getattr(session, "job_id", "") or "")
+        if not job:
+            return planned
+        return {"planned_for_the_next_run": planned,
+                "in_the_mesh_delivered_last": mesh_lookup.look(await mesh_lookup.delivered_index(job), args)}
+    return lookup
+
+
+async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, owner_id: str, where: str,
+              faces: Sequence[Any] = (), pictures: int = 0, plan: Mapping | None = None,
+              facts: Mapping | None = None, stage: str = "plan, before the mesh is made",
+              next_step: str = "", ask_fn=None, view: Mapping | None = None,
+              card: Mapping | None = None) -> dict[str, str]:
+    """CHAT-llm1: the reply to the plan step's latest message, written by the reply writer from the conversation, the
+    part's facts, the plan's numbers and `did` (what the system did with the message), with `plain` as the fallback.
+    Never raises: {"text", "source", "why"}."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    sid = str(getattr(session, "id", "") or "")
+    messages = list(getattr(session, "messages", None) or [])
+    try:
+        # CHAT-llm12: the card as it stands with this message (each part's treatment, what was set): waited for while
+        # it still reads the newest words - said before it, the solid was named as the case's first body
+        if card is None:
+            card = await RW.card_now(session) if sid else {"status": "none"}
+        part = await asyncio.to_thread(RW.part_facts, sid) if sid else {}
+        if card.get("status") == RW.CARD_STALE:
+            part = {**part, "each_part_pending": RW.CARD_READING}
+        if faces and sid:
+            # CHAT-llm13: the picked place's numbers - what is planned there, and what the last delivered mesh is there
+            from meshpipeline.application import mesh_lookup
+            here = await mesh_lookup.at_plan_step(sid, faces, RW.rows_of_card(card),
+                                                  job_id=str(getattr(session, "job_id", "") or ""))
+            if here:
+                facts = {**dict(facts or {}), "at_the_faces_they_picked": here}
+        if plan is None and sid:
+            from meshpipeline.application import fea_check
+            plan = await asyncio.to_thread(fea_check.planned_sizes, sid)
+        # CHAT-llm11: the plan as it stands now (with the requirements so far: what the card is drawn from), never
+        # the check's first plan once a requirement moved it; CHAT-llm12: said as the plan only when it is the cost of
+        # the notes as they stand, and the did-list made to agree with it before the model speaks
+        planned = RW.plan_now(view, plan, set_now=any(i.get("status") in RW.SETS for i in did),
+                              cost=await asyncio.to_thread(cost_state, session, view))
+        # CHAT-llm13: the plan as the card names it when the user's model makes bricks (or shells and solids) - its
+        # engine and elements, never the tetrahedral costing said as the plan; CHAT-F5: made BEFORE the did-list is
+        # held to the plan, so a "hex mesh" the notes' reading matched to no setting is not said as not possible
+        planned = RW.with_model_engine(planned, await asyncio.to_thread(RW.model_plan, session, view))
+        did = RW.agree_with_plan(did, planned)
+        b = RW.brief(words=words, stage=stage, did=did, faces=faces, pictures=pictures, route=_route_words(messages),
+                     part=part, plan=planned, facts=facts, next_step=next_step or RW.PLAN_NEXT, plain=plain,
+                     open_question=await asyncio.to_thread(RW.reader_question, sid) if sid else "")
+        return await RW.write(b, conversation=messages, fallback=plain, where=where, session_id=sid,
+                              user_id=owner_id, ask_fn=ask_fn, lookup=_lookup_for(session, card) if sid else None)
+    except Exception as exc:  # noqa: BLE001 - the plain sentence stands
+        logger.warning("plan reply: the reply writer failed (%s: %s) - session=%s", type(exc).__name__,
+                       str(exc)[:200], sid)
+        return {"text": plain, "source": SOURCE_FALLBACK, "why": f"writer failed ({type(exc).__name__})"}
+
+
+async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *, note_id: str,
+                           owner_id: str) -> tuple[str, str]:
+    """CHAT-llm1 / CHAT-llm4: a requirement's reply - the did-list from the checklist's facts for this message, any
+    item the "Your model" card holds as not found yet or not possible never said as set - written by the reply
+    writer. (reply, source)."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    plain = PT.reply_for(note, view, note_id=note_id)
+    said = UN.said(note)
+    fixed = PT.fixed_reply(note, view)
+    if fixed:
+        did = [RW.item(said, RW.KEPT, why=fixed)]
+    else:
+        did = RW.did_from_plan_facts(facts(note, view, note_id=note_id))
+        turn = await asyncio.to_thread(RW.turn_did, note, str(getattr(session, "id", "") or ""))
+        if turn:
+            # CHAT-llm4: the card's own account of this message (engines/promises.turn_outcome) is what was set; the
+            # checklist's facts add only what sets nothing (kept for the run, not by meshing, small talk)
+            did = turn + [i for i in did if i.get("status") in (RW.KEPT, RW.NOT_POSSIBLE, RW.NOTHING)]
+        # CHAT-llm12: ONE STORY - what this message set is the "Your model" card's rows as they stand with it (waited
+        # for while the card still reads it), never another reading's ("Set: 0.001 mm" beside "not possible yet")
+        card = await RW.card_now(session)
+        by_card = RW.did_by_card(did, card, said)
+        if by_card != did:
+            did = by_card
+            plain = RW.plain_of(did) or plain
+        if turn and any(i.get("status") not in RW.SETS for i in did):
+            # the plain sentence says each ask as the did-list holds it (never "I've set" beside one not set)
+            plain = RW.plain_of(did) or plain
+        if any(i.get("status") not in RW.SETS for i in did) and not any(i.get("status") in RW.SETS for i in did) \
+                and "I've set" in plain:
+            # the card holds it as not placed: the plain sentence may not say it was set either
+            plain = ("That isn't placed on the part yet, so nothing is set for it. Click the faces on the model and "
+                     "send it again.")
+    count_line, count_key = await asyncio.to_thread(_count_now, session, view, note, note_id)
+    if count_line and not any(i.get("status") in RW.SETS for i in did):
+        # CHAT-llm12: nothing of this message is set by the card's account: no count is said as its doing
+        count_line = ""
+    if count_line:
+        # CHAT-llm1: the count this message moved, when it has already landed, is said in the one reply - never as a
+        # second message after it
+        plain = f"{plain} {count_line}"
+    got = await say(session, words=said, did=did, plain=plain, owner_id=owner_id, where="plan_requirement", view=view,
+                    card=card if not fixed else None,
+                    faces=list(note.get("faces") or ()), pictures=len(PT.pictures_of(note)),
+                    facts={**({"element_count_now": count_line} if count_line else {}), "already_set_before":[{"what": PT.row_what(r), "where": PT.row_place(r)[0]}
+                                                  for r in (RW.their_asks(view) or {}).get("rows") or ()
+                                                  if isinstance(r, Mapping)
+                                                  and str(r.get("note") or "") != note_id][:MAX_LISTED]})
+    if count_key:
+        from meshpipeline.application import part_matches as PM
+        await asyncio.to_thread(PM.count_said, str(getattr(session, "id", "") or ""), count_key)
+    return got["text"], got["source"]
+
+
+#: CHAT-llm12: the plan cost on the view, matched against the notes as they stand
+COST_CURRENT, COST_PENDING, COST_NONE = "current", "being worked out", "could not be worked out"
+
+
+def cost_state(session: Any, view: Mapping | None) -> str:
+    """CHAT-llm12: whether the plan cost on `view` is the cost of the notes AS THEY STAND (this message included):
+    COST_CURRENT when the reading under the notes' current key was costed and the view holds that cost;
+    COST_NONE when that reading is done and no cost could be worked out for it; else COST_PENDING (still being read
+    or costed - the cost on the view is then an older reading's and is never said as the plan with this message:
+    0.001 mm was said set while the card still held the 1 mm plan). Never raises."""
+    try:
+        from meshpipeline.application import part_matches as PM
+        from meshpipeline.application.geometry_check import read_check
+        sid = str(getattr(session, "id", "") or "")
+        notes = PM.notes_of(getattr(session, "user_notes", None), getattr(session, "request_txt", None))
+        if not sid or not notes.strip():
+            return COST_CURRENT                     # no words to read: the stage's own plan is the plan
+        seen = PM.parts_seen(read_check(sid)) or PM.NOTES_ONLY
+        stored = PM._read(sid, PM.MATCHES)
+        if not stored or stored.get("status") != "done" or stored.get("key") != PM.key_of(notes, seen["table"]):
+            return COST_PENDING
+        if not stored.get("cost"):
+            return COST_PENDING if stored.get("cost_pending") else COST_NONE
+        cost = (view or {}).get("cost")
+        if isinstance(cost, Mapping) and dict(stored["cost"]) != dict(cost):
+            return COST_PENDING
+        return COST_CURRENT
+    except Exception as exc:  # noqa: BLE001 - unknown: said as still being worked out
+        logger.info("plan reply: the plan's cost not matched to the notes (%s)", type(exc).__name__)
+        return COST_PENDING
+
+
+def _count_now(session: Any, view: Mapping | None, note: Mapping, note_id: str) -> tuple[str, str]:
+    """The count line for this requirement when its cost has already landed (the same line count_owed would keep as
+    its own message) and its key, else ("", ""). Never raises."""
+    try:
+        from meshpipeline.application import part_matches as PM
+        got = PM.count_owed(session)
+        if not got or not view or view.get("cost") != got.get("cost"):
+            return "", ""
+        rows = PT.mine(note, view, note_id=note_id)[0]
+        cost = PT.cost_mine(view, rows)
+        if not cost:
+            return "", ""
+        typed = next((str((r.get("count") or {}).get("typed") or "") for r in rows if r.get("count")), "")
+        return PT.cost_line(cost, asked_typed=typed), str(got.get("key") or "")
+    except Exception as exc:  # noqa: BLE001 - the count comes with the card's poll, as before
+        logger.info("plan reply: no count for the reply (%s)", type(exc).__name__)
+        return "", ""
+
+
 def _own_turns(messages: Sequence[Any]) -> int:
     from meshpipeline.contracts.user_notes import system_written
     return sum(1 for m in messages or () if isinstance(m, Mapping) and m.get("role") == "user"
@@ -701,11 +886,19 @@ async def answer_owed(session: Any, view: Mapping | None, *, owner_id: str, sess
                 # from the numbers the product holds before the run - never "I couldn't find a mesh setting"
                 from meshpipeline.application import fea_check
                 plan = await asyncio.to_thread(fea_check.planned_sizes, sid)
-                got = await answered(str(note.get("text") or ""), view, plan, faces=list(note.get("faces") or ()),
-                                     pictures=len(PT.pictures_of(note)),
-                                     last_reply=last_reply_of(getattr(session, "messages", None) or ()),
-                                     session_id=sid, user_id=owner_id)
+                if write_fn is None:
+                    got = await _question_said(session, str(note.get("text") or ""), view, plan,
+                                               faces=list(note.get("faces") or ()),
+                                               pictures=len(PT.pictures_of(note)), owner_id=owner_id)
+                else:
+                    got = await answered(str(note.get("text") or ""), view, plan,
+                                         faces=list(note.get("faces") or ()), pictures=len(PT.pictures_of(note)),
+                                         last_reply=last_reply_of(getattr(session, "messages", None) or ()),
+                                         session_id=sid, user_id=owner_id)
                 reply, source = got["text"], got["source"]
+            elif write_fn is None:
+                # CHAT-llm1: the reply writer, from the conversation, the part and what this message really set
+                reply, source = await requirement_said(session, note, view, note_id=nid, owner_id=owner_id)
             else:
                 reply, source = await (write_fn or write)(
                     note, view, note_id=nid, last_reply=last_reply_of(getattr(session, "messages", None) or ()),
@@ -760,6 +953,15 @@ async def count_owed(session: Any, *, owner_id: str, session_repo, db_factory, o
             if not got:
                 return ""
             note = _last_chat_note(fresh)
+            if note is not None:
+                from meshpipeline.agents.intake import reply_writer as RW
+                nothing = await asyncio.to_thread(RW.card_sets_nothing, fresh, UN.said(note))
+                if nothing is None:
+                    return ""                 # the card still reads it: the next poll says it, or not
+                if nothing:
+                    # CHAT-llm12: the card holds this message as setting nothing: no count is said as its doing
+                    await asyncio.to_thread(PM.count_said, sid, got["key"])
+                    return ""
             view = await asyncio.to_thread(lambda: PM.view(fresh, owner_id=owner_id))
             nid = PM.note_id(getattr(fresh, "user_notes", None), note) if note else ""
             rows = PT.mine(note, view, note_id=nid)[0] if note and view else []
@@ -1016,9 +1218,28 @@ def asked_not_set(note: Mapping, view: Mapping | None, *, note_id: str = "") -> 
     return bool(text.strip()) and view is not None and PT.asks(text) and PT.took_nothing(note, view, note_id=note_id)
 
 
+async def _question_said(session: Any, text: str, view: Mapping | None, plan: Mapping | None, *,
+                         faces: Sequence[Any] = (), pictures: int = 0, owner_id: str = "",
+                         chat: bool = False) -> dict[str, str]:
+    """CHAT-llm1 / CHAT-llm2: a question (about this mesh, about meshing, about the plan) or small talk at the plan
+    step, answered by the reply writer: nothing was set by it, and the facts are the plan's numbers, the requirements
+    so far and what waits for a click. Small talk falls back to one plain line and the next step; a question to the
+    plain answer from the plan's numbers."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    f = question_facts(text, RW.their_asks(view), plan, faces=faces, pictures=pictures)
+    did = [RW.item(text, RW.NOTHING, why=("small talk or off topic: nothing set, nothing kept" if chat
+                                          else "a question: nothing set by it, nothing kept"))]
+    facts_ = {k: f[k] for k in ("your_requirements", "waiting_for_a_click", "still_being_read", "not_known_yet")
+              if f.get(k)}
+    return await say(session, words=text, did=did, plain=RW.CHAT_FALLBACK if chat else answer_plain(f),
+                     owner_id=owner_id, where="plan_chat" if chat else "plan_question", faces=faces,
+                     pictures=pictures, plan=plan, facts={"requirements_so_far": facts_} if facts_ else None,
+                     view=view)
+
+
 async def answer_question(session: Any, view: Mapping | None, plan: Mapping | None, *, owner_id: str, session_repo,
                           db_factory, organization_id: str = "", text: str = "", faces: Sequence[Any] = (),
-                          pictures: int = 0, ask_fn=None) -> str:
+                          pictures: int = 0, ask_fn=None, chat: bool = False) -> str:
     """NOTE-20: the answer to the conversation's last message - a question about the mesh - written now and kept in
     the conversation, once (the conversation is read again first: an answer already given, or a conversation that
     moved on, keeps nothing). Never raises; "" when nothing was kept."""
@@ -1031,8 +1252,14 @@ async def answer_question(session: Any, view: Mapping | None, plan: Mapping | No
     lock = _LOCKS.setdefault(sid, asyncio.Lock())
     async with lock:
         try:
-            got = await answered(text, view, plan, faces=faces or list(asked.get("faces") or ()), pictures=pictures,
-                                 last_reply=last_reply_of(messages), session_id=sid, user_id=owner_id, ask_fn=ask_fn)
+            if ask_fn is None:
+                # CHAT-llm1: the one reply writer (the old answerer stays for its own callers and tests)
+                got = await _question_said(session, text, view, plan, faces=faces or list(asked.get("faces") or ()),
+                                           pictures=pictures, owner_id=owner_id, chat=chat)
+            else:
+                got = await answered(text, view, plan, faces=faces or list(asked.get("faces") or ()),
+                                     pictures=pictures, last_reply=last_reply_of(messages), session_id=sid,
+                                     user_id=owner_id, ask_fn=ask_fn)
             async with db_factory() as db:
                 fresh = await session_repo.get_for_owner(db, session.id, owner_id, organization_id=organization_id)
                 last = list(getattr(fresh, "messages", None) or [])[-1:] if fresh is not None else []

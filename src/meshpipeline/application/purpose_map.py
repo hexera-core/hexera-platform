@@ -219,8 +219,8 @@ MESH_AS_SAID = (MESH_SHELL, MESH_SOLID)
 #: Only words that ASK for elements or a mesh type count: "a thin plate part" or "a thin sheet metal bracket" describe
 #: the part and say nothing about how to mesh it.
 _SHELL_WORDS = _rx(
-    r"\bshells?\b(?![- ]and[- ]tube)(?! side)", r"\b2-?d\b(?! (drawing|sketch|plane|axisym|section|profile))",
-    r"\bmid-?surfaces?\b", r"\bmid-?planes?\b", r"\bplate[- ](model|elements?|mesh)\b", r"\bfemap shell",
+    r"\bshells?\b(?![- ]and[- ]tube)(?! side)", r"\bshelled\b", r"\b2-?d\b(?! (drawing|sketch|plane|axisym|section|profile))",
+    r"\bmid[- ]?surfaces?\b", r"\bmid[- ]?planes?\b", r"\bplate[- ](model|elements?|mesh)\b", r"\bfemap shell",
     r"\bcquad4?\b", r"\bctria3?\b", r"\bpshell\b", r"\bshell ?(181|63|281|93|208|209)\b", r"\bs4r?\b",
     # Abaqus's 3-node shell, said as an element ("S3 elements", "S3/S4R"), never alone (an S3 bucket)
     r"\bs3r?\b(?=\s*(elements?\b|/\s*s4|,\s*s4|\s+(and|or)\s+s4))",
@@ -253,19 +253,67 @@ class MeshAsReading:
     unsure: bool = False
 
 
+#: NOTE-spec7: A SHELL ASKED WITH SOME OF THE PART KEPT SOLID IS A SHELL. The house rule (22 Nov): a shell is
+#: asked, what can be shelled is shell and the thick regions (or the bodies the words name) stay solid in the same
+#: mesh. "Shell every panel, keep thick regions solid" named both kinds, so the table left it to the model, whose
+#: prompt answered "none" for both - and the customer got a 4.5 M-element solid with no word (9 Dec, satellite).
+#: A solid word is such a qualifier when its clause keeps something solid (keep, stay, remain, leave), says where
+#: (thick, the rest, except, what cannot be a shell), or binds it to a named body ("a hexa bottom plate", "CHEXA for
+#: the fittings") with no shell word in the same clause.
+RULE_SHELL_ASK = "NOTE-spec7"
+_CLAUSES = re.compile(r"[.;,:\n()]|\s-\s|\b(?:and|but|while|with|whereas|then)\b", re.I)
+_KEEP_SOLID = _rx(
+    r"\b(keep|keeps|kept|keeping|leave|leaves|left|leaving|stay|stays|stayed|staying|remain|remains|remaining|"
+    r"retain|retains|retained|retaining)\b",
+    r"\b(thick|thicker|thickest|chunky|bulky|massive|stocky)\b",
+    r"\b(the rest|everything else|all (the )?others?|all other|otherwise|elsewhere|anything else)\b",
+    r"\b(except|apart from|other than|excluding|save for)\b",
+    r"\b(can'?t|cannot|can not|could ?n[o']t|unable|impossible|not possible|too)\b")
+#: bodies or regions a solid word may be bound to (never the whole part: "solid mesh of the part" is the part)
+_BODY_NOUNS = _rx(
+    r"\b(plates?|base|baseplate|bottom|top|lid|blocks?|brackets?|bolts?|screws?|fasteners?|nuts?|washers?|inserts?|"
+    r"bosses|boss|lugs?|hubs?|shafts?|pins?|frames?|fittings?|flanges?|ribs?|cores?|castings?|mounts?|housings?|"
+    r"regions?|areas?|sections?|features?|corners?|joints?|welds?|beams?|struts?|posts?|columns?|rails?|spacers?|"
+    r"standoffs?|brackets?|interfaces?|clamps?)\b")
+#: "what cannot be a shell" says where a shell stops, it takes no shell back
+_CANNOT_BE_SHELL = re.compile(r"\b(can'?t|cannot|can not|could ?n[o']t|won'?t|will not)\s+(be\s+)?(made\s+)?(into\s+)?"
+                              r"(an?\s+)?(shell\w*|mid-?surface\w*|plates?)\b", re.I)
+
+
+def _kept_solid_clause(clause: str) -> bool:
+    """Whether a clause's solid words keep something solid inside a shell ask (NOTE-spec7), never the whole part."""
+    if _KEEP_SOLID.search(clause):
+        return True
+    return bool(_BODY_NOUNS.search(clause)) and not _SHELL_WORDS.search(clause)
+
+
+def solid_is_kept(text: str) -> bool:
+    """NOTE-spec7: every solid word in the words sits in a clause that keeps part of the model solid inside a shell
+    ask ("keep thick regions solid", "the bottom plate as hex", "solid where thick") - the words ask for a shell."""
+    said = " ".join(str(text or "").split())
+    clauses = [c for c in _CLAUSES.split(said) if c and c.strip()]
+    hit = [c for c in clauses if _SOLID_WORDS.search(c)]
+    return bool(hit) and all(_kept_solid_clause(c) for c in hit) \
+        and any(_SHELL_WORDS.search(c) and not _SOLID_WORDS.search(c) for c in clauses)
+
+
 def mesh_as_of(text: str) -> MeshAsReading:
-    """SHSTAGE-1: THE FIXED WORD TABLE. Shell words alone set Shell, solid words alone set Solid; both
-    kinds, or a word taken back ("no tets"), leave it to the paraphrase reading (`unsure`)."""
+    """SHSTAGE-1: THE FIXED WORD TABLE. Shell words alone set Shell, solid words alone set Solid; a shell asked with
+    some of the part kept solid is Shell (NOTE-spec7); both kinds otherwise, or a word taken back ("no tets"), leave
+    it to the paraphrase reading (`unsure`)."""
     said = " ".join(str(text or "").split())
     if not said:
         return MeshAsReading()
     shell, solid = _hits(_SHELL_WORDS, said), _hits(_SOLID_WORDS, said)
-    if _NEGATED.search(said):
+    if _NEGATED.search(_CANNOT_BE_SHELL.sub(" ", said)):
         return MeshAsReading(why="taken back: " + ", ".join(_hits(_NEGATED, said)), unsure=True)
     if shell and not solid:
         return MeshAsReading(value=MESH_SHELL, by="table", why="shell words: " + ", ".join(shell))
     if solid and not shell:
         return MeshAsReading(value=MESH_SOLID, by="table", why="solid words: " + ", ".join(solid))
+    if shell and solid and solid_is_kept(said):
+        return MeshAsReading(value=MESH_SHELL, by="table",
+                             why="a shell, with some kept solid: " + ", ".join(shell + solid))
     if shell and solid:
         return MeshAsReading(why="both: " + ", ".join(shell + solid), unsure=True)
     return MeshAsReading(why="no mesh-as words")
@@ -333,7 +381,19 @@ def read_purpose(text: str) -> PurposeReading:
         return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said), why="mechanics: " + ", ".join(fea))
     if flow:
         return PurposeReading(route=ROUTE_FLOW, topology=_topology(said), why="flow: " + ", ".join(flow))
+    # RENDER FIRST (Areen, 10 Dec): the user never has to name the simulation. Words that build a structural model -
+    # what is shell and what is solid ("this solid, everything else a shell"), bolts as springs, supports, gravity -
+    # say FEA by themselves
+    model = _hits(_SHELL_WORDS, said) + _hits(_SOLID_WORDS, said) + _hits(_MODEL_WORDS, said)
+    if model:
+        return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said), why="the model's make-up: " + ", ".join(model))
     return PurposeReading(ask=ASK_DOMAIN, why="no cue")
+
+
+#: RENDER FIRST: words that build a structural model without naming FEA - its connections, supports and loads
+_MODEL_WORDS = _rx(r"\bcbush", r"\brbe[23]\b", r"\bspc\b", r"\bgrav\b", r"\bgravity\b", r"\b\d+(\.\d+)?\s?g\b",
+                   r"\bbolts? as\b", r"\bsprings?\b", r"\bclamp", r"\bfixed (at|on|here|there|support)", r"\bsupports?\b",
+                   r"\bconstrain", r"\bboundary conditions?\b")
 
 
 #: WORDS THAT NAME AN ANALYSIS OUTRIGHT - what a user writes to change the analysis once a stage has settled one
@@ -385,6 +445,18 @@ def _user_texts(messages) -> list[str]:
             if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip()]
 
 
+_ASKS = re.compile(r"^\s*(?:how|what|whats|what's|why|which|is|are|does|do|should|would|when|where|explain|"
+                   r"tell me)\b", re.I)
+
+
+def general_question(text: str) -> bool:
+    """CHAT-llm2: a question about meshing in general ("how does a tet mesh differ from a hex mesh?") - its element
+    words are what it asks about, never what the mesh is for: it never settles the route. (A request in question form,
+    "can you make a hex mesh of this?", still does.)"""
+    t = str(text or "")
+    return bool(_ASKS.search(t)) and read_purpose(t).why.startswith("the model's make-up")
+
+
 def _answer_to(messages, asked: str) -> str:
     """The user's reply to the purpose question the application asked: the first user message
     after it ("" while it is unanswered)."""
@@ -423,7 +495,7 @@ def reading_for(messages) -> PurposeReading:
         answer = read_purpose(f"heat: {said}" if asked == ASK_THERMAL else said)
         if answer.settled:
             return answer
-    reading = read_purpose("\n".join(texts))
+    reading = read_purpose("\n".join(t for t in texts if not general_question(t)))
     if reading.settled or not asked:
         return reading
     return PurposeReading(route=ROUTE_FLOW, why=f"still unclear after the {asked} question: the generic path")
@@ -442,9 +514,11 @@ def choices_for(reply: str) -> list[dict]:
     `send` is what a click sends as the user's message; `soon` greys a "coming soon" choice
     (still clickable: it is meshed as for static stress, with a note)."""
     text = str(reply or "").strip()
-    for kind, question in QUESTIONS.items():
+    for question in QUESTIONS.values():
         if text == question or text.endswith("\n\n" + question):
-            return [{"label": label, "send": send, "soon": False} for label, send in _CHOICES[kind]]
+            # RENDER FIRST (Areen, 10 Dec): the one question at go is a plain sentence in the chat - no buttons; the
+            # user answers in their own words (the words before it were read the same way)
+            return []
     # the analysis question also closes a brief answer to an off-script message (agents/intake/flow):
     # the same step, with the same buttons
     if text == ANALYSIS_QUESTION or text.endswith("\n\n" + ANALYSIS_QUESTION):
@@ -463,7 +537,7 @@ def choices_for(reply: str) -> list[dict]:
 
 #: THE HOLD LINE an FEA part is checked under (after the drawing mark, which the intake never
 #: reads as declared and the console holds the chat box on).
-FEA_HOLD = "checking your part - confirm it on the right and press Proceed."
+FEA_HOLD = "checking your part. It goes on by itself once the check is done; if anything needs your OK, it will show on the right."
 #: Said with the hold for heat in a solid part, which version 1 does not mesh as its own kind yet.
 HEAT_IN_SOLID_NOTE = ("Heat moving through a solid part is coming soon. For now I'll mesh it as for "
                       "static stress: the same solid mesh, with every face named.")

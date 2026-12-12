@@ -54,7 +54,7 @@ UNREAD_WAY_OUT = ("To go on, upload it again to read it once more, or upload the
                   "your CAD). If you meant a fluid flowing around or through it (CFD), upload it again and say so.")
 UNREAD_STOPPED = "the check stopped before the surface was read"
 UNREAD_FACES = "its faces could not be read as one surface"
-_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep")
+_BREP_FORMATS = ("step", "stp", "iges", "igs", "brep", "3dm")  # a Rhino model is read as CAD
 
 
 def summarise(reading: dict | None) -> dict | None:
@@ -237,7 +237,54 @@ def confirmed_thickness(session_id: str) -> float | None:
     return t if st.MIN_MM <= t <= st.MAX_MM else None
 
 
+#: SURF-20: WHAT THE CHAT IS TOLD OF A FILE WITH NO CLOSED SOLID (dev, 11 Dec, sample_hard_top.3dm: "FEA on this" was
+#: answered "Okay, an FEA mesh" while the part panel said "No closed solid - reading it as a surface"; asked "why is
+#: this saying it's doing shell when I said FEA"). Facts for the model's own words, never a sentence to say
+CHAT_RULE = "SURF-20"
+CHAT_MEANS = ("the file holds surfaces only - no closed solid - so there is no volume to fill with solid elements: its "
+              "FEA mesh can only be a shell mesh, 2-D plate elements on that surface (a shell mesh IS an FEA mesh, the "
+              "usual one for thin sheet parts). A solid mesh needs the part as one closed solid")
+_CHAT_READING = {SURFACE: "read as a surface: it is meshed as a shell",
+                 GAP: "its faces nearly close into one but leave small gaps, so it is read neither as a solid nor as "
+                      "a sheet until the gaps are closed or a shell is asked for",
+                 "closed": "its faces close into one: it is meshed as a solid"}
+
+
+def chat_fact(facts: dict | None, messages=None, *, live: bool = True) -> dict | None:
+    """SURF-20: the part check's own reading of a B-rep file with no closed solid (`cad_without_solid`: the field the
+    part panel's "No closed solid" line is built from), as facts for the chat - what the file holds, what that means
+    for an FEA mesh, where the surface reading stands and the shell thickness said. None for every other file. Pure,
+    but for nothing."""
+    try:
+        if not cad_without_solid(facts):
+            return None
+        r = reading_of(facts)
+        kind = str((r or {}).get("kind") or "")
+        if kind == "closed":
+            return None                    # faces that close are a solid's mesh: nothing to tell
+        out: dict = {"rule": CHAT_RULE, "no_closed_solid": True, "what_that_means": CHAT_MEANS}
+        if kind in _CHAT_READING:
+            out["surface_reading"] = _CHAT_READING[kind]
+            if kind == SURFACE or (kind == GAP and said_shell(facts, messages)):
+                out["meshed_as"] = "shell"
+        elif reading_pending(facts, live=live):
+            out["surface_reading"] = "still being read as a surface, to mesh as a shell (it takes a few minutes)"
+            out["meshed_as"] = "shell"
+        else:
+            why = unread_why(facts, live=live)
+            if why:
+                out["surface_reading"] = f"it could not be read as a surface: {why}"
+        t = thickness_of(messages) if messages else None
+        mm = getattr(t, "mm", None) if t is not None else None
+        out["shell_thickness"] = (f"{mm:g} mm, as they said" if isinstance(mm, (int, float)) and mm > 0 else
+                                  "not given yet - a shell needs one, which they can say in words")
+        return out
+    except Exception:  # noqa: BLE001 - no fact: the chat goes on without it
+        logger.info("surface check: no chat fact (%s)", CHAT_RULE)
+        return None
+
+
 __all__ = ["CLEAN_SHORT", "DECLARED_CLEAN", "GAP", "GAP_WAY_OUT", "GAP_WORDS", "KEY", "PENDING_KIND", "PENDING_SHORT",
-           "PENDING_WORDS", "READING_RULE", "SURFACE", "UNREAD_KIND", "UNREAD_WAY_OUT", "UNREAD_WORDS",
+           "PENDING_WORDS", "READING_RULE", "CHAT_MEANS", "CHAT_RULE", "chat_fact", "SURFACE", "UNREAD_KIND", "UNREAD_WAY_OUT", "UNREAD_WORDS",
            "cad_without_solid", "clean_view", "confirmed_thickness", "is_gap", "is_surface", "measure", "reading_of",
            "reading_pending", "said_shell", "summarise", "thickness_of", "unread_why", "view"]

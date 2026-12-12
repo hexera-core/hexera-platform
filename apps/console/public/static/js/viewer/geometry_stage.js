@@ -19,14 +19,15 @@
  * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
  * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
  */
-import { getGeometrySkin, getShellSurface } from "../api/endpoints.js";
+import { amendGeometryCheck, getGeometrySkin, getShellSurface } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, followSuggestion, followUnit, formHtml,
-  markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
+import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
+  followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
+import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
@@ -51,6 +52,10 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    small flat marks of a fixed size on screen (scene/marks.js, styled in theme.css), in the page's
    stone ink, the chosen one in the product's crimson. The two theme colours are read when a stage
    opens; the values here are only the fallback. */
+/* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
+export const HOLD_MS = 60 * 1000;
+export const HOLD_WORDS = "Still measuring your part - a few seconds.";
+export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
 const body = () => themeRgb("--part-body", BODY_FALLBACK);
@@ -194,17 +199,22 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   // AN FEA PART (the user's words said structural) is shown as itself: its size, unit, bodies and
   // clean check - no flow form, no openings, no stickers
   if (d && d.fea) return openFeaStage(sessionId, d, confirm, opts);
+  // RENDER FIRST: nothing said yet - the part alone, ready to be clicked on, the chat open beside it
+  if (d && d.view) return openPartView(sessionId, d, opts);
   const p = d.proposal || {};
   // what the check proposed, kept apart from the form the user edits: Proceed says back what changed
   let served = servedProposal(null, p);
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage"; box.id = id;
+  // opened by the user's words: the panel is the information tab (what we found, no questions) - see INFO_TAB
+  const box = document.createElement("div"); box.className = "viewer gc-stage" + (d.go ? " auto-go info-tab" : ""); box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel">
       <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
       <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
       <div class="gc-lead">${leadHtml(p)}</div>
+      <div class="gc-info" role="status"></div>
       <div class="gc-form">${formHtml(p)}</div>
+      <div class="gc-amend fea-line" role="status" hidden></div>
     </div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
@@ -226,7 +236,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
      what to do about it. */
   let naming = false, stalled = false, unitNeeded = !!d.unit_needed, shown = "";
   // the stage opened on the quick preview of a big file: the full reading is still to land
-  let previewShown = d.preview === "running";
+  let previewShown = d.preview === "running", holdTimer = null;
   const STALL_MS = opts.stallMs || 3 * 60 * 1000;
   let askedAt = null, stallTimer = null;
   function showBanner(text, cls, retryStep) {
@@ -258,7 +268,52 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     const [text, cls] = stateBanner();
     showBanner(text, cls);
     form.classList.toggle("gc-naming", naming);
+    drawInfo();
   }
+  /* INFO_TAB: the information tab is the form itself, its questions out of sight (theme.css) and every value still
+     the user's to change. The banner is a question's place, so the tab says only that the naming is at work. */
+  const info = panel.querySelector(".gc-info");
+  function drawInfo() {
+    if (!info) return;
+    const html = naming && box.classList.contains("info-tab")
+      ? `<span class="gc-spin" aria-hidden="true"></span> Naming the openings…` : "";
+    if (info.innerHTML !== html) info.innerHTML = html;
+  }
+  drawInfo();
+  /* AN EDIT AFTER THE SCREEN WENT ON (Areen, 11 Dec: "can u still remove stuff, add openings, etc?"). Before Proceed
+     an edit is simply on the form, and Proceed (pressed by itself or by the user) sends it. After it, each change is
+     sent again as an amendment a moment later - the server replaces the answer it holds, in place, with no chat turn -
+     and one quiet line under the tab says it was kept. Once the run has started the server refuses it, and the line
+     says the change was not used. */
+  let saved = null, amendTimer = null;            // the answer the server holds (JSON), once confirmed
+  const amendLine = panel.querySelector(".gc-amend");
+  function sayAmend(text, state) {
+    amendLine.hidden = !text; amendLine.textContent = text || ""; amendLine.dataset.state = state || "";
+  }
+  function queueAmend() {
+    if (saved === null) return;
+    clearTimeout(amendTimer);
+    amendTimer = setTimeout(amend, opts.amendMs == null ? 700 : opts.amendMs);
+  }
+  async function amend() {
+    if (!box.isConnected || saved === null) return;
+    const blank = [...form.querySelectorAll(".gc-table tbody tr:not([hidden]) .gc-dia")].find((i) => !(Number(i.value) > 0));
+    if (blank) { sayAmend(`Type how many ${unitOf(p)} across opening ${blank.closest("tr").dataset.id} is to keep it.`, "warn"); return; }
+    const body = readForm(form, p), text = JSON.stringify(body);
+    if (text === saved) return;
+    sayAmend("Saving your change…", "busy");
+    try {
+      await (opts.amend || amendGeometryCheck)(sessionId, body);
+      saved = text;
+      sayAmend("Change saved. The mesh will use it.", "ok");
+    } catch (e) {
+      const why = (e && e.message) || "";
+      sayAmend(/dispatched|already started/i.test(why)
+        ? "The run has already started, so this change was not used. Say it in the chat to change the next run."
+        : `Not saved: ${why || "try again"}`, "warn");
+    }
+  }
+  form.addEventListener("change", queueAmend);
   // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while
   // the banner says so and stops waiting. The model's names still fill any row the user has
   // not touched when they do arrive.
@@ -316,10 +371,20 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
 
   function bindProceed() {
     const btn = form.querySelector(".gc-proceed"), hint = form.querySelector(".gc-hint");
+    // VER-hold: WHILE THE PART IS STILL MEASURED, Proceed waits - the preview's "solid body, flow around it, no
+    // openings" is nobody's answer (case 6, 10 Dec: "flow inside this pipe elbow" declared as flow around it). It
+    // opens when the full reading lands, or after HOLD_MS with the line saying what is not known yet.
+    if (previewShown && !holdTimer) {
+      btn.disabled = true; hint.textContent = HOLD_WORDS;
+      holdTimer = setTimeout(() => {
+        if (!previewShown) return;
+        btn.disabled = false; hint.textContent = HOLD_LATE_WORDS;
+      }, opts.holdMs || HOLD_MS);
+    }
     btn.onclick = async () => {
       // an opening placed off any measured face has no size until the user types one; the
       // confirm never receives a mouth of no size
-      const blank = [...form.querySelectorAll(".gc-dia")].find((i) => !(Number(i.value) > 0));
+      const blank = [...form.querySelectorAll("tr:not([hidden]) .gc-dia")].find((i) => !(Number(i.value) > 0));
       if (blank) {
         const tr = blank.closest("tr");
         hint.textContent = `Opening ${tr ? tr.dataset.id : ""} needs a size first: type how many mm across.`;
@@ -337,7 +402,13 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       btn.disabled = true; btn.textContent = "Confirming…";
       try {
         await confirm(body, editsLine(served, body, p));     // the chat says back what the user changed
-        markConfirmed(form);
+        if (box.classList.contains("info-tab")) {
+          // the tab stays editable: what is changed from now on is sent as an amendment (amend, above) - and a
+          // change made while this confirm was on its way goes at once
+          saved = JSON.stringify(body);
+          const acts = form.querySelector(".gc-actions"); if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed</span>';
+          if (JSON.stringify(readForm(form, p)) !== saved) queueAmend();
+        } else markConfirmed(form);
         settleIntake(box);               // the form goes; the part stays beside the conversation
       } catch (e) {
         btn.disabled = false; btn.textContent = "Proceed";
@@ -364,6 +435,10 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       // flat faces and holes come in - unless the user already set openings of their own, which
       // stand; what they changed on the form stays either way
       previewShown = false;
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      { const b = form.querySelector(".gc-proceed"), h = form.querySelector(".gc-hint");
+        if (b && b.textContent === "Proceed") b.disabled = false;
+        if (h && (h.textContent === HOLD_WORDS || h.textContent === HOLD_LATE_WORDS)) h.textContent = ""; }
       const p2 = d2.proposal || {};
       if (!(p.openings || []).length) {
         // the poll may meet the full reading already named (ready): it comes in the same way, and
@@ -449,6 +524,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
           + (d2.retry && opts.retry ? ", or try the naming again." : "."), "warn", d2.retry);
       }
     }
+    drawInfo();
     scene.refresh();
   }
 
@@ -462,12 +538,44 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     };
     pick(".gc-kind", (said || {}).input_kind);
     pick(".gc-flow", (said || {}).flow);
+    box.dataset.answered = "1"; delete box.dataset.wait;   // answered in the chat: the screen goes on by itself
   }
 
-  return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming };
+  if (d.go) goOnByItself(box);
+  return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming,
+    // RENDER FIRST: the screen goes on by itself only once the part is named ("naming") and the chat has its answer
+    // to the one question asked there ("ask"; answered, `preset` lets it go)
+    hold: (why) => { if (!(why === "ask" && box.dataset.answered)) box.dataset.wait = why; },
+    goOn: () => { if (box.dataset.wait === "naming") delete box.dataset.wait; },
+    // D1 (the yacht, 11 Dec: 9 min of naming with no Proceed): a naming that runs long never keeps the screen from
+    // the user - the panel shows, with its Proceed, on the measured part; the names land on it when they come
+    // D1-ui: Proceed SHOWN for the user to go on now with the measured part; the screen still goes on by itself
+    // when the naming lands (auto-go and the naming wait stay)
+    showProceed: () => { box.classList.add("go-shown"); } };
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */
+/* THE FLOW ARROW (the yacht, 11 Dec: drawn through the middle of the part, only its ends showed - four red lines out
+   of the stern and one through the bow, read as marks). ONE ARROW, AHEAD OF THE PART: it ends a gap short of the face
+   the flow meets first and points along the flow, clear of the part's box, sized from the box so it reads on a 32 m
+   hull and a 40 mm bracket alike - a shaft and a flat two-line head. `bounds` [x0, x1, y0, y1, z0, z1] (metres),
+   `axis` "+x" .. "-z". {pts: flat xyz, lines: vtk cells, dir}. Pure. */
+export function flowArrow(bounds, axis) {
+  const k = { x: 0, y: 1, z: 2 }[String(axis || "+x")[1]] ?? 0, sign = String(axis || "+x")[0] === "-" ? -1 : 1;
+  const dir = [0, 0, 0]; dir[k] = sign;
+  const size = [bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]];
+  const diag = Math.hypot(size[0], size[1], size[2]) || 1;
+  const len = 0.4 * Math.max(size[k], 0.3 * diag), gap = 0.1 * len, h = 0.15 * len;   // near enough to frame with it
+  const mid = [(bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2, (bounds[4] + bounds[5]) / 2];
+  const face = sign > 0 ? bounds[2 * k] : bounds[2 * k + 1];          // where the flow meets the part
+  const tip = mid.slice(); tip[k] = face - sign * gap;
+  const tail = mid.slice(); tail[k] = tip[k] - sign * len;
+  const u = [0, 0, 0]; u[k === 2 ? 0 : 2] = 1;                        // the head lies in the upright plane
+  const back = tip.map((v, i) => v - dir[i] * 2 * h);
+  const pts = [...tail, ...tip, ...back.map((v, i) => v + u[i] * h), ...back.map((v, i) => v - u[i] * h)];
+  return { pts, lines: [2, 0, 1, 2, 1, 2, 2, 1, 3], dir };
+}
+
 export function pinText(id, name, role) {
   const n = String(name || "").trim(), r = String(role || "");
   const said = r === "not_an_opening" ? "not an opening" : r;
@@ -592,7 +700,7 @@ function initScene(sessionId, box, surf, p) {
     return rowsShown;
   }
   const marks = makeMarks(canvas, overlay, {
-    diag, shown: (key) => key.startsWith("o:") || (panel.isConnected && shownRows().has(key.slice(2))) });
+    diag, shown: (key) => key.startsWith("o:") || key.startsWith("m:") || (panel.isConnected && shownRows().has(key.slice(2))) });
   // a fold opened or closed, a list drawn again, the panel gone after Proceed: the marks follow
   const watch = new MutationObserver(() => { rowsShown = null; marks.bump(); });
   watch.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
@@ -622,10 +730,12 @@ function initScene(sessionId, box, surf, p) {
     el.title = "opening " + o.id + " - click to select";
     el.onclick = (ev) => { ev.stopPropagation(); select(o.id); };
     const pn = { id: o.id, o: { id: o.id, c, n }, el };
+    // a hole that is not an opening has no sticker (Areen, 11 Dec), and a body in a flow has none at all
     marks.add({ id: "o:" + o.id, el, at: () => pn.o.c, normal: () => pn.o.n,
-      hidden: () => (form.querySelector(".gc-flow") || {}).value === "external" });
+      hidden: () => (form.querySelector(".gc-flow") || {}).value === "external" || roleOf(o.id) === CLOSED });
     pins.push(pn);
   }
+  function roleOf(id) { return (form.querySelector(`.gc-table tr[data-id="${Number(id)}"] .gc-role`) || {}).value || ""; }
   function removePin(id) {
     const k = pins.findIndex((pn) => pn.id === id); if (k < 0) return;
     marks.remove("o:" + id); pins.splice(k, 1);
@@ -642,7 +752,10 @@ function initScene(sessionId, box, surf, p) {
       pn.el.textContent = pinText(pn.id, name ? name.value : "", role ? role.value : "");
     });
   }
-  form.addEventListener("input", labelPins); form.addEventListener("change", labelPins);
+  // a role set to "not an opening" (the keyboard can still reach it) is a Remove: its line and sticker go
+  const followRows = () => { followOpenings(form); if (sel != null && roleOf(sel) === CLOSED) select(sel); marks.bump(); rw.render(); };
+  form.addEventListener("input", labelPins);
+  form.addEventListener("change", (e) => { labelPins(); if (e.target && e.target.classList && e.target.classList.contains("gc-role")) followRows(); });
   function select(id) {
     sel = sel === id ? null : id;
     pins.forEach((pn) => pn.el.classList.toggle("sel", pn.id === sel));
@@ -902,26 +1015,68 @@ function initScene(sessionId, box, surf, p) {
     return place({ id, name: `opening_${id}`, role: "outlet", shape: "unknown", kind: "picked", confidence: 0.3,
       centroid_m: point.slice(), centroid_mm: point.map((v) => r2(v * 1000)), normal: normal.slice(), added: true });
   }
-  /** The new opening's row and pin, selected. */
+  /** The new opening's row and pin, selected - or, when the place clicked is a hole already read as not an
+   *  opening, THAT opening brought back (its own number, an outlet again) rather than a second one beside it. */
   function place(o) {
+    const back = closedAt(o);
+    if (back) return revive(back);
     p.openings = [...(p.openings || []), o];
     const tbody = form.querySelector(".gc-table tbody");
     if (tbody) { tbody.insertAdjacentHTML("beforeend", rowHtml(o, p)); }
     else {
       // the first opening on a part that had none: the table takes the "no openings" note's
       // place, and the Add button beside it stays
-      const table = `<table class="gc-table">${tableHead()}<tbody>${rowHtml(o, p)}</tbody></table>`;
+      const table = `<div class="fea-sub-h gc-open-h">Openings <span class="fea-spot-n gc-open-n">1</span></div>
+        <table class="gc-table">${tableHead()}<tbody>${rowHtml(o, p)}</tbody></table><div class="gc-closed-note" hidden></div>`;
       const note = form.querySelector(".gc-int .gc-note");
       if (note) note.outerHTML = table; else form.querySelector(".gc-int").insertAdjacentHTML("afterbegin", table);
     }
     addPin(o); rebind(); select(o.id); rw.render();
+    edited();
     return o;
   }
-  function remove(id) {
-    p.openings = (p.openings || []).filter((o) => Number(o.id) !== Number(id));
-    form.querySelector(`.gc-table tr[data-id="${id}"]`)?.remove();
-    removePin(Number(id));
+  /** A hidden opening (not an opening) at the place of a new one: the same hole - their centres closer than half
+   *  the larger of the two - or null. */
+  function closedAt(o) {
+    const c = centreOf(o), size = (q) => Math.max(q.diameter_mm || 0, q.width_mm || 0, q.height_mm || 0) / 1000;
+    let best = null, bestD = Infinity;
+    (p.openings || []).forEach((q) => {
+      if (roleOf(q.id) !== CLOSED) return;
+      const qc = centreOf(q), dd = Math.hypot(c[0] - qc[0], c[1] - qc[1], c[2] - qc[2]);
+      const reach = Math.max(0.5 * Math.max(size(o), size(q)), 1e-3 * diag);
+      if (dd <= reach && dd < bestD) { best = q; bestD = dd; }
+    });
+    return best;
   }
+  function revive(q) {
+    const role = form.querySelector(`.gc-table tr[data-id="${Number(q.id)}"] .gc-role`);
+    if (role) role.value = "outlet";
+    q.role = "outlet";
+    followOpenings(form); labelPins(); marks.bump();
+    if (sel !== Number(q.id)) select(Number(q.id));
+    rw.render();
+    edited();
+    return q;
+  }
+  /** REMOVE: an opening the user added goes altogether; one the check found becomes "not an opening" - its line and
+   *  its sticker go at once, and the confirm still sends it as such (a hole the fluid does not pass). */
+  function remove(id) {
+    const tr = form.querySelector(`.gc-table tr[data-id="${id}"]`);
+    if (tr && !tr.dataset.added) {
+      const role = tr.querySelector(".gc-role"); if (role) role.value = CLOSED;
+      if (sel === Number(id)) select(Number(id));
+      followOpenings(form); marks.bump(); rw.render();
+      edited();
+      return;
+    }
+    p.openings = (p.openings || []).filter((o) => Number(o.id) !== Number(id));
+    tr?.remove();
+    removePin(Number(id));
+    followOpenings(form);
+    edited();
+  }
+  // an opening added, removed or brought back is a change to the answer, as a typed one is (amend, after Proceed)
+  function edited() { form.dispatchEvent(new Event("change")); }
   host.addEventListener("pointerdown", (e) => { downXY = [e.clientX, e.clientY]; }, true);
   host.addEventListener("pointerup", (e) => {
     if (!(addMode || measuring) || !downXY) return;
@@ -1063,20 +1218,32 @@ function initScene(sessionId, box, surf, p) {
     rows().forEach((tr) => {
       const n = tr.querySelector(".gc-n"); if (n) { n.title = "click to look into this opening"; n.onclick = () => look(Number(tr.dataset.id)); }
       const x = tr.querySelector(".gc-x"); if (x) x.onclick = () => remove(Number(tr.dataset.id));
-      if (!tr.dataset.bound) { tr.dataset.bound = "1"; tr.addEventListener("focusin", () => { const id = Number(tr.dataset.id); if (sel !== id) select(id); }); }
+      if (!tr.dataset.bound) {
+        tr.dataset.bound = "1";
+        tr.addEventListener("focusin", () => { const id = Number(tr.dataset.id); if (sel !== id) select(id); });
+        // a line clicked anywhere opens it (its editor, in the information tab) and lights its sticker
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest && e.target.closest(".gc-n,.gc-x")) return;
+          const id = Number(tr.dataset.id); if (sel !== id) select(id);
+        });
+      }
     });
     const addBtn = form.querySelector(".gc-add"); if (addBtn) addBtn.onclick = () => setAddMode(!addMode);
     // pins follow the rows: a row without a pin gets one, a pin without a row goes
     const ids = new Set(rows().map((tr) => Number(tr.dataset.id)));
     pins.slice().forEach((pn) => { if (!ids.has(pn.id)) removePin(pn.id); });
     (p.openings || []).forEach((o) => { if (ids.has(Number(o.id)) && !pins.some((pn) => pn.id === Number(o.id))) addPin(o); });
+    // the stickers say the names the rows hold now (a re-draw brings the model's names), and the rows that are not
+    // openings go out of sight
+    labelPins(); followOpenings(form); marks.bump();
   }
   rebind();
 
   /* A BODY IN A FLOW: an arrow for the way the fluid travels and the far-field box the mesh
      will be built in, both drawn from the form and redrawn as the user changes it. */
   let decor = [];
-  function clearDecor() { decor.forEach((a) => ren.removeActor(a)); decor = []; }
+  let arrowNow = null;
+  function clearDecor() { decor.forEach((a) => ren.removeActor(a)); decor = []; arrowNow = null; }
   function lineActor(pts, lines, color, width) {
     const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
     pd.getPoints().setData(Float32Array.from(pts), 3); pd.getLines().setData(Uint32Array.from(lines));
@@ -1094,18 +1261,10 @@ function initScene(sessionId, box, surf, p) {
     const ex = readExternal(form, p);
     const axis = ex.flow_axis && ex.flow_axis !== "unknown" ? ex.flow_axis : "+x";
     const k = { x: 0, y: 1, z: 2 }[axis[1]], sign = axis[0] === "-" ? -1 : 1;
-    const dir = [0, 0, 0]; dir[k] = sign;
     const size = [partBounds[1] - partBounds[0], partBounds[3] - partBounds[2], partBounds[5] - partBounds[4]];
     const L = (ex.reference_length_mm || 0) > 0 ? ex.reference_length_mm / 1000 : (size[k] || diag);
-    const c = centre;
-    const half = 0.7 * Math.max(size[k], 0.3 * diag);
-    const tail = c.map((v, i) => v - dir[i] * half), tip = c.map((v, i) => v + dir[i] * half);
-    const u = k === 2 ? [1, 0, 0] : [0, 0, 1], w = [dir[1] * u[2] - dir[2] * u[1], dir[2] * u[0] - dir[0] * u[2], dir[0] * u[1] - dir[1] * u[0]];
-    const h = 0.12 * half;
-    const back = tip.map((v, i) => v - dir[i] * h * 2);
-    const pts = [...tail, ...tip, ...back.map((v, i) => v + u[i] * h), ...back.map((v, i) => v - u[i] * h),
-                 ...back.map((v, i) => v + w[i] * h), ...back.map((v, i) => v - w[i] * h)];
-    lineActor(pts, [2, 0, 1, 2, 1, 2, 2, 1, 3, 2, 1, 4, 2, 1, 5], SEL, 3);
+    arrowNow = flowArrow(partBounds, axis);
+    lineActor(arrowNow.pts, arrowNow.lines, SEL, 3);
     const e = ex.extents || {};
     const lo = partBounds.filter((_, i) => i % 2 === 0), hi = partBounds.filter((_, i) => i % 2 === 1);
     const up = (sign > 0 ? e.upstream : e.downstream) || 5, down = (sign > 0 ? e.downstream : e.upstream) || 5;
@@ -1168,7 +1327,8 @@ function initScene(sessionId, box, surf, p) {
     tracing: () => (trace ? trace.length : null), adding: () => addMode,
     measuring: () => measuring, measured: () => measuredNow(), measureAt, screenOf,
     openings: () => (p.openings || []).map((o) => Number(o.id)),
-    external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length }),
+    external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length,
+                       arrowPts: arrowNow ? Array.from(arrowNow.pts) : null, partBounds: partBounds.slice() }),
     visible: () => { marks.layout(); return pins.filter((pn) => pn.el.style.display !== "none").length; },
     // what the marks draw now: {marks, single (drawn on their own), merged: [count of each merged mark]}
     marks: () => { marks.layout(); return marks.state(); },
@@ -1179,11 +1339,51 @@ function initScene(sessionId, box, surf, p) {
     render: () => rw.render(), tools: tb, dir: () => cam.getDirectionOfProjection().slice(),
     material: () => { const pp = skins[0].actor.getProperty(); return { color: pp.getDiffuseColor().slice(), ambient: pp.getAmbient(), specular: pp.getSpecular() }; },
     background: () => ren.getBackground().slice(),
+    here: () => hereActors.length,
   };
+  let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
     stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
-    rebind, refresh: refreshExternal, setSpots, setShell, showShell,
+    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt,
   };
+  /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
+   *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
+  function pointAt(atMm, name, boxesMm) {
+    marks.remove("m:here");
+    hereActors.forEach((a) => ren.removeActor(a)); hereActors = [];
+    const boxes = (boxesMm || []).filter((b) => Array.isArray(b) && b.length === 2 && b[0].length === 3 && b[1].length === 3);
+    if (boxes.length) {
+      const acc = themeRgb("--accent", [0.886, 0.173, 0.173]);
+      const pad = diag * 0.004;          // just proud of the part, so the outline never sinks into its faces
+      const pts = [], quads = [], lines = [];
+      for (const [lo, hi] of boxes) {
+        const a = lo.map((v) => v / 1000 - pad), b = hi.map((v) => v / 1000 + pad), o = pts.length / 3;
+        for (let k = 0; k < 8; k++) pts.push(k & 1 ? b[0] : a[0], k & 2 ? b[1] : a[1], k & 4 ? b[2] : a[2]);
+        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
+          .forEach((f) => quads.push(4, ...f.map((i) => o + i)));
+        [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]
+          .forEach((e) => lines.push(2, o + e[0], o + e[1]));
+      }
+      const draw = (cells, isLine) => {
+        const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+        pd.getPoints().setData(Float32Array.from(pts), 3);
+        (isLine ? pd.getLines() : pd.getPolys()).setData(Uint32Array.from(cells));
+        const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+        const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+        const pr = ac.getProperty(); pr.setColor(...acc); pr.setLighting(false);
+        if (isLine) pr.setLineWidth(2); else pr.setOpacity(0.18);
+        ren.addActor(ac); hereActors.push(ac);
+      };
+      draw(quads, false); draw(lines, true);
+    }
+    if (atMm && atMm.length === 3) {
+      const el = document.createElement("div");
+      el.className = "fea-spot ms-here";
+      el.innerHTML = `<span class="vm-l">${esc(String(name || ""))}</span>`;
+      marks.add({ id: "m:here", el, at: atMm.map((v) => v / 1000) });
+    }
+    rw.render();
+  }
 }
 
 /* ======================================================================================
@@ -1197,6 +1397,75 @@ function initScene(sessionId, box, surf, p) {
  * is measured, its thinnest wall and its hot spots (holes, fillets, notches, sharp inside corners)
  * are listed and tagged on the part - shown only, as version 1 refines them all automatically.
  * ====================================================================================== */
+/* RENDER FIRST (Areen, 10 Dec): THE PART THE MOMENT IT LANDS. Before the user has said anything the part is drawn
+   alone - no form, no Proceed, nothing asked - and a click on it picks a face at once, so "this one solid, the rest a
+   shell" can be the very first thing said. "Your model" sits on it as the words are read. Once the words settle what
+   the mesh is for, the watch opens the stage for that (composer.watchGeometryCheck) in this one viewer's place. */
+export async function openPartView(sessionId, d, opts) {
+  opts = opts || {};
+  const p = { ...(d.proposal || {}), openings: [], hot_spots: [] };
+  const id = "gstage-" + sessionId;
+  document.getElementById(id)?.remove();
+  const box = document.createElement("div"); box.className = "viewer gc-stage part-view"; box.id = id;
+  // the scene reads a panel and its form: here they are empty and stay hidden
+  box.innerHTML = `<div class="v-bar gc-panel" hidden><div class="gc-form"></div></div>
+    <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
+      <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
+      ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
+      <aside class="ms-card" aria-label="Your model" hidden></aside>
+    </div>`;
+  let scene = null;
+  const taken = takeOver(box, opts.anchorEl);
+  mountModelCard(sessionId, box.querySelector(".ms-card"));
+  const stopAll = () => { if (scene) scene.stop(); taken(); };
+  holdIntake(box, stopAll);
+  const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
+  // settled from the start: a plain click on the part is a face pick (face_pick.ready)
+  settleIntake(box);
+  try {
+    await loadVtk();
+    const surf = await getGeometrySkin(sessionId);
+    if (!box.isConnected) return null;
+    scene = initScene(sessionId, box, surf, p);
+    document.getElementById("gs-load-" + sessionId)?.remove();
+  } catch (e) {
+    console.warn("part view unavailable:", e && e.message);
+    release();
+    return null;
+  }
+  return {
+    release, settle: () => settleIntake(box), update: () => {}, awaitsShell: () => false,
+    preset: (v) => scene && scene.preset && scene.preset(v), isNaming: () => false, view: true,
+  };
+}
+
+/* RENDER FIRST (Areen, 10 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING. Opened by the user's words (`d.go`), its
+   questions stay out of sight and its defaults go on by themselves the moment Proceed would take them - repair + mesh,
+   the measured unit, the proposed openings - and the chat changes any of them ("mesh as uploaded", "repair only"). The
+   full panel shows only when Proceed stops on what only the user can answer (a doubtful unit, an opening with no size)
+   or the confirm fails; it waits while the chat asks the one thing it needs (`dataset.wait`).
+   INFO_TAB (Areen, 10 Dec: "shouldn't it still sort of show this once it knows the simulation you're doing"): the
+   panel itself stays, as an information tab - what we found on the part (thinnest wall, hot spots, joins; a flow
+   part's openings, far field and the check's notes), with every answer control hidden (workbench.css, theme.css). */
+function goOnByItself(box) {
+  const after = (btn) => {
+    if (!box.isConnected || box.classList.contains("iv-plain")) return;
+    if (btn.textContent !== "Proceed") { setTimeout(() => after(btn), 400); return; }
+    box.classList.remove("auto-go");     // stopped short: the one answer it needs is on the panel, shown
+  };
+  const tick = () => {
+    if (!box.isConnected || box.classList.contains("iv-plain") || !box.classList.contains("auto-go")) return;
+    const btn = box.querySelector(".gc-proceed");
+    if (!btn || btn.disabled || box.dataset.wait || btn.textContent !== "Proceed") { setTimeout(tick, 600); return; }
+    // a question the reading could not settle on its own (the holes of a perforated plate, or its sides, as the
+    // openings) is the user's: shown, and Proceed is theirs
+    if (box.querySelector(".gc-perf")) { box.classList.remove("auto-go"); return; }
+    btn.click();
+    setTimeout(() => after(btn), 400);
+  };
+  setTimeout(tick, 0);
+}
+
 async function openFeaStage(sessionId, d, confirm, opts) {
   const f = d.fea || {};
   // the scene draws stickers from the proposal's openings: an FEA part has none, but it has the
@@ -1205,16 +1474,25 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   const p = { ...(d.proposal || {}), openings: [], hot_spots: marks() };
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage"; box.id = id;
-  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}</div>
+  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage" + (d.go ? " auto-go info-tab" : "");
+  box.id = id;
+  /* INFO_TAB: opened by the user's words, the panel is the one right-hand column - what we found on the part (short:
+     its facts, the hot spots and joins folded by type) first, then "Your model" (what you told us, what we propose),
+     which grows with every message - so the card no longer floats over the part beside a second box, and a long
+     reading never pushes the part's facts out of sight */
+  const card = `<aside class="ms-card" aria-label="Your model" hidden></aside>`;
+  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}${d.go ? card : ""}</div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
       <div class="iv-shell-note" role="status" hidden></div>
+      ${d.go ? "" : card}
     </div>`;
   let scene = null, closed = false;
   // THE INTAKE'S ONE VIEWER: answered, the panel goes and the part stays until the run starts
   const taken = takeOver(box, opts.anchorEl);
+  // NOTE-spec1: "Your model" sits on the part, beside the panel and after it - the words said after Proceed land here
+  mountModelCard(sessionId, box.querySelector(".ms-card"));
   const stopAll = () => { if (scene) scene.stop(); taken(); };
   holdIntake(box, stopAll);
   const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
@@ -1246,7 +1524,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   }
   bindFeaPanel(panel, f, p, {
     confirm: (body, edits) => confirm(body, edits),
-    done: () => { closed = true; settleIntake(box); drawNote(); },
+    done: () => { closed = true; settleIntake(box); drawNote(); refreshModel(sessionId, { read: true }); },
   });
   try {
     await loadVtk();
@@ -1255,6 +1533,13 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     scene = initScene(sessionId, box, surf, p);
     document.getElementById("gs-load-" + sessionId)?.remove();
     loadOverlay();
+    // NOTE-spec1: a "Your model" row pointed at marks its place on the part
+    const onHover = (e) => {
+      if (!box.isConnected) { window.removeEventListener("hexera:model-hover", onHover); return; }
+      const d = (e && e.detail) || {};
+      if (scene && scene.pointAt) scene.pointAt(d.at_mm || null, d.name || "", d.boxes_mm || []);
+    };
+    window.addEventListener("hexera:model-hover", onHover);
   } catch (e) {
     console.warn("FEA stage unavailable, showing the card instead:", e && e.message);
     release();
@@ -1262,6 +1547,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     if (opts.fallback) opts.fallback();
     return null;
   }
+  if (d.go) goOnByItself(box);
   return {
     release, settle: () => settleIntake(box),
     // a unit settled in the chat reaches an untouched box; nothing else moves
@@ -1297,6 +1583,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
         if (scene) scene.setSpots(p.hot_spots);
       }
       if (movedS) { loadOverlay(); meshAsChanged(); } else if (settledAs !== was) meshAsChanged();
+      // NOTE-spec1: the card waits on the parts' measurement (or a newer reading of the words): read once it lands
+      if (modelWaits(sessionId)) refreshModel(sessionId, { read: true });
     },
     isNaming: () => false,
     /** Whether the watch should go on once the check itself is done: a shell asked for, its check still at work (or

@@ -500,6 +500,8 @@ def _note_native_run(workspace: Any, result: Any, *, refused: bool = False,
                  "refused_before_launch": refused, "raised": raised,
                  # the outage, positively: never inferred from the exit code alone
                  "never_started": raised or (infra and tail.startswith(RUN_NOT_STARTED_TAG)),
+                 # what our side said of it (never-heard, gone, out of memory...): the stop's words read it
+                 **({"said": tail[:500]} if infra else {}),
                  # ran, but the result never came back
                  "uncollected": infra and tail.startswith(RUN_UNCOLLECTED_TAG)})
 

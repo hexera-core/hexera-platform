@@ -86,6 +86,10 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
     incomplete = delivery_problem(ws)
     if incomplete:
         return {"success": False, "stdout": "", "stderr": "", "output": incomplete}
+    # VER-mark8..30: the asks at each mark that are met on the built mesh (better cells, a look, layers there) - before
+    # the mesh is checked, so every step after reads the mesh as delivered
+    from meshpipeline.engines.mark_rework import rework as _mark_rework
+    _mark_rework(ws)
     q = R.check_mesh(ws)
     if internal_flow:
         # which under-resolved passages the flow can go round - read only when the measure put the

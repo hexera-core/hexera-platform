@@ -201,9 +201,9 @@ async def test_a_change_request_starts_a_new_run_without_asking_the_reviewer():
     assert payload["user_notes"][-1]["text"] == _OWNER_WORDS
     assert [f["id"] for f in payload["user_notes"][-1]["faces"]] == ["Face_1", "Face_2"]
     # the model is down: the code sentence, which says where, the size step ("finer": half what the last mesh had
-    # there, PLAN-fea-36 on a change request), that nothing else changes, the new run and its time
-    assert got["reply"] == ("Finer on Face 1 · flat 100 × 100 mm, Face 2 · flat 10 × 10 mm only, about half "
-                            "the size the last mesh had there, and nothing else changes. Starting a new run; the last "
+    # there, PLAN-fea-36 on a change request), that the rest is measured after (VER-mark23), the new run and its time
+    assert got["reply"] == ("Finer on the flat face, 100 × 100 mm, the flat face, 10 × 10 mm only, about half "
+                            "the size the last mesh had there. The rest should stay as it is; I'll measure it and tell you if it moved. Starting a new run; the last "
                             "one took 29 min.")
     # VER-9: the note carries the run it was asked on, so "finer" is against that mesh
     assert payload["user_notes"][-1]["change_of"] == str(_PARENT)
@@ -316,7 +316,7 @@ async def test_a_change_request_and_its_reply_are_kept_in_the_chat_with_the_new_
     got = resp.json()
     *_, user, reply = chat.messages
     assert user == {"role": "user", "job_id": str(_CHILD),
-                    "content": f"{_OWNER_WORDS}\n\n2 spots marked: Face 1 · flat 100 × 100 mm, Face 2 · flat 10 × 10 mm"}
+                    "content": f"{_OWNER_WORDS}\n\n2 spots marked: the flat face, 100 × 100 mm, the flat face, 10 × 10 mm"}
     assert reply == {"role": "assistant", "content": got["reply"]}
     # a reload: the history serves both, in order, and the run's box attaches after the person's turn
     from meshpipeline.contracts.user_notes import for_browser
@@ -371,20 +371,24 @@ def _facts(**kw):
 
 
 async def test_a_truthful_model_reply_is_said():
-    ok = ("Finer mesh on the edges of that hole only (Face 12), nothing else changes. Starting a new run; "
-          "the last one took 29 min.")
+    # VER-mark24: the whole part is meshed again, so "nothing else changes" is no longer truthful - the rest is hedged
+    ok = ("Finer mesh on the edges of that hole only (the round face, Ø15 mm); the rest should stay as it is. "
+          "Starting a new run; the last one took 29 min.")
     got = await change_reply.written(_facts(), ask_fn=AsyncMock(return_value=ok))
     assert got == {"text": ok, "source": change_reply.SOURCE_MODEL, "why": ""}
+    promise = ok.replace("; the rest should stay as it is.", ", nothing else changes.")
+    got = await change_reply.written(_facts(), ask_fn=AsyncMock(return_value=promise))
+    assert got["source"] == change_reply.SOURCE_FALLBACK and got["why"].startswith("promises the rest stays")
 
 
 async def test_the_guard_refuses_an_untruthful_reply():
     f = _facts()
-    assert change_reply.check("The mesh meets your brief. Starting a new run on Face 12.", f) == \
+    assert change_reply.check("The mesh meets your brief. Starting a new run on the round face.", f) == \
         "a verdict on the old mesh"
-    assert change_reply.check("Finer on Face 12 and nothing else changes.", f) == "no new run said"
-    assert change_reply.check("Got it, finer on Face 12; starting a new run now.", f).startswith("filler")
-    assert change_reply.check("Finer on Face 12; starting a new run, about 45 min.", f).startswith("a number")
+    assert change_reply.check("Finer on the round face and nothing else changes.", f) == "no new run said"
+    assert change_reply.check("Got it, finer on the round face; starting a new run now.", f).startswith("filler")
+    assert change_reply.check("Finer on the round face; starting a new run, about 45 min.", f).startswith("a number")
     off = _facts(untied=[2])
-    assert change_reply.check("Finer on Face 12, starting a new run now.", off) == "a mark not on the part, not said"
+    assert change_reply.check("Finer on the round face, starting a new run now.", off) == "a mark not on the part, not said"
     got = await change_reply.written(f, ask_fn=AsyncMock(return_value="Great! The mesh meets your brief!"))
     assert got["source"] == change_reply.SOURCE_FALLBACK and got["text"] == f["plain_version_that_is_exactly_right"]

@@ -465,16 +465,18 @@ if [ "${WORKER_SELF_RETIRE}" = true ]; then
 fi
 
 # 2) the credentials the instance will fetch, BY NAME. Each entry is
-#    `METADATA_KEY:ENV_VAR_HOLDING_THE_SECRET_NAME`, and the metadata keys are exactly the five
+#    `METADATA_KEY:ENV_VAR_HOLDING_THE_SECRET_NAME`, and the metadata keys are exactly the six
 #    deploy/gcp/worker/startup.sh already reads. A credential this deployment does not use has no
-#    key at all - startup.sh treats an absent key as "not used here" and carries on.
+#    key at all - startup.sh treats an absent key as "not used here" and carries on. (The Anthropic
+#    key, AILOOP-11, is named only once ANTHROPIC_API_KEY_SECRET is set - empty by default.)
 WORKER_SECRET_METADATA=()
 WORKER_SECRET_NAMES=()
 for pair in "postgres-password-secret:POSTGRES_PASSWORD_SECRET" \
             "minio-secret-key-secret:MINIO_SECRET_KEY_SECRET" \
             "deepinfra-api-key-secret:DEEPINFRA_API_KEY_SECRET" \
             "deepseek-api-key-secret:DEEPSEEK_API_KEY_SECRET" \
-            "openai-api-key-secret:OPENAI_API_KEY_SECRET"; do
+            "openai-api-key-secret:OPENAI_API_KEY_SECRET" \
+            "anthropic-api-key-secret:ANTHROPIC_API_KEY_SECRET"; do
   meta_key="${pair%%:*}"
   holder="${pair##*:}"
   secret_name="${!holder:-}"
@@ -822,6 +824,19 @@ WORKER_METADATA=(
 # prod does not yet): the run decides pass, concerns or fail from the mesh's measured numbers and
 # the AI review only adds notes. Absent, the env object's value (the shipped default, off) stands.
 [ -z "${VERDICT_BY_LIMITS:-}" ] || WORKER_METADATA+=("verdict-by-limits=${VERDICT_BY_LIMITS}")
+# The shell AI fix (AILOOP-11), only when stated: off by default everywhere. With it on, shell and surface runs are
+# made on the worker (the mesh job holds no model key) and their finished mesh is tidied by the loop's model route.
+[ -z "${SHELL_AI_FIX:-}" ] || WORKER_METADATA+=("shell-ai-fix=${SHELL_AI_FIX}")
+[ -z "${SHELL_AI_FIX_MAX_SECONDS:-}" ] || WORKER_METADATA+=("shell-ai-fix-max-seconds=${SHELL_AI_FIX_MAX_SECONDS}")
+[ -z "${SHELL_AI_FIX_MAX_CALLS:-}" ] || WORKER_METADATA+=("shell-ai-fix-max-calls=${SHELL_AI_FIX_MAX_CALLS}")
+[ -z "${SHELL_FIXER_PROVIDER:-}" ] || WORKER_METADATA+=("shell-fixer-provider=${SHELL_FIXER_PROVIDER}")
+[ -z "${SHELL_FIXER_MODEL:-}" ] || WORKER_METADATA+=("shell-fixer-model=${SHELL_FIXER_MODEL}")
+[ -z "${SHELL_FIXER_EFFORT:-}" ] || WORKER_METADATA+=("shell-fixer-effort=${SHELL_FIXER_EFFORT}")
+# The FEA local change (VER-mark24), only when stated: off by default everywhere. With it on, a change asked at marks on
+# a delivered solid mesh is made there on the worker (engines/fea_local_rework), every other element as it was.
+[ -z "${FEA_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("fea-local-rework=${FEA_LOCAL_REWORK}")
+# The shell local change (VER-shmark3), the same way: the worker hands it to the shell run with the change's marks.
+[ -z "${SHELL_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("shell-local-rework=${SHELL_LOCAL_REWORK}")
 # Whether a running mesh may publish a decimated frame of itself for the viewer. The WORKER holds
 # the decision - it passes the switch to the mesher as a per-execution override, because the mesh
 # job and the big VM carry no env of their own - so turning this off takes effect on the next run

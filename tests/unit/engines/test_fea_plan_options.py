@@ -125,6 +125,7 @@ def test_the_time_is_said_as_usually_and_up_to():
     assert PO.minutes_words(30, 60) == "usually about 30 minutes, up to 60 minutes"
     assert PO.minutes_words(45, 200) == "usually about 45 minutes, up to 3.3 hours"
     assert PO.minutes_words(None, 20) == "up to about 20 minutes"
+    assert PO.minutes_words(None, 1) == "up to about 1 minute"
     assert PO.minutes_words(20, 20) == "up to about 20 minutes"
     assert PO.minutes_words(5, None) == ""
     # the usual time is the measured whole-run rate; the upper end the part's slow rate (PLAN-fea-13)

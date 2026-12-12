@@ -321,11 +321,16 @@ def fea_export_plan(job_id: uuid.UUID, workspace: Path) -> list[_Planned]:
     from meshpipeline.engines.bucket_files import kept
     held = kept(workspace)
     out = []
-    from meshpipeline.engines.shell_delivery import is_shell_workspace
+    from meshpipeline.engines.shell_delivery import is_model_workspace, is_shell_workspace
     shell = is_shell_workspace(workspace)
+    model = is_model_workspace(workspace)
     for logical, file_name, _label in EXPORT_ARTIFACTS:
         if shell and file_name.startswith("mesh."):
             # SHSTAGE-7: a delivered shell's mesh.inp is its own shell.inp, the delivery's marker - offered once
+            continue
+        if model and file_name.startswith("shell"):
+            # NOTE-spec18: an analysis model's shell.* files are copies of its first decks (model_*), kept for the
+            # delivery's own steps: offered they read "Shell mesh: ... CQUAD4 / CTRIA3" on a mesh of bricks
             continue
         src = workspace / file_name
         if src.exists() and src.stat().st_size > 0:
@@ -521,6 +526,11 @@ def _build_plan(job_id: uuid.UUID, workspace: Path, scratch: list[Path],
     if review_seed.pack(str(job_id), workspace, _seed, skip=scratch):
         plan.append(_Planned(ArtifactType.viewer_data, review_seed.SEED_LOGICAL_KEY,
                              review_seed_key(str(job_id)), "application/gzip", _seed, required=False))
+    # THE DELIVERED MESH, FOR THE CHAT (CHAT-llm10): a few of the reviewer's own pictures of this mesh and their
+    # captions, kept so the chat can see how it came out. Internal and optional, as the seed (after it: not packed).
+    from meshpipeline.application import chat_views
+    for _logical, _key, _ctype, _path in chat_views.planned(str(job_id), workspace, scratch):
+        plan.append(_Planned(ArtifactType.viewer_data, _logical, _key, _ctype, _path, required=False))
     return plan
 
 

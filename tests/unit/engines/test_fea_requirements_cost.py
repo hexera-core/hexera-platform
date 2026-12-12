@@ -63,8 +63,16 @@ def test_finer_at_the_fillets_is_costed_as_the_run_would_plan_it(bracket):
     assert got["factor"] == round(got["after"]["elements"] / got["before"]["elements"], 2)
     for r in (got["before"], got["after"]):
         assert r["where"] in ("cloud_run", "gce") and r["minutes"] >= 1 and r["budget_minutes"] >= 60   # LAD-fea-15's floor, an hour
-    assert got["words"].startswith("That keeps the mesh at about ")      # 9,624 against the rules' 9,635
-    assert "on the standard machine" in got["words"] and "minutes" in got["words"]
+    # the fillet asked finer keeps its rules' 1.05 mm; everything else is the 3 mm typed (FEAREQ-new2: the mesher is
+    # set to 2.4 mm so it builds at 3) - the only size that differs from the 3 mm alone is the fillet's, held at its
+    # rules' size instead of raised to the 3 mm range's 1.5 mm floor
+    alone = FD.choose_plan(record, surface, diag, sizes=FD.requirement_sizes(record, asked, None, diag)[0])
+    zs = {z["id"]: z["size_m"] for z in run_plan["zones"]}
+    differ = {k: (v, zs.get(k)) for k, v in ((z["id"], z["size_m"]) for z in alone["zones"]) if zs.get(k) != v}
+    assert [(z["kind"], round(z["size_m"] * 1e3, 3)) for z in run_plan["zones"] if z["id"] in differ] == [("fillet", 1.047)]
+    assert got["after"]["elements"] > int(alone["estimate"]["elements"])
+    assert got["words"].startswith("That takes the mesh from about ")
+    assert "on the standard machine" in got["words"] and "minute" in got["words"] and "1 minutes" not in got["words"]
 
 
 def test_nothing_asked_keeps_the_plan(bracket):

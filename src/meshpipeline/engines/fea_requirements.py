@@ -23,9 +23,12 @@ RULE_SIZES = "PLAN-fea-33"
 RULE_REPORT = "PLAN-fea-34"
 #: what a whole-mesh entry is called in the plan's words
 WHOLE = "the whole mesh"
-#: PLAN-fea-33: with a global size G and no shortest edge given, no zone is held coarser than BAND_LOW x G (the
-#: same band the shell uses, engines/shell_requirements.BAND)
-BAND_LOW = 0.5
+#: PLAN-fea-33: with a global size G and no shortest edge given, no zone is held finer than BAND_LOW x G - the size
+#: typed is held everywhere (Areen, 11 Dec: "Yes, hold 5 mm" - at 0.5 the 119 wall zones of a 2 mm-walled part sat
+#: at 2.5 mm and the far faces came out at 2.36 mm for the 5 mm typed). Finer only where the user's own asks are
+#: (picked faces, areas sized) or where the elements would not build valid (PLAN-fea-30's valid_cap). The shell keeps
+#: its own band (engines/shell_requirements.BAND).
+BAND_LOW = 1.0
 DEFINITIONS = ("Aspect ratio: longest edge over shortest edge. Jacobian: the smallest over the largest determinant "
                "at the element's nodes. Angles: the corner angles of the faces. Percentages are of all the "
                "elements of the mesh.")
@@ -62,6 +65,18 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
     out = {k: dict(v) for k, v in (sizes or {}).items()}
     s = (req or {}).get("sizes") or {}
     G, lo, hi = (s.get(k) for k in ("global_mm", "min_edge_mm", "max_edge_mm"))
+    step = (req or {}).get("whole_change") or {}
+    if G is None and lo is None and hi is None and step.get("scale"):
+        # VER-mark16: "finer overall" on a delivered mesh - every size the rules give scaled by the step (the plan is
+        # the last run's own plan: the same rules on the same part), the part's size the base size times it
+        f = float(step["scale"])
+        t = float(f"{float(base_m) * f:.6g}")
+        entry = {"min_m": t, "max_m": t, "set_m": t, "name": WHOLE, "whole": True, "rel_scale": f,
+                 "change_of": str(step.get("change_of") or ""), "rule": "VER-mark16",
+                 "asked": f"{'finer' if f < 1 else 'coarser'} overall: about {f:.2g} times the size the last mesh had"}
+        for k in part_ids:
+            out.setdefault(str(k), dict(entry))
+        return out
     if G is None and lo is None and hi is None:
         return out
     # FEAREQ-new1: the size the mesher may set at most, so no edge comes out over the longest edge typed
@@ -250,6 +265,117 @@ def _not_picked(row: Mapping, req: Mapping, places: Mapping | None, where: str) 
             "(no other face was guessed)")
 
 
+def _place_entry(row: Mapping, req: Mapping, places: Mapping | None) -> Mapping | None:
+    """NOTE-33: the parts reader's entry that placed this size-in-a-place row (the match _placed makes), or None."""
+    def squash(t: str) -> str:
+        return "".join(ch for ch in str(t or "").lower() if ch.isalnum())
+
+    if not places or places.get("status") != "used":
+        return None
+    quote = next((str(e.get("quote") or "") for e in req.get("local") or [] if e.get("id") == row["id"]), "")
+    q = squash(quote or str(row.get("quote") or ""))
+    for e in places.get("entries") or []:
+        eq = squash(str(e.get("quote") or ""))
+        if q and eq and (q in eq or eq in q) and (e.get("parts") or e.get("rest_parts")):
+            return e
+    return None
+
+
+def _one_part(places: Mapping | None, plan: Mapping | None) -> bool:
+    """Whether the model is one part (its whole part is then the whole mesh)."""
+    table = [r for r in (places or {}).get("parts") or [] if isinstance(r, Mapping) and not r.get("feature")]
+    if table:
+        return len(table) == 1
+    return len(part_ids((plan or {}).get("zones") or [])) <= 1
+
+
+def _band_met(asked: float, got: float) -> bool:
+    """NOTE-17's band for a size in a place: built within half to one and a half times the size asked."""
+    return 0.5 * asked <= got <= 1.5 * asked
+
+
+#: NOTE-33: a size asked in one place that the whole part took (the model's only part): next best, said - never met
+WHOLE_PART_WORDS = "set on the whole part (it is the only part), not only there"
+
+
+def _place_row(row: Mapping, req: Mapping, entry: Mapping, mesh, m: Mapping, *, places: Mapping, face_tags,
+               mm_per_unit: float, plan: Mapping | None) -> dict:
+    """NOTE-33: a size the parts reader placed for a size-in-a-place row, ASKED AGAINST BUILT where it was placed - an
+    area (its faces measured), a part of an assembly (its faces measured), or the model's only part (then the whole mesh
+    took a size asked for one place: met differently, said so, never met). Where nothing can be measured it is "set,
+    not measured" - met differently. It was "applied as a setting" with nothing measured, a pass (dev, 11 Dec)."""
+    local: Mapping = next((e for e in req.get("local") or [] if e.get("id") == row["id"]), {})
+    asked = local.get("mm")
+    if asked is None and entry.get("min_mm") is not None and entry.get("min_mm") == entry.get("max_mm"):
+        asked = entry.get("min_mm")
+    features = dict(places.get("features") or {})
+    names = {str(r.get("id")): str(r.get("name") or "") for r in places.get("parts") or [] if isinstance(r, Mapping)}
+    parts = [str(p) for p in [*(entry.get("parts") or []), *(entry.get("rest_parts") or [])]]
+    area = [str(f) for p in parts if p in features for f in features[p]]
+    whole = [p for p in parts if p not in features]
+    where = str(local.get("where") or "") or ", ".join(n for n in (names.get(p) for p in parts) if n) or "there"
+    if whole and _one_part(places, plan):
+        typical, _away = _typical(mesh, m, None, face_tags, mm_per_unit)
+        said = f"{WHOLE_PART_WORDS}: elements are about {MR._g(round(typical, 2))} mm everywhere"
+        return {"applied": True, "met": None, "differently": True, "measured": float(f"{typical:.4g}"),
+                "delivered": said, "placed": "whole_part"}
+    faces = area
+    if whole and face_tags:
+        faces = [*faces, *[str(f) for f in face_tags if any(str(f).startswith(f"{p}_Face_") for p in whole)]]
+    got = face_size_mm(mesh, faces, face_tags=face_tags, mm_per_unit=mm_per_unit) if faces else None
+    if got is None or asked is None:
+        return {"applied": True, "met": None, "differently": True,
+                "delivered": f"set at {where}; not measured on the built mesh"}
+    met = _band_met(float(asked), got)
+    said = f"elements at {where} are about {MR._g(round(got, 2))} mm"
+    G = (req.get("sizes") or {}).get("global_mm")
+    if met and G and not _band_met(float(asked), float(G)):
+        # ...and only there: the whole mesh did not take the size asked for one place
+        typical, _away = _typical(mesh, m, plan, face_tags, mm_per_unit)
+        if typical > 0 and _band_met(float(asked), typical):
+            return {"applied": True, "met": False, "measured": float(f"{got:.4g}"), "target_mm": float(asked),
+                    "delivered": f"{said}, but the whole mesh took it too (about {MR._g(round(typical, 2))} mm "
+                                 f"everywhere, not the {MR._g(float(G))} mm asked for it)"}
+    return {"applied": True, "met": met, "measured": float(f"{got:.4g}"), "target_mm": float(asked),
+            "delivered": said}
+
+
+def replaced_global(plan: Mapping | None, global_mm: float | None = None) -> dict | None:
+    """NOTE-33: the size that replaced the user's size for the whole mesh on EVERY part - {"mm", "quote"} - or None
+    while the size for the whole mesh is in force somewhere (an assembly part the user sized on its own keeps its size,
+    the rest take the whole mesh's). A size the whole mesh did not get must never be told "finer than asked: its walls,
+    holes and curves need smaller elements" (dev, 11 Dec: a size typed for 5 faces sized the only part)."""
+    us = (plan or {}).get("user_sizes") if isinstance(plan, Mapping) else None
+    if not isinstance(us, Mapping):
+        return None
+    parts = [v for v in us.values() if isinstance(v, Mapping) and not v.get("faces")]
+    # NOTE-41: the parts reader's "the rest" is the size for the whole mesh read again (on a one-part file it is the
+    # part): the same ask, never what replaced it (F01, 11 Dec: "5 mm ... replaced on the part by 5 mm")
+    if not parts or any(v.get("whole") or v.get("rest") for v in parts):
+        return None
+    v = parts[0]
+    try:
+        mm = 0.5 * (float(v["min_m"]) + float(v["max_m"])) * 1000.0
+    except (KeyError, TypeError, ValueError):
+        return None
+    if global_mm and abs(mm - float(global_mm)) <= 1e-3 * float(global_mm):
+        return None                           # the same size: one ask, one row
+    return {"mm": float(f"{mm:.4g}"), "quote": " ".join(str(v.get("quote") or "").split())[:200]}
+
+
+def unchecked(req: Mapping | None, why: str = "") -> dict | None:
+    """NOTE-33: the report of a run whose asks could not be measured on the built mesh (the report itself failed): each
+    typed ask NOT MET, said as not checked - never a clean pass. None with no requirement."""
+    if not req or not req.get("rows"):
+        return None
+    words = MR.UNCHECKED_WORDS + (f" ({why})" if why else "")
+    rows = [{"id": r.get("id"), "field": str(r.get("field") or ""), "asked": r.get("asked"), "met": None,
+             "applied": None, "unchecked": True, "delivered": words, "excess": 0,
+             **({"from": r["from"]} if r.get("from") else {}), **({"proposed": True} if r.get("proposed") else {}),
+             **MR.carried(r)} for r in req["rows"] if isinstance(r, Mapping)]
+    return {"rows": rows, "met": 0, "missed": len(rows), "definitions": DEFINITIONS, "unchecked": True}
+
+
 def face_size_mm(mesh, faces: Iterable[str], *, face_tags: Mapping[str, Iterable[int]] | None = None,
                  mm_per_unit: float = 1000.0) -> float | None:
     """The typical element size ON the named CAD faces of a built solid (the median edge of the boundary triangles
@@ -283,14 +409,56 @@ def _picked_row(row: Mapping, req: Mapping, entry: Mapping, mesh, *, places: Map
     part = next((p for p in entry.get("parts") or [] if str(p).startswith(PICK)), "")
     where = next((str(r.get("name") or "") for r in places.get("parts") or [] if r.get("id") == part), "")
     where = where or str(local.get("where") or "the face you picked")
-    got = face_size_mm(mesh, entry.get("picked") or [], face_tags=face_tags, mm_per_unit=mm_per_unit)
+    # VER-mark13: a size at a spot marked by a click is held, and measured, inside the spot only
+    spot = local.get("spot_m") or entry.get("spot_m")
+    at_spot = bool(spot) and local.get("what") != "coarser"
+    got = (spot_mm(mesh, entry.get("picked") or [], spot, face_tags=face_tags, mm_per_unit=mm_per_unit) if at_spot
+           else face_size_mm(mesh, entry.get("picked") or [], face_tags=face_tags, mm_per_unit=mm_per_unit))
+    if at_spot:
+        where = spot_words(mesh, spot, bool(local.get("spot_along") or entry.get("spot_along")),
+                           mm_per_unit=mm_per_unit)
     if got is None:
         return {"applied": True, "met": None, "delivered": f"set on {where}; not measured on the built mesh",
-                **({"area": part} if part else {})}
+                **({"area": part} if part else {}), **({"at_spot": True} if at_spot else {})}
     asked = local.get("mm")
     met = None if asked is None else bool(0.5 * float(asked) <= got <= 1.5 * float(asked))
     return {"applied": True, "met": met, "measured": float(f"{got:.4g}"),
-            "delivered": f"elements on {where} are about {MR._g(round(got, 2))} mm", **({"area": part} if part else {})}
+            "delivered": f"elements on {where} are about {MR._g(round(got, 2))} mm", **({"area": part} if part else {}),
+            **({"target_mm": float(asked)} if asked else {}), **({"at_spot": True} if at_spot else {})}
+
+
+def spot_words(mesh, spot, along: bool, *, mm_per_unit: float = 1000.0) -> str:
+    """Where a size at a marked spot was made, in the user's words. VER-mark35: asked along the edge - "along the edge
+    through the spot you marked" when an edge of the part runs through the spot on the built mesh (two CAD faces
+    inside it), else the spot, with why."""
+    if not along:
+        return "the spot you marked"
+    from meshpipeline.engines.fea_checks import faces_at
+    k = 1000.0 / float(mm_per_unit)
+    try:
+        two = len(faces_at(mesh, [float(c) * k for c in spot[:3]], float(spot[3]) * k)) >= 2
+    except Exception:  # noqa: BLE001 - not measured: the spot, as before
+        return "the spot you marked"
+    return ("the edge through the spot you marked (a band along the whole edge)" if two
+            else "the spot you marked (no edge of the part runs through it, so it was not made along one)")
+
+
+def spot_mm(mesh, faces: Iterable[str], spot, *, face_tags: Mapping[str, Iterable[int]] | None = None,
+            mm_per_unit: float = 1000.0) -> float | None:
+    """VER-mark13: the typical element size (mm) on the named faces INSIDE a marked spot (`spot`: [x, y, z, radius] in
+    metres); None when no triangle of them is inside it."""
+    from meshpipeline.engines.fea_checks import spot_size
+    tags: list[int] = []
+    for f in faces:
+        if face_tags and f in face_tags:
+            tags.extend(int(t) for t in face_tags[f])
+        elif str(f).startswith("Face_") and str(f)[5:].isdigit():
+            tags.append(int(str(f)[5:]))
+    if not tags or not spot:
+        return None
+    k = 1000.0 / float(mm_per_unit)                # metres -> the mesh's units
+    got = spot_size(mesh, tags, [float(c) * k for c in spot[:3]], float(spot[3]) * k)
+    return None if got is None else float(got) * float(mm_per_unit)
 
 
 def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_per_unit: float) -> dict | None:
@@ -308,12 +476,22 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
         return None
     around = (f"your {float(hit['around_mm']):.3g} mm" if hit.get("yours")
               else f"the part's {float(hit['around_mm']):.3g} mm")
-    built = face_size_mm(mesh, hit.get("faces") or [], face_tags=face_tags, mm_per_unit=mm_per_unit)
+    # VER-mark13: a spot marked by a click and asked finer is sized, and measured, inside the spot only
+    at_spot = bool(hit.get("spot_m")) and not hit.get("coarser")
+    built = (spot_mm(mesh, hit.get("faces") or [], hit["spot_m"], face_tags=face_tags, mm_per_unit=mm_per_unit)
+             if at_spot else face_size_mm(mesh, hit.get("faces") or [], face_tags=face_tags, mm_per_unit=mm_per_unit))
     there = f"; built about {MR._g(round(built, 3))} mm there" if built else ""
+    mark = {"target_mm": float(hit["target_mm"]), "before_mm": float(hit["there_mm"]),
+            **({"coarser": True} if hit.get("coarser") else {}), **({"at_spot": True} if at_spot else {})}
     if hit.get("change"):
         # VER-9: against the delivered mesh the change was asked on
-        said = (f"made about {MR._g(float(hit['target_mm']))} mm there, {'twice' if hit.get('coarser') else 'half'} "
+        at = spot_words(mesh, hit["spot_m"], bool(hit.get("spot_along")), mm_per_unit=mm_per_unit) if at_spot else ""
+        at = ("along " if at.startswith("the edge") else "at ") + at if at_spot else "there"
+        said = (f"made about {MR._g(float(hit['target_mm']))} mm {at}, "
+                f"{'twice' if hit.get('coarser') else 'half'} "
                 f"the {MR._g(float(hit['there_mm']))} mm the last mesh had there{there}")
+        return {"applied": True, "met": None, "delivered": said,
+                **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id"), **mark}
     elif hit.get("changed"):
         said = f"made about {MR._g(float(hit['target_mm']))} mm there, half of {around}{there}"
     else:
@@ -331,7 +509,8 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
 def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None = None,
                  plan: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None) -> float:
     """NOTE-new5: THE SOLID MESH'S ELEMENT SIZE (mm) - the one number the global-size row is judged on and the result
-    shows ("about 2.5 mm"), so the two never disagree: the median over elements of each element's mean edge.
+    shows ("about 2.5 mm"), so the two never disagree: the median over the surface's triangles of each one's mean
+    corner edge (NOTE-41: what the user measures; the elements' recorded edges only for a mesh with no tetrahedra).
     FEAREQ-new2: with the plan, only the elements AWAY FROM ITS REFINED ZONES count (`away_from_refined`): holes,
     fillets, corners and thin walls are finer by design, and they are many small elements - over every element a 2 mm
     ask read 1.6 mm with 2 mm flats. 0.0 for an empty mesh. `measures`: _measures(mesh), when already read."""
@@ -339,16 +518,101 @@ def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None 
 
 
 def _typical(mesh, m: Mapping, plan: Mapping | None, face_tags, mm_per_unit: float) -> tuple[float, bool]:
-    """(typical_size, whether it was read away from the refined zones)."""
-    size = _element_size(m)
+    """(typical_size, whether it was read away from the refined zones). Too few elements away from them (a
+    thin-walled part, every wall a zone): the median away from the user's OWN finer places at least (the faces they
+    picked, the areas they sized, and the distance their sizes grow back over) - never dragged down by their own
+    0.5 mm faces (dev, 11 Dec: "about 0.7459 mm" told for the 5 mm typed)."""
+    # NOTE-41: on the part's surface - the edge the user sees and measures; the tetrahedra inside grow past it by
+    # design (F01, 11 Dec: a 5 mm surface, 4.95 mm measured, was told "about 6.52 mm" from the inner tetrahedra)
+    surf = _surface_size(mesh)
+    size, centre = surf if surf is not None else (_element_size(m), None)
     if not len(size):
         return 0.0, False
-    away = away_from_refined(mesh, plan, face_tags=face_tags) if plan else None
+    at = {"centre": centre} if centre is not None else {}
+    away = away_from_refined(mesh, plan, face_tags=face_tags, **at) if plan else None
     used = bool(away is not None and len(away) == len(size) and int(away.sum()) >= AWAY_MIN_SHARE * len(size)
                 and int(away.sum()) < len(size))
     if used:
         size = size[away]
+    elif plan and _own_zones(plan):
+        own = away_from_refined(mesh, {**plan, "zones": _own_zones(plan)}, face_tags=face_tags, **at)
+        if own is not None and len(own) == len(size) and 0 < int(own.sum()) < len(size):
+            size = size[own]
     return float(np.median(size)) * float(mm_per_unit), used
+
+
+#: NOTE-41 (11 Dec, F01): A SIZE FOR THE WHOLE MESH IS JUDGED ON WHAT THE USER MEASURES - the edges of the elements
+#: on the part's surface (each boundary triangle's corners), away from the user's finer places and the rules' refined
+#: ones. The tetrahedra inside a quadratic mesh grow past the size by design and are no measure of it.
+RULE_SURFACE_SIZE = "NOTE-41"
+
+
+def _surface_size(mesh) -> tuple[np.ndarray, np.ndarray] | None:
+    """NOTE-41: (each surface triangle's mean corner edge, its centre), in the mesh's units - the surface read off the
+    tetrahedra themselves (the corner faces used by one element only), so it never depends on which faces were named;
+    None when the mesh holds no tetrahedra (their recorded edges are measured instead)."""
+    els = np.asarray(getattr(mesh, "elements", None) if getattr(mesh, "elements", None) is not None else [])
+    if els.ndim != 2 or els.shape[1] < 4 or not len(els):
+        return None
+    ids = np.asarray(mesh.node_ids)
+    index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
+    index[ids] = np.arange(len(ids))
+    c = els[:, :4].astype(np.int64)
+    if c.max() >= len(index) or c.min() < 0:
+        return None
+    c = index[c]
+    if (c < 0).any():
+        return None
+    f = np.concatenate([c[:, [0, 1, 2]], c[:, [0, 1, 3]], c[:, [0, 2, 3]], c[:, [1, 2, 3]]])
+    key = np.sort(f, axis=1)
+    n = len(ids)
+    if n < 2_000_000:
+        _, inv, cnt = np.unique((key[:, 0] * n + key[:, 1]) * n + key[:, 2], return_inverse=True, return_counts=True)
+    else:
+        _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    t = f[cnt[np.ravel(inv)] == 1]
+    if not len(t):
+        return None
+    X = np.asarray(mesh.xyz, dtype=float)[t]
+    edges = np.stack([np.linalg.norm(X[:, b] - X[:, a], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+    return edges.mean(axis=0), X.mean(axis=1)
+
+
+def _own_zones(plan: Mapping) -> list[dict]:
+    """The plan's zones that are the user's own finer places: an area they sized or picked (PLAN-fea-32, NOTE-17), a
+    spot they marked (VER-mark13), and every rules' zone lying on such an area."""
+    areas = {str(k) for k, v in (plan.get("user_sizes") or {}).items() if isinstance(v, Mapping) and v.get("faces")}
+    return [z for z in plan.get("zones") or [] if z.get("kind") != "part"
+            and (z.get("kind") in ("area", "mark_spot") or str(z.get("user") or "") in areas)]
+
+
+def _refined(z: Mapping, base: float) -> bool:
+    """FEAREQ-new2 / PLAN-fea-33: whether a zone is a place the plan holds finer than the size set - by its size, or
+    because its RULE wanted it finer (a wall thinner than the size, a hole) whatever size the user's ask left it at,
+    or held at what builds valid (PLAN-fea-30). A size typed for the whole mesh raises the rules' zones to it, and the
+    geometry still keeps a thin plate's or a hole's elements small: those are no measure of the size asked."""
+    if z.get("kind") == "part":
+        return False
+    size = float(z.get("size_m") or 0.0)
+    rule = float(z.get("rule_size_m") or size or 0.0)
+    return bool(z.get("valid_held")) or 0.0 < min(size, rule) < base * (1.0 - 1e-6)
+
+
+def finer_why(plan: Mapping | None, asked_mm: float) -> str:
+    """PLAN-fea-33: why a size typed for the whole mesh came out finer on this part, in the user's words: its walls are
+    thinner than the size (the thinnest, in mm), its curves keep 3 elements per quarter-turn to build valid; "" when
+    the plan cannot say."""
+    zones = [z for z in (plan or {}).get("zones") or [] if z.get("kind") != "part"]
+    walls = [float(z["thickness_m"]) * 1e3 for z in zones if str(z.get("kind") or "").startswith("wall")
+             and z.get("thickness_m") and float(z["thickness_m"]) * 1e3 < asked_mm]
+    curves = any(z.get("valid_held") == "curve" for z in zones)
+    why = []
+    if walls:
+        why.append(f"its walls are thinner than the {MR._g(asked_mm)} mm asked (the thinnest is "
+                   f"{MR._g(round(min(walls), 2))} mm)")
+    if curves:
+        why.append("its curves keep 3 elements per quarter-turn so the elements build valid")
+    return ", and ".join(why)
 
 
 def _element_size(m: Mapping) -> np.ndarray:
@@ -360,11 +624,13 @@ def _element_size(m: Mapping) -> np.ndarray:
     return 0.5 * (lo + hi)
 
 
-def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Iterable[int]] | None = None):
+def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Iterable[int]] | None = None,
+                      centre: np.ndarray | None = None):
     """FEAREQ-new2: per element, whether it sits where the plan asks for its base size - its centre farther from every
     zone the plan made finer than the base than that zone's size field reaches (the zone's reach, then grown back to
-    the base at the plan's growth: engines/gmsh/fea_adapter.size_fields' DistMax). None when the plan or the mesh's
-    faces cannot say."""
+    the base at the plan's growth: engines/gmsh/fea_adapter.size_fields' DistMax). `centre`: the points to judge
+    instead of the elements' centres (NOTE-41: the surface triangles'). None when the plan or the mesh's faces cannot
+    say."""
     if not plan or getattr(mesh, "faces", None) is None:
         return None
     try:
@@ -376,8 +642,9 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
     index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
     index[ids] = np.arange(len(ids))
     xyz = np.asarray(mesh.xyz, dtype=float)
-    els = index[np.asarray(mesh.elements)[:, :4]]
-    centre = xyz[els].mean(axis=1)
+    if centre is None:
+        els = index[np.asarray(mesh.elements)[:, :4]]
+        centre = xyz[els].mean(axis=1)
     faces = mesh.faces or {}
 
     def tags_of(name: str) -> list[int]:
@@ -392,20 +659,26 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
     by_reach: dict[float, list[np.ndarray]] = {}
     for z in plan.get("zones") or []:
         size = float(z.get("size_m") or 0.0)
-        if z.get("kind") == "part" or not 0.0 < size < base * (1.0 - 1e-6):
+        if not _refined(z, base) or size <= 0.0:
             continue
-        grow = (base - size) / g1
-        if z.get("kind") == "wall_spot" and z.get("at_m") is not None:
+        grow = max(base - size, 0.0) / g1
+        if z.get("kind") in ("wall_spot", "mark_spot") and z.get("at_m") is not None:
             # a wall thin only in places: refined inside its ball (size_fields' Ball), round its centre
             pts, reach = np.asarray([z["at_m"]], dtype=float), float(z.get("radius_m") or 0.0) + grow
         else:
             names = [str(f) for f in z.get("faces") or []]
             # a capped corner is held along the edge its two faces share (fea_size_field.group_zones' "edges")
-            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") == "corner" and len(names) >= 2
+            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") in ("corner", "junction", "taper") and len(names) >= 2
                    else set().union(*(nodes_of(n) for n in names)) if names else set())
             if not got:
                 continue
             pts, reach = xyz[index[np.fromiter(got, dtype=np.int64)]], float(z.get("reach_m") or 0.0) + grow
+            if z.get("within_m"):
+                # PLAN-fea-42: a taper along a stretch of the edge - only the edge's nodes inside its ball
+                w = np.asarray(z["within_m"], dtype=float)
+                pts = pts[np.linalg.norm(pts - w[:3], axis=1) <= w[3]]
+                if not len(pts):
+                    continue
         step = 1.25 ** np.ceil(np.log(max(reach, 1e-12) / base) / np.log(1.25)) * base
         by_reach.setdefault(float(step), []).append(pts)
     away = np.ones(len(centre), dtype=bool)
@@ -422,7 +695,8 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
 def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int = 2,
            applied: Mapping | None = None, through_wall: float | None = None,
            places: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None,
-           finer: Iterable[Mapping] | None = None, plan: Mapping | None = None) -> dict | None:
+           finer: Iterable[Mapping] | None = None, plan: Mapping | None = None,
+           promises: Mapping | None = None) -> dict | None:
     """PLAN-fea-34: for every requirement read from the notes, what was asked and what the built solid mesh
     delivers (the shape of engines/shell_requirements.report). None with no requirement. `mm_per_unit`: the
     mesh's coordinates in millimetres each (the solid is meshed in metres). `applied`: what the plan's seam did with
@@ -446,7 +720,8 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
         why = count_why(plan.get("target"), int((plan.get("estimate") or {}).get("elements") or 0), n)
     for row in req["rows"]:
         field = str(row["field"])
-        flow = MR.elements_row(field, req, n, "solid", why=why) if field in MR.FLOW_FIELDS else None
+        flow = (MR.elements_row(field, req, n, "solid", why=why) if field in MR.FLOW_FIELDS else
+                MR.unplaced_row(field))
         picked = field == "local" and any(e.get("faces") for e in req.get("local") or [] if e.get("id") == row["id"])
         sized = _picked_entry(row, req, places) if picked else None
         if sized is not None and places is not None:
@@ -464,6 +739,13 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                     (f"not applied - no such place was found on the part{f' ({where})' if where else ''}"
                                   if (places or {}).get("status") == "used" else
                                   "not applied - the notes about parts were not read this run, so no place was sized")}
+        if flow is not None and field == "local" and sized is None and not picked and places is not None:
+            # NOTE-33: a size the parts reader placed - asked against built there, never "applied as a setting"
+            placed = _place_entry(row, req, places)
+            local = next((e for e in req.get("local") or [] if e.get("id") == row["id"]), {})
+            if placed is not None and local.get("what", "size") == "size":
+                flow = _place_row(row, req, placed, mesh, m, places=places, face_tags=face_tags,
+                                  mm_per_unit=mm_per_unit, plan=plan)
         told = (_finer_row(row, req, finer, mesh, face_tags=face_tags, mm_per_unit=mm_per_unit)
                 if field == "local" and finer and sized is None and not picked else None)
         if told is not None:
@@ -482,7 +764,14 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    **({"measured_on": "away from the refined zones"} if away else {})}
             # the cap the plan was built with (a rebuild after an edge over it sets it lower), else the one typed
             cap = (plan_cap_m((plan or {}).get("user_sizes")) if cap_set_m(req) is not None else None) or cap_set_m(req)
-            if cap is not None and G * 1e-3 * SET_PER_BUILT > cap * (1 + 1e-9) and not got["met"] and typical < G:
+            gone = replaced_global(plan, G)
+            if gone is not None and not got["met"]:
+                # NOTE-33: the size for the whole mesh held on no part - what replaced it, said, and not met
+                by = f" from your words \"{gone['quote']}\"" if gone["quote"] else ""
+                got.update(met=False, replaced_mm=gone["mm"],
+                           delivered=f"elements are about {MR._g(round(typical, 2))} mm: the {MR._g(G)} mm for the "
+                                     f"whole mesh was replaced on the part by {MR._g(gone['mm'])} mm{by}")
+            elif cap is not None and G * 1e-3 * SET_PER_BUILT > cap * (1 + 1e-9) and not got["met"] and typical < G:
                 # FEAREQ-new1: the longest edge typed wins over the size typed - the next best, told with both numbers
                 got.update(met=None, nearest=True,
                            delivered=f"{got['delivered']}, finer than the {MR._g(G)} mm asked so that no edge is over "
@@ -492,6 +781,7 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                 # NOTE-14: built far finer than asked - the same true thing the plan says, with why (finer_global)
                 fin = MR.finer_global(row, G, typical,
                                       float(np.max(np.ptp(xyz, axis=0))) * mm_per_unit if len(xyz) else 0.0)
+                why_finer = finer_why(plan, G) if not away else ""
                 if fin is None and plan and not away and not got["met"] and typical < G:
                     # FEAREQ-new2: hardly an element is away from the plan's refined zones (a thin-walled part: every
                     # wall gets 2 elements through it) - finer than asked, and why
@@ -501,6 +791,11 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                                         "which need smaller elements"}
                     if fin["met"] is False:
                         fin.pop("finer_than_asked")
+                if fin is not None and why_finer:
+                    # PLAN-fea-33: the true reason, from the plan - and never "not met" for what no mesher can build
+                    fin = {"met": None, "finer_than_asked": True,
+                           "delivered": f"elements are about {MR._g(round(typical, 2))} mm, finer than the "
+                                        f"{MR._g(G)} mm asked: {why_finer}"}
                 if fin is not None:
                     got.update(fin)
         elif field == "max_edge":
@@ -540,6 +835,11 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
                    "delivered": f"not applied - {never_here(row, req) or 'a solid is meshed with tetrahedra'}"}
         rows.append({"id": row["id"], "field": field, "asked": row["asked"], **got,
                      **({"from": row["from"]} if row.get("from") else {}), **MR.carried(row)})
+    if promises:
+        # NOTE-36: each promise checked before meshing settles its row (not met / met differently), and one with no row
+        # of its own gets one - every promise ends in one of three
+        from meshpipeline.engines.promises import settle
+        rows = settle(rows, promises)
     return MR.finish_report(rows, n, DEFINITIONS)
 
 

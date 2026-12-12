@@ -13,7 +13,7 @@ from meshpipeline.agents.intake.agent import _extract_reply
 from meshpipeline.api import pagination
 from meshpipeline.api.schemas import listing
 from meshpipeline.api.schemas.chat import AttachmentOut, ChatMessageIn, ChatNoteIn, ChatResponse
-from meshpipeline.api.security import org_dep, owner_dep
+from meshpipeline.api.security import org_dep, owner_dep, plan_dep
 from meshpipeline.application.intake_brief import build_brief
 from meshpipeline.application.job_service import JobService
 from meshpipeline.errors import classify_api_failure, user_message_for
@@ -167,6 +167,31 @@ REQUIREMENT_READ_WAIT_S = 12.0
 REQUIREMENT_POLL_S = 0.25
 
 
+async def _read_kept_notes(session, owner_id: str, organization_id) -> None:
+    """NOTE-50: THE PLAN CARD COSTS WHAT WAS TYPED BEFORE IT. Asks kept as notes when the plan was made - the first
+    message's "5mm elements overall" (NOTE-45), a size in the route's answer - were read for the checklist and costed
+    only at Proceed, so the card showed "our default" beside them to the end (dev, 11 Dec, F01). Once the plan stands
+    with the user's own notes unread, their reading starts now (what a requirement typed at the plan step starts).
+    Never fails the turn."""
+    import asyncio
+
+    from meshpipeline.application import part_matches as PM
+    try:
+        if session is None or not getattr(session, "request_txt", None) or getattr(session, "job_id", None) is not None \
+                or not getattr(session, "user_notes", None):
+            return
+        view = await asyncio.to_thread(lambda: PM.view(session, owner_id=owner_id))
+        if not isinstance(view, dict) or view.get("status") != "ready":
+            return
+        from meshpipeline.application import meshing_standard_service as MSS
+        standard = await MSS.for_reading(get_db, organization_id=organization_id)
+        await asyncio.to_thread(lambda: PM.finalize(session, owner_id=owner_id, **PM.with_standard(standard)))
+    except Exception as exc:  # noqa: BLE001 - the yes reads them as before
+        import logging
+        logging.getLogger(__name__).warning("chat: the kept notes were not read for the plan (%s)",
+                                            type(exc).__name__)
+
+
 async def _requirement_reply(outcome, session_repo, owner_id: str, session_id, organization_id) -> ChatResponse:
     """NOTE-18: a requirement typed at the plan step - kept as a note by the authority - is read for the checklist
     now (what Finalize notes did), and answered with what the checklist took from it - written by the intake's model
@@ -215,7 +240,7 @@ async def _requirement_reply(outcome, session_repo, owner_id: str, session_id, o
 
 
 async def _question_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str = "",
-                          faces=()) -> ChatResponse:
+                          faces=(), chat: bool = False) -> ChatResponse:
     """NOTE-20: a question about the mesh at the plan step - nothing kept - answered from the numbers the product
     already holds before the run: the check's planned sizes (application/fea_check.planned_sizes) and the checklist's
     rows (its reading started, and waited on as a requirement's is, so what the user just set is in it). The plan
@@ -230,18 +255,131 @@ async def _question_reply(session_repo, owner_id: str, session_id, organization_
     async with get_db() as db:
         held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     held = _require_session(held, session_id)
-    from meshpipeline.application import meshing_standard_service as MSS
-    standard = await MSS.for_reading(get_db, organization_id=organization_id)
-    view = await asyncio.to_thread(lambda: PM.finalize(held, owner_id=owner_id, **PM.with_standard(standard)))
-    t0 = time.monotonic()
-    while view and view.get("status") == "reading" and time.monotonic() - t0 < REQUIREMENT_READ_WAIT_S:
-        await asyncio.sleep(REQUIREMENT_POLL_S)
+    if chat:
+        # CHAT-llm2: small talk or an off-topic message reads nothing: the card's list as it stands
         view = await asyncio.to_thread(lambda: PM.view(held, owner_id=owner_id))
+    else:
+        from meshpipeline.application import meshing_standard_service as MSS
+        standard = await MSS.for_reading(get_db, organization_id=organization_id)
+        view = await asyncio.to_thread(lambda: PM.finalize(held, owner_id=owner_id, **PM.with_standard(standard)))
+        t0 = time.monotonic()
+        while view and view.get("status") == "reading" and time.monotonic() - t0 < REQUIREMENT_READ_WAIT_S:
+            await asyncio.sleep(REQUIREMENT_POLL_S)
+            view = await asyncio.to_thread(lambda: PM.view(held, owner_id=owner_id))
     plan = await asyncio.to_thread(fea_check.planned_sizes, str(session_id))
     reply = await PR.answer_question(held, view, plan, owner_id=owner_id, session_repo=session_repo,
-                                     db_factory=get_db, organization_id=organization_id, text=text, faces=faces)
+                                     db_factory=get_db, organization_id=organization_id, text=text, faces=faces,
+                                     chat=chat)
     return ChatResponse(session_id=session_id, reply=reply, awaiting_confirmation=True,
                         brief=await _brief(held, owner_id))
+
+
+async def _while_running_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
+                               fallback: str, job_id=None) -> str:
+    """CHAT-llm5: a message sent while the run is going is answered by the reply writer - what they said first, then
+    that nothing can change in this run now and what they can do - never a fixed line with the run's id. Not kept in
+    the conversation (as before). The fallback is the authority's own line."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    held, run = None, {}
+    try:
+        async with get_db() as db:
+            held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+            if job_id is not None:
+                from meshpipeline.persistence.repositories.job_repository import JobRepository
+                run = RW.run_facts(await JobRepository().get_internal(db, job_id))
+    except Exception:  # noqa: BLE001 - answered without the conversation or the run's state
+        pass
+    return await RW.while_running(list(getattr(held, "messages", None) or []), text, fallback=fallback,
+                                  session_id=str(session_id), user_id=owner_id, run=run)
+
+
+async def _while_checking_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
+                                fallback: str) -> str:
+    """CHAT-llm5: words sent while the part check is drawn, answered by the reply writer and kept in the conversation
+    (as the hold's line was), starting with the drawing mark the console holds the chat box on."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    messages: list = []
+    try:
+        async with get_db() as db:
+            held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        messages = list(getattr(held, "messages", None) or [])
+    except Exception:  # noqa: BLE001 - answered without the conversation
+        pass
+    reply = await RW.while_checking(messages, text, fallback=fallback, session_id=str(session_id), user_id=owner_id)
+    try:
+        async with get_db() as db:
+            await session_repo.append_message(db, session_id, "assistant", reply)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - said, not kept: the next message is answered all the same
+        logger.warning("chat: the part-check reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
+    return reply
+
+
+async def _before_route_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
+                             faces=()) -> str:
+    """CHAT-llm12: words before any route, answered by the reply writer and kept in the conversation."""
+    from meshpipeline.agents.intake import reply_writer as RW
+    messages: list = []
+    try:
+        async with get_db() as db:
+            held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        messages = list(getattr(held, "messages", None) or [])
+    except Exception:  # noqa: BLE001 - answered without the conversation
+        pass
+    reply = await RW.before_route(messages, text, session_id=str(session_id), user_id=owner_id, faces=faces)
+    try:
+        async with get_db() as db:
+            await session_repo.append_message(db, session_id, "assistant", reply)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - said, not kept: the next message is answered all the same
+        logger.warning("chat: the before-route reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
+    return reply
+
+
+async def _send_back(change: dict, faces: list, *, session_id, owner_id: str, organization_id, plan: str, words: str,
+                     session_repo) -> ChatResponse:
+    """CHAT-llm13: A CHANGE ASKED IN THE CHAT ON THE DELIVERED MESH, sent the send-back way - the same new run, reply and
+    kept conversation as the Changes box's Send (api/v1/simulation.send_change), one mark per face the message carries.
+    The console then runs it as a change (`change_of`). Never fatal: a change that could not be sent is said in the
+    model's words, from what stopped it, and kept; nothing starts."""
+    from meshpipeline.api.schemas.job import DisputeFlag, DisputeIn
+    from meshpipeline.api.v1 import simulation as SIM
+    from meshpipeline.application import change_request as CR
+    import meshpipeline.settings.policy as polcfg
+
+    of_job = str(change.get("of_job") or "")
+    flags = CR.flags_of_picked(faces or change.get("faces") or (), span_factor=polcfg.VIEWER_FLAG_SPAN_FACTOR,
+                               limit=polcfg.DISPUTE_MAX_FLAGS)
+    why = ""
+    try:
+        out = await SIM.send_change(uuid.UUID(of_job), DisputeIn(flags=[DisputeFlag(**f) for f in flags],
+                                                                 comment=str(words or "")[:2000]),
+                                    owner_id=owner_id, plan=plan, organization_id=organization_id, from_chat=True)
+    except HTTPException as exc:
+        why = str(exc.detail or "")
+    except Exception as exc:  # noqa: BLE001 - never fatal: said, nothing started
+        logger.exception("chat: the change on run %s could not be sent - session=%s", of_job, session_id)
+        why = f"it could not be sent just now ({type(exc).__name__})"
+    if not why:
+        logger.info("chat: a change on run %s sent from the chat -> %s (%d face(s)) - session=%s", of_job,
+                    out.job_id or "nothing started", len(flags), session_id)
+        return ChatResponse(session_id=session_id, reply=out.reply, job_id=out.job_id,
+                            change_of=out.dispute_of if out.job_id else None,
+                            change_faces=[f.id for f in out.faces] if out.job_id else [])
+    from meshpipeline.agents.intake import reply_writer as RW
+    plain = f"I couldn't start that change: {why.rstrip('.')}. Your mesh stays as it is."
+    b = RW.brief(words=str(words or ""), stage="a finished mesh: they asked for a change on it",
+                 did=[RW.item("no new run", RW.NOT_POSSIBLE, why=why)], faces=list(faces or ()),
+                 next_step=RW.AFTER_RUN_NEXT, plain=plain)
+    got = await RW.write(b, fallback=plain, where="change_not_sent", session_id=str(session_id), user_id=owner_id)
+    reply = got["text"] or plain
+    try:
+        async with get_db() as db:
+            await session_repo.append_message(db, session_id, "assistant", reply)
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - said, not kept
+        logger.warning("chat: the change-not-sent reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
+    return ChatResponse(session_id=session_id, reply=reply)
 
 
 def _require_session(session, session_id):
@@ -255,7 +393,7 @@ def _require_session(session, session_id):
              description="Hand the message to the intake authority and render what "
                          "it decided; this function owns no gate.")
 async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
-                       organization_id: str = Depends(org_dep)):
+                       organization_id: str = Depends(org_dep), plan: str = Depends(plan_dep)):
     """One chat turn, start to finish: the message is accepted, the authority settles what it can
     without a model (the units question, a deferred approval, the geometry check's hold while
     the part is drawn), else the intake answers. The geometry confirm runs a turn through here
@@ -277,6 +415,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     if outcome.status is msg.MessageStatus.not_found:
         raise HTTPException(404, "Session not found")
     if outcome.status is msg.MessageStatus.approve:
+        await _model_read_before_run(outcome.session, owner_id)
         return await _confirm_pending_approval(outcome.session, session_repo, owner_id,
                                                session_id,
                                                organization_id=organization_id)
@@ -284,10 +423,22 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
         return await _requirement_reply(outcome, session_repo, owner_id, session_id, organization_id)
     if outcome.status is msg.MessageStatus.plan_question:
         return await _question_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
-                                     faces=faces)
+                                     faces=faces, chat=bool(getattr(outcome, "chat", False)))
     if outcome.status is msg.MessageStatus.already_dispatched:
-        return ChatResponse(session_id=session_id, reply=outcome.reply, done=True,
+        reply = await _while_running_reply(session_repo, owner_id, session_id, organization_id,
+                                           text=body.content, fallback=outcome.reply, job_id=outcome.job_id)
+        return ChatResponse(session_id=session_id, reply=reply, done=True,
                             job_id=outcome.job_id)
+    if getattr(outcome, "write_reply", "") == msg.STAGE_CHECKING:
+        # CHAT-llm5: words while the part is drawn: the writer answers them, after the authority's lock was let go
+        return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
+                            reply=await _while_checking_reply(session_repo, owner_id, session_id, organization_id,
+                                                              text=body.content, fallback=outcome.reply))
+    if getattr(outcome, "write_reply", "") == msg.STAGE_BEFORE_ROUTE:
+        # CHAT-llm12: words before any route that choose none: the writer answers them as a person would
+        return ChatResponse(session_id=session_id, awaiting_confirmation=outcome.awaiting_confirmation,
+                            reply=await _before_route_reply(session_repo, owner_id, session_id, organization_id,
+                                                            text=body.content, faces=faces))
     if outcome.answered:
         # A turn the authority settled with no model call: the deferral question, or the units
         # question. The reply is the authority's; the route only carries it.
@@ -318,6 +469,12 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     result = await node_intake(state)
 
     await msg.persist_turn(inbound, result, session_repo=session_repo, db_factory=get_db)
+    if result.get("send_back_change"):
+        # CHAT-llm13: the model read a change on the delivered mesh at the faces this message carries: sent the
+        # send-back way, the reply is that path's own
+        return await _send_back(result["send_back_change"], faces, session_id=session_id, owner_id=owner_id,
+                                organization_id=organization_id, plan=plan if isinstance(plan, str) else "",
+                                words=body.content, session_repo=session_repo)
 
     # A PROVIDER FAILURE IS A SYSTEM FAILURE, NOT A TURN. The authority classified it and returned
     # a marker with no assistant message, so composing a ChatResponse from it answered 200 with an
@@ -338,6 +495,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     async with get_db() as db:
         _sess = await session_repo.get_for_owner(db, session_id, owner_id,
                                                   organization_id=organization_id)
+    await _read_kept_notes(_sess, owner_id, organization_id)
     from meshpipeline.application.purpose_map import choices_for
     _reply = _extract_reply(result)
     _then = str(result.get("then_ask") or "") if _reply.strip() else ""
@@ -441,6 +599,18 @@ _APPROVAL_STATUS: dict[ap.ConfirmStatus, int] = {
     ap.ConfirmStatus.inconsistent:      500,
     ap.ConfirmStatus.dispatch_failed:   500,
 }
+
+
+async def _model_read_before_run(session, owner_id: str) -> None:
+    """NOTE-spec2, NOTE-spec10: the user's model read from every word said before the run starts - a word said just
+    before "go" is in it (unchanged words are not read again). The words are kept for the run here and read at its
+    start, waited for there with no clock and said on its progress (a 90 s wait here once let a big part's run go on
+    without them, unsaid). A flow job's words too (NOTE-spec9)."""
+    import asyncio
+
+    from meshpipeline.application import model_spec as SPEC
+    got = await asyncio.to_thread(SPEC.mark_for_run, session, owner_id=owner_id)
+    logger.info("model spec: words for the run %s - session=%s", got or "none to read", getattr(session, "id", ""))
 
 
 async def _confirm_pending_approval(session, session_repo, owner_id: str,

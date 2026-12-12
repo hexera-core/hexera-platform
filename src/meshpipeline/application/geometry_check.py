@@ -553,10 +553,19 @@ def _run_scout(session_id: str, owner_id: str, source: dict, interpretation: dic
     stored = store_status(session_id, result.pop("status"), RETRY_SCOUT, **result)
     tracker.finish(ok=stored.get("status") == STATUS_SCOUTED)
     if stored.get("status") == STATUS_SCOUTED and not stored.get("preview") and not stored.get("reused_from"):
-        from meshpipeline.application.geometry_reuse import remember_scout
+        from meshpipeline.application.geometry_reuse import EARLY_FACES, remember_scout
 
-        remember_scout(session_id, owner_id, {k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
-                       interpretation)
+        # NOTE-17b: the faces a click can pick before anything is said - after the result is stored, so the part is
+        # never drawn later for it; the copy a re-upload reuses says whether the map was kept (it is copied with it)
+        early = keep_early_face_map(session_id, stored, interpretation)
+        remember_scout(session_id, owner_id, {**{k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
+                                              EARLY_FACES: early}, interpretation)
+    if stored.get("status") == STATUS_SCOUTED and not stored.get("preview"):
+        # CHAT-llm9: THE PART, AS SEEN - after the record is stored, so the stage never waits on it; a re-upload of the
+        # same bytes reuses the earlier look with no call. Never fatal (application/part_seen).
+        from meshpipeline.application import part_seen
+
+        part_seen.after_scout(session_id, owner_id, stored)
     logger.info("geometry scout %s - session=%s in %.1fs", stored.get("reason") or stored["status"],
                 session_id, result["seconds"])
     return stored
@@ -806,6 +815,14 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         early_verdict = _start_clean_verdict(fetched, canonical, work)
         if early_verdict is not None:
             children.callback(early_verdict.close)      # a scout that stops takes its children with it
+        # THE CAD CHECK - WHAT IS WRONG WITH THE FILE - IS THE REPAIR'S OWN INSPECTION (application/intake_cad_check):
+        # the call the build's repair step makes, on the same file, beside the scout on another core
+        from meshpipeline.application import intake_cad_check
+
+        cad_task = intake_cad_check.task_for(ref, canonical.path, interpretation)
+        cad_check = intake_cad_check.start(cad_task, work)
+        if cad_check is not None:
+            children.callback(cad_check.close)
         # A WHOLE THERMAL MODEL (ECXML) IS SHOWN AS ONE: the file names every part, its material
         # and power, the fans, the vents and the room air, so nothing is pictured, named, turned
         # upright, measured from triangles or given an opening role - the thermal view is built
@@ -814,6 +831,8 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         if thermal_sidecar is not None and check_mode_of(canonical.source_format) == THERMAL_CHECK:
             if early_verdict is not None:
                 early_verdict.close()
+            if cad_check is not None:
+                cad_check.close()
             return _scout_thermal(session_id, ref, fetched, canonical, thermal_sidecar)
         placed = bool(canonical.physics.get("placed_parts"))
         # AIR-tmp1..5: A FILE THAT IS THE AIR ROUND A PART (or big sheets round a small one) is read as the part
@@ -843,6 +862,7 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         # whether the upload is CLEAN (cad/validity): the contract a mesh is promised on
         facts["validity"] = clean_verdict(fetched, canonical, started=early_verdict)
         _publish_validity(session_id, ref, facts["validity"])
+        facts[intake_cad_check.FACT_KEY] = intake_cad_check.collect(cad_check, cad_task)
         # THE PART'S NAME FROM THE FILE (cad/part_name): a STEP's own product name, else the upload's
         # file name - what every stage shows when no model names the part (an FEA part never asks one)
         from meshpipeline.cad.part_name import file_stem_name, part_name, upload_name
@@ -852,9 +872,10 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         facts["file_name"] = file_stem_name(ref.original_filename)
         # ...and as it was uploaded, for the check panel's header: never re-cased or re-spaced
         facts["upload_name"] = upload_name(ref.original_filename)
-        if facts["validity"].get("clean") is not True and (facts["validity"].get("kind") != "unchecked"
-                                                          or facts["validity"].get("rule") == CLEAN_CHECK_RULE):
-            facts["notes"].append(facts["validity"]["summary"])
+        # what is wrong with the file, as the repair says it - one note, only when something is
+        said = facts[intake_cad_check.FACT_KEY]
+        if said.get("clean") is False:
+            facts["notes"].append(said["summary"])
         # a thermal model's physics (ECXML: materials, powers, fans, vents...), kept whole beside
         # the session's check so a later solver step - or the user - has all of it
         thermal = thermal_sidecar
@@ -1376,11 +1397,15 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
     from meshpipeline.application import geometry_progress as gp
     from meshpipeline.cad.fluid_volume_check import wants_fluid_volume
     from meshpipeline.cad.normalise import occ_scale_transform
-    from meshpipeline.cad.scout import count_solids, read_cad, scout_cad, write_view_stl
+    from meshpipeline.cad.scout import EmptyCad, count_solids, read_cad, scout_cad, write_view_stl
 
     prepared, unit_note = _prepared_coordinates(local_path, interp_ref, ref)
     # read once: the scout and the view skin each work on their own scaled copy of it
-    shape = read_cad(local_path)
+    try:
+        shape = read_cad(local_path)
+    except EmptyCad as exc:
+        # a file with no faces in it: said in the user's words, with the way on - never the reader's crash
+        raise _Unsupported(str(exc)) from exc
     gp.mark(gp.MEASURING)
     interp = getattr(prepared, "interpretation", None)
     scale_to_m = float(interp.scale_to_metres) if interp is not None else 0.001
@@ -1401,6 +1426,7 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
     facts = scout_cad(local_path, prepared=prepared, shape=shape, **declared).as_dict()
     if not declared:
         facts = read_joined(facts, local_path, prepared, shape)
+    _note_loose_faces(facts, shape)
     # THE FLUID INSIDE THE PARTS, begun now beside the rest (cad/beside): the same child the reading
     # below waits for, so it works while the skin's holes are found
     early_fluid = None
@@ -1481,6 +1507,9 @@ def _scout_exact_rest(facts: dict, skin: Path, local_path: Path, work: Path, int
             perforated_openings(facts, shape, prepared)
         # FLOW-9: a part read as a body the map finds a way through is asked, with that way's mouths proposed
         through_part_openings(facts)
+        # INS-55: whatever proposed them, the openings are held to where fluid can actually get in
+        reach_openings(facts, skin_map(skin, facts))
+    _SKIN_MAP.clear()
     settle_flow_kind(facts)
     return facts, skin
 
@@ -1736,6 +1765,291 @@ def vet_by_map(facts: dict, imap) -> None:
     kept = [o for o in facts.get("openings") or [] if o.get("role") in ("inlet", "outlet")]
     if kept and not any(o.get("role") == "inlet" for o in kept):
         max(kept, key=lambda o: float(o.get("area_mm2") or 0.0))["role"] = "inlet"
+
+
+#: docs/RULES.md: an opening is proposed only where fluid can get in - a passage behind it that reaches another
+#: proposed opening, or a part read as the fluid itself - never solid metal, a blind hole or the open air round it
+REACH_RULE = "INS-55"
+#: how far behind a proposed opening its map is read, in the map's cubes (past the cap, into what it opens)
+REACH_BEHIND = (1.5, 2.5, 3.5, 5.0)
+
+#: the last skin's inside-space map (skin_holes reads it; reach_openings reads it again at the scout's end)
+_SKIN_MAP: dict = {}
+
+
+def _skin_key(skin) -> tuple | None:
+    try:
+        st = Path(skin).stat()
+        return str(skin), st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _remember_map(skin, imap) -> None:
+    _SKIN_MAP.clear()
+    key = _skin_key(skin)
+    if key is not None and imap is not None:
+        _SKIN_MAP[key] = imap
+
+
+def skin_map(skin, facts: dict | None = None):
+    """The inside-space map of the skin the stage draws (the one skin_holes read, kept), else read now - with the
+    surface's leaks closed when the check proposes closing them (INS-8), as the triangle scout reads it. None when
+    it cannot be read."""
+    key = _skin_key(skin)
+    if key is not None and key in _SKIN_MAP:
+        return _SKIN_MAP[key]
+    try:
+        import numpy as np
+
+        from meshpipeline.cad.inside_space import read_leaks
+        from meshpipeline.cad.open_ends import inside_map, surface
+        from meshpipeline.cad.stl_io import read_stl_triangles
+
+        mesh = surface(np.asarray(read_stl_triangles(Path(skin)), dtype=float).reshape(-1, 3, 3))
+        imap = inside_map(mesh) if mesh is not None else None
+        if imap is not None and facts is not None and proposed_leak_closing(facts):
+            imap = read_leaks(mesh, plain=imap) or imap
+    except Exception as exc:  # noqa: BLE001 - no map: the openings stand as read
+        logger.warning("geometry check: the skin's map could not be read (%s: %s)", type(exc).__name__, str(exc)[:200])
+        return None
+    _remember_map(skin, imap)
+    return imap
+
+
+def _pocket_at(imap, p) -> int | None:
+    import numpy as np
+
+    shape = np.asarray(imap.shape)
+    ijk = np.floor((np.asarray(p, dtype=float) - imap.origin) / imap.h).astype(np.int64)
+    if np.any(ijk < 0) or np.any(ijk >= shape):
+        return None
+    g = int(imap.labels[(ijk[0] * shape[1] + ijk[1]) * shape[2] + ijk[2]])
+    return next((pid for pid, gs in imap.pocket_labels.items() if g in gs), None)
+
+
+def space_behind(imap, o: dict) -> tuple[str, int | None]:
+    """What lies behind a proposed opening, read on the part's inside-space map a few cubes in from it (against the
+    way the fluid leaves by it): ("passage", pocket id) - space inside the part that is one of its passages;
+    ("blind", id) - a pocket too small to be a passage (a bolt hole's bore, a dimple); ("material", None) - inside a
+    closed shell (metal, or a body that is the fluid); ("outside", None) - the open air round the part; or ("", None)
+    when the map cannot tell (an opening narrower than its cubes see, off the grid, only walls)."""
+    import numpy as np
+
+    from meshpipeline.cad.inside_space import MIN_ACROSS
+    c, n = o.get("centroid_m"), o.get("normal")
+    if not c or not n or getattr(imap, "labels", None) is None:
+        return "", None
+    c, n = np.asarray(c, dtype=float), np.asarray(n, dtype=float)
+    if c.shape != (3,) or n.shape != (3,) or float(np.linalg.norm(n)) <= 0.0:
+        return "", None
+    n = n / float(np.linalg.norm(n))
+    d = float(o.get("diameter_mm") or 0.0) / 1000.0 or 2.0 * math.sqrt(max(float(o.get("area_m2") or 0.0), 0.0) / math.pi)
+    # ONE OF THE MAP'S OWN MOUTHS (about where it is, facing about its way): what the map read behind it stands - a
+    # hole into a slanted or curved face whose bore does not run along the face's normal is still that bore
+    for m in getattr(imap, "mouths", None) or []:
+        if float(np.dot(n, m.normal)) >= 0.5 and \
+                float(np.linalg.norm(c - m.centroid)) <= 0.5 * max(d, m.diameter, 2.0 * imap.h):
+            pocket = imap.passage_of(m.id)
+            if pocket is not None:
+                return "passage", pocket.id
+            if m.pockets:
+                return "blind", int(m.pockets[0])
+    if d < MIN_ACROSS * imap.h:
+        return "", None
+    pts = [c - k * imap.h * n for k in REACH_BEHIND]
+    for p, w in zip(pts, imap.where(pts)):
+        if w == "shell":
+            return "material", None
+        if w == "out":
+            return "outside", None
+        if w == "pocket":
+            pid = _pocket_at(imap, p)
+            if pid is None:
+                return "", None
+            return ("passage" if imap.pockets[pid].passage else "blind"), pid
+    return "", None
+
+
+def _pockets_near(imap, o: dict) -> set[int]:
+    """The pockets a few cubes behind an opening the map cannot judge (narrower than its cubes): every pocket a cube
+    beside its axis, from its own plane to five cubes in, lies in - the passages it may open into."""
+    import numpy as np
+
+    c, n = o.get("centroid_m"), o.get("normal")
+    if not c or not n or getattr(imap, "labels", None) is None:
+        return set()
+    c, n = np.asarray(c, dtype=float), np.asarray(n, dtype=float)
+    if c.shape != (3,) or n.shape != (3,) or float(np.linalg.norm(n)) <= 0.0:
+        return set()
+    n = n / float(np.linalg.norm(n))
+    off = np.array([(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)], dtype=float) * imap.h
+    found: set[int] = set()
+    for t in (0.5, 1.5, 2.5, 3.5, 5.0):
+        for p in c - t * imap.h * n + off:
+            pid = _pocket_at(imap, p)
+            if pid is not None:
+                found.add(pid)
+    return found
+
+
+def _thick_parts(imap, pid: int, points: dict[int, list]) -> dict[int, int | None]:
+    """Which piece of a passage each opening opens into once the passage is thinned by one cube all round: a seam
+    one or two cubes thin between parts (twelve bolt holes reaching the gap behind a base plate) parts the passage,
+    a way the fluid flows does not. A passage the map joined across a throat its cubes cannot see (one lining, INS-2)
+    is never parted. `points` are each opening's samples behind it; None where none lies in the thinned passage."""
+    import numpy as np
+    from scipy import ndimage
+
+    labels = imap.pocket_labels.get(pid) or []
+    if len(labels) != 1:
+        return dict.fromkeys(points)
+    shape = tuple(int(v) for v in imap.shape)
+    mask = (imap.labels == int(labels[0])).reshape(shape)
+    idx = np.argwhere(mask)
+    lo, hi = np.maximum(idx.min(axis=0) - 1, 0), np.minimum(idx.max(axis=0) + 2, shape)
+    sub = mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+    st = ndimage.generate_binary_structure(3, 1)
+    lab, _n = ndimage.label(ndimage.binary_erosion(sub, structure=st), structure=st)
+    out: dict[int, int | None] = {}
+    for k, pts in points.items():
+        out[k] = None
+        for p in pts:
+            ijk = np.floor((np.asarray(p, dtype=float) - imap.origin) / imap.h).astype(np.int64) - lo
+            if np.all(ijk >= 0) and np.all(ijk < np.asarray(sub.shape)) and lab[tuple(ijk)] > 0:
+                out[k] = int(lab[tuple(ijk)])
+                break
+    return out
+
+
+def _behind_points(imap, o: dict) -> list:
+    import numpy as np
+
+    c, n = np.asarray(o["centroid_m"], dtype=float), np.asarray(o["normal"], dtype=float)
+    n = n / float(np.linalg.norm(n))
+    return [c - k * imap.h * n for k in (*REACH_BEHIND, 7.0, 9.0)]
+
+
+_REACH_WHY = {
+    "material": "solid material is behind it, so no fluid can get in there",
+    "blind": "it is a blind hole (a bolt hole, a dimple): the space behind it leads nowhere",
+    "outside": "behind it is the open air round the part, not a passage inside it",
+    "alone": "the space behind it reaches no other opening, so fluid could not flow through",
+    "seam": "the space behind it reaches the other openings only through a seam between parts a few cubes thin",
+}
+
+
+def reach_openings(facts: dict, imap) -> None:
+    """INS-55, AN OPENING IS PROPOSED ONLY WHERE FLUID CAN GET IN. Every opening the check proposes (whatever read it:
+    the faces, the map's mouths, a flat face's hole) is held to the part's inside-space map: behind it must be one of
+    the part's passages, and that passage must reach another proposed opening - or, for a part read as the fluid
+    itself, its own body. Solid metal behind it (a knob's dish, a fin's top, a tube that ends blind in a solid
+    fitting), a blind hole (a bolt hole), the open air (a big flat outside face), or a passage that leads to no other
+    opening: proposed as not an opening, with the reason in the notes; the user can still make it one. When no pair
+    is left the flow kind reads it (facts["reach"], application/flow_kind): flow around the part - or, for a part
+    that is hollow with one opening, the one question. An opening the map cannot judge (narrower than its cubes) is
+    left as it is, and so is a part whose map could not be read. Never fails the scout."""
+    try:
+        _reach_openings(facts, imap)
+        r = facts.get("reach") or {}
+        if r.get("dropped") and not r.get("pair") and (facts.get("inside") or {}).get("has_inside"):
+            # the map finds a way through the part all the same: its mouths are proposed (INS-2), held to it too
+            before = facts.get("openings")
+            map_openings(facts)
+            if facts.get("openings") is not before:
+                _reach_openings(facts, imap)
+                again = facts.get("reach") or {}
+                facts["reach"] = {**again, "dropped": [*r["dropped"], *(again.get("dropped") or [])],
+                                  "from_map": True, "judged_first": r.get("judged")}
+    except Exception as exc:  # noqa: BLE001 - the openings as read stand
+        logger.warning("geometry check: the openings could not be held to the map (%s: %s)", type(exc).__name__,
+                       str(exc)[:200])
+
+
+def _reach_openings(facts: dict, imap) -> None:
+    if imap is None or getattr(imap, "labels", None) is None:
+        return
+    if facts.get("check_mode") == "thermal" or facts.get("input_kind") == "solid-assembly":
+        return                                   # the file declares its openings
+    if (facts.get("perforated") or {}).get("proposed") or (facts.get("air_region") or {}).get("found"):
+        return                                   # a perforated plate's sides, the air round a part: not holes
+    ports = [o for o in facts.get("openings") or []
+             if isinstance(o, dict) and o.get("role") in ("inlet", "outlet") and not o.get("declared_by")]
+    if not ports:
+        return
+    fluid_body = str(facts.get("input_kind") or "") == "fluid-domain"
+    seen = {id(o): space_behind(imap, o) for o in ports}
+    # an opening the map cannot judge may still be the other end of a passage: the pockets right behind it
+    near: set[int] = set()
+    for o in ports:
+        if not seen[id(o)][0]:
+            near |= _pockets_near(imap, o)
+    # which piece of its passage each opening opens into, the passage thinned by a cube (a seam is no way through)
+    piece: dict[int, tuple] = {}
+    for pid in {p for w, p in seen.values() if w == "passage" and p is not None}:
+        mine = [o for o in ports if seen[id(o)] == ("passage", pid)]
+        if len(mine) < 2:
+            piece.update({id(o): (pid, None) for o in mine})
+            continue
+        parts = _thick_parts(imap, pid, {id(o): _behind_points(imap, o) for o in mine})
+        piece.update({k: (pid, v) for k, v in parts.items()})
+    why: dict[int, str] = {}
+    # AN ASSEMBLY'S FLUID SPLIT FROM ITS SOLIDS (cad/fluid_volume_check) closes the gaps between parts the skin's map
+    # floods through, and says which of its spaces each opening opens into: there the space it names decides - an
+    # opening needs another into the same space - and the map only says where solid material is behind one
+    spaced = facts.get("openings_from") == "fluid_volume"
+    in_space: dict[int, int] = {}
+    for o in ports:
+        if spaced and isinstance(o.get("space"), int):
+            in_space[o["space"]] = in_space.get(o["space"], 0) + 1
+    for o in ports:
+        what, pid = seen[id(o)]
+        if spaced and isinstance(o.get("space"), int):
+            if what == "material" and not fluid_body:
+                why[id(o)] = "material"
+            elif in_space[o["space"]] < 2:
+                why[id(o)] = "alone"
+            continue
+        if what == "material" and not fluid_body:
+            why[id(o)] = "material"
+        elif what in ("blind", "outside"):
+            why[id(o)] = what
+        elif what == "passage":
+            p, part = piece[id(o)]
+            # its partners: the other openings into the same passage - into the same piece of it, where both are
+            # known - or an opening the map cannot judge right behind which that passage lies
+            mates = [q for q in ports if q is not o and seen[id(q)] == ("passage", p)
+                     and (part is None or piece[id(q)][1] is None or piece[id(q)][1] == part)]
+            if not mates and p not in near:
+                why[id(o)] = "seam" if any(seen[id(q)] == ("passage", p) for q in ports if q is not o) else "alone"
+    record = {"rule": REACH_RULE, "judged": {str(o.get("id")): seen[id(o)][0] or "unknown" for o in ports},
+              "dropped": [o.get("id") for o in ports if id(o) in why]}
+    if not why:
+        facts["reach"] = {**record, "pair": True}
+        return
+    lines = []
+    for o in ports:
+        if id(o) in why:
+            o["role"] = "not_an_opening"
+            o["not_opening_reason"] = _REACH_WHY[why[id(o)]]
+            lines.append(f"{o.get('id')} ({o.get('name')}): {_REACH_WHY[why[id(o)]]}")
+    kept = [o for o in ports if id(o) not in why]
+    facts.setdefault("notes", []).append(
+        f"{len(lines)} opening(s) proposed as not openings, since fluid could not get in there - " + "; ".join(lines[:6])
+        + (f"; and {len(lines) - 6} more" if len(lines) > 6 else "") + f" ({REACH_RULE})")
+    pair = len(kept) >= 2
+    if pair and not any(o.get("role") == "inlet" for o in kept):
+        max(kept, key=lambda o: float(o.get("area_mm2") or 0.0))["role"] = "inlet"
+    if pair and not any(o.get("role") == "outlet" for o in kept):
+        min(kept, key=lambda o: float(o.get("area_mm2") or 0.0))["role"] = "outlet"
+    # A PART HOLLOW WITH ONE OPENING (an open box, a cup): fluid could fill it, but nothing flows through it
+    hollow = [imap.pockets[pid] for pid in {p for w, p in seen.values() if w in ("passage",) and p is not None}]
+    one_mouth = any(len(p.mouths) == 1 and p.passage for p in hollow)
+    facts["reach"] = {**record, "pair": pair, "hollow_one_opening": bool(not pair and one_mouth)}
+    if not pair:
+        for o in kept:                           # an opening alone is no way through
+            o["role"] = "not_an_opening"
+            o.setdefault("not_opening_reason", _REACH_WHY["alone"])
 
 
 #: INS-13: a passage's mouth is moved out to the flat face's hole of the same bore when that hole lies
@@ -2101,6 +2415,7 @@ def skin_holes(skin: Path, facts: dict | None = None) -> list[dict]:
                     f"bare, not holes in the part, and are not proposed as openings ({TESSELLATION_GAP_RULE})")
         if facts is not None:
             imap = inside_map(mesh) if mesh is not None else None
+            _remember_map(skin, imap)
             facts["inside"] = imap.facts() if imap is not None else {"rule": "INS-1", "mapped": False}
             if mesh is not None:
                 from meshpipeline.cad.scout_mesh import surface_health
@@ -2180,6 +2495,9 @@ def _scout_triangles(local_path: Path, work: Path, interp_ref, ref,
                 sewn = None
             if sewn is not None:
                 perforated_openings(facts, sewn)
+        # INS-55: whatever proposed them, the openings are held to where fluid can actually get in
+        reach_openings(facts, skin_map(skin, facts))
+        _SKIN_MAP.clear()
     settle_flow_kind(facts)
     return facts, skin
 
@@ -2271,6 +2589,39 @@ def keep_a_stageable_proposal(facts: dict, local_path: Path, skin: Path, scale: 
         "so they are proposed"]
     out["openings_by"] = "shape_rules"
     return out
+
+
+#: LOOSE-2 (dev, 11 Dec, the yacht as external CFD: "File: solid body" on a model whose faces are 99% in no solid): a
+#: CAD file whose faces are mostly in no solid is said so on the check's screen - the face count, read when the file
+#: is (the area is the FEA measurement's, LOOSE-1: 20,000 NURBS faces take tens of seconds to integrate)
+LOOSE_FACES_KEY = "loose_faces"
+MOSTLY_LOOSE = 0.5
+
+
+def _note_loose_faces(facts: dict, shape) -> None:
+    """The faces of a CAD file of solids that are in none of them, on the facts ({"faces", "loose"}), and a plain
+    note when they are most of the file. Never raises: a file not counted says nothing."""
+    try:
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp
+        from OCP.TopTools import TopTools_IndexedMapOfShape
+
+        from meshpipeline.application.geometry_reuse import LOOSE_COUNTED
+        from meshpipeline.cad.fea_assembly import loose_face_indices
+        n_solids, loose = loose_face_indices(shape)
+        facts[LOOSE_COUNTED] = True       # LOOSE-2b: counted (a scout without it is not reused)
+        if not n_solids or not loose:
+            return
+        faces = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
+        total = int(faces.Extent())
+        facts[LOOSE_FACES_KEY] = {"rule": "LOOSE-2", "faces": total, "loose": len(loose), "solids": int(n_solids)}
+        if total and len(loose) / total > MOSTLY_LOOSE:
+            facts.setdefault("notes", []).append(
+                f"Most of this model is loose surfaces, not closed solids: {len(loose):,} of its {total:,} faces are "
+                f"in none of its {n_solids} solid{'' if n_solids == 1 else 's'}")
+    except Exception as exc:  # noqa: BLE001 - not counted: nothing said
+        logger.info("geometry scout: loose faces not counted (%s)", type(exc).__name__)
 
 
 def _prepared_coordinates(path: Path, interp_ref, ref):
@@ -2463,9 +2814,12 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         return {"status": status, "named": False}
 
     facts = dict(stored["facts"])
-    # THE UNIT THE USER CONFIRMED, when the scout had to assume one: every millimetre in the facts
-    # is re-read in the confirmed unit before the model or the user sees it.
-    if facts.get("unit_assumed") and interpretation:
+    # THE UNIT IN FORCE, whatever the scout read the part under: every millimetre in the facts is re-read in the
+    # session's unit before the model or the user sees it (UNIT-5). Re-read only when the scout had ASSUMED a unit,
+    # a unit changed between the scout and the naming (a declared inch file, "units are mm" said in the request)
+    # kept the inch sizes on the stage under the label "mm" while the run meshed the file in mm: an inch
+    # propeller was confirmed at 443 mm and meshed at 17 mm. The stage size is always the size that is meshed.
+    if interpretation and facts.get("scale_to_m"):
         interp_ref = GeometryInterpretationRef.from_payload(interpretation)
         k = float(interp_ref.scale_to_metres) / float(facts.get("scale_to_m") or 1.0)
         if abs(k - 1.0) > 1e-9:
@@ -2478,7 +2832,10 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
             # only and stay as they are.
             _rescale_skin(session_id, k)
 
-    gp.mark(gp.NAMING)
+    # SURF-19: a CAD file the scout read no closed solid from is read as a surface for a shell mesh, and its line says so
+    from meshpipeline.application.fea_check import has_solid as _has_solid
+
+    gp.mark(gp.NAMING, **({"no_solid": True} if not _is_thermal(facts) and not _has_solid(facts) else {}))
     if _is_thermal(facts):
         # the file names every part and says which way is up: nothing is asked of a model
         proposal = _proposal(facts, {})
@@ -2496,6 +2853,10 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         from meshpipeline.cad.fea_measure import FACT_KEY
 
         facts[FACT_KEY] = fea_measurements(stored, facts, interpretation, early=early, owner_id=owner_id)
+        if facts[FACT_KEY].get("walls_measured") is False:
+            gp.note_work(sheet=True)            # SURF-19: read as a sheet - no wall was measured through it
+        elif not _has_solid(facts):
+            gp.note_work(sheet=False)           # faces that close: measured as a solid's are
         # NOTE-17: the faces a click on the settled stage can pick
         keep_face_map(session_id, stored, facts, interpretation)
         # PLAN-fea-22: A CAD PART'S MESH IS SIZED once the stage is shown (the size choice lands on it after)
@@ -2519,7 +2880,9 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         try:
             from meshpipeline.application import shell_check
 
-            if shell_check.wants_shell(facts):
+            # BACKGROUND MID-SURFACE: started for every FEA part (shell_check.BACKGROUND_ON_FEA), unseen unless
+            # a shell is said; stopped quietly if the part goes solid
+            if shell_check.wants_shell(facts) or shell_check.BACKGROUND_ON_FEA:
                 shell_check.start(session_id, owner_id, facts=facts, interpretation=interpretation)
         except Exception as exc:  # noqa: BLE001 - no shell check: the run still makes a said shell
             logger.warning("geometry naming: the shell check was not started (%s)", type(exc).__name__)
@@ -2532,6 +2895,13 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         if sizing and landed.get("status") == STATUS_READY:
             size_fea_plan(session_id, stored, interpretation, token=sizing, started=started, record=facts[FACT_KEY])
         return landed
+    # BACKGROUND MID-SURFACE: the part is not FEA now (named for a flow): a mid-surface started for it stops, quietly
+    try:
+        from meshpipeline.application import shell_check
+
+        shell_check.cancel_quietly(session_id)
+    except Exception as exc:  # noqa: BLE001 - not stopped: it ends by itself, unseen
+        logger.info("geometry naming: the background mid-surface was not stopped (%s)", type(exc).__name__)
 
     with tempfile.TemporaryDirectory(prefix=f"geometry_naming_{session_id[:8]}_") as tmp:
         store = get_object_store()
@@ -2544,6 +2914,7 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
                 logger.warning("geometry naming: picture %s unavailable (%s)", s["name"], exc)
                 continue
             shots.append(_shot_of(s, dest))
+        gp.note_work(doing=gp.NAMING_ASKS_MODEL)     # Y2: what the naming is doing now, for the slow line
         vision = _name_with_vision(facts, shots, purpose_text=purpose_text, session_id=session_id,
                                    owner_id=owner_id)
         # WHICH WAY IS UP, by the pictures: asked only of a body the fluid flows around, once the
@@ -2558,6 +2929,7 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
             vision.update(seen)
     # NOTE-5 ON THE FLOW ROUTE: a surface of several named parts (or a CAD file of several solids) keeps its parts
     # for the checklist before approval, as the FEA route's measurement does
+    gp.note_work(doing=gp.NAMING_MEASURES)            # Y2: our own measuring on this worker from here on
     _keep_flow_parts(session_id, stored, facts, interpretation)
     # NOTE-17: the faces a click on the settled stage can pick
     keep_face_map(session_id, stored, facts, interpretation)
@@ -2567,6 +2939,9 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
     stamp_flow_kind(facts, proposal["flow_kind"])
     if proposal.get("understanding"):
         facts["understanding"] = proposal["understanding"]
+    # API-NO-CAD: the shape's traits for the engine ranking, measured HERE on the worker and kept beside the check -
+    # a chat turn reads them and never measures (the yacht's confirm died at the request's 300 s doing it)
+    _keep_shape_traits(session_id, stored, facts, proposal)
     # what the scout stored, minus the fields write_status writes itself: the status, the clock,
     # and the session id - which it also takes as its first argument
     result = {k: v for k, v in stored.items() if k not in _STAMPED_KEYS + _FAILURE_KEYS}
@@ -2862,8 +3237,7 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
     prepared, _note = _prepared_coordinates(path, interp_ref, ref)
     mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
     shape = read_cad(path)
-    record, surface = measure_cad_surface(shape, mm_per_unit=mm_per_unit)
-    sheet = False
+    sheet, flat, reading = False, False, None
     from meshpipeline.cad.surface_model import has_solid
     if not has_solid(shape):
         # SURF-1: A FILE WITH NO SOLID is read as a surface once, here, with the measurement (so a reused
@@ -2871,10 +3245,20 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
         from meshpipeline.application import surface_check
 
         reading = surface_check.measure(shape, mm_per_unit=mm_per_unit)
-        if reading is not None:
-            record[surface_check.KEY] = reading
-            # (its sheets are no assembly of solids: nothing touches, nothing is bonded)
-            sheet = reading.get("kind") in (surface_check.SURFACE, surface_check.GAP)
+        # (its sheets are no assembly of solids: nothing touches, nothing is bonded)
+        sheet = reading is not None and reading.get("kind") in (surface_check.SURFACE, surface_check.GAP)
+        flat = reading is not None and reading.get("kind") == surface_check.SURFACE
+    # SURF-19: A SHEET HAS NO WALL TO MEASURE THROUGH (a shell's thickness is the shell's own): no rays are cast through
+    # it - on an 8 m Rhino surface model they held the check on "Measuring the walls" for minutes (dev, 11 Dec). A skin
+    # that nearly closes (it may still be closed and meshed solid), faces that close, and every solid are measured as
+    # before
+    record, surface = measure_cad_surface(shape, mm_per_unit=mm_per_unit, walls=not flat)
+    if reading is not None:
+        from meshpipeline.application import surface_check
+
+        record[surface_check.KEY] = reading
+    if flat:
+        record["walls_measured"] = False
     if int(record.get("bodies") or 0) > 1 and not sheet:
         # AN ASSEMBLY: its parts, where they touch or pass into each other, and every
         # face named Part_k_Face_j - the names the delivered files use
@@ -2884,6 +3268,12 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
         names = global_face_names(shape)
         if len(names) == len(surface.names):
             surface.names = list(names)
+    if not flat:
+        # LOOSE-1: solids with surfaces beside them that belong to no solid - what a solid mesh leaves out, and the
+        # check's thinnest wall and hot spots taken from the solids it meshes (a yacht's 28 fittings beside its hull)
+        from meshpipeline.application import loose_surface
+
+        loose_surface.measure(shape, record, surface)
     # TIME-21: how big the surface the sizing measures against is (application/big_sizing.predicted_worker_s)
     record["surface_triangles"] = int(len(surface.tris))
     return shape, record, surface
@@ -2897,39 +3287,69 @@ def keep_face_map(session_id: str, stored: dict, facts: dict, interpretation: di
     started = time.time()
     try:
         from meshpipeline.application import face_pick
-        from meshpipeline.cad import face_map as FM
-        from meshpipeline.cad.ingest import canonicalise
-        from meshpipeline.contracts.geometry_source import GeometryInterpretationRef, GeometrySourceRef
-        from meshpipeline.contracts.intake_formats import GeometryKind
 
         if not session_id or not isinstance(stored.get("source"), dict):
             return
-        ref = GeometrySourceRef.from_payload(stored["source"])
-        scale = float(facts.get("scale_to_m") or 0.001)
-        with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
-            work = Path(tmp)
-            fetched = _fetch(ref, work)
-            _too_big(fetched)
-            canonical = canonicalise(fetched, work, stem="geometry", ecxml_form="placed")
-            if canonical.kind is GeometryKind.cad:
-                from meshpipeline.cad.normalise import occ_scale_transform
-                from meshpipeline.cad.scout import read_cad
-
-                interp_ref = GeometryInterpretationRef.from_payload(interpretation) if interpretation else None
-                prepared, _note = _prepared_coordinates(canonical.path, interp_ref, ref)
-                mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
-                fm = FM.from_cad(read_cad(canonical.path), mm_per_unit=mm_per_unit, scale_to_m=scale)
-            else:
-                from meshpipeline.cad.scout_mesh import read_triangles
-
-                fm = FM.from_triangles(read_triangles(canonical.path) * scale * 1000.0, scale_to_m=scale)
-        kept = face_pick.keep(session_id, fm)
+        kept = face_pick.keep(session_id, _face_map_of(stored, facts, interpretation))
         if kept is not None:
             kept["seconds"] = round(time.time() - started, 2)
             facts[face_pick.FACT_KEY] = kept
     except Exception as exc:  # noqa: BLE001 - no face pick, never a failed naming
         logger.info("geometry naming: no face map kept (%s: %s)", type(exc).__name__, str(exc)[:200])
     logger.info("geometry naming: face map in %.1fs", time.time() - started)
+
+
+def _face_map_of(stored: dict, facts: dict, interpretation: dict | None):
+    """The upload's face map (cad/face_map), in the skin's coordinates. Raises what the reading raises."""
+    from meshpipeline.cad import face_map as FM
+    from meshpipeline.cad.ingest import canonicalise
+    from meshpipeline.contracts.geometry_source import GeometryInterpretationRef, GeometrySourceRef
+    from meshpipeline.contracts.intake_formats import GeometryKind
+
+    ref = GeometrySourceRef.from_payload(stored["source"])
+    scale = float(facts.get("scale_to_m") or 0.001)
+    with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
+        work = Path(tmp)
+        fetched = _fetch(ref, work)
+        _too_big(fetched)
+        canonical = canonicalise(fetched, work, stem="geometry", ecxml_form="placed")
+        if canonical.kind is GeometryKind.cad:
+            from meshpipeline.cad.normalise import occ_scale_transform
+            from meshpipeline.cad.scout import read_cad
+
+            interp_ref = GeometryInterpretationRef.from_payload(interpretation) if interpretation else None
+            prepared, _note = _prepared_coordinates(canonical.path, interp_ref, ref)
+            mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
+            return FM.from_cad(read_cad(canonical.path), mm_per_unit=mm_per_unit, scale_to_m=scale)
+        from meshpipeline.cad.scout_mesh import read_triangles
+
+        return FM.from_triangles(read_triangles(canonical.path) * scale * 1000.0, scale_to_m=scale)
+
+
+def keep_early_face_map(session_id: str, stored: dict, interpretation: dict | None) -> bool:
+    """NOTE-17b (RENDER FIRST, 11 Dec): THE FACE MAP IS KEPT THE MOMENT THE PART IS MEASURED. The part is on screen
+    before anything is said, and a click on it is a face pick - but the map was only made by the naming, which waits
+    for the user's first words, so every click before them found no face (the real console, 11 Dec: 404 on each).
+    The scout keeps it by itself, after its result is stored (the part is never drawn later for it), under the
+    upload's own digest (application/face_pick.early_name); the naming still keeps its own. True when kept. Never
+    raises, never fails the scout: a part with no map picks no face, as before."""
+    started = time.time()
+    try:
+        from meshpipeline.application import face_pick
+
+        source = stored.get("source") if isinstance(stored, dict) else None
+        name = face_pick.early_name(str((source or {}).get("sha256") or "")) if isinstance(source, dict) else ""
+        facts = stored.get("facts") if isinstance(stored, dict) else None
+        if not session_id or not name or not isinstance(facts, dict) or _is_thermal(facts):
+            return False
+        kept = face_pick.keep(session_id, _face_map_of(stored, facts, interpretation), name)
+        logger.info("geometry scout: early face map %s in %.1fs - session=%s", "kept" if kept else "not kept",
+                    time.time() - started, session_id)
+        return kept is not None
+    except Exception as exc:  # noqa: BLE001 - no face pick before the naming, never a failed scout
+        logger.info("geometry scout: no early face map (%s: %s) in %.1fs - session=%s", type(exc).__name__,
+                    str(exc)[:200], time.time() - started, session_id)
+        return False
 
 
 def _keep_flow_parts(session_id: str, stored: dict, facts: dict, interpretation: dict | None) -> None:
@@ -2978,6 +3398,32 @@ def _keep_flow_parts(session_id: str, stored: dict, facts: dict, interpretation:
             facts[PM.PARTS_KEY] = kept
     except Exception as exc:  # noqa: BLE001 - no checklist, never a failed naming
         logger.info("geometry naming: the flow parts were not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
+
+
+def _keep_shape_traits(session_id: str, stored: dict, facts: dict, proposal: dict) -> None:
+    """API-NO-CAD: the upload's shape traits for the flow the check proposes (agents/intake/measured_choice
+    .keep_traits), with its openings, kept beside the check for the chat's engine ranking. Never fails the naming."""
+    started = time.time()
+    try:
+        from meshpipeline.agents.intake.measured_choice import keep_traits
+        from meshpipeline.contracts.geometry_source import GeometrySourceRef
+
+        flow = str(proposal.get("flow") or "")
+        if not session_id or flow not in ("internal", "external") or not isinstance(stored.get("source"), dict):
+            return
+        ref = GeometrySourceRef.from_payload(stored["source"])
+        patches = [{k: o.get(k) for k in ("role", "diameter_mm", "width_mm", "height_mm") if o.get(k) is not None}
+                   for o in proposal.get("openings") or [] if isinstance(o, dict)]
+        surface = None if facts.get("read_as", "cad") == "cad" else float(facts.get("scale_to_m") or 0.001)
+        with tempfile.TemporaryDirectory(prefix="traits_") as tmp:
+            fetched = _fetch(ref, Path(tmp))
+            _too_big(fetched)
+            keep_traits(session_id, fetched, flow=flow, input_kind=str(proposal.get("input_kind") or ""),
+                        patches=patches, surface_unit_to_m=surface,
+                        source_sha=str(stored["source"].get("sha256") or ""))
+    except Exception as exc:  # noqa: BLE001 - the chat ranks on the flow alone
+        logger.info("geometry naming: shape traits not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
+    logger.info("geometry naming: shape traits in %.1fs - session=%s", time.time() - started, session_id)
 
 
 def _keep_parts(session_id: str, record: dict, surface) -> None:
@@ -3106,7 +3552,7 @@ def _start_early_fea(session_id: str, stored: dict | None, purpose_text: str,
         if not stored or not isinstance(stored.get("source"), dict) or not _is_fea(purpose_text):
             return None
         suffix = str(stored["source"].get("suffix_hint") or "").lower()
-        if suffix not in (".step", ".stp", ".iges", ".igs"):
+        if suffix not in (".step", ".stp", ".iges", ".igs", ".3dm"):
             return None
         return _EarlyFea(session_id, stored["source"], interpretation)
     except Exception as exc:  # noqa: BLE001 - measured after the scout, as before
@@ -3163,12 +3609,18 @@ _rescaled = rescaled_lengths
 
 
 def _rescale_skin(session_id: str, k: float) -> None:
+    """The stored skin put at `k` times the scout's own reading. `k` is the facts' factor against the scout's
+    stored facts, so the skin is moved by what it still lacks (k over its own `rescaled_by`): a second naming of
+    the same session (a "Check again", a unit said twice) never scales it twice."""
     from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
 
     key = check_object_key(session_id, "skin.json")
     try:
         skin = json.loads(get_object_store().get_bytes(object_key=key))
     except ObjectNotFound:
+        return
+    k = float(k) / float(skin.get("rescaled_by") or 1.0)
+    if abs(k - 1.0) <= 1e-9:
         return
     import numpy as np
 
@@ -3784,6 +4236,8 @@ def _proposal(facts: dict, vision: dict | None, words: str = "") -> dict:
         "seed_point_mm": facts.get("seed_point_mm"),
         "size_mm": facts["size_mm"],
         "notes": list(facts.get("notes") or []),
+        # LOOSE-2: the faces in no solid, for the "File" row's words
+        **({LOOSE_FACES_KEY: dict(facts[LOOSE_FACES_KEY])} if isinstance(facts.get(LOOSE_FACES_KEY), dict) else {}),
         # why the openings are what they are, when the file itself declares them (declared_openings)
         "openings_reason": str(facts.get("openings_reason") or ""),
         "read_as": facts.get("read_as", "cad"),

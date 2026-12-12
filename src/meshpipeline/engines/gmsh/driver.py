@@ -768,10 +768,13 @@ def _external_fluid(gmsh, ws, spec, discrete, surfaces, bmin, bmax, h, ports):
         request_txt = (Path(ws) / "request.txt").read_text(errors="replace")
     except OSError:
         request_txt = ""
-    margins = margins_from(spec.get("domain_margin"), ffr.get("requested_extents"), request_txt)
-    ruler = ruler_of(bmin, bmax, ffr.get("flow_axis"), ffr.get("reference_length_m"))
+    # PLAN-cfd-new2: a body flat across the flow (a rotor) is measured in its largest extent across it
+    from meshpipeline.engines.far_field import chosen_ruler
+    ref_m, flat, _ruler_words = chosen_ruler(bmin, bmax, ffr.get("flow_axis"), ffr)
+    margins = margins_from(spec.get("domain_margin"), ffr.get("requested_extents"), request_txt, flat=flat)
+    ruler = ruler_of(bmin, bmax, ffr.get("flow_axis"), ref_m)
     dmin, dmax = far_field_box(bmin, bmax, margins, flow_axis=ffr.get("flow_axis"),
-                               reference_length_m=ffr.get("reference_length_m"), up_axis=ffr.get("up_axis"))
+                               reference_length_m=ref_m, up_axis=ffr.get("up_axis"))
     if discrete:
         vols, far = external_fluid_discrete(gmsh, surfaces, dmin, dmax)
         body = list(surfaces)

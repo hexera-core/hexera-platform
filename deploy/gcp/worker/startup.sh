@@ -116,6 +116,14 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "crs-v5-event-stdout:CRS_V5_EVENT_STDOUT" \
             "crs-v5-force-fail:CRS_V5_FORCE_FAIL" \
             "verdict-by-limits:VERDICT_BY_LIMITS" \
+            "shell-ai-fix:SHELL_AI_FIX" \
+            "shell-ai-fix-max-seconds:SHELL_AI_FIX_MAX_SECONDS" \
+            "shell-ai-fix-max-calls:SHELL_AI_FIX_MAX_CALLS" \
+            "shell-fixer-provider:SHELL_FIXER_PROVIDER" \
+            "shell-fixer-model:SHELL_FIXER_MODEL" \
+            "shell-fixer-effort:SHELL_FIXER_EFFORT" \
+            "fea-local-rework:FEA_LOCAL_REWORK" \
+            "shell-local-rework:SHELL_LOCAL_REWORK" \
             "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
             "mesh-snappy-ranks:MESH_SNAPPY_RANKS"; do
   value="$(md "${pair%%:*}" || true)"
@@ -164,7 +172,8 @@ for pair in "POSTGRES_PASSWORD:postgres-password-secret" \
             "MINIO_SECRET_KEY:minio-secret-key-secret" \
             "DEEPINFRA_API_KEY:deepinfra-api-key-secret" \
             "DEEPSEEK_API_KEY:deepseek-api-key-secret" \
-            "OPENAI_API_KEY:openai-api-key-secret"; do
+            "OPENAI_API_KEY:openai-api-key-secret" \
+            "ANTHROPIC_API_KEY:anthropic-api-key-secret"; do
   var="${pair%%:*}"; key="${pair##*:}"
   name="$(md "${key}" || true)"
   [ -n "${name}" ] || continue          # a credential this deployment does not use

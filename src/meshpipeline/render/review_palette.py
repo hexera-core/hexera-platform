@@ -58,9 +58,22 @@ REVIEW_CATEGORICAL_COLORS: tuple[tuple[int, int, int], ...] = (
 # Renderer-owned drawing constants. Nothing outside this module chooses them.
 REVIEW_EDGE_COLOR = "black"
 REVIEW_EDGE_VISIBLE = True
-REVIEW_LINE_WIDTH = 0.5
+# VER-look1: ONE PIXEL, AND LIT. A one-group body (a model route's solid skin, a single "free" surface) is drawn in one
+# saturated colour: with half-pixel black edges and no light it came back as a flat dark-blue shape - the element
+# edges lost at review size, every side the same shade (dev, 11 Dec, job 7e97c3eb). Whole-pixel edges in the colour
+# that contrasts most with the fill (edge_rgb_for), and a light mostly ambient so the sides differ while the fill
+# keeps the colour the legend names.
+RULE_LOOK = "VER-look1"
+REVIEW_LINE_WIDTH = 1.0
 REVIEW_OPACITY = 1.0
-REVIEW_LIGHTING = False
+REVIEW_LIGHTING = True
+REVIEW_AMBIENT = 0.45
+REVIEW_DIFFUSE = 0.55
+#: the one light, fixed to the camera: from above and to the left of it, so the faces the camera sees at the same
+#: angle (the three sides of a box in the iso view) are lit differently - a headlight lights them all alike
+REVIEW_LIGHT_FROM: tuple[float, float, float] = (-0.6, 0.9, 0.6)
+REVIEW_EDGE_DARK: tuple[int, int, int] = (0, 0, 0)
+REVIEW_EDGE_LIGHT: tuple[int, int, int] = (255, 255, 255)
 # The camera preset every derived patch view uses. Deterministic, and not selectable by
 # anything upstream.
 REVIEW_DEFAULT_PRESET = "iso"
@@ -78,6 +91,13 @@ def contrast_ratio(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
     la, lb = _relative_luminance(a), _relative_luminance(b)
     hi, lo = max(la, lb), min(la, lb)
     return (hi + 0.05) / (lo + 0.05)
+
+
+def edge_rgb_for(fill: tuple[int, int, int]) -> tuple[int, int, int]:
+    """VER-look1: the element-edge colour for a fill - black or white, whichever contrasts more with it (white on the
+    dark blues, black on the light fills), so the reviewer can see every element edge."""
+    dark, light = contrast_ratio(fill, REVIEW_EDGE_DARK), contrast_ratio(fill, REVIEW_EDGE_LIGHT)
+    return REVIEW_EDGE_LIGHT if light > dark else REVIEW_EDGE_DARK
 
 
 def to_hex(rgb: tuple[int, int, int]) -> str:
@@ -153,6 +173,7 @@ __all__ = [
     "REVIEW_CATEGORICAL_COLORS", "REVIEW_CONTEXT_COLOR",
     "REVIEW_DEFECT_COLOR", "REVIEW_SELECTION_COLOR", "RESERVED_COLORS",
     "CONTEXT_ROLES", "REVIEW_EDGE_COLOR", "REVIEW_EDGE_VISIBLE", "REVIEW_LINE_WIDTH",
-    "REVIEW_OPACITY", "REVIEW_LIGHTING", "REVIEW_DEFAULT_PRESET",
+    "REVIEW_OPACITY", "REVIEW_LIGHTING", "REVIEW_DEFAULT_PRESET", "REVIEW_AMBIENT", "REVIEW_DIFFUSE", "REVIEW_LIGHT_FROM",
+    "REVIEW_EDGE_DARK", "REVIEW_EDGE_LIGHT", "RULE_LOOK", "edge_rgb_for",
     "contrast_ratio", "to_hex", "assign", "assign_hex", "derive_patch_views",
 ]

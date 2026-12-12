@@ -34,6 +34,7 @@ from meshpipeline.cad import surface_model as _surface_model
 from meshpipeline.engines import bucket_files as BF
 from meshpipeline.engines import fea_ai as FA
 from meshpipeline.engines import fea_ladder as L
+from meshpipeline.engines import fea_local_rework as FLR
 from meshpipeline.engines import fea_part_sizes as PS
 from meshpipeline.engines import fea_plan as P
 from meshpipeline.engines import fea_times as TIMES
@@ -69,11 +70,19 @@ MAX_RAY_TRIANGLES = 5_000_000
 PAYLOAD = (*P.STAGED_SOLIDS, "cad_face_names.json", P.PLAN_FILE, "gmsh_spec.json", "assembly.brep", "assembly.json",
            # LAD-fea-11: the parts an earlier pass meshed, kept for this one
            "fea_kept_parts.msh", "fea_kept_parts.json",
+           # VER-mark18: the marks of the notes (engines/mark_rework.FILE), for a mark asking better quality
+           "mark_asks.json",
            # PLAN-fea-34 / MESH-mmg-1: the user's requirements read from the notes (engines/mesh_requirements.FILE).
            # The mesh job's adapter reads them to measure each asked-for limit and to aim the MMG pass; without
            # this file in the payload neither happened on the cloud mesher (dev-areen 11 Nov, job a8cc1718:
            # no limit rows, MMG with no targets), though both did in a run on one machine
            "mesh_requirements.json",
+           # NOTE-36 / NOTE-spec25: the promises checked before meshing (engines/promises.FILE). The mesh job's
+           # adapter settles each one's outcome on the report's rows (fea_adapter._promises_kept); without this file
+           # in the payload a promise met differently or not met before meshing had NO row on the cloud mesher
+           # (dev-areen 11 Dec, job f7e474b9: "hex mesh" handed to tetrahedra ended "Of the 1 thing you asked for:
+           # 1 met"), though it did in a run on one machine. Absent on a run that promised nothing
+           "promises.json",
            # a returned STEP's mesh-size hints, staged for these exact bytes (engines/gmsh/staged_hints.HINTS_FILE);
            # absent on every run without them, so the payload is what it was
            "mesh_hints.json")
@@ -443,6 +452,120 @@ def _held_share(shape, comp) -> float:
     return 1.0 if whole <= 0 else min(1.0, float(_area(comp)) / whole)
 
 
+RULE_FILE_ORDER = "MESH-1g"
+
+
+def in_file_order(shape, comp, diag: float):
+    """MESH-1g: THE SOLIDS MADE FROM A FILE'S CLOSED FACES KEEP THE FILE'S FACE ORDER. Face k of the run (its sizes, its
+    named group, the delivered mesh) is face k the user saw and picked on the model at intake, which is numbered from
+    the file as staged. Sewing hands the faces back in its own order: on a 69-face IGES pipe joint 62 faces changed
+    number, so "0.5 mm on the 5 faces I picked" was looked up under the same five numbers on other faces (11 Dec).
+    Each made face is tied to the file's face of the same area and centre; when every one is tied, one to one, the
+    shells are rebuilt with their faces in the file's order (the same faces, edges and orientations - nothing is
+    re-made). Anything else - a face merged, split or dropped, a placed shell, a check that fails - returns `comp`
+    as it was. Never raises."""
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+        from OCP.TopExp import TopExp
+        from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shell, TopoDS_Solid
+        from OCP.TopTools import TopTools_IndexedMapOfShape
+
+        def faces_of(s):
+            m = TopTools_IndexedMapOfShape()
+            TopExp.MapShapes_s(s, TopAbs_FACE, m)
+            return m
+
+        def sig(f):
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(f, g)
+            c = g.CentreOfMass()
+            return abs(float(g.Mass())), (c.X(), c.Y(), c.Z())
+
+        old_map, new_map = faces_of(shape), faces_of(comp)
+        n = new_map.Extent()
+        if n < 2 or n != old_map.Extent():
+            return comp
+        old = [sig(TopoDS.Face_s(old_map.FindKey(i))) for i in range(1, n + 1)]
+        origin: list[int] = []
+        for j in range(1, n + 1):
+            a, c = sig(TopoDS.Face_s(new_map.FindKey(j)))
+            near = [(math.dist(c, oc), i) for i, (oa, oc) in enumerate(old)
+                    if abs(oa - a) <= FILE_ORDER_AREA * max(a, oa) and math.dist(c, oc) <= FILE_ORDER_CENTRE * diag]
+            if not near:
+                return comp
+            origin.append(min(near)[1])
+        if len(set(origin)) != n or origin == list(range(n)):
+            return comp                       # not one to one, or already in the file's order
+
+        def kids(s):
+            it, out = TopoDS_Iterator(s, False, False), []
+            while it.More():
+                out.append(it.Value())
+                it.Next()
+            return out
+
+        def first(s) -> int:
+            return min(origin[new_map.FindIndex(f) - 1] for f in kids_faces(s))
+
+        def kids_faces(s):
+            m = faces_of(s)
+            return [m.FindKey(i) for i in range(1, m.Extent() + 1)]
+
+        b = BRep_Builder()
+        out = TopoDS_Compound()
+        b.MakeCompound(out)
+        tops = kids(comp) if comp.ShapeType().name.endswith("COMPOUND") else [comp]
+        if any(not t.Location().IsIdentity() for t in tops):
+            return comp
+        for top in sorted(tops, key=first):
+            if top.ShapeType() != TopAbs_SOLID:
+                return comp
+            solid = TopoDS_Solid()
+            b.MakeSolid(solid)
+            for sh in kids(top):
+                if sh.ShapeType() != TopAbs_SHELL or not sh.Location().IsIdentity():
+                    return comp
+                fs = kids(sh)
+                if any(f.ShapeType() != TopAbs_FACE or not new_map.Contains(f) for f in fs):
+                    return comp
+                shell = TopoDS_Shell()
+                b.MakeShell(shell)
+                for f in sorted(fs, key=lambda f: origin[new_map.FindIndex(f) - 1]):
+                    b.Add(shell, f)
+                shell.Closed(sh.Closed())
+                shell.Orientation(sh.Orientation())
+                b.Add(solid, shell)
+            solid.Orientation(top.Orientation())
+            b.Add(out, solid)
+        # the same solids, only listed in another order: every face still there once, in the file's order, and as
+        # sound as the ones sewn
+        got = faces_of(out)
+        if got.Extent() != n or [origin[new_map.FindIndex(got.FindKey(i)) - 1] for i in range(1, n + 1)] != list(range(n)):
+            return comp
+        if BRepCheck_Analyzer(comp).IsValid() and not BRepCheck_Analyzer(out).IsValid():
+            return comp
+        va, vb = GProp_GProps(), GProp_GProps()
+        BRepGProp.VolumeProperties_s(comp, va)
+        BRepGProp.VolumeProperties_s(out, vb)
+        if abs(float(va.Mass()) - float(vb.Mass())) > 1e-9 * max(abs(float(va.Mass())), 1e-300):
+            return comp
+        logger.info("%s: %d faces of the solids made from the file's faces put back in the file's order",
+                    RULE_FILE_ORDER, sum(1 for k, o in enumerate(origin) if k != o))
+        return out
+    except Exception:  # noqa: BLE001 - the solids as sewn
+        logger.warning("%s: the file's face order was not restored", RULE_FILE_ORDER, exc_info=True)
+        return comp
+
+
+#: a made face is the file's face when its area is within this share and its centre within this share of the diagonal
+FILE_ORDER_AREA = 0.01
+FILE_ORDER_CENTRE = 0.002
+
+
 def solids_from_shells(ws: Path, seen: dict | None = None) -> int:
     """MESH-1: A FILE OF FACES THAT CLOSE is read as the solid it bounds: a STEP or IGES written as closed
     shells with no solid entity (aircraft and keel surfaces, 24 Oct gate) - the shells are made solids,
@@ -493,6 +616,7 @@ def solids_from_shells(ws: Path, seen: dict | None = None) -> int:
                                "area_share": round(share, 4)}
         made = 0
     if made:
+        comp = in_file_order(shape, comp, diag)
         BRepTools.Write_s(comp, str(ws / "geometry.brep"))
         from meshpipeline.engines.shell_delivery import write_kept
 
@@ -650,8 +774,15 @@ def shell_run_limits(run) -> tuple[float, float]:
 
 def shell_env() -> dict[str, str]:
     """SHMESH-31g/21e: the environment a shell or surface run's own process gets - this process's, forwarded whole
-    (shell_adapter.run_following adds that run's two stops)."""
-    return dict(os.environ)
+    (shell_adapter.run_following adds that run's two stops). SHMESH-new2: with its hash order pinned
+    (engines/determinism.PYTHON_HASH_SEED) while determinism is on - left to Python, each run's process walked its sets
+    of names in another order, and the satellite look-alike's bottom plate came out 75% or 94% bricks run to run."""
+    from meshpipeline.engines import determinism as D
+
+    env = dict(os.environ)
+    if D.MESH_DETERMINISTIC:
+        env["PYTHONHASHSEED"] = str(D.PYTHON_HASH_SEED)
+    return env
 
 
 MIXED_GATE = "fea_mixed"
@@ -672,9 +803,114 @@ def tell_mesh_as(ws: Path, state, *, job_id: str) -> str:
     return why
 
 
+def keep_spec(ws: Path, state) -> bool:
+    """NOTE-spec1: the run's model spec (state model_spec) written into the workspace for the shell run and the deck
+    writer; nothing when it says nothing. Never raises."""
+    from meshpipeline.contracts import model_spec as SPEC
+    spec = (state or {}).get("model_spec")
+    try:
+        if mesh_as_of(state) != "solid":
+            # VER-any2: a body a change turned to hex or a shell keeps the size said, else the delivered mesh's
+            from meshpipeline.application import change_spec as CS
+            spec = CS.sized(ws, state, spec)
+        kept = SPEC.write(ws, spec)
+        told = solid_route_told(spec, mesh_as_of(state))
+        if kept and told:
+            from meshpipeline.contracts.user_notes import record_remark
+            record_remark(ws, "From your model: " + " ".join(told), by="model_spec", whole=True)
+        return kept
+    except Exception as exc:  # noqa: BLE001 - the run as before, said in the log
+        logger.warning("fea driver: the model spec was not kept in the workspace (%s)", type(exc).__name__)
+        return False
+
+
+def solid_route_told(spec, kind: str) -> list[str]:
+    """NOTE-spec2: what a solid run cannot do of the user's model, said as the next best it does (the shell route says
+    its own, engines/body_treatment): a body to leave out is meshed with the rest."""
+    from meshpipeline.contracts import model_spec as SPEC
+    if kind != "solid" or not spec:
+        return []
+    t = SPEC.treatments(spec)
+    names = {k: str((v or {}).get("name") or k) for k, v in (spec.get("bodies") or {}).items()}
+    out = []
+    # (a hex asked goes to the model route, engines/model_route: mesh_as_of)
+    gone = [names.get(k, k) for k, v in t.items() if v == "leave_out"]
+    if gone:
+        out.append(f"{', '.join(gone)} could not be left out of a solid mesh: {'it is' if len(gone) == 1 else 'they are'}"
+                   " meshed with the rest.")
+    return out
+
+
+def spec_sizes(part_sizes: dict | None, state, *, one_part: bool = False) -> dict | None:
+    """NOTE-spec1: the element sizes the model spec gives a body or a picked face, added to the parts reading as sized
+    entries (a body by its id, a face as an area of its own) - the spec's own, so they stand before a size the notes'
+    reading gave the same place (the panel is where the user saw and set them). None or the reading as it was when the
+    spec sizes nothing."""
+    from meshpipeline.contracts import model_spec as SPEC
+    spec = (state or {}).get("model_spec")
+    # NOTE-34: on one part, a body size read from words sent with a pick is the pick's, never the whole part's
+    bodies, told = PS.spec_body_sizes(spec, (state or {}).get("user_notes") or [], one_part=one_part)
+    faces = SPEC.face_sizes(spec)
+    if not bodies and not faces:
+        if told and isinstance(part_sizes, dict) and part_sizes.get("status") == "used":
+            return {**part_sizes, "dropped": [*(part_sizes.get("dropped") or []), *told]}
+        return part_sizes
+    got = dict(part_sizes or {})
+    if told:
+        got["dropped"] = [*(got.get("dropped") or []), *told]
+    entries = [{"parts": [pid], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
+                "quote": f"{float(v):g} mm (Your model)"} for pid, v in bodies.items()]
+    features = dict(got.get("features") or {})
+    held = {(str(f), float(e["min_mm"])) for e in got.get("entries") or [] for f in e.get("picked") or []
+            if e.get("min_mm") is not None and e.get("min_mm") == e.get("max_mm")}
+    for k, (fid, v) in enumerate(sorted(faces.items()), start=1):
+        if (str(fid), float(v)) in held:
+            continue                     # NOTE-31: sized by the pick's own entry (cad/part_words.with_picks)
+        area = f"Spec_Face_{k}"
+        features[area] = [fid]
+        entries.append({"parts": [area], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
+                        "quote": f"{float(v):g} mm on {fid} (Your model)"})
+    taken = {p for e in entries for p in e["parts"]}
+    kept = [e for e in got.get("entries") or [] if not (set(e.get("parts") or []) & taken)]
+    got.update(status="used", entries=[*entries, *kept], features=features)
+    return got
+
+
+def spec_faces_once(part_sizes: dict | None) -> dict | None:
+    """NOTE-31: a picked face sized by the pick's own entry (cad/part_words.with_picks) is not sized a second time as
+    the model spec's face at the same size - one ask, one entry, said once ("the 5 faces you picked", not that and
+    "your part" five times). A spec face at another size, or one no pick holds, stays."""
+    if not isinstance(part_sizes, dict):
+        return part_sizes
+    entries = list(part_sizes.get("entries") or [])
+    held = {(str(f), float(e["min_mm"])) for e in entries for f in e.get("picked") or []
+            if e.get("min_mm") is not None and e.get("min_mm") == e.get("max_mm")}
+    if not held:
+        return part_sizes
+    features = dict(part_sizes.get("features") or {})
+    kept = []
+    for e in entries:
+        parts = [str(p) for p in e.get("parts") or []]
+        if (len(parts) == 1 and parts[0].startswith("Spec_Face_") and e.get("min_mm") is not None
+                and e.get("min_mm") == e.get("max_mm")):
+            faces = [str(f) for f in features.get(parts[0]) or []]
+            if faces and all((f, float(e["min_mm"])) in held for f in faces):
+                features.pop(parts[0], None)
+                continue
+        kept.append(e)
+    if len(kept) == len(entries):
+        return part_sizes
+    return {**part_sizes, "entries": kept, "features": features}
+
+
 def mesh_as_of(state) -> str:
     """SHSTAGE-5: "shell" when the user's words asked for a shell (settled at Proceed), "mixed" from a confirmation
     stored before shell + solid left the stage (MIXED-4), else "solid" (state fea_mesh_as)."""
+    from meshpipeline.engines import model_route as MR
+    if MR.wanted((state or {}).get("model_spec")) and not (state or {}).get(MR.TO_SOLID_KEY):
+        # NOTE-spec4: a model with bolts, supports, loads or a hex body is built in the shell run's process
+        # (engines/shell_run.run hands it to engines/model_route), whatever its bodies' treatments
+        return "shell"
     got = str((state or {}).get("fea_mesh_as") or "").strip().lower()
     return got if got in ("shell", "mixed") else "solid"
 
@@ -696,11 +932,22 @@ async def read_requirements(ws: Path, state, *, job_id: str, run=None, publish=N
     read = await MS.decide(state or {}, route="fea", job_id=job_id, run=run, enabled=FA.FEA_AI, wait_s=ai_wait_s(run))
     sec = requirements_section(read, state)
     MR.write(ws, sec)
+    # VER-mark18: the marks of this run's notes kept for the mesher (a mark asking better quality is worked there)
+    try:
+        from meshpipeline.engines import mark_rework as MRW
+        MRW.write_asks(ws, (state or {}).get("user_notes") or [], None, sec.get("requirements"))
+    except Exception:  # noqa: BLE001 - a mark not kept is answered as not done after the mesh, never the run's end
+        logger.warning("the marks were not kept for the mesher", exc_info=True)
     if MR.strictness_unnamed(sec):
         # NOTE-14: a note on how strict the limits are that names none the user set: one fixed plain line on the
         # result, never a model's sentence (A6: "Treated the flexible note as guidance; all geometry remains present")
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, MR.NO_LIMIT_WORDS, by=MR.STRICTNESS_REMARK)
+    for k, w in enumerate(MR.unsized_words((sec or {}).get("requirements") if (sec or {}).get("status") == "used"
+                                           else None)):
+        # VER-mark19: a mark whose own ask is no size kept every size - said, once per mark
+        from meshpipeline.contracts.user_notes import record_remark
+        record_remark(ws, w, by=f"{MR.MARK_UNSIZED}:{k}")
     if read.get("status") == "none" and read.get("standard_not_applied"):
         # STD-5: a saved standard written for other meshes (flow; shell on a solid run, solid on a shell run),
         # applied in nothing here: told, the run as with no standard
@@ -756,6 +1003,10 @@ def requirements_section(read: dict, state) -> dict:
     # NOTE-15: what the notes say that the product acted on outside the reading (the engine they name, the kind of
     # mesh, the unit) is never told or counted as not applied
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state))
+    # VER-any4: an ask of a change the model spec carries out (hex, a shell, left out...) is told by its own line, never
+    # also "not applied" by the notes' reader
+    from meshpipeline.application import change_spec as CS
+    sec = CS.absorb(sec, state)
     # NOTE-xx: the count the chat said is the one the result judges (and the one element_target plans with)
     sec = MR.with_typed_count(sec, state, cells=False) or sec
     # NOTE-new1: the kind of mesh built, so an ask it never takes is said "Not for this mesh", never as applied
@@ -802,6 +1053,10 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     kind = mesh_as_of(state)
     if kind == "solid":
         return None
+    # NOTE-36 / NOTE-40: each body's treatment recorded to be judged on the delivered mesh; the other promises
+    # recorded "not checked on this route", never skipped
+    from meshpipeline.engines import promises as PK
+    PK.check_shell(ws, state, route=kind)
     import subprocess
     import sys
 
@@ -813,6 +1068,11 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
 
     step = staged_solid(ws)
     limit, cap = shell_run_limits(run)
+    kept = await asyncio.to_thread(fetch_kept_shell, ws, state, step)
+    if kind == "shell":
+        # AILOOP-11: the job and its owner, for the AI fix loop's decision record (written only while it is on)
+        from meshpipeline.engines import shell_ai_fix
+        shell_ai_fix.hand_over(ws, job_id=job_id, owner=str((state or {}).get("user_id") or ""))
     try:
         argv = [sys.executable, "-m", mod.__name__, str(ws), str(step), "staged"]
         if kind == "shell" and target and int(target.get("elements") or 0) > 0:
@@ -829,11 +1089,18 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
         rec = {"made": False, "why": sa.run_stopped_words(float(exc.timeout or limit), ws)}
     except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered
         rec = {"made": False, "why": f"it could not be started ({type(exc).__name__})"}
+    await asyncio.to_thread(keep_shell, ws, kept)
     if not rec.get("words"):
         rec["words"] = mod.words(rec)
         (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
-    if not rec.get("made"):
+    if rec.get("made") and PK.settle_shell(ws, (state or {}).get("model_spec"), rec):
+        # NOTE-40: each part's treatment judged on the delivered mesh, among the run's requirement rows
+        (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
+    from meshpipeline.engines import model_route as _handed
+    if not rec.get("made") and not rec.get(_handed.TO_SOLID_KEY):
         # a shell asked for that could not be made is said where the run's result words go, never only in the record
+        # (NOTE-spec25: a hex model handed to the solid route is said once, as the result's first line -
+        # engines/shell_run.asked_not_made - and by its own row of the asks)
         from meshpipeline.contracts.user_notes import record_remark
 
         record_remark(ws, rec["words"], by=SHELL_GATE)
@@ -963,6 +1230,55 @@ def pairs_of(state) -> dict:
     return FP.clean_overrides((state or {}).get("fea_pairs") or {})
 
 
+def kept_shell_prefix(state, step: Path) -> str:
+    """SHELL CACHE: where this owner's extraction of this part is kept (cad/shell_cache remote_prefix: the folder of
+    the part's faces, in millimetres - the stage's check keeps its own there too); "" without an owner or a cache."""
+    from meshpipeline.cad import shell_cache as SC
+    from meshpipeline.cad.scout import read_cad
+
+    owner = str((state or {}).get("user_id") or "")
+    if not owner or SC.cache_dir() is None:
+        return ""
+    return SC.remote_prefix(owner, SC.fingerprint(read_cad(Path(step)), staged_mm_per_unit(Path(step))))
+
+
+def fetch_kept_shell(ws: Path, state, step: Path) -> str:
+    """SHELL CACHE: the owner's kept extraction of this part (the stage's check's, or a run's before) copied into the
+    run's folder (cad/shell_cache SEED_FOLDER), where the shell run - here or on the mesh machine - reuses it when its
+    key is the run's own (the same faces, settings and code). Returns where it is kept ("" when nowhere); never
+    raises."""
+    from meshpipeline.cad import shell_cache as SC
+
+    try:
+        prefix = kept_shell_prefix(state, step)
+        if prefix:
+            from meshpipeline.contracts.object_storage import get_object_store
+
+            SC.fetch_remote(get_object_store(), prefix, Path(ws) / SC.SEED_FOLDER)
+        return prefix
+    except Exception as exc:  # noqa: BLE001 - not looked for: the run extracts it itself, as before
+        logger.info("shell: the kept extraction was not looked for (%s)", type(exc).__name__)
+        return ""
+
+
+def keep_shell(ws: Path, prefix: str) -> bool:
+    """SHELL CACHE: the run's own extraction kept where fetch_kept_shell looks (cad/shell_cache keep_remote: only one
+    finished, never decided by a clock, not a reuse). Never raises."""
+    if not prefix:
+        return False
+    from meshpipeline.cad import shell_cache as SC
+    from meshpipeline.engines import mixed_run, shell_run
+
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        store = get_object_store()
+    except Exception as exc:  # noqa: BLE001 - not kept: the next run extracts it again
+        logger.info("shell: the extraction was not kept (%s)", type(exc).__name__)
+        return False
+    return any(SC.keep_remote(store, prefix, Path(ws) / folder) for folder in (shell_run.FOLDER, mixed_run.FOLDER))
+
+
 def kept_plans(state) -> dict | None:
     """PLAN-fea-22: the plans the stage made for this part (engines/fea_plan_options.PLANS_FILE), read from where the
     check kept them (state fea_plans_object); None when there are none or they cannot be read."""
@@ -981,8 +1297,66 @@ def kept_plans(state) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
+async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, run, state=None):
+    """VER-mark24: the run's mesh is the delivered one changed at the marks (engines/fea_local_rework wrote its files):
+    said, the marks' rows and the change lines measured on those files (VER-mark21), delivered."""
+    kept = bool(done.get("kept"))
+    _cite(job_id, [{"stage": "fea_local", "decided": "kept as delivered" if kept else "changed at the marks",
+                    "value": done.get("elements"), "rule": FLR.RULE_QUALITY if kept else FLR.RULE,
+                    "inputs": {"marks": done.get("rows")},
+                    "words": ("Nothing better could be made at the marks, so the delivered mesh was kept as it was."
+                              if kept else
+                              "The change was made at the marks only; every other element is the delivered mesh's.")}])
+    (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "local", "local": done.get("rows")},
+                                                   indent=1, default=float))
+    built_remark(ws, record)
+    # VER-any4: a change's words that could not be read into the model are said (none set anything here: VER-any3)
+    from meshpipeline.application import change_spec as _CS
+    _CS.tell(ws, state)
+    # each changed mark's row from the tool's measurement on the files written, over the plan's row said before
+    FLR.replace_rows(ws, done)
+    # the rest is the delivered mesh, element for element: said so, with the count replaced, once
+    try:
+        plan = json.loads((ws / P.PLAN_FILE).read_text())
+    except (OSError, ValueError):
+        plan = {}
+    FLR.say_local(ws, done, plan if isinstance(plan, dict) else {})
+    TIMES.write(ws)
+    await run.fence("deliver builder outcome")
+    outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
+    return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+
+
+def carried_choices(ws: Path, state: Mapping | None, ai: dict, record: Mapping) -> dict:
+    """AI-fea-10: on a change run (notes with `change_of`), the previous job's AI zone and feature choices kept over this
+    run's answer (fea_ai.carried), read from its delivered plan (mark_measure.previous_plan); `ai` as it was on any
+    other run or when the previous plan cannot be read. Never raises."""
+    from meshpipeline.engines import mark_measure as MM
+    job = MM.change_job_of(state)
+    if not job:
+        return ai
+    try:
+        prev = MM.previous_plan(ws, job)
+        if not prev:
+            logger.info("fea ai: the plan of %s (the mesh the change was asked on) was not read - this run's own "
+                        "choices", job)
+            return ai
+        zone_ids = {str(z.get("id")) for z in P.zones(record) if z.get("id")}
+        zone_ids |= {g for g in (FA.band_of(z) for z in P.zones(record) if z.get("id")) if g}   # AI-fea-11
+        feats = {str(k) for k in (((prev.get("ai") or {}).get("decision") or {}).get("features") or {})}
+        return FA.carried(ai, prev.get("ai"), zone_ids=zone_ids, feature_ids=feats)
+    except Exception:  # noqa: BLE001 - nothing carried: this run's own choices
+        logger.info("fea ai: the previous choices of %s were not carried", job, exc_info=True)
+        return ai
+
+
+def marked_notes(state: Mapping | None) -> bool:
+    """Whether the run's notes carry a mark (a spot or a face marked on a delivered mesh, application/change_request)."""
+    return any(isinstance(n, Mapping) and n.get("mark") for n in (state or {}).get("user_notes") or [])
+
+
 def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
-                      diag_m: float) -> tuple[dict, dict, dict | None]:
+                      diag_m: float, *, measure=None) -> tuple[dict, dict, dict | None]:
     """THE SIZES THE USER'S REQUIREMENTS SET, as the run applies them - the one copy, read by the run (drive) and by the
     plan step's cost (requirements_cost): the sizes part by part and area by area from the parts reading (AI-fea-9,
     PLAN-fea-29/32), a size for the WHOLE mesh on every part the user did not size (PLAN-fea-33), and a part or area
@@ -996,6 +1370,10 @@ def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
     # PLAN-fea-36: a whole part asked "finer" or "coarser" with no number is sized once the plan's own sizes are known
     scaled = {k: v for k, v in sizes.items() if "scale" in v}
     sizes = {k: v for k, v in sizes.items() if "scale" not in v}
+    if asked.get("status") == "used":
+        # VER-mark20: a whole-mesh change steps every size; the reader's halving of the part alone, from the same
+        # words, is dropped
+        scaled = PS.without_whole_change(scaled, MR.requirements_of(asked))
     if asked.get("status") != "none":
         # PLAN-fea-33: a size the notes ask for the WHOLE mesh, held like the sizes per part (on every part the
         # user did not size themselves)
@@ -1008,6 +1386,8 @@ def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
         if CA.asked(MR.requirements_of(asked)):
             controls = MR.requirements_of(asked)
     if scaled:
+        # VER-mark23: a change on a delivered mesh is sized from what that mesh measured there (`measure`: the run's)
+        scaled = PS.with_measured(scaled, measure)
         scaled = PS.resolve_scales(scaled, P.zones(record), base_m=P.base_size(diag_m), whole=sizes)
         sizes = {**sizes, **{k: v for k, v in scaled.items() if not v.get("kept")}}
         # an area asked finer that keeps the rules' sizes (PLAN-fea-36) holds its zones against its part's size only
@@ -1018,7 +1398,7 @@ def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
 
 
 def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None, surface, diag_m: float, *,
-                       picks: bool = True, state: dict | None = None) -> dict:
+                       picks: bool = True, state: dict | None = None, ws: Path | None = None) -> dict:
     """WHAT THE PLANNER IS GIVEN FROM THE USER'S REQUIREMENTS - the one copy, used by the run (drive, before its first
     planning) and by the plan step's cost (fea_plan_options.requirements_plan, NOTE-26), so the count said in the
     chat and the count the run plans come from the same inputs: the parts reading with the faces picked on the model
@@ -1029,11 +1409,24 @@ def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None
     from meshpipeline.engines import control_appliers as CA
     from meshpipeline.engines import mesh_requirements as MR
 
+    # VER-mark19: a mark asking better shapes, layers or a look sizes nothing, whatever the parts reader made of its words
+    part_sizes = PS.without_unsized_marks(part_sizes, (state or {}).get("user_notes") or [])
+    # NOTE-31: words sent with faces picked never size a whole part, whatever the parts reader made of them
+    part_sizes = PS.without_picked_words(part_sizes, (state or {}).get("user_notes") or [],
+                                         MR.requirements_of(asked or {}))
     if picks:
         # VER-18: the run's state carries the marks of a second look; the plan step's cost has none
         from meshpipeline.engines.marked_spots import with_marks
         part_sizes = PS.with_picks(part_sizes, with_marks(MR.requirements_of(asked or {}), state), surface)
-    sizes, scaled, controls = requirement_sizes(record, asked, part_sizes, diag_m)
+        part_sizes = spec_faces_once(part_sizes)
+    measure = None
+    if ws is not None:
+        # VER-mark23: the run measures the delivered mesh a change was asked on; the plan step's cost does not (no ws)
+        from meshpipeline.engines import mark_measure as MM
+
+        def measure(job: str, faces: list[str], spot):
+            return MM.size_at(MM.previous_mesh(Path(ws), job), faces, spot)
+    sizes, scaled, controls = requirement_sizes(record, asked, part_sizes, diag_m, measure=measure)
     finer = PS.finer_outcomes(scaled)
     rec = dict(record)
     if controls is not None:
@@ -1189,7 +1582,7 @@ def prepare_assembly(ws: Path, record: dict, surface, *, connection: str, source
         if not len(tri) or not faces:
             continue
         pts = surface.xyz[np.unique(tri)]
-        diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+        diag = own_diag(pts)
         bases.append({"n": p, "id": A.part_id(p), "name": names[p - 1] if p - 1 < len(names) else "",
                       "diag_mm": round(diag, 6), "faces": sorted(faces, key=lambda f: int(f.rsplit("_", 1)[-1]))})
     record["part_bases"] = bases
@@ -1215,6 +1608,21 @@ def prepare_assembly(ws: Path, record: dict, surface, *, connection: str, source
         # PLAN-fea-35: which parts were fused together, each fuse's limit and time, and what was tied instead
         record["assembly_plan"]["join"] = sidecar["join"]
     return record
+
+
+def own_diag(pts) -> float:
+    """PLAN-fea-17: a part's size as the diagonal of its OWN box (along its principal directions), so two copies of a
+    part placed or turned differently get the same base size - the box along x, y and z made a blade turned 120
+    degrees 5% smaller than its twin."""
+    import numpy as np
+
+    p = np.asarray(pts, dtype=float).reshape(-1, 3)
+    if len(p) < 2:
+        return 0.0
+    q = p - p.mean(axis=0)
+    axes = np.linalg.svd(q, full_matrices=False)[2]
+    r = q @ axes.T
+    return float(np.linalg.norm(r.max(axis=0) - r.min(axis=0)))
 
 
 def join_decision(join: dict, asm: dict | None = None) -> dict:
@@ -1313,6 +1721,44 @@ def walls_of(record: dict) -> dict[str, float]:
     return out
 
 
+def shell_fallback_floor(ws: Path, record: dict) -> float | None:
+    """fea_plan SHELL_FALLBACK_KEY: the shell route's floor (engines/shell_plan FLOOR_WALLS of the plates' wall), in
+    metres, for the solid made when an asked-for shell was not: the thinnest shell wall the extraction read, else the
+    thinnest wall a real share of the part's area has (FALLBACK_WALL_SHARE: slivers, tiny faces and small rounds are
+    next to no area; a thin pocket floor is much of it - the median FACE's wall read 6.8 mm on milled 6 mm plates
+    with 2 mm pocket floors, and set those floors aside); None when neither is known."""
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import shell_run
+    from meshpipeline.engines.shell_plan import FLOOR_WALLS
+
+    walls: list[float] = []
+    try:
+        shell = json.loads((ws / shell_run.FOLDER / ms.RECORD_FILE).read_text())
+        walls = [float(p["thickness_mm"]) * 1e-3 for p in shell.get("pairs") or []
+                 if p.get("shell") and float(p.get("thickness_mm") or 0.0) > 0]
+    except (OSError, ValueError, TypeError, KeyError):
+        walls = []
+    if walls:
+        return FLOOR_WALLS * min(walls)
+    walls_m = walls_of(record)
+    rows = record.get("faces") or {}
+    weighted = sorted((t, float((rows.get(n) or {}).get("area_mm2") or 0.0)) for n, t in walls_m.items())
+    total = sum(a for _t, a in weighted)
+    if total <= 0:
+        measured = sorted(walls_m.values())
+        return FLOOR_WALLS * measured[len(measured) // 2] if measured else None
+    seen = 0.0
+    for t, a in weighted:
+        seen += a
+        if seen >= FALLBACK_WALL_SHARE * total:
+            return FLOOR_WALLS * t
+    return FLOOR_WALLS * weighted[-1][0]
+
+
+#: the share of the measured area under the wall the solid fallback's floor is read from (shell_fallback_floor)
+FALLBACK_WALL_SHARE = 0.1
+
+
 def _histogram(surface, zone_list: list[dict], levers: list[dict], diag_m: float, *, limit: float | None = None,
                recount: bool = True, scale: float = 1.0, walls: dict[str, float] | None = None,
                base_m: float | None = None, fits_only: bool = False):
@@ -1359,6 +1805,11 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
     levers = list(levers or [])
     zone_list, applied = FA.apply_zones(P.zones(record, tighten=L.tightened(levers)), _used(ai), record,
                                         diag_m=diag_m)
+    fallback = record.get(P.SHELL_FALLBACK_KEY) or {}
+    aside: list[dict] = []
+    if fallback.get("floor_m"):
+        # a shell asked for and not made: the solid is sized with the shell's own floor (SHELL_FALLBACK_KEY)
+        zone_list, aside = P.fallback_floor(zone_list, float(fallback["floor_m"]))
     s, u = float(scale or 1.0), float(beyond or 1.0)
     # NOTE-13: THE CONTROLS the user's words set (contracts/mesh_controls), applied at this one seam by the
     # registry's appliers (the measurement record carries the set into every plan of the run)
@@ -1370,7 +1821,10 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
     # size range - the saved meshing standard's "shortest edge over 0.5 x the global size" held a 1 mm wall's
     # elements at 5 mm, so the 5 through it the notes asked became 0.2 (job 4b1ee697)
     knobs: dict = {"zones": zone_list, "growth": growth, "gentle": growth < P.GROWTH}
-    controls = CA.apply("fea_solid", record.get(CA.RECORD_KEY), knobs)
+    # AI-fea-12: a count asked for one place that the AI set there (an edge band, a thin run) is not also set on
+    # every wall
+    controls = CA.apply("fea_solid", record.get(CA.RECORD_KEY), knobs,
+                        placed=FA.placed_controls(applied, CA.asked(record.get(CA.RECORD_KEY))))
     zone_list, growth = knobs["zones"], float(knobs["growth"])
     # NOTE-xx: "finer at the edges" - a zone along every sharp edge, at the one step of the part's own size (the
     # user's base when their sizes set one); relative, so under a count it moves with the count
@@ -1401,6 +1855,12 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
                     scale=s, beyond=u, base_m=base_m)
     if controls:
         plan["controls"] = controls
+    if fallback.get("floor_m"):
+        said = P.fallback_words(aside, float(fallback["floor_m"]))
+        plan[P.SHELL_FALLBACK_KEY] = {"floor_m": float(fallback["floor_m"]), "set_aside": len(aside),
+                                      "why": str(fallback.get("why") or ""), "words": said}
+        if said:
+            plan["words"] = [said, *(plan.get("words") or [])]
     if eased and eased != 1.0:
         plan["eased"] = round(float(eased), 4)           # NOTE-xx: the user's no-number places, eased for the count
     if sizes:
@@ -1438,8 +1898,8 @@ FLOOR_STEPS = 14
 #: PLAN-fea-8: THE ORDER A PLAN OVER ITS LIMIT IS COARSENED IN, kind by kind - the low-stress bulk first,
 #: the stress raisers last (27 Oct): rounds (sized for their shape only), capped sharp corners (their
 #: stress never settles), walls and the parts' own sizes, then holes, fillets and notches.
-COARSEN_ORDER: tuple[tuple[str, ...], ...] = (("round", "relief"), ("corner",), ("wall", "wall_spot", "part"),
-                                              ("hole", "fillet", "notch"))
+COARSEN_ORDER: tuple[tuple[str, ...], ...] = (("round", "relief"), ("corner",), ("wall", "wall_spot", "taper", "part"),
+                                              ("hole", "fillet", "notch", "junction", "section", "blend"))
 
 
 def _group_floors(zone_list: list[dict], floors_done: dict[str, float], group) -> list[float]:
@@ -1637,7 +2097,7 @@ def typed_count(state: Mapping | None) -> dict | None:
     from meshpipeline.agents.intake import plan_talk as PT
     from meshpipeline.contracts.user_notes import own_notes
     for n in reversed(own_notes((state or {}).get("user_notes") or [])):
-        for c in PT.count_asks(str(n.get("text") or "")):
+        for c in PT.count_asks(str(n.get("text") or ""), n.get("counts_before") or ()):
             return {"elements": int(c["value"]), "mode": {"ceiling": "at_most", "floor": "at_least"}.get(
                 str(c["what"]), "about"), "quote": str(n.get("text") or "")[:200], "source": "notes"}
     return None
@@ -2104,6 +2564,17 @@ def reaim_factor(plan: dict, facts: dict) -> float | None:
     return (cells / est) ** REAIM_DAMP
 
 
+def _places(state, plan: Mapping) -> list[dict]:
+    """NOTE-30: the places the notes ask finer by their shape, against this plan's zones ([] with none)."""
+    from meshpipeline.engines import fea_place_words as FW
+    from meshpipeline.engines import mesh_requirements as MR
+    try:
+        return FW.placed(MR.notes_text(state or {}), plan.get("zones"))
+    except Exception:  # noqa: BLE001 - a line of words never stops a run
+        logger.debug("fea driver: places in the notes not read", exc_info=True)
+        return []
+
+
 def _requirements_of(plan: dict) -> dict | None:
     """The notes' requirement set the plan carries (NOTE-7), or None."""
     from meshpipeline.engines import mesh_requirements as MR
@@ -2123,6 +2594,9 @@ def _restate(record: dict, plan: dict) -> dict:
         plan["words"] = [*plan["words"], note]
     plan["decisions"] = P.decisions(record, plan)
     plan = _with_ai(plan)
+    # NOTE-30: the places the notes asked finer by their shape - found (and the size held there) or said not found
+    from meshpipeline.engines import fea_place_words as FW
+    plan["words"] = [*plan["words"], *FW.words(plan.get("places"))]
     # AI-fea-9: how the sizes in the notes were tied to the parts, and what was not applied
     plan["words"] = [*plan["words"], *PS.told(plan.get("part_sizes"), _requirements_of(plan))]
     if plan.get("requirements"):
@@ -2152,6 +2626,7 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
     words say the built count as well (a plan at the lowest valid sizes that built under the count is not said to
     have missed it)."""
     from meshpipeline.contracts.user_notes import record_remark
+    _quality_mark_rows(ws)
     try:
         plan = json.loads((ws / P.PLAN_FILE).read_text())
         cells = int(json.loads((ws / "quality.json").read_text()).get("cells") or 0)
@@ -2170,10 +2645,19 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
     if plan.get("user_sizes") or (plan.get("part_sizes") or {}).get("status") not in (None, "none"):
         # a place asked finer (PLAN-fea-36) has its own line already (fea_finer:<id>, said before meshing)
         own = {str(r.get("words")) for r in plan.get("finer") or []}
-        said = ([w for w in P.user_words(plan) if w not in own][:1]
+        # VER-mark21: a step of the whole mesh (VER-mark16) is said once, as measured (_measured_changes) - never as the
+        # plan's band ("meshed at 13.8 mm, nothing finer than 1.4 mm - finer than you asked only where ...")
+        stepped = ("You asked for finer overall", "You asked for coarser overall")
+        said = ([w for w in P.user_words(plan, measured_asks(ws)) if w not in own and not str(w).startswith(stepped)][:1]
                 or PS.told(plan.get("part_sizes"), _requirements_of(plan))[:1])
         if plan.get("by_choice_failed") == "sizes":
             said = [BY_CHOICE_WORDS["sizes"]]
+        elif any(isinstance(v, dict) and v.get("rule") == "VER-mark16" for v in (plan.get("user_sizes") or {}).values()):
+            # VER-mark24: "finer overall" on a delivered mesh is said once, measured (_measured_changes) - the reading's
+            # own line with its planned size ("Built: about 1.31 mm") beside it gave one change two sizes (c1, 10 Dec)
+            from meshpipeline.contracts.user_notes import drop_remark
+            drop_remark(ws, by="fea_part_sizes")
+            said = []
         elif said and any(v.get("whole") and v.get("set_m") for v in (plan.get("user_sizes") or {}).values()):
             # FEAREQ-new3: after meshing, the size typed for the whole mesh is said with the size measured - the
             # number its row is judged on (fea_requirements.typical_size)
@@ -2204,6 +2688,102 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
                                          asked_summary(delivered, list(MR.not_applied_words(plan.get("requirements"))))),
                                      delivered),
                       by="mesh_requirements", whole=True)
+        # VER-mark12 / VER-mark13: each mark's ask once, in the mark's own row of the result (a spot asked finer or a
+        # size is held inside the spot on a solid; coarser is made on the whole face, and said)
+        from meshpipeline.engines.mark_rework import add_results
+        add_results(ws, _measured_marks(ws, plan, MR.mark_rows(delivered, spot_kinds=("size",))))
+    _measured_changes(ws, plan)
+
+
+def measured_asks(ws: Path) -> dict[str, tuple[float, bool | None]]:
+    """NOTE-55: each size asked on an area (picked faces, a feature) as the built mesh's check measured it - area id ->
+    (mm on its faces, met) - so the "From your notes" line says the same number as the ask's row. {} before a check."""
+    try:
+        rows = (json.loads((ws / "quality.json").read_text()).get("requirements") or {}).get("rows") or []
+    except (OSError, ValueError, AttributeError):
+        return {}
+    got = {str(r["area"]): (float(r["measured"]), r.get("met")) for r in rows
+           if isinstance(r, dict) and r.get("area") and isinstance(r.get("measured"), (int, float))
+           and not r.get("at_spot")}
+    # NOTE-55: the size asked for the whole mesh, as its own row measured it ("meshed at 5 mm, and nothing in them
+    # finer than 1.83 mm" beside the row's "about 2.93 mm, finer than the 5 mm asked": dev, 11 Dec, job 19ec1c38)
+    whole = next((r for r in rows if isinstance(r, dict) and r.get("field") == "global"
+                  and isinstance(r.get("measured"), (int, float))), None)
+    if whole is not None:
+        got[P.MEASURED_WHOLE] = (float(whole["measured"]), whole.get("met"))
+    return got
+
+
+def _measured_marks(ws: Path, plan: dict, rows: list[dict]) -> list[dict]:
+    """VER-mark21: a change's mark rows judged on the two meshes (engines/mark_measure). Never raises."""
+    try:
+        from meshpipeline.engines import mark_measure as MM
+        job = MM.change_job(plan, ws)
+        return MM.mark_rows(ws, rows, plan, MM.previous_mesh(ws, job)) if job and rows else rows
+    except Exception:  # noqa: BLE001 - the rows as they were; nothing is claimed beyond them
+        logger.warning("the marks' rows were not measured against the last mesh", exc_info=True)
+        return rows
+
+
+def _measured_changes(ws: Path, plan: dict) -> None:
+    """VER-mark21: every line that says what a change on a delivered mesh did, said as measured - before on the job it
+    was asked on, after on this mesh - replacing the plan's own numbers (said before meshing). Never raises."""
+    try:
+        from meshpipeline.contracts.user_notes import drop_remark, record_remark
+        from meshpipeline.engines import mark_measure as MM
+        job = MM.change_job(plan, ws)
+        if not job:
+            return
+        prev = MM.previous_mesh(ws, job)
+        for key, words in MM.finer_lines(ws, plan, prev):
+            drop_remark(ws, by=key)
+            record_remark(ws, words, by=key)
+        whole = MM.whole_line(ws, plan, prev)
+        if whole:
+            record_remark(ws, whole, by="whole_change")
+        else:
+            # VER-mark23: what moved AWAY from the marks, measured - never "nothing changed elsewhere" unmeasured
+            ew = MM.elsewhere(ws, plan, prev, _marked_faces(ws, plan))
+            MM.write_elsewhere(ws, ew)
+            record_remark(ws, ew["said"], by="elsewhere")
+        # VER-mark24: a change's result says each thing once, as measured: the AI steps' own readings (said before
+        # meshing, in their words - "Face_2 ... no feature ID can be assigned", "the static stress raisers", a third
+        # size for the same change) step aside for the measured lines
+        for by in AI_REMARKS:
+            drop_remark(ws, by=by)
+    except Exception:  # noqa: BLE001 - the delivered mesh stands; the plan's numbers are never said unmeasured
+        logger.warning("the change was not measured against the last mesh", exc_info=True)
+        from meshpipeline.contracts.user_notes import drop_remark
+        for r in plan.get("finer") or []:
+            if isinstance(r, dict) and r.get("change"):
+                drop_remark(ws, by=f"fea_finer:{r['id']}")
+
+
+#: VER-mark24: the remarks the AI steps keep (record_remark's `by`), set aside on a change run once it is measured
+AI_REMARKS = ("fea_ai", "builder")
+
+
+def _marked_faces(ws: Path, plan: dict) -> set[str]:
+    """The faces this change's marks are on (the plan's changed places, its marked rows, the marks kept in the
+    workspace): the rest of the part is "elsewhere"."""
+    from meshpipeline.engines import mark_measure as MM
+    from meshpipeline.engines.mark_rework import read_asks
+    out = {str(f) for r in plan.get("finer") or [] if isinstance(r, dict) and r.get("change") for f in r.get("faces") or []}
+    out |= {str(f) for e in MM._local(plan) if e.get("mark") for f in e.get("faces") or []}
+    out |= {str(f) for a in read_asks(ws) for f in a.get("faces") or []}
+    return out
+
+
+def _quality_mark_rows(ws: Path) -> None:
+    """VER-mark18: each mark asking better quality, its row from the mesher's record (quality.json). Never raises."""
+    try:
+        q = json.loads((ws / "quality.json").read_text())
+        if q.get("fea_mark_quality"):
+            from meshpipeline.engines.gmsh import fea_mark_quality as FMQ
+            from meshpipeline.engines.mark_rework import add_results
+            add_results(ws, FMQ.rows(q["fea_mark_quality"]))
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 #: PLAN-fea-13: THE FILL RATE BY COMPLEXITY - elements per second of one native gmsh pass, at the
@@ -3166,6 +3746,9 @@ async def _deliver_surface(ws: Path, rec: dict, *, job_id: str, run, target: dic
                               rec.get("requirements"))
             if said:
                 record_remark(ws, said, by="mesh_requirements", whole=True)
+            # VER-mark12 / VER-mark13: each mark's ask in the mark's own row (a shell sizes the whole face, and says so)
+            from meshpipeline.engines.mark_rework import add_results
+            add_results(ws, MR.mark_rows(rec.get("requirements")))
         _cite(job_id, [{"stage": SR.GATE, "decided": "shell delivered", "value": rec.get("elements"),
                         "rule": "SURF-3", "inputs": {"solid_made": False},
                         "words": "The shell on the surface is the delivered mesh: the file holds no solid to mesh."}])
@@ -3188,6 +3771,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     ws = Path(workspace)
     # RUN-11: where the run's time goes, step by step (engines/fea_times)
     TIMES.start(ws)
+    # NOTE-spec1: the model spec in the workspace - the shell run (its own process) and the deck writer read this copy;
+    # with nothing said, nothing is written (NOTE-9)
+    keep_spec(ws, state)
+    # VER-any7 / VER-any8: a mark's "even" becomes the size measured round it, a shell's "smooth" better shapes there -
+    # before anything reads the marks
+    from meshpipeline.application import mark_intent as _MI
+    _MI.resolve(ws, state, route="solid" if mesh_as_of(state) == "solid" else "shell")
     if staged_solid(ws) is None:
         logger.warning("fea driver: no staged solid in %s - job_id=%s", ws, job_id)
         await run.fence("deliver builder outcome")
@@ -3330,6 +3920,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             outcome = run.outcome(produced_deliverable=False, failure_marker=BUILD_FAILED)
             return False, BUILD_FAILED, outcome
         asm = record.get("assembly_plan") or {}
+        apart = P.apart_words(asm)
+        if apart:
+            # PLAN-fea-17: no part touches another - said as its own line, plainly, before any mesh is made
+            await _N.asay(publish, apart, op_id="fea:join:apart")
         if asm.get("join"):
             _cite(job_id, [join_decision(asm["join"], asm)])
             from meshpipeline.cad import assembly_join as AJ
@@ -3390,12 +3984,21 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     ai = await FA.decide(record, FA.with_rules_asks(state or {}, asked), P.zones(record),
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
                          wait_s=ai_wait_s(run), kept=plan_step_ai(state))
+    # AI-fea-10: a change on a delivered mesh keeps the AI's choices that mesh was built with (the holes it refined
+    # stay refined); what the person asked is applied by the rules on top
+    ai = carried_choices(ws, state, ai, record)
     # what the AI did with the user's notes, kept for the result's "From your notes" line
     # - only when the rules decided none of the notes' asks (NOTE-13; a strictness is theirs too, NOTE-14): beside the
     # rules' own lines a model's sentence could only say them again, or wrongly (A6, round 12)
-    if (ai.get("decision") or {}).get("notes_remark") and _MR.ai_remark_kept_for(asked, skip=_MR.COUNT_FIELDS):
-        from meshpipeline.contracts.user_notes import record_remark
-        record_remark(ws, ai["decision"]["notes_remark"], by="fea_ai")
+    # VER-mark21: nor when the notes carry marks - each mark's row says what was done there, measured; the model's
+    # sentence is never checked ("Applied the request for better quality on the selected faces" beside a quality row
+    # that was not done, c4 replayed on the real plan decision, 10 Dec)
+    if ((ai.get("decision") or {}).get("notes_remark") and _MR.ai_remark_kept_for(asked, skip=_MR.COUNT_FIELDS)
+            and not marked_notes(state)):
+        from meshpipeline.contracts.user_notes import record_remark, says_internal_ids
+        # VER-mark24: a reading that names the CAD's ids is not shown ("Face_2 ... no feature ID can be assigned")
+        if not says_internal_ids(ai["decision"]["notes_remark"]):
+            record_remark(ws, ai["decision"]["notes_remark"], by="fea_ai")
     # PLAN-fea-27: an element count the user named, as the AI read it from their notes (AI-fea-4); else the team's
     # saved count (STD-1)
     target = element_target(state, ai, asked)
@@ -3420,12 +4023,22 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                          wait_s=ai_wait_s(run))
             # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface)
             # VER-18: a spot marked for a second look is made finer there, as a picked area
+            read_early = PS.without_picked_words(
+                PS.without_unsized_marks(read_early, (state or {}).get("user_notes") or []),
+                (state or {}).get("user_notes") or [], MR.requirements_of(asked))
             read_early = PS.with_picks(read_early, _with_marks(MR.requirements_of(asked), state), surface)
             if read_early.get("status") != "none":
                 _cite(job_id, PS.decisions(read_early))
             # SHMESH-52b: a hole-like or picked face keeps its triangles, so a face the shell makes an edge of is sized
             # on that edge
             SP.write(ws, SP.with_shapes(SP.from_reading(read_early), surface))
+    # VER-shmark1..3: a change asked by marks on a finished shell - the marks kept for the shell run, and the finished
+    # run's own shell files fetched beside them (the local route's mesh, the kept plan, the size measured at each mark)
+    from meshpipeline.application import change_spec as _CS
+    from meshpipeline.engines import shell_mark as SM
+    kept_marks = SM.write_marks(ws, (state or {}).get("user_notes") or [], whole=_CS.whole_why(state))
+    if kept_marks and kept_marks.get("job"):
+        await asyncio.to_thread(SM.fetch_parent, ws, str(kept_marks["job"]))
     # (the shell run's steps and its mesh so far, seen while it works: engines/shell_progress)
     async with PROG.watched(ws, publish, job_id=job_id, budget_s=shell_run_limits(run)[0],
                             machine=SMACH.machine_words()):
@@ -3468,33 +4081,70 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 from meshpipeline.engines import mesh_requirements as MR
                 from meshpipeline.engines.meshing_standard import remark as led
                 from meshpipeline.engines.shell_requirements import summary as asked_summary
-                notes_line = MR.closing(led(asked, asked_summary(shelled.get("requirements"),
-                                                                 list(MR.not_applied_words(asked)))),
+                _left = list(MR.not_applied_words(asked))
+                if shelled.get("model_route"):
+                    # NOTE-spec18: an ask the model applied (a hex body) is never also told "could not be applied"
+                    from meshpipeline.engines.model_route import not_taken as _not_taken
+                    _left = _not_taken(_left, (state or {}).get("model_spec"))
+                notes_line = MR.closing(led(asked, asked_summary(shelled.get("requirements"), _left)),
                                         shelled.get("requirements"))
                 if notes_line:
                     # the AI's own remark (above) says what it did with the notes for the SOLID plan, which is not
                     # made: beside the shell's asked-against-delivered line it told the user of a solid mesh
                     drop_remark(ws, by="fea_ai")
                     record_remark(ws, notes_line, by="mesh_requirements", whole=True)
+                # VER-mark12 / VER-mark13: each mark's ask in the mark's own row (a shell sizes the whole face, said)
+                from meshpipeline.engines.mark_rework import add_results
+                # VER-shmark4: with the sizes measured at each mark before and after, and how much else changed
+                add_results(ws, SM.rows_with_facts(MR.mark_rows(shelled.get("requirements"),
+                                                                spot_kinds=("finer", "coarser", "size")),
+                                                   shelled.get("mark_change")))
+            # VER-any4: each thing the change's words set in the model, said with what was built
+            _CS.tell(ws, state)
             _cite(job_id, [{"stage": SHELL_GATE, "decided": "shell delivered", "value": shelled.get("elements"),
                             "rule": "SHSTAGE-7", "inputs": {"solid_made": False},
                             "words": "The shell is the delivered mesh: no solid mesh is made beside it."}])
             await run.fence("deliver builder outcome")
             outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
             return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+    from meshpipeline.engines import model_route as _MRT
+    if shelled is not None and not shelled.get("made") and shelled.get(_MRT.TO_SOLID_KEY):
+        # NOTE-spec21: a hex model no brick could be made of is meshed by THIS route with the user's whole plan (the
+        # whole size, the sizes on picked faces, the count, the wall and curve rules, every promise judged on the
+        # delivered mesh) - from here the run is a solid run, never "a shell asked and not made"
+        state = {**(state or {}), _MRT.TO_SOLID_KEY: True}
+        if isinstance(asked, dict) and asked.get(_MR.HERE_KEY):
+            asked = {**asked, _MR.HERE_KEY: "solid"}
+            _MR.write(ws, asked)
+        _cite(job_id, [{"stage": SHELL_GATE, "decided": "meshed as a solid", "value": None,
+                        "rule": _MRT.RULE_TO_SOLID, "inputs": {"asked": "hex", "detail": _MRT.raw_detail(ws).get("bodies")},
+                        "words": str(shelled.get("why") or "")}])
+    elif mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
+        # a shell asked for and not made: the solid delivered instead is sized with the shell's own floor, so its
+        # slivers, tiny edges and small rounds set no size (fea_plan SHELL_FALLBACK_KEY), said in the plan's words
+        floor_m = shell_fallback_floor(ws, record)
+        if floor_m:
+            record[P.SHELL_FALLBACK_KEY] = {"floor_m": float(floor_m), "why": str(shelled.get("why") or "")}
     # AI-fea-9 / PLAN-fea-29: the element sizes the user asked for, part by part, tied to the parts by the vision
     # model from the parts' facts and pictures, checked by the rules; nothing applied when it cannot be read
     part_sizes = (read_early if read_early is not None else
                   await PS.decide(ws, record, surface, state or {}, job_id=job_id, run=run, wait_s=ai_wait_s(run)))
+    # NOTE-spec1: the sizes the model spec gives a body or a picked face hold there, as a sized part or area does
+    from meshpipeline.engines.fea_requirements import part_ids as _part_ids
+    part_sizes = spec_sizes(part_sizes, state, one_part=len(_part_ids(P.zones(record))) <= 1)
     # THE PLANNER'S INPUTS FROM THE REQUIREMENTS, as the plan step's cost takes them (requirement_inputs, NOTE-26).
     # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface) - here
     # unless the shell's early reading applied them. VER-18: a spot marked for a second look is made finer there,
     # as a picked area (engines/marked_spots), by the same call
-    given = requirement_inputs(record, asked, part_sizes, surface, diag_m, picks=read_early is None, state=state)
+    given = requirement_inputs(record, asked, part_sizes, surface, diag_m, picks=read_early is None, state=state,
+                               ws=ws)
     part_sizes = given["part_sizes"]
     if read_early is None and part_sizes.get("status") != "none":
         _cite(job_id, PS.decisions(part_sizes))
     sizes, scaled, controls = given["sizes"], given["scaled"], given["controls"]
+    # NOTE-35/36: what the user was told was set, checked against what the planner is handed - mended or said
+    from meshpipeline.engines import promises as PK
+    sizes = await PK.keep_solid(ws, state, asked, part_sizes, sizes, record, surface, diag_m, publish=publish)
     if controls is not None:
         # NOTE-13: the controls the notes set ride with the record into every plan of the run (make_plan's one seam)
         from meshpipeline.engines import control_appliers as CA
@@ -3566,6 +4216,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     plan["words"] = [*(plan.get("words") or []), said["words"]]
                     plan["size_choice"] = said["inputs"] | {"value": said["value"]}
                 plan["part_sizes"] = part_sizes
+                plan["places"] = _places(state, plan)
                 if finer:
                     plan["finer"] = finer            # PLAN-fea-36: what came of each place asked finer
                 if asked.get("status") != "none":
@@ -3573,6 +4224,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 if by_choice_failed:
                     plan["by_choice_failed"] = by_choice_failed
                 plan = _restate(record, plan)
+                plan = PK.held_reach(ws, plan)            # NOTE-36: a fine zone holds the size asked only so deep
                 if plan.get("ask"):
                     # RUN-18: EVEN THE COARSEST VALID PLAN IS PAST THE SIZE BUILT WITHOUT ASKING - never a silent huge
                     # run: stopped before meshing, with the question (a count or sizes typed answer it)
@@ -3613,6 +4265,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                                beyond=chosen.get("beyond"), sizes=chosen.get("sizes"))
                 plan["limit"] = chosen["limit"]
                 plan["part_sizes"] = part_sizes
+                plan["places"] = _places(state, plan)
                 if finer:
                     plan["finer"] = finer
                 if asked.get("status") != "none":
@@ -3626,6 +4279,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     plan["coarsened"] = chosen["coarsened"]
                     plan["fits"] = True
                 plan = _restate(record, plan)
+                plan = PK.held_reach(ws, plan)            # NOTE-36: a fine zone holds the size asked only so deep
             if n == n0 + 1:
                 _cite(job_id, plan["decisions"])
             if kept is not None:
@@ -3635,6 +4289,18 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 _drop_kept(ws)
             write_plan(ws, plan)
             run.note_authoring()
+            if n == 1 and (FLR.enabled() or FLR.always_local(FLR.local_asks(state))) and FLR.local_asks(state):
+                # VER-mark24 (FEA_LOCAL_REWORK=on): a change asked at marks is made THERE on the delivered mesh, every
+                # other element as it was; nothing made locally re-meshes the part as before
+                _clear_outputs(ws)
+                done = await asyncio.to_thread(FLR.rework, ws, state, plan)
+                if done:
+                    return await _deliver_local(ws, record, done, job_id=job_id, run=run, state=state)
+                whole = FLR.whole_said(ws)
+                if whole:
+                    # VER-mark27: the area asked is most of the part - the whole part is re-meshed, said so
+                    _cite(job_id, [{"stage": "fea_local", "decided": "whole part re-meshed", "value": None,
+                                    "rule": FLR.RULE_WHOLE, "words": whole}])
             _clear_outputs(ws)
             note_native_pass(ws, n)
             note_native_payload(ws, [p for p in PAYLOAD if (ws / p).exists()])
@@ -3998,6 +4664,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         best = _deliver_pass(ws, best, passes, job_id)
         _cite(job_id, open_pairs_decision(ws))
         built_remark(ws, record)
+        # VER-any4: each thing the change's words set in the model, said with what was built
+        from meshpipeline.application import change_spec as _CS
+        _CS.tell(ws, state)
     (ws / "fea_passes.json").write_text(json.dumps({"passes": passes, "delivered": best, "levers": levers}, indent=1))
     if not ok and passes:
         # THE LADDER RAN OUT on a mesh it built: every pass this plan allows was tried, so the same

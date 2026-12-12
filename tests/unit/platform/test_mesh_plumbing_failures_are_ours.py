@@ -143,7 +143,10 @@ def test_a_remote_heard_late_in_its_start_window_is_never_cut_by_it(exchange):
      "capacity", "no machine of that size was free"),
     ("[CLOUD_RUN_FAILED] gmsh: never-heard: a n2-highmem-8 VM was started but its mesher never reported", "never_heard",
      "never began"),
-    ("[CLOUD_RUN_FAILED] gmsh: gone: a n2-highmem-8 VM stopped answering", "gone", "stopped answering"),
+    # RUN-4: a run that RAN and stopped part way is said as that, never as one that could not be started
+    ("[CLOUD_RUN_FAILED] gmsh: gone: a n2-highmem-8 VM stopped answering", "gone", "stopped part way through"),
+    ("[CLOUD_RUN_FAILED] bodyfit: gone: a c2d-standard-32 VM ran out of memory part way through the mesh",
+     "out_of_memory", "ran out of memory part way through"),
     ("[CLOUD_RUN_RESULT_UNCOLLECTED] gmsh: the mesh ran but its result could not be collected", "uncollected",
      "could not be brought back"),
 ])
@@ -152,3 +155,14 @@ def test_each_plumbing_failure_is_told_as_ours_with_its_reason(error, kind, says
     what, nxt = describe("run_infrastructure", {"not_run": {"pass": 1, "where": "gce", "error": error}})
     assert says in what and "our failure" in what
     assert "CAD" not in what + nxt and "geometry check" not in what + nxt and "run it again" in nxt
+
+
+
+def test_a_run_that_ran_and_stopped_part_way_is_never_said_as_not_started():
+    # dev-areen job 4ee9e54f (10 Dec): the hex core worked an hour on its VM, which then stopped it; the stop read
+    # "the service that runs the mesher failed to take the job or to return its result"
+    what, _ = describe("run_infrastructure", {"not_run": {"where": "gce", "error": (
+        "[CLOUD_RUN_FAILED] bodyfit: gone: the mesher on a c2d-standard-32 VM ended part way through the mesh "
+        "without a result (exit code 137)")}})
+    assert "was building your mesh" in what
+    assert "never ran" not in what and "could not be started" not in what and "failed to take" not in what

@@ -33,6 +33,111 @@ async def decide(ws: Path, record: Mapping, surface, state: Mapping, *, job_id: 
                            enabled=FEA_AI if enabled is None else enabled, wait_s=wait_s)
 
 
+def without_unsized_marks(ps: Mapping | None, notes) -> Mapping | None:
+    """VER-mark19: the parts reading with every entry that quotes the words of a mark whose own ask asks no size (better
+    shapes, layers, a look) taken out - the parts reader never sizes a part or an area from them. `ps` itself when
+    there is nothing to take out."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    texts = MR.unsized_mark_words(notes)
+    if not texts or not isinstance(ps, Mapping) or ps.get("status") != "used":
+        return ps
+    entries = [e for e in ps.get("entries") or [] if not MR.quote_in(e.get("quote"), texts)]
+    if len(entries) == len(ps.get("entries") or []):
+        return ps
+    return {**ps, "entries": entries}
+
+
+#: NOTE-31: words sent with faces picked never size a whole part
+RULE_PICK_NOT_PART = "NOTE-31"
+NOT_ON_PICK_WORDS = "could not be placed on the faces you picked, so no size was changed for it"
+
+
+def without_picked_words(ps: Mapping | None, notes, req: Mapping | None = None) -> Mapping | None:
+    """NOTE-31: the parts reading with every entry that ties words sent WITH faces picked to a whole part taken out.
+    Those words are for the picked faces (engines/mesh_requirements.picked_for) and the pick's own entry sizes them
+    (with_picks); the reader's whole-part entry for the same words is never applied, whether or not a pick entry was
+    made (dev, 11 Dec: "on everything ive sslected here, mesh at 0.5mm" with 5 faces picked sized Part_1 at 0.5 mm
+    and replaced the 5 mm the user asked for the whole mesh). When no pick entry holds the words either, that is
+    told. `ps` itself when there is nothing to take out."""
+    from meshpipeline.contracts.user_notes import own_notes
+    from meshpipeline.engines import mesh_requirements as MR
+
+    if not isinstance(ps, Mapping) or ps.get("status") != "used":
+        return ps
+    own = own_notes(notes or [])
+    if not any(isinstance(n, Mapping) and n.get("faces") for n in own):
+        return ps
+    features = set(ps.get("features") or {})
+    keep, gone = [], []
+    for e in ps.get("entries") or []:
+        parts = [str(p) for p in e.get("parts") or []]
+        whole = bool(parts) and not any(p in features for p in parts) and not e.get("picked")
+        (gone if whole and MR.picked_for(e.get("quote"), own) else keep).append(e)
+    if not gone:
+        return ps
+    held = [MR._squash(str(x.get("quote") or "")) for x in (req or {}).get("local") or []
+            if isinstance(x, Mapping) and x.get("faces")]
+    dropped = list(ps.get("dropped") or [])
+    for e in gone:
+        q = MR._squash(str(e.get("quote") or ""))
+        if not any(h and (h in q or q in h) for h in held):
+            dropped.append(f'"{" ".join(str(e.get("quote") or "").split())[:200]}": {NOT_ON_PICK_WORDS}')
+    return {**ps, "entries": keep, "dropped": dropped}
+
+
+def spec_body_sizes(spec: Mapping | None, notes, *, one_part: bool) -> tuple[dict, list[str]]:
+    """NOTE-34: the model spec's sizes per body the run applies - less a body size the spec's reader made from words
+    sent WITH faces picked: those words are the pick's (engines/mesh_requirements.bind_picks), never the whole part's
+    (finding 9 of the promise audit, 11 Dec). NOTE-43: on an assembly as on one part (F13, 11 Dec: "all of these at
+    3mm" with 3 faces picked sized two whole bodies, 6.3 M elements), unless the words say the body ("this part",
+    its name: engines/mesh_requirements.says_body). `one_part`: the only body is the whole mesh. Returns
+    (body id -> mm, the lines to tell: only when no plain size of the pick's own note holds the words)."""
+    from meshpipeline.contracts import model_spec as SPEC
+    from meshpipeline.contracts.user_notes import own_notes, said
+    from meshpipeline.engines import mesh_requirements as MR
+
+    bodies = {k: float(v) for k, v in SPEC.per_body(spec, "size_mm").items()}
+    if not bodies:
+        return bodies, []
+    # NOTE-43: on an assembly too - the faces' bodies keep the whole mesh's size unless the words say the body
+    names = [str((b or {}).get("name") or "") for b in ((spec or {}).get("bodies") or {}).values()
+             if isinstance(b, Mapping)]
+    own = [n for n in own_notes(notes or []) if isinstance(n, Mapping) and n.get("faces")]
+    if not own:
+        return bodies, []
+    told: list[str] = []
+    for r in (spec or {}).get("brief") or []:
+        if not isinstance(r, Mapping):
+            continue
+        quote = str(r.get("quote") or "")
+        owner = None if MR.says_whole_mesh(quote) else MR.owner_note(quote, own)
+        if owner is None or (not one_part and MR.says_body(quote, names)):
+            continue
+        for s in r.get("set") or []:
+            p = str((s or {}).get("path") or "").split(".")
+            if len(p) == 3 and p[0] == "bodies" and p[2] == "size_mm" and p[1] in bodies:
+                bodies.pop(p[1])
+                if MR.plain_size_mm(said(owner)) is None:
+                    told.append(f'"{" ".join(quote.split())[:200]}": {NOT_ON_PICK_WORDS}')
+    return bodies, told
+
+
+def without_whole_change(scaled: Mapping[str, Mapping], req: Mapping | None) -> dict[str, dict]:
+    """VER-mark20: the whole parts asked "finer" or "coarser" by the parts reader, less those it read from the words
+    a whole-mesh change was made of (engines/mesh_requirements.whole_change): those words step EVERY size of the
+    plan by one share (engines/fea_requirements.whole_sizes), so the reader's halving of the part's own size alone
+    would only be that ask again, done worse (dev, 10 Dec: "a bit finer overall" halved the part's 13.8 mm and left
+    its holes and fillets as they were - 113,963 -> 115,815 elements)."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    step = (req or {}).get(MR.WHOLE_CHANGE) or {}
+    words = MR._squash(str(step.get("quote") or ""))
+    if not step.get("scale") or not words:
+        return {k: dict(v) for k, v in (scaled or {}).items()}
+    return {k: dict(v) for k, v in (scaled or {}).items() if v.get("faces") or not MR.quote_in(v.get("quote"), [words])}
+
+
 def sizes_of(ps: Mapping | None) -> dict[str, dict]:
     """The plan's sizes from a reading: part id -> {"min_m", "max_m"}; an area inside a part (NOTE-6, PLAN-fea-32)
     also carries its faces and its plain name. A whole part asked "finer" or "coarser" with no number carries
@@ -49,7 +154,7 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
     features = set(ps.get("features") or {})
     for e in entries:
         scale = SCALES.get(str(e.get("ask") or ""))
-        if scale is None or _edges_entry(e, features):
+        if scale is None or _edges_entry(e, features) or _placed_entry(e, features):
             continue                    # (NOTE-xx: "finer at the edges" is sized along the edges - edge_asks)
         for p in [*e.get("parts", []), *e.get("rest_parts", [])]:
             if p in features:
@@ -60,10 +165,28 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
                                    # VER-9: asked on a delivered mesh ("Request a change"): against that mesh
                                    **({"change_of": str(e["change_of"])} if e.get("change_of") else {}),
                                    # VER-18: a spot marked for a second look, and what that look found there
-                                   **({k: e[k] for k in _MARKED if k in e} if e.get("marked") else {})})
+                                   **({k: e[k] for k in _MARKED if k in e} if e.get("marked") else {}),
+                                   # NOTE-54: the holes our reading took for "the bolt holes", said with the result
+                                   **({"chosen": str(e["chosen"])} if e.get("chosen") else {}),
+                                   **({"left": str(e["left"])} if e.get("left") else {})})
             else:
                 out.setdefault(p, {"scale": scale, "quote": e.get("quote") or "", "rest": p in e.get("rest_parts", [])})
+    for e in entries:
+        # VER-mark13: a spot marked by a click - its area is sized in the spot's ball, not on the whole face
+        if e.get("spot_m"):
+            for p in e.get("parts", []):
+                if p in features and p in out:
+                    out[p]["spot_m"] = [float(x) for x in e["spot_m"]]
+                    if e.get("spot_along"):
+                        out[p]["spot_along"] = True               # VER-mark35: along the edge through the spot
     return out
+
+
+def _spot(v: Mapping) -> dict:
+    """VER-mark13 / VER-mark35: the spot an area is sized in, and whether its ask runs along the edge through it."""
+    if not v.get("spot_m"):
+        return {}
+    return {"spot_m": v["spot_m"], **({"spot_along": True} if v.get("spot_along") else {})}
 
 
 #: NOTE-xx: "finer at/around/near the edges" - the EDGES of the part (every sharp edge), not the whole part: words that
@@ -87,6 +210,16 @@ def _edges_entry(e: Mapping, features: set[str]) -> bool:
     parts = [*e.get("parts", []), *e.get("rest_parts", [])]
     # (finer only: "coarser at the edges" has no edge size coarser than the part's own to hold - read as before)
     return (str(e.get("ask") or "") == "refine" and names_edges(str(e.get("quote") or "")) and bool(parts)
+            and not any(p in features for p in parts))
+
+
+def _placed_entry(e: Mapping, features: set[str]) -> bool:
+    """NOTE-30: a "finer" entry whose words name a place by its shape ("the trailing edges", "the blade roots") and that
+    the reader tied to whole parts: the place is found by geometry (engines/fea_place_words), never the whole part
+    made finer (a 3-blade part asked "fine at the roots" was 14 M elements)."""
+    from meshpipeline.engines.fea_place_words import places_in
+    parts = [*e.get("parts", []), *e.get("rest_parts", [])]
+    return (str(e.get("ask") or "") == "refine" and bool(places_in(str(e.get("quote") or ""))) and bool(parts)
             and not any(p in features for p in parts))
 
 
@@ -164,7 +297,8 @@ def resolve_scales(sizes: Mapping[str, Mapping], zones, *, base_m: float,
         low = min(finest, target)
         out[k] = {"min_m": float(f"{low:.6g}"), "max_m": float(f"{2.0 * target - low:.6g}"), "scale": float(scale),
                   "rule_m": float(f"{base:.6g}"), "quote": v.get("quote") or "", "rest": bool(v.get("rest")),
-                  **({"faces": sorted(faces), "name": v.get("name") or k} if faces else {})}
+                  **({"faces": sorted(faces), "name": v.get("name") or k} if faces else {}),
+                  **_spot(v)}
     if changes:
         # every other size as the plan holds it: the user's sizes for parts and the whole mesh, and the asks just
         # resolved (an area asked finer at its half, a kept area at the rules' sizes)
@@ -204,7 +338,14 @@ def _finer_area(v: Mapping, faces: set[str], own: list, *, around_m: float, scal
             "there_m": float(f"{there:.6g}"), "there_low_m": float(f"{there_low:.6g}"),
             "around_m": float(f"{around_m:.6g}"), "yours": yours, "kept": kept,
             "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
-            "name": v.get("name") or ""}
+            "name": v.get("name") or "", **_chosen(v), **_spot(v)}
+
+
+def _chosen(v: Mapping) -> dict:
+    """NOTE-54: the holes our reading took for "the bolt holes", carried to the result's words."""
+    if not v.get("chosen"):
+        return {}
+    return {"chosen": str(v["chosen"]), **({"left": str(v["left"])} if v.get("left") else {})}
 
 
 def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, Mapping], *, in_part: str,
@@ -231,6 +372,13 @@ def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, 
                 for f in sorted(faces)]
     last, last_low = max(per_face), min(per_face)
     target = last * scale
+    measured = float(v.get("last_m") or 0.0)
+    if measured > 0:
+        # VER-mark23: the size the delivered mesh REALLY had there (with_measured), not the rules' plan rebuilt - an AI
+        # refinement or a neighbour's size it had is not in the rules. "Finer" is finer than both (half what it had,
+        # and never over the rules' own half); "coarser" is the asked step of what it had
+        target = min(target, measured * scale) if scale < 1.0 else measured * scale
+        last = last_low = measured
     floored = scale < 1.0 and floor_m > 0 and target < floor_m * (1 - 1e-9)
     if floored:
         # never coarser than it was: a spot already at or under the floor keeps its size
@@ -241,7 +389,33 @@ def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, 
             "rule_m": float(f"{last:.6g}"), "target_m": t, "there_m": float(f"{last:.6g}"),
             "there_low_m": float(f"{last_low:.6g}"), "around_m": float(f"{whole_m:.6g}"), "yours": yours,
             "kept": False, "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
-            "name": v.get("name") or "", **{k: v[k] for k in _MARKED if k in v}}
+            "name": v.get("name") or "", **{k: v[k] for k in _MARKED if k in v},
+            **({"last_measured": True} if measured > 0 else {}),
+            **_chosen(v), **_spot(v)}
+
+
+#: VER-mark23
+RULE_MEASURED_LAST = "VER-mark23"
+
+
+def with_measured(scaled: Mapping[str, Mapping], measure) -> dict:
+    """VER-mark23: each place asked finer or coarser on a delivered mesh (`change_of`, with faces) given the size that
+    mesh really had there - `measure(job, faces, spot)` in mm (engines/mark_measure.size_at on the job's delivered
+    mesh; the spot's ball for a spot asked finer), kept as `last_m`. A place not measured keeps the rules' rebuilt
+    size (_changed_area). Changes nothing it is given."""
+    out = {}
+    for k, v in (scaled or {}).items():
+        v = dict(v)
+        if measure is not None and v.get("change_of") and v.get("faces") and v.get("scale") is not None:
+            spot = v.get("spot_m") if v.get("spot_m") and float(v["scale"]) < 1.0 else None
+            try:
+                mm = measure(str(v["change_of"]), [str(f) for f in v["faces"]], spot)
+            except Exception:  # noqa: BLE001 - not measured: the rules' size, as before
+                mm = None
+            if mm and float(mm) > 0:
+                v["last_m"] = float(mm) / 1000.0
+        out[k] = v
+    return out
 
 
 def floor_words(row: Mapping) -> str:
@@ -277,14 +451,27 @@ def finer_outcomes(scaled: Mapping[str, Mapping] | None) -> list[dict]:
                "coarser": float(v.get("scale") or 0.5) > 1.0,
                **({"marked": int(v["marked"]), "finding": str(v.get("finding") or ""),
                    "where": str(v.get("marked_where") or "")} if v.get("marked") else {}),
-               **({"floor_mm": float(f"{float(v['floor_m']) * 1e3:.4g}")} if v.get("floor_m") else {})}
+               **({"floor_mm": float(f"{float(v['floor_m']) * 1e3:.4g}")} if v.get("floor_m") else {}),
+               **({"spot_m": list(v["spot_m"])} if v.get("spot_m") else {}),
+               **({"spot_along": True} if v.get("spot_m") and v.get("spot_along") else {}),
+               **_chosen(v)}
         row["words"] = finer_words(row)
         out.append(row)
     return out
 
 
 def finer_words(row: Mapping) -> str:
-    """One area's "finer" outcome in plain words (finer_outcomes' row)."""
+    """One area's "finer" outcome in plain words (finer_outcomes' row). NOTE-54: holes our reading took for "the
+    bolt holes" say so, and that the user may name others."""
+    said = _finer_words(row)
+    if row.get("chosen") and not row.get("marked"):
+        said += (f" We took {row['chosen']} as the holes a bolt would use"
+                 + (f"; {row['left']} are as they were" if row.get("left") else "")
+                 + " - say if you meant other holes.")
+    return said
+
+
+def _finer_words(row: Mapping) -> str:
     if row.get("change"):
         # VER-9: against the delivered mesh the person was looking at
         hi, lo = float(row["there_mm"]), float(row["there_low_mm"])
@@ -312,7 +499,9 @@ def finer_words(row: Mapping) -> str:
 def settled(scaled: Mapping[str, Mapping] | None) -> dict[str, dict]:
     """AI-fea-1's guard (fea_ai.apply_zones, under fea_ai.SETTLED_KEY in the record): the areas asked "finer" with no
     number, whose sizes this rule settles in code - area id -> {"faces", "words"}. {} with none."""
-    return {r["id"]: {"faces": r["faces"], "kept": not r["changed"], "words": r["words"]}
+    return {r["id"]: {"faces": r["faces"], "kept": not r["changed"], "words": r["words"],
+                      # VER-mark32: asked on a delivered mesh - the AI's refinements there stay as that mesh had them
+                      **({"change": True} if r.get("change") else {})}
             for r in finer_outcomes(scaled)}
 
 
@@ -347,4 +536,4 @@ def decisions(ps: Mapping | None) -> list[dict]:
 
 __all__ = ["CONSUMER", "RULE", "SCALES", "decide", "decisions", "edge_asks", "finer_outcomes", "finer_words", "names_edges",
            "part_of_faces", "part_table",
-           "per_part", "resolve_scales", "section", "settled", "sizes_of", "told", "with_picks", "words"]
+           "per_part", "resolve_scales", "section", "settled", "sizes_of", "told", "with_measured", "with_picks", "words"]

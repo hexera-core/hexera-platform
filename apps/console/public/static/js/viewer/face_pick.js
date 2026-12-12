@@ -30,6 +30,10 @@ const views = new Set();                         // {ren, rw, skin}: where the p
 const lit = new Map();                           // chip key -> {id, box, hl: {pts, tris}, actors: Map(view -> [actor])}
 const kept = new Map();                          // face id -> the same, for a face already sent: drawn quiet
 let asking = false, unwatch = null;
+let delivered = null;                            // {pick(hit), live()}: the delivered mesh's own pick (viewer/changes.js)
+
+/** CHAT-llm13: the result screen's face pick (viewer/changes.js): pickAt on that screen picks there, the chip the same. */
+export function bindDelivered(pick, live) { delivered = { pick, live }; }
 
 /** A press and its release are one click (not a turn of the model). */
 export function isClick(down, up) {
@@ -135,10 +139,19 @@ function chipOf(id) {
 /** A click at `hit` (the point on the drawn part, metres): the face there is picked, or dropped when it already was.
  *  Resolves to {picked: id} | {dropped: id} | {full: true} | null (no face there, or not ready). */
 export async function pickAt(hit) {
+  if (!ready() && delivered && delivered.live()) return delivered.pick(hit);
   if (!ready() || !hit || asking) return null;
   asking = true;
   let f = null;
-  try { f = await faceAt(stage.sessionId, hit.point, hit.normal); }
+  try {
+    f = await faceAt(stage.sessionId, hit.point, hit.normal);
+    // NOTE-17b (render first): the part is drawn a moment before its faces are read - a click in that moment
+    // waits for them (a few tries) instead of doing nothing
+    for (let i = 0; f === null && i < 4 && ready(); i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      f = await faceAt(stage.sessionId, hit.point, hit.normal);
+    }
+  }
   catch (e) { console.warn("face pick: the face could not be read", e && e.message); }
   finally { asking = false; }
   if (!f || !f.id || !ready()) return null;
@@ -149,6 +162,8 @@ export async function pickAt(hit) {
   const label = String(f.label || f.id).slice(0, 80);
   const key = chips.add(box, { kind: "face", label, title: label, value: { id: f.id, label }, onRemove: (it) => unlight(it.key) });
   light(key, box, f);
+  // NOTE-spec1: the "Your model" card lights the body this face is of
+  try { window.dispatchEvent(new CustomEvent("hexera:face-picked", { detail: { id: f.id } })); } catch { /* no window */ }
   return { picked: f.id };
 }
 
@@ -167,7 +182,8 @@ function light(key, box, f) {
  * server's face - the very triangles the part is drawn with - drawn after the skin at the same depth, so the depth
  * test lets it win at every angle and never shows it through anything in front of it. */
 const ON_FACE = 0.3;      // a skin corner is on the face within this share of the face triangle's shortest edge
-const FACING = 0.3;       // ... and the skin triangle faces the same way within ~72 degrees (a wall at 90 is not)
+const FACING = 0.3;       // ... and the skin triangle faces the SAME way within ~72 degrees (a wall at 90 is not,
+                          // nor the far side of a thin wall, which faces the opposite way)
 
 function d2tri(px, py, pz, T, o) {            // squared distance from a point to triangle o of T (9 floats each)
   const ax = T[o], ay = T[o + 1], az = T[o + 2];
@@ -224,29 +240,50 @@ export function onSkin(skin, pts, tris) {
       if (list) list.push(t); else cells.set(key, [t]);
     }
   }
-  const onFace = (x, y, z) => {
+  let far = 0;                                  // (set by onFace: how far the point is from the triangle it answers)
+  const onFace = (x, y, z) => {                 // the face triangle nearest the point, within that triangle's reach
     const list = cells.get(cell(x, 0) + "," + cell(y, 1) + "," + cell(z, 2));
-    if (list) for (const t of list) if (d2tri(x, y, z, T, t * 9) <= tol[t] * tol[t]) return t;
-    return -1;
+    let best = -1; far = Infinity;
+    if (list) for (const t of list) { const d = d2tri(x, y, z, T, t * 9); if (d <= tol[t] * tol[t] && d < far) { far = d; best = t; } }
+    return best;
   };
-  const out = [];
-  for (const sp of skin) {
-    const S = sp.getPoints().getData(), C = sp.getPolys().getData(), keep = [];
+  const found = [];                             // every skin cell lying on the face: {k (skin), q, m, dot, far, area}
+  for (let k = 0; k < skin.length; k++) {
+    const sp = skin[k], S = sp.getPoints().getData(), C = sp.getPolys().getData();
     const inBox = (v) => S[v * 3] >= lo[0] - reach && S[v * 3] <= hi[0] + reach && S[v * 3 + 1] >= lo[1] - reach
       && S[v * 3 + 1] <= hi[1] + reach && S[v * 3 + 2] >= lo[2] - reach && S[v * 3 + 2] <= hi[2] + reach;
     for (let q = 0; q < C.length; q += C[q] + 1) {
       const m = C[q];
-      let t = -1, ok = m >= 3;
+      let t = -1, ok = m >= 3, off = 0;
       for (let j = 1; ok && j <= m; j++) ok = inBox(C[q + j]);
-      for (let j = 1; ok && j <= m; j++) { const v = C[q + j], f = onFace(S[v * 3], S[v * 3 + 1], S[v * 3 + 2]); if (f < 0) ok = false; else if (t < 0) t = f; }
+      for (let j = 1; ok && j <= m; j++) {
+        const v = C[q + j], f = onFace(S[v * 3], S[v * 3 + 1], S[v * 3 + 2]);
+        if (f < 0) ok = false; else { if (t < 0) t = f; if (far > off) off = far; }
+      }
       if (!ok) continue;
       const a = C[q + 1] * 3, b = C[q + 2] * 3, c = C[q + 3] * 3;
       const ux = S[b] - S[a], uy = S[b + 1] - S[a + 1], uz = S[b + 2] - S[a + 2], vx = S[c] - S[a], vy = S[c + 1] - S[a + 1], vz = S[c + 2] - S[a + 2];
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, L = Math.hypot(nx, ny, nz);
-      if (!L || Math.abs(nx * N[t * 3] + ny * N[t * 3 + 1] + nz * N[t * 3 + 2]) / L < FACING) continue;
-      for (let j = 0; j <= m; j++) keep.push(C[q + j]);
+      const dot = L ? (nx * N[t * 3] + ny * N[t * 3 + 1] + nz * N[t * 3 + 2]) / L : 0;
+      if (Math.abs(dot) < FACING) continue;
+      found.push({ k, q, m, dot, far: off, area: L });
     }
-    if (keep.length) out.push({ skin: sp, polys: Uint32Array.from(keep) });
+  }
+  // THE FACE LOOKS ONE WAY (11 Dec, a 1 mm sheet-metal tab): the other side of a thin wall lies within reach of the
+  // face's triangles too, and faces the opposite way - it was lit in patches. The cells nearest the face say which
+  // way it looks on this skin (the skin's winding and the server's need not agree); cells looking the other way are
+  // the wall's far side and stay unlit.
+  const near = found.slice().sort((a, b) => a.far - b.far).slice(0, Math.ceil(found.length / 2));
+  let way = 0;
+  for (const c of near) way += c.dot * c.area;
+  const out = [];
+  for (let k = 0; k < skin.length; k++) {
+    const C = skin[k].getPolys().getData(), keep = [];
+    for (const c of found) {
+      if (c.k !== k || (way && c.dot * way < 0)) continue;
+      for (let j = 0; j <= c.m; j++) keep.push(C[c.q + j]);
+    }
+    if (keep.length) out.push({ skin: skin[k], polys: Uint32Array.from(keep) });
   }
   return out.length ? out : null;
 }
@@ -301,6 +338,18 @@ function lightActor(pd, colour = ACCENT_TOKEN) {
   // picked red, never a dim maroon), with a little lit shading on top so the shape still reads
   const pr = actor.getProperty();
   pr.setAmbient(0.8); pr.setDiffuse(0.25); pr.setSpecular(0); pr.setOpacity(1);  return actor;
+}
+
+/** A server face (`pts` xyz in the view's frame, `tris` vertex ids) lit on another view's skin (vtkPolyData list) in
+ *  `rgb`: the same light the stage draws, for the delivered mesh's face pick (viewer/changes.js). Actors, not added. */
+export function lightOn(skins, pts, tris, rgb) {
+  let parts = null;
+  try { parts = onSkin(skins, pts, tris); } catch (e) { console.warn("face pick: the skin could not be read", e && e.message); }
+  return (parts || [null]).map((part) => {
+    const a = lightActor(surfaceOf(part, { pts, tris }));
+    a.getProperty().setColor(rgb[0], rgb[1], rgb[2]);
+    return a;
+  });
 }
 
 function remove(e) {

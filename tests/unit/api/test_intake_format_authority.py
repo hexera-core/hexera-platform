@@ -34,7 +34,7 @@ def test_every_currently_implemented_format_is_declared(suffix):
     (".step", "cad"), (".STP", "cad"), ("iges", "cad"), (".brep", "cad"), (".ecxml", "cad"),
     ("/w/geometry/source.step", "cad"), ("C:\\parts\\Wing.IGS", "cad"),
     (".stl", "surface"), ("source.canonical.stl", "surface"), (".vtp", "surface"),
-    (".obj", "surface"), (".glb", "surface"), (".msh", "surface"), (".3dm", "surface"),
+    (".obj", "surface"), (".glb", "surface"), (".msh", "surface"), (".3dm", "cad"),
     ("/tmp/a.b/part.inp", "surface"), (".sldprt", None), ("noext", None), ("", None)])
 def test_one_helper_answers_cad_or_surface_for_a_path_or_a_suffix(given, kind):
     from meshpipeline.contracts.intake_formats import geometry_kind, is_cad, is_surface
@@ -52,7 +52,7 @@ def test_only_the_formats_read_as_they_are_are_canonical():
 
 def test_every_format_names_its_kind_in_the_capability_payload():
     kinds = {f["key"]: f["kind"] for f in capability_payload()["formats"]}
-    assert {k for k, v in kinds.items() if v == "cad"} == {"step", "iges", "brep", "ecxml"}
+    assert {k for k, v in kinds.items() if v == "cad"} == {"step", "iges", "brep", "ecxml", "3dm"}
     assert all(v in ("cad", "surface") for v in kinds.values())
 
 
@@ -188,11 +188,17 @@ NATIVE = {
 }
 
 
-def test_rhino_is_read_now_and_its_export_path_is_kept_for_a_model_without_meshes():
-    from meshpipeline.contracts.intake_formats import RHINO_EXPORT, native_format_for_suffix
-    # .3dm moved from "refused with an export hint" to accepted (cad/ingest reads its meshes);
-    # the hint is what a .3dm with no stored meshes is refused with instead
+def test_rhino_is_read_as_cad_and_its_export_path_is_kept_for_what_cannot_be_read():
+    from meshpipeline.contracts.intake_formats import (
+        RHINO_EXPORT,
+        format_for_suffix,
+        native_format_for_suffix,
+    )
+    # .3dm moved from "refused with an export hint" to accepted as meshes, and then (RHINO-1) to
+    # CAD: its exact surfaces become STEP. The hint stays for a model nothing can be read from.
     assert ".3dm" in ACCEPTED_SUFFIXES and native_format_for_suffix(".3dm") is None
+    fmt = format_for_suffix(".3dm")
+    assert fmt.kind.value == "cad" and not fmt.canonical and "CAD" in fmt.label
     assert "File > Export Selected" in RHINO_EXPORT
 
 

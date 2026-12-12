@@ -3,7 +3,7 @@
 // Boundaries: markup and a reading of it. It fetches nothing, draws no scene, and decides nothing
 // about what is right; the card and the 3D stage both use it so the user answers one form.
 import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
-import { esc } from "../core/format.js";
+import { esc, realName } from "../core/format.js";
 
 /* the two prefixes the conversation carries for the intake's sake; people see the words after them */
 export const DRAWING_MARK = "GEOMETRY CHECK (drawing your part):";
@@ -38,7 +38,8 @@ export function displayText(text) {
 export function flowConfirmedCard(r) {
   const head = r.match(/^the file is (.+?), input_kind [a-z-]+; the fluid flows (around|through) it\./);
   let name = "";
-  if (head) { const m = head[1].match(/\(([^()]*)\)$/); if (m) name = m[1].trim(); }
+  // VER-mark24: the file's part name only when it is a real name - never "Confirmed: ID_1"
+  if (head) { const m = head[1].match(/\(([^()]*)\)$/); if (m) name = realName(m[1]); }
   const lines = [];
   const size = r.match(/Part size: (\d+) x (\d+) x (\d+) mm/);
   const unit = (r.match(/The file is in ([a-z]+)/) || [])[1];
@@ -83,14 +84,17 @@ export function feaConfirmedCard(r) {
   const afterLead = r.slice(FEA_LEAD.length);
   const cut = afterLead.indexOf(", input_kind");
   const nameRaw = (cut > 0 ? afterLead.slice(0, cut) : "").trim();
-  const name = nameRaw.startsWith("(") && nameRaw.endsWith(")") ? nameRaw.slice(1, -1).trim() : "";
+  const name = nameRaw.startsWith("(") && nameRaw.endsWith(")") ? realName(nameRaw.slice(1, -1)) : "";
   const as = /Meshed as: shell where thin/.test(r) ? "shell where thin, solid where thick"
     : /Meshed as: a shell/.test(r) ? "shell (mid-surface, plate elements)" : "solid";
   const unit = (r.match(/The file is in ([a-z]+)/) || [])[1];
   const lines = [`- **FEA** · ${as} mesh`,
     `- ${size[1]} × ${size[2]} × ${size[3]} mm${unit && unit !== "millimetres" ? ` (file in ${unit})` : ""}`];
   const bodies = Number((r.match(/(\d+) bodies\./) || [])[1]) || 0;
-  const conn = (r.match(/Parts connected: (bonded|contact)/) || [])[1];
+  const apart = /Parts connected: not joined/.test(r);
+  const conn = apart ? "not touching - not joined"
+    : { bonded: "bonded where they touch", contact: "contact where they touch" }[
+      (r.match(/Parts connected: (bonded|contact)/) || [])[1]];
   const joints = (r.match(/Where the parts meet: (\d+) joints?/) || [])[1];
   if (bodies > 1 || conn) {
     const bits = [`${bodies || "Several"} parts`];
@@ -119,6 +123,13 @@ export const KIND = [["body-surface", "hollow wall, fluid inside"],
                      ["fluid-domain", "fluid volume"],
                      ["solid-body", "solid body"],
                      ["solid-assembly", "assembly of solids"]];
+/* LOOSE-2 (the yacht, 11 Dec: "File: solid body" on a model whose faces are 99% in no solid): a body the fluid flows
+   around that is mostly loose surfaces is called that */
+export function kindWords(p) {
+  const lf = (p && p.loose_faces) || {};
+  const mostly = Number(lf.faces) > 0 && Number(lf.loose) / Number(lf.faces) > 0.5;
+  return mostly ? KIND.map(([k, l]) => [k, k === "solid-body" ? "loose surfaces" : l]) : KIND;
+}
 export const ROLES = [["inlet", "inlet"], ["outlet", "outlet"], ["not_an_opening", "not an opening"]];
 export const AXES = [["+x", "+x"], ["-x", "-x"], ["+y", "+y"], ["-y", "-y"], ["+z", "+z"], ["-z", "-z"],
                      ["unknown", "not sure"]];
@@ -241,12 +252,40 @@ export function rowHtml(o, p) {
     ? `<input class="gc-num gc-dia" type="number" min="0" step="any" placeholder="${unitOf(p)} across" aria-label="diameter of opening ${id}">`
     : o.shape === "circle" ? `${esc(shown(o.diameter_mm, p))} ${sym(p)} across` : `${esc(shown(o.width_mm, p))} x ${esc(shown(o.height_mm, p))} ${sym(p)}`;
   const at = (o.centroid_mm || []).map((v) => shown(v, p)).join(", ");
-  return `<tr data-id="${id}"${o.added ? ' data-added="1"' : ""}><td class="gc-n" title="opening ${id}"><span class="gc-badge">${id}</span></td>
+  // NOT AN OPENING IS NOT SHOWN (Areen, 11 Dec): its row stays, hidden, so the confirm still sends it as it was
+  return `<tr data-id="${id}"${o.added ? ' data-added="1"' : ""}${o.role === CLOSED ? " hidden" : ""}><td class="gc-n" title="opening ${id}"><span class="gc-badge">${id}</span></td>
       <td><input class="gc-name" value="${attr(o.name || "")}" maxlength="40" aria-label="name of opening ${id}"></td>
       <td>${sel("gc-role", ROLES, o.role)}${o.role_reason && o.role_reason.guess ? `<span class="gc-guess" title="${attr(o.role_reason.reason || "")}">a guess - check it</span>` : ""}</td>
       <td class="gc-dim">${size}</td><td class="gc-dim gc-pos">(${esc(at)}) ${sym(p)}</td>
       <td class="gc-conf" title="how sure the check is">${o.added ? "you" : Math.round((o.confidence || 0) * 100) + "%"}</td>
-      <td class="gc-del"><button class="gc-x" type="button" title="remove this opening" aria-label="remove opening ${id}">×</button></td></tr>`;
+      <td class="gc-del"><button class="gc-x" type="button" title="remove this opening" aria-label="remove opening ${id}"><span class="gc-x-i" aria-hidden="true">×</span><span class="gc-x-w">Remove</span></button></td></tr>`;
+}
+
+/* A HOLE THAT IS NOT AN OPENING IS NOT MARKED (Areen, 11 Dec: "if its not an opening it shudnt be marked"). An
+   opening the check (or the user's Remove) calls "not an opening" has no sticker and no line - its row stays in the
+   form, hidden, so the confirm sends it as before - and "Add an opening" on that hole brings it back. */
+export const CLOSED = "not_an_opening";
+const closedWords = (n, none) => (none ? `No openings yet: ${n} hole${n === 1 ? " is" : "s are"} treated as closed.`
+  : `${n} other hole${n === 1 ? " is" : "s are"} treated as closed.`) + " Add an opening to change one.";
+
+/** Hide the rows that are not openings, and say how many are shown and how many holes are treated as closed. Call
+ *  after the form is drawn and whenever a role or a row changes. Returns the number of openings shown. */
+export function followOpenings(root) {
+  const trs = [...root.querySelectorAll(".gc-table tbody tr")];
+  let n = 0;
+  trs.forEach((tr) => {
+    const off = (tr.querySelector(".gc-role") || {}).value === CLOSED;
+    if (tr.hidden !== off) tr.hidden = off;
+    if (!off) n += 1;
+  });
+  const head = root.querySelector(".gc-open-n"); if (head) head.textContent = String(n);
+  const note = root.querySelector(".gc-closed-note");
+  if (note) {
+    const k = trs.length - n, words = k ? closedWords(k, n === 0) : "";
+    if (note.textContent !== words) note.textContent = words;
+    note.hidden = !k;
+  }
+  return n;
 }
 
 /** The openings table's header row - one copy, for the form and for the first opening added. */
@@ -307,6 +346,8 @@ export function airRegionHtml(p) {
  *  one action. Every row carries its opening id so the reader can find it again. */
 export function formHtml(p) {
   const rows = (p.openings || []).map((o) => rowHtml(o, p)).join("");
+  const closed = (p.openings || []).filter((o) => o.role === CLOSED).length;
+  const shownOpenings = (p.openings || []).length - closed;
   // the direction's own note says what the "Flow along" row and its "check" tag already say
   const notes = (p.notes || []).filter((n) => !String(n).startsWith(DIRECTION_NOTE_LEAD))
     .map((n) => `<div class="gc-note">${esc(n)}</div>`).join("");
@@ -325,7 +366,7 @@ export function formHtml(p) {
       ${row("On the ground", `<input class="gc-ground" type="checkbox"${p.grounded ? " checked" : ""} aria-label="the part stands on the ground">`)}
       ${p.yaw_deg != null && !isNaN(p.yaw_deg) ? row("Yaw", `${esc(String(Number(p.yaw_deg)))}° ${tag("set in your solver", "gc-muted")}`) : ""}
     </div>`;
-  return `${row("File", sel("gc-sel gc-kind", KIND, p.input_kind))}
+  return `${row("File", sel("gc-sel gc-kind", kindWords(p), p.input_kind))}
     ${row("Unit", unitBoxHtml(p))}
     ${row("Flow", sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow))}
     ${perforatedHtml(p)}
@@ -334,7 +375,9 @@ export function formHtml(p) {
     ${p.openings_reason ? `<div class="gc-note gc-why">${esc(sentence(p.openings_reason))}</div>` : ""}
     ${p.part_doubt ? `<div class="gc-ask gc-doubt">${esc(p.part_doubt)}</div>` : ""}
     ${p.roles_question && rows ? `<div class="gc-ask gc-roles-ask">${esc(p.roles_question)}</div>` : ""}
-    ${rows ? `<table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>`
+    ${rows ? `<div class="fea-sub-h gc-open-h">Openings <span class="fea-spot-n gc-open-n">${shownOpenings}</span></div>
+      <table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>
+      <div class="gc-closed-note"${closed ? "" : " hidden"}>${closed ? esc(closedWords(closed, !shownOpenings)) : ""}</div>`
            : `<div class="gc-note">No openings found. Add one below if the fluid flows through this part.</div>`}
     ${p.fitting_note ? `<div class="gc-note gc-fitting">${esc(p.fitting_note)}</div>` : ""}
     <div class="gc-tools"><button class="gc-add v-btn" type="button">Add an opening</button><span class="gc-tools-hint">then click the part where it is</span></div>

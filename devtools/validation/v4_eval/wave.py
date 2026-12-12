@@ -394,8 +394,12 @@ def own_refusals(w: WaveArgs, *, commit_exists: Callable[[str], bool]) -> list[s
     if w.kind != "reprobe":
         arms = w.arms or w.wave_def.arms
         model = [a for a in arms if evalspec.arm(a).uses_model]
-        cap = wave_limits.WAVE_CAPS_USD[w.wave_type]
-        if model and w.model_usd_cap is None:
+        # a normal wave's cap is $5 x its files + 20% (owner 2026-12-02), so it needs files to price
+        cap = w.wave_def.cap_or_none(files)
+        if cap is None:
+            if not reasons:
+                reasons.append(f"a {w.wave_type} wave's model cap is $5 x its files + 20%: the split has no files")
+        elif model and w.model_usd_cap is None:
             reasons.append(f"arms {model} call a model: --model-usd-cap is required (the {w.wave_type} cap is ${cap:g})")
         elif w.model_usd_cap is not None and not math.isclose(w.model_usd_cap, cap):
             reasons.append(f"--model-usd-cap ${w.model_usd_cap:g} is not the ${cap:g} the shards' ledgers enforce for a "

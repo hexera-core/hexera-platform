@@ -77,7 +77,9 @@ _OCC_CONFUSION = 1e-7
 #: Names a CAD exporter gives a body when nobody named it: no better than Part_k.
 _GENERIC_BODY = re.compile(
     r"^\s*(\d+|solid|body|part|compound|component|shape|assembly|product|unnamed|noname|default|"
-    r"open cascade.*|solidworks.*|feature|brep|mesh|item|object)\s*[#<(\[_\-\s]*\d*\s*[>)\]]?\s*$",
+    r"open cascade.*|solidworks.*|feature|brep|mesh|item|object|"
+    # (an exporter's file-level label, not a part: "Document" named a 3-body part's every body, 10 Dec)
+    r"document|untitled|new\s+part|new\s+body)\s*[#<(\[_\-\s]*\d*\s*[>)\]]?\s*$",
     re.IGNORECASE)
 
 
@@ -187,6 +189,28 @@ def global_face_names(shape) -> list[str]:
                 names[k - 1] = face_name(p, j)
     # a face in no solid (a loose sheet beside the bodies) keeps a name of its own
     return [n or f"Loose_Face_{k}" for k, n in enumerate(names, start=1)]
+
+
+def loose_face_indices(shape) -> tuple[int, list[int]]:
+    """LOOSE-1: (how many solids the shape holds, the 0-based indices - in its own MapShapes face order, the order
+    cad/fea_measure numbers Face_1..Face_N in - of the faces that belong to no solid: loose sheets beside the bodies).
+    (0, []) for a shape with no solid."""
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+
+    n_solids = _map(shape, TopAbs_SOLID).Extent()
+    if not n_solids:
+        return 0, []
+    fmap = _map(shape, TopAbs_FACE)
+    owner = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_FACE, TopAbs_SOLID, owner)
+    loose = []
+    for k in range(1, fmap.Extent() + 1):
+        f = fmap.FindKey(k)
+        if not (owner.Contains(f) and owner.FindFromKey(f).Size()):
+            loose.append(k - 1)
+    return int(n_solids), loose
 
 
 # #
@@ -597,7 +621,8 @@ def record(shape, *, mm_per_unit: float, names: list[str] | None = None) -> dict
     rec["free_parts"] = [p["id"] for p in out_parts if p["id"] not in joined]
     if rec["free_parts"]:
         one = len(rec["free_parts"]) == 1
-        notes.append(f"{_list(rec['free_parts'])} touch{'es' if one else ''} no other part: in the mesh "
+        said = _said_parts(rec["free_parts"], {q["id"]: q.get("name") or "" for q in out_parts})
+        notes.append(f"{said} touch{'es' if one else ''} no other part: in the mesh "
                      f"{'it is a separate piece' if one else 'each is a separate piece'}, held only by the supports "
                      "you set in your solver.")
     n_over = sum(1 for i in interfaces if i["kind"] == "overlap")
@@ -624,6 +649,13 @@ def _index_of(faces: list, f) -> int | None:
 def _face_sort(name: str) -> tuple[int, int]:
     m = re.match(r"^Part_(\d+)_Face_(\d+)$", name)
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def _said_parts(ids: list[str], names: dict[str, str]) -> str:
+    """NOTE-52: parts as the Parts list names them, opening a sentence ("Block and part 3", "Part 1 and part 2")."""
+    from meshpipeline.contracts import body_names as BN
+    s = BN.listed(ids, names)
+    return "P" + s[1:] if s.startswith("part ") else s
 
 
 def _list(ids: list[str]) -> str:
@@ -868,7 +900,8 @@ def stage(shape, connection: str, out_dir: Path | str, *, names: list[str] | Non
     free = [part_id(p) for p in range(1, len(parts) + 1) if part_id(p) not in joined]
     if free:
         one = len(free) == 1
-        notes.append(f"{_list(free)} touch{'es' if one else ''} no other part{' it is joined to' if off else ''}: "
+        said = _said_parts(free, {part_id(p): name_of(p) for p in range(1, len(parts) + 1)})
+        notes.append(f"{said} touch{'es' if one else ''} no other part{' it is joined to' if off else ''}: "
                      f"in the mesh {'it is a separate piece' if one else 'each is a separate piece'}, held only by "
                      "the supports you set in your solver.")
     over = [i for i in interfaces if i["kind"] == "overlap"]
@@ -1125,7 +1158,7 @@ def rename_record(rec: dict, names: list[str]) -> dict:
     out["hot_spots"] = [{**h, "faces": [nm(f) for f in h.get("faces") or []]} for h in rec.get("hot_spots") or []]
     if isinstance(rec.get("thickness"), dict) and rec["thickness"].get("face"):
         out["thickness"] = {**rec["thickness"], "face": nm(rec["thickness"]["face"])}
-    for key in ("cusps", "micro", "fold_back", "suspects", "coincident", "bores", "relief", "contacts"):
+    for key in ("cusps", "micro", "fold_back", "suspects", "coincident", "bores", "relief", "contacts", "junctions"):
         if rec.get(key):
             out[key] = [{**c, "faces": [nm(f) for f in c.get("faces") or []],
                          **({"outer_faces": [nm(f) for f in c["outer_faces"]]} if c.get("outer_faces") else {}),
@@ -1357,7 +1390,7 @@ def match_body_names(named: list[tuple[str, np.ndarray, float]], parts: list) ->
 
 
 __all__ = ["skin_pair", "skin_pairs", "BONDED", "CONNECTIONS", "CONTACT", "FACT_KEY", "SIDECAR", "STAGED", "interfaces_of", "stage", "FUZZY_SHARE", "Fused", "PAIR_BONDED", "PAIR_CONTACT",
-           "PAIR_TIE", "VERSION", "compound", "face_name", "fuse", "global_face_names", "match_body_names", "measure_assembly", "pairwise_interfaces",
+           "PAIR_TIE", "VERSION", "compound", "face_name", "fuse", "global_face_names", "loose_face_indices", "match_body_names", "measure_assembly", "pairwise_interfaces",
            "part_id", "part_of_face", "read_body_names", "read_body_names_here", "readable_body_name", "record", "rename_record",
            "solids"]
 

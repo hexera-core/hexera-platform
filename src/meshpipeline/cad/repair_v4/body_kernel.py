@@ -125,9 +125,8 @@ def _common_volume(a: Any, b: Any, fuzzy: float) -> float:
 
 #: sample points over the victim's surface inside the keeper, and the wall-clock the measurement may take
 DEPTH_SAMPLES = 400
-DEPTH_BUDGET_S = 20.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 20.0)
+DEPTH_BUDGET_S = 60.0
 def _cut_depth(victim: Any, keeper: Any, fuzzy: float) -> tuple[float, float, str]:
     """(overlap volume, depth, method) for cutting `victim` by `keeper`.
 

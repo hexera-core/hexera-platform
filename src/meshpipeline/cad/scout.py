@@ -70,6 +70,24 @@ class UnreadableCad(RuntimeError):
     """The file could not be read as a CAD part; the message says why in the user's words."""
 
 
+class EmptyCad(UnreadableCad):
+    """The file reads, but holds no faces at all - nothing to draw, measure or mesh (an assembly's top
+    file whose parts were saved as other files; an export of sketches or axes only). Said plainly, with
+    the user's way on, instead of the reader's null-object crash further down."""
+
+
+EMPTY_CAD_WORDS = ("This file has no 3D shape in it (no solids or surfaces), so there is nothing to mesh. "
+                   "If it is the top file of an assembly, its parts were saved as separate files: export the "
+                   "assembly again as one STEP file with its parts included, or upload the part files.")
+
+
+def _has_faces(shape) -> bool:
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+
+    return shape is not None and not shape.IsNull() and TopExp_Explorer(shape, TopAbs_FACE).More()
+
+
 
 #: THE DIGITS A LENGTH KEEPS: millimetres to 2 decimals, metres to 6 - unless the whole part is under
 #: 1 mm as read. Then it is almost surely a file in metres read as millimetres before the user says
@@ -391,7 +409,10 @@ def _read_shape(path: Path):
     if reader.ReadFile(str(path)) != IFSelect_RetDone:
         raise UnreadableCad(f"the file could not be read as CAD ({path.name})")
     reader.TransferRoots()
-    return reader.OneShape()
+    shape = reader.OneShape()
+    if not _has_faces(shape):
+        raise EmptyCad(EMPTY_CAD_WORDS)
+    return shape
 
 
 Vec3 = tuple[float, float, float]

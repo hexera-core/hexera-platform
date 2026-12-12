@@ -318,7 +318,9 @@ def main() -> int:  # noqa: PLR0915 - one linear script: read, plan, refuse, wri
     p.add_argument("--vm-prefix", default="", help=f"VM name prefix (default {VM_PREFIX})")
     p.add_argument("--allow-arm-subset", action="store_true", help="the groups may run SOME of a wave's arms (each "
                    "once); the paired-commit subset runs run only v5 of a (search_ai, v5) wave")
-    p.add_argument("--total-usd", type=float, required=True)
+    p.add_argument("--total-usd", required=True,
+                   help="the run's model money in USD, or `auto`: the sum of the model groups' wave caps ($5 x each "
+                        "group's files + 20%%, owner 2026-12-02)")
     p.add_argument("--file-usd-cap", type=float, default=1.0)
     p.add_argument("--regions", nargs="+", required=True)
     p.add_argument("--target-min", type=float, default=50.0, help="the wall every group is sized to hit")
@@ -521,8 +523,16 @@ def main() -> int:  # noqa: PLR0915 - one linear script: read, plan, refuse, wri
     # THE MODEL CAP. Only a group with a model arm can spend, so only those groups take from --total-usd; the rest
     # carry a nominal cap they cannot spend (their arms make no calls) and it is excluded from the total.
     model_units = [u for u in units if u["uses_model"]]
-    # each group's slice of ITS wave type's cap: held_out is $250, normal $50 (model_ledger.WAVE_CAPS_USD)
-    slice_cap = {u["group"]: ev.wave_cap_usd(waves[u["split"]].wave_type) / u["n"] for u in model_units}
+    # each group's slice of ITS wave type's cap: held_out is $250, normal $5 x the group's files + 20%
+    # (model_ledger.wave_cap_usd, owner 2026-12-02); the shard's ledger prices it from the same split file
+    slice_cap = {u["group"]: ev.wave_cap_usd(waves[u["split"]].wave_type,
+                                             sum(manifest["groups"][u["group"]]["files_per_shard"])) / u["n"]
+                 for u in model_units}
+    if str(a.total_usd).strip().lower() == "auto":
+        a.total_usd = round(sum(slice_cap[g] * next(u["n"] for u in model_units if u["group"] == g)
+                                for g in slice_cap), 2)
+    else:
+        a.total_usd = float(a.total_usd)
     demand = {}
     for u in model_units:
         files_here = manifest["groups"][u["group"]]["files_per_shard"][u["shard"] - 1]

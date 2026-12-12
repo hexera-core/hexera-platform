@@ -10,6 +10,7 @@ browser with no network and prints cleanly to PDF (light page, tables that do no
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any
@@ -120,10 +121,14 @@ def _key_numbers(payload: Mapping) -> list[tuple[str, str]]:
         if tw:
             # the count planned through every wall: the one the notes asked, else our 2 (engines/fea_results)
             need = int(tw.get("needed") or 2)
-            out.append(("Walls", f"every wall at least {need} elements thick" if tw.get("ok")
-                        else f"{len(_l(tw.get('short')))} wall(s) thinner than {need} elements" if tw.get("short")
-                        else f"thinnest wall {_num(tw.get('min'))} elements thick, {need} planned"
-                        if tw.get("min") is not None else "not measured"))
+            # one number and one wording on every screen (contracts/narration.wall_across): "2.6 elements across"
+            from meshpipeline.contracts.narration import wall_across
+            low = tw.get("min")
+            out.append(("Walls", (f"thinnest wall {wall_across(low)}" if low is not None
+                                  else f"every wall at least {need} elements across") if tw.get("ok")
+                        else f"{len(_l(tw.get('short')))} wall(s) under {need} elements across" if tw.get("short")
+                        else f"thinnest wall {wall_across(low)}, {need} planned"
+                        if low is not None else "not measured"))
     else:
         if sq.get("max_non_ortho") is not None:
             out.append(("Worst non-orthogonality", f"{_num(sq.get('max_non_ortho'))}°"))
@@ -417,6 +422,8 @@ def mesh_report_html(payload: Mapping[str, Any] | None) -> str:
     title = "FEA mesh" if fea else ("Thermal mesh" if thermal else "CFD mesh")
     keys = "".join(f"<div><dt>{_e(k)}</dt><dd>{_e(v)}</dd></div>" for k, v in _key_numbers(p))
     summary = str(fea.get("summary") or thermal.get("summary") or "")
+    # (a rule id never reaches the customer: "(SHMESH-21)" and its kind are taken out)
+    lead = re.sub(r"\s*\((?:[A-Z]+-[\w.-]+)(?:,\s*[A-Z]+-[\w.-]+)*\)", "", str(fea.get("lead") or "")).strip()
     sections = [
         ("units", "Units", f'<p class="units">{_e(_units(p))}</p>'),
         ("wrap", "Wrapped surface", _wrap(p)),
@@ -437,7 +444,9 @@ def mesh_report_html(payload: Mapping[str, Any] | None) -> str:
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             f"<title>Mesh report · {_e(title)}</title><style>{_CSS}</style></head><body><main>"
             f"<header><div class=\"brand\">Hexera · Mesh report</div><h1>{_e(title)}</h1>"
-            f"<p class=\"verdict {_e(cls)}\">{_e(said)}</p>"
+            # SHSTAGE-7b: a shell asked for and a solid delivered - why, first
+            + (f"<p class=\"verdict concerns lead\">{_e(lead)}</p>" if lead else "")
+            + f"<p class=\"verdict {_e(cls)}\">{_e(said)}</p>"
             + (f"<p>{_e(summary)}</p>" if summary else "")
             + (f"<dl class=\"keys\">{keys}</dl>" if keys else "")
             + (f"<nav>{nav}</nav>" if nav else "") + "</header>"

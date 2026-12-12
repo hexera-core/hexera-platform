@@ -46,8 +46,11 @@ def test_a_check_past_its_limit_is_said_as_not_finished_and_not_run_again(monkey
 
 
 def test_the_stage_says_not_checked_never_clean_or_not_clean():
-    facts = {"validity": gc.unfinished_verdict()}
+    # the stage's verdict is the CAD check's (application/intake_cad_check): one that did not run is "Not checked"
+    from meshpipeline.application import intake_cad_check as ICC
+
+    facts = {"validity": gc.unfinished_verdict(), ICC.FACT_KEY: ICC.view(None)}
     clean, words = fea_check.clean_words(facts)
-    assert clean is None and "did not finish" in words
-    assert fea_check.declared_clean(facts).startswith("Not checked: The check of this file did not finish")
+    assert clean is None and words == ICC.UNCHECKED_SUMMARY
+    assert fea_check.declared_clean(facts).startswith("Not checked: the CAD check did not run")
     assert fea_check.has_solid(facts) is True          # an unjudged file is never stopped

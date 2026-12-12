@@ -47,7 +47,7 @@ async def test_the_first_answer_is_held_with_the_users_words_handed_to_the_namin
     outcome, repo, handed = await _settle(monkeypatch, applies="queue")
     assert outcome.status is msg.MessageStatus.geometry_hold and outcome.answered
     # CFDREQ-37: the typed answer is said back first (the code's sentence: no model in the unit tier), then the line
-    said = gh.DRAWING_MARK + " Okay, a CFD mesh with the flow through the part. Checking your part - confirm it on "         "the right and press Proceed."
+    said = gh.DRAWING_MARK + " Okay, a CFD mesh with the flow through the part. Checking your part. It goes on by itself once the check is done; "         "if anything needs your OK, it will show on the right."
     assert outcome.reply == said
     assert handed["session_id"] == str(SID) and handed["owner_id"] == "alice"
     assert handed["purpose"] == "water through this elbow" and handed["interpretation"] is None
@@ -116,10 +116,24 @@ async def test_a_hold_whose_commit_fails_withdraws_its_naming_request(monkeypatc
 
 @pytest.mark.asyncio
 async def test_a_message_while_the_part_is_drawn_gets_the_wait_line_and_queues_nothing(monkeypatch):
+    # CHAT-llm5: words of their own while the part is drawn are owed a real answer - written by the route after the
+    # lock is let go, with the wait line as its fallback; nothing is stored under the lock and no naming is queued
     outcome, repo, handed = await _settle(monkeypatch, applies="wait")
     assert outcome.status is msg.MessageStatus.geometry_hold and outcome.answered
-    assert outcome.reply == gh.WAIT_REPLY
+    assert outcome.reply == gh.WAIT_REPLY and outcome.write_reply == msg.STAGE_CHECKING
     assert handed == {}                                   # no second naming
+    assert repo.append_message.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_bare_ok_while_the_part_is_drawn_gets_the_wait_line_stored(monkeypatch):
+    monkeypatch.setattr(gh, "hold_applies", lambda sid: "wait")
+    repo = MagicMock(); repo.append_message = AsyncMock(); repo.set_intake_gate = AsyncMock()
+    inbound = msg.InboundMessage(session_id=SID, owner_id="alice", content="ok", organization_id="org-1")
+    outcome = await msg._settle(inbound, AsyncMock(), gate={}, locked=_locked(),
+                                messages=[{"role": "user", "content": "ok"}], revision="r1", session_repo=repo,
+                                logger=MagicMock())
+    assert outcome.reply == gh.WAIT_REPLY and not outcome.write_reply
     repo.append_message.assert_awaited_once()
     assert repo.append_message.await_args.args[2:] == ("assistant", gh.WAIT_REPLY)
 

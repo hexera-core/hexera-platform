@@ -19,7 +19,7 @@ a correction to a plan that stands):
                   "Is the flow through the inside or around the outside?" with two buttons, asked
                   beside the open stage. The answer sets the stage's "The fluid flows" before
                   Proceed, and the stage line follows (purpose -> stage -> flow_kind -> stage -> ...)
-`stage`           "Checking your part - confirm it on the right and press Proceed." The panel shows the
+`stage`           "Checking your part. It goes on by itself once the check is done; if anything needs your OK, it will show on the right." The panel shows the
                   part, its unit and (internal flow) its openings; the chat box is closed while it is up.
 `confirmed`       the short "Confirmed: <part>" card the panel's Proceed leaves in the chat
 `analysis`        FEA: "What will you analyze?" with its buttons
@@ -105,6 +105,10 @@ CONDITIONS_CHOICES = (("OK", "OK"), ("Resolve the wall (y⁺ ≈ 1)", "Resolve t
 #: flow-kind authority's own words (FLOW-4), one string in one place. Whatever its buttons send is
 #: read back there as the user's stated words (FLOW-1).
 FLOW_KIND_QUESTION = _fk.QUESTION
+#: the question now and the words it was asked in before (render first, 10 Dec)
+FLOW_KIND_ASKED = (_fk.QUESTION, *_fk.EARLIER_QUESTIONS)
+#: (no longer drawn - render first, 10 Dec: the question is a plain sentence - but a press in an earlier conversation
+#: still reads back as the words it sent)
 FLOW_KIND_CHOICES = (("Through the inside", "The flow goes through the inside"),
                      ("Around the outside", "The flow goes around the outside"))
 
@@ -141,14 +145,20 @@ def step_choices(reply: Any) -> list[dict]:
     t = str(reply or "").strip()
     if is_conditions_question(t):
         return [{"label": label, "send": send, "soon": False} for label, send in CONDITIONS_CHOICES]
-    if _ends_with(t, FLOW_KIND_QUESTION):
-        return [{"label": label, "send": send, "soon": False} for label, send in FLOW_KIND_CHOICES]
+    # (through or around: one plain sentence, no buttons - render first, 10 Dec)
     return []
 
 
 def _upload_greeting() -> str:
     from meshpipeline.api.v1.upload import UPLOAD_ACKNOWLEDGEMENT
     return UPLOAD_ACKNOWLEDGEMENT
+
+
+def is_upload_greeting(text: Any) -> bool:
+    """The upload's greeting - today's, or the question an older session opened with."""
+    from meshpipeline.api.v1.upload import EARLIER_UPLOAD_ACKNOWLEDGEMENTS
+    t = str(text or "").strip()
+    return t == _upload_greeting() or t in EARLIER_UPLOAD_ACKNOWLEDGEMENTS
 
 
 def plan_line(messages: Iterable[Any] = (), payload: Any = None) -> str:
@@ -177,7 +187,7 @@ def step_of(text: Any) -> tuple[str, ...]:
     t = str(text or "").strip()
     if not t:
         return ()
-    if t == _upload_greeting():
+    if is_upload_greeting(t):
         return (PURPOSE,)
     if t.startswith(DRAWING_MARK):
         return (STAGE,)
@@ -195,7 +205,8 @@ def step_of(text: Any) -> tuple[str, ...]:
             else (ANSWER, FLOW_QUESTION)
     lines = [(q, PURPOSE_CLARIFY) for q in pm.QUESTIONS.values()]
     from meshpipeline.agents.intake.approval import REPAIR_PROCEED_ASK
-    lines += [(FLOW_KIND_QUESTION, FLOW_KIND), (pm.ANALYSIS_QUESTION, ANALYSIS), (plan_line(), PLAN),
+    lines += [(q, FLOW_KIND) for q in FLOW_KIND_ASKED]
+    lines += [(pm.ANALYSIS_QUESTION, ANALYSIS), (plan_line(), PLAN),
               (REPAIR_PROCEED_ASK, PLAN)]
     for line, step in lines:
         if t == line:
@@ -276,7 +287,9 @@ def _analysis_buttons() -> set[str]:
 
 def _purpose_buttons() -> set[str]:
     from meshpipeline.application import purpose_map as pm
-    return {c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}
+    # (the buttons are no longer drawn - render first, 10 Dec - but a conversation that pressed one still reads it as
+    # the press it was, never as words that name an analysis)
+    return {send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}
 
 
 def _step_buttons() -> set[str]:
@@ -316,11 +329,18 @@ def analysis_said(messages: Iterable[Any]) -> str:
         got = pm.analysis_of(content)
         if got and (not picked or plain_step_answer(content) or pm.named_analysis(content).analysis):
             picked = got
-    if not picked and analysis_defaulted(messages):
+    if not picked and (analysis_defaulted(messages) or _fea_confirmed(messages)):
         # NOTE-xx: a go typed at the open question takes the usual analysis - kept here, so the plan, the submission
-        # and the words all carry the same one (a reply once claimed "static stress" and asked the question again)
+        # and the words all carry the same one (a reply once claimed "static stress" and asked the question again).
+        # RENDER FIRST (Areen, 10 Dec): the analysis is never asked - a part confirmed for FEA with no analysis in the
+        # user's words is static stress, said on the plan, and their own words change it at any time
         picked = DEFAULT_ANALYSIS
     return picked
+
+
+def _fea_confirmed(messages: Iterable[Any]) -> bool:
+    from meshpipeline.application.geometry_confirmation import fea_declared
+    return fea_declared([dict(m) for m in messages or () if isinstance(m, Mapping)])
 
 
 #: NOTE-xx: the analysis a go typed at "What will you analyze?" takes - the one the submission falls back to
@@ -575,6 +595,26 @@ def _flow_words(messages) -> list[str]:
     return [t for t in _users(messages) if t in mine or (t not in skip and not asks_something(t))]
 
 
+def _short_answers_spelled_out(messages) -> list:
+    """RENDER FIRST (10 Dec): the through-or-around question is a plain sentence, so its answer may be as short as
+    "around" or "inside". Right after the question such an answer stands for the full words it means (what the old
+    buttons sent), so a reload reads it as the turn did; anywhere else it says nothing about a flow."""
+    out: list = []
+    asked = False
+    for m in messages or ():
+        if isinstance(m, Mapping) and m.get("role") == "user":
+            text = str(m.get("content") or "")
+            if asked and _fk.words_reading(text).tier != "said":
+                short = _fk.answer_reading(text)
+                if short.tier == "said":
+                    m = {**m, "content": FLOW_KIND_CHOICES[0 if short.kind == _fk.INTERNAL else 1][1]}
+            asked = False
+        elif isinstance(m, Mapping) and m.get("role") == "assistant":
+            asked = any(q in str(m.get("content") or "") for q in FLOW_KIND_ASKED)
+        out.append(m)
+    return out
+
+
 def stated_flow_kind(facts: dict, messages: Iterable[Any]) -> dict | None:
     """A FLOW THE USER STATED BEATS THE STORED VERDICT (FLOW-1): the latest of the user's messages that
     states where the fluid goes - a button of the flow-kind question, or their own words at any time - is
@@ -583,7 +623,7 @@ def stated_flow_kind(facts: dict, messages: Iterable[Any]) -> dict | None:
     record = facts.get("flow_kind") if isinstance(facts, dict) else None
     if not isinstance(record, dict):
         return None
-    for text in reversed(_flow_words(messages)):
+    for text in reversed(_flow_words(_short_answers_spelled_out(messages))):
         if _fk.words_reading(text).tier == "said":
             return _fk.answer(record, facts, text)
     return None
@@ -616,7 +656,7 @@ def flow_kind_question_due(messages: Iterable[Any], record: dict) -> bool:
         return False
     reading = pm.reading_for(msgs)
     return (reading.route == pm.ROUTE_FLOW and not reading.topology and not latest_declaration(msgs)
-            and not any(m.get("role") == "assistant" and _ends_with(m.get("content"), FLOW_KIND_QUESTION)
+            and not any(m.get("role") == "assistant" and any(_ends_with(m.get("content"), q) for q in FLOW_KIND_ASKED)
                         for m in msgs))
 
 
@@ -694,10 +734,8 @@ def return_line(messages: Iterable[Any], *, approval_live: bool, silent: bool = 
         return "" if analysis_said(msgs) else pm.ANALYSIS_QUESTION
     if cfd_declared(msgs):
         return "" if conditions_answered(msgs) else conditions_question(msgs)
-    if not latest_declaration(msgs):
-        reading = pm.reading_for(msgs)
-        if not reading.settled:
-            return pm.QUESTIONS.get(reading.ask, pm.DOMAIN_QUESTION)
+    # RENDER FIRST (Areen, 10 Dec): no route yet is no question - the part is on screen and the user says what they
+    # want in their own time; the one question waits for a go that cannot start without it (message._settle_geometry_hold)
     return ""
 
 
@@ -755,14 +793,16 @@ def fea_submission(messages, *, engine: str, engine_params: dict) -> dict:
     load or material is stated; every face is a named group for the user's solver. The user's own
     specific words are quoted, so they are kept as notes word for word."""
     from meshpipeline.application import purpose_map as pm
-    from meshpipeline.application.shell_check import declared_shell, shell_summary
+    from meshpipeline.application.shell_check import KEPT_SOLID_PLAN, declared_kept_solid, declared_shell, shell_summary
 
     part = fea_part_words(messages)
     analysis = analysis_said(messages) or "static"
     label = pm.ANALYSIS_LABELS.get(analysis, "Static stress")
     soon = analysis not in pm.V1_ANALYSES
     what, where = _part_phrase(part, "the assembly" if part["bodies"] > 1 else "the part")
-    mesh = (f"The mesh is {shell_summary(messages)}." if declared_shell(messages) else
+    # NOTE-spec7: a shell of a solid part says, in one sentence, that what cannot be a shell stays solid and is named
+    kept = f" {KEPT_SOLID_PLAN}" if declared_kept_solid(messages) else ""
+    mesh = (f"The mesh is {shell_summary(messages)}.{kept}" if declared_shell(messages) else
             "The mesh is a solid mesh of second-order 10-node elements (element_order 2) with every face kept as "
             "a named group.")
     analysis_words = (f"{label} analysis (coming soon - meshed as for static stress)" if soon
@@ -945,7 +985,30 @@ def route_question(text: Any) -> bool:
 
     t = str(text or "")
     return any(q and q in t for q in ("What are you meshing this for?", pm.DOMAIN_QUESTION, pm.ANALYSIS_QUESTION,
-                                      FLOW_KIND_QUESTION))
+                                      *FLOW_KIND_ASKED))
+
+
+#: the rule an answer to a route question is kept as a note by
+ROUTE_ASKS_RULE = "NOTE-29"
+#: NOTE-29: element-kind words a route answer may carry beside the ones the mesh reader knows
+_ORDER_WORDS = re.compile(r"\b(?:quadratic|linear|(?:first|second)[- ]order|\d+[- ]node)\b", re.I)
+
+
+def route_answer_asks_more(text: Any) -> bool:
+    """NOTE-29: whether an answer to a route question ALSO asks something of the mesh, beyond what to mesh the part as:
+    once the route words (FEA, CFD, shell, solid, structural, the analysis) and the word "mesh" are taken out of each
+    sentence, what is left still names the mesh (elements, sizes, edges, layers, finer...) and is not a plain yes or a
+    call for restraint. "FEA shell mesh of this part" asks nothing more; "Fine elements at the trailing edge" does."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    for clause in re.split(r"[.;!?\n]+", str(text or "")):
+        rest = MR._MESH_AS.sub(" ", clause)
+        rest = " ".join(re.sub(r"\bmesh\w*\b", " ", rest, flags=re.I).split())
+        if not rest:
+            continue
+        if _ORDER_WORDS.search(rest) or (MR._MESH_TERMS.search(rest) and not MR.asks_nothing(rest)):
+            return True
+    return False
 
 
 def with_conditions_sentence(messages, args: dict) -> dict:
@@ -1001,7 +1064,7 @@ MODE_FREE, MODE_PLAN, MODE_ANSWER, MODE_ANSWER_THEN_PLAN, MODE_READ_THEN_PLAN = 
 #: names (the engine is chosen, never asked) - never the admission check or the submission, which put
 #: a step in front of the user
 READ_ONLY_TOOLS = frozenset({"web_search", "recommend_compatible_engines", "propose_engine_selection",
-                             "confirm_engine_selection"})
+                             "confirm_engine_selection", "look_up_mesh"})
 
 
 def turn_mode(messages, *, approval_live: bool, plan_was_shown: bool) -> str:

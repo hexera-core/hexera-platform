@@ -314,6 +314,124 @@ def join(shell: ShellMesh, solid: SolidPart, cut_faces: list, *, part: str,
     return MixedMesh(shell=ext, solid=solid, part=part, ties=ties, links=links, n_overlap=len(q), notes=notes)
 
 
+#: NOTE-39, A SOLID BODY STANDING ON A SHELL'S FACE IS JOINED THERE (SHLINK-2): a body kept solid beside the shells
+#: (NOTE-spec4) that sits on a plate - a block on a base plate - meets no shell EDGE (the plate's shell is its
+#: mid-surface, half its wall below the block), so SHLINK-4 found nothing and the block was delivered floating,
+#: unsaid (H02, 11 Dec). Each of its skin nodes on a shell's face now rides on the shell under it.
+RULE_FACE_JOIN = "NOTE-39"
+#: a skin node is on a shell's face when its height over the mid-surface is half the wall within this share of the
+#: half wall, plus FACE_GAP_MM for the CAD's own rounding
+FACE_SHARE = 0.1
+FACE_GAP_MM = 0.01
+#: a foot this far outside a triangle (barycentric) still counts as on it (the node on the plate's edge)
+FOOT_SLACK = 1e-4
+
+
+def _bary(f: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """Barycentric weights of `f` (in the triangle's plane) on a, b, c."""
+    v0, v1, v2 = b - a, c - a, f - a
+    d00, d01, d11 = float(v0 @ v0), float(v0 @ v1), float(v1 @ v1)
+    d20, d21 = float(v2 @ v0), float(v2 @ v1)
+    den = d00 * d11 - d01 * d01
+    if abs(den) < 1e-300:
+        return np.array([-1.0, -1.0, -1.0])
+    v = (d11 * d20 - d01 * d21) / den
+    w = (d00 * d21 - d01 * d20) / den
+    return np.array([1.0 - v - w, v, w])
+
+
+def face_join(mixed: MixedMesh, body_of: dict[int, str] | None = None, *,
+              allowed: list[str] | set[str] | None = None) -> dict[str, int]:
+    """NOTE-39 / SHLINK-2: every skin node of the solid that sits on a shell's face (its height over the shell's
+    mid-surface half the wall) tied to the shell under it - u = sum N_k (u_k + theta_k x d), engines/shell_links
+    .face_ties - and the ties added to `mixed.ties`. `body_of`: the body of each solid node (1-based solid ids;
+    `mixed.part` for one not in it); `allowed`: the bodies that may be tied (None: all). A node already in a tie
+    (SHLINK-4's) and the shell elements whose nodes are, and SHLINK-4's overlap quads, are left as they are: a
+    solver takes a freedom as the dependent side of one equation only. Returns the nodes tied per body. Pure but for
+    `mixed.ties`."""
+    from scipy.spatial import cKDTree
+
+    shell, solid = mixed.shell, mixed.solid
+    if not len(solid.tets) or not shell.n_elements:
+        return {}
+    base = len(shell.xyz)
+    used = {t.node for t in mixed.ties} | {n for t in mixed.ties for n, _d, _c in t.terms}
+    overlap = {int(e) for e in (shell.groups or {}).get(OVERLAP_GROUP, [])}
+    tri, el = [], []
+    for e, conn in enumerate(shell.elements()):
+        c = [int(v) for v in conn]
+        if e in overlap or any(v + 1 in used for v in c):
+            continue
+        parts = [(c[0], c[1], c[2]), (c[0], c[2], c[3])] if len(c) == 4 else [(c[0], c[1], c[2])]
+        tri += parts
+        el += [e] * len(parts)
+    if not tri:
+        return {}
+    tri_a, el_a = np.array(tri, dtype=np.int64), np.array(el, dtype=np.int64)
+    p3 = np.asarray(shell.xyz, dtype=float)
+    a, b, c = p3[tri_a[:, 0]], p3[tri_a[:, 1]], p3[tri_a[:, 2]]
+    nrm = np.cross(b - a, c - a)
+    ln = np.linalg.norm(nrm, axis=1)
+    ok = ln > 1e-12
+    tri_a, el_a, a, b, c, nrm, ln = tri_a[ok], el_a[ok], a[ok], b[ok], c[ok], nrm[ok], ln[ok]
+    if not len(tri_a):
+        return {}
+    nrm = nrm / ln[:, None]
+    wall = np.asarray(shell.wall, dtype=float)[el_a]
+    zoff = np.asarray(shell.zoffs, dtype=float)[el_a] if shell.zoffs is not None else np.zeros(len(el_a))
+    cen = (a + b + c) / 3.0
+    rad = np.max(np.linalg.norm(np.stack([a, b, c]) - cen[None, :, :], axis=2), axis=0)
+    reach = float(np.max(rad) + 0.5 * np.max(wall) * (1.0 + FACE_SHARE) + np.max(np.abs(zoff)) + FACE_GAP_MM)
+    tree = cKDTree(cen)
+    ok_bodies = None if allowed is None else {str(x) for x in allowed}
+    skin = np.unique(boundary_triangles(solid.tets, np.ones(solid.n_nodes + 1, dtype=bool)))
+    feet: dict[int, list[tuple[int, float]]] = {}
+    offset: dict[int, np.ndarray] = {}
+    nodes: dict[int, np.ndarray] = {}
+    tied: dict[str, int] = {}
+    for j in skin.tolist():
+        nid = base + int(j)
+        body = str((body_of or {}).get(int(j), mixed.part))
+        if nid in used or (ok_bodies is not None and body not in ok_bodies):
+            continue
+        p = np.asarray(solid.xyz[int(j) - 1], dtype=float)
+        best = None
+        for k in tree.query_ball_point(p, reach):
+            h = float((p - a[k]) @ nrm[k])
+            gap = abs(abs(h - zoff[k]) - 0.5 * wall[k])
+            if gap > FACE_SHARE * 0.5 * wall[k] + FACE_GAP_MM:
+                continue
+            f = p - h * nrm[k]
+            w = _bary(f, a[k], b[k], c[k])
+            if w.min() < -FOOT_SLACK:
+                continue
+            if best is None or gap < best[0] - 1e-12:
+                best = (gap, k, w, f)
+        if best is None:
+            continue
+        _gap, k, w, f = best
+        w = np.clip(w, 0.0, None)
+        w = w / float(w.sum())
+        feet[nid] = [(int(tri_a[k][m]) + 1, float(w[m])) for m in range(3) if w[m] > 1e-12]
+        offset[nid] = p - f
+        nodes[nid] = p
+        tied[body] = tied.get(body, 0) + 1
+    mixed.ties.extend(sl.face_ties(nodes, feet, offset))
+    return tied
+
+
+def ties_by_body(mixed: MixedMesh, body_of: dict[int, str] | None = None) -> dict[str, int]:
+    """NOTE-39: how many ties hold each solid body to the shells - a tie counts for a body when one of its solid nodes
+    is in it (SHLINK-4's and SHLINK-2's alike). Pure."""
+    base = len(mixed.shell.xyz)
+    out: dict[str, int] = {}
+    for t in mixed.ties:
+        hit = {str((body_of or {}).get(n - base, mixed.part)) for n in [t.node, *(x[0] for x in t.terms)] if n > base}
+        for body in hit:
+            out[body] = out.get(body, 0) + 1
+    return out
+
+
 def split_past_overlap(mixed: MixedMesh) -> int:
     """MIXED-22, A JOIN NEVER COSTS NASTRAN'S LIMITS WHERE A CUT CAN MEND IT: an overlap quad (SHLINK-4) runs its link
     edge on into the solid along the rows' averaged inward direction, so where a cut face turns a corner it comes out
@@ -389,7 +507,9 @@ def _within(x: np.ndarray, pts: np.ndarray, reach: float, closed: bool) -> np.nd
 
 # ------------------------------------------------------------------------------------------------- decks ----
 def _solid_material(prep: sw.ShellPrepared, part: str) -> int:
-    return prep.parts.index(part) + 1 if part in prep.parts else 1
+    """The solid region's material: its body's (a thick region of a shelled body); a body kept solid beside the shells
+    (NOTE-spec4) is a part of its own, so it gets the next material id."""
+    return prep.parts.index(part) + 1 if part in prep.parts else len(prep.parts) + 1
 
 
 def write_inp(path: Path | str, mm: MixedMesh, *, units: str = "m", source: str = "", solver: str = "calculix",
@@ -497,5 +617,5 @@ def write_all(workspace: Path | str, mm: MixedMesh, *, units: str = "m", source:
             "ansys": write_cdb(ws / f"{stem}.cdb", mm, units=units, source=source)}
 
 
-__all__ = ["Link", "MixedMesh", "OVERLAP_GROUP", "SolidPart", "boundary_triangles", "join", "read_solid_deck",
-           "write_all", "write_bdf", "write_cdb", "write_inp"]
+__all__ = ["Link", "MixedMesh", "OVERLAP_GROUP", "RULE_FACE_JOIN", "SolidPart", "boundary_triangles", "face_join",
+           "join", "read_solid_deck", "ties_by_body", "write_all", "write_bdf", "write_cdb", "write_inp"]

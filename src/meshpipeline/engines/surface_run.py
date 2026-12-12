@@ -1162,6 +1162,9 @@ async def surface_pass(ws: Path, state, *, job_id: str, run=None, target: dict |
             "stitch": not sewing.off, "sew_mm": sewing.mm, "holes_mm": sewing.holes_mm,
             "mend": not sewing.keep_surfaces, **({"closed_skin": True} if closed_skin else {})}
     limit, cap = run_limits(left_s)
+    # AILOOP-11: the job and its owner, for the AI fix loop's decision record (written only while it is on)
+    from meshpipeline.engines import shell_ai_fix
+    shell_ai_fix.hand_over(ws, job_id=job_id, owner=str((state or {}).get("user_id") or ""))
     try:
         # (SHMESH-31g/21e: the shell mesh is told this run's stops; one priced longer moves the stop out, never past
         # `cap`)

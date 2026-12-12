@@ -26,6 +26,10 @@ INTAKE_CATEGORIES = {
     "confirm_engine_selection": "selection",
     "preview_selected_admission": "admission",
     "submit_requirements": "submission",
+    # CHAT-llm13: what the delivered mesh is at a place (read only)
+    "look_up_mesh": "research",
+    # CHAT-llm13: a change asked in words on the delivered mesh, sent the send-back way (after a run only)
+    "send_back_change": "change",
 }
 
 # Tools that can change authorization-relevant state. A call from this set AFTER an approval has
@@ -36,6 +40,7 @@ MUTATING_TOOLS = frozenset({
 })
 
 MAX_SEARCH_CALLS = 2   # web_search budget per intake turn (RAG was removed)
+MAX_LOOKUPS = 4        # look_up_mesh calls per intake turn (CHAT-llm13)
 
 # What the model is told with an impossible verdict. The finding used to END the turn as the
 # user's reply, which left them holding a sentence about what the engine cannot do and no move
@@ -449,6 +454,16 @@ class IntakeExecutionState:
     answer_only: bool = False
 
     search_calls_used: int = 0
+    #: CHAT-llm13: the delivered run's job id the look_up_mesh tool reads ("" before any run), and the calls made
+    delivered_job: str = ""
+    #: CHAT-F1: the run before the delivered one in the conversation ("" for the first run)
+    earlier_job: str = ""
+    lookups_used: int = 0
+    #: CHAT-llm13: the faces the message carries on the delivered mesh, and the change asked there in words (set by
+    #: send_back_change: the route sends it the send-back way; the turn ends on it, saying nothing of its own)
+    change_faces: list = field(default_factory=list)
+    send_back: dict | None = None
+    send_back_line: str | None = None
     search_events: list = field(default_factory=list)
     submit_attempts: int = 0
     submit_rejections: int = 0
@@ -584,7 +599,8 @@ class IntakeToolExecutor:
         # reading (measured_choice.upload_form: the staged file first, then the source's name).
         # Every engine check below asks the engine whether it takes THIS file for the flow; ''
         # (no upload, or a name that says nothing) claims nothing, and nothing is refused on it.
-        return measured_choice.upload_form(self._staged_upload(), self.state.source_ref)
+        return measured_choice.upload_form(self._staged_upload(), self.state.source_ref,
+                                           str(self.state.session_id or ""))
 
     def _with_measured_locations(self, patches):
         # near_mm from the confirmed openings (geometry_confirmation.confirmed_port_locations), never over one sent
@@ -708,6 +724,60 @@ class IntakeToolExecutor:
         # Research informs the model; it changes no requirement and is never progress.
         return IntakeToolResult(tool="web_search", accepted=True, content=text)
 
+    async def _do_look_up_mesh(self, args: dict) -> IntakeToolResult:
+        """CHAT-llm13: what the delivered mesh is at a place, from its place index (application/mesh_lookup.look).
+        Read only; never progress; a lookup with nothing held says so."""
+        st = self.state
+        st.lookups_used += 1
+        if st.lookups_used > MAX_LOOKUPS:
+            return IntakeToolResult(tool="look_up_mesh", accepted=False,
+                                    content="look_up_mesh limit reached for this turn: answer from what you have.")
+        from meshpipeline.application import mesh_lookup
+        close_up = bool(args.get("close_up"))
+        where = {k: v for k, v in args.items() if k != "close_up"}
+        if not st.delivered_job:
+            # CHAT-llm13: before any run, the same places answered from the check's plan for the next run
+            got: dict = await mesh_lookup.plan_step_look(str(st.session_id or ""), where)
+            if close_up:
+                got["seen_close_up"] = {"not_held": "no mesh has been made yet, so there is none to picture"}
+        else:
+            index = await mesh_lookup.delivered_index(st.delivered_job)
+            got = mesh_lookup.look(index, where)
+            if close_up:
+                # CHAT-llm13 2b: the model asked to see the mesh there - one picture, looked at (application/
+                # mesh_closeup); its words come back beside the numbers, marked as from a picture
+                from meshpipeline.application import mesh_closeup
+                got["seen_close_up"] = await mesh_closeup.look(
+                    str(st.delivered_job), str(st.session_id or ""), str(st.owner_id or ""), index, where, got,
+                    picks=list(st.change_faces or ()))
+            if st.earlier_job:
+                # CHAT-F1: the same place in the mesh the run before delivered - "what changed there?" from both
+                before = mesh_lookup.look(await mesh_lookup.delivered_index(st.earlier_job), where)
+                if before:
+                    got = {"in_the_mesh_delivered_last": got, "in_the_mesh_the_run_before_delivered": before}
+        logger.info("Intake: look_up_mesh %s - job_id=%s", sorted(args), self._job_id)
+        return IntakeToolResult(tool="look_up_mesh", accepted=True,
+                                content=json.dumps(got, ensure_ascii=False, default=str))
+
+    async def _do_send_back_change(self, args: dict) -> IntakeToolResult:
+        """CHAT-llm13: a change asked in words on the delivered mesh, at the faces the message carries - sent the
+        send-back way by the route (the same new run as the Changes box's Send). Refused, and answered in words, with
+        no delivered run or no face on the message; the turn ends on it."""
+        st = self.state
+        if not st.delivered_job or not st.change_faces:
+            return IntakeToolResult(tool="send_back_change", accepted=False, content=(
+                "No change can be sent from this message: " + ("no run has delivered a mesh yet. " if not
+                                                               st.delivered_job else "it carries no picked face. ")
+                + "Answer in words; to change one place, they pick it on the mesh and say the change."))
+        st.send_back = {"of_job": st.delivered_job, "faces": [dict(f) for f in st.change_faces],
+                        "words": str(st.latest_user_msg or ""),
+                        "understood": " ".join(str(args.get("understood") or "").split())[:300]}
+        st.send_back_line = "send_back_change"
+        logger.info("Intake: send_back_change on %d face(s) of %s - job_id=%s", len(st.change_faces),
+                    st.delivered_job, self._job_id)
+        return IntakeToolResult(tool="send_back_change", accepted=True,
+                                content="The change is sent: the application starts it and writes the reply.")
+
     async def _do_recommend_compatible_engines(self, args: dict) -> IntakeToolResult:
         st = self.state
         recs = rec.recommend_compatible_engines(
@@ -820,7 +890,11 @@ class IntakeToolExecutor:
         # as purpose_incompatible - the model was then handed the turn (slug crsv5rv, 0057)
         from meshpipeline.agents.intake import flow as _flow
         repair_only = _flow.repair_only(st.conversation)
+        # API-NO-CAD: only a ranking made on the MEASURED geometry (the traits the geometry worker kept) overrides the
+        # model's capable pick - one made on the flow and the file's kind alone does not (it chose cfMesh over the
+        # snappyHexMesh / Gmsh the case had, and the "cannot mesh what the user confirmed" refusal never ran)
         if (not chosen_by_user and not repair_only and recd is not None and recd.engine
+                and measured_choice.measured(recd)
                 and recd.engine in self._engines and recd.engine != eng
                 and es.state_of(sel) != es.CONFIRMED):
             logger.info("Intake: the model proposed %s; the measured recommendation %s is "
@@ -1184,9 +1258,14 @@ class IntakeToolExecutor:
         # THE USER'S OWN WORDS (contracts/user_notes, NOTE-1): their answer to the notes question
         # and every message the model quoted as saying something specific, kept whole and verbatim -
         # never a click on a button the application offered (its words are ours, not a note)
-        from meshpipeline.agents.intake.flow import route_question
+        from meshpipeline.agents.intake.flow import route_answer_asks_more, route_question
+        from meshpipeline.contracts import said_kind as SK
+        # NOTE-53: what each message is - an ask, a question, small talk - as the model read it for the "Your model"
+        # card when the words were typed (remembered; the code's reading when it did not): a question is never kept
+        # as the user's note. No model call of its own here: the intake's turn waits on none.
         notes, unmatched = un.capture(st.conversation, args.get("user_note_quotes") or (),
-                                       consumer="intake", offered=_offered_choices, route_question=route_question)
+                                       consumer="intake", offered=_offered_choices, route_question=route_question,
+                                       asks_more=route_answer_asks_more, kind_of=SK.of)
         if st.thermal and not notes and not un.asked(st.conversation):
             # THE NOTES ARE THE PLAN CARD'S BOX on every route (agents/intake/flow PLAN): never a chat
             # question, which asked an FEA user about "cells" and "a layer count". A whole thermal
@@ -1261,5 +1340,5 @@ class IntakeToolExecutor:
             "do not paraphrase it. Await their explicit approval." + _not_kept))
 
 
-__all__ = ["INTAKE_CATEGORIES", "MAX_SEARCH_CALLS", "MUTATING_TOOLS", "REFUSAL_GUIDANCE",
+__all__ = ["INTAKE_CATEGORIES", "MAX_LOOKUPS", "MAX_SEARCH_CALLS", "MUTATING_TOOLS", "REFUSAL_GUIDANCE",
            "IntakeExecutionState", "IntakeToolExecutor", "IntakeToolResult", "category_of"]

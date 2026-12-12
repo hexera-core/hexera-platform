@@ -210,8 +210,7 @@ def test_the_same_question_is_answered_from_the_record():
     class Inner:
         calls = 0
 
-        async def call_reviewer_with_tools(self, messages, tools, job_id="", user_id="", parallel_tool_calls=None,
-                                           on_reasoning=None):
+        async def call_shell_fixer(self, messages, tools, job_id="", user_id=""):     # (AILOOP-11: its own role)
             Inner.calls += 1
             return _Reply({"verdict": "fix", "tool": "smooth", "args": {"iterations": 3}, "reason": "even it out",
                            "sure": True}).r

@@ -41,13 +41,33 @@ _WORDS = {LengthUnit.metre: ("metres", "m"), LengthUnit.millimetre: ("millimetre
           LengthUnit.centimetre: ("centimetres", "cm"), LengthUnit.inch: ("inches", "in")}
 
 
-def export_units_words(source_unit: Any = None) -> str:
+#: NOTE-spec13: the consistent unit sets a solver deck is written in, said with the unit of its lengths
+UNIT_SETS = {"mm": "N, mm, t, MPa (density in t/mm3, g = 9810 mm/s2)", "m": "N, m, kg, Pa (g = 9.81 m/s2)"}
+RULE_UNIT_SET = "NOTE-spec13"
+
+
+def files_unit(record: Mapping[str, Any] | None) -> str:
+    """The unit of the delivered solver decks' lengths a run's record states ("mm" for the analysis model's decks,
+    engines/model_route; else the completed-mesh unit)."""
+    got = str((record or {}).get("files_unit") or "")
+    if got in UNIT_SETS:
+        return got
+    return "mm" if (record or {}).get("model_route") else COMPLETED_MESH_UNIT.value
+
+
+def export_units_words(source_unit: Any = None, files: str | None = None) -> str:
     """THE ONE SENTENCE every surface uses for what unit the delivered files are in - the result
     screen, the report and the chat - so none of them can say another (the 2 Nov dry run: the chat
     told the knuckle's user "the coordinates will remain in millimetres" while every file was in
     metres). `source_unit` is the part's own unit as the user confirmed it, when known: the
     conversion is then said with its factor. Places and sizes we show the user (the check, the plan,
-    the result's notes) stay in millimetres, as measured on the part."""
+    the result's notes) stay in millimetres, as measured on the part. `files`: the unit the solver decks were written in
+    when it is not the completed-mesh unit (NOTE-spec13: the analysis model's decks are in N, mm, t, MPa) - the sentence
+    then says that unit and its consistent set, never metres."""
+    if files == "mm":
+        return ("Lengths in the solver files are in millimetres, the unit set N, mm, t, MPa (density in t/mm3, "
+                "g = 9810 mm/s2), as each file's header says. Places and sizes shown on the check and in the "
+                "result's notes are in millimetres too.")
     out_words, out_abbr = _WORDS[COMPLETED_MESH_UNIT]
     try:
         unit = LengthUnit(source_unit) if source_unit else None

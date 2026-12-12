@@ -19,6 +19,9 @@ os.environ.setdefault("STATIC_DIR", str(Path(__file__).resolve().parents[2] / "u
 # meshpipeline import (engines/determinism reads it at import). setdefault: a lab run of a suite in production
 # mode (MESH_GMSH_THREADS=8) still can; the multi-thread path has its own tests (test_gmsh_multicore.py).
 os.environ.setdefault("MESH_GMSH_THREADS", "1")
+# THE SHELL CACHE OFF (cad/shell_cache): a test that holds up or breaks the extraction must see it run, never a result
+# an earlier test kept for the same geometry; tests/unit/cad/test_shell_cache.py turns it on in a folder of its own.
+os.environ["HEXERA_SHELL_CACHE"] = "off"
 
 # THE RUNTIME DATA ROOTS, OFF THE CHECKOUT. settings/runtime.py defaults these to CWD-relative
 # ./data and ./workspaces, and `api/v1/upload.py` binds AND mkdirs its jobs dir at IMPORT time -

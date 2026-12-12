@@ -125,7 +125,7 @@ async def test_a_store_that_cannot_be_read_stops_the_change_before_anything_is_w
     monkeypatch.setattr(object_storage, "get_object_store", lambda: _Broken())
     with pytest.raises(uch.UnitChangeError):
         await uch.change_unit(None, _session(intake_gate={"approval": _live()}), owner_id="a", organization_id="",
-                              unit=LengthUnit.metre, session_repo=repo)
+                              unit=LengthUnit.metre, session_repo=repo, message="the file is in metres")
     assert recorded == []
     repo.bind_geometry_interpretation.assert_not_awaited(); repo.set_intake_patches.assert_not_awaited()
 
@@ -142,7 +142,7 @@ async def test_the_file_is_in_metres_re_reads_the_confirmation_and_withdraws_the
                {"role": "user", "content": "the file is in metres"}]
     session = _session(intake_gate={"approval": _live(), "selection": {"engine": "snappy"}}, messages=history)
     change = await uch.change_unit(None, session, owner_id="alice", organization_id="org-1",
-                                   unit=LengthUnit.metre, session_repo=repo)
+                                   unit=LengthUnit.metre, session_repo=repo, message="the file is in metres")
     assert recorded == [(LengthUnit.metre, "user_confirmed", "changed by the user in the chat")]
     repo.bind_geometry_interpretation.assert_awaited_once()
     # every derived length, re-read: the patches the port binding reads ...
@@ -235,7 +235,7 @@ async def test_before_anything_was_confirmed_the_unit_changes_and_the_reply_says
     repo, _ = _wire(monkeypatch, stored={"scout.json": {"facts": {"size_mm": [6.836, 6.595, 117.0], "scale_to_m": 0.001}}},
                     current={"unit": "mm", "scale_to_metres": 0.001, "basis": "file_declared"})
     change = await uch.change_unit(None, _session(), owner_id="a", organization_id="", unit=LengthUnit.metre,
-                                   session_repo=repo)
+                                   session_repo=repo, message="the model was drawn in metres")
     assert not change.reread and change.longest_new_m == pytest.approx(117.0)
     repo.set_intake_patches.assert_not_awaited(); repo.set_messages.assert_not_awaited()
     assert change.reply() == "The file is in metres, so the part is 117 m long, not 117 mm. Say go on when you're ready."
@@ -248,3 +248,50 @@ def test_withdrawing_touches_only_a_live_proposal():
     assert not withdrawn and gate == {}
     gate, withdrawn = uch.withdraw_live_approval({"approval": _live()})
     assert withdrawn and gate["approval"]["invalidated_reason"] == uch.WITHDRAWN_REASON
+
+
+@pytest.mark.asyncio
+async def test_units_are_mm_typed_on_an_inch_file_re_reads_nothing_and_says_both_sizes(monkeypatch):
+    """UNIT-6: a Rhino STEP propeller that states inches (443 mm across), and the request said
+    "Units are mm". Taken as the file's unit, its numbers were re-read as millimetres and the mesh came out 56 mm
+    long. Now nothing is recorded or re-read; the reply says both sizes and that the file's inches stand."""
+    repo, recorded = _wire(monkeypatch, stored={"scout.json": {"facts": {"size_mm": [383.5, 442.9, 22.9],
+                                                                         "scale_to_m": 0.0254}}},
+                           current={"unit": "in", "scale_to_metres": 0.0254, "basis": "file_declared"})
+    said = "CFD mesh for external air flow around this propeller. Units are mm. The flow runs along the axis."
+    with pytest.raises(uch.FileUnitKept) as kept:
+        await uch.change_unit(None, _session(), owner_id="a", organization_id="", unit=LengthUnit.millimetre,
+                              session_repo=repo, message=said)
+    assert recorded == []
+    repo.bind_geometry_interpretation.assert_not_awaited()
+    repo.set_intake_patches.assert_not_awaited()
+    reply = kept.value.reply()
+    assert reply.startswith("Your file states its unit as inches, so the part is 44.3 cm long; read as "
+                            "millimetres its numbers would make it 1.74 cm. I kept the file's inches, so the mesh "
+                            "is built at 44.3 cm.")
+    assert kept.value.gate({"x": 1})["unit_said"] == {"unit": "mm", "file_unit": "in", "rule": "UNIT-6"}
+
+
+@pytest.mark.asyncio
+async def test_a_typed_unit_re_reads_a_file_only_when_it_says_the_files_unit_is_wrong(monkeypatch):
+    declared_in = {"unit": "in", "scale_to_metres": 0.0254, "basis": "file_declared"}
+    for message in ("the file is in millimetres", "mm, not inches", "the file says inches but it is mm",
+                    "the unit in the file is wrong, it is mm"):
+        repo, recorded = _wire(monkeypatch, stored={}, current=declared_in)
+        await uch.change_unit(None, _session(), owner_id="a", organization_id="", unit=LengthUnit.millimetre,
+                              session_repo=repo, message=message)
+        assert recorded and recorded[0][0] is LengthUnit.millimetre, message
+    for message in ("units are mm", "please give me the sizes in mm", "Units are mm."):
+        repo, recorded = _wire(monkeypatch, stored={}, current=declared_in)
+        with pytest.raises(uch.FileUnitKept):
+            await uch.change_unit(None, _session(), owner_id="a", organization_id="", unit=LengthUnit.millimetre,
+                                  session_repo=repo, message=message)
+        assert recorded == [], message
+    # a unit nothing trustworthy states (a triangle file, a unit the user or the scout set) is the user's to change
+    for current in ({"unit": "mm", "scale_to_metres": 0.001, "basis": "user_confirmed"}, None):
+        repo, recorded = _wire(monkeypatch, stored={}, current=current)
+        await uch.change_unit(None, _session(), owner_id="a", organization_id="", unit=LengthUnit.inch,
+                              session_repo=repo, message="units are inches")
+        assert recorded and recorded[0][0] is LengthUnit.inch
+    # the stage's own unit box is a plain correction whatever the file states
+    assert uch.typed_unit_kept(declared_in, LengthUnit.millimetre, "", "stage") is None

@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 from collections.abc import Callable, Mapping
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import meshpipeline.settings.policy as polcfg
@@ -69,6 +70,87 @@ _ENGINE_CHOICES = list(_vocab.engine_choices())
 if TYPE_CHECKING:
     from meshpipeline.contracts.pipeline_state import PipelineState
 
+
+#: CHAT-llm13: WHAT THIS CONSOLE CAN ACT ON, as a fact in the intake loop's system text on every turn (the same facts the
+#: plan step's writer is given, agents/intake/reply_writer CHAT-llm12, said for a loop that has tools)
+APP_REACH = (
+    "\n\n## WHAT THIS CONSOLE CAN ACT ON\n"
+    "Only this console's work: the part they uploaded, its mesh plan and their requirements for it, and the meshes "
+    "made from it. Your tools act on that work only - web_search looks up meshing references for this part (typical "
+    "setups for its geometry and simulation) and nothing else. Nothing here connects to anything outside this "
+    "console: it cannot look up or check anything else (the weather, the news, the time, their files or accounts), "
+    "and you know nothing about those beyond what the conversation says.\n"
+)
+
+
+#: CHAT-llm13: THE LOOKUP THE CHAT MODEL CALLS ITSELF - what the delivered mesh is at a place (application/mesh_lookup:
+#: the place index the mesh machine built), for a place named in words or a follow-up; read only
+LOOK_UP_MESH_TOOL: dict = {
+    "type": "function",
+    "function": {
+        "name": "look_up_mesh",
+        "description": (
+            "Look up the mesh at a place. After a run: what the DELIVERED mesh is there, measured - element sizes on "
+            "and behind the faces, each quality measure's worst and typical value with its limit, what the plan put "
+            "there, elements through the wall and round holes, the neighbouring faces; on a CFD mesh, the wall there - the "
+            "surface face width, the first cell and first layer height, the layers counted, and y+ only where the run "
+            "holds it. Before any run: what the PLAN "
+            "for the next run puts there - the planned element size, the planned count through a wall and per quarter "
+            "turn of a hole or fillet (say these as planned, never as built). Give the place as any of: faces (ids "
+            "such as Face_12, Part_3_Face_2, or a body such as Part_3), body (a body's id or the name the user sees), "
+            "a point in mm with a radius, a kind of place the plan made (hole, fillet, notch, wall, thin spot, band, "
+            "corner), or worst_by a quality measure (scaled_jacobian, aspect_ratio, min_dihedral; after a run). With "
+            "none of them it returns the thinnest walls and the tightest places. After a run, close_up: true also looks at a "
+            "picture of the mesh at that place and says what it looks like there (rows, grading, how it follows the "
+            "CAD's edges, anything that looks wrong) - for how the mesh looks there; it takes some seconds. Read only: "
+            "it changes nothing."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "faces": {"type": "array", "items": {"type": "string"},
+                          "description": "Face or body ids, e.g. [\"Face_12\"] or [\"Part_3\"]."},
+                "body": {"type": "string", "description": "A body by its id (Part_3) or the name the user sees."},
+                "point_mm": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                             "description": "A place by where it is, in mm in the delivered mesh's frame."},
+                "radius_mm": {"type": "number", "description": "How far round point_mm to look (default 2)."},
+                "kind": {"type": "string", "description": "A kind of place the plan made: hole, fillet, notch, "
+                                                          "wall, thin spot, band, corner, round, edge, area."},
+                "worst_by": {"type": "string", "description": "A quality measure: the worst faces by it."},
+                "n": {"type": "integer", "description": "How many places to return (default 3, at most 12)."},
+                "close_up": {"type": "boolean", "description": "After a run: also look at a close-up picture of "
+                                                               "the mesh at that place."},
+            },
+            "additionalProperties": False,
+        },
+    },
+}
+
+#: CHAT-llm13: A CHANGE ASKED IN THE CHAT ON THE DELIVERED MESH goes the send-back way - the same new run the Changes
+#: box's Send starts (api/v1/simulation.dispute_job), on the faces the message carries. Offered only on a turn after a
+#: delivered run whose message carries picked faces; the model calls it when the words ask the mesh to change there,
+#: never for a question (a question is answered, and starts nothing)
+SEND_BACK_CHANGE_TOOL: dict = {
+    "type": "function",
+    "function": {
+        "name": "send_back_change",
+        "description": (
+            "Start the change the user asks for on the DELIVERED mesh, at the faces their message carries: a new run "
+            "of the same part with their words as the change on those faces (the same as sending it from the result "
+            "screen's Changes box). Call it only when their words ask the mesh to be different there (finer, "
+            "coarser, a size, more layers, better quality, 'fix this'). Never for a question about the mesh, its "
+            "numbers or why it is so - answer those in words; a question never starts a run. Their own words are "
+            "sent as the change; the application writes the reply."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "understood": {"type": "string",
+                               "description": "What you understood they want changed there, in a few words."},
+            },
+            "required": ["understood"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 INTAKE_TOOLS: list[dict] = [
     {
@@ -575,6 +657,7 @@ INTAKE_TOOLS: list[dict] = [
             },
         },
     },
+    LOOK_UP_MESH_TOOL,
 ]
 
 
@@ -660,6 +743,18 @@ def _approved_last_time(state: Mapping[str, Any]) -> tuple[dict, bool]:
     return recorded, False
 
 
+def _mark_of_turn(state: Mapping[str, Any], last_user: Mapping[str, Any]) -> dict | None:
+    """CHAT-llm13: the mark on the delivered mesh the newest message was made at (VER-mark1: a note with its mark, the
+    same words as the message), or None."""
+    words = str((last_user or {}).get("content") or "").strip()
+    if not words:
+        return None
+    for note in reversed(list(state.get("user_notes") or [])):
+        if isinstance(note, Mapping) and isinstance(note.get("mark"), Mapping)                 and str(note.get("text") or "").strip() == words:
+            return dict(note["mark"])
+    return None
+
+
 def _previous_run_block(state: Mapping[str, Any]) -> str:
     """THE TURN AFTER A RUN HAS ENDED. This conversation already produced a run on this geometry
     and the user is back for another one - the same again, or with a change. The block tells the
@@ -732,11 +827,42 @@ def _previous_run_block(state: Mapping[str, Any]) -> str:
     )
 
 
-def _build_llm_messages(system: str, state_messages: list) -> list[dict]:
+#: CHAT-llm13 (dev, 11 Dec, db73348c: a chip on "what's the element size on this face?" after delivery was answered
+#: "Which face do you mean? Click it on the model"): THE PICK IS PART OF WHAT THE USER SAID. The faces or bodies a
+#: message carries are named in brackets after its words, in the model's own copy of the turn - "this face" and
+#: "here" then point at them - and on the newest turn after a run, where that place's measured numbers are
+PICKED_LINE = "[Picked on the model with this message: {picks}.]"
+PICKED_NUMBERS = (" [Their measured numbers on the delivered mesh are in the system text under "
+                  "at_the_place_they_picked: \"this face\", \"here\" and \"this hole\" mean these.]")
+
+
+def _picks_named(m: Mapping) -> str:
+    out = []
+    for f in m.get("faces") or ():
+        if isinstance(f, Mapping) and f.get("id"):
+            label, fid = str(f.get("label") or "").strip(), str(f["id"])
+            out.append(f"{label} ({fid})" if label and fid not in label else (label or fid))
+        elif isinstance(f, str) and f:
+            out.append(f)
+    return "; ".join(out[:20])
+
+
+def _build_llm_messages(system: str, state_messages: list, *, place_held: bool = False) -> list[dict]:
+    """The model's messages: the system text, then the conversation's user and assistant turns as said - a user turn
+    with picks names them after its words (PICKED_LINE); `place_held`: the newest user turn's place has its numbers in
+    the system text (a turn after a run)."""
     messages: list[dict] = [{"role": "system", "content": system}]
-    for m in state_messages:
+    users = [i for i, m in enumerate(state_messages) if isinstance(m, dict) and m.get("role") == "user"]
+    newest = users[-1] if users else -1
+    for i, m in enumerate(state_messages):
         if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
-            messages.append({"role": m["role"], "content": str(m.get("content", ""))})
+            text = str(m.get("content", ""))
+            picks = _picks_named(m) if m.get("role") == "user" else ""
+            if picks:
+                text = (text.rstrip() + "\n" if text.strip() else "") + PICKED_LINE.format(picks=picks)
+                if place_held and i == newest:
+                    text += PICKED_NUMBERS
+            messages.append({"role": m["role"], "content": text})
     return messages
 
 
@@ -792,6 +918,24 @@ def _with_pictures(llm_messages: list[dict], state_messages: list, *, vision: bo
         parts: list[dict] = [{"type": "text", "text": words or f"(a picture: {names})"}]
         parts += [{"type": "image_url", "image_url": {"url": u}} for u in urls]
         out[i]["content"] = parts if urls else words + f"\n[the user attached a picture that could not be read now: {names}]"
+    return out
+
+
+def _with_part_views(llm_messages: list[dict], views: list[str], *, caption: str = "") -> list[dict]:
+    """CHAT-llm9 / llm10: `llm_messages` with pictures (the part's renders, or the delivered mesh's) after the newest
+    user turn's words, under `caption` (a new list). Pure."""
+    if not views:
+        return llm_messages
+    out = [dict(m) for m in llm_messages]
+    i = next((k for k in range(len(out) - 1, -1, -1) if out[k].get("role") == "user"), None)
+    if i is None:
+        return llm_messages
+    content = out[i].get("content")
+    parts = list(content) if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
+    parts.append({"type": "text", "text": f"({caption})" if caption else
+                  f"(Renders of their part, {len(views)} views, as the app drew it after the upload.)"})
+    parts += [{"type": "image_url", "image_url": {"url": u}} for u in views]
+    out[i]["content"] = parts
     return out
 
 
@@ -1073,9 +1217,8 @@ def _block_fea_path() -> str:
         "how the parts are joined. When it says 'Meshed as: a shell' or 'Meshed as: a solid', that "
         "was settled on the stage too (SHSTAGE-5): never ask shell or solid, and keep dimensionality 3D "
         "(the shell is the part's own mid-surface, made by the application).\n"
-        f"- The ONLY required question is '{pm.ANALYSIS_QUESTION}' - static stress, vibration "
-        "(modal) or buckling. The application asks it with buttons; never ask it yourself when the "
-        "user already said it ('modal analysis', 'will it buckle'). "
+        "- The analysis is static stress unless the user said another (vibration / modal, buckling). "
+        "Never ask which analysis: the user's own words set it, and saying nothing means static. "
         f"These are coming soon: {soon}. If the user picks one, say in one plain line that it is "
         "coming soon and the part is meshed as for static stress (the same solid mesh, every face "
         "named), and carry on.\n"
@@ -1314,18 +1457,24 @@ async def _measured_recommendation(state, state_messages):
         return None
     import asyncio
 
+    from meshpipeline.engines.capability import flow_of
     from meshpipeline.pipeline.geometry_state import geometry_ref
     ref = geometry_ref(state)
-    # off the event loop: the first turn may fetch the stored upload back to measure it
-    staged = await asyncio.to_thread(measured_choice.staged_upload,
-                                     str(state.get("session_id") or ""), ref)
-    if not staged:
+    sid = str(state.get("session_id") or "")
+    # API-NO-CAD: NOTHING IS FETCHED OR MEASURED IN A TURN (the yacht's confirm, 11 Dec: the measuring ran past the
+    # request's 300 s and the confirm died with 503) - the traits the geometry worker kept, else none
+    traits = await asyncio.to_thread(measured_choice.kept_traits, sid, flow_of(purpose), kind)
+    form = await asyncio.to_thread(measured_choice.upload_form, "", ref, sid)
+    try:
+        return measured_choice.rank(
+            path="", purpose=purpose, input_kind=kind, form=form, engines=_IMPLEMENTED_ENGINES,
+            patches=list(state.get("intake_patches") or []), said="\n".join(turn.user_texts(state_messages)),
+            source_format=measured_choice.source_format_of(getattr(ref, "suffix_hint", ""),
+                                                           getattr(ref, "original_filename", "")),
+            traits=traits, measure=False)
+    except Exception as exc:  # noqa: BLE001 - advice never breaks a turn
+        logger.warning("Intake: engine recommendation unavailable (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
-    form = measured_choice.upload_form(staged, ref)
-    return await measured_choice.rank_in_time(
-        path=staged, purpose=purpose, input_kind=kind, form=form, engines=_IMPLEMENTED_ENGINES,
-        patches=list(state.get("intake_patches") or []),
-        said="\n".join(turn.user_texts(state_messages)))
 
 
 def _case_from_words(state_messages) -> tuple[str, str]:
@@ -1391,6 +1540,22 @@ async def node_intake(state: PipelineState) -> dict:
         # the conversation's run has ended and this turn starts another; once the new
         # requirements are submitted the confirmation block above takes over
         system += _previous_run_block(state)
+    # CHAT-llm10: THE DELIVERED MESH, on every turn after a run (as measured, the asks and what each became, the
+    # reviewer's notes, a revision's before and after, the earlier runs summarised) - never a gate
+    _run_job = str((state.get("previous_run") or {}).get("job_id") or "") if not _awaiting_confirmation else ""
+    _change_faces: list = []
+    if _run_job:
+        from meshpipeline.application import run_context as _rc
+        # CHAT-llm13: the faces or bodies picked on this message - that place's numbers from the delivered mesh
+        _last_user = next((m for m in reversed(list(state.get("messages") or []))
+                           if isinstance(m, Mapping) and m.get("role") == "user"), {})
+        system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or ""),
+                                                    notes=state.get("user_notes"),
+                                                    picked=_last_user.get("faces"),
+                                                    mark=_mark_of_turn(state, _last_user), this_turn=True,
+                                                    earlier_job_id=str((state.get("previous_run") or {})
+                                                                       .get("earlier_job_id") or "")))
+        _change_faces = [f for f in (_last_user.get("faces") or ()) if isinstance(f, Mapping) and f.get("id")]
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
@@ -1400,8 +1565,24 @@ async def node_intake(state: PipelineState) -> dict:
     # mesh's size (or that it is not computed yet) - the chat answers from these, never a guess
     from meshpipeline.agents.intake import chat_facts
     system += chat_facts.facts_block(state)
+    # CHAT-llm13: what this console can act on, as a fact on every turn (the after-run turn was asked the weather and
+    # asked back for a location - the plan step's writer has had this since CHAT-llm12)
+    system += APP_REACH
+    # CHAT-llm3: with the plan standing, the answer ends on the next step in its own words (no fixed line appended)
+    from meshpipeline.agents.intake import reply_writer as _rw
+    _part = await asyncio.to_thread(_rw.part_facts, str(state.get("session_id") or "")) \
+        if state.get("session_id") else {}
+    # CHAT-llm11: what the part check settled and each part's treatment by name (a mixed model said as it is)
+    _part = (await _rw.with_part_check({"part": _part} if _part else {}, state.get("messages") or [],
+                                       str(state.get("session_id") or ""))).get("part") or {}
+    system += _rw.intake_next_step_block(state, _part)
+    if state.get("session_id") and not _run_job:
+        # CHAT-llm13: a model of bricks (or shells and solids) - the plan's engine and elements as the card names them
+        system += _rw.model_engine_block(await asyncio.to_thread(_rw.model_plan, SimpleNamespace(
+            id=str(state.get("session_id")), messages=list(state.get("messages") or []),
+            user_notes=list(state.get("user_notes") or [])), None))
     state_messages = state.get("messages", [])
-    llm_messages = _build_llm_messages(system=system, state_messages=state_messages)
+    llm_messages = _build_llm_messages(system=system, state_messages=state_messages, place_held=bool(_run_job))
 
     _budget = turn.assess_budget(state_messages, awaiting_confirmation=_awaiting_confirmation)
     if _budget.exhausted:
@@ -1471,6 +1652,12 @@ async def node_intake(state: PipelineState) -> dict:
         # a question about the run that ended is answered, never made another run
         answer_only=(not _awaiting_confirmation
                      and chat_facts.asks_about_last_run(state, _ctx.latest_user_msg)))
+    # CHAT-llm13: the delivered run the look_up_mesh tool reads (none before a run)
+    _prev_run = state.get("previous_run")
+    _exec_state.delivered_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
+    _exec_state.earlier_job = str(_prev_run.get("earlier_job_id") or "") if isinstance(_prev_run, Mapping) else ""
+    # CHAT-llm13: the faces this message carries on the delivered mesh - where a change asked in words would go
+    _exec_state.change_faces = list(_change_faces)
     _executor = IntakeToolExecutor(
         state=_exec_state, job_id=str(job_id), implemented_engines=_IMPLEMENTED_ENGINES,
         search_tool=_execute_intake_tool, trace=_trace_publisher)
@@ -1522,8 +1709,23 @@ async def node_intake(state: PipelineState) -> dict:
             _with_pictures, llm_messages, state_messages, vision=_intake_sees_pictures(),
             load=lambda row: data_url(_sid, row))
     _pictures_shown = _shows_a_picture(llm_messages)
+    # CHAT-llm9: THE PART'S OWN RENDERS on the turns they help (the first message, a question about the part's shape),
+    # when the intake route sees pictures - placed after the check above, so the user's own pictures are judged as
+    # before. The stored understanding (part.seen) is in the system text on every turn; these are the pictures.
+    if state.get("session_id") and _intake_sees_pictures() and _rw.wants_views(_ctx.latest_user_msg, state_messages):
+        from meshpipeline.application import part_seen as _ps
+        llm_messages = _with_part_views(llm_messages, await asyncio.to_thread(_ps.view_urls,
+                                                                              str(state.get("session_id"))))
+    # CHAT-llm10: THE DELIVERED MESH'S OWN PICTURES (the reviewer's, with captions) on a turn about how it came out
+    if _run_job and _intake_sees_pictures() and _rw.wants_mesh_views(_ctx.latest_user_msg):
+        from meshpipeline.application import chat_views as _cv
+        _shots = await asyncio.to_thread(_cv.view_urls, _run_job)
+        llm_messages = _with_part_views(llm_messages, [u for _c, u in _shots],
+                                        caption="Pictures of the delivered mesh, from the AI reviewer's look at it: "
+                                                + "; ".join(f"{i + 1}. {c}" for i, (c, _u) in enumerate(_shots)))
     _loop_result = await run_agent_loop(
-        driver=_policy, provider_call=_script, messages=llm_messages, tools=INTAKE_TOOLS,
+        driver=_policy, provider_call=_script, messages=llm_messages,
+        tools=INTAKE_TOOLS + [SEND_BACK_CHANGE_TOOL] if _change_faces else INTAKE_TOOLS,
         job_id=str(job_id), user_id=_ctx.owner_id,
         append_tool_result=lambda m, cid, c: m.append(
             {"role": "tool", "tool_call_id": cid, "content": c}),
@@ -1540,6 +1742,13 @@ async def node_intake(state: PipelineState) -> dict:
     if _loop_result.exit is _LoopExit.provider_failed:
         return turn.provider_failure_patch(_loop_result.failure_marker,
                                            _sanitize_run_record(_loop_result.record))
+    if _exec_state.send_back is not None:
+        # CHAT-llm13: A CHANGE ASKED IN WORDS ON THE DELIVERED MESH - the route sends it the send-back way and the
+        # reply is that path's own (one model-written reply): this turn says nothing of its own and stores nothing
+        logger.info("Intake: a change on the delivered mesh, sent the send-back way (%s) - job_id=%s",
+                    _exec_state.send_back.get("understood", "")[:80], job_id)
+        return {"send_back_change": dict(_exec_state.send_back),
+                "_public_trace": _public_trace_of(_trace_publisher)}
 
     # THE PLAN AFTER THE ANSWER (agents/intake/flow): the model answered what the user asked - or read a
     # change to a plan that stood and did not submit it - and the plan is due: the application submits it
@@ -1590,6 +1799,13 @@ async def node_intake(state: PipelineState) -> dict:
             _appr is not None and not _turn_moved_the_summary(_exec_state)
             and ap.revivable(_appr, user_msg_count=_ctx.user_msg_count))
         _back = flow.return_line(_said, approval_live=_live, silent=_said_nothing)
+        if _back and _live and not _said_nothing and ap.is_live(
+                (state.get("intake_gate") or {}).get("approval")):
+            # CHAT-llm3: THE PLAN STANDS and the model answered: its own words steer back to the plan (the system's
+            # next-step block) - the fixed plan line is no longer pasted under every answer
+            logger.info("Intake: the answer ends in its own words, no plan line appended (CHAT-llm3) - job_id=%s",
+                        job_id)
+            _back = ""
         if _back:
             # a turn that said nothing is the step's own line alone, never "I could not settle this"
             assistant_text = _back if _said_nothing else flow.closed_with(assistant_text, _back)
@@ -1610,6 +1826,14 @@ async def node_intake(state: PipelineState) -> dict:
             if _f:
                 _ack = await _SA.sentence(_f, session_id=_ctx.session_id, user_id=_ctx.owner_id)
                 assistant_text = _SA.before_plan_line(assistant_text, _ack)
+    if (_exec_state.submit_args and fea_path(_exec_state) and _mode != flow.MODE_FREE
+            and not state.get("request_txt") and assistant_text.strip() in ap.PROCEED_ASKS):
+        # CHAT-llm6: THE FIRST PLAN IS SAID IN THE MODEL'S OWN WORDS - one or two sentences on what the plan is, from
+        # its own numbers, before the plan's line (nothing when the model cannot: the line alone, as before)
+        _lead = await _rw.plan_lead(_said, session_id=_ctx.session_id, user_id=_ctx.owner_id,
+                                    notes=list(state.get("user_notes") or []))
+        if _lead:
+            assistant_text = f"{_lead}\n\n{assistant_text.strip()}"
     _then_ask = ""
     if (_exec_state.submit_args and _mode != flow.MODE_FREE and not fea_path(_exec_state)
             and flow.cfd_declared(_said) and assistant_text.rstrip().endswith(ap.PROCEED_ASK)
@@ -1625,6 +1849,28 @@ async def node_intake(state: PipelineState) -> dict:
         assistant_text = await conditions_reply.said_back(
             _said, _exec_state.submit_args, assistant_text, first_plan=not state.get("request_txt"),
             session_id=_ctx.session_id, user_id=_ctx.owner_id)
+    if (_exec_state.submit_args and fea_path(_exec_state) and _mode != flow.MODE_FREE
+            and state.get("previous_run") and assistant_text.lstrip().startswith("Changed from the last run")):
+        # CHAT-llm12: A CHANGE ASKED AFTER DELIVERY IS ANSWERED BY THE MODEL - what will change and where, from the
+        # delivered mesh's numbers and the card's rows for this message - before the plan line (the app's "Changed
+        # from the last run: ..." line alone when it cannot)
+        _head, _sep, _plan = assistant_text.strip().rpartition("\n\n")
+        _prev_run = state.get("previous_run")
+        _prev_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
+        _rev = await _rw.revision_reply(
+            _said, SimpleNamespace(id=_ctx.session_id, owner_id=_ctx.owner_id, messages=_said,
+                                   user_notes=list(state.get("user_notes") or []), job_id=None,
+                                   intake_gate=None),
+            job_id=_prev_job, user_id=_ctx.owner_id)
+        if _rev and _sep:
+            assistant_text = f"{_rev}\n\n{_plan}"
+    # CHAT-llm11: the stage's stored record (read by this loop) is never words for the user - a paragraph quoting it
+    # is left out of the answer
+    if _rw.leaks(assistant_text):
+        _kept = _rw.without_internal(assistant_text)
+        logger.warning("Intake: the answer quoted the app's internal record ('%s'); that part left out (CHAT-llm11) - "
+                       "job_id=%s", _rw.leaks(assistant_text), job_id)
+        assistant_text = _kept or turn.unsettled_reply(_exec_state, _loop_result.exit)
     # a picture the model did not see is said by the application, in one line, never left to the model
     assistant_text = _with_no_vision_line(assistant_text, state_messages, shown=_pictures_shown)
     _had_usage = bool(_in_tokens or _out_tokens)

@@ -60,6 +60,26 @@ CONTAINS = (
     ("shell.cdb", "Ansys MAPDL archive: SHELL181, a section per wall thickness"),
     ("shell_run.json", "how the shell was made: the mid-surface, the walls and the sizes"),
 )
+#: NOTE-spec13: what the analysis model's download holds (engines/model_route): its decks, in N, mm, t, MPa. It writes
+#: no Ansys file - said, never a shell.cdb that lacks the bolts, supports and loads.
+MODEL_CONTAINS = (
+    ("shell.bdf", "Nastran deck of the first analysis you asked: shells, solids, bolts, supports and loads"),
+    ("model_sol103_modal.bdf", "Nastran modal deck (SOL 103, EIGRL), with the bolts and supports"),
+    ("model_sol101_static.bdf", "Nastran static deck (SOL 101): one gravity case per direction (GRAV with LOAD)"),
+    ("shell.inp", "CalculiX deck of the first analysis you asked"),
+    ("model_modal.inp", "CalculiX modal deck"),
+    ("model_static.inp", "CalculiX static deck: one gravity step per direction"),
+    ("shell_abaqus.inp", "Abaqus deck of the first analysis you asked"),
+    ("model_abaqus_modal.inp", "Abaqus modal deck"),
+    ("model_abaqus_static.inp", "Abaqus static deck"),
+    ("shell_run.json", "how the model was built: the bodies, the bolts found, the supports and the loads"),
+)
+MODEL_NO_ANSYS = ("No Ansys file is made for this model: the bolts, supports and loads are in the Nastran, CalculiX "
+                  "and Abaqus decks.")
+MODEL_LATER = ("Every deck has the same node and element numbers, with lengths in millimetres (N, mm, t, MPa). "
+               + MODEL_NO_ANSYS)
+
+
 #: MESH-1c: a delivered shell that covers less than this share of the part is never a pass: it reads with a concern
 #: naming how much of the part has no elements. Set under every good run of board-36, the 26 stamped lab parts and the
 #: website set (23 Nov): a surface is measured exactly (good runs 0.993 to 1.007; the two stamped domes whose main
@@ -196,11 +216,75 @@ def limits(quality: Mapping) -> list[dict]:
         rows.append({"key": row_key(key), "label": LABELS.get(key, key), "op": op, "limit": limit,
                      "measured": measured, "source": f"engines/shell_quality.py ({source})"})
     past = _map(sq.get("nastran_past"))
-    rows.append({"key": "shell_nastran_past", "label": "Elements past Nastran's own GEOMCHECK limits", "op": "==",
-                 "limit": 0, "measured": sum([int(v) for v in past.values()]),
-                 "source": "engines/shell_quality.py (MSC Nastran GEOMCHECK defaults)"})
+    if not plates_unmeasured(quality):
+        rows.append({"key": "shell_nastran_past", "label": "Elements past Nastran's own GEOMCHECK limits", "op": "==",
+                     "limit": 0, "measured": sum([int(v) for v in past.values()]),
+                     "source": "engines/shell_quality.py (MSC Nastran GEOMCHECK defaults)"})
+    # NOTE-spec19: a model's solid elements against the solid limits (engines/solid_shape)
+    from meshpipeline.engines import solid_shape as _SS
+
+    rows.extend(_SS.rows(_map(quality.get("solid_quality"))))
     rows.extend(asked_rows(quality))
     return rows
+
+
+#: NOTE-spec19: an analysis model's solver rows - its own decks and its own elements, never a shell's "plates"
+MODEL_SOLVERS = (("calculix", "CalculiX", "shell.inp"), ("abaqus", "Abaqus", "shell_abaqus.inp"),
+                 ("nastran", "Nastran (FEMAP)", "shell.bdf"))
+#: what each solver's deck writes a model's elements as (engines/model_deck)
+MODEL_ELEMENTS = {
+    "calculix": (("bricks", "C3D8I"), ("wedges", "C3D6"), ("tetrahedra", "C3D4"),
+                 ("pyramids", "C3D4, two for each pyramid"), ("plates", "S4 / S3")),
+    "abaqus": (("bricks", "C3D8I"), ("wedges", "C3D6"), ("tetrahedra", "C3D4"), ("pyramids", "C3D5"),
+               ("plates", "S4 / S3")),
+    "nastran": (("bricks", "CHEXA"), ("wedges", "CPENTA"), ("tetrahedra", "CTETRA"), ("pyramids", "CPYRAM"),
+                ("plates", "CQUAD4 / CTRIA3")),
+}
+
+
+def model_solvers(workspace, rec: Mapping, model: Mapping, within: bool, fatal: bool) -> list[dict]:
+    """NOTE-spec19: the solver rows of an analysis model: each deck with the elements it really holds (a model of
+    bricks read "CalculiX: S4 / S3 plates", and listed an Ansys file the model route never writes), and CalculiX
+    marked as solved only when it solved THIS model (the record's checks)."""
+    from meshpipeline.engines.bucket_files import present
+
+    checks = _map(rec.get("checks"))
+    solved = bool(checks.get("modal_hz") or _map(checks.get("free_free")).get("ran")
+                  or _map(checks.get("static")).get("reactions_n"))
+    out = []
+    for key, label, file in MODEL_SOLVERS:
+        element = " / ".join(name for kind, name in MODEL_ELEMENTS[key] if int(model.get(kind) or 0))
+        ok = within if key == "nastran" else not fatal
+        tested = key == "calculix" and solved
+        out.append({"solver": key, "label": label, "file": file, "element": element, "tested": tested,
+                    "tested_words": "solved in CalculiX on this model" if tested else "not solved in this solver here",
+                    "outcome": "pass" if ok else "warnings",
+                    "words": f"{label}: {element}" + ("" if ok else " (some elements past its own checks)") + ".",
+                    "rows": [], "file_ready": present(workspace, file)})
+    return out
+
+
+def plates_unmeasured(quality: Mapping) -> bool:
+    """NOTE-spec19: an analysis model whose plate elements' shape nobody measured (the model route measures its
+    solids only) - or that has no plate at all. No row may then say "0 elements past Nastran's limits" of them."""
+    model = _map(_map(quality.get("fea")).get("model"))
+    return bool(model) and not _map(quality.get("shell_quality")).get("figures")
+
+
+def model_check_words(quality: Mapping) -> str:
+    """NOTE-spec19: a passing analysis model's check in words, saying exactly what was measured."""
+    from meshpipeline.engines import solid_shape as _SS
+
+    model = _map(_map(quality.get("fea")).get("model"))
+    solid = bool(_SS.rows(_map(quality.get("solid_quality"))))
+    plates = int(model.get("plates") or 0)
+    solids = sum(int(model.get(k) or 0) for k in ("bricks", "wedges", "tetrahedra", "pyramids"))
+    said = []
+    if solids:
+        said.append((SOLID_MODEL_MET if not plates else MIXED_MODEL_MET) if solid else SOLID_MODEL_CHECK)
+    if plates and plates_unmeasured(quality):
+        said.append(PLATES_UNMEASURED)
+    return " ".join(said)
 
 
 def also_measured(quality: Mapping) -> str:
@@ -299,26 +383,54 @@ def kept_counts(rec: Mapping) -> dict:
 def quality_of(rec: Mapping, parts: Mapping | None = None) -> dict:
     """quality.json for a delivered shell, from the shell run's record. `parts`: part_tags."""
     sq = dict(rec.get("quality") or {})
+    solid_q = dict(rec.get("solid_quality") or {})      # NOTE-spec19: a model's solid elements, measured
+    folded = int(solid_q.get("invalid") or 0)
     invalid = int(sq.get("invalid") or 0)
     faces = list(rec.get("faces") or [])
     return {
         "cells": int(rec.get("elements") or 0), "nodes": int(rec.get("nodes") or 0), "element_order": 1,
-        "fatal": [f"{invalid} elements are folded, flat or written twice"] if invalid else [],  # SHMESH-81
+        "fatal": ([f"{invalid} elements are folded, flat or written twice"] if invalid else [])  # SHMESH-81
+        + ([f"{folded} solid elements are folded or flat"] if folded else []),
         "bounds": rec.get("bounds_m") or [0, 0, 0, 1, 1, 1],
         # NO "free" GROUP: every element of a shell is in its mid-face's group, so a default group would be an
         # empty row in the viewer's parts list; the parts are the drawn surfaces themselves (part_tags)
         "groups": {}, "default_group": "free", "default_group_used": False,
-        "quality_bar": "fea", "min_sicn": None, "fea_inverted": invalid,
+        "quality_bar": "fea", "min_sicn": None, "fea_inverted": invalid + folded,
         "shell_quality": sq,
+        **({"solid_quality": solid_q} if solid_q else {}),
         **({"requirements": rec["requirements"]} if rec.get("requirements") else {}),
         **({"element_counts": kept_counts(rec)} if kept_counts(rec) else {}),
         "fea": {"plan": True, "shell": True, "walls_mm": list(rec.get("walls_mm") or []),
+                # NOTE-spec18: an analysis model's own make-up (bricks, plates, both): its noun and engine words
+                **({"model": _model_made(rec)} if _model_made(rec) else {}),
                 # SURF-3: a shell made on a surface file, and whether the user gave its thickness
                 **({"surface": True, "thickness_set": bool(_map(rec.get("surface")).get("thickness_set"))}
                    if _map(rec.get("surface")).get("kind") == "surface" else {}),
                 "face_tags": {str(f["name"]): [int(f["tag"])] for f in faces if f.get("tag")},
                 **({"part_tags": {str(k): [int(t) for t in v] for k, v in parts.items()}} if parts else {})},
     }
+
+
+def _model_made(rec: Mapping) -> dict:
+    from meshpipeline.engines.model_route import made_of
+
+    return made_of(rec)
+
+
+def is_model_workspace(workspace) -> bool:
+    """Whether the workspace's delivered run is the analysis model's (engines/model_route)."""
+    return bool(_read(Path(workspace) / "shell_run.json").get("model_route"))
+
+
+#: NOTE-spec18: a model with no plate element is said as the solid it is
+SOLID_MODEL_SUMMARY = "A solid mesh: {n:,} elements ({words})."
+SOLID_MODEL_CHECK = "No solid element has a volume of zero or less. The shape of the solid elements was not measured."
+#: NOTE-spec19: the check's words when the solids were measured
+SOLID_MODEL_MET = "Every element meets the solid shape limits and Nastran's own checks."
+MIXED_MODEL_MET = "Every solid element meets the solid shape limits and Nastran's own checks."
+PLATES_UNMEASURED = "The shape of the plate elements was not measured."
+SOLID_LIMITS_WORDS = ("Limits: the solid shape targets (Verdict's scaled Jacobian, the industry edge and face-angle "
+                      "targets), and Nastran's own GEOMCHECK defaults.")
 
 
 def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
@@ -343,8 +455,13 @@ def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
     from meshpipeline.engines import mesh_requirements as _MR
     from meshpipeline.engines.meshing_standard import elements_of
 
-    plan["elements"] = elements_of(_MR.read(ws))
-    plan["words"] = [*plan["words"][:1], plan["elements"]["words"], *plan["words"][1:]]
+    solid_model = _model_made(rec).get("kind") == "solid"
+    if solid_model:
+        # NOTE-spec18: a model of bricks has no plate element to choose: never "Quads, the default."
+        plan["elements"] = {"from": "model", "kind": "solid", "words": ""}
+    else:
+        plan["elements"] = elements_of(_MR.read(ws))
+        plan["words"] = [*plan["words"][:1], plan["elements"]["words"], *plan["words"][1:]]
     if rec.get("requirements"):
         # SHMESH-26: what the user's notes asked for, against what this mesh delivers
         from meshpipeline.engines.shell_requirements import words as asked_words
@@ -359,6 +476,12 @@ def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
     if strict:
         plan["words"] = [*list(plan["words"] or []), *strict]
     told = MR.told_words(MR.read(ws))
+    if rec.get("model_route"):
+        # NOTE-spec18: an ask the model applied (a hex body, say) is never also told "not applied"
+        from meshpipeline.contracts import model_spec as _SPEC
+        from meshpipeline.engines.model_route import not_taken
+
+        told = not_taken(list(told), _SPEC.read(ws))
     if told:
         # NOTE-8 / NOTE-12: what the notes asked that was not applied, or is no mesh setting, stays with the result
         plan["not_applied"] = told
@@ -471,7 +594,7 @@ def design(mesh, applied: Mapping, requirements: Mapping | None, *, tria: str = 
 def results(workspace, q: Mapping, plan: Mapping) -> dict:
     """The result block for a delivered shell, in the shape engines/fea_results.results gives a solid."""
     from meshpipeline.contracts.decision_record import limit_met
-    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words, files_unit
     from meshpipeline.engines.bucket_files import present
     from meshpipeline.engines.shell_plan import count_words
     from meshpipeline.engines.shell_writers import SHELL_SOLVERS
@@ -577,6 +700,12 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     # STD-4: an all-triangle shell says so (no "0 quads")
     tria = bool(cells) and q_n == 0 and t_n > 0
     within = bool(sq.get("within_nastran"))
+    model = _map(_map(q.get("fea")).get("model"))
+    solid_q = _map(q.get("solid_quality"))
+    if model:
+        # NOTE-spec19: a model is inside Nastran's checks by what was measured of it (its solids; its plates when
+        # they were) - an unmeasured part is told in the check's words, never as "past its own checks"
+        within = ((within or plates_unmeasured(q)) and bool(solid_q.get("within_nastran", True)))
     solvers = []
     for key, label, file, element, tested in SHELL_SOLVERS:
         ok = within if key == "nastran" else not q.get("fatal")
@@ -586,6 +715,8 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
                         "words": f"{label}: {_element_words(element, tria, str(rec.get('calculix_triangle') or ''))} plates"
                                  + ("" if ok else " (some elements past its own checks)") + ".",
                         "rows": [], "file_ready": present(ws, file)})
+    if model:
+        solvers = model_solvers(ws, rec, model, within, bool(q.get("fatal")))
     walls = list((q.get("fea") or {}).get("walls_mm") or [])
     elements = _map(plan.get("elements"))
     # SHWRITE-new1: an all-triangle CalculiX deck carrying S3 (typed) says what that costs
@@ -616,18 +747,44 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     # NOTE-new5: what the shell is made of and its size, for the result panel's one line (the panel adds the thickness
     # from shell.walls_mm); the size is the one the global-size row is judged on (shell_requirements.flat_size)
     extra["element_words"] = element_words(q_n, t_n)
+    title = "FEA shell mesh"
+    if model.get("kind") == "solid":
+        # NOTE-spec18: bricks are said as bricks - the title, the first line, the elements, and what was measured
+        title = "FEA solid mesh"
+        summary = SOLID_MODEL_SUMMARY.format(n=cells, words=str(model.get("words") or "solid elements"))
+        extra["element_words"] = str(model.get("words") or "solid elements")
+    if model:
+        # NOTE-spec19: the check says what was measured, and of what
+        from meshpipeline.engines import solid_shape as _SS
+
+        if outcome == "pass":
+            said = model_check_words(q)
+        else:
+            said = said.replace("The shell is valid;", "The mesh is valid;")
+            if plates_unmeasured(q) and int(model.get("plates") or 0):
+                said = f"{said} {PLATES_UNMEASURED}"
+        worst = _SS.worst_words(solid_q)
+        if worst:
+            said = f"{said} {worst}"
     if float(rec.get("size_mm") or 0) > 0:
         extra["typical_size_mm"] = float(rec["size_mm"])
     return {**extra,
-            "title": "FEA shell mesh",
+            # NOTE-spec28: what the count counts, for the viewer's line (an analysis model's own word: "bricks",
+            # "elements"; a shell that kept parts solid: "elements") - absent, the viewer says "shell elements"
+            **({"noun": str(model.get("count_noun") or model["noun"])} if model.get("noun") else
+               {"noun": "elements"} if apart and int(apart.get("solid") or 0) > 0 else {}),
+            "title": title,
             "shell": {"walls_mm": walls, "quads": q_n, "trias": t_n,
                       **({"elements": dict(elements)} if elements else {}),
                       **({"plate_elements": apart["shell"], "solid_elements": apart["solid"]} if apart else {})},
             "summary": summary,
             "level": "Shell",
-            "units": {"mesh": COMPLETED_MESH_UNIT.value, "words": export_units_words()},
+            # NOTE-spec13: the analysis model's decks are in mm (N, mm, t, MPa): said so, never "metres"
+            "units": {"mesh": COMPLETED_MESH_UNIT.value, "files": files_unit(rec),
+                      "words": export_units_words(files=files_unit(rec))},
             "check": {"outcome": outcome, "words": said, "rows": rows,
                       "solvers": ("Limits: your own, from your notes, and Nastran's own GEOMCHECK defaults." if mine
+                                  else SOLID_LIMITS_WORDS if model.get("kind") == "solid" and solid_q
                                   else "Limits: the shell industry targets, and Nastran's own GEOMCHECK defaults.")},
             "elements": cells,
             "through_wall": {},
@@ -635,13 +792,18 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             "hot_spots": [],
             "faces": [],
             "download": {"words": "The full download holds:",
-                         "contains": [{"file": f, "words": w} for f, w in CONTAINS if present(ws, f)],
-                         "later": "Every shell file has the same node and element numbers, and its lengths in metres."},
+                         "contains": [{"file": f, "words": w}
+                                      for f, w in (MODEL_CONTAINS if rec.get("model_route") else CONTAINS)
+                                      if present(ws, f)],
+                         "later": MODEL_LATER if rec.get("model_route") else
+                         "Every shell file has the same node and element numbers, and its lengths in metres."},
             "solvers": solvers}
 
 
 __all__ = ["TRIA_S3_WARNING", "calculix_s6", "design", "element_words", "CONTAINS", "COVER_SHARE", "KEPT_FILE", "LABELS", "MARKER_SOURCE", "SUMMARY", "SURFACE_SUMMARY", "WORST_KEY",
            "also_measured", "asked_rows", "cover_short", "cover_words", "coverage", "header_row", "kept_share",
            "mesh_area_mm2", "user_limits", "deliver", "is_shell", "part_names", "part_tags", "write_kept",
-           "is_shell_workspace",
+           "is_shell_workspace", "is_model_workspace", "SOLID_MODEL_SUMMARY", "SOLID_MODEL_CHECK",
+           "SOLID_MODEL_MET", "MIXED_MODEL_MET", "PLATES_UNMEASURED", "model_check_words", "plates_unmeasured",
+           "MODEL_ELEMENTS", "MODEL_SOLVERS", "model_solvers",
            "limits", "quality_of", "results"]

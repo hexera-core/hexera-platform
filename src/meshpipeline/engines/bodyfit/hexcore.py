@@ -574,7 +574,7 @@ def filler_words(filler: Mapping | None) -> str:
                     "and a band of tetrahedra round them fill the rest"
                     + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")
         # LAD-cfd-tmp3: the cubes are said to fill the air only when they are a cube core (a share of the fill)
-        if share is not None and ct and not CC.has_cube_core(CC.census(dict(ct))):
+        if share is not None and ct and not CC.has_cube_core(CC.census(dict(ct)), vp if isinstance(vp, Mapping) else None):
             return (f"Cubes fill only the air far from the body ({share:.0f}% of the cells); the rest are the wall's "
                     "layer prisms and the tetrahedra round them"
                     + (f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else "") + ".")

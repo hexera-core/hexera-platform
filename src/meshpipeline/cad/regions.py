@@ -133,6 +133,8 @@ def regions_of(path) -> CadRegions:
         if is_cad(p):
             if key == "ecxml":
                 return replace(_ecxml_regions(p), source_format=key)
+            if key == "3dm":
+                return replace(_rhino_regions(p), source_format=key)
             return replace(_cad_regions(p), source_format=key)
     except Exception as exc:
         logger.info("cad regions: %s could not be described (%s)", p.name, exc)
@@ -149,6 +151,18 @@ def _ecxml_regions(path: Path) -> CadRegions:
     names = plan_region_names(read_ecxml(path))
     if len(set(names)) > 1:
         return CadRegions(names=names, source="roots")
+    return CadRegions()
+
+
+def _rhino_regions(path: Path) -> CadRegions:
+    """A Rhino model's bodies under the names its conversion writes into the canonical STEP (each
+    object's name, else its layer's), read without converting anything - the intake asks while a
+    person waits."""
+    from meshpipeline.cad.ingest.rhino_cad import planned_body_names
+
+    named = tuple(n for n in planned_body_names(path) if _meaningful(n))
+    if len(set(named)) > 1:
+        return CadRegions(names=named, source="roots")
     return CadRegions()
 
 

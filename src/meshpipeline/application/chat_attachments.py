@@ -11,16 +11,20 @@ A user pastes a screenshot ("I want this cell size on the bearing bore") or atta
 * a picture is decoded under a pixel cap, turned upright, downscaled to LONG_SIDE and RE-ENCODED (PNG when it has
   transparency, else JPEG): only the re-encoding is kept, so no metadata (EXIF, GPS, text chunks) survives;
 * a PDF's text is read with page, character and time caps (an encrypted PDF, or one with no text - a scan - is told);
+* a Word file's (DOCX) body text is read by matching its XML, never parsing it; a saved email (.eml) is read as its
+  sender, subject, date and plain-text body;
 * is kept under sessions/<sid>/attachments/<id>/ and indexed on the session, so erasure finds every key by name.
 """
 from __future__ import annotations
 
 import hashlib
+import html
 import io
 import logging
 import re
 import secrets
 import time
+import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -53,7 +57,12 @@ IMAGE_MIMES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 # the same lines the browser says before it sends (ui/js/shell/attach.js)
 TOO_BIG_IMAGE = "That picture is too large: 10 MB is the most."
 TOO_BIG_FILE = "That file is too large: 20 MB is the most."
-NOT_ACCEPTED = "That kind of file cannot be attached. Pictures, PDF and text files can."
+NOT_ACCEPTED = "That kind of file cannot be attached. Pictures, PDF, Word, email and text files can."
+BAD_DOCX = "That Word file could not be read."
+#: A Word file: where its text is, how large that part may be, and its type.
+DOCX_BODY = "word/document.xml"
+DOCX_XML_MAX_BYTES = 30 * 1024 * 1024
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 EMPTY = "That file is empty."
 TOO_MANY_PIXELS = "That picture is too large to read. Attach a smaller screenshot."
 BAD_IMAGE = "That picture could not be read. Attach it again as a PNG or JPG."
@@ -96,8 +105,20 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f]")
 _MARKUP = re.compile(rb"^\s*<(?:!doctype|html|svg|\?xml|script|head|body|iframe)", re.IGNORECASE)
 
 
+def _is_docx(data: bytes) -> bool:
+    if not data.startswith(b"PK\x03\x04"):
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return DOCX_BODY in z.namelist()
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
 def sniff(data: bytes) -> str | None:
-    """What the bytes are - "png" / "jpeg" / "webp" / "pdf" / "text" - or None. Never the name."""
+    """What the bytes are - "png" / "jpeg" / "webp" / "pdf" / "docx" / "text" - or None. Never the name."""
+    if _is_docx(data):
+        return "docx"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if data.startswith(b"\xff\xd8\xff"):
@@ -201,12 +222,71 @@ def read_pdf(data: bytes, *, seconds: float = PDF_SECONDS) -> Read:
     return Read(kind=KIND_TEXT, mime="application/pdf", data=data, text=text, pages=pages, cut=cut)
 
 
+_DOCX_PARA = re.compile(rb"<w:p[ >].*?</w:p>|<w:p/>", re.DOTALL)
+_DOCX_RUN = re.compile(rb"<w:t(?: [^>]*)?>(.*?)</w:t>|<w:tab/>|<w:br/>", re.DOTALL)
+
+
+def read_docx(data: bytes) -> Read:
+    """A Word document's text, paragraph by paragraph (tables' cells too). Only the body's text runs are read - never
+    its macros, links or embedded files; the XML is matched, never parsed, so no entity in it is expanded."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            info = z.getinfo(DOCX_BODY)
+            if info.file_size > DOCX_XML_MAX_BYTES:
+                raise Refused(TOO_BIG_FILE, 413)
+            xml = z.read(DOCX_BODY)
+    except Refused:
+        raise
+    except (zipfile.BadZipFile, KeyError, OSError, ValueError, RuntimeError) as exc:
+        raise Refused(BAD_DOCX, 422) from exc
+    paras = []
+    for p in _DOCX_PARA.findall(xml):
+        bits = []
+        for m in _DOCX_RUN.finditer(p):
+            tag = m.group(0)
+            bits.append("\t" if tag == b"<w:tab/>" else "\n" if tag == b"<w:br/>" else
+                        html.unescape(m.group(1).decode("utf-8", "replace")))
+        line = "".join(bits).strip()
+        if line:
+            paras.append(line)
+    text = "\n".join(paras)
+    if not text.strip():
+        raise Refused(EMPTY, 422)
+    cut = len(text) > MAX_CHARS
+    return Read(kind=KIND_TEXT, mime=DOCX_MIME, data=data, text=text[:MAX_CHARS], cut=cut)
+
+
+_HEADERS = re.compile(r"\A(?:[A-Za-z][A-Za-z0-9-]*:[^\n]*\n(?:[ \t][^\n]*\n)*){2,}\r?\n", re.DOTALL)
+_EMAIL_KEYS = re.compile(r"^(?:from|to|subject|date|cc|message-id|mime-version|received|return-path):", re.I | re.M)
+
+
+def email_text(text: str) -> str | None:
+    """A saved email (.eml) as its sender, subject, date and plain-text body; None when the text is not one."""
+    head = _HEADERS.match(text.replace("\r\n", "\n"))
+    if not head or len(_EMAIL_KEYS.findall(head.group(0))) < 2:
+        return None
+    import email
+    from email import policy
+
+    msg = email.message_from_string(text, policy=policy.default)
+    body = msg.get_body(preferencelist=("plain", "html"))
+    words = body.get_content() if body is not None else ""
+    if body is not None and body.get_content_type() == "text/html":
+        words = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", words)))
+    lines = [f"{k}: {msg[k]}" for k in ("From", "Subject", "Date") if msg[k]]
+    return "\n".join([*lines, "", str(words).strip()])
+
+
 def read_text(data: bytes) -> Read:
     text = data.decode("utf-8-sig")
     if not text.strip():
         raise Refused(EMPTY, 422)
+    mail = email_text(text)
+    if mail is not None:
+        text = mail
     cut = len(text) > MAX_CHARS
-    return Read(kind=KIND_TEXT, mime="text/plain", data=data, text=text[:MAX_CHARS], cut=cut)
+    return Read(kind=KIND_TEXT, mime="message/rfc822" if mail is not None else "text/plain", data=data,
+                text=text[:MAX_CHARS], cut=cut)
 
 
 def read(data: bytes) -> Read:
@@ -222,6 +302,8 @@ def read(data: bytes) -> Read:
         raise Refused(TOO_BIG_FILE, 413)
     if what == "pdf":
         return read_pdf(data)
+    if what == "docx":
+        return read_docx(data)
     if what == "text":
         return read_text(data)
     raise Refused(NOT_ACCEPTED, 415)

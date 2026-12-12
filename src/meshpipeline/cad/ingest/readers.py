@@ -629,8 +629,9 @@ def read_gltf(path: Path) -> SurfaceMesh:
     return concat(parts)
 
 
-# Rhino 3DM: what Rhino stores as triangles. Its NURBS cannot be rebuilt from what openNURBS
-# exposes (rhino3dm gives no trimming loops), so only meshes are read, never guessed.
+# Rhino 3DM as triangles: its meshes, and the render meshes Rhino saves with each surface. A .3dm
+# is read as CAD first (cad/ingest/rhino_cad, its exact NURBS); this is the triangle road for a
+# model of meshes only, and for the objects whose exact read fails.
 
 def read_3dm(path: Path) -> SurfaceMesh:
     import rhino3dm

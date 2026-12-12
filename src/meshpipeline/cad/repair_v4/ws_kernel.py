@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
@@ -182,13 +183,130 @@ def _verify_round_trip(new: Any, new_path: str, quantum: float) -> list[dict]:
     re-read shape's indexed maps must equal the in-memory one. Fingerprints, which identity does
     not rest on, are exactly the cheap per-index check of that assumption."""
     in_memory = entities_of(new, quantum)
-    reread = entities_of(read_brep(new_path), quantum)
-    if in_memory != reread:
-        raise IndexInstabilityError(
-            f"{new_path!r} does not read back with the in-memory entity order "
-            f"({len(in_memory)} entities in memory, {len(reread)} on disk); refusing to hand out "
-            "indices that would bind ids to the wrong geometry")
-    return in_memory
+    on_disk = read_brep(new_path)
+    reread = entities_of(on_disk, quantum)
+    if in_memory == reread:
+        return in_memory
+    from meshpipeline.cad.repair.localize import _centroid_and_box
+
+    memory_maps, disk_maps = _maps(new), _maps(on_disk)
+
+    def boxes(kind: str, index: int) -> tuple[dict, dict]:
+        return (_centroid_and_box(memory_maps[kind].FindKey(index)),
+                _centroid_and_box(disk_maps[kind].FindKey(index)))
+
+    return reconcile_round_trip(in_memory, reread, boxes, part_diag_mm=diagonal_of(new), path=new_path)
+
+
+def reconcile_round_trip(in_memory: list[dict], reread: list[dict], boxes: Any, *, part_diag_mm: float,
+                         path: str) -> list[dict]:
+    """The entities the NEXT op will name (`reread`, the file's own), when `reread` is `in_memory` read back.
+
+    Same count, and at every position the same (kind, index); an entity whose fingerprint differs must have a box
+    within `identity.same_after_round_trip` of its in-memory box (`boxes(kind, index)` -> (memory box, disk box)).
+    That is BREP round-trip float noise (3e7c2a1197c3: a `Geom_RectangularTrimmedSurface` face's box re-read a hair
+    off, flipping its grid-rounded name), not a different entity. Anything else - a different count, order or kind,
+    or a box moved beyond the noise - raises IndexInstabilityError as before. The FILE's names are returned because
+    the next op reads the file, and `workspace._check_record` compares the names it holds with that op's rows."""
+    from meshpipeline.cad.repair.identity import round_trip_deviation, same_after_round_trip
+
+    def refuse(why: str) -> IndexInstabilityError:
+        return IndexInstabilityError(
+            f"{path!r} does not read back with the in-memory entity order ({len(in_memory)} entities in memory, "
+            f"{len(reread)} on disk; {why}); refusing to hand out indices that would bind ids to the wrong geometry")
+
+    if len(in_memory) != len(reread):
+        raise refuse("the counts differ")
+    for mem, disk in zip(in_memory, reread, strict=True):
+        if mem == disk:
+            continue
+        if (mem["type"], int(mem["index"])) != (disk["type"], int(disk["index"])):
+            raise refuse(f"{mem['type']} {mem['index']} is {disk['type']} {disk['index']} on disk")
+        before, after = boxes(mem["type"], int(mem["index"]))
+        if not same_after_round_trip(before, after, part_diag_mm=part_diag_mm):
+            moved = round_trip_deviation(before, after)
+            raise refuse(f"{mem['type']} {mem['index']} moved {moved if moved is None else f'{moved:.3g} mm'}")
+    return reread
+
+
+#: CRS rule 4 (`verdict.same_part`): ops whose record carries `params["removed_sizes"]` - each removed connected face
+#: group and each removed body, sized on the state BEFORE the op. An op that measured its own (defeature,
+#: fragment_drop_small) keeps them; for the rest `history_record` measures them from the op's history.
+SIZED_OPS = frozenset({"defeature", "remove_small", "merge_sliver", "collapse_edge", "drop_solid", "cut_knife",
+                       "fragment_drop_small"})
+
+
+def shape_size(shapes: list) -> dict[str, float]:
+    """`diag_mm`: the diagonal of the shapes' TRUE box (`AddOptimal`: a B-spline's control net would overstate it);
+    `area_mm2`: their summed face area."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    box = Bnd_Box()
+    area = 0.0
+    for s in shapes:
+        BRepBndLib.AddOptimal_s(s, box, False, False)
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(s, props)
+        area += abs(float(props.Mass()))
+    if box.IsVoid():
+        return {"diag_mm": 0.0, "area_mm2": area}
+    x0, y0, z0, x1, y1, z1 = (float(v) for v in box.Get())
+    return {"diag_mm": math.dist((x0, y0, z0), (x1, y1, z1)), "area_mm2": area}
+
+
+def removed_sizes_of(old: Any, new: Any, history: Any) -> list[dict]:
+    """Every body the op removed (`history.IsRemoved`, or gone from `new` with no image), and every connected group of
+    the REMAINING removed faces (sharing an edge), each with `shape_size` measured in `old`."""
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+
+    old_maps, new_maps = _maps(old), _maps(new)
+
+    def gone(sub: Any, kind: str) -> bool:
+        if history.IsRemoved(sub):
+            return True
+        return (new_maps[kind].FindIndex(sub) == 0 and history.Modified(sub).Size() == 0
+                and history.Generated(sub).Size() == 0)
+
+    out: list[dict] = []
+    solids = old_maps["solid"]
+    in_dropped: set[int] = set()
+    for i in range(1, solids.Extent() + 1):
+        solid = solids.FindKey(i)
+        if gone(solid, "solid"):
+            fm = _maps(solid)["face"]
+            in_dropped |= {old_maps["face"].FindIndex(fm.FindKey(k)) for k in range(1, fm.Extent() + 1)}
+            out.append({"id": f"solid:{i}", "kind": "body", **shape_size([solid])})
+    faces = old_maps["face"]
+    removed = {i for i in range(1, faces.Extent() + 1)
+               if i not in in_dropped and history.IsRemoved(faces.FindKey(i))}
+    if not removed:
+        return out
+    edge_faces = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(old, TopAbs_EDGE, TopAbs_FACE, edge_faces)
+    seen: set[int] = set()
+    for start in sorted(removed):
+        if start in seen:
+            continue
+        group, stack = [], [start]
+        seen.add(start)
+        while stack:
+            k = stack.pop()
+            group.append(k)
+            em = _maps(faces.FindKey(k))["edge"]
+            for e in range(1, em.Extent() + 1):
+                for nb in edge_faces.FindFromKey(em.FindKey(e)):
+                    j = faces.FindIndex(nb)
+                    if j in removed and j not in seen:
+                        seen.add(j)
+                        stack.append(j)
+        out.append({"id": f"faces:{min(group)}", "kind": "feature", "faces": len(group),
+                    **shape_size([faces.FindKey(k) for k in group])})
+    return out
 
 
 def history_record(old: Any, new: Any, history: Any, *, op: str, params: dict, old_path: str,
@@ -207,6 +325,11 @@ def history_record(old: Any, new: Any, history: Any, *, op: str, params: dict, o
     `removed` is history.IsRemoved, and `modified`/`generated` are child indices in the new shape.
     `declared_added`/`declared_removed` are caller-supplied claims, passed through unchecked."""
     entities = _verify_round_trip(new, new_path, quantum)
+    if op in SIZED_OPS and "removed_sizes" not in params:
+        try:
+            params = {**params, "removed_sizes": removed_sizes_of(old, new, history)}
+        except Exception:  # noqa: BLE001 - unsized: `same_part` then reads the removal as unreliable, never a pass
+            pass
     new_maps = _maps(new)
     rows: list[dict] = []
     for kind, indexed in _maps(old).items():

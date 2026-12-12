@@ -715,7 +715,9 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
                                    stdout=fh, stderr=subprocess.STDOUT, timeout=cap_now,
                                    stall_s=STALL_WINDOW_S, watch=_watches(brake, untangle, drive))
             rc, timed_out = proc.returncode, False
-            if rc == 0 and is_2d and (ws / "system" / "createPatchDict").exists():
+            # CFDREQ-64: the patches cut for layers on picked faces are folded back into their wall too
+            from meshpipeline.engines.cfd_layers_here import folds as _lh_folds
+            if rc == 0 and ((is_2d and (ws / "system" / "createPatchDict").exists()) or _lh_folds(ws)):
                 with (ws / "createPatch.log").open("w") as fh:
                     proc2 = run_guarded(["bash", "-lc",
                                          f"source {bashrc} >/dev/null 2>&1 && createPatch -overwrite"],
@@ -797,6 +799,9 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     # side (foam_exec.check_mesh prefers the file). The volume VTK the reviewer slices is
     # written by foamToVTK - another binary that exists only here - for the same reason.
     if rc == 0 and not timed_out and (ws / "constant" / "polyMesh" / "owner").exists():
+        # VER-mark8..11: the marks' asks met on the built mesh HERE, where OpenFOAM is (the finalizing worker has none)
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        rework_beside_mesher(ws, bashrc=bashrc)
         try:
             t1 = time.monotonic()
             q = check_mesh(ws, bashrc=bashrc)

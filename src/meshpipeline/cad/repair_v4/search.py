@@ -628,6 +628,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "split_mirror": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
     "cut_knife": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
@@ -637,6 +641,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
     "open_gap": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
+    "thicken_wall": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
@@ -1524,8 +1532,10 @@ _OP_FAMILY: dict[str, str] = {
     "drop_sheet": "remove",
     # round 2 fix G (v5_class_only, the facet_crossing_local class's)
     "split_turn": "face_split", "cut_knife": "remove",
+    # lane G, the mirror break (v5_class_only, low_quality)
+    "split_mirror": "face_split",
     # GAP CLOSING / CLOSE AIR GAPS (v5_class_only, the close_faces class's)
-    "fill_gap": "body", "open_gap": "body",
+    "fill_gap": "body", "open_gap": "body", "thicken_wall": "body",
     # v5 class-menu ops (never swept here) and rescale (in no menu): filed so the family map stays total
     "boolean_by_volume": "body", "fragment_drop_small": "body", "drop_duplicate_body": "remove",
     "resolve_cluster": "body",
@@ -2048,7 +2058,11 @@ def search(
     judge: Judge | None = None,
     h_mm: float | None = None,
     clock: Callable[[], float] = time.monotonic,
+    start_verdict: Any = None,
 ) -> SearchResult:
+    """`start_verdict` (lane F): the start's FULL verdict when the caller already has it (v5's fallback hands in the
+    one the class loop judged), so the start is not meshed again - a second, later panel on the same state can only
+    be clipped harder, and an inconclusive one used to lose the whole file. An inconclusive one is judged again."""
     # None asks the setting (K_PROPOSE_DEFAULT, or CAD_REPAIR_V4_K_PROPOSE); an explicit int still wins, so every
     # caller and test that passes one is unaffected.
     k_propose = k_propose_setting() if k_propose is None else k_propose
@@ -2148,7 +2162,8 @@ def search(
     #: state id -> the site ids already drawn in its lineage (a child inherits its parent's, after the parent's draws)
     viewed_in: dict[str, frozenset[str]] = {}
 
-    start_verdict = judge.full(pool, start, original)
+    if start_verdict is None or getattr(start_verdict, "inconclusive", False):
+        start_verdict = judge.full(pool, start, original)
     # the cheap tier of THIS search also meshes every member its start fails (lane B8 / D7)
     cheap_fn = adaptive_cheap(judge, start_verdict)
     s0 = new_state(start, start_verdict, judge.score(start_verdict), "full", 0, None, None, SiteRegistry())
@@ -2571,13 +2586,14 @@ def search(
                     clean=bool(full.clean),
                 )
                 heapq.heappush(heap, _entry(child, child.score, next(tie)))
-                # B22, THE ONE FIDELITY RULE THAT REFUSES (owner ruling 2026-11-24): a state that kept under
-                # `loss.KEEP_FRACTION` of the input part, or that lost a whole input body, may not rank as best
-                # however well it meshes - the search keeps its next-best state instead. Measured only here, at
-                # the gate, so it costs one call per state that was actually about to win (never per candidate).
-                # `best_bad` lets a WORSE but intact state displace a catastrophic incumbent (the staged output
-                # can be the catastrophic one): otherwise the search would have nothing to fall back to.
-                best_bad = _loss_of(pool, best, losses).catastrophic
+                # B22's DESTROYED-PART SIGNAL (a signal since CRS rule 3, 2026-12-02; it used to refuse): a state
+                # that kept under `loss.KEEP_FRACTION` of the input part, or that lost a whole input body, may not
+                # displace an INTACT best however well it meshes. Between two destroyed states the score decides, so
+                # the search can still deliver its best valid output (flagged; `verdict.same_part` fails it and the
+                # verifier decides). Measured only here, at the gate, so it costs one call per state that was
+                # actually about to win (never per candidate). `best_bad` lets a WORSE but intact state displace a
+                # destroyed incumbent (the staged output can be the destroyed one).
+                best_bad = _loss_of(pool, best, losses).destroyed
                 # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): between two CLEAN states the one that moved the part
                 # LEAST is best (`delivery_rank`), so a later, smaller clean repair displaces an earlier, larger one;
                 # between unclean states this is `score` exactly as before.
@@ -2585,13 +2601,18 @@ def search(
                 best_rank = delivery_rank(best.verdict, best.score)
                 if child_rank >= best_rank or best_bad:
                     loss = _loss_of(pool, child, losses)
-                    if loss.catastrophic:
+                    # CHANGE AND REPORT (owner, 2026-12-04): a CLEAN destroyed state is never held back by an
+                    # UNCLEAN intact best - clean comes first (`delivery_rank`); the signal is reported, not a veto
+                    clean_over_unclean = bool(child_rank[0]) and not bool(best_rank[0])
+                    if loss.destroyed and not clean_over_unclean and (not best_bad or child_rank <= best_rank):
+                        # demoted, not refused: an intact best stays, and a destroyed best is displaced by a destroyed
+                        # child only on a strictly better score (the counter keeps its old name for the rows)
                         refused_catastrophic += 1
                         trace.record("refused_catastrophic", state=child.id, score=child.score,
                                      reason=loss.reason, part_kept=loss.part_kept,
                                      lost_bodies=list(loss.lost_bodies), bodies=loss.detail.get("bodies"))
                         continue
-                    if child_rank > best_rank or best_bad:
+                    if child_rank > best_rank or (best_bad and not loss.destroyed):
                         trace.record("best", state=child.id, score=child.score, previous=best.id,
                                      previous_score=best.score, displaced_catastrophic=best_bad)
                         best, improved = child, True
@@ -2898,14 +2919,13 @@ def deliverable(
     least as many panel members. A clean input is never replaced, and a search that beat nothing delivers
     nothing. This is the gate against shipping a "repair" that made things worse.
 
-    AND, since lane B22 (owner ruling 2026-11-24), the gate against shipping a FRAGMENT of the part: a state
-    that kept under `loss.KEEP_FRACTION` of the input's volume, or that lost a whole input body, is refused
-    whatever it meshes like. `loss` defaults to the result's own measurement (`SearchResult.best_loss`); a
-    caller with no measurement (a stand-in result, an old row) refuses nothing, exactly as before. The
-    measurement is of the ORIGINAL INPUT, never of the search's start state - see `loss.py`.
+    THE DESTROYED-PART SIGNAL IS NOT A GATE (CRS rule 3, owner 2026-12-02; lane B22 used to refuse here): a state
+    that kept under `loss.KEEP_FRACTION` of the input's volume, or that lost a whole input body, is still the best
+    valid output the search found, and is delivered flagged (`verdict.same_part` fails it; the verifier agent judges
+    it; the customer result carries a review flag). The only hard floor is a mesh-invalid output - layer 1 regressing
+    below. `loss` is accepted for callers that still pass it and is not read.
 
-    The REST of layer 3 is still not consulted: fidelity is reported, never a gate. A delivered output that
-    moved the part a long way is flagged for the owner in the report (`gaming_flags`).
+    The REST of layer 3 is not consulted either: "still the same part" is `verdict.same_part` plus the verifier.
     """
     if not result.changed or input_verdict.clean:
         return None
@@ -2915,9 +2935,7 @@ def deliverable(
         return None
     if panel_passes(out) < panel_passes(inp):
         return None
-    loss = loss if loss is not None else getattr(result, "best_loss", None)
-    if loss is not None and loss.catastrophic:    # B22: a fragment of the part is not a repair of it
-        return None
+    del loss    # CRS rule 3: a signal for `same_part` and the verifier, never a refusal on its own
     return result.best
 
 

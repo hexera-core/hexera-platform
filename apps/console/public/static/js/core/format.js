@@ -6,6 +6,24 @@
    `esc` is the boundary every piece of backend text crosses before it is written into
    innerHTML, so it is load-bearing for safety, not merely for looks. */
 export function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+/* NO CAD OR INTERNAL ID ON SCREEN (VER-mark24: "Confirmed: ID_1", "Case ID_1 Static stress FEA", "PART_1", 10 Dec).
+   A name that is only an id (ID_1, PART_1, Body_2, Solid_3, Mid_7, Volume_4) is said as "Your part" when it is the
+   only one (`alone`), else "Part 2"; a real name ("Bracket") stays as it is. `strip`: the id tokens taken out of a
+   longer label instead ("ID_1 Static stress FEA" -> "Static stress FEA"). */
+const ID_TOKEN = /\b(?:id|part|body|solid|mid|volume|shell)[_ ]?(\d+)\b/gi;
+export function plainName(s, { alone = true, strip = false } = {}) {
+  const t = String(s == null ? '' : s).trim();
+  if (strip) return t.replace(ID_TOKEN, '').replace(/\s{2,}/g, ' ').trim();
+  const m = t.match(/^(?:id|part|body|solid|mid|volume|shell)[_ ]?(\d+)$/i);
+  if (!m) return t;
+  return alone ? 'Your part' : `Part ${m[1]}`;
+}
+/* The file's part name only when it is a real name; '' for an id ("Confirmed: ID_1" -> "Confirmed"). */
+export function realName(s) {
+  const t = String(s == null ? '' : s).trim();
+  return /^(?:id|part|body|solid|mid|volume|shell|face)[_ ]?\d+$/i.test(t) ? '' : t;
+}
 function mdInline(t){return esc(t).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/`(.+?)`/g,'<code>$1</code>');}
 export function mdBlock(raw){if(!raw)return'';const lines=String(raw).split('\n');let out='',inUl=false,inTbl=false;
   for(let i=0;i<lines.length;i++){let l=lines[i];

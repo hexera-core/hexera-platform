@@ -208,16 +208,30 @@ async def call_reviewer_with_tools(messages: Conversation, tools: list[ToolDefin
                                job_id, user_id, parallel_tool_calls, on_reasoning=on_reasoning)
 
 
+async def call_shell_fixer(messages: Conversation, tools: list[ToolDefinition],
+                           job_id: str = "", user_id: str = "") -> ModelRoundResult:
+    """AILOOP-11: one round of the shell AI fix loop (pictures in, one tool call out) on its own route."""
+    import meshpipeline.engines.shell_ai_settings as aicfg
+    return await _run_reviewer(aicfg.SHELL_FIXER_ROUTE, "ShellFixer", messages, tools, job_id, user_id)
+
+
 # intake (non-streaming)
 async def _run_chat(route, label, messages: Conversation, job_id: str,
                     user_id: str, tools: list[ToolDefinition] | None = None,
-                    parallel_tool_calls: ParallelToolCalls = None) -> ModelRoundResult:
+                    parallel_tool_calls: ParallelToolCalls = None,
+                    max_tokens: int | None = None) -> ModelRoundResult:
+    from dataclasses import replace
+
     from meshpipeline.adapters.model_inference.tracing import langfuse_kwargs
+
+    spec = spec_for(route.role)
+    if max_tokens:  # a caller whose answer is known to be long (the brief reader) asks for its own allowance
+        spec = replace(spec, max_tokens=max(1, int(max_tokens)))
 
     async def _invoke(target: RouteTarget):
         return await protocol_for(target.provider).invoke(
             target, messages, tools=tools, tool_choice="auto",
-            spec=spec_for(route.role), parallel_tool_calls=parallel_tool_calls,
+            spec=spec, parallel_tool_calls=parallel_tool_calls,
             on_reasoning=None, label=label,
             trace=langfuse_kwargs(session_id=job_id, user_id=user_id, name=label))
 
@@ -229,8 +243,38 @@ async def _run_chat(route, label, messages: Conversation, job_id: str,
 
 async def call_intake_model(messages: Conversation, job_id: str = "", user_id: str = "",
                             name: str = "Intake",
-                            tools: list[ToolDefinition] | None = None) -> ModelRoundResult:
-    return await _run_chat(icfg.INTAKE_ROUTE, name, messages, job_id, user_id, tools=tools)
+                            tools: list[ToolDefinition] | None = None,
+                            max_tokens: int | None = None) -> ModelRoundResult:
+    return await _run_chat(icfg.INTAKE_ROUTE, name, messages, job_id, user_id, tools=tools,
+                           max_tokens=max_tokens)
+
+
+async def call_chat_model(messages: Conversation, job_id: str = "", user_id: str = "",
+                          name: str = "ChatReply",
+                          tools: list[ToolDefinition] | None = None) -> ModelRoundResult:
+    """CHAT-llm7: the chat writer's own role - the intake route unless CHAT_PROVIDER / CHAT_MODEL point it elsewhere,
+    the intake's sampling with CHAT_EFFORT and CHAT_MAX_TOKENS when set. `tools` (CHAT-llm13: look_up_mesh, read only)
+    only on a route that declares tools; without them it writes words."""
+    from dataclasses import replace
+
+    from meshpipeline.adapters.model_inference.tracing import langfuse_kwargs
+    from meshpipeline.settings import providers as provcfg
+
+    route = icfg.chat_route()
+    spec = replace(spec_for(route.role), effort=provcfg.CHAT_EFFORT)
+    if icfg.CHAT_MAX_TOKENS:
+        spec = replace(spec, max_tokens=icfg.CHAT_MAX_TOKENS)
+
+    async def _invoke(target: RouteTarget):
+        return await protocol_for(target.provider).invoke(
+            target, messages, tools=offered, tool_choice="auto", spec=spec, parallel_tool_calls=None,
+            on_reasoning=None, label=name, trace=langfuse_kwargs(session_id=job_id, user_id=user_id, name=name))
+
+    offered = tools if tools and Capability.TOOLS in route.required_capabilities else None
+    from meshpipeline.contracts.inference_telemetry import calling
+
+    with calling(name):
+        return await _run(route, _invoke, job_id=job_id)
 
 
 # repair review (non-streaming): the proposer and the redirect interpreter, and the investigator's

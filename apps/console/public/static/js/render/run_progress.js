@@ -204,6 +204,13 @@ export function createRunProgress(now = () => Date.now()) {
       const active = steps.find((s) => s.state === "active");
       if (!active) {
         const started = steps.some((s) => s.state !== "todo");
+        // WORK SAID SINCE THE LAST STEP ENDED (a shell run meshing its faces before any mesher event, 8 Dec): that is
+        // what the run is doing - never "Still getting the next step ready" for the 25 minutes it meshed
+        const endedAt = Math.max(0, ...steps.filter((s) => s.t0 != null && s.seconds != null).map((s) => s.t0 + s.seconds * 1000));
+        if (started && pre && pre.at >= endedAt) {
+          return { state: "running", live: true, steps: shown, current: `${prefix}${pre.stage}…`, note: "",
+                   elapsed_s: Math.max(0, (t - pre.at) / 1000), kind: pre.kind, progress: null, detail: "" };
+        }
         // the wait for a machine is said once: as the line itself, with its upper bound when the server sent one
         return { state: "queued", live: true, steps: shown,
           current: started ? prefix + "Getting the next step ready…" : waitingText || "Waiting for a mesh machine to start…",

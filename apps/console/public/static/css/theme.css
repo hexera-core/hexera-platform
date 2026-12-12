@@ -297,6 +297,7 @@ th,td{border-color:var(--border)}
 /* ----------------------------------------------------------------- run ---- */
 .proc{border:1px solid var(--border);border-radius:10px;background:var(--surface-1);box-shadow:none}
 .proc-head{padding:12px 16px;gap:10px;background:transparent;border-bottom:1px solid var(--divider);color:var(--text)}
+.proc.proc-oneline .proc-head{border-bottom:0}
 /* /
    WORKING MARK - one indicator for the whole app.
 
@@ -548,6 +549,53 @@ th,td{border-color:var(--border)}
   font:var(--fs-sm)/1.5 var(--sans)}
 .v-ask:focus{outline:none;border-color:var(--focus-edge)}
 .v-ask::placeholder{color:var(--text-faint)}
+.v-ask:disabled{opacity:.6}
+
+/* CHANGES: two ways to point, a row per mark with its one-click asks, then Send / Cancel */
+.v-pick{gap:8px}
+.v-pick .v-btn.armed{background:var(--primary);border-color:var(--primary);color:var(--primary-ink);font-weight:600}
+.v-pick .v-brush{margin-left:auto}
+.v-brush[hidden]{display:none}
+.v-flag{display:flex;align-items:flex-start}
+.v-flag .f-asks{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.f-ask{padding:4px 10px;border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--text-muted);
+  font:var(--fs-sm)/1.4 var(--sans);cursor:pointer;transition:border-color .12s,background .12s,color .12s}
+.f-ask:hover{border-color:var(--border-strong);color:var(--text)}
+.f-ask.on{background:var(--primary);border-color:var(--primary);color:var(--primary-ink);font-weight:600}
+.f-ask:disabled{opacity:.5;cursor:default}
+.f-words{display:block;box-sizing:border-box;width:100%;margin-top:8px;padding:6px 9px;border:1px solid var(--border);
+  border-radius:var(--r-sm);background:var(--canvas);color:var(--text);font:var(--fs-sm)/1.4 var(--sans)}
+.f-words:focus{outline:none;border-color:var(--focus-edge)}
+.f-words::placeholder{color:var(--text-faint)}
+.v-flag .fx{background:transparent;border:0;cursor:pointer;font-size:14px;padding:2px 6px}
+.v-cnote{margin:8px 0 0;color:var(--text-muted);font:var(--fs-sm)/1.5 var(--sans)}
+.v-cnote[hidden]{display:none}
+.v-act{margin-top:10px}
+.v-act .v-btn[hidden]{display:none}
+/* while a change is applied: this mesh stays, marks and all, and says it is being changed */
+.v-changing-pill{position:absolute;left:50%;bottom:44px;transform:translateX(-50%);z-index:6;max-width:calc(100% - 40px);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  padding:6px 14px;border:1px solid var(--border-strong);border-radius:999px;background:rgba(5,5,5,.82);
+  color:var(--text);font:var(--fs-sm)/1.4 var(--sans);pointer-events:none;text-align:center}
+.v-changing-pill::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;border-radius:50%;
+  background:var(--live,var(--accent));vertical-align:1px;animation:vchg 1.4s ease-in-out infinite}
+@keyframes vchg{50%{opacity:.25}}
+.viewer.v-changing .v-canvas canvas{filter:saturate(.75) brightness(.9)}
+/* the changed places on the mesh a change delivered */
+.v-done{border-bottom:1px solid var(--divider)}
+.v-done[hidden]{display:none}
+.v-done .d-head{display:flex;align-items:center;gap:8px}
+.v-done .d-ba{display:inline-flex;margin-left:auto;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.v-done .d-b{padding:3px 11px;border:0;background:transparent;color:var(--text-muted);font:var(--fs-sm)/1.4 var(--sans);cursor:pointer}
+.v-done .d-b.on{background:var(--selected);color:var(--text-bright)}
+.v-done .d-row{display:flex;align-items:flex-start;gap:10px;margin-top:10px}
+.v-done .d-body{flex:1;min-width:0}
+.v-done .f-title{color:var(--text);font:500 var(--fs-md)/1.4 var(--sans)}
+.v-done .d-said{margin:2px 0 0;color:var(--text-muted);font:var(--fs-sm)/1.5 var(--sans)}
+.v-done .d-said.d-no{color:var(--warn)}
+.v-done .d-said.d-part{color:var(--text)}
+.v-done .d-show{padding:3px 10px}
+.v-pin-done{opacity:.92}
 
 /* A DELIVERED THERMAL MODEL: the file's parts as a table, the quality in words, the slices */
 .v-thermal:empty{display:none}
@@ -684,9 +732,10 @@ th,td{border-color:var(--border)}
 .v-bnd-op input{flex:1;min-width:0;accent-color:var(--stone)}
 .v-bnd-op span{width:36px;color:var(--text);font-size:var(--fs-sm);font-variant-numeric:tabular-nums;text-align:right}
 
-/* marked regions, under the panel */
-.v-flags{padding:14px 18px;border-top:1px solid var(--border);background:var(--background);
+/* the picked faces and marked spots: rows beside Send, in the Changes box */
+.v-flags{margin-top:10px;padding:0;border:0;background:transparent;max-height:34vh;overflow-y:auto;
   color:var(--text-muted);font-size:var(--fs-md)}
+.v-flags[hidden]{display:none}
 .v-flags b{color:var(--text);font-weight:600}
 .v-flags .v-fhint{margin:4px 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 .v-flag{gap:10px;margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);
@@ -717,9 +766,11 @@ th,td{border-color:var(--border)}
 .v-up:hover{border-color:var(--border-strong)}
 .v-btn.v-tool{height:30px;background:rgba(5,5,5,.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   font-size:var(--fs-sm)}
+/* a near-solid backing: over a light mesh the faint text on a see-through pill could not be read (10 Dec) */
 .v-hint,.v-count{bottom:12px;padding:5px 10px;border:0;border-radius:var(--r-md);
-  background:rgba(5,5,5,.66);color:var(--text-faint);font:var(--fs-sm)/1.3 var(--sans)}
-.v-hint{left:12px;max-width:calc(100% - 180px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  background:rgba(5,5,5,.86);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  color:var(--text-muted);font:var(--fs-sm)/1.3 var(--sans)}
+.v-hint{left:12px;max-width:calc(100% - 180px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
 .v-count{right:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 /* "Colour by": under the toolbar with room to spare, the toolbar's touch-size buttons included */
 .v-heatctl{left:12px;top:66px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--r-md);
@@ -783,7 +834,8 @@ th,td{border-color:var(--border)}
 .v-legend .ar-none{margin:0;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4}
 
 /* the readout: what the face reads, against the bar, and why it likely does */
-.v-probe{right:12px;top:12px;max-width:340px;padding:12px 14px;border:1px solid var(--border);
+/* below the floating toolbar and the colour line, never under them; taller than the canvas it scrolls inside itself */
+.v-probe{right:12px;top:104px;max-width:340px;max-height:calc(100% - 160px);overflow-y:auto;padding:12px 14px;border:1px solid var(--border);
   border-radius:10px;background:rgba(5,5,5,.9);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
   color:var(--text-muted);font:var(--fs-md)/1.5 var(--sans)}
 .v-probe .pk{margin-bottom:8px;color:var(--text-faint);font:var(--fs-sm)/1.4 var(--sans)}
@@ -1348,6 +1400,9 @@ th,td{border-color:var(--border)}
 /* ── THE RESULT SCREEN (revamp 5/5): a verdict in one line, the key numbers, the downloads as one
    list (Everything first), then two folded lists. Existing tokens only. ── */
 .rp-head{display:flex;flex-direction:column;gap:12px;padding-bottom:14px}
+/* while a change is applied the numbers are the mesh on screen: its verdict steps aside for a plain "Current mesh" */
+.rp-head.rp-current .rp-verdict{display:none}
+.rp-current-h{margin:0;font:600 var(--fs-lg)/1.3 var(--sans);color:var(--text-bright,var(--text))}
 .rp-verdict{display:flex;align-items:center;gap:10px;margin:0;line-height:1.35}
 .rp-verdict .rp-vm{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center}
 .rp-verdict .rp-vm svg{width:12px;height:12px}
@@ -1508,17 +1563,19 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rc-choice>legend{float:left;width:100%;padding:0;margin-bottom:8px;color:var(--text);font:600 var(--fs-md)/1.3 var(--sans)}
 .rc-said{clear:both;margin:0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 .rc-opts{clear:both;display:flex;flex-direction:column;gap:6px}
-.rc-opt,.rc-auto{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--divider);
+.rc-opt,.rc-auto,.rc-asis{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--divider);
   border-radius:var(--r-md,8px);cursor:pointer;color:var(--text);font-size:var(--fs-md);line-height:1.4}
 .rc-opt:hover{border-color:var(--border-strong)}
 .rc-opt:has(input:checked){border-color:var(--border-bright,var(--border-strong));background:var(--surface-2)}
-.rc-opt input,.rc-auto input{margin-top:3px;accent-color:var(--accent)}
-.rc-opt input:focus-visible,.rc-auto input:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:2px}
+.rc-opt input,.rc-auto input,.rc-asis input{margin-top:3px;accent-color:var(--accent)}
+.rc-opt input:focus-visible,.rc-auto input:focus-visible,.rc-asis input:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:2px}
 .rc-opt-t{display:flex;flex-direction:column;gap:2px;min-width:0}
 .rc-opt-t b{font-weight:600}
 .rc-opt-h{display:block;color:var(--text-faint);font-size:var(--fs-sm)}
 .rc-auto{margin-top:8px;border-style:dashed}
 .rc-auto:has(input:disabled){opacity:.55;cursor:default}
+.rc-asis{clear:both;margin-bottom:8px}
+.rc-asis:has(input:checked){border-color:var(--border-bright,var(--border-strong));background:var(--surface-2)}
 
 /* THE REPAIR LANE (render/stage.js): a row like the others; its count sits beside its name */
 .rr-repair .tl-name .ct{color:var(--text-muted);font-variant-numeric:tabular-nums}
@@ -1526,6 +1583,7 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 /* THE REPAIR RESULT (render/repair.js): the viewer's frame, side panel and canvas */
 .rr-eyebrow{margin:0;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.04em;text-transform:uppercase}
 .rr-flags{margin:0;padding-left:18px;color:var(--text-muted);font-size:var(--fs-sm);line-height:1.5}
+.rr-summary{margin:8px 0;color:var(--text);font-size:var(--fs-sm);line-height:1.55}
 .rr-dl .v-dl{display:flex;flex-direction:column;gap:6px}
 .rr-none{margin:0;color:var(--text-faint);font-size:var(--fs-sm)}
 /* (2026-12-01, owner: "don't overcomplicate the right side"): one status line, two figures, the repaired STEP as the
@@ -1637,7 +1695,7 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .gc-actions{margin-top:10px;padding-top:12px}
 /* the repair choice: three cards, one short line each; the picked card takes the accent edge */
 .rc-opts{gap:8px}
-.rc-opt{padding:10px 12px;border-radius:var(--r-md,8px);cursor:pointer;transition:border-color .12s,background .12s}
+.rc-opt,.rc-asis{padding:10px 12px;border-radius:var(--r-md,8px);cursor:pointer;transition:border-color .12s,background .12s}
 .rc-opt:hover{border-color:var(--border-strong);background:var(--surface-2)}
 .rc-opt:has(input:checked){border-color:var(--accent-line,var(--accent));background:var(--surface-2)}
 .rc-opt-t b{font-size:var(--fs-md)}
@@ -1670,3 +1728,51 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-try-h{margin:6px 0 2px;font:500 var(--fs-xs)/1.4 var(--sans);letter-spacing:.04em;color:var(--text)}
 .rr-verdict-h{margin:2px 0;font:500 var(--fs-sm)/1.5 var(--sans);color:var(--text)}
 .rr-nums li{font-variant-numeric:tabular-nums}
+
+/* ------------------------------------------------------ the information tab ---- */
+/* INFO_TAB (Areen, 10-11 Dec): the route's screen opened by the user's words keeps its panel as a tab - what we found
+   on the part - while it goes on by itself and after. Every QUESTION goes (Proceed and its hint, the repair choice, the
+   banner, the asks); a flow part's values stay the user's to change in place; an FEA part's answers go, folds stay. */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.gc-banner,.gc-tip,.gc-actions,.rc-choice,.gc-ask,.gc-perf,.gc-guess,
+  .fea-unit-row,.fea-conn,.fea-pair-type,.fea-pair-set,.fea-el-ask,.fea-gap-opt input,.fea-plan-opts input){display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.fea-plan-opt,.fea-el .fea-conn-opt):not(:has(input:checked)){display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-plan:has(.fea-plan-opts)>.rc-row .rc-v{display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-gap-opt{cursor:default}
+/* D1-ui: a naming past its grace shows Proceed (and only Proceed) - the screen still goes on by itself after it */
+.gc-stage.info-tab.auto-go.go-shown .gc-actions{display:flex}
+/* the shell's legend is in the tab's Shell section: its quiet copy over the part is for a panel that has gone */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .iv-shell-note{display:none}
+/* a flow part's form as a quiet list: no table head, no "sure" column; a value looks like text until pointed at,
+   and the line clicked (or its sticker) opens as its editor - its boxes drawn, and Remove beside it */
+.gc-open-h,.gc-x-w{display:none}
+.gc-closed-note[hidden],.gc-table tr[hidden],.gc-amend[hidden]{display:none}
+.gc-role option[value="not_an_opening"]{display:none}
+.gc-closed-note{margin:4px 0 2px;line-height:1.5;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-info:empty{display:none}
+.gc-info{display:flex;align-items:center;gap:8px;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-open-h{display:flex;margin-top:4px}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table :is(thead,.gc-conf){display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table td{padding:3px 4px;border:0}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tbody tr{cursor:pointer}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tbody tr:hover td{background:var(--hover)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num){height:28px;
+  border-color:transparent;background-color:transparent}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num):is(:hover,:focus),
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tr.sel :is(.gc-role,.gc-name,.gc-num){border-color:var(--border);
+  background-color:var(--surface-1)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tr:not(.sel) .gc-x{visibility:hidden}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-x .gc-x-i{display:none}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-x .gc-x-w{display:inline;font-size:var(--fs-sm)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools{padding-top:4px}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools .gc-add:not(.armed){height:26px;padding:0 8px;border-color:transparent;
+  background:none;color:var(--text-muted)}
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools .gc-add:not(.armed):hover{border-color:var(--border);color:var(--text)}
+/* one quiet line under the tab: a change made after the screen went on is kept (or why it was not) */
+.gc-amend{color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-amend[data-state="ok"]{color:var(--ok)}
+.gc-amend[data-state="warn"]{color:var(--warn)}
+/* "Your model" under what we found, in the same column rather than floating over the part */
+.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-form{flex:none}
+.gc-panel>.ms-card{position:static;z-index:auto;flex:none;width:auto;max-height:none;overflow:visible;padding:14px 0 20px;
+  border:0;border-top:1px solid var(--divider);border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.gc-panel>.ms-card .ms-ctrls{flex-wrap:wrap}

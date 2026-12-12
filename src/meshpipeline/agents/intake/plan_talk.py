@@ -524,11 +524,14 @@ def _spelled(text: str) -> str:
     return _SPELLED.sub(lambda m: f"{_SPELLED_N[' '.join(m.group(1).casefold().split())]:g} {m.group(2)}", text)
 
 
-def count_asks(text: str) -> list[dict]:
+def count_asks(text: str, before: Iterable[float] = ()) -> list[dict]:
     """NOTE-24, IN CODE: the whole-mesh element or cell counts the words state - {"what": "ceiling" | "floor" |
     "target", "value", "typed": the number as typed ("1.5 million"), "noun"} - none for a number that is not a count
     ("3 mm elements", "2 elements through the wall"), a range ("700k-1.5M elements", "between 1 and 2 million") or a
-    number being replaced ("instead of 8 million"): those are the run's reader's alone. Pure."""
+    number being replaced ("instead of 8 million"): those are the run's reader's alone. NOTE-60: `before`, the counts our
+    message just before named - a short figure that is a thousandth or a millionth of one of them ("tagret 800 cells"
+    after "about 800,000 elements") is that count. Pure."""
+    named = [float(v) for v in before or () if isinstance(v, (int, float)) and v >= 1000]
     raw = _spelled(" ".join(str(text or "").replace("’", "'").split()))
     if re.search(r"\bbetween\b", raw, re.I):
         return []
@@ -546,8 +549,12 @@ def count_asks(text: str) -> list[dict]:
                 value = float(num.replace(",", "")) * _C_MULT.get(mult.casefold(), 1.0)
             except ValueError:
                 continue
-            if value < 1000:
-                continue
+            short = value
+            meant = value < 1000
+            if meant:
+                value = next((n for n in named for k in (1e3, 1e6) if abs(short * k - n) <= 1e-6 * n), 0.0)
+                if not value:
+                    continue
             what = next((k for k in _C_BOUNDS if m.group(k)), "") or next(
                 (k for k, p in _C_AFTER_BOUND.items() if p.match(raw[m.end():])), "target")
             noun = str(m.groupdict().get("noun") or "elements").casefold()
@@ -555,6 +562,8 @@ def count_asks(text: str) -> list[dict]:
                 continue
             seen.add((what, int(value)))
             typed = num + ((" " if len(mult) > 1 else "") + mult if mult else "")
+            if meant:
+                typed = f"{int(value):,}"                  # NOTE-60: the count it stands for, as we named it
             out.append({"what": what, "value": int(value), "typed": typed,
                         "noun": "cells" if noun.startswith("cell") else "elements"})
     return out
@@ -566,7 +575,7 @@ def count_rows(note: Mapping, *, flow: bool, note_id: str = "") -> list[dict]:
     text = str(note.get("text") or "")
     noun = "cells" if flow else "elements"
     rows = []
-    for c in count_asks(text):
+    for c in count_asks(text, note.get("counts_before") or ()):
         # CHAT-new3: the user's words whole - wrapped on the card, never cut
         rows.append({"count": {**c, "noun": noun}, "quote": text, "words": " ".join(text.split()),
                      "size": f"{_C_CARD[c['what']]} {c['typed']} {noun}", "parts": [],
@@ -1102,6 +1111,12 @@ def plain_face_rows(note: Mapping) -> list[dict] | None:
     faces = [f for f in note.get("faces") or () if isinstance(f, Mapping)]
     text = str(note.get("text") or "")
     if not faces or not text.strip() or note.get("attachments"):
+        return None
+    # NOTE-35: the reply says only what the run will do with these words - the run's own rule (engines/promises
+    # .from_pick: one plain size, never words that say the whole mesh), so "2 mm overall" with a pick is never told
+    # "set on the faces you picked" while the run sizes the whole mesh (dev, 11 Dec)
+    from meshpipeline.engines.promises import from_pick
+    if from_pick(note) is None:
         return None
     sizes = _PLAIN_MM.findall(text)
     if len(sizes) != 1 or len(re.findall(r"\d+(?:[.,]\d+)?", text)) != 1 or _MORE_THAN_A_SIZE.search(
