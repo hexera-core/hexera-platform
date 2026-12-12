@@ -4686,3 +4686,7 @@ driver solve for the clusters' pieces when two features' regions overlap, none w
 The reserve is in the driver's record (`reserve_s`). Test: the bound's original too large, with the driver at 60 s of a
 120 s clock - 2.5 solves would have started no piece - the regions apart reserve 0 s and overlapping 60 s, the original
 meshed once, no package solve, both holes kept by the clusters.
+
+**Live, dev-raymond at 2b15ad8b.** nist_ftc_06_e2 ticked, refused at 5206be37 with none of its pieces started: removed 2
+holes, 0.028% against 0.10% (the bench's two at 5206be3), a 196 s check on its 326k-tet driver (meshed 32.7 s, solved
+69.4 s), simplify 205.7 s. The bench A/B on the 8 parts waits for the bench: its gcloud login had lapsed.
