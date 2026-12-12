@@ -1403,10 +1403,14 @@ function initScene(sessionId, box, surf, p) {
   function offHealth() { if (health && health.on()) { health.set(false); if (healthBtn) healthBtn.set(false); } }
   const sizesWait = document.createElement("div");      // said while the plan with the notes is worked out
   sizesWait.className = "gs-legend gs-sizes-wait"; sizesWait.hidden = true; sizesWait.setAttribute("role", "status");
-  sizesWait.innerHTML = '<p class="gs-lg-note">Working out the sizes with your notes…</p>';
+  sizesWait.innerHTML = '<p class="gs-lg-note"></p>';
   host.appendChild(sizesWait);
+  const SIZES_WAIT_WORDS = "Working out the sizes with your notes…";   // when the route gives no words of its own
   const SIZES_ASKS = 40, SIZES_ASK_MS = 1500;           // a minute of asking again, then the switch lets go
   const SIZES_QUIET_ASKS = 90, SIZES_QUIET_MS = 2000;   // before there is a switch: three minutes, out of sight
+  // CHAT-N8: sizes typed before the part check is confirmed go into the plan only once it is - that can be minutes:
+  // asked again slowly for as long as the stage is open, the line kept up, and the switch never let go for it
+  const SIZES_TYPED = "typed", SIZES_TYPED_MS = 5000;
   let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0;
   const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
   function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
@@ -1419,21 +1423,25 @@ function initScene(sessionId, box, surf, p) {
     if (!host.isConnected) return;
     const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
     if (got && got.pending) {
-      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on
+      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on,
+      // the route's own words on the line (why it waits)
+      const typed = got.pending_why === SIZES_TYPED;
+      sizesWait.firstElementChild.textContent = String(got.words || "").trim() || SIZES_WAIT_WORDS;
       if (sizes && sizes.on()) sizes.set(false);
       if (!wanted) {
         // the stage opened while notes typed with the upload were still costed: there is no switch to press yet, so
         // it is asked again out of sight until the plan is there - the switch then appears by itself
-        if (!sizes && ++sizesQuiet <= SIZES_QUIET_ASKS) {
+        if (!sizes && (typed || ++sizesQuiet <= SIZES_QUIET_ASKS)) {
           clearTimeout(sizesTimer);
-          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, SIZES_QUIET_MS);
+          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, typed ? SIZES_TYPED_MS : SIZES_QUIET_MS);
         }
         return;
       }
-      if (++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
+      if (!typed && ++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
       sizesWait.hidden = false;
       clearTimeout(sizesTimer);
-      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); }, SIZES_ASK_MS);
+      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); },
+                              typed ? SIZES_TYPED_MS : SIZES_ASK_MS);
       return;
     }
     sizesIdle(); sizesQuiet = 0;

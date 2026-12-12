@@ -180,8 +180,8 @@ def test_a_view_is_never_left_on_out_of_sight(live):
 
 
 def test_with_the_rows_shown_sizes_waits_for_the_notes_and_says_sizes_from_before_them(live, monkeypatch):
-    # the route's own answers (application/plan_sizes.next_payload): pending while the notes are read, then a plan
-    # that is not the one with the notes - marked so
+    # the route's own answers (application/plan_sizes): sizes typed before the check is confirmed (CHAT-N8 "typed",
+    # asked again slowly, never let go), then the notes being costed, then a plan that is not the one with the notes
     from meshpipeline.application import face_pick, mesh_lookup
     from meshpipeline.application import plan_sizes as PS
 
@@ -191,14 +191,21 @@ def test_with_the_rows_shown_sizes_waits_for_the_notes_and_says_sizes_from_befor
     monkeypatch.setattr(face_pick, "current", lambda _sid: (_face_map(), 1.0))
     before_notes = asyncio.run(PS.next_payload(SESSION))
     assert before_notes["before_your_notes"] is True, before_notes
+    typed, costing = PS.pending_payload("typed"), PS.pending_payload("pending")
 
-    _open(live, _clean(), [before_notes, dict(PS.PENDING), dict(PS.PENDING), before_notes])
+    _open(live, _clean(), [before_notes, typed, typed, costing, before_notes])
     _rows(live)
     _press(live, "sizes")
     live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes().waiting", timeout=20, what="the waiting line")
     wait = _state(live)
-    assert wait["legends"] == ["Working out the sizes with your notes…"] and not wait["parts"], wait
+    assert wait["legends"] == [typed["words"]] and not wait["parts"], wait
+    assert wait["sizes"] == {"onTop": True, "pressed": True}, wait
     _shot(live, "v2fix_rows_sizes_waiting.png")
+    # asked again while the check is not confirmed: the line and the switch stay
+    live.wait_for("window.__sizeAsks >= 3", timeout=15, what="the sizes asked again")
+    assert _state(live)["legends"] == [typed["words"]] and _h(live, "sizes()")["pressed"] is True
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes().waiting === {json.dumps(costing['words'])}", timeout=15,
+                  what="the costing line")
     live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes().on", timeout=20, what="the sizes painted")
     on = _state(live)
     assert len(on["legends"]) == 1 and "Your notes are not in these sizes yet" in on["legends"][0], on
