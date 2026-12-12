@@ -4777,3 +4777,6 @@ three behaviour changes outside it, now put back:
 Also: the piece rates are read and written under the answers' lock, and the cut seconds are per feature actually cut.
 Tests: an unmeasurable cluster beside a reading against its sign is measured again first and keeps both; when the
 re-measure disagrees, one of the pair is kept on the clusters; an assembly reports the refusing solid's package.
+
+**Live at 0e6e5729.** abc_00017571_016 3 holes (0.039%), abc_00018528_000 6 fillets (0.001%) and nist_ftc_06_e2 3 holes
+(0.044%, a 223.8 s check): each as at 60983130.
