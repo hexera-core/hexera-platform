@@ -4740,3 +4740,6 @@ time 4 holes passed, every one in a cluster whose pieces could not be measured.
 regions meet no other kept feature's region are kept after all, smallest change first: alone, a feature's own piece is
 its reading, as for any lone feature. A pair whose cluster fails keeps one of the two. Tests: the pair alone keeps one; a
 lone hole and a failed pair keep the lone hole and one of the pair.
+
+**Live at 60983130.** nist_ftc_06_e2 removed 3 holes (0.044%, a 208 s check) - its most yet, the holes of its unmeasured
+clusters kept alone; abc_00013283_003 2 fillets (0.075%, 298.1 s), 1 at 81824add.
