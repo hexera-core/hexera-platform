@@ -54,6 +54,19 @@ def _watch(live, sid: str, routes: list[str], direct: bool = False) -> None:
       window.fetch = (u, o) => {
         const url = String(u);
         if (url.includes('/geometry/__S__/check/skin')) return json(SKIN);
+        // THE TURN AFTER THE CONFIRM GAVE NOTHING (window.__lostTurns: how many tries stay empty): the confirm lands
+        // with no next turn, and each later send of the continue words is counted
+        if (url.includes('/chat/message') && window.__lostTurns !== undefined) {
+          window.__continues = (window.__continues || []).concat([JSON.parse(o.body).content]);
+          window.__lostTurns -= 1;
+          if (window.__lostTurns >= 0) return json({session_id: "__S__", reply: "", choices: []});
+          return json({session_id: '__S__', reply: 'Here is the plan, at last.', choices: []});
+        }
+        if (url.includes('/geometry/__S__/check/confirm') && window.__lostTurns !== undefined) {
+          window.__confirmed = JSON.parse(o.body);
+          window.__markDuring = !!document.querySelector('#cc .im-pending .tk-mark');
+          return json({ok: true, message: '✓ Confirmed: the part', continued_with: 'x', next: null});
+        }
         if (url.includes('/geometry/__S__/check/confirm') && window.__stubConfirm) {
           window.__confirmed = JSON.parse(o.body);
           return json({ok: true, message: '✓ Confirmed: the part', next: {session_id: '__S__', reply: 'Here is the plan.',
@@ -188,3 +201,38 @@ def test_the_flow_panel_is_clean_and_keeps_every_control(live):
                  "(skip review)", " m length"):
         assert gone not in out["text"], (gone, out["text"])
     assert_clean(live, "the cleaned check panel")
+
+
+def _lost_turn(live, sid: str, lost: int) -> dict:
+    live.evaluate(f"window.__lostTurns = {lost}; window.__continues = []")
+    live.evaluate("""(async () => { (await import('/static/js/shell/composer.js')).setPickupWaits([150, 150, 150]); })()""")
+    _watch(live, sid, ["", "", "external"])
+    live.wait_for("window.__confirmed !== null", timeout=90, what="the flow screen to go on by itself")
+    during = live.evaluate("""(() => ({mark: !!document.querySelector('#cc .im-pending .tk-mark')}))()""")
+    live.wait_for("!document.querySelector('#cc .im-pending') && /plan/.test(document.getElementById('cc').innerText)",
+                  timeout=30, what="the chat to say the way on")
+    out = live.evaluate("""(() => ({chat: document.getElementById('cc').innerText, sent: window.__continues,
+                                    markDuringConfirm: window.__markDuring,
+                                    input: document.getElementById('chat-input').disabled}))()""")
+    out["during"] = during
+    return out
+
+
+def test_a_confirm_whose_next_turn_was_lost_asks_for_it_again_and_the_plan_comes(live):
+    # dev, 12 Dec (a 32 m yacht, "external CFD"): the screen went on by itself, the confirmation landed in 1.6 s, and
+    # nothing came after it - no plan, no question, no Proceed - until the user typed again. The turn is asked again.
+    from meshpipeline.application.geometry_hold import CONTINUE_TEXT
+    out = _lost_turn(live, "lost-turn-comes", lost=1)
+    assert out["markDuringConfirm"] is True, out                      # the working mark stood while it confirmed
+    assert out["sent"] == [CONTINUE_TEXT, CONTINUE_TEXT], out          # one try failed, the second brought the plan
+    assert "Here is the plan, at last." in out["chat"] and "did not come back" not in out["chat"], out
+    assert out["input"] is False, out
+    assert_clean(live, "a lost turn after the confirm, asked again")
+
+
+def test_a_confirm_whose_next_turn_never_comes_says_so_with_the_way_on(live):
+    out = _lost_turn(live, "lost-turn-never", lost=9)
+    assert len(out["sent"]) == 3, out                                  # three tries, then it stops asking
+    assert "Your part is confirmed, but the plan did not come back. Type go to carry on." in out["chat"], out
+    assert out["input"] is False, out                                  # the chat is open: "go" is the way on
+    assert_clean(live, "a lost turn after the confirm, never answered")

@@ -46,6 +46,7 @@ import { NUMBERS_ONLY, pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./r
 import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
 import { cardChecks, planRows } from "./plan_card.js";
+import { runThinking, thinkingHtml } from "./thinking.js";
 const Run = createRunProgress();
 /* the progress box's header while a change to a delivered mesh is applied (Stage.changeRun) */
 export const CHANGE_TITLE = "Applying your change";
@@ -214,10 +215,11 @@ export const Stage = {
       g.innerHTML=`<div class="who">${esc(who||'You')}</div>${att}${String(text||'').trim()||!att?`<div class="bub">${mdBlock(text)}</div>`:''}`;}
     else g.innerHTML=`<div class="who">${esc(who||'Hexera')}</div><div class="txt">${mdBlock(prettyText(displayText(text)))}</div>`;
     this.col().appendChild(g);this.scrollBottom(role==='user');return g;},
-  // A REPLY ON ITS WAY (NOTE-18): a quiet "Reading…" where it will be; the composer removes it when it comes
+  // A REPLY ON ITS WAY (NOTE-18): the working mark where it will be (render/thinking.js); the composer removes it
+  // when the reply comes
   pending(){this.clearEmpty();const g=document.createElement('div');g.className='im assistant im-pending';
-    g.innerHTML='<div class="who">Hexera</div><div class="txt" role="status">Reading…</div>';
-    this.col().appendChild(g);this.scrollBottom(true);return g;},
+    g.innerHTML=`<div class="who">Hexera</div><div class="txt" role="status">${thinkingHtml()}</div>`;
+    this.col().appendChild(g);runThinking(g);this.scrollBottom(true);return g;},
   // THE CLOSING ACCOUNT of a finished run, in the same voice as every other turn (render/outcome.js)
   outcome(text,opts){this.clearEmpty();const g=document.createElement('div');g.className='im assistant';
     g.innerHTML=`<div class="who">Hexera</div><div class="txt">${outcomeHtml(displayText(text),opts)}</div>`;
