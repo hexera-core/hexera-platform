@@ -13,7 +13,7 @@ import json
 import pytest
 from conftest import assert_clean
 from test_result_panel import _open
-from test_worst_elements import _counts, _shot, _state
+from test_worst_elements import _clear_of_card, _counts, _shot, _state
 
 pytestmark = pytest.mark.ui
 pytest.importorskip("gmsh")
@@ -27,6 +27,17 @@ def hexa(tmp_path_factory):
     _rec, surf = hex_result(ws, size_mm=6.0)
     surf["is_mesh"] = True                                    # as application/viewer_payload marks a delivered mesh
     return ws, surf
+
+
+@pytest.fixture(scope="module")
+def mixed(tmp_path_factory):
+    """The same plate squeezed to 2% of its size: it cannot sweep, and the hex route makes a mixed model of hexahedra,
+    wedges, pyramids and tetrahedra (1,106 elements)."""
+    from tests.hex_route_case import hex_result
+    ws = tmp_path_factory.mktemp("mixed")
+    rec, surf = hex_result(ws, size_mm=6.0, mm_per_unit=0.02)
+    surf["is_mesh"] = True
+    return rec, surf
 
 
 def _past(surf):
@@ -75,8 +86,9 @@ def test_every_row_past_a_limit_is_listed_with_its_count_and_goes_to_its_element
     assert said["line"] == said["row"] == words(n) and said["hint"].startswith(said["row"]), said
     assert sum(said["areas"]) == n, said
     assert on["words"] == f"{1153 - n:,} of 1,153 elements within the limit", on
-    # (not test_worst_elements' "clear of the card": these eight elements sit all round the plate, and the view zooms out
-    # no farther than about the whole part, so on this narrow test canvas the strip beside the card cannot hold them all)
+    # RESULT-6: these eight elements sit all round the plate - framed whole, clear of the card and of every edge, on
+    # this narrow canvas too (the zoom-out stop held the camera too close: part of them ran off the left edge)
+    _clear_of_card(live, job)
     _shot(live, "v3fix_jump.png")
     live.press("Escape", vk=27)
     live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide back")
@@ -89,9 +101,38 @@ def test_every_row_past_a_limit_is_listed_with_its_count_and_goes_to_its_element
         st = _state(live, job)
         assert st["sel"]["key"] == key and st["sel"]["points"] == past[key]["past_count"] == st["rings"], st
         assert st["hint"].startswith(words(past[key]["past_count"])), st
+        _clear_of_card(live, job)
         live.press("Escape", vk=27)
         assert live.evaluate(f"window._vdbg['{job}:heat'].selection()") is None
     assert_clean(live, "a real hex-route result's rows")
+
+
+def test_on_a_wide_canvas_the_jump_frames_every_element_clear_of_the_card(live, hexa):
+    _ws, surf = hexa
+    past = {r["key"]: r for r in _past(surf)}
+    live._send("Emulation.setDeviceMetricsOverride", {"width": 1920, "height": 1080, "deviceScaleFactor": 1,
+                                                       "mobile": False})
+    try:
+        job = "hx-wide"
+        _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": [],
+                                "withNotes": [r["words"] for r in past.values()]})
+        _rows(live, job)
+        w = live.evaluate(f"document.getElementById('v-canvas-{job}').clientWidth")
+        assert w > 900, w
+        for key, r in past.items():
+            live.evaluate(f"document.querySelector('#viewer-{job} .rp-past[data-row=\"{key}\"]').click()")
+            live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
+            st = _state(live, job)
+            assert st["sel"]["key"] == key and st["sel"]["points"] == r["past_count"] == st["rings"], st
+            _clear_of_card(live, job)
+            if key == "solid_aspect":
+                _shot(live, "v3fix_jump_wide.png")
+            live.press("Escape", vk=27)
+            live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide back")
+            assert live.evaluate(f"window._vdbg['{job}:heat'].selection()") is None
+    finally:
+        live._send("Emulation.clearDeviceMetricsOverride", {})
+    assert_clean(live, "the jump on a wide canvas")
 
 
 def test_the_sign_off_report_of_a_real_hex_result(live, hexa, monkeypatch):
@@ -124,3 +165,49 @@ def test_the_sign_off_report_of_a_real_hex_result(live, hexa, monkeypatch):
     _shot(live, "v3fix_report.png")
     live.evaluate("document.getElementById('hx-report').remove()")
     assert_clean(live, "the sign-off report")
+
+
+def test_a_mixed_models_rows_count_the_kinds_they_apply_to_and_go_to_them(live, mixed):
+    rec, surf = mixed
+    by_kind = rec["solid_quality"]["by_kind"]
+    assert set(by_kind) == {"CHEXA", "CPENTA", "CTETRA", "CPYRAM"}
+    past = {r["key"]: r for r in _past(surf)}
+    assert len(past) >= 5, sorted(past)
+    job = "hx-mixed"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": [],
+                            "withNotes": [r["words"] for r in past.values()]})
+    rows = {r["key"]: r for r in _rows(live, job)}
+    words = lambda n: f"{n:,} element{'' if n == 1 else 's'} past the limit"  # noqa: E731
+    # what each count is OF: the kinds its measure is read on (an edge ratio of the hexahedra and wedges, the
+    # tetrahedra's scaled Jacobian of the tetrahedra and pyramids, a corner angle of the elements with such faces)
+    of = {"solid_aspect": by_kind["CHEXA"] + by_kind["CPENTA"], "fea_min_scaled_jacobian": by_kind["CHEXA"] + by_kind["CPENTA"],
+          "solid_scaled_jacobian_tet": by_kind["CTETRA"] + by_kind["CPYRAM"],
+          "solid_min_angle_quad": by_kind["CHEXA"] + by_kind["CPENTA"] + by_kind["CPYRAM"],
+          "solid_max_angle_quad": by_kind["CHEXA"] + by_kind["CPENTA"] + by_kind["CPYRAM"],
+          "solid_min_angle_tria": by_kind["CPENTA"] + by_kind["CTETRA"] + by_kind["CPYRAM"],
+          "solid_max_angle_tria": by_kind["CPENTA"] + by_kind["CTETRA"] + by_kind["CPYRAM"]}
+    for key, r in past.items():
+        n = r["past_count"]
+        assert rows.get(key, {}).get("tag") == "BUTTON" and rows[key]["cnt"] == words(n), (key, rows)
+        assert r["past_of"] == of[key], (key, r["past_of"], of[key])
+        live.evaluate(f"document.querySelector('#viewer-{job} .rp-past[data-row=\"{key}\"]').click()")
+        live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
+        st = _state(live, job)
+        assert st["sel"]["key"] == key and st["sel"]["points"] == n == st["rings"], (key, st)
+        assert st["hint"].startswith(words(n)) and st["hint"].endswith("Esc to go back"), st
+        # the histogram says the same count, of the kinds the measure is read on
+        assert st["words"] == f"{of[key] - n:,} of {of[key]:,} elements within the limit", (key, st["words"])
+        said = _counts(live, job)
+        assert said["line"] == words(n) and sum(said["areas"]) <= n, (key, said)
+        _clear_of_card(live, job)
+        if key == "solid_scaled_jacobian_tet":
+            _shot(live, "v3fix_mixed_jump.png")
+        live.press("Escape", vk=27)
+        live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide back")
+        assert live.evaluate(f"window._vdbg['{job}:heat'].selection()") is None
+    from meshpipeline.render.signoff_report import facts_of, view_facts
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=None, view=view_facts({"engine": "gmsh", "surface": surf}))
+    # the report names what the mesh holds, in the result's own kind words
+    assert facts["route"] == "Solid mesh (hexahedra, wedges, tetrahedra, pyramids)", facts["route"]
+    assert_clean(live, "a mixed model's rows")

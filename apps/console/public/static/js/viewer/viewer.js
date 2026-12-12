@@ -447,14 +447,18 @@ function initViewer(job,surf,uiCfg){
       const dGrid=stats.typ*(apiRW.getSize()[1]/(2*t))/GRID_PX;
       // The stop is never inside the fit itself: at 85% of it the opening view (which clamps once)
       // came up zoomed in past the part's edges.
-      const dMax=Math.max(dGrid,_fitDist*FRAME_FRAC,_fitDist*FIT_ROOM,_refitDist);
+      const dMax=Math.max(dGrid,_fitDist*FRAME_FRAC,_fitDist*FIT_ROOM,_refitDist,_selDist);
       const dMin=Math.min(FINE_FILL*stats.p10/(2*t),dMax*0.05);
       return [dMin,dMax];}
-    return [diag*0.02,Math.max(_fitDist*FIT_ROOM,_refitDist)];}
+    return [diag*0.02,Math.max(_fitDist*FIT_ROOM,_refitDist,_selDist)];}
   // set by refit(): the distance the CURRENT visible set needs. The zoom-out cap
   // must not hold the camera closer than this, or re-showing a large enclosing
   // boundary leaves the viewer stuck inside it.
   let _refitDist=0;
+  // RESULT-6: the distance the elements a row or a bar chose need to be framed clear of the card and of every edge -
+  // while they are chosen the zoom-out stop is never closer (elements all round a part on a narrow canvas need the
+  // camera farther than the usual stop); back to 0 once the view has come back
+  let _selDist=0,_selTok=0;
   // how far past the fit a user may still zoom out
   const FIT_ROOM=1.25;
   function clampCam(){
@@ -1491,7 +1495,9 @@ function initViewer(job,surf,uiCfg){
       if(activeMetric!==s.prev.metric){selecting=true;try{setMetric(s.prev.metric);}finally{selecting=false;}}
       else paintFaces(activeMetric,curRp);
       const c=s.prev.cam,v=[c.p[0]-c.f[0],c.p[1]-c.f[1],c.p[2]-c.f[2]],d=Math.hypot(v[0],v[1],v[2])||1e-9;
-      flyTo(c.f,unit(v),d);
+      // (the usual zoom-out stop again once the view is back - or the user took the camera on the way)
+      const tok=_selTok;
+      flyTo(c.f,unit(v),d).then(()=>{if(tok===_selTok&&!sel)_selDist=0;});
       if(!pointing()&&!measuring)hintEl.textContent=activeMetric?HEAT_HINT:MOUSE_HINT;
       if(s.onState)s.onState(false);
       rw.render();return true;}
@@ -1520,7 +1526,8 @@ function initViewer(job,surf,uiCfg){
       mask.forEach((mk,en)=>{const off=cellOffsets(en);
         for(let i=0;i<mk.length&&outlined<MAX_OUTLINED;i++){if(!mk[i])continue;
           const o=off[i],n=en.polys[o],base=lp.length/3;
-          for(let j=1;j<=n;j++){const q=en.polys[o+j]*3;lp.push(en.pts[q],en.pts[q+1],en.pts[q+2]);}
+          for(let j=1;j<=n;j++){const q=en.polys[o+j]*3;lp.push(en.pts[q],en.pts[q+1],en.pts[q+2]);
+            grow([en.pts[q],en.pts[q+1],en.pts[q+2]]);}
           ll.push(n+1);for(let j=0;j<n;j++)ll.push(base+j);ll.push(base);outlined++;}});
       let actor=null;
       if(outlined){const pd=vtk.Common.DataModel.vtkPolyData.newInstance();
@@ -1553,7 +1560,10 @@ function initViewer(job,surf,uiCfg){
         const f=cam.getFocalPoint(),p=cam.getPosition(),v=offUp(unit([p[0]-f[0],p[1]-f[1],p[2]-f[2]]));
         const W=host.clientWidth||800,H=host.clientHeight||600,F=freeRect(),t=tanHalf();
         // the places' reach fits half the free box's shorter side, with a quarter to spare
-        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],1.25*r*H/(t*Math.max(40,Math.min(F.w,F.h)))));
+        const need=1.25*r*H/(t*Math.max(40,Math.min(F.w,F.h)));
+        // RESULT-6: as far out as that needs - never held closer by the zoom-out stop, so no chosen element is past an edge
+        _selTok++;_selDist=need*1.001;
+        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],need));
         // the camera turns about the places (the orbit stays on them) and the view slides so their middle lands in
         // the free box's middle, not the canvas's: a lens shift, which the pan clamp never pulls back
         const nx=(F.x+F.w/2)/(W/2)-1,ny=1-(F.y+F.h/2)/(H/2);
