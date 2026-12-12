@@ -17,8 +17,8 @@ here, in code, as one of:
 - INTAKE: a question with no requirement in it, or a change to the plan itself (the engine, the kind of flow, the
   domain): the intake answers it, as before.
 - HOLD: "wait", "not yet", "don't proceed yet": nothing starts and nothing is kept; `HOLD_LINE` says so.
-- NOTE: anything else, and always a message that carries pictures, files or picked faces: kept as a note, read for the
-  checklist, and answered with what the checklist took. The model writes that answer from the checklist's facts
+- NOTE: anything else, and always a message that carries pictures, files or picked faces (but a question about the mesh
+  there - QUESTION below): kept as a note, read for the checklist, and answered with what the checklist took. The model writes that answer from the checklist's facts
   under a guard (agents/intake/plan_reply, NOTE-19); `reply_for` is its plain fallback and the guard's source of truth.
 - BOTH: a requirement that also names another engine ("use cfMesh at 2 mm"): kept as a NOTE and handed to the intake,
   which switches the plan.
@@ -224,6 +224,11 @@ def reading(text: str, *, carries: bool = False, asked: bool = False, consent: s
     "other"). `engine`: the plan's engine (naming it again is no change)."""
     raw = str(text or "")
     words = _words(raw)
+    if carries and mesh_question(raw):
+        # CHAT-N11: "what will the size be here?" with a face picked asks about the plan there - answered with the picked
+        # faces from the plan as it stands, never kept as a note (dev, 12 Dec, exercise_jion: kept, it was a new note
+        # to read, and the settled plan's 1.18 mm at the hole was said "not worked out yet")
+        return QUESTION
     if carries:
         return BOTH if words and _REQUIREMENT.search(words) and _names_another_engine(raw, engine) else NOTE
     if not words:
