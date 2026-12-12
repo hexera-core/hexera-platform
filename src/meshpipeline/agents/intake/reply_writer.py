@@ -455,7 +455,7 @@ def part_facts(session_id: str) -> dict:
     seen = part_seen_of(str(session_id))
     if not bodies:
         # a file of surfaces has no body: what the check read of the file still reaches the chat (SURF-20)
-        bare = {"the_file": extra["the_file"]} if extra.get("the_file") else {}
+        bare = {k: extra[k] for k in ("the_file", "mostly_loose_surfaces") if extra.get(k)}
         return {**({"seen": seen} if seen else {}), **bare}
     out: dict[str, Any] = {"bodies": bodies, "body_count": len(got.get("bodies") or ())}
     if any("typical_wall_mm" in b for b in bodies):
@@ -595,6 +595,10 @@ def _check_facts(session_id: str) -> dict:
         loose = loose_surface.chat_fact(check.get("facts") or {})
         if loose:
             out["surfaces_in_no_solid"] = loose
+        # LOOSE-3: a model that is mostly loose surfaces - what it is and how it is meshed, the plan card's words
+        mostly = loose_surface.chat_count_fact(check.get("facts") or {})
+        if mostly:
+            out["mostly_loose_surfaces"] = mostly
         prop = check.get("proposal") or {}
         if "defect_code" in prop:
             out["cad_clean"] = not prop.get("defect_code")

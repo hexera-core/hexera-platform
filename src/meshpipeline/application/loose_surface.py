@@ -215,3 +215,88 @@ def most_missing(fact: Mapping | None) -> bool:
 
 __all__ = ["GATE", "KEY", "LEFT_OUT_SHARE", "RULE", "WAY_OUT", "chat_fact", "for_run", "left_out_caveat", "measure",
            "most_missing", "of_facts", "size_words", "stage_warning", "words"]
+
+
+# ------------------------------------------------- LOOSE-3: the plan card and the chat say it on every route ----
+#: LOOSE-3 (dev, 11 Dec, the yacht as external CFD, 20,437 of 20,641 faces in no solid): the plan card said "Input:
+#: Solid body" and "Hex core can mesh this part for External CFD". A wrapped mesh is never silent: on a model that is
+#: mostly loose surfaces (the check's LOOSE-2 count) the card's Input row says so, and for flow around it the Checked
+#: line says how it will be meshed - the same words in the chat's facts.
+RULE_CARD = "LOOSE-3"
+#: the share of faces in no solid past which the model is "loose surfaces" (geometry_check.MOSTLY_LOOSE, the File row)
+MOSTLY_LOOSE = 0.5
+#: the check's LOOSE-2 count on its facts (geometry_check.LOOSE_FACES_KEY)
+COUNT_KEY = "loose_faces"
+HEX_CORE = "bodyfit"
+
+
+def mostly_loose(facts: Mapping | None) -> dict | None:
+    """The check's LOOSE-2 count ({"faces", "loose", "solids"}) when most of the model's faces are in no solid, else
+    None. Pure."""
+    got = (facts or {}).get(COUNT_KEY) if isinstance(facts, Mapping) else None
+    if not isinstance(got, Mapping):
+        return None
+    try:
+        faces, loose = int(got.get("faces") or 0), int(got.get("loose") or 0)
+    except (TypeError, ValueError):
+        return None
+    if faces <= 0 or loose / faces <= MOSTLY_LOOSE:
+        return None
+    return {"faces": faces, "loose": loose, "solids": int(got.get("solids") or 0)}
+
+
+def of_session(session_id: str) -> dict | None:
+    """mostly_loose of the session's stored part check. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        return mostly_loose((read_check(str(session_id)) or {}).get("facts")) if session_id else None
+    except Exception as exc:  # noqa: BLE001 - the card as before
+        logger.info("loose surface: the check's count was not read (%s)", type(exc).__name__)
+        return None
+
+
+def input_words(count: Mapping) -> str:
+    """The card's Input row: 'Loose surfaces (20,437 of 20,641 faces are in no solid)'."""
+    return f"Loose surfaces ({int(count['loose']):,} of {int(count['faces']):,} faces are in no solid)"
+
+
+def wrap_on() -> bool:
+    """Whether the run may wrap a flow model (settings.policy.CFD_WRAP_ENABLED: hex core's wrap and the CFD ladder's
+    wrap rung read the same switch). Never raises."""
+    try:
+        import meshpipeline.settings.policy as polcfg
+        return bool(polcfg.CFD_WRAP_ENABLED)
+    except Exception:  # noqa: BLE001 - said as not wrapped
+        return False
+
+
+def meshed_words(engine: str, *, wrapping: bool | None = None) -> str:
+    """How a model of loose surfaces is meshed for flow around it, in plain words, by the engine the plan names
+    (engines/bodyfit: the CAD wall stops "not closed" and the wrap runs, engines/bodyfit/wrapped_run.wanted; the other
+    flow engines mesh the surfaces as drawn, and the CFD ladder's last rung wraps them when that fails,
+    pipeline/cfd_wrap). Pure but for the policy switch."""
+    from meshpipeline.engines.registry import engine_label
+    on = wrap_on() if wrapping is None else bool(wrapping)
+    name = engine_label(str(engine or ""), start=True) if engine else "The mesher"
+    if str(engine) == HEX_CORE:
+        if on:
+            return (f"{name} wraps the loose surfaces into one closed wall first, then meshes the flow around that "
+                    "wall")
+        return (f"{name} cannot mesh loose surfaces without wrapping them, and the wrap is off here: the standard "
+                "mesher meshes the surfaces as drawn instead")
+    if on:
+        return (f"{name} meshes the flow around the loose surfaces as drawn; if gaps between them stop it, they are "
+                "wrapped into one closed wall and meshed again, and you are told")
+    return f"{name} meshes the flow around the loose surfaces as drawn; gaps between them can stop it"
+
+
+def chat_count_fact(facts: Mapping | None) -> dict | None:
+    """LOOSE-3 for the chat's writers: what the model is, and how it is meshed for flow around it with hex core or
+    with another flow engine - the card's own words. None unless most of the model is loose surfaces."""
+    count = mostly_loose(facts)
+    if not count:
+        return None
+    return {"rule": RULE_CARD, "the_model_is": input_words(count),
+            "how_it_is_meshed_for_flow_around_it": {"with hex core": meshed_words(HEX_CORE),
+                                                    "with snappyHexMesh or cfMesh": meshed_words("snappy")},
+            "say": "a wrapped mesh is never silent: say the surfaces are wrapped when the engine wraps them"}

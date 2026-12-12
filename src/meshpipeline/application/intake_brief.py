@@ -122,9 +122,12 @@ def build_checks(brief: dict[str, Any]) -> list[dict[str, Any]]:
                 who = plan_engine_words(brief.get("model_kinds")) or who
                 if who != label:
                     who = who[:1].upper() + who[1:]
-                add("engine_compatible",
-                    f"{who} can mesh this part for {purpose_label(str(purpose))}",
-                    PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
+                said = f"{who} can mesh this part for {purpose_label(str(purpose))}"
+                if ok and brief.get("loose_surfaces") and str(purpose) == "external_cfd":
+                    # LOOSE-3: a wrapped mesh is never silent - how loose surfaces are meshed for flow around them
+                    from meshpipeline.application.loose_surface import meshed_words
+                    said = meshed_words(str(engine))
+                add("engine_compatible", said, PASS if ok else FAIL, "" if ok else str(r.get("explanation") or ""))
         except Exception:
             # A gate that cannot run is not a gate that passed.
             add("engine_compatible", "Engine, purpose and input are compatible",
@@ -517,6 +520,11 @@ def build_brief(session: Any, *, part_matches: dict | None = None,
                             costing=costing_now(part_matches, bool(brief.get("user_notes"))))
         if plan:
             brief["mesh_plan"] = plan
+    # LOOSE-3: a model that is mostly loose surfaces says so on the card (its Input row, and how flow around it is meshed)
+    from meshpipeline.application import loose_surface
+    count = loose_surface.of_session(str(getattr(session, "id", "") or ""))
+    if count:
+        brief["loose_surfaces"] = count
     brief["checks"] = build_checks(brief)
     _add_display_labels(brief)
     return brief
@@ -590,6 +598,10 @@ def _add_display_labels(brief: dict[str, Any]) -> None:
         raw = brief.get(key)
         if raw:
             brief[f"{key}_label"] = to_label(raw)
+    if isinstance(brief.get("loose_surfaces"), dict) and brief.get("input_kind") in ("solid-body", "solid-assembly"):
+        # LOOSE-3: never "Solid body" on a model that is mostly loose surfaces
+        from meshpipeline.application.loose_surface import input_words
+        brief["input_kind_label"] = input_words(brief["loose_surfaces"])
     # NOTE-spec20: a model with hex or mixed parts is named by what will be built
     from meshpipeline.application.model_spec import plan_engine_words
 
