@@ -244,7 +244,7 @@ VIEW_REMESHES = 3
 
 
 def write_view_stl(path, dest, *, prepared, angular_deflection: float = 0.3, shape=None,
-                   max_triangles: int = VIEW_MAX_TRIANGLES) -> Path:
+                   max_triangles: int = VIEW_MAX_TRIANGLES, meshed: list | None = None) -> Path:
     """The part's skin as a binary STL in metres, for the pictures the user and the vision model
     look at. Coarser than a meshing surface on purpose: it only has to look right. `shape` is the
     part as read_cad read it, when the caller has it already: a big STEP takes 10-25 s to read.
@@ -252,7 +252,8 @@ def write_view_stl(path, dest, *, prepared, angular_deflection: float = 0.3, sha
     SIZED TO THE MODEL (occ_box.mesh_for_model): a part of up to a few thousand faces is drawn
     exactly as it always was; a bigger model at deflections that grow with its face count, and one
     that still comes out past `max_triangles` is meshed again coarser - a view that has to look
-    right, drawn in seconds, never a skin too heavy for the stage to open."""
+    right, drawn in seconds, never a skin too heavy for the stage to open. `meshed`, when given, receives the
+    scaled and meshed copy the skin was written from (VIEW-health1 reads its edges and faces from it, in metres)."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.StlAPI import StlAPI_Writer
 
@@ -280,6 +281,8 @@ def write_view_stl(path, dest, *, prepared, angular_deflection: float = 0.3, sha
     writer.ASCIIMode = False
     if not writer.Write(shape, str(dest)):
         raise UnreadableCad("the part's skin could not be written for viewing")
+    if meshed is not None:
+        meshed.append(shape)
     return dest
 
 
