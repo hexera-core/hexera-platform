@@ -87,7 +87,8 @@ def view_facts(payload: Mapping | None) -> dict:
     fea = _m(surface.get("fea"))
     out: dict = {"engine": str(p.get("engine") or "")}
     if fea:
-        out["fea"] = {k: fea.get(k) for k in ("summary", "elements", "noun", "title", "shell") if fea.get(k) is not None}
+        out["fea"] = {k: fea.get(k) for k in ("summary", "elements", "noun", "title", "shell", "element_words")
+                      if fea.get(k) is not None}
         out["fea"]["rows"] = [{k: v for k, v in _m(r).items() if k != "places"}
                               for r in _l(_m(fea.get("check")).get("rows")) if isinstance(r, Mapping)]
         out["fea"]["outcome"] = _m(fea.get("check")).get("outcome")
@@ -233,10 +234,15 @@ def _route_words(view: Mapping, lines: Mapping) -> str:
             # AN ANALYSIS MODEL (engines/model_route) rides the shell's block: named by the elements it holds - a
             # model of hexahedra is a solid mesh, never "Shell mesh (hexahedra)" (dev-areen, 12 Dec)
             plates, solids = int(sh.get("plate_elements") or 0), int(sh.get("solid_elements") or 0)
+            # the kinds it holds, in the result's own words ("64 hexahedra, 30 wedges, 930 tetrahedra, 82 pyramids"
+            # read as "hexahedra, wedges, tetrahedra, pyramids"): a mixed model is never a bare "Solid mesh"
+            kinds = ", ".join(k for k in (re.sub(r"^[\d,.]+\s+", "", w.strip())
+                                          for w in str(fea.get("element_words") or "").split(",")) if k and k[0].isalpha())
+            said = kinds or (noun if noun and noun != "elements" else "")
             if solids and not plates:
-                return f"Solid mesh ({noun})" if noun and noun != "elements" else "Solid mesh"
+                return f"Solid mesh ({said})" if said else "Solid mesh"
             if solids and plates:
-                return "Shell and solid mesh" + (f" ({noun})" if noun and noun != "elements" else "")
+                return "Shell and solid mesh" + (f" ({said})" if said else "")
         if fea.get("shell"):
             return "Shell mesh" + (f" ({noun})" if noun and "shell" not in noun else "")
         return f"Solid mesh ({noun})" if noun and noun != "elements" else "Solid mesh"

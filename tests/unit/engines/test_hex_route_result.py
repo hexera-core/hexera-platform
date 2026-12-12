@@ -193,4 +193,9 @@ def test_the_mixed_model_route_is_every_solid_kind(mixed):
     assert m["solid_aspect"]["spread"]["n"] == by["CHEXA"] + by["CPENTA"]
     assert m["solid_scaled_jacobian_tet"]["spread"]["n"] == by["CTETRA"] + by["CPYRAM"]
     assert m["solid_aspect"]["label"] == "edge ratio"
+    # the report's mesh line names the kinds it holds, never a bare "Solid mesh"
+    from meshpipeline.render.signoff_report import facts_of, view_facts
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=None, view=view_facts({"engine": "gmsh", "surface": surf}))
+    assert facts["route"] == "Solid mesh (hexahedra, wedges, tetrahedra, pyramids)", facts["route"]
     assert m["solid_min_angle_quad"]["label"] == "smallest corner angle (four-sided faces)"
