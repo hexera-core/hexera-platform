@@ -128,3 +128,5 @@ def test_the_chat_is_given_the_offers_in_the_stages_words(monkeypatch):
     assert (o["elements_now"], o["elements_if_taken"]) == (29389, 16412) and "taken" not in o
     assert "meshed at the size around them" in o["what_it_does"] and "nothing is removed" in o["what_it_does"]
     assert "Never say a feature is removed" in got["how_to_say_them"]
+    # what the user gives up goes with every offer, and the chat never recommends one: the user decides
+    assert "less exact" in o["trade_off"] and "Never recommend an offer yourself" in got["how_to_say_them"]

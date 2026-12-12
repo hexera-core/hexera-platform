@@ -580,13 +580,17 @@ def _check_facts(session_id: str) -> dict:
         # ("meshed at the size around them"; never removed), taken by a yes in words or the stage's button
         from meshpipeline.application.fea_check import PLAN_FACT_KEY
         from meshpipeline.engines import fea_feature_offers as FO
-        offers = FO.chat_facts(((check.get("facts") or {}).get(PLAN_FACT_KEY) or {}).get("offers"))
+        nxt = FO.next_run_offers(session_id, None, check.get("facts"))      # the plan the next run will mesh
+        offers = FO.chat_facts(nxt if nxt is not None else
+                               ((check.get("facts") or {}).get(PLAN_FACT_KEY) or {}).get("offers"))
         if offers:
             out["offers_to_mesh_over_small_features"] = {
                 "offers": offers,
-                "how_to_say_them": ("Say an offer in plain words: the features, about how much of the mesh they cost, and "
-                                    "that they can be meshed at the size around them. Never say a feature is removed "
-                                    "or simplified away: it keeps its shape. The user takes one by saying yes to it in "
+                "how_to_say_them": ("Say an offer in plain words: the features, about how much of the mesh they cost, "
+                                    "that they can be meshed at the size around them, and its trade_off in one short "
+                                    "sentence - every time you mention an offer or take a yes to one. Never recommend "
+                                    "an offer yourself: state the cost and the trade-off and let the user decide. "
+                                    "Never say a feature is removed or simplified away: it keeps its shape. The user takes one by saying yes to it in "
                                     "words, or by the 'Use the coarser size' button under Mesh size; keeping them fine "
                                     "is doing nothing. One is taken when the user's notes hold its ask on its faces.")}
         # CHAT-F3: THE PLAN'S OWN THINNEST WALL - a thin spot the panel's wall rays miss (exercise_jion: 1.68 mm on

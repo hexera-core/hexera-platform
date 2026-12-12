@@ -60,6 +60,12 @@ _OWN_KINDS = {HOLE: ("hole", "wall_spot", "round"), FILLET: ("fillet", "wall_spo
               ROUND: ("round",), RELIEF: ("relief",)}
 #: the words the stage, the chat and the note say for what the ask does - never "removed"
 AROUND_WORDS = "meshed at the size around them"
+#: WHAT THE USER GIVES UP, said with every offer (the stage's line, the chat's facts): coarser elements at a hole or
+#: fillet read its stress less exactly - often the very place an FEA user reads
+TRADE_OFF = "Stress at them will read less exact."
+TRADE_OFF_CHAT = ("Coarser elements at these features make the stress read there less exact (often the peak an "
+                  "engineer reads), and the elements' worst shape can get a little worse; the rest of the part is "
+                  "unchanged.")
 WHY_NOT_TIME = "not planned: one plan of this part takes {s:.0f} s, over the {limit:.0f} s an offer may take"
 ONLY_BIGGEST = "only the biggest group was planned: planning all {n} would take past the {limit:.0f} s allowed"
 
@@ -241,29 +247,46 @@ def ask_text(g: Mapping, size_mm: float) -> str:
     return f"Mesh {what} at {size_mm:g} mm, the size around {it}"
 
 
-def sizes_for(ask: str, faces, size_mm: float, surface) -> dict:
-    """The plan's sizes for the ask, read the way the run reads a size typed with faces picked (cad/part_words
-    .with_picks on the run's own surface, engines/fea_part_sizes.sizes_of) - so the saving is the ask's own plan.
-    {} when the notes path would not apply it."""
+def with_ask(ps: Mapping | None, ask: str, faces, size_mm: float, surface) -> dict:
+    """The parts reading `ps` (None: none) with the ask added as the run reads a size typed with faces picked
+    (cad/part_words.with_picks on the run's own surface: a Pick area, NOTE-17). Pure but for the surface's face map."""
     from meshpipeline.cad import face_map as FM
     from meshpipeline.cad import part_words as PW
-    from meshpipeline.engines import fea_part_sizes as PS
     fm = FM.from_surface(surface, scale_to_m=1.0)
     ids = [str(f) for f in faces]
     sigs = [FM.signature(fm, fm.names.index(f)) if f in fm.names else None for f in ids]
     req = {"local": [{"id": "r1", "what": "size", "mm": float(size_mm), "quote": ask, "faces": ids, "sigs": sigs,
                       "labels": [""] * len(ids)}]}
-    return PS.sizes_of(PW.with_picks(None, req, surface))
+    return PW.with_picks(ps, req, surface)
+
+
+def sizes_for(ask: str, faces, size_mm: float, surface) -> dict:
+    """The plan's sizes for the ask, read the way the run reads a size typed with faces picked (with_ask,
+    engines/fea_part_sizes.sizes_of) - so the saving is the ask's own plan. {} when the notes path would not apply
+    it."""
+    from meshpipeline.engines import fea_part_sizes as PS
+    return PS.sizes_of(with_ask(None, ask, faces, size_mm, surface))
+
+
+def held_mm(plan: Mapping | None, faces, size_mm: float) -> float:
+    """The size the offer's faces really get in the plan with its ask: the ask's size, or finer where the elements
+    would not build valid coarser (PLAN-fea-30: the tee's fillets asked 5 mm get 2.62 mm). Pure."""
+    from meshpipeline.application.plan_sizes import face_sizes
+    got = [float(v["size_mm"]) for v in face_sizes(plan, [str(f) for f in faces]).values() if v.get("size_mm")]
+    held = min([float(size_mm), *got])
+    return float(f"{held:.3g}")
 
 
 def offers(record: dict, surface, diag_m: float, full_plan: Mapping, *, unit_mm: float = 1.0, ai: dict | None = None,
-           full_s: float | None = None, plan: Callable[..., dict] | None = None, clock: Callable[[], float] = time.time
-           ) -> dict:
+           full_s: float | None = None, plan: Callable[..., dict] | None = None, clock: Callable[[], float] = time.time,
+           replan: Callable[[str, list, float], dict | None] | None = None) -> dict:
     """THE OFFERS for a part just sized (see the module text): {"rule", "version", "offers": [{id, kind, count,
     words, short, ask, faces, features, size_mm, elements_with, elements_without, saving_pct, seconds}], "groups"
     (found), "planned", "seconds" (the extra plans' time), "said" (why fewer were planned, or none)}. `full_plan`: the
     plan the stage shows (its count is "with"); `full_s`: how long one plan of this part took (none past ONE_PLAN_S);
-    `plan`: the planner (fea_driver.make_plan; a stand-in in tests). Never raises: what fails offers nothing."""
+    `plan`: the planner (fea_driver.make_plan; a stand-in in tests). `replan(ask, faces, size_mm)`: the plan with the
+    ask added to what `full_plan` was planned with (the plan with the user's notes: application/plan_cost) - by
+    default the ask alone with the planner. Never raises: what fails offers nothing."""
     out: dict = {"rule": RULE, "version": VERSION, "offers": [], "groups": 0, "planned": 0, "seconds": 0.0}
     try:
         if plan is None:
@@ -284,13 +307,18 @@ def offers(record: dict, surface, diag_m: float, full_plan: Mapping, *, unit_mm:
         for i, g in enumerate(found):
             size = nice_mm(g["around_mm"])
             ask = ask_text(g, size)
-            sizes = sizes_for(ask, g["faces"], size, surface)
-            if not sizes:
-                continue
             t0 = clock()
-            got = plan(record, surface, diag_m, levers=list((full_plan or {}).get("levers") or []), ai=ai,
-                       sizes=sizes)
+            if replan is not None:
+                got = replan(ask, list(g["faces"]), size)
+            else:
+                sizes = sizes_for(ask, g["faces"], size, surface)
+                if not sizes:
+                    continue
+                got = plan(record, surface, diag_m, levers=list((full_plan or {}).get("levers") or []), ai=ai,
+                           sizes=sizes)
             took = clock() - t0
+            if not got:
+                continue
             out["planned"] += 1
             if took > ONE_PLAN_S:
                 out.update(offers=[], said=WHY_NOT_TIME.format(s=took, limit=ONE_PLAN_S),
@@ -301,6 +329,7 @@ def offers(record: dict, surface, diag_m: float, full_plan: Mapping, *, unit_mm:
             if without_n > 0 and saved >= MIN_SAVED and saved >= MIN_SHARE * with_n:
                 rows.append({"id": "", "kind": g["kind"], "count": g["count"], "words": words(g), "short": short(g),
                              "ask": ask, "faces": list(g["faces"]), "features": list(g["ids"]), "size_mm": size,
+                             "held_mm": held_mm(got, g["faces"], size),
                              "elements_with": with_n, "elements_without": without_n,
                              "saving_pct": round(100.0 * saved / with_n), "seconds": round(took, 2)})
             left = len(found) - 1 - i
@@ -344,7 +373,7 @@ def view(record: Mapping | None, notes=None) -> list[dict]:
     elements_without, size_mm, taken (the note's id, "" when not taken)}], biggest first. Pure."""
     rows = list((record or {}).get("offers") or ()) if isinstance(record, Mapping) else []
     keys = ("id", "kind", "count", "words", "short", "ask", "faces", "saving_pct", "elements_with",
-            "elements_without", "size_mm")
+            "elements_without", "size_mm", "held_mm")
     return [{**{k: r[k] for k in keys if k in r}, "taken": taken_note(r, notes)} for r in rows if isinstance(r, Mapping)]
 
 
@@ -357,10 +386,72 @@ def chat_facts(record: Mapping | None, notes=None) -> list[dict]:
         out.append({"offer": r["id"], "features": plain_lengths(r.get("words") or ""),
                     "elements_now": r.get("elements_with"), "elements_if_taken": r.get("elements_without"),
                     "saving_percent": r.get("saving_pct"), "size_mm": r.get("size_mm"),
+                    "size_its_faces_get_mm": r.get("held_mm") or r.get("size_mm"),
                     "what_it_does": f"those faces are {AROUND_WORDS} ({r.get('size_mm')} mm); nothing is removed - "
                                     "every face keeps its shape, and a curve too tight for that size keeps the "
-                                    "smallest size its elements can be built at. The stress right at them is then "
-                                    "not resolved (it reads lower than the true peak).",
+                                    "smallest size its elements can be built at.",
+                    # FIX B (12 Dec): what the user gives up, said whenever the offer is - the user decides
+                    "trade_off": TRADE_OFF_CHAT,
                     # without the notes at hand, nothing is said of taken: the chat reads the user's notes itself
                     **({"taken": bool(r.get("taken"))} if notes is not None else {})})
     return out
+
+
+# #
+# the offers of the plan the next run will mesh
+# #
+
+def _taken_only(records, notes) -> list[dict]:
+    """The offers of `records` a note of the user's has taken (each once, by its faces). Pure."""
+    out, seen = [], set()
+    for rec in records:
+        for o in (rec or {}).get("offers") or () if isinstance(rec, Mapping) else ():
+            key = tuple(sorted(str(f) for f in o.get("faces") or ()))
+            if isinstance(o, Mapping) and key not in seen and taken_note(o, notes):
+                seen.add(key)
+                out.append(dict(o))
+    return out
+
+
+def with_taken(record: Mapping | None, earlier, notes) -> dict:
+    """`record` with the offers taken in `earlier` records kept (an offer taken is planned into the plan after it, so
+    that plan finds nothing to offer there - its line must still say it is taken, with its Undo). Pure."""
+    rec = dict(record) if isinstance(record, Mapping) else {"rule": RULE, "version": VERSION, "offers": []}
+    have = {tuple(sorted(str(f) for f in o.get("faces") or ())) for o in rec.get("offers") or ()}
+    carried = [o for o in _taken_only(earlier, notes) if tuple(sorted(str(f) for f in o.get("faces") or ())) not in have]
+    rows = list(rec.get("offers") or ()) + carried
+    rec["offers"] = [{**o, "id": f"o{k}"} for k, o in enumerate(rows, start=1)]
+    return rec
+
+
+def next_run(state: str, check_record: Mapping | None, notes_record: Mapping | None, notes) -> dict | None:
+    """THE OFFERS OF THE PLAN THE NEXT RUN WILL MESH (CHAT-N5), from where the plan with the user's notes stands
+    (application/mesh_lookup.notes_state): no notes, or notes with nothing to cost - None (the check's own offers are
+    the plan's); the notes' plan costed - its own offers (planned against it by application/plan_cost), with those
+    the notes took kept; being read or costed - only the offers already taken (nothing from before the notes is
+    offered as if it were the plan). Pure."""
+    from meshpipeline.application import mesh_lookup as ML
+    if state in (ML.NOTES_NONE, ML.NOTES_NOT_COSTED, ML.NOTES_UNKNOWN):
+        return None
+    if state == ML.NOTES_CURRENT and isinstance(notes_record, Mapping) and "offers" in notes_record:
+        return with_taken(notes_record.get("offers"), [check_record], notes)
+    return with_taken(None, [(notes_record or {}).get("offers") if isinstance(notes_record, Mapping) else None,
+                             check_record], notes)
+
+
+def next_run_offers(session_id: str, session, facts: Mapping | None) -> dict | None:
+    """next_run for a session: the stored readings only (the notes' state, the plan kept with them) - nothing
+    measured. None (the check's own) when it cannot be read. Never raises."""
+    try:
+        from meshpipeline.application import mesh_lookup as ML
+        from meshpipeline.application.fea_check import PLAN_FACT_KEY
+        state = ML.notes_state(str(session_id), session)
+        if state in (ML.NOTES_NONE, ML.NOTES_NOT_COSTED, ML.NOTES_UNKNOWN):
+            return None
+        check_record = ((facts or {}).get(PLAN_FACT_KEY) or {}).get("offers")
+        # costed: the plan kept for the notes as they stand; else the last one kept, for the offers it took
+        kept = ML.notes_plan(str(session_id)) if state == ML.NOTES_CURRENT else ML.notes_plan_raw(str(session_id))
+        return next_run(state, check_record, kept, getattr(session, "user_notes", None))
+    except Exception as exc:  # noqa: BLE001 - the check's own offers
+        logger.info("feature offers: the next run's not read (%s)", type(exc).__name__)
+        return None

@@ -91,6 +91,10 @@ def test_each_offer_stores_the_two_plans_counts_and_its_saving(part):
         # "without" is the plan the ask itself makes - the notes path's reading of it, the run's planning
         again = FD.make_plan(record, surface, diag, sizes=FO.sizes_for(o["ask"], o["faces"], o["size_mm"], surface))
         assert o["elements_without"] == again["estimate"]["elements"]
+        # the size its faces really get, stored and shown taken: the ask's, or finer where validity holds them (a
+        # 1 mm fillet asked 3 mm is held at r x pi/6 = 0.524 mm; the 3 mm holes asked 2 mm at 0.785 mm)
+        assert o["held_mm"] == FO.held_mm(again, o["faces"], o["size_mm"]) and o["held_mm"] <= o["size_mm"]
+        assert o["held_mm"] == {"fillet": 0.524, "hole": 0.785}[o["kind"]], o
         assert o["saving_pct"] == round(100 * (o["elements_with"] - o["elements_without"]) / o["elements_with"])
         assert o["saving_pct"] >= 10 and o["elements_with"] - o["elements_without"] >= FO.MIN_SAVED
         assert "remov" not in json.dumps(o).lower()
@@ -197,6 +201,9 @@ def test_the_stage_sees_each_offer_and_whether_a_note_took_it():
     facts = FO.chat_facts(rec)[0]
     assert facts["features"] == "4 holes under 5 mm" and facts["saving_percent"] == 35
     assert "meshed at the size around them" in facts["what_it_does"] and "nothing is removed" in facts["what_it_does"]
+    # what the user gives up is said with every offer (the stage's clause, the chat's sentence)
+    assert facts["trade_off"] == FO.TRADE_OFF_CHAT and "less exact" in facts["trade_off"]
+    assert FO.TRADE_OFF == "Stress at them will read less exact."
 
 
 def test_a_note_taken_back_goes_and_every_other_stays_word_for_word():
@@ -210,3 +217,79 @@ def test_a_note_taken_back_goes_and_every_other_stays_word_for_word():
     assert without(notes, "n9") == (notes, False)
     # with its words given, a note that no longer says them is never the one taken
     assert without(notes, "n2", "something else")[1] is False
+
+
+def _typed(record, surface, part_id: str, mm: float):
+    from meshpipeline.engines import fea_part_sizes as PS
+    return PS.section("used", entries=[{"parts": [part_id], "everything_else": False, "min_mm": mm, "max_mm": mm,
+                                        "quote": f"{mm:g} mm there", "why": "typed", "confidence": 1.0}],
+                      table=PS.part_table(record, surface), source="typed")
+
+
+def test_the_offers_are_of_the_plan_the_run_will_mesh_with_the_users_typed_sizes(part, monkeypatch):
+    """Typed first, offered after: the offers are planned against the plan with the user's notes (application/plan_cost,
+    the run's own steps), so their "with" and "without" are of the plan the next run meshes - and an offer that no
+    longer saves enough under the typed size is not made (2 mm typed for the whole part: the holes and the fillet are
+    already held only at their validity minimum, nothing left to save)."""
+    import copy
+
+    from meshpipeline.application import plan_cost as PC
+    from meshpipeline.cad import part_words as PW
+    from meshpipeline.engines import fea_ai as FA
+    from meshpipeline.engines import fea_plan_options as PO
+    from meshpipeline.engines import mesh_requirements as MR
+    monkeypatch.setattr(FA, "FEA_AI", False)
+    record, surface, diag, full = part
+    table, _faces, _shown = PW.table_of(record, surface)
+    walls = next(r["id"] for r in table if r.get("kind") == "thin wall")
+    common = {"asked": MR.section("none"), "user_notes": [], "ai_state": {}, "state": {"fea_plan_choice": ""},
+              "kept": {}, "key": "", "offers_unit_mm": 1.0}
+
+    # the walls typed at 1 mm: the plan the run meshes is bigger than the check's, and the offers are of it
+    section = _typed(record, surface, walls, 1.0)
+    got = PC.planned(copy.deepcopy(record), surface, diag, section=section, **common)
+    offers = got["zones"]["offers"]["offers"]
+    assert got["side"]["elements"] != full["estimate"]["elements"] and offers, got["zones"]["offers"]
+    used = PW.as_run(section, record, surface)
+    for o in offers:
+        assert o["elements_with"] == got["side"]["elements"]
+        # "without": those same typed sizes with the offer's ask added, planned by the run's own steps
+        again = PO.requirements_plan(copy.deepcopy(record), surface, diag, asked=MR.section("none"),
+                                     part_sizes=FO.with_ask(used, o["ask"], o["faces"], o["size_mm"], surface),
+                                     ai={"status": "off"}, state={"fea_plan_choice": "", "user_notes": []},
+                                     kept={}, key="")[1]
+        assert o["elements_without"] == again["estimate"]["elements"], o
+    fillet = next(o for o in offers if o["kind"] == "fillet")
+    assert fillet["size_mm"] == 1.0                     # the size around it is the walls' typed 1 mm now, not 3 mm
+
+    # 2 mm typed for the whole part: the check's two offers are gone
+    whole = _typed(record, surface, next(r["id"] for r in table if not r.get("kind")), 2.0)
+    got = PC.planned(copy.deepcopy(record), surface, diag, section=whole, **common)
+    assert got["zones"]["offers"]["groups"] and got["zones"]["offers"]["offers"] == [], got["zones"]["offers"]
+    assert len(FO.offers(record, surface, diag, full)["offers"]) == 2
+
+
+def test_the_stage_is_offered_what_the_next_run_would_save():
+    """The stage and the chat are served the offers of the plan the next run meshes: none typed (or nothing that
+    costs) - the check's; the notes' plan costed - its own, with those the notes took kept; while it is worked out -
+    only the offers already taken (never the check's earlier ones as if they were the plan)."""
+    from meshpipeline.application import mesh_lookup as ML
+    from meshpipeline.contracts.user_notes import SOURCE_CONSOLE, make
+    o_check = {"id": "o1", "kind": "hole", "ask": "Mesh these 4 holes at 5 mm, the size around them",
+               "faces": ["Face_6", "Face_7"], "size_mm": 5.0, "held_mm": 2.09}
+    o_fillet = {"id": "o2", "kind": "fillet", "ask": "Mesh this fillet at 5 mm, the size around it",
+                "faces": ["Face_3"], "size_mm": 5.0, "held_mm": 2.62}
+    check = {"offers": [o_check, o_fillet]}
+    pressed = [make(o_check["ask"], source=SOURCE_CONSOLE,
+                    faces=[{"id": "Face_6", "label": ""}, {"id": "Face_7", "label": ""}])]
+    assert FO.next_run(ML.NOTES_NONE, check, None, []) is None
+    assert FO.next_run(ML.NOTES_NOT_COSTED, check, None, []) is None
+    # the plan with the notes costed: its own offers (here none left but the fillet's), the holes' taken one kept
+    mine = {"offers": {"offers": [{**o_fillet, "elements_with": 13_177}]}}
+    got = FO.next_run(ML.NOTES_CURRENT, check, mine, pressed)
+    assert [(o["kind"], o["id"]) for o in got["offers"]] == [("fillet", "o1"), ("hole", "o2")]
+    assert [o["taken"] for o in FO.view(got, pressed)] == ["", "n1"]
+    # while the notes are read or costed: only what they took
+    for state in (ML.NOTES_PENDING, ML.NOTES_UNREAD):
+        assert [o["kind"] for o in FO.next_run(state, check, mine, pressed)["offers"]] == ["hole"]
+        assert FO.next_run(state, check, None, [])["offers"] == []
