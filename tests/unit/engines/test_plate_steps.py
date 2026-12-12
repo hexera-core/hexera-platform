@@ -168,3 +168,40 @@ def test_a_big_hole_near_an_edge_keeps_its_free_ring_and_is_only_wider_where_the
         assert not rec["rings"][0]["to_edge"] and rec["rings"][0]["width"][0] == pytest.approx(least, abs=0.05)
     uv, q, rec = rg.mesh((0.0, 120.0, 0.0, 80.0), [rg.Circle(22.0, 22.0, 20.0)], 1.0)      # 2 mm from two edges
     assert _corners(uv, q)[0].min() > 50.0 and not rec["rings"][0]["to_edge"]
+
+
+@pytest.mark.parametrize(("radius", "room", "both"), [(20.0, 1.6, True), (20.0, 1.2, True), (20.0, 0.8, False),
+                                                      (20.0, 1.6, False), (16.0, 1.2, False), (28.0, 1.2, True)])
+def test_a_big_hole_whose_ring_runs_out_to_an_edge_has_no_squeezed_columns(radius, room, both, monkeypatch):
+    """PLAN-hex26. The block of a ring run out to an edge stood at the middle of its side's nodes - on a hole 20
+    elements in radius, 7 elements inside the ring, so 7 grid columns were squeezed into the element beside it (254
+    cells past a limit, edge ratio 11) or the rows folded (no layout). It stands at most BLOCK_CROWD elements
+    inside now."""
+    v = radius + room
+    rect = (0.0, 6.0 * radius + 20.0, 0.0, 2.0 * v if both else 3.0 * radius + 12.0)
+    hole = rg.Circle(0.5 * rect[1], v, radius)
+    uv, q, rec = rg.mesh(rect, [hole], 1.0)
+    lo, hi, long_ = _corners(uv, q)
+    assert rec["rings"][0]["to_edge"] and lo.min() > 45.0 and hi.max() < 135.0 and long_.max() < 5.0
+    assert abs(_areas(uv, q).sum() - (rect[1] * rect[3] - np.pi * radius ** 2)) < 0.01 * np.pi * radius ** 2
+    monkeypatch.setattr(rg, "BLOCK_CROWD", 0.0)
+    monkeypatch.setattr(rg, "HELD_LAYERS", 10 ** 6)
+    try:
+        before = _corners(*rg.mesh(rect, [hole], 1.0)[:2])
+        assert before[2].max() > long_.max() or before[0].min() < lo.min()      # as it was: a cell worse than any now
+    except rg.NoLayout:
+        pass                                                                    # ... or no layout at all
+
+
+def test_a_small_holes_ring_run_out_to_an_edge_is_laid_out_as_before(monkeypatch):
+    """PLAN-hex26 changes nothing where the block already stands within BLOCK_CROWD elements of its ring's outermost
+    node (a hole of up to about 8 elements in radius)."""
+    cases = [((0.0, 60.0, 0.0, 40.0), rg.Circle(30.0, 4.0, 3.0), 1.0), ((0.0, 60.0, 0.0, 11.0), rg.Circle(30.0, 5.5, 5.0), 1.0),
+             ((0.0, 100.0, 0.0, 60.0), rg.Circle(50.0, 8.8, 8.0), 1.0), ((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 13.0, 12.0), 2.0)]
+    now = [rg.mesh(rect, [c], size) for rect, c, size in cases]
+    assert all(rec["rings"][0]["to_edge"] for _uv, _q, rec in now)
+    monkeypatch.setattr(rg, "BLOCK_CROWD", 0.0)
+    monkeypatch.setattr(rg, "HELD_LAYERS", 10 ** 6)
+    for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
+        uv0, q0, _ = rg.mesh(rect, [c], size)
+        assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)

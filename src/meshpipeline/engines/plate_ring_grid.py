@@ -272,7 +272,23 @@ def _counts(c: Circle, clamp, w: float, size: float, rect):
     return ku, max(2, whole(ku * a / max(1.0 - a, 1e-9)))
 
 
-def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect):
+#: PLAN-hex26: A BLOCK'S FREE SIDE STANDS NO MORE THAN BLOCK_CROWD ELEMENTS INSIDE ITS RING'S OUTERMOST NODE THERE.
+#: The block's side was put at the middle of where that side's rim nodes end up. Round a free ring a side is a
+#: quarter of the rim and its middle is a tenth of the radius inside its outermost node; but the free side of a ring
+#: run out to an edge is nearly half the rim, and its middle is a third of the radius inside - inside the hole
+#: itself on a big one. Every grid column between the block's side and the ring was then squeezed into the room
+#: beside the ring: a hole 20 elements in radius, 1.6 elements from both edges of a strip, had 7 columns in 1.4
+#: elements (254 cells past a limit, longest edge over shortest 11), and one edge away the rows folded (no layout).
+#: Measured after, radius 16 to 28 elements, 0.8 to 1.6 elements from one edge or two: a layout every time, nothing
+#: past a limit except 2 to 8 cells at 38 degrees on the 28-element hole by one edge. (0: the middle, as before.)
+RULE_CROWD = "PLAN-hex26"
+BLOCK_CROWD = 3.0
+#: ... and a ring run out to an edge that would be in this many layers or more gets no more layers than leave its
+#: cells least long (as PLAN-hex25 counts them): three layers in a ligament half an element wide were slivers
+HELD_LAYERS = 3
+
+
+def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect, size: float = 0.0):
     """The block's box before its rim is moved: an edge of the section where the ring runs out to it, else the
     middle of where that side's rim nodes end up (so they move in and out by like amounts)."""
     u0, u1, v0, v1 = rect
@@ -280,10 +296,15 @@ def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect):
     x, y = rad * np.cos(th), rad * np.sin(th)
     cs = [0, kv, kv + ku, 2 * kv + ku, n]
     idx = [np.arange(cs[s], cs[s + 1] + 1) % n for s in range(4)]
-    right = u1 if clamp[0] is not None else c.u + float(x[idx[0]].mean())
-    top = v1 if clamp[1] is not None else c.v + float(y[idx[1]].mean())
-    left = u0 if clamp[2] is not None else c.u + float(x[idx[2]].mean())
-    bottom = v0 if clamp[3] is not None else c.v + float(y[idx[3]].mean())
+    def out(vals) -> float:
+        far = float(np.abs(vals).max())
+        mid = float(np.abs(vals.mean()))
+        return max(mid, far - BLOCK_CROWD * size) if BLOCK_CROWD > 0.0 and size > 0.0 else mid
+
+    right = u1 if clamp[0] is not None else c.u + out(x[idx[0]])
+    top = v1 if clamp[1] is not None else c.v + out(y[idx[1]])
+    left = u0 if clamp[2] is not None else c.u - out(x[idx[2]])
+    bottom = v0 if clamp[3] is not None else c.v - out(y[idx[3]])
     return left, right, bottom, top
 
 
@@ -376,7 +397,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
         w = min(_even(c, clamp, w, own, size), narrow[k])
         ku, kv = _counts(c, clamp, w, size, own)
         th, rad = _rim(c, clamp, w, ku, kv, square=squareness(c.r + w, size))
-        plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, own)})
+        plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, own, size)})
     need_u = tuple(float(x) for x in must_u if not np.any(np.abs(us - float(x)) < 1e-7 * (u1 - u0)))
     need_v = tuple(float(x) for x in must_v if not np.any(np.abs(vs - float(x)) < 1e-7 * (v1 - v0)))
     U = (_fine(_lines([x for p in plans for x in p["box"][:2]], u0, u1, size, tuple(us[1:-1]) + need_u), size)
@@ -491,6 +512,11 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
             # the hole stretches further)
             lo, hi = float((rad - c.r).min()) / size, float((rad - c.r).max()) / size
             layers = min(range(1, int(hi) + 2), key=lambda k: (max(k / lo, SQUARE_CORNER * hi / k), k))
+        elif layers >= HELD_LAYERS:
+            # PLAN-hex26: a ring run out to an edge, in many layers for its width at its corners: no more layers
+            # than leave its cells least long where it is thin (between the hole and the edge) and at its corners
+            lo, hi = float((rad - c.r).min()) / size, float((rad - c.r).max()) / size
+            layers = min(layers, min(range(1, int(hi) + 2), key=lambda k: (max(k / lo, SQUARE_CORNER * hi / k), k)))
         if layers == 1 and float((rad - c.r).max()) > HELD_LONG * 2.0 * c.r * math.sin(math.pi / n):
             layers = 2                                                # (PLAN-hex9: never a cell five times as long)
         last = rim
