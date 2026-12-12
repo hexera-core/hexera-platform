@@ -35,5 +35,8 @@ def test_every_confirm_button_reads_proceed():
 
 
 def test_the_chat_names_the_same_button():
-    for said in (HOLD_REPLY, PROCEED_ASK, KEPT_LINE):
+    for said in (PROCEED_ASK, KEPT_LINE):
         assert re.search(r"\b[Pp]ress Proceed\b", said), said
+    # D6: the check's own line is said while a screen that goes on by itself is up - its Proceed hidden - so it
+    # names no button at all
+    assert "Proceed" not in HOLD_REPLY and "goes on by itself" in HOLD_REPLY

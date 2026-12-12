@@ -47,7 +47,7 @@ async def test_the_first_answer_is_held_with_the_users_words_handed_to_the_namin
     outcome, repo, handed = await _settle(monkeypatch, applies="queue")
     assert outcome.status is msg.MessageStatus.geometry_hold and outcome.answered
     # CFDREQ-37: the typed answer is said back first (the code's sentence: no model in the unit tier), then the line
-    said = gh.DRAWING_MARK + " Okay, a CFD mesh with the flow through the part. Checking your part - if anything needs your OK, "         "confirm it on the right and press Proceed."
+    said = gh.DRAWING_MARK + " Okay, a CFD mesh with the flow through the part. Checking your part. It goes on by itself once the check is done; "         "if anything needs your OK, it will show on the right."
     assert outcome.reply == said
     assert handed["session_id"] == str(SID) and handed["owner_id"] == "alice"
     assert handed["purpose"] == "water through this elbow" and handed["interpretation"] is None
