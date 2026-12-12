@@ -205,3 +205,37 @@ def test_a_small_holes_ring_run_out_to_an_edge_is_laid_out_as_before(monkeypatch
     for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
         uv0, q0, _ = rg.mesh(rect, [c], size)
         assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)
+
+
+@pytest.mark.parametrize(("radius", "room", "both"), [(1.0, 0.25, False), (1.0, 0.3, True), (2.0, 0.25, False),
+                                                      (2.0, 0.375, True), (3.0, 0.3, False), (5.0, 0.25, True),
+                                                      (5.0, 0.375, False), (8.0, 0.25, False), (8.0, 0.3, True)])
+def test_a_strip_a_quarter_of_an_element_thin_between_a_hole_and_an_edge_is_part_of_the_ring(radius, room, both, monkeypatch):
+    """PLAN-hex27. A hole under 0.4 of an element from an edge had no row-and-ring layout (the section fell to wedges
+    and cells past a limit). The ring runs out to that edge now, one layer in the strip, its corners' spokes steep."""
+    v = radius + room
+    rect = (0.0, 6.0 * radius + 20.0, 0.0, 2.0 * v if both else 3.0 * radius + 12.0)
+    hole = rg.Circle(0.5 * rect[1], v, radius)
+    uv, q, rec = rg.mesh(rect, [hole], 1.0)
+    lo, hi, long_ = _corners(uv, q)
+    assert rec["rings"][0]["to_edge"] and lo.min() > 45.0 and hi.max() < 135.0 and long_.max() < 5.0
+    missing = (rect[1] * rect[3] - np.pi * radius ** 2) - _areas(uv, q).sum()    # (the hole is a polygon inside its circle)
+    assert -0.08 * np.pi * radius ** 2 < missing <= 1e-9
+    monkeypatch.setattr(rg, "RING_MIN", 0.4)
+    with pytest.raises(rg.NoLayout):
+        rg.mesh(rect, [hole], 1.0)                                              # as it was: no layout
+
+
+def test_a_hole_nearer_an_edge_than_a_quarter_of_an_element_has_no_ring_and_other_rings_are_as_before(monkeypatch):
+    """PLAN-hex27 stops at a quarter of an element, and changes no ring whose strip is 0.4 of an element or more."""
+    with pytest.raises(rg.NoLayout):
+        rg.mesh((0.0, 40.0, 0.0, 30.0), [rg.Circle(20.0, 3.2, 3.0)], 1.0)
+    cases = [((0.0, 60.0, 0.0, 40.0), rg.Circle(30.0, 3.45, 3.0), 1.0), ((0.0, 60.0, 0.0, 11.0), rg.Circle(30.0, 5.5, 5.0), 1.0),
+             ((0.0, 100.0, 0.0, 60.0), rg.Circle(50.0, 8.45, 8.0), 1.0), ((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 21.0, 20.0), 2.0),
+             ((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, 20.0), 2.0)]
+    now = [rg.mesh(rect, [c], size) for rect, c, size in cases]
+    monkeypatch.setattr(rg, "STRIP_THIN", 0.0)
+    monkeypatch.setattr(rg, "RING_MIN", 0.4)
+    for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
+        uv0, q0, _ = rg.mesh(rect, [c], size)
+        assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)
