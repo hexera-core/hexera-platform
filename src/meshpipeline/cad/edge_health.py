@@ -218,7 +218,7 @@ def counts_of(payload: Mapping | None) -> dict:
     return {k: v for k, v in dict(c or {}).items() if v is not None}
 
 
-def read_cad_health(meshed_shape, *, place_scale: float = 1.0, max_points: int = MAX_POINTS) -> dict | None:
+def read_cad_health(meshed_shape, *, place_scale: float | None = 1.0, max_points: int = MAX_POINTS) -> dict | None:
     """VIEW-health1 for a CAD part: the drawing payload of `meshed_shape` - the scout's view copy, scaled to metres
     and meshed for the stage (cad/scout.write_view_stl) - or None when it cannot be read. `place_scale` turns the
     clean check's places (in OpenCASCADE's reading of the file) into the same metres; it rides on the payload for
@@ -236,7 +236,7 @@ def read_cad_health(meshed_shape, *, place_scale: float = 1.0, max_points: int =
             "version": VERSION, "rule": RULE, "units": "m", "basis": "cad",
             "counts": {"open": len(got["open"]), "shared": int(got["shared"]), "branching": len(got["branching"]),
                        "loose_faces": len(loose), "faces": faces, "solids": int(n_solids)},
-            "place_scale": float(place_scale)}
+            "place_scale": float(place_scale) if place_scale else None}
         edges = _edges_block([(OPEN, got["open"]), (BRANCHING, got["branching"])], max_points)
         if edges:
             payload["edges"] = edges
@@ -321,7 +321,9 @@ def with_check_places(payload: dict, validity: Mapping | None) -> dict:
     payload as `spots` [{"at_m", "words"}], in the payload's metres - the findings already drawn as edges or as the
     loose tint left out. In place; returns the payload. Pure."""
     spots: list[dict] = []
-    scale = float(payload.get("place_scale") or 1.0)
+    scale = payload.get("place_scale")
+    if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+        validity = None                                   # the places cannot be put in metres: none drawn
     for r in (validity or {}).get("reasons") or ():
         if not isinstance(r, Mapping) or str(r.get("code") or "") in DRAWN_AS_EDGES:
             continue

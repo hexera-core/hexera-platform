@@ -19,7 +19,7 @@
  * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
  * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
  */
-import { amendGeometryCheck, getGeometrySkin, getShellSurface } from "../api/endpoints.js";
+import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getShellSurface } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
   followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
@@ -39,7 +39,9 @@ import { makeMarks } from "./scene/marks.js";
 import { endIntake, holdIntake, intakeBox, settleIntake, takeOver } from "./intake_view.js";
 import { UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upVector } from "./view_controls.js";
 // the viewer's floating toolbar (View, Measure, Snapshot here) and the part's theme colours
-import { bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+// VIEW-health1: the part's open and branching edges and its loose faces, on a switch on the bar
+import { hasProblems, mountHealth } from "./health_view.js";
 
 // the loader and the decoders moved to the one module every scene shares; they are re-exported
 // here because this file is where the progressive mesh and the review view have always imported
@@ -424,6 +426,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
    *  here. Positions and sizes are the code's and do not move; the stickers stay where they are. */
   function update(d2) {
     if (!d2) return;
+    if (scene && d2.preview !== "running") scene.loadHealth();    // VIEW-health1: stored with the full reading
     unitNeeded = !!d2.unit_needed;
     const q = d2.proposal || {};
     if (d2.proposal) served = servedProposal(served, d2.proposal);
@@ -617,7 +620,7 @@ function initScene(sessionId, box, surf, p) {
   // the boot, the DPR, the resize policy, the mouse and the three-light rig all live in one
   // module now; this file keeps only what is about a PART
   // a press on a mark is a click on it, not the user taking the camera
-  const canvas = mountCanvas(host, { background: sceneBg, ignore: ".vt,.v-ov,.vm,.vm-group" });
+  const canvas = mountCanvas(host, { background: sceneBg, ignore: ".vt,.v-ov,.vm,.vm-group,.gs-legend" });
   const { ren, rw, apiRW, cam } = canvas;
   const setRenderScale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);
@@ -1097,7 +1100,7 @@ function initScene(sessionId, box, surf, p) {
   host.addEventListener("pointerdown", (e) => { downXY = [e.clientX, e.clientY]; }, true);
   host.addEventListener("pointerup", (e) => {
     if (!(addMode || measuring) || !downXY) return;
-    if (e.target && e.target.closest && e.target.closest(".vm,.vm-group,.vt,.v-ov")) return;
+    if (e.target && e.target.closest && e.target.closest(".vm,.vm-group,.vt,.v-ov,.gs-legend")) return;
     if (Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]) > 6) return;
     if (measuring) measureAt(e.clientX, e.clientY);
     else addAt(rayAt(e.clientX, e.clientY));
@@ -1110,7 +1113,7 @@ function initScene(sessionId, box, surf, p) {
   host.addEventListener("pointerdown", () => { toolAtDown = addMode || measuring; }, true);
   host.addEventListener("pointerup", (e) => {
     if (toolAtDown || addMode || measuring || !facePickReady() || e.button > 0 || !isClick(downXY, [e.clientX, e.clientY])) return;
-    if (e.target && e.target.closest && e.target.closest(".vm,.vm-group,.vt,.v-ov")) return;
+    if (e.target && e.target.closest && e.target.closest(".vm,.vm-group,.vt,.v-ov,.gs-legend")) return;
     pickAt(hitOn(clicksNow(), rayAt(e.clientX, e.clientY)));
   }, true);
 
@@ -1343,6 +1346,27 @@ function initScene(sessionId, box, surf, p) {
 
   setRenderScale(); iso();
 
+  /* VIEW-health1: THE PART'S HEALTH, the way a CAD pre-processor colours a part's edges on import - where the file is
+     open (edges one face uses), badly joined (edges more than two faces meet at) and which faces are in no solid. One
+     switch on the bar; on by itself only when the check found something, off otherwise, and off the stage is exactly
+     as before. Read from what the check stored (cad/edge_health); a stage opened on the quick preview asks again when
+     the full reading lands (`loadHealth`, from the stage's update). */
+  let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
+  async function loadHealth() {
+    if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
+    healthBusy = true; healthTries += 1;
+    let got = null;
+    try { got = await getEdgeHealth(sessionId); } catch { got = null; }
+    healthBusy = false;
+    if (!got || health || !host.isConnected) return;
+    health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
+    shield(health.legend);
+    healthBtn = addSwitch(host, "health", "Health", (on) => health.set(on));
+    const start = hasProblems(got.counts);
+    healthBtn.set(start); health.set(start);
+  }
+  loadHealth();
+
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
   window._vdbg = window._vdbg || {};
   window._vdbg["gstage:" + sessionId] = {
@@ -1365,11 +1389,19 @@ function initScene(sessionId, box, surf, p) {
     material: () => { const pp = skins[0].actor.getProperty(); return { color: pp.getDiffuseColor().slice(), ambient: pp.getAmbient(), specular: pp.getSpecular() }; },
     background: () => ren.getBackground().slice(),
     here: () => hereActors.length,
+    // VIEW-health1: the Health view as drawn - {on, rows, actors: {class: visible}} - its switch, and a row's framing
+    health: () => (health ? { on: health.on(), rows: health.rows(), actors: health.actors(),
+      legend: health.legend.hidden ? "" : health.legend.textContent.trim(), button: !!healthBtn,
+      focal: cam.getFocalPoint().slice(),
+      pressed: healthBtn ? healthBtn.getAttribute("aria-pressed") === "true" : false } : null),
+    setHealth: (on) => { if (healthBtn) healthBtn.click(); return health ? health.on() === !!on : false; },
+    zoomHealth: (k) => (health ? health.zoom(k) : false),
+    healthColour: (k) => (health ? health.colour(k) : null),
   };
   let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
-    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
-    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt,
+    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
+    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt, loadHealth,
   };
   /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
    *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
@@ -1459,7 +1491,9 @@ export async function openPartView(sessionId, d, opts) {
     return null;
   }
   return {
-    release, settle: () => settleIntake(box), update: () => {}, awaitsShell: () => false,
+    release, settle: () => settleIntake(box), awaitsShell: () => false,
+    // VIEW-health1: the part drawn before the check landed asks for its Health once the full reading is stored
+    update: (d2) => { if (scene && d2 && d2.preview !== "running") scene.loadHealth(); },
     preset: (v) => scene && scene.preset && scene.preset(v), isNaming: () => false, view: true,
   };
 }
@@ -1579,6 +1613,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     update: (d2) => {
       const q = (d2 && d2.proposal) || {};
       followUnit(panel, p, q.unit, q.unit_basis);
+      if (scene && d2 && d2.preview !== "running") scene.loadHealth();   // VIEW-health1: stored with the full reading
       // THE MEASUREMENT CAN LAND AFTER THE STAGE OPENED (the check was still naming): its lines and
       // tags are drawn then
       const m = d2 && d2.fea && d2.fea.measure;

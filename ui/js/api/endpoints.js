@@ -356,6 +356,14 @@ export async function getGeometrySkin(sessionId) {
   return r.json();
 }
 
+/** VIEW-health1: the part's open and branching edges, its loose faces and the clean check's places, as the scout
+ *  stored them (cad/edge_health) - the stage's Health view. Rejects (404) when none was stored. */
+export async function getEdgeHealth(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/edge-health`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** SHSTAGE-4: an FEA part's mid-surface, drawn over the part on the stage (triangles in mm, each with
  *  its wall, and the open edges). Fetched once the stage's "Mesh as" view says it is ready. */
 export async function getShellSurface(sessionId) {

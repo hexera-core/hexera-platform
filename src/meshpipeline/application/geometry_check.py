@@ -1431,7 +1431,11 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
         facts = read_joined(facts, local_path, prepared, shape)
     _note_loose_faces(facts, shape)
     if not declared and meshed:
-        _read_edge_health(facts, meshed[0], place_scale=float(occ_scale_transform(prepared).ScaleFactor()))
+        try:
+            place_scale: float | None = float(occ_scale_transform(prepared).ScaleFactor())
+        except Exception:  # noqa: BLE001 - the edges are still classed; the check's places are not drawn
+            place_scale = None
+        _read_edge_health(facts, meshed[0], place_scale=place_scale)
     meshed.clear()
     # THE FLUID INSIDE THE PARTS, begun now beside the rest (cad/beside): the same child the reading
     # below waits for, so it works while the skin's holes are found
@@ -2608,7 +2612,7 @@ LOOSE_FACES_KEY = "loose_faces"
 MOSTLY_LOOSE = 0.5
 
 
-def _read_edge_health(facts: dict, meshed_shape, *, place_scale: float) -> None:
+def _read_edge_health(facts: dict, meshed_shape, *, place_scale: float | None) -> None:
     """VIEW-health1: the part's edges by how many faces use each, and its loose faces, read from the view copy the
     skin was written from (cad/edge_health). The counts go on the facts; the drawing payload rides on them under
     PAYLOAD_KEY until `_keep_edge_health` stores it. Never raises: a part not read has no Health view."""

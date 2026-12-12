@@ -242,8 +242,14 @@ def test_the_check_stores_the_skin_the_viewer_draws(tmp_path, monkeypatch):
     monkeypatch.setattr(scout_mod, "read_cad", lambda path: None)
     monkeypatch.setattr(scout_mod, "scout_cad", lambda path, *, prepared, shape=None: _Scout(_facts()))
 
-    def _skin(path, dest, *, prepared, shape=None):
+    def _skin(path, dest, *, prepared, shape=None, meshed=None):
         write_stl_binary(Path(dest), _box_triangles((0, 0, 0), (1, 1, 1)))
+        if meshed is not None:                          # VIEW-health1 reads the view copy: here a meshed box
+            from OCP.BRepMesh import BRepMesh_IncrementalMesh
+            from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+            box = BRepPrimAPI_MakeBox(1.0, 1.0, 1.0).Shape()
+            BRepMesh_IncrementalMesh(box, 0.1, False, 0.5, True)
+            meshed.append(box)
         return Path(dest)
     monkeypatch.setattr(scout_mod, "write_view_stl", _skin)
     monkeypatch.setattr(snaps_mod, "render_snapshots", lambda skin, openings, out: [])
@@ -266,6 +272,12 @@ def test_the_check_stores_the_skin_the_viewer_draws(tmp_path, monkeypatch):
     assert stored["skin_key"] == "sessions/abcdef12-1111/geometry_check/skin.json"
     assert stored["proposal"]["openings"][0]["centroid_mm"] == [0.0, 0.0, 0.0]
     assert stored["proposal"]["holes"] == []                   # a closed box has no hole to snap to
+    # VIEW-health1: the box's edges classed and stored beside the skin; only the counts stay on the facts
+    health = stored["facts"]["edge_health"]
+    assert health["open"] == 0 and health["shared"] == 12 and health["branching"] == 0
+    assert health["object_key"] == "sessions/abcdef12-1111/geometry_check/edge_health.json"
+    assert json.loads(store.written[health["object_key"]])["counts"]["shared"] == 12
+    assert "_edge_health_payload" not in stored["facts"]
 
 
 def test_a_step_files_check_serves_the_holes_of_the_skin_the_stage_is_clicked_on(tmp_path, monkeypatch):
@@ -299,7 +311,7 @@ def test_a_step_files_check_serves_the_holes_of_the_skin_the_stage_is_clicked_on
         tube += [(a0, b1, b0), (a0, a1, b1), (c0, d0, d1), (c0, d1, c1),
                  (a0, c0, c1), (a0, c1, a1), (b0, d1, d0), (b0, b1, d1)]
 
-    def _skin(path, dest, *, prepared, shape=None):
+    def _skin(path, dest, *, prepared, shape=None, meshed=None):
         write_stl_binary(Path(dest), tube)
         return Path(dest)
     monkeypatch.setattr(scout_mod, "write_view_stl", _skin)
