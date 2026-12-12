@@ -346,6 +346,7 @@ def _check(arguments: str, table: list[dict], notes: str,
         if not isinstance(e, dict):
             dropped.append("an entry that was not an object: dropped")
             continue
+        read_as = e                                 # the reader's own reading, before NOTE-4 settles a low-sure extent
         quote = " ".join(str(e.get("quote") or "").split())[:300]
         tag = f'"{quote}"' if quote else "an entry with no quote"
         ask = str(e.get("ask") or "size")
@@ -480,7 +481,7 @@ def _check(arguments: str, table: list[dict], notes: str,
             # there is (told so)
             entry["piece"] = True
         place = (_place_not_found(quote, ids, rows) if entry.get("piece") and ask != "name" and not rest
-                 and not why.startswith("picked by you") else "")
+                 and not why.startswith("picked by you") and _reader_says_portion(read_as) else "")
         if place:
             # NOTE-48: A SIZE ASKED AT A PLACE NOT FOUND IS NEVER THE WHOLE MESH'S. "put 1 mm elements on the threads" on
             # a part with no threads found was tied to the part as "the nearest there is", and the run, the cost and the
@@ -786,6 +787,17 @@ def _names_whole(e: Mapping, quote: str) -> bool:
         return e["piece"] is False
     words = squash(str(e.get("extent_words") or ""))
     return extent == "whole" and bool(words) and words in squash(quote)
+
+
+def _reader_says_portion(e: Mapping) -> bool:
+    """NOTE-48 beside NOTE-4: whether the reader itself read the words as a portion of the part it tied them to
+    ("portion", or a saved reading's `piece`). Only then can the place be "not found": a reading "whole", "unsure" or
+    none tied the words to the part as the part ("3 mm elements on the mount" of a one-body model), kept as a portion
+    of that part, told as the nearest there is."""
+    extent = str(e.get("extent") or "").strip().lower()
+    if extent:
+        return extent == "portion"
+    return e.get("piece") is True
 
 
 def per_part(entries: list[dict], faces_of: Mapping[str, list[str]] | None = None) -> dict[str, dict]:

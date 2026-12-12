@@ -46,7 +46,7 @@ def test_a_sized_part_holds_every_size_inside_what_was_asked():
     # a part the user did not size is the rules' own
     assert zs["W4.1"]["size_m"] == pytest.approx(OTHER["size_m"]) and not zs["W4.1"].get("user")
     words = " ".join(P.user_words({"user_sizes": SIZES, "zones": list(zs.values())}))
-    assert "You asked for 3-4 mm elements on Part_9" in words
+    assert "You asked for 3-4 mm elements on part 9" in words
     assert "fewer than 2 elements through them" in words and "cannot be built valid" in words
     assert "PLAN-fea" not in words
 
