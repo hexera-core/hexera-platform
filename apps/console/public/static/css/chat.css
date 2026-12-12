@@ -114,6 +114,38 @@
 .wi-sheet{animation:wi-out 2s cubic-bezier(.16,1,.3,1) infinite}
 @keyframes wi-out{0%{transform:translateY(4px);opacity:0}40%{opacity:1}100%{transform:translateY(-3px);opacity:0}}
 
+/* THE WORKING MARK (js/render/thinking.js): where a reply will stand - a small mesh drawing that moves, and one word
+   in a slow shimmer; both change every 2.6 s, one loop of a drawing. Stone at rest, the moving part in the live ink.
+   Stilled under reduced motion (css/a11y.css). */
+.tk{display:inline-flex;align-items:center;gap:9px}
+.tk-mark{width:18px;height:18px;flex:none;overflow:visible;animation:tk-in .3s ease-out}
+@keyframes tk-in{from{opacity:0;transform:scale(.8)}to{opacity:1;transform:none}}
+.tk-o{fill:none;stroke:var(--stone-muted);stroke-width:1;stroke-linejoin:round;stroke-linecap:round}
+.tk-d1,.tk-d2,.tk-sp,.tk-pl{fill:none;stroke:var(--live);stroke-width:1.2;stroke-linecap:round}
+/* the grid: the cross is drawn, then the quarter's own cross */
+.tk-d1{stroke-dasharray:13;stroke-dashoffset:13;animation:tk-d1 2.6s ease-in-out infinite}
+.tk-d2{stroke-dasharray:6.5;stroke-dashoffset:6.5;animation:tk-d2 2.6s ease-in-out infinite}
+@keyframes tk-d1{0%{stroke-dashoffset:13}30%,100%{stroke-dashoffset:0}}
+@keyframes tk-d2{0%,32%{stroke-dashoffset:6.5}62%,100%{stroke-dashoffset:0}}
+/* the node: it lands, then its three edges are drawn */
+.tk-n{fill:var(--stone-bright)}
+.tk-np{fill:var(--live);transform-box:fill-box;transform-origin:center;animation:tk-np 2.6s ease-out infinite}
+@keyframes tk-np{0%{transform:scale(0)}16%,100%{transform:scale(1)}}
+.tk-sp{stroke-dasharray:9;stroke-dashoffset:9;animation:tk-sp 2.6s ease-in-out infinite}
+.tk-sp1{animation-delay:.2s}.tk-sp2{animation-delay:.4s}
+@keyframes tk-sp{0%,16%{stroke-dashoffset:9}50%,100%{stroke-dashoffset:0}}
+/* the hexagon: its six cells light in turn */
+.tk-c{fill:var(--live);opacity:0;animation:tk-cell 2.6s linear infinite}
+.tk-c1{animation-delay:.4s}.tk-c2{animation-delay:.8s}.tk-c3{animation-delay:1.2s}
+.tk-c4{animation-delay:1.6s}.tk-c5{animation-delay:2s}
+@keyframes tk-cell{0%{opacity:0}6%,20%{opacity:.9}32%,100%{opacity:0}}
+/* the plot: the curve falls to its floor */
+.tk-pl{stroke-dasharray:16;stroke-dashoffset:16;animation:tk-pl 2.6s ease-in-out infinite}
+@keyframes tk-pl{0%{stroke-dashoffset:16}70%,100%{stroke-dashoffset:0}}
+.tk-w{font-size:var(--fs-md);color:transparent;
+  background:linear-gradient(90deg,var(--text-faint) 40%,var(--text-bright) 50%,var(--text-faint) 60%);
+  background-size:220% 100%;-webkit-background-clip:text;background-clip:text;animation:gp-shimmer 1.8s linear infinite}
+
 /* WHAT HEXERA DECIDED AND WHY: short plain sentences above the live step, as the run decides */
 .gp-said{display:flex;flex-direction:column;gap:5px;margin-bottom:4px;padding-left:var(--gp-text,24px)}
 .gp-say{margin:0;max-width:68ch;font-size:var(--fs-base);line-height:1.55;color:var(--text-bright);text-wrap:pretty}
