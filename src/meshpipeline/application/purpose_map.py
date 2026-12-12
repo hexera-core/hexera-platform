@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from meshpipeline.contracts.element_words import HEX_WORDS
+
 #: THE PATHS. "flow": CFD through or around the part, the geometry check confirms which on its
 #: stage. "fea": the part's own solid mesh for structural FEA. "electronics": electronics cooling
 #: (an ECXML model's own flow; for any other file, a cooling case through the flow check).
@@ -228,16 +230,16 @@ _SHELL_WORDS = _rx(
     r"\b(mesh\w*|model\w*|ideali[sz]\w*|represent\w*|treat\w*)\b(\s+[\w-]+){0,3}?\s+(as|with|using|by|into)\s+"
     r"(\w+\s+)?plates\b",
     r"\bsheet[- ]metal shell", r"\bthin[- ]shell")
-#: Words for a solid model: tetrahedra or hexahedra through the volume.
+#: Words for a solid model: tetrahedra or hexahedra through the volume. CHAT-N2: the hexahedral element's words are the
+#: one shared set (contracts/element_words: "brick mesh" and "bricks" read as "hex mesh" does - an FEA solid model).
 _SOLID_WORDS = _rx(
     r"\bsolid\b(?! (mechanics|part\b))(?!works)", r"\bsolid (mesh|model|elements?)\b",
     r"\b3-?d (mesh|elements?|tets?|tetra\w*|hex\w*|bricks?|solid)\b", r"\btets?\b", r"\btetra(s|hedral?|hedra|hedrons?)?\b",
-    r"\bhex(a|es)?[- ](mesh|elements?|dominant)\b", r"\bhexes\b", r"\bhexahedr\w*", r"\bbrick elements?\b", r"\bc3d\d+\w*\b",
-    r"\bctetra\b", r"\bchexa\b", r"\bsolid ?18[57]\b")
+    HEX_WORDS, r"\bc3d\d+\w*\b", r"\bctetra\b", r"\bsolid ?18[57]\b")
 #: A word that takes the next one back ("no tets", "not a solid mesh"): the words are then left to
 #: the paraphrase reading, never read as the word they deny.
 _NEGATED = _rx(r"\b(no|not|without|never|don'?t|do not|instead of|rather than|avoid)\b(\s+\w+){0,3}?\s+"
-               r"(shells?|2-?d|mid-?surfaces?|plates?|solids?|3-?d|tets?|tetra\w*|hex\w*|bricks?)\b")
+               r"(shells?|2-?d|mid-?surfaces?|plates?|solids?|3-?d|tets?|tetra\w*|" + HEX_WORDS + r")\b")
 
 
 @dataclass(frozen=True)

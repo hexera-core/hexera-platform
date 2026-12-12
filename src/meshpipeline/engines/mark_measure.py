@@ -239,9 +239,14 @@ def surface(mesh_dir: Path | str | None) -> dict | None:
 
 
 def size_at(mesh_dir: Path | str | None, faces: Iterable[str], spot=None) -> float | None:
-    """The mean edge (mm) of the surface triangles on `faces` - only those whose centre is inside the spot's ball
-    (`spot`: [x, y, z, radius] metres) for a spot marked by a click. None when nothing of them is there."""
+    """The median distinct edge (mm) of the surface triangles on `faces` - only those whose centre is inside the spot's
+    ball (`spot`: [x, y, z, radius] metres) for a spot marked by a click. None when nothing of them is there.
+    CHAT-N3 (dev, 12 Dec, job 7208969d): the change's row said Face_31 "went from about 1.77 mm" (the MEAN of every
+    triangle's edges) while the size-here answer said 1.8501 mm (the MEDIAN distinct edge, engines/place_index) - two
+    measures of one face in one chat. A face's size is one measure: the median distinct edge, as the index takes it."""
     import numpy as np
+
+    from meshpipeline.engines.place_index import edge_lengths
 
     s = surface(mesh_dir)
     if not s:
@@ -249,18 +254,17 @@ def size_at(mesh_dir: Path | str | None, faces: Iterable[str], spot=None) -> flo
     tris = [s["faces"][f] for f in faces or () if f in s["faces"]]
     if not tris:
         return None
-    p = s["xyz"][np.concatenate(tris)]
+    rows = np.concatenate(tris)
     if spot is not None and len(spot) >= 4:
         c, r = np.asarray([float(x) for x in spot[:3]]), float(spot[3])
-        p = p[np.linalg.norm(p.mean(axis=1) - c, axis=1) <= r]
-    if not len(p):
+        rows = rows[np.linalg.norm(s["xyz"][rows].mean(axis=1) - c, axis=1) <= r]
+    if not len(rows):
         return None
-    e = np.concatenate([np.linalg.norm(p[:, a] - p[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
-    return float(e.mean()) * 1000.0
+    return float(np.median(edge_lengths(s["xyz"], rows))) * 1000.0
 
 
 def whole_size(mesh_dir: Path | str | None) -> float | None:
-    """The mean surface edge (mm) over every face of a mesh; None when it cannot be read."""
+    """The median surface edge (mm, size_at) over every face of a mesh; None when it cannot be read."""
     s = surface(mesh_dir)
     return size_at(mesh_dir, list(s["faces"])) if s else None
 
@@ -426,7 +430,9 @@ def elsewhere(ws: Path | str | None, plan: Mapping | None, prev: Path | str | No
     """VER-mark23: what changed AWAY from the marks, measured on the two meshes: the element count before -> after and
     the size at the part's own refined features on faces no mark is on (at most three, the most moved first).
     {"measured": bool, "moved": bool, "elements": [before, after], "features": [{what, before, after}], "said"}.
-    "moved" when the count or any of those sizes moved by ELSEWHERE_SHARE or more. Never raises."""
+    "moved" when a size measured AWAY from the marks moved by ELSEWHERE_SHARE or more (CHAT-N3: never the count alone -
+    a finer marked face fills its own volume); with nothing measured away from the marks only the totals are said.
+    Never raises."""
     try:
         s0, s1 = surface(prev), surface(ws)
     except Exception:  # noqa: BLE001 - not measured is said as not measured
@@ -436,11 +442,12 @@ def elsewhere(ws: Path | str | None, plan: Mapping | None, prev: Path | str | No
         return {"measured": False, "moved": False, "elements": [b or None, a or None], "features": [],
                 "said": "Elsewhere: not measured - the last mesh could not be read, so I can't say if the rest moved."}
     mine = {str(f) for f in marked_faces or ()}
+    near = _near(s0, s1, mine) or mine        # the marked faces and the faces next to them: never "elsewhere"
     by_kind: dict[str, set[str]] = {}
     for z in (plan or {}).get("zones") or []:
         if not isinstance(z, Mapping) or z.get("user") or str(z.get("kind")) not in _FEATURES:
             continue
-        faces = {str(f) for f in z.get("faces") or []} - mine
+        faces = {str(f) for f in z.get("faces") or []} - near
         if faces:
             by_kind.setdefault(_FEATURES[str(z["kind"])], set()).update(faces)
     feats = []
@@ -453,43 +460,96 @@ def elsewhere(ws: Path | str | None, plan: Mapping | None, prev: Path | str | No
     count_moved = abs(a / b - 1.0) >= ELSEWHERE_SHARE
     moved_feats = [f for f in feats if abs(f["after"] / f["before"] - 1.0) >= ELSEWHERE_SHARE]
     at = "; ".join(f"at {f['what']} about {_g(f['before'])} mm -> {_g(f['after'])} mm" for f in moved_feats)
-    kept = rest_kept(prev, ws, s0, s1, mine) if count_moved and not moved_feats and mine else None
-    if kept is not None:
+    totals = f"The mesh went from {_n(b)} to {_n(a)} elements"
+    out = {"measured": True, "moved": False, "elements": [b, a], "features": feats, "rule": "VER-mark23"}
+    if moved_feats:
+        # measured away from the marks: the part's own features moved
+        if count_moved:
+            said = f"Elsewhere: the mesh got {'coarser' if a < b else 'finer'}, {_n(b)} -> {_n(a)} elements; {at}."
+        else:
+            said = f"Elsewhere: about the same element count ({_n(b)} -> {_n(a)}), but {at}."
+        return {**out, "moved": True, "said": said}
+    same = f", and the same size at {', '.join(str(f['what']) for f in feats)}" if feats else ""
+    rest = rest_sizes(prev, ws, s0, s1, mine)
+    if rest is not None and abs(rest[1] / rest[0] - 1.0) >= ELSEWHERE_SHARE:
+        # CHAT-N3: the surface away from the marks (and the faces next to them) measured, and it moved
+        how = "finer" if rest[1] < rest[0] else "coarser"
+        said = (f"Elsewhere: away from the marks the mesh got {how}, about {_g(rest[0])} mm -> {_g(rest[1])} mm. "
+                f"{totals}.")
+        return {**out, "moved": True, "said": said, "rest_mm": [float(f"{rest[0]:.3g}"), float(f"{rest[1]:.3g}")],
+                "rule_rest": RULE_AWAY}
+    if rest is not None and count_moved:
         # VER-any5: the count moved, but every measured place away from the marks kept its size - the count moved with
         # the change asked (a finer hole wall fills its own volume), never "the mesh got finer" elsewhere
-        same = f", and the same size at {', '.join(str(f['what']) for f in feats)}" if feats else ""
-        said = (f"Elsewhere: no change measured - the rest of the surface kept about {_g(kept[1])} mm{same}. The mesh "
-                f"went from {_n(b)} to {_n(a)} elements, from the change you asked for.")
-        return {"measured": True, "moved": False, "elements": [b, a], "features": feats, "said": said,
-                "rule": "VER-mark23", "rest_mm": [float(f"{kept[0]:.3g}"), float(f"{kept[1]:.3g}")],
+        said = (f"Elsewhere: no change measured - the rest of the surface kept about {_g(rest[1])} mm{same}. "
+                f"{totals}, from the change you asked for.")
+        return {**out, "said": said, "rest_mm": [float(f"{rest[0]:.3g}"), float(f"{rest[1]:.3g}")],
                 "count_from_change": RULE_REST}
+    if rest is None and not feats:
+        # CHAT-N3 (dev, 12 Dec, job 7208969d: "Elsewhere: the mesh got finer, 19,005 -> 27,232 elements", while an
+        # untouched face kept its 128 triangles at 1.85 mm - most of the rise was the marked face itself): nothing was
+        # measured away from the marks, so nothing is said of elsewhere - only the two totals
+        return {**out, "said": f"{totals}.", "away": False, "rule_rest": RULE_AWAY}
     if count_moved:
-        how = "coarser" if a < b else "finer"
-        said = f"Elsewhere: the mesh got {how}, {_n(b)} -> {_n(a)} elements" + (f"; {at}" if at else "") + "."
-    elif moved_feats:
-        said = f"Elsewhere: about the same element count ({_n(b)} -> {_n(a)}), but {at}."
-    else:
-        same = f", and the same size at {', '.join(str(f['what']) for f in feats)}" if feats else ""
-        said = f"Elsewhere: no change measured - {_n(b)} -> {_n(a)} elements{same}."
-    return {"measured": True, "moved": bool(count_moved or moved_feats), "elements": [b, a], "features": feats,
-            "said": said, "rule": "VER-mark23"}
+        # the part's own features away from the marks were measured and kept their size; the count is said as totals
+        kept = ", ".join(str(f["what"]) for f in feats)
+        return {**out, "said": f"Elsewhere: no change measured - the same size at {kept}. {totals}."}
+    return {**out, "said": f"Elsewhere: no change measured - {_n(b)} -> {_n(a)} elements{same}."}
 
 
 #: VER-any5: a count that moved while every measured place away from the marks kept its size moved with the change
 RULE_REST = "VER-any5"
+#: CHAT-N3: "elsewhere" is said only from a measure taken AWAY from the marks - not on a marked face, nor on a face
+#: next to one (the change grades into its neighbours) - never from the element count alone
+RULE_AWAY = "CHAT-N3"
 
 
-def rest_kept(prev, ws, s0: Mapping | None, s1: Mapping | None, marked: Iterable[str]) -> tuple[float, float] | None:
-    """VER-any5: (before, after) mean surface edge (mm) over every face of the part no mark is on, when it stayed within
-    ELSEWHERE_SHARE; None when it moved, or cannot be measured (no face away from the marks in both meshes)."""
+def away_faces(s0: Mapping | None, s1: Mapping | None, marked: Iterable[str]) -> list[str]:
+    """CHAT-N3: the faces in both meshes that are neither marked nor next to a marked face (sharing a node with one, in
+    either mesh). [] when no face is marked (the mark's place is not known: nothing is away from it). Never raises."""
     mine = {str(f) for f in marked or ()}
-    faces = sorted((set((s0 or {}).get("faces") or {}) & set((s1 or {}).get("faces") or {})) - mine)
+    f0, f1 = (s0 or {}).get("faces") or {}, (s1 or {}).get("faces") or {}
+    if not mine or not f0 or not f1:
+        return []
+    near = _near(s0, s1, mine)
+    return sorted((set(f0) & set(f1)) - near) if near is not None else []
+
+
+def _near(s0: Mapping | None, s1: Mapping | None, mine: set[str]) -> set[str] | None:
+    """The marked faces and every face sharing a node with one, in either mesh; None when it cannot be told."""
+    import numpy as np
+
+    near = set(mine)
+    try:
+        for s in (s0, s1):
+            faces = (s or {}).get("faces") or {}
+            held = [np.asarray(faces[f]).ravel() for f in mine if f in faces]
+            if not held:
+                continue
+            nodes = np.unique(np.concatenate(held))
+            near |= {str(f) for f, t in faces.items() if np.isin(np.asarray(t).ravel(), nodes).any()}
+    except Exception:  # noqa: BLE001 - not known: nothing is said to be away
+        return None
+    return near
+
+
+def rest_sizes(prev, ws, s0: Mapping | None, s1: Mapping | None, marked: Iterable[str]) -> tuple[float, float] | None:
+    """CHAT-N3: (before, after) median surface edge (mm, size_at) over the faces away from the marks (away_faces); None
+    when there are none, or they cannot be measured in both meshes."""
+    faces = away_faces(s0, s1, marked)
     if not faces:
         return None
     r0, r1 = size_at(prev, faces), size_at(ws, faces)
-    if not r0 or not r1 or abs(r1 / r0 - 1.0) >= ELSEWHERE_SHARE:
+    return (float(r0), float(r1)) if r0 and r1 else None
+
+
+def rest_kept(prev, ws, s0: Mapping | None, s1: Mapping | None, marked: Iterable[str]) -> tuple[float, float] | None:
+    """VER-any5: (before, after) median surface edge (mm) over the faces away from the marks (rest_sizes), when it
+    stayed within ELSEWHERE_SHARE; None when it moved, or cannot be measured."""
+    rest = rest_sizes(prev, ws, s0, s1, marked)
+    if rest is None or abs(rest[1] / rest[0] - 1.0) >= ELSEWHERE_SHARE:
         return None
-    return float(r0), float(r1)
+    return rest
 
 
 def write_elsewhere(ws: Path | str, measure: Mapping) -> None:
@@ -525,6 +585,6 @@ def whole_line(ws: Path, plan: Mapping, prev: Path | None) -> str:
 
 
 __all__ = ["CHANGED_SHARE", "ELSEWHERE_FILE", "ELSEWHERE_SHARE", "PREV_DIR", "RULE", "RULE_REST", "change_job",
-           "change_words", "rest_kept",
+           "change_words", "rest_kept", "rest_sizes", "away_faces", "RULE_AWAY",
            "elsewhere", "finer_lines", "held_by", "judge", "mark_rows", "previous_mesh", "read_elsewhere", "size_at",
            "surface", "whole_line", "whole_size", "write_elsewhere"]
