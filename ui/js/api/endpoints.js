@@ -365,7 +365,8 @@ export async function getEdgeHealth(sessionId) {
 }
 
 /** VIEW-2: every face's planned element size and why, from the plan the next run would make
- *  (application/plan_sizes) - the stage's Sizes view. Rejects (404) when the part has no plan face by face. */
+ *  (application/plan_sizes) - the stage's Sizes view. {pending: true} while the plan with the user's notes is being
+ *  worked out (ask again). Rejects (404) when the part has no plan face by face. */
 export async function getPlanSizes(sessionId) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/plan-sizes`, { headers: headers() });
   if (!r.ok) throw await readError(r);

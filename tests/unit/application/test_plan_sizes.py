@@ -49,12 +49,15 @@ def test_every_faces_size_is_planned_at_for_that_face():
     got = PS.face_sizes(plan, NAMES)
     for name in NAMES:
         one = ML.planned_at(plan, [{"id": name}])["faces"][name]
+        # the face's ONE size and what sets it (CHAT-N5): the same zone here as there
         assert got[name]["size_mm"] == one["planned_size_mm"], name
-        zones = one.get("plan_zones") or []
         if got[name]["zone"] is None:
-            assert "planned_from" in one or not zones or "size_mm" not in zones[0], name
+            assert "planned_from" in one, name
         else:
-            assert got[name]["zone"]["kind"] == zones[0]["kind"], name
+            assert got[name]["zone"]["kind"] == one["set_by"]["kind"], name
+            # and it is the finest of every zone reaching the face, when all of them are asked for
+            every = ML.planned_at(plan, [{"id": name}], all_zones=True)["faces"][name]["plan_zones"]
+            assert every[0]["kind"] == got[name]["zone"]["kind"] and every[0]["size_mm"] == got[name]["size_mm"], name
     # the payload the stage gets carries the same numbers, face by face
     built = PS.build(plan, _face_map(NAMES))
     assert {f["id"]: f["size_mm"] for f in built["faces"]} == {
@@ -128,3 +131,70 @@ def test_the_index_reads_a_part_name_as_planned_at_does():
     zones = [{"faces": ["Part_1_Face_3"]}, {"faces": ["Face_1"]}, {"faces": ["Face_10"]}]
     got = PS.zones_by_face(zones, ["Part_1", "Part_1_Face_3", "Face_1", "Face_10", "Part"])
     assert got == {"Part_1": [0], "Part_1_Face_3": [0], "Face_1": [1], "Face_10": [2], "Part": [0]}
+
+
+def _served(monkeypatch, plan):
+    """next_payload with the next run's plan and the face map stubbed; returns (payload, how the plan was asked)."""
+    import asyncio
+
+    from meshpipeline.application import face_pick
+    asked = {}
+
+    async def next_plan(sid, *, session=None, wait_s=None):
+        asked.update(sid=sid, session=session, wait_s=wait_s)
+        return plan
+
+    monkeypatch.setattr(ML, "next_run_plan", next_plan)
+    monkeypatch.setattr(face_pick, "current", lambda sid: (_face_map(NAMES), 1.0))
+    return asyncio.run(PS.next_payload("S1", session="the session")), asked
+
+
+def test_the_stage_is_served_the_plan_the_next_run_will_mesh(monkeypatch):
+    # "2 mm on the whole part": every zone held to the typed 2 mm, one hole finer where it must be to build valid
+    held = {"base_size_m": 0.002, "with_your_notes": True, "whole_mm": [2.0, 2.0], "zones": [
+        {"id": "Z1", "kind": "wall", "faces": ["Face_1"], "size_m": 0.002, "thickness_m": 0.003},
+        {"id": "Z2", "kind": "hole", "faces": ["Face_2"], "size_m": 0.00118, "radius_m": 0.00225}]}
+    got, asked = _served(monkeypatch, held)
+    # asked with the session (the notes as typed) and never waited for inside the request
+    assert asked == {"sid": "S1", "session": "the session", "wait_s": 0.0}
+    sizes = {f["id"]: f["size_mm"] for f in got["faces"]}
+    assert sizes["Face_2"] == 1.18 and {v for k, v in sizes.items() if k != "Face_2"} == {2.0}
+    assert got["min_mm"] == 1.18 and got["max_mm"] == 2.0 and got["held"] == "Held at your 2 mm"
+    assert got["with_your_notes"] is True and "before_your_notes" not in got
+
+
+def test_a_typed_size_is_said_as_the_users_and_a_finer_valid_size_says_why():
+    # as engines/fea_plan marks them: a wall the typed 2 mm holds coarser than the rules' 0.76 mm, a hole held at the
+    # coarsest valid size (finer than the 2 mm), a fillet the typed range left as the rules sized it
+    plan = {"base_size_m": 0.002, "with_your_notes": True, "whole_mm": [2.0, 2.0], "zones": [
+        {"kind": "wall", "faces": ["Face_1"], "size_m": 0.002, "rule_size_m": 0.00076, "user": "Part_1",
+         "thickness_m": 0.0015, "crossed": "PLAN-fea-3"},
+        {"kind": "hole", "faces": ["Face_2"], "size_m": 0.00118, "rule_size_m": 0.00044, "user": "Part_1",
+         "radius_m": 0.00225, "valid_held": "curve"},
+        {"kind": "fillet", "faces": ["Face_3"], "size_m": 0.002, "rule_size_m": 0.002, "user": "Part_1",
+         "radius_m": 0.005}]}
+    lines = {f["id"]: f["line"] for f in PS.build(plan, _face_map(NAMES))["faces"]}
+    assert lines["Face_1"] == "2 mm - the size you typed for the whole part"
+    assert lines["Face_2"] == "1.18 mm - finer than your 2 mm: the 4.5 mm hole needs it to mesh validly"
+    assert lines["Face_3"] == "2 mm - finest zone here, from the 5 mm fillet"
+    assert lines["Face_40"] == "2 mm - the size you typed for the whole part"
+    # a size asked on one place only (no size for the whole part): said as asked there
+    spot = {"base_size_m": 0.004, "zones": [{"kind": "wall", "faces": ["Face_1"], "size_m": 0.0005,
+                                             "rule_size_m": 0.0015, "user": "area_1", "thickness_m": 0.003}]}
+    assert PS.build(spot, _face_map(NAMES))["faces"][0]["line"] == "0.5 mm - the size you asked for here"
+    for text in lines.values():
+        assert "PLAN" not in text and "Face" not in text and "Part_" not in text
+
+
+def test_a_plan_still_worked_out_with_the_notes_is_pending_never_the_earlier_plan(monkeypatch):
+    got, _ = _served(monkeypatch, {"pending": "pending"})
+    assert got == {"pending": True}
+
+
+def test_the_checks_plan_is_marked_only_when_notes_are_not_in_it(monkeypatch):
+    nothing_typed, _ = _served(monkeypatch, {**_plan(), "no_notes": True})
+    assert "before_your_notes" not in nothing_typed and nothing_typed["min_mm"] == 0.9
+    not_costed, _ = _served(monkeypatch, _plan())
+    assert not_costed["before_your_notes"] is True
+    none, _ = _served(monkeypatch, {})
+    assert none is None

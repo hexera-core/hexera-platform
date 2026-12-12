@@ -3,10 +3,11 @@
 # the plan's thinnest walls and smallest holes as marks.
 # Owns: the per-face reading of the kept plan (`face_sizes`, the same zones and the same finest-first choice as
 # application/mesh_lookup.planned_at, indexed so every face is read at once), the words, the marks and the payload.
-# Boundaries: one reading, never a second calculation - the plan is the one the next run would make
-# (mesh_lookup.kept_plan: with the user's notes when costed, else the check's sizing), the faces are the face map the
-# check kept (application/face_pick.current). Nothing about the CAD is measured here: this serves stored facts
-# (API-NO-CAD). It shows the PLAN, never a mesh.
+# Boundaries: one reading, never a second calculation - the plan is THE ONE THE NEXT RUN WILL MESH
+# (mesh_lookup.next_run_plan, CHAT-N5: with the user's notes as they stand - a typed size held - and, while their
+# reading or its costing is under way, said as not ready, never the check's plan from before them), the faces are the
+# face map the check kept (application/face_pick.current). Nothing about the CAD is measured here: this serves stored
+# facts (API-NO-CAD). It shows the PLAN, never a mesh.
 from __future__ import annotations
 
 import base64
@@ -86,15 +87,36 @@ def _typed(plan: Mapping) -> str:
     return f"{_mm(lo)} mm" if abs(hi - lo) <= 1e-9 * max(hi, 1.0) else f"{_mm(lo)}-{_mm(hi)} mm"
 
 
+def _moved_by_the_user(zone: Mapping) -> bool:
+    """A zone a size of the user's changed (engines/fea_plan: `user` with the rules' own size kept beside it) - one
+    their range left as the rules sized it is still the rules'. Pure."""
+    try:
+        size, rule = float(zone.get("size_m") or 0.0), float(zone.get("rule_size_m") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return bool(zone.get("user")) and rule > 0 and abs(rule - size) > 1e-9 * max(size, rule)
+
+
+def _in_typed(zone: Mapping, plan: Mapping) -> bool:
+    whole = plan.get("whole_mm")
+    try:
+        return float(whole[0]) - 1e-6 <= float(zone["size_m"]) * 1e3 <= float(whole[1]) + 1e-6
+    except (TypeError, ValueError, KeyError, IndexError):
+        return False
+
+
 def why_words(zone: Mapping | None, plan: Mapping) -> str:
     """Why a face has its size, in plain words: "finest zone here, from the 4.5 mm hole", "the size you typed for the
-    whole part", "the part's overall size". Never a zone id or a rule. Pure."""
+    whole part", "finer than your 2 mm: the 4.5 mm hole needs it to mesh validly", "the part's overall size". Never a
+    zone id or a rule. Pure."""
     typed = _typed(plan)
     if zone is None or str(zone.get("kind") or "") == "part":
         return "the size you typed for the whole part" if typed else "the part's overall size"
     kind = str(zone.get("kind") or "")
-    if kind in ("area", "mark_spot") or zone.get("user"):
+    if kind in ("area", "mark_spot"):
         return "the size you asked for here"
+    if not zone.get("valid_held") and _moved_by_the_user(zone):
+        return "the size you typed for the whole part" if typed and _in_typed(zone, plan) else "the size you asked for here"
     r = float(zone["radius_m"]) * 1e3 if zone.get("radius_m") else None
     t = float(zone["thickness_m"]) * 1e3 if zone.get("thickness_m") else None
     where = {
@@ -108,6 +130,10 @@ def why_words(zone: Mapping | None, plan: Mapping) -> str:
         "notch": "a notch", "corner": "a sharp corner", "edge": "a sharp edge",
         "junction": "where parts meet", "section": "a thin section",
     }.get(kind, "")
+    if zone.get("valid_held"):
+        # the user's size holds everywhere but where the elements would not build valid: said as theirs, and why not
+        needs = f"{where} needs it to mesh validly" if where else "needed here to mesh validly"
+        return f"finer than your {typed}: {needs}" if typed else needs
     return f"finest zone here, from {where}" if where else "finest zone here"
 
 
@@ -220,10 +246,40 @@ def build(plan: Mapping | None, fm, scale: float = 1.0, *, max_triangles: int = 
             "marks": _marks(plan, where_of), "with_your_notes": bool(plan.get("with_your_notes"))}
 
 
+#: the view's answer while the plan with the user's notes is being worked out: the stage waits and asks again
+PENDING = {"pending": True}
+
+
+async def next_payload(session_id: str, session=None) -> dict | None:
+    """The stage's Sizes view as the NEXT RUN will mesh it (CHAT-N5): the plan with the user's notes as they stand
+    (mesh_lookup.next_run_plan, with the session so the notes are read as typed) on the face map the check kept.
+    PENDING while those notes are being read or costed - the request never waits, and the check's plan from before
+    the notes is never painted as the plan (exercise_jion, "2 mm on the whole part": 0.44 / 0.76 mm from the rules'
+    plan, where the run holds 2 mm and goes to 1.18 mm only where it must). A plan made before notes that could not be
+    costed is painted and marked `before_your_notes`. None when there is no plan face by face. Never raises."""
+    import asyncio
+    try:
+        from meshpipeline.application import face_pick
+        from meshpipeline.application.mesh_lookup import next_run_plan
+        sid = str(session_id)
+        plan = await next_run_plan(sid, session=session, wait_s=0.0)
+        if not plan:
+            return None
+        if plan.get("pending"):
+            return dict(PENDING)
+        fm, scale = await asyncio.to_thread(face_pick.current, sid)
+        got = await asyncio.to_thread(build, plan, fm, scale)
+        if got and not plan.get("with_your_notes") and not plan.get("no_notes"):
+            got["before_your_notes"] = True
+        return got
+    except Exception:  # noqa: BLE001 - no Sizes view for this part
+        return None
+
+
 def payload(session_id: str) -> dict | None:
-    """The stage's Sizes view for a session: the plan the next run would make (mesh_lookup.kept_plan) on the face map
-    the check kept (face_pick.current) - None when either is missing (a flow part: no plan face by face; a check still
-    sizing). Never raises."""
+    """The Sizes view from the plan kept for a session (mesh_lookup.kept_plan), with no session to read the notes'
+    state from - for a caller off the request path; the stage is served `next_payload`. None when the plan or the
+    face map is missing (a flow part: no plan face by face; a check still sizing). Never raises."""
     try:
         from meshpipeline.application import face_pick
         from meshpipeline.application.mesh_lookup import kept_plan
