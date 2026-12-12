@@ -48,6 +48,10 @@ HEX_ALONG_HOLES = " The hexahedra are stacked along {axis}, the direction its ho
 RULE_WORDS = "NOTE-spec18"
 HEX_LOCAL = ("{name}: hex where it sweeps ({bricks}), {tets:,} tetrahedra joined by {pyr:,} pyramids "
              "round the spots that do not sweep.")
+#: PLAN-hex18: a chamfer smaller than an element is not resolved at the size set - said to the user in plain words
+#: (dev, 12 Dec: the builder's own notes reach no screen), with what to do about it
+HEX_SMALL_EDGES = ("{name}: {n} smaller than one element at this size, so {each} is a single line of nodes on the "
+                   "chamfer, not a row of elements. A finer size gives {them} a row of {their} own.")
 #: PLAN-hex11: a brick part built finer than the size set, because its rows and rings fit at no coarser one
 BRICK_FITTED = ("{name}: built at {built:g} mm, not the {asked:g} mm you set - {why}, and at {built:g} mm the whole "
                 "part is hexahedra.")
@@ -168,6 +172,12 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
                 row.update(status="next_best", why=f"meshed with tetrahedra: {why}")
                 told.append(HEX_TETS.format(name=said_name(labels, pid, len(rec.get("bodies") or {})),
                                             why=no_bricks_why(br)))
+            small = br.get("tapered_holes") or {}
+            if mesh and small.get("kept") and int(small.get("small_edges") or 0) > 0:
+                one = int(small["small_edges"]) == 1
+                told.append(HEX_SMALL_EDGES.format(
+                    name=name, n="1 chamfer is" if one else f"{int(small['small_edges'])} chamfers are",
+                    each="it" if one else "each", them="it" if one else "them", their="its" if one else "their"))
         elif t == "shell" and br.get("shell_not_projected"):
             row.update(status="next_best", why=str(br["shell_not_projected"]))
             told.append(SHELL_SOLID.format(name=name, why=str(br["shell_not_projected"])))

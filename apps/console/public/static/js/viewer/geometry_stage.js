@@ -1376,30 +1376,59 @@ function initScene(sessionId, box, surf, p) {
   /* VIEW-2: THE PLANNED SIZES, before Proceed - each face painted by the size the plan puts there, the plan's
      thinnest walls and smallest holes marked, one line under the pointer saying the size and why. Read from the plan
      the next run would make (application/plan_sizes); asked for when the stage's plan is ready (`loadSizes`, from the
-     FEA stage) and again each time it is turned on, so a plan the user's notes changed is the one shown. No plan face
-     by face (a flow part): no switch. Off by itself; Health and Sizes are never on together. */
+     FEA stage) and again each time it is turned on, so a plan the user's notes changed is the one shown: the paint
+     comes on only with the answer of that asking, and while the plan with the notes is still worked out the stage
+     says so and asks again - the sizes from before the notes are never shown as the plan. No plan face by face (a
+     flow part): no switch. Off by itself; Health and Sizes are never on together. */
   const sizeScene = { ren, rw, host, diag, skins: skins.map((k) => k.actor), rayAt };
-  function offSizes() { if (sizes && sizes.on()) { sizes.set(false); if (sizesBtn) sizesBtn.set(false); } }
+  function offSizes() {
+    if (sizesBtn && (sizesBtn.getAttribute("aria-pressed") === "true" || (sizes && sizes.on()))) {
+      clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true;
+      if (sizes) sizes.set(false);
+      sizesBtn.set(false);
+    }
+  }
   function offHealth() { if (health && health.on()) { health.set(false); if (healthBtn) healthBtn.set(false); } }
   function offThick() { if (thick && thick.on()) { thick.set(false); if (thickBtn) thickBtn.set(false); } }
+  const sizesWait = document.createElement("div");      // said while the plan with the notes is worked out
+  sizesWait.className = "gs-legend gs-sizes-wait"; sizesWait.hidden = true; sizesWait.setAttribute("role", "status");
+  sizesWait.innerHTML = '<p class="gs-lg-note">Working out the sizes with your notes…</p>';
+  host.appendChild(sizesWait);
+  const SIZES_ASKS = 40, SIZES_ASK_MS = 1500;           // a minute of asking again, then the switch lets go
+  let sizesTries = 0, sizesTimer = 0;
+  const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
+  function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
   async function loadSizes(show = false) {
     if (sizesBusy) return;
     sizesBusy = true;
     let got = null;
     try { got = await getPlanSizes(sessionId); } catch { got = null; }
     sizesBusy = false;
-    if (!got || !host.isConnected) return;
+    if (!host.isConnected) return;
+    const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
+    if (got && got.pending) {
+      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on
+      if (sizes && sizes.on()) sizes.set(false);
+      if (!wanted) return;
+      if (++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
+      sizesWait.hidden = false;
+      clearTimeout(sizesTimer);
+      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); }, SIZES_ASK_MS);
+      return;
+    }
+    sizesIdle();
+    if (!got) { if (wanted) sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
     sizesGot = got;
     sizes = mountSizes(sizeScene, got, p);
     shield(sizes.legend);
     sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
-      if (!on) { sizes.set(false); return; }
-      offHealth(); offThick(); sizes.set(true);
+      if (!on) { sizesIdle(); sizes.set(false); return; }
+      offHealth(); offThick();
       loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
     });
-    if (show || was) { offHealth(); offThick(); sizes.set(true); sizesBtn.set(true); }
+    if (wanted || was) { offHealth(); offThick(); sizes.set(true); sizesBtn.set(true); }
   }
 
   /* VIEW-3: THE WALLS, before the run - every face painted by the wall the check measured under it (the reading
@@ -1479,6 +1508,7 @@ function initScene(sessionId, box, surf, p) {
     sizes: () => (sizes ? { on: sizes.on(), button: !!sizesBtn, marks: sizes.marks(),
       pressed: sizesBtn ? sizesBtn.getAttribute("aria-pressed") === "true" : false,
       legend: sizes.legend.hidden ? "" : sizes.legend.textContent.trim(),
+      waiting: sizesWait.hidden ? "" : sizesWait.textContent.trim(),
       skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
     sizesLineAt: (x, y) => (sizes ? sizes.lineAt(x, y) : ""),
     // VIEW-3: the Thickness view as drawn, and the line a screen point would show

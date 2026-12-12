@@ -64,9 +64,9 @@ def _check(plan_state: str = "sized") -> dict:
                           "words": "About 41,000 elements, about 2 minutes."})}}
 
 
-def _open(live, sizes: dict | None, check: dict) -> None:
+def _open(live, sizes: dict | None, check: dict, pending: tuple = ()) -> None:
     live.evaluate("""(async () => {
-      const SKIN = __SKIN__, SIZES = __SIZES__, HEALTH = __HEALTH__, CHECK = __CHECK__;
+      const SKIN = __SKIN__, SIZES = __SIZES__, HEALTH = __HEALTH__, CHECK = __CHECK__, PENDING = __PENDING__;
       const json = (b) => Promise.resolve(new Response(JSON.stringify(b), {status: 200, headers: {'Content-Type': 'application/json'}}));
       const none = () => Promise.resolve(new Response(JSON.stringify({detail: 'none'}), {status: 404, headers: {'Content-Type': 'application/json'}}));
       window.__sizeAsks = 0;
@@ -75,7 +75,11 @@ def _open(live, sizes: dict | None, check: dict) -> None:
         const s = String(u);
         if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
         if (s.includes('/geometry/__S__/check/edge-health')) return json(HEALTH);
-        if (s.includes('/geometry/__S__/check/plan-sizes')) { window.__sizeAsks++; return SIZES ? json(SIZES) : none(); }
+        if (s.includes('/geometry/__S__/check/plan-sizes')) {
+          window.__sizeAsks++;
+          if (PENDING.includes(window.__sizeAsks)) return json({pending: true});
+          return SIZES ? json(SIZES) : none();
+        }
         return real(u, o);
       };
       const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
@@ -83,6 +87,7 @@ def _open(live, sizes: dict | None, check: dict) -> None:
         {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }});
     })()""".replace("__SKIN__", json.dumps(_skin())).replace("__SIZES__", json.dumps(sizes))
        .replace("__HEALTH__", json.dumps(_clean())).replace("__CHECK__", json.dumps(check))
+       .replace("__PENDING__", json.dumps(list(pending)))
        .replace("__S__", SESSION), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}'] && window._vdbg['gstage:{SESSION}'].health()",
                   timeout=90, what="the FEA stage")
@@ -139,3 +144,32 @@ def test_a_plan_still_sizing_is_not_asked_for(live):
     _open(live, _sizes(), _check("sizing"))
     assert live.evaluate("window.__sizeAsks") == 0
     assert _h(live, "sizes()") is None
+
+
+def test_sizes_wait_for_the_plan_with_the_notes_and_never_paint_the_earlier_one(live):
+    # the plan was shown once; then the user typed a size: the second and third asks find it still being worked out
+    _open(live, _sizes(), _check(), pending=(2, 3))
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes()", timeout=20, what="the Sizes view")
+    live.evaluate(f"document.querySelector('#gstage-{SESSION} .vt-switch[data-switch=\"sizes\"]').click()")
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes().waiting", timeout=10, what="the waiting line")
+    waiting = _h(live, "sizes()")
+    assert waiting["waiting"] == "Working out the sizes with your notes…", waiting
+    # nothing from before the notes is painted while it waits: the part as it was, the switch still pressed
+    assert waiting["on"] is False and waiting["skinShown"] is True and waiting["pressed"] is True, waiting
+    assert waiting["legend"] == "", waiting
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes().on", timeout=20, what="the plan with the notes, painted")
+    shown = _h(live, "sizes()")
+    assert shown["waiting"] == "" and shown["pressed"] is True and "Planned size" in shown["legend"], shown
+    assert live.evaluate("window.__sizeAsks") >= 4
+    assert_clean(live, "the Sizes view waiting for the notes")
+
+
+def test_the_switch_lets_go_when_turned_off_while_waiting(live):
+    _open(live, _sizes(), _check(), pending=tuple(range(2, 60)))
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes()", timeout=20, what="the Sizes view")
+    sw = f"document.querySelector('#gstage-{SESSION} .vt-switch[data-switch=\"sizes\"]')"
+    live.evaluate(f"{sw}.click()")
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].sizes().waiting", timeout=10, what="the waiting line")
+    live.evaluate(f"{sw}.click()")
+    off = _h(live, "sizes()")
+    assert off["waiting"] == "" and off["on"] is False and off["pressed"] is False and off["skinShown"] is True, off

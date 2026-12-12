@@ -413,16 +413,18 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
         logger.debug("a corner where two chamfers meet was not mitred (%s)", exc)
     xyz, recs = pt.move_onto(base, tapers, tol)
     worst, past = shape_of(xyz)
-    spread = 0.0
+    spread, smooth = 0.0, False
     tried: list = [past]
-    for part in TAPER_FOLLOW:
+    # (PLAN-hex20: last, one smooth move of every node near the steps - kept on the same terms)
+    for part in (*TAPER_FOLLOW, "smooth"):
         try:
             # the rows behind each step follow it (plate_taper._spread) - kept when fewer bricks end past a limit
             wide, _recs = pt.move_onto(base, tapers, tol, hexa=hexa0, penta=penta0, follow=part)
             w_sj, w_past = shape_of(wide)
             tried.append(w_past)
             if w_sj >= min(worst, TAPER_SPREAD_SJ) - 1e-9 and (w_past < past or (w_past == past and w_sj > worst + 0.01)):
-                xyz, worst, past, spread = wide, w_sj, w_past, part
+                xyz, worst, past = wide, w_sj, w_past
+                spread, smooth = (1.0, True) if part == "smooth" else (part, False)
         except Exception as exc:  # noqa: BLE001 - the step's own nodes alone, as before
             logger.debug("the rows behind a step were not moved (%s)", exc)
     why = ""
@@ -460,7 +462,8 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
                                  "creases": creases,
                                  "past_a_limit": past, "why": why,
                                  "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
-                                 # (bricks past a quality limit: step nodes alone, then per share tried)
+                                 "rows_move": "smooth" if smooth else "nearest step",
+                                 # (elements past a quality limit: step nodes alone, per share tried, the smooth move)
                                  "rows_follow_past": tried,
                                  "moved_mm": max((r["moved_mm"] for r in recs), default=0.0)}
     if not why:
