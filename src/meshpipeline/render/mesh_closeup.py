@@ -12,7 +12,8 @@ Two panels, one PNG: left, the close-up (the faces whose middle lies inside a cu
 the same camera four times further out. Dark lines are element edges; a red ring marks the place; dark red lines are
 the CAD's sharp edges where the part's skin (geometry_check's skin.json, its `edges` block) is given and lies in the
 mesh's frame. Faces are drawn back to front, shaded by how square-on they face the camera; none is culled, because a
-flow mesh's wall faces point into the part.
+flow mesh's wall faces point into the part. A CAD edge is drawn only where no drawn face lies in front of it (CHAT-N6:
+the far side's edges drawn through the part read as mesh edges crossing the CAD's - dev, 12 Dec, exercise_jion Face_31).
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ CONTEXT_FACTOR = 4.0
 EDGE = "#1b1f24"
 CAD_EDGE = "#9b1c1c"
 RING = "#e0262b"
+#: CHAT-N6: the depth grid a panel's faces are drawn into, to hide the CAD edges behind them (cells across)
+DEPTH_GRID = 256
 
 
 def _scale(units: str) -> float:
@@ -147,7 +150,10 @@ def _panel(ax, faces, at, n, u, v, half: float, segs: np.ndarray, *, ring_mm: fl
         keep = np.max(np.abs(m), axis=1) <= half
         if keep.any():
             s = segs[keep] - at
-            ax.add_collection(LineCollection(np.stack([s @ u, s @ v], axis=2), colors=CAD_EDGE, linewidths=1.3))
+            depth_of = [(polys[i] - at) @ n for i in order]
+            seen = _seen_pieces(np.stack([s @ u, s @ v, s @ n], axis=2), verts, depth_of, half)
+            if len(seen):
+                ax.add_collection(LineCollection(seen, colors=CAD_EDGE, linewidths=1.3))
     from matplotlib.patches import Circle
     ax.add_patch(Circle((0, 0), max(ring_mm, half * 0.04), fill=False, edgecolor=RING, linewidth=2.0))
     ax.set_xlim(-half, half)
@@ -160,6 +166,63 @@ def _panel(ax, faces, at, n, u, v, half: float, segs: np.ndarray, *, ring_mm: fl
     ax.text(-half * 0.92, -half * 0.84, f"{bar:g} mm", fontsize=9)
     ax.set_title(title, fontsize=10)
     return len(order)
+
+
+def _depth_grid(verts: Sequence[np.ndarray], depths: Sequence[np.ndarray], half: float, g: int) -> np.ndarray:
+    """The nearest face's depth (towards the camera: larger is nearer) in each cell of a g x g grid over the panel;
+    -inf where no face is. Each polygon is drawn as a fan of triangles."""
+    zb = np.full((g, g), -np.inf)
+    px = 2.0 * half / g
+    for xy, w in zip(verts, depths, strict=False):
+        if len(xy) < 3:
+            continue
+        for j in range(1, len(xy) - 1):
+            tri, tz = xy[[0, j, j + 1]], w[[0, j, j + 1]]
+            lo = np.floor((tri.min(axis=0) + half) / px).astype(int).clip(0, g - 1)
+            hi = np.floor((tri.max(axis=0) + half) / px).astype(int).clip(0, g - 1)
+            xs = -half + (np.arange(lo[0], hi[0] + 1) + 0.5) * px
+            ys = -half + (np.arange(lo[1], hi[1] + 1) + 0.5) * px
+            X, Y = np.meshgrid(xs, ys, indexing="ij")
+            (x0, y0), (x1, y1), (x2, y2) = tri
+            det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+            if abs(det) < 1e-12:
+                continue
+            a = ((y1 - y2) * (X - x2) + (x2 - x1) * (Y - y2)) / det
+            b = ((y2 - y0) * (X - x2) + (x0 - x2) * (Y - y2)) / det
+            c = 1.0 - a - b
+            inside = (a >= -1e-9) & (b >= -1e-9) & (c >= -1e-9)
+            if not inside.any():
+                continue
+            z = a * tz[0] + b * tz[1] + c * tz[2]
+            cell = zb[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1]
+            np.maximum(cell, np.where(inside, z, -np.inf), out=cell)
+    return zb
+
+
+def _seen_pieces(s: np.ndarray, verts: Sequence[np.ndarray], depths: Sequence[np.ndarray], half: float,
+                 g: int = DEPTH_GRID) -> np.ndarray:
+    """CHAT-N6: the pieces of the CAD edges (S, 2, 3: across, up, depth towards the camera) no drawn face hides, as 2D
+    segments (P, 2, 2). An edge on the surface is kept: the faces may lie a little in front of it (a chord across a
+    hollow), so it is hidden only behind them by more than a quarter of the median element or two grid cells."""
+    if not len(s):
+        return np.zeros((0, 2, 2))
+    zb = _depth_grid(verts, depths, half, g)
+    px = 2.0 * half / g
+    edges = [np.linalg.norm(np.diff(np.vstack([xy, xy[:1]]), axis=0), axis=1) for xy in verts[:2000] if len(xy) >= 2]
+    tol = max(2.0 * px, 0.25 * float(np.median(np.concatenate(edges))) if edges else 0.0)
+    out = []
+    for a, b in s:
+        k = int(min(max(np.linalg.norm((b - a)[:2]) / (0.5 * px), 1), 400))
+        p = a + (b - a) * np.linspace(0.0, 1.0, k + 1)[:, None]
+        i = np.floor((p[:, :2] + half) / px).astype(int)
+        inn = (i >= 0).all(axis=1) & (i < g).all(axis=1)
+        front = np.full(len(p), -np.inf)
+        front[inn] = zb[i[inn, 0], i[inn, 1]]
+        ok = p[:, 2] >= front - tol
+        both = ok[:-1] & ok[1:]
+        if both.any():
+            out.append(np.stack([p[:-1, :2][both], p[1:, :2][both]], axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 2, 2))
 
 
 def _nice(x: float) -> float:

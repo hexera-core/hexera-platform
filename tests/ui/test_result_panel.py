@@ -291,3 +291,14 @@ def test_the_count_under_the_viewer_is_in_the_meshs_own_word(live):
     })()""", timeout=60)
     assert got == ["69,504 hexahedra", "3,657 elements", "685 shell elements", "19,005 elements", "1,553,935 cells",
                    "10 shell elements", "12 boundary faces"], got
+
+
+def test_the_thinnest_wall_is_one_figure_as_the_note_and_the_chat_say_it(live):
+    """CHAT-N6 (dev, 12 Dec, exercise_jion at 2 mm): the panel read "Thinnest wall 0.9" beside the note's and the
+    chat's 0.86 for the same wall. Two significant figures everywhere (contracts/narration.wall_count)."""
+    got = live.evaluate("""(async () => {
+      const { keyNumbers } = await import('/static/js/viewer/result_panel.js');
+      return [0.86, 0.855, 2.56, 1.84, 12.4, 2].map((m) => keyNumbers({fea: {elements: 100,
+        through_wall: {ok: true, min: m}}}).find((r) => r.k === 'Thinnest wall').v);
+    })()""", timeout=60)
+    assert got == ["0.86", "0.85", "2.6", "1.8", "12", "2"], got
