@@ -44,6 +44,13 @@ RELAX_SWEEPS = 400
 MIN_CORNER = 0.25
 #: grid lines nearer than this (elements) are one line
 SNAP = 0.5
+#: PLAN-hex13 (Areen, 12 Dec, "yes, start" on real-style parts): A ROUND FACE WITH A HOLE IN ITS MIDDLE IS RINGS. A
+#: counterbore's floor, or a drilled round boss, is two circles on one centre. The layout refused it ("one round
+#: face of the section lies in another") and the section fell to free quads: wavy rows over the whole plate. Now
+#: the face between the two circles is rings of quads on the spokes of the ring outside it, each no longer across
+#: than BORE_LONG times its side on the hole.
+RULE_BORE = "PLAN-hex13"
+BORE_LONG = 2.5
 
 
 class NoLayout(ValueError):
@@ -56,6 +63,7 @@ class Circle:
     v: float
     r: float
     disc: bool = False          # a round inner face (meshed inside) - not a hole
+    bore: float = 0.0           # PLAN-hex13: the radius of a round hole in the middle of that face (0: none)
 
 
 def ring_width(r: float, size: float) -> float:
@@ -79,6 +87,25 @@ def _sides(c: Circle, rect, size: float):
     if (out[0] is not None or out[2] is not None) and (out[1] is not None or out[3] is not None):
         raise NoLayout("a hole stands in a corner of the section")
     return out, w
+
+
+def _beside(circles, size: float) -> list[float]:
+    """PLAN-hex13: per circle, the widest its ring may be for the hole nearest it - the two rings share the room
+    between the holes and leave a row (ROW_ROOM elements) between them. (Two countersunk holes 4 mm apart at their
+    mouths, 2 mm elements: both rings at their full width left 0.08 mm between them, a brick 26 times as long as
+    wide.) No layout when even rings of the least width (RING_FLOOR) leave no row."""
+    cap = [math.inf] * len(circles)
+    for i, a in enumerate(circles):
+        for j in range(i + 1, len(circles)):
+            b = circles[j]
+            room = math.hypot(a.u - b.u, a.v - b.v) - a.r - b.r - ROW_ROOM * size
+            wa, wb = ring_width(a.r, size), ring_width(b.r, size)
+            if wa + wb <= room:
+                continue
+            if room < 2.0 * RING_FLOOR * size:
+                raise NoLayout("two holes stand too near each other for a ring each")
+            cap[i], cap[j] = min(cap[i], 0.5 * room), min(cap[j], 0.5 * room)
+    return cap
 
 
 def _even(c: Circle, clamp, w: float, rect, size: float) -> float:
@@ -260,13 +287,14 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
     if pan.shape != (len(us) - 1, len(vs) - 1) or not pan.any():
         raise NoLayout("the section's panels do not fit its step lines")
     plans = []
-    for c in circles:
+    narrow = _beside(circles, size)
+    for k, c in enumerate(circles):
         a, b = int(np.searchsorted(us, c.u, side="right")) - 1, int(np.searchsorted(vs, c.v, side="right")) - 1
         if not (0 <= a < len(us) - 1 and 0 <= b < len(vs) - 1) or not pan[a, b]:
             raise NoLayout("a round face of the section stands outside it")
         own = (float(us[a]), float(us[a + 1]), float(vs[b]), float(vs[b + 1]))      # (the whole section: no steps)
         clamp, w = _sides(c, own, size)
-        w = _even(c, clamp, w, own, size)
+        w = min(_even(c, clamp, w, own, size), narrow[k])
         ku, kv = _counts(c, clamp, w, size, own)
         th, rad = _rim(c, clamp, w, ku, kv)
         plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, own)})
@@ -389,7 +417,20 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
                       "layers": int(layers), "width": [float((rad - c.r).min()), float((rad - c.r).max())],
                       "to_edge": [s for s, h in zip(("right", "top", "left", "bottom"), p["clamp"], strict=True)
                                   if h is not None]})
-        if c.disc:
+        if c.disc and c.bore > 0.0:
+            # PLAN-hex13: the round face has a hole in its middle (a counterbore's floor, a drilled boss): rings of
+            # quads from its circle in to the hole's, on the outer ring's own spokes
+            span = c.r - c.bore
+            chord = 2.0 * c.bore * math.sin(math.pi / n)
+            m = max(1, int(round(span / size)), int(math.ceil(span / (BORE_LONG * max(chord, 1e-12)))))
+            for s in range(1, m + 1):
+                layer = n_pts + np.arange(n)
+                extra.append(centre + (c.r - span * s / m) * dirs)
+                n_pts += n
+                quads.append(np.stack([last, last[nxt], layer[nxt], layer], axis=1))
+                last = layer
+            rings[-1]["bore"] = {"radius": float(c.bore), "layers": int(m)}
+        elif c.disc:
             # the round face: rings in from its circle to a small block of rows in its middle
             corners = [0, kv, kv + ku, 2 * kv + ku, n]
             inner = np.zeros((n, 2))

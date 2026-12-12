@@ -386,6 +386,15 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float, *, meet: 
         raise rg.NoLayout("the section is no set of rectangles with round holes")
     circles = [rg.Circle(float((m - p0) @ a), float((m - p0) @ b), float(r), bool(dk))
                for (m, r, _cs), dk in zip(whole, discs, strict=True)]
+    # PLAN-hex13: a hole in the middle of a round face (two circles on one centre) is that face's own bore
+    bored: set[int] = set()
+    for i, big in enumerate(circles):
+        for j, small in enumerate(circles):
+            if (i != j and big.disc and not small.disc and not big.bore and j not in bored and small.r < big.r
+                    and np.hypot(big.u - small.u, big.v - small.v) < 1e-6 * big.r + 1e-9):
+                circles[i] = big = rg.Circle(big.u, big.v, big.r, True, float(small.r))
+                bored.add(j)
+    circles = [c for j, c in enumerate(circles) if j not in bored]
     for i in range(len(circles)):
         for j in range(i + 1, len(circles)):
             if np.hypot(circles[i].u - circles[j].u, circles[i].v - circles[j].v) < circles[i].r + circles[j].r:
