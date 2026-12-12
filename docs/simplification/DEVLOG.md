@@ -4747,3 +4747,9 @@ clusters kept alone; abc_00013283_003 2 fillets (0.075%, 298.1 s), 1 at 81824add
 **The kicad terminal block live at 60983130: the clock, plainly.** Its driver is 495k tets, at the 500k the check
 solves, and the live worker meshed and solved it in 253 s of the 300: refused, 8 features unstarted, a 298.4 s check. No
 reserve frees what the driver itself spends. 8 of the 9 simplify live.
+
+**A live regression sample at 60983130** (the bench lapsed): 6 parts the bench at 5206be3 simplified, chosen where today's
+changes reach - three whose whole part read against its sign (the clusters decide alone), two with clusters, the heat
+sink as a control. Each kept as many as the bench: abc_00017571_016 3 holes, abc_00018528_000 6 fillets,
+abc_00019286_011 1 hole, abc_00013776_006 12 fillets, abc_00000125_000 a hole and a fillet, fc_heat_sink_19x19x5mm 24
+fillets; checks 36 s to 63 s. The 114-part bench A/B is still owed.
