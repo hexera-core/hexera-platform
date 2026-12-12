@@ -1779,8 +1779,36 @@ def _later(earlier: str, quote: str) -> None:
     logger.info("mesh requirements: %r replaced by the later %r", _short(earlier), _short(quote))
 
 
+def counts_before_in(block: str) -> list[float]:
+    """NOTE-60: the counts a rendered note's context line gives (contracts/user_notes COUNTS_BEFORE_MARK)."""
+    from meshpipeline.contracts.user_notes import COUNTS_BEFORE_MARK
+
+    at = str(block or "").find(COUNTS_BEFORE_MARK)
+    if at < 0:
+        return []
+    line = block[at + len(COUNTS_BEFORE_MARK):].split("]", 1)[0]
+    return [float(v.replace(",", "")) for v in re.findall(r"\d[\d,]*", line)]
+
+
+def read_by_turn_before(value: float | None, quote: str, before: Sequence[float]) -> float | None:
+    """NOTE-60: A SHORT COUNT READ WITH THE TURN BEFORE IT. Our message proposed "about 800,000 elements" and the
+    answer was "okay, so tagret 800 cells": 800 is no mesh size, and 800 thousand is the count just named. The count
+    is that one when the user's own figure, times a thousand or a million, is a count our message just before named
+    and the reader's value is either; else None (the count is read as written, and told as it is)."""
+    if value is None or not before:
+        return None
+    for q in _counts(quote):
+        if q >= COUNT_RANGE[0]:
+            continue
+        for n in before:
+            for mult in (1e3, 1e6):
+                if abs(q * mult - n) <= 1e-6 * n and (abs(value - n) <= 1e-6 * n or abs(value - q) <= 1e-9 * max(q, 1)):
+                    return float(n)
+    return None
+
+
 def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], stated: str, *, cells: bool,
-                 order=None) -> None:
+                 order=None, before_of=None) -> None:
     """NOTE-10: the flow fields of the reading, checked like the sizes - the quote is the user's, every number is in
     it, the unit is theirs, ranges are sane, the LATEST of two is kept (`order` puts the entries in the order the
     user wrote them), a number named as the one being replaced is no request, contradictions are told."""
@@ -1794,6 +1822,14 @@ def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], state
             continue
         quote = got[0]
         what, value, tag = str(e.get("what") or ""), _f(e.get("value")), f'"{_short(quote)}"'
+        by_turn = read_by_turn_before(value, quote, before_of(int(e.get("_note") or 0)) if before_of else [])
+        if by_turn is not None and what in COUNTS:
+            # NOTE-60: "800 cells" right after we named 800,000 is that count, as the chat took it
+            logger.info("mesh requirements: %r read as %s cells with the turn before it", _short(quote), _count(by_turn))
+            if what in counts:
+                _later(counts[what][1], quote)
+            counts[what] = (float(round(by_turn)), quote, _seq(e), int(e.get("_note") or 0))
+            continue
         if what not in COUNTS:
             dropped.append(f"{tag}: not a cell count this step reads: not applied")
         elif value is None or not _in_quote(value, _counts(quote)):
@@ -2097,7 +2133,13 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
 
     # where each of the user's notes starts, in the same squashed text (a note is one message or one box entry)
     starts, run = [], 0
-    for block in re.split(r"(?=\[n\d+\] \()", str(notes or "")):
+    blocks = re.split(r"(?=\[n\d+\] \()", str(notes or ""))
+
+    def before_of(k: int) -> list[float]:
+        """NOTE-60: the cell counts our message just before note `k` named (its context line), [] for none."""
+        return counts_before_in(blocks[k]) if 0 <= k < len(blocks) else []
+
+    for block in blocks:
         starts.append(run)
         run += len(_squash(block))
 
@@ -2211,7 +2253,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
         row(what, quote, words)
     # NOTE-10: the count, the boundary layers and the sizes in a place - read the same on every route (the route
     # that applies the set says what it does with each, and what it cannot)
-    _flow_fields(raw, out, quoted, row, dropped, stated, cells=flow, order=order)
+    _flow_fields(raw, out, quoted, row, dropped, stated, cells=flow, order=order, before_of=before_of)
 
     # the element kind - of two, the one written later (NOTE-7)
     for e in order(_rows_of(raw, "element_kind")):
@@ -2606,7 +2648,7 @@ def with_typed_count(sec: Mapping | None, state: Mapping | None, *, cells: bool 
     from meshpipeline.contracts.user_notes import own_notes
     got = None
     for n in reversed(own_notes((state or {}).get("user_notes") or [])):
-        asks = PT.count_asks(str(n.get("text") or ""))
+        asks = PT.count_asks(str(n.get("text") or ""), n.get("counts_before") or ())        # NOTE-60
         if asks:
             got = (asks[0], str(n.get("text") or ""))
             break
