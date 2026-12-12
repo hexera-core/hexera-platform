@@ -108,3 +108,49 @@ def test_stepped_l_and_t_parts_are_bricks_in_rows_with_no_knot(tmp_path, name):
     assert fig["max_angle_quad"]["worst"] < 126.0 and fig["scaled_jacobian_brick"]["worst"] > 0.78
     if name == "stepped_plain":                                   # nothing but flat faces: nothing but cubes
         assert fig["max_angle_quad"]["worst"] == pytest.approx(90.0) and fig["aspect"]["worst"] == pytest.approx(1.0)
+
+
+def _corners(uv, q):
+    """Each quad's least and greatest corner (degrees) and its longest edge over its shortest."""
+    p = uv[q]
+    ang = []
+    for k in range(4):
+        a, b = p[:, k - 1] - p[:, k], p[:, (k + 1) % 4] - p[:, k]
+        cos = np.einsum("ij,ij->i", a, b) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
+        ang.append(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+    ed = np.linalg.norm(p - np.roll(p, 1, axis=1), axis=2)
+    return np.min(ang, axis=0), np.max(ang, axis=0), ed.max(axis=1) / ed.min(axis=1)
+
+
+@pytest.mark.parametrize(("radius", "size"), [(8.0, 1.0), (12.0, 1.0), (16.0, 1.0), (16.0, 0.75), (12.0, 1.5)])
+def test_the_ring_round_a_big_hole_is_part_way_square_so_no_corner_is_past_the_limit(radius, size, monkeypatch):
+    """PLAN-hex25. A hole many elements in radius: the cells where the rows turn its ring's four corners were 46 to
+    28 degrees (limit 45) with the ring's outer side a circle. Part-way square: every corner well inside the limits,
+    no long element, and the hole itself still the circle."""
+    rect, hole = (0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, radius)
+    uv, q, rec = rg.mesh(rect, [hole], size)
+    lo, hi, long_ = _corners(uv, q)
+    assert lo.min() > 50.0 and hi.max() < 130.0 and long_.max() < 4.0
+    on_hole = np.abs(np.hypot(uv[:, 0] - 60.0, uv[:, 1] - 40.0) - radius) < 1e-9
+    assert int(on_hole.sum()) == rec["rings"][0]["cells_round"]          # the hole's own nodes: on its circle
+    assert not (np.hypot(uv[:, 0] - 60.0, uv[:, 1] - 40.0) < radius - 1e-9).any()
+    assert abs(_areas(uv, q).sum() - (120.0 * 80.0 - np.pi * radius ** 2)) < 0.01 * np.pi * radius ** 2
+    monkeypatch.setattr(rg, "SQUARE_MOST", 0.0)                           # the round ring, as before
+    lo_round = _corners(*rg.mesh(rect, [hole], size)[:2])[0]
+    assert lo_round.min() < lo.min() - 5.0
+
+
+def test_a_small_holes_ring_stays_round_and_a_ring_run_out_to_an_edge_is_not_squared(monkeypatch):
+    """PLAN-hex25 changes nothing where the ring's outer radius is SQUARE_FROM elements or fewer, nor a ring that
+    runs out to an edge (its outer side is that edge already, PLAN-hex9)."""
+    assert rg.squareness(4.0 * 2.0, 2.0) == 0.0 and rg.squareness(3.0, 1.0) == 0.0
+    assert rg.squareness(14.0, 1.0) == pytest.approx(0.5) and rg.squareness(40.0, 1.0) == rg.SQUARE_MOST
+    cases = [((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, 4.0), 2.0),          # 2 elements in radius
+             ((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, 6.0), 4.0),
+             ((0.0, 120.0, 0.0, 34.0), rg.Circle(60.0, 17.0, 14.0), 1.5)]         # run out to both long edges
+    now = [rg.mesh(rect, [c], size) for rect, c, size in cases]
+    assert now[2][2]["rings"][0]["to_edge"]
+    monkeypatch.setattr(rg, "SQUARE_MOST", 0.0)
+    for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
+        uv0, q0, _ = rg.mesh(rect, [c], size)
+        assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)
