@@ -4788,3 +4788,11 @@ abc_00016879_000 was refused on the clock (298.2 s, the package unmeasured): its
 the live worker is slower, and it flipped at the clock's edge before (the per-solid A/B, 11 Dec) - its path here (a
 whole-part reading beside one cluster) is the old rule again, so this is the clock, not the change. With the first
 sample, 15 of 16 simplified parts as on the bench.
+
+**The bench A/B, at last (the login back): 2cb9217 against 0e6e572, the 114 parts, at once, each side its own output
+folder.** 49 simplified -> 58, none lost; 104 the same outcome and accepted set; the check's seconds median +0.0, mean +7.8
+(the gained parts now use the clock they were refused on). Gained: the eight whose original meshes past what the check
+solves (abc_00013283_003 1, abc_00013571_004 1, abc_00013691_000 3, abc_00015612_004 3, abc_00015983_000 1, the kicad
+terminal block 1, nist_ftc_06_e2 3, nist_ftc_06_rd 2) and abc_00012141_000, an assembly whose solid 0 now keeps 5 of 19.
+One smaller set: abc_00015606_000 6 -> 5, both sides on the clock with 13 and 14 features unmeasured and blend26 timed
+out on the new side - its reserve is the old formula (only recorded now), so the clock's edge, not the change.
