@@ -116,6 +116,40 @@ def test_a_chamfer_too_small_for_the_size_is_said_in_plain_words():
     assert len([x for x in MR.outcome(spec, rec)[1] if "smaller than one element" in x]) == 1
 
 
+def test_two_told_lines_for_one_part_reach_the_closing_whole_and_say_why_it_has_wedges(tmp_path):
+    """NOTE-spec32 - dev, 12 Dec (madeup_ch_small.step, "hex mesh, 4 mm"): the part's two told lines (the swept mesh
+    with 48 wedges, and its 4 chamfers smaller than an element) came out as the first sentence alone, and nothing said
+    why there were wedges. Every told line, whole, in the closing; the wedges' reason in the line that counts them."""
+    from meshpipeline.application import final_result as fr
+    from meshpipeline.contracts import user_notes as UN
+
+    spec = _spec(Part_1="solid_hex")
+    rec = {"bodies": {"Part_1": {
+        "mesh": "swept hexahedra", "hexa": 1992, "penta": 48, "hex_share": 0.9765, "sweep_axis": [0.0, 0.0, 1.0],
+        "tapered_holes": {"kept": True, "small_edges": 4,
+                          "creases": {"columns": 4, "wedges": 48, "left": 0, "kept": True}}}}}
+    _out, told = MR.outcome(spec, rec)
+    assert len(told) == 2, told
+    assert "The hexahedra are stacked along Z." in told[0]
+    assert "The 48 wedges are in the 4 corner columns where two slanted faces meet" in told[0], told[0]
+    assert "4 chamfers are smaller than one element" in told[1] and told[1].endswith("a row of their own.")
+    MR._keep_outcome(tmp_path, {"made": True}, told)
+    base = fr.build_final_result(
+        job_id="j", owner_id="u", status=fr.TerminalStatus.succeeded, engine="gmsh",
+        purpose="fea_solid", dimensionality="3D", approved_snapshot_id="", executor_success=True,
+        reviewer_verdict="PASS", failed_gate="", api_failure="", attempts=1, attempts_max=3,
+        required_ready=True, delivered_types=["mesh"], optional_warnings=[])
+    msg = fr.render_message(fr.with_notes_remarks(base, UN.read_remarks(tmp_path)))
+    line = next(x for x in msg.splitlines() if x.startswith("From your model:"))
+    for t in told:
+        assert t in line, (t, line)
+    # no crease columns, no wedges: nothing said of them; wedges some other way are not given this reason
+    plain = {**rec["bodies"]["Part_1"], "penta": 0, "tapered_holes": {"kept": True, "small_edges": 0}}
+    assert "wedges are" not in MR.outcome(spec, {"bodies": {"Part_1": plain}})[1][0]
+    some = {**rec["bodies"]["Part_1"], "penta": 60}
+    assert "48 of the wedges are in the 4 corner columns" in MR.outcome(spec, {"bodies": {"Part_1": some}})[1][0]
+
+
 def test_what_the_builder_did_is_kept_apart_from_the_rows_with_no_rule_id_path_or_error_in_it(tmp_path):
     """PLAN-hex21: read on dev (12 Dec) - a count differed from the lab's and no delivered file said how the body
     had been built. The record goes in the outcome file under its own key, cleaned."""
