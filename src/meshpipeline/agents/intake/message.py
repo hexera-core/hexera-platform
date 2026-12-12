@@ -123,11 +123,14 @@ class PreviousRun:
     cells: int | None = None
     engine: str = ""
     purpose: str = ""
+    #: CHAT-F1: the run this one was made after in the conversation (the delivered mesh a change was asked on), "" for
+    #: a session's first run - so "what changed there?" is answered from both meshes
+    earlier_job_id: str = ""
 
     def as_state(self) -> dict:
         out: dict = {"job_id": self.job_id, "status": self.status, "outcome": self.outcome}
         out.update({k: v for k, v in (("cells", self.cells), ("engine", self.engine),
-                                      ("purpose", self.purpose)) if v})
+                                      ("purpose", self.purpose), ("earlier_job_id", self.earlier_job_id)) if v})
         return out
 
 
@@ -220,6 +223,8 @@ class _LastRun:
     purpose: str = ""
     #: whether it ever started (a run refused at dispatch ends failed without starting)
     started: bool = True
+    #: CHAT-F1: the run before it in the conversation (a change run's delivered mesh it changed), else ""
+    earlier_job_id: str = ""
 
     @property
     def live(self) -> bool:
@@ -229,7 +234,7 @@ class _LastRun:
     @property
     def previous(self) -> PreviousRun:
         return PreviousRun(job_id=str(self.job_id), status=self.status, outcome=self.outcome,
-                           engine=self.engine, purpose=self.purpose)
+                           engine=self.engine, purpose=self.purpose, earlier_job_id=self.earlier_job_id)
 
 
 def _dispatched_job_id(gate: dict) -> uuid.UUID | None:
@@ -258,14 +263,46 @@ def _outcome_of(job) -> str:
         return str(stored.get("outcome_code") or "")
 
 
+def _marked_runs(messages: Sequence[Any]) -> list[str]:
+    """The runs the conversation marks, in the order they started (a run's id rides on the message it started after:
+    the approval's link, and a change run's kept reply - keep_change_request). Pure."""
+    out: list[str] = []
+    for m in messages or ():
+        raw = m.get("job_id") if isinstance(m, dict) else None
+        if raw and str(raw) not in out:
+            out.append(str(raw))
+    return out
+
+
+def _run_chain(base: Any, messages: Sequence[Any]) -> tuple[Any, str]:
+    """CHAT-F1 (dev, 11 Dec, session 4ada626d): the newest run of the chain that starts at `base` - a change run asked
+    on its delivered mesh (from the Changes box or the chat) is marked after it in the conversation and is newer - and
+    the run marked before the newest ("" for the conversation's first run). `base` is returned as it came when the
+    conversation marks nothing after it. Pure."""
+    marked = _marked_runs(messages)
+    key = str(base)
+    if key not in marked:
+        return base, ""
+    at = marked.index(key)
+    if marked[-1] == key:
+        return base, (marked[at - 1] if at else "")
+    try:
+        return uuid.UUID(marked[-1]), marked[-2]
+    except ValueError:
+        return base, ""
+
+
 async def _last_run(db, *, locked, gate: dict, job_repo) -> _LastRun | None:
     """The session's last run: the one it is linked to while it holds a link, else the one its
-    dispatched snapshot records (the link is released once that run has ended; see `accept`).
+    dispatched snapshot records (the link is released once that run has ended; see `accept`) -
+    and then the newest change run made on it since (CHAT-F1: those are marked in the
+    conversation; the chat read the first run's mesh after a change run had delivered).
     Read by id, unscoped: the id comes off a session row already proven to be this owner's, and
     a job is only ever linked to the session that approved it - the link IS the scoping."""
     job_id = getattr(locked, "job_id", None) or _dispatched_job_id(gate)
     if not job_id:
         return None
+    job_id, earlier = _run_chain(job_id, list(getattr(locked, "messages", None) or []))
     if job_repo is None:
         from meshpipeline.persistence.repositories.job_repository import JobRepository
         job_repo = JobRepository()
@@ -275,7 +312,7 @@ async def _last_run(db, *, locked, gate: dict, job_repo) -> _LastRun | None:
     from meshpipeline.application.run_facts import of_final_result
     made = of_final_result(getattr(job, "final_result", None) if job is not None else None)
     return _LastRun(job_id=job_id, status=status, outcome=_outcome_of(job), **made,
-                    started=job is None or getattr(job, "started_at", None) is not None)
+                    started=job is None or getattr(job, "started_at", None) is not None, earlier_job_id=earlier)
 
 
 async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
@@ -1540,6 +1577,13 @@ async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str
             # reload draws the run's box after it, where it was drawn live
             await session_repo.append_message(db, session_id, "assistant", reply,
                                               extra={"job_id": job_id} if job_id else None)
+        if job_id:
+            # CHAT-F1: THE CHANGE RUN IS THE SESSION'S RUN NOW, as an approved run is: the session points at it (GET
+            # session's job moves to it; it stayed on the first run), and the chat reads its mesh once it has delivered
+            try:
+                locked.job_id = uuid.UUID(str(job_id))
+            except ValueError:
+                pass
         await db.commit()
     return True
 

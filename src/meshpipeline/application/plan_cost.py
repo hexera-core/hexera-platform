@@ -184,7 +184,43 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
     if said:
         side["target"] = said
     side["plan"] = plan_facts(plan, asked)
-    return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used"}
+    return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used",
+            "zones": zones_kept(plan)}
+
+
+# CHAT-F4: the plan the run would make with the user's notes, kept beside the check for the plan step's lookups
+# (application/mesh_lookup.NOTES_PLAN_FILE)
+#: at most this many zones are kept (the finest first)
+NOTES_PLAN_ZONES = 800
+_ZONE_KEYS = ("id", "kind", "size_m", "thickness_m", "radius_m", "at_m", "rule", "valid_held", "part")
+
+
+def zones_kept(plan: Mapping) -> dict:
+    """CHAT-F4: the plan's zones (its sizes face by face, as the run would set them with the user's notes) and its base
+    and whole-part size, compact. Pure."""
+    zs = sorted((z for z in plan.get("zones") or () if isinstance(z, Mapping) and float(z.get("size_m") or 0) > 0),
+                key=lambda z: float(z["size_m"]))[:NOTES_PLAN_ZONES]
+    whole = next((v for v in (plan.get("user_sizes") or {}).values() if isinstance(v, Mapping) and v.get("whole")),
+                 None)
+    return {"base_size_m": plan.get("base_size_m"),
+            "zones": [{**{k: z[k] for k in _ZONE_KEYS if z.get(k) not in (None, "", [], {})},
+                       "faces": [str(f) for f in (z.get("faces") or ())][:60]} for z in zs],
+            **({"whole_mm": [round(float(whole["min_m"]) * 1e3, 4), round(float(whole["max_m"]) * 1e3, 4)]}
+               if whole and whole.get("min_m") is not None and whole.get("max_m") is not None else {})}
+
+
+def keep_notes_plan(session_id: str, zones: Mapping | None) -> None:
+    """CHAT-F4: keep the plan with the notes beside the check (application/mesh_lookup.kept_plan reads it while the
+    reading it was costed for is the latest). Never raises."""
+    if not session_id or not isinstance(zones, Mapping) or not zones.get("zones"):
+        return
+    try:
+        from meshpipeline.application.geometry_check import _store_json, check_object_key
+        from meshpipeline.application.mesh_lookup import NOTES_PLAN_FILE
+        _store_json(check_object_key(session_id, NOTES_PLAN_FILE), {"rule": "CHAT-F4", "at": time.time(), **zones})
+    except Exception as exc:  # noqa: BLE001 - the lookups read the check's own plan
+        logger.info("plan cost: the plan with the notes was not kept (%s) - session=%s", type(exc).__name__,
+                    session_id)
 
 
 #: NOTE-xx: the element as the plan hands it to the mesher, in plain words
@@ -291,7 +327,8 @@ def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], sec
     return {"rule": RULE, "before": b, "after": a, "factor": round(factor, 2) if factor else None,
             "bigger_machine": bool(bigger), "ai_args": after["ai_args"],
             "floor": bool(FEA_AI) and not after["ai_used"], "seconds": round(time.time() - t0, 2),
-            **({"base": base} if base is not None else {})}
+            **({"base": base} if base is not None else {}),
+            **({"_notes_plan": after["zones"]} if after.get("zones") else {})}
 
 
 #: NOTE-xx: a shell's elements in the plan step's words (engines/shell_writers: linear plates, a few triangles)
@@ -435,6 +472,9 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
         if shell:
             # NOTE-xx: a shell run's mesh is not this solid plan - its count is the shell plan's own (shell_side)
             got = shell_side(got, session_id, asked=asked, user_notes=user_notes)
+        notes_plan = got.pop("_notes_plan", None)
+        if not shell:
+            keep_notes_plan(session_id, notes_plan)
         base = got.pop("base", None)
         if base is not None:
             # planned here first: the card shows it too from now on (and a run started with nothing typed uses its AI
