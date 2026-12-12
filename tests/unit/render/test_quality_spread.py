@@ -139,6 +139,15 @@ def test_a_row_is_linked_to_its_measure_only_at_the_same_limit():
     assert "metric" not in rows[2]
 
 
+def test_a_linked_row_counts_what_the_measures_spread_counts_in_its_words():
+    # ONE NUMBER: a model's skin map counts surface faces; the row linked to it says that count, in that word, never
+    # the map's other count nor "elements"
+    rows = [{"key": "shell_warp_deg", "limit": 10.0}]
+    metrics = {"warp": {"limit": 10.0, "n_over": 9, "spread": {"past": 3, "noun": "surface face", "worst": []}}}
+    assert QS.link_rows(rows, metrics) == 1
+    assert (rows[0]["past_count"], rows[0]["past_noun"]) == (3, "surface face")
+
+
 def test_the_chat_is_told_the_same_counts_the_screen_shows():
     v = np.concatenate([np.linspace(1.0, 4.0, 1940), [6.0, 7.0, 9.0, 12.0]])
     s = QS.spread(v, 5.0)

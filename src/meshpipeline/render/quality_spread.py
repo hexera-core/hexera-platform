@@ -188,7 +188,13 @@ def link_rows(rows: list, metrics: Mapping | None, places: Mapping | None = None
                 continue
             r["metric"] = mk
             if "past_count" not in r:
-                if isinstance(r.get("past"), int):
+                # ONE NUMBER: the measure's stored spread counts it (the count the scale, the areas and the chat say),
+                # in the spread's own word; the row's own count, then the map's, only without one
+                sp = m.get("spread") if isinstance(m.get("spread"), Mapping) else {}
+                if isinstance(sp.get("past"), int):
+                    r["past_count"] = int(sp["past"])
+                    r["past_noun"] = str(sp.get("noun") or "element")
+                elif isinstance(r.get("past"), int):
                     r["past_count"] = int(r["past"])
                 elif isinstance(m.get("n_over"), int):
                     r["past_count"] = int(m["n_over"])

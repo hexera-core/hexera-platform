@@ -195,17 +195,21 @@ def measure(model) -> dict:
             figures[key] = {**best, "past": n_past, "op": op, "limit": limit}
     invalid = 0
     nastran: dict[str, int] = {}
+    nastran_elements = 0
     for kind, _body, cen, m in per:
         by_kind[kind] = by_kind.get(kind, 0) + len(cen)
         invalid += int((m["scaled_jacobian"] <= 0).sum())
+        any_test = np.zeros(len(cen), bool)
         for k, fig, op, limit, name in NASTRAN_LIMITS:
             if k == kind:
                 gone = (m[fig] <= limit) if op == "<=" else _past(m[fig], op, limit)
                 nastran[name] = nastran.get(name, 0) + int(gone.sum())
+                any_test |= gone
+        nastran_elements += int(any_test.sum())
     past_any = int(sum(int(mk.sum()) for mk in marks))
     return {"rule": RULE, "elements": int(total), "by_kind": by_kind, "invalid": int(invalid), "figures": figures,
             "past_any": past_any, "past_share": past_any / total,
-            "nastran_past": nastran, "within_nastran": not any(nastran.values())}
+            "nastran_past": nastran, "nastran_elements": nastran_elements, "within_nastran": not any(nastran.values())}
 
 
 def places(model, cap: int = 500) -> dict[str, dict]:
@@ -282,8 +286,12 @@ def rows(sq: Mapping | None) -> list[dict]:
                     "past": int(f.get("past") or 0), "at": list(f.get("at") or [])})
     raw = sq.get("nastran_past")
     past: Mapping = raw if isinstance(raw, Mapping) else {}
+    # RESULT-tmp4: the ELEMENTS past any of the checks, each once (an element past two checks was counted twice, so the
+    # row said 4 where 3 elements are - and the panel's count, the elements themselves, said 3); a record from before
+    # it adds the checks' counts as it did. Past or not is unchanged: any element past any check.
+    n = sq.get("nastran_elements")
     out.append({"key": "solid_nastran_past", "label": "Solid elements past Nastran's own GEOMCHECK limits", "op": "==",
-                "limit": 0, "measured": int(sum(int(v) for v in past.values())),
+                "limit": 0, "measured": int(n) if isinstance(n, int) else int(sum(int(v) for v in past.values())),
                 "source": "engines/solid_shape.py (MSC Nastran GEOMCHECK defaults)"})
     return out
 

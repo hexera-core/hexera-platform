@@ -33,6 +33,27 @@ def _past(tmp_path) -> dict:
     return surf
 
 
+def _clear_of_card(live, job: str) -> dict:
+    """The chosen elements' box on screen and the measure card's (host px): they must not overlap."""
+    got = live.evaluate(f"(() => {{ const h = window._vdbg['{job}:heat']; return {{sel: h.selBox(), card: h.cardBox()}}; }})()")
+    s, c = got["sel"], got["card"]
+    assert s is not None, got
+    assert -1 <= s["x0"] and s["x1"] <= s["W"] + 1 and -1 <= s["y0"] and s["y1"] <= s["H"] + 1, got   # all on screen
+    if c:
+        apart = s["x1"] <= c["x0"] or s["x0"] >= c["x1"] or s["y1"] <= c["y0"] or s["y0"] >= c["y1"]
+        assert apart, got
+    return got
+
+
+def _counts(live, job: str) -> dict:
+    """Every count the card and the panel show for the measure on screen."""
+    return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}'), h = window._vdbg['{job}:heat'];
+      const t = s => (v.querySelector(s) || {{}}).textContent || '';
+      return {{line: t('.v-legend .over') || t('.v-legend .ok'), areas: h.areas().map(a => a.over),
+               areaWords: [...v.querySelectorAll('.v-legend .ar-c')].map(x => x.textContent),
+               row: t('.rp-past .rp-cnt'), hint: document.getElementById('v-hint-{job}').textContent}}; }})()""")
+
+
 def _state(live, job: str) -> dict:
     return live.evaluate(f"""(() => {{ const h = window._vdbg['{job}:heat'];
       const v = document.getElementById('viewer-{job}');
@@ -73,6 +94,17 @@ def test_a_row_past_its_limit_counts_and_goes_to_its_elements(live, tmp_path):
     # the histogram under the scale: bars, the limit as one line, and one line of words
     assert 10 <= on["hist"] <= 20 and on["limit"], on
     assert on["words"] == "1 of 2 faces within the limit", on
+    # ONE NUMBER: the line under the scale, every problem area, the Notes row, the hint and the chat all say the
+    # stored spread's count, in the same words (the areas once counted the drawn faces the bad cells colour: "9")
+    from meshpipeline.render.quality_spread import counts_for_chat
+    told = counts_for_chat(surf["quality_fields"])["non-orthogonality"]["past_the_limit"]
+    n = live.evaluate("window._vdbg['we-cfd:heat'].spread('non_ortho').past")
+    said = _counts(live, job)
+    assert n == told == 1 and sum(said["areas"]) == n, (n, told, said)
+    assert said["line"] == said["row"] == "1 face past the limit" and said["hint"].startswith(said["row"]), said
+    assert said["areaWords"] == ["1 face past the limit"], said
+    # the jump frames them clear of the card
+    _clear_of_card(live, job)
     _shot(live, "feature1_worst_elements.png")
 
     # Esc comes back: no choice, the colouring as it was, the camera where the user had it
@@ -99,6 +131,8 @@ def test_a_bar_of_the_spread_chooses_its_elements(live, tmp_path):
     live.evaluate(f"document.querySelector('#viewer-we-bar .v-hist .hb[data-i=\"{last}\"]').click()")
     got = _state(live, "we-bar")
     assert got["sel"]["key"] == f"bar:non_ortho:{last}" and got["sel"]["points"] == 1, got
+    live.wait_for("!window._vdbg['we-bar:heat'].flying()", timeout=10, what="the glide to land")
+    _clear_of_card(live, "we-bar")
     assert got["words"].startswith("1 face from "), got
     pressed = live.evaluate("[...document.querySelectorAll('#viewer-we-bar .v-hist .hb')].filter(b => "
                             "b.getAttribute('aria-pressed') === 'true').length")
@@ -137,3 +171,121 @@ def test_a_models_solid_row_goes_to_the_places_the_worker_measured(live, tmp_pat
     live.press("Escape", vk=27)
     assert live.evaluate("window._vdbg['we-hex:heat'].selection()") is None
     assert_clean(live, "a model's solid row")
+
+
+def _model(mixed: bool = False) -> tuple[dict, dict]:
+    """An analysis model as the dev build delivers one, through the worker's own code: 1,944 hexahedra in an 18 x 12 x 9
+    block of 1 mm cells (with `mixed`, the half past x = 9 is tetrahedra, six to a cube), two top corners lifted so the
+    elements under them are warped far past 10 degrees - drawn as its skin (render/viewer_pack.polygon_response), its
+    heatmap the skin's (engines/fea_view_quality.shell_fields, skin=True), its rows engines/solid_shape's judged as the
+    check judges them (engines/verdict_limits.words), linked to their places by engines/gmsh/spec._link_rows."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from meshpipeline.engines import solid_shape as SS
+    from meshpipeline.engines.fea_view_quality import shell_fields
+    from meshpipeline.engines.gmsh.spec import _link_rows
+    from meshpipeline.engines.verdict_limits import words
+    from meshpipeline.render.viewer_pack import polygon_response
+    nx, ny, nz = 18, 12, 9
+    at = lambda i, j, k: (k * (ny + 1) + j) * (nx + 1) + i  # noqa: E731
+    g = np.stack(np.meshgrid(np.arange(nx + 1), np.arange(ny + 1), np.arange(nz + 1), indexing="ij"), -1)
+    pts = np.zeros(((nx + 1) * (ny + 1) * (nz + 1), 3))
+    for i in range(nx + 1):
+        for j in range(ny + 1):
+            for k in range(nz + 1):
+                pts[at(i, j, k)] = g[i, j, k]
+    for i, j in ((4, 5), (13, 7)):
+        pts[at(i, j, nz), 2] += 0.9                   # a lifted corner: the faces round it warp past 45 degrees
+    hexes, tets = [], []
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                c = [at(i, j, k), at(i + 1, j, k), at(i + 1, j + 1, k), at(i, j + 1, k),
+                     at(i, j, k + 1), at(i + 1, j, k + 1), at(i + 1, j + 1, k + 1), at(i, j + 1, k + 1)]
+                if mixed and i >= nx // 2:
+                    tets += [[c[0], c[1], c[3], c[4]], [c[1], c[2], c[3], c[6]], [c[1], c[4], c[5], c[6]],
+                             [c[3], c[4], c[6], c[7]], [c[1], c[3], c[4], c[6]]]
+                else:
+                    hexes.append(c)
+    skin = {f"Face_{n + 1}": [] for n in range(6)}
+
+    def quad(name, q, tri):
+        skin[name] += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] if tri else [q]
+    for j in range(ny):
+        for i in range(nx):
+            tri = mixed and i >= nx // 2
+            quad("Face_1", [at(i, j, 0), at(i, j + 1, 0), at(i + 1, j + 1, 0), at(i + 1, j, 0)], tri)
+            quad("Face_2", [at(i, j, nz), at(i + 1, j, nz), at(i + 1, j + 1, nz), at(i, j + 1, nz)], tri)
+    for k in range(nz):
+        for i in range(nx):
+            tri = mixed and i >= nx // 2
+            quad("Face_3", [at(i, 0, k), at(i + 1, 0, k), at(i + 1, 0, k + 1), at(i, 0, k + 1)], tri)
+            quad("Face_4", [at(i, ny, k), at(i, ny, k + 1), at(i + 1, ny, k + 1), at(i + 1, ny, k)], tri)
+        for j in range(ny):
+            quad("Face_5", [at(0, j, k), at(0, j, k + 1), at(0, j + 1, k + 1), at(0, j + 1, k)], False)
+            quad("Face_6", [at(nx, j, k), at(nx, j + 1, k), at(nx, j + 1, k + 1), at(nx, j, k + 1)], mixed)
+    cells = [np.asarray(hexes)] + ([np.asarray(tets)] if tets else [])
+    mesh = {"points": pts, "cells": cells, "patches": list(skin.items())}
+    surf = polygon_response(mesh, {}, "mm")
+    surf["is_mesh"] = True                                    # as application/viewer_payload marks a delivered mesh
+    surf["quality_fields"] = shell_fields(pts, mesh["patches"], {}, skin=True)
+    model = SimpleNamespace(nodes=pts, blocks=[SimpleNamespace(kind="CHEXA", body="b", conn=cells[0] + 1)]
+                            + ([SimpleNamespace(kind="CTETRA", body="b", conn=cells[1] + 1)] if tets else []))
+    sq = SS.measure(model)
+    rows = SS.rows(sq)
+    past = {"<=": lambda m, lim: m > lim, ">=": lambda m, lim: m < lim, "==": lambda m, lim: m != lim}
+    for r in rows:
+        r["ok"] = not past[r["op"]](r["measured"], r["limit"])
+        r["words"] = words(r)
+    n = len(hexes) + len(tets)
+    noun = "elements" if tets else "hexahedra"
+    surf["fea"] = {"elements": n, "noun": noun, "summary": f"{n:,} {noun}", "check": {"outcome": "concerns", "rows": rows},
+                   "through_wall": {}, "hot_spots": []}
+    _link_rows(surf, mesh)
+    return surf, {r["key"]: r for r in rows}
+
+
+def _model_rows(live, job: str) -> list:
+    return live.evaluate(f"""(() => {{ const d = document.querySelector('#viewer-{job} .rp-notes'); d.open = true;
+      return [...d.querySelectorAll('.rp-kind')].map(k => ({{tag: k.tagName, key: k.dataset.row || '',
+        title: (k.querySelector('b') || {{}}).textContent || '', cnt: (k.querySelector('.rp-cnt') || {{}}).textContent || ''}})); }})()""")
+
+
+@pytest.mark.parametrize("mixed", [False, True], ids=["hexahedra", "hex_and_tet"])
+def test_a_models_warp_and_geomcheck_rows_count_and_go_to_their_elements(live, mixed):
+    surf, by = _model(mixed)
+    warp, nas = by["solid_warp_deg"], by["solid_nastran_past"]
+    # the dev build's shape: a warp far past 10 degrees, elements past Nastran's own checks - each counted once
+    assert warp["ok"] is False and warp["measured"] > 45 and warp["words"].startswith("Warp of a four-sided face (degrees): measured ")
+    assert nas["ok"] is False and nas["measured"] == nas["past_count"] == len(nas["places"]["worst"]) > 0, nas
+    assert warp["past_count"] == len(warp["places"]["worst"]) > 0 and "metric" not in warp, warp
+    if not mixed:
+        assert surf["fea"]["elements"] == 1944
+    job = "we-mix" if mixed else "we-hex2"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
+    rows = {r["key"]: r for r in _model_rows(live, job)}
+    words = lambda n: f"{n:,} element{'' if n == 1 else 's'} past the limit"  # noqa: E731
+    # the warp row: a button with its count; the GEOMCHECK row: a button with its count (its elements are placed)
+    assert rows["solid_warp_deg"]["tag"] == "BUTTON" and rows["solid_warp_deg"]["cnt"] == words(warp["past_count"]), rows
+    assert rows["solid_nastran_past"]["tag"] == "BUTTON" and rows["solid_nastran_past"]["cnt"] == words(nas["measured"]), rows
+    for key, row in (("solid_warp_deg", warp), ("solid_nastran_past", nas)):
+        live.evaluate(f"document.querySelector('#viewer-{job} .rp-past[data-row=\"{key}\"]').click()")
+        live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
+        st = _state(live, job)
+        # it lands on the elements: each ringed, all on screen, nothing under a card; the hint says the row's count
+        assert st["sel"]["key"] == key and st["sel"]["points"] == row["past_count"] == st["rings"], st
+        assert st["pressed"] is not None and st["hint"].startswith(words(row["past_count"])), st
+        _clear_of_card(live, job)
+        if key == "solid_warp_deg" and not mixed:
+            _shot(live, "feature1_hex_warp_row.png")
+        live.press("Escape", vk=27)
+        assert live.evaluate(f"window._vdbg['{job}:heat'].selection()") is None
+    # the skin's own colouring says what it counts: faces of the skin, never "elements" - its numbers are the skin's
+    live.evaluate(f"window._vdbg['{job}:heat'].set('warp')")
+    c = _counts(live, job)
+    sp = live.evaluate(f"window._vdbg['{job}:heat'].spread('warp')")
+    assert sp["noun"] == "surface face" and c["line"] == f"{sp['past']:,} surface face{'' if sp['past'] == 1 else 's'} past the limit", c
+    assert sum(c["areas"]) <= sp["past"] and all("surface face" in w or "near" in w for w in c["areaWords"] if w), c
+    assert_clean(live, "a model's warp and GEOMCHECK rows")

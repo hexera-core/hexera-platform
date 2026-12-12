@@ -388,6 +388,7 @@ function initViewer(job,surf,uiCfg){
   // sphere to the view's height, so a long pipe or a tall canvas ran off the sides (live walk 3 Dec).
   // The clamp is held off while the camera is set: a half-set camera is clamped against itself.
   function frameCam(all){
+    cam.setWindowCenter(0,0);          // a fit frames in the middle of the canvas (a jump may have moved it aside)
     const pb=all?null:partBounds();
     if(fitAllBtn)fitAllBtn.hidden=!(all||pb);
     const was=_clamping;_clamping=true;
@@ -1166,9 +1167,13 @@ function initViewer(job,surf,uiCfg){
       entries.forEach(en=>{if(vi.has(en)||out.offScreen)return;const v=en.q[m];
         if(v)for(let i=0;i<v.length;i++)if(v[i]>=cut){out.offScreen=true;break;}});
       const onScreen=h=>!h.patch||vis.some(en=>en.patch===h.patch);
-      const hot=HOT.filter(h=>h.metric===m&&h.value>lim);
-      if(hot.some(h=>!onScreen(h)))out.offScreen=true;
-      const hs=hot.filter(onScreen);
+      // RESULT-tmp4: ONE NUMBER. A measure that stores its spread counts its areas by the elements the worker placed
+      // past the limit (the same count as the line under the scale, the row in the Notes and the chat) - the drawn
+      // faces only gather them into places. Without a spread, the drawn faces and the payload's hotspots count.
+      const SP=countedPlaces(m);
+      const hot=SP||HOT.filter(h=>h.metric===m&&h.value>lim);
+      if(!SP&&hot.some(h=>!onScreen(h)))out.offScreen=true;
+      const hs=SP?hot:hot.filter(onScreen);
       let n=0;vis.forEach(en=>{const v=en.q[m];if(v)for(let i=0;i<v.length;i++)if(v[i]>=cut)n++;});
       if(!n&&!hs.length)return out;
       const typ=faceTyp(vis),R=Math.max(10*typ,0.02*diagOf(vis)),R2=R*R;
@@ -1186,7 +1191,7 @@ function initViewer(job,surf,uiCfg){
         let a=grid.get(kk);if(!a){a=[];grid.set(kk,a);}a.push(q);}
       const order=Array.from({length:n},(_,q)=>q).sort((a,c)=>val[c]-val[a]);
       const taken=new Uint8Array(n),areas=[];
-      const fresh=(seed,worst,inside)=>({seed,worst,over:0,near:0,hot:0,sum:[0,0,0],nrm:[0,0,0],nabs:0,
+      const fresh=(seed,worst,inside)=>({seed,worst,over:0,near:0,red:0,hot:0,sum:[0,0,0],nrm:[0,0,0],nabs:0,
                                          firm:!inside,sizes:[],by:{},m:[]});
       for(const s of order){if(taken[s])continue;if(areas.length>=MAX_AREAS)break;
         const sx=pos[s*3],sy=pos[s*3+1],sz=pos[s*3+2],g=cellOf(sx,sy,sz),a=fresh([sx,sy,sz],val[s],false);
@@ -1195,7 +1200,7 @@ function initViewer(job,surf,uiCfg){
           for(const q of cell){if(taken[q])continue;
             const dx=pos[q*3]-sx,dy=pos[q*3+1]-sy,dz=pos[q*3+2]-sz;if(dx*dx+dy*dy+dz*dz>R2)continue;
             taken[q]=1;a.m.push(q);
-            if(val[q]>lim)a.over++;else a.near++;
+            if(val[q]>lim){if(SP)a.red++;else a.over++;}else a.near++;
             a.sum[0]+=pos[q*3];a.sum[1]+=pos[q*3+1];a.sum[2]+=pos[q*3+2];
             const en=entries[ent[q]],nv=newell(en,cid[q]),sg=outSign(en),nm=Math.hypot(nv[0],nv[1],nv[2]);
             a.nrm[0]+=nv[0]*sg;a.nrm[1]+=nv[1]*sg;a.nrm[2]+=nv[2]*sg;a.nabs+=nm;
@@ -1206,11 +1211,14 @@ function initViewer(job,surf,uiCfg){
       // the hotspots: one inside a drawn area tells it its worst cell; the rest make their own
       const loose=[];
       hs.forEach(h=>{
-        const a=areas.find(a=>(h.x-a.seed[0])**2+(h.y-a.seed[1])**2+(h.z-a.seed[2])**2<=R2*1.44);
+        // (the nearest area that reaches it: a place between two areas is counted once, by the closer)
+        let a=null,bd=R2*1.44;
+        areas.forEach(x=>{const dd=(h.x-x.seed[0])**2+(h.y-x.seed[1])**2+(h.z-x.seed[2])**2;if(dd<=bd){bd=dd;a=x;}});
         if(!a){loose.push(h);return;}
         if(h.value>a.worst)a.worst=h.value;
         a.hot++;});
-      areas.forEach(a=>{if(a.worst>lim&&!a.over)a.over=a.hot||1;});
+      if(SP)areas.forEach(a=>{a.over=a.hot;});
+      else areas.forEach(a=>{if(a.worst>lim&&!a.over)a.over=a.hot||1;});
       loose.sort((x,y)=>y.value-x.value);
       const used=new Uint8Array(loose.length);
       loose.forEach((h,i)=>{if(used[i]||areas.length>=MAX_AREAS)return;
@@ -1243,7 +1251,7 @@ function initViewer(job,surf,uiCfg){
         if(!normal&&best>=0)normal=cellNormal(entries[ent[best]],cid[best]);
         const port=parts.length&&entries.some(en=>en.patch===parts[0][0]&&(isIn(en)||isOut(en)));
         return {index:i,patch,hint:hintOf(c,F,a.firm&&flat>0.6?normal:null,port),
-                over:a.over,near:a.near,worst:a.worst,centre:at,radius:Math.max(r+bd,size),size,
+                over:a.over,near:a.near,red:a.red,worst:a.worst,centre:at,radius:Math.max(r+bd,size),size,
                 normal,firm:a.firm};});
       return out;}
 
@@ -1255,8 +1263,11 @@ function initViewer(job,surf,uiCfg){
     let fly=null;
     function cancelFly(){if(fly){const f=fly;fly=null;f.resolve(false);}}
     const ease=t=>t<0.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
-    function flyTo(tf,dir,dist){
+    // wc: where on the canvas the target lands, as the camera's window centre (0,0 the middle; a jump to chosen
+    // elements lands them beside the measure's card) - glided there with the rest
+    function flyTo(tf,dir,dist,wc){
       cancelFly();
+      const w0=cam.getWindowCenter().slice(),w1=wc||[0,0];
       const f0=cam.getFocalPoint().slice(),p0=cam.getPosition().slice();
       const v0=[p0[0]-f0[0],p0[1]-f0[1],p0[2]-f0[2]],d0=Math.hypot(v0[0],v0[1],v0[2])||1e-9;
       for(let k=0;k<3;k++)v0[k]/=d0;
@@ -1274,7 +1285,8 @@ function initViewer(job,surf,uiCfg){
         const co=Math.cos(ang*e),si=Math.sin(ang*e),d=d0*Math.pow(dist/d0,e);
         const v=[0,1,2].map(k=>v0[k]*co+kx[k]*si),f=[0,1,2].map(k=>f0[k]+(tf[k]-f0[k])*e);
         _clamping=true;
-        try{cam.setFocalPoint(f[0],f[1],f[2]);cam.setPosition(f[0]+v[0]*d,f[1]+v[1]*d,f[2]+v[2]*d);
+        try{cam.setWindowCenter(w0[0]+(w1[0]-w0[0])*e,w0[1]+(w1[1]-w0[1])*e);
+            cam.setFocalPoint(f[0],f[1],f[2]);cam.setPosition(f[0]+v[0]*d,f[1]+v[1]*d,f[2]+v[2]*d);
             cam.orthogonalizeViewUp();}
         finally{_clamping=false;}
         clampCam();ren.resetCameraClippingRange();rw.render();};
@@ -1387,8 +1399,14 @@ function initViewer(job,surf,uiCfg){
       if(!S.list.length)return `<div class="v-areas"><p class="ar-none">`
         +(S.offScreen?'No problem areas on the parts shown'
                      :'No problem areas: every cell is well inside the limit')+`</p></div>`;
-      const count=a=>[a.over?`<span class="ar-over">${a.over.toLocaleString()} ${pastWord(m)} the limit</span>`:'',
-                      a.near?`${a.near.toLocaleString()} near`+(a.over?'':' the limit'):''].filter(Boolean).join(' · ');
+      // RESULT-tmp4: with a stored spread an area says how many of the counted elements it holds, in the Notes row's
+      // own words ("1 face past the limit"); when the worker kept only the worst of many, "at least"; faces near the
+      // limit are said without a number - one count on the card
+      const SPD=spreadOf(m),capped=!!(SPD&&SPD.past>(SPD.worst||[]).length);
+      const count=SPD?(a=>a.over?`<span class="ar-over">${capped?'at least ':''}${esc(pastWords(a.over,SPD.noun||NOUN))}</span>`
+                                :a.red&&capped?`<span class="ar-over">past the limit</span>`:a.near||a.red?'near the limit':'')
+        :(a=>[a.over?`<span class="ar-over">${a.over.toLocaleString()} ${pastWord(m)} the limit</span>`:'',
+              a.near?`${a.near.toLocaleString()} near`+(a.over?'':' the limit'):''].filter(Boolean).join(' · '));
       return `<div class="v-areas" role="group" aria-label="Problem areas">`
         +`<div class="ar-h"><span class="ar-ht">Problem areas</span>`
           +`<button class="v-only" type="button" aria-pressed="${onlyBad}" `
@@ -1457,6 +1475,12 @@ function initViewer(job,surf,uiCfg){
        or bar again, or Esc, goes back: the colouring and the camera the user had. Nothing here changes the mesh. */
     const SEL_LINE=themeRgb('--part-cut',[0.886,0.878,0.831]),MAX_OUTLINED=20000;
     const SPREAD=m=>(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
+    // ONE NUMBER (RESULT-tmp4): the spread a measure stores, when it carries its count; its places past the limit as
+    // the areas read them (turned over like every value here for a measure where lower is worse)
+    const spreadOf=m=>{const s=SPREAD(m);return s&&typeof s.past==='number'?s:null;};
+    const countedPlaces=m=>{const s=spreadOf(m);if(!s||!Array.isArray(s.worst))return null;
+      return s.worst.filter(p=>Array.isArray(p)&&p.length>=4&&p.slice(0,4).every(Number.isFinite))
+        .map(p=>({x:p[0],y:p[1],z:p[2],value:flip(m,p[3])}));};
     const flipNat=(m,x)=>M[m].low?M[m].best-x:x;
     const camNow=()=>({f:cam.getFocalPoint().slice(),p:cam.getPosition().slice()});
     function dropSel(){const s=sel;if(!s)return null;sel=null;
@@ -1517,19 +1541,35 @@ function initViewer(job,surf,uiCfg){
           const nd=ren.worldToNormalizedDisplay(pts[i][0],pts[i][1],pts[i][2],aspect);
           if(!(nd[2]>0&&nd[2]<1)){c.setAttribute('visibility','hidden');continue;}
           c.setAttribute('visibility','visible');c.setAttribute('cx',nd[0]*rect.width);c.setAttribute('cy',(1-nd[1])*rect.height);}});}
-      sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,actor,svg,release,prev,onState:onState||null,
+      sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,pts,actor,svg,release,prev,onState:onState||null,
            words:spec.words||''};
       paintFaces(activeMetric,curRp);
       if(!pointing()&&!measuring)hintEl.textContent=(spec.words?spec.words+' · ':'')+'Esc to go back';
       if(onState)onState(true);
-      // the glide: the chosen places framed, from the bearing the user has
+      // the glide: the chosen places framed, from the bearing the user has - inside the part of the canvas the
+      // measure's card does not cover, so the chosen elements are never under it
       if(box[0]<=box[1]){const c=[(box[0]+box[1])/2,(box[2]+box[3])/2,(box[4]+box[5])/2];
         const r=Math.max(0.5*Math.hypot(box[1]-box[0],box[3]-box[2],box[5]-box[4]),4*faceTyp(shown()));
-        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],1.25*r/tanHalf()));
-        const f=cam.getFocalPoint(),p=cam.getPosition();
-        flyTo(c,offUp(unit([p[0]-f[0],p[1]-f[1],p[2]-f[2]])),d);}
+        const f=cam.getFocalPoint(),p=cam.getPosition(),v=offUp(unit([p[0]-f[0],p[1]-f[1],p[2]-f[2]]));
+        const W=host.clientWidth||800,H=host.clientHeight||600,F=freeRect(),t=tanHalf();
+        // the places' reach fits half the free box's shorter side, with a quarter to spare
+        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],1.25*r*H/(t*Math.max(40,Math.min(F.w,F.h)))));
+        // the camera turns about the places (the orbit stays on them) and the view slides so their middle lands in
+        // the free box's middle, not the canvas's: a lens shift, which the pan clamp never pulls back
+        const nx=(F.x+F.w/2)/(W/2)-1,ny=1-(F.y+F.h/2)/(H/2);
+        flyTo(c,v,d,[-nx,-ny]);}
       rw.render();
       return true;}
+    /* the part of the canvas (host px) the measure's card leaves free: the larger clear strip beside, above or below
+       it, less the tools along the top and the hint along the foot */
+    function freeRect(){const W=host.clientWidth||800,H=host.clientHeight||600;let F={x:0,y:0,w:W,h:H};
+      const lg=legend&&legend.getBoundingClientRect(),hr=host.getBoundingClientRect();
+      if(lg&&lg.width&&lg.height){const L={x:lg.left-hr.left,y:lg.top-hr.top,w:lg.width,h:lg.height},g=8;
+        const strips=[{x:0,y:0,w:L.x-g,h:H},{x:L.x+L.w+g,y:0,w:W-L.x-L.w-g,h:H},
+                      {x:0,y:0,w:W,h:L.y-g},{x:0,y:L.y+L.h+g,w:W,h:H-L.y-L.h-g}];
+        F=strips.reduce((a,b)=>Math.min(b.w,b.h)>Math.min(a.w,a.h)?b:a,{x:0,y:0,w:0,h:0});}
+      const top=F.y<70?70-F.y:0,foot=F.y+F.h>H-34?F.y+F.h-(H-34):0;
+      return {x:F.x+10,y:F.y+top,w:Math.max(40,F.w-20),h:Math.max(40,F.h-top-foot)};}
     document.addEventListener('keydown',function onEsc(e){
       if(!document.body.contains(host)){document.removeEventListener('keydown',onEsc);return;}
       if(e.key!=='Escape'||!sel||!host.offsetParent)return;
@@ -1600,7 +1640,11 @@ function initViewer(job,surf,uiCfg){
             +`<span style="bottom:0">${rp.lo||M[m].low?esc(fmt(m,rp.lo)):'0'}</span></span>`
           +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`
           +`<span class="mxv">${md.low?'worst':'max'} ${esc(fmt(m,md.max||0))}</span>`
-          +(md.n_over
+          // RESULT-tmp4: the count is the spread's when the measure stores one - the Notes row's number and words
+          +(spreadOf(m)&&spreadOf(m).past
+             ?`<span class="over">${esc(pastWords(spreadOf(m).past,spreadOf(m).noun||NOUN))}</span>`
+           :spreadOf(m)?(rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`:`<span class="ok">none over</span>`)
+           :md.n_over
              ?`<span class="over">${md.n_over.toLocaleString()} ${NOUN}${md.n_over!==1?'s':''} ${pastWord(m)}</span>`
              :rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`
                      :`<span class="ok">none over</span>`)
@@ -1694,6 +1738,17 @@ function initViewer(job,surf,uiCfg){
       selection:()=>sel?{key:sel.key,metric:sel.metric,faces:sel.faces,outlined:sel.outlined,points:sel.points,
                           words:sel.words}:null,
       spread:m=>SPREAD(m),
+      // the chosen elements' box on screen and the card's (host px), to check the one never covers the other
+      selBox:()=>{if(!sel)return null;const W=host.clientWidth,H=host.clientHeight,b=[Infinity,Infinity,-Infinity,-Infinity];
+        const put=(x,y,z)=>{const nd=ren.worldToNormalizedDisplay(x,y,z,W/H);const px=nd[0]*W,py=(1-nd[1])*H;
+          b[0]=Math.min(b[0],px);b[1]=Math.min(b[1],py);b[2]=Math.max(b[2],px);b[3]=Math.max(b[3],py);};
+        sel.mask.forEach((mk,en)=>{const off=cellOffsets(en);for(let i=0;i<mk.length;i++){if(!mk[i])continue;
+          const o=off[i],n=en.polys[o];for(let j=1;j<=n;j++){const q=en.polys[o+j]*3;put(en.pts[q],en.pts[q+1],en.pts[q+2]);}}});
+        (sel.pts||[]).forEach(p=>put(p[0],p[1],p[2]));
+        return b[0]<=b[2]?{x0:b[0],y0:b[1],x1:b[2],y1:b[3],W,H}:null;},
+      free:()=>freeRect(),
+      cardBox:()=>{if(!legend)return null;const l=legend.getBoundingClientRect(),h=host.getBoundingClientRect();
+        return {x0:l.left-h.left,y0:l.top-h.top,x1:l.right-h.left,y1:l.bottom-h.top};},
       last:()=>lastProbe,legend:()=>!!legend,
       extras:()=>ren.getActors().filter(a=>!entries.some(en=>en.actor===a)
         &&!(chg&&chg.owns(a))).length,

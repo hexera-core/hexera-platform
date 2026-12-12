@@ -172,15 +172,18 @@ function cfdPastRows(surf = {}) {
   const q = (surf && surf.quality) || {}, m = (surf && surf.quality_fields && surf.quality_fields.metrics) || {};
   const named = (re) => (said) => (said || []).some((t) => re.test(String(t || "")));
   const noun = (md, dflt) => (md && md.spread && md.spread.noun) || dflt;
+  // ONE NUMBER (RESULT-tmp4): the count is the stored spread's - the same the scale's line, the areas and the chat say
+  const counted = (md, dflt) => (md && md.spread && typeof md.spread.past === "number" ? md.spread.past : dflt);
   const out = [];
   const no = m.non_ortho, lim = no && no.limit;
   if (typeof q.max_non_ortho === "number" && typeof lim === "number" && q.max_non_ortho > lim)
     out.push({ key: "max_non_ortho", metric: "non_ortho", said: named(/non-?orthogonal/i),
-      count: typeof no.n_over === "number" ? no.n_over : null, noun: noun(no, "face"),
+      count: counted(no, typeof no.n_over === "number" ? no.n_over : null), noun: noun(no, "face"),
       text: `Worst non-orthogonality (degrees) - the solver needs care with these cells: measured ${Number(q.max_non_ortho.toFixed(2))}, limit at most ${three(lim)}` });
   const sk = skewOf(surf);
   if (sk && sk.over > 0 && sk.lim != null)
-    out.push({ key: "max_skewness", metric: "skewness", said: named(/skew/i), count: sk.over, noun: noun(m.skewness, "face"),
+    out.push({ key: "max_skewness", metric: "skewness", said: named(/skew/i), count: counted(m.skewness, sk.over),
+      noun: noun(m.skewness, "face"),
       text: `Worst skewness: measured ${Number(sk.max.toFixed(2))}, limit at most ${three(sk.lim)}${sk.wall != null && sk.wall !== sk.lim ? ` (${three(sk.wall)} at walls)` : ""}` });
   return out;
 }
@@ -203,7 +206,8 @@ export function pastRows(surf = {}, said = []) {
     const metric = r.metric && metrics[r.metric] ? r.metric : null;
     const count = typeof r.past_count === "number" ? r.past_count
       : /_nastran_past$/.test(String(r.key || "")) && typeof r.measured === "number" ? r.measured : null;
-    return { text: r.words || r.label, key: String(r.key || ""), count, noun: "element", metric, places,
+    // (a count the worker took from the measure's spread says that spread's word: "surface face" on a model's skin)
+    return { text: r.words || r.label, key: String(r.key || ""), count, noun: String(r.past_noun || "element"), metric, places,
              go: !!(metric || places), quality: count != null || !!metric || !!places };
   });
 }
