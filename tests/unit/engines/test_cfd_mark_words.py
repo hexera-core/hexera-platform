@@ -47,7 +47,7 @@ def test_passed_never_stands_alone_beside_a_change_not_made():
 
 def test_proceed_on_the_preview_is_held_for_any_part_until_the_reading_lands_or_the_wait_is_over():
     preview = {"status": "scouted", "preview": "running", "written_at": 1000.0, "facts": {"preview": True}}
-    assert GC.preview_hold(preview, 1010.0) == GC.STILL_MEASURING
+    assert GC.preview_hold(preview, 1010.0) == GC.STILL_MEASURING.format(s=50)
     assert GC.preview_hold(preview, 1000.0 + GC.PREVIEW_HOLD_S + 1) == ""       # told what is not known; goes on
     assert GC.preview_hold(dict(preview, preview="kept"), 1010.0) == ""          # nothing more is coming
     assert GC.preview_hold({"status": "scouted", "facts": {"openings": []}}, 1010.0) == ""   # measured

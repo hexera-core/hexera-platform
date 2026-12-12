@@ -58,7 +58,7 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    opens; the values here are only the fallback. */
 /* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
 export const HOLD_MS = 60 * 1000;
-export const HOLD_WORDS = "Still measuring your part - a few seconds.";
+export const HOLD_WORDS = "Still measuring your part: its openings and the clean check. Proceed opens when they land, or in a minute at most.";
 export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);

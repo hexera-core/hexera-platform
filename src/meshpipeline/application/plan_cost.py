@@ -545,6 +545,22 @@ def stage_sized(session_id: str) -> bool:
         return False
 
 
+def sizing_under_way(session_id: str, now: float | None = None) -> bool:
+    """CHAT-N8: whether the stage's sizing of this session's FEA part is still running - its marker on the check
+    ("sizing", PLAN-fea-22) and that marker's own clock not past (TIME-11). A reading costed meanwhile is costed again
+    once it lands (part_matches.cost_when_sized). Never raises."""
+    try:
+        from meshpipeline.application import fea_check as FC
+        from meshpipeline.application.geometry_check import read_check
+        mark = ((read_check(session_id) or {}).get("facts") or {}).get(FC.PLAN_FACT_KEY)
+        if not isinstance(mark, Mapping) or not mark.get("sizing"):
+            return False
+        until = float(mark.get("until") or 0.0)
+        return not until or (time.time() if now is None else float(now)) <= until
+    except Exception:  # noqa: BLE001 - not known: not under way
+        return False
+
+
 def _notes_asked(asked: Mapping | None) -> bool:
     """Whether the notes' reading (merged with the standard) holds anything the user typed."""
     from meshpipeline.engines import mesh_requirements as MR
@@ -828,5 +844,5 @@ def stand(session_id: str, *, standard: Mapping | None = None, owner_id: str = "
 
 
 __all__ = ["NOTHING", "RULE", "STAND_FILE", "WORTH_SAYING", "before_of", "costed", "for_reading",
-           "inputs", "keep_stand", "nothing_typed", "planned", "sizing_key", "stage_sized", "stand", "stand_for",
+           "inputs", "keep_stand", "nothing_typed", "planned", "sizing_key", "sizing_under_way", "stage_sized", "stand", "stand_for",
            "stand_wanted", "standard_key", "target_of", "wanted", "worth_saying"]

@@ -734,6 +734,12 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         # engine and elements, never the tetrahedral costing said as the plan; CHAT-F5: made BEFORE the did-list is
         # held to the plan, so a "hex mesh" the notes' reading matched to no setting is not said as not possible
         planned = RW.with_model_engine(planned, await asyncio.to_thread(RW.model_plan, session, view))
+        if next_plan.get("pending") and where != "plan_requirement":
+            # CHAT-N8: a question while the plan with their notes is still worked out (waited for above, bounded):
+            # no size of a plan made without their notes is in the facts - the model says the sizes are being
+            # worked out with what they typed, and gives no figure it cannot stand behind
+            planned = {**{k: planned[k] for k in ("engine", "element") if isinstance(planned, Mapping)
+                          and planned.get(k)}, "sizes_with_their_notes": mesh_lookup.PLAN_PENDING}
         did = RW.agree_with_plan(did, planned)
         b = RW.brief(words=words, stage=stage, did=did, faces=faces, pictures=pictures, route=_route_words(messages),
                      part=part, plan=planned, facts=facts, next_step=next_step or RW.PLAN_NEXT, plain=plain,
@@ -825,7 +831,8 @@ def cost_state(session: Any, view: Mapping | None) -> str:
         if not stored or stored.get("status") != "done" or stored.get("key") != PM.key_of(notes, seen["table"]):
             return COST_PENDING
         if not stored.get("cost"):
-            return COST_PENDING if stored.get("cost_pending") else COST_NONE
+            # CHAT-N8: a reading made while the part was still sized is costed again when the sizing lands
+            return COST_PENDING if stored.get("cost_pending") or PM.waits_for_sizing(stored, sid) else COST_NONE
         cost = (view or {}).get("cost")
         if isinstance(cost, Mapping) and dict(stored["cost"]) != dict(cost):
             return COST_PENDING

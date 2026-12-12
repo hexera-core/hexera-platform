@@ -252,6 +252,10 @@ def no_store(monkeypatch):
     monkeypatch.setattr(RW, "turn_spec", lambda _sid: None)       # no stored card: the run's own rule for a pick
     # (the plan given is the plan as it stands: whether it is current is tests/.../test_chat_llm12.py's)
     monkeypatch.setattr(PR, "cost_state", lambda _s, _v: PR.COST_CURRENT)
+    # ...and the plan with the notes is the one they are costed for (CHAT-N8: a plan still being worked out is given
+    # no figure - tests/.../test_chat_plan_while_notes_settle.py)
+    from meshpipeline.application import mesh_lookup as ML
+    monkeypatch.setattr(ML, "notes_state", lambda _sid, _session=None: ML.NOTES_CURRENT)
 
 
 def _session(messages=CONVERSATION):
