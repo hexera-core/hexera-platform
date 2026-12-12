@@ -200,6 +200,17 @@ def test_countersunk_holes_near_an_edge_are_built_a_step_finer_and_say_so(tmp_pa
     assert sq["aspect"]["worst"] < 6.0 and sq["scaled_jacobian_brick"]["worst"] > 0.4
 
 
+def test_a_countersunk_plate_built_again_in_the_same_folder_is_the_same_mesh(tmp_path):
+    """The section made earlier is reused (plate_sweep keeps it): a reused section is still our rows and rings, so
+    the second build is not sent a step finer. (Lab, 12 Dec: 1,970 bricks, then 2,976 in the same folder.)"""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    _m, first, kinds1 = _build(_sunk(), tmp_path, 4.0)
+    _m, again, kinds2 = _build(_sunk(), tmp_path, 4.0)
+    assert kinds1 == kinds2 and "size_fitted" not in first and "size_fitted" not in again
+    assert again["tapered_holes"]["kept"] and again["size_mm"] == 4.0
+
+
 def test_a_part_with_no_tapered_hole_is_built_as_before(tmp_path):
     pytest.importorskip("OCP")
     pytest.importorskip("gmsh")

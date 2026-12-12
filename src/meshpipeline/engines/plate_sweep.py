@@ -96,6 +96,13 @@ def _record(pr: pp.Prism, size_mm: float, part: str) -> dict:
 QUADS = {"shell": "quads", "tria_percent_max": 0.0}
 
 
+def laid_in_rows(flat: Flat) -> bool:
+    """Whether this section is our own rows and rings (PLAN-hex6), also when it was made earlier and reused (a
+    reused section keeps its notes, not its `applied`)."""
+    return bool((flat.applied or {}).get("rows_and_rings")) or any(
+        "laid out directly" in n and f"({RULE_ROWS})" in n for n in flat.notes)
+
+
 def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | None = None,
               part: str = "Part_1", quads: bool = True, washers: list | None = None) -> Flat:
     """The shell mesher's quad mesh of the arrangement's cells, laid on `level` (the first level when None)."""

@@ -268,12 +268,13 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
         for solid_h, pr_h, tapers, size_h, rows_only in tries:
             sect, sw, blocks = None, None, None
             b.size = float(size_h)
+            work_h = work / b.name / "squared" if tapers else work / b.name       # (the squared body's own files)
             if pr_h is not None and pr_h.sweepable:
                 # PLAN-hex2: a sweep that is not the body (empty, or its volume off) is never delivered - the bricks-and-
                 # tetrahedra mesh below is, and the record says why
                 try:
                     _seed(b, pr_h, bolts=b.edge_bolts)
-                    sect = ps.mesh_flat(pr_h, work / b.name, size_mm=b.size, part=b.name, washers=b.washers)
+                    sect = ps.mesh_flat(pr_h, work_h, size_mm=b.size, part=b.name, washers=b.washers)
                     # NOTE-spec14: at least the elements through the thickness the user asked (ours, MIN_LAYERS,
                     # otherwise)
                     sw = ps.sweep(pr_h, sect, b.size, max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
@@ -291,11 +292,10 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
 
                 # PLAN-hex11: at the size set, else at the first finer size its rows and rings fit at (said by the route;
                 # never finer than LOCAL_WHOLE_BRICKS bricks' worth)
-                blocks = pb.mesh_fitted(solid_h, work / b.name / "blocks", size_mm=b.size,
+                blocks = pb.mesh_fitted(solid_h, work_h / "blocks", size_mm=b.size,
                                         min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)),
                                         floor_mm=(pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0))
-            if rows_only and sw is not None and not ((sect.applied if sect is not None else None) or {}).get(
-                    "rows_and_rings"):
+            if rows_only and sw is not None and not (sect is not None and ps.laid_in_rows(sect)):
                 sw = None                                # (rows and rings at a finer size before free quads here)
             if tapers and (sw is not None or blocks is not None):
                 why_t = _onto_tapers(b, sw if sw is not None else blocks[0], tapers)
