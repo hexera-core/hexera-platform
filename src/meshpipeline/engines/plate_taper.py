@@ -62,7 +62,7 @@ FILL_BELOW = 0.4
 #: of its own (deeper, or shallower by no more than half the step), and its nodes are moved the difference with the
 #: rest of their move: the layer line bends that much at the chamfer and nowhere is there a thin layer.
 RULE_LEVEL = "PLAN-hex19"
-LEVEL_SNAP = 0.45
+LEVEL_SNAP = 0.5
 #: a four-sided face is folded when its two halves are this far (degrees) from one plane: the panel's own limit
 CREASE_WARP_DEG = 10.0
 #: a cone is a tapered hole when its faces close all the way round (share of a full turn)
@@ -463,7 +463,9 @@ def squared(solid, size_mm: float | None = None, *, levels: bool = True) -> tupl
         if not tapers and not ramps:
             return None
         if size_mm:
-            ramps = [replace(r, fill=True) if not r.arc and min(r.floor, r.wall) < FILL_BELOW * float(size_mm) else r
+            # (PLAN-hex21: AT the share counts as under it, firmly - a 1 mm chamfer at 2.5 mm measured either side of
+            # it edge by edge: two edges filled, two not, one corner mitred, a hexahedron inside out)
+            ramps = [replace(r, fill=True) if not r.arc and min(r.floor, r.wall) <= FILL_BELOW * float(size_mm) * (1.0 + 1e-6) else r
                      for r in ramps]
         if size_mm and levels:
             lo, hi = pp.bbox(solid)
@@ -677,6 +679,7 @@ def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, h
 #: it: squeezing a row costs little, shearing it costs a folded face.
 RULE_SMOOTH = "PLAN-hex20"
 SMOOTH_ALONG = 0.25
+SMOOTH_SKIN = 1.0
 _HEX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
 _PENTA_EDGES = ((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5))
 
@@ -701,6 +704,10 @@ def _smooth(start: np.ndarray, moved: np.ndarray, pinned: np.ndarray, hexa, pent
     near = cKDTree(start[went]).query(start, distance_upper_bound=float(reach))[0] < np.inf
     faces, normals = _skin(start, hexa, penta)
     out = np.array(moved, float)
+    skin = np.zeros(n, bool)
+    for fc in faces:
+        skin[np.asarray(fc, int).ravel()] = True
+    on_skin = skin[edges[:, 0]] & skin[edges[:, 1]]
     e = start[edges[:, 1]] - start[edges[:, 0]]
     e = e / np.maximum(np.linalg.norm(e, axis=1), 1e-300)[:, None]
     for k in range(3):
@@ -711,6 +718,7 @@ def _smooth(start: np.ndarray, moved: np.ndarray, pinned: np.ndarray, hexa, pent
         if not len(free):
             continue
         w = SMOOTH_ALONG + (1.0 - SMOOTH_ALONG) * (1.0 - e[:, k] ** 2)
+        w = np.where(on_skin, SMOOTH_SKIN + (1.0 - SMOOTH_SKIN) * (1.0 - e[:, k] ** 2), w)
         at = np.full(n, -1)
         at[free] = np.arange(len(free))
         i, j = edges[:, 0], edges[:, 1]

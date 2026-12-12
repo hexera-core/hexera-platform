@@ -113,7 +113,7 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     work.mkdir(parents=True, exist_ok=True)
     lev = pr.levels[0] if level is None else float(level)
     key = (f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
-           f"|{RULE_ROWS}|{RULE_STEPS}|{RULE_HELD}")
+           f"|{RULE_ROWS}|{RULE_STEPS}|{RULE_HELD}|{_rg.RULE_COUNT}")   # (a section kept from before a rule is made again)
     kept = work / "flat.npz"
     if kept.exists():
         try:
