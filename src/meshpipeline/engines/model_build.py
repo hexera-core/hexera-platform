@@ -346,7 +346,16 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
                             hex_share=round(sw.hex_share, 4), layers=sw.layers, sweep_notes=sw.notes,
                             flat_notes=sect.notes[:5])
         else:
-            got = pf.mesh_mixed(b.solid, pr, work / b.name / "mixed", size_mm=b.size, whole_tets=whole_tets)
+            got = None
+            if not b.edge_bolts and not b.washers:
+                # PLAN-hex16: our rows everywhere but in a small box round each face no sweep takes; None when that
+                # mesh is not the body (the older bricks-and-tetrahedra mesh is made, as before)
+                from meshpipeline.engines import plate_carve as pc
+
+                got = pc.mesh_carved(b.solid, work / b.name / "carved", size_mm=b.size,
+                                     min_layers=max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
+            if got is None:
+                got = pf.mesh_mixed(b.solid, pr, work / b.name / "mixed", size_mm=b.size, whole_tets=whole_tets)
             _add_solid(m, b, got)
             b.record.update(mesh="swept hexahedra with a local tetrahedra fallback", **got.record)
     if b.treatment == "solid":
