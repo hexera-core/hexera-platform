@@ -181,11 +181,12 @@ async def _read_kept_notes(session, owner_id: str, organization_id) -> None:
                 or not getattr(session, "user_notes", None):
             return
         view = await asyncio.to_thread(lambda: PM.view(session, owner_id=owner_id))
-        if not isinstance(view, dict) or view.get("status") != "ready":
+        # CHAT-N13: still measuring the part ("waiting"): kept, and read the moment it is measured (PM.read_kept)
+        if not isinstance(view, dict) or view.get("status") not in ("ready", "waiting"):
             return
         from meshpipeline.application import meshing_standard_service as MSS
         standard = await MSS.for_reading(get_db, organization_id=organization_id)
-        await asyncio.to_thread(lambda: PM.finalize(session, owner_id=owner_id, **PM.with_standard(standard)))
+        await asyncio.to_thread(lambda: PM.read_kept(session, owner_id=owner_id, standard=standard, shown=view))
     except Exception as exc:  # noqa: BLE001 - the yes reads them as before
         import logging
         logging.getLogger(__name__).warning("chat: the kept notes were not read for the plan (%s)",
