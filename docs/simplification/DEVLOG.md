@@ -4623,3 +4623,18 @@ the same on both sides to the second. Nothing else moved.
 
 **Live, dev-raymond at 2479fd03.** abc_00016029_003 (six solids, two of them copies) ticked: removed 4 holes, the solid
 that moved most 0.069% against 0.10% for each, a 32.3 s check, simplify 39.7 s - the bench's 4.
+
+**Live, dev-raymond at 5206be37.** nist_ftc_06_e2 ticked: refused, "could not finish within its 300 s limit", after a
+158.2 s check. Not a short clock: the live worker meshed its 326k-tet driver in 31 s and solved it in 71.4 s, and the
+pieces start only while 2.5x the driver's time is left for the package's whole-part solves (PACKAGE_RESERVE_DRIVERS), so
+none of its 13 features started. The bench (about 1.6x faster on this part) kept 2 in 182 s. Its package reserve is
+spent on an original that meshes past what the check solves (567k), which the reserve cannot know from the 231k
+estimate.
+
+**Where the branch stands (5206be3, its shipped settings, the 114 parts, eight at once on the bench).** 54 simplified,
+where 09f78ae this morning simplified 35: 20 gained (the assemblies solid by solid, the 300 s clock, the copies, an
+unread whole part), 1 lost (abc_00019370_000, refused under its solid's own load, above). The 60 refusals: 28 accepted
+no feature within the budget, 18 could not finish on the clock, 5 removal clock, 5 no candidate (every feature at its
+solid's ends), 2 the kernel removed nothing, 1 the volume cap's set not removable in time, 1 too large. The check's
+seconds: median 99, mean 125, the most 298. CFD refinement on the 54: 3 a level down, 1 a level up (the gap gate,
+above).
