@@ -714,3 +714,58 @@ def test_between_a_chamfer_and_a_countersink_a_millimetre_apart_there_is_no_thin
     assert len(rim) > 20 and max(BRepExtrema_DistShapeShape(
         BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(), shell).Value() for n in rim) < 1e-5
     assert any("no thin layer" in n for n in r.get("sweep_notes") or [])
+
+
+# ---- PLAN-hex20: one smooth move for all the nodes near the steps ---------------------------------------------------
+def test_a_node_of_the_skin_slides_in_its_face_and_a_far_node_stays():
+    """A 4 x 4 x 2 grid of unit cubes; one node of the middle of an edge row is the step's and rises 0.5. The inner
+    nodes beside it rise after it, less with distance; a node of the top face rises not at all (it slides in the
+    face); nothing further than the reach moves."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(4, 4, 2)
+    pinned = (np.abs(xyz[:, 0]) < 1e-9) & (np.abs(xyz[:, 2] - 1.0) < 1e-9)
+    moved = xyz.copy()
+    moved[pinned, 2] += 0.5
+    out = pt._smooth(xyz, moved, pinned, hexa, np.zeros((0, 6), int), 2.5)
+    d = out - xyz
+    at = {tuple(int(round(v)) for v in p): k for k, p in enumerate(xyz)}
+    assert np.allclose(d[pinned], [0.0, 0.0, 0.5])
+    assert 0.5 > d[at[(1, 2, 1)], 2] > d[at[(2, 2, 1)], 2] > 0.0
+    top = np.abs(xyz[:, 2] - 2.0) < 1e-9
+    assert np.abs(d[top, 2]).max() < 1e-12 and np.abs(d[np.abs(xyz[:, 2]) < 1e-9, 2]).max() < 1e-12
+    assert np.abs(d[xyz[:, 0] > 2.5 + 1e-9]).max() < 1e-12
+    # the same solve whatever the order of the elements
+    again = pt._smooth(xyz, moved, pinned, hexa[::-1], np.zeros((0, 6), int), 2.5)
+    assert np.allclose(again, out, atol=1e-12)
+
+
+def test_no_face_is_twisted_inside_the_corner_where_two_chamfers_meet(tmp_path):
+    """Read on dev and in the lab (12 Dec): one row inside each mitred corner a face was twisted 25 degrees (8
+    elements at 4 mm, 52 past a limit at 2 mm) - the corner's first inner node stayed while its three neighbours
+    rose. With one smooth move nothing is past a limit, the mesh is still the body, and its skin is on the CAD."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    pytest.importorskip("scipy")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.engines import solid_shape as ss
+
+    shape = _chamfered(4.0, _top(24.0))
+    m, r, kinds = _build(shape, tmp_path, 4.0)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["mitres"] == {"corners": 4, "left": 0}, (kinds, th)
+    assert th["rows_move"] == "smooth" and th["past_a_limit"] == 0 and th["rows_follow_past"][0] == 8, th
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["past_any"] == 0 and got["figures"]["warp_deg"]["worst"] < 10.0
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
+    x = np.asarray(m.nodes, float)
+    shell = TopExp_Explorer(_solid(shape), TopAbs_SHELL).Current()
+    # every node of the outer faces and of the top face near the chamfers is still on the body
+    rim = np.flatnonzero((x[:, 0] < 1e-6) | (x[:, 1] < 1e-6) | ((x[:, 2] > 24.0 - 1e-6) & (x[:, 0] < 16.0)))
+    assert len(rim) > 100 and max(BRepExtrema_DistShapeShape(
+        BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(), shell).Value() for n in rim) < 1e-5
