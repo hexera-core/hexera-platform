@@ -169,6 +169,8 @@ export function partsHost() {
   partsEl = document.createElement("div");
   partsEl.className = "iv-parts";
   box.appendChild(partsEl);
+  // new rows come to the front: a view the stage had on goes off (geometry_stage.js turns it off as it is hidden)
+  box.classList.remove("iv-parts-aside");
   box.classList.add("iv-parts-on");
   return partsEl;
 }
@@ -179,7 +181,7 @@ export function dropPartsHost(el) {
   if (el) el.remove();
   if (el === partsEl) partsEl = null;
   if (!box) return;
-  box.classList.remove("iv-parts-on");
+  box.classList.remove("iv-parts-on", "iv-parts-aside");
   // a viewer that was only ever the parts model has nothing left to show
   if (box.dataset.own === "1" && held && held.box === box) endIntake();
 }
