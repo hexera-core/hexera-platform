@@ -1456,6 +1456,56 @@ def crossed_words(zs: list[dict], *, why: str) -> list[str]:
     return out
 
 
+#: PLAN-fea-45: the walls a size the user typed holds coarser than 2 elements through - said as held, everywhere
+RULE_HELD_WALLS = "PLAN-fea-45"
+#: PLAN-fea-45: what the user can say to have the walls' own count back (control:wall_elements, NOTE-13)
+HELD_WALLS_WAY_BACK = "say \"2 elements through the thin walls\" to get the finer size there"
+
+
+def held_walls(zones) -> dict | None:
+    """PLAN-fea-45 (dev, 12 Dec, exercise_jion, "2 mm on the whole part"): THE WALLS A SIZE THE USER TYPED HOLDS COARSER
+    THAN THE RULE'S COUNT THROUGH THEM (user_sized marks them `crossed` PLAN-fea-3; Areen, 11 Dec: a typed size holds
+    on thin walls too, warned). The plan said the rule's 0.76 mm and "2 through" at the thinnest while the mesh was
+    built at the 2 mm asked, and the check held it to 2 planned. {"walls", "thickness_mm", "size_mm", "rules_size_mm",
+    "through" (elements across the thinnest at the size held), "faces", "rule"} for the thinnest of them; None when
+    no wall is held (nothing typed, or a count through the walls asked: it wins and clears the mark). Pure."""
+    walls = [z for z in zones or () if isinstance(z, Mapping) and z.get("crossed") == "PLAN-fea-3"
+             and z.get("kind") in ("wall", "wall_spot", "taper") and z.get("user") and not z.get("count_wins")
+             and _f(z.get("thickness_m")) and _f(z.get("size_m"))]
+    if not walls:
+        return None
+    w = min(walls, key=lambda z: float(z["thickness_m"]) / float(z["size_m"]))
+    t, h = float(w["thickness_m"]), float(w["size_m"])
+    rule = _f(w.get("rule_size_m"))
+    return {"walls": len(walls), "thickness_mm": round(t * 1e3, 4), "size_mm": round(h * 1e3, 4),
+            **({"rules_size_mm": round(rule * 1e3, 4)} if rule else {}),
+            "through": round(t / h, 2), "faces": [str(f) for f in w.get("faces") or ()][:4],
+            "rule": RULE_HELD_WALLS}
+
+
+def held_walls_words(h: Mapping | None) -> str:
+    """PLAN-fea-45: the held walls in one plain sentence, said before the run as a warning the user can act on - "2 mm
+    held on the thin walls as you asked: about 0.76 elements through the 1.52 mm wall at Face_7 (57 walls get fewer than
+    2); say ... to get the finer size there". "" with none. Pure."""
+    if not h:
+        return ""
+    at = f" at {h['faces'][0]}" if h.get("faces") else ""
+    n = int(h.get("walls") or 1)
+    more = f" ({n} walls get fewer than {WALL_ELEMENTS})" if n > 1 else ""
+    return (f"{float(h['size_mm']):.3g} mm held on the thin walls as you asked: about {float(h['through']):.2g} "
+            f"elements through the {float(h['thickness_mm']):.3g} mm wall{at}{more}, so bending stress there is less "
+            f"accurate; {HELD_WALLS_WAY_BACK}.")
+
+
+def held_walls_card(h: Mapping | None) -> str:
+    """PLAN-fea-45: the held walls as the plan card's one short row - "2 mm held: about 0.76 elements through the
+    1.52 mm wall" (the full sentence is the chat's and the result's). "" with none. Pure."""
+    if not h:
+        return ""
+    return (f"{float(h['size_mm']):.3g} mm held: about {float(h['through']):.2g} elements through the "
+            f"{float(h['thickness_mm']):.3g} mm wall")
+
+
 def _one_part(plan: Mapping) -> bool:
     """True when the model is a single part: no assembly, no face named Part_k_Face_j, at most one part sized whole."""
     if plan.get("assembly"):
@@ -2010,5 +2060,6 @@ __all__ = ["CORNER_DIVISIONS", "assembly_words", "ELEMENT_LIMIT", "GROWTH", "HOT
            "KEEP_THROUGH", "LIMIT_AIM", "MICRO_KEEP", "MIN_DIVISIONS", "PER_H3", "PLAN_FILE", "ROUND_PER_QUARTER",
            "SCALE_MIN", "VALID_DIVISIONS", "VALID_PER_QUARTER", "STRESS_WALL_ELEMENTS", "TARGET_MIN_DIVISIONS", "TARGET_STEPS",
            "TARGET_TOLERANCE", "UNREAD_REMARK", "UNREAD_WORDS", "VERSION", "WALL_ELEMENTS", "asked_words", "base_size", "binding", "count_line", "count_reached", "count_why", "crossed_words", "decisions", "finish", "floored",
+           "HELD_WALLS_WAY_BACK", "RULE_HELD_WALLS", "held_walls", "held_walls_card", "held_walls_words",
            "held_words", "held_zones", "keep_size", "scale_cap", "scaled", "shortfalls", "target_remark", "target_words", "user_base", "user_sized", "user_words", "valid_cap", "words",
            "zones"]

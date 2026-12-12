@@ -120,11 +120,15 @@ def _key_numbers(payload: Mapping) -> list[tuple[str, str]]:
         tw = _m(fea.get("through_wall"))
         if tw:
             # the count planned through every wall: the one the notes asked, else our 2 (engines/fea_results)
-            need = int(tw.get("needed") or 2)
+            # (PLAN-fea-45: the count the size the user typed gives at the thinnest wall, when it holds the walls)
+            need = f"{float(tw.get('needed') or 2):.3g}"
+            held = _m(tw.get("held"))
             # one number and one wording on every screen (contracts/narration.wall_across): "2.6 elements across"
             from meshpipeline.contracts.narration import wall_across
             low = tw.get("min")
-            out.append(("Walls", (f"thinnest wall {wall_across(low)}" if low is not None
+            out.append(("Walls", (f"thinnest wall {wall_across(low)}"
+                                  + (f", held at the {float(held['size_mm']):.3g} mm you asked"
+                                     if held.get("size_mm") else "") if low is not None
                                   else f"every wall at least {need} elements across") if tw.get("ok")
                         else f"{len(_l(tw.get('short')))} wall(s) under {need} elements across" if tw.get("short")
                         else f"thinnest wall {wall_across(low)}, {need} planned"

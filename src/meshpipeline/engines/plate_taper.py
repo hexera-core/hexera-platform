@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -39,6 +39,32 @@ RULE_RAMP = "PLAN-hex15"
 #: round face in the order they lie, and the rows behind them follow. The round face meets both flat faces smoothly,
 #: so no element is folded at its ends. (A ROUNDED OUTER EDGE is not this: its ends would fold flat - not built yet.)
 RULE_FILLET = "PLAN-hex17"
+#: PLAN-hex18 (12 Dec, read on dev's quality panel: warp 60 where two chamfers meet, edge ratio 8.8 beside a 1 mm
+#: chamfer at 4 mm). Two parts.
+#: (a) WHERE TWO CHAMFERS MEET AT A CORNER, AN ELEMENT EDGE LIES ON THE LINE BETWEEN THEM (a mitre, as a picture frame
+#: has). Squared, the two steps share a square of floor in the corner, and the line between the chamfers runs across
+#: that square's hexahedra: each has one face folded along its diagonal (warp 60 degrees). So the corner's column of
+#: hexahedra is taken out and the two sides it leaves are joined node for node on the corner's diagonal (`mitred`):
+#: all hexahedra still, the rows of each chamfer ending on the mitre. A face folded on any other crease of the body
+#: has its hexahedron, and the ones behind it to the body's far face, cut on the crease into two wedges
+#: (`split_creased`): the same nodes, none moved.
+#: (b) A CHAMFER SMALLER THAN AN ELEMENT IS ONE LINE OF NODES. Squared into a step it puts a column as thin as itself
+#: beside the edge. So a chamfer narrower than FILL_BELOW of the size is FILLED instead (the edge is sharp again), and
+#: the nodes that end up outside the chamfer are moved straight onto it: the edge's own line carries the chamfer.
+RULE_CREASE = "PLAN-hex18"
+#: a chamfer is filled, not squared, when it is narrower than this share of the element size (squared, its column
+#: is half the chamfer wide: an edge ratio past 5)
+FILL_BELOW = 0.4
+#: PLAN-hex19: TWO FEATURES' LEVELS A FRACTION OF AN ELEMENT APART ARE ONE LAYER LINE, NOT A THIN LAYER. A 3 mm
+#: chamfer beside a 4 mm countersink on a 12 mm plate: squared, one step's floor is at 9 mm and the other's at 8 mm,
+#: and every element between is 1 mm thick whatever the size asked (edge ratio 8.4 at 4 mm, on 194 elements). So a
+#: chamfer's step is cut ON a level the body already has when that level is within LEVEL_SNAP of the element size
+#: of its own (deeper, or shallower by no more than half the step), and its nodes are moved the difference with the
+#: rest of their move: the layer line bends that much at the chamfer and nowhere is there a thin layer.
+RULE_LEVEL = "PLAN-hex19"
+LEVEL_SNAP = 0.45
+#: a four-sided face is folded when its two halves are this far (degrees) from one plane: the panel's own limit
+CREASE_WARP_DEG = 10.0
 #: a cone is a tapered hole when its faces close all the way round (share of a full turn)
 FULL_TURN = 0.999
 #: the cone's narrow end is a hole or a floor, never a point: its radius is at least this share of the wide one
@@ -81,6 +107,14 @@ class Ramp:
     #: PLAN-hex17: not a flat chamfer but a FILLET in an inner corner - the quarter-round face of radius floor = wall
     #: centred at (up_hi, out_hi), tangent to the corner's floor (up_lo) and its wall (out_lo)
     arc: bool = False
+    #: PLAN-hex18: a chamfer smaller than an element - the body is built with it FILLED (a sharp edge), and the nodes
+    #: left outside it are moved straight onto it
+    fill: bool = False
+    #: PLAN-hex19: the step is cut on a level the body already has - its floor `lift` below the chamfer's lower edge
+    #: (up_lo is the step's floor, the edge is at up_lo + lift), its wall `inset` behind the chamfer's upper edge
+    #: (out_lo is the step's wall, the edge is at out_lo + inset). Either may be negative (a shallower step).
+    lift: float = 0.0
+    inset: float = 0.0
 
     @property
     def floor(self) -> float:
@@ -344,6 +378,10 @@ def _onto(feat, s):
     if isinstance(feat, Ramp) and feat.arc:
         turn = share * (0.5 * math.pi)
         return wall * (1.0 - np.cos(turn)), floor * np.sin(turn)
+    if isinstance(feat, Ramp) and (feat.lift or feat.inset):
+        # PLAN-hex19: the chamfer's own line, from its lower edge (`lift` above the step's floor) to its upper edge
+        # (`inset` short of the step's wall)
+        return feat.lift + share * (wall - feat.lift), share * (floor - feat.inset)
     return share * wall, share * floor
 
 
@@ -360,14 +398,89 @@ def _step_of(r: Ramp, solid, tol: float):
     return BRepPrimAPI_MakeBox(ax, float(r.floor + pad), float(r.run[1] - r.run[0] + 2.0 * pad), float(r.wall + pad)).Shape()
 
 
-def squared(solid) -> tuple[object, list] | None:
+def _fill_of(r: Ramp):
+    """PLAN-hex18: the slice a chamfer cut off its edge (a three-sided bar along its whole length)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    pts = [r.point(r.up_hi, r.out_lo, r.run[0]), r.point(r.up_hi, r.out_hi, r.run[0]),
+           r.point(r.up_lo, r.out_hi, r.run[0])]
+    wire = BRepBuilderAPI_MakePolygon(*[gp_Pnt(*[float(v) for v in p]) for p in pts], True).Wire()
+    length = r.along * (r.run[1] - r.run[0])
+    return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire).Face(), gp_Vec(*[float(v) for v in length])).Shape()
+
+
+def _on_levels(solid, tapers: list, ramps: list, size_mm: float, tol: float) -> list:
+    """PLAN-hex19: the chamfers with each step's floor and wall cut on a level the body already has, where one lies
+    within LEVEL_SNAP of the element size: a flat face's, a cone's narrow end, or the step of a chamfer taken before
+    it (larger first). A deeper step must still have material in its corner. Fillets and filled chamfers: as read."""
+    reach = LEVEL_SNAP * float(size_mm)
+    have: list[tuple[np.ndarray, float]] = []
+    for f in pp.faces_of(solid):
+        try:
+            got = _outward(f)
+        except Exception as exc:  # noqa: BLE001 - a face that cannot be read gives no level
+            _log.debug("flat face not read (%s)", exc)
+            continue
+        if got is not None:
+            have.append((got[1], float(got[0] @ got[1])))
+    for t in tapers:
+        have.append((t.axis, float((t.at + t.axis * t.z_narrow) @ t.axis)))
+
+    def shift(d: np.ndarray, lo: float, span: float) -> float:
+        at = [float(n @ d) * level for n, level in have if abs(float(n @ d)) > 1.0 - 1e-9]
+        deeper = [lo - x for x in at if tol < lo - x < reach - tol]       # (half an element apart: two layers)
+        if deeper:
+            return min(deeper)
+        shallower = [x - lo for x in at if tol < x - lo < min(reach, 0.5 * span) - tol]
+        return -min(shallower) if shallower else 0.0
+
+    out: list = list(ramps)
+    order = sorted(range(len(ramps)), key=lambda k: (-round(min(ramps[k].floor, ramps[k].wall), 9), k))
+    for k in order:
+        r = ramps[k]
+        if not r.arc and not r.fill:
+            lift, inset = shift(r.up, r.up_lo, r.wall), shift(r.out, r.out_lo, r.floor)
+            if lift or inset:
+                cut = replace(r, up_lo=r.up_lo - lift, out_lo=r.out_lo - inset, lift=lift, inset=inset)
+                eps = 0.05 * min(r.floor, r.wall)
+                mid = 0.5 * (r.run[0] + r.run[1])
+                if _state(solid, cut.point(cut.up_lo - eps, cut.out_lo - eps, mid), tol) == "in":
+                    out[k] = r = cut
+        have.extend(((r.up, r.up_lo), (r.out, r.out_lo)))
+    return out
+
+
+def squared(solid, size_mm: float | None = None, *, levels: bool = True) -> tuple[object, list] | None:
     """(the solid with every tapered hole squared into a step, the tapers); None when it has none or the cut does not
-    leave one solid. Never raises."""
+    leave one solid. With the element size given, a chamfer smaller than an element is filled instead (PLAN-hex18)
+    and, with `levels`, a step is cut on a level the body already has within half an element (PLAN-hex19; as read
+    when that cut does not leave one solid). Never raises."""
     try:
         tapers = tapers_of(solid)
         ramps = [*ramps_of(solid), *fillets_of(solid)]
         if not tapers and not ramps:
             return None
+        if size_mm:
+            ramps = [replace(r, fill=True) if not r.arc and min(r.floor, r.wall) < FILL_BELOW * float(size_mm) else r
+                     for r in ramps]
+        if size_mm and levels:
+            lo, hi = pp.bbox(solid)
+            on = _on_levels(solid, tapers, ramps, float(size_mm), 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-7)
+            if any(a is not b for a, b in zip(on, ramps, strict=True)):
+                got = _cut_steps(solid, tapers, on)
+                if got is not None:
+                    return got
+        return _cut_steps(solid, tapers, ramps)
+    except Exception as exc:  # noqa: BLE001 - no squared solid: the body is meshed as it is
+        _log.info("tapered holes not squared (%s: %s)", type(exc).__name__, exc)
+        return None
+
+
+def _cut_steps(solid, tapers: list, ramps: list) -> tuple[object, list] | None:
+    """`squared`'s cut: None when it does not leave one solid with no taper, chamfer or fillet left."""
+    try:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
         from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
@@ -377,7 +490,29 @@ def squared(solid) -> tuple[object, list] | None:
         lo, hi = pp.bbox(solid)
         tol = 1e-6 * float(np.linalg.norm(hi - lo)) + 1e-7
         args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
-        args.Append(solid)
+        body = solid
+        if any(r.fill for r in ramps):
+            from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+
+            f_args, f_tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+            f_args.Append(solid)
+            for r in ramps:
+                if r.fill:
+                    f_tools.Append(_fill_of(r))
+            fuse = BRepAlgoAPI_Fuse()
+            fuse.SetArguments(f_args)
+            fuse.SetTools(f_tools)
+            fuse.SetRunParallel(False)
+            fuse.Build()
+            if not fuse.IsDone():
+                return None
+            whole = ShapeUpgrade_UnifySameDomain(fuse.Shape(), True, True, True)
+            whole.Build()
+            filled = pp.solids_of(whole.Shape())
+            if len(filled) != 1:
+                return None
+            body = filled[0]
+        args.Append(body)
         for t in tapers:
             up = 1.0 if t.z_wide > t.z_narrow else -1.0
             # past the wide end only into open space (the hole's mouth): never into material
@@ -391,17 +526,21 @@ def squared(solid) -> tuple[object, list] | None:
                                                          gp_Dir(*[float(x) for x in t.axis * up])),
                                                   float(t.r_wide), float(length)).Shape())
         for r in ramps:
-            tools.Append(_step_of(r, solid, tol))
-        op = BRepAlgoAPI_Cut()
-        op.SetArguments(args)
-        op.SetTools(tools)
-        op.SetRunParallel(False)
-        op.Build()
-        if not op.IsDone():
-            return None
-        u = ShapeUpgrade_UnifySameDomain(op.Shape(), True, True, True)
-        u.Build()
-        got = pp.solids_of(u.Shape())
+            if not r.fill:
+                tools.Append(_step_of(r, solid, tol))
+        if tools.Size():
+            op = BRepAlgoAPI_Cut()
+            op.SetArguments(args)
+            op.SetTools(tools)
+            op.SetRunParallel(False)
+            op.Build()
+            if not op.IsDone():
+                return None
+            u = ShapeUpgrade_UnifySameDomain(op.Shape(), True, True, True)
+            u.Build()
+            got = pp.solids_of(u.Shape())
+        else:
+            got = [body]
         if len(got) != 1 or tapers_of(got[0]) or ramps_of(got[0]) or fillets_of(got[0]):
             return None
         return got[0], [*tapers, *ramps]
@@ -478,6 +617,8 @@ def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, h
         skin[fc.ravel()] = True
     extra = np.zeros_like(xyz)
     for feat, own in zip(feats, picks, strict=True):
+        if isinstance(feat, Ramp) and feat.fill:
+            continue                                   # (one line of nodes, moved less than half an element: no rows)
         a, t, c, e_a, e_t, floor, wall, round_, within = _frame(feat, xyz, tol)
         under = (a < -tol) & (t >= -tol) & (t <= floor + tol)                 # under the floor
         behind = (t > floor + tol) & (a >= -tol) & (a <= wall + tol)          # behind the wall
@@ -531,6 +672,15 @@ def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.nda
     goes to the same share of the way up the chamfer's line."""
     up, side, run = xyz @ r.up, xyz @ r.out, xyz @ r.along
     inside = (run >= r.run[0] - tol) & (run <= r.run[1] + tol)
+    if r.fill:
+        # PLAN-hex18: every node left outside the chamfer's plane (in the slice that was filled) goes straight onto it
+        beyond = (up - r.up_lo) / r.wall + (side - r.out_lo) / r.floor - 1.0
+        pick = inside & (beyond > tol / min(r.floor, r.wall)) & (up <= r.up_hi + tol) & (side <= r.out_hi + tol)
+        dist = beyond / (1.0 / r.wall ** 2 + 1.0 / r.floor ** 2)
+        move = np.zeros_like(xyz)
+        move[pick] = -(r.up[None, :] * (dist[pick] / r.wall)[:, None] + r.out[None, :] * (dist[pick] / r.floor)[:, None])
+        return pick, move, {"floor_nodes": int(pick.sum()), "wall_nodes": int(pick.sum()),
+                            "moved_mm": round(float(np.linalg.norm(move, axis=1).max()) if pick.any() else 0.0, 4)}
     floor = inside & (np.abs(up - r.up_lo) <= tol) & (side >= r.out_lo - tol) & (side <= r.out_hi + tol)
     wall = inside & (np.abs(side - r.out_lo) <= tol) & (up >= r.up_lo - tol) & (up <= r.up_hi + tol) & ~floor
     s = np.where(floor, r.out_hi - side, r.floor + (up - r.up_lo))
@@ -602,3 +752,157 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
         out = out + float(follow) * _spread(start, list(tapers), [picks[k] for k in range(len(tapers))], tol, hexa,
                                             penta if penta is not None else np.zeros((0, 6), int))
     return out, recs
+
+
+#: across a hexahedron from each of its faces (_HEX_FACES order): the node opposite each of its eight
+_ACROSS = ((4, 5, 6, 7, 0, 1, 2, 3), (4, 5, 6, 7, 0, 1, 2, 3), (3, 2, 1, 0, 7, 6, 5, 4), (1, 0, 3, 2, 5, 4, 7, 6),
+           (3, 2, 1, 0, 7, 6, 5, 4), (1, 0, 3, 2, 5, 4, 7, 6))
+
+
+def split_creased(xyz: np.ndarray, hexa, penta, gap, warp_deg: float = CREASE_WARP_DEG) -> tuple:
+    """PLAN-hex18 (a): (hexahedra, wedges, {"columns", "wedges", "left"}) with every hexahedron that has an OUTER
+    face folded on a crease of the body cut on that crease into two wedges - and so each hexahedron behind it, to the
+    body's far face (the cut must end on the body's surface: a column that does not is left whole, and counted).
+    `gap(point)` is a point's distance to the body's surface: the crease is the diagonal whose middle lies on it.
+    No node is added or moved."""
+    hexa = np.asarray(hexa, int).reshape(-1, 8)
+    penta = np.asarray(penta, int).reshape(-1, 6)
+    owner: dict[tuple, list[tuple[int, int]]] = {}
+    for h, el in enumerate(hexa):
+        for f, fc in enumerate(_HEX_FACES):
+            owner.setdefault(tuple(sorted(int(el[i]) for i in fc)), []).append((h, f))
+    for el in penta:
+        for fc in _PENTA_QUADS:
+            owner.setdefault(tuple(sorted(int(el[i]) for i in fc)), []).append((-1, -1))
+
+    def fold(q: list[int], k: int) -> float:
+        a, b, c, d = (xyz[q[(k + i) % 4]] for i in range(4))
+        n1, n2 = np.cross(b - a, c - a), np.cross(c - a, d - a)
+        den = float(np.linalg.norm(n1) * np.linalg.norm(n2))
+        return 180.0 if den < 1e-300 else math.degrees(math.acos(max(-1.0, min(1.0, float(n1 @ n2) / den))))
+
+    cut: dict[int, tuple[list[int], list[int]]] = {}
+    columns = left = 0
+    for key in sorted(k for k, own in owner.items() if len(own) == 1 and own[0][0] >= 0):
+        h, f = owner[key][0]
+        q = [int(hexa[h][i]) for i in _HEX_FACES[f]]
+        if h in cut or max(fold(q, 0), fold(q, 1)) <= warp_deg:
+            continue
+        g = [float(gap(0.5 * (xyz[q[k]] + xyz[q[k + 2]]))) for k in (0, 1)]
+        k = 0 if g[0] <= g[1] else 1
+        if g[k] > 0.5 * g[1 - k]:                      # (no diagonal is the crease: a twisted face, not a folded one)
+            left += 1
+            continue
+        q = q[k:] + q[:k]
+        column: list[tuple[int, list[int], list[int]]] = []
+        whole = True
+        while True:
+            if h in cut or any(h == c[0] for c in column):
+                whole = False
+                break
+            at = {int(n): i for i, n in enumerate(hexa[h])}
+            far = [int(hexa[h][_ACROSS[f][at[n]]]) for n in q]
+            column.append((h, q, far))
+            beyond = [o for o in owner[tuple(sorted(far))] if o[0] != h]
+            if not beyond:
+                break
+            if len(beyond) > 1 or beyond[0][0] < 0:
+                whole = False
+                break
+            (h, f), q = beyond[0], far
+        if not whole:
+            left += 1
+            continue
+        columns += 1
+        for h, q, far in column:
+            cut[h] = (q, far)
+    if not cut:
+        return hexa, penta, {"columns": 0, "wedges": 0, "left": left}
+    made = []
+    for _h, (q, far) in sorted(cut.items()):
+        (a, b, c, d), (a2, b2, c2, d2) = q, far
+        for tri, top in (((a, b, c), (a2, b2, c2)), ((a, c, d), (a2, c2, d2))):
+            p = xyz[list(tri)]
+            if float(np.cross(p[1] - p[0], p[2] - p[0]) @ (xyz[top[0]] - p[0])) < 0.0:
+                tri, top = (tri[0], tri[2], tri[1]), (top[0], top[2], top[1])
+            made.append([*tri, *top])
+    keep = np.ones(len(hexa), bool)
+    keep[list(cut)] = False
+    return hexa[keep], np.vstack([penta, np.asarray(made, int)]), {"columns": columns, "wedges": len(made), "left": left}
+
+
+def mitred(xyz: np.ndarray, hexa, penta, tapers: list, tol: float) -> tuple:
+    """PLAN-hex18 (a): (nodes, hexahedra, wedges, {"corners", "left"}) of a mesh of the SQUARED body with each corner
+    where two chamfers' steps share their floor mitred: the hexahedra of that corner's column (under the shared floor,
+    to the body's far face) are taken out, and the two sides they leave - one under each step's inner edge - are
+    joined node for node, each pair put on the corner's diagonal at its own share of the way in. Done only where the
+    column is the body's own corner all the way (nothing else touches it) and the two sides pair off exactly; else
+    that corner is left as it was, and counted."""
+    xyz = np.array(xyz, float)
+    hexa = np.asarray(hexa, int).reshape(-1, 8)
+    penta = np.asarray(penta, int).reshape(-1, 6)
+    ramps = [r for r in tapers if isinstance(r, Ramp) and not r.arc and not r.fill]
+    corners = left = 0
+
+    def legs(r: Ramp, c: np.ndarray):
+        """A chamfer seen from the face (normal c) it shares with another: (the level of its step's flat along c, its
+        other face's normal, that face's position, the step's width in from it); None when c is neither of its faces.
+        (Which of a chamfer's two faces is `up` is only the order they were read in.)"""
+        if float(r.up @ c) > 1.0 - 1e-9:
+            return r.up_lo, r.out, r.out_hi, r.floor
+        if float(r.out @ c) > 1.0 - 1e-9:
+            return r.out_lo, r.up, r.up_hi, r.wall
+        return None
+
+    for i, r1 in enumerate(ramps):
+        for r2, c in ((r, c) for r in ramps[i + 1:] for c in (r1.up, r1.out)):
+            g1, g2 = legs(r1, c), legs(r2, c)
+            if g1 is None or g2 is None or abs(g1[0] - g2[0]) > tol or abs(float(g1[1] @ g2[1])) > 1e-9:
+                continue
+            (level, d1, at1, a), (_level, d2, at2, b) = g1, g2
+            up = xyz @ c
+            t1, t2 = at1 - xyz @ d1, at2 - xyz @ d2                              # in from each outer face
+            inb = (up <= level + tol) & (t1 >= -tol) & (t1 <= a + tol) & (t2 >= -tol) & (t2 <= b + tol)
+            block = inb[hexa].all(axis=1)
+            if not block.any() or not (inb & (np.abs(up - level) <= tol)).any():
+                continue
+            on_a, on_b = inb & (np.abs(t1 - a) <= tol), inb & (np.abs(t2 - b) <= tol)
+            # the column is the body's own corner: every face of it is another of its faces, an outer face of the
+            # body, or lies under one of the two inner edges
+            seen: dict[tuple, int] = {}
+            for el in hexa:
+                for fc in _HEX_FACES:
+                    key = tuple(sorted(int(el[k]) for k in fc))
+                    seen[key] = seen.get(key, 0) + 1
+            own: dict[tuple, int] = {}
+            for el in hexa[block]:
+                for fc in _HEX_FACES:
+                    key = tuple(sorted(int(el[k]) for k in fc))
+                    own[key] = own.get(key, 0) + 1
+            alone = not (len(penta) and inb[penta].any()) and all(
+                n == seen[key] or (seen[key] == 2 and (on_a[list(key)].all() or on_b[list(key)].all()))
+                for key, n in own.items())
+            ia, ib = np.flatnonzero(on_a), np.flatnonzero(on_b)
+            pairs: list[tuple[int, int, float]] = []
+            if alone and len(ia) == len(ib):
+                sa, sb = t2[ia] / b, t1[ib] / a
+                gap = np.abs(sa[:, None] - sb[None, :]) * max(a, b) + np.abs(up[ia][:, None] - up[ib][None, :])
+                near = gap.argmin(axis=1)
+                if len(set(near.tolist())) == len(ia) and float(gap[np.arange(len(ia)), near].max()) <= 10.0 * tol:
+                    pairs = [(int(ia[k]), int(ib[near[k]]), float(sa[k])) for k in range(len(ia))]
+            if not pairs:
+                left += 1
+                continue
+            to = np.arange(len(xyz))
+            for na, nb, share in pairs:
+                xyz[na] = xyz[na] + d1 * (a - share * a)
+                to[nb] = na
+            hexa = to[hexa[~block]]
+            penta = to[penta]
+            corners += 1
+    if corners:
+        used = np.unique(np.concatenate([hexa.ravel(), penta.ravel()]))
+        new = np.full(len(xyz), -1)
+        new[used] = np.arange(len(used))
+        xyz, hexa, penta = xyz[used], new[hexa], new[penta]
+    return xyz, hexa, penta, {"corners": corners, "left": left}

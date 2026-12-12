@@ -144,14 +144,16 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
 def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
     v = np.asarray(v, float)
     ok = ~np.isnan(v)
+    # (a value AT its limit is not past it: a 45 degree chamfer's own corner measures 135.0000001)
+    eps = 1e-6 * max(1.0, abs(float(limit)))
     if op == ">=":
-        return ok & (v < limit)
+        return ok & (v < limit - eps)
     if op == "<=":
-        return ok & (v > limit)
+        return ok & (v > limit + eps)
     if op == ">":
-        return ok & (v > limit)
+        return ok & (v > limit + eps)
     if op == "<":
-        return ok & (v < limit)
+        return ok & (v < limit - eps)
     raise ValueError(op)
 
 

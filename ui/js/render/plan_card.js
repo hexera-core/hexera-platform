@@ -41,5 +41,7 @@ export function planRows(b = {}) {
   if (Number(p.finest_size_mm) > 0) out.push(["Finest size", mm(p.finest_size_mm)]);
   if (Number(p.planned) > 0)
     out.push(["Planned", `about ${countWords(Number(p.planned))} ${p.noun || (b.purpose === "structural" ? "elements" : "cells")}`]);
+  /* PLAN-fea-45: the walls the size typed holds under 2 elements through - a warning before Proceed */
+  if (p.thin_walls) out.push(["Thin walls", String(p.thin_walls)]);
   return out;
 }
