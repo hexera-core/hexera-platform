@@ -191,6 +191,31 @@ const CHECK_POLL_MS = 3000, CHECK_POLL_MAX = 900;
 /* polls in a row with no answer before the live line says it cannot reach the server - and stops
    counting up: a line whose server is quiet must not look as if work were still going on */
 const CHECK_OFFLINE_AFTER = 5;
+/* AFTER THE CHECK IS CONFIRMED THE WAY ON IS NEVER SILENT (dev, 12 Dec: a yacht's screen went on by itself, the
+   confirmation landed, and nothing came after it - no plan, no question, no Proceed). The confirm carries the intake's
+   next turn; when that turn failed on the server (it keeps the confirmation and runs the turn on the next message) the
+   same words are sent again here, after these waits, with the working mark standing where the answer will be. */
+const CONTINUE_TEXT = "I confirmed the geometry check. Go on.";      // application/geometry_hold.CONTINUE_TEXT
+const PICKUP_WAITS_MS = [2000, 8000, 20000];
+const PICKUP_FAILED = "Your part is confirmed, but the plan did not come back. Type go to carry on.";
+let _pickupWaits = PICKUP_WAITS_MS;
+/* support hook for the ui tier: shorter waits between the tries */
+export function setPickupWaits(ms) { _pickupWaits = ms || PICKUP_WAITS_MS; }
+/** Whether a turn said anything the user can go on from: words, buttons, a run, or a reply on its way. */
+function saysSomething(d) {
+  return !!(d && (d.reply || startsRun(d) || (d.choices || []).length || d.reply_later || (d.then && d.then.reply)));
+}
+async function pickUpAfterConfirm(sessionId) {
+  for (const wait of _pickupWaits) {
+    await new Promise((r) => setTimeout(r, wait));
+    if (getState.sessionId() !== sessionId) return null;
+    try {
+      const d = await sendMessage(sessionId, CONTINUE_TEXT, {});
+      if (saysSomething(d)) return d;
+    } catch { /* tried again after the next wait */ }
+  }
+  return null;
+}
 
 /* THE CHAT STAYS OPEN (render first, Areen 10 Dec; it used to close from "drawing your part" until Proceed). The
    server keeps a message typed while the part is checked (application/geometry_hold) and the route's screen goes on
@@ -306,7 +331,13 @@ export async function watchGeometryCheck(sessionId) {
   // `edits` is the stage's (or the card's) one line saying what the user changed on the form. It
   // is said once the server holds the answers, before the declaration that carries them all.
   const confirmFn = async (body, edits) => {
-    const reply = await confirmGeometryCheck(sessionId, body);
+    // the confirm runs the intake's next turn on the server and can take a while on a big part: the working mark
+    // stands in the chat meanwhile (a change sent after the confirmation moves nothing on, and shows nothing)
+    let waiting = body && body.amend ? null : deps.pending();
+    const clear = () => { if (waiting && waiting.remove) waiting.remove(); waiting = null; };
+    let reply;
+    try { reply = await confirmGeometryCheck(sessionId, body); } catch (e) { clear(); throw e; }
+    clear();
     // the confirmation's short card says what stands; a second line listing the edits only repeated it
     void edits;
     deps.chat("assistant", reply.message);
@@ -315,14 +346,27 @@ export async function watchGeometryCheck(sessionId) {
     // application's ("continued_with"), never the user's: the Confirmed card above already says it.
     _checkState = "done"; _stageOpen = false;
     releaseHold();
-    if (reply.next) {
-      if (reply.next.reply && !startsRun(reply.next)) deps.chat("assistant", reply.next.reply);
-      deps.choices(reply.next.choices || [], sendText);
-      deps.brief(reply.next.brief);
+    let next = reply.next;
+    if (!reply.amended && !saysSomething(next)) {
+      // NOTHING CAME WITH THE CONFIRMATION: the turn is asked for again, and if it still does not come the chat says
+      // so with the way on - the screen never sits with no plan, no question and nothing to press
+      waiting = deps.pending();
+      const again = await pickUpAfterConfirm(sessionId);
+      clear();
+      if (getState.sessionId() !== sessionId) return reply;
+      if (again) next = again;
+      else if (!next || !next.brief) deps.chat("assistant", PICKUP_FAILED);
+    }
+    if (next) {
+      if (next.reply && !startsRun(next)) deps.chat("assistant", next.reply);
+      deps.choices(next.choices || [], sendText);
+      deps.brief(next.brief);
       // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
-      if (reply.next.then && reply.next.then.reply) {
-        deps.chat("assistant", reply.next.then.reply); deps.choices(reply.next.then.choices || [], sendText); }
-      if (reply.next.done && reply.next.job_id) { disableInput(); deps.onJobStarted(reply.next.job_id); }
+      if (next.then && next.then.reply) {
+        deps.chat("assistant", next.then.reply); deps.choices(next.then.choices || [], sendText); }
+      // NOTE-19: the reply comes later, with the card's poll of the reading - the mark waits where it will be
+      if (next.reply_later && !next.reply) deps.replyLater(deps.pending());
+      if (next.done && next.job_id) { disableInput(); deps.onJobStarted(next.job_id); }
     }
     return reply;
   };
