@@ -667,6 +667,76 @@ def _spread(xyz: np.ndarray, feats: list, picks: list[np.ndarray], tol: float, h
     return extra
 
 
+#: PLAN-hex20: ONE SMOOTH MOVE FOR ALL THE NODES NEAR THE STEPS. `_spread` gives each node a share of the move of
+#: ONE step's nearest point, and stops at the first node that must stay: beside a 4 mm chamfer at 4 mm the top
+#: face's own nodes stop every row, and where two chamfers meet the corner's first inner node stays while its three
+#: neighbours rise (a face twisted 25 degrees, read on dev). Here every free node's move is solved at once: each of
+#: its three components is the weighted mean of its neighbours' (a Laplace solve), with the steps' nodes held at
+#: their own move, a node of the skin held in the direction of its face (it slides in the face, never off it), and
+#: nothing moving further than SPREAD_REACH from a step. An edge ALONG a component weighs SMOOTH_ALONG of one across
+#: it: squeezing a row costs little, shearing it costs a folded face.
+RULE_SMOOTH = "PLAN-hex20"
+SMOOTH_ALONG = 0.25
+_HEX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
+_PENTA_EDGES = ((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5))
+
+
+def _smooth(start: np.ndarray, moved: np.ndarray, pinned: np.ndarray, hexa, penta, reach: float,
+            lines: list[tuple] = ()) -> np.ndarray:
+    """PLAN-hex20: `moved` (the steps' own nodes on their slanted faces, every other node where it was) with the
+    nodes within `reach` of a step moved smoothly after them. `pinned`: the steps' nodes. `lines`: _mitre_lines."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import spsolve
+    from scipy.spatial import cKDTree
+
+    n = len(start)
+    hexa = np.asarray(hexa, int).reshape(-1, 8)
+    penta = np.asarray(penta, int).reshape(-1, 6)
+    pairs = [hexa[:, list(e)] for e in _HEX_EDGES] + [penta[:, list(e)] for e in _PENTA_EDGES]
+    edges = np.unique(np.sort(np.vstack(pairs), axis=1), axis=0)
+    step = moved - start
+    went = pinned & (np.linalg.norm(step, axis=1) > 1e-12)
+    if not went.any():
+        return moved
+    near = cKDTree(start[went]).query(start, distance_upper_bound=float(reach))[0] < np.inf
+    faces, normals = _skin(start, hexa, penta)
+    out = np.array(moved, float)
+    e = start[edges[:, 1]] - start[edges[:, 0]]
+    e = e / np.maximum(np.linalg.norm(e, axis=1), 1e-300)[:, None]
+    for k in range(3):
+        held = pinned | ~near
+        for fc, nm in zip(faces, normals, strict=True):
+            held[fc[np.abs(nm[:, k]) > 1e-6].ravel()] = True
+        free = np.flatnonzero(~held)
+        if not len(free):
+            continue
+        w = SMOOTH_ALONG + (1.0 - SMOOTH_ALONG) * (1.0 - e[:, k] ** 2)
+        at = np.full(n, -1)
+        at[free] = np.arange(len(free))
+        i, j = edges[:, 0], edges[:, 1]
+        rhs = np.zeros(len(free))
+        rows, cols, vals = [], [], []
+        for a, b in ((i, j), (j, i)):
+            mine = at[a] >= 0
+            rows.append(at[a][mine])
+            cols.append(at[a][mine])
+            vals.append(w[mine])
+            both = mine & (at[b] >= 0)
+            rows.append(at[a][both])
+            cols.append(at[b][both])
+            vals.append(-w[both])
+            edge = mine & (at[b] < 0)
+            np.add.at(rhs, at[a][edge], w[edge] * step[b[edge], k] * pinned[b[edge]])
+        lap = coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                         shape=(len(free), len(free))).tocsc()
+        out[free, k] = start[free, k] + spsolve(lap, rhs)
+    for on, line, c in lines:
+        sel = on & ~pinned
+        u = out[sel] - start[sel]
+        out[sel] = start[sel] + (u @ c)[:, None] * c[None, :] + (u @ line)[:, None] * line[None, :]
+    return out
+
+
 def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.ndarray, dict]:
     """Per node: (picked, its move) onto this chamfer - a node s along floor-then-wall, from the floor's outer edge,
     goes to the same share of the way up the chamfer's line."""
@@ -695,7 +765,7 @@ def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.nda
 
 
 def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=None,
-              follow: float = 1.0) -> tuple[np.ndarray, list[dict]]:
+              follow: float | str = 1.0) -> tuple[np.ndarray, list[dict]]:
     """The nodes of a mesh of the squared solid with each step's floor and wall nodes moved onto its cone or its
     chamfer: a node s along floor-then-wall (of length floor + wall) goes to the same share of the way along the
     slanted line; on a cone, at its own angle round the axis. With the mesh's bricks (`hexa`, `penta`) given, the
@@ -748,6 +818,11 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
         out[pick] = new
         picks[k] = pick
         recs.append({"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()), "moved_mm": round(moved, 4)})
+    if hexa is not None and follow == "smooth":
+        return _smooth(start, out, np.logical_or.reduce([picks[k] for k in range(len(tapers))]), hexa,
+                       penta if penta is not None else np.zeros((0, 6), int),
+                       SPREAD_REACH * max(max(f.floor, f.wall) for f in tapers),
+                       _mitre_lines(start, list(tapers), tol)), recs
     if hexa is not None:
         out = out + float(follow) * _spread(start, list(tapers), [picks[k] for k in range(len(tapers))], tol, hexa,
                                             penta if penta is not None else np.zeros((0, 6), int))
@@ -831,6 +906,37 @@ def split_creased(xyz: np.ndarray, hexa, penta, gap, warp_deg: float = CREASE_WA
     return hexa[keep], np.vstack([penta, np.asarray(made, int)]), {"columns": columns, "wedges": len(made), "left": left}
 
 
+def _legs(r: Ramp, c: np.ndarray):
+    """A chamfer seen from the face (normal c) it shares with another: (the level of its step's flat along c, its
+    other face's normal, that face's position, the step's width in from it); None when c is neither of its faces.
+    (Which of a chamfer's two faces is `up` is only the order they were read in.)"""
+    if float(r.up @ c) > 1.0 - 1e-9:
+        return r.up_lo, r.out, r.out_hi, r.floor
+    if float(r.out @ c) > 1.0 - 1e-9:
+        return r.out_lo, r.up, r.up_hi, r.wall
+    return None
+
+
+def _mitre_lines(xyz: np.ndarray, tapers: list, tol: float) -> list[tuple]:
+    """Per corner where two chamfers' steps share a floor: (the nodes on the corner's diagonal under that floor, the
+    diagonal's unit direction, the direction the two chamfers share). PLAN-hex20: such a node moves along its
+    diagonal and up or down it only - a mitre's corners are 45 degrees, AT their limit, and stay there."""
+    ramps = [r for r in tapers if isinstance(r, Ramp) and not r.arc and not r.fill]
+    out: list[tuple] = []
+    for i, r1 in enumerate(ramps):
+        for r2, c in ((r, c) for r in ramps[i + 1:] for c in (r1.up, r1.out)):
+            g1, g2 = _legs(r1, c), _legs(r2, c)
+            if g1 is None or g2 is None or abs(g1[0] - g2[0]) > tol or abs(float(g1[1] @ g2[1])) > 1e-9:
+                continue
+            (level, d1, at1, a), (_level, d2, at2, b) = g1, g2
+            t1, t2 = at1 - xyz @ d1, at2 - xyz @ d2
+            on = ((xyz @ c <= level + tol) & (t1 >= -tol) & (t1 <= a + tol)
+                  & (np.abs(t1 * b - t2 * a) <= tol * max(a, b)))
+            line = -(d1 * a + d2 * b)
+            out.append((on, line / np.linalg.norm(line), c))
+    return out
+
+
 def mitred(xyz: np.ndarray, hexa, penta, tapers: list, tol: float) -> tuple:
     """PLAN-hex18 (a): (nodes, hexahedra, wedges, {"corners", "left"}) of a mesh of the SQUARED body with each corner
     where two chamfers' steps share their floor mitred: the hexahedra of that corner's column (under the shared floor,
@@ -844,15 +950,7 @@ def mitred(xyz: np.ndarray, hexa, penta, tapers: list, tol: float) -> tuple:
     ramps = [r for r in tapers if isinstance(r, Ramp) and not r.arc and not r.fill]
     corners = left = 0
 
-    def legs(r: Ramp, c: np.ndarray):
-        """A chamfer seen from the face (normal c) it shares with another: (the level of its step's flat along c, its
-        other face's normal, that face's position, the step's width in from it); None when c is neither of its faces.
-        (Which of a chamfer's two faces is `up` is only the order they were read in.)"""
-        if float(r.up @ c) > 1.0 - 1e-9:
-            return r.up_lo, r.out, r.out_hi, r.floor
-        if float(r.out @ c) > 1.0 - 1e-9:
-            return r.out_lo, r.up, r.up_hi, r.wall
-        return None
+    legs = _legs
 
     for i, r1 in enumerate(ramps):
         for r2, c in ((r, c) for r in ramps[i + 1:] for c in (r1.up, r1.out)):
