@@ -1457,18 +1457,24 @@ async def _measured_recommendation(state, state_messages):
         return None
     import asyncio
 
+    from meshpipeline.engines.capability import flow_of
     from meshpipeline.pipeline.geometry_state import geometry_ref
     ref = geometry_ref(state)
-    # off the event loop: the first turn may fetch the stored upload back to measure it
-    staged = await asyncio.to_thread(measured_choice.staged_upload,
-                                     str(state.get("session_id") or ""), ref)
-    if not staged:
+    sid = str(state.get("session_id") or "")
+    # API-NO-CAD: NOTHING IS FETCHED OR MEASURED IN A TURN (the yacht's confirm, 11 Dec: the measuring ran past the
+    # request's 300 s and the confirm died with 503) - the traits the geometry worker kept, else none
+    traits = await asyncio.to_thread(measured_choice.kept_traits, sid, flow_of(purpose), kind)
+    form = await asyncio.to_thread(measured_choice.upload_form, "", ref, sid)
+    try:
+        return measured_choice.rank(
+            path="", purpose=purpose, input_kind=kind, form=form, engines=_IMPLEMENTED_ENGINES,
+            patches=list(state.get("intake_patches") or []), said="\n".join(turn.user_texts(state_messages)),
+            source_format=measured_choice.source_format_of(getattr(ref, "suffix_hint", ""),
+                                                           getattr(ref, "original_filename", "")),
+            traits=traits, measure=False)
+    except Exception as exc:  # noqa: BLE001 - advice never breaks a turn
+        logger.warning("Intake: engine recommendation unavailable (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
-    form = measured_choice.upload_form(staged, ref)
-    return await measured_choice.rank_in_time(
-        path=staged, purpose=purpose, input_kind=kind, form=form, engines=_IMPLEMENTED_ENGINES,
-        patches=list(state.get("intake_patches") or []),
-        said="\n".join(turn.user_texts(state_messages)))
 
 
 def _case_from_words(state_messages) -> tuple[str, str]:

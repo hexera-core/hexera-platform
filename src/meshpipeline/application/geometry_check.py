@@ -2798,7 +2798,10 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
             # only and stay as they are.
             _rescale_skin(session_id, k)
 
-    gp.mark(gp.NAMING)
+    # SURF-19: a CAD file the scout read no closed solid from is read as a surface for a shell mesh, and its line says so
+    from meshpipeline.application.fea_check import has_solid as _has_solid
+
+    gp.mark(gp.NAMING, **({"no_solid": True} if not _is_thermal(facts) and not _has_solid(facts) else {}))
     if _is_thermal(facts):
         # the file names every part and says which way is up: nothing is asked of a model
         proposal = _proposal(facts, {})
@@ -2816,6 +2819,10 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         from meshpipeline.cad.fea_measure import FACT_KEY
 
         facts[FACT_KEY] = fea_measurements(stored, facts, interpretation, early=early, owner_id=owner_id)
+        if facts[FACT_KEY].get("walls_measured") is False:
+            gp.note_work(sheet=True)            # SURF-19: read as a sheet - no wall was measured through it
+        elif not _has_solid(facts):
+            gp.note_work(sheet=False)           # faces that close: measured as a solid's are
         # NOTE-17: the faces a click on the settled stage can pick
         keep_face_map(session_id, stored, facts, interpretation)
         # PLAN-fea-22: A CAD PART'S MESH IS SIZED once the stage is shown (the size choice lands on it after)
@@ -2896,6 +2903,9 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
     stamp_flow_kind(facts, proposal["flow_kind"])
     if proposal.get("understanding"):
         facts["understanding"] = proposal["understanding"]
+    # API-NO-CAD: the shape's traits for the engine ranking, measured HERE on the worker and kept beside the check -
+    # a chat turn reads them and never measures (the yacht's confirm died at the request's 300 s doing it)
+    _keep_shape_traits(session_id, stored, facts, proposal)
     # what the scout stored, minus the fields write_status writes itself: the status, the clock,
     # and the session id - which it also takes as its first argument
     result = {k: v for k, v in stored.items() if k not in _STAMPED_KEYS + _FAILURE_KEYS}
@@ -3191,8 +3201,7 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
     prepared, _note = _prepared_coordinates(path, interp_ref, ref)
     mm_per_unit = 1000.0 * float(occ_scale_transform(prepared).ScaleFactor())
     shape = read_cad(path)
-    record, surface = measure_cad_surface(shape, mm_per_unit=mm_per_unit)
-    sheet = False
+    sheet, flat, reading = False, False, None
     from meshpipeline.cad.surface_model import has_solid
     if not has_solid(shape):
         # SURF-1: A FILE WITH NO SOLID is read as a surface once, here, with the measurement (so a reused
@@ -3200,10 +3209,20 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
         from meshpipeline.application import surface_check
 
         reading = surface_check.measure(shape, mm_per_unit=mm_per_unit)
-        if reading is not None:
-            record[surface_check.KEY] = reading
-            # (its sheets are no assembly of solids: nothing touches, nothing is bonded)
-            sheet = reading.get("kind") in (surface_check.SURFACE, surface_check.GAP)
+        # (its sheets are no assembly of solids: nothing touches, nothing is bonded)
+        sheet = reading is not None and reading.get("kind") in (surface_check.SURFACE, surface_check.GAP)
+        flat = reading is not None and reading.get("kind") == surface_check.SURFACE
+    # SURF-19: A SHEET HAS NO WALL TO MEASURE THROUGH (a shell's thickness is the shell's own): no rays are cast through
+    # it - on an 8 m Rhino surface model they held the check on "Measuring the walls" for minutes (dev, 11 Dec). A skin
+    # that nearly closes (it may still be closed and meshed solid), faces that close, and every solid are measured as
+    # before
+    record, surface = measure_cad_surface(shape, mm_per_unit=mm_per_unit, walls=not flat)
+    if reading is not None:
+        from meshpipeline.application import surface_check
+
+        record[surface_check.KEY] = reading
+    if flat:
+        record["walls_measured"] = False
     if int(record.get("bodies") or 0) > 1 and not sheet:
         # AN ASSEMBLY: its parts, where they touch or pass into each other, and every
         # face named Part_k_Face_j - the names the delivered files use
@@ -3213,6 +3232,12 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
         names = global_face_names(shape)
         if len(names) == len(surface.names):
             surface.names = list(names)
+    if not flat:
+        # LOOSE-1: solids with surfaces beside them that belong to no solid - what a solid mesh leaves out, and the
+        # check's thinnest wall and hot spots taken from the solids it meshes (a yacht's 28 fittings beside its hull)
+        from meshpipeline.application import loose_surface
+
+        loose_surface.measure(shape, record, surface)
     # TIME-21: how big the surface the sizing measures against is (application/big_sizing.predicted_worker_s)
     record["surface_triangles"] = int(len(surface.tris))
     return shape, record, surface
@@ -3337,6 +3362,32 @@ def _keep_flow_parts(session_id: str, stored: dict, facts: dict, interpretation:
             facts[PM.PARTS_KEY] = kept
     except Exception as exc:  # noqa: BLE001 - no checklist, never a failed naming
         logger.info("geometry naming: the flow parts were not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
+
+
+def _keep_shape_traits(session_id: str, stored: dict, facts: dict, proposal: dict) -> None:
+    """API-NO-CAD: the upload's shape traits for the flow the check proposes (agents/intake/measured_choice
+    .keep_traits), with its openings, kept beside the check for the chat's engine ranking. Never fails the naming."""
+    started = time.time()
+    try:
+        from meshpipeline.agents.intake.measured_choice import keep_traits
+        from meshpipeline.contracts.geometry_source import GeometrySourceRef
+
+        flow = str(proposal.get("flow") or "")
+        if not session_id or flow not in ("internal", "external") or not isinstance(stored.get("source"), dict):
+            return
+        ref = GeometrySourceRef.from_payload(stored["source"])
+        patches = [{k: o.get(k) for k in ("role", "diameter_mm", "width_mm", "height_mm") if o.get(k) is not None}
+                   for o in proposal.get("openings") or [] if isinstance(o, dict)]
+        surface = None if facts.get("read_as", "cad") == "cad" else float(facts.get("scale_to_m") or 0.001)
+        with tempfile.TemporaryDirectory(prefix="traits_") as tmp:
+            fetched = _fetch(ref, Path(tmp))
+            _too_big(fetched)
+            keep_traits(session_id, fetched, flow=flow, input_kind=str(proposal.get("input_kind") or ""),
+                        patches=patches, surface_unit_to_m=surface,
+                        source_sha=str(stored["source"].get("sha256") or ""))
+    except Exception as exc:  # noqa: BLE001 - the chat ranks on the flow alone
+        logger.info("geometry naming: shape traits not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
+    logger.info("geometry naming: shape traits in %.1fs - session=%s", time.time() - started, session_id)
 
 
 def _keep_parts(session_id: str, record: dict, surface) -> None:

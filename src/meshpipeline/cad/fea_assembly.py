@@ -191,6 +191,28 @@ def global_face_names(shape) -> list[str]:
     return [n or f"Loose_Face_{k}" for k, n in enumerate(names, start=1)]
 
 
+def loose_face_indices(shape) -> tuple[int, list[int]]:
+    """LOOSE-1: (how many solids the shape holds, the 0-based indices - in its own MapShapes face order, the order
+    cad/fea_measure numbers Face_1..Face_N in - of the faces that belong to no solid: loose sheets beside the bodies).
+    (0, []) for a shape with no solid."""
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+
+    n_solids = _map(shape, TopAbs_SOLID).Extent()
+    if not n_solids:
+        return 0, []
+    fmap = _map(shape, TopAbs_FACE)
+    owner = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_FACE, TopAbs_SOLID, owner)
+    loose = []
+    for k in range(1, fmap.Extent() + 1):
+        f = fmap.FindKey(k)
+        if not (owner.Contains(f) and owner.FindFromKey(f).Size()):
+            loose.append(k - 1)
+    return int(n_solids), loose
+
+
 # #
 # the general fuse
 # #
@@ -1359,7 +1381,7 @@ def match_body_names(named: list[tuple[str, np.ndarray, float]], parts: list) ->
 
 
 __all__ = ["skin_pair", "skin_pairs", "BONDED", "CONNECTIONS", "CONTACT", "FACT_KEY", "SIDECAR", "STAGED", "interfaces_of", "stage", "FUZZY_SHARE", "Fused", "PAIR_BONDED", "PAIR_CONTACT",
-           "PAIR_TIE", "VERSION", "compound", "face_name", "fuse", "global_face_names", "match_body_names", "measure_assembly", "pairwise_interfaces",
+           "PAIR_TIE", "VERSION", "compound", "face_name", "fuse", "global_face_names", "loose_face_indices", "match_body_names", "measure_assembly", "pairwise_interfaces",
            "part_id", "part_of_face", "read_body_names", "read_body_names_here", "readable_body_name", "record", "rename_record",
            "solids"]
 

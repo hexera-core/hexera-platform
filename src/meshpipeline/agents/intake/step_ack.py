@@ -72,9 +72,11 @@ _SHELL_SAID = re.compile(r"\bshells?\b|\bmid-?surface", re.I)
 # #
 
 def facts(step: str, *, words: str, route: str = "", flow: str = "", analysis: str = "",
-          analysis_label: str = "") -> dict[str, Any]:
+          analysis_label: str = "", the_file: Mapping | None = None) -> dict[str, Any]:
     """What the model is told: the step, their words, and the values taken (`taken`: route, flow, analysis - only
-    the ones that were taken), with the plain sentence that says exactly that. Pure."""
+    the ones that were taken), with the plain sentence that says exactly that. `the_file`: the part check's reading
+    of a file with no closed solid (application/surface_check.chat_fact, SURF-20) - an FEA mesh of it is a shell, and
+    why. Pure."""
     taken: dict[str, str] = {}
     if step == PURPOSE and route in _ROUTE_WORDS:
         taken["route"] = _ROUTE_WORDS[route]
@@ -89,7 +91,18 @@ def facts(step: str, *, words: str, route: str = "", flow: str = "", analysis: s
         from meshpipeline.application import purpose_map as pm
         if pm.mesh_as_of(str(words or "")).value == pm.MESH_SHELL:
             taken["mesh"] = "shell"
+    file_said: dict[str, Any] = {}
+    if step == PURPOSE and taken.get("route") == "FEA" and isinstance(the_file, Mapping) and the_file.get(
+            "meshed_as") == "shell":
+        # SURF-20 (dev, 11 Dec, sample_hard_top.3dm: "FEA on this" answered "Okay, an FEA mesh" while the panel said
+        # "No closed solid - reading it as a surface"): the file decides the mesh is a shell - taken, with its reason
+        taken["mesh"] = "shell"
+        taken["why_shell"] = "the file holds surfaces only - no closed solid"
+        file_said = {k: the_file[k] for k in ("no_closed_solid", "what_that_means", "surface_reading")
+                     if the_file.get(k) is not None}
     out: dict[str, Any] = {"step": step, "their_words": str(words or ""), "taken": taken}
+    if file_said:
+        out["the_file"] = file_said
     out["plain_version_that_is_exactly_right"] = plain(out)
     return out
 
@@ -147,7 +160,8 @@ def plain(f: Mapping) -> str:
         return "Okay, a CFD mesh" + (f" with the flow {t['flow']}" if t.get("flow") else "") + "."
     if route == "FEA":
         kind = "an FEA shell mesh" if t.get("mesh") == "shell" else "an FEA mesh"
-        return f"Okay, {kind}" + (f" for {_a(t['analysis'])} analysis" if t.get("analysis") else "") + "."
+        why = f" - {t['why_shell']}" if t.get("why_shell") else ""
+        return f"Okay, {kind}" + (f" for {_a(t['analysis'])} analysis" if t.get("analysis") else "") + why + "."
     return "Okay, an electronics cooling case."
 
 
@@ -160,7 +174,7 @@ def _block_task() -> str:
             "right after your words (never mention the plan, the panel, Proceed or what comes next). In ONE short "
             "sentence, say back what you took from their answer - exactly the values in `taken`, in natural short "
             "words: the route (CFD, FEA or electronics cooling), the flow (through or around the part), the "
-            "analysis. Use those values as given, never your own reading of their words, and say nothing that is "
+            "analysis, the mesh (a shell) and why when `taken` gives a reason. Use those values as given, never your own reading of their words, and say nothing that is "
             "not in `taken`. No numbers. Never ask a question.\n")
 
 
