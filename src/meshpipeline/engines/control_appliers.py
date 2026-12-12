@@ -135,7 +135,8 @@ def fea_wall_elements(target: dict, value) -> tuple[str, str]:
     """FEA solid: N elements through every wall (PLAN-fea-3's 2; a hot spot's wall keeps its own 3 when that is more).
     Each wall zone is sized thickness / N - also where a size range the user set (their notes or their saved
     meshing standard: fea_plan.user_sized, applied before this) would hold it coarser: the count is the more exact
-    ask and wins there, and the words say how many walls that made finer than the shortest size asked."""
+    ask and wins there, and the words say how many walls that made finer than the shortest size asked. A wall the
+    size typed already holds finer than thickness / N keeps that size: both asks are met (PLAN-fea-45)."""
     n = int(value)
     walls = 0
     under_min: list[float] = []          # the shortest size asked, on each wall the count made finer than it
@@ -145,7 +146,10 @@ def fea_wall_elements(target: dict, value) -> tuple[str, str]:
             continue
         before = float(z["size_m"])
         if z.get("kind") in ("wall", "wall_spot", "taper"):
-            z["size_m"] = float(t) / n
+            # PLAN-fea-45: the count and a size the user typed are both asks - a wall the typed size already holds
+            # finer than thickness / N keeps it (dev lab, 12 Dec: "2 mm on the whole part, 2 elements through the thin
+            # walls" set the 6.5 mm walls to 3.25 mm, coarser than the 2 mm asked)
+            z["size_m"] = min(before, float(t) / n) if z.get("user") else float(t) / n
             z["wall_elements"] = n
             z["why"] = f"{z.get('why', '').split(':')[0]}: {n} elements through it, as your notes ask"
             walls += 1

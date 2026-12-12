@@ -576,15 +576,33 @@ FEA_RULES_ROW = ("fea_rules_short", "Mesh zones short of the FEA plan's rules", 
                  "engines/fea_checks.py (elements per quarter-turn and through the wall at each hot spot)")
 
 
-def through_wall_planned(fea: Mapping | None) -> tuple[int, float, str]:
+def through_wall_planned(fea: Mapping | None) -> tuple[float, float, str]:
     """(elements planned through every wall, the fewest the mesh may read - planned, read to within 10% - and why it
-    is that number in words): the count the notes asked (NOTE-13, quality.fea.through_wall_asked), else PLAN-fea-3's
-    2. One source for the verdict's row, the result's wall line and the report's header."""
+    is that number in words): the count the notes asked (NOTE-13, quality.fea.through_wall_asked); else, where a size
+    the user typed holds the walls coarser (PLAN-fea-45, quality.fea.through_wall_held), the count that size gives
+    at the thinnest wall; else PLAN-fea-3's 2. One source for the verdict's row, the result's wall line and the
+    report's header."""
     from meshpipeline.engines.fea_checks import TOLERANCE
     asked = (fea or {}).get("through_wall_asked")
     if isinstance(asked, (int, float)) and not isinstance(asked, bool) and asked >= 1:
         return int(asked), float(f"{int(asked) * TOLERANCE:.4g}"), ", as your notes ask"
+    held = through_wall_held(fea)
+    if held:
+        n = float(held["through"])
+        return n, float(f"{n * TOLERANCE:.4g}"), f", at the {float(held['size_mm']):.3g} mm you asked"
     return 2, float(f"{2 * TOLERANCE:.4g}"), ""
+
+
+def through_wall_held(fea: Mapping | None) -> dict | None:
+    """PLAN-fea-45: the walls the user's typed size holds under the rule's count (engines/fea_plan.held_walls, kept as
+    quality.fea.through_wall_held by the FEA adapter); None when none is held or a count was asked."""
+    held = (fea or {}).get("through_wall_held")
+    if not isinstance(held, Mapping) or (fea or {}).get("through_wall_asked") is not None:
+        return None
+    try:
+        return dict(held) if float(held["through"]) > 0 and float(held["size_mm"]) > 0 else None
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def fea_limits(quality: Mapping) -> list[dict]:
@@ -616,6 +634,16 @@ def fea_limits(quality: Mapping) -> list[dict]:
              "label": f"Elements through the thinnest wall ({planned} planned{wall_why}; read to within 10%)",
              "measured": _plain(fea_m.get("through_wall_min")),
              "source": "docs/RULES.md PLAN-fea-3 (engines/fea_checks.py)"}]
+    held = through_wall_held(fea_m)
+    if held:
+        # PLAN-fea-45: the walls held under 2 through by the size the user typed - judged above on what that size
+        # gives, and TOLD here as a note (never a silent pass: Areen, 11 Dec - the size holds, warned)
+        from meshpipeline.engines.fea_plan import WALL_ELEMENTS, held_walls_words
+        rows.append({"key": "through_wall_held", "op": "empty", "limit": [],
+                     "measured": [held_walls_words(held)],
+                     "label": (f"Walls with fewer than {WALL_ELEMENTS} elements through them, held by the size you "
+                               "asked"),
+                     "source": "docs/RULES.md PLAN-fea-45 (engines/fea_plan.held_walls)"})
     rows += [{"key": k, "label": lab, "op": op, "limit": lim, "measured": _plain(quality.get(k)),
               "source": src} for k, lab, op, lim, src in (*fea_rows, FEA_RULES_ROW)]
     coarse = fea_m.get("coarsened") if isinstance(fea_m.get("coarsened"), Mapping) else None

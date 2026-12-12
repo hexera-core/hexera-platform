@@ -113,7 +113,10 @@ def test_a_real_part_takes_the_count_through_its_walls_over_a_size_range(tmp_pat
     record[CA.RECORD_KEY] = req
     plan = FD.choose_plan(record, surface, diag, sizes={"Part_1": {"min_m": 0.006, "max_m": 0.008}})
     walls = [z for z in plan["zones"] if z["kind"] == "wall"]
-    assert walls and all(z["size_m"] == pytest.approx(z["thickness_m"] / 3, rel=1e-3) for z in walls)
+    # PLAN-fea-45: both asks met - 3 through each wall, and a wall thick enough to take 3 at the range's 7 mm keeps it
+    # (never coarser than the range for the count)
+    assert walls and all(z["size_m"] == pytest.approx(min(z["thickness_m"] / 3, 0.007), rel=1e-3) for z in walls)
+    assert all(z["thickness_m"] / z["size_m"] >= 3 * (1 - 1e-3) for z in walls)
     assert plan["controls"]["wall_elements"]["status"] == "applied"
     assert any(w.startswith("Walls: 3 elements through every wall, as your notes ask.") for w in plan["words"])
     assert any("to give the 3 elements through them your notes ask for" in w for w in plan["words"])

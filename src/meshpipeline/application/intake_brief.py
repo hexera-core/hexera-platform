@@ -355,9 +355,14 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
         n = int(facts.get("elements") or after.get("elements") or 0)
         if n:
             out["planned"] = n
+        if facts.get("thin_walls_card") or facts.get("thin_walls"):
+            # PLAN-fea-45: the walls the size typed holds under 2 through - one short card row, before Proceed (the
+            # full sentence, with the way back, is the chat's)
+            out["thin_walls"] = str(facts.get("thin_walls_card") or facts["thin_walls"])
         if costing:
             out["base_size_why"] += UPDATING
             out.pop("planned", None)
+            out.pop("thin_walls", None)         # (the reading before this one's: said again when this one is costed)
     elif isinstance(stage_plan, dict) and stage_plan.get("known"):
         held = stage_plan.get("element_order")
         if held in _TET_WORDS:
