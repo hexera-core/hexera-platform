@@ -192,6 +192,10 @@ def measured_of(viewer: Mapping | None) -> dict:
                      ("skins_left_out", "skins_left_out")):
         if fea.get(src) not in (None, "", [], {}):
             out[dst] = fea[src]
+    if isinstance(out.get("checks"), Mapping) and isinstance(out["checks"].get("rows"), (list, tuple)):
+        # (a row's places are the screen's, for its jump to them; the chat has the worst elements below)
+        out["checks"] = {**out["checks"], "rows": [{k: x for k, x in r.items() if k != "places"}
+                                                    if isinstance(r, Mapping) else r for r in out["checks"]["rows"]]}
     fields = _map(surface.get("quality_fields"))
     # CHAT-llm12: THE WORST OF THE MESH, AND WHERE. The quality fields hold each measure under "metrics" (its worst value,
     # its limit, how many elements are past it) and the worst elements themselves under "hotspots" (the measure, the
@@ -201,6 +205,11 @@ def measured_of(viewer: Mapping | None) -> dict:
                for k, m in _map(fields.get("metrics")).items() if isinstance(m, Mapping)}
     if any(metrics.values()):
         out["worst_by_measure"] = {k: m for k, m in metrics.items() if m}
+    # RESULT-tmp4: the same counts the result screen's histograms show - within and past each limit, of how many
+    from meshpipeline.render.quality_spread import counts_for_chat
+    spread = counts_for_chat(fields)
+    if spread:
+        out["spread_by_measure"] = spread
     worst = worst_places(fields.get("hotspots"), _map(v.get("quality")).get("mesh_units")
                          or surface.get("mesh_units"))
     if worst:

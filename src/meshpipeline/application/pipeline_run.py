@@ -1688,9 +1688,7 @@ async def _run_async(req: JobRequest) -> dict:
             TerminalAssembly,
             assemble_and_finalize,
         )
-        _publication = await assemble_and_finalize(
-            AsyncSessionLocal,
-            TerminalAssembly(
+        _assembly = TerminalAssembly(
                 job_id=job_id, owner_id=owner_id, status=final_status,
                 failed_reason=_failed_reason,
                 engine=final_state.get("engine", "") or "",
@@ -1752,7 +1750,49 @@ async def _run_async(req: JobRequest) -> dict:
                 check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
                 # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
                 lead=_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
-                pre_composed_message=str(final_state.get("outcome_message") or "").strip()),
+                pre_composed_message=str(final_state.get("outcome_message") or "").strip())
+        # RESULT-tmp5: THE SIGN-OFF REPORT of a delivered mesh, written from the very result the terminal commit below
+        # renders (the same assembly) and bound to the job before it - a page that cannot be written never touches the
+        # outcome; only being fenced stops this worker, as at artifact registration
+        if final_status == JobStatus.succeeded:
+            from meshpipeline.application.execution_fence import (
+                StaleWorkerFenced as _SignoffFenced,
+            )
+            from meshpipeline.application.execution_fence import (
+                execution_ownership as _signoff_own,
+            )
+            from meshpipeline.application.execution_fence import (
+                lock_ownership_for_commit as _lock_signoff,
+            )
+            from meshpipeline.application.signoff_delivery import deliver_signoff_report
+            from meshpipeline.application.terminal_finalize import (
+                build_terminal_result,
+                read_delivered_types,
+            )
+
+            async def _fence_signoff(db):
+                await _lock_signoff(db, "sign-off report registration")
+
+            try:
+                _signoff_fr = build_terminal_result(
+                    _assembly, delivered_types=await read_delivered_types(AsyncSessionLocal, job_id, jlog=jlog)).result
+                _ref = (_geometry_provenance(final_state) or {})
+                with _signoff_own(ownership, session_factory=AsyncSessionLocal):
+                    await deliver_signoff_report(
+                        AsyncSessionLocal, job_id=job_id, result=_signoff_fr,
+                        workspace=str(final_state.get("openfoam_workspace", "") or ""),
+                        geometry_name=str(_ref.get("original_filename") or ""), owner_id=owner_id,
+                        delivery_attempt=int(final_state.get("retry_count", 0) or 0),
+                        execution_generation=_generation, fence_commit=_fence_signoff)
+            except _SignoffFenced:
+                jlog.warning("Worker FENCED at sign-off report registration - producing no terminal side effects. "
+                             "job_id=%s", job_id)
+                await _worker_engine.dispose()
+                return {"job_id": job_id, "status": "fenced", "skipped": "not_owner"}
+            except Exception as _exc:  # noqa: BLE001 - a reading aid never touches a verdict
+                jlog.warning("sign-off report not written (%s)", _exc)
+        _publication = await assemble_and_finalize(
+            AsyncSessionLocal, _assembly,
             ownership=ownership, lease_repo=lease_repo, job_repo=job_repo, jlog=jlog)
         if _publication.fenced:
             await _worker_engine.dispose()

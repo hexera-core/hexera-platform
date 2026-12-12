@@ -106,6 +106,10 @@ class ArtifactType(str, PyEnum):
     # as surfaces, the problems pinned where they were found and how far each face moved. What the
     # console's repair view draws, never a download. Added by revision 0023.
     repair_viewer    = "repair_viewer"
+    # THE SIGN-OFF REPORT of a delivered run (application/signoff_delivery.py, RESULT-tmp5): one HTML page with the
+    # asks, the quality against its limits and the reviewer's pictures, to print and sign. A download, never a
+    # required class. Added by revision 0027.
+    signoff_report   = "signoff_report"
 
 
 

@@ -577,26 +577,40 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
                 "%d hotspot(s), %.1fs", mesh.n_faces, ni,
                 sum(p["count"] for p in per_patch.values()), len(hot), _time.monotonic() - _t0)
 
+    metrics = {
+        "non_ortho": {"label": "non-orthogonality", "unit": "°",
+                      "limit": float(non_ortho_limit),
+                      "max": float(no.max()) if ni else 0.0,
+                      "n_over": int(np.count_nonzero(no > non_ortho_limit)),
+                      "n_faces": int(ni)},
+        "skewness": {"label": "skewness", "unit": "",
+                     "limit": float(skew_limit), "boundary_limit": BOUNDARY_SKEW_LIMIT,
+                     "max": float(sk.max()),
+                     "n_over": int(np.count_nonzero(sk > sk_limits)),
+                     "n_faces": int(mesh.n_faces)},
+        "aspect_ratio": {"label": "aspect ratio", "unit": "",
+                         "limit": float(aspect_limit),
+                         "floor": 1.0, "scale_to": float(max(ar.max(), 2.0)),
+                         "max": float(ar.max()),
+                         "n_over": int(np.count_nonzero(ar_faces > ar_limits)),
+                         "n_faces": int(mesh.n_faces)},
+    }
+    # RESULT-tmp4: each measure's spread and its worst places, from the arrays above - counted on what the measure
+    # lives on (a face's angle on the faces between two cells, the skewness on every face against its own bar, the
+    # aspect ratio on the cells), so the count past the limit is the true total the result reads
+    from meshpipeline.render.quality_spread import spread
+    _t1 = _time.monotonic()
+    for key, got in (
+            ("non_ortho", spread(no, non_ortho_limit, centres=fCtrs[:ni], noun="face")),
+            ("skewness", spread(sk, skew_limit, past=sk > sk_limits, centres=fCtrs, noun="face")),
+            ("aspect_ratio", spread(ar, aspect_limit, centres=cCtrs, noun="cell"))):
+        if got:
+            metrics[key]["spread"] = got
+    logger.info("viewer quality spreads: %.2fs (%s)", _time.monotonic() - _t1, "RESULT-tmp4")
+
     return {
         "basis": "owner_cell_max",
-        "metrics": {
-            "non_ortho": {"label": "non-orthogonality", "unit": "°",
-                          "limit": float(non_ortho_limit),
-                          "max": float(no.max()) if ni else 0.0,
-                          "n_over": int(np.count_nonzero(no > non_ortho_limit)),
-                          "n_faces": int(ni)},
-            "skewness": {"label": "skewness", "unit": "",
-                         "limit": float(skew_limit), "boundary_limit": BOUNDARY_SKEW_LIMIT,
-                         "max": float(sk.max()),
-                         "n_over": int(np.count_nonzero(sk > sk_limits)),
-                         "n_faces": int(mesh.n_faces)},
-            "aspect_ratio": {"label": "aspect ratio", "unit": "",
-                             "limit": float(aspect_limit),
-                             "floor": 1.0, "scale_to": float(max(ar.max(), 2.0)),
-                             "max": float(ar.max()),
-                             "n_over": int(np.count_nonzero(ar_faces > ar_limits)),
-                             "n_faces": int(mesh.n_faces)},
-        },
+        "metrics": metrics,
         "patches": per_patch,
         "hotspots": hot,
     }

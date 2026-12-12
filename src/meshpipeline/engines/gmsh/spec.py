@@ -94,6 +94,39 @@ def _place_index(resp, mesh, workspace, **kw) -> None:
         logging.getLogger(__name__).warning("place index not attached: %s", type(exc).__name__)
 
 
+def _link_rows(resp: dict, mesh) -> None:
+    """RESULT-tmp4: each row of the result's check that a heatmap measure reads at the same limit names it, and a
+    model's solid-element rows carry where their elements past the limit are (engines/solid_shape.places, measured on
+    the mesh's own hexahedra, wedges, pyramids and tetrahedra) - so the result screen can take the user to them. Never
+    a reason to lose the view."""
+    try:
+        import time
+        from types import SimpleNamespace
+
+        import numpy as np
+
+        from meshpipeline.render.quality_spread import WORST_CAP, link_rows
+        rows = (((resp.get("fea") or {}).get("check") or {}).get("rows")) or []
+        if not rows:
+            return
+        metrics = (resp.get("quality_fields") or {}).get("metrics") or {}
+        places = None
+        cells = [np.asarray(c) for c in ((mesh or {}).get("cells") or ()) if len(c)]
+        if cells and any(str((r or {}).get("key") or "").startswith("solid_") for r in rows):
+            from meshpipeline.engines.solid_shape import places as solid_places
+            kinds = {8: "CHEXA", 6: "CPENTA", 5: "CPYRAM", 4: "CTETRA"}
+            t0 = time.monotonic()
+            places = solid_places(SimpleNamespace(nodes=np.asarray(mesh["points"], float), blocks=[
+                SimpleNamespace(kind=kinds[c.shape[1]], conn=c + 1) for c in cells if c.shape[1] in kinds]),
+                cap=WORST_CAP)
+            import logging
+            logging.getLogger(__name__).info("solid element places: %.2fs (RESULT-tmp4)", time.monotonic() - t0)
+        link_rows(rows, metrics, places)
+    except Exception as exc:  # noqa: BLE001 - a link is a convenience; the view stands without it
+        import logging
+        logging.getLogger(__name__).warning("result rows not linked: %s", type(exc).__name__)
+
+
 def _viewer_surface():
     from meshpipeline.engines.gmsh.viewer_surface import read_msh, surface_patches_of
     from meshpipeline.render.viewer_pack import stl_response
@@ -109,6 +142,7 @@ def _viewer_surface():
             from meshpipeline.engines.fea_view_quality import attach as attach_fea_quality
             from meshpipeline.engines.shell_delivery import is_shell_workspace
             from meshpipeline.render.viewer_pack import polygon_response
+            mesh = None
             try:
                 mesh = read_msh(workspace, by_face=True, face_names=viewer_face_names(workspace))
                 # A DELIVERED SHELL IS QUADS: drawn as its real elements, so "Solid + edges" shows the
@@ -146,6 +180,7 @@ def _viewer_surface():
                 fea = results(workspace)
                 if fea:
                     resp["fea"] = {**fea, "view_note": resp["view_note"]} if resp.get("view_note") else fea
+                    _link_rows(resp, mesh)
             return resp
         # named boundary groups from mesh.msh → the shared kind=stl payload, coloured by the
         # quality of the cells behind each face - the same measurement an OpenFOAM mesh gets

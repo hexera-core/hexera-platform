@@ -442,6 +442,13 @@ def _build_plan(job_id: uuid.UUID, workspace: Path, scratch: list[Path],
     _vpath = Path(_vname)
     _vpath.write_text(json.dumps(_payload, sort_keys=True, default=str))
     scratch.append(_vpath)
+    # RESULT-tmp5: the few parts of the payload the sign-off report reads at the end of the run (application/
+    # signoff_delivery), kept beside the workspace - small, no patches. A report without them has no quality table.
+    try:
+        from meshpipeline.render.signoff_report import VIEW_FILE, view_facts
+        (workspace / VIEW_FILE).write_text(json.dumps(view_facts(_payload), sort_keys=True, default=str))
+    except Exception:  # noqa: BLE001 - a reading aid; the mesh is the deliverable
+        logger.warning("signoff report: the view facts were not kept", exc_info=True)
     plan.append(_Planned(ArtifactType.viewer_data, VIEWER_LOGICAL_KEY,
                          f"jobs/{job_id}/{VIEWER_LOGICAL_KEY}.json",
                          "application/json", _vpath,
