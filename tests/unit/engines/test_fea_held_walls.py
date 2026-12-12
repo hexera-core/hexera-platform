@@ -101,7 +101,7 @@ def test_the_plan_step_says_the_held_size_on_the_card_and_to_the_chat():
     # the chat: the plan made with the notes (its zones as kept) says the size held and the count it gives
     said = ML.planned_thinnest_wall({**PC.zones_kept(plan), "with_your_notes": True})
     assert said["planned_size_mm"] == 2.0 and said["planned_through_wall"] == 0.75 and said["held_by_your_size"]
-    assert said["rules_size_mm"] == 0.75 and said["warning"] == facts["thin_walls"]
+    assert said["rules_size_mm"] == 0.75 and said["warning"] == facts["thin_walls"] and said["needed"] == 2.0
     # ...and so does the check's own plan (made before the notes), told the held walls of the costed reading
     rules_only = PC.zones_kept(_plan(_zones()))
     said = ML.planned_thinnest_wall(rules_only, held=facts["thin_walls_held"])

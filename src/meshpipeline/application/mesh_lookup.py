@@ -708,6 +708,8 @@ def planned_thinnest_wall(plan: Mapping | None, held: Mapping | None = None) -> 
                "what_this_is": PLAN_WALL_NOTE}
         from meshpipeline.engines import fea_plan as FR
         mine = FR.held_walls([z])
+        if mine is not None:
+            mine["walls"] = int((FR.held_walls(zones) or mine)["walls"])     # every wall held, said with it
         if mine is None and isinstance(held, Mapping) and held.get("size_mm") and not (plan or {}).get("with_your_notes"):
             # a plan made before the notes: the size the notes hold the walls at, from the plan they were costed with
             size = float(held["size_mm"])
@@ -718,6 +720,7 @@ def planned_thinnest_wall(plan: Mapping | None, held: Mapping | None = None) -> 
         if mine:
             out.update(planned_size_mm=round(float(mine["size_mm"]), 4),
                        planned_through_wall=round(float(mine["through"]), 2), held_by_your_size=True,
+                       needed=float(FR.WALL_ELEMENTS),          # (the rule's count; the held one is planned_through_wall)
                        **({"rules_size_mm": round(float(mine["rules_size_mm"]), 4)} if mine.get("rules_size_mm") else {}),
                        warning=FR.held_walls_words(mine), what_this_is=f"{PLAN_WALL_NOTE}. {PLAN_WALL_HELD_NOTE}")
         return out
