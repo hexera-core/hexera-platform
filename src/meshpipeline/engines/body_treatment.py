@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from meshpipeline.contracts import body_names as BN
 from meshpipeline.contracts import model_spec as MS
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,13 @@ TIED_WORDS = "{names} tied to the shells where they meet ({ties:,} ties)."
 NOT_JOINED_WORDS = ("{names} {does} not meet a shell edge or sit on a shell's face, so {it} {is_} in the model but "
                     "not tied to the shells: tie {obj} to {its} neighbours in your solver.")
 SOLID_FAILED = ("{names} could not be meshed as a solid ({why}); {it} is meshed as a shell with the rest instead.")
+
+
+def said_names(ids, spec: Mapping | None, names: Mapping[str, str] | None = None) -> dict[str, str]:
+    """NOTE-52: each body as the Parts list names it - the spec's name, else the file's, else "part k" - never its
+    id ("Part_6 tied to the shells" on a body named Block). Pure."""
+    known = {**{str(k): str(v) for k, v in (names or {}).items() if v}, **BN.of_spec(spec)}
+    return {str(pid): BN.said(str(pid), known) for pid in ids}
 
 
 def _names(ids, names: Mapping[str, str]) -> str:
@@ -152,8 +160,7 @@ def run(ws: Path, step: Path | str, *, mm_per_unit: float, source: str = "", tar
     try:
         solids = solids_of(step, mm_per_unit)
         ids = [f"Part_{k + 1}" for k in range(len(solids))]
-        nm = {pid: str((((spec or {}).get("bodies") or {}).get(pid) or {}).get("name") or (names or {}).get(pid) or pid)
-              for pid in ids}
+        nm = said_names(ids, spec, names)
         p = plan(spec, ids)
         rec["treatments"] = p
         if p["out"]:

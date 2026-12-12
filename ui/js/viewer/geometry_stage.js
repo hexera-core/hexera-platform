@@ -555,6 +555,27 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */
+/* THE FLOW ARROW (the yacht, 11 Dec: drawn through the middle of the part, only its ends showed - four red lines out
+   of the stern and one through the bow, read as marks). ONE ARROW, AHEAD OF THE PART: it ends a gap short of the face
+   the flow meets first and points along the flow, clear of the part's box, sized from the box so it reads on a 32 m
+   hull and a 40 mm bracket alike - a shaft and a flat two-line head. `bounds` [x0, x1, y0, y1, z0, z1] (metres),
+   `axis` "+x" .. "-z". {pts: flat xyz, lines: vtk cells, dir}. Pure. */
+export function flowArrow(bounds, axis) {
+  const k = { x: 0, y: 1, z: 2 }[String(axis || "+x")[1]] ?? 0, sign = String(axis || "+x")[0] === "-" ? -1 : 1;
+  const dir = [0, 0, 0]; dir[k] = sign;
+  const size = [bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]];
+  const diag = Math.hypot(size[0], size[1], size[2]) || 1;
+  const len = 0.4 * Math.max(size[k], 0.3 * diag), gap = 0.1 * len, h = 0.15 * len;   // near enough to frame with it
+  const mid = [(bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2, (bounds[4] + bounds[5]) / 2];
+  const face = sign > 0 ? bounds[2 * k] : bounds[2 * k + 1];          // where the flow meets the part
+  const tip = mid.slice(); tip[k] = face - sign * gap;
+  const tail = mid.slice(); tail[k] = tip[k] - sign * len;
+  const u = [0, 0, 0]; u[k === 2 ? 0 : 2] = 1;                        // the head lies in the upright plane
+  const back = tip.map((v, i) => v - dir[i] * 2 * h);
+  const pts = [...tail, ...tip, ...back.map((v, i) => v + u[i] * h), ...back.map((v, i) => v - u[i] * h)];
+  return { pts, lines: [2, 0, 1, 2, 1, 2, 2, 1, 3], dir };
+}
+
 export function pinText(id, name, role) {
   const n = String(name || "").trim(), r = String(role || "");
   const said = r === "not_an_opening" ? "not an opening" : r;
@@ -1221,7 +1242,8 @@ function initScene(sessionId, box, surf, p) {
   /* A BODY IN A FLOW: an arrow for the way the fluid travels and the far-field box the mesh
      will be built in, both drawn from the form and redrawn as the user changes it. */
   let decor = [];
-  function clearDecor() { decor.forEach((a) => ren.removeActor(a)); decor = []; }
+  let arrowNow = null;
+  function clearDecor() { decor.forEach((a) => ren.removeActor(a)); decor = []; arrowNow = null; }
   function lineActor(pts, lines, color, width) {
     const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
     pd.getPoints().setData(Float32Array.from(pts), 3); pd.getLines().setData(Uint32Array.from(lines));
@@ -1239,18 +1261,10 @@ function initScene(sessionId, box, surf, p) {
     const ex = readExternal(form, p);
     const axis = ex.flow_axis && ex.flow_axis !== "unknown" ? ex.flow_axis : "+x";
     const k = { x: 0, y: 1, z: 2 }[axis[1]], sign = axis[0] === "-" ? -1 : 1;
-    const dir = [0, 0, 0]; dir[k] = sign;
     const size = [partBounds[1] - partBounds[0], partBounds[3] - partBounds[2], partBounds[5] - partBounds[4]];
     const L = (ex.reference_length_mm || 0) > 0 ? ex.reference_length_mm / 1000 : (size[k] || diag);
-    const c = centre;
-    const half = 0.7 * Math.max(size[k], 0.3 * diag);
-    const tail = c.map((v, i) => v - dir[i] * half), tip = c.map((v, i) => v + dir[i] * half);
-    const u = k === 2 ? [1, 0, 0] : [0, 0, 1], w = [dir[1] * u[2] - dir[2] * u[1], dir[2] * u[0] - dir[0] * u[2], dir[0] * u[1] - dir[1] * u[0]];
-    const h = 0.12 * half;
-    const back = tip.map((v, i) => v - dir[i] * h * 2);
-    const pts = [...tail, ...tip, ...back.map((v, i) => v + u[i] * h), ...back.map((v, i) => v - u[i] * h),
-                 ...back.map((v, i) => v + w[i] * h), ...back.map((v, i) => v - w[i] * h)];
-    lineActor(pts, [2, 0, 1, 2, 1, 2, 2, 1, 3, 2, 1, 4, 2, 1, 5], SEL, 3);
+    arrowNow = flowArrow(partBounds, axis);
+    lineActor(arrowNow.pts, arrowNow.lines, SEL, 3);
     const e = ex.extents || {};
     const lo = partBounds.filter((_, i) => i % 2 === 0), hi = partBounds.filter((_, i) => i % 2 === 1);
     const up = (sign > 0 ? e.upstream : e.downstream) || 5, down = (sign > 0 ? e.downstream : e.upstream) || 5;
@@ -1313,7 +1327,8 @@ function initScene(sessionId, box, surf, p) {
     tracing: () => (trace ? trace.length : null), adding: () => addMode,
     measuring: () => measuring, measured: () => measuredNow(), measureAt, screenOf,
     openings: () => (p.openings || []).map((o) => Number(o.id)),
-    external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length }),
+    external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length,
+                       arrowPts: arrowNow ? Array.from(arrowNow.pts) : null, partBounds: partBounds.slice() }),
     visible: () => { marks.layout(); return pins.filter((pn) => pn.el.style.display !== "none").length; },
     // what the marks draw now: {marks, single (drawn on their own), merged: [count of each merged mark]}
     marks: () => { marks.layout(); return marks.state(); },

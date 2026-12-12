@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from meshpipeline.contracts import body_names as BN
 from meshpipeline.contracts import model_spec as MS
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,20 @@ def save(session_id: str, record: Mapping) -> None:
 # the words
 # #
 
+def only_starts_the_run(text: str) -> bool:
+    """NOTE-48, ONE READING: a message that only starts the run ("Proceed", "go", "yes do it", "ok let's mesh it") adds
+    no ask, so it is no word of the model's: the card, the cost and the run keep the reading of the last message that
+    said something. Typing "Proceed" moved the words on from the model reading's key, the card read for it held no
+    model, and the plan card said "Engine: tetrahedral or shell mesh / Elements: Tetrahedra, 10-node" for "hex mesh,
+    5 mm" while the run went the brick route (dev, 11 Dec, job 19ec1c38). Never a message with a number, a unit or a
+    mesh word in it (plan_talk.requirement_content), never a question, never a go with a condition. Pure."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    t = str(text or "")
+    if not t.strip() or "?" in t or PT.requirement_content(t):
+        return False
+    return PT.exact_go(t) or PT._plain_go(t)
+
+
 def words_of(session: Any) -> list[dict]:
     """The user's own words, in order: every message they typed (with the faces it picked) and every note from the
     console's box. The application's own turns are never the user's."""
@@ -82,6 +97,8 @@ def words_of(session: Any) -> list[dict]:
         if system_written(text):
             continue
         faces = carried(m).get("faces") or []
+        if not faces and not carried(m).get("attachments") and only_starts_the_run(text):
+            continue                    # NOTE-48: "Proceed" / "go" adds no ask - the reading before it stands
         if text.strip() or faces:
             out.append({"text": text, **({"faces": faces} if faces else {})})
         documents(m)
@@ -91,6 +108,8 @@ def words_of(session: Any) -> list[dict]:
             documents(n)
             continue
         faces = carried(n).get("faces") or []
+        if not faces and not carried(n).get("attachments") and only_starts_the_run(str(n.get("text") or "")):
+            continue
         out.append({"text": str(n.get("text") or ""), **({"faces": faces} if faces else {})})
         documents(n)
     return out
@@ -179,12 +198,18 @@ def facts_of(check: Mapping | None, model: Mapping | None = None) -> dict | None
         bodies.append(b)
         by_id[b["id"]] = b
     for r in table:
+        owner = by_id.get(str(r.get("in_part") or ""))
+        if r.get("feature") and str(r.get("kind") or "") == "flange" and owner is not None:
+            # NOTE-54: a flange - a plate-like region with bolt holes through it, and its thickness
+            owner.setdefault("flanges", []).append(
+                {"id": str(r["id"]), "name": str(r.get("name") or ""),
+                 **({"thickness_mm": r["thickness_mm"]} if r.get("thickness_mm") else {})})
         if not r.get("feature") or str(r.get("kind") or "") not in ("hole", "hole group", "bore"):
             continue
-        owner = by_id.get(str(r.get("in_part") or ""))
         if owner is None:
             continue
-        h: dict[str, Any] = {"id": str(r["id"]), "name": str(r.get("name") or ""), "count": int(r.get("count") or 1)}
+        h: dict[str, Any] = {"id": str(r["id"]), "name": str(r.get("name") or ""), "count": int(r.get("count") or 1),
+                             **({"bolt": True} if r.get("bolt") else {})}     # NOTE-54: holes a bolt would use
         m = _DIAM.search(h["name"])
         if m:
             h["diameter_mm"] = float(m.group(1))
@@ -270,9 +295,36 @@ def _ids(facts: Mapping | None) -> list[str]:
 
 
 def spec_of(record: Mapping, facts: Mapping | None = None) -> dict:
-    """The reading with the user's edits on top (NOTE-spec3), checked."""
-    return MS.with_edits(record.get("read") or MS.empty(), record.get("edits") or [],
+    """The reading with the user's edits on top (NOTE-spec3), checked; its bodies named as the Parts list names them
+    (NOTE-52, with_body_names)."""
+    spec = MS.with_edits(record.get("read") or MS.empty(), record.get("edits") or [],
                          bodies=_ids(facts) if facts else None)
+    return with_body_names(spec, facts) if facts else spec
+
+
+def file_names(facts: Mapping | None) -> dict[str, str]:
+    """Each body's own name from the file, where it reads as one (contracts/body_names.readable)."""
+    return {k: n for k, v in BN.of_rows((facts or {}).get("bodies")).items() if (n := BN.readable(v))}
+
+
+def with_body_names(spec: Mapping, facts: Mapping | None) -> dict:
+    """NOTE-52: the spec's bodies and its card rows about parts carry the name the Parts list shows - the file's own
+    name - where they carried none or only an id ("Part_6"), so every line written from the spec (the treatment rows,
+    the joins, the chat's turn) names a body as the Parts list does. A name the reading or the user gave stays. Pure."""
+    names = file_names(facts)
+    out = copy.deepcopy(dict(spec))
+    if not names:
+        return out
+    for bid, b in (out.get("bodies") or {}).items():
+        if isinstance(b, dict) and str(bid) in names and BN.is_id_said(b.get("name")):
+            b["name"] = names[str(bid)]
+    known = {**names, **BN.of_spec(out)}
+    for r in out.get("brief") or []:
+        about = r.get("about") if isinstance(r, dict) else None
+        if (isinstance(about, dict) and about.get("kind") == "part" and about.get("ids")
+                and BN.is_id_said(about.get("name"))):
+            about["name"] = BN.listed([str(i) for i in about["ids"]], known)
+    return out
 
 
 def centres_of(facts: Mapping | None) -> dict[str, list[float]]:
@@ -573,10 +625,10 @@ _MIX_WORDS = {"shell": "shell", "solid": "solid", "solid_hex": "solid (hex)", "l
 
 
 def _named(ids: Sequence[str], names: Mapping[str, str]) -> str:
-    """One or two parts by name, more by their count."""
+    """One or two parts by name (NOTE-52: as the Parts list names them), more by their count."""
     if len(ids) > 2:
         return f"{len(ids)} parts"
-    return " and ".join(names.get(i) or f"part {i}" for i in ids)
+    return BN.listed(ids, names)
 
 
 def mix_words(spec: Mapping | None, facts: Mapping | None) -> str:
@@ -745,4 +797,4 @@ def for_run(session_id: str) -> dict | None:
 
 __all__ = ["READING_WORDS", "RULE", "RULE_FLOW_BRIEF", "RULE_READ_AT_RUN", "SPEC_FILE", "UNREAD_WORDS", "edit",
            "facts_of", "for_flow_run", "for_run", "for_shell_run", "key_of", "load", "mark_for_run", "mix_words",
-           "neighbours", "plan_mix", "body_ids", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]
+           "neighbours", "only_starts_the_run", "plan_mix", "body_ids", "read_for_run", "read_now", "run_mesh_as", "save", "spec_of", "treatments_edited", "view", "words_of"]

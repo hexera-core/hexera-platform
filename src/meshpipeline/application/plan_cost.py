@@ -184,7 +184,43 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
     if said:
         side["target"] = said
     side["plan"] = plan_facts(plan, asked)
-    return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used"}
+    return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used",
+            "zones": zones_kept(plan)}
+
+
+# CHAT-F4: the plan the run would make with the user's notes, kept beside the check for the plan step's lookups
+# (application/mesh_lookup.NOTES_PLAN_FILE)
+#: at most this many zones are kept (the finest first)
+NOTES_PLAN_ZONES = 800
+_ZONE_KEYS = ("id", "kind", "size_m", "thickness_m", "radius_m", "at_m", "rule", "valid_held", "part")
+
+
+def zones_kept(plan: Mapping) -> dict:
+    """CHAT-F4: the plan's zones (its sizes face by face, as the run would set them with the user's notes) and its base
+    and whole-part size, compact. Pure."""
+    zs = sorted((z for z in plan.get("zones") or () if isinstance(z, Mapping) and float(z.get("size_m") or 0) > 0),
+                key=lambda z: float(z["size_m"]))[:NOTES_PLAN_ZONES]
+    whole = next((v for v in (plan.get("user_sizes") or {}).values() if isinstance(v, Mapping) and v.get("whole")),
+                 None)
+    return {"base_size_m": plan.get("base_size_m"),
+            "zones": [{**{k: z[k] for k in _ZONE_KEYS if z.get(k) not in (None, "", [], {})},
+                       "faces": [str(f) for f in (z.get("faces") or ())][:60]} for z in zs],
+            **({"whole_mm": [round(float(whole["min_m"]) * 1e3, 4), round(float(whole["max_m"]) * 1e3, 4)]}
+               if whole and whole.get("min_m") is not None and whole.get("max_m") is not None else {})}
+
+
+def keep_notes_plan(session_id: str, zones: Mapping | None) -> None:
+    """CHAT-F4: keep the plan with the notes beside the check (application/mesh_lookup.kept_plan reads it while the
+    reading it was costed for is the latest). Never raises."""
+    if not session_id or not isinstance(zones, Mapping) or not zones.get("zones"):
+        return
+    try:
+        from meshpipeline.application.geometry_check import _store_json, check_object_key
+        from meshpipeline.application.mesh_lookup import NOTES_PLAN_FILE
+        _store_json(check_object_key(session_id, NOTES_PLAN_FILE), {"rule": "CHAT-F4", "at": time.time(), **zones})
+    except Exception as exc:  # noqa: BLE001 - the lookups read the check's own plan
+        logger.info("plan cost: the plan with the notes was not kept (%s) - session=%s", type(exc).__name__,
+                    session_id)
 
 
 #: NOTE-xx: the element as the plan hands it to the mesher, in plain words
@@ -291,7 +327,8 @@ def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], sec
     return {"rule": RULE, "before": b, "after": a, "factor": round(factor, 2) if factor else None,
             "bigger_machine": bool(bigger), "ai_args": after["ai_args"],
             "floor": bool(FEA_AI) and not after["ai_used"], "seconds": round(time.time() - t0, 2),
-            **({"base": base} if base is not None else {})}
+            **({"base": base} if base is not None else {}),
+            **({"_notes_plan": after["zones"]} if after.get("zones") else {})}
 
 
 #: NOTE-xx: a shell's elements in the plan step's words (engines/shell_writers: linear plates, a few triangles)
@@ -352,6 +389,140 @@ def shell_side(got: dict, session_id: str, *, asked: Mapping | None, user_notes)
             "factor": round(n1 / n0, 2) if n0 and n1 else None, "bigger_machine": False, "floor": False}
 
 
+#: NOTE-57: a model that shells some bodies and keeps others solid is costed as the run builds that mix
+RULE_MIX = "NOTE-57"
+#: NOTE-57: a mix's elements in the plan step's words (engines/body_treatment: plates on the shells, tetrahedra on the
+#: solids, quadratic as the solid path makes them)
+MIX_ELEMENT_WORDS = f"{SHELL_ELEMENT_WORDS} on the shell parts; 10-node (quadratic) tetrahedra on the solid parts"
+
+
+def mix_of(session_id: str) -> dict[str, list[str]] | None:
+    """NOTE-57: the bodies' treatments (engines/body_treatment.plan: {"shell", "solid", "out"}) when the model spec
+    the run obeys shells some bodies and keeps at least one solid ("I want this to be solid, everything else a shell":
+    the card says "Shell: 5 parts; solid: Block"); None otherwise. Never raises."""
+    try:
+        from meshpipeline.application import model_spec as AMS
+        from meshpipeline.contracts import model_spec as MSC
+        from meshpipeline.engines import body_treatment as BT
+
+        spec = AMS.for_run(session_id)
+        if MSC.mesh_as(spec) != "shell":
+            return None
+        ids = AMS.body_ids(session_id)
+        p = BT.plan(spec, ids) if len(ids) > 1 else None
+        return p if p and p["shell"] and p["solid"] else None
+    except Exception as exc:  # noqa: BLE001 - not known: costed as before
+        logger.info("plan cost: the bodies' treatments not read (%s) - session=%s", type(exc).__name__, session_id)
+        return None
+
+
+def mix_counts(cad: Path, mm_per_unit: float, mix: Mapping, work: Path, *, requirements: Mapping | None = None,
+               target: Mapping | None = None) -> dict:
+    """NOTE-57: THE COUNT OF A MIX BY THE RUN'S OWN STEPS (engines/body_treatment.run), with nothing typed ("before")
+    and with what the user typed ("after"): the shell bodies mid-surfaced (cad/midsurface.extract_file) and counted
+    by the shell plan's own function (shell_adapter.plan_inputs + planned_elements), the solid bodies staged and
+    planned by the solid path the run meshes them with (engines/mixed_run.stage_region + region_plan). Each side:
+    {"shell", "solid", "elements", "shell_size_mm", "solid_plan"}. Bodies left out count nothing. Raises what those
+    steps raise."""
+    import copy
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import body_treatment as BT
+    from meshpipeline.engines import mixed_run as MXR
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    solids = BT.solids_of(cad, mm_per_unit)
+    ids = [f"Part_{k + 1}" for k in range(len(solids))]
+
+    def shapes(which: str) -> list:
+        return [solids[ids.index(str(i))] for i in mix.get(which) or () if str(i) in ids]
+
+    sides: dict[str, dict] = {"before": {"shell": 0, "solid": 0}, "after": {"shell": 0, "solid": 0}}
+    asks = {"before": (None, None), "after": (requirements, target)}
+    shell = shapes("shell")
+    if shell:
+        out = work / "shell"
+        out.mkdir(parents=True, exist_ok=True)
+        record = ms.extract_file(BT._write(shell, work / "shell_bodies.brep"), out, mm_per_unit=mm_per_unit)
+        inputs = (SA.plan_inputs(out / ms.SURFACE_FILE, record, mm_per_unit=mm_per_unit)
+                  if record.get("surface_faces") else None)
+        for side, (req, tgt) in asks.items():
+            got = SA.planned_elements(inputs, requirements=dict(req) if req else None,
+                                      target=dict(tgt) if tgt else None) if inputs else None
+            sides[side]["shell"] = int((got or {}).get("elements") or 0)
+            sides[side]["shell_size_mm"] = (got or {}).get("size_mm")
+    solid = shapes("solid")
+    if solid:
+        rec, surface, diag_m = MXR.stage_region(ms._compound(BT._scaled(solid, mm_per_unit)), work / "solid")
+        for side, (req, _tgt) in asks.items():
+            plan = MXR.region_plan(copy.deepcopy(rec), surface, diag_m, dict(req) if req else None)
+            sides[side]["solid"] = int((plan.get("estimate") or {}).get("elements") or 0)
+            sides[side]["solid_plan"] = plan
+    for s in sides.values():
+        s["elements"] = int(s["shell"]) + int(s["solid"])
+    return sides
+
+
+def _upload_cad(stored: Mapping, work: Path) -> tuple[Path, float]:
+    """The upload as a CAD file and its millimetres per unit, as the run reads it (the check's unit)."""
+    from meshpipeline.application.geometry_check import _fetch
+    from meshpipeline.cad.ingest import canonicalise
+    from meshpipeline.contracts.geometry_source import GeometrySourceRef
+    from meshpipeline.contracts.intake_formats import GeometryKind
+
+    ref = GeometrySourceRef.from_payload(stored["source"])
+    canonical = canonicalise(_fetch(ref, work), work, stem="geometry", ecxml_form="placed")
+    if canonical.kind is not GeometryKind.cad:
+        raise ValueError("not a CAD solid")
+    return canonical.path, 1000.0 * float((stored.get("facts") or {}).get("scale_to_m") or 0.001)
+
+
+def mix_side(session_id: str, mix: Mapping, *, asked: Mapping | None, user_notes) -> dict | None:
+    """NOTE-57: the cost of a reading on a model that shells some bodies and keeps others solid - the mix with
+    nothing typed (`before`, as shell_side's) against the mix with what the user typed (`after`), each the count of
+    what the run builds (mix_counts) - never the all-solid plan (panels.step, dev 11 Dec: 5 sheets as shells and the
+    Block solid were still said as "at least 8.3 million elements, about 65 minutes, refinement down to about 1 mm
+    at the thin walls"). None when it cannot be counted. Never raises."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    t0 = time.time()
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        stored = read_check(session_id) or {}
+        target = None
+        try:
+            from meshpipeline.engines import fea_driver as FD
+            target = FD.element_target({"user_notes": list(user_notes or [])}, {}, dict(asked) if asked else None)
+        except Exception:  # noqa: BLE001 - no count read: the sizes alone
+            target = None
+        target = target if isinstance(target, Mapping) and target.get("elements") else None
+        req = MR.requirements_of(dict(asked)) if isinstance(asked, Mapping) else None
+        with tempfile.TemporaryDirectory(prefix="plan_cost_mix_") as tmp:
+            cad, mm = _upload_cad(stored, Path(tmp))
+            sides = mix_counts(cad, mm, mix, Path(tmp) / "mix", requirements=req, target=target)
+        b, a = sides["before"], sides["after"]
+        if not a["elements"]:
+            return None
+        plan: dict[str, Any] = {"mix": True, "elements": a["elements"], "shell_elements": a["shell"],
+                                "solid_elements": a["solid"], "element": MIX_ELEMENT_WORDS,
+                                "from_you": ["sizes"] if req or target else []}
+        if a.get("shell_size_mm"):
+            plan["base_mm"] = float(f"{float(a['shell_size_mm']):.3g}")
+        if isinstance(asked, Mapping) and asked.get("status") == "used":
+            plan["not_applied"] = [str(q) for q in asked.get("not_applied") or [] if str(q or "").strip()]
+        got = {"rule": RULE_MIX, "before": {"elements": b["elements"]} if b["elements"] else None,
+               "after": {"elements": a["elements"], "plan": plan},
+               "factor": round(a["elements"] / b["elements"], 2) if b["elements"] else None,
+               "bigger_machine": False, "floor": False, "ai_args": "", "seconds": round(time.time() - t0, 2)}
+        logger.info("plan cost: mix %d shell + %d solid elements in %.1fs (%s) - session=%s", a["shell"], a["solid"],
+                    got["seconds"], RULE_MIX, session_id)
+        return got
+    except Exception as exc:  # noqa: BLE001 - no cost said; the run plans and tells it
+        logger.warning("plan cost: the mix not costed (%s: %s) - session=%s", type(exc).__name__, str(exc)[:200],
+                       session_id)
+        return None
+
+
 def stage_sized(session_id: str) -> bool:
     """Whether the stage sized this session's FEA part (PLAN-fea-22) - only then is anything costed. Never raises."""
     try:
@@ -403,6 +574,11 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
     standard alone (meshing_standard.decide_and_base, then fea_driver.requirements_section). `ai_state`: what the
     run's AI step is shown besides the notes (the request, the owner, the standard). Never raises."""
     try:
+        mix = mix_of(session_id)
+        if mix is not None:
+            # NOTE-57: some bodies shells, the others solid - costed as that mix is built, never as all solid (the
+            # treatments themselves change the count, so it is costed with nothing typed too)
+            return mix_side(session_id, mix, asked=asked, user_notes=user_notes)
         if not wanted(section, _counts(user_notes), asked):
             return {"rule": RULE, "status": NOTHING}
         if not stage_sized(session_id):
@@ -435,6 +611,9 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
         if shell:
             # NOTE-xx: a shell run's mesh is not this solid plan - its count is the shell plan's own (shell_side)
             got = shell_side(got, session_id, asked=asked, user_notes=user_notes)
+        notes_plan = got.pop("_notes_plan", None)
+        if not shell:
+            keep_notes_plan(session_id, notes_plan)
         base = got.pop("base", None)
         if base is not None:
             # planned here first: the card shows it too from now on (and a run started with nothing typed uses its AI

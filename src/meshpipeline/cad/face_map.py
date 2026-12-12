@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -230,13 +231,15 @@ def _n(v: float) -> str:
     return f"{v:.3g}"
 
 
-def label(fm: FaceMap, k: int) -> str:
+def label(fm: FaceMap, k: int, names: Mapping[str, str] | None = None) -> str:
     """The chip's words for face k: its name as a person reads it and what it is - "Face 12 · round Ø20 mm",
-    "Face 7 · flat 40 × 25 mm", "Part 2 face 5 · curved R3 mm", "Region 4 · flat 120 × 80 mm"."""
+    "Face 7 · flat 40 × 25 mm", "Part 2 face 5 · curved R3 mm", "Region 4 · flat 120 × 80 mm". `names`: the parts'
+    own names (id -> name): a part with a real one is said by it, as the Parts list shows it ("Block face 5", NOTE-52)."""
+    from meshpipeline.contracts.body_names import readable
     name = fm.names[k]
     head, sep, tail = name.rpartition("_Face_")
     if sep:
-        who = f"{head.replace('_', ' ')} face {tail}"
+        who = f"{readable((names or {}).get(head)) or head.replace('_', ' ')} face {tail}"
     else:
         who = name.replace("_", " ")
     kind = fm.kind[k] if k < len(fm.kind) else ""

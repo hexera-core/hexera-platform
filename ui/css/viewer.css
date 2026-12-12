@@ -199,7 +199,6 @@
 .ms-src-proposed .ms-what{color:var(--text-muted)}
 .ms-sub2{margin:8px 0 2px;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.02em;text-transform:uppercase}
 .ms-more>summary{margin-top:4px}
-.ms-w-stressed .ms-tag{color:var(--accent);font-weight:500}
 .ms-noted+.ms-tag{margin-left:0}
 .ms-noted{flex:none;margin-left:auto;color:var(--text-faint);font-size:var(--fs-xs);font-style:italic}
 .ms-quote{display:none;margin-top:3px;padding-left:8px;border-left:2px solid var(--border-strong);color:var(--text-muted);

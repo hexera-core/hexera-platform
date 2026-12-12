@@ -457,6 +457,20 @@ _WORDS = {"zero": 0.0, "no": 0.0, "half": 0.5, "quarter": 0.25, "one": 1.0, "two
           "sixty": 60.0, "ninety": 90.0, "hundred": 100.0}
 
 
+#: NOTE-54: the number words that say a share of a size already there, never a size of their own
+_RELATIVE_WORDS = re.compile(r"\b(?:half|quarter|twice|double)\b", re.I)
+
+
+def _relative_only(value: float, quote: str) -> bool:
+    """NOTE-54: a size read off a share word alone ("about half the size there" -> 0.5) - no digit in the words is that
+    number. Pure."""
+    q = str(quote or "")
+    if not _RELATIVE_WORDS.search(q):
+        return False
+    digits = [float(m.group(0).replace(",", ".")) for m in _NUM.finditer(q)]
+    return not any(abs(d - float(value)) <= 1e-9 * max(1.0, abs(d)) for d in digits)
+
+
 def _norm(text: str) -> str:
     t = _DASHES.sub("-", str(text or "")).replace("×", "x").replace("’", "'")
     return " ".join(t.casefold().split())
@@ -1961,6 +1975,11 @@ def _flow_fields(raw: Mapping, out: dict, quoted, row, dropped: list[str], state
             dropped.append(f"{tag}: no place named for it: not applied")
             continue
         mm = None
+        if what == "size" and value is not None and _relative_only(value, quote):
+            # NOTE-54: "about half the size there" is no size: "half" passed the every-number check as 0.5, and the row
+            # read "Elements of 0.5 mm at the bolt holes" with no source (exercise_jion, dev 11 Dec). It is finer
+            # (coarser for "twice"), measured against the mesh the user was looking at (VER-9)
+            what = "finer" if value < 1.0 else "coarser"
         if what == "size":
             if value is None or value <= 0 or not _in_quote(value, numbers):
                 dropped.append(f"{tag}: the number {e.get('value')!r} is not in those words: not applied")

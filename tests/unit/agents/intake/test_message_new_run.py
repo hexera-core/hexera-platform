@@ -410,9 +410,10 @@ def test_the_previous_run_is_context_not_state():
     prev = msg.PreviousRun(job_id="j", status="failed", outcome="text")
     assert prev.as_state() == {"job_id": "j", "status": "failed", "outcome": "text"}
     # beside how it ended, only what it DELIVERED, measured (application/run_facts): the mesh's size,
-    # the engine that built it, what it was for - facts of the result, never a requirement
+    # the engine that built it, what it was for - facts of the result, never a requirement; CHAT-F1: and the run
+    # before it (a job id, as job_id is: where "what changed" reads the mesh before)
     assert set(msg.PreviousRun.__dataclass_fields__) == {
-        "job_id", "status", "outcome", "cells", "engine", "purpose"}, (
+        "job_id", "status", "outcome", "cells", "engine", "purpose", "earlier_job_id"}, (
         "the previous run grew a field the intake could mistake for a recorded requirement")
     made = msg.PreviousRun(job_id="j", status="succeeded", outcome="ok", cells=3_660_268,
                            engine="snappyHexMesh", purpose="external_cfd")

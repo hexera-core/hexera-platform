@@ -18,8 +18,9 @@ RULE = "NOTE-6"
 #: answered from an earlier one reuses its areas only when they were read by these rules). Bumped whenever the
 #: areas change: 4 (round 12) - walls that lie apart are areas apart (round 9), a part that is one plate offers no
 #: flat face of itself (round 11), an area that is the whole of its part says so (round 12). m483 round 13: 6b and
-#: 6c were answered from checks of earlier sessions whose areas predate them.
-VERSION = 4
+#: 6c were answered from checks of earlier sessions whose areas predate them. 5 (NOTE-54): flanges are areas, and
+#: the holes a bolt would use say so (`bolt`).
+VERSION = 5
 #: the most features listed (the largest kept)
 MAX_FEATURES = 40
 #: alike: the same radius within this share
@@ -74,15 +75,39 @@ def features(record: Mapping, surface) -> tuple[list[dict], dict[str, list[str]]
                 out.setdefault(_part_of(fs[0]), []).append((r, fs))
         return out
 
+    # NOTE-54: where a bolt goes - the holes a bolt would use, and the flanges they pierce (cad/bolt_places)
+    from meshpipeline.cad.bolt_places import find as _bolt_places
+    bp = _bolt_places(record, surface)
+    bolt_faces = {f for h in spots if h.get("type") == "hole" and str(h.get("id") or "") in bp["bolt"]
+                  for f in h.get("faces") or []}
+    bolt_groups: set[int] = set()
     holes = by_part([(float(h["radius_mm"]), list(h.get("faces") or [])) for h in spots
                      if h.get("type") == "hole" and h.get("radius_mm")])
     for _p, seen in holes.items():
-        for r, group in _groups(seen):
-            n = len(group)
-            take("hole group" if n > 1 else "hole", f"{n} holes, {_mm(2 * r)} across" if n > 1
-                 else f"a hole, {_mm(2 * r)} across", n, [f for fs in group for f in fs])
+        for r, alike in _groups(seen):
+            # NOTE-54: alike holes a bolt would use are a group apart from alike ones it would not (a flange's two
+            # 11 mm holes, and the 11 mm bore of the tube it carries)
+            bolts = [fs for fs in alike if bolt_faces & set(fs)]
+            for group, is_bolt in ((bolts, True), ([fs for fs in alike if not bolt_faces & set(fs)], False)):
+                n = len(group)
+                if not n:
+                    continue
+                before = len(found)
+                take("hole group" if n > 1 else "hole", f"{n} holes, {_mm(2 * r)} across" if n > 1
+                     else f"a hole, {_mm(2 * r)} across", n, [f for fs in group for f in fs])
+                if len(found) > before and is_bolt:
+                    bolt_groups.add(before)
     for b in record.get("bores") or []:
         take("bore", f"a bore, {_mm(2 * float(b.get('radius_mm') or 0))} across", 1, list(b.get("faces") or []))
+    # NOTE-54: each flange - its two sides and its rim, named by its thickness and its holes
+    flange_at: dict[int, dict] = {}
+    for fl in bp["flanges"]:
+        ring = f" on a {_mm(fl['ring_diameter_mm'])} circle" if fl.get("ring_diameter_mm") else ""
+        before = len(found)
+        take("flange", f"a flange, {_mm(fl['thickness_mm'])} thick, with {fl['count']} holes{ring}", 1,
+             list(fl["faces"]))
+        if len(found) > before:
+            flange_at[before] = fl
     for h in spots:
         if h.get("type") == "notch":
             take("notch", f"a notch, radius {_mm(h.get('radius_mm') or 0)}", 1, list(h.get("faces") or []))
@@ -192,6 +217,12 @@ def features(record: Mapping, surface) -> tuple[list[dict], dict[str, list[str]]
                      "in_part": _part_of(fs[0]), "faces": len(fs)}
         if kind not in OPENING_KINDS and whole_of_part(fs, per_part.get(_part_of(fs[0]), []), faces, openings):
             row["whole_part"] = True
+        if k - 1 in bolt_groups:
+            row["bolt"] = True                  # NOTE-54: the holes a bolt would use
+        fl = flange_at.get(k - 1)
+        if fl is not None:
+            row.update(thickness_mm=fl["thickness_mm"], holes=int(fl["count"]),
+                       **({"ring_diameter_mm": fl["ring_diameter_mm"]} if fl.get("ring_diameter_mm") else {}))
         labs = [index[f] for f in fs if f in index]
         if labs and len(tris):
             sel = tris[np.isin(label, labs)]

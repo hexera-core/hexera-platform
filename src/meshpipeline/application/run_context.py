@@ -373,7 +373,8 @@ def asked_before(notes: Any, started: Any) -> list[str]:
 
 
 async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None,
-                   notes: Any = None, picked: Any = None, mark: Any = None, this_turn: bool = False) -> dict:
+                   notes: Any = None, picked: Any = None, mark: Any = None, this_turn: bool = False,
+                   earlier_job_id: str = "") -> dict:
     """CHAT-llm10: the delivered run's block for the chat, with the session's earlier runs summarised. {} when the job
     cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload). CHAT-llm13: `picked` (the
     faces or bodies on the user's message) adds that place's measured numbers from the mesh's place index; with or
@@ -404,12 +405,18 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
             at = mesh_lookup.built_at(index, picked)
             if at:
                 block["at_the_place_they_picked"] = at
+                # CHAT-F1: "what changed there?" - the same place in the mesh the run before delivered (a change
+                # run's: the mesh the change was asked on), so before and after are both measured, never guessed
+                before = await _earlier_at(earlier_job_id, picked, reader)
+                if before:
+                    block["at_the_place_they_picked_in_the_run_before"] = before
             there = mesh_lookup.at_mark(index, mark)
             if there:
                 block["at_the_mark_they_made"] = there
             seen = mesh_lookup.overview(index)
             if seen:
                 block["place_by_place"] = seen
+                place_wall_figures(block, seen)
         else:
             # NO INDEX (an older run, or a kind not indexed): the place asked about is named and the model told
             # plainly it holds no numbers for it - never the whole mesh's figures passed off as that place's
@@ -433,6 +440,59 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
     except Exception as exc:  # noqa: BLE001 - context for the chat, never a gate
         logger.info("run context: none for %s (%s)", job_id, type(exc).__name__)
         return {}
+
+
+#: CHAT-F2: the thinnest-wall place, as the chat is told it beside every copy of the figure
+WALL_PLACE_NOTE = ("every figure for elements through the thinnest wall in this block (the checks' row, the result's "
+                   "caveat, the message when it ended) is THIS place: say the figure with its face and the wall's own "
+                   "thickness there, never as a figure with no place")
+#: the copies of the thinnest-wall figure, by their label
+_WALL_LABEL = "through the thinnest wall"
+
+
+def place_wall_figures(block: dict, seen: Mapping) -> None:
+    """CHAT-F2 (dev, 11 Dec, job afad3050, exercise_jion at 2 mm): the reply said "0.86 elements through the thinnest
+    wall, versus 2 planned; target at least 1.8" - the checks' row and the result's caveat - with no place and no
+    thickness, though the overview placed it (the 1.68 mm thin spot on Face_7). Those copies carry no place of their
+    own, so the overview's place is put on each of them, and the payload's "Not measured on this mesh." beside a
+    measured figure is dropped. Nothing when the overview did not place it. In place; never raises."""
+    try:
+        whole = seen.get("through_wall_whole_mesh") if isinstance(seen, Mapping) else None
+        if not isinstance(whole, Mapping) or not (whole.get("face") or whole.get("faces")):
+            return
+        placed = {k: whole[k] for k in ("where", "face", "faces", "wall_mm", "size_mm", "at_mm", "min")
+                  if whole.get(k) not in (None, "", [], ())}
+        block["thinnest_wall_is_at"] = {**placed, "what_this_is": WALL_PLACE_NOTE}
+        for row in block.get("asks") or ():
+            if isinstance(row, dict) and _WALL_LABEL in str(row.get("label") or row.get("words") or "").lower():
+                row["where"] = placed["where"]
+                row["wall_mm_there"] = placed.get("wall_mm")
+        measured = block.get("measured") if isinstance(block.get("measured"), dict) else {}
+        tw = measured.get("through_the_wall")
+        if isinstance(tw, dict):
+            if isinstance(tw.get("min"), (int, float)) and "not measured" in str(tw.get("words") or "").lower():
+                tw.pop("words", None)
+            tw["where"] = placed["where"]
+            tw["wall_mm_there"] = placed.get("wall_mm")
+    except Exception as exc:  # noqa: BLE001 - the overview's own row stands
+        logger.info("run context: the thin wall was not placed on its copies (%s)", type(exc).__name__)
+
+
+#: CHAT-F1: how the run before's numbers at a pick are told
+FROM_RUN_BEFORE = ("the same picked place measured in the mesh the run before this one delivered (for a change run: the "
+                   "mesh the change was asked on) - BEFORE; at_the_place_they_picked is this run's mesh - AFTER")
+
+
+async def _earlier_at(job_id: str, picked: Any, reader=None) -> dict:
+    """The picked place in the run before's delivered mesh, labelled as before. {} with none. Never raises."""
+    from meshpipeline.application import mesh_lookup
+    if not job_id or not mesh_lookup.pick_ids(picked):
+        return {}
+    try:
+        at = mesh_lookup.built_at(await mesh_lookup.delivered_index(job_id, reader=reader or _read), picked)
+    except Exception:  # noqa: BLE001 - no before: this run alone
+        return {}
+    return {**at, "what_this_is": FROM_RUN_BEFORE} if at else {}
 
 
 def block_text(block: Mapping) -> str:

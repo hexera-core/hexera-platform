@@ -1552,7 +1552,9 @@ async def node_intake(state: PipelineState) -> dict:
         system += _rc.block_text(await _rc.for_chat(_run_job, str(state.get("session_id") or ""),
                                                     notes=state.get("user_notes"),
                                                     picked=_last_user.get("faces"),
-                                                    mark=_mark_of_turn(state, _last_user), this_turn=True))
+                                                    mark=_mark_of_turn(state, _last_user), this_turn=True,
+                                                    earlier_job_id=str((state.get("previous_run") or {})
+                                                                       .get("earlier_job_id") or "")))
         _change_faces = [f for f in (_last_user.get("faces") or ()) if isinstance(f, Mapping) and f.get("id")]
     # THE MEASURED RECOMMENDATION. While the engine is unsettled, the uploaded geometry is measured
     # and every engine that can take it is ranked by its lab record on shapes like it; the model
@@ -1653,6 +1655,7 @@ async def node_intake(state: PipelineState) -> dict:
     # CHAT-llm13: the delivered run the look_up_mesh tool reads (none before a run)
     _prev_run = state.get("previous_run")
     _exec_state.delivered_job = str(_prev_run.get("job_id") or "") if isinstance(_prev_run, Mapping) else ""
+    _exec_state.earlier_job = str(_prev_run.get("earlier_job_id") or "") if isinstance(_prev_run, Mapping) else ""
     # CHAT-llm13: the faces this message carries on the delivered mesh - where a change asked in words would go
     _exec_state.change_faces = list(_change_faces)
     _executor = IntakeToolExecutor(

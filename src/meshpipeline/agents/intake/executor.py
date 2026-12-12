@@ -456,6 +456,8 @@ class IntakeExecutionState:
     search_calls_used: int = 0
     #: CHAT-llm13: the delivered run's job id the look_up_mesh tool reads ("" before any run), and the calls made
     delivered_job: str = ""
+    #: CHAT-F1: the run before the delivered one in the conversation ("" for the first run)
+    earlier_job: str = ""
     lookups_used: int = 0
     #: CHAT-llm13: the faces the message carries on the delivered mesh, and the change asked there in words (set by
     #: send_back_change: the route sends it the send-back way; the turn ends on it, saying nothing of its own)
@@ -748,6 +750,11 @@ class IntakeToolExecutor:
                 got["seen_close_up"] = await mesh_closeup.look(
                     str(st.delivered_job), str(st.session_id or ""), str(st.owner_id or ""), index, where, got,
                     picks=list(st.change_faces or ()))
+            if st.earlier_job:
+                # CHAT-F1: the same place in the mesh the run before delivered - "what changed there?" from both
+                before = mesh_lookup.look(await mesh_lookup.delivered_index(st.earlier_job), where)
+                if before:
+                    got = {"in_the_mesh_delivered_last": got, "in_the_mesh_the_run_before_delivered": before}
         logger.info("Intake: look_up_mesh %s - job_id=%s", sorted(args), self._job_id)
         return IntakeToolResult(tool="look_up_mesh", accepted=True,
                                 content=json.dumps(got, ensure_ascii=False, default=str))

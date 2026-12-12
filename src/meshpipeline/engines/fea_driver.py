@@ -2648,7 +2648,7 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
         # VER-mark21: a step of the whole mesh (VER-mark16) is said once, as measured (_measured_changes) - never as the
         # plan's band ("meshed at 13.8 mm, nothing finer than 1.4 mm - finer than you asked only where ...")
         stepped = ("You asked for finer overall", "You asked for coarser overall")
-        said = ([w for w in P.user_words(plan) if w not in own and not str(w).startswith(stepped)][:1]
+        said = ([w for w in P.user_words(plan, measured_asks(ws)) if w not in own and not str(w).startswith(stepped)][:1]
                 or PS.told(plan.get("part_sizes"), _requirements_of(plan))[:1])
         if plan.get("by_choice_failed") == "sizes":
             said = [BY_CHOICE_WORDS["sizes"]]
@@ -2693,6 +2693,25 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
         from meshpipeline.engines.mark_rework import add_results
         add_results(ws, _measured_marks(ws, plan, MR.mark_rows(delivered, spot_kinds=("size",))))
     _measured_changes(ws, plan)
+
+
+def measured_asks(ws: Path) -> dict[str, tuple[float, bool | None]]:
+    """NOTE-55: each size asked on an area (picked faces, a feature) as the built mesh's check measured it - area id ->
+    (mm on its faces, met) - so the "From your notes" line says the same number as the ask's row. {} before a check."""
+    try:
+        rows = (json.loads((ws / "quality.json").read_text()).get("requirements") or {}).get("rows") or []
+    except (OSError, ValueError, AttributeError):
+        return {}
+    got = {str(r["area"]): (float(r["measured"]), r.get("met")) for r in rows
+           if isinstance(r, dict) and r.get("area") and isinstance(r.get("measured"), (int, float))
+           and not r.get("at_spot")}
+    # NOTE-55: the size asked for the whole mesh, as its own row measured it ("meshed at 5 mm, and nothing in them
+    # finer than 1.83 mm" beside the row's "about 2.93 mm, finer than the 5 mm asked": dev, 11 Dec, job 19ec1c38)
+    whole = next((r for r in rows if isinstance(r, dict) and r.get("field") == "global"
+                  and isinstance(r.get("measured"), (int, float))), None)
+    if whole is not None:
+        got[P.MEASURED_WHOLE] = (float(whole["measured"]), whole.get("met"))
+    return got
 
 
 def _measured_marks(ws: Path, plan: dict, rows: list[dict]) -> list[dict]:

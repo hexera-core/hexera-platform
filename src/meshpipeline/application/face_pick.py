@@ -104,6 +104,19 @@ def current(session_id: str):
     return fm, (now / fm.scale_to_m if fm.scale_to_m > 0 else 1.0)
 
 
+def part_names(session_id: str) -> dict[str, str]:
+    """NOTE-52: the parts' own names as the Parts list shows them (id -> name; {} when not measured), so a face chip
+    says "Block face 6", not "Part 2 face 6". Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        from meshpipeline.application.part_matches import parts_seen
+        from meshpipeline.contracts.body_names import of_rows
+        seen = parts_seen(read_check(str(session_id)))
+        return of_rows([r for r in (seen or {}).get("table") or [] if not r.get("feature")])
+    except Exception:  # noqa: BLE001 - the chip says the part's number
+        return {}
+
+
 def _b64(arr) -> str:
     return base64.b64encode(arr.tobytes()).decode("ascii")
 
@@ -120,7 +133,8 @@ def face_at(session_id: str, point_m, normal=None) -> dict | None:
     if k is None:
         return {"id": None}
     pts, tris = FM.highlight(fm, k, scale=scale)
-    return {"id": fm.names[k], "label": FM.label(fm, k), "sig": FM.signature(fm, k, scale=scale),
+    names = part_names(session_id) if "_Face_" in fm.names[k] else {}
+    return {"id": fm.names[k], "label": FM.label(fm, k, names), "sig": FM.signature(fm, k, scale=scale),
             "highlight": {"points_b64": _b64(pts), "tris_b64": _b64(tris), "units": "m"}}
 
 
@@ -169,6 +183,7 @@ def verify(session_id: str, faces: list) -> tuple[list[dict], list[str]]:
     kept: list[dict] = []
     dropped: list[str] = []
     seen: set[str] = set()
+    names = part_names(session_id) if fm is not None and any("_Face_" in n for n in fm.names[:1]) else {}
     for f in list(faces or [])[:MAX_PICKS]:
         fid = str((f or {}).get("id") or "") if isinstance(f, dict) else str(getattr(f, "id", "") or "")
         said = str((f or {}).get("label") or fid) if isinstance(f, dict) else str(getattr(f, "label", "") or fid)
@@ -179,7 +194,7 @@ def verify(session_id: str, faces: list) -> tuple[list[dict], list[str]]:
             dropped.append(said)
             continue
         k = fm.names.index(fid)
-        kept.append({"id": fid, "label": FM.label(fm, k), "sig": FM.signature(fm, k, scale=scale)})
+        kept.append({"id": fid, "label": FM.label(fm, k, names), "sig": FM.signature(fm, k, scale=scale)})
     return kept, dropped
 
 

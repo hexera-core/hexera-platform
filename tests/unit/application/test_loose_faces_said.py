@@ -33,10 +33,12 @@ def test_a_stray_sheet_or_a_solid_alone_says_nothing_loud():
     GC._note_loose_faces(facts, sx.compound([sx.box_solid(), sx.box_solid(), sx.moved(sx.bracket(), (300, 0, 0))]))
     lf = facts[GC.LOOSE_FACES_KEY]
     assert lf["loose"] < lf["faces"] / 2 and facts["notes"] == []
-    # a surface file (no solid) is the surface reading's: nothing here
+    # a surface file (no solid) is the surface reading's: nothing here (but the count was made - LOOSE-2b: a scout
+    # with the mark may be reused for its loose faces)
+    from meshpipeline.application.geometry_reuse import LOOSE_COUNTED
     facts = {"notes": []}
     GC._note_loose_faces(facts, sx.bracket())
-    assert facts == {"notes": []}
+    assert facts == {"notes": [], LOOSE_COUNTED: True}
 
 
 def test_the_count_reaches_the_proposal():
