@@ -1467,6 +1467,17 @@ th,td{border-color:var(--border)}
 .rp-dltrig span+.rp-dlcaret{margin-left:4px}
 .rp-dltrig b+.rp-dlcaret{margin-left:auto}
 .rp-dltrig[aria-expanded="true"] .rp-dlcaret{margin-top:3px;transform:rotate(-135deg)}
+/* RESULT-tmp5: the sign-off report beside Download - quiet, the same height; gone while a change runs on this view */
+.rp-dlrow{display:flex;gap:6px;min-width:0}
+.rp-dlrow .rp-dltrig{flex:1 1 auto}
+.rp-signoff{display:flex;flex:none;align-items:center;gap:7px;height:38px;padding:0 12px;border:1px solid var(--divider);
+  border-radius:var(--r-md);background:transparent;color:var(--text);font:600 var(--fs-md)/1 var(--sans);
+  text-decoration:none;cursor:pointer;transition:background .12s}
+.rp-signoff:hover{background:var(--hover)}
+.rp-signoff:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
+.rp-signoff>svg{flex:none;width:14px;height:14px}
+.v-bar .rp-signoff b{color:inherit;font-weight:600}
+.v-changing .rp-signoff{display:none}
 .rp-dlmenu{display:flex;flex-direction:column;gap:1px;min-width:0;padding:4px;
   border:1px solid var(--divider);border-radius:var(--r-md);animation:rise .16s ease}
 .rp-dlmenu[hidden]{display:none}

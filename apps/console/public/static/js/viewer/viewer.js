@@ -35,7 +35,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
 // solver limit, its plan and its hot spots (FEA build step 5)
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
-import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, notesHtml, pastRows, pastWords, verdictHtml, verdictOf } from "./result_panel.js";
+import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, notesHtml, pastRows, pastWords, signoffHtml, verdictHtml, verdictOf } from "./result_panel.js";
 
 /* geometry fills: a mid-tone grey, each patch a step of tint so the parts read apart without
    shouting; the CRIMSON selection and the edges stand out on every one of them. The values come
@@ -154,7 +154,9 @@ export async function openViewer(job,anchorEl,opts){
         again against <i>your</i> standard and delivered.</p>
         <div class="v-why-act"><button class="v-btn primary" id="v-accept-${job}">This is acceptable →</button></div>
         </div>`:''}
-      <div class="v-sec v-dl">${downloadsHtml(job,opts.files||[])}</div>
+      <div class="v-sec v-dl">${downloadsHtml(job,opts.files||[],{report:signoffHtml(job,opts.files||[],
+        // RESULT-tmp5: never while a run is going (a change being run on this view hides it too: .v-changing)
+        {live:['pending','queued','running'].includes(getState.jobStatus())})})}</div>
       <div class="v-fea" id="v-fea-${job}"></div>
       <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
         <div class="rp-spots-host" id="v-spots-${job}"></div></div>

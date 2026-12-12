@@ -260,7 +260,7 @@ export function fileLabel(label) {
  *  mesh's decks), then the Mesh report, then the small reports. ParaView joins the menu above the
  *  Mesh report, and a thermal model's files at its end, when the mesh is read (viewer.js,
  *  thermal_results.js). */
-export function downloadsHtml(job, files = []) {
+export function downloadsHtml(job, files = [], { report = "" } = {}) {
   const list = files.filter((f) => f && f.type !== "video");
   const bundle = list.filter((f) => f.type === "mesh_bundle");
   const solver = list.filter((f) => f.type === "mesh");
@@ -275,14 +275,26 @@ export function downloadsHtml(job, files = []) {
       + `<span>${fmtBytes(f.size)}</span></a>`;
   };
   const all = bundle[0];
-  return `<button type="button" class="rp-dltrig" id="v-dltrig-${attr(job)}" aria-haspopup="menu" aria-expanded="false"`
+  const trig = `<button type="button" class="rp-dltrig" id="v-dltrig-${attr(job)}" aria-haspopup="menu" aria-expanded="false"`
     + ` aria-controls="v-dlmenu-${attr(job)}">${ICON.down}<b>Download</b>`
-    + (all ? `<span>${fmtBytes(all.size)}</span>` : "") + `<i class="rp-dlcaret" aria-hidden="true"></i></button>`
+    + (all ? `<span>${fmtBytes(all.size)}</span>` : "") + `<i class="rp-dlcaret" aria-hidden="true"></i></button>`;
+  // RESULT-tmp5: the sign-off report sits beside Download, one press away
+  return (report ? `<div class="rp-dlrow">${trig}${report}</div>` : trig)
     + `<div class="rp-dlmenu" id="v-dlmenu-${attr(job)}" role="menu" hidden>`
     + bundle.map((f) => row(f, true)).join("") + solver.map((f) => row(f, false)).join("")
     + `<a class="v-dlbtn rp-dl rp-report" role="menuitem" href="#" id="v-report-${attr(job)}" title="Every limit, place, hot spot and check, as a page you can print">`
     + `${ICON.report}<b>Mesh report</b><span>HTML</span></a>`
     + small.map((f) => row(f, false)).join("") + `</div>`;
+}
+
+/** RESULT-tmp5: the "Report" button - the delivered run's sign-off report, the page to print and sign. Only on a result
+ *  that holds it (the worker writes it for a delivered mesh) and never while a run is going: "" otherwise, never a
+ *  dead button. A click asks for a fresh link like every download (render/download.js). */
+export function signoffHtml(job, files = [], { live = false } = {}) {
+  const f = (files || []).find((x) => x && x.type === "signoff_report");
+  if (!f || live) return "";
+  return `<a class="rp-signoff" href="${attr(f.url || "#")}"${downloadAttrs(job, f)} download target="_blank" rel="noopener"`
+    + ` title="What you asked for, the quality and the pictures on one page, to print and sign">${ICON.report}<b>Report</b></a>`;
 }
 
 /** The Download button opens and closes its menu; Escape or a click elsewhere closes it. */
