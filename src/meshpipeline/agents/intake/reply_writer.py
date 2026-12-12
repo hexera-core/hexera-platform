@@ -574,6 +574,15 @@ def _check_facts(session_id: str) -> dict:
             if counts:
                 from meshpipeline.application.fea_check import hot_spot_words
                 out["stress_raisers_found"] = hot_spot_words(counts)
+        # CHAT-F3: THE PLAN'S OWN THINNEST WALL - a thin spot the panel's wall rays miss (exercise_jion: 1.68 mm on
+        # Face_7 under a panel's 2 mm) is the thinnest wall said, with its face, its point and the planned count there
+        from meshpipeline.application import mesh_lookup
+        planned = mesh_lookup.planned_thinnest_wall(mesh_lookup.kept_plan(session_id))
+        rays = out.get("thinnest_wall") or {}
+        if planned.get("mm") and (not rays.get("mm") or float(planned["mm"]) < float(rays["mm"]) - 0.005):
+            if rays:
+                out["wall_rays_thinnest"] = rays
+            out["thinnest_wall"] = planned
         # SURF-20: A FILE WITH NO CLOSED SOLID - the check's own reading (the part panel's "No closed solid" line):
         # its FEA mesh can only be a shell, and that is still an FEA mesh (dev, 11 Dec, sample_hard_top.3dm)
         from meshpipeline.application import surface_check

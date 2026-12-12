@@ -609,11 +609,42 @@ def _zone_row(z: Mapping) -> dict:
         if size:
             row["planned_per_quarter_turn"] = round(FR.QUARTER * r / size, 2)
             row["needed_per_quarter"] = float(z.get("per_quarter") or FR.HOT_SPOT_PER_QUARTER)
+    if isinstance(z.get("at_m"), (list, tuple)) and len(z["at_m"]) == 3:
+        row["at_mm"] = [round(float(v) * 1e3, 2) for v in z["at_m"]]
     if z.get("rule"):
         row["rule"] = str(z["rule"])
     if z.get("why"):
         row["why"] = str(z["why"])[:200]
     return row
+
+
+#: CHAT-F3: how the plan's thinnest wall is told at the plan step
+PLAN_WALL_NOTE = ("the thinnest wall the plan holds, from the check's own measure of the part at that spot (rays across "
+                  "the wall there - finer than the part panel's wall rays): its face, its thickness and the planned "
+                  "count through it. Say this place when asked about the thinnest wall, as planned, never as built")
+
+
+def planned_thinnest_wall(plan: Mapping | None) -> dict:
+    """CHAT-F3 (dev, 11 Dec, exercise_jion at 2 mm): the plan step said "the 2 mm thinnest wall would have about 1
+    element" - the part panel's wall rays (2 mm) - while the plan holds a 1.68 mm thin spot on Face_7. The plan's
+    thinnest wall (wall, thin spot or taper zone, by thickness): {"mm", "where", "face", "at_mm", "planned_size_mm",
+    "planned_through_wall", "needed", "what_this_is"}; {} when the plan holds none. Pure."""
+    try:
+        zones = [z for z in (plan or {}).get("zones") or () if isinstance(z, Mapping)
+                 and str(z.get("kind") or "") in ("wall", "wall_spot", "taper") and z.get("thickness_m")]
+        if not zones:
+            return {}
+        z = min(zones, key=lambda q: float(q["thickness_m"]))
+        row = _zone_row(z)
+        faces = row.get("faces") or []
+        what = {"wall_spot": "a thin spot on ", "taper": "a band of "}.get(str(z.get("kind")), "the wall under ")
+        out = {"mm": row.get("wall_mm"), "where": what + (" and ".join(faces[:2]) or "the part"),
+               **({"face": faces[0]} if faces else {}),
+               **{k: row[k] for k in ("at_mm", "planned_size_mm", "planned_through_wall", "needed") if k in row},
+               "what_this_is": PLAN_WALL_NOTE}
+        return out
+    except Exception:  # noqa: BLE001 - no place said
+        return {}
 
 
 def _kind_word(kind: str) -> str:
@@ -663,13 +694,19 @@ def planned_look(plan: Mapping | None, where: Mapping | None, *, rows: Iterable[
             mine = [_zone_row(z) for z in zones if str(z.get("kind") or "") == kind]
             if kind == "wall":
                 mine += [_zone_row(z) for z in zones if str(z.get("kind") or "") in ("wall_spot", "taper")]
-            key = "planned_through_wall" if kind in ("wall", "wall_spot", "taper") else "planned_per_quarter_turn"
-            mine.sort(key=lambda r: (r.get(key) is None, r.get(key) or 0.0, r.get("planned_size_mm") or 0.0))
+            if kind in ("wall", "wall_spot", "taper"):
+                # CHAT-F3: a wall is asked for as "the thinnest": by its thickness first (every thin spot is planned at
+                # the same 2 through it, so the count alone put the 1.68 mm spot behind 2 mm walls)
+                mine.sort(key=lambda r: (r.get("wall_mm") is None, r.get("wall_mm") or 0.0,
+                                         r.get("planned_through_wall") or 0.0))
+            else:
+                mine.sort(key=lambda r: (r.get("planned_per_quarter_turn") is None,
+                                         r.get("planned_per_quarter_turn") or 0.0, r.get("planned_size_mm") or 0.0))
             out["by_kind"] = ({"kind": kind, "places": mine[:n], "how_many": len(mine)} if mine else
                               {"not_held": f"the plan made no {w['kind']} of place on this part"})
         if not ids and not w.get("kind") and not w.get("point_mm"):
             walls = sorted((_zone_row(z) for z in zones if z.get("thickness_m")),
-                           key=lambda r: r.get("planned_through_wall") or 0.0)
+                           key=lambda r: (r.get("wall_mm") or 0.0, r.get("planned_through_wall") or 0.0))
             rounds = sorted((_zone_row(z) for z in zones if z.get("radius_m")),
                             key=lambda r: r.get("planned_per_quarter_turn") or 0.0)
             sizes = sorted(s for s in (_zone_size(z) for z in zones) if s)
