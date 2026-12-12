@@ -585,9 +585,19 @@ th,td{border-color:var(--border)}
 .v-done{border-bottom:1px solid var(--divider)}
 .v-done[hidden]{display:none}
 .v-done .d-head{display:flex;align-items:center;gap:8px}
-.v-done .d-ba{display:inline-flex;margin-left:auto;border:1px solid var(--border);border-radius:999px;overflow:hidden}
-.v-done .d-b{padding:3px 11px;border:0;background:transparent;color:var(--text-muted);font:var(--fs-sm)/1.4 var(--sans);cursor:pointer}
-.v-done .d-b.on{background:var(--selected);color:var(--text-bright)}
+/* RESULT-8: Before | After - one control, and a line across the canvas: the earlier mesh left of it, the new one right */
+.v-done .d-ba{margin-left:auto;padding:3px 11px;border:1px solid var(--border);border-radius:999px;background:transparent;
+  color:var(--text-muted);font:var(--fs-sm)/1.4 var(--sans);cursor:pointer}
+.v-done .d-ba:hover{color:var(--text)}
+.v-done .d-ba[aria-pressed="true"]{background:var(--selected);color:var(--text-bright)}
+.v-done .d-ba:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
+.v-split{position:absolute;top:0;bottom:0;width:0;border-left:1.5px solid rgba(255,255,255,.85);z-index:4;pointer-events:none}
+.v-split-h{position:absolute;top:50%;left:-9px;width:18px;height:44px;margin-top:-22px;border-radius:9px;background:#fff;
+  box-shadow:0 1px 4px rgba(0,0,0,.45);cursor:ew-resize;pointer-events:auto;touch-action:none}
+.v-split-h:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px}
+.v-split-t{position:absolute;bottom:46px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.55);color:#fff;
+  font:var(--fs-xs)/1.4 var(--sans);white-space:nowrap}
+.v-split-b{right:8px}.v-split-a{left:8px}
 .v-done .d-row{display:flex;align-items:flex-start;gap:10px;margin-top:10px}
 .v-done .d-body{flex:1;min-width:0}
 .v-done .f-title{color:var(--text);font:500 var(--fs-md)/1.4 var(--sans)}

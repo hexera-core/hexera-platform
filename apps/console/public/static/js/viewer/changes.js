@@ -497,6 +497,10 @@ export function bindChanges(ctx) {
  * saying in plain words what was done there - the server's own sentence (mark_results) when it sent one, else what was
  * asked. A place that could not be changed says so, in the same row. Show flies there; Before / After swaps the old
  * mesh in, on the same camera, when it can still be read. */
+/** RESULT-8: the most drawn faces a view holds for Before | After - past it the earlier mesh would be a second copy
+ *  of a huge surface in the page, and the control is not offered. */
+export const SPLIT_MAX_FACES = 3_000_000;
+
 function showDone(ctx, { flyTo }) {
   const { job, ren, rw, opts } = ctx;
   const marks = (opts && opts.changes) || [];
@@ -547,8 +551,12 @@ function showDone(ctx, { flyTo }) {
   };
   // VER-mark23: no measure from the server -> the two meshes' element counts, measured (the job records), when known
   let elseWords = "";
-  sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${opts.replaces
-      ? `<span class="d-ba" role="group" aria-label="Before or after"><button type="button" class="d-b" data-ba="before" aria-pressed="false">Before</button><button type="button" class="d-b on" data-ba="after" aria-pressed="true">After</button></span>` : ""}</div>`
+  // RESULT-8: one control - the earlier mesh left of a line across the canvas, the new one right of it; not offered on
+  // a mesh too big to hold twice in the page
+  const drawn = ctx.entries.reduce((a, e) => a + (e.nCells || 0), 0);
+  const canSplit = !!opts.replaces && drawn <= SPLIT_MAX_FACES;
+  sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${canSplit
+      ? `<button type="button" class="d-ba" aria-pressed="false" title="The earlier mesh and the new one side by side - drag the line to compare">Before | After</button>` : ""}</div>`
     + rows.map((row) => `<div class="d-row"><span class="v-chip" style="background:${row.col}">${row.n}</span>
         <div class="d-body"><div class="f-title">${esc(row.label)}</div>${line(row)}</div>
         ${row.c ? `<button type="button" class="v-btn v-quiet d-show" data-n="${row.n}">Show</button>` : ""}</div>`).join("");
@@ -568,29 +576,97 @@ function showDone(ctx, { flyTo }) {
   sec.querySelectorAll(".d-show").forEach((b) => {
     b.onclick = () => { const row = rows[Number(b.dataset.n) - 1]; flyTo(row.c, Math.max(row.rad, 1e-6)); };
   });
-  /* BEFORE / AFTER: the old mesh's surface read again (it is the server's, unchanged) and drawn in this view on the same
-     camera, the new one set aside while Before is on. Read once, on the first press. */
-  let before = null, loading = false;
-  sec.querySelectorAll(".d-b").forEach((b) => {
-    b.onclick = async () => {
-      const want = b.dataset.ba === "before";
-      if (want && !before) {
-        if (loading) return;
-        loading = true; b.textContent = "Loading…";
-        try { before = ctx.buildBefore(await getSurface(opts.replaces)); before.forEach((a) => { a.setVisibility(false); ren.addActor(a); }); }
-        catch { b.textContent = "Before"; b.disabled = true; b.title = "The earlier mesh can't be shown any more."; loading = false; return; }
-        loading = false; b.textContent = "Before";
+  /* BEFORE | AFTER (RESULT-8): the earlier mesh's surface (the server's, unchanged; read once, on the first press - the
+     same read the old toggle made) drawn in this view on the same camera, cut by a plane through the eye and a line
+     across the canvas: left of the line the earlier mesh, right of it the new one. The places marked stay drawn over
+     both. The line drags; Esc or the control again closes it. */
+  let before = null, loading = false, split = null;
+  const ba = sec.querySelector(".d-ba");
+  const planeAt = (fx) => {
+    // three points on the screen's vertical line at fx (normalized 0..1), at two depths: the plane holds the eye's rays
+    const asp = (ctx.host.clientWidth || 1) / (ctx.host.clientHeight || 1);
+    const at = (x, y, z) => Array.from(ren.normalizedDisplayToWorld(x, y, z, asp)).slice(0, 3);
+    const p1 = at(fx, 0.25, 0.2), p2 = at(fx, 0.75, 0.2), p3 = at(fx, 0.25, 0.8), q = at(Math.min(1, fx + 0.1), 0.5, 0.5);
+    const a = [0, 1, 2].map((k) => p2[k] - p1[k]), b = [0, 1, 2].map((k) => p3[k] - p1[k]);
+    let nrm = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const l = Math.hypot(...nrm) || 1; nrm = nrm.map((v) => v / l);
+    if ([0, 1, 2].reduce((t, k) => t + nrm[k] * (q[k] - p1[k]), 0) < 0) nrm = nrm.map((v) => -v);   // towards the right
+    return { origin: p1, normal: nrm };
+  };
+  const place = () => {
+    if (!split) return;
+    const { origin, normal } = planeAt(split.fx);
+    // (a camera change asks again: the planes move only when the line or the view did - never a render loop)
+    const key = origin.concat(normal).map((v) => v.toPrecision(9)).join(",");
+    if (key === split.key) return;
+    split.key = key;
+    split.right.setOrigin(...origin); split.right.setNormal(...normal);
+    split.left.setOrigin(...origin); split.left.setNormal(...normal.map((v) => -v));
+    split.line.style.left = `${(split.fx * 100).toFixed(3)}%`;
+    rw.render();
+  };
+  const close = () => {
+    if (!split) return;
+    const s0 = split; split = null;
+    ctx.entries.forEach((e) => e.actor.getMapper().removeClippingPlane(s0.right));
+    (before || []).forEach((a) => { a.getMapper().removeClippingPlane(s0.left); a.setVisibility(false); });
+    s0.off.forEach((f) => f());
+    s0.line.remove();
+    ctx.box.classList.remove("v-split-on");
+    ba.setAttribute("aria-pressed", "false");
+    rw.render();
+  };
+  const open = async () => {
+    if (!before) {
+      if (loading) return;
+      loading = true; ba.textContent = "Loading…";
+      try { before = ctx.buildBefore(await getSurface(opts.replaces)); before.forEach((a) => { a.setVisibility(false); a.setPickable(false); ren.addActor(a); }); }
+      catch {
+        // the earlier mesh is not kept (or too big to show): the control goes, and the section says so once
+        ba.remove();
+        const p = document.createElement("p"); p.className = "d-said d-nobefore"; p.textContent = "The earlier mesh can't be shown next to this one.";
+        sec.querySelector(".d-head").after(p);
+        loading = false; return;
       }
-      ctx.entries.forEach((e) => { if (e._shown === undefined) e._shown = e.actor.getVisibility(); });
-      ctx.entries.forEach((e) => e.actor.setVisibility(want ? false : e._shown));
-      if (!want) ctx.entries.forEach((e) => { delete e._shown; });
-      (before || []).forEach((a) => a.setVisibility(want));
-      sec.querySelectorAll(".d-b").forEach((x) => { const on = (x.dataset.ba === "before") === want; x.classList.toggle("on", on); x.setAttribute("aria-pressed", String(on)); });
-      ctx.box.classList.toggle("v-before", want);
-      rw.render();
-    };
-  });
+      loading = false; ba.textContent = "Before | After";
+    }
+    const vtkPlane = vtk.Common.DataModel.vtkPlane;
+    split = { fx: 0.5, right: vtkPlane.newInstance(), left: vtkPlane.newInstance(), off: [] };
+    ctx.entries.forEach((e) => e.actor.getMapper().addClippingPlane(split.right));
+    before.forEach((a) => { a.getMapper().addClippingPlane(split.left); a.setVisibility(true); });
+    const line = document.createElement("div");
+    line.className = "v-split";
+    line.innerHTML = `<span class="v-split-t v-split-b">Before</span><span class="v-split-t v-split-a">After</span>`
+      + `<span class="v-split-h" role="slider" tabindex="0" aria-label="Before and after divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></span>`;
+    ctx.host.appendChild(line); split.line = line;
+    const handle = line.querySelector(".v-split-h");
+    const to = (fx) => { split.fx = Math.max(0.02, Math.min(0.98, fx)); handle.setAttribute("aria-valuenow", String(Math.round(split.fx * 100))); place(); };
+    const drag = (e) => { const r = ctx.host.getBoundingClientRect(); to((e.clientX - r.left) / (r.width || 1)); };
+    handle.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); e.stopPropagation(); handle.setPointerCapture(e.pointerId);
+      const mv = (ev) => drag(ev), up = () => { handle.removeEventListener("pointermove", mv); handle.removeEventListener("pointerup", up); };
+      handle.addEventListener("pointermove", mv); handle.addEventListener("pointerup", up);
+    });
+    handle.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); to(split.fx + (e.key === "ArrowLeft" ? -0.02 : 0.02)); }
+    });
+    const esc = (e) => { if (e.key === "Escape" && split) { e.stopPropagation(); e.preventDefault(); close(); } };
+    document.addEventListener("keydown", esc, true);
+    let raf = 0;
+    const sub = ctx.cam.onModified(() => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; place(); }); });
+    const ro = new ResizeObserver(() => place()); ro.observe(ctx.host);
+    split.off.push(() => document.removeEventListener("keydown", esc, true), () => sub.unsubscribe(), () => ro.disconnect());
+    ctx.box.classList.add("v-split-on");
+    ba.setAttribute("aria-pressed", "true");
+    place();
+  };
+  if (ba) ba.onclick = () => (split ? close() : open());
   window._vdbg = window._vdbg || {};
   window._vdbg[job + ":done"] = { rows: () => rows.map((r) => ({ n: r.n, label: r.label, said: sec.querySelectorAll(".d-said")[r.n - 1]?.textContent || "" })),
-    rings: () => actors.length, pins: () => pins.length };
+    rings: () => actors.length, pins: () => pins.length,
+    // RESULT-8: the split - where the line is (0..1 across the canvas) and its two planes' normals, the earlier mesh's
+    // actors shown; to(fx) moves the line as a drag does
+    split: () => split ? { fx: split.fx, right: split.right.getNormal().slice(), left: split.left.getNormal().slice(),
+      before: (before || []).filter((a) => a.getVisibility()).length, after: ctx.entries.filter((e) => e.actor.getVisibility()).length } : null,
+    to: (fx) => { if (split) { split.fx = fx; place(); } } };
 }
