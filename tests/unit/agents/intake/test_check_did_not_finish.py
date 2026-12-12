@@ -162,18 +162,22 @@ async def test_with_no_stage_confirmed_the_engine_is_ranked_on_the_words_and_the
     from meshpipeline.agents.intake import agent
     from meshpipeline.agents.intake import measured_choice as mc
 
+    # API-NO-CAD: the turn ranks on the traits the geometry worker kept (read, never measured here)
     ranked: dict = {}
+    kept = SimpleNamespace(flow="external")
 
-    async def _rank(**kw):
+    def _rank(**kw):
         ranked.update(kw)
         return SimpleNamespace(engine="bodyfit")
-    monkeypatch.setattr(mc, "staged_upload", lambda sid, ref: "/tmp/tail_plane.step")
-    monkeypatch.setattr(mc, "upload_form", lambda staged, ref: "cad")
-    monkeypatch.setattr(mc, "rank_in_time", _rank)
+    monkeypatch.setattr(mc, "kept_traits", lambda sid, flow, kind: kept if (sid, flow) == (str(SID), "external")
+                        else None)
+    monkeypatch.setattr(mc, "upload_form", lambda staged, ref, sid="": "cad")
+    monkeypatch.setattr(mc, "rank", _rank)
     state = {"session_id": str(SID), "messages": [{"role": "user", "content": WORDS}]}
     rec = await agent._measured_recommendation(state, state["messages"])
     assert rec.engine == "bodyfit"
     assert ranked["purpose"] == "external_cfd" and ranked["input_kind"] == "body-surface"
+    assert ranked["traits"] is kept and ranked["measure"] is False and ranked["path"] == ""
 
 
 def test_words_that_settle_no_flow_rank_nothing():
