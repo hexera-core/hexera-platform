@@ -30,6 +30,7 @@ export function sizesLegendHtml(got) {
   return `<div class="gs-lg-ramp"><span>Planned size</span><i class="gs-ramp" style="background:${bar}"></i>`
     + `<span class="gs-lg-v">${one ? esc(mmText(lo)) : `${esc(mmText(lo))} – ${esc(mmText(hi))}`}</span></div>`
     + (got.held ? `<p class="gs-lg-note">${esc(got.held)}</p>` : "")
+    + (got.before_your_notes ? '<p class="gs-lg-note">Your notes are not in these sizes yet</p>' : "")
     + (marks ? '<p class="gs-lg-note"><i class="gs-sw gs-sw-dot gs-sw-mark"></i>Thinnest walls and smallest holes</p>' : "");
 }
 
