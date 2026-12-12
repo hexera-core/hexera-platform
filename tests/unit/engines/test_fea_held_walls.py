@@ -77,7 +77,9 @@ def test_the_check_and_the_result_are_held_to_what_the_typed_size_gives_and_say_
     assert wall["limit"] == pytest.approx(0.675) and "0.75 planned, at the 2 mm you asked" in wall["label"]
     assert "2 planned" not in wall["label"]
     note = rows["through_wall_held"]                               # told as a note, never a silent pass
-    assert note["op"] == "empty" and note["measured"] and "about 0.75 elements through" in note["measured"][0]
+    # CHAT-N6: said once, from the mesh measured (0.86), never the plan's 0.75 as if measured
+    assert note["op"] == "empty" and note["measured"] and "about 0.86 elements through" in note["measured"][0]
+    assert "0.75" not in note["said"] and note["said"].startswith("Thin walls: your 2 mm was held")
     # a count asked in the words: judged on it, and nothing held to say
     asked = {"plan": True, "through_wall_min": 2.1, "through_wall_asked": 2, "through_wall_held": held}
     assert through_wall_planned(asked) == (2, pytest.approx(1.8), ", as your notes ask")
@@ -121,6 +123,6 @@ def test_the_report_says_the_wall_count_held_never_a_count_of_zero_planned():
         return dict(MRP._key_numbers({"surface": {"fea": {"elements": 19_000, "through_wall": tw}}}))["Walls"]
 
     assert walls({"ok": True, "min": 0.86, "needed": 0.75, "held": held}) == (
-        "thinnest wall 0.9 elements across, held at the 2 mm you asked")
+        "thinnest wall 0.86 elements across, held at the 2 mm you asked")      # CHAT-N6: one figure everywhere
     assert walls({"ok": False, "min": 0.6, "needed": 0.75, "held": held}) == "thinnest wall 0.6 elements across, 0.75 planned"
     assert walls({"ok": False, "min": 1.4, "needed": 2}) == "thinnest wall 1.4 elements across, 2 planned"

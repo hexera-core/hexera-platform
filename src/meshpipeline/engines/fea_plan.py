@@ -1497,6 +1497,31 @@ def held_walls_words(h: Mapping | None) -> str:
             f"accurate; {HELD_WALLS_WAY_BACK}.")
 
 
+def held_walls_built_words(h: Mapping | None, built: Mapping | None) -> str:
+    """CHAT-N6 (dev, 12 Dec, exercise_jion at 2 mm): after the run the held walls were said twice in one line ("held by
+    the size you asked: 2 mm held ... as you asked") and with the PLANNED 0.76 through the 1.52 mm wall, beside the
+    panel's measured 0.9 and the chat's 0.86. After a run they are said once, from the mesh: "your 2 mm was held, so the
+    thinnest gets about 0.86 elements through (1.68 mm wall at Face_7); 57 walls get fewer than 2. Say ... to refine
+    them." `built` = {"through", "thickness_mm"?, "face"?, "fewer"?} as measured (verdict_limits.through_wall_built);
+    without a measured count the plan's words stand, marked planned. "" with nothing held. Pure."""
+    if not h:
+        return ""
+    size = f"{float(h['size_mm']):.3g}"
+    got = (built or {}).get("through")
+    if not isinstance(got, (int, float)) or isinstance(got, bool):
+        return f"Planned before the run: {held_walls_words(h)}"
+    t = (built or {}).get("thickness_mm")
+    face = (built or {}).get("face")
+    place = (f" ({float(t):.3g} mm wall{f' at {face}' if face else ''})" if isinstance(t, (int, float))
+             else f" (at {face})" if face else "")
+    n = (built or {}).get("fewer")
+    many = (f"; {int(n)} wall{'' if int(n) == 1 else 's'} get{'s' if int(n) == 1 else ''} fewer than {WALL_ELEMENTS}"
+            if isinstance(n, int) and not isinstance(n, bool) and n > 1 else "")
+    from meshpipeline.contracts.narration import wall_count
+    return (f"your {size} mm was held, so the thinnest gets about {wall_count(got)} elements through{place}{many}. "
+            f"Say \"{WALL_ELEMENTS} elements through the thin walls\" to refine them.")
+
+
 def held_walls_card(h: Mapping | None) -> str:
     """PLAN-fea-45: the held walls as the plan card's one short row - "2 mm held: about 0.76 elements through the
     1.52 mm wall" (the full sentence is the chat's and the result's). "" with none. Pure."""
@@ -2060,6 +2085,7 @@ __all__ = ["CORNER_DIVISIONS", "assembly_words", "ELEMENT_LIMIT", "GROWTH", "HOT
            "KEEP_THROUGH", "LIMIT_AIM", "MICRO_KEEP", "MIN_DIVISIONS", "PER_H3", "PLAN_FILE", "ROUND_PER_QUARTER",
            "SCALE_MIN", "VALID_DIVISIONS", "VALID_PER_QUARTER", "STRESS_WALL_ELEMENTS", "TARGET_MIN_DIVISIONS", "TARGET_STEPS",
            "TARGET_TOLERANCE", "UNREAD_REMARK", "UNREAD_WORDS", "VERSION", "WALL_ELEMENTS", "asked_words", "base_size", "binding", "count_line", "count_reached", "count_why", "crossed_words", "decisions", "finish", "floored",
-           "HELD_WALLS_WAY_BACK", "RULE_HELD_WALLS", "held_walls", "held_walls_card", "held_walls_words",
+           "HELD_WALLS_WAY_BACK", "RULE_HELD_WALLS", "held_walls", "held_walls_built_words", "held_walls_card",
+           "held_walls_words",
            "held_words", "held_zones", "keep_size", "scale_cap", "scaled", "shortfalls", "target_remark", "target_words", "user_base", "user_sized", "user_words", "valid_cap", "words",
            "zones"]
