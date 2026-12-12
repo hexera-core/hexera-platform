@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from meshpipeline.engines import plate_prism as pp
+from meshpipeline.engines import plate_ring_grid as _rg
 
 #: at least this many element layers through every column of the sweep
 MIN_LAYERS = 2
@@ -667,7 +668,7 @@ def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None, min_lay
     """Layers per slab: round(height / size), at least 1; every column at least `min_layers` in all (MIN_LAYERS, or
     the elements through the thickness the user asked, NOTE-spec14 - the user's count wins over ours either way)."""
     hs = [s.hi - s.lo for s in pr.slabs]
-    n = [max(1, int(round(h / size_mm))) if s.prismatic else 0 for h, s in zip(hs, pr.slabs, strict=True)]
+    n = [max(1, _rg.whole(h / size_mm)) if s.prismatic else 0 for h, s in zip(hs, pr.slabs, strict=True)]
     cols = {tuple(np.flatnonzero(r)) for r in pr.occupied} if pr.occupied is not None else set()
     for _ in range(4):
         changed = False
