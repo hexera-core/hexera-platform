@@ -1497,6 +1497,15 @@ def held_walls_words(h: Mapping | None) -> str:
             f"accurate; {HELD_WALLS_WAY_BACK}.")
 
 
+def held_walls_card(h: Mapping | None) -> str:
+    """PLAN-fea-45: the held walls as the plan card's one short row - "2 mm held: about 0.76 elements through the
+    1.52 mm wall" (the full sentence is the chat's and the result's). "" with none. Pure."""
+    if not h:
+        return ""
+    return (f"{float(h['size_mm']):.3g} mm held: about {float(h['through']):.2g} elements through the "
+            f"{float(h['thickness_mm']):.3g} mm wall")
+
+
 def _one_part(plan: Mapping) -> bool:
     """True when the model is a single part: no assembly, no face named Part_k_Face_j, at most one part sized whole."""
     if plan.get("assembly"):
@@ -2051,6 +2060,6 @@ __all__ = ["CORNER_DIVISIONS", "assembly_words", "ELEMENT_LIMIT", "GROWTH", "HOT
            "KEEP_THROUGH", "LIMIT_AIM", "MICRO_KEEP", "MIN_DIVISIONS", "PER_H3", "PLAN_FILE", "ROUND_PER_QUARTER",
            "SCALE_MIN", "VALID_DIVISIONS", "VALID_PER_QUARTER", "STRESS_WALL_ELEMENTS", "TARGET_MIN_DIVISIONS", "TARGET_STEPS",
            "TARGET_TOLERANCE", "UNREAD_REMARK", "UNREAD_WORDS", "VERSION", "WALL_ELEMENTS", "asked_words", "base_size", "binding", "count_line", "count_reached", "count_why", "crossed_words", "decisions", "finish", "floored",
-           "HELD_WALLS_WAY_BACK", "RULE_HELD_WALLS", "held_walls", "held_walls_words",
+           "HELD_WALLS_WAY_BACK", "RULE_HELD_WALLS", "held_walls", "held_walls_card", "held_walls_words",
            "held_words", "held_zones", "keep_size", "scale_cap", "scaled", "shortfalls", "target_remark", "target_words", "user_base", "user_sized", "user_words", "valid_cap", "words",
            "zones"]

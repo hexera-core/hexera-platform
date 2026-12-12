@@ -279,6 +279,7 @@ def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
         # run, as a warning with the way back ("2 elements through the thin walls")
         out["thin_walls_held"] = held
         out["thin_walls"] = P.held_walls_words(held)
+        out["thin_walls_card"] = P.held_walls_card(held)          # the card's one short row
     return out
 
 

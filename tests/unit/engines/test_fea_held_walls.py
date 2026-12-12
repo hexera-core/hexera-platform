@@ -97,7 +97,7 @@ def test_the_plan_step_says_the_held_size_on_the_card_and_to_the_chat():
     assert facts["thin_walls_held"]["through"] == 0.75 and facts["thin_walls"].startswith("2 mm held")
     assert "2 mm held on the thin walls as you asked" in PT.plan_facts_line(facts)
     card = IB.mesh_plan_of({"purpose": "structural"}, {"cost": {"after": {"plan": facts}}})
-    assert card["thin_walls"] == facts["thin_walls"]
+    assert card["thin_walls"] == "2 mm held: about 0.75 elements through the 1.5 mm wall"     # the card stays short
     # the chat: the plan made with the notes (its zones as kept) says the size held and the count it gives
     said = ML.planned_thinnest_wall({**PC.zones_kept(plan), "with_your_notes": True})
     assert said["planned_size_mm"] == 2.0 and said["planned_through_wall"] == 0.75 and said["held_by_your_size"]
