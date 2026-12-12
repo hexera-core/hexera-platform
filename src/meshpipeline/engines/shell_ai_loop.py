@@ -148,6 +148,15 @@ USE_WHEN: dict[str, str] = {
                     "every hole of it in one ring (name any one hole of the face; none for a face without holes). "
                     "Reach for it before patching such a face spot by spot. Look at the result: keep it only if it "
                     "reads as rows and clean rings",
+    "face_rows_lattice": "a whole face that is paved - cells running every which way, knots and triangles "
+                         "scattered across open area - and is NOT four-sided: a panel with windows or cut-outs, an "
+                         "L or T or U outline, a plate with slots. It gives straight rows across the open area and "
+                         "rows that follow each edge. Reach for it before patching such a face spot by spot, and "
+                         "when panel_grid or rebuild_face refuse the face",
+    "area_rows_lattice": "an open patch of paved, disordered cells inside a face whose rest is fine: box off the "
+                         "messy patch with a few clean rows round it and relay just that",
+    "join_triangle_pairs": "an area whose rows are fine but that holds two or more stray triangles a few cells "
+                           "apart: the cheapest fix, tried before relaying anything",
     "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
                     "so each half is worked on next",
     "smooth": "the last step, once rows, rings and junctions are right: rows right in count but wobbly or skewed",
@@ -556,6 +565,20 @@ def _crease(mesh: ShellMesh, elements) -> float:
     return worst
 
 
+def _replaced(old: ShellMesh, new: ShellMesh) -> list[int]:
+    """AILOOP-15: the old mesh's elements that the new mesh no longer has (told by where their nodes are)."""
+    def keys(mesh: ShellMesh) -> list[frozenset]:
+        X = np.asarray(mesh.xyz, dtype=float)
+        if not len(X):
+            return []
+        scale = max(float(np.ptp(X, axis=0).max()), 1e-30) * 1e-7
+        K = np.round(X / scale).astype(np.int64)
+        return [frozenset(map(tuple, K[c])) for c in F.conn_of(mesh)]
+
+    have = set(keys(new))
+    return [e for e, k in enumerate(keys(old)) if k not in have]
+
+
 def _validity(mesh: ShellMesh) -> tuple[int, int]:
     """(invalid elements, elements past Nastran's own limits) - shell_quality's own counts."""
     from meshpipeline.engines import shell_quality as SQ
@@ -587,8 +610,13 @@ REGULAR_SLACK = 0.005
 def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
     """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for (one ring is the
     default; two EVEN layers only where one ring could not be near square; uneven or 3+ stacked rings never), fans a ring out to a square box, leaves a washer not
-    concentric, adds 2:1 cells next to a washer, or lowers a panel's regular-node share is never kept."""
+    concentric, adds 2:1 cells next to a washer, or lowers a panel's regular-node share is never kept.
+
+    AILOOP-15: a hole that had NO full ring before is not a washer the edit spoilt - an edit that leaves it with a
+    ring that is fanned or not yet concentric is not refused for that hole (the washer tool can then be used on it;
+    the measured half and the second look still judge the edit)."""
     so, sn = f_old.summary, f_new.summary
+    bare = set(so.get("holes_without_rings") or [])
     rings_old = so.get("ring_counts") or {}
     extra = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_new.holes if "extra_rings" in h.look}
     added = [k for k, n in (sn.get("ring_counts") or {}).items() if n > rings_old.get(k, 0) and k in extra]
@@ -597,7 +625,8 @@ def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
                 "even layers only where one ring could not be near square)")
     for key, words in (("holes_fanned_box", "fans a ring out to a square box"),
                        ("holes_not_concentric", "leaves a washer that is not concentric")):
-        cent = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_old.holes if h.label in so.get(key, [])}
+        cent = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_old.holes
+                if h.label in so.get(key, []) or h.label in bare}
         new_bad = [h for h in f_new.holes if h.label in sn.get(key, [])
                    and "@" + ",".join(f"{c:.2f}" for c in h.centre) not in cent]
         if new_bad:
@@ -616,7 +645,12 @@ def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
 def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f_new: F.Findings,
                area_old: list[int], settings: LoopSettings, median_size: float,
                validity_old: tuple[int, int]) -> Checks:
-    """AILOOP-5, the measured half: everything but the second look."""
+    """AILOOP-5, the measured half: everything but the second look.
+
+    AILOOP-15, like for like: a tool that relays a whole face redoes more than the area the model marked. 'Before'
+    is measured on the old elements the edit really replaced (never fewer than the area marked) plus the same one
+    ring of neighbours that 'after' is measured with - so an edit is not charged with the bend at its face's own
+    edge, nor with the badness of elements the 'before' never counted."""
     if not getattr(res, "ok", False):
         return Checks(False, "the tool did not act: " + str(getattr(res, "note", "")))
     if not getattr(res, "frozen_ok", True):
@@ -625,6 +659,10 @@ def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f
     if not touched:
         return Checks(False, "the tool reported no element made or moved")
     ring_new = _ring(new, touched)
+    gone = _replaced(old, new)
+    if len(gone) > len(area_old):
+        area_old = sorted(set(gone) | {int(e) for e in area_old})
+    ring_old = _ring(old, area_old)
     nums: dict = {}
     limit = max(settings.gap_mm, settings.gap_share * median_size)
     g_old = _gap(cad, old, area_old)
@@ -645,12 +683,12 @@ def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f
     look = look_refusal(f_old, f_new)
     if look:
         return Checks(False, look, nums)
-    cr_old, cr_new = _crease(old, area_old), _crease(new, ring_new)
+    cr_old, cr_new = _crease(old, ring_old), _crease(new, ring_new)
     nums.update(crease_before_deg=round(cr_old, 2), crease_after_deg=round(cr_new, 2))
     if cr_new > max(settings.feature_deg, cr_old + 5.0):
         return Checks(False, f"the redone area folds across a feature line ({cr_new:.0f} degrees between "
                              "neighbours)", nums)
-    before = _figures(f_old, old, _ring(old, area_old))
+    before = _figures(f_old, old, ring_old)
     after = _figures(f_new, new, ring_new)
     nums.update(area_before=before, area_after=after,
                 whole_before=f_old.summary["badness_total"], whole_after=f_new.summary["badness_total"])

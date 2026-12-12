@@ -9052,6 +9052,54 @@ def _one_face(mesh: ShellMesh, cad, reg: frozenset[int]) -> frozenset[int]:
 #: cross_features: a junction node is put onto the feature line only when it is this close (share of its edge length)
 SNAP_SHARE = 0.5
 #: tools that redo a region face by face when it crosses a feature line (cross_features=True)
+def _clean_tool(name: str):
+    """CLEAN-1: a tool of shell_clean_tools, loaded when it is first run (that module builds on this one)."""
+    def run(mesh: ShellMesh, cad, args: dict) -> ToolResult:
+        from meshpipeline.engines.gmsh import shell_clean_tools as CT
+
+        return getattr(CT, name)(mesh, cad, args)
+    return run
+
+
+_LAY_ARGS = {"rows": {"type": "int", "default": 3, "range": "0-4",
+                      "about": "rows of cells laid along the outer edge before the lattice starts (a hole always "
+                               "gets one ring)"},
+             "lattice": {"type": "bool", "default": True,
+                         "about": "true: square lattice cells in the middle; false: the middle paved"},
+             "slot_rings": {"type": "bool", "default": False,
+                            "about": "true: a slot or other smooth cut-out gets ONE ring of even width (each rim node "
+                                     "pushed straight out) in place of a plain row from its edge. Try it when the "
+                                     "cells round a slot come out skewed; on big windows the plain row is better"}}
+#: CLEAN-1: the clean layout on the menu - for the face that is not four-sided, where the grid tools refuse
+REGION_TOOLS.update({
+    "face_rows_lattice": {
+        "description": "Relay a WHOLE flat or gently curved face, whatever its outline (windows, slots, notches, "
+                       "many sides): rows of cells along every edge, ONE ring round each hole, a square lattice of "
+                       "cells in the middle turned the way most of the face's edges run, and only the thin band "
+                       "between rows and lattice paved. The nodes shared with neighbouring faces stay where they are. "
+                       "Refused (with the reason) when the face is too curved to lay flat or a cell would fold.",
+        "args": {"region": _REGION,
+                 "hole": {"type": "list[int] | None", "default": None,
+                          "about": "node indices on the rim of any one hole of the face (none: the face the region "
+                                   "lies on)"}, **_LAY_ARGS},
+        "whole_panel": True,
+        "own_face": True,
+        "run": _clean_tool("face_rows_lattice")},
+    "area_rows_lattice": {
+        "description": "Relay the picked area only (its edge nodes kept): rows of cells along its edge, one ring "
+                       "round each hole in it, a square lattice in the middle, the thin band between paved.",
+        "args": {"region": _REGION, **_LAY_ARGS},
+        "run": _clean_tool("area_rows_lattice")},
+    "join_triangle_pairs": {
+        "description": "Join the triangles of the area in pairs into quads: two triangles a few cells apart are "
+                       "joined by turning the quads between them (each takes a new diagonal). No node moves, the "
+                       "area's edge stays. Refused when no pair can be joined without a badly shaped quad.",
+        "args": {"region": _REGION,
+                 "reach": {"type": "int", "default": 8, "range": "1-12",
+                           "about": "how many cells apart two triangles may be"}},
+        "run": _clean_tool("join_triangle_pairs")},
+})
+
 PER_FACE_TOOLS = ("remesh_rows", "remesh_free", "smooth")
 
 
