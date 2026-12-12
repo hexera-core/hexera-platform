@@ -65,6 +65,8 @@ def _watch(live, sid: str, routes: list[str], direct: bool = False) -> None:
         if (url.includes('/geometry/__S__/check/confirm') && window.__lostTurns !== undefined) {
           window.__confirmed = JSON.parse(o.body);
           window.__markDuring = !!document.querySelector('#cc .im-pending .tk-mark');
+          // THE REQUEST DIES AFTER THE CONFIRMATION WAS KEPT (the turn ran past the server's request limit)
+          if (window.__confirmDies) return Promise.resolve(new Response('{"detail":"Service Unavailable"}', {status: 503}));
           return json({ok: true, message: '✓ Confirmed: the part', continued_with: 'x', next: null});
         }
         if (url.includes('/geometry/__S__/check/confirm') && window.__stubConfirm) {
@@ -73,7 +75,9 @@ def _watch(live, sid: str, routes: list[str], direct: bool = False) -> None:
                        choices: []}});
         }
         if (url.includes('/geometry/__S__/check')) {
-          const c = CHECKS[Math.min(window.__polls, CHECKS.length - 1)]; window.__polls += 1; return json(c); }
+          const c = CHECKS[Math.min(window.__polls, CHECKS.length - 1)]; window.__polls += 1;
+          if (window.__confirmDies && window.__confirmed !== null) return json({...c, confirmed: {message: '✓ Confirmed: the part, kept'}});
+          return json(c); }
         return real(u, o);
       };
       const { set } = await import('/static/js/core/state.js');
@@ -236,3 +240,14 @@ def test_a_confirm_whose_next_turn_never_comes_says_so_with_the_way_on(live):
     assert "Your part is confirmed, but the plan did not come back. Type go to carry on." in out["chat"], out
     assert out["input"] is False, out                                  # the chat is open: "go" is the way on
     assert_clean(live, "a lost turn after the confirm, never answered")
+
+
+def test_a_confirm_request_that_dies_after_the_confirmation_landed_still_brings_the_plan(live):
+    # the same yacht, reproduced: the confirmation was kept at once, the request carrying the next turn stayed open
+    # 300 s and came back 503 - "Could not confirm" on a panel that had already gone, so the user saw nothing
+    live.evaluate("window.__confirmDies = true")
+    out = _lost_turn(live, "confirm-request-dies", lost=0)
+    assert "✓ Confirmed: the part, kept" in out["chat"], out            # what the server holds is said
+    assert "Here is the plan, at last." in out["chat"] and "Could not confirm" not in out["chat"], out
+    assert len(out["sent"]) == 1 and out["input"] is False, out
+    assert_clean(live, "a confirm request that died after the confirmation landed")
