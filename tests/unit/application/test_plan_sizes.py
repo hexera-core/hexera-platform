@@ -91,7 +91,8 @@ def test_the_thinnest_walls_and_smallest_holes_are_marked_on_their_faces():
     assert [m["words"] for m in walls] == ["1.8 mm wall", "3 mm wall"]
     assert [m["words"] for m in holes] == ["4.5 mm hole", "8 mm hole"]
     # on the face itself: the 1.8 mm spot is on Face_12, the fourth square (x 3..4)
-    assert 3.0 <= walls[0]["at_m"][0] <= 4.0 and walls[0]["at_m"][2] == 0.0
+    assert 3.0 < walls[0]["at_m"][0] < 4.0 and 0.0 < walls[0]["at_m"][1] < 1.0       # inside it, not at a corner
+    assert walls[0]["at_m"][2] == 0.0
 
 
 def test_the_triangles_carry_their_face_and_a_big_map_keeps_every_face():

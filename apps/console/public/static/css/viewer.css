@@ -153,6 +153,15 @@
 .gs-sw-line{height:2px;border-radius:1px}
 .gs-sw-fill{height:10px;border-radius:2px}
 .gs-sw-dot{width:7px;height:7px;border-radius:50%;margin:0 3.5px}
+/* VIEW-sizes1: the planned-size ramp, its range, and the one line under the pointer */
+.gs-lg-ramp{display:flex;align-items:center;gap:8px;padding:3px 6px}
+.gs-ramp{flex:none;width:96px;height:8px;border-radius:2px}
+.gs-lg-v{color:var(--text);font-variant-numeric:tabular-nums}
+.gs-lg-note{display:flex;align-items:center;gap:8px;margin:0;padding:1px 6px 3px}
+.gs-sw-mark{background:#ece9e0}
+.gs-tip{position:absolute;z-index:9;pointer-events:none;padding:3px 8px;border:1px solid var(--border);
+  border-radius:var(--r-sm);background:var(--toolbar-bg);color:var(--text);font-size:var(--fs-sm);white-space:nowrap}
+.gs-tip[hidden]{display:none}
 /* NOTE-spec1 "Your model": what each body will be and what the deck carries, on the part's right, editable */
 .ms-card{position:absolute;top:52px;right:14px;z-index:7;width:316px;max-height:calc(100% - 160px);overflow:auto;
   padding:10px 12px 8px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--toolbar-bg);

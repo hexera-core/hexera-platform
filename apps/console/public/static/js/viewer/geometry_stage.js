@@ -19,7 +19,7 @@
  * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
  * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
  */
-import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getShellSurface } from "../api/endpoints.js";
+import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
   followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
@@ -42,6 +42,8 @@ import { UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, s
 import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
 // VIEW-health1: the part's open and branching edges and its loose faces, on a switch on the bar
 import { hasProblems, mountHealth } from "./health_view.js";
+// VIEW-sizes1: the plan's element size face by face, before Proceed, on a switch beside it
+import { mountSizes } from "./sizes_view.js";
 
 // the loader and the decoders moved to the one module every scene shares; they are re-exported
 // here because this file is where the progressive mesh and the review view have always imported
@@ -1352,6 +1354,7 @@ function initScene(sessionId, box, surf, p) {
      as before. Read from what the check stored (cad/edge_health); a stage opened on the quick preview asks again when
      the full reading lands (`loadHealth`, from the stage's update). */
   let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
+  let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-sizes1 (below)
   async function loadHealth() {
     if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
     healthBusy = true; healthTries += 1;
@@ -1361,11 +1364,38 @@ function initScene(sessionId, box, surf, p) {
     if (!got || health || !host.isConnected) return;
     health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
     shield(health.legend);
-    healthBtn = addSwitch(host, "health", "Health", (on) => health.set(on));
-    const start = hasProblems(got.counts);
+    healthBtn = addSwitch(host, "health", "Health", (on) => { if (on) offSizes(); health.set(on); });
+    const start = hasProblems(got.counts) && !(sizes && sizes.on());
     healthBtn.set(start); health.set(start);
   }
   loadHealth();
+
+  /* VIEW-sizes1: THE PLANNED SIZES, before Proceed - each face painted by the size the plan puts there, the plan's
+     thinnest walls and smallest holes marked, one line under the pointer saying the size and why. Read from the plan
+     the next run would make (application/plan_sizes); asked for when the stage's plan is ready (`loadSizes`, from the
+     FEA stage) and again each time it is turned on, so a plan the user's notes changed is the one shown. No plan face
+     by face (a flow part): no switch. Off by itself; Health and Sizes are never on together. */
+  const sizeScene = { ren, rw, host, diag, skins: skins.map((k) => k.actor), rayAt };
+  function offSizes() { if (sizes && sizes.on()) { sizes.set(false); if (sizesBtn) sizesBtn.set(false); } }
+  function offHealth() { if (health && health.on()) { health.set(false); if (healthBtn) healthBtn.set(false); } }
+  async function loadSizes(show = false) {
+    if (sizesBusy) return;
+    sizesBusy = true;
+    let got = null;
+    try { got = await getPlanSizes(sessionId); } catch { got = null; }
+    sizesBusy = false;
+    if (!got || !host.isConnected) return;
+    const was = !!(sizes && sizes.on());
+    if (sizes) sizes.stop();
+    sizes = mountSizes(sizeScene, got);
+    shield(sizes.legend);
+    sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
+      if (!on) { sizes.set(false); return; }
+      offHealth(); sizes.set(true);
+      loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
+    });
+    if (show || was) { offHealth(); sizes.set(true); sizesBtn.set(true); }
+  }
 
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
   window._vdbg = window._vdbg || {};
@@ -1395,13 +1425,24 @@ function initScene(sessionId, box, surf, p) {
       focal: cam.getFocalPoint().slice(),
       pressed: healthBtn ? healthBtn.getAttribute("aria-pressed") === "true" : false } : null),
     setHealth: (on) => { if (healthBtn) healthBtn.click(); return health ? health.on() === !!on : false; },
+    // VIEW-sizes1: the Sizes view as drawn, and the line a screen point would show
+    sizes: () => (sizes ? { on: sizes.on(), button: !!sizesBtn, marks: sizes.marks(),
+      pressed: sizesBtn ? sizesBtn.getAttribute("aria-pressed") === "true" : false,
+      legend: sizes.legend.hidden ? "" : sizes.legend.textContent.trim(),
+      skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
+    sizesLineAt: (x, y) => (sizes ? sizes.lineAt(x, y) : ""),
+    sizesColour: (id) => (sizes ? sizes.colourOf(id) : null),
+    screenOf: (xyz) => { const r = host.getBoundingClientRect(), sz = apiRW.getSize(), a = sz[0] / Math.max(sz[1], 1);
+      const v = ren.worldToNormalizedDisplay(xyz[0], xyz[1], xyz[2], a);
+      return [r.left + v[0] * r.width, r.top + (1 - v[1]) * r.height]; },
     zoomHealth: (k) => (health ? health.zoom(k) : false),
     healthColour: (k) => (health ? health.colour(k) : null),
   };
   let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
-    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
-    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt, loadHealth,
+    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
+    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt, loadHealth, loadSizes,
+    hasSizes: () => !!sizes,
   };
   /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
    *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
@@ -1592,6 +1633,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     scene = initScene(sessionId, box, surf, p);
     document.getElementById("gs-load-" + sessionId)?.remove();
     loadOverlay();
+    // VIEW-sizes1: a plan already made when the stage opens can be shown on the part at once
+    if (f.plan && f.plan.state !== "sizing") scene.loadSizes();
     // NOTE-spec1: a "Your model" row pointed at marks its place on the part
     const onHover = (e) => {
       if (!box.isConnected) { window.removeEventListener("hexera:model-hover", onHover); return; }
@@ -1631,6 +1674,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
       if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan));
+      // VIEW-sizes1: the plan is ready - its sizes can be shown on the part
+      if (scene && !closed && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
       // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
       // line says what the run does now, never "Sizing" for good
       if (closed) follow(() => settlePlan(panel));

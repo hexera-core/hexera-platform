@@ -203,12 +203,13 @@ def build(plan: Mapping | None, fm, scale: float = 1.0, *, max_triangles: int = 
         k = index.get(name, -1)
         if k < 0 or name not in sizes:
             return None
-        own = np.unique(np.asarray(fm.tris)[label == k].ravel())
+        own = np.asarray(fm.tris)[label == k]
         if not len(own):
             return None
-        p = xyz[own]
+        # the middle of the face's own triangle nearest its centre: on the face, never at a corner of it
+        mids = xyz[own].mean(axis=1)
         c = np.asarray(fm.centroid_m[k], dtype=np.float64) * float(scale)
-        return p[int(np.argmin(np.linalg.norm(p - c, axis=1)))]
+        return mids[int(np.argmin(np.linalg.norm(mids - c, axis=1)))]
 
     typed = _typed(plan)
     return {"version": VERSION, "rule": RULE, "units": "m",
