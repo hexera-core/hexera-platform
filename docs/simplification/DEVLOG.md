@@ -4753,3 +4753,11 @@ changes reach - three whose whole part read against its sign (the clusters decid
 sink as a control. Each kept as many as the bench: abc_00017571_016 3 holes, abc_00018528_000 6 fillets,
 abc_00019286_011 1 hole, abc_00013776_006 12 fillets, abc_00000125_000 a hole and a fillet, fc_heat_sink_19x19x5mm 24
 fillets; checks 36 s to 63 s. The 114-part bench A/B is still owed.
+
+**Two clock refusals that are not the driver (bench at 5206be3, read for the next lever).** abc_00016461_001: a 12 s
+driver, 20 of 23 holes accepted, the whole part reading them together at -0.0016% - and one cluster of all 20 (their
+regions meet in a chain) timed out, which leaves the package unmeasured beside a whole-part reading. That cluster's piece
+spans most of the part at the pieces' finer size, so it costs more than the whole-part solve. Letting the whole part decide
+alone when a cluster runs out of time would loosen the guard against a whole part that reads low (KFL08), so it waits for
+the bench. abc_00016543_083: gmsh meshed its 88k-tet driver in 165 s and the original in 125 s - a mesher slowdown, not
+the check.
