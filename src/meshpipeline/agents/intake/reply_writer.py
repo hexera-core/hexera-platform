@@ -39,6 +39,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
+from meshpipeline.contracts import element_words as EW
+
 logger = logging.getLogger(__name__)
 
 RULE = "CHAT-llm1"
@@ -892,7 +894,7 @@ def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
 
 
 #: CHAT-F5: the words the user's model answers - a quote the notes' reading matched to no setting is applied by it
-_MODEL_WORDS = {"hexahedra": re.compile(r"\bhex|\bbrick|hexahedr|\bhexa\b", re.I),
+_MODEL_WORDS = {"hexahedra": EW.HEX_RX,                    # CHAT-N2: the one shared set of hex words
                 "shells and solids": re.compile(r"\bshell|mid-?surface|\bplate", re.I)}
 APPLIED_BY_MODEL = ("these words ARE applied: the user's model (the 'Your model' card) makes these parts {what}, which "
                     "is the plan's engine - the notes' reading matched them to no setting of its own, which does not "
