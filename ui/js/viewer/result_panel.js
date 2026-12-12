@@ -351,10 +351,52 @@ function noteItemHtml(it) {
   const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun) : "");
   const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
-    + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "");
+    + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + (row.keyHtml || "");
   return row.go && row.key
     ? `<button type="button" class="rp-kind rp-past" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
     : `<div class="rp-kind">${inner}</div>`;
+}
+
+/* RESULT-9: WHERE, ON A FLOW MESH. The wall layers as the run counted them, face by face (place_index_cfd.
+   wall_layer_state: 0 none, 1 fewer than asked, 2 every layer asked), and the openings the user placed that the mesh
+   does not have, each where it was placed when the run knows it. The colours the view paints the walls with: */
+export const LAYER_RGB = { 2: [120, 160, 150], 1: [236, 180, 92], 0: [226, 44, 44] };
+const n0 = (n) => Number(n).toLocaleString("en-US");
+const dot = (k) => `<i style="background:rgb(${LAYER_RGB[k].join(",")})"></i>`;
+
+/** The wall layers' row: the run's own sentence ("Wall layers on 96% of the walls") with the exact counts of wall
+ *  faces with none and with fewer than asked; null when the result holds no layer per face. A click colours the walls
+ *  and frames the largest place without layers. */
+export function layerRow(surf = {}) {
+  const L = surf && surf.quality_fields && surf.quality_fields.layers;
+  if (!L || !L.faces || !L.patches || !Object.keys(L.patches).length) return null;
+  const f = L.faces, asked = Number(L.asked) || 0;
+  const text = typeof L.coverage_pct === "number" ? `Wall layers on ${Math.round(L.coverage_pct)}% of the walls`
+    : `Every layer asked on ${Math.round((L.area_pct && L.area_pct.all) || 0)}% of the walls`;
+  const parts = [];
+  if (f.none) parts.push(`${n0(f.none)} wall face${f.none === 1 ? "" : "s"} with none`);
+  if (f.fewer) parts.push(`${n0(f.fewer)} with fewer than the ${asked} asked`);
+  return { text, key: "layers", view: "layers", go: true,
+           countText: parts.length ? parts.join(", ") : `All ${asked} layers on every wall face`,
+           keyHtml: `<span class="rp-lkey">${dot(2)}All asked${dot(1)}Fewer${dot(0)}None</span>` };
+}
+
+/** The openings the user placed that were not meshed: a row each, its name and the sentence the run told; one the run
+ *  knows the place of rings it on the mesh. */
+export function openingRows(surf = {}) {
+  return ((surf && surf.openings_missed) || []).filter((o) => o && o.name).map((o) => {
+    const at = Array.isArray(o.at) && o.at.length === 3 && o.at.every(Number.isFinite) ? o.at : null;
+    return { text: `${o.name}${o.words ? ` - ${o.words}` : ""}`, key: `opening:${o.name}`, view: "opening", go: !!at,
+             places: at ? { worst: [[...at, 0]] } : null, ring: Number(o.radius) > 0 ? Number(o.radius) : 0,
+             countText: at ? "" : "The run did not record where it was placed" };
+  });
+}
+
+/** The groups these rows are listed in, after the rows past a limit. */
+export function whereGroups(surf = {}) {
+  const lay = layerRow(surf), op = openingRows(surf);
+  return [{ kind: "Wall layers", items: lay ? [lay] : [] },
+          { kind: "Openings you placed that were not meshed", items: op }];
 }
 
 /** RESULT-7: THE SOLVERS a result can be checked against - [{key, name, checks}] counted on the worker against each

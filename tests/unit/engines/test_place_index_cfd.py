@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 
 import numpy as np
+import pytest
 from tests.unit.engines.test_layer_census import _write_column_mesh
 
 from meshpipeline.application import mesh_lookup as ML
@@ -77,3 +78,66 @@ def test_it_is_attached_to_a_polymesh_viewer_response_and_found_by_a_pick_or_a_p
     other = {"kind": "stl"}
     PC.attach(other, tmp_path, {})
     assert "place_index" not in other
+
+
+def _states(qf: dict, patch: str = "wall") -> np.ndarray:
+    return np.frombuffer(base64.b64decode(qf["layers"]["patches"][patch]["state_b64"]), dtype=np.uint8)
+
+
+def test_each_wall_face_carries_its_layers_against_the_count_asked_onto_the_browsers_fields(tmp_path):
+    """RESULT-9: the census's own count on every wall face, as one byte - none, fewer than asked, every layer asked -
+    on the viewer's quality fields (the browser's), only for a patch drawn face for face; never on the chat's index."""
+    for heights, asked, want, kind in ((LAYERED, 3, PC.LAYERS_ALL, "all"), (LAYERED, 5, PC.LAYERS_FEWER, "fewer"),
+                                       ([1.0, 1.0, 1.0], 3, PC.LAYERS_NONE, "none")):
+        ws = tmp_path / f"{kind}"
+        _write_column_mesh(ws / "constant" / "polyMesh", heights, nx=6)
+        resp = {"kind": "polymesh", "quality_fields": _fields(36),
+                "patches": [{"name": "wall", "type": "wall"}, {"name": "side", "type": "patch"}]}
+        PC.attach(resp, ws, {"quality": {"layers_requested": asked, "layer_coverage_pct": 96.4}, "patch_types": ROLES})
+        lay = resp["quality_fields"]["layers"]
+        assert set(_states(resp["quality_fields"]).tolist()) == {want}, kind
+        assert lay["asked"] == asked and lay["faces"][kind] == 36 and sum(lay["faces"].values()) == 36
+        assert lay["area_pct"][kind] == 100.0 and lay["coverage_pct"] == 96.4
+        assert "_wall_layers" not in resp["place_index"] and list(lay["patches"]) == ["wall"]
+    # a patch the viewer does not draw face for face (its count differs) is left out, not misaligned
+    ws = tmp_path / "all"
+    resp = {"kind": "polymesh", "quality_fields": _fields(36)}
+    resp["quality_fields"]["patches"]["wall"]["count"] = 35
+    PC.attach(resp, ws, {"quality": {"layers_requested": 3}, "patch_types": ROLES})
+    assert "layers" not in resp["quality_fields"]
+    # no layers asked: nothing to colour
+    resp = {"kind": "polymesh", "quality_fields": _fields(36)}
+    PC.attach(resp, ws, {"quality": {}, "patch_types": ROLES})
+    assert "layers" not in resp["quality_fields"]
+
+
+def test_wall_layer_state_counts_each_kind_exactly_by_face_and_shares_the_area():
+    bnd = {"wall": (10, 4), "hull": (14, 2)}
+    per_face = {"wall@1": {"ids": np.array([10, 11]), "count": np.array([0, 2])},
+                "wall@2": {"ids": np.array([12]), "count": np.array([3])},
+                "hull@3": {"ids": np.array([14, 15]), "count": np.array([5, 0])}}
+    got = PC.wall_layer_state(per_face, ["wall", "hull"], bnd, 3, np.array([1.0, 1, 1, 1, 2, 2]),
+                              np.arange(10, 16))
+    wall = np.frombuffer(base64.b64decode(got["patches"]["wall"]["state_b64"]), dtype=np.uint8)
+    assert wall.tolist() == [0, 1, 2, PC.NOT_MEASURED]                      # face 13 was in no region: not measured
+    assert got["faces"] == {"none": 2, "fewer": 1, "all": 2}
+    assert got["area_pct"] == {"none": 42.86, "fewer": 14.29, "all": 42.86}  # of the 7 measured, by area
+
+
+def test_openings_placed_and_not_meshed_come_with_the_users_own_point_or_none(tmp_path):
+    """RESULT-9: where an opening the mesh does not have was placed - the user's own point (port_declaration near_mm),
+    else the place its sentence names - in the mesh's units; never guessed."""
+    import json
+
+    from meshpipeline.cad.internal_surface import LEFT_AS_WALL_FILE
+    (tmp_path / "port_declaration.json").write_text(json.dumps([
+        {"name": "outlet_2", "type": "outlet", "near_mm": [10, 20, 30], "diameter_mm": 8}]))
+    (tmp_path / LEFT_AS_WALL_FILE).write_text(json.dumps({"openings": {
+        "outlet_2": "outlet_2 was left as wall: no opening of the part is there",
+        "vent": "vent was left as wall at (1.5, -2, 4) mm"}}))
+    got = PC.openings_missed(tmp_path, {"quality": {"openings_not_meshed": ["outlet_2", "vent", "drain"]}}, "m")
+    by = {o["name"]: o for o in got}
+    assert by["outlet_2"]["at"] == pytest.approx([0.01, 0.02, 0.03]) and by["outlet_2"]["radius"] == pytest.approx(0.004)
+    assert by["vent"]["at"] == pytest.approx([0.0015, -0.002, 0.004]) and by["vent"]["radius"] is None
+    assert by["drain"]["at"] is None and by["drain"]["words"] == ""
+    assert PC.openings_missed(tmp_path / "none", {}, "m") == []

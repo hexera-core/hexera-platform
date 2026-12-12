@@ -858,6 +858,8 @@ th,td{border-color:var(--border)}
 /* the chosen elements no face shows: a small ring each, over the view */
 .v-selpts{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:5}
 .v-selpts circle{fill:none;stroke:var(--part-cut);stroke-width:1.5}
+/* RESULT-9: an opening placed and not meshed, ringed at its own size */
+.v-selpts circle.v-ring{stroke:var(--warn);stroke-width:2.5;stroke-dasharray:6 4}
 
 /* the readout: what the face reads, against the bar, and why it likely does */
 /* below the floating toolbar and the colour line, never under them; taller than the canvas it scrolls inside itself */
@@ -1540,6 +1542,11 @@ th,td{border-color:var(--border)}
 .rp-cnt{grid-column:1/3;font-size:var(--fs-sm);color:var(--warn);font-variant-numeric:tabular-nums}
 button.rp-past[aria-pressed="true"]{background:var(--hover)}
 button.rp-past[aria-pressed="true"] b{color:var(--accent-text)}
+/* RESULT-9: the wall layers' colours, said while the walls show them */
+.rp-lkey{display:none;grid-column:1/3;align-items:center;gap:4px 6px;flex-wrap:wrap;font-size:var(--fs-sm);color:var(--text-muted)}
+.rp-lkey i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-left:6px}
+.rp-lkey i:first-child{margin-left:0}
+button.rp-past[aria-pressed="true"] .rp-lkey{display:flex}
 .rp-at{grid-column:1/3;font-size:var(--fs-xs);color:var(--accent-text)}
 .rp-at:empty{display:none}
 button.rp-kind{cursor:pointer;border-radius:var(--r-sm,6px)}
