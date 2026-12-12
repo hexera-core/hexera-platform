@@ -427,7 +427,7 @@ async def _erase_bytes(db: AsyncSession, store, org_id: uuid.UUID, at: datetime)
         # the parts checklist's pictures and records (application/part_matches)
         from meshpipeline.application import part_matches as _pm
         picture_keys.extend(_pm.picture_keys(sid))
-        picture_keys.extend(check_object_key(sid, n) for n in (_pm.MATCHES, _pm.PICKS, _pm.COUNT_SAID))
+        picture_keys.extend(check_object_key(sid, n) for n in (_pm.MATCHES, _pm.PICKS, _pm.COUNT_SAID, _pm.OWED))
         # the files the user attached in the chat or notes box, by the keys the session's index kept (NOTE-16)
         picture_keys.extend(chat_attachments.object_keys(session))
         # NOTE-17b: the face map the scout kept before any naming, named by the upload's digest

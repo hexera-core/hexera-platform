@@ -1087,6 +1087,88 @@ def cost_when_sized(session_id: str) -> bool:
         return False
 
 
+#: CHAT-N13 (dev, 12 Dec, session b5719080, exercise_jion): "FEA please, static stress, 2 mm on the whole part" typed
+#: before the check was confirmed. The confirm's turn kept it as a note while the check was still measuring the part -
+#: no parts to tie the words to yet ("waiting") - so no reading started, and none started when the measurement landed
+#: seconds later: the card's poll then saw the notes unread ("ready") and stopped, and the check's own poll had stopped
+#: at the confirm. The card had no size rows for 165 s, until the user's next message read them (the same steps four
+#: minutes later were fine: there the measurement landed before the confirm's turn ended). Notes the plan holds are
+#: now read BY THEMSELVES: kept while the part is still measured, they are read the moment it is (the check landing,
+#: read_owed), and kept notes the card's own poll finds unread are read there and then (read_kept) - never at the
+#: user's next message
+RULE_READ_WHEN_MEASURED = "CHAT-N13"
+#: the notes owed a reading once the part is measured, beside the check (the privacy sweep deletes it)
+OWED = "notes_owed.json"
+
+
+def kept_notes_due(session: Any) -> bool:
+    """NOTE-50: whether the session's notes are the plan's to read now - the plan stands (`request_txt`), the user's
+    own notes are kept, and no run is dispatched. Words typed before the plan is made are not notes yet (CHAT-N8)."""
+    return bool(getattr(session, "request_txt", None)) and getattr(session, "job_id", None) is None \
+        and bool(getattr(session, "user_notes", None))
+
+
+def read_kept(session: Any, *, owner_id: str = "", standard: Mapping | None = None,
+              shown: Mapping | None = None) -> dict | None:
+    """NOTE-50, CHAT-N13: THE PLAN'S KEPT NOTES ARE READ BY THEMSELVES. Kept notes not read yet ("ready") are read
+    now; kept while the check still measures the part ("waiting"), they are kept beside it with what reads them, and
+    read the moment it is measured (read_owed - at once, when it landed meanwhile). `shown`: the card's view already
+    read (else it is read here). Answers the card's view as it now stands. Never raises."""
+    got = shown if shown is not None else view(session, owner_id=owner_id)
+    try:
+        if not isinstance(got, Mapping) or not kept_notes_due(session):
+            return got
+        status = got.get("status")
+        if status == "ready":
+            return finalize(session, owner_id=owner_id, standard=standard) or got
+        if status != "waiting":
+            return got
+        sid = str(getattr(session, "id", "") or "")
+        _write(sid, OWED, {"at": time.time(), "owner_id": str(owner_id or getattr(session, "owner_id", "") or ""),
+                           "user_notes": json.loads(json.dumps(list(getattr(session, "user_notes", None) or []),
+                                                               default=str)),
+                           "request_txt": str(getattr(session, "request_txt", None) or ""),
+                           **({"standard": json.loads(json.dumps(dict(standard), default=str))}
+                              if isinstance(standard, Mapping) else {})})
+        logger.info("part matches: the notes are read once the part is measured (%s) - session=%s",
+                    RULE_READ_WHEN_MEASURED, sid)
+        if read_owed(sid):                          # measured while this was kept: read now
+            return view(session, owner_id=owner_id) or got
+        return got
+    except Exception as exc:  # noqa: BLE001 - the user's next message reads them
+        logger.warning("part matches: the kept notes were not read (%s)", type(exc).__name__)
+        return got
+
+
+def read_owed(session_id: str) -> bool:
+    """CHAT-N13: THE PART IS MEASURED - notes kept while it was still measured (read_kept) are read now, with the same
+    owner and standard, once. Called where the check lands (geometry_check._land_named). True when a reading was
+    queued. Never raises."""
+    try:
+        owed = _read(session_id, OWED)
+        if not owed or not owed.get("user_notes"):
+            return False
+        from meshpipeline.application.geometry_check import read_check
+        if parts_seen(read_check(session_id)) is None:
+            return False                            # not measured yet: kept for the landing that measures it
+        _write(session_id, OWED, {})
+        from types import SimpleNamespace
+        owner = str(owed.get("owner_id") or "")
+        held = SimpleNamespace(id=session_id, user_notes=list(owed["user_notes"]),
+                               request_txt=str(owed.get("request_txt") or ""), owner_id=owner, job_id=None,
+                               messages=[])
+        standard = owed.get("standard")
+        got = _view(held, owner_id=owner, start=True, standard=standard if isinstance(standard, Mapping) else None)
+        queued = isinstance(got, Mapping) and got.get("status") == "reading"
+        logger.info("part matches: the notes kept while the part was measured - %s (%s) - session=%s",
+                    "read now" if queued else "nothing to read", RULE_READ_WHEN_MEASURED, session_id)
+        return queued
+    except Exception as exc:  # noqa: BLE001 - the card's poll or the user's next message reads them
+        logger.warning("part matches: the notes kept while the part was measured were not read (%s) - session=%s",
+                       type(exc).__name__, session_id)
+        return False
+
+
 # #
 # 4. the user's pick, 5. the run
 # #
@@ -1213,5 +1295,5 @@ def count_said(session_id: str, key: str) -> None:
 
 __all__ = ["CARD_PICTURES", "CARD_VIEWS", "MODEL", "NOTES_ONLY", "before_run", "finalize", "flow_route", "notes_lines",
            "read_notes", "card_picture", "model_bytes", "readable", "MATCHES", "PARTS_KEY", "PICKS", "PICTURE_NAMES", "ROUTE_CFD", "ROUTE_FEA", "copy_parts",
-           "enqueue_reading", "for_run", "key_of", "cost_when_sized", "waits_for_sizing", "COST_AFTER_SIZING", "notes_of", "parts_seen", "parts_words", "pick", "picture_keys",
+           "enqueue_reading", "for_run", "key_of", "cost_when_sized", "waits_for_sizing", "COST_AFTER_SIZING", "OWED", "kept_notes_due", "read_kept", "read_owed", "notes_of", "parts_seen", "parts_words", "pick", "picture_keys",
            "rows_of", "run_reading", "size_words", "store_parts", "view", "with_faces", "with_picks"]

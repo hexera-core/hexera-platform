@@ -3155,7 +3155,13 @@ def _land_named(session_id: str, result: dict, named_from: dict) -> dict:
             result = merged_onto_full(result, named_from, full)
         else:
             result["named_on_preview"] = True
-    return store_status(session_id, STATUS_READY, RETRY_NAMING, **result)
+    landed = store_status(session_id, STATUS_READY, RETRY_NAMING, **result)
+    if landed.get("status") == STATUS_READY:
+        # CHAT-N13: notes kept while the part was still measured are read now it is - the card's numbers follow in
+        # seconds, never at the user's next message (application/part_matches.read_owed)
+        from meshpipeline.application import part_matches
+        part_matches.read_owed(session_id)
+    return landed
 
 
 def merged_onto_full(named: dict, named_from: dict, full: dict) -> dict:
