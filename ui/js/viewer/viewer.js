@@ -210,7 +210,7 @@ export async function openViewer(job,anchorEl,opts){
         if(!r||!heat0||!heat0.select||(r.view==='layers'&&!heat0.layers())){const d=document.createElement('div');d.className='rp-kind';d.innerHTML=b.innerHTML;b.replaceWith(d);return;}
         b.onclick=()=>{const heat=(window._vdbg||{})[job+':heat'];if(!heat||!heat.select)return;
           heat.select({key:r.key,metric:r.metric,test:r.test||undefined,places:r.places,layers:r.view==='layers',ring:r.ring||0,
-                       words:r.view==='opening'?String(r.text).split(' - ')[0]:r.countText||(r.count!=null?pastWords(r.count,r.noun):'')},
+                       words:r.hint||r.countText||(r.count!=null?pastWords(r.count,r.noun):'')},
             on=>notes.querySelectorAll('.rp-past').forEach(x=>x.setAttribute('aria-pressed',String(on&&x===b))));};});};
     // RESULT-7: CHECK AGAINST a solver's own default limits - the same stored elements, counted on the worker against
     // that solver's table; the verdict stays the run's. Starts on the solver the user's own notes named.

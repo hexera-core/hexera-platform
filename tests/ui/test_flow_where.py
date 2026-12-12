@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -108,6 +109,8 @@ def test_the_wall_layers_row_colours_the_walls_and_frames_the_largest_place_with
     live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=layers]').click()")
     live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=10, what="the layer view")
     sel = live.evaluate(f"{heat}.selection()")
+    # the footer in full, never cut: the counts are in the row
+    assert live.evaluate(f"document.getElementById('v-hint-{job}').textContent") == "Wall layers · Esc to go back"
     want = _largest_bare(st, [])
     assert sel["layers"] and sel["faces"] == want == live.evaluate(f"{heat}.layers().bare"), (sel, want)
     # every wall face in its kind's colour: one of each, read back from what the mapper paints
@@ -133,9 +136,10 @@ def test_an_opening_placed_and_not_meshed_is_ringed_where_the_user_put_it(live, 
     live.evaluate(f"document.querySelector('#viewer-{job} .rp-notes').open = true")
     rows = _rows(live, job)
     by = {r["key"]: r for r in rows if r["key"]}
-    assert by["opening:outlet_2"]["tag"] == "BUTTON" and by["opening:outlet_2"]["title"] == "Outlet_2", rows
-    assert by["opening:outlet_2"]["why"].startswith("Outlet_2 was left as wall"), rows
-    drain = next(r for r in rows if r["title"] == "Drain")
+    # the user's own names as they typed them, in the row and the footer alike
+    assert by["opening:outlet_2"]["tag"] == "BUTTON" and by["opening:outlet_2"]["title"] == "outlet_2", rows
+    assert by["opening:outlet_2"]["why"].startswith("outlet_2 was left as wall"), rows
+    drain = next(r for r in rows if r["title"] == "drain")
     assert drain["tag"] == "DIV" and drain["cnt"] == "The run did not record where it was placed", rows
     groups = live.evaluate(f"[...document.querySelectorAll('#viewer-{job} .rp-notes .rp-gh')].map(x => x.textContent)")
     assert "Openings you placed that were not meshed" in groups and "Wall layers" in groups, groups
@@ -144,6 +148,7 @@ def test_an_opening_placed_and_not_meshed_is_ringed_where_the_user_put_it(live, 
     live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=10, what="the opening")
     sel = live.evaluate(f"{heat}.selection()")
     assert sel["points"] == 1 and sel["ring"] == pytest.approx(1.0) and sel["ringPx"] > 8, sel
+    assert live.evaluate(f"document.getElementById('v-hint-{job}').textContent") == "outlet_2 · Esc to go back"
     # the ring sits where the point lands on the screen, and is the opening's own size there
     ring = live.evaluate(f"""(() => {{ const c = document.querySelector('#viewer-{job} .v-selpts circle.v-ring');
       return {{cx: +c.getAttribute('cx'), cy: +c.getAttribute('cy'), r: +c.getAttribute('r'),
@@ -154,3 +159,24 @@ def test_an_opening_placed_and_not_meshed_is_ringed_where_the_user_put_it(live, 
     live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=\"opening:outlet_2\"]').click()")
     live.wait_for(f"!{heat}.selection()", what="back")
     assert_clean(live, "an opening placed and not meshed")
+
+
+@pytest.mark.skipif(not os.environ.get("REAL_LAYERS_PAYLOAD"), reason="a lab run's payload: REAL_LAYERS_PAYLOAD names it")
+def test_a_real_flow_mesh_says_the_run_boxs_number_and_paints_its_walls(live):
+    """On a real snappy run with layers asked (the lab's payload, built by application/viewer_payload from the delivered
+    workspace): the row says the run box's own coverage, the face counts are the census's, and the walls paint."""
+    surf = json.loads(Path(os.environ["REAL_LAYERS_PAYLOAD"]).read_text())
+    lay = surf["quality_fields"]["layers"]
+    job = "fw-real"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
+    live.evaluate(f"document.querySelector('#viewer-{job} .rp-notes').open = true")
+    by = {r["key"]: r for r in _rows(live, job) if r["key"]}
+    assert by["layers"]["title"] == f"Wall layers on {round(lay['coverage_pct'])}% of the walls", by
+    heat = f"window._vdbg['{job}:heat']"
+    assert live.evaluate(f"{heat}.layers().counts") == lay["faces"]
+    live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=layers]').click()")
+    live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=20, what="the layer view")
+    _clear_of_card(live, job)
+    _shot(live, "featureC_real_wall_layers.png")
+    live.press("Escape", vk=27)
+    assert_clean(live, "a real flow mesh's wall layers")

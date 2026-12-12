@@ -315,7 +315,7 @@ export function bindDownloadMenu(root) {
 /* A NOTE as a title and a short why. The server's words carry a list of places ("... . At (1, 2, 3) mm; (4, 5, 6) mm"
    - verdict_limits.words, or the older "measured (1, 2, 3) mm, ...") and long reasons after a dash; the places go
    to the report, the reason is cut to its first part. */
-export function noteParts(text) {
+export function noteParts(text, { asTyped = false, withLimit = false } = {}) {
   let t = String(text || "").trim().replace(/^important\s*[:-]\s*/i, "").replace(/^reviewer note:\s*/i, "");
   let places = false;
   const at = t.match(/^(.*?)\.\s+At\s+\(\s*-?\d.*$/);
@@ -324,14 +324,18 @@ export function noteParts(text) {
   let measured = "";
   if (m) {
     t = m[1];
-    if (/\(\s*-?\d/.test(m[2])) places = true; else measured = m[2];
+    // RESULT-7: a solver's row says its limit beside the measured value ("0.552 · limit at least 0.707")
+    if (/\(\s*-?\d/.test(m[2])) places = true; else measured = withLimit && m[3] ? `${m[2]} · limit ${m[3]}` : m[2];
   }
   const dash = t.indexOf(" - ");
   let title = dash > 0 ? t.slice(0, dash) : t, why = dash > 0 ? t.slice(dash + 3) : "";
   why = why.split(/;\s+/)[0];
   if (places) why = (why ? why.replace(/[.\s]+$/, "") + ". " : "") + "Each place is in the Mesh report.";
-  title = title.charAt(0).toUpperCase() + title.slice(1);
-  if (why) why = why.charAt(0).toUpperCase() + why.slice(1);
+  // a name the user gave (an opening, a part) stays as they typed it
+  if (!asTyped) {
+    title = title.charAt(0).toUpperCase() + title.slice(1);
+    if (why) why = why.charAt(0).toUpperCase() + why.slice(1);
+  }
   return { title: roundNumbers(title), why: roundNumbers(why), measured: roundNumbers(measured) };
 }
 
@@ -347,7 +351,7 @@ export function pastWords(count, noun = "element") {
  *  under its title and, when `go`, a button that takes the view to those elements (data-row = its key). */
 function noteItemHtml(it) {
   const row = it && typeof it === "object" ? it : { text: it };
-  const p = noteParts(row.text);
+  const p = noteParts(row.text, { asTyped: !!row.asTyped, withLimit: !!row.withLimit });
   const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun) : "");
   const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
@@ -376,7 +380,7 @@ export function layerRow(surf = {}) {
   const parts = [];
   if (f.none) parts.push(`${n0(f.none)} wall face${f.none === 1 ? "" : "s"} with none`);
   if (f.fewer) parts.push(`${n0(f.fewer)} with fewer than the ${asked} asked`);
-  return { text, key: "layers", view: "layers", go: true,
+  return { text, key: "layers", view: "layers", go: true, hint: "Wall layers",
            countText: parts.length ? parts.join(", ") : `All ${asked} layers on every wall face`,
            keyHtml: `<span class="rp-lkey">${dot(2)}All asked${dot(1)}Fewer${dot(0)}None</span>` };
 }
@@ -387,6 +391,7 @@ export function openingRows(surf = {}) {
   return ((surf && surf.openings_missed) || []).filter((o) => o && o.name).map((o) => {
     const at = Array.isArray(o.at) && o.at.length === 3 && o.at.every(Number.isFinite) ? o.at : null;
     return { text: `${o.name}${o.words ? ` - ${o.words}` : ""}`, key: `opening:${o.name}`, view: "opening", go: !!at,
+             asTyped: true, hint: o.name,
              places: at ? { worst: [[...at, 0]] } : null, ring: Number(o.radius) > 0 ? Number(o.radius) : 0,
              countText: at ? "" : "The run did not record where it was placed" };
   });
@@ -438,11 +443,13 @@ export function presetRows(solver) {
              key: `check:${solver.key}:${c.key}`, count: n, noun: c.element,
              countText: `${n.toLocaleString("en-US")} ${n === 1 ? c.element : c.elements} past ${solver.name}'s limit`,
              metric, test: metric && past ? past : null,
-             places, go: !!(places || metric), quality: true };
+             places, go: !!(places || metric), quality: true, withLimit: true };
   });
   const ok = checks.length - past.length;
-  if (ok) rows.push({ met: true, text: past.length ? `The other ${ok} ${solver.name} check${ok === 1 ? " is" : "s are"} met`
-                                     : `Every ${solver.name} check is met (${ok})` });
+  // (only the checks measured here: never read as every check the solver has)
+  if (ok) rows.push({ met: true, text: past.length
+    ? `The other ${ok} ${solver.name} check${ok === 1 ? "" : "s"} we measure ${ok === 1 ? "is" : "are"} met`
+    : `Every ${solver.name} check we measure is met (${ok})` });
   return rows;
 }
 

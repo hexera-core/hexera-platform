@@ -17,7 +17,8 @@ def _panel(live, job: str) -> dict:
                note: (v.querySelector('.rp-checknote') || {{}}).textContent || '',
                groups: d ? [...d.querySelectorAll('.rp-gh')].map(x => x.textContent) : [],
                rows: d ? [...d.querySelectorAll('.rp-kind')].map(k => ({{tag: k.tagName, key: k.dataset.row || '',
-                 title: (k.querySelector('b') || {{}}).textContent || '', cnt: (k.querySelector('.rp-cnt') || {{}}).textContent || ''}})) : [],
+                 title: (k.querySelector('b') || {{}}).textContent || '', cnt: (k.querySelector('.rp-cnt') || {{}}).textContent || '',
+                 measured: (k.querySelector('.rp-c') || {{}}).textContent || ''}})) : [],
                verdict: (v.querySelector('.rp-verdict') || {{}}).textContent || ''}}; }})()""")
 
 
@@ -43,6 +44,9 @@ def test_a_model_is_rechecked_on_nastrans_limits_with_true_counts_and_jumps(live
     assert "Past Nastran's limits" in on["groups"], on
     row = next(r for r in on["rows"] if r["key"] == "check:nastran:hex:warp_cos:<0.707")
     assert row["tag"] == "BUTTON" and row["cnt"] == f"{warp['past']:,} hexahedra past Nastran's limit", on
+    # the measured value with the limit beside it
+    assert row["measured"].endswith(" · limit at least 0.707") and float(row["measured"].split(" ")[0]) == pytest.approx(
+        warp["worst"], abs=1e-3), on
     assert row["title"].startswith("Face warp (cosine between corner normals), hexahedra"), on
     met = [r for r in on["rows"] if r["key"] == ""]
     assert met and met[-1]["title"].startswith("The other "), on
@@ -72,7 +76,7 @@ def test_the_notes_naming_a_solver_start_there_and_the_report_carries_its_table(
     # boundary faces too, where the run's own bar is 20
     keys = [r["key"] for r in p["rows"] if r["tag"] == "BUTTON"]
     assert keys == ["check:openfoam:face:skewness:>4"], p
-    assert p["rows"][-1]["title"] == "The other 2 OpenFOAM checkMesh checks are met", p
+    assert p["rows"][-1]["title"] == "The other 2 OpenFOAM checkMesh checks we measure are met", p
     # the Report asks the API for the page with checkMesh's table
     live.evaluate("""(() => { window.__asked = []; const of = window.fetch;
       window.fetch = (u, o) => { if (String(u).includes('signoff.html?check=')) { window.__asked.push(String(u));
