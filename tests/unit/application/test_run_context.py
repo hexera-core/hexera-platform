@@ -204,3 +204,13 @@ def test_where_each_measure_is_worst_by_face_when_no_element_is_past_its_limit()
     assert got["aspect ratio"]["worst_on_faces"][0] == "Face 10: 6.06" and got["aspect ratio"]["past_the_limit"] == 0
     m = RC.measured_of({"surface": {"quality_fields": fields, "mesh_units": "m"}})
     assert m["worst_by_face"][0]["worst_on_faces"] and "worst_elements" not in m
+
+
+def test_the_chat_has_the_wall_layers_as_the_result_panel_says_them():
+    """RESULT-9: the run's figure in the run box's words, and the wall faces with none and with fewer out of the
+    wall faces counted - the result panel's row, number for number."""
+    lay = {"asked": 8, "faces": {"none": 171, "fewer": 1632, "all": 47906},
+           "coverage_words": "98% of the wall-layer cells asked were built", "patches": {"wall": {}}}
+    m = RC.measured_of({"surface": {"quality_fields": {"layers": lay}}})
+    assert m["wall_layers"] == {"said": "98% of the wall-layer cells asked were built", "asked": 8,
+                                "wall_faces": 49709, "with_none": 171, "with_fewer": 1632}

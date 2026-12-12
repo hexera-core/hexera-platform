@@ -278,11 +278,14 @@ def attach(resp: dict | None, workspace: Any, manifest: Mapping | None = None) -
                 lay["patches"] = {p: v for p, v in lay["patches"].items()
                                   if isinstance(drawn.get(p), Mapping) and drawn[p].get("count") == v["count"]}
                 if lay["patches"]:
-                    # the run's own sentence's number ("Wall layers on 96% of the walls"), so the panel says the same
+                    # the run box's own figure, in the run box's own words (contracts/narration.layer_cover_words:
+                    # snappy's figure is the layer cells built of those asked, not a share of the walls)
+                    from meshpipeline.contracts.narration import layer_cover_words
                     q = (manifest or {}).get("quality") if isinstance((manifest or {}).get("quality"), Mapping) else {}
                     cov = q.get("layer_coverage_pct")
                     if isinstance(cov, (int, float)) and not isinstance(cov, bool):
                         lay["coverage_pct"] = float(cov)
+                        lay["coverage_words"] = layer_cover_words(q)
                     qf["layers"] = lay
             resp["place_index"] = got
         missed = openings_missed(ws, manifest, str(resp.get("mesh_units") or "m"))

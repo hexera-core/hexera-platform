@@ -98,6 +98,7 @@ def test_each_wall_face_carries_its_layers_against_the_count_asked_onto_the_brow
         assert set(_states(resp["quality_fields"]).tolist()) == {want}, kind
         assert lay["asked"] == asked and lay["faces"][kind] == 36 and sum(lay["faces"].values()) == 36
         assert lay["area_pct"][kind] == 100.0 and lay["coverage_pct"] == 96.4
+        assert lay["coverage_words"] == "Wall layers on 96% of the walls"   # the run box's words (no snappy source)
         assert "_wall_layers" not in resp["place_index"] and list(lay["patches"]) == ["wall"]
     # a patch the viewer does not draw face for face (its count differs) is left out, not misaligned
     ws = tmp_path / "all"

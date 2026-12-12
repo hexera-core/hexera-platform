@@ -48,7 +48,8 @@ def _flow_case(ws: Path) -> dict:
         "outlet_2": "outlet_2 was left as wall: no opening of the part is where it was placed"}}))
     roles = {"wall": "wall", "side": "patch"}
     surf = polymesh_viewer(ws, roles=roles, units="m")
-    manifest = {"quality": {"layers_requested": 3, "layer_coverage_pct": 41.7, "openings_not_meshed": ["outlet_2", "drain"]},
+    manifest = {"quality": {"layers_requested": 3, "layer_coverage_pct": 41.7, "layer_coverage_source": "overall",
+                            "openings_not_meshed": ["outlet_2", "drain"]},
                 "patch_types": roles}
     PC.attach(surf, ws, manifest)
     surf.pop("place_index", None)                       # the browser's copy never holds it (api/v1/simulation)
@@ -102,8 +103,12 @@ def test_the_wall_layers_row_colours_the_walls_and_frames_the_largest_place_with
     live.evaluate(f"document.querySelector('#viewer-{job} .rp-notes').open = true")
     rows = _rows(live, job)
     by = {r["key"]: r for r in rows if r["key"]}
-    assert by["layers"]["tag"] == "BUTTON" and by["layers"]["title"] == "Wall layers on 42% of the walls", rows
-    assert by["layers"]["cnt"] == f"{n['none']} wall faces with none, {n['fewer']} with fewer than the 3 asked", rows
+    # snappy's figure is the layer cells built of those asked - said as that, never as a share of the walls - and the
+    # face counts say what they are out of, so the row adds up
+    assert by["layers"]["tag"] == "BUTTON" and by["layers"]["title"] == "42% of the wall-layer cells asked were built", rows
+    tot = sum(n.values())
+    assert by["layers"]["cnt"] == (f"{n['none']} of {tot} wall faces have none, {n['fewer']} have fewer than the 3 "
+                                   "asked"), rows
     heat = f"window._vdbg['{job}:heat']"
     assert live.evaluate(f"{heat}.layers().counts") == n
     live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=layers]').click()")
@@ -171,7 +176,12 @@ def test_a_real_flow_mesh_says_the_run_boxs_number_and_paints_its_walls(live):
     _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
     live.evaluate(f"document.querySelector('#viewer-{job} .rp-notes').open = true")
     by = {r["key"]: r for r in _rows(live, job) if r["key"]}
-    assert by["layers"]["title"] == f"Wall layers on {round(lay['coverage_pct'])}% of the walls", by
+    said = lay["coverage_words"]
+    assert said == f"{round(lay['coverage_pct'])}% of the wall-layer cells asked were built", lay   # snappy's own figure
+    assert by["layers"]["title"] == said, by
+    f, tot = lay["faces"], sum(lay["faces"].values())
+    assert by["layers"]["cnt"] == (f"{f['none']:,} of {tot:,} wall faces have none, {f['fewer']:,} have fewer than the "
+                                   f"{lay['asked']} asked"), by
     heat = f"window._vdbg['{job}:heat']"
     assert live.evaluate(f"{heat}.layers().counts") == lay["faces"]
     live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=layers]').click()")

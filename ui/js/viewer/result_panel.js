@@ -386,18 +386,25 @@ export const LAYER_RGB = { 2: [120, 160, 150], 1: [236, 180, 92], 0: [226, 44, 4
 const n0 = (n) => Number(n).toLocaleString("en-US");
 const dot = (k) => `<i style="background:rgb(${LAYER_RGB[k].join(",")})"></i>`;
 
-/** The wall layers' row: the run's own sentence ("Wall layers on 96% of the walls") with the exact counts of wall
- *  faces with none and with fewer than asked; null when the result holds no layer per face. A click colours the walls
- *  and frames the largest place without layers. */
+/** The wall layers' row: the run box's own figure in its own words (contracts/narration.layer_cover_words: snappy's
+ *  "98% of the wall-layer cells asked were built" is no share of the walls), then the wall faces with none and with
+ *  fewer than asked OUT OF the wall faces counted, so the numbers add up on the row; null when the result holds no
+ *  layer per face. A click colours the walls and frames the largest place without layers. */
 export function layerRow(surf = {}) {
   const L = surf && surf.quality_fields && surf.quality_fields.layers;
   if (!L || !L.faces || !L.patches || !Object.keys(L.patches).length) return null;
   const f = L.faces, asked = Number(L.asked) || 0;
-  const text = typeof L.coverage_pct === "number" ? `Wall layers on ${Math.round(L.coverage_pct)}% of the walls`
+  const said = String(L.coverage_words || "");
+  const text = said ? said.charAt(0).toUpperCase() + said.slice(1)
+    : typeof L.coverage_pct === "number" ? `Wall layers on ${Math.round(L.coverage_pct)}% of the walls`
     : `Every layer asked on ${Math.round((L.area_pct && L.area_pct.all) || 0)}% of the walls`;
+  const total = (Number(f.none) || 0) + (Number(f.fewer) || 0) + (Number(f.all) || 0);
+  // "171 of 49,709 wall faces have none, 1,632 have fewer than the 8 asked" - the first count names the total
+  const has = (n) => (n === 1 ? "has" : "have");
   const parts = [];
-  if (f.none) parts.push(`${n0(f.none)} wall face${f.none === 1 ? "" : "s"} with none`);
-  if (f.fewer) parts.push(`${n0(f.fewer)} with fewer than the ${asked} asked`);
+  if (f.none) parts.push(`${n0(f.none)} of ${n0(total)} wall faces ${has(f.none)} none`);
+  if (f.fewer) parts.push(`${n0(f.fewer)}${parts.length ? "" : ` of ${n0(total)} wall faces`} ${has(f.fewer)} fewer than the ${
+    asked} asked`);
   return { text, key: "layers", view: "layers", go: true, hint: "Wall layers",
            countText: parts.length ? parts.join(", ") : `All ${asked} layers on every wall face`,
            keyHtml: `<span class="rp-lkey">${dot(2)}All asked${dot(1)}Fewer${dot(0)}None</span>` };
