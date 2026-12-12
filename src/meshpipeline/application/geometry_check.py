@@ -2606,8 +2606,10 @@ def _note_loose_faces(facts: dict, shape) -> None:
         from OCP.TopExp import TopExp
         from OCP.TopTools import TopTools_IndexedMapOfShape
 
+        from meshpipeline.application.geometry_reuse import LOOSE_COUNTED
         from meshpipeline.cad.fea_assembly import loose_face_indices
         n_solids, loose = loose_face_indices(shape)
+        facts[LOOSE_COUNTED] = True       # LOOSE-2b: counted (a scout without it is not reused)
         if not n_solids or not loose:
             return
         faces = TopTools_IndexedMapOfShape()
@@ -2912,6 +2914,7 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
                 logger.warning("geometry naming: picture %s unavailable (%s)", s["name"], exc)
                 continue
             shots.append(_shot_of(s, dest))
+        gp.note_work(doing=gp.NAMING_ASKS_MODEL)     # Y2: what the naming is doing now, for the slow line
         vision = _name_with_vision(facts, shots, purpose_text=purpose_text, session_id=session_id,
                                    owner_id=owner_id)
         # WHICH WAY IS UP, by the pictures: asked only of a body the fluid flows around, once the
@@ -2926,6 +2929,7 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
             vision.update(seen)
     # NOTE-5 ON THE FLOW ROUTE: a surface of several named parts (or a CAD file of several solids) keeps its parts
     # for the checklist before approval, as the FEA route's measurement does
+    gp.note_work(doing=gp.NAMING_MEASURES)            # Y2: our own measuring on this worker from here on
     _keep_flow_parts(session_id, stored, facts, interpretation)
     # NOTE-17: the faces a click on the settled stage can pick
     keep_face_map(session_id, stored, facts, interpretation)

@@ -45,6 +45,11 @@ FEA_COPY = "fea_measure.json"
 #: or False once it tried. A remembered scout from before the map was kept has no such key and is not reused: the
 #: scout runs once more and keeps one, so a re-uploaded part picks faces before the first word too.
 EARLY_FACES = "early_faces"
+#: LOOSE-2b (dev, 11 Dec, the yacht as external CFD, session bf9ec240 reused ff8c4899's scout): whether the scout
+#: counted the faces in no solid (geometry_check._note_loose_faces) - True once it did, whatever it found. A CAD scout
+#: remembered from before the count has no such key and is not reused: the scout runs once more and counts them, so
+#: a model of loose surfaces is never shown as "solid body" from an older reading.
+LOOSE_COUNTED = "loose_faces_counted"
 
 
 def _owner(owner_id: str) -> str:
@@ -158,10 +163,19 @@ def reuse_scout(session_id: str, owner_id: str, source: dict, interpretation: di
             return None
         if EARLY_FACES not in record:
             return None
+        if not counted_loose(record):
+            return None
         return _copied(record, earlier, session_id, source)
     except Exception as exc:  # noqa: BLE001 - a miss: the scout runs
         logger.info("geometry reuse: no earlier scout used (%s)", type(exc).__name__)
         return None
+
+
+def counted_loose(record: dict) -> bool:
+    """LOOSE-2b: whether a remembered scout may stand for this upload's loose-face count - a CAD reading counted it;
+    a surface mesh or a thermal model has none to count. Pure."""
+    facts = record.get("facts") if isinstance(record.get("facts"), dict) else {}
+    return facts.get("read_as") != "cad" or bool(facts.get(LOOSE_COUNTED))
 
 
 def _copied(record: dict, earlier: str, session_id: str, source: dict) -> dict | None:
