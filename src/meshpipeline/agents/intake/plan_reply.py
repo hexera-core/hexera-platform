@@ -777,6 +777,9 @@ async def requirement_said(session: Any, note: Mapping, view: Mapping | None, *,
     if count_line and not any(i.get("status") in RW.SETS for i in did):
         # CHAT-llm12: nothing of this message is set by the card's account: no count is said as its doing
         count_line = ""
+    if count_line and await asyncio.to_thread(costing_not_the_plan, session, view):
+        # CHAT-N1: the costing is tetrahedral and the user's model makes hexahedra (or shells): never its count
+        count_line = ""
     if count_line:
         # CHAT-llm1: the count this message moved, when it has already landed, is said in the one reply - never as a
         # second message after it
@@ -924,6 +927,46 @@ async def answer_owed(session: Any, view: Mapping | None, *, owner_id: str, sess
             return ""
 
 
+#: CHAT-N1 (dev, 12 Dec, chblock4 "hex mesh, 4 mm": right after Proceed the chat said "That takes it from about 60,000
+#: to about 12,000 elements. That is 10-node (quadratic) tetrahedra..." - the plan was hexahedra, 1,944 delivered; and
+#: in another session the same line came after a QUESTION, "how many elements through the thinnest wall?"): THE COUNT
+#: LINE IS SAID ONLY RIGHT AFTER THE USER'S OWN MESSAGE THAT SET IT - the newest thing the user said is that
+#: requirement, Proceed was not pressed - and never when the costing is not the plan (the user's model makes
+#: hexahedra or shells: the costing is tetrahedral, its count and element are not this plan's).
+RULE_COUNT_DUE = "CHAT-N1"
+
+
+def costing_not_the_plan(session: Any, view: Mapping | None) -> bool:
+    """CHAT-N1: whether the plan's costing (tetrahedral) is not the plan the card shows - the user's model makes
+    hexahedra or shells, or its engine is still being read (reply_writer.model_plan). Never raises."""
+    try:
+        from meshpipeline.agents.intake import reply_writer as RW
+        model = RW.model_plan(session, view)
+        return bool(model.get("kinds") or model.get("reading"))
+    except Exception as exc:  # noqa: BLE001 - not known: no count said
+        logger.info("plan reply: the model's plan not read for the count line (%s)", type(exc).__name__)
+        return True
+
+
+def count_due(session: Any, note: Mapping | None, view: Mapping | None) -> bool:
+    """CHAT-N1: whether the count line may be said now for `note`: the user's newest message is that requirement (not
+    a question, not Proceed or anything after it), the plan has not been approved, and the costing is the plan.
+    Never raises."""
+    try:
+        from meshpipeline.agents.intake import approval as ap
+        if note is None or getattr(session, "job_id", None) is not None:
+            return False
+        approval = (getattr(session, "intake_gate", None) or {}).get("approval")
+        if not isinstance(approval, Mapping) or approval.get("status") != ap.AWAITING:
+            return False                                   # Proceed pressed (or the plan is gone): nothing to cost
+        if int(note.get("turn") or -1) != _own_turns(list(getattr(session, "messages", None) or [])):
+            return False                                   # the user has said something since: a question, a go
+        return not costing_not_the_plan(session, view)
+    except Exception as exc:  # noqa: BLE001 - not known: no count said
+        logger.info("plan reply: the count line's turn not read (%s)", type(exc).__name__)
+        return False
+
+
 def _last_chat_note(session: Any) -> dict | None:
     from meshpipeline.contracts.user_notes import SOURCE_CHAT
     notes: list[dict] = [dict(n) for n in getattr(session, "user_notes", None) or [] if isinstance(n, Mapping)
@@ -963,6 +1006,10 @@ async def count_owed(session: Any, *, owner_id: str, session_repo, db_factory, o
                     await asyncio.to_thread(PM.count_said, sid, got["key"])
                     return ""
             view = await asyncio.to_thread(lambda: PM.view(fresh, owner_id=owner_id))
+            if not await asyncio.to_thread(count_due, fresh, note, view):
+                # CHAT-N1: not right after the message that set it, or not this plan's count: never said
+                await asyncio.to_thread(PM.count_said, sid, got["key"])
+                return ""
             nid = PM.note_id(getattr(fresh, "user_notes", None), note) if note else ""
             rows = PT.mine(note, view, note_id=nid)[0] if note and view else []
             cost = PT.cost_mine(view, rows) if view and view.get("cost") == got["cost"] else None

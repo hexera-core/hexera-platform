@@ -77,7 +77,8 @@ def test_the_count_line_is_floor_worded_when_the_ai_step_gave_no_decision():
 class _Session:
     def __init__(self, notes, messages, job_id=None):
         self.id, self.user_notes, self.messages, self.job_id = "s1", notes, messages, job_id
-        self.intake_gate = {}
+        # the plan stands, Proceed not pressed (CHAT-N1: the count line is said only then)
+        self.intake_gate = {"approval": {"status": "awaiting_confirmation"}}
 
 
 class _Repo:
@@ -115,6 +116,8 @@ def test_the_count_line_follows_the_reply_once_and_only_for_the_notes_as_they_st
     monkeypatch.setattr(PM, "view", lambda s, owner_id="": view)
     monkeypatch.setattr(PM, "count_said", lambda sid, key: said.append(key))
     monkeypatch.setattr(PR, "owed_note", lambda s: None)
+    from meshpipeline.agents.intake import reply_writer as RW
+    monkeypatch.setattr(RW, "model_plan", lambda s, v=None: {})      # the stage's own (tetrahedral) plan
 
     def run():
         return asyncio.run(PR.count_owed(session, owner_id="u1", session_repo=repo, db_factory=_Db))
