@@ -91,6 +91,56 @@ def kept_traits(session_id: str, flow: str, input_kind: str = ""):
         return None
 
 
+#: CHAT-N7: why the "closed" fact came from the part check, not the shape measurement
+FROM_THE_CHECK = "not one closed solid: read from the part check's own count of loose faces and open edges"
+
+
+def facts_from_check(facts: Mapping | None) -> dict:
+    """CHAT-N7 (dev, 12 Dec, the yacht as external CFD): THE FIRST-PICK FACTS THE PART CHECK ALREADY HOLDS, for a
+    ranking whose kept traits lack them (none kept, or a measurement that read nothing). The check counts a CAD file's
+    faces in no solid (LOOSE-2, geometry_check._note_loose_faces; edge_health's loose_faces) and a triangle file's open
+    and branching edges (edge_health, VIEW-1): any of them means the file is not one closed solid -> {"closed": False}.
+    Only that: a clean count claims nothing (it is not the census's welded "closed"), so a clean part ranks as before.
+    {} with nothing to say. Pure."""
+    f = facts if isinstance(facts, Mapping) else {}
+    loose = f.get("loose_faces") if isinstance(f.get("loose_faces"), Mapping) else {}
+    health = f.get("edge_health") if isinstance(f.get("edge_health"), Mapping) else {}
+
+    def _n(v) -> int:
+        try:
+            return int(v or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    if _n(loose.get("loose")) > 0 or _n(health.get("loose_faces")) > 0:
+        return {"closed": False}
+    if f.get("read_as") == "mesh" and (_n(health.get("open")) > 0 or _n(health.get("branching")) > 0):
+        return {"closed": False}
+    return {}
+
+
+def with_check_facts(traits, session_id: str, flow: str, input_kind: str = ""):
+    """CHAT-N7: the kept traits (or, with none kept, the flow and the file's kind) with the part check's own first-pick
+    facts filled in where the traits do not carry them (facts_from_check). Read from storage only - nothing is
+    fetched, converted or measured (API-NO-CAD). The traits as given when the check says nothing. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        from meshpipeline.cad.shape_traits import ShapeTraits
+        got = facts_from_check((read_check(str(session_id)) or {}).get("facts")) if session_id and flow else {}
+        if not got:
+            return traits
+        base = traits.as_dict() if traits is not None else {
+            "flow": flow, "input_kind": input_kind, "notes": [NOT_MEASURED]}
+        fill = {k: v for k, v in got.items() if base.get(k) is None}
+        if not fill:
+            return traits
+        notes = [*list(base.get("notes") or ()), FROM_THE_CHECK]
+        return ShapeTraits.from_dict({**base, **fill, "notes": notes})
+    except Exception as exc:  # noqa: BLE001 - the traits as kept
+        logger.info("Intake: the check's facts were not read for the ranking (%s)", type(exc).__name__)
+        return traits
+
+
 def check_form(session_id: str) -> str:
     """The file's kind as the check read it ("cad" or "surface"), "" when not known. Never raises."""
     try:
@@ -364,7 +414,8 @@ def compact(rec) -> dict | None:
 
 
 __all__ = ["MEASURE_WAIT_S", "able_engines", "choice_payload", "compact", "own_format_engines",
-           "NOT_MEASURED", "TRAITS_FILE", "check_form", "keep_traits", "kept_traits", "measured",
+           "FROM_THE_CHECK", "NOT_MEASURED", "TRAITS_FILE", "check_form", "facts_from_check", "keep_traits", "kept_traits",
+           "measured", "with_check_facts",
            "prompt_block", "rank", "rank_in_time", "source_format_of",
            "ranking_rows", "staged_upload", "upload_form",
            "statement"]
