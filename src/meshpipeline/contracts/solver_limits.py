@@ -14,16 +14,44 @@ One row per check: (solver, element, figure, op, limit, words, source).
   circumradius); "non_ortho", "skewness", "aspect_ratio" OpenFOAM checkMesh's (render/face_quality).
 * op: the side that is PAST the limit ("<" past when below, ">" past when above, "<=" past at or below).
 
+ONE NASTRAN TABLE. Every place the product judges against MSC Nastran's GEOMCHECK reads the rows below (`nastran_
+geomcheck`): engines/solid_shape (the model's "Solid elements past Nastran's own GEOMCHECK limits" row), engines/
+shell_quality (the shell's row and the limits its steps hold), engines/fea_solvers (the per-solver lines of a tetra
+mesh) and the "Check against: Nastran" view. The source is the solver's own reference guide:
+
+  MSC Nastran 2013.1 Quick Reference Guide, chapter "Executive Control Statements", entry GEOMCHECK, the table of
+  tests (Name | Type | Default | Description); its row for TET_AR reads, word for word:
+      "TET_AR | Real > 0.0 | 100.0 | Longest edge to shortest edge aspect ratio"
+  and HEX_AR and PEN_AR the same ratio for CHEXA and CPENTA. (The page number we could not read: the guide's PDF is
+  past our reader's size limit; the row is quoted from the guide's own text as indexed.)
+
+The two readings of the tetrahedron's aspect ratio come from two different things. The same guide's PARAM TETRAAR
+(chapter "Parameters") is "the maximum allowable aspect ratio of the longest edge to the shortest altitude for the
+CTETRA element" - an older input-check parameter, not GEOMCHECK; Altair's "Element quality calculations: Nastran"
+page also computes a tetrahedron's aspect ratio as longest edge over shortest height. GEOMCHECK's own TET_AR is
+longest edge over shortest edge, and that is what is read here everywhere (engines/fea_solvers read it as over the
+shortest height until 13 Dec).
+
+Q4_WARP 0.05 is GEOMCHECK's default; the coefficient is computed as 2H / (D1 + D2) (H the corners' distance from
+the mean plane, D1 and D2 the diagonals), as Altair's "Element quality calculations: Nastran" gives it - the guide
+names the coefficient but does not print its formula. Pyramids (CPYRAM) have no aspect, Jacobian or warp test in
+the 2013.1 table: none is judged here.
+
+AT THE LIMIT. A solid element within one part in a million of a limit is AT it (PLAN-hex18, engines/solid_shape):
+met at a strict limit, past at an inclusive one (a Jacobian at 0). A plate within that margin of a Nastran limit is
+past (SHMESH-89e, engines/shell_quality.solver_past): the shell steps hold every plate that hair inside, so no plate
+is told within that a deck reader's 10 digits could read past. Each count on the screen is judged by its row's rule.
+
 Left out on purpose (no published default we could cite for our measure, or a different quantity):
-MSC Nastran Q4_WARP (a warp coefficient whose definition we could not confirm), the edge-point checks (EPLR: no
-midside-node figure is kept per element); Ansys's aspect ratio (its own rectangle construction, not an edge ratio),
+the edge-point checks in the view (EPLR, EPIA: no midside-node figure is kept per element - engines/fea_solvers
+reads the mesh's worst); Ansys's aspect ratio (its own rectangle construction, not an edge ratio),
 Jacobian ratio and warping factor (not measured in Ansys's definition), any Ansys solid check; LS-DYNA (publishes no
 default element limits; LS-PrePost's checker documents none); Fluent (orthogonal quality and equiangular skewness are
 not measured here); OpenFOAM's -allGeometry checks.
 """
 from __future__ import annotations
 
-NASTRAN_QRG = "MSC Nastran Quick Reference Guide, GEOMCHECK defaults"
+NASTRAN_QRG = "MSC Nastran 2013.1 Quick Reference Guide, Executive Control Statements, GEOMCHECK"
 ABAQUS_VERIFY = "Abaqus/CAE User's Guide, Verify Mesh: element shape criteria limits (defaults)"
 ANSYS_SHPP = "Ansys Mechanical APDL Theory Reference 12.1 Element Shape Testing / SHPP, warning limits"
 CHECKMESH = "OpenFOAM checkMesh, primitiveMeshCheck.C (v2412) thresholds"
@@ -37,7 +65,8 @@ CFD_SOLVERS = ("openfoam",)
 
 CHECKS: tuple[tuple[str, str, str, str, float, str, str], ...] = (
     # MSC Nastran GEOMCHECK (2013.1 QRG table; the same keywords and defaults in later releases)
-    ("nastran", "tet", "aspect", ">", 100.0, "Longest edge over shortest", f"{NASTRAN_QRG}: TET_AR 100"),
+    ("nastran", "tet", "aspect", ">", 100.0, "Longest edge over shortest",
+     f"{NASTRAN_QRG}: TET_AR 100, \"Longest edge to shortest edge aspect ratio\""),
     ("nastran", "tet", "scaled_jacobian", "<=", 0.0, "Folded or flat", f"{NASTRAN_QRG}: TET_DETJ 0"),
     ("nastran", "hex", "aspect", ">", 100.0, "Longest edge over shortest", f"{NASTRAN_QRG}: HEX_AR 100"),
     ("nastran", "hex", "scaled_jacobian", "<=", 0.0, "Folded or flat", f"{NASTRAN_QRG}: HEX_DETJ 0"),
@@ -49,6 +78,8 @@ CHECKS: tuple[tuple[str, str, str, str, float, str, str], ...] = (
      f"{NASTRAN_QRG}: PEN_WARP 0.707"),
     ("nastran", "quad", "skew_deg", "<", 30.0, "Skew (degrees)", f"{NASTRAN_QRG}: Q4_SKEW 30"),
     ("nastran", "quad", "taper", ">", 0.5, "Taper", f"{NASTRAN_QRG}: Q4_TAPER 0.5"),
+    ("nastran", "quad", "warp_coef", ">", 0.05, "Warp coefficient",
+     f"{NASTRAN_QRG}: Q4_WARP 0.05 (2H / (D1 + D2), as Altair's Nastran element quality page computes it)"),
     ("nastran", "quad", "min_angle", "<", 30.0, "Smallest corner angle (degrees)", f"{NASTRAN_QRG}: Q4_IAMIN 30"),
     ("nastran", "quad", "max_angle", ">", 150.0, "Largest corner angle (degrees)", f"{NASTRAN_QRG}: Q4_IAMAX 150"),
     ("nastran", "tria", "skew_deg", "<", 10.0, "Skew (degrees)", f"{NASTRAN_QRG}: T3_SKEW 10"),
@@ -74,6 +105,42 @@ CHECKS: tuple[tuple[str, str, str, str, float, str, str], ...] = (
     ("openfoam", "cell", "aspect_ratio", ">", 1000.0, "Aspect ratio", f"{CHECKMESH}: aspectThreshold_ 1000"),
 )
 
+#: RESULT-7: each solver's checks NOT judged here, said under its table in the sign-off report - so a solver's table
+#: is never read as every check that solver has
+NOT_JUDGED: dict[str, str] = {
+    "nastran": "its edge-point checks on midside nodes (EPLR, EPIA), its checks on pyramids, beams, bars and rigid "
+               "elements",
+    "abaqus": "its geometric deviation factor, short and long edges, stable time increment and maximum frequency",
+    "ansys": "its aspect ratio, angle and parallel deviation, Jacobian ratio and warping factor, every check on solid "
+             "elements and on plates with midside nodes",
+    "openfoam": "the checks checkMesh runs only with -allGeometry or -allTopology, and its validity checks (closed "
+                "cells, face pyramids: the run's own)",
+}
+
+#: GEOMCHECK's own name of each Nastran row: (element, figure) -> name
+NASTRAN_NAMES: dict[tuple[str, str], str] = {
+    ("tet", "aspect"): "TET_AR", ("tet", "scaled_jacobian"): "TET_DETJ",
+    ("hex", "aspect"): "HEX_AR", ("hex", "scaled_jacobian"): "HEX_DETJ", ("hex", "warp_cos"): "HEX_WARP",
+    ("wedge", "aspect"): "PEN_AR", ("wedge", "scaled_jacobian"): "PEN_DETJ", ("wedge", "warp_cos"): "PEN_WARP",
+    ("quad", "skew_deg"): "Q4_SKEW", ("quad", "taper"): "Q4_TAPER", ("quad", "warp_coef"): "Q4_WARP",
+    ("quad", "min_angle"): "Q4_IAMIN", ("quad", "max_angle"): "Q4_IAMAX",
+    ("tria", "skew_deg"): "T3_SKEW", ("tria", "max_angle"): "T3_IAMAX"}
+#: GEOMCHECK's edge-point tests of a tetrahedron with midside nodes (engines/fea_solvers reads the mesh's worst):
+#: name -> (default, what it holds). TET_EPLR: the midside node's place along its edge, as a ratio of the edge;
+#: TET_EPIA: the included angle at the midside node. The defaults engines/fea_solvers has always read; not read again
+#: from the guide for this table.
+NASTRAN_EDGE_POINT: dict[str, tuple[float, str]] = {
+    "TET_EPLR": (0.5, f"{NASTRAN_QRG}: TET_EPLR 0.5 (the node between the edge's quarter points)"),
+    "TET_EPIA": (150.0, f"{NASTRAN_QRG}: TET_EPIA 150 (an included angle of at least 150 degrees)")}
+
+
+def nastran_geomcheck() -> list[tuple[str, str, str, float, str, str]]:
+    """THE ONE NASTRAN TABLE: (element, figure, op past when, limit, GEOMCHECK name, source) for every GEOMCHECK test
+    the product judges."""
+    return [(el, fig, op, lim, NASTRAN_NAMES[(el, fig)], src)
+            for solver, el, fig, op, lim, _w, src in CHECKS if solver == "nastran"]
+
+
 #: element -> (one, many) as the screen says them
 ELEMENT_WORDS: dict[str, tuple[str, str]] = {
     "tet": ("tetrahedron", "tetrahedra"), "hex": ("hexahedron", "hexahedra"), "wedge": ("wedge", "wedges"),
@@ -92,9 +159,13 @@ def at_limit(limit: float) -> float:
     return 1e-6 * max(1.0, abs(float(limit)))
 
 
-def is_past(op: str, value: float, limit: float) -> bool:
+def is_past(op: str, value, limit: float):
+    """Past the limit, a value AT it judged as at it (`at_limit`). Works on a number or a numpy array (NaN: never
+    past)."""
     e = at_limit(limit)
     return {"<": value < limit - e, "<=": value <= limit + e, ">": value > limit + e, ">=": value >= limit - e}[op]
 
 
-__all__ = ["CFD_SOLVERS", "CHECKS", "ELEMENT_WORDS", "FEA_SOLVERS", "SOLVERS", "at_limit", "checks_for", "is_past"]
+__all__ = ["CFD_SOLVERS", "CHECKS", "ELEMENT_WORDS", "FEA_SOLVERS", "NASTRAN_EDGE_POINT", "NASTRAN_NAMES", "NOT_JUDGED",
+           "SOLVERS",
+           "at_limit", "checks_for", "is_past", "nastran_geomcheck"]

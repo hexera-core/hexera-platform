@@ -3,9 +3,14 @@
 # Collaborates with: contracts/solver_limits.py (the table), engines/solid_shape.element_measures and engines/shell_quality.quad_measures / tria_measures (the figures), render/face_quality.py (a flow mesh's arrays), engines/gmsh/spec.py (attaches an FEA mesh's), console viewer/result_panel.js.
 """SOLVER CHECKS.
 
-`{"solvers": [{"key", "name", "checks": [{key, element, elements, words, figure, op, limit, unit, past, of, worst,
-places: {worst: [[x, y, z, value], ...]}, metric?, source}]}]}` - one entry per solver with at least one check that
-applies to the mesh's elements. `past` is the true count; `places` the worst `WORST_CAP` past the limit, worst first.
+`{"solvers": [{"key", "name", "elements_past", "checks": [{key, element, elements, words, figure, op, limit, unit,
+past, of, worst, places: {worst: [[x, y, z, value], ...]}, metric?, source}]}]}` - one entry per solver with at least
+one check that applies to the mesh's elements. `past` is the true count; `places` the worst `WORST_CAP` past the
+limit, worst first; `elements_past` the elements past any of the solver's checks, each once (an FEA mesh's).
+
+AT THE LIMIT (contracts/solver_limits): a value within one part in a million of a limit is at it - met at a strict
+limit, past at an inclusive one; a plate at a Nastran limit is past, as the shell's own row judges it
+(engines/shell_quality.solver_past, SHMESH-89e).
 """
 from __future__ import annotations
 
@@ -13,7 +18,15 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
-from meshpipeline.contracts.solver_limits import CFD_SOLVERS, ELEMENT_WORDS, FEA_SOLVERS, SOLVERS, at_limit, checks_for
+from meshpipeline.contracts.solver_limits import (
+    CFD_SOLVERS,
+    ELEMENT_WORDS,
+    FEA_SOLVERS,
+    NOT_JUDGED,
+    SOLVERS,
+    at_limit,
+    checks_for,
+)
 
 #: the most elements counted against the solvers' limits (the whole-mesh FEA measure's own cap); past it the
 #: choice is not offered
@@ -30,10 +43,18 @@ def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
     return got & np.isfinite(v)
 
 
-def _check(solver_row: tuple, v: np.ndarray, centres: Callable[[np.ndarray], np.ndarray]) -> dict:
+def _plate_nastran_past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
+    """A plate past a Nastran limit as the shell's own row counts it: within its margin of the limit is past."""
+    from meshpipeline.engines.shell_quality import solver_past
+    with np.errstate(invalid="ignore"):
+        return solver_past(v, "<=" if op == ">" else ">=", limit) & np.isfinite(v)
+
+
+def _check(solver_row: tuple, v: np.ndarray, centres: Callable[[np.ndarray], np.ndarray],
+           past: np.ndarray | None = None) -> dict:
     element, figure, op, limit, words, source = solver_row
     v = np.asarray(v, dtype=np.float64)
-    past = _past(v, op, limit)
+    past = _past(v, op, limit) if past is None else past
     ix = np.flatnonzero(past)
     low = op.startswith("<")
     fin = v[np.isfinite(v)]
@@ -52,7 +73,8 @@ def _check(solver_row: tuple, v: np.ndarray, centres: Callable[[np.ndarray], np.
 
 
 def _out(by_solver: Mapping[str, list]) -> dict | None:
-    solvers = [{"key": k, "name": SOLVERS[k], "checks": c} for k, c in by_solver.items() if c]
+    solvers = [{"key": k, "name": SOLVERS[k], "checks": c, "not_judged": NOT_JUDGED.get(k, "")}
+               for k, c in by_solver.items() if c]
     return {"solvers": solvers} if solvers else None
 
 
@@ -103,7 +125,7 @@ def _plate_figures(P: np.ndarray, els: np.ndarray, element: str) -> dict[str, np
     from meshpipeline.engines.shell_quality import quad_measures, tria_measures
     if element == "quad":
         m = quad_measures(P, els)
-        return {"aspect": m["aspect"], "skew_deg": m["skew_deg"], "taper": m["taper"],
+        return {"aspect": m["aspect"], "skew_deg": m["skew_deg"], "taper": m["taper"], "warp_coef": m["warp_coef"],
                 "min_angle": m["min_angle_quad"], "max_angle": m["max_angle_quad"]}
     m = tria_measures(P, els)
     return {"aspect": m["aspect"], "skew_deg": m["skew_deg"], "min_angle": m["min_angle_tria"],
@@ -131,16 +153,26 @@ def fea(points, *, solids: Sequence[tuple[str, np.ndarray]] = (), plates: Sequen
         else:
             figs[e] = (c, f)
     by: dict[str, list] = {}
+    each: dict[str, int] = {}
     for solver in FEA_SOLVERS:
         rows = []
+        hit: dict[str, np.ndarray] = {}
         for row in checks_for(solver):
             element, figure = row[0], row[1]
             if element not in figs or figure not in figs[element][1]:
                 continue
             c, f = figs[element]
-            rows.append(_check(row, f[figure], lambda ix, c=c: P[c[ix]].mean(axis=1)))
+            v = np.asarray(f[figure], dtype=np.float64)
+            plate = solver == "nastran" and element in ("quad", "tria")
+            past = _plate_nastran_past(v, row[2], row[3]) if plate else _past(v, row[2], row[3])
+            hit[element] = hit.get(element, np.zeros(len(v), bool)) | past
+            rows.append(_check(row, v, lambda ix, c=c: P[c[ix]].mean(axis=1), past))
         by[solver] = rows
-    return _out(by)
+        each[solver] = int(sum(int(h.sum()) for h in hit.values()))
+    out = _out(by)
+    for s in (out or {}).get("solvers", ()):
+        s["elements_past"] = each[s["key"]]
+    return out
 
 
 def cfd(*, non_ortho: np.ndarray, skewness: np.ndarray, aspect_ratio: np.ndarray, face_centres: np.ndarray,

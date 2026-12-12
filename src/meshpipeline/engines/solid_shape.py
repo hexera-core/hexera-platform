@@ -8,6 +8,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from meshpipeline.contracts.solver_limits import is_past, nastran_geomcheck
+
 RULE = "NOTE-spec19"
 
 BRICKS = ("CHEXA", "CPENTA")
@@ -72,16 +74,19 @@ _FIGURE = {"scaled_jacobian_brick": "scaled_jacobian", "scaled_jacobian_tet": "s
 HEADER_KEY = "fea_min_scaled_jacobian"
 ROW_KEYS = {"scaled_jacobian_brick": HEADER_KEY}
 
-#: MSC Nastran's own GEOMCHECK defaults for solids: (kind, figure, past when, limit, test name)
-NASTRAN_LIMITS = (
-    ("CHEXA", "aspect", ">", 100.0, "HEX_AR"), ("CHEXA", "scaled_jacobian", "<=", 0.0, "HEX_DETJ"),
-    ("CHEXA", "warp_cos", "<", 0.707, "HEX_WARP"),
-    ("CPENTA", "aspect", ">", 100.0, "PENTA_AR"), ("CPENTA", "scaled_jacobian", "<=", 0.0, "PENTA_DETJ"),
-    ("CPENTA", "warp_cos", "<", 0.707, "PENTA_WARP"),
-    ("CTETRA", "aspect", ">", 100.0, "TET_AR"), ("CTETRA", "scaled_jacobian", "<=", 0.0, "TET_DETJ"),
-    ("CPYRAM", "aspect", ">", 100.0, "PYR_AR"), ("CPYRAM", "scaled_jacobian", "<=", 0.0, "PYR_DETJ"),
-    ("CPYRAM", "warp_cos", "<", 0.707, "PYR_WARP"),
-)
+#: MSC Nastran's own GEOMCHECK defaults for solids: (kind, figure, past when, limit, test name) - THE ONE NASTRAN TABLE
+#: (contracts/solver_limits.nastran_geomcheck), the same rows the "Check against: Nastran" view counts. Pyramids have
+#: no aspect, Jacobian or warp test in GEOMCHECK's table: none is judged (until 13 Dec PYR_AR, PYR_DETJ and PYR_WARP
+#: were judged here with no source).
+_NASTRAN_KIND = {"tet": "CTETRA", "hex": "CHEXA", "wedge": "CPENTA"}
+NASTRAN_LIMITS = tuple((_NASTRAN_KIND[el], fig, op, lim, name)
+                       for el, fig, op, lim, name, _src in nastran_geomcheck() if el in _NASTRAN_KIND)
+
+
+def _nastran_past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
+    """Past one of Nastran's limits, a value AT it judged as at it (contracts/solver_limits.is_past)."""
+    with np.errstate(invalid="ignore"):
+        return np.asarray(is_past(op, np.asarray(v, float), limit), bool)
 
 
 def _unit(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -215,7 +220,7 @@ def measure(model) -> dict:
         any_test = np.zeros(len(cen), bool)
         for k, fig, op, limit, name in NASTRAN_LIMITS:
             if k == kind:
-                gone = (m[fig] <= limit) if op == "<=" else _past(m[fig], op, limit)
+                gone = _nastran_past(m[fig], op, limit)
                 nastran[name] = nastran.get(name, 0) + int(gone.sum())
                 any_test |= gone
         nastran_elements += int(any_test.sum())
@@ -274,7 +279,7 @@ def places(model, cap: int = 500) -> dict[str, dict]:
         gone = np.zeros(len(conn), bool)
         for k, fig, op, limit, _name in NASTRAN_LIMITS:
             if k == kind:
-                gone |= (m[fig] <= limit) if op == "<=" else _past(m[fig], op, limit)
+                gone |= _nastran_past(m[fig], op, limit)
         ix = np.nonzero(gone)[0]
         if len(ix):
             sel.append((kind, conn, ix, np.asarray(m["scaled_jacobian"], float)[ix]))

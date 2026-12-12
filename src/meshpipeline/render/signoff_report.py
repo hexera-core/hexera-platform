@@ -234,7 +234,7 @@ p{margin:4px 0}
 figure{margin:0;break-inside:avoid}figure img{width:100%;border:1px solid #ccc}
 figcaption{font-size:11px;color:#444}
 footer{margin-top:26px;font-size:10px;color:#555}
-.pre{display:none}.pre.on{display:block}
+.pre{display:none}.pre.on{display:block}.nj{font-size:10px;color:#555}
 section,tr{break-inside:avoid}
 @page{margin:16mm}
 @media print{main{padding:0;max-width:none}}
@@ -291,7 +291,9 @@ def _preset_html(s: Mapping) -> str:
     return (f'<section class="pre" id="check-{_e(s.get("key"))}"><h2>Against {_e(name)}\'s own limits</h2>'
             "<table><thead><tr><th>Check</th><th>Past when</th><th>Worst</th><th>Past the limit</th></tr></thead>"
             f"{rows}</table><p>{_e(name)}'s published default limits, counted on every element. The result above "
-            "stays on the limits the run was judged with.</p></section>")
+            "stays on the limits the run was judged with.</p>"
+            + (f'<p class="nj">Not judged here: {_e(s.get("not_judged"))}.</p>' if s.get("not_judged") else "")
+            + "</section>")
 
 
 def with_check(html: str, key: str, name: str) -> str:
