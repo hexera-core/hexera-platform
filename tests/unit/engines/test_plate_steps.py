@@ -57,8 +57,11 @@ def test_a_ring_never_crosses_a_step_and_a_hole_on_a_step_is_no_layout():
     with pytest.raises(rg.NoLayout):                              # a hole in the notch
         rg.mesh((0.0, 100.0, 0.0, 80.0), [rg.Circle(70.0, 60.0, 5.0)], 2.0, hard_u=(40.0,), hard_v=(40.0,),
                 panels=np.array([[True, True], [True, False]]))
-    with pytest.raises(rg.NoLayout):                              # two steps nearer than half an element
-        rg.mesh((0.0, 100.0, 0.0, 60.0), [], 2.0, hard_u=(50.0, 50.5))
+    with pytest.raises(rg.NoLayout):                              # two steps too near for a row between them
+        rg.mesh((0.0, 100.0, 0.0, 60.0), [], 2.0, hard_u=(50.0, 50.3))
+    # PLAN-hex15: two steps a quarter of an element apart or more are a narrow row, both lines kept
+    uv, _q, _rec = rg.mesh((0.0, 100.0, 0.0, 60.0), [], 2.0, hard_u=(50.0, 50.5))
+    assert {50.0, 50.5} <= {round(float(u), 9) for u in uv[:, 0]}
     # a hole beside a step: its ring runs out to the step line, as to an edge of the section
     uv, q, rec = rg.mesh((0.0, 100.0, 0.0, 60.0), [rg.Circle(42.5, 30.0, 5.0)], 2.0, hard_u=(50.0,))
     assert rec["rings"][0]["to_edge"] == ["right"]

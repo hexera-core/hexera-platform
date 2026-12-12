@@ -124,6 +124,9 @@ def _even(c: Circle, clamp, w: float, rect, size: float) -> float:
 #: PLAN-hex9, a ring run out to an edge or a step line: its outer nodes lie this share of the way from the ring's
 #: round shape to the block's own grid nodes (0 = round, 1 = the square block; a free ring stays round)
 HELD_SQUARE = 0.5
+#: PLAN-hex15: the narrowest row between a step line and an edge (or another step): its cells are at most this many
+#: times as long as wide. (Before: any step within half an element of an edge refused the whole layout.)
+STEP_LONG = 4.0
 #: ... and its widest cell is no longer than this many of its own edges on the hole (longer: two layers)
 HELD_LONG = 4.0
 
@@ -226,13 +229,27 @@ def _lines(ends: list[float], lo: float, hi: float, size: float, hard: tuple = (
     """The grid's main lines along one axis: the section's two edges, its step lines (`hard`, PLAN-hex7) and the
     blocks' sides, lines nearer than SNAP elements made one (an edge of the section wins, then a step line)."""
     steps = [float(h) for h in hard]
-    vals = sorted([lo, hi] + steps + [float(x) for x in ends])
+    # (value, whether it is an edge or a step line - a block's side on such a line is that line, not a second one)
+    vals = sorted([(float(lo), True), (float(hi), True)] + [(h, True) for h in steps]
+                  + [(float(x), False) for x in ends])
     groups: list[list[float]] = []
-    for x in vals:
+    held: list[float | None] = []                # per group: its edge or step line, when it has one
+    for x, firm in vals:
         if groups and x - groups[-1][-1] < SNAP * size:
-            groups[-1].append(x)
+            if firm and held[-1] is not None:
+                # PLAN-hex15: a step line near an edge or another step (a small chamfer's own line) is a NARROW ROW,
+                # not a refusal - while that row's cells are no longer than STEP_LONG of their width
+                if x - held[-1] < size / STEP_LONG - 1e-9 * size:
+                    raise NoLayout("two steps of the section stand nearer than half an element")
+                groups.append([x])
+                held.append(x)
+            else:
+                groups[-1].append(x)
+                if firm:
+                    held[-1] = x
         else:
             groups.append([x])
+            held.append(x if firm else None)
     out: list[float] = []
     for g in groups:
         own = [h for h in steps if h in g]

@@ -1,6 +1,7 @@
 # Responsibility: Pin PLAN-hex13 (a round face with a hole in its middle - a counterbore's floor - is rings of quads,
 # and two holes near each other share the room between them) and PLAN-hex14 (a countersunk hole is bricks: its cone
-# squared into a step, the step's nodes moved onto the cone). Generated shapes only.
+# squared into a step, the step's nodes moved onto the cone) and PLAN-hex15 (a chamfered edge is bricks the same way; a
+# step line near an edge is a narrow row; the rows behind a step follow it). Generated shapes only.
 # Boundaries: the layout (engines/plate_ring_grid) and the node move (engines/plate_taper.move_onto) are pure; the
 # builds run the product's own model builder.
 from __future__ import annotations
@@ -221,3 +222,146 @@ def test_a_part_with_no_tapered_hole_is_built_as_before(tmp_path):
         s = _cut(s, _cyl(x, y, 0, 4.0, 12.0))
     _m, r, kinds = _build(s, tmp_path, 4.0)
     assert set(kinds) == {"CHEXA"} and "tapered_holes" not in r and "size_fitted" not in r and r["size_mm"] == 4.0
+
+
+
+# ---- PLAN-hex15: chamfered edges -------------------------------------------------------------------------------------
+
+def _chamfered(d, pick, box=(100.0, 60.0, 24.0), holes=((25.0, 30.0), (75.0, 30.0)), r=6.0):
+    """A drilled block with the edges `pick(a, b)` says (by their two end points) chamfered `d` mm."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from tests.fea_fixtures import _box, _cut, _cyl
+
+    s = _box(0, 0, 0, *box)
+    mk, seen, ex = BRepFilletAPI_MakeChamfer(s), [], TopExp_Explorer(s, TopAbs_EDGE)
+    while ex.More():
+        e = TopoDS.Edge_s(ex.Current())
+        ex.Next()
+        if any(e.IsSame(o) for o in seen):
+            continue
+        seen.append(e)
+        c = BRepAdaptor_Curve(e)
+        a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+        if pick((a.X(), a.Y(), a.Z()), (b.X(), b.Y(), b.Z())):
+            mk.Add(d, e)
+    s = mk.Shape()
+    for x, y in holes:
+        s = _cut(s, _cyl(x, y, 0, r, box[2]))
+    return s
+
+
+def _top(h):
+    return lambda a, b: abs(a[2] - h) < 1e-6 and abs(b[2] - h) < 1e-6
+
+
+def _flat_ends(a, b):
+    return abs(a[2] - b[2]) < 1e-6                                   # every edge of the top and of the bottom face
+
+
+def _upright(a, b):
+    return abs(a[0] - b[0]) < 1e-6 and abs(a[1] - b[1]) < 1e-6
+
+
+def _rib_bracket():
+    """An L-bracket with a triangular rib in its corner: the rib's slanted face is NO chamfer (it stops part-way)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+    from tests.fea_fixtures import _box, _fuse
+
+    poly = BRepBuilderAPI_MakePolygon(gp_Pnt(10, 26, 10), gp_Pnt(50, 26, 10), gp_Pnt(10, 26, 50), True).Wire()
+    rib = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly).Face(), gp_Vec(0, 8, 0)).Shape()
+    return _fuse(_fuse(_box(0, 0, 0, 80, 60, 10), _box(0, 0, 10, 10, 60, 50)), rib)
+
+
+def test_a_chamfer_is_read_and_a_rib_or_a_face_between_two_chamfers_is_not():
+    pytest.importorskip("OCP")
+    from meshpipeline.engines import plate_taper as pt
+
+    one = pt.ramps_of(_solid(_chamfered(4.0, lambda a, b: _top(24.0)(a, b) and abs(a[1]) < 1e-6 and abs(b[1]) < 1e-6)))
+    assert len(one) == 1
+    r = one[0]
+    assert abs(r.floor - 4.0) < 1e-6 and abs(r.wall - 4.0) < 1e-6 and abs(r.run[1] - r.run[0] - 100.0) < 1e-6
+    # top AND bottom edges chamfered: 8 chamfers - the 4 side faces between them read as chamfers too, and are none
+    assert len(pt.ramps_of(_solid(_chamfered(2.0, _flat_ends, box=(100.0, 60.0, 12.0))))) == 8
+    assert len(pt.ramps_of(_solid(_chamfered(6.0, _upright)))) == 4
+    assert pt.ramps_of(_solid(_rib_bracket())) == []
+    # squared, no chamfer is left and the body is a stepped prism
+    from meshpipeline.engines import plate_prism as pp
+
+    sq = pt.squared(_solid(_chamfered(4.0, _top(24.0))))
+    assert sq is not None and len(sq[1]) == 4 and pp.read(sq[0]).sweepable
+
+
+@pytest.mark.parametrize(("name", "d", "pick", "box", "size", "edges"), [
+    ("all four top edges, 4 mm", 4.0, _top(24.0), (100.0, 60.0, 24.0), 4.0, 4),
+    ("one top edge", 4.0, lambda a, b: _top(24.0)(a, b) and abs(a[1]) < 1e-6 and abs(b[1]) < 1e-6, (100.0, 60.0, 24.0), 4.0, 1),
+    ("top and bottom edges, 2 mm on a 12 mm plate", 2.0, _flat_ends, (100.0, 60.0, 12.0), 4.0, 8),
+    ("a 1 mm chamfer at 4 mm: a narrow row", 1.0, _top(24.0), (100.0, 60.0, 24.0), 4.0, 4),
+    ("four upright edges, 6 mm, at 2 mm", 6.0, _upright, (100.0, 60.0, 24.0), 2.0, 4),
+])
+def test_a_chamfered_block_is_all_bricks_on_its_chamfers(tmp_path, name, d, pick, box, size, edges):
+    """PLAN-hex15: before, one chamfered edge put the whole block on bricks-and-tetrahedra (all four top edges at
+    4 mm: 1,806 bricks, 5,410 tetrahedra, 504 pyramids, 55 tetrahedra under 0.2). Now all bricks in rows, and the mesh
+    is the chamfered body, not the squared one: its volume, and every surface node on one of the body's own faces."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.engines import solid_shape as ss
+
+    shape = _chamfered(d, pick, box=box)
+    m, r, kinds = _build(shape, tmp_path, size)
+    th = r.get("tapered_holes") or {}
+    assert set(kinds) == {"CHEXA"}, (name, kinds, th)
+    assert th.get("kept") and th["edges"] == edges and th["holes"] == 0, (name, th)
+    assert "laid out directly" in " ".join(r.get("flat_notes") or []), name            # rows and rings, not free quads
+    assert r.get("size_mm") == size and "size_fitted" not in r, name
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"], name
+    x = np.asarray(m.nodes, float)
+    hexa = np.vstack([np.asarray(b.conn, int) - 1 for b in m.blocks])
+    every = np.vstack([hexa[:, list(fc)] for fc in ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6),
+                                                    (3, 0, 4, 7))])
+    _u, first, count = np.unique(np.sort(every, axis=1), axis=0, return_index=True, return_counts=True)
+    skin = np.unique(every[first[count == 1]])
+    shell = TopExp_Explorer(_solid(shape), TopAbs_SHELL).Current()
+    off = max(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(),
+                                         shell).Value() for n in skin[:: max(1, len(skin) // 600)])
+    assert off < 1e-5, (name, off)                                   # (no surface node off the body's own faces)
+    sq = ss.measure(m)
+    assert sq["invalid"] == 0 and sq["figures"]["scaled_jacobian_brick"]["worst"] > 0.45, name
+    if name.startswith("four upright"):
+        # the rows behind each chamfer follow it: before that, the first row took the whole move (28.7 degrees)
+        assert th["rows_follow"] > 0.0 and sq["figures"]["min_angle_quad"]["worst"] >= 45.0, (name, th)
+
+
+def test_a_chamfered_and_countersunk_plate_is_all_bricks(tmp_path):
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from tests.fea_fixtures import _cut, _cyl
+
+    s = _chamfered(3.0, _top(12.0), box=(120.0, 80.0, 12.0), holes=())
+    for x, y in FOUR:
+        s = _cut(_cut(s, _cyl(x, y, 0, 4.0, 12.0)), _cone(x, y, 8.0, 4.0, 8.0, 4.0))
+    _m, r, kinds = _build(s, tmp_path, 4.0)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["holes"] == 4 and th["edges"] == 4, (kinds, th)
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
+
+
+def test_a_body_that_is_a_prism_as_it_stands_is_never_squared_into_free_quads(tmp_path):
+    """Upright chamfers leave the block a prism: it is squared only when the squared section lays in rows."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    _m, r, kinds = _build(_chamfered(6.0, _upright), tmp_path, 4.0)
+    assert set(kinds) == {"CHEXA"}
+    th = r.get("tapered_holes") or {}
+    assert not th.get("kept") or "laid out directly" in " ".join(r.get("flat_notes") or [])
