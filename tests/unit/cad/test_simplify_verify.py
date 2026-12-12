@@ -1454,6 +1454,18 @@ def test_an_original_the_bound_meshed_too_large_reserves_only_the_clusters_and_i
     assert V.TOO_MANY_TETS in pv.package["whole"]["why"]
 
 
+def test_the_clusters_reserve_is_only_for_features_that_have_passed():
+    # abc_00012380_006 live: 22 features whose regions meet, a cluster reserve for all of them, and no piece started.
+    # Here the two holes overlap but neither passes the screen: nothing is kept back, and every piece is solved
+    plate = _plate_with_holes_at(95.0, 105.0)
+    simplified, feats = _features(plate)
+    runner = _BoundOriginalTooLarge(solve_s=60.0)
+    pv = _bound_verify(plate, simplified, feats, runner, budget=0.0001)
+    assert pv.driver["reserve_s"] == 0.0
+    assert [s["kind"] for s in runner.specs].count(V.PIECE) == 2 * len(feats)
+    assert {v.reason for v in pv.verdicts} == {"over_screen"} and pv.accepted == ()
+
+
 def test_a_cluster_that_cannot_be_measured_holds_back_only_its_members_where_the_clusters_decide_alone(monkeypatch):
     # nist_ftc_06_e2 live (12 Dec): every piece measured and 5 holes accepted, the whole part too large to solve, and
     # one cluster's pieces not measured - which kept none of the 5

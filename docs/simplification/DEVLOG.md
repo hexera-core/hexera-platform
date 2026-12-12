@@ -4721,3 +4721,11 @@ unstarted) and abc_00012380_006 (218 s, 22 unstarted) - each a live driver of 10
 block's run outlasted the driver script's 40 min poll. The ones that gained solved their drivers in 25 s to 70 s. Why the
 slow-driver parts stop 80 s to 100 s before the clock with features unstarted wants the worker's log (the reserve as each
 piece may start), which waits for the gcloud login.
+
+**The clusters' reserve, for what has passed.** abc_00013691_000 live at 81824add removed 2 fillets (0.037%, the bench at
+5206be3 kept 1): 4 of the 9 gained live. The three that still stopped short with features unstarted each have many
+features whose regions meet (abc_00012380_006 22), and the reserve was sized on the worst-case cluster of all of them -
+at its one-driver cap of 101 s to 142 s live, more than was left after the driver. The clusters are measured only among
+the ACCEPTED features, so the reserve is now the time of the clusters among the features that have passed the screen so
+far: nothing before any has, so the pieces start, growing as they pass (kept_back, read as each piece may start). Test:
+two overlapping holes, neither passing - nothing kept back, every piece solved.
