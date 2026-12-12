@@ -1,4 +1,4 @@
-# Responsibility: Verify RESULT-tmp5 in a real browser - a delivered result that holds its sign-off report has one
+# Responsibility: Verify RESULT-5 in a real browser - a delivered result that holds its sign-off report has one
 #                 "Report" button beside Download (a fresh-link download of that file) and the report in the Download
 #                 menu; no button while a run is going, none while a change runs on the view, and none on a result
 #                 without the report (never an empty control).

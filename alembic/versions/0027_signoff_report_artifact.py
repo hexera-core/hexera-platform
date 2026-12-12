@@ -1,4 +1,4 @@
-# Responsibility: Let an artifact row hold a delivered run's sign-off report (RESULT-tmp5).
+# Responsibility: Let an artifact row hold a delivered run's sign-off report (RESULT-5).
 # Boundaries: one new label on the artifacttype enum, nothing else touched. Order-safe for the image: the previous
 #             image never writes the label, and an unused enum label constrains nothing.
 

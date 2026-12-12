@@ -253,7 +253,7 @@ def write_view_stl(path, dest, *, prepared, angular_deflection: float = 0.3, sha
     exactly as it always was; a bigger model at deflections that grow with its face count, and one
     that still comes out past `max_triangles` is meshed again coarser - a view that has to look
     right, drawn in seconds, never a skin too heavy for the stage to open. `meshed`, when given, receives the
-    scaled and meshed copy the skin was written from (VIEW-health1 reads its edges and faces from it, in metres)."""
+    scaled and meshed copy the skin was written from (VIEW-1 reads its edges and faces from it, in metres)."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.StlAPI import StlAPI_Writer
 

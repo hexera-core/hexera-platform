@@ -1,4 +1,4 @@
-// Responsibility: VIEW-health1 on the stage - the part's open edges, its edges where more than two faces meet, its loose
+// Responsibility: VIEW-1 on the stage - the part's open edges, its edges where more than two faces meet, its loose
 // faces and the other places the clean check flagged, drawn over the part in three muted colours while "Health" is on,
 // with a small legend that says what each colour means and how many there are; a legend row frames its items.
 // Owns: the Health actors, the legend and the framing of one class. Off, it hides all of them: the stage is as before.

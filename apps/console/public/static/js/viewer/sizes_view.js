@@ -1,4 +1,4 @@
-// Responsibility: VIEW-sizes1 on the stage - before Proceed, each CAD face painted by the element size the plan puts
+// Responsibility: VIEW-2 on the stage - before Proceed, each CAD face painted by the element size the plan puts
 // there on one muted ramp, a legend of the range in mm, the plan's thinnest walls and smallest holes marked, and one
 // line under the pointer for the face it is over: the size and why ("1.18 mm - finest zone here, from the 4.5 mm hole").
 // Owns: the painted faces, the marks' dots, the legend and the hover line. Off, it hides all of them and the part is

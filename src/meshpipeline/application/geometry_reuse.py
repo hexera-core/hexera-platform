@@ -195,7 +195,7 @@ def _copied(record: dict, earlier: str, session_id: str, source: dict) -> dict |
     thermal = (out.get("facts") or {}).get("thermal_model")
     if isinstance(thermal, dict) and thermal.get("object_key"):
         keys.append(thermal["object_key"])
-    # VIEW-health1: the edges' classes go with the skin they were read from
+    # VIEW-1: the edges' classes go with the skin they were read from
     health = (out.get("facts") or {}).get("edge_health")
     if isinstance(health, dict) and health.get("object_key"):
         keys.append(health["object_key"])

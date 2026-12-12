@@ -50,7 +50,7 @@ def repair_report_key(job: str, digest: str = "") -> str:
 
 
 def signoff_report_key(job: str, digest: str) -> str:
-    """Where a delivered run's sign-off report (RESULT-tmp5) lives. Content-addressed, as the repair report's."""
+    """Where a delivered run's sign-off report (RESULT-5) lives. Content-addressed, as the repair report's."""
     return f"{_PREFIX}/{job}/signoff-report-{digest[:16]}.html"
 
 

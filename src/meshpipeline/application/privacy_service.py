@@ -369,7 +369,7 @@ async def _nothing_remains(db: AsyncSession, org_id: uuid.UUID) -> bool:
 _CHECK_RECORDS = ("scout.json", "naming.json", "confirmed.json", "skin.json", "upright.png",
                   "faces.npz",  # NOTE-17: the face map (application/face_pick)
                   "model_spec.json",  # NOTE-spec1: the model spec read from the user's words (application/model_spec)
-                  "edge_health.json")  # VIEW-health1: the part's edges by class (cad/edge_health)
+                  "edge_health.json")  # VIEW-1: the part's edges by class (cad/edge_health)
 
 
 async def _erase_bytes(db: AsyncSession, store, org_id: uuid.UUID, at: datetime) -> None:

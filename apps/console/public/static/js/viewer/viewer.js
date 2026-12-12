@@ -129,7 +129,7 @@ export async function openViewer(job,anchorEl,opts){
     const fea=surf&&surf.fea;
     const fromRun=(opts.withNotes||[]).length||(opts.concerns||[]).length;
     // a mesh opened without the run's own notes still lists the figures past a limit, in the server's words
-    // RESULT-tmp4: a QUALITY row past its limit is always listed, with its count and the way to its elements -
+    // RESULT-4: a QUALITY row past its limit is always listed, with its count and the way to its elements -
     // the chat says it, the panel takes the user to it; any other row the run already said stays the chat's alone
     const feaRows=fea&&fea.check?pastRows(surf).filter(r=>!fromRun||r.quality):[];
     // SAID ONCE (S05-16): the run's concerns and its figures past a limit are the chat's closing message, listed there
@@ -155,7 +155,7 @@ export async function openViewer(job,anchorEl,opts){
         <div class="v-why-act"><button class="v-btn primary" id="v-accept-${job}">This is acceptable →</button></div>
         </div>`:''}
       <div class="v-sec v-dl">${downloadsHtml(job,opts.files||[],{report:signoffHtml(job,opts.files||[],
-        // RESULT-tmp5: never while a run is going (a change being run on this view hides it too: .v-changing)
+        // RESULT-5: never while a run is going (a change being run on this view hides it too: .v-changing)
         {live:['pending','queued','running'].includes(getState.jobStatus())})})}</div>
       <div class="v-fea" id="v-fea-${job}"></div>
       <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
@@ -182,7 +182,7 @@ export async function openViewer(job,anchorEl,opts){
     const made=meshLine(surf||{});
     if(keys)keys.innerHTML=keyNumbersHtml(keyNumbers(surf||{},opts))+(made?`<p class="rp-made">${esc(made)}</p>`:'');
     const fea=surf&&surf.fea;
-    // RESULT-tmp4: a row past its limit takes the view to its elements; a second click (or Esc) comes back
+    // RESULT-4: a row past its limit takes the view to its elements; a second click (or Esc) comes back
     const bindPast=()=>{const notes=document.getElementById('v-notes-'+job);if(!notes)return;
       const rows=pastRows(surf||{},(opts.withNotes||[]).concat(opts.concerns||[]));
       const heat0=(window._vdbg||{})[job+':heat'];
@@ -1167,7 +1167,7 @@ function initViewer(job,surf,uiCfg){
       entries.forEach(en=>{if(vi.has(en)||out.offScreen)return;const v=en.q[m];
         if(v)for(let i=0;i<v.length;i++)if(v[i]>=cut){out.offScreen=true;break;}});
       const onScreen=h=>!h.patch||vis.some(en=>en.patch===h.patch);
-      // RESULT-tmp4: ONE NUMBER. A measure that stores its spread counts its areas by the elements the worker placed
+      // RESULT-4: ONE NUMBER. A measure that stores its spread counts its areas by the elements the worker placed
       // past the limit (the same count as the line under the scale, the row in the Notes and the chat) - the drawn
       // faces only gather them into places. Without a spread, the drawn faces and the payload's hotspots count.
       const SP=countedPlaces(m);
@@ -1399,7 +1399,7 @@ function initViewer(job,surf,uiCfg){
       if(!S.list.length)return `<div class="v-areas"><p class="ar-none">`
         +(S.offScreen?'No problem areas on the parts shown'
                      :'No problem areas: every cell is well inside the limit')+`</p></div>`;
-      // RESULT-tmp4: with a stored spread an area says how many of the counted elements it holds, in the Notes row's
+      // RESULT-4: with a stored spread an area says how many of the counted elements it holds, in the Notes row's
       // own words ("1 face past the limit"); when the worker kept only the worst of many, "at least"; faces near the
       // limit are said without a number - one count on the card
       const SPD=spreadOf(m),capped=!!(SPD&&SPD.past>(SPD.worst||[]).length);
@@ -1443,7 +1443,7 @@ function initViewer(job,surf,uiCfg){
       mp.setScalarModeToUseCellData();mp.setColorModeToDirectScalars();
       if(mp.setInterpolateScalarsBeforeMapping)mp.setInterpolateScalarsBeforeMapping(false);
       mp.setScalarVisibility(true);}
-    // RESULT-tmp4: while elements are chosen (a row past its limit, a bar of the spread) every other face sinks a
+    // RESULT-4: while elements are chosen (a row past its limit, a bar of the spread) every other face sinks a
     // little toward the canvas, so the chosen ones stand out in their own colours
     const DIM=0.45,BG=sceneBg.map(x=>x*255);
     const dimAt=(rgb,o)=>{for(let k=0;k<3;k++)rgb[o+k]=rgb[o+k]*(1-DIM)+BG[k]*DIM;};
@@ -1468,14 +1468,14 @@ function initViewer(job,surf,uiCfg){
       if(bt)bt.setAttribute('aria-pressed',String(onlyBad));
       return onlyBad;}
 
-    /* RESULT-tmp4: THE WORST, GONE TO. A row past its limit (the Notes list) or a bar of the spread (the histogram
+    /* RESULT-4: THE WORST, GONE TO. A row past its limit (the Notes list) or a bar of the spread (the histogram
        under the scale) chooses elements: the mesh is coloured by that measure, the chosen drawn faces are outlined,
        the chosen elements no face shows (inside the volume; the worst stored with the result) are small rings over the
        view, everything else sinks a little, and the camera glides to frame them, keeping its bearing. The same row
        or bar again, or Esc, goes back: the colouring and the camera the user had. Nothing here changes the mesh. */
     const SEL_LINE=themeRgb('--part-cut',[0.886,0.878,0.831]),MAX_OUTLINED=20000;
     const SPREAD=m=>(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
-    // ONE NUMBER (RESULT-tmp4): the spread a measure stores, when it carries its count; its places past the limit as
+    // ONE NUMBER (RESULT-4): the spread a measure stores, when it carries its count; its places past the limit as
     // the areas read them (turned over like every value here for a measure where lower is worse)
     const spreadOf=m=>{const s=SPREAD(m);return s&&typeof s.past==='number'?s:null;};
     const countedPlaces=m=>{const s=spreadOf(m);if(!s||!Array.isArray(s.worst))return null;
@@ -1640,7 +1640,7 @@ function initViewer(job,surf,uiCfg){
             +`<span style="bottom:0">${rp.lo||M[m].low?esc(fmt(m,rp.lo)):'0'}</span></span>`
           +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`
           +`<span class="mxv">${md.low?'worst':'max'} ${esc(fmt(m,md.max||0))}</span>`
-          // RESULT-tmp4: the count is the spread's when the measure stores one - the Notes row's number and words
+          // RESULT-4: the count is the spread's when the measure stores one - the Notes row's number and words
           +(spreadOf(m)&&spreadOf(m).past
              ?`<span class="over">${esc(pastWords(spreadOf(m).past,spreadOf(m).noun||NOUN))}</span>`
            :spreadOf(m)?(rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`:`<span class="ok">none over</span>`)
@@ -1732,7 +1732,7 @@ function initViewer(job,surf,uiCfg){
       cellPx:i=>{const a=areaSet.list[i];if(!a)return null;
         return a.size*(host.clientHeight||600)/(2*camDist()*tanHalf());},
       probe:(patch,cid)=>{const en=entries.find(t=>t.patch===patch);if(en)showProbe(en,cid);return lastProbe;},
-      // RESULT-tmp4: choose elements as a row past its limit does ({key, metric, places, words}); the same key
+      // RESULT-4: choose elements as a row past its limit does ({key, metric, places, words}); the same key
       // again, or clear(), goes back. selection(): what is chosen; spread(m): the bars stored with the result
       select:(spec,onState)=>select(spec,onState),clear:()=>clearSel(),selectBar:(m,i)=>selectBar(m,i),
       selection:()=>sel?{key:sel.key,metric:sel.metric,faces:sel.faces,outlined:sel.outlined,points:sel.points,

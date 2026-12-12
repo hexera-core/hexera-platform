@@ -95,7 +95,7 @@ def _place_index(resp, mesh, workspace, **kw) -> None:
 
 
 def _link_rows(resp: dict, mesh) -> None:
-    """RESULT-tmp4: each row of the result's check that a heatmap measure reads at the same limit names it, and a
+    """RESULT-4: each row of the result's check that a heatmap measure reads at the same limit names it, and a
     model's solid-element rows carry where their elements past the limit are (engines/solid_shape.places, measured on
     the mesh's own hexahedra, wedges, pyramids and tetrahedra) - so the result screen can take the user to them. Never
     a reason to lose the view."""
@@ -120,7 +120,7 @@ def _link_rows(resp: dict, mesh) -> None:
                 SimpleNamespace(kind=kinds[c.shape[1]], conn=c + 1) for c in cells if c.shape[1] in kinds]),
                 cap=WORST_CAP)
             import logging
-            logging.getLogger(__name__).info("solid element places: %.2fs (RESULT-tmp4)", time.monotonic() - t0)
+            logging.getLogger(__name__).info("solid element places: %.2fs (RESULT-4)", time.monotonic() - t0)
         link_rows(rows, metrics, places)
     except Exception as exc:  # noqa: BLE001 - a link is a convenience; the view stands without it
         import logging

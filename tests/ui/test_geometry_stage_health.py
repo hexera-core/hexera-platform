@@ -1,4 +1,4 @@
-# Responsibility: Verify VIEW-health1 in a real browser - a part whose check found open edges, edges where more than two
+# Responsibility: Verify VIEW-1 in a real browser - a part whose check found open edges, edges where more than two
 # faces meet, loose faces and another flagged place opens with "Health" pressed: each class drawn as its own actor, a
 # legend in plain words with the counts, a row that frames its items; off, every Health actor and the legend go. A
 # clean part's legend is one line and its switch starts off.

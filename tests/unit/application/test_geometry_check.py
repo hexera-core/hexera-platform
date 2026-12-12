@@ -244,7 +244,7 @@ def test_the_check_stores_the_skin_the_viewer_draws(tmp_path, monkeypatch):
 
     def _skin(path, dest, *, prepared, shape=None, meshed=None):
         write_stl_binary(Path(dest), _box_triangles((0, 0, 0), (1, 1, 1)))
-        if meshed is not None:                          # VIEW-health1 reads the view copy: here a meshed box
+        if meshed is not None:                          # VIEW-1 reads the view copy: here a meshed box
             from OCP.BRepMesh import BRepMesh_IncrementalMesh
             from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
             box = BRepPrimAPI_MakeBox(1.0, 1.0, 1.0).Shape()
@@ -272,7 +272,7 @@ def test_the_check_stores_the_skin_the_viewer_draws(tmp_path, monkeypatch):
     assert stored["skin_key"] == "sessions/abcdef12-1111/geometry_check/skin.json"
     assert stored["proposal"]["openings"][0]["centroid_mm"] == [0.0, 0.0, 0.0]
     assert stored["proposal"]["holes"] == []                   # a closed box has no hole to snap to
-    # VIEW-health1: the box's edges classed and stored beside the skin; only the counts stay on the facts
+    # VIEW-1: the box's edges classed and stored beside the skin; only the counts stay on the facts
     health = stored["facts"]["edge_health"]
     assert health["open"] == 0 and health["shared"] == 12 and health["branching"] == 0
     assert health["object_key"] == "sessions/abcdef12-1111/geometry_check/edge_health.json"

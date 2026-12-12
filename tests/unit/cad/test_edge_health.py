@@ -1,4 +1,4 @@
-# Responsibility: Verify VIEW-health1 - every CAD edge is classed by how many face sides use it (open: one, shared: two,
+# Responsibility: Verify VIEW-1 - every CAD edge is classed by how many face sides use it (open: one, shared: two,
 # branching: three or more), the faces in no solid are counted and tinted, the drawing payload holds only the problem
 # edges with one class byte each, the clean check's own places ride on it, and the counts reach the facts and the chat
 # in plain words. Made-up shapes only.

@@ -1,4 +1,4 @@
-# Responsibility: VIEW-health1 - the part's edges sorted by how many faces use each (open: one, shared: two, branching:
+# Responsibility: VIEW-1 - the part's edges sorted by how many faces use each (open: one, shared: two, branching:
 #       three or more) and the faces that sit in no solid, packed small for the stage's "Health" view: where a CAD file
 #       is open or badly joined, not only that it is.
 # Owns: the classing, the drawing payload (edges.json-style base64 arrays, one class byte per drawn edge), its budget,
@@ -24,7 +24,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-RULE = "VIEW-health1"
+RULE = "VIEW-1"
 #: where the counts sit on the check's facts ({"open", "shared", "branching", "loose_faces", ..., "object_key"})
 FACT_KEY = "edge_health"
 #: the drawing payload, stored beside the skin under sessions/<id>/geometry_check/
@@ -219,7 +219,7 @@ def counts_of(payload: Mapping | None) -> dict:
 
 
 def read_cad_health(meshed_shape, *, place_scale: float | None = 1.0, max_points: int = MAX_POINTS) -> dict | None:
-    """VIEW-health1 for a CAD part: the drawing payload of `meshed_shape` - the scout's view copy, scaled to metres
+    """VIEW-1 for a CAD part: the drawing payload of `meshed_shape` - the scout's view copy, scaled to metres
     and meshed for the stage (cad/scout.write_view_stl) - or None when it cannot be read. `place_scale` turns the
     clean check's places (in OpenCASCADE's reading of the file) into the same metres; it rides on the payload for
     `with_check_places`. Never raises."""
@@ -252,7 +252,7 @@ def read_cad_health(meshed_shape, *, place_scale: float | None = 1.0, max_points
 
 
 def read_triangle_health(tris_m, *, max_points: int = MAX_POINTS) -> dict | None:
-    """VIEW-health1 for a triangle file (STL, OBJ...): its triangle edges by how many triangles use each, the open
+    """VIEW-1 for a triangle file (STL, OBJ...): its triangle edges by how many triangles use each, the open
     and branching ones joined into runs - an "edge" here is one connected run of them, what a user would call one
     open rim. `tris_m` (n, 3, 3) in metres (the view skin). No loose faces (a triangle file has no solids to be
     outside of). None when it cannot be read. Never raises."""

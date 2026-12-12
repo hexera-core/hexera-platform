@@ -1,4 +1,4 @@
-# Responsibility: VIEW-sizes1 - the planned element size of every CAD face, for the stage's "Sizes" view before Proceed:
+# Responsibility: VIEW-2 - the planned element size of every CAD face, for the stage's "Sizes" view before Proceed:
 # the face map's triangles with their face, each face's planned size and the plain words of why, the size range, and
 # the plan's thinnest walls and smallest holes as marks.
 # Owns: the per-face reading of the kept plan (`face_sizes`, the same zones and the same finest-first choice as
@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping
 
 import numpy as np
 
-RULE = "VIEW-sizes1"
+RULE = "VIEW-2"
 VERSION = 1
 #: the most triangles the stage is sent; a bigger face map is merged on a grid, every triangle keeping its face
 MAX_TRIANGLES = 300_000

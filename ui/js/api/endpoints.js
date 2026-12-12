@@ -356,7 +356,7 @@ export async function getGeometrySkin(sessionId) {
   return r.json();
 }
 
-/** VIEW-health1: the part's open and branching edges, its loose faces and the clean check's places, as the scout
+/** VIEW-1: the part's open and branching edges, its loose faces and the clean check's places, as the scout
  *  stored them (cad/edge_health) - the stage's Health view. Rejects (404) when none was stored. */
 export async function getEdgeHealth(sessionId) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/edge-health`, { headers: headers() });
@@ -364,7 +364,7 @@ export async function getEdgeHealth(sessionId) {
   return r.json();
 }
 
-/** VIEW-sizes1: every face's planned element size and why, from the plan the next run would make
+/** VIEW-2: every face's planned element size and why, from the plan the next run would make
  *  (application/plan_sizes) - the stage's Sizes view. Rejects (404) when the part has no plan face by face. */
 export async function getPlanSizes(sessionId) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/plan-sizes`, { headers: headers() });

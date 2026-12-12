@@ -202,7 +202,7 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
     # THE WHOLE MESH: the interior's worst elements as hot spots, and the counts where the result has none
     hot: list[dict] = []
     counted: dict[str, int] = {}
-    # RESULT-tmp4: every element's value of each measure, kept (4 bytes an element a measure) for its spread
+    # RESULT-4: every element's value of each measure, kept (4 bytes an element a measure) for its spread
     whole_vals: dict[str, np.ndarray] = {}
     if len(T) <= MAX_ELEMENTS_MEASURED:
         cand: dict[str, list] = {s["key"]: [] for s in specs}
@@ -250,7 +250,7 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
 
 def _spreads_of_solid(metrics: dict, specs: list[dict], whole_vals: Mapping[str, np.ndarray],
                       per_face: Mapping[str, np.ndarray], P: np.ndarray, T: np.ndarray, tris: np.ndarray) -> None:
-    """RESULT-tmp4: each measure's spread - over every tetrahedron when the whole mesh was measured, else over the
+    """RESULT-4: each measure's spread - over every tetrahedron when the whole mesh was measured, else over the
     drawn surface's elements (said: `measured_on` "surface"). Never raises."""
     from meshpipeline.render.quality_spread import spread
     try:
@@ -361,7 +361,7 @@ def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mappi
             n_over = int(np.count_nonzero(vals < limit if low else vals > limit))
         per_face[key] = vals
         metrics[key] = _metric(label, unit, limit, vals, n_over, n, low=low, best=best, floor=floor, source=source)
-        # RESULT-tmp4: the spread over the drawn elements - a plate element each on a shell; on a model's solid
+        # RESULT-4: the spread over the drawn elements - a plate element each on a shell; on a model's solid
         # parts a drawn face is the skin of an element, measured as a plate (its own rows are the solid's)
         from meshpipeline.render.quality_spread import spread
         got = spread(vals, limit, low=low, centres=lambda ix: _centres(P, [polys[i] for i in ix]),

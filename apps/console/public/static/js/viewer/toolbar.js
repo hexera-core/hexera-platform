@@ -118,7 +118,7 @@ export function bindToolbar(host, { onOpen, onClose } = {}) {
   return { open: (k) => open(k, false), close: () => close(false), current: () => current };
 }
 
-/* A SWITCH ON THE BAR (VIEW-health1, VIEW-sizes1): a way of looking that is simply on or off - the part's Health, its
+/* A SWITCH ON THE BAR (VIEW-1, VIEW-2): a way of looking that is simply on or off - the part's Health, its
    planned Sizes - needs no overlay. One button after a hairline, pressed while on; added only once a view has
    something to show, so a part without it has the bar it always had. `onPress(on)` gets the new state. Returns the
    button (its `aria-pressed` is the state; `set(on)` changes it without a press). */

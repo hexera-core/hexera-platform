@@ -215,7 +215,7 @@ def measure(model) -> dict:
 
 
 def places(model, cap: int = 500) -> dict[str, dict]:
-    """RESULT-tmp4: where each row's elements past their limit are - the result's rows (`rows`), keyed as they are:
+    """RESULT-4: where each row's elements past their limit are - the result's rows (`rows`), keyed as they are:
     {row key: {"past": the true count, "worst": [[x, y, z, value], ...] at most `cap`, worst first, at the element's
     centre (mm)}}, and "solid_nastran_past" the elements past any of Nastran's own checks (value: the scaled
     Jacobian). The same measures and limits as `measure`; {} for a model with no solid element. Pure."""
@@ -288,7 +288,7 @@ def rows(sq: Mapping | None) -> list[dict]:
                     "past": int(f.get("past") or 0), "at": list(f.get("at") or [])})
     raw = sq.get("nastran_past")
     past: Mapping = raw if isinstance(raw, Mapping) else {}
-    # RESULT-tmp4: the ELEMENTS past any of the checks, each once (an element past two checks was counted twice, so the
+    # RESULT-4: the ELEMENTS past any of the checks, each once (an element past two checks was counted twice, so the
     # row said 4 where 3 elements are - and the panel's count, the elements themselves, said 3); a record from before
     # it adds the checks' counts as it did. Past or not is unchanged: any element past any check.
     n = sq.get("nastran_elements")

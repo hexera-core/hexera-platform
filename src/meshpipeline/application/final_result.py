@@ -1011,7 +1011,7 @@ def _notes_told(fr: FinalResult, said: str) -> list[str]:
 
 
 def signoff_lines(fr: FinalResult) -> dict:
-    """RESULT-tmp5: the pieces of a delivered run's closing message the sign-off report prints, taken from the very
+    """RESULT-5: the pieces of a delivered run's closing message the sign-off report prints, taken from the very
     code that writes that message - never judged again. `past`: the rows under "Past a limit:" (key, label, measured,
     op, limit, and the words said); `notes`: the "From your notes" lines; `verdict`: the closing's "Verdict: ..." or
     "Review: ..." line; `engine`, `size`, `checked`: the engine line, the size line and the doubt the user went on with.

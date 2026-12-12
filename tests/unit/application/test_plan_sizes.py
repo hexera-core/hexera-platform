@@ -1,4 +1,4 @@
-# Responsibility: Verify VIEW-sizes1 - the Sizes view's per-face size is planned_at's for the same face (one reading of
+# Responsibility: Verify VIEW-2 - the Sizes view's per-face size is planned_at's for the same face (one reading of
 # the plan, never a second calculation), the words say why in plain words with no zone ids, a whole-part size the user
 # typed shows as held, the plan's thinnest walls and smallest holes are marked on their faces, a big face map is merged
 # with every triangle keeping its face, and a part with no plan gets no view.

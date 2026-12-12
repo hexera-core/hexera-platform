@@ -1,4 +1,4 @@
-# Responsibility: Verify RESULT-tmp4's spread of a quality measure - the bars, the limit on a bar edge, the true count past it, the worst places worst first and capped - on the producers that store it with the result (a flow mesh, a solid of tetrahedra, a shell, a model's solid elements), the rows linked to their measure, and the counts the chat is told.
+# Responsibility: Verify RESULT-4's spread of a quality measure - the bars, the limit on a bar edge, the true count past it, the worst places worst first and capped - on the producers that store it with the result (a flow mesh, a solid of tetrahedra, a shell, a model's solid elements), the rows linked to their measure, and the counts the chat is told.
 # Boundaries: small meshes made here (numpy, the shared foam fixture); no engine runs.
 from __future__ import annotations
 
