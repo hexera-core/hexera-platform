@@ -52,6 +52,15 @@ def _stats(v: np.ndarray) -> list[float]:
     return [_r(v.min()), _r(np.median(v)), _r(v.max())]
 
 
+def edge_lengths(P: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """CHAT-N3: the lengths of the distinct edges of triangles `t` (rows of node indices into `P`) - their median is THE
+    size of a face as built, said alike by the size-here answer (this index) and a change's before / after
+    (engines/mark_measure.size_at). Pure."""
+    t = np.asarray(t, dtype=np.int64).reshape(-1, 3)
+    ee = np.unique(np.sort(np.vstack([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1), axis=0)
+    return np.linalg.norm(P[ee[:, 1]] - P[ee[:, 0]], axis=1)
+
+
 def _decode(b64: Any) -> np.ndarray:
     import base64
     try:
@@ -297,8 +306,7 @@ def build(mesh: Mapping | None, *, units: str, quality_fields: Mapping | None = 
         medians: dict[int, float] = {}
         for i, (name, t) in enumerate(named):
             n = len(t)
-            ee = np.unique(np.sort(np.vstack([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1), axis=0)
-            lengths = np.linalg.norm(P[ee[:, 1]] - P[ee[:, 0]], axis=1)
+            lengths = edge_lengths(P, t)
             x = P[t]
             areas = 0.5 * np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1)
             cen = (x.mean(axis=1) * areas[:, None]).sum(axis=0) / max(float(areas.sum()), 1e-30)

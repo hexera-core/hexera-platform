@@ -26,6 +26,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from meshpipeline.contracts import element_words as EW
+
 logger = logging.getLogger(__name__)
 
 RULE = "NOTE-15"
@@ -228,7 +230,7 @@ def _only_kind(quote: str, topology: str, covered: list[str]) -> bool:
 #: a row of its own among the asks (met, or met differently with why - engines/promises); the notes' reader holds no
 #: setting for it, and must not tell or count it as not applied.
 RULE_TREATMENT = "NOTE-spec25"
-_TREAT_SAID = {"solid_hex": re.compile(r"\b(?:hex\w*|bricks?)\b", re.I),
+_TREAT_SAID = {"solid_hex": EW.HEX_RX,                    # CHAT-N2: the one shared set of hex words
                "shell": re.compile(r"\b(?:shells?|mid-?surface)\b", re.I),
                "leave_out": re.compile(r"\b(?:leave|left|omit\w*|skip\w*|exclude\w*)\b", re.I)}
 #: the words a clause that only asks for bricks is made of ("hex mesh", "all hexahedral elements", "8-node bricks")

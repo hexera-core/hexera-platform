@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from meshpipeline.contracts import element_words as EW
 from meshpipeline.contracts import model_spec as MS
 
 logger = logging.getLogger(__name__)
@@ -48,9 +49,10 @@ def asks_of(text: str) -> list[str]:
 
 _SHELL = re.compile(r"\b(shells?|shelled|2\s?-?d|two[- ]dimensional|plate elements?|mid-?surfaces?|cquad\w*|ctria\w*|"
                     r"s4r?|shell181)\b", re.I)
-_SOLID = re.compile(r"\b(solids?|3\s?-?d|three[- ]dimensional|volume elements?|bricks?|hexa?\w*|tet\w*|ctetra|chexa|"
-                    r"keep (?:it|them) (?:as )?(?:a )?(?:solid|3d))\b", re.I)
-_HEX = re.compile(r"\b(hex\w*|bricks?|chexa|c3d8\w*)\b", re.I)
+# CHAT-N2: the hexahedral element's words are the one shared set (contracts/element_words)
+_SOLID = re.compile(r"\b(solids?|3\s?-?d|three[- ]dimensional|volume elements?|tet\w*|ctetra|"
+                    r"keep (?:it|them) (?:as )?(?:a )?(?:solid|3d))\b|" + EW.HEX_WORDS, re.I)
+_HEX = EW.HEX_RX
 _LEAVE = re.compile(r"\b(leave (?:\w+ )?out|left out|remove|ignore|exclude|suppress|don'?t mesh|do not mesh|skip|"
                     r"(?:should|must|need) not be meshed|shouldn'?t be meshed|not to be meshed)\b", re.I)
 _EXCEPT = re.compile(r"\b(?:except(?: for)?|but(?: not)?|apart from|other than|excluding|besides|save for)\b", re.I)

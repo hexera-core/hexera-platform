@@ -62,13 +62,14 @@ export function rowWords(r) {
   return { main, elsewhere: sentence(r && r.elsewhere && r.elsewhere.said), moved: !!(r && r.elsewhere && r.elsewhere.moved) };
 }
 
-/** VER-mark23: the counts of two meshes, said when the server measured nothing elsewhere - measured, never assumed. */
+/** VER-mark23: the counts of two meshes, said when the server measured nothing elsewhere - measured, never assumed.
+ *  CHAT-N3 (job 7208969d, 12 Dec): "Elsewhere: the mesh got finer, 19,005 -> 27,232" from the totals alone, while an
+ *  untouched face kept its size - most of the rise was the marked face. Totals say nothing of elsewhere: totals only. */
 export function countsWords(before, after) {
   const b = Math.round(Number(before) || 0), a = Math.round(Number(after) || 0);
   if (!b || !a) return "";
   const n = (v) => v.toLocaleString("en-US");
-  if (Math.abs(a / b - 1) < 0.05) return `Elsewhere: about the same element count, ${n(b)} -> ${n(a)}.`;
-  return `Elsewhere: the mesh got ${a < b ? "coarser" : "finer"}, ${n(b)} -> ${n(a)} elements.`;
+  return `The mesh went from ${n(b)} to ${n(a)} elements.`;
 }
 const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 

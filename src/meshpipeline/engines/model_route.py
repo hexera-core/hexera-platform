@@ -24,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
+from meshpipeline.contracts import element_words as EW
+
 logger = logging.getLogger(__name__)
 
 RULE = "NOTE-spec4"
@@ -608,7 +610,7 @@ def made_of(rec: Mapping | None) -> dict:
 
 
 #: NOTE-spec18: a hex ask in the notes' own words (the last resort: the model's own record of what it applied first)
-_HEX_ASK = re.compile(r"\bhex\w*|\bbricks?\b", re.IGNORECASE)
+_HEX_ASK = EW.HEX_RX                                       # CHAT-N2: the one shared set of hex words
 #: a quote and an applied ask are the same ask when one holds the other and is at least this share of its length
 _SAME_SHARE = 0.6
 
