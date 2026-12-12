@@ -293,6 +293,10 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
             if key in decks:
                 shutil.copyfile(out / decks[key]["file"], ws / name)
         faces = write_msh(ws / SR.MSH, m, labels)
+        # RESULT-4: the msh holds only the solids' skin - their every element is kept for the view, so its counts are
+        # of the whole mesh (engines/fea_view_quality.model_fields)
+        from meshpipeline.engines.fea_view_quality import save_model_solid
+        save_model_solid(ws, m)
         (ws / "shell.json").write_text(json.dumps({"mids": [{"id": f["name"], "body": f["part"]} for f in faces]},
                                                   indent=1))
         counts = m.count()

@@ -49,6 +49,19 @@ def _num(v: Any) -> str:
     return str(v)
 
 
+def _worst_num(v: Any, limit: Any) -> str:
+    """A worst figure as _num says it - with more digits when that would read as the limit itself while it is not: a
+    largest corner angle of 135.44 read "135" beside "at most 135" and "8 of 1,153 elements" past it."""
+    said = _num(v)
+    if (isinstance(v, float) and isinstance(limit, (int, float)) and not isinstance(limit, bool)
+            and said == _num(limit) and v != float(limit)):
+        for digits in (4, 5, 6, 7):
+            said = f"{v:.{digits}g}"
+            if said != _num(limit) and float(said) != float(limit):
+                break
+    return said
+
+
 def _plural(n: int, noun: str) -> str:
     noun = str(noun or "element")
     if n == 1:
@@ -117,6 +130,22 @@ def _without(line: str, said: Sequence[str]) -> str:
                 s = s.replace(form, "")
                 break
     s = re.sub(r"\.(\s*\.)+", ".", re.sub(r"\s+\.", ".", re.sub(r"[ \t]{2,}", " ", s))).strip()
+    return no_empty_leads(s)
+
+
+def no_empty_leads(text: str) -> str:
+    """A line with every lead that has nothing after it taken out: "From your notes: Each part as you set it:" once the
+    asks it led are listed elsewhere is "" - no sentence ends at a colon. Pure."""
+    out = []
+    for sentence in re.split(r"(?<=\.)\s+", str(text or "").strip()):
+        t = sentence.strip()
+        while t.endswith(":"):
+            head = t[:-1].rstrip()
+            cut = head.rfind(":")
+            t = head[:cut + 1].strip() if cut >= 0 else ""
+        if t:
+            out.append(t)
+    s = " ".join(out)
     return "" if s.rstrip(":. ") in ("From your notes", "From the plan you accepted") else s
 
 
@@ -134,14 +163,17 @@ def _quality_rows(view: Mapping) -> list[dict]:
                 continue
             sp = _m(_m(metrics.get(str(r.get("metric") or ""))).get("spread"))
             past = r.get("past_count")
+            if past is None and isinstance(r.get("past"), int) and not isinstance(r.get("past"), bool):
+                past = int(r["past"])                  # a model's solid row: its own count, of all its elements
             if past is None and key.endswith("_nastran_past") and isinstance(r.get("measured"), (int, float)):
                 past = int(r["measured"])
             if past is None and r.get("ok") is True:
                 past = 0
             rows.append({"key": key, "label": str(r.get("label") or key),
                          "limit": f"{_OP.get(str(r.get('op')), str(r.get('op') or ''))} {_num(r.get('limit'))}".strip(),
-                         "worst": _num(r.get("measured")), "ok": r.get("ok"),
-                         "past": past, "of": sp.get("n") if past is not None else None,
+                         "worst": _worst_num(r.get("measured"), r.get("limit")), "ok": r.get("ok"),
+                         "past": past, "of": (sp.get("n") if sp.get("n") is not None else r.get("past_of"))
+                         if past is not None else None,
                          "noun": str(sp.get("noun") or "element")})
         return rows
     for key, met in metrics.items():
@@ -196,6 +228,15 @@ def _route_words(view: Mapping, lines: Mapping) -> str:
     fea = _m(view.get("fea"))
     if fea:
         noun = str(fea.get("noun") or "")
+        sh = fea.get("shell")
+        if isinstance(sh, Mapping) and isinstance(sh.get("solid_elements"), int):
+            # AN ANALYSIS MODEL (engines/model_route) rides the shell's block: named by the elements it holds - a
+            # model of hexahedra is a solid mesh, never "Shell mesh (hexahedra)" (dev-areen, 12 Dec)
+            plates, solids = int(sh.get("plate_elements") or 0), int(sh.get("solid_elements") or 0)
+            if solids and not plates:
+                return f"Solid mesh ({noun})" if noun and noun != "elements" else "Solid mesh"
+            if solids and plates:
+                return "Shell and solid mesh" + (f" ({noun})" if noun and noun != "elements" else "")
         if fea.get("shell"):
             return "Shell mesh" + (f" ({noun})" if noun and "shell" not in noun else "")
         return f"Solid mesh ({noun})" if noun and noun != "elements" else "Solid mesh"
@@ -293,5 +334,5 @@ def signoff_html(facts: Mapping) -> str:
             + "</main></body></html>\n")
 
 
-__all__ = ["REPORT_FILE", "RULE", "STATUS_WORDS", "VIEW_FILE", "asks_of", "facts_of", "past_words", "signoff_html",
-           "view_facts"]
+__all__ = ["REPORT_FILE", "RULE", "STATUS_WORDS", "VIEW_FILE", "asks_of", "facts_of", "no_empty_leads", "past_words",
+           "signoff_html", "view_facts"]

@@ -58,10 +58,14 @@ def _pictures(workspace: Path) -> list[dict]:
 
 
 def build_id() -> str:
-    """The build the run ran on: the package version and the git tree the image was built from."""
+    """The build the run ran on: the package version and the git tree the image was built from - "" when the image
+    was built without one (the Dockerfile's default is the word "unknown"): the report then has no build line at all,
+    never "unknown" or a guess, and it appears by itself the day the build passes its tree."""
     from meshpipeline import __version__
     from meshpipeline.settings.env import optional_env
-    tree = optional_env("MESH_SOURCE_TREE", "") or "unknown"
+    tree = str(optional_env("MESH_SOURCE_TREE", "") or "").strip()
+    if not tree or tree.lower() == "unknown":
+        return ""
     return f"{__version__} ({tree[:12]})"
 
 
