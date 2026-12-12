@@ -582,6 +582,10 @@ def _check_facts(session_id: str) -> dict:
         # PLAN-fea-45: a wall the size typed holds coarser is said at that size and the count it gives (a warning)
         planned = mesh_lookup.planned_thinnest_wall(mesh_lookup.kept_plan(session_id),
                                                     held=mesh_lookup.costed_held_walls(session_id))
+        if planned and mesh_lookup.notes_state(session_id) == mesh_lookup.NOTES_PENDING:
+            # CHAT-N8: the notes are being read or costed (or wait for the part's sizing): where the wall is and how
+            # thick, never the earlier plan's size or count on it
+            planned = mesh_lookup.wall_while_pending(planned)
         rays = out.get("thinnest_wall") or {}
         if planned.get("mm") and (not rays.get("mm") or float(planned["mm"]) < float(rays["mm"]) - 0.005):
             if rays:
@@ -1637,8 +1641,16 @@ async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_i
         if not plan or plan.get("not_known_yet"):
             return ""
         # CHAT-llm13: the plan as the card names it when the user's model makes bricks (or shells and solids)
-        plan = with_model_engine(plan, await asyncio.to_thread(model_plan, SimpleNamespace(
-            id=str(session_id), messages=list(conversation or ()), user_notes=list(notes or ()))))
+        made = SimpleNamespace(id=str(session_id), messages=list(conversation or ()), user_notes=list(notes or ()),
+                               request_txt="")
+        plan = with_model_engine(plan, await asyncio.to_thread(model_plan, made))
+        from meshpipeline.application import mesh_lookup
+        if notes and await asyncio.to_thread(mesh_lookup.notes_state, str(session_id), made) not in (
+                mesh_lookup.NOTES_NONE, mesh_lookup.NOTES_CURRENT, mesh_lookup.NOTES_NOT_COSTED):
+            # CHAT-N8: what they typed is not in these numbers yet (it is being read and costed now): the plan's
+            # figures are not said as the plan - the model says the sizes are being worked out with their words
+            plan = {**{k: plan[k] for k in ("engine", "element") if plan.get(k)},
+                    "sizes_with_their_notes": mesh_lookup.PLAN_PENDING}
         part = await asyncio.to_thread(part_facts, str(session_id))
         msgs = [m for m in conversation or () if isinstance(m, Mapping)]
         words = next((str(m.get("content") or "") for m in reversed(msgs) if m.get("role") == "user"), "")

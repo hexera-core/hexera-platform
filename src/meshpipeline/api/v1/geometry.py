@@ -1055,13 +1055,19 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
     # VER-hold: THE PREVIEW IS NOBODY'S ANSWER - a Proceed on the stage's quick preview waits a little for the full
     # reading (re-read), and is held with one plain line while it is still to land (the stage holds it too)
+    from meshpipeline.application import fea_check as _fc
     from meshpipeline.application.geometry_confirmation import preview_hold
+
+    def _held_now() -> str:
+        # CHAT-N8: the words for this route - an FEA part has walls to measure, no openings
+        return preview_hold(_stored_check, time.time(),
+                            fea=_fc.stage_route(_stored_check, session.messages) == _fc.STAGE_FEA)
     for _ in range(5):
-        if not preview_hold(_stored_check, time.time()):
+        if not _held_now():
             break
         await asyncio.sleep(2.0)
         _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
-    if (_held := preview_hold(_stored_check, time.time())):
+    if (_held := _held_now()):
         raise HTTPException(409, _held)
     # AN FEA PART is the user's words' to say (application/purpose_map), never the form's: the
     # part itself is meshed, so there is no fluid, no opening and no flow to confirm
