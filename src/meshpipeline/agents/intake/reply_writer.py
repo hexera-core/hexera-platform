@@ -892,7 +892,7 @@ def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
 
 
 #: CHAT-F5: the words the user's model answers - a quote the notes' reading matched to no setting is applied by it
-_MODEL_WORDS = {"bricks": re.compile(r"\bhex|\bbrick|hexahedr|\bhexa\b", re.I),
+_MODEL_WORDS = {"hexahedra": re.compile(r"\bhex|\bbrick|hexahedr|\bhexa\b", re.I),
                 "shells and solids": re.compile(r"\bshell|mid-?surface|\bplate", re.I)}
 APPLIED_BY_MODEL = ("these words ARE applied: the user's model (the 'Your model' card) makes these parts {what}, which "
                     "is the plan's engine - the notes' reading matched them to no setting of its own, which does not "
@@ -901,7 +901,7 @@ APPLIED_BY_MODEL = ("these words ARE applied: the user's model (the 'Your model'
 ENGINE_BEING_READ = ("being read from the user's words into their model now - the plan card shows the engine and the "
                      "elements in a moment; say that, and never name tetrahedra or any element as the plan meanwhile")
 DEFAULT_NOT_PLAN = ("the default tetrahedral costing, made before the user's words were read into their model - it may "
-                    "not be this plan (their words may ask for bricks or shells); never say it as the plan")
+                    "not be this plan (their words may ask for hexahedra or shells); never say it as the plan")
 
 
 def _while_read(plan: Mapping) -> dict:
