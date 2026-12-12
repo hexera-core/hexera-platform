@@ -85,8 +85,16 @@ def checks_for(solver: str) -> list[tuple[str, str, str, float, str, str]]:
     return [row[1:] for row in CHECKS if row[0] == solver]
 
 
+def at_limit(limit: float) -> float:
+    """How near its limit a value is AT it: one part in a million, as engines/solid_shape._eps judges our own limits
+    (PLAN-hex18). A value at a strict limit (">", "<") is met, never past by a rounding hair; at an inclusive one
+    ("<=", ">=" - Nastran's Jacobian at or under 0) it is past, as the solver's own rule says."""
+    return 1e-6 * max(1.0, abs(float(limit)))
+
+
 def is_past(op: str, value: float, limit: float) -> bool:
-    return {"<": value < limit, "<=": value <= limit, ">": value > limit, ">=": value >= limit}[op]
+    e = at_limit(limit)
+    return {"<": value < limit - e, "<=": value <= limit + e, ">": value > limit + e, ">=": value >= limit - e}[op]
 
 
-__all__ = ["CFD_SOLVERS", "CHECKS", "ELEMENT_WORDS", "FEA_SOLVERS", "SOLVERS", "checks_for", "is_past"]
+__all__ = ["CFD_SOLVERS", "CHECKS", "ELEMENT_WORDS", "FEA_SOLVERS", "SOLVERS", "at_limit", "checks_for", "is_past"]

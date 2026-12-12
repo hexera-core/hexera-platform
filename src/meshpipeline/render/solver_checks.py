@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
-from meshpipeline.contracts.solver_limits import CFD_SOLVERS, ELEMENT_WORDS, FEA_SOLVERS, SOLVERS, checks_for
+from meshpipeline.contracts.solver_limits import CFD_SOLVERS, ELEMENT_WORDS, FEA_SOLVERS, SOLVERS, at_limit, checks_for
 
 #: the most elements counted against the solvers' limits (the whole-mesh FEA measure's own cap); past it the
 #: choice is not offered
@@ -24,8 +24,9 @@ _UNITS = {"min_angle": "°", "max_angle": "°", "skew_deg": "°", "non_ortho": "
 
 
 def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
+    e = at_limit(limit)                       # a value AT the limit (to one part in a million) is judged as at it
     with np.errstate(invalid="ignore"):
-        got = {"<": v < limit, "<=": v <= limit, ">": v > limit, ">=": v >= limit}[op]
+        got = {"<": v < limit - e, "<=": v <= limit + e, ">": v > limit + e, ">=": v >= limit - e}[op]
     return got & np.isfinite(v)
 
 

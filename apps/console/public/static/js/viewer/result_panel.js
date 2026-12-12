@@ -431,11 +431,13 @@ export function presetRows(solver) {
     const n = Number(c.past);
     const places = c.places && Array.isArray(c.places.worst) && c.places.worst.length ? c.places : null;
     const metric = c.metric || null;
-    const up = !String(c.op).startsWith("<");
+    // a value AT the limit, to one part in a million, is judged as at it (contracts/solver_limits.at_limit)
+    const e = 1e-6 * Math.max(1, Math.abs(Number(lim))), L = Number(lim);
+    const past = { ">": (v) => v > L + e, ">=": (v) => v >= L - e, "<": (v) => v < L - e, "<=": (v) => v <= L + e }[c.op];
     return { text: `${c.words}, ${c.elements}: measured ${fig(c.worst)}${u}, limit ${OP_WORDS[c.op] || c.op} ${fig(lim)}${u}`,
              key: `check:${solver.key}:${c.key}`, count: n, noun: c.element,
              countText: `${n.toLocaleString("en-US")} ${n === 1 ? c.element : c.elements} past ${solver.name}'s limit`,
-             metric, test: metric ? (up ? (v) => v > c.limit : (v) => v < c.limit) : null,
+             metric, test: metric && past ? past : null,
              places, go: !!(places || metric), quality: true };
   });
   const ok = checks.length - past.length;

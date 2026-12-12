@@ -20,6 +20,16 @@ def test_every_limit_names_its_source_and_a_known_figure():
     assert "lsdyna" not in SL.SOLVERS and "fluent" not in SL.SOLVERS     # nothing published we could cite
 
 
+
+def test_a_value_at_a_limit_is_judged_at_it_never_past_by_a_rounding_hair():
+    """PLAN-hex18's tolerance (engines/solid_shape._eps): within one part in a million of its limit a value is AT it -
+    met at a strict limit, past at an inclusive one (Nastran's Jacobian at or under 0), in the count as in the test."""
+    v = np.array([150.0000001, 150.0, 149.9999999, 150.001, 0.0, 1e-9, -1e-3])
+    assert SC._past(v[:4], ">", 150.0).tolist() == [False, False, False, True]
+    assert SC._past(v[:4], "<", 150.0).tolist() == [False, False, False, False]
+    assert SC._past(v[4:], "<=", 0.0).tolist() == [True, True, True]
+    assert not SL.is_past(">", 135.0000001, 135.0) and SL.is_past("<=", 0.0, 0.0) and SL.is_past(">", 135.01, 135.0)
+
 def _block(n: int = 4) -> tuple[np.ndarray, np.ndarray]:
     g = np.stack(np.meshgrid(*(np.arange(n + 1.0),) * 3, indexing="ij"), -1).reshape(-1, 3)
     at = lambda i, j, k: (i * (n + 1) + j) * (n + 1) + k  # noqa: E731
