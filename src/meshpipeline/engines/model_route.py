@@ -362,7 +362,7 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         rec["words"] = SR.words(rec)
     rec["seconds"] = round(time.time() - started, 1)
     (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
-    _keep_outcome(ws, rec, told)
+    _keep_outcome(ws, rec, told, built)
     if rec.get("made") and solve and m is not None:
         # the decks checked in CalculiX where it is installed: after the files, so a stop here loses nothing
         try:
@@ -694,14 +694,72 @@ def summary(checks: Mapping) -> dict:
     return out
 
 
-def _keep_outcome(ws: Path, rec: Mapping, told: list[str]) -> None:
-    """model_spec_outcome.json (engines/body_treatment.OUTCOME_FILE): the lines said, and each ask's status."""
+#: PLAN-hex21 (read on dev, 12 Dec): WHAT THE BUILDER DID TO EACH BODY IS KEPT WITH THE RESULT. A count on dev
+#: differed from the lab's and nothing delivered said how the body had been built (its layers, its rings, which of
+#: its steps were moved) - the record stayed on the worker. It is kept in the outcome file under its own key
+#: "built", apart from "rows" (which the card, the result's text and the chat read): numbers and our own notes
+#: only - no rule id in any sentence (they are listed once, under "rules"), no path, none of the mesher's words.
+TRACE_KEY = "built"
+TRACE_KEYS = ("treatment", "mesh", "size_mm", "size_from", "spec_size_mm", "sweep_axis", "levels_mm", "layers",
+              "hexa", "penta", "tetra", "pyramids", "hex_share", "volume_mm3", "cad_volume_mm3", "mesh_volume_mm3",
+              "seeded", "washer_rings", "tapered_holes", "size_fitted", "local_as_whole", "mesh_s", "fallback",
+              "sweep_notes", "flat_notes", "prism_notes", "not_prismatic")
+_RULE_ID = re.compile(r"\b(?:PLAN|NOTE)-[A-Za-z]*\d+\w*")
+_RULE_PAREN = re.compile(r"\s*\((?:\s*(?:PLAN|NOTE)-[A-Za-z]*\d+\w*\s*,?)+\s*\)")
+_NOT_OURS = re.compile(r"\b\w*(?:Error|Exception)\b|Traceback|(?:/[\w.\-]+){2,}|[A-Za-z]:\\\\")
+_TRACE_MOST = 40
+
+
+def trace(built: Mapping | None) -> dict:
+    """PLAN-hex21: {body: what the builder did to it} for the outcome file - TRACE_KEYS only, every sentence without
+    its rule ids (listed under the body's "rules"), a sentence holding a path or an error's name left out.
+    Never raises; {} with nothing built."""
+    out: dict = {}
+    try:
+        for pid, br in ((built or {}).get("bodies") or {}).items():
+            rules: set[str] = set()
+
+            def clean(v, rules=rules):
+                if isinstance(v, Mapping):
+                    got = {}
+                    for k, x in v.items():
+                        if str(k) == "rule":
+                            rules.update(_RULE_ID.findall(str(x)))
+                            continue
+                        y = clean(x)
+                        if y is not None:
+                            got[str(k)] = y
+                    return got
+                if isinstance(v, (list, tuple, np.ndarray)):
+                    return [y for y in (clean(x) for x in list(v)[:_TRACE_MOST]) if y is not None]
+                if isinstance(v, str):
+                    rules.update(_RULE_ID.findall(v))
+                    s = plain(_RULE_ID.sub("", _RULE_PAREN.sub("", v))) if v else ""
+                    s = re.sub(r"\(\s*,\s*", "(", re.sub(r"\s{2,}", " ", s)).strip()
+                    return None if _NOT_OURS.search(s) or s == NOT_THAT_WAY else s[:400]
+                return _plain(v) if isinstance(v, (np.integer, np.floating)) else v
+
+            row = {k: clean(br[k]) for k in TRACE_KEYS if br.get(k) is not None}
+            row = {k: v for k, v in row.items() if v is not None}
+            if row:
+                out[str(pid)] = {**row, "rules": sorted(rules)}
+    except Exception as exc:  # noqa: BLE001 - a trace for us; the model is the result
+        logger.info("model route: the builder's record was not kept (%s)", type(exc).__name__)
+        return {}
+    return out
+
+
+def _keep_outcome(ws: Path, rec: Mapping, told: list[str], built: Mapping | None = None) -> None:
+    """model_spec_outcome.json (engines/body_treatment.OUTCOME_FILE): the lines said, each ask's status, and
+    (PLAN-hex21, TRACE_KEY) what the builder did to each body."""
     from meshpipeline.engines.body_treatment import OUTCOME_FILE
 
     try:
+        kept = trace(built)
         Path(ws, OUTCOME_FILE).write_text(json.dumps({"told": told, "made": bool(rec.get("made")),
                                                       "treatments": rec.get("treatments"),
-                                                      "rows": rec.get("spec_outcome") or {}}, indent=1,
+                                                      "rows": rec.get("spec_outcome") or {},
+                                                      **({TRACE_KEY: kept} if kept else {})}, indent=1,
                                                      default=_plain))
         if told:
             from meshpipeline.contracts.user_notes import record_remark
@@ -724,4 +782,4 @@ def _plain(v):
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
            "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "said_name", "plain", "keep_raw",
            "raw_detail", "DETAIL_FILE", "local_sizes", "local_by_body",
-           "wanted", "write_msh"]
+           "wanted", "write_msh", "trace", "TRACE_KEY", "TRACE_KEYS"]
