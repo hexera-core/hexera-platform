@@ -142,3 +142,45 @@ def test_a_part_in_inches_is_said_in_inches_everywhere_on_the_stage(live):
     assert tips == ["0.0598 in wall, 0.0472 in at its thinnest spot"], tips
     _shot(live, "fix1_inches_thickness.png")
     assert_clean(live, "a stage in inches")
+
+
+@pytest.mark.parametrize("width", [800, 1280])
+def test_the_legend_range_stays_on_one_line_in_a_narrow_pane(live, width):
+    """dev 2026-12-12: in a narrow pane the Sizes and Thickness legends broke their range over three lines
+    ("1.05 / mm – / 13 mm"). The range never wraps and stays inside the legend: with room the label shows whole; in a
+    300 px stage the label gives way first, then the ramp."""
+    live._send("Emulation.setDeviceMetricsOverride", {"width": width, "height": 900, "deviceScaleFactor": 1,
+                                                       "mobile": False})
+    try:
+        _open(live, _thickness())
+        live.wait_for(f"window._vdbg['gstage:{SESSION}'].thickness()", timeout=20, what="the Thickness view")
+        out = {}
+        for key, cls in (("sizes", "gs-sizes"), ("thickness", "gs-thick")):
+            _press(live, key)
+            live.wait_for(f"window._vdbg['gstage:{SESSION}'].{key}().on", timeout=20, what=f"{key} on")
+            for narrow in ("", "300px"):
+                out[key + (narrow and "@300")] = live.evaluate(f"""(() => {{
+                  const g = document.querySelector('#gstage-{SESSION} .{cls}').parentElement;
+                  g.style.width = '{narrow}'; void g.offsetWidth;
+                  const lg = [...g.querySelectorAll('.gs-legend')].find((e) => !e.hidden);
+                  const v = lg.querySelector('.gs-lg-ramp .gs-lg-v'), label = lg.querySelector('.gs-lg-ramp > span');
+                  const ramp = lg.querySelector('.gs-ramp'), L = lg.getBoundingClientRect(), r = v.getBoundingClientRect();
+                  const box = g.getBoundingClientRect(), line = parseFloat(getComputedStyle(v).fontSize) * 2.2;   // under two lines
+                  const got = {{text: v.textContent, one_line: r.height < line, value_in: r.right <= L.right + 1,
+                                inside: L.left >= box.left - 1 && L.right <= box.right + 1,
+                                label_whole: label.scrollWidth <= label.clientWidth + 1,
+                                ramp: Math.round(ramp.getBoundingClientRect().width)}};
+                  return got;
+                }})()""")
+                if width == 800 and narrow:
+                    _shot(live, f"fix2_legend_{key}_300px.png")
+                live.evaluate(f"document.querySelector('#gstage-{SESSION} .{cls}').parentElement.style.width = ''")
+    finally:
+        live._send("Emulation.clearDeviceMetricsOverride", {})
+    for key, got in out.items():
+        assert got["one_line"] and got["value_in"] and got["inside"] and " – " in got["text"], (key, width, got)
+        if not key.endswith("@300"):            # with room nothing gives way
+            assert got["label_whole"] and got["ramp"] == 96, (key, width, got)
+        else:                                   # the label gives way before the ramp
+            assert got["ramp"] >= 32 and (got["ramp"] == 96 or not got["label_whole"]), (key, width, got)
+    assert_clean(live, f"the legends at {width} px")
