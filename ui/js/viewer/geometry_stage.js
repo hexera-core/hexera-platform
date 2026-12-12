@@ -1391,7 +1391,8 @@ function initScene(sessionId, box, surf, p) {
   sizesWait.innerHTML = '<p class="gs-lg-note">Working out the sizes with your notes…</p>';
   host.appendChild(sizesWait);
   const SIZES_ASKS = 40, SIZES_ASK_MS = 1500;           // a minute of asking again, then the switch lets go
-  let sizesTries = 0, sizesTimer = 0;
+  const SIZES_QUIET_ASKS = 90, SIZES_QUIET_MS = 2000;   // before there is a switch: three minutes, out of sight
+  let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0;
   const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
   function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
   async function loadSizes(show = false) {
@@ -1405,14 +1406,22 @@ function initScene(sessionId, box, surf, p) {
     if (got && got.pending) {
       // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on
       if (sizes && sizes.on()) sizes.set(false);
-      if (!wanted) return;
+      if (!wanted) {
+        // the stage opened while notes typed with the upload were still costed: there is no switch to press yet, so
+        // it is asked again out of sight until the plan is there - the switch then appears by itself
+        if (!sizes && ++sizesQuiet <= SIZES_QUIET_ASKS) {
+          clearTimeout(sizesTimer);
+          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, SIZES_QUIET_MS);
+        }
+        return;
+      }
       if (++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
       sizesWait.hidden = false;
       clearTimeout(sizesTimer);
       sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); }, SIZES_ASK_MS);
       return;
     }
-    sizesIdle();
+    sizesIdle(); sizesQuiet = 0;
     if (!got) { if (wanted) sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
