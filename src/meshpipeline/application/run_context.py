@@ -416,6 +416,7 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
             seen = mesh_lookup.overview(index)
             if seen:
                 block["place_by_place"] = seen
+                place_wall_figures(block, seen)
         else:
             # NO INDEX (an older run, or a kind not indexed): the place asked about is named and the model told
             # plainly it holds no numbers for it - never the whole mesh's figures passed off as that place's
@@ -439,6 +440,42 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
     except Exception as exc:  # noqa: BLE001 - context for the chat, never a gate
         logger.info("run context: none for %s (%s)", job_id, type(exc).__name__)
         return {}
+
+
+#: CHAT-F2: the thinnest-wall place, as the chat is told it beside every copy of the figure
+WALL_PLACE_NOTE = ("every figure for elements through the thinnest wall in this block (the checks' row, the result's "
+                   "caveat, the message when it ended) is THIS place: say the figure with its face and the wall's own "
+                   "thickness there, never as a figure with no place")
+#: the copies of the thinnest-wall figure, by their label
+_WALL_LABEL = "through the thinnest wall"
+
+
+def place_wall_figures(block: dict, seen: Mapping) -> None:
+    """CHAT-F2 (dev, 11 Dec, job afad3050, exercise_jion at 2 mm): the reply said "0.86 elements through the thinnest
+    wall, versus 2 planned; target at least 1.8" - the checks' row and the result's caveat - with no place and no
+    thickness, though the overview placed it (the 1.68 mm thin spot on Face_7). Those copies carry no place of their
+    own, so the overview's place is put on each of them, and the payload's "Not measured on this mesh." beside a
+    measured figure is dropped. Nothing when the overview did not place it. In place; never raises."""
+    try:
+        whole = seen.get("through_wall_whole_mesh") if isinstance(seen, Mapping) else None
+        if not isinstance(whole, Mapping) or not (whole.get("face") or whole.get("faces")):
+            return
+        placed = {k: whole[k] for k in ("where", "face", "faces", "wall_mm", "size_mm", "at_mm", "min")
+                  if whole.get(k) not in (None, "", [], ())}
+        block["thinnest_wall_is_at"] = {**placed, "what_this_is": WALL_PLACE_NOTE}
+        for row in block.get("asks") or ():
+            if isinstance(row, dict) and _WALL_LABEL in str(row.get("label") or row.get("words") or "").lower():
+                row["where"] = placed["where"]
+                row["wall_mm_there"] = placed.get("wall_mm")
+        measured = block.get("measured") if isinstance(block.get("measured"), dict) else {}
+        tw = measured.get("through_the_wall")
+        if isinstance(tw, dict):
+            if isinstance(tw.get("min"), (int, float)) and "not measured" in str(tw.get("words") or "").lower():
+                tw.pop("words", None)
+            tw["where"] = placed["where"]
+            tw["wall_mm_there"] = placed.get("wall_mm")
+    except Exception as exc:  # noqa: BLE001 - the overview's own row stands
+        logger.info("run context: the thin wall was not placed on its copies (%s)", type(exc).__name__)
 
 
 #: CHAT-F1: how the run before's numbers at a pick are told
