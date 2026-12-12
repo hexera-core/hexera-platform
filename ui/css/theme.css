@@ -1336,6 +1336,13 @@ th,td{border-color:var(--border)}
 .fea-plan-words{color:var(--text-faint)}
 .fea-plan-rec{font-size:var(--fs-xs,11px);color:var(--text-muted);border:1px solid var(--border,currentColor);border-radius:3px;padding:0 4px;margin-left:2px}
 .fea-plan-short{margin:2px 0 0 22px;padding:0;color:var(--text-faint);font-size:var(--fs-xs,11px)}
+/* PLAN-fea-46: an offer to mesh over small features - one quiet line under Mesh size, its one small button */
+.fea-offers{margin:2px 0 8px;font-size:var(--fs-sm);line-height:1.5;color:var(--text-faint)}
+.fea-offer{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+.fea-offer:hover .fea-offer-line{color:var(--text-muted)}
+.fea-offer .fea-offer-use{font-size:var(--fs-xs,11px);padding:1px 8px}
+.fea-offer-undo,.fea-offer-more{padding:0;border:0;background:none;font:inherit;color:var(--text-muted);text-decoration:underline;cursor:pointer}
+.fea-offer-undo:hover,.fea-offer-more:hover{color:var(--text)}
 /* many hot spots: each a small mark without its number, until it is pointed at or chosen */
 .fea-spot.mark{min-width:0;width:9px;height:9px;padding:0;font-size:0;line-height:0;border-width:1.5px}
 .fea-spot.mark:hover,.fea-spot.mark.sel{width:auto;min-width:26px;height:22px;padding:0 4px;font-size:11px;line-height:22px;z-index:8}

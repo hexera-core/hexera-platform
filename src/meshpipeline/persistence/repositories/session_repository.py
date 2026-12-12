@@ -185,6 +185,18 @@ class SessionRepository:
         if s:
             s.user_notes = merge(getattr(s, "user_notes", None), notes)
 
+    async def remove_user_note(self, db: AsyncSession, session_id: uuid.UUID, note_id: str,
+                               text: str = "") -> bool:
+        """PLAN-fea-46: take one of the user's notes back (contracts/user_notes.without); True when it was there."""
+        from meshpipeline.contracts.user_notes import without
+        s = await self.get_internal(db, session_id)
+        if not s:
+            return False
+        kept, found = without(getattr(s, "user_notes", None), note_id, text)
+        if found:
+            s.user_notes = kept
+        return found
+
     async def set_engine_params(self, db: AsyncSession, session_id: uuid.UUID,
                                 params: dict) -> None:
         s = await self.get_internal(db, session_id)

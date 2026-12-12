@@ -125,6 +125,7 @@ export function bindToolbar(host, { onOpen, onClose } = {}) {
 const SWITCH_ICONS = {
   health: `<svg viewBox="0 0 16 16" ${S} aria-hidden="true"><path d="M1.5 8.5h3l1.6-4 2.6 8 1.8-5.5 1 1.5h3"/></svg>`,
   sizes: `<svg viewBox="0 0 16 16" ${S} aria-hidden="true"><path d="M2.5 13V9.5M6.2 13V7M9.8 13V4.8M13.5 13V2.8"/></svg>`,
+  thickness: `<svg viewBox="0 0 16 16" ${S} aria-hidden="true"><path d="M2 5.5h12M2 10.5h12M8 1.8v3.2M8 14.2v-3.2"/></svg>`,
 };
 export function addSwitch(host, key, label, onPress) {
   const bar = host && host.querySelector(".vt");

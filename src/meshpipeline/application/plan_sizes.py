@@ -66,13 +66,12 @@ def face_sizes(plan: Mapping | None, face_ids: Iterable[str]) -> dict[str, dict]
     return out
 
 
-def _mm(v: float) -> str:
-    """A length for the screen: three significant figures, no trailing zeros ("1.18", "12", "0.05")."""
-    v = float(v)
-    if v <= 0 or not math.isfinite(v):
-        return "0"
-    digits = max(0, 2 - int(math.floor(math.log10(v))))
-    return f"{round(v, digits):.{digits}f}".rstrip("0").rstrip(".")
+def length(v_mm: float) -> str:
+    """A length in the stage's words, as a token the stage says in the unit and rounding of the panel's own lengths
+    ("{mm:4.5}" -> "4.5 mm", "0.177 in": ui/js/render/fea_form.lengthsIn). One reading, rounded once, on the screen:
+    the server never picks the unit the words are said in. Pure."""
+    v = float(v_mm)
+    return "{mm:%s}" % (f"{v:.6g}" if math.isfinite(v) and v > 0 else "0")
 
 
 def _typed(plan: Mapping) -> str:
@@ -84,7 +83,18 @@ def _typed(plan: Mapping) -> str:
         lo, hi = float(whole[0]), float(whole[1])
     except (TypeError, ValueError):
         return ""
-    return f"{_mm(lo)} mm" if abs(hi - lo) <= 1e-9 * max(hi, 1.0) else f"{_mm(lo)}-{_mm(hi)} mm"
+    return length(lo) if abs(hi - lo) <= 1e-9 * max(hi, 1.0) else f"{length(lo)} to {length(hi)}"
+
+
+def plain_lengths(text: str) -> str:
+    """The words with their length tokens said in mm ("{mm:4.5} hole" -> "4.5 mm hole"), for a reader with no stage
+    unit (the chat's facts). Pure."""
+    import re
+
+    def said(m: re.Match) -> str:
+        v = float(m.group(1))
+        return f"{v:.3g} mm" if v < 100 else f"{round(v)} mm"
+    return re.sub(r"\{mm:([-+0-9.eE]+)\}", said, str(text or ""))
 
 
 def _moved_by_the_user(zone: Mapping) -> bool:
@@ -107,8 +117,8 @@ def _in_typed(zone: Mapping, plan: Mapping) -> bool:
 
 def why_words(zone: Mapping | None, plan: Mapping) -> str:
     """Why a face has its size, in plain words: "finest zone here, from the 4.5 mm hole", "the size you typed for the
-    whole part", "finer than your 2 mm: the 4.5 mm hole needs it to mesh validly", "the part's overall size". Never a
-    zone id or a rule. Pure."""
+    whole part", "finer than your 2 mm: the 4.5 mm hole needs it to mesh validly", "the part's overall size" (lengths
+    as `length` tokens). Never a zone id or a rule. Pure."""
     typed = _typed(plan)
     if zone is None or str(zone.get("kind") or "") == "part":
         return "the size you typed for the whole part" if typed else "the part's overall size"
@@ -120,13 +130,13 @@ def why_words(zone: Mapping | None, plan: Mapping) -> str:
     r = float(zone["radius_m"]) * 1e3 if zone.get("radius_m") else None
     t = float(zone["thickness_m"]) * 1e3 if zone.get("thickness_m") else None
     where = {
-        "hole": f"the {_mm(2 * r)} mm hole" if r else "a hole",
-        "fillet": f"the {_mm(r)} mm fillet" if r else "a fillet",
-        "round": f"the {_mm(r)} mm round" if r else "a round",
-        "relief": f"the {_mm(r)} mm relief" if r else "a relief",
-        "wall": f"the {_mm(t)} mm wall" if t else "a thin wall",
-        "wall_spot": f"a {_mm(t)} mm thin spot" if t else "a thin spot",
-        "taper": f"a wall tapering to {_mm(t)} mm" if t else "a tapering wall",
+        "hole": f"the {length(2 * r)} hole" if r else "a hole",
+        "fillet": f"the {length(r)} fillet" if r else "a fillet",
+        "round": f"the {length(r)} round" if r else "a round",
+        "relief": f"the {length(r)} relief" if r else "a relief",
+        "wall": f"the {length(t)} wall" if t else "a thin wall",
+        "wall_spot": f"a {length(t)} thin spot" if t else "a thin spot",
+        "taper": f"a wall tapering to {length(t)}" if t else "a tapering wall",
         "notch": "a notch", "corner": "a sharp corner", "edge": "a sharp edge",
         "junction": "where parts meet", "section": "a thin section",
     }.get(kind, "")
@@ -139,7 +149,7 @@ def why_words(zone: Mapping | None, plan: Mapping) -> str:
 
 def line(size_mm: float, zone: Mapping | None, plan: Mapping) -> str:
     """The one line the stage shows for a face: "1.18 mm - finest zone here, from the 4.5 mm hole". Pure."""
-    return f"{_mm(size_mm)} mm - {why_words(zone, plan)}"
+    return f"{length(size_mm)} - {why_words(zone, plan)}"
 
 
 def _b64(a: np.ndarray) -> str:
@@ -186,8 +196,8 @@ def _marks(plan: Mapping, where_of) -> list[dict]:
     holes = sorted((z for z in zones if str(z.get("kind") or "") == "hole" and z.get("radius_m")),
                    key=lambda z: float(z["radius_m"]))
     out: list[dict] = []
-    for kind, group, words in (("wall", walls, lambda z: f"{_mm(float(z['thickness_m']) * 1e3)} mm wall"),
-                               ("hole", holes, lambda z: f"{_mm(2e3 * float(z['radius_m']))} mm hole")):
+    for kind, group, words in (("wall", walls, lambda z: f"{length(float(z['thickness_m']) * 1e3)} wall"),
+                               ("hole", holes, lambda z: f"{length(2e3 * float(z['radius_m']))} hole")):
         seen: set[str] = set()
         n = 0
         for z in group:

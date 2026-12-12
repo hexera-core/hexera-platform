@@ -189,20 +189,28 @@ def options(record: dict, surface, diag_m: float, *, ai: dict | None = None) -> 
     return options_and_plans(record, surface, diag_m, ai=ai)[0]
 
 
-def options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None = None) -> tuple[dict, dict]:
-    """The size choice and the plans it was read from ({"full": plan, "quicker": plan | None})."""
+def options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None = None,
+                      unit_mm: float | None = None) -> tuple[dict, dict]:
+    """The size choice and the plans it was read from ({"full": plan, "quicker": plan | None}). With `unit_mm` (the
+    file's own unit in mm: the check's sizing), the offers to mesh over small features are planned too (PLAN-fea-46)
+    and kept in the size choice's "offers"."""
     from meshpipeline.engines import fea_size_field as SF
 
     with SF.sizing():          # TIME-12: both plans share the counting processes and the surface distances
-        return _options_and_plans(record, surface, diag_m, ai=ai)
+        return _options_and_plans(record, surface, diag_m, ai=ai, unit_mm=unit_mm)
 
 
-def _options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None = None) -> tuple[dict, dict]:
+def _options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None = None,
+                       unit_mm: float | None = None) -> tuple[dict, dict]:
+    import time
+
     from meshpipeline.engines import fea_driver as FD
 
     # RUN-18: the full row is the full-accuracy mesh as it is, past the size built without asking too - its size is
     # what the user sees to pick it (fea_driver.size_choice holds it when nothing is picked)
+    t0 = time.time()
     full_plan = FD.choose_plan(record, surface, diag_m, ai=ai, guard=False)
+    full_s = time.time() - t0
 
     def quicker() -> dict | None:
         # TIME-12: DECIDED BEFORE IT IS PAID FOR - a quicker mesh that cannot fit the standard machine even at every
@@ -213,6 +221,11 @@ def _options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None 
         return FD.choose_plan(record, surface, diag_m, ai=ai, cap=cap)
 
     out, qplan = decide(record, full_plan, quicker)
+    if unit_mm:
+        # PLAN-fea-46: THE OFFERS TO MESH OVER SMALL FEATURES, each the user's own ask planned once more (at most
+        # fea_feature_offers.BUDGET_S more on this step; none when one plan takes past ONE_PLAN_S)
+        from meshpipeline.engines import fea_feature_offers as FO
+        out["offers"] = FO.offers(record, surface, diag_m, full_plan, unit_mm=float(unit_mm), ai=ai, full_s=full_s)
     return out, {FULL: full_plan, QUICKER: qplan}
 
 
@@ -374,7 +387,7 @@ def kept_plan(kept: dict | None, key: str, pick: str) -> dict | None:
 
 
 def plan_staged(ws: Path, *, connection: str = "bonded", gap_joins: bool = True, source_path: str = "",
-                plans_out: Path | None = None) -> dict:
+                plans_out: Path | None = None, unit_mm: float | None = None) -> dict:
     """The size choice for the part staged in `ws` (geometry.step / geometry.brep in metres), planned as the run
     plans it: closed shells read as solids, the staged solid measured, an assembly prepared as the stage's default
     answers have it. With `plans_out`, the plans are kept there for the run (PLANS_FILE)."""
@@ -386,7 +399,7 @@ def plan_staged(ws: Path, *, connection: str = "bonded", gap_joins: bool = True,
     if int(record.get("bodies") or 1) > 1:
         record = FD.prepare_assembly(ws, record, surface, connection=connection, source_path=source_path,
                                      gap_joins=gap_joins)
-    out, plans = options_and_plans(record, surface, diag_m)
+    out, plans = options_and_plans(record, surface, diag_m, unit_mm=unit_mm)
     if plans_out:
         Path(plans_out).write_text(json.dumps({"key": key, **plans}, default=str))
     return out
@@ -542,7 +555,8 @@ def _main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="fea_plan_options_") as tmp:
         ws = Path(tmp)
         stage_file(src, ws, to_metres=to_metres)
-        out = plan_staged(ws, source_path=str(src), plans_out=plans_out)
+        # PLAN-fea-46: the offers' size classes are said in the file's own unit ("under 1 mm", "under 0.05 in")
+        out = plan_staged(ws, source_path=str(src), plans_out=plans_out, unit_mm=1000.0 * to_metres)
     print(json.dumps(out), flush=True)
     return 0
 

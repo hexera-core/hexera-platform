@@ -552,6 +552,29 @@ async def chat_notes(body: ChatNoteIn, owner_id: str = Depends(owner_dep),
     return out
 
 
+@router.delete("/notes/{session_id}/{note_id}",
+               description="Take one of the user's own notes back before the run (the stage's Undo of an offer to "
+                           "mesh over small features): that note goes, every other stays word for word; answers "
+                           "with the notes and the brief as they now stand.")
+async def chat_note_remove(session_id: uuid.UUID, note_id: str, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    from meshpipeline.contracts.user_notes import clean as _clean_notes
+    from meshpipeline.contracts.user_notes import shown as _shown
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+
+    status, session = await msg.remove_console_note(session_id, owner_id, note_id, session_repo=SessionRepository(),
+                                                    db_factory=get_db, organization_id=organization_id)
+    if status is msg.NoteStatus.not_found:
+        raise HTTPException(404, "Session not found")
+    if status is msg.NoteStatus.running:
+        raise HTTPException(409, "The run has already started with this note.")
+    if status is msg.NoteStatus.gone:
+        raise HTTPException(404, "That note is no longer there.")
+    notes = [{"id": n["id"], "text": n["text"], "source": n["source"], **_shown(n)}
+             for n in _clean_notes(getattr(session, "user_notes", None))]
+    return {"session_id": str(session_id), "brief": await _brief(session, owner_id), "user_notes": notes}
+
+
 @router.post("/attachments", response_model=AttachmentOut,
              description="Keep one picture or text file the user attached in the chat or notes box (checked by its "
                          "bytes; pictures re-encoded, a PDF's text read); answers with the row a message or note "

@@ -1594,6 +1594,26 @@ class NoteStatus(str, enum.Enum):
     not_found = "not_found"
     empty = "empty"
     running = "running"          # the run has started: a note can no longer reach it
+    removed = "removed"          # PLAN-fea-46: the note was taken back
+    gone = "gone"                # no such note (taken back already, or another one now)
+
+
+async def remove_console_note(session_id: uuid.UUID, owner_id: str, note_id: str, *, session_repo, db_factory,
+                              organization_id: str = "", text: str = "") -> tuple[NoteStatus, Any]:
+    """PLAN-fea-46: THE USER TAKES A NOTE BACK before the run (the stage's Undo of an offer they pressed): that note
+    goes, every other stays word for word, and the notes are read again as for any change of them (the card's
+    reading is keyed by the notes). Not while a run is linked - it already has them."""
+    async with db_factory() as db:
+        session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        if session is None:
+            return NoteStatus.not_found, None
+        if getattr(session, "job_id", None):
+            return NoteStatus.running, session
+        if not await session_repo.remove_user_note(db, session_id, str(note_id), text):
+            return NoteStatus.gone, session
+        await db.commit()
+        fresh = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    return NoteStatus.removed, fresh
 
 
 async def add_console_note(session_id: uuid.UUID, owner_id: str, text: str, *, session_repo,
@@ -1645,8 +1665,23 @@ async def _keep_requirement(inbound: InboundMessage, db, *, locked, messages: li
     turn = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user" and not m.get("_synthetic")
                and not system_written(m.get("content")))
     last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+    faces = list(last.get("faces") or ())
+    if not faces and str(inbound.content or "").strip():
+        # PLAN-fea-46: A YES IN WORDS TO AN OFFER TO MESH OVER SMALL FEATURES ("yes, coarsen the small fillets") is the
+        # ask the stage's button sends - the offer's faces, its words what this message answers (NOTE-22) - so the
+        # notes path reads it as typed with those faces picked. Which offer (or none) is the intake model's reading.
+        import asyncio
+
+        from meshpipeline.agents.intake import offer_yes as OY
+        said_last = next((str(m.get("content") or "") for m in reversed(messages[:-1])
+                          if isinstance(m, dict) and m.get("role") == "assistant"), "")
+        offer = await OY.taken(inbound.content, said_last, str(inbound.session_id), user_id=inbound.owner_id,
+                               notes=getattr(locked, "user_notes", None))
+        picked = await asyncio.to_thread(OY.faces_of, str(inbound.session_id), offer) if offer else []
+        if picked:
+            faces, answers = picked, f"{answers} {offer['ask']}".strip()
     note = make(inbound.content, source=SOURCE_CHAT, turn=turn, attachments=list(last.get("attachments") or ()),
-                faces=list(last.get("faces") or ()), answers=answers)
+                faces=faces, answers=answers)
     await session_repo.set_user_notes(db, inbound.session_id, [note])
     return note
 

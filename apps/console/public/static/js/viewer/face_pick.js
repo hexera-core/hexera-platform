@@ -304,7 +304,10 @@ function surfaceOf(part, hl) {
   return pd;
 }
 
-const ACCENT_TOKEN = ["--accent", ACCENT], KEPT_TOKEN = ["--pick-kept", KEPT];
+const ACCENT_TOKEN = ["--accent", ACCENT];
+/** The quiet light of a face picked and sent (--pick-kept) - also PLAN-fea-46's offer lighting its faces: an offer is
+ *  no fault, so never the accent red Health's faults are drawn in. */
+export const KEPT_TOKEN = ["--pick-kept", KEPT];
 
 function drawIn(entry, view, colour = ACCENT_TOKEN) {
   if (!entry.hl || entry.actors.has(view)) return;

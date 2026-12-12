@@ -124,6 +124,15 @@ export async function addNote(sessionId, text, extra = {}) {
   return r.json();
 }
 
+/** PLAN-fea-46: take one of the user's notes back before the run (the stage's Undo of an offer they pressed), by
+ *  the id the stage was served with it. Resolves to {user_notes, brief}. */
+export async function removeNote(sessionId, noteId) {
+  const r = await apiFetch(`/api/v1/chat/notes/${sessionId}/${encodeURIComponent(noteId)}`,
+    { method: "DELETE", headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** One file attached to the chat or the notes box: resolves to the stored row {id, kind: "image" | "text", name,
  *  mime, bytes, pages?, chars?, cut?, width?, height?}. Throws with the server's one plain line (too big, not a
  *  picture or a text file, a PDF with no text). */
@@ -360,6 +369,14 @@ export async function getGeometrySkin(sessionId) {
  *  stored them (cad/edge_health) - the stage's Health view. Rejects (404) when none was stored. */
 export async function getEdgeHealth(sessionId) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/edge-health`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
+/** VIEW-3: the wall the check measured under every face, and the thin spots (application/wall_map) - the
+ *  stage's Thickness view. Rejects (404) when no wall was measured. */
+export async function getThickness(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/thickness`, { headers: headers() });
   if (!r.ok) throw await readError(r);
   return r.json();
 }
