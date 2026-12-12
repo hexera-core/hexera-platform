@@ -255,7 +255,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
             from meshpipeline.engines import plate_blocks as pbk
             from meshpipeline.engines import plate_taper as pt
 
-            sq = pt.squared(b.solid)
+            sq = pt.squared(b.solid, b.size)
             if sq is not None:
                 # (at the size set, else a step finer - PLAN-hex11's steps and floor - when the squared holes' rings
                 # do not fit there: a hole near an edge or a corner)
@@ -383,10 +383,10 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     lo, hi = pp.bbox(b.solid)
     tol = 1e-5 * float(np.linalg.norm(hi - lo)) + 1e-6
 
-    def shape_of(x: np.ndarray) -> tuple[float, int]:
+    def shape_of(x: np.ndarray, hexa=None, penta=None) -> tuple[float, int]:
         """(worst scaled Jacobian, how many bricks are past any of the quality limits) on these nodes."""
         sj, past = 1.0, 0
-        for conn, kind in ((made.hexa, "CHEXA"), (made.penta, "CPENTA")):
+        for conn, kind in ((hexa0 if hexa is None else hexa, "CHEXA"), (penta0 if penta is None else penta, "CPENTA")):
             if len(conn):
                 got = ss.element_measures(x, np.asarray(conn, int), kind)
                 sj = min(sj, float(got["scaled_jacobian"].min()))
@@ -397,14 +397,21 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
                 past += int(bad.sum())
         return sj, past
 
-    xyz, recs = pt.move_onto(made.xyz, tapers, tol)
+    # PLAN-hex18: where two chamfers' steps share a corner, that corner is mitred first (an element edge on the line
+    # between the two chamfers; else one face there is folded 60 degrees)
+    base, hexa0, penta0, mitres = made.xyz, np.asarray(made.hexa, int), np.asarray(made.penta, int), {}
+    try:
+        base, hexa0, penta0, mitres = pt.mitred(made.xyz, made.hexa, made.penta, tapers, tol)
+    except Exception as exc:  # noqa: BLE001 - the corner as it was
+        logger.debug("a corner where two chamfers meet was not mitred (%s)", exc)
+    xyz, recs = pt.move_onto(base, tapers, tol)
     worst, past = shape_of(xyz)
     spread = 0.0
     tried: list = [past]
     for part in TAPER_FOLLOW:
         try:
             # the rows behind each step follow it (plate_taper._spread) - kept when fewer bricks end past a limit
-            wide, _recs = pt.move_onto(made.xyz, tapers, tol, hexa=made.hexa, penta=made.penta, follow=part)
+            wide, _recs = pt.move_onto(base, tapers, tol, hexa=hexa0, penta=penta0, follow=part)
             w_sj, w_past = shape_of(wide)
             tried.append(w_past)
             if w_sj >= min(worst, TAPER_SPREAD_SJ) - 1e-9 and (w_past < past or (w_past == past and w_sj > worst + 0.01)):
@@ -417,26 +424,75 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     if not why and worst < TAPER_MIN_SJ:
         why = f"a hexahedron at a tapered hole would be too skewed (scaled Jacobian {worst:.2f})"
     cad = pp.volume(b.solid)
-    vol = ps.volume(ps.Swept(xyz=xyz, hexa=made.hexa, penta=made.penta, layers=made.layers))
+    vol = ps.volume(ps.Swept(xyz=xyz, hexa=hexa0, penta=penta0, layers=made.layers))
     if not why and abs(vol - cad) > ps.SWEEP_VOLUME_TOL * cad:
         why = f"its volume is {(vol - cad) / cad:+.2%} off the body's"
+    # PLAN-hex18: a face folded on a crease of the body (two chamfers meeting at a corner) gets an edge on the crease -
+    # its column cut into wedges - kept when fewer elements end past a limit and the mesh is still the body
+    creases: dict = {}
+    if not why:
+        try:
+            hexa_c, penta_c, creases = pt.split_creased(xyz, hexa0, penta0, _gap_to(b.solid))
+            if creases["columns"]:
+                c_sj, c_past = shape_of(xyz, hexa_c, penta_c)
+                c_vol = ps.volume(ps.Swept(xyz=xyz, hexa=hexa_c, penta=penta_c, layers=made.layers))
+                creases["kept"] = bool(c_past < past and c_sj >= TAPER_MIN_SJ
+                                       and abs(c_vol - cad) <= ps.SWEEP_VOLUME_TOL * cad)
+                if creases["kept"]:
+                    hexa0, penta0, worst, past = hexa_c, penta_c, c_sj, c_past
+        except Exception as exc:  # noqa: BLE001 - the mesh as it was: folded faces stay, and the panel shows them
+            logger.debug("folded faces were not cut on their crease (%s)", exc)
+            creases = {}
     fillets = sum(isinstance(t, pt.Ramp) and t.arc for t in tapers)
+    small = sum(isinstance(t, pt.Ramp) and t.fill for t in tapers)
     edges = sum(isinstance(t, pt.Ramp) for t in tapers) - fillets
     holes = len(tapers) - edges - fillets
     b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges,
-                                 "fillets": fillets, "why": why,
+                                 "fillets": fillets, "small_edges": small, "mitres": mitres, "creases": creases,
+                                 "past_a_limit": past, "why": why,
                                  "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
                                  # (bricks past a quality limit: step nodes alone, then per share tried)
                                  "rows_follow_past": tried,
                                  "moved_mm": max((r["moved_mm"] for r in recs), default=0.0)}
     if not why:
-        made.xyz = xyz
+        made.xyz, made.hexa, made.penta = xyz, hexa0, penta0
         said = " and ".join(x for x in (f"{holes} tapered hole(s) (countersinks)" if holes else "",
                                         f"{edges} chamfered edge(s)" if edges else "",
                                         f"{fillets} filleted corner(s)" if fillets else "") if x)
         made.notes.append(f"{said} are hexahedra: each is built as a step and its nodes moved onto the slanted or "
                           f"round face ({pt.RULE_TAPER}, {pt.RULE_RAMP}, {pt.RULE_FILLET}).")
+        if small:
+            made.notes.append(f"{small} chamfer(s) are smaller than an element at this size: each is one line of nodes "
+                              f"on the chamfer, not a row of thin elements ({pt.RULE_CREASE}). A finer size gives them "
+                              "rows of their own.")
+        if mitres.get("corners"):
+            made.notes.append(f"{mitres['corners']} corner(s) where two chamfers meet are mitred: an element edge lies "
+                              f"on the line between the two chamfers ({pt.RULE_CREASE}).")
+        if creases.get("kept"):
+            made.notes.append(f"{creases['columns']} corner column(s) where two slanted faces meet are wedges "
+                              f"({creases['wedges']}), so an element edge lies on the line between the two faces "
+                              f"and no face is folded across it ({pt.RULE_CREASE}).")
     return why
+
+
+def _gap_to(solid):
+    """point -> its distance (mm) to the body's surface."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+
+    shells, ex = [], TopExp_Explorer(solid, TopAbs_SHELL)
+    while ex.More():
+        shells.append(ex.Current())
+        ex.Next()
+
+    def gap(p) -> float:
+        v = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in p])).Vertex()
+        return min(float(BRepExtrema_DistShapeShape(v, s).Value()) for s in shells)
+
+    return gap
 
 
 def _not_flat_plate(b: Body) -> str:
