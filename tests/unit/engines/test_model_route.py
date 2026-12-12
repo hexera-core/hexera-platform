@@ -114,3 +114,42 @@ def test_a_chamfer_too_small_for_the_size_is_said_in_plain_words():
     # a chamfer mesh that was not kept says nothing
     rec["bodies"]["Part_1"]["tapered_holes"]["kept"] = False
     assert len([x for x in MR.outcome(spec, rec)[1] if "smaller than one element" in x]) == 1
+
+
+def test_what_the_builder_did_is_kept_apart_from_the_rows_with_no_rule_id_path_or_error_in_it(tmp_path):
+    """PLAN-hex21: read on dev (12 Dec) - a count differed from the lab's and no delivered file said how the body
+    had been built. The record goes in the outcome file under its own key, cleaned."""
+    import json
+    import re
+
+    from meshpipeline.engines.body_treatment import OUTCOME_FILE
+
+    built = {"bodies": {"Part_1": {
+        "treatment": "solid_hex", "mesh": "swept hexahedra", "hexa": 17390, "penta": 0, "size_mm": 2.0,
+        "layers": [4, 1, 2], "levels_mm": [0.0, 12.0], "secret_path": "/home/worker/job/x",
+        "tapered_holes": {"rule": "PLAN-hex14", "kept": True, "edges": 4, "on_a_level": 0,
+                          "mitres": {"corners": 2, "left": 2}, "rows_follow_past": [494, 451, 72, 73]},
+        "sweep_notes": ["swept 16960 hexahedra and 0 wedges in 7 layer(s) over 3 slab(s) (layers per slab [4, 1, 2])",
+                        "2 corner(s) where two chamfers meet are mitred (PLAN-hex18).",
+                        "4 chamfered edge(s) are hexahedra: each is built as a step (PLAN-hex14, PLAN-hex16)",
+                        "the fitted try failed (RuntimeError: No corresponding point on periodic surface 1)",
+                        "kept beside /home/worker/job/work/fitted_50/mesh.msh"],
+        "flat_notes": ["one ring of quads round each of its 4 round hole(s), 36, 36, 36, 36 elements round (PLAN-hex6)."],
+    }}}
+    got = MR.trace(built)["Part_1"]
+    assert got["layers"] == [4, 1, 2] and got["hexa"] == 17390 and got["tapered_holes"]["mitres"]["left"] == 2
+    assert got["rules"] == ["PLAN-hex14", "PLAN-hex16", "PLAN-hex18", "PLAN-hex6"]
+    assert "secret_path" not in got and "rule" not in got["tapered_holes"]
+    body = json.dumps({k: v for k, v in got.items() if k != "rules"})
+    assert not re.search(r"PLAN-|NOTE-|/home|RuntimeError|periodic|brick", body), body
+    assert got["sweep_notes"][1] == "2 corner(s) where two chamfers meet are mitred." and len(got["sweep_notes"]) == 4
+    assert got["flat_notes"][0].endswith("36, 36, 36, 36 elements round.")
+    # in the file: its own key, the rows untouched
+    MR._keep_outcome(tmp_path, {"made": True, "spec_outcome": {"bodies": {"Part_1": {"status": "applied"}}}},
+                      [], built)
+    kept = json.loads((tmp_path / OUTCOME_FILE).read_text())
+    assert kept["rows"] == {"bodies": {"Part_1": {"status": "applied"}}} and kept[MR.TRACE_KEY]["Part_1"] == got
+    # nothing built: no key, and never an error
+    MR._keep_outcome(tmp_path, {"made": False}, [], None)
+    assert MR.TRACE_KEY not in json.loads((tmp_path / OUTCOME_FILE).read_text())
+    assert MR.trace({"bodies": {"Part_1": "not a record"}}) == {}

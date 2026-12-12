@@ -60,7 +60,7 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    opens; the values here are only the fallback. */
 /* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
 export const HOLD_MS = 60 * 1000;
-export const HOLD_WORDS = "Still measuring your part - a few seconds.";
+export const HOLD_WORDS = "Still measuring your part: its openings and the clean check. Proceed opens when they land, or in a minute at most.";
 export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
@@ -1358,6 +1358,22 @@ function initScene(sessionId, box, surf, p) {
   let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
   let sizes = null, sizesBtn = null, sizesBusy = false, sizesGot = null;     // VIEW-2 (below)
   let thick = null, thickBtn = null, thickBusy = false;     // VIEW-3 (below)
+  /* THE PARTS MODEL OVER THE PART (the notes' rows: intake_view.partsHost lays it on this viewer): the switches stay
+     on the bar above it. A view pressed: the painted part shows and the parts model steps aside, kept exactly as it
+     is, picks and marks too; every view off: it is back. A face is picked while a view is on as on the plain part
+     (viewer/face_pick: one set of picks, drawn on both). A VIEW IS NEVER LEFT ON OUT OF SIGHT: the parts model back
+     in front, or the bar gone from the screen, turns it off - and a view never comes on by itself behind it. */
+  const viewPressed = () => [healthBtn, sizesBtn, thickBtn].some((b) => b && b.getAttribute("aria-pressed") === "true");
+  const partsInFront = () => box.classList.contains("iv-parts-on") && !box.classList.contains("iv-parts-aside");
+  const barShown = () => { const bar = host.querySelector(".vt"); return !!bar && bar.getClientRects().length > 0; };
+  // an offer's faces lit while its line is pointed at show on the part too (lightFaces)
+  const syncAside = () => box.classList.toggle("iv-parts-aside", viewPressed() || !!lit);
+  const owned = (b) => { if (b) { const set = b.set; b.set = (on) => { set(on); syncAside(); }; } return b; };
+  const sight = new MutationObserver(() => {
+    if (!host.isConnected) { sight.disconnect(); return; }
+    if (partsInFront() || !barShown()) { lightFaces(null); offHealth(); offSizes(); offThick(); }
+  });
+  sight.observe(box, { attributes: true, attributeFilter: ["class", "hidden"] });
   async function loadHealth() {
     if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
     healthBusy = true; healthTries += 1;
@@ -1367,8 +1383,8 @@ function initScene(sessionId, box, surf, p) {
     if (!got || health || !host.isConnected) return;
     health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
     shield(health.legend);
-    healthBtn = addSwitch(host, "health", "Health", (on) => { if (on) { offSizes(); offThick(); } health.set(on); });
-    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !(thick && thick.on());
+    healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) { offSizes(); offThick(); } health.set(on); }));
+    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !(thick && thick.on()) && !partsInFront();
     healthBtn.set(start); health.set(start);
   }
   loadHealth();
@@ -1392,10 +1408,14 @@ function initScene(sessionId, box, surf, p) {
   function offThick() { if (thick && thick.on()) { thick.set(false); if (thickBtn) thickBtn.set(false); } }
   const sizesWait = document.createElement("div");      // said while the plan with the notes is worked out
   sizesWait.className = "gs-legend gs-sizes-wait"; sizesWait.hidden = true; sizesWait.setAttribute("role", "status");
-  sizesWait.innerHTML = '<p class="gs-lg-note">Working out the sizes with your notes…</p>';
+  sizesWait.innerHTML = '<p class="gs-lg-note"></p>';
   host.appendChild(sizesWait);
+  const SIZES_WAIT_WORDS = "Working out the sizes with your notes…";   // when the route gives no words of its own
   const SIZES_ASKS = 40, SIZES_ASK_MS = 1500;           // a minute of asking again, then the switch lets go
   const SIZES_QUIET_ASKS = 90, SIZES_QUIET_MS = 2000;   // before there is a switch: three minutes, out of sight
+  // CHAT-N8: sizes typed before the part check is confirmed go into the plan only once it is - that can be minutes:
+  // asked again slowly for as long as the stage is open, the line kept up, and the switch never let go for it
+  const SIZES_TYPED = "typed", SIZES_TYPED_MS = 5000;
   let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0;
   const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
   function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
@@ -1408,21 +1428,25 @@ function initScene(sessionId, box, surf, p) {
     if (!host.isConnected) return;
     const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
     if (got && got.pending) {
-      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on
+      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on,
+      // the route's own words on the line (why it waits)
+      const typed = got.pending_why === SIZES_TYPED;
+      sizesWait.firstElementChild.textContent = String(got.words || "").trim() || SIZES_WAIT_WORDS;
       if (sizes && sizes.on()) sizes.set(false);
       if (!wanted) {
         // the stage opened while notes typed with the upload were still costed: there is no switch to press yet, so
         // it is asked again out of sight until the plan is there - the switch then appears by itself
-        if (!sizes && ++sizesQuiet <= SIZES_QUIET_ASKS) {
+        if (!sizes && (typed || ++sizesQuiet <= SIZES_QUIET_ASKS)) {
           clearTimeout(sizesTimer);
-          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, SIZES_QUIET_MS);
+          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, typed ? SIZES_TYPED_MS : SIZES_QUIET_MS);
         }
         return;
       }
-      if (++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
+      if (!typed && ++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
       sizesWait.hidden = false;
       clearTimeout(sizesTimer);
-      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); }, SIZES_ASK_MS);
+      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); },
+                              typed ? SIZES_TYPED_MS : SIZES_ASK_MS);
       return;
     }
     sizesIdle(); sizesQuiet = 0;
@@ -1432,11 +1456,11 @@ function initScene(sessionId, box, surf, p) {
     sizesGot = got;
     sizes = mountSizes(sizeScene, got, p);
     shield(sizes.legend);
-    sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
+    sizesBtn = owned(addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizesIdle(); sizes.set(false); return; }
       offHealth(); offThick();
       loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
-    });
+    }));
     if (wanted || was) { offHealth(); offThick(); sizes.set(true); sizesBtn.set(true); }
   }
 
@@ -1457,11 +1481,11 @@ function initScene(sessionId, box, surf, p) {
     if (thick) thick.stop();
     thick = mountThickness({ ...sizeScene, plain: BODY }, got, p);
     shield(thick.legend);
-    thickBtn = addSwitch(host, "thickness", "Thickness", (on) => {
+    thickBtn = owned(addSwitch(host, "thickness", "Thickness", (on) => {
       if (!on) { thick.set(false); return; }
       offHealth(); offSizes(); thick.set(true);
       loadThickness(true);
-    });
+    }));
     if (show || was) { offHealth(); offSizes(); thick.set(true); thickBtn.set(true); }
   }
 
@@ -1476,7 +1500,7 @@ function initScene(sessionId, box, surf, p) {
     litKey = key;
     if (lit) { lit.set(false); lit.stop(); lit = null; }
     if (litHid) { litHid.set(true); litHid = null; }
-    if (!ids || !ids.length || !sizesGot || !host.isConnected) { rw.render(); return; }
+    if (!ids || !ids.length || !sizesGot || !host.isConnected) { syncAside(); rw.render(); return; }
     const want = new Set(ids.map(String));
     const acc = themeRgb(KEPT_TOKEN[0], KEPT_TOKEN[1]);
     litHid = [sizes, thick].find((v) => v && v.on()) || null;
@@ -1484,6 +1508,7 @@ function initScene(sessionId, box, surf, p) {
     lit = mountFacePaint({ ...sizeScene, plain: BODY }, sizesGot, { colour: (f) => (want.has(String(f.id)) ? acc : null),
                                                                     legendHtml: "", cls: "gs-lit", label: "", p, quiet: true });
     lit.set(true);
+    syncAside();                       // with the rows shown, the parts model steps aside while they are lit
   }
 
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */

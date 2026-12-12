@@ -118,6 +118,27 @@ def first_pick_group(spec, flow: str, facts: Mapping) -> int:
     return -1
 
 
+def first_pick_either_way(spec, flow: str, facts: Mapping) -> str:
+    """ENG-17: THE FIRST PICK WHICHEVER WAY THE ONE UNMEASURED FACT TURNS OUT. No first-pick group holds on the facts
+    as they are, but one yes/no fact a first-pick row of this flow needs is not measured, and with it either way (yes,
+    then no) one of the engine's first-pick groups holds and its own turf does not mark the case weak or outside: the
+    name of that fact, else "". Only facts the vocabulary says are yes/no (TURF_FACTS kind "bool") are tried - a count
+    or a number is never guessed. Everything else known must hold as declared. Pure."""
+    if not flow or first_pick_group(spec, flow, facts) >= 0:
+        return ""
+    groups = [tuple(getattr(spec, "first_pick", ()) or ()), *[tuple(g) for g in getattr(spec, "first_pick_also", ()) or ()]]
+    rows = [r for g in groups for r in g if r.flow and r.applies_to(flow)]
+    known = dict(facts) if isinstance(facts, Mapping) else {}
+    missing = sorted({r.fact for r in rows if known.get(r.fact) is None
+                      and getattr(TURF_FACTS.get(r.fact), "kind", "") == "bool"})
+    for fact in missing:
+        if all(first_pick_group(spec, flow, {**known, fact: v}) >= 0
+               and verdict(spec, flow, {**known, fact: v}).severity not in (TURF_WEAK, TURF_OUTSIDE)
+               for v in (True, False)):
+            return fact
+    return ""
+
+
 def first_pick_holds(spec, flow: str, facts: Mapping) -> bool:
     """ENG-12: every first-pick row the engine declares for this flow holds on measured facts (a
     fact the case does not carry is no first pick); False when it declares none for the flow. ENG-13: or every row
@@ -157,4 +178,4 @@ def row_problems(spec) -> list[str]:
     return out
 
 
-__all__ = ["TURF_FACTS", "TurfFact", "TurfVerdict", "first_pick_group", "first_pick_holds", "row_problems", "rows_for", "verdict"]
+__all__ = ["TURF_FACTS", "TurfFact", "TurfVerdict", "first_pick_either_way", "first_pick_group", "first_pick_holds", "row_problems", "rows_for", "verdict"]

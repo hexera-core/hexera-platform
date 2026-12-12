@@ -825,6 +825,14 @@ def _mesh_size_line(fr: FinalResult) -> str:
     return line
 
 
+def first_pick_line(fr: FinalResult) -> str:
+    """CHAT-N7: the run started on its measured first pick, not the engine the plan named - said once, in the run's
+    own words (pipeline/engine_select.engine_first_pick). '' when it did not. Pure."""
+    ladder = fr.engine_ladder if isinstance(fr.engine_ladder, Mapping) else {}
+    moved = ladder.get("first_pick") if isinstance(ladder.get("first_pick"), Mapping) else {}
+    return str(moved.get("words") or "").strip()
+
+
 def _engine_line(fr: FinalResult) -> str:
     """The engine as what it builds ("Hex core (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
     WORD-tmp5, contracts/display_names.engine_builds), never the key. CFDREQ-908: the hex core's name says cubes; a
@@ -1239,6 +1247,9 @@ def _render_outcome(fr: FinalResult) -> str:
         lines.append("Mesh generation completed successfully.")
         if fr.engine:                    # the name the user reads ("hex core", "snappyHexMesh"), never the key
             lines.append(_engine_line(fr))
+        moved = first_pick_line(fr)
+        if moved:
+            lines.append(moved)
         _size = _mesh_size_line(fr)
         if _size:
             lines.append(_size)
