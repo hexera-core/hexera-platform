@@ -173,19 +173,19 @@ def test_requirement_rows_group_by_target_and_never_hide_an_ask():
     parts = [{"id": b["id"]} for b in facts["bodies"]]
     rows = MS.requirements(spec, parts=parts, centres=centres_of(facts), boxes=boxes_of(facts))
     bottom = next(b for b in facts["bodies"] if b["id"] == "Part_1")
-    assert next(r for r in rows if r["what"] == "3D solid, hex (swept bricks)")["boxes_mm"] == [[
+    assert next(r for r in rows if r["what"] == "3D solid, hex (swept hexahedra)")["boxes_mm"] == [[
         [float(v) for v in bottom["box_mm"][0]], [float(v) for v in bottom["box_mm"][1]]]]   # outlined on the part
     by = {(r["target"]["name"], r["what"]): r for r in rows}
     assert rows[0]["target"]["kind"] == "model" and rows[0]["what"] == "Modal analysis (SOL 103)"
     assert by[("Whole model", "First 20 modes")]["source"] == "said"               # a registry kind, read generically
     mass = by[("Whole model", "Also add non-structural mass of 2 kg.")]
     assert mass["status"] == "not_possible" and mass["key"] is None and mass["why"] and mass["key_row"]
-    hexed = by[("Bottom plate", "3D solid, hex (swept bricks)")]
+    hexed = by[("Bottom plate", "3D solid, hex (swept hexahedra)")]
     assert hexed["status"] == "applied" and hexed["at_mm"] == [6.0, 300.0, 300.0]
     # a run that could not sweep says so: its outcome turns the row into the next best, with why
     ran = MS.requirements(spec, parts=parts, outcome={"bodies": {"Part_1": {
         "treatment": "solid_hex", "status": "next_best", "why": "hex where it sweeps, tetrahedra round the rest"}}})
-    after = next(r for r in ran if r["what"] == "3D solid, hex (swept bricks)")
+    after = next(r for r in ran if r["what"] == "3D solid, hex (swept hexahedra)")
     assert after["status"] == "next_best" and "tetrahedra" in after["why"]
     shells = next(r for r in rows if r["what"] == "Shell (mid-surface)")
     assert shells["target"]["kind"] == "bodies" and shells["target"]["ids"] == [f"Part_{k}" for k in range(2, 7)]
@@ -197,7 +197,7 @@ def test_requirement_rows_group_by_target_and_never_hide_an_ask():
     assert support["edit"]["bolts"][0]["at"] == "bolts_of:Feature_7"
     proposed = [r for r in rows if r["source"] == "proposed"]
     assert proposed and not any(r["key_row"] for r in proposed if r["status"] == "applied")
-    assert {r["what"] for r in proposed} == {"8-node bricks (CHEXA)"}            # the bottom plate's order, unsaid
+    assert {r["what"] for r in proposed} == {"8-node hexahedra (CHEXA)"}            # the bottom plate's order, unsaid
     # an edit on the card is the user's own
     edited = MS.with_edits(spec, [{"path": "bodies.Part_3.material", "value": "steel"}])
     rows2 = MS.requirements(edited, parts=parts, edited=["bodies.Part_3.material"])

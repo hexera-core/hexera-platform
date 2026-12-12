@@ -600,8 +600,8 @@ def mix_words(spec: Mapping | None, facts: Mapping | None) -> str:
 #: NOTE-spec20: the plan card's engine and element words for a model whose parts are not all tetrahedra - the card
 #: said "Engine: tetrahedral or shell mesh", "Elements: Tetrahedra, 10-node" and "Tetrahedral or shell mesh can mesh
 #: this part" under "Use a hexahedral solid mesh" (dev, 11 Dec, cs_00005044)
-PLAN_HEX_ENGINE = "hex mesh (bricks where the part sweeps)"
-PLAN_HEX_ELEMENTS = "8-node bricks where the part sweeps; tetrahedra where it does not"
+PLAN_HEX_ENGINE = "hex mesh (hexahedra where the part sweeps)"
+PLAN_HEX_ELEMENTS = "8-node hexahedra where the part sweeps; tetrahedra where it does not"
 
 
 def plan_engine_words(kinds: Sequence[str] | None) -> str:
@@ -619,7 +619,7 @@ def plan_engine_words(kinds: Sequence[str] | None) -> str:
 
 #: NOTE-spec28: why, beside the engine on the run box's "Choosing the engine" (dev, 11 Dec: every brick run said
 #: "Tetrahedral or shell mesh - it meshes any solid or thin-walled part", then "Engine: Swept hex mesh (bricks)")
-RUN_HEX_WHY = "you asked for bricks; a part that cannot be bricks is meshed with tetrahedra"
+RUN_HEX_WHY = "you asked for hexahedra; a part that cannot be hexahedra is meshed with tetrahedra"
 RUN_MIX_WHY = "each part is meshed the way your model sets it"
 RULE_RUN_ENGINE = "NOTE-spec28"
 

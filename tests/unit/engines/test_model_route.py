@@ -49,10 +49,10 @@ def test_the_outcome_says_each_next_best():
     assert out["bodies"]["Part_1"]["status"] == "applied"
     assert out["bodies"]["Part_2"]["status"] == "next_best" and "prism" in out["bodies"]["Part_2"]["why"]
     assert out["bodies"]["Part_3"]["status"] == "next_best" and "tetrahedra" in out["bodies"]["Part_3"]["why"]
-    assert told[0].startswith("Bottom plate: swept hexahedra (1,200 bricks")
+    assert told[0].startswith("Bottom plate: swept hex mesh (1,200 hexahedra")
     # the card's rows then say what was made
     rows = MS.requirements(spec, parts=[{"id": f"Part_{k}"} for k in (1, 2, 3)], outcome=out)
-    hexed = [r for r in rows if r["what"] == "3D solid, hex (swept bricks)"]
+    hexed = [r for r in rows if r["what"] == "3D solid, hex (swept hexahedra)"]
     assert sorted(r["status"] for r in hexed) == ["applied", "next_best"]
 
 

@@ -77,7 +77,7 @@ def test_hex_and_bolts_go_to_the_model_route(tmp_path, monkeypatch):
     base = rec["spec_outcome"]["bodies"]["Part_1"]
     assert base["status"] == "applied" and base["made"] == "swept hexahedra"
     told = " ".join(rec["spec_told"])
-    assert "Base plate: swept hexahedra" in told and "No bolt joint found" in told   # plain boxes: no holes to bolt
+    assert "Base plate: swept hex mesh" in told and "No bolt joint found" in told   # plain boxes: no holes to bolt
     assert json.loads((ws / BT.OUTCOME_FILE).read_text())["rows"]["bodies"]["Part_1"]["status"] == "applied"
     assert "From your model:" in (ws / "user_notes_remarks.json").read_text()
     assert {f["part"] for f in rec["faces"]} == {"Part_1", "Part_2", "Part_3"}

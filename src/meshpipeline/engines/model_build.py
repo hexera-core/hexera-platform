@@ -305,7 +305,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
             if tapers and sw is None and blocks is None:
                 b.record.pop("sweep_not_kept", None)
                 b.record.setdefault("tapered_holes", {"rule": "PLAN-hex14", "kept": False,
-                                                      "why": "the body with its tapered holes squared is not all bricks"})
+                                                      "why": "the body with its tapered holes squared is not all hexahedra"})
                 continue
             if tapers and size_h < asked - 1e-9:
                 b.record["size_fitted"] = {"rule": pbk.RULE_FITTED, "asked_mm": asked, "built_mm": round(size_h, 4),
@@ -415,7 +415,7 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     if any(not r["floor_nodes"] or not r["wall_nodes"] for r in recs):
         why = "a squared hole's step has no nodes of its own"
     if not why and worst < TAPER_MIN_SJ:
-        why = f"a brick at a tapered hole would be too skewed (scaled Jacobian {worst:.2f})"
+        why = f"a hexahedron at a tapered hole would be too skewed (scaled Jacobian {worst:.2f})"
     cad = pp.volume(b.solid)
     vol = ps.volume(ps.Swept(xyz=xyz, hexa=made.hexa, penta=made.penta, layers=made.layers))
     if not why and abs(vol - cad) > ps.SWEEP_VOLUME_TOL * cad:
@@ -431,7 +431,7 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
         made.xyz = xyz
         said = " and ".join(x for x in (f"{holes} tapered hole(s) (countersinks)" if holes else "",
                                         f"{edges} chamfered edge(s)" if edges else "") if x)
-        made.notes.append(f"{said} are bricks: each is built as a step and its nodes moved onto the slanted face "
+        made.notes.append(f"{said} are hexahedra: each is built as a step and its nodes moved onto the slanted face "
                           f"({pt.RULE_TAPER}, {pt.RULE_RAMP}).")
     return why
 

@@ -28,9 +28,9 @@ SPEC = {"bodies": {"Part_1": {"treatment": "solid_hex"}}}
 def test_a_size_typed_for_the_whole_mesh_is_met_when_the_bricks_measure_it():
     kept = {"promises": [_promise("P1", {"whole": True}, 2.0)]}
     (row,) = PK.model_size_rows(SPEC, _rec(), kept)
-    assert row["met"] is True and row["measured"] == 2.05 and row["delivered"] == "bricks are about 2.05 mm"
+    assert row["met"] is True and row["measured"] == 2.05 and row["delivered"] == "hexahedra are about 2.05 mm"
     assert row["rule"] == "NOTE-spec24" and row["promise"] == "P1" and row["field"] == "promise:size"
-    assert MR.line(row) == "2 mm elements on the whole mesh: met - bricks are about 2.05 mm."
+    assert MR.line(row) == "2 mm elements on the whole mesh: met - hexahedra are about 2.05 mm."
 
 
 def test_the_row_of_the_notes_reading_keeps_its_own_words_and_id():
@@ -64,13 +64,13 @@ def test_a_size_on_a_picked_face_used_for_the_whole_brick_part_is_met_differentl
     kept = {"promises": [_promise("P1", {"faces": ["Part_1_Face_3"]}, 2.0), _promise("P2", {"whole": True}, 4.0)]}
     face, typed = PK.model_size_rows(SPEC, _rec(local_as_whole=whole), kept)
     assert face["asked"] == "2 mm on the face you picked" and MR.bucket(face) == PK.DIFFERENTLY
-    assert face["delivered"].startswith("used for the whole part (bricks are about 2.05 mm)")
+    assert face["delivered"].startswith("used for the whole part (hexahedra are about 2.05 mm)")
     assert MR.bucket(typed) == PK.DIFFERENTLY and "you set in one place is used for the whole part" in typed["delivered"]
     # held at 3 million bricks: said
     capped = {**whole, "asked_mm": 0.05, "built_mm": 0.4, "capped": True}
     (row,) = PK.model_size_rows(SPEC, _rec(local_as_whole=capped, built_mm={"across": 0.4}),
                                 {"promises": [_promise("P1", {"faces": ["Part_1_Face_3"]}, 0.05)]})
-    assert MR.bucket(row) == PK.DIFFERENTLY and "would pass 3 million bricks" in row["delivered"]
+    assert MR.bucket(row) == PK.DIFFERENTLY and "would pass 3 million hexahedra" in row["delivered"]
 
 
 def test_a_face_of_a_one_part_file_has_its_row_too():
@@ -93,7 +93,7 @@ def test_a_coarser_face_size_and_a_size_not_built_say_so():
     (row,) = PK.model_size_rows(SPEC, _rec(), kept)                # the part is finer than the place asked
     assert MR.bucket(row) == PK.DIFFERENTLY and row["delivered"].startswith("the whole part is already that fine")
     (row,) = PK.model_size_rows(SPEC, _rec(), {"promises": [_promise("P1", {"faces": ["Part_1_Face_3"]}, 1.0)]})
-    assert row["met"] is False and row["delivered"].startswith("not applied (bricks are about 2.05 mm)")
+    assert row["met"] is False and row["delivered"].startswith("not applied (hexahedra are about 2.05 mm)")
     (row,) = PK.model_size_rows(SPEC, _rec(), {"promises": [_promise("P1", {"whole": True}, 1.0)]})
     assert row["met"] is False                                     # coarser than asked: not met, with the size built
     (row,) = PK.model_size_rows(SPEC, _rec(), {"promises": [_promise("P1", {"whole": True}, 4.0)]})
@@ -103,7 +103,7 @@ def test_a_coarser_face_size_and_a_size_not_built_say_so():
 def test_layers_thinner_than_the_rows_are_said_beside_the_size():
     (row,) = PK.model_size_rows(SPEC, _rec(built_mm={"across": 5.0, "through": 4.0}),
                                 {"promises": [_promise("P1", {"whole": True}, 5.0)]})
-    assert row["met"] is True and row["delivered"] == "bricks are about 5 mm across and 4 mm along the stack"
+    assert row["met"] is True and row["delivered"] == "hexahedra are about 5 mm across and 4 mm along the stack"
 
 
 def test_no_row_off_the_model_route_or_for_a_body_with_no_solid_element():

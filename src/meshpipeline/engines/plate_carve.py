@@ -521,7 +521,7 @@ def _mesh_carved(solid, work: Path, *, size_mm: float, min_layers: int) -> pf.So
         if (inside & on_side).any() and _state(solid, xyz[list(f)].mean(axis=0), tol) == "in":
             faces.append(tuple(int(n) for n in f))
     if not faces:
-        raise ValueError("the bricks meet no box")
+        raise ValueError("the hexahedra meet no box")
     gmsh = pf._gmsh_start("carved")
     try:
         on_skin, tri = _skin(gmsh, solid, _compound(held), work / "boxes", xyz, faces, size_mm, tol)
@@ -548,7 +548,7 @@ def _mesh_carved(solid, work: Path, *, size_mm: float, min_layers: int) -> pf.So
         raise ValueError(f"the mesh's volume is {100 * (vol / cad - 1.0):+.1f}% off the body's")
     free = {tuple(sorted(f)) for f in pf.free_faces(blocks)}
     if any(tuple(sorted(f)) in free for f in faces):
-        raise ValueError("a brick face of a joint is left free")
+        raise ValueError("a hexahedron face of a joint is left free")
     n_all = sum(len(c) for c in blocks.values())
     rec = {"hexa": int(len(blocks.get("CHEXA", ()))), "penta": int(len(blocks.get("CPENTA", ()))),
            "tetra": int(len(blocks.get("CTETRA", ()))), "pyramids": int(len(blocks.get("CPYRAM", ()))),

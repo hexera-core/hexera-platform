@@ -280,7 +280,7 @@ def test_the_count_under_the_viewer_is_in_the_meshs_own_word(live):
     got = live.evaluate("""(async () => {
       const m = await import('/static/js/viewer/result_panel.js');
       return [
-        m.countLabel({fea: {shell: {quads: 0}, elements: 69504, noun: 'bricks'}}, 12),
+        m.countLabel({fea: {shell: {quads: 0}, elements: 69504, noun: 'hexahedra'}}, 12),
         m.countLabel({fea: {shell: {quads: 0}, elements: 3657, noun: 'elements'}}, 12),
         m.countLabel({fea: {shell: {quads: 685}, elements: 685}}, 12),
         m.countLabel({fea: {elements: 19005}}, 12),
@@ -289,5 +289,5 @@ def test_the_count_under_the_viewer_is_in_the_meshs_own_word(live):
         m.countLabel({}, 12),
       ];
     })()""", timeout=60)
-    assert got == ["69,504 bricks", "3,657 elements", "685 shell elements", "19,005 elements", "1,553,935 cells",
+    assert got == ["69,504 hexahedra", "3,657 elements", "685 shell elements", "19,005 elements", "1,553,935 cells",
                    "10 shell elements", "12 boundary faces"], got

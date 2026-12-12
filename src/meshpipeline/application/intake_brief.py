@@ -333,7 +333,7 @@ def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict
             kinds = set(brief.get("model_kinds") or ())
             if kinds:
                 # NOTE-spec20: each kind of part by what it is built of (a hex part is not "tets")
-                solid = ("; bricks on the hex parts" if "solid_hex" in kinds else "") + (
+                solid = ("; hexahedra on the hex parts" if "solid_hex" in kinds else "") + (
                     "; tets on the solid parts" if "solid" in kinds else "")
             else:
                 solid = "; tets on the solid parts" if "solid" in mesh_as.lower() else ""

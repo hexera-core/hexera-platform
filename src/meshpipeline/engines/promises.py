@@ -403,7 +403,7 @@ def check_solid(promises: list[dict], sizes: dict, *, req: Mapping | None, part_
                 # NOTE-spec21: a hex ask reaches this route only when no brick could be made (engines/model_route
                 # to_solid): the next best, said - never "this run meshes every part as a solid, say shell"
                 # (`row_said`: the row's own words - its "asked" already says what was asked)
-                how = "it could not be meshed with bricks, so it is meshed with tetrahedra, with the sizes you set"
+                how = "it could not be meshed with hexahedra, so it is meshed with tetrahedra, with the sizes you set"
                 res(p, DIFFERENTLY, f"You asked {p['told_as']}: {how}.", row_said=how)
             else:
                 res(p, NOT_MET, f"You asked {p['told_as']}: not done - this run meshes every part as a solid. Say "
@@ -671,11 +671,11 @@ def _model_row(want: str, made: Mapping) -> dict:
         if mesh == "swept hexahedra" and hexa:
             share = hexa / max(hexa + penta, 1)
             return {"met": True, "excess": 0,
-                    "delivered": f"swept bricks: {hexa:,} bricks" + (f" and {penta:,} wedges ({share:.0%} bricks)"
+                    "delivered": f"swept hex mesh: {hexa:,} hexahedra" + (f" and {penta:,} wedges ({share:.0%} hexahedra)"
                                                                       if penta else ", no wedges")}
         if hexa:
             return {"met": None, "differently": True, "excess": 0,
-                    "delivered": f"bricks where it sweeps ({hexa:,}" + (f", and {penta:,} wedges" if penta else "")
+                    "delivered": f"hexahedra where it sweeps ({hexa:,}" + (f", and {penta:,} wedges" if penta else "")
                                  + f"), with {tets:,} tetrahedra joined by {pyr:,} pyramids round the rest"}
         why = str(made.get("fallback") or "no part of it sweeps")[:160]
         return {"met": None, "differently": True, "excess": 0, "delivered": f"meshed with tetrahedra instead: {why}"}
@@ -789,7 +789,7 @@ def _built_words(made: Mapping) -> str:
     built = made.get("built_mm") or {}
     across, through = float(built.get("across") or 0.0), float(built.get("through") or 0.0)
     bricks = int(made.get("hexa") or 0) > 0
-    said = f"{'bricks' if bricks else 'elements'} are about {_mm_said(across)} mm"
+    said = f"{'hexahedra' if bricks else 'elements'} are about {_mm_said(across)} mm"
     if bricks and through and abs(through - across) > MR.GLOBAL_MET_BAND * across:
         said += f" across and {_mm_said(through)} mm along the stack"
     return said
@@ -806,7 +806,7 @@ def _size_on_body(asked: float, made: Mapping, place: str) -> dict:
             if whole.get("capped"):
                 return {"met": None, "differently": True, "measured": across,
                         "delivered": f"the whole part is built finer instead ({words}): {_mm_said(asked)} mm on all "
-                                     "of it would pass 3 million bricks"}
+                                     "of it would pass 3 million hexahedra"}
             return {"met": None, "differently": True, "measured": across,
                     "delivered": f"used for the whole part ({words}): {ONE_SIZE}"}
         if across <= asked * (1.0 + MR.GLOBAL_MET_BAND):
@@ -821,7 +821,7 @@ def _size_on_body(asked: float, made: Mapping, place: str) -> dict:
         # PLAN-hex11: built finer so the whole part is bricks - said with why
         return {"met": None, "differently": True, "measured": across,
                 "delivered": f"{words}: {fitted.get('why') or 'it does not fit at that size'}, so the part is built "
-                             "finer and is all bricks"}
+                             "finer and is all hexahedra"}
     if whole and across < asked:
         return {"met": None, "differently": True, "measured": across,
                 "delivered": f"{words}: the {_mm_said(whole.get('asked_mm'))} mm you set in one place is used for "

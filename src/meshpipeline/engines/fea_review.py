@@ -265,7 +265,7 @@ def _n(v) -> str:
 #: delivered formulation is reported as shell mid-surfaces rather than the requested solid mesh" and "identifies only
 #: Model_Part_1_solid in the viewer, not per-CAD-face Face_k groups" - shown to the user as reviewer notes.
 RULE_MODEL_FACTS = "NOTE-spec29"
-_SOLID_FIGURES = (("scaled_jacobian_brick", "worst scaled Jacobian of a brick"), ("scaled_jacobian", "worst scaled "
+_SOLID_FIGURES = (("scaled_jacobian_brick", "worst scaled Jacobian of a hexahedron"), ("scaled_jacobian", "worst scaled "
                   "Jacobian"), ("max_angle_quad", "largest corner angle of a face, degrees"),
                   ("min_angle_quad", "smallest corner angle of a face, degrees"), ("aspect", "worst aspect ratio"),
                   ("warp_deg", "worst face warp, degrees"))
@@ -285,8 +285,8 @@ def _model_facts_text(ws: Path, q: Mapping, model: Mapping) -> str:
              + made + ". The plate elements carry their wall thickness in the file; the solid parts are solid. ")
     lines = ["MEASURED FEA FACTS (taken by the pipeline from the delivered files - judge against these, "
              "never re-derive them from a picture):",
-             first + "Each part is meshed as the user set it (bricks where a hex mesh was asked and the part sweeps, "
-             "tetrahedra joined by pyramids where it does not). Bricks and wedges are first-order (8 and 6 nodes) by "
+             first + "Each part is meshed as the user set it (hexahedra where a hex mesh was asked and the part sweeps, "
+             "tetrahedra joined by pyramids where it does not). Hexahedra and wedges are first-order (8 and 6 nodes) by "
              "design: a second-order tetrahedral default does not apply to them and is not what was asked.",
              "- Its elements are grouped ONE GROUP PER PART, not one per CAD face: that is how this model is delivered "
              "(loads and supports are set on the part's nodes in the solver), not a missing output. Never mention a "

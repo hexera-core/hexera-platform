@@ -23,8 +23,8 @@ SPEC = {"bodies": {"Part_1": {"name": "plate", "treatment": "solid_hex", "size_m
 
 def test_a_model_of_bricks_is_said_as_bricks_never_as_a_shell():
     m = MRT.made_of(REC)
-    assert (m["kind"], m["noun"], m["engine"]) == ("solid", "elements", "Swept hex mesh (bricks)")
-    assert m["words"] == "60,452 bricks, 448 wedges" and m["rule"] == "NOTE-spec18"
+    assert (m["kind"], m["noun"], m["engine"]) == ("solid", "elements", "Swept hex mesh (hexahedra)")
+    assert m["words"] == "60,452 hexahedra, 448 wedges" and m["rule"] == "NOTE-spec18"
     mixed = MRT.made_of({**REC, "counts": {"CHEXA": 10, "CQUAD4": 5, "CTRIA3": 1}})
     assert (mixed["kind"], mixed["noun"], mixed["plates"]) == ("mixed", "elements", 6)
     plates = MRT.made_of({**REC, "counts": {"CQUAD4": 50}})
@@ -77,10 +77,10 @@ def test_a_hex_ask_is_judged_on_the_delivered_model():
 
     (row,) = PK.treatment_rows(SPEC, REC)
     assert row["met"] is True and MR.bucket(row) == MR.MET
-    assert row["delivered"] == "swept bricks: 60,452 bricks and 448 wedges (99% bricks)"
+    assert row["delivered"] == "swept hex mesh: 60,452 hexahedra and 448 wedges (99% hexahedra)"
     assert "10-node tetrahedra" not in MR.line(row) and "could not be made" not in MR.line(row)
     allhex = {**REC, "bodies_made": {"Part_1": {"mesh": "swept hexahedra", "hexa": 69504, "penta": 0}}}
-    assert PK.treatment_rows(SPEC, allhex)[0]["delivered"] == "swept bricks: 69,504 bricks, no wedges"
+    assert PK.treatment_rows(SPEC, allhex)[0]["delivered"] == "swept hex mesh: 69,504 hexahedra, no wedges"
     part = {**REC, "bodies_made": {"Part_1": {"mesh": "hex + tet fallback", "hexa": 3000, "tetra": 9000,
                                               "pyramids": 120}}}
     (row,) = PK.treatment_rows(SPEC, part)
@@ -95,16 +95,16 @@ def test_a_hex_ask_is_judged_on_the_delivered_model():
 
 
 def test_the_sweeps_direction_is_said_in_plain_words():
-    assert MRT.along_words({"sweep_axis": [0, 0, 1.0]}) == " The bricks are stacked along Z."
+    assert MRT.along_words({"sweep_axis": [0, 0, 1.0]}) == " The hexahedra are stacked along Z."
     turned = MRT.along_words({"sweep_axis": [1.0, 0, 0], "prism_notes": ["Swept along X, not along the largest ..."]})
-    assert turned == " The bricks are stacked along X, the direction its holes run, so every hole is kept open."
+    assert turned == " The hexahedra are stacked along X, the direction its holes run, so every hole is kept open."
     assert "slanted" in MRT.along_words({"sweep_axis": [0.7, 0.7, 0.14]}) and MRT.along_words({}) == ""
     spec = {"bodies": {"Part_1": {"treatment": "solid_hex"}}}
     built = {"labels": {"Part_1": "plate"},
              "bodies": {"Part_1": {"mesh": "swept hexahedra", "hexa": 60452, "penta": 448, "hex_share": 0.9926,
                                    "sweep_axis": [1.0, 0.0, 0.0], "prism_notes": ["Swept along X, not along ..."]}}}
     _out, told = MRT.outcome(spec, built)
-    assert told == ["plate: swept hexahedra (60,452 bricks, 448 wedges; 99% bricks). The bricks are stacked along X, "
+    assert told == ["plate: swept hex mesh (60,452 hexahedra, 448 wedges; 99% hexahedra). The hexahedra are stacked along X, "
                     "the direction its holes run, so every hole is kept open."]
 
 
@@ -141,10 +141,10 @@ def test_a_brick_mesh_is_counted_in_bricks_on_the_review_and_the_viewer(tmp_path
     from meshpipeline.engines import shell_delivery as SD
 
     bricks = {**REC, "counts": {"CHEXA": 7775}, "elements": 7775}
-    assert MRT.made_of(bricks)["count_noun"] == "bricks" and MRT.made_of(REC)["count_noun"] == "elements"
+    assert MRT.made_of(bricks)["count_noun"] == "hexahedra" and MRT.made_of(REC)["count_noun"] == "elements"
     q = {**SD.quality_of(bricks), "cells": 7775}
     count = next(r for r in quality_facts(q) if r["label"] == "Count")
-    assert count["why"] == "7,775 bricks"
+    assert count["why"] == "7,775 hexahedra"
     assert count_noun(q) == "elements"                            # the run box's word is unchanged
     mixed = {**SD.quality_of({**REC, "counts": {"CHEXA": 1406, "CTETRA": 2131, "CPYRAM": 120}}), "cells": 3657}
     assert next(r for r in quality_facts(mixed) if r["label"] == "Count")["why"] == "3,657 elements"
@@ -153,7 +153,7 @@ def test_a_brick_mesh_is_counted_in_bricks_on_the_review_and_the_viewer(tmp_path
     # the viewer's line reads the block's noun (ui/js/viewer/result_panel.countNoun)
     (tmp_path / "shell_run.json").write_text(json.dumps(bricks))
     block = SD.results(tmp_path, q, {})
-    assert block["noun"] == "bricks"
+    assert block["noun"] == "hexahedra"
     for js in ("ui/js/viewer/result_panel.js", "apps/console/public/static/js/viewer/result_panel.js"):
         src = (ROOT / js).read_text()
         assert "fea.noun" in src and "return own;" in src
@@ -165,8 +165,8 @@ def test_the_engine_step_names_the_brick_engine_on_a_hex_ask():
     from meshpipeline.application import model_spec as SPEC_APP
 
     line = SPEC_APP.run_engine_line(SPEC)
-    assert line == ("Mesh engine: Hex mesh (bricks where the part sweeps) - you asked for bricks; a part that cannot "
-                    "be bricks is meshed with tetrahedra")
+    assert line == ("Mesh engine: Hex mesh (hexahedra where the part sweeps) - you asked for hexahedra; a part that cannot "
+                    "be hexahedra is meshed with tetrahedra")
     assert "etrahedral or shell" not in line
     both = {"bodies": {"Part_1": {"treatment": "solid_hex"}, "Part_2": {"treatment": "shell"}}}
     assert SPEC_APP.run_engine_line(both).startswith("Mesh engine: Shell and hex mesh - each part is meshed")
@@ -190,10 +190,10 @@ def test_the_reviewer_is_told_a_brick_model_is_a_solid_mesh_of_bricks(tmp_path):
     (tmp_path / "quality.json").write_text(json.dumps(q))
     (tmp_path / "shell_run.json").write_text(json.dumps(bricks))
     facts = fea_review.facts_text(tmp_path)
-    assert "SOLID mesh" in facts and "7,775 bricks" in facts and "NOT a shell" in facts
+    assert "SOLID mesh" in facts and "7,775 hexahedra" in facts and "NOT a shell" in facts
     assert "mid-surface, each carrying" not in facts and "SHELL mesh the user asked for" not in facts
     assert "ONE GROUP PER PART" in facts and "first-order" in facts
-    assert "worst scaled Jacobian of a brick 0.836 (limit >= 0.5, 0 past it)" in facts
+    assert "worst scaled Jacobian of a hexahedron 0.836 (limit >= 0.5, 0 past it)" in facts
     assert "largest corner angle of a face, degrees 123 (limit <= 135.0, 0 past it)" in facts
     assert "quads" not in facts and "CQUAD4" not in facts
     # a shell the user asked for is told as before

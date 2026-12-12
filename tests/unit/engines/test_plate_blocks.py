@@ -209,7 +209,7 @@ def test_a_finer_size_in_one_place_of_a_brick_part_is_used_for_the_whole_part_an
     bc = bodies[0].record
     assert bc["local_as_whole"]["capped"] is True and 0.2 < bc["size_mm"] < 0.4
     capped = MRT.BRICK_LOCAL_CAPPED.format(name="Part 1", asked=0.05, was=4.0, built=bc["size_mm"])
-    assert "3 million bricks" in capped and "0.05 mm" in capped
+    assert "3 million hexahedra" in capped and "0.05 mm" in capped
 
 
 def test_an_asked_against_built_line_ends_in_one_full_stop():
@@ -300,13 +300,13 @@ def test_a_part_whose_rows_do_not_fit_at_the_size_asked_is_built_a_step_finer_an
     # said once by the route, with both numbers and why
     said = MR.BRICK_FITTED.format(name="Your part", built=4.0, asked=5.0, why=fit["why"])
     assert said == ("Your part: built at 4 mm, not the 5 mm you set - at 5 mm its rows and rings do not fit round "
-                    "the part's holes and steps, and at 4 mm the whole part is bricks.")
+                    "the part's holes and steps, and at 4 mm the whole part is hexahedra.")
     # the size row: met differently, never "met" and never a bare shortfall
     # (the measured size is put on the record by the route: 3.75 mm across on this part in the whole driver)
     row = PR._size_on_body(5.0, {**made, "built_mm": {"across": 3.75, "through": 4.0}}, "whole")
     assert row["met"] is None and row["differently"] is True and row["measured"] == 3.75
     assert row["delivered"].endswith("at 5 mm its rows and rings do not fit round the part's holes and steps, so the "
-                                     "part is built finer and is all bricks")
+                                     "part is built finer and is all hexahedra")
     # a size that fits is built as asked, with no word of this
     _m2, made4, _sq4 = _build(tmp_path / "four", shape, size=4.0)
     assert "size_fitted" not in made4 and made4["size_mm"] == 4.0
@@ -320,7 +320,7 @@ def test_the_wedges_of_a_bricks_and_tetrahedra_mesh_are_said():
     """Dev, 11 Dec: the sentence left out the 44 wedges that the tile listed."""
     from meshpipeline.engines import model_route as MR
 
-    assert MR.bricks_said(1406, 44) == "1,406 bricks and 44 wedges" and MR.bricks_said(1406, 0) == "1,406 bricks"
+    assert MR.bricks_said(1406, 44) == "1,406 hexahedra and 44 wedges" and MR.bricks_said(1406, 0) == "1,406 hexahedra"
     said = MR.HEX_LOCAL.format(name="Your part", bricks=MR.bricks_said(1406, 44), tets=2154, pyr=120)
-    assert said == ("Your part: hex where it sweeps (1,406 bricks and 44 wedges), 2,154 tetrahedra joined by 120 "
+    assert said == ("Your part: hex where it sweeps (1,406 hexahedra and 44 wedges), 2,154 tetrahedra joined by 120 "
                     "pyramids round the spots that do not sweep.")

@@ -11,8 +11,8 @@ STAGE = {"known": True, "element_order": 2, "coarsest_mm": 2.0, "finest_mm": 0.5
 
 
 def test_the_engine_is_named_by_what_the_model_will_be_built_of():
-    assert AMS.plan_engine_words(["solid_hex"]) == "hex mesh (bricks where the part sweeps)"
-    assert AMS.plan_engine_words(["solid", "solid_hex"]) == "hex mesh (bricks where the part sweeps)"
+    assert AMS.plan_engine_words(["solid_hex"]) == "hex mesh (hexahedra where the part sweeps)"
+    assert AMS.plan_engine_words(["solid", "solid_hex"]) == "hex mesh (hexahedra where the part sweeps)"
     assert AMS.plan_engine_words(["shell", "solid_hex"]) == "shell and hex mesh"
     assert AMS.plan_engine_words(["shell", "solid"]) == "shell and solid mesh"
     # one kind the stage already names: its own words stand
@@ -23,7 +23,7 @@ def test_a_hex_models_plan_rows_say_bricks_and_no_tetrahedral_count():
     plain = IB.mesh_plan_of({"purpose": "structural"}, None, STAGE)
     assert plain["elements"] == "10-node tets" and plain["planned"] == 120000
     plan = IB.mesh_plan_of({"purpose": "structural", "model_kinds": ["solid_hex"]}, None, STAGE)
-    assert plan["elements"] == "8-node bricks where the part sweeps; tetrahedra where it does not"
+    assert plan["elements"] == "8-node hexahedra where the part sweeps; tetrahedra where it does not"
     # NOTE-spec23: with no size from the user the tetrahedral plan's default is not shown as the bricks' size
     assert "planned" not in plan and "finest_size_mm" not in plan and "base_size_mm" not in plan
     # ...the size the model sets is the card's base size, from the user (dev, 11 Dec: "18.4 mm: our default" beside
@@ -72,7 +72,7 @@ def test_a_mix_with_a_hex_part_never_says_tets_for_it():
     brief = {"purpose": "structural", "mesh_as": "Shell: 5 parts; solid (hex): Block",
              "model_kinds": ["shell", "solid_hex"]}
     plan = IB.mesh_plan_of(brief, None, STAGE)
-    assert plan["elements"].endswith("on the shell parts; bricks on the hex parts") and "tets" not in plan["elements"]
+    assert plan["elements"].endswith("on the shell parts; hexahedra on the hex parts") and "tets" not in plan["elements"]
     tets = IB.mesh_plan_of({**brief, "mesh_as": "Shell: 5 parts; solid: Block", "model_kinds": ["shell", "solid"]},
                            None, STAGE)
     assert tets["elements"].endswith("on the shell parts; tets on the solid parts")
@@ -81,9 +81,9 @@ def test_a_mix_with_a_hex_part_never_says_tets_for_it():
 def test_the_cards_engine_label_and_checked_line_follow_the_model():
     brief = {"purpose": "structural", "engine": "gmsh", "input_kind": "solid-body", "model_kinds": ["solid_hex"]}
     IB._add_display_labels(brief)
-    assert brief["engine_label"] == "hex mesh (bricks where the part sweeps)"
+    assert brief["engine_label"] == "hex mesh (hexahedra where the part sweeps)"
     row = next(c for c in IB.build_checks(brief) if c["id"] == "engine_compatible")
-    assert row["label"].startswith("Hex mesh (bricks where the part sweeps) can mesh this part for"), row
+    assert row["label"].startswith("Hex mesh (hexahedra where the part sweeps) can mesh this part for"), row
     plain = {"purpose": "structural", "engine": "gmsh", "input_kind": "solid-body"}
     IB._add_display_labels(plain)
     assert "hex" not in plain["engine_label"].lower()
