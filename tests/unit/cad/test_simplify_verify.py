@@ -1430,11 +1430,13 @@ class _BoundOriginalTooLarge(_VolumeRunner):
             self.specs.append(dict(spec))
             return {"ok": False, "why": f"627000 {V.TOO_MANY_TETS}", "elements": 627000, "mesh_s": 1.0}
         out = super().__call__(spec, budget_s)
+        if spec["kind"] == V.PIECE:
+            time.sleep(0.05)                          # a piece takes time the clusters' reserve is sized on
         return {**out, "mesh_s": 0.0, "solve_s": self.solve_s} if spec["kind"] == V.DRIVER else out
 
 
-@pytest.mark.parametrize(("xs", "reserve"), [((40.0, 160.0), 0.0), ((95.0, 105.0), 60.0)])
-def test_an_original_the_bound_meshed_too_large_reserves_only_the_clusters_and_is_not_meshed_again(xs, reserve):
+@pytest.mark.parametrize(("xs", "overlap"), [((40.0, 160.0), False), ((95.0, 105.0), True)])
+def test_an_original_the_bound_meshed_too_large_reserves_only_the_clusters_and_is_not_meshed_again(xs, overlap):
     # nist_ftc_06_e2 live: the bound's original meshed 567k tets, and no piece started under the 2.5 driver solves
     # kept for two whole-part solves that could not be made
     plate = _plate_with_holes_at(*xs)
@@ -1442,7 +1444,8 @@ def test_an_original_the_bound_meshed_too_large_reserves_only_the_clusters_and_i
     assert all(f.adds for f in feats) and len(feats) == 2
     runner = _BoundOriginalTooLarge(solve_s=60.0)     # 2.5 driver solves (150 s) would leave the pieces nothing
     pv = _bound_verify(plate, simplified, feats, runner, budget=0.02)
-    assert pv.driver["reserve_s"] == reserve        # the clusters' pieces when the two regions overlap, else none
+    # the clusters' own time when the two regions overlap - their pieces' and cuts', far under a driver solve - else none
+    assert (0.0 < pv.driver["reserve_s"] < 10.0) if overlap else pv.driver["reserve_s"] == 0.0
     whole = [Path(s["brep"]).stem for s in runner.specs if s["kind"] == V.DRIVER]
     assert sorted(whole) == ["driver", "package_original"]      # meshed once, beside the driver; no package solve
     assert [s["kind"] for s in runner.specs].count(V.PIECE) >= 2 * len(feats)

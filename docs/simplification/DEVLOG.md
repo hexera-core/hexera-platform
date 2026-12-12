@@ -4690,3 +4690,12 @@ meshed once, no package solve, both holes kept by the clusters.
 **Live, dev-raymond at 2b15ad8b.** nist_ftc_06_e2 ticked, refused at 5206be37 with none of its pieces started: removed 2
 holes, 0.028% against 0.10% (the bench's two at 5206be3), a 196 s check on its 326k-tet driver (meshed 32.7 s, solved
 69.4 s), simplify 205.7 s. The bench A/B on the 8 parts waits for the bench: its gcloud login had lapsed.
+
+**Live at 2b15ad8b, the other parts: not enough.** nist_ftc_06_rd, the kicad terminal block, abc_00015612_004 and
+abc_00012380_006 still ran out of the clock, their checks ending 210 s to 240 s with 7 to 22 features unstarted: the live
+driver alone takes 137 s to 193 s there, and one driver solve kept back for the clusters still left the pieces nothing.
+abc_00015983_000 (a 35 s driver) spends its clock elsewhere, before the pieces. The clusters' pieces are pieces, a tenth of
+the driver's size or less, so the reserve is now sized on them (CLUSTER_RESERVE_SLACK): their cuts at the pieces' cut
+seconds each, and their pieces at the largest cluster's estimated tets times the seconds per estimated tet the pieces
+solved so far took - the driver's before any has - in as many rounds as the solver jobs need, 1.5x over, at most one
+driver solve. The reserve, read as each piece may start, is recorded as it stood after the pieces.

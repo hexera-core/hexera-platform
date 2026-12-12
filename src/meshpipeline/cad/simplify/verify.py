@@ -173,10 +173,16 @@ PACKAGE_RESERVE_DRIVERS = 2.5
 PACKAGE_RESERVE_LARGER = 1.5
 #: once the bound has meshed the original past what the check solves (TOO_MANY_TETS), the package has no whole-part
 #: reading to make (it would mesh the same original again) and its clusters decide alone (_unread_whole): it is reserved
-#: this many driver solves for the clusters' pieces when two features' regions overlap, and nothing when none do (each
-#: feature is then its own cluster, read from its piece). nist_ftc_06_e2 live (11 Dec): its 13 features' pieces never
-#: started under the 2.5 driver solves kept for two whole-part solves, the original then meshing 567k tets
+#: at most this many driver solves for the clusters' pieces when two features' regions overlap, and nothing when none do
+#: (each feature is then its own cluster, read from its piece). nist_ftc_06_e2 live (11 Dec): its 13 features' pieces
+#: never started under the 2.5 driver solves kept for two whole-part solves, the original then meshing 567k tets
 PACKAGE_RESERVE_UNREAD = 1.0
+#: ...and within that, the clusters' own time, this many times over: their cuts at the pieces' cut seconds each, and
+#: their pieces, the largest cluster's estimated tets at the seconds per estimated tet the pieces solved so far took
+#: (the driver's before any has), in as many rounds as the solver jobs need for them. A cluster's pieces are pieces, a
+#: tenth of the driver's size or less: one driver solve (142 s live on nist_ftc_06_rd, 12 Dec) still left no piece
+#: of it started
+CLUSTER_RESERVE_SLACK = 1.5
 #: how much slower each of the driver and the original solves when the two run side by side (verify_package, two
 #: solver threads each) than alone on four - measured at the worker's two cores on 2 Dec: nist_ctc_05 1.21 and 1.18.
 #: The reserve is for ONE package solve, made alone, so it is sized on their times divided by this
@@ -1930,8 +1936,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             if left() <= 0:
                 return False
             return not (driving.done() and not driving.result()[0].get("ok"))
+        cut_t0 = time.monotonic()
         cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root,
                                     go_on=go_on, runner=runner, left=left)
+        cut_s = (time.monotonic() - cut_t0) / max(1, len(features))
         drv, mode = driving.result()
         ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
@@ -1956,6 +1964,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     _stop_whole(runner)
                 return _abstain(features, UNREACHED, budget=budget, margin=margin, driver=driver_info)
         known_original: tuple[float, int] | None = None
+        # the clusters' (largest one's estimated tets, solve rounds, cut seconds), when the reserve is theirs alone
+        cluster_need: tuple[int, int, float] | None = None
         # why the original cannot be solved whole (TOO_MANY_TETS), once the bound has meshed it so: '' while it can
         original_unread = ""
         original_s = 0.0
@@ -2030,15 +2040,30 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             reserve = PACKAGE_RESERVE_LARGER * max(driver_s, original_s) / alone
         elif original_unread:
             regions = {f.id: region for f, region, _, _ in cuts}
-            overlapping = any(len(g) > 1 for g in _clusters([f for f in features if f.id in regions], regions))
-            reserve = PACKAGE_RESERVE_UNREAD * driver_s if overlapping else 0.0
+            groups = [g for g in _clusters([f for f in features if f.id in regions], regions) if len(g) > 1]
+            if groups:
+                est_of = {f.id: int(est or 0) for f, _, _, est in cuts}
+                cluster_need = (max(sum(est_of[f.id] for f in g) for g in groups),
+                                math.ceil(2 * len(groups) / max(1, jobs)), len(groups) * cut_s)
+            reserve = PACKAGE_RESERVE_UNREAD * driver_s if groups else 0.0
         else:
             reserve = PACKAGE_RESERVE_DRIVERS * driver_s
         driver_info["reserve_s"] = round(reserve, 1)
 
         memory = TetBudget(max_tets)
+        # (seconds, estimated tets) of each piece solved
+        piece_rates: list[tuple[float, int]] = []
 
-        def solve_pieces(items, keep_back: float) -> dict[str, FeatureEstimate]:
+        def kept_back() -> float:
+            """The reserve, read as a piece may start: the clusters' own time once the pieces have shown theirs."""
+            if cluster_need is None:
+                return reserve
+            tets, rounds, cutting = cluster_need
+            per_tet = (max(s / max(e, 1) for s, e in piece_rates) if piece_rates
+                       else driver_s / max(int(est_mesh or 0), 1))
+            return min(reserve, CLUSTER_RESERVE_SLACK * (cutting + rounds * tets * per_tet))
+
+        def solve_pieces(items, keep_back: float | Callable[[], float]) -> dict[str, FeatureEstimate]:
             """Each (feature, region, directory, estimated tets) solved as a pair of pieces under the driver's field,
             `keep_back` seconds of the clock left for what follows: {id: estimate}."""
             out: dict[str, FeatureEstimate] = {}
@@ -2058,11 +2083,16 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
             def _run(spec: dict) -> dict:
                 with memory.hold(int(spec.get("est_tets") or 0)):
-                    budget_s = left() - keep_back    # read once the piece may start: the wait spends the clock
+                    # read once the piece may start: the wait spends the clock
+                    budget_s = left() - (keep_back() if callable(keep_back) else keep_back)
                     if budget_s <= 0:
                         return {"ok": False, "why": "out of time"}
                     try:
-                        return runner(spec, budget_s)
+                        t0 = time.monotonic()
+                        answer = runner(spec, budget_s)
+                        if answer.get("ok") and spec.get("est_tets"):
+                            piece_rates.append((time.monotonic() - t0, int(spec["est_tets"])))
+                        return answer
                     except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
                         return {"ok": False, "why": f"{type(exc).__name__}"}
 
@@ -2077,7 +2107,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             return out
 
         results.update(solve_pieces([c for c in cuts if c[0].id not in grouped and c[0].id not in unreached],
-                                    reserve))
+                                    kept_back))
+        if cluster_need is not None:
+            driver_info["reserve_s"] = round(kept_back(), 1)
         results.update({fid: FeatureEstimate(fid, False, why=UNREACHED) for fid in unreached})
         feature_of = {f.id: f for f in features}
         for fid, e in list(results.items()):
