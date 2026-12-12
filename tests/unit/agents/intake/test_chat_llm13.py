@@ -145,7 +145,7 @@ def test_planned_sizes_at_picked_faces_are_marked_planned_with_the_rule_and_the_
     got = ML.planned_at(PLAN, [_chip("Face_11"), _chip("Face_12"), _chip("Face_13")], [ROW])
     assert got["what_this_is"] == ML.PLANNED_NOTE and "never as built" in got["what_this_is"]
     f11, f12, f13 = (got["faces"][k] for k in ("Face_11", "Face_12", "Face_13"))
-    assert f11["planned_size_mm"] == 1.0 and f11["plan_zones"][0]["rule"] == "PLAN-fea-3"
+    assert f11["planned_size_mm"] == 1.0 and f11["set_by"]["rule"] == "PLAN-fea-3"     # CHAT-N5: what sets it, once
     assert f12["planned_size_mm"] == 4.0 and "overall" in f12["planned_from"]
     assert f12["your_requirements_here"] == [{"what": "0.5 mm elements", "status": "applied"}]
     assert f13["planned_size_mm"] == 4.0
