@@ -340,16 +340,45 @@ def mark_of(note: Any) -> dict | None:
     return (_mark(note.get("mark")).get("mark") if isinstance(note, Mapping) else None) or None
 
 
+#: NOTE-60: THE CELL COUNTS OUR MESSAGE JUST BEFORE A NOTE NAMED (dev, 11 Dec: we proposed "about 800,000 elements",
+#: he answered "okay, so tagret 800 cells", which was read alone as 800 cells and dropped while the chat said 800k
+#: was kept). Kept beside the note, never in its words; the count reader may read a short count by them
+RULE_COUNTS_BEFORE = "NOTE-60"
+_COUNT_SAID = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|thousand|m|mio|million)?[\s-]*"
+                         r"(?:tet(?:rahedral)?\s+|hex(?:ahedral)?\s+|solid\s+|mesh\s+)?(?:elements?|cells?)\b", re.I)
+_SAID_MULT = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mio": 1e6, "million": 1e6}
+MAX_COUNTS_BEFORE = 6
+
+
+def counts_said(text: Any) -> list[float]:
+    """The cell or element counts a text names ("about 800,000 elements", "800k elements", "1.2 million cells"), each
+    once, in order; counts under a thousand are no mesh size and are left out."""
+    out: list[float] = []
+    for m in _COUNT_SAID.finditer(str(text or "")):
+        try:
+            v = float(m.group(1).replace(",", "")) * _SAID_MULT.get((m.group(2) or "").lower(), 1.0)
+        except ValueError:
+            continue
+        if v >= 1000 and v not in out:
+            out.append(v)
+    return out[:MAX_COUNTS_BEFORE]
+
+
+def _counts_before(raw: Any) -> dict:
+    got = [float(v) for v in (raw or ()) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1000]
+    return {"counts_before": got[:MAX_COUNTS_BEFORE]} if got else {}
+
+
 def make(text: str, *, source: str, turn: int | None = None, at: str = "",
          attachments: Iterable[Any] = (), faces: Iterable[Any] = (), answers: str = "", change_of: str = "",
-         mark: Mapping | None = None) -> dict:
+         mark: Mapping | None = None, counts_before: Iterable[float] = ()) -> dict:
     """One note: the user's words exactly as typed (only cut past MAX_NOTE_CHARS), with the files they attached and
     the faces they picked when it has them (a note of a picture alone has no words). `answers` (NOTE-22): the user's
     earlier words a click sent alone answers ("make it finer in this hole"), kept beside the words, never in them."""
     return {"text": str(text or "")[:MAX_NOTE_CHARS], "source": source,
             "turn": int(turn) if turn is not None else None, "at": at or _now(),
             **carried({"attachments": list(attachments or ()), "faces": list(faces or ())}), **_answers(answers),
-            **_change_of(change_of), **_mark(mark)}
+            **_change_of(change_of), **_mark(mark), **_counts_before(counts_before)}
 
 
 def said(note: Any) -> str:
@@ -409,11 +438,14 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
     _reader(consumer)
     turns, turn, asked_before, clicks, with_files = [], 0, "", set(), {}
     route_asks: dict[int, str] = {}
+    before: dict[int, list[float]] = {}
     for m in _own(messages):
         if m.get("role") == "user":
             turn += 1
             text = str(m.get("content") or "")
             turns.append((turn, text))
+            if asked_before:
+                before[turn] = counts_said(asked_before)          # NOTE-60
             if carried(m):
                 with_files[turn] = m
             route = route_question is not None and route_question(asked_before)
@@ -455,7 +487,7 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
     read = kind_of or SK.of
     asked_only = {t for t, text in picked.items()
                   if not SK.asks(read(text)) and not (carried(with_files.get(t)).get("attachments"))}
-    return [make(text, source=SOURCE_CHAT, turn=t, **carried(with_files.get(t)))
+    return [make(text, source=SOURCE_CHAT, turn=t, counts_before=before.get(t, ()), **carried(with_files.get(t)))
             for t, text in sorted(picked.items()) if t not in asked_only], unmatched
 
 
@@ -468,7 +500,8 @@ def clean(raw: Any) -> list[dict]:
                         "source": str(n.get("source") or SOURCE_CHAT),
                         "turn": n.get("turn") if isinstance(n.get("turn"), int) else None,
                         "at": str(n.get("at") or ""), **carried(n), **_answers(n.get("answers")),
-                        **_change_of(n.get("change_of")), **_mark(n.get("mark"))})
+                        **_change_of(n.get("change_of")), **_mark(n.get("mark")),
+                        **_counts_before(n.get("counts_before"))})
     return [{"id": f"n{i}", **n} for i, n in enumerate(out, start=1)]
 
 
@@ -520,7 +553,14 @@ def _carried_lines(note: Mapping) -> str:
     if note.get("answers"):
         # NOTE-22: the click answers the user's earlier words, which are for these faces
         lines.append(f"[this click answers the user's earlier words: “{note['answers']}”]")
+    if note.get("counts_before"):
+        # NOTE-60: the counts our message just before named - context for a short count, never the user's words
+        lines.append(COUNTS_BEFORE_MARK + ", ".join(f"{int(v):,}" for v in note["counts_before"]) + "]")
     return "".join("\n" + line for line in lines)
+
+
+#: NOTE-60: how a note's context line opens (engines/mesh_requirements reads the counts back from it)
+COUNTS_BEFORE_MARK = "[our message just before this one named these cell counts (not the user's words): "
 
 
 def render(notes: Any, *, limit: int | None = None) -> str:

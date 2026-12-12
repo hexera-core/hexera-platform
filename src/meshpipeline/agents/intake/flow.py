@@ -19,7 +19,7 @@ a correction to a plan that stands):
                   "Is the flow through the inside or around the outside?" with two buttons, asked
                   beside the open stage. The answer sets the stage's "The fluid flows" before
                   Proceed, and the stage line follows (purpose -> stage -> flow_kind -> stage -> ...)
-`stage`           "Checking your part - if anything needs your OK, confirm it on the right and press Proceed." The panel shows the
+`stage`           "Checking your part. It goes on by itself once the check is done; if anything needs your OK, it will show on the right." The panel shows the
                   part, its unit and (internal flow) its openings; the chat box is closed while it is up.
 `confirmed`       the short "Confirmed: <part>" card the panel's Proceed leaves in the chat
 `analysis`        FEA: "What will you analyze?" with its buttons

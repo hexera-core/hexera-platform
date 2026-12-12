@@ -123,6 +123,13 @@ export const KIND = [["body-surface", "hollow wall, fluid inside"],
                      ["fluid-domain", "fluid volume"],
                      ["solid-body", "solid body"],
                      ["solid-assembly", "assembly of solids"]];
+/* LOOSE-2 (the yacht, 11 Dec: "File: solid body" on a model whose faces are 99% in no solid): a body the fluid flows
+   around that is mostly loose surfaces is called that */
+export function kindWords(p) {
+  const lf = (p && p.loose_faces) || {};
+  const mostly = Number(lf.faces) > 0 && Number(lf.loose) / Number(lf.faces) > 0.5;
+  return mostly ? KIND.map(([k, l]) => [k, k === "solid-body" ? "loose surfaces" : l]) : KIND;
+}
 export const ROLES = [["inlet", "inlet"], ["outlet", "outlet"], ["not_an_opening", "not an opening"]];
 export const AXES = [["+x", "+x"], ["-x", "-x"], ["+y", "+y"], ["-y", "-y"], ["+z", "+z"], ["-z", "-z"],
                      ["unknown", "not sure"]];
@@ -359,7 +366,7 @@ export function formHtml(p) {
       ${row("On the ground", `<input class="gc-ground" type="checkbox"${p.grounded ? " checked" : ""} aria-label="the part stands on the ground">`)}
       ${p.yaw_deg != null && !isNaN(p.yaw_deg) ? row("Yaw", `${esc(String(Number(p.yaw_deg)))}° ${tag("set in your solver", "gc-muted")}`) : ""}
     </div>`;
-  return `${row("File", sel("gc-sel gc-kind", KIND, p.input_kind))}
+  return `${row("File", sel("gc-sel gc-kind", kindWords(p), p.input_kind))}
     ${row("Unit", unitBoxHtml(p))}
     ${row("Flow", sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow))}
     ${perforatedHtml(p)}

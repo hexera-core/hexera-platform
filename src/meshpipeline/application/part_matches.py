@@ -1091,6 +1091,33 @@ def for_run(session_id: str, user_notes, request_txt) -> dict | None:
 COUNT_SAID = "part_cost_said.json"
 
 
+def count_now(session: Any) -> dict | None:
+    """NOTE-61: the count the run would plan with the notes as they stand - the cost of their current reading ("after",
+    the run's own "Estimated before meshing", NOTE-26) - else, while it is not costed, the count the notes state in
+    code (fea_driver.typed_count: the count the run aims at). {"elements", "at_least", ..., "source": "cost" | "asked",
+    "mode"} or None when the notes set no count and no cost has landed. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        sid = str(getattr(session, "id", "") or "")
+        own = getattr(session, "user_notes", None)
+        seen = parts_seen(read_check(sid))
+        stored = _read(sid, MATCHES)
+        if seen is not None and stored is not None and stored.get("status") == "done" and stored.get("cost"):
+            notes = notes_of(own, getattr(session, "request_txt", None))
+            after = (stored["cost"] or {}).get("after") or {}
+            if stored.get("key") == key_of(notes, seen["table"]) and int(after.get("elements") or 0) > 0:
+                return {**dict(after), "source": "cost",
+                        "at_least": bool(after.get("at_least") or (stored["cost"] or {}).get("floor"))}
+        from meshpipeline.engines.fea_driver import typed_count
+        typed = typed_count({"user_notes": own or []})
+        if typed and int(typed.get("elements") or 0) > 0:
+            return {"elements": int(typed["elements"]), "mode": typed.get("mode") or "about", "source": "asked"}
+        return None
+    except Exception as exc:  # noqa: BLE001 - the card shows its own count
+        logger.warning("part matches: the count now was not read (%s)", type(exc).__name__)
+        return None
+
+
 def count_owed(session: Any) -> dict | None:
     """NOTE-26: the cost of the reading of the notes as they stand, when it has landed and its line is not said yet:
     {"key", "cost"}; None otherwise (still costing, nothing to say, said, or the notes changed). Never raises."""

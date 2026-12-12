@@ -1426,6 +1426,7 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
     facts = scout_cad(local_path, prepared=prepared, shape=shape, **declared).as_dict()
     if not declared:
         facts = read_joined(facts, local_path, prepared, shape)
+    _note_loose_faces(facts, shape)
     # THE FLUID INSIDE THE PARTS, begun now beside the rest (cad/beside): the same child the reading
     # below waits for, so it works while the skin's holes are found
     early_fluid = None
@@ -2588,6 +2589,37 @@ def keep_a_stageable_proposal(facts: dict, local_path: Path, skin: Path, scale: 
         "so they are proposed"]
     out["openings_by"] = "shape_rules"
     return out
+
+
+#: LOOSE-2 (dev, 11 Dec, the yacht as external CFD: "File: solid body" on a model whose faces are 99% in no solid): a
+#: CAD file whose faces are mostly in no solid is said so on the check's screen - the face count, read when the file
+#: is (the area is the FEA measurement's, LOOSE-1: 20,000 NURBS faces take tens of seconds to integrate)
+LOOSE_FACES_KEY = "loose_faces"
+MOSTLY_LOOSE = 0.5
+
+
+def _note_loose_faces(facts: dict, shape) -> None:
+    """The faces of a CAD file of solids that are in none of them, on the facts ({"faces", "loose"}), and a plain
+    note when they are most of the file. Never raises: a file not counted says nothing."""
+    try:
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp
+        from OCP.TopTools import TopTools_IndexedMapOfShape
+
+        from meshpipeline.cad.fea_assembly import loose_face_indices
+        n_solids, loose = loose_face_indices(shape)
+        if not n_solids or not loose:
+            return
+        faces = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
+        total = int(faces.Extent())
+        facts[LOOSE_FACES_KEY] = {"rule": "LOOSE-2", "faces": total, "loose": len(loose), "solids": int(n_solids)}
+        if total and len(loose) / total > MOSTLY_LOOSE:
+            facts.setdefault("notes", []).append(
+                f"Most of this model is loose surfaces, not closed solids: {len(loose):,} of its {total:,} faces are "
+                f"in none of its {n_solids} solid{'' if n_solids == 1 else 's'}")
+    except Exception as exc:  # noqa: BLE001 - not counted: nothing said
+        logger.info("geometry scout: loose faces not counted (%s)", type(exc).__name__)
 
 
 def _prepared_coordinates(path: Path, interp_ref, ref):
@@ -4200,6 +4232,8 @@ def _proposal(facts: dict, vision: dict | None, words: str = "") -> dict:
         "seed_point_mm": facts.get("seed_point_mm"),
         "size_mm": facts["size_mm"],
         "notes": list(facts.get("notes") or []),
+        # LOOSE-2: the faces in no solid, for the "File" row's words
+        **({LOOSE_FACES_KEY: dict(facts[LOOSE_FACES_KEY])} if isinstance(facts.get(LOOSE_FACES_KEY), dict) else {}),
         # why the openings are what they are, when the file itself declares them (declared_openings)
         "openings_reason": str(facts.get("openings_reason") or ""),
         "read_as": facts.get("read_as", "cad"),

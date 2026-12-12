@@ -244,6 +244,9 @@ let _stageOpen = false;
 // the open stage, so a flow the user says in the chat (the flow-kind question's buttons) reaches its form
 let _stage = null;
 let _holdMs = 0;
+/* D1: how long a words-opened flow screen waits on the naming before it shows its Proceed (the measured part is
+   enough to go on; the model's names are an improvement, not a gate) */
+export const NAMING_GRACE_MS = 45 * 1000;
 function holdInput(placeholder, ms) {
   _held = true; disableInput(); setPlaceholder(placeholder);
   _holdMs = ms;
@@ -302,9 +305,16 @@ export async function watchGeometryCheck(sessionId) {
   const routed = (d) => (d.thermal ? d : { ...d, go: true });
   const holds = () => stageKind === "thermal";
   // a flow screen goes on once the part is named and the chat has nothing waiting on the user (through or around)
+  // D1 (the yacht, 11 Dec: "Naming what it sees" for 9 min, no Proceed): past NAMING_GRACE_MS of naming the panel
+  // shows with its Proceed on the measured part - the names land on it when they come, or never, and it is still his
+  let namingSince = 0;
   const pace = (d) => {
     if (!stage || stageKind !== "flow" || !stage.hold || !d) return;
-    if (d.status !== "ready" || d.named === false) stage.hold("naming");
+    if (d.status !== "ready" || d.named === false) {
+      if (d.status === "scouted" && !namingSince) namingSince = Date.now();
+      if (namingSince && Date.now() - namingSince > NAMING_GRACE_MS && stage.showProceed) stage.showProceed();
+      else stage.hold("naming");
+    }
     else if (d.ask && d.ask.reply) stage.hold("ask");
     else stage.goOn();
   };
@@ -485,7 +495,7 @@ export async function watchGeometryCheck(sessionId) {
         // the part is on the stage (a preview while a big file is still measured): a thermal panel holds the box
         else { noteStageOpen(holds()); pace(d); }
       }
-      if (stage) safeUpdate(stage, d);       // the banner: waiting on the chat, the unit, or the naming
+      if (stage) { safeUpdate(stage, d); pace(d); }   // the banner: waiting on the chat, the unit, or the naming
       else if (stageFailed) deps.geometryCard(d);   // the card's Proceed follows the unit, in place
     } else if (status === "ready" && d.named !== false && (!stage || stageKind === "view") && !stageFailed
                && !(d.thermal || d.route)) {
