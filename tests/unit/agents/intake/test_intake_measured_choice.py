@@ -275,31 +275,34 @@ def test_a_comparison_the_user_asked_for_carries_the_measured_ranking():
     assert rows[0]["recommended"] and rows[0]["reason"].startswith("passed 5 of 5")
 
 
-# ------------------------------------------------------------- the staged upload ----
-def test_the_staged_upload_is_measured_and_ranked_for_the_confirmed_flow(tmp_path, monkeypatch):
-    # the real path a turn takes: the file staged beside the session, measured, and every engine
-    # that can take it ranked from the committed table
+# ------------------------------------------------------------ the kept traits ----
+def test_the_worker_measures_the_upload_and_a_turn_ranks_on_what_it_kept(tmp_path):
+    # API-NO-CAD: the geometry worker measures the file and keeps its traits beside the check; the turn reads them
+    # (it never fetches or measures the upload itself)
     pytest.importorskip("OCP")
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
     from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
-    import meshpipeline.settings.runtime as rtcfg
-    monkeypatch.setattr(rtcfg, "JOBS_DIR", str(tmp_path))
-    (tmp_path / "sess").mkdir()
     w = STEPControl_Writer()
     w.Transfer(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 10.0, 200.0).Shape(),
                STEPControl_AsIs)
-    w.Write(str(tmp_path / "sess" / "pipe.step"))
-    state = {"session_id": "sess", "purpose": "internal_cfd", "input_kind": "fluid-domain",
-             "intake_patches": [{"name": "inlet", "type": "inlet", "diameter_mm": 20.0},
-                                {"name": "outlet", "type": "outlet", "diameter_mm": 20.0},
-                                {"name": "wall", "type": "wall"}]}
+    w.Write(str(tmp_path / "pipe.step"))
+    patches = [{"name": "inlet", "type": "inlet", "diameter_mm": 20.0},
+               {"name": "outlet", "type": "outlet", "diameter_mm": 20.0}]
+    assert mc.keep_traits("sess-kept", tmp_path / "pipe.step", flow="internal", input_kind="fluid-domain",
+                          patches=patches) is not None
+    state = {"session_id": "sess-kept", "purpose": "internal_cfd", "input_kind": "fluid-domain",
+             "intake_patches": [*patches, {"name": "wall", "type": "wall"}]}
     rec = asyncio.run(intake._measured_recommendation(state, []))
-    assert rec is not None and rec.engine in rec.ranking
+    assert rec is not None and rec.engine in rec.ranking and mc.measured(rec)
     assert rec.shape == "a long passage about as wide as its openings"
-    assert set(rec.ranking) <= {"cfmesh", "snappy", "gmsh", "vmtk", "netgen"}
-    assert all(f.reason for f in rec.fits)
-    # a settled engine, or no flow yet, is never measured
+    assert set(rec.ranking) <= {"cfmesh", "snappy", "gmsh", "vmtk", "netgen", "bodyfit"}
+    # traits kept for another flow are not this flow's: ranked on the flow alone, and the model is told so
+    rec2 = asyncio.run(intake._measured_recommendation({**state, "purpose": "external_cfd",
+                                                        "input_kind": "solid-body"}, []))
+    assert rec2 is not None and not mc.measured(rec2) and not rec2.shape
+    assert "NOT measured" in mc.prompt_block(rec2, settled=False)
+    # a settled engine, or no flow yet, ranks nothing
     assert asyncio.run(intake._measured_recommendation({**state, "engine": "snappy"}, [])) is None
     assert asyncio.run(intake._measured_recommendation({**state, "purpose": ""}, [])) is None

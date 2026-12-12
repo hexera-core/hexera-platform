@@ -597,7 +597,8 @@ class IntakeToolExecutor:
         # reading (measured_choice.upload_form: the staged file first, then the source's name).
         # Every engine check below asks the engine whether it takes THIS file for the flow; ''
         # (no upload, or a name that says nothing) claims nothing, and nothing is refused on it.
-        return measured_choice.upload_form(self._staged_upload(), self.state.source_ref)
+        return measured_choice.upload_form(self._staged_upload(), self.state.source_ref,
+                                           str(self.state.session_id or ""))
 
     def _with_measured_locations(self, patches):
         # near_mm from the confirmed openings (geometry_confirmation.confirmed_port_locations), never over one sent

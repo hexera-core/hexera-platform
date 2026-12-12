@@ -2935,6 +2935,9 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
     stamp_flow_kind(facts, proposal["flow_kind"])
     if proposal.get("understanding"):
         facts["understanding"] = proposal["understanding"]
+    # API-NO-CAD: the shape's traits for the engine ranking, measured HERE on the worker and kept beside the check -
+    # a chat turn reads them and never measures (the yacht's confirm died at the request's 300 s doing it)
+    _keep_shape_traits(session_id, stored, facts, proposal)
     # what the scout stored, minus the fields write_status writes itself: the status, the clock,
     # and the session id - which it also takes as its first argument
     result = {k: v for k, v in stored.items() if k not in _STAMPED_KEYS + _FAILURE_KEYS}
@@ -3391,6 +3394,32 @@ def _keep_flow_parts(session_id: str, stored: dict, facts: dict, interpretation:
             facts[PM.PARTS_KEY] = kept
     except Exception as exc:  # noqa: BLE001 - no checklist, never a failed naming
         logger.info("geometry naming: the flow parts were not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
+
+
+def _keep_shape_traits(session_id: str, stored: dict, facts: dict, proposal: dict) -> None:
+    """API-NO-CAD: the upload's shape traits for the flow the check proposes (agents/intake/measured_choice
+    .keep_traits), with its openings, kept beside the check for the chat's engine ranking. Never fails the naming."""
+    started = time.time()
+    try:
+        from meshpipeline.agents.intake.measured_choice import keep_traits
+        from meshpipeline.contracts.geometry_source import GeometrySourceRef
+
+        flow = str(proposal.get("flow") or "")
+        if not session_id or flow not in ("internal", "external") or not isinstance(stored.get("source"), dict):
+            return
+        ref = GeometrySourceRef.from_payload(stored["source"])
+        patches = [{k: o.get(k) for k in ("role", "diameter_mm", "width_mm", "height_mm") if o.get(k) is not None}
+                   for o in proposal.get("openings") or [] if isinstance(o, dict)]
+        surface = None if facts.get("read_as", "cad") == "cad" else float(facts.get("scale_to_m") or 0.001)
+        with tempfile.TemporaryDirectory(prefix="traits_") as tmp:
+            fetched = _fetch(ref, Path(tmp))
+            _too_big(fetched)
+            keep_traits(session_id, fetched, flow=flow, input_kind=str(proposal.get("input_kind") or ""),
+                        patches=patches, surface_unit_to_m=surface,
+                        source_sha=str(stored["source"].get("sha256") or ""))
+    except Exception as exc:  # noqa: BLE001 - the chat ranks on the flow alone
+        logger.info("geometry naming: shape traits not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
+    logger.info("geometry naming: shape traits in %.1fs - session=%s", time.time() - started, session_id)
 
 
 def _keep_parts(session_id: str, record: dict, surface) -> None:

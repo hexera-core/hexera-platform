@@ -12,9 +12,13 @@ question the application asks names the best one, with its evidence, and lists t
 their fit. The model presents it and explains it when asked; it does not pick another on its own.
 The user's answer decides: a yes takes the recommendation, naming any other engine takes that one.
 
-The measurement runs off the event loop and is waited for a bounded time: a large CAD file may
-take longer on its first turn, and then the turn goes on without it (the measurement finishes in
-the background and is ready, cached, for the next turn).
+API-NO-CAD (dev, 11 Dec, the yacht as external CFD): THE MEASUREMENT IS NEVER MADE IN A CHAT TURN. It was: the
+confirm's turn fetched the 20 MB Rhino upload into the API, rebuilt its 20,641 faces as exact CAD, tessellated and
+measured it - over the 300 s the request may live, so the confirm died with 503 and no plan came. FEA solids had
+already been kept out of it (22 Oct: ten OOM kills of the API in ten minutes). Now the geometry worker measures the
+shape when it names a flow part (`keep_traits`, kept beside the check) and a turn reads what was kept (`kept_traits`);
+no turn on any route fetches the upload (`staged_upload` is ""). With nothing kept the engines are ranked on the
+flow and the file's kind alone, and the model is told the geometry was not measured.
 """
 from __future__ import annotations
 
@@ -31,27 +35,81 @@ logger = logging.getLogger(__name__)
 MEASURE_WAIT_S = 300.0
 
 
+#: where the worker keeps the shape's traits beside the check (application/geometry_check.check_object_key)
+TRAITS_FILE = "shape_traits.json"
+#: the note an unmeasured ranking carries (its traits are the flow and the file's kind only)
+NOT_MEASURED = "not measured: ranked on the flow and the file's kind only"
+
+
 def staged_upload(session_id: str, source_ref=None) -> str:
-    """The session's upload as a local file to measure, or ''.
+    """API-NO-CAD: always "" - a chat turn never fetches the upload (it used to fetch it back from storage to measure
+    it here; the geometry worker measures it now, `keep_traits`). Kept so every caller reads "no file" the one way."""
+    del session_id, source_ref
+    return ""
 
-    application/geometry_materializer.session_upload_path: the file staged beside the session,
-    else the session's stored source fetched back and verified. The upload route deletes its
-    staging file once the bytes are stored, so without the fetch a real upload left nothing here
-    to read and the measured recommendation never ran."""
+
+def keep_traits(session_id: str, path, *, flow: str, input_kind: str, patches: Sequence[Mapping] = (),
+                surface_unit_to_m: float | None = None, source_sha: str = "") -> dict | None:
+    """ON THE GEOMETRY WORKER: measure the upload at `path` for this flow (cad/shape_traits.measure_file) and keep the
+    traits beside the check for the chat's turns. The kept record, or None. Never raises."""
+    import json
+
+    from meshpipeline.cad.shape_traits import measure_file
     try:
-        from meshpipeline.application.geometry_materializer import session_upload_path
+        traits = measure_file(path, flow=flow, input_kind=input_kind, patches=list(patches),
+                              surface_unit_to_m=surface_unit_to_m)
+        got = {"rule": "API-NO-CAD", "flow": flow, "input_kind": input_kind, "source_sha": source_sha,
+               "traits": traits.as_dict()}
+        from meshpipeline.application.geometry_check import _store_json, check_object_key
+        _store_json(check_object_key(str(session_id), TRAITS_FILE), json.loads(json.dumps(got, default=str)))
+        return got
+    except Exception as exc:  # noqa: BLE001 - the turns rank on the flow alone
+        logger.warning("Intake: the shape traits were not kept (%s: %s) - session=%s", type(exc).__name__,
+                       str(exc)[:200], session_id)
+        return None
 
-        return session_upload_path(str(session_id or ""), source_ref)
-    except Exception:  # noqa: BLE001 - no file simply leaves the name to answer
+
+def kept_traits(session_id: str, flow: str, input_kind: str = ""):
+    """The traits the worker kept for this session's upload when they were measured for this flow, else None (read
+    from storage only: never measured here). Never raises."""
+    import json
+
+    if not session_id or not flow:
+        return None
+    try:
+        from meshpipeline.application.geometry_check import check_object_key
+        from meshpipeline.cad.shape_traits import ShapeTraits
+        from meshpipeline.contracts.object_storage import get_object_store
+        got = json.loads(get_object_store().get_bytes(object_key=check_object_key(str(session_id), TRAITS_FILE)))
+        if not isinstance(got, dict) or got.get("flow") != flow or not isinstance(got.get("traits"), dict):
+            return None
+        data = dict(got["traits"])
+        if input_kind:
+            data["input_kind"] = input_kind
+        return ShapeTraits.from_dict(data)
+    except Exception:  # noqa: BLE001 - none kept
+        return None
+
+
+def check_form(session_id: str) -> str:
+    """The file's kind as the check read it ("cad" or "surface"), "" when not known. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        facts = (read_check(str(session_id)) or {}).get("facts") or {}
+        read_as = str(facts.get("read_as") or "")
+        return "cad" if read_as == "cad" else "surface" if read_as == "mesh" else ""
+    except Exception:  # noqa: BLE001 - the name answers
         return ""
 
 
-def upload_form(staged: str, source_ref) -> str:
-    """WHAT KIND OF FILE the user uploaded - a CAD solid or a surface mesh - asked of the one
-    reading (engines/capability.geometry_form): the staged file itself first, so a STEP that is
-    really a faceted mesh reads as the surface it is, then the approved source's own name. ''
-    claims nothing."""
+def upload_form(staged: str, source_ref, session_id: str = "") -> str:
+    """WHAT KIND OF FILE the user uploaded - a CAD solid or a surface mesh: as the geometry check read it (a STEP that
+    is really a faceted mesh reads as the surface it is), else asked of the one reading (engines/capability
+    .geometry_form) on a file at hand, then on the approved source's own name. '' claims nothing."""
     from meshpipeline.engines.capability import geometry_form
+    read = check_form(session_id) if session_id else ""
+    if read:
+        return read
     for candidate in (staged, getattr(source_ref, "suffix_hint", ""),
                       getattr(source_ref, "original_filename", "")):
         form = geometry_form(candidate)
@@ -96,7 +154,7 @@ def own_format_engines(engines: Iterable[str], source_format: str) -> list[str]:
 
 def rank(*, path: str, purpose: str, input_kind: str, form: str, engines: Sequence[str],
          patches: Sequence[Mapping] = (), said: str = "", region_count: int | None = None,
-         source_format: str = ""):
+         source_format: str = "", traits=None, measure: bool = True):
     """The recommendation for this upload and case, or None when nothing can be ranked (no flow,
     no engine that takes the file). An unmeasurable file is still ranked, on its flow alone, and
     its reasons say how little that is. An engine that reads the upload's own format itself ranks
@@ -111,8 +169,10 @@ def rank(*, path: str, purpose: str, input_kind: str, form: str, engines: Sequen
     able = able_engines(engines, purpose, input_kind, form)
     if not able:
         return None
-    traits = measure_file(path, flow=flow, input_kind=input_kind, patches=list(patches)) if path \
-        else ShapeTraits(flow=flow, input_kind=input_kind, notes=("no file to measure",))
+    if traits is None:
+        # API-NO-CAD: a chat turn passes measure=False - what was kept, or the flow and the file's kind alone
+        traits = measure_file(path, flow=flow, input_kind=input_kind, patches=list(patches)) if path and measure \
+            else ShapeTraits(flow=flow, input_kind=input_kind, notes=(NOT_MEASURED,))
     if not traits.form and form:
         traits = ShapeTraits.from_dict({**traits.as_dict(), "form": form})
     brief = brief_facts(request_txt=said, patches=list(patches), region_count=region_count)
@@ -245,9 +305,22 @@ def prompt_block(rec, *, settled: bool) -> str:
         sizing = (f"  {gaps.sentence()}"
                   + " (Background only: never ask the user how many cells they want and never offer a "
                   "choice of cell counts; a count they state is used as stated.)\n")
+    if not measured(rec):
+        # API-NO-CAD: nothing kept from the worker - the reply never says the part was measured or what shape it is
+        return ("\n\nENGINE RECOMMENDATION (the geometry is NOT measured yet: the engines are ranked on the flow and "
+                "the file's kind alone - say nothing about the part's shape, size or gaps from this):\n" + rows + "\n"
+                + use)
     return ("\n\nMEASURED ENGINE RECOMMENDATION (the application measured the uploaded geometry "
             "and compared it with lab runs of every engine on shapes measured to be like it - "
             "evidence, not opinion):\n" + shape + sizing + rows + "\n" + use)
+
+
+def measured(rec) -> bool:
+    """Whether a recommendation was ranked on a measured geometry (not on the flow alone). Pure."""
+    traits = getattr(rec, "traits", None) if rec is not None else None
+    raw = traits.get("notes") if isinstance(traits, Mapping) else getattr(traits, "notes", ())
+    notes = tuple(raw or ())
+    return bool(traits) and NOT_MEASURED not in notes and "no file to measure" not in notes
 
 
 def choice_payload(gate) -> dict | None:
@@ -291,6 +364,7 @@ def compact(rec) -> dict | None:
 
 
 __all__ = ["MEASURE_WAIT_S", "able_engines", "choice_payload", "compact", "own_format_engines",
+           "NOT_MEASURED", "TRAITS_FILE", "check_form", "keep_traits", "kept_traits", "measured",
            "prompt_block", "rank", "rank_in_time", "source_format_of",
            "ranking_rows", "staged_upload", "upload_form",
            "statement"]
