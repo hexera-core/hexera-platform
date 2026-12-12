@@ -276,3 +276,17 @@ def test_a_flow_mesh_offers_no_surface_preview_and_an_fea_mesh_keeps_its_file():
         assert sim_module._surface_preview_hidden(preview, engine), engine
     assert not sim_module._surface_preview_hidden(preview, "gmsh")
     assert not sim_module._surface_preview_hidden(NS(artifact_type=ArtifactType.mesh, logical_key="export_fluent"), "snappy")
+
+
+
+async def test_a_change_run_names_the_run_it_was_made_from():
+    """RESULT-8: "Before | After" reads the earlier mesh after a reload too - the job says the run a change was made
+    from (its own dispatch payload's user_dispute.of_job_id, mode rebuild); any other run says none."""
+    parent = "5b1c4b2e-9f7a-4a51-8d0e-111111111111"
+    job = _make_mock_job()
+    job.dispatch_payload = {"session_id": "s", "user_dispute": {"of_job_id": parent, "mode": "rebuild"}}
+    assert (await _get(job)).json()["changed_from"] == parent
+    job.dispatch_payload = {"user_dispute": {"of_job_id": parent, "mode": "accept"}}
+    assert (await _get(job)).json()["changed_from"] is None
+    job.dispatch_payload = {"session_id": "s"}
+    assert (await _get(job)).json()["changed_from"] is None

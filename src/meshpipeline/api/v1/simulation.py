@@ -462,6 +462,7 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                         and job.dispatch_payload.get("session_id")
                         else None),
             repair=repair_section_of(job, _fr_dict),
+            changed_from=changed_from_of(job),
         )
 
 
@@ -481,6 +482,17 @@ def repair_section_of(job, final_result: dict | None) -> dict:
         choice, bypass = "meshing", False
     return {"choice": choice, "ran": False, "needs_review": False, "auto_accepted": False,
             "review_bypass": bypass}
+
+
+def changed_from_of(job) -> str | None:
+    """RESULT-8: the run a change run was made from (its dispatch payload's user_dispute.of_job_id, mode "rebuild"),
+    so the result screen can show the earlier mesh beside this one after a reload too; None on any other run."""
+    p = getattr(job, "dispatch_payload", None)
+    d = p.get("user_dispute") if isinstance(p, dict) else None
+    if not isinstance(d, dict) or d.get("mode", "rebuild") != "rebuild":
+        return None
+    of = d.get("of_job_id")
+    return of if isinstance(of, str) and of and of != str(getattr(job, "id", "")) else None
 
 
 def geometry_filename_of(job) -> str | None:

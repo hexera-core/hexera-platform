@@ -1,4 +1,4 @@
-# Responsibility: Verify RESULT-8 in a real browser - after a change run, "Before | After" splits the canvas with a draggable line: the earlier mesh left of it, the new one right, on one camera, the marked place still drawn; off by default, Esc closes it; for an FEA model and a flow mesh alike; when the earlier mesh cannot be read the control goes and the section says so.
+# Responsibility: Verify RESULT-8 in a real browser - after a change run (and after a reload of its page), "Before | After" splits the canvas with a draggable line: the earlier mesh left of it, the new one right, on one camera, the marked place still drawn; off by default, Esc closes it; for an FEA model and a flow mesh alike; when the earlier mesh cannot be read the control goes and the section says so.
 # Boundaries: the shipped viewer in a real browser; the surfaces are the worker's own (an FEA model through render/viewer_pack, the three-hex flow row through the polyMesh viewer); only the network is stood in for. Screenshots when FEATURE_SHOTS names a folder.
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ STUB = r"""(() => {
 })();""".replace("__OLD__", OLD).replace("__NEW__", NEW)
 
 
-def _open_new(live, old, neu, mark) -> None:
+def _open_new(live, old, neu, mark, parent: str = "replaces") -> None:
     live.evaluate(STUB.replace("__CFG__", json.dumps({"old": old, "neu": neu})))
     live.evaluate("""(async () => {
       const { openViewer } = await import('/static/js/viewer/viewer.js');
       await openViewer('__NEW__', document.getElementById('stage'), {metrics: {pass: true}, files: [],
-        replaces: '__OLD__', markResults: [__MARK__]});
-    })()""".replace("__OLD__", OLD).replace("__NEW__", NEW).replace("__MARK__", json.dumps(mark)), timeout=60)
+        __PARENT__: '__OLD__', markResults: [__MARK__]});
+    })()""".replace("__PARENT__", parent).replace("__OLD__", OLD).replace("__NEW__", NEW).replace("__MARK__", json.dumps(mark)), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['{NEW}:done'] && document.querySelector('#v-done-{NEW} .d-ba')",
                   timeout=60, what="the changed mesh and its Before | After")
 
@@ -98,3 +98,20 @@ def test_without_the_earlier_mesh_the_control_goes_and_says_so(live, tmp_path):
     said = live.evaluate(f"document.querySelector('#v-done-{NEW} .d-nobefore').textContent")
     assert said == "The earlier mesh can't be shown next to this one."
     assert _split(live) is None
+
+
+def test_after_a_reload_the_control_reads_the_run_the_change_was_made_from(live, tmp_path):
+    """A reloaded page has no page memory of the change: the job itself names the run it was made from
+    (changed_from -> stream.terminalResult's changedFrom -> openViewer's earlier), and the control reads that run."""
+    data = live.evaluate(f"""(async () => {{ const {{ terminalResult }} = await import('/static/js/realtime/stream.js');
+      return terminalResult({{id: '{NEW}', status: 'succeeded', changed_from: '{OLD}'}}, '').changedFrom; }})()""")
+    assert data == OLD
+    _open_new(live, _payload(tmp_path / "old"), _payload(tmp_path / "new", shear=0.0),
+              {"ordinal": 1, "status": "done", "said": "The last cell is square now.",
+               "where": {"center_m": [2.5, 0.5, 0.5], "radius_m": 0.4}}, parent="earlier")
+    live.evaluate(f"document.querySelector('#v-done-{NEW} .d-ba').click()")
+    live.wait_for(f"document.getElementById('viewer-{NEW}').classList.contains('v-split-on')", timeout=30, what="split")
+    s = _split(live)
+    assert s["before"] > 0 and s["after"] > 0, s
+    live.press("Escape", vk=27)
+    assert_clean(live, "before | after after a reload")

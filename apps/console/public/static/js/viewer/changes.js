@@ -554,7 +554,9 @@ function showDone(ctx, { flyTo }) {
   // RESULT-8: one control - the earlier mesh left of a line across the canvas, the new one right of it; not offered on
   // a mesh too big to hold twice in the page
   const drawn = ctx.entries.reduce((a, e) => a + (e.nCells || 0), 0);
-  const canSplit = !!opts.replaces && drawn <= SPLIT_MAX_FACES;
+  // the run this one changed: the page that sent the change knows it (replaces), a reloaded page reads it off the job
+  const earlier = opts.replaces || opts.earlier || null;
+  const canSplit = !!earlier && drawn <= SPLIT_MAX_FACES;
   sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${canSplit
       ? `<button type="button" class="d-ba" aria-pressed="false" title="The earlier mesh and the new one side by side - drag the line to compare">Before | After</button>` : ""}</div>`
     + rows.map((row) => `<div class="d-row"><span class="v-chip" style="background:${row.col}">${row.n}</span>
@@ -620,7 +622,7 @@ function showDone(ctx, { flyTo }) {
     if (!before) {
       if (loading) return;
       loading = true; ba.textContent = "Loading…";
-      try { before = ctx.buildBefore(await getSurface(opts.replaces)); before.forEach((a) => { a.setVisibility(false); a.setPickable(false); ren.addActor(a); }); }
+      try { before = ctx.buildBefore(await getSurface(earlier)); before.forEach((a) => { a.setVisibility(false); a.setPickable(false); ren.addActor(a); }); }
       catch {
         // the earlier mesh is not kept (or too big to show): the control goes, and the section says so once
         ba.remove();

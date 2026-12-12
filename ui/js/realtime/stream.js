@@ -289,6 +289,8 @@ export function terminalResult(job, outcomeText) {
     repair: repairOf(job),
     // the conversation the run came from: its checked part is what the repair view draws when it has nothing newer
     sessionId: job.session_id || "",
+    // RESULT-8: the run this change was made from: "Before | After" reads its mesh, after a reload too
+    changedFrom: job.changed_from || "",
   };
 }
 
