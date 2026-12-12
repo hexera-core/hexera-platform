@@ -857,6 +857,131 @@ def model_plan(session: Any, view: Mapping | None = None) -> dict:
         return {}
 
 
+#: CHAT-N11: THE PLAN CARD AS THE USER SEES IT, in the writer's facts at the plan step - from the card's own source
+#: (application/intake_brief.build_brief), so the chat can never name another engine than the card. Dev, 12 Dec (yacht,
+#: "external CFD", "which mesher will you use, and why?"): the card read "Engine: hex core" and the chat answered "a
+#: snapped cube mesh", its reasons general knowledge about snappyHexMesh
+RULE_CARD_SAID = "CHAT-N11"
+ENGINE_NOT_CHOSEN = ("not chosen yet: the app picks it from the part check once the check is done and confirmed, and "
+                     "the plan card names it then - say that; never name an engine before the card does")
+CARD_SAY = ("the engine is the card's: name only it, and say why from these lines (the ranking's own reasons, and what "
+            "the card says it does with this part) - never another mesher, never general knowledge about one")
+
+
+def ranking_reasons(session: Any, engine: str) -> list[str]:
+    """CHAT-N11: why the ranking put `engine` first, in its own words - the kept recommendation's fit for it (its rule in
+    words, its reason, its heads-up: engines/fitness.EngineFit, kept on the selection by agents/intake/executor); []
+    when none is kept. Pure."""
+    from meshpipeline.engines.fitness import RULE_WORDS
+    gate = getattr(session, "intake_gate", None)
+    sel = gate.get("selection") if isinstance(gate, Mapping) else None
+    rec = sel.get("recommendation") if isinstance(sel, Mapping) else None
+    fit = next((f for f in (rec or {}).get("fits") or () if isinstance(f, Mapping)
+                and str(f.get("engine") or "") == str(engine)), None) if isinstance(rec, Mapping) else None
+    if fit is None:
+        return []
+    out = [RULE_WORDS.get(str(fit.get("rule") or ""), ""), str(fit.get("reason") or ""),
+           str(fit.get("heads_up") or "")]
+    return [x.strip() for x in out if x and x.strip()]
+
+
+def plan_card_said(session: Any) -> dict:
+    """CHAT-N11: the plan card as it is on screen - its engine, what the card's Checked line says that engine does with
+    this part, the ranking's reasons, its input and purpose - from the card's own builder; the engine said as not chosen
+    yet when the card names none. Blocking (store reads); never raises."""
+    try:
+        from meshpipeline.application.intake_brief import build_brief
+        card = build_brief(session) or {}
+    except Exception as exc:  # noqa: BLE001 - said as not chosen: never a guess
+        logger.info("chat reply: the plan card was not read (%s)", type(exc).__name__)
+        card = {}
+    if not card.get("engine") or not card.get("engine_label"):
+        return {"rule": RULE_CARD_SAID, "engine": ENGINE_NOT_CHOSEN}
+    out: dict[str, Any] = {"rule": RULE_CARD_SAID, "engine": str(card["engine_label"])}
+    for key, said in (("purpose_label", "purpose"), ("input_kind_label", "input")):
+        if card.get(key):
+            out[said] = str(card[key])
+    checked = next((str(c.get("label")) for c in card.get("checks") or () if isinstance(c, Mapping)
+                    and c.get("id") == "engine_compatible" and c.get("status") == "pass" and c.get("label")), "")
+    if checked:
+        out["checked_line"] = checked
+    why = ranking_reasons(session, str(card["engine"]))
+    if why:
+        out["why_this_engine"] = why
+    out["say"] = CARD_SAY
+    return out
+
+
+#: CHAT-N11: the part check's state as the screen shows it (the yacht's answer said "the part check is still being
+#: drawn" under a card made from the finished, confirmed check)
+CHECK_DRAWN = "being drawn on screen: nothing is chosen or set yet"
+CHECK_FAILED = "did not finish"
+CHECK_DONE = "done; shown on the part panel, waiting for the user's OK there"
+CHECK_PLANNING = "done and confirmed by the user; the plan is being made now"
+CHECK_PLANNED = "done and confirmed by the user; the plan card is on screen"
+
+
+def check_confirmed(session_id: str, messages: Sequence[Any] = ()) -> bool:
+    """Whether the user confirmed the part check: its stored confirmation, else its declaration in the conversation.
+    Never raises."""
+    from meshpipeline.application.geometry_confirmation import CONFIRMED_MARK
+    if any(isinstance(m, Mapping) and m.get("role") == "assistant"
+           and str(m.get("content") or "").startswith(CONFIRMED_MARK) for m in messages or ()):
+        return True
+    try:
+        from meshpipeline.application.geometry_check import check_object_key
+        from meshpipeline.contracts.object_storage import get_object_store
+        get_object_store().get_bytes(object_key=check_object_key(str(session_id), "confirmed.json"))
+        return True
+    except Exception:  # noqa: BLE001 - ObjectNotFound, or no store: not confirmed
+        return False
+
+
+def check_state(session_id: str, messages: Sequence[Any] = (), *, planned: bool = False) -> dict:
+    """CHAT-N11: the part check as it stands - {"state", "the_app_asked" (a question of the app's still waiting for an
+    answer, its own words)}; {} with no check. `planned`: the plan is made (the session's request). Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        check = read_check(str(session_id))
+    except Exception:  # noqa: BLE001 - nothing said of it
+        return {}
+    if not isinstance(check, Mapping):
+        return {}
+    status = str(check.get("status") or "")
+    confirmed = check_confirmed(session_id, messages)
+    state = (CHECK_PLANNED if planned else CHECK_PLANNING) if confirmed else \
+        CHECK_DRAWN if status in ("pending", "scouted") else CHECK_FAILED if status == "failed" else CHECK_DONE
+    out: dict[str, Any] = {"rule": RULE_CARD_SAID, "state": state}
+    took = (check.get("progress") or {}).get("current") if isinstance(check.get("progress"), Mapping) else ""
+    if confirmed or status not in ("pending", "scouted", "failed"):
+        if isinstance(took, str) and took.startswith("Checked"):
+            out["took"] = took
+    if confirmed:
+        said = [m for m in messages or () if isinstance(m, Mapping)]
+        last = next((m for m in reversed(said) if m.get("role") == "assistant"), None)
+        words = str((last or {}).get("content") or "")
+        from meshpipeline.contracts.user_notes import system_written
+        if words and not system_written(words) and ("?" in words or "tell me what to change" in words.lower()):
+            out["the_app_asked"] = words[:400]
+    return out
+
+
+def with_card_engine(part: Mapping | None, card: Mapping | None) -> dict:
+    """CHAT-N11: the part's facts with the loose-surface meshing told for the card's engine alone (its Checked line),
+    never the other engines' way beside it once the card names one. Unchanged otherwise. Pure."""
+    part = dict(part or {})
+    mostly = part.get("mostly_loose_surfaces")
+    engine = str((card or {}).get("engine") or "")
+    if not isinstance(mostly, Mapping) or not engine or engine == ENGINE_NOT_CHOSEN:
+        return part
+    line = str((card or {}).get("checked_line") or "")
+    how = {f"with {engine} (the plan card's engine)": line} if line else {}
+    part["mostly_loose_surfaces"] = {**{k: v for k, v in mostly.items()
+                                        if k != "how_it_is_meshed_for_flow_around_it"},
+                                     **({"how_it_is_meshed_for_flow_around_it": how} if how else {})}
+    return part
+
+
 def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
     """CHAT-llm13: `plan` (plan_now / plan_numbers) as the card says it for a model of bricks or of shells and solids: the
     engine and elements the model makes, the size it sets (its own size on a part, else the size typed for the whole
@@ -1647,6 +1772,31 @@ def model_engine_block(model: Mapping | None) -> str:
               "checklist line saying the hex or shell words were 'not applied' means no setting of the notes' "
               "reading matched them - the user's model applies them.\n")
 
+def card_session_of(state: Mapping) -> Any:
+    """CHAT-N11: the session as the card's builder reads it, from an intake turn's state. Pure."""
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        id=str(state.get("session_id") or ""), request_txt=state.get("request_txt"), purpose=state.get("purpose"),
+        mesh_engine=state.get("engine") or state.get("mesh_engine"), input_kind=state.get("input_kind"),
+        dimensionality=state.get("dimensionality"), domain=state.get("domain"), engine_params=state.get("engine_params"),
+        intake_gate=state.get("intake_gate"), intake_patches=state.get("intake_patches"),
+        messages=list(state.get("messages") or []), user_notes=list(state.get("user_notes") or []), job_id=None,
+        intake_submitted=bool(state.get("request_txt")))
+
+
+def plan_card_block(card: Mapping | None, check: Mapping | None = None) -> str:
+    """CHAT-N11: what the intake loop is told at the plan step - the plan card as it is on screen and the part check's
+    state, the same facts the reply writer gets. "" with no card engine and no check. Pure."""
+    said = {k: v for k, v in (card or {}).items() if k != "rule"}
+    if not said.get("engine") and not check:
+        return ""
+    st = {k: v for k, v in (check or {}).items() if k != "rule"}
+    return ("\n\n## THE PLAN CARD ON SCREEN (" + RULE_CARD_SAID + "): " + json.dumps(said, ensure_ascii=False)
+            + (". THE PART CHECK: " + json.dumps(st, ensure_ascii=False) if st else "")
+            + ". Asked which engine or mesher, name the card's engine and give why from these lines; never another "
+              "mesher, never reasons from general knowledge about one.\n")
+
+
 async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_id: str = "",
                     ask_fn: Callable | None = None, notes: Sequence[Any] = ()) -> str:
     """CHAT-llm6: the model's own words on the plan just made for an FEA part, given the plan's numbers and the part's
@@ -1736,10 +1886,13 @@ async def while_checking(conversation: Sequence[Any], text: str, *, fallback: st
     said = plain[len(DRAWING_MARK):].strip() if plain.startswith(DRAWING_MARK) else plain
     try:
         part = await asyncio.to_thread(part_facts, str(session_id)) if session_id else {}
+        # CHAT-N11: no engine is chosen while the part is drawn - said so, never a mesher guessed from the file
+        facts = {"the_plan_card_on_screen": {"rule": RULE_CARD_SAID, "engine": ENGINE_NOT_CHOSEN},
+                 "the_part_check": {"rule": RULE_CARD_SAID, "state": CHECK_DRAWN}}
         b = brief(words=text, stage="the part check is being drawn on screen; nothing is meshed yet",
                   did=[item(text, NOTHING, why="the part is still being checked: nothing is set until they confirm "
                                                "the check")],
-                  part=part, next_step=said, plain=said)
+                  part=part, facts=facts, next_step=said, plain=said)
         got = await write(b, conversation=conversation, fallback="", where="checking", session_id=session_id,
                           user_id=user_id, ask_fn=ask_fn)
         if got["text"] and got["source"] != SOURCE_FALLBACK:
@@ -1747,6 +1900,33 @@ async def while_checking(conversation: Sequence[Any], text: str, *, fallback: st
     except Exception as exc:  # noqa: BLE001 - the hold's own line stands
         logger.info("chat reply: the part-check reply fell back (%s) - session=%s", type(exc).__name__, session_id)
     return plain
+
+
+#: CHAT-N11: the stage of a message sent while the part was drawn, answered once the check had moved on meanwhile
+MOVED_ON_STAGE = ("their message was sent while the part check was still being drawn; the check has finished since "
+                  "(the_part_check says where it stands now) - answer it as things stand now")
+
+
+def moved_on_plain(card: Mapping, state: Mapping) -> str:
+    """CHAT-N11: the true line when the model cannot answer a message the check moved on from: where the check is and
+    the card's engine (none named before the card names one). Pure."""
+    s = str((state or {}).get("state") or "")
+    engine = str((card or {}).get("engine") or "")
+    head = "The part check is done and confirmed" if s in (CHECK_PLANNED, CHECK_PLANNING) else "The part check is done"
+    if engine and engine != ENGINE_NOT_CHOSEN:
+        why = str((card or {}).get("checked_line") or "").rstrip(".")
+        return f"{head}. The plan on the card uses {engine}" + (f": {why[:1].lower()}{why[1:]}." if why else ".")
+    return f"{head}; the plan is being made now, and the card will name the engine."
+
+
+def check_moved_on(session_id: str) -> bool:
+    """CHAT-N11: whether the part check is no longer being drawn (done, or confirmed) - a reply written meanwhile on
+    "being drawn" is not true any more. Never raises."""
+    try:
+        from meshpipeline.application import geometry_hold as gh
+        return gh.hold_applies(str(session_id)) not in ("wait", "queue")
+    except Exception:  # noqa: BLE001 - as written
+        return False
 
 
 #: said only when the model cannot answer a message before a route (CHAT-llm12)

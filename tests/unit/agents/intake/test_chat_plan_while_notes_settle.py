@@ -65,7 +65,13 @@ def _check(sid, mark):
                     "facts": {FC.PLAN_FACT_KEY: mark}})
 
 
-SIZING = {"sizing": True, "token": "t1", "until": time.time() + 600}
+def _sizing() -> dict:
+    """The stage's sizing marker as it is written: its own clock (TIME-11) ten minutes from NOW - never from when this
+    module was imported (CHAT-N12: in a long shard the tests ran more than 600 s after import, the marker had run out,
+    and the sizing was no longer under way)."""
+    return {"sizing": True, "token": "t1", "until": time.time() + 600}
+
+
 SIZED = {"sized": True, "token": "t1"}
 
 
@@ -88,7 +94,7 @@ def _check_plan(monkeypatch):
 
 def test_notes_read_while_the_part_was_still_sized_are_pending_never_the_checks_plan():
     s = _session("n8-sizing")
-    _check(s.id, SIZING)
+    _check(s.id, _sizing())
     _read_before_sizing(s)
     assert ML.notes_state(s.id, s) == ML.NOTES_PENDING           # was "not_costed": the check's plan said as the plan
     assert ML.notes_state(s.id) == ML.NOTES_PENDING              # (read from the stored reading alone too)
@@ -110,7 +116,7 @@ def test_the_reading_is_read_again_the_moment_the_sizing_lands(monkeypatch):
     queued = []
     monkeypatch.setattr(PM, "enqueue_reading", lambda sid, key, notes, req, **kw: queued.append((sid, key, kw)) or True)
     # the worker's step: no cost while the stage sizes the part - kept as waiting for it, with what reads it again
-    _check(s.id, SIZING)
+    _check(s.id, _sizing())
     PM._write(s.id, PM.MATCHES, {"key": _key(s), "status": "done", "at": time.time(), "cost_pending": True})
     assert PM.keep_cost(s.id, _key(s), None, after_sizing={"user_notes": [], "request_txt": WORDS, "owner_id": "u1"})
     assert PM._read(s.id, PM.MATCHES)[PM.COST_AFTER_SIZING]["owner_id"] == "u1"
@@ -118,7 +124,7 @@ def test_the_reading_is_read_again_the_moment_the_sizing_lands(monkeypatch):
     # the sizing lands on the check: the notes are read again at once, not at the user's next message
     GC._store_json(GC.check_object_key(s.id, "scout.json"),
                    {"status": GC.STATUS_READY, "session_id": s.id, "written_at": time.time(),
-                    "source": {"sha256": "x"}, "facts": {FC.PLAN_FACT_KEY: dict(SIZING)}})
+                    "source": {"sha256": "x"}, "facts": {FC.PLAN_FACT_KEY: _sizing()}})
     assert GC.store_plan_fact(s.id, "t1", lambda mark: {"sized": True, "full": {}})
     assert queued and queued[0][:2] == (s.id, _key(s)) and queued[0][2]["owner_id"] == "u1", queued
     # a reading costed after its sizing is the plan as before
@@ -135,20 +141,36 @@ def test_words_typed_before_the_plan_is_made_are_not_in_any_plans_sizes():
     assert asyncio.run(ML.next_run_plan(s.id, session=s, wait_s=5)) == {"pending": ML.NOTES_TYPED}
     got = asyncio.run(PS.next_payload(s.id, s))
     assert got["pending"] is True and got["pending_why"] == ML.NOTES_TYPED and got["words"], got
+    assert PS.PENDING_WORKING.endswith("…") and "..." not in PS.PENDING_WORKING
     assert "faces" not in got
     # words that ask nothing of the mesh leave the check's plan the plan
     plain = _session("n8-plain", words="FEA please, static stress", made=False)
     _check(plain.id, SIZED)
     assert ML.notes_state(plain.id, plain) == ML.NOTES_NONE
-    # once the check is confirmed the words are the intake's to keep as notes: the plan's state is theirs
+
+
+def test_between_the_confirm_and_the_intake_keeping_the_notes_the_words_are_still_only_typed():
+    """CHAT-N10: confirming the check writes no notes (application/geometry_confirmation) - until the intake's turn
+    after it keeps them, the words are still only typed: no window where the check's plan is served unmarked."""
+    s = _session("n10-window", made=False)
+    _check(s.id, SIZED)
     GC._store_json(GC.check_object_key(s.id, "scout.json"),
                    {**GC.read_check(s.id), "confirmed": {"confirmed_at": time.time()}})
-    assert ML.notes_state(s.id, s) == ML.NOTES_NONE
+    assert ML.notes_state(s.id, s) == ML.NOTES_TYPED
+    assert asyncio.run(ML.next_run_plan(s.id, session=s, wait_s=0)) == {"pending": ML.NOTES_TYPED}
+    assert asyncio.run(PS.next_payload(s.id, s))["pending"] is True
+    # the intake submits with the words kept as notes: from then on the notes' own reading and cost say the state
+    kept = SimpleNamespace(id=s.id, user_notes=UN.clean([UN.make(WORDS, source=UN.SOURCE_CHAT, turn=1)]),
+                           request_txt=WORDS, job_id=None, messages=s.messages)
+    assert ML.notes_state(s.id, kept) == ML.NOTES_UNREAD
+    assert asyncio.run(ML.next_run_plan(s.id, session=kept, wait_s=0)).get("pending")
+    # and a run dispatched (its request cleared) never reads its first words as typed again
+    assert ML.notes_state(s.id, SimpleNamespace(**{**vars(s), "job_id": "j1"})) == ML.NOTES_NONE
 
 
 def test_a_question_while_the_plan_is_worked_out_is_given_no_figure_of_the_plan_before_the_notes(monkeypatch):
     s = _session("n8-question")
-    _check(s.id, SIZING)
+    _check(s.id, _sizing())
     _read_before_sizing(s)
     told = {}
 
@@ -177,7 +199,7 @@ def test_a_question_while_the_plan_is_worked_out_is_given_no_figure_of_the_plan_
 
 def test_the_part_facts_drop_the_earlier_plans_wall_numbers_while_the_notes_are_costed(monkeypatch):
     s = _session("n8-wall")
-    _check(s.id, SIZING)
+    _check(s.id, _sizing())
     _read_before_sizing(s)
     monkeypatch.setattr(ML, "kept_plan", lambda sid: dict(CHECK_PLAN))
     monkeypatch.setattr(ML, "costed_held_walls", lambda sid: {})

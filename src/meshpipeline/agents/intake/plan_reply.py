@@ -712,6 +712,15 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         next_plan = await mesh_lookup.next_run_plan(sid, session=session,
                                                     wait_s=0.0 if where == "plan_requirement" else None) if sid else {}
         part = await asyncio.to_thread(RW.part_facts, sid) if sid else {}
+        if sid:
+            # CHAT-N11: the plan card as it is on screen and the part check's true state, from their own sources - the
+            # engine said is the card's, and why from the ranking's reasons, never another mesher
+            shown = await asyncio.to_thread(RW.plan_card_said, session)
+            facts = {**dict(facts or {}), "the_plan_card_on_screen": shown,
+                     **({"the_part_check": st} if (st := await asyncio.to_thread(
+                         RW.check_state, sid, messages, planned=bool(getattr(session, "request_txt", None))))
+                        else {})}
+            part = RW.with_card_engine(part, shown)
         if next_plan.get("pending") and part.get("thinnest_wall"):
             part = {**part, "thinnest_wall": mesh_lookup.wall_while_pending(part["thinnest_wall"])}
         if card.get("status") == RW.CARD_STALE:
