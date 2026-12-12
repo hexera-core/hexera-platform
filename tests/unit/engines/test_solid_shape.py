@@ -152,3 +152,34 @@ def test_an_element_past_two_of_nastrans_checks_is_counted_once():
     assert row["measured"] == q["nastran_elements"] == 1
     old = {k: v for k, v in q.items() if k != "nastran_elements"}  # a record from before it: the checks' sum, as it was
     assert next(r for r in SS.rows(old) if r["key"] == "solid_nastran_past")["measured"] == sum(q["nastran_past"].values())
+
+
+def test_a_worst_value_at_its_limit_is_listed_as_met_by_the_verdict():
+    """PLAN-hex18, read on dev (12 Dec, jobs e3465b85 and 4b12a0e1): "measured 45, limit at least 45" and "measured
+    135, limit at most 135" stood under "past a limit" with no element past either - the verdict compares the row's
+    worst value with its limit again, exactly. A mitre's own corners: 45 and 135 degrees less and more one part in a
+    hundred million. The rows now carry the limit itself, and the verdict's own comparison says met."""
+    from meshpipeline.contracts.decision_record import limit_met
+
+    tip = 1.0 - 1e-8                                   # the plan corner (2, 0) measures a hair UNDER 45 degrees
+    plan = np.array([[0.0, 0.0], [2.0, 0.0], [tip, tip], [0.0, 1.0]])
+    hexa = np.vstack([np.c_[plan, np.zeros(4)], np.c_[plan, np.ones(4)]])
+    m = md.Model()
+    m.blocks.append(md.Block("CHEXA", np.array([m.add_nodes(hexa)]), m.new_pid({"kind": "PSOLID"}), "Part_1"))
+    raw = SS.element_measures(hexa, HEX, "CHEXA")
+    assert 0.0 < 45.0 - float(raw["min_angle_quad"][0]) < 1e-5 and 0.0 < float(raw["max_angle_quad"][0]) - 135.0 < 1e-5
+    q = SS.measure(m)
+    f = q["figures"]
+    assert f["min_angle_quad"]["worst"] == 45.0 and f["max_angle_quad"]["worst"] == 135.0
+    assert f["min_angle_quad"]["past"] == 0 and f["max_angle_quad"]["past"] == 0
+    rows = {r["key"]: r for r in SS.rows(q)}
+    for key in ("min_angle_quad", "max_angle_quad"):
+        r = rows[SS.ROW_KEYS.get(key, f"solid_{key}")]
+        assert limit_met(r["measured"], r["op"], r["limit"]) is True, r
+    # a value truly past its limit is still past, and still measured as it is
+    off = hexa.copy()
+    off[[2, 6], :2] = [1.6, 0.6]
+    m2 = md.Model()
+    m2.blocks.append(md.Block("CHEXA", np.array([m2.add_nodes(off)]), m2.new_pid({"kind": "PSOLID"}), "Part_1"))
+    f2 = SS.measure(m2)["figures"]["max_angle_quad"]
+    assert f2["past"] == 1 and f2["worst"] > 136.0 and limit_met(f2["worst"], f2["op"], f2["limit"]) is False

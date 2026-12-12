@@ -141,11 +141,17 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
             "min_angle_tria": t_lo, "max_angle_tria": t_hi, "warp_cos": wc, "warp_deg": np.degrees(np.arccos(wc))}
 
 
+def _eps(limit: float) -> float:
+    """How near its limit a value is AT it: one part in a million (a 45 degree chamfer's own corner measures
+    135.0000001)."""
+    return 1e-6 * max(1.0, abs(float(limit)))
+
+
 def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
     v = np.asarray(v, float)
     ok = ~np.isnan(v)
-    # (a value AT its limit is not past it: a 45 degree chamfer's own corner measures 135.0000001)
-    eps = 1e-6 * max(1.0, abs(float(limit)))
+    # (a value AT its limit is not past it)
+    eps = _eps(limit)
     if op == ">=":
         return ok & (v < limit - eps)
     if op == "<=":
@@ -191,6 +197,11 @@ def measure(model) -> dict:
             marks[n] |= gone
             pick = int(np.nanargmin(v) if op == ">=" else np.nanargmax(v))
             worst = float(v[pick])
+            if abs(worst - float(limit)) <= _eps(limit):
+                # PLAN-hex18, read on dev (12 Dec): the row's worst value is compared with its limit again by the
+                # verdict (contracts/decision_record.limit_met, exactly), so "measured 135, limit at most 135" was
+                # listed as past with no element past. A worst value AT its limit is reported as the limit.
+                worst = float(limit)
             if best is None or (worst < best["worst"] if op == ">=" else worst > best["worst"]):
                 best = {"worst": worst, "at": [round(float(t), 3) for t in cen[pick]], "body": body, "kind": kind}
         if best is not None:
