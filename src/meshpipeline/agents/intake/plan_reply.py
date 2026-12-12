@@ -724,10 +724,11 @@ async def say(session: Any, *, words: str, did: Sequence[Mapping], plain: str, o
         # the notes as they stand, and the did-list made to agree with it before the model speaks
         planned = RW.plan_now(view, plan, set_now=any(i.get("status") in RW.SETS for i in did),
                               cost=await asyncio.to_thread(cost_state, session, view))
-        did = RW.agree_with_plan(did, planned)
         # CHAT-llm13: the plan as the card names it when the user's model makes bricks (or shells and solids) - its
-        # engine and elements, never the tetrahedral costing said as the plan
+        # engine and elements, never the tetrahedral costing said as the plan; CHAT-F5: made BEFORE the did-list is
+        # held to the plan, so a "hex mesh" the notes' reading matched to no setting is not said as not possible
         planned = RW.with_model_engine(planned, await asyncio.to_thread(RW.model_plan, session, view))
+        did = RW.agree_with_plan(did, planned)
         b = RW.brief(words=words, stage=stage, did=did, faces=faces, pictures=pictures, route=_route_words(messages),
                      part=part, plan=planned, facts=facts, next_step=next_step or RW.PLAN_NEXT, plain=plain,
                      open_question=await asyncio.to_thread(RW.reader_question, sid) if sid else "")

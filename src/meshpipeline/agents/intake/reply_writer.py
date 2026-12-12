@@ -717,7 +717,7 @@ def part_check_of(conversation: Sequence[Any], each_part: Mapping | None = None)
     elif "Meshed as: a shell" in body:
         out["meshed_as"] = "a shell (mid-surface, plate elements)"
     elif out.get("for") == "structural analysis (FEA)":
-        out["meshed_as"] = "a solid (tetrahedra)"
+        out["meshed_as"] = _STAGE_TETS
     clean = re.search(r"Clean check: ([^.]*)", body)
     if clean:
         out["clean_check"] = clean.group(1).strip()
@@ -800,7 +800,10 @@ def model_plan(session: Any, view: Mapping | None = None) -> dict:
         from meshpipeline.application import model_spec as SPEC
         kinds = SPEC.plan_kinds(session)
         if not SPEC.plan_engine_words(kinds):
-            return {}
+            # CHAT-F5: no reading held yet while the words are read for the first time (NOTE-spec30) - the plan's
+            # engine is not known: never the tetrahedral default said as the plan meanwhile
+            from meshpipeline.application import card_read
+            return {"reading": True} if not kinds and card_read.first_read_pending(session) else {}
         out: dict[str, Any] = {"kinds": list(kinds), "sizes": dict(SPEC.plan_sizes(session))}
         if view is None:
             from meshpipeline.application import part_matches
@@ -829,6 +832,8 @@ def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
     kinds = set((model or {}).get("kinds") or ())
     from meshpipeline.application import model_spec as SPEC
     engine = SPEC.plan_engine_words(sorted(kinds))
+    if not engine and (model or {}).get("reading"):
+        return _while_read(plan)
     if not engine:
         return plan
     if "solid_hex" in kinds:
@@ -845,6 +850,18 @@ def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
         tet = {k: p.pop(k) for k in TET_ONLY if k in p}
         p["engine"] = engine
         p["element"] = element
+        # CHAT-F5 (dev, 11 Dec, e1289dce: "what will the mesh be?" -> "Second-order 10-node tetrahedral elements"):
+        # the notes' reading matched "hex mesh" to no setting of ITS OWN (plan_now's not_matched_by_any_setting), and
+        # the model took that as no bricks; the user's model makes them, so that quote is applied - by the model
+        unmatched = [str(q) for q in p.get("not_matched_by_any_setting") or ()]
+        mine = [q for q in unmatched if _MODEL_WORDS[what].search(q)]
+        if mine:
+            rest = [q for q in unmatched if q not in mine]
+            if rest:
+                p["not_matched_by_any_setting"] = rest
+            else:
+                p.pop("not_matched_by_any_setting", None)
+            p["applied_by_your_model"] = {"quotes": mine, "what_this_is": APPLIED_BY_MODEL.format(what=what)}
         if "solid_hex" in kinds:
             typed = "sizes" in set(p.get("set_by_the_user") or ())
             if sizes:
@@ -868,6 +885,36 @@ def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
         plan.setdefault("element", element)
         return plan
     return one(plan)
+
+
+#: CHAT-F5: the words the user's model answers - a quote the notes' reading matched to no setting is applied by it
+_MODEL_WORDS = {"bricks": re.compile(r"\bhex|\bbrick|hexahedr|\bhexa\b", re.I),
+                "shells and solids": re.compile(r"\bshell|mid-?surface|\bplate", re.I)}
+APPLIED_BY_MODEL = ("these words ARE applied: the user's model (the 'Your model' card) makes these parts {what}, which "
+                    "is the plan's engine - the notes' reading matched them to no setting of its own, which does not "
+                    "mean they are left out")
+#: CHAT-F5: the plan while the user's words are read into their model for the first time
+ENGINE_BEING_READ = ("being read from the user's words into their model now - the plan card shows the engine and the "
+                     "elements in a moment; say that, and never name tetrahedra or any element as the plan meanwhile")
+DEFAULT_NOT_PLAN = ("the default tetrahedral costing, made before the user's words were read into their model - it may "
+                    "not be this plan (their words may ask for bricks or shells); never say it as the plan")
+
+
+def _while_read(plan: Mapping) -> dict:
+    """CHAT-F5: the plan while the words are read for the first time - its engine and elements said as being read, the
+    tetrahedral costing kept apart as possibly not this plan. Pure."""
+    def one(p: Mapping) -> dict:
+        p = dict(p)
+        tet = {k: p.pop(k) for k in TET_ONLY if k in p}
+        p["engine_and_elements"] = ENGINE_BEING_READ
+        if tet:
+            p["tetrahedral_costing_not_this_plan"] = {**tet, "what_this_is": DEFAULT_NOT_PLAN}
+        return p
+    plan = dict(plan or {})
+    nested = [k for k in ("last_worked_out_plan", "before_this_message") if isinstance(plan.get(k), Mapping)]
+    for k in nested:
+        plan[k] = one(plan[k])
+    return plan if nested else one(plan)
 
 
 _MM = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(?:mm|millimet(?:er|re)s?)\b", re.I)
@@ -1311,6 +1358,18 @@ def _plan_element(plan: Any) -> str:
 
 
 ONE_SOLID = "a solid (its elements are the plan's: plan.element)"
+#: the part check's own words for an FEA solid (part_check_of) - the stage's default, not the user's model
+_STAGE_TETS = "a solid (tetrahedra)"
+#: a plan element that is not all tetrahedra (bricks, or plates beside solids)
+_NOT_ALL_TETS = re.compile(r"brick|\bhex|plate|shell", re.I)
+
+
+def _plan_reading(plan: Any) -> bool:
+    """CHAT-F5: whether the plan's engine and elements are still being read from the user's words (_while_read). Pure."""
+    if not isinstance(plan, Mapping):
+        return False
+    return any(isinstance(p, Mapping) and p.get("engine_and_elements") == ENGINE_BEING_READ
+               for p in (plan, plan.get("last_worked_out_plan"), plan.get("before_this_message")))
 
 
 def one_story(b: Mapping) -> dict:
@@ -1322,6 +1381,14 @@ def one_story(b: Mapping) -> dict:
     part: dict = dict(out["part"]) if isinstance(out.get("part"), Mapping) else {}
     each = part.get("each_part")
     element = _plan_element(out.get("plan"))
+    check_ = part.get("part_check")
+    if isinstance(check_, Mapping) and check_.get("meshed_as") == _STAGE_TETS and (
+            _plan_reading(out.get("plan")) or _NOT_ALL_TETS.search(element)):
+        # CHAT-F5 (dev, 11 Dec, e1289dce): the stage's own "a solid (tetrahedra)" for an FEA part beside a plan of
+        # bricks (or one whose elements are still being read) - the chat said "Second-order 10-node tetrahedral
+        # elements" under a card of bricks. The part is a solid; its elements are the plan's
+        part = {**part, "part_check": {**check_, "meshed_as": ONE_SOLID}}
+        out["part"] = part
     if not isinstance(each, Mapping) or not element:
         return out
     rows = []
@@ -1531,14 +1598,20 @@ def model_engine_block(model: Mapping | None) -> str:
     """CHAT-llm13: what the intake loop is told when the user's model makes bricks (or shells and solids): the plan's
     engine and elements as the card names them, over the FEA block's default tetrahedra. "" with no such model. Pure."""
     plan = with_model_engine({}, model)
+    if plan.get("engine_and_elements"):
+        return ("\n\n## THE PLAN'S ENGINE AND ELEMENTS: " + ENGINE_BEING_READ + ". The FEA notes' 'quadratic 10-node "
+                "tetrahedra' and the request's element order are the default for an all-tetrahedral part, not "
+                "necessarily this plan.\n")
     if not plan.get("engine"):
         return ""
     said = {k: v for k, v in plan.items() if k in ("engine", "element", "size_mm", "finest_mm", "size")}
     return ("\n\n## THE PLAN'S ENGINE AND ELEMENTS (the user's model, as the plan card names them): "
             + json.dumps(said, ensure_ascii=False)
             + ". This is what the plan builds: say this engine and these elements. The FEA notes' 'quadratic 10-node "
-              "tetrahedra' is the default for an all-tetrahedral part, not this plan; a tetrahedral count or element "
-              "is never this plan's.\n")
+              "tetrahedra' - and the request's 'second-order 10-node elements (element_order 2)' - are the default "
+              "for an all-tetrahedral part, not this plan; a tetrahedral count or element is never this plan's; a "
+              "checklist line saying the hex or shell words were 'not applied' means no setting of the notes' "
+              "reading matched them - the user's model applies them.\n")
 
 async def plan_lead(conversation: Sequence[Any], *, session_id: str = "", user_id: str = "",
                     ask_fn: Callable | None = None, notes: Sequence[Any] = ()) -> str:
