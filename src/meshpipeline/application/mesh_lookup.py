@@ -78,9 +78,10 @@ MEANS = {
 #: what a pick the index does not hold is said as
 NOT_HELD = "the delivered mesh's place index holds no numbers for this pick"
 PLANNED_NOTE = ("the run has not made the mesh yet: these are the PLANNED sizes for the picked faces - say them as "
-                "planned, never as built. planned_size_mm is the check's plan, made before the user's requirements; "
-                "a requirement of theirs on that face (your_requirements_here) is what the run will use there when "
-                "its status is applied")
+                "planned, never as built. planned_size_mm is THE size at that face (the finest zone reaching it - "
+                "say this one; the other zones listed reach the face but do not set its size); plan_made says "
+                "whether the plan holds the user's notes; a requirement of theirs on that face "
+                "(your_requirements_here) is what the run will use there when its status is applied")
 BUILT_NOTE = ("measured on the delivered mesh at the faces the user picked - these are the numbers for that place; "
               "a number said for it must be one of these")
 #: a turn after a run whose message carries no pick and no mark
@@ -399,15 +400,20 @@ def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable
     for pid in ids:
         here = [z for z in zones if pid in [str(f) for f in z.get("faces") or ()]
                 or any(str(f).startswith(pid + "_") for f in z.get("faces") or ())]
+        here.sort(key=lambda z: _zone_size(z) or float("inf"))
         sized = [s for s in (_zone_size(z) for z in here) if s]
         row: dict[str, Any] = {**({"label": labels[pid]} if pid in labels else {})}
         if here:
+            # CHAT-F4: the zones reaching the face, finest first - the FIRST is the one the mesher holds there
             row["plan_zones"] = [{"kind": str(z.get("kind") or ""),
                                   **({"size_mm": round(s, 4)} if (s := _zone_size(z)) else {}),
                                   **({"rule": str(z["rule"])} if z.get("rule") else {}),
                                   **({"why": str(z["why"])[:200]} if z.get("why") else {})} for z in here[:6]]
         if sized:
             row["planned_size_mm"] = round(min(sized), 4)
+            row["planned_size_is"] = (f"the size at this face: the finest zone reaching it ({here[0].get('kind')}) - "
+                                      "the mesher holds the finest size over a face; the coarser zones listed "
+                                      "do not apply on it")
         elif base:
             row["planned_size_mm"] = round(base, 4)
             row["planned_from"] = "the plan's overall size (no zone of the plan is on this face)"
@@ -418,12 +424,59 @@ def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable
             out[pid] = row
     if not out:
         return {}
-    return {"what_this_is": PLANNED_NOTE, "faces": out}
+    return {"what_this_is": PLANNED_NOTE, "faces": out, **_plan_basis(plan)}
+
+
+#: CHAT-F4: what the plan's sizes were made with, said beside them
+WITH_NOTES = ("this plan is the one the run would make with the user's notes as they stand (their sizes applied: "
+              "every size held to the size they typed for the whole part, a curve or a hole finer only where it must "
+              "be to build valid)")
+BEFORE_NOTES = ("this plan is the check's own sizing, made BEFORE the user's notes were costed: a size they typed for "
+                "the whole part is not in these numbers yet - the run holds every size to it (a curve or a hole finer "
+                "only where it must be to build valid); say the planned sizes as the check's, and that their size "
+                "will hold them")
+
+
+def _plan_basis(plan: Mapping) -> dict:
+    """CHAT-F4: the plan's basis for the words - with the notes (and their whole-part size), or before them. Pure."""
+    if plan.get("with_your_notes"):
+        whole = plan.get("whole_mm")
+        return {"plan_made": WITH_NOTES,
+                **({"your_whole_part_size_mm": whole} if isinstance(whole, (list, tuple)) and whole else {})}
+    return {"plan_made": BEFORE_NOTES}
+
+
+#: CHAT-F4: the plan with the user's notes, kept beside the check by the worker's costing (application/plan_cost)
+NOTES_PLAN_FILE = "fea_plan_with_notes.json"
+
+
+def notes_plan(session_id: str) -> dict:
+    """CHAT-F4: the plan the run would make with the user's notes as they stand (application/plan_cost, kept when the
+    latest reading of the notes was costed), marked `with_your_notes`; {} when none is kept for the latest reading
+    (a newer reading not costed yet, or none). Never raises."""
+    try:
+        import json
+
+        from meshpipeline.application import part_matches as PM
+        from meshpipeline.application.geometry_check import check_object_key
+        from meshpipeline.contracts.object_storage import get_object_store
+        got = json.loads(get_object_store().get_bytes(object_key=check_object_key(session_id, NOTES_PLAN_FILE)))
+        reading = PM._read(session_id, PM.MATCHES) or {}
+        if (not isinstance(got, dict) or not got.get("zones") or reading.get("status") != "done"
+                or not reading.get("cost") or float(got.get("at") or 0) < float(reading.get("at") or 0)):
+            return {}
+        return {**got, "with_your_notes": True}
+    except Exception:  # noqa: BLE001 - none kept
+        return {}
 
 
 def kept_plan(session_id: str) -> dict:
-    """The plan the check's sizing kept for the run, of the size choice the run will take (application/fea_check):
-    {} when none is kept. Never raises."""
+    """The plan for the next run: the one made with the user's notes (CHAT-F4, `notes_plan`) when the latest reading
+    of them is costed, else the check's sizing's (made before the notes), of the size choice the run will take
+    (application/fea_check): {} when none is kept. Never raises."""
+    with_notes = notes_plan(str(session_id))
+    if with_notes:
+        return with_notes
     try:
         from meshpipeline.application import fea_check as FC
         got = FC._kept_plans(session_id)
@@ -666,7 +719,7 @@ def planned_look(plan: Mapping | None, where: Mapping | None, *, rows: Iterable[
         n = max(1, min(int(w.get("n") or OVERVIEW_N), 12))
         zones = [z for z in plan.get("zones") or () if isinstance(z, Mapping)]
         base = float(plan["base_size_m"]) * 1e3 if plan.get("base_size_m") else None
-        out: dict[str, Any] = {"what_this_is": PLANNED_LOOK_NOTE}
+        out: dict[str, Any] = {"what_this_is": PLANNED_LOOK_NOTE, **_plan_basis(plan)}
         if base:
             out["planned_base_size_mm"] = round(base, 4)
         ids = [str(f).strip().replace(" ", "_") for f in (w.get("faces") or ()) if str(f).strip()]
