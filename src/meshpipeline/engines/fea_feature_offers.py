@@ -361,5 +361,6 @@ def chat_facts(record: Mapping | None, notes=None) -> list[dict]:
                                     "every face keeps its shape, and a curve too tight for that size keeps the "
                                     "smallest size its elements can be built at. The stress right at them is then "
                                     "not resolved (it reads lower than the true peak).",
-                    "taken": bool(r.get("taken"))})
+                    # without the notes at hand, nothing is said of taken: the chat reads the user's notes itself
+                    **({"taken": bool(r.get("taken"))} if notes is not None else {})})
     return out

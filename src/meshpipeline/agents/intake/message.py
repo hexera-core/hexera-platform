@@ -1665,8 +1665,23 @@ async def _keep_requirement(inbound: InboundMessage, db, *, locked, messages: li
     turn = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user" and not m.get("_synthetic")
                and not system_written(m.get("content")))
     last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+    faces = list(last.get("faces") or ())
+    if not faces and str(inbound.content or "").strip():
+        # PLAN-fea-46: A YES IN WORDS TO AN OFFER TO MESH OVER SMALL FEATURES ("yes, coarsen the small fillets") is the
+        # ask the stage's button sends - the offer's faces, its words what this message answers (NOTE-22) - so the
+        # notes path reads it as typed with those faces picked. Which offer (or none) is the intake model's reading.
+        import asyncio
+
+        from meshpipeline.agents.intake import offer_yes as OY
+        said_last = next((str(m.get("content") or "") for m in reversed(messages[:-1])
+                          if isinstance(m, dict) and m.get("role") == "assistant"), "")
+        offer = await OY.taken(inbound.content, said_last, str(inbound.session_id), user_id=inbound.owner_id,
+                               notes=getattr(locked, "user_notes", None))
+        picked = await asyncio.to_thread(OY.faces_of, str(inbound.session_id), offer) if offer else []
+        if picked:
+            faces, answers = picked, f"{answers} {offer['ask']}".strip()
     note = make(inbound.content, source=SOURCE_CHAT, turn=turn, attachments=list(last.get("attachments") or ()),
-                faces=list(last.get("faces") or ()), answers=answers)
+                faces=faces, answers=answers)
     await session_repo.set_user_notes(db, inbound.session_id, [note])
     return note
 
