@@ -30,9 +30,10 @@ def test_a_row_says_what_moved_elsewhere_as_measured(live):
 
 
 def test_the_counts_fallback_says_the_measured_counts_and_nothing_unmeasured(live):
-    assert _call(live, "countsWords", 117669, 45787) == "Elsewhere: the mesh got coarser, 117,669 -> 45,787 elements."
-    assert _call(live, "countsWords", 5568, 8477) == "Elsewhere: the mesh got finer, 5,568 -> 8,477 elements."
-    assert _call(live, "countsWords", 1000, 1020) == "Elsewhere: about the same element count, 1,000 -> 1,020."
+    # CHAT-N3: the totals say nothing of elsewhere (most of a rise can be the marked face itself): totals only
+    assert _call(live, "countsWords", 117669, 45787) == "The mesh went from 117,669 to 45,787 elements."
+    assert _call(live, "countsWords", 5568, 8477) == "The mesh went from 5,568 to 8,477 elements."
+    assert _call(live, "countsWords", 1000, 1020) == "The mesh went from 1,000 to 1,020 elements."
     assert _call(live, "countsWords", 0, 1020) == ""
 
 

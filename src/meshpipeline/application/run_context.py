@@ -31,7 +31,12 @@ RUNS_LOG = "chat_runs.json"
 FROM_MEASURED = "measured on the delivered mesh"
 FROM_ASKS = "what the user asked, and what the run measured for each"
 FROM_REVIEWER = "the AI reviewer's own notes on this mesh"
-FROM_REVISION = "measured before and after, at the places the user marked"
+#: CHAT-N3 (dev, 12 Dec): "what changed on that face?" got "Before: about 1.77 mm, After: about 0.90 mm, Delivered
+#: measured size: about 0.91 mm" - three sizes for two meshes, the first a different measure than the 1.85 mm the same
+#: chat had said for that face. One measure (the median surface edge on the face), one before and one after.
+FROM_REVISION = ("measured before and after, at the places the user marked: the median surface edge there, the same "
+                 "measure as measured_size_mm at a picked place - say ONE before and ONE after for a place, never a "
+                 "third size beside them (the plan's target, or the same mesh's size again)")
 FROM_TOLD = "what the user was told when the run ended"
 FROM_LOG = "a summary kept from each earlier run in this conversation"
 
@@ -480,7 +485,8 @@ def place_wall_figures(block: dict, seen: Mapping) -> None:
 
 #: CHAT-F1: how the run before's numbers at a pick are told
 FROM_RUN_BEFORE = ("the same picked place measured in the mesh the run before this one delivered (for a change run: the "
-                   "mesh the change was asked on) - BEFORE; at_the_place_they_picked is this run's mesh - AFTER")
+                   "mesh the change was asked on) - BEFORE; at_the_place_they_picked is this run's mesh - AFTER. Both "
+                   "are the median surface edge (measured_size_mm): say one before and one after, never a third size")
 
 
 async def _earlier_at(job_id: str, picked: Any, reader=None) -> dict:
