@@ -4743,3 +4743,7 @@ lone hole and a failed pair keep the lone hole and one of the pair.
 
 **Live at 60983130.** nist_ftc_06_e2 removed 3 holes (0.044%, a 208 s check) - its most yet, the holes of its unmeasured
 clusters kept alone; abc_00013283_003 2 fillets (0.075%, 298.1 s), 1 at 81824add.
+
+**The kicad terminal block live at 60983130: the clock, plainly.** Its driver is 495k tets, at the 500k the check
+solves, and the live worker meshed and solved it in 253 s of the 300: refused, 8 features unstarted, a 298.4 s check. No
+reserve frees what the driver itself spends. 8 of the 9 simplify live.
