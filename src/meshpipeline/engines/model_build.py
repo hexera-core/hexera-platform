@@ -262,7 +262,8 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
                 pr_q, floor = pp.read(sq[0]), (pp.volume(b.solid) / LOCAL_WHOLE_BRICKS) ** (1.0 / 3.0)
                 tries += [(sq[0], pr_q, sq[1], b.size * share, True) for share in (1.0, *pbk.FITTED_STEPS)
                           if share == 1.0 or b.size * share >= floor - 1e-9]
-                tries.append((sq[0], pr_q, sq[1], b.size, False))       # (no size lays rows: free quads, if they hold)
+                if pr is None or not pr.sweepable:                      # (no size lays rows: free quads, if they hold
+                    tries.append((sq[0], pr_q, sq[1], b.size, False))   # - not for a body that is bricks as it stands)
         asked = float(b.size)
         tries.append((b.solid, pr, [], asked, False))
         for solid_h, pr_h, tapers, size_h, rows_only in tries:
@@ -357,6 +358,11 @@ def _mesh_body(m: md.Model, b: Body, work: Path, *, whole_tets: bool = True) -> 
 
 #: PLAN-hex14: the moved mesh is kept when no brick of it is worse than this (scaled Jacobian) ...
 TAPER_MIN_SJ = 0.2
+#: PLAN-hex15: the rows behind a step follow it only when fewer bricks end past a quality limit (solid_shape.LIMITS)
+#: and no brick ends under this scaled Jacobian (or the worst there was)
+TAPER_SPREAD_SJ = 0.5
+#: the shares of the full move the rows behind a step are tried at (the one with the fewest bricks past a limit wins)
+TAPER_FOLLOW = (1.0, 0.5)
 
 
 def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
@@ -366,27 +372,58 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list) -> str:
     from meshpipeline.engines import solid_shape as ss
 
     lo, hi = pp.bbox(b.solid)
-    xyz, recs = pt.move_onto(made.xyz, tapers, 1e-5 * float(np.linalg.norm(hi - lo)) + 1e-6)
+    tol = 1e-5 * float(np.linalg.norm(hi - lo)) + 1e-6
+
+    def shape_of(x: np.ndarray) -> tuple[float, int]:
+        """(worst scaled Jacobian, how many bricks are past any of the quality limits) on these nodes."""
+        sj, past = 1.0, 0
+        for conn, kind in ((made.hexa, "CHEXA"), (made.penta, "CPENTA")):
+            if len(conn):
+                got = ss.element_measures(x, np.asarray(conn, int), kind)
+                sj = min(sj, float(got["scaled_jacobian"].min()))
+                bad = np.zeros(len(conn), bool)
+                for key, _label, kinds, op, limit, _src in ss.LIMITS:
+                    if kind in kinds:
+                        bad |= ss._past(got[ss._FIGURE.get(key, key)], op, limit)
+                past += int(bad.sum())
+        return sj, past
+
+    xyz, recs = pt.move_onto(made.xyz, tapers, tol)
+    worst, past = shape_of(xyz)
+    spread = 0.0
+    tried: list = [past]
+    for part in TAPER_FOLLOW:
+        try:
+            # the rows behind each step follow it (plate_taper._spread) - kept when fewer bricks end past a limit
+            wide, _recs = pt.move_onto(made.xyz, tapers, tol, hexa=made.hexa, penta=made.penta, follow=part)
+            w_sj, w_past = shape_of(wide)
+            tried.append(w_past)
+            if w_sj >= min(worst, TAPER_SPREAD_SJ) - 1e-9 and (w_past < past or (w_past == past and w_sj > worst + 0.01)):
+                xyz, worst, past, spread = wide, w_sj, w_past, part
+        except Exception as exc:  # noqa: BLE001 - the step's own nodes alone, as before
+            logger.debug("the rows behind a step were not moved (%s)", exc)
     why = ""
     if any(not r["floor_nodes"] or not r["wall_nodes"] for r in recs):
         why = "a squared hole's step has no nodes of its own"
-    worst = 1.0
-    for conn, kind in ((made.hexa, "CHEXA"), (made.penta, "CPENTA")):
-        if len(conn):
-            worst = min(worst, float(ss.element_measures(xyz, np.asarray(conn, int), kind)["scaled_jacobian"].min()))
     if not why and worst < TAPER_MIN_SJ:
         why = f"a brick at a tapered hole would be too skewed (scaled Jacobian {worst:.2f})"
     cad = pp.volume(b.solid)
     vol = ps.volume(ps.Swept(xyz=xyz, hexa=made.hexa, penta=made.penta, layers=made.layers))
     if not why and abs(vol - cad) > ps.SWEEP_VOLUME_TOL * cad:
         why = f"its volume is {(vol - cad) / cad:+.2%} off the body's"
-    b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": len(tapers), "why": why,
-                                 "worst_scaled_jacobian": round(worst, 3),
+    edges = sum(isinstance(t, pt.Ramp) for t in tapers)
+    holes = len(tapers) - edges
+    b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges, "why": why,
+                                 "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
+                                 # (bricks past a quality limit: step nodes alone, then per share tried)
+                                 "rows_follow_past": tried,
                                  "moved_mm": max((r["moved_mm"] for r in recs), default=0.0)}
     if not why:
         made.xyz = xyz
-        made.notes.append(f"{len(tapers)} tapered hole(s) (countersinks) are bricks: each is built as a step and its "
-                          f"nodes moved onto the cone ({pt.RULE_TAPER}).")
+        said = " and ".join(x for x in (f"{holes} tapered hole(s) (countersinks)" if holes else "",
+                                        f"{edges} chamfered edge(s)" if edges else "") if x)
+        made.notes.append(f"{said} are bricks: each is built as a step and its nodes moved onto the slanted face "
+                          f"({pt.RULE_TAPER}, {pt.RULE_RAMP}).")
     return why
 
 
