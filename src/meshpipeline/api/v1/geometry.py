@@ -781,6 +781,23 @@ async def get_check_plan_sizes(session_id: uuid.UUID, owner_id: str = Depends(ow
     return got
 
 
+@router.get("/{session_id}/check/thickness")
+async def get_check_thickness(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                              organization_id: str = Depends(org_dep)) -> dict:
+    """VIEW-thick1: the wall the check measured under every face, for the stage's Thickness view - the face map the
+    check kept, each face's wall from the stored FEA measurement (or none: not measured), and the thin spots
+    (application/wall_map). Read from what is stored; nothing about the CAD is measured here (API-NO-CAD). 404 when
+    the check measured no wall (a surface model, a flow part, a check not done)."""
+    if not gcfg.GEOMETRY_CHECK_ENABLED:
+        raise HTTPException(404, "The geometry check is not enabled on this deployment")
+    await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import wall_map
+    got = await asyncio.to_thread(wall_map.payload, str(session_id))
+    if got is None:
+        raise HTTPException(404, "No wall thickness was measured for this part.")
+    return got
+
+
 class PartPickIn(BaseModel):
     #: the phrase of the notes the row stands for (its index in the reading), and the parts the user picked for it
     phrase: int = Field(ge=0, le=500)
