@@ -373,7 +373,8 @@ def asked_before(notes: Any, started: Any) -> list[str]:
 
 
 async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=None,
-                   notes: Any = None, picked: Any = None, mark: Any = None, this_turn: bool = False) -> dict:
+                   notes: Any = None, picked: Any = None, mark: Any = None, this_turn: bool = False,
+                   earlier_job_id: str = "") -> dict:
     """CHAT-llm10: the delivered run's block for the chat, with the session's earlier runs summarised. {} when the job
     cannot be read. Never raises. `reader` (tests): async job_id -> (job, viewer payload). CHAT-llm13: `picked` (the
     faces or bodies on the user's message) adds that place's measured numbers from the mesh's place index; with or
@@ -404,6 +405,11 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
             at = mesh_lookup.built_at(index, picked)
             if at:
                 block["at_the_place_they_picked"] = at
+                # CHAT-F1: "what changed there?" - the same place in the mesh the run before delivered (a change
+                # run's: the mesh the change was asked on), so before and after are both measured, never guessed
+                before = await _earlier_at(earlier_job_id, picked, reader)
+                if before:
+                    block["at_the_place_they_picked_in_the_run_before"] = before
             there = mesh_lookup.at_mark(index, mark)
             if there:
                 block["at_the_mark_they_made"] = there
@@ -433,6 +439,23 @@ async def for_chat(job_id: str, session_id: str = "", *, told: str = "", reader=
     except Exception as exc:  # noqa: BLE001 - context for the chat, never a gate
         logger.info("run context: none for %s (%s)", job_id, type(exc).__name__)
         return {}
+
+
+#: CHAT-F1: how the run before's numbers at a pick are told
+FROM_RUN_BEFORE = ("the same picked place measured in the mesh the run before this one delivered (for a change run: the "
+                   "mesh the change was asked on) - BEFORE; at_the_place_they_picked is this run's mesh - AFTER")
+
+
+async def _earlier_at(job_id: str, picked: Any, reader=None) -> dict:
+    """The picked place in the run before's delivered mesh, labelled as before. {} with none. Never raises."""
+    from meshpipeline.application import mesh_lookup
+    if not job_id or not mesh_lookup.pick_ids(picked):
+        return {}
+    try:
+        at = mesh_lookup.built_at(await mesh_lookup.delivered_index(job_id, reader=reader or _read), picked)
+    except Exception:  # noqa: BLE001 - no before: this run alone
+        return {}
+    return {**at, "what_this_is": FROM_RUN_BEFORE} if at else {}
 
 
 def block_text(block: Mapping) -> str:
