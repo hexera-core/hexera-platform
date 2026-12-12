@@ -543,6 +543,11 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                                         db_factory=get_db, logger=logger)
             if asked:
                 payload["ask"] = {"reply": asked, "choices": choices_for(asked)}
+    if isinstance(payload.get("proposal"), dict) and "notes" in payload["proposal"]:
+        # NOTE-shown: the screen gets the notes in plain words - the openings finder's own working and rule ids stay
+        # in the stored proposal, for the model and the chat
+        from meshpipeline.application.check_notes import shown as _shown_notes
+        payload["proposal"] = {**payload["proposal"], "notes": _shown_notes(payload["proposal"]["notes"])}
     # THE LIVE LINE the chat shows while the part is checked: the step running now, the steps
     # done with their times, a note when one runs long, and the way on when one fails - held to
     # this check's own limits (sized to its file)
