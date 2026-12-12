@@ -348,13 +348,69 @@ export function pastWords(count, noun = "element") {
 function noteItemHtml(it) {
   const row = it && typeof it === "object" ? it : { text: it };
   const p = noteParts(row.text);
-  const cnt = row.count != null ? pastWords(row.count, row.noun) : "";
+  const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun) : "");
   const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
     + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "");
   return row.go && row.key
     ? `<button type="button" class="rp-kind rp-past" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
     : `<div class="rp-kind">${inner}</div>`;
+}
+
+/** RESULT-7: THE SOLVERS a result can be checked against - [{key, name, checks}] counted on the worker against each
+ *  solver's own default limits (render/solver_checks; quality_fields.solver_checks). [] when none were counted. */
+export function solverChecks(surf = {}) {
+  const s = surf && surf.quality_fields && surf.quality_fields.solver_checks;
+  return ((s && s.solvers) || []).filter((x) => x && x.key && Array.isArray(x.checks) && x.checks.length);
+}
+
+/** The solver the user's own words named ("for Nastran", "Abaqus deck"), when the result can be checked against it;
+ *  "" otherwise. `texts`: the run's notes as the notes reader wrote them. */
+export function namedSolver(texts = [], solvers = []) {
+  const said = (texts || []).map((t) => String((t && t.text) || t || "")).join(" ");
+  const names = { nastran: /\b(msc\s*)?nastran\b/i, abaqus: /\babaqus\b/i, ansys: /\b(ansys|mapdl)\b(?!\s*fluent)/i,
+                  openfoam: /\bopen\s*foam\b/i };
+  const hit = solvers.find((s) => names[s.key] && names[s.key].test(said));
+  return hit ? hit.key : "";
+}
+
+const OP_WORDS = { "<": "at least", "<=": "above", ">": "at most", ">=": "under" };
+const fig = (v) => (typeof v === "number" && Number.isFinite(v) ? String(Number(v.toPrecision(4))) : "-");
+
+/** One solver's checks as the Notes list's rows (pastRows' form): each check past its limit with its true count and
+ *  the way to its elements, then one plain line for the checks it meets. `test` outlines a flow mesh's faces past
+ *  the solver's own limit when its figure is the heatmap's. */
+export function presetRows(solver) {
+  const checks = (solver && solver.checks) || [];
+  const past = checks.filter((c) => c.past > 0);
+  const rows = past.map((c) => {
+    const u = c.unit || "";
+    const lim = c.limit;
+    const n = Number(c.past);
+    const places = c.places && Array.isArray(c.places.worst) && c.places.worst.length ? c.places : null;
+    const metric = c.metric || null;
+    const up = !String(c.op).startsWith("<");
+    return { text: `${c.words}, ${c.elements}: measured ${fig(c.worst)}${u}, limit ${OP_WORDS[c.op] || c.op} ${fig(lim)}${u}`,
+             key: `check:${solver.key}:${c.key}`, count: n, noun: c.element,
+             countText: `${n.toLocaleString("en-US")} ${n === 1 ? c.element : c.elements} past ${solver.name}'s limit`,
+             metric, test: metric ? (up ? (v) => v > c.limit : (v) => v < c.limit) : null,
+             places, go: !!(places || metric), quality: true };
+  });
+  const ok = checks.length - past.length;
+  if (ok) rows.push({ met: true, text: past.length ? `The other ${ok} ${solver.name} check${ok === 1 ? " is" : "s are"} met`
+                                     : `Every ${solver.name} check is met (${ok})` });
+  return rows;
+}
+
+/** The quiet choice above the Notes: "Check against: Our limits / Nastran / ...", and when a solver is chosen one
+ *  line saying the result itself is unchanged. "" when the result holds no solver's counts. */
+export function checkChoiceHtml(job, solvers = [], chosen = "") {
+  if (!solvers.length) return "";
+  const opt = (v, t) => `<option value="${attr(v)}"${v === chosen ? " selected" : ""}>${esc(t)}</option>`;
+  return `<div class="rp-check"><label for="v-check-${attr(job)}">Check against</label>`
+    + `<select id="v-check-${attr(job)}" class="rp-checksel">${opt("", "Our limits")}${solvers.map((s) => opt(s.key, s.name)).join("")}</select>`
+    + (chosen ? `<p class="rp-checknote">The result stays judged on the run's own limits.</p>` : "")
+    + `</div>`;
 }
 
 /** The Notes dropdown, grouped by kind: [{kind, items: [text | {text, count, noun, key, go}]}]. Starts closed. */

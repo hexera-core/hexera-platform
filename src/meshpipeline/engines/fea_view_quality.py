@@ -449,6 +449,13 @@ def attach(resp: dict, mesh: Mapping | None, workspace, *, shell: bool) -> None:
             names = [str(p["name"]) for p in (resp.get("patches") or []) if isinstance(p, dict) and p.get("name")]
             fields = fields_for(mesh, workspace, shell=shell, names=names)
         if fields:
+            # RESULT-7: the elements counted against each solver's own default limits, for "Check against"
+            if "solver_checks" not in fields:
+                try:
+                    from meshpipeline.render.solver_checks import attach_fea
+                    attach_fea(fields, mesh, shell=shell)
+                except Exception:  # noqa: BLE001 - the choice is a convenience; the heatmap stands without it
+                    logger.exception("solver checks unavailable - the result offers only its own limits")
             resp["quality_fields"] = fields
     except Exception:  # noqa: BLE001 - a heatmap is never worth a delivery
         logger.exception("FEA viewer quality fields unavailable - the mesh ships without a heatmap")

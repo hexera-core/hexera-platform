@@ -1500,6 +1500,13 @@ th,td{border-color:var(--border)}
 
 /* Notes and Hot spots: each one folded list, grouped by kind */
 .rp-lists{display:flex;flex-direction:column;gap:8px}
+/* RESULT-7: "Check against" - one quiet line above the Notes */
+.rp-check-host:empty{display:none}
+.rp-check{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:var(--fs-xs);color:var(--text-faint)}
+.rp-checksel{height:26px;padding:0 6px;border:1px solid var(--divider);border-radius:var(--r-sm);background:transparent;
+  color:var(--text);font:inherit;font-size:var(--fs-sm);cursor:pointer}
+.rp-checksel:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px}
+.rp-checknote{flex-basis:100%;margin:0}
 .rp-lists:not(:has(details)){display:none}
 .rp-drop{border:1px solid var(--divider);border-radius:var(--r-md)}
 .rp-drop>summary{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;cursor:pointer;

@@ -89,6 +89,13 @@ def view_facts(payload: Mapping | None) -> dict:
                if sp else {})}
     if metrics:
         out["metrics"] = metrics
+    # RESULT-7: the elements counted against each solver's own default limits (render/solver_checks), without places
+    checks = [{"key": str(_m(s).get("key") or ""), "name": str(_m(s).get("name") or ""),
+               "checks": [{k: c.get(k) for k in ("words", "elements", "op", "limit", "unit", "past", "of", "worst")}
+                          for c in (_m(x) for x in _l(_m(s).get("checks")))]}
+              for s in _l(_m(_m(surface.get("quality_fields")).get("solver_checks")).get("solvers"))]
+    if checks:
+        out["solver_checks"] = [c for c in checks if c["key"] and c["checks"]]
     q = _m(p.get("quality"))
     if q.get("cell_count") is not None:
         out["cells"] = q.get("cell_count")
@@ -189,6 +196,7 @@ def facts_of(lines: Mapping, *, part: str, when: str, purpose: str, requirements
             "asks": asks, "notes": notes, "checked": str(lines.get("checked") or ""),
             "size": str(lines.get("size") or ""), "kinds": kinds, "quality": quality, "past": past,
             "pictures": [dict(p) for p in pictures if _m(p).get("src")],
+            "presets": [dict(s) for s in _l(view.get("solver_checks")) if isinstance(s, Mapping)],
             "engine": str(lines.get("engine") or ""), "build": str(build or "")}
 
 
@@ -226,6 +234,7 @@ p{margin:4px 0}
 figure{margin:0;break-inside:avoid}figure img{width:100%;border:1px solid #ccc}
 figcaption{font-size:11px;color:#444}
 footer{margin-top:26px;font-size:10px;color:#555}
+.pre{display:none}.pre.on{display:block}
 section,tr{break-inside:avoid}
 @page{margin:16mm}
 @media print{main{padding:0;max-width:none}}
@@ -260,11 +269,47 @@ def _quality_html(rows: Sequence[Mapping]) -> str:
             f"{body}</table>")
 
 
+#: RESULT-7: the header's line before a solver is chosen, and after (with_check)
+AGAINST_OWN = "The limits the run was judged with"
+
+
+def _preset_html(s: Mapping) -> str:
+    """One solver's table, hidden until the report is downloaded with that solver chosen (with_check)."""
+    def num(v) -> str:
+        return "-" if not isinstance(v, (int, float)) or isinstance(v, bool) else f"{float(v):.4g}"
+    ops = {"<": "under", "<=": "not above", ">": "over", ">=": "at least"}
+    rows = ""
+    for c in (_m(x) for x in _l(s.get("checks"))):
+        n, of = c.get("past"), c.get("of")
+        unit = str(c.get("unit") or "")
+        past = (f"{int(n):,} of {int(of):,} {c.get('elements') or ''}".strip() if isinstance(n, int) and n
+                else "none")
+        rows += (f"<tr><td>{_e(c.get('words'))} ({_e(c.get('elements'))})</td>"
+                 f"<td class=\"n\">{_e(ops.get(str(c.get('op')), c.get('op')))} {_e(num(c.get('limit')))}{_e(unit)}</td>"
+                 f"<td class=\"n\">{_e(num(c.get('worst')))}{_e(unit)}</td><td class=\"n\">{_e(past)}</td></tr>")
+    name = str(s.get("name") or s.get("key") or "")
+    return (f'<section class="pre" id="check-{_e(s.get("key"))}"><h2>Against {_e(name)}\'s own limits</h2>'
+            "<table><thead><tr><th>Check</th><th>Past when</th><th>Worst</th><th>Past the limit</th></tr></thead>"
+            f"{rows}</table><p>{_e(name)}'s published default limits, counted on every element. The result above "
+            "stays on the limits the run was judged with.</p></section>")
+
+
+def with_check(html: str, key: str, name: str) -> str:
+    """RESULT-7: the stored page as downloaded with a solver chosen - its table shown and the header saying so. The page
+    unchanged when it holds no table for that solver. Pure."""
+    marker = f'<section class="pre" id="check-{_e(key)}">'
+    if marker not in html:
+        return html
+    return (html.replace(marker, f'<section class="pre on" id="check-{_e(key)}">', 1)
+            .replace(f"<dd>{_e(AGAINST_OWN)}</dd>", f"<dd>{_e(AGAINST_OWN)}, and {_e(name)}'s own limits (below)</dd>", 1))
+
+
 def signoff_html(facts: Mapping) -> str:
     """The sign-off report page from facts_of. Plain black on white, the product's name once, prints to PDF. Pure."""
     f = _m(facts)
     head = [("Part", f.get("part")), ("Date", f.get("when")), ("Purpose", f.get("purpose")),
-            ("Mesh", f.get("route")), ("Result", str(f.get("verdict") or "").split(": ", 1)[-1])]
+            ("Mesh", f.get("route")), ("Result", str(f.get("verdict") or "").split(": ", 1)[-1]),
+            ("Checked against", AGAINST_OWN)]
     dl = "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in head if str(v or "").strip())
     asked = _asks_html(_l(f.get("asks")))
     notes = "".join(f"<p>{_e(n)}</p>" for n in _l(f.get("notes")))
@@ -288,10 +333,11 @@ def signoff_html(facts: Mapping) -> str:
             + _section("Mesh size and element kinds", size)
             + _section("Quality against its limits", _quality_html(_l(f.get("quality"))))
             + _section("Limits past", past_html)
+            + "".join(_preset_html(_m(s)) for s in _l(f.get("presets")))
             + _section("Pictures from the review", f'<div class="pics">{pics}</div>' if pics else "")
             + (f"<footer>{_e(build)}</footer>" if build else "")
             + "</main></body></html>\n")
 
 
-__all__ = ["REPORT_FILE", "RULE", "STATUS_WORDS", "VIEW_FILE", "asks_of", "facts_of", "past_words", "signoff_html",
+__all__ = ["AGAINST_OWN", "REPORT_FILE", "RULE", "STATUS_WORDS", "VIEW_FILE", "asks_of", "facts_of", "past_words", "signoff_html", "with_check",
            "view_facts"]

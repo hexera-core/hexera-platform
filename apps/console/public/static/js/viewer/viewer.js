@@ -35,7 +35,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
 // solver limit, its plan and its hot spots (FEA build step 5)
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
-import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, notesHtml, pastRows, pastWords, signoffHtml, verdictHtml, verdictOf } from "./result_panel.js";
+import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf } from "./result_panel.js";
 
 /* geometry fills: a mid-tone grey, each patch a step of tint so the parts read apart without
    shouting; the CRIMSON selection and the edges stand out on every one of them. The values come
@@ -116,6 +116,8 @@ const upStore = (job) => upScope(job, getState.runOrigin(job));
 /* A REVISED MESH TAKES THE OLD ONE'S PLACE: each open view lends its camera, and the run that
    revised it opens on that camera, the old view going as it opens (openViewer opts.replaces). */
 const _views={},_carried={},_openOpts={};
+// RESULT-7: the solver each open result is checked against ("": the run's own limits)
+const _checks={};
 /** The camera of the open view of `job`, or null. */
 export function viewCamera(job){const v=_views[job];return v?v.camera():null;}
 
@@ -125,20 +127,22 @@ export async function openViewer(job,anchorEl,opts){
   const box=document.createElement('div');box.className='viewer';box.id='viewer-'+job;
   // THE RESULT SCREEN (revamp 5/5) reads top to bottom the way a glance does: is it good, how big
   // and how good, take it away, then two folded lists. Everything long is in the Mesh report.
-  const notesFor=(surf,extra=[])=>{
+  const notesFor=(surf,extra=[],only=null)=>{
     const fea=surf&&surf.fea;
     const fromRun=(opts.withNotes||[]).length||(opts.concerns||[]).length;
     // a mesh opened without the run's own notes still lists the figures past a limit, in the server's words
     // RESULT-tmp4: a QUALITY row past its limit is always listed, with its count and the way to its elements -
     // the chat says it, the panel takes the user to it; any other row the run already said stays the chat's alone
-    const feaRows=fea&&fea.check?pastRows(surf).filter(r=>!fromRun||r.quality):[];
+    // RESULT-7: a solver chosen in "Check against" lists that solver's checks instead (`only`)
+    const feaRows=only?only.rows:fea&&fea.check?pastRows(surf).filter(r=>!fromRun||r.quality):[];
     // SAID ONCE (S05-16): the run's concerns and its figures past a limit are the chat's closing message, listed there
     // in full - the panel lists only what the chat does not say (a figure this page measured, or the check's own rows
     // on a mesh opened without its run's notes), and the quality rows' counts. The reviewer's notes are the panel's:
     // the chat points here (C-15).
     return notesHtml([
       {kind:'Why it was not signed off',items:opts.unreviewed?(opts.findings||[]):[],serious:true},
-      {kind:'Past a limit',items:feaRows.concat(extra),past:true},
+      {kind:only?only.kind:'Past a limit',items:(only?feaRows.filter(r=>!r.met):feaRows).concat(only?[]:extra),past:true},
+      {kind:only?only.within:'',items:only?feaRows.filter(r=>r.met):[]},
       {kind:'Reviewer notes',items:opts.notes||[]}],
       opts.unreviewed?reasonDetails(opts.reasoning):'');};
   const _up=upStore(job);
@@ -158,7 +162,8 @@ export async function openViewer(job,anchorEl,opts){
         // RESULT-tmp5: never while a run is going (a change being run on this view hides it too: .v-changing)
         {live:['pending','queued','running'].includes(getState.jobStatus())})})}</div>
       <div class="v-fea" id="v-fea-${job}"></div>
-      <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
+      <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-check-host" id="v-checkh-${job}"></div>
+        <div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
         <div class="rp-spots-host" id="v-spots-${job}"></div></div>
       <div class="v-thermal" id="v-thermal-${job}"></div>
       ${changesHtml(job)}</div>
@@ -170,6 +175,19 @@ export async function openViewer(job,anchorEl,opts){
   _openOpts[job]=opts;
   // each Download click asks the API for a fresh link, so one read long after the page loaded -
   // or a large file's retry - never meets an expired one
+  // RESULT-7: with a solver chosen, the Report is the stored page with that solver's table shown (the API's copy)
+  box.addEventListener('click',async e=>{const a=e.target&&e.target.closest&&e.target.closest('.rp-signoff');
+    const k=_checks[job];if(!a||!k)return;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(a.dataset.busy)return;a.dataset.busy='1';
+    try{const r=await fetch(`/api/v1/simulation/${job}/signoff.html?check=${encodeURIComponent(k)}`,{headers:headers()});
+      if(!r.ok)throw new Error('signoff '+r.status);
+      const url=URL.createObjectURL(await r.blob()),d=document.createElement('a');
+      d.href=url;d.download=`signoff_${String(job).slice(0,8)}_${k}.html`;document.body.appendChild(d);d.click();d.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),10000);}
+    catch(err){a.title="The report with this solver's table isn't available; choose Our limits to download it.";
+      console.warn('signoff report',err);}
+    finally{delete a.dataset.busy;}},true);
   bindFreshDownloads(box);
   bindDownloadMenu(box);
   bindResultPanel(box,job,{fetchReport:async j=>{
@@ -183,29 +201,46 @@ export async function openViewer(job,anchorEl,opts){
     if(keys)keys.innerHTML=keyNumbersHtml(keyNumbers(surf||{},opts))+(made?`<p class="rp-made">${esc(made)}</p>`:'');
     const fea=surf&&surf.fea;
     // RESULT-tmp4: a row past its limit takes the view to its elements; a second click (or Esc) comes back
-    const bindPast=()=>{const notes=document.getElementById('v-notes-'+job);if(!notes)return;
-      const rows=pastRows(surf||{},(opts.withNotes||[]).concat(opts.concerns||[]));
+    const bindPast=(rows)=>{const notes=document.getElementById('v-notes-'+job);if(!notes)return;
       const heat0=(window._vdbg||{})[job+':heat'];
       notes.querySelectorAll('.rp-past').forEach(b=>{const r=rows.find(x=>x.key===b.dataset.row);
         // no view to take the user to (no heatmap on this mesh): the row stays, as words and its count, never a dead button
         if(!r||!heat0||!heat0.select){const d=document.createElement('div');d.className='rp-kind';d.innerHTML=b.innerHTML;b.replaceWith(d);return;}
         b.onclick=()=>{const heat=(window._vdbg||{})[job+':heat'];if(!heat||!heat.select)return;
-          heat.select({key:r.key,metric:r.metric,places:r.places,words:r.count!=null?pastWords(r.count,r.noun):''},
+          heat.select({key:r.key,metric:r.metric,test:r.test||undefined,places:r.places,
+                       words:r.countText||(r.count!=null?pastWords(r.count,r.noun):'')},
             on=>notes.querySelectorAll('.rp-past').forEach(x=>x.setAttribute('aria-pressed',String(on&&x===b))));};});};
+    // RESULT-7: CHECK AGAINST a solver's own default limits - the same stored elements, counted on the worker against
+    // that solver's table; the verdict stays the run's. Starts on the solver the user's own notes named.
+    const said0=(opts.withNotes||[]).concat(opts.concerns||[]);
+    const solvers=solverChecks(surf||{});
+    if(_checks[job]===undefined)_checks[job]=namedSolver(said0.concat(opts.notes||[]),solvers);
+    const drawNotes=()=>{const notes=document.getElementById('v-notes-'+job);if(!notes)return [];
+      const p=solvers.find(s=>s.key===_checks[job]);let rows;
+      if(p){rows=presetRows(p);notes.innerHTML=notesFor(fea?surf:null,[],{kind:`Past ${p.name}'s limits`,within:`Within ${p.name}'s limits`,rows});
+        const d=notes.querySelector('details');if(d)d.open=true;}
+      else if(fea){rows=pastRows(surf||{},said0);notes.innerHTML=notesFor(surf);}
+      else{rows=pastRows(surf||{},said0);notes.innerHTML=notesFor(null,rows);}
+      bindPast(rows);return rows;};
+    const drawChoice=()=>{const h=document.getElementById('v-checkh-'+job);if(!h)return;
+      h.innerHTML=checkChoiceHtml(job,solvers,_checks[job]||'');
+      const sel=h.querySelector('select');if(!sel)return;
+      sel.onchange=()=>{_checks[job]=sel.value;const heat=(window._vdbg||{})[job+':heat'];
+        if(heat&&heat.selection&&heat.selection())heat.clear();
+        drawChoice();drawNotes();};};
+    drawChoice();
     if(!fea){
       // a CFD figure past its limit is a note, as the Mesh report says (dev-areen 2026-10-30: the
       // screen said "Passed." with the non-orthogonality in orange, the report "Passed with notes")
-      const said=(opts.withNotes||[]).concat(opts.concerns||[]);
-      const past=pastRows(surf||{},said);if(!past.length)return;
-      const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(null,past);
-      bindPast();
+      const past=pastRows(surf||{},said0);
+      drawNotes();
+      if(!past.length)return;
       // (a figure the run already said is the run's note, not one only this page found: the verdict reads as before)
       const fresh=past.filter(r=>!r.said).length;
       const head=box.querySelector('.rp-verdict');
       if(head&&fresh)head.outerHTML=verdictHtml(verdictOf({...opts,pageNotes:fresh}));
       return;}
-    const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(surf);
-    bindPast();
+    drawNotes();
     const head=box.querySelector('.rp-verdict');
     if(head)head.outerHTML=verdictHtml(verdictOf(opts,fea));
     const host=document.getElementById('v-spots-'+job),spots=fea.hot_spots||[];

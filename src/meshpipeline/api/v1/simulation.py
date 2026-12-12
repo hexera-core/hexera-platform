@@ -620,6 +620,41 @@ async def get_mesh_report(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                              "X-Content-Type-Options": "nosniff"})
 
 
+@router.get("/{job_id}/signoff.html")
+async def get_signoff_with_check(job_id: uuid.UUID, check: str, owner_id: str = Depends(owner_dep),
+                                 organization_id: str = Depends(org_dep)):
+    """RESULT-7: THE SIGN-OFF REPORT as downloaded with a solver chosen on the result screen ("Check against:
+    Nastran"): the stored page, with that solver's table (written into it on the worker, hidden) shown and its header
+    saying so. Without a solver the stored page's own download link is used. Served as an attachment."""
+    from fastapi.responses import Response
+
+    from meshpipeline.application.signoff_delivery import SIGNOFF_LOGICAL_KEY
+    from meshpipeline.contracts.object_storage import get_object_store
+    from meshpipeline.contracts.solver_limits import SOLVERS
+    from meshpipeline.persistence.repositories.artifact_repository import ArtifactRepository
+    from meshpipeline.render.signoff_report import with_check
+
+    if check not in SOLVERS:
+        raise HTTPException(404, "No such solver")
+    async with get_db() as db:
+        job = await svc.get_job(db, job_id, owner_id, organization_id=organization_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        row = await ArtifactRepository().get_by_logical_key(db, job_id, SIGNOFF_LOGICAL_KEY)
+    if row is None:
+        raise HTTPException(404, "No sign-off report was stored for this job")
+    try:
+        raw = await asyncio.to_thread(lambda: get_object_store().get_bytes(object_key=row.storage_key))
+    except Exception as exc:  # noqa: BLE001 - the object store is a dependency, not the caller
+        logger.warning("sign-off report unreadable for job %s: %s", job_id, type(exc).__name__)
+        raise HTTPException(503, "The report is temporarily unavailable") from exc
+    body = with_check(raw.decode("utf-8", "replace"), check, SOLVERS[check])
+    return Response(content=body.encode("utf-8"), media_type="text/html; charset=utf-8",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="signoff_{str(job_id)[:8]}_{check}.html"',
+                             "X-Content-Type-Options": "nosniff"})
+
+
 async def _repair_viewer(job_id: uuid.UUID, owner_id: str, organization_id: str) -> dict:
     """The job's repair viewer payload (application/repair_viewer.py), or a typed 404/503/500."""
     import json as _json

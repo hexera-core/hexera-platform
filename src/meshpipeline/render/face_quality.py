@@ -608,9 +608,18 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
             metrics[key]["spread"] = got
     logger.info("viewer quality spreads: %.2fs (%s)", _time.monotonic() - _t1, "RESULT-tmp4")
 
-    return {
+    out = {
         "basis": "owner_cell_max",
         "metrics": metrics,
         "patches": per_patch,
         "hotspots": hot,
     }
+    # RESULT-7: the same arrays counted against checkMesh's own thresholds, for "Check against"
+    try:
+        from meshpipeline.render.solver_checks import cfd
+        got = cfd(non_ortho=no, skewness=sk, aspect_ratio=ar, face_centres=fCtrs, cell_centres=cCtrs)
+        if got:
+            out["solver_checks"] = got
+    except Exception:  # noqa: BLE001 - the choice is a convenience; the heatmap stands without it
+        logger.exception("solver checks unavailable - the result offers only its own limits")
+    return out

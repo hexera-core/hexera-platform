@@ -205,6 +205,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/simulation/{job_id}/surface"),
         ("GET", "/api/v1/simulation/{job_id}/surface.vtk"),     # the viewer's ParaView export
         ("GET", "/api/v1/simulation/{job_id}/report.html"),     # the Mesh report, a download of its own
+        ("GET", "/api/v1/simulation/{job_id}/signoff.html"),    # RESULT-7: the sign-off report with a solver's table
         ("POST", "/api/v1/upload/step-file"),
         # THE DIRECT UPLOAD for a file too large for a request body: begin (a signed PUT URL for
         # one object), then finish (the multipart route's checks on the bytes that arrived). The
