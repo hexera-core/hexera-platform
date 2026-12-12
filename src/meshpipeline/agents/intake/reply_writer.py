@@ -603,7 +603,7 @@ def _check_facts(session_id: str) -> dict:
         mostly = loose_surface.chat_count_fact(check.get("facts") or {})
         if mostly:
             out["mostly_loose_surfaces"] = mostly
-        # VIEW-health1: the part's edges and loose faces, counted as the stage's Health view shows them
+        # VIEW-1: the part's edges and loose faces, counted as the stage's Health view shows them
         from meshpipeline.cad import edge_health
         edges = edge_health.words((check.get("facts") or {}).get(edge_health.FACT_KEY))
         if edges:

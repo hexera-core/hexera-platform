@@ -745,7 +745,7 @@ async def get_check_skin(session_id: uuid.UUID, owner_id: str = Depends(owner_de
 @router.get("/{session_id}/check/edge-health")
 async def get_check_edge_health(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                                 organization_id: str = Depends(org_dep)) -> Response:
-    """VIEW-health1: the part's edges by how many faces use each (open, branching), its loose faces and the clean
+    """VIEW-1: the part's edges by how many faces use each (open, branching), its loose faces and the clean
     check's places, as the scout stored them beside the skin (cad/edge_health) - for the stage's Health view. The
     stored bytes are handed through as they are; nothing about the CAD is read here (API-NO-CAD). 404 when the check
     stored none."""
@@ -767,7 +767,7 @@ async def get_check_edge_health(session_id: uuid.UUID, owner_id: str = Depends(o
 @router.get("/{session_id}/check/plan-sizes")
 async def get_check_plan_sizes(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                                organization_id: str = Depends(org_dep)) -> dict:
-    """VIEW-sizes1: the planned element size of every face, for the stage's Sizes view before Proceed - the face map
+    """VIEW-2: the planned element size of every face, for the stage's Sizes view before Proceed - the face map
     the check kept, each face's size from the plan the next run would make and why, in plain words
     (application/plan_sizes). Read from what is stored; nothing about the CAD is measured here (API-NO-CAD). 404 when
     the part has no plan face by face (a flow part, a check still sizing)."""

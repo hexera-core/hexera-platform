@@ -139,7 +139,7 @@ def test_a_models_solver_rows_name_its_own_elements(tmp_path):
 
 
 def test_an_element_past_two_of_nastrans_checks_is_counted_once():
-    # RESULT-tmp4: the GEOMCHECK row's count is elements, each once - the count its places and the panel say
+    # RESULT-4: the GEOMCHECK row's count is elements, each once - the count its places and the panel say
     folded = CUBE.copy()
     folded[[4, 6]] = folded[[6, 4]]                         # folded: past HEX_DETJ, and its faces warped past HEX_WARP
     m = md.Model()

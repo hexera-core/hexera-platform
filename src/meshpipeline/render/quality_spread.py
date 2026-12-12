@@ -1,4 +1,4 @@
-# Responsibility: THE SPREAD OF ONE QUALITY MEASURE (RESULT-tmp4) - how many elements fall in each band of it, how many are past the limit, and where the worst of those are - measured once on the worker from the values the heatmap is already measured from, and stored with the result.
+# Responsibility: THE SPREAD OF ONE QUALITY MEASURE (RESULT-4) - how many elements fall in each band of it, how many are past the limit, and where the worst of those are - measured once on the worker from the values the heatmap is already measured from, and stored with the result.
 # Boundaries: pure numpy over the arrays it is handed. It judges nothing: the limit, which side is worse and which elements are past (`past`, when a measure has more than one limit) are the caller's - the same ones the result reads. Memory stays a block of values at a time, so a mesh at the heatmap's own cap costs a few passes over arrays already in memory.
 # Collaborates with: render/face_quality.py (a flow mesh's cells and faces), engines/fea_view_quality.py (a solid's tetrahedra, a shell's elements), engines/solid_shape.py (a model's solid elements), engines/gmsh/spec.py (links the result's rows to their measure), ui/js/viewer/viewer.js (the histogram and the jump to the worst), application/run_context.py (the same counts for the chat).
 """THE SPREAD OF A MEASURE.
@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-RULE = "RESULT-tmp4"
+RULE = "RESULT-4"
 #: bars per measure
 BINS = 16
 #: the worst elements past the limit kept per measure (the count past it is always the true total)

@@ -832,7 +832,7 @@ th,td{border-color:var(--border)}
 .v-legend .ar-over{color:var(--danger)}
 .v-legend .ar-v{color:var(--text);font-variant-numeric:tabular-nums}
 .v-legend .ar-none{margin:0;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4}
-/* RESULT-tmp4: the spread under the scale - quiet bars, best on the left, the limit one line, the part of a bar
+/* RESULT-4: the spread under the scale - quiet bars, best on the left, the limit one line, the part of a bar
    past the limit in the warning colour, one line of words; a bar chooses its elements */
 .v-legend .v-hist{margin-top:8px}
 .v-hist .hbars{position:relative;display:flex;align-items:flex-end;gap:2px;height:34px;border-bottom:1px solid var(--divider)}
@@ -1467,7 +1467,7 @@ th,td{border-color:var(--border)}
 .rp-dltrig span+.rp-dlcaret{margin-left:4px}
 .rp-dltrig b+.rp-dlcaret{margin-left:auto}
 .rp-dltrig[aria-expanded="true"] .rp-dlcaret{margin-top:3px;transform:rotate(-135deg)}
-/* RESULT-tmp5: the sign-off report beside Download - quiet, the same height; gone while a change runs on this view */
+/* RESULT-5: the sign-off report beside Download - quiet, the same height; gone while a change runs on this view */
 .rp-dlrow{display:flex;gap:6px;min-width:0}
 .rp-dlrow .rp-dltrig{flex:1 1 auto}
 .rp-signoff{display:flex;flex:none;align-items:center;gap:7px;height:38px;padding:0 12px;border:1px solid var(--divider);

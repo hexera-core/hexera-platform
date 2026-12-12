@@ -1,4 +1,4 @@
-# Responsibility: Verify VIEW-sizes1 in a real browser - on the FEA stage, once the plan is ready, a "Sizes" switch on
+# Responsibility: Verify VIEW-2 in a real browser - on the FEA stage, once the plan is ready, a "Sizes" switch on
 # the view bar paints each face by its planned size (the part's own skin hidden while it shows), the legend gives the
 # range in mm, and the pointer over a face shows one line: the size and why. Off, the part is as before; Health and
 # Sizes are never on together; a part with no plan face by face has no switch.

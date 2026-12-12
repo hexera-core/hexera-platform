@@ -1,4 +1,4 @@
-# Responsibility: The sign-off report (RESULT-tmp5): one self-contained HTML page for a delivered mesh that a reviewer
+# Responsibility: The sign-off report (RESULT-5): one self-contained HTML page for a delivered mesh that a reviewer
 #                 prints to PDF and signs - the part, what was asked and how each ask came out, the size, the quality
 #                 against its limits with the counts past them, the limits past, the reviewer's pictures, the build.
 # Boundaries: Pure - facts in, HTML out. Nothing is judged here: every ask's status and words are the requirement
@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any
 
-RULE = "RESULT-tmp5"
+RULE = "RESULT-5"
 #: the page's name in the workspace and in the Download menu's file
 REPORT_FILE = "signoff_report.html"
 #: the compact copy of the viewer payload the report reads at the end of the run (artifact_uploader writes it)
@@ -122,7 +122,7 @@ def _without(line: str, said: Sequence[str]) -> str:
 
 def _quality_rows(view: Mapping) -> list[dict]:
     """The quality table: each measure with its limit, its worst figure and how many are past the limit, of how many
-    (the worker's spread, RESULT-tmp4). An FEA mesh's rows are its check's; a flow mesh's its measures'."""
+    (the worker's spread, RESULT-4). An FEA mesh's rows are its check's; a flow mesh's its measures'."""
     fea = _m(view.get("fea"))
     metrics = _m(view.get("metrics"))
     rows: list[dict] = []

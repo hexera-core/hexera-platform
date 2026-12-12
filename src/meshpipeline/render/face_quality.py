@@ -595,7 +595,7 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
                          "n_over": int(np.count_nonzero(ar_faces > ar_limits)),
                          "n_faces": int(mesh.n_faces)},
     }
-    # RESULT-tmp4: each measure's spread and its worst places, from the arrays above - counted on what the measure
+    # RESULT-4: each measure's spread and its worst places, from the arrays above - counted on what the measure
     # lives on (a face's angle on the faces between two cells, the skewness on every face against its own bar, the
     # aspect ratio on the cells), so the count past the limit is the true total the result reads
     from meshpipeline.render.quality_spread import spread
@@ -606,7 +606,7 @@ def quality_fields_of(mesh: _Mesh, *, non_ortho_limit: float,
             ("aspect_ratio", spread(ar, aspect_limit, centres=cCtrs, noun="cell"))):
         if got:
             metrics[key]["spread"] = got
-    logger.info("viewer quality spreads: %.2fs (%s)", _time.monotonic() - _t1, "RESULT-tmp4")
+    logger.info("viewer quality spreads: %.2fs (%s)", _time.monotonic() - _t1, "RESULT-4")
 
     return {
         "basis": "owner_cell_max",

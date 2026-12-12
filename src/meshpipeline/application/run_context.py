@@ -205,7 +205,7 @@ def measured_of(viewer: Mapping | None) -> dict:
                for k, m in _map(fields.get("metrics")).items() if isinstance(m, Mapping)}
     if any(metrics.values()):
         out["worst_by_measure"] = {k: m for k, m in metrics.items() if m}
-    # RESULT-tmp4: the same counts the result screen's histograms show - within and past each limit, of how many
+    # RESULT-4: the same counts the result screen's histograms show - within and past each limit, of how many
     from meshpipeline.render.quality_spread import counts_for_chat
     spread = counts_for_chat(fields)
     if spread:
