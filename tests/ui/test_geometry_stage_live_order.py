@@ -22,7 +22,8 @@ from test_geometry_stage_sizes import _check
 
 pytestmark = pytest.mark.ui
 
-ONE_ASK_S = 7.0          # the slowest asking is every 5 s; one ask and its answer
+ONE_ASK_S = 7.0          # asking every 5 s: one ask and its answer
+SLOWER_ASK_S = 17.0      # after three asks with no answer it asks every 15 s
 VIEW_CHECK = {k: v for k, v in _check().items() if k not in ("route", "fea")}   # RENDER FIRST: nothing said yet
 
 
@@ -35,14 +36,14 @@ def _watch(live, sid: str, *, health, view_first: bool = False) -> None:
       const SKIN = __SKIN__, SIZING = __SIZING__, SIZED = __SIZED__, VIEW = __VIEW__;
       const json = (b) => Promise.resolve(new Response(JSON.stringify(b), {status: 200, headers: {'Content-Type': 'application/json'}}));
       const none = () => Promise.resolve(new Response(JSON.stringify({detail: 'not yet'}), {status: 404, headers: {'Content-Type': 'application/json'}}));
-      Object.assign(window, {__polls: 0, __sizeAsks: 0, __healthAsks: 0, __sized: false, __confirmed: false,
+      Object.assign(window, {__polls: 0, __sizeAsks: 0, __healthAsks: 0, __sizeAt: [], __healthAt: [], __sized: false, __confirmed: false,
                              __route: !__VIEW_FIRST__, __answer: null, __health: __HEALTH__, __faces: 3});
       const real = window.fetch.bind(window);
       window.fetch = (u, o) => {
         const s = String(u);
         if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
-        if (s.includes('/geometry/__S__/check/edge-health')) { window.__healthAsks++; return window.__health ? json(window.__health) : none(); }
-        if (s.includes('/geometry/__S__/check/plan-sizes')) { window.__sizeAsks++; return window.__answer ? json(window.__answer) : none(); }
+        if (s.includes('/geometry/__S__/check/edge-health')) { window.__healthAsks++; window.__healthAt.push(performance.now()); return window.__health ? json(window.__health) : none(); }
+        if (s.includes('/geometry/__S__/check/plan-sizes')) { window.__sizeAsks++; window.__sizeAt.push(performance.now()); return window.__answer ? json(window.__answer) : none(); }
         if (s.endsWith('/geometry/__S__/check')) {
           window.__polls++;
           const c = !window.__route ? VIEW : window.__sized ? SIZED : SIZING;
@@ -117,10 +118,10 @@ def _soon(live, expr: str, seconds: float) -> bool:
     return False
 
 
-def _switch_by_itself(live, sid: str, key: str) -> float:
+def _switch_by_itself(live, sid: str, key: str, within: float = ONE_ASK_S) -> float:
     """Seconds until the switch is on the bar, nobody pressing anything; fails past one ask."""
     t0 = time.monotonic()
-    live.wait_for(f"!!document.querySelector('#gstage-{sid} .vt-switch[data-switch=\"{key}\"]')", timeout=ONE_ASK_S,
+    live.wait_for(f"!!document.querySelector('#gstage-{sid} .vt-switch[data-switch=\"{key}\"]')", timeout=within,
                   what=f"the {key} switch, by itself, within one ask")
     return time.monotonic() - t0
 
@@ -196,13 +197,13 @@ def test_a_stage_drawn_again_and_hidden_while_it_waits_still_gets_health_and_siz
     live.evaluate(f"document.getElementById('gstage-{sid}').hidden = false")
     # one asker, asking slowly: the part view's asking went with it
     a0 = live.evaluate("[window.__sizeAsks, window.__healthAsks]")
-    time.sleep(10.5)
+    time.sleep(16)
     a1 = live.evaluate("[window.__sizeAsks, window.__healthAsks]")
     assert 1 <= a1[0] - a0[0] <= 3 and 1 <= a1[1] - a0[1] <= 3, (a0, a1)
-    # both land: each switch comes by itself within one ask
+    # both land: each switch comes by itself within one ask (by now every 15 s)
     live.evaluate(f"window.__health = {json.dumps(_payload())}; window.__answer = {json.dumps(_sizes())}")
-    _switch_by_itself(live, sid, "health")
-    _switch_by_itself(live, sid, "sizes")
+    _switch_by_itself(live, sid, "health", SLOWER_ASK_S)
+    _switch_by_itself(live, sid, "sizes", SLOWER_ASK_S)
     st = _state(live, sid)
     # in sight with nothing over it, a part with problems shows its Health by itself; Sizes waits to be pressed
     assert st["health"] == {"onTop": True, "pressed": True} and st["sizes"] == {"onTop": True, "pressed": False}, st
@@ -223,5 +224,31 @@ def test_a_clean_part_answered_before_its_reading_landed_gets_health_off_by_itse
     live.wait_for("window.__confirmed", timeout=20, what="the stage to go on by itself")
     _soon(live, "window.__healthAsks >= 2", 12)
     live.evaluate(f"window.__health = {json.dumps(_clean())}")
-    _switch_by_itself(live, sid, "health")
+    _switch_by_itself(live, sid, "health", SLOWER_ASK_S)
     assert _state(live, sid)["health"] == {"onTop": True, "pressed": False}
+
+
+def _gaps(live, key: str, since: float) -> list:
+    return live.evaluate(f"(() => {{ const a = window.{key}.filter((x) => x >= {since});"
+                         " return a.slice(1).map((x, i) => (x - a[i]) / 1000); })()")
+
+
+def test_a_view_the_route_has_nothing_for_is_asked_ever_more_slowly_and_never_given_up(live):
+    # a part with no plan face by face and no edge health stored: the route answers 404 for good. The stage keeps
+    # asking - every 5 s at first, then every 15 s (then every 30 s) - one small read, never a stream of them
+    sid = "live-none"
+    _watch(live, sid, health=None)
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    live.evaluate("window.__sized = true")
+    live.wait_for("window.__watchDone === true", timeout=30, what="the watch to stop after Proceed")
+    since = live.evaluate("performance.now()")
+    live.wait_for("window.__sizeAt.length >= 1 && window.__healthAt.length >= 1", timeout=10, what="the first asks")
+    for key in ("__sizeAt", "__healthAt"):
+        live.wait_for(f"(() => {{ const a = window.{key}.filter((x) => x >= {since});"
+                      " return a.length >= 2 && a[a.length - 1] - a[a.length - 2] > 13000; })()",
+                      timeout=75, what=f"{key}: asked every 15 s once nothing came three times")
+        gaps = _gaps(live, key, since)
+        assert gaps and min(gaps) >= 4.0, (key, gaps)                      # never faster than every 5 s
+        assert all(b >= a - 1.0 for a, b in zip(gaps, gaps[1:])), (key, gaps)   # only ever slower
+        assert gaps[-1] <= 17.0, (key, gaps)
+    assert not live.evaluate(f"!!document.querySelector('#gstage-{sid} .vt-switch')"), "no switch over nothing"
