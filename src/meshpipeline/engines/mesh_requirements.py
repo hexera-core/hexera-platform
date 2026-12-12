@@ -2960,6 +2960,21 @@ def forced_words(rec: Mapping | None, limit: float) -> str:
     return said + (": " + ", ".join(parts) + "." if parts else ".")
 
 
+#: RESULT-4 / PLAN-hex18: a value at a typed limit, to one part in a million of it, is at the limit - inside it. The
+#: report's count and the result screen's (render/quality_spread.ask_spread) both read past_target.
+AT_LIMIT_TOL = 1e-6
+
+
+def past_target(values, op: str, target: float):
+    """Which `values` are past a typed limit `target` ("<=": a most, ">=": a least), a value at it to AT_LIMIT_TOL
+    counted inside. A boolean array."""
+    import numpy as np
+    v = np.asarray(values, dtype=float)
+    t = float(target)
+    e = AT_LIMIT_TOL * max(1.0, abs(t))
+    return v < t - e if op == ">=" else v > t + e
+
+
 def limit_row(lim: Mapping, values, n: int) -> dict:
     """One quality limit against the built mesh: `values` the figure of every element the limit applies to, `n`
     all the elements of the mesh (the share a limit allows is of all of them). {"applied", "outside" (past the
@@ -2967,8 +2982,8 @@ def limit_row(lim: Mapping, values, n: int) -> dict:
     _d, _range, unit, _name = MEASURES[str(lim["measure"])]
     target, outer, share = float(lim["target"]), lim.get("outer"), float(lim.get("share") or 0.0)
     least = lim["op"] == ">="
-    outside = int((values < target).sum() if least else (values > target).sum())
-    beyond = int((values < outer).sum() if least else (values > outer).sum()) if outer is not None else 0
+    outside = int(past_target(values, lim["op"], target).sum())
+    beyond = int(past_target(values, lim["op"], float(outer)).sum()) if outer is not None else 0
     worst = float(values.min() if least else values.max()) if len(values) else None
     out: dict = {"applied": True, "outside": outside, "outside_pct": pct(outside, n), "beyond": beyond,
                  "share": share, "worst": float(f"{worst:.6g}") if worst is not None else None,

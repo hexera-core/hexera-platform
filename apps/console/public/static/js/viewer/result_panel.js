@@ -175,6 +175,21 @@ function cfdPastRows(surf = {}) {
   // ONE NUMBER (RESULT-4): the count is the stored spread's - the same the scale's line, the areas and the chat say
   const counted = (md, dflt) => (md && md.spread && typeof md.spread.past === "number" ? md.spread.past : dflt);
   const out = [];
+  // RESULT-4: a limit the user typed on the cells, past somewhere: its own count and places at THAT limit (the run's
+  // closing message lists it, so it is never a note only this page found)
+  const asks = (surf && surf.quality_fields && surf.quality_fields.asks) || {};
+  Object.values(asks).forEach((a) => {
+    const s = a && a.spread;
+    if (!s || !(s.past > 0)) return;
+    const metric = a.metric && m[a.metric] ? a.metric : null;
+    const own = metric && Math.abs(Number(m[metric].limit) - Number(a.limit)) <= 1e-9 * Math.max(1, Math.abs(Number(a.limit)));
+    out.push({ key: `ask:${a.id}`, said: () => true, count: s.past, noun: s.noun || "cell", yours: true, metric,
+      places: Array.isArray(s.worst) && s.worst.length ? { worst: s.worst } : null,
+      ask: { limit: Number(a.limit), op: a.op }, spread: own ? null : s,
+      // (the worst placed is the worst there is: the spread keeps the worst first)
+      // the report's own line ("Non-orthogonality under 5: not fully met - 33.3% of cells (2) are over 5°")
+      text: a.line || a.said || "Your limit" });
+  });
   const no = m.non_ortho, lim = no && no.limit;
   if (typeof q.max_non_ortho === "number" && typeof lim === "number" && q.max_non_ortho > lim)
     out.push({ key: "max_non_ortho", metric: "non_ortho", said: named(/non-?orthogonal/i),
@@ -207,7 +222,10 @@ export function pastRows(surf = {}, said = []) {
     const count = typeof r.past_count === "number" ? r.past_count
       : /_nastran_past$/.test(String(r.key || "")) && typeof r.measured === "number" ? r.measured : null;
     // (a count the worker took from the measure's spread says that spread's word: "surface face" on a model's skin)
+    // RESULT-4: a limit the user typed counts and places its elements past THEIR limit ("4 elements past your limit")
+    const yours = r.past_of === "yours";
     return { text: r.words || r.label, key: String(r.key || ""), count, noun: String(r.past_noun || "element"), metric, places,
+             yours, ask: r.ask || null, spread: r.spread || null,
              go: !!(metric || places), quality: count != null || !!metric || !!places };
   });
 }
@@ -340,11 +358,11 @@ export function noteParts(text, { asTyped = false, withLimit = false } = {}) {
 }
 
 /* RESULT-4: how many are past a limit, in the measure's own word ("4 elements past the limit", "1 face") */
-export function pastWords(count, noun = "element") {
+export function pastWords(count, noun = "element", yours = false) {
   const n = Number(count);
   if (!Number.isFinite(n) || n < 0) return "";
   const word = String(noun || "element");
-  return `${n.toLocaleString("en-US")} ${n === 1 ? word : `${word}s`} past the limit`;
+  return `${n.toLocaleString("en-US")} ${n === 1 ? word : `${word}s`} past ${yours ? "your" : "the"} limit`;
 }
 
 /** A note: the server's words (a string), or a row past its limit ({text, count, noun, key, go}) - its count said
@@ -352,7 +370,7 @@ export function pastWords(count, noun = "element") {
 function noteItemHtml(it) {
   const row = it && typeof it === "object" ? it : { text: it };
   const p = noteParts(row.text, { asTyped: !!row.asTyped, withLimit: !!row.withLimit });
-  const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun) : "");
+  const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun, !!row.yours) : "");
   const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
     + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + (row.keyHtml || "");

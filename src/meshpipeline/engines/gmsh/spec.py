@@ -121,7 +121,7 @@ def _link_rows(resp: dict, mesh) -> None:
                 cap=WORST_CAP)
             import logging
             logging.getLogger(__name__).info("solid element places: %.2fs (RESULT-4)", time.monotonic() - t0)
-        link_rows(rows, metrics, places)
+        link_rows(rows, metrics, places, (resp.get("quality_fields") or {}).get("asks"))
     except Exception as exc:  # noqa: BLE001 - a link is a convenience; the view stands without it
         import logging
         logging.getLogger(__name__).warning("result rows not linked: %s", type(exc).__name__)

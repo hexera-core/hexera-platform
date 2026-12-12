@@ -138,6 +138,47 @@ def spread(values, limit: float, *, low: bool = False, past: np.ndarray | None =
         return None
 
 
+# ------------------------------------------------------------------------------- a limit the user typed ----
+
+#: the typed measures (engines/mesh_requirements.MEASURES) whose limit is a least: past it is under it
+_LEAST = ("jacobian", "min_angle", "determinant", "min_volume", "orthogonal_quality")
+
+
+def typed_asks(quality: Mapping | None) -> list[dict]:
+    """The limits the user typed on a quality measure that the built mesh is past somewhere (the requirement report's
+    "limit:<measure>" rows, applied, measured, with elements outside): [{id, measure, op, limit, outside, said}].
+    [] with none. Pure."""
+    out = []
+    rep = (quality or {}).get("requirements") if isinstance(quality, Mapping) else None
+    for r in (rep.get("rows") if isinstance(rep, Mapping) else None) or []:
+        if not isinstance(r, Mapping) or not str(r.get("field") or "").startswith("limit:"):
+            continue
+        lim, outside = _num(r.get("limit_target")), r.get("outside")
+        if r.get("applied") is False or lim is None or not isinstance(outside, int) or outside <= 0:
+            continue
+        measure = str(r["field"]).split(":", 1)[1]
+        op = str(r.get("op") or (">=" if measure in _LEAST else "<="))
+        from meshpipeline.engines.mesh_requirements import line
+        out.append({"id": str(r.get("id")), "measure": measure, "op": op, "limit": lim, "outside": int(outside),
+                    "said": str(r.get("asked") or ""), "line": line(r)})
+    return out
+
+
+def ask_spread(values, ask: Mapping, *, centres=None, noun: str = "element", metric: str | None = None) -> dict | None:
+    """RESULT-4: one typed limit's spread - the elements past the user's own limit, counted by the report's own rule
+    (engines/mesh_requirements.past_target: a value at the limit is inside it), with the worst of them placed.
+    `metric`: the heatmap measure that colours these same elements by this figure, if any. None on no figure."""
+    from meshpipeline.engines.mesh_requirements import past_target
+    v = np.asarray(values, dtype=np.float64).reshape(-1)
+    low = ask["op"] == ">="
+    sp = spread(v, float(ask["limit"]), low=low, past=past_target(v, ask["op"], float(ask["limit"])),
+                centres=centres, noun=noun)
+    if sp is None:
+        return None
+    return {"id": str(ask["id"]), "measure": ask["measure"], "op": ask["op"], "limit": float(ask["limit"]),
+            "said": str(ask.get("said") or ""), "line": str(ask.get("line") or ""), "metric": metric, "spread": sp}
+
+
 # ------------------------------------------------------------------ the result's rows, linked to their measure ----
 
 #: a row of the result (its key) and the heatmap measure that reads the same figure - linked only when the measure's
@@ -160,19 +201,28 @@ def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v) else None
 
 
-def link_rows(rows: list, metrics: Mapping | None, places: Mapping | None = None) -> int:
+def link_rows(rows: list, metrics: Mapping | None, places: Mapping | None = None, asks: Mapping | None = None) -> int:
     """Each of the result's rows that a measure of the heatmap reads at the same limit gets `metric` (the measure's
     key); a row whose own places were measured with it (`places`: row key -> {"past", "worst", "unit"}, a model's
     solid elements) gets those. `past_count`: the row's own count past its limit, when it has one - else the
-    measure's. Changes the rows in place; returns how many were linked. Never raises."""
+    measure's. A row of a limit the user typed ("asked_<id>") gets its own count and places past THAT limit
+    (`asks`: id -> ask_spread), its limit (`ask`), the measure that colours it, and - when that measure's own line is
+    another limit - the typed limit's spread to draw (`spread`). Changes the rows in place; returns how many were
+    linked. Never raises."""
     n = 0
     try:
         ms = metrics if isinstance(metrics, Mapping) else {}
         own = places if isinstance(places, Mapping) else {}
+        typed = asks if isinstance(asks, Mapping) else {}
         for r in rows or ():
             if not isinstance(r, dict):
                 continue
             key = str(r.get("key") or "")
+            a = typed.get(key[len("asked_"):]) if key.startswith("asked_") else None
+            if isinstance(a, Mapping) and isinstance(a.get("spread"), Mapping):
+                _link_ask(r, a, ms)
+                n += 1
+                continue
             p = own.get(key)
             if isinstance(p, Mapping) and p.get("worst") is not None:
                 r["places"] = {"worst": list(p.get("worst") or []), "unit": str(p.get("unit") or "mm")}
@@ -205,6 +255,22 @@ def link_rows(rows: list, metrics: Mapping | None, places: Mapping | None = None
     return n
 
 
+def _link_ask(r: dict, a: Mapping, ms: Mapping) -> None:
+    sp = a["spread"]
+    r["past_count"] = int(sp.get("past") or 0)
+    r["past_noun"] = str(sp.get("noun") or "element")
+    r["past_of"] = "yours"
+    r["ask"] = {"limit": float(a["limit"]), "op": str(a["op"])}
+    r["places"] = {"worst": list(sp.get("worst") or [])}
+    mk = a.get("metric")
+    m = ms.get(mk) if mk else None
+    if isinstance(m, Mapping):
+        r["metric"] = mk
+        ml = _num(m.get("limit"))
+        if ml is None or abs(ml - float(a["limit"])) > 1e-9 * max(1.0, abs(ml)):
+            r["spread"] = dict(sp)
+
+
 def counts_for_chat(fields: Mapping | None) -> dict:
     """Each measure's counts as the chat is told them: past the limit, within it, of how many and what - and the
     bars as (from, to, how many) - from the spreads stored with the result. {} with none. Pure."""
@@ -224,7 +290,17 @@ def counts_for_chat(fields: Mapping | None) -> dict:
             "of": s.get("n"), "counted": f"{noun}s", "limit": m.get("limit"),
             **({"measured_on": s["measured_on"]} if s.get("measured_on") else {}),
             "bars_best_to_worst": bars}
+    # each limit the user typed that the mesh is past somewhere: the same count the row, the footer and the report say
+    for a in ((fields or {}).get("asks") or {}).values() if isinstance(fields, Mapping) else ():
+        s = a.get("spread") if isinstance(a, Mapping) else None
+        if not isinstance(s, Mapping):
+            continue
+        noun = str(s.get("noun") or "element")
+        out[f"your limit: {a.get('said') or a.get('measure')}"] = {
+            "past_your_limit": s.get("past"), "within_your_limit": int(s.get("n") or 0) - int(s.get("past") or 0),
+            "of": s.get("n"), "counted": f"{noun}s", "limit": a.get("limit")}
     return out
 
 
-__all__ = ["BINS", "ROW_METRIC", "RULE", "WORST_CAP", "counts_for_chat", "link_rows", "spread"]
+__all__ = ["BINS", "ROW_METRIC", "RULE", "WORST_CAP", "ask_spread", "counts_for_chat", "link_rows", "spread",
+           "typed_asks"]

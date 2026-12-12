@@ -204,13 +204,23 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
     counted: dict[str, int] = {}
     # RESULT-4: every element's value of each measure, kept (4 bytes an element a measure) for its spread
     whole_vals: dict[str, np.ndarray] = {}
+    # ... and of each figure a limit the user typed reads, past somewhere (engines/fea_requirements.FIGURES)
+    from meshpipeline.engines.fea_requirements import FIGURES, ask_figures
+    from meshpipeline.render.quality_spread import typed_asks
+    asks = [a for a in typed_asks(q) if (a["measure"], a["op"]) in FIGURES]
+    ask_vals: dict[str, np.ndarray] = {}
     if len(T) <= MAX_ELEMENTS_MEASURED:
+        ask_vals = {FIGURES[(a["measure"], a["op"])]: np.empty(len(T), dtype=np.float64) for a in asks}
         cand: dict[str, list] = {s["key"]: [] for s in specs}
         whole_vals = {s["key"]: np.empty(len(T), dtype=np.float32) for s in specs}
         for s0 in range(0, len(T), _CHUNK):
             X = P[T[s0:s0 + _CHUNK]]
             mm = element_measures(X)
             cen = X[:, :4].mean(axis=1)
+            if ask_vals:
+                af = ask_figures(X)
+                for fig, arr in ask_vals.items():
+                    arr[s0:s0 + len(X)] = af[fig]
             for s in specs:
                 v = np.asarray(mm[s["figure"]], dtype=np.float64)
                 whole_vals[s["key"]][s0:s0 + len(v)] = np.nan_to_num(v, nan=np.nan, posinf=ENDLESS, neginf=-ENDLESS)
@@ -236,6 +246,7 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
         metrics[s["key"]] = _metric(s["label"], s["unit"], s["limit"], whole, n_over, len(T), low=s["low"],
                                     best=s.get("best"), floor=s.get("floor"), source=s["source"])
     _spreads_of_solid(metrics, specs, whole_vals, per_face, P, T, tris)
+    typed = _asks_of_solid(asks, ask_vals, specs, P, T)
     out_patches: dict[str, dict] = {}
     at0 = 0
     for name, t in drawn:
@@ -245,7 +256,31 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
     logger.info("FEA viewer quality fields: %d tetrahedra, %d surface triangles, %d hot spot(s)",
                 len(T), len(tris), len(hot))
     return {"basis": "element_behind", "noun": "element", "metrics": metrics, "patches": out_patches,
-            "hotspots": hot}
+            "hotspots": hot, **({"asks": typed} if typed else {})}
+
+
+def _asks_of_solid(asks: list, ask_vals: Mapping[str, np.ndarray], specs: list[dict], P: np.ndarray,
+                   T: np.ndarray) -> dict:
+    """RESULT-4: each limit the user typed, past somewhere, counted and placed over every tetrahedron by the figure it
+    reads - the report's own count; the map's aspect ratio colours it when the map reads the user's limit. {} past the
+    whole-mesh cap (the row stays words with the report's count). Never raises."""
+    from meshpipeline.engines.fea_requirements import FIGURES
+    from meshpipeline.render.quality_spread import ask_spread
+    out: dict = {}
+    try:
+        for a in asks:
+            fig = FIGURES[(a["measure"], a["op"])]
+            if fig not in ask_vals:
+                continue
+            spec = next((s for s in specs if s["figure"] == fig and s["source"] == FROM_YOU
+                         and abs(float(s["limit"]) - a["limit"]) <= 1e-9 * max(1.0, abs(a["limit"]))), None)
+            got = ask_spread(ask_vals[fig], a, centres=lambda ix: P[T[ix, :4]].mean(axis=1), noun="element",
+                             metric=spec["key"] if spec else None)
+            if got:
+                out[a["id"]] = got
+    except Exception:  # noqa: BLE001 - a typed limit's places are never worth the heatmap
+        logger.warning("typed limits not placed", exc_info=True)
+    return out
 
 
 def _spreads_of_solid(metrics: dict, specs: list[dict], whole_vals: Mapping[str, np.ndarray],

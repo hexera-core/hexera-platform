@@ -210,7 +210,8 @@ export async function openViewer(job,anchorEl,opts){
         if(!r||!heat0||!heat0.select||(r.view==='layers'&&!heat0.layers())){const d=document.createElement('div');d.className='rp-kind';d.innerHTML=b.innerHTML;b.replaceWith(d);return;}
         b.onclick=()=>{const heat=(window._vdbg||{})[job+':heat'];if(!heat||!heat.select)return;
           heat.select({key:r.key,metric:r.metric,test:r.test||undefined,places:r.places,layers:r.view==='layers',ring:r.ring||0,
-                       words:r.hint||r.countText||(r.count!=null?pastWords(r.count,r.noun):'')},
+                       ask:r.ask||null,spread:r.spread||null,
+                       words:r.hint||r.countText||(r.count!=null?pastWords(r.count,r.noun,!!r.yours):'')},
             on=>notes.querySelectorAll('.rp-past').forEach(x=>x.setAttribute('aria-pressed',String(on&&x===b))));};});};
     // RESULT-7: CHECK AGAINST a solver's own default limits - the same stored elements, counted on the worker against
     // that solver's table; the verdict stays the run's. Starts on the solver the user's own notes named.
@@ -1447,7 +1448,7 @@ function initViewer(job,surf,uiCfg){
       // own words ("1 face past the limit"); when the worker kept only the worst of many, "at least"; faces near the
       // limit are said without a number - one count on the card
       const SPD=spreadOf(m),capped=!!(SPD&&SPD.past>(SPD.worst||[]).length);
-      const count=SPD?(a=>a.over?`<span class="ar-over">${capped?'at least ':''}${esc(pastWords(a.over,SPD.noun||NOUN))}</span>`
+      const count=SPD?(a=>a.over?`<span class="ar-over">${capped?'at least ':''}${esc(pastWords(a.over,SPD.noun||NOUN,yoursOf(m)))}</span>`
                                 :a.red&&capped?`<span class="ar-over">past the limit</span>`:a.near||a.red?'near the limit':'')
         :(a=>[a.over?`<span class="ar-over">${a.over.toLocaleString()} ${pastWord(m)} the limit</span>`:'',
               a.near?`${a.near.toLocaleString()} near`+(a.over?'':' the limit'):''].filter(Boolean).join(' · '));
@@ -1523,7 +1524,11 @@ function initViewer(job,surf,uiCfg){
        view, everything else sinks a little, and the camera glides to frame them, keeping its bearing. The same row
        or bar again, or Esc, goes back: the colouring and the camera the user had. Nothing here changes the mesh. */
     const SEL_LINE=themeRgb('--part-cut',[0.886,0.878,0.831]),MAX_OUTLINED=20000;
-    const SPREAD=m=>(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
+    // RESULT-4: while a row of a limit the user typed is chosen, its measure's spread is that limit's (its line there)
+    let ownSpread=null;
+    // the limit is the user's: a typed limit's own spread, or a measure the worker coloured at the user's limit
+    const yoursOf=(m,s)=>!!(ownSpread&&(s?ownSpread.s===s:ownSpread.m===m))||!!(m&&qf.metrics[m]&&qf.metrics[m].from==='your limit');
+    const SPREAD=m=>(ownSpread&&ownSpread.m===m?ownSpread.s:null)||(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
     // ONE NUMBER (RESULT-4): the spread a measure stores, when it carries its count; its places past the limit as
     // the areas read them (turned over like every value here for a measure where lower is worse)
     const spreadOf=m=>{const s=SPREAD(m);return s&&typeof s.past==='number'?s:null;};
@@ -1535,6 +1540,8 @@ function initViewer(job,surf,uiCfg){
     function dropSel(){const s=sel;if(!s)return null;sel=null;
       if(s.actor){ren.removeActor(s.actor);s.actor.delete&&s.actor.delete();}
       if(s.release)s.release();if(s.svg)s.svg.remove();
+      if(s.own){if(ownSpread&&ownSpread.md0)M[s.own]=ownSpread.md0;ownSpread=null;
+        if(activeMetric===s.own&&legend){selecting=true;try{setMetric(s.own);setMetric(s.own);}finally{selecting=false;}}}
       return s;}
     function clearSel(){const s=dropSel();if(!s)return false;
       if(activeMetric!==s.prev.metric){selecting=true;try{setMetric(s.prev.metric);}finally{selecting=false;}}
@@ -1582,12 +1589,21 @@ function initViewer(job,surf,uiCfg){
       const prev=sel?sel.prev:{metric:activeMetric,cam:camNow()};
       const was=dropSel();if(was&&was.onState)was.onState(false);
       const m=spec.metric&&M[spec.metric]?spec.metric:null;
+      // a typed limit's own spread: the histogram's line at the user's limit while this row is chosen
+      // ...and the colours graded at that limit too, so the scale, the red and the line say one limit
+      if(m&&spec.spread){const md0=M[m],L=Number(spec.ask&&spec.ask.limit);ownSpread={m,s:spec.spread,md0};
+        if(Number.isFinite(L))M[m]={...md0,limit:md0.low?md0.best-L:L};
+        if(activeMetric===m){selecting=true;try{setMetric(m);}finally{selecting=false;}}}
       if(m&&activeMetric!==m){selecting=true;try{setMetric(m);}finally{selecting=false;}}
       // RESULT-9: the walls by their layers - the measure's colouring (and its card) goes while they show
       const L=spec.layers?layerSpec():null;
       if(L&&activeMetric){selecting=true;try{setMetric(activeMetric);}finally{selecting=false;}}
       hideProbe();
-      const test=spec.test||(m?(v=>v>M[m].limit):null);
+      // past the row's own limit: a typed one when the row is the user's (a value at it, to one part in a million, is
+      // inside it - the report's rule); the stored values of a lower-is-worse measure are turned over (flip)
+      const askTest=a=>{const L=Number(a.limit),e=1e-6*Math.max(1,Math.abs(L));
+        return M[m].low?(v=>flipNat(m,v)<L-e):a.op==='>='?(v=>v<L-e):(v=>v>L+e);};
+      const test=spec.test||(m&&spec.ask?askTest(spec.ask):m?(v=>v>M[m].limit):null);
       const mask=new Map(),box=[Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity];
       const grow=p=>{for(let k=0;k<3;k++){box[2*k]=Math.min(box[2*k],p[k]);box[2*k+1]=Math.max(box[2*k+1],p[k]);}};
       let faces=0;
@@ -1631,7 +1647,7 @@ function initViewer(job,surf,uiCfg){
           c.setAttribute('visibility','visible');c.setAttribute('cx',nd[0]*rect.width);c.setAttribute('cy',(1-nd[1])*rect.height);
           if(ringR)c.setAttribute('r',Math.max(8,ringR*rect.height/(2*camDist()*tanHalf())).toFixed(1));}});}
       sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,pts,actor,svg,release,prev,onState:onState||null,
-           words:spec.words||'',colors:L?L.colors:null,ring:ringR};
+           words:spec.words||'',colors:L?L.colors:null,ring:ringR,own:m&&spec.spread?m:null};
       paintFaces(activeMetric,curRp);
       if(!pointing()&&!measuring)hintEl.textContent=(spec.words?spec.words+' · ':'')+'Esc to go back';
       if(onState)onState(true);
@@ -1667,8 +1683,8 @@ function initViewer(job,surf,uiCfg){
     /* THE SPREAD under the scale: a bar per band of the measure, best on the left, the limit one line, the part of
        a bar past the limit in the warning colour, and one line of words. A bar chooses its elements. */
     const natFmt=(m,x)=>fmt(m,flipNat(m,x));
-    function histWords(s){const noun=String(s.noun||NOUN);
-      return `${(s.n-s.past).toLocaleString('en-US')} of ${s.n.toLocaleString('en-US')} ${noun}${s.n===1?'':'s'} within the limit`
+    function histWords(s,m){const noun=String(s.noun||NOUN);
+      return `${(s.n-s.past).toLocaleString('en-US')} of ${s.n.toLocaleString('en-US')} ${noun}${s.n===1?'':'s'} within ${yoursOf(m,s)?'your':'the'} limit`
         +(s.measured_on==='surface'?' (on the surface)':'');}
     function binWords(m,s,i){const c=s.counts[i],noun=String(s.noun||NOUN),last=i===s.counts.length-1;
       return `${c.toLocaleString('en-US')} ${noun}${c===1?'':'s'} `
@@ -1683,7 +1699,7 @@ function initViewer(job,surf,uiCfg){
       const lim=s.limit_at!=null?`<span class="hl" style="left:${(100*s.limit_at/nb).toFixed(2)}%" aria-hidden="true"></span>`:'';
       // every element at one value (a mesh of perfect cubes) has no spread to draw: the words alone
       return `<div class="v-hist" role="group" aria-label="How the ${esc(M[m].label)} is spread">`
-        +(nb>1?`<div class="hbars">${bars}${lim}</div>`:'')+`<p class="hw">${esc(histWords(s))}</p></div>`;}
+        +(nb>1?`<div class="hbars">${bars}${lim}</div>`:'')+`<p class="hw">${esc(histWords(s,m))}</p></div>`;}
     function selectBar(m,i){const s=SPREAD(m);if(!s||!s.counts[i])return false;
       const nb=s.counts.length,a=flipNat(m,s.edges[i]),b=flipNat(m,s.edges[i+1]);
       const inBin=w=>(i===0||w>a)&&(i===nb-1||w<=b);
@@ -1692,7 +1708,7 @@ function initViewer(job,surf,uiCfg){
         if(!legend)return;
         legend.querySelectorAll('.v-hist .hb').forEach(x=>x.setAttribute('aria-pressed',String(on&&Number(x.dataset.i)===i)));
         const hw=legend.querySelector('.v-hist .hw');if(!hw)return;
-        if(!on){hw.textContent=histWords(s);return;}
+        if(!on){hw.textContent=histWords(s,m);return;}
         const shown=sel?sel.faces+sel.points:0;
         hw.textContent=words+(shown<s.counts[i]?` · ${shown.toLocaleString('en-US')} shown`:'');});}
     function wireHist(m){if(!legend)return;
@@ -1726,12 +1742,13 @@ function initViewer(job,surf,uiCfg){
           +`<span class="scale"><span class="ticks">`
             +`<span style="bottom:100%">${esc(fmt(m,rp.hi))}</span>`
             +(rp.open?'':`<span class="lim" style="bottom:${rp.limitPct}">${esc(fmt(m,md.limit))} limit</span>`)
-            +`<span style="bottom:0">${rp.lo||M[m].low?esc(fmt(m,rp.lo)):'0'}</span></span>`
+            // (the foot's figure gives way to a limit sitting on it)
+            +(rp.open||rp.limitFrac>0.1?`<span style="bottom:0">${rp.lo||M[m].low?esc(fmt(m,rp.lo)):'0'}</span>`:'')+`</span>`
           +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`
           +`<span class="mxv">${md.low?'worst':'max'} ${esc(fmt(m,md.max||0))}</span>`
           // RESULT-4: the count is the spread's when the measure stores one - the Notes row's number and words
           +(spreadOf(m)&&spreadOf(m).past
-             ?`<span class="over">${esc(pastWords(spreadOf(m).past,spreadOf(m).noun||NOUN))}</span>`
+             ?`<span class="over">${esc(pastWords(spreadOf(m).past,spreadOf(m).noun||NOUN,yoursOf(m)))}</span>`
            :spreadOf(m)?(rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`:`<span class="ok">none over</span>`)
            :md.n_over
              ?`<span class="over">${md.n_over.toLocaleString()} ${NOUN}${md.n_over!==1?'s':''} ${pastWord(m)}</span>`
