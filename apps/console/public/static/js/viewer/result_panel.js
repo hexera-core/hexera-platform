@@ -163,16 +163,49 @@ function skewOf(surf = {}) {
  *  `said`: the notes the run already gave - a measure one of them names is not said again (the car of 3 Dec listed
  *  its non-orthogonality twice, "77.4" and "77.42"). */
 export function cfdPastLimit(surf = {}, said = []) {
-  const q = (surf && surf.quality) || {}, m = surf && surf.quality_fields && surf.quality_fields.metrics;
-  const named = (re) => (said || []).some((t) => re.test(String(t || "")));
+  return cfdPastRows(surf).filter((r) => !r.said(said)).map((r) => r.text);
+}
+
+/* a CFD mesh's measures past their limit as rows: the words, the count past the limit and what it counts (the
+   stored spread's own word: non-orthogonality and skewness are judged face by face) */
+function cfdPastRows(surf = {}) {
+  const q = (surf && surf.quality) || {}, m = (surf && surf.quality_fields && surf.quality_fields.metrics) || {};
+  const named = (re) => (said) => (said || []).some((t) => re.test(String(t || "")));
+  const noun = (md, dflt) => (md && md.spread && md.spread.noun) || dflt;
   const out = [];
-  const lim = m && m.non_ortho && m.non_ortho.limit;
-  if (typeof q.max_non_ortho === "number" && typeof lim === "number" && q.max_non_ortho > lim && !named(/non-?orthogonal/i))
-    out.push(`Worst non-orthogonality (degrees) - the solver needs care with these cells: measured ${Number(q.max_non_ortho.toFixed(2))}, limit at most ${three(lim)}`);
+  const no = m.non_ortho, lim = no && no.limit;
+  if (typeof q.max_non_ortho === "number" && typeof lim === "number" && q.max_non_ortho > lim)
+    out.push({ key: "max_non_ortho", metric: "non_ortho", said: named(/non-?orthogonal/i),
+      count: typeof no.n_over === "number" ? no.n_over : null, noun: noun(no, "face"),
+      text: `Worst non-orthogonality (degrees) - the solver needs care with these cells: measured ${Number(q.max_non_ortho.toFixed(2))}, limit at most ${three(lim)}` });
   const sk = skewOf(surf);
-  if (sk && sk.over > 0 && sk.lim != null && !named(/skew/i))
-    out.push(`Worst skewness - ${sk.over.toLocaleString()} cell${sk.over === 1 ? "" : "s"} past the limit: measured ${Number(sk.max.toFixed(2))}, limit at most ${three(sk.lim)}${sk.wall != null && sk.wall !== sk.lim ? ` (${three(sk.wall)} at walls)` : ""}`);
+  if (sk && sk.over > 0 && sk.lim != null)
+    out.push({ key: "max_skewness", metric: "skewness", said: named(/skew/i), count: sk.over, noun: noun(m.skewness, "face"),
+      text: `Worst skewness: measured ${Number(sk.max.toFixed(2))}, limit at most ${three(sk.lim)}${sk.wall != null && sk.wall !== sk.lim ? ` (${three(sk.wall)} at walls)` : ""}` });
   return out;
+}
+
+/** RESULT-tmp4: EVERY QUALITY ROW PAST ITS LIMIT, as the Notes list shows it - its words (the server's), its count
+ *  past the limit and, when the view can take the user there, `go` and its `key`. An FEA mesh's rows are its check's
+ *  rows judged not met (ok === false): a row the heatmap reads (`metric`, linked on the worker at the same limit) or
+ *  whose elements were placed (`places`) can be gone to; a row with neither is listed with its count when it has one.
+ *  `said`: the run's own notes - a row they already name is `said` (the chat lists it; the panel lists only its count
+ *  and the way to it). [{text, key, count, noun, go, said, metric, places}] */
+export function pastRows(surf = {}, said = []) {
+  const fea = surf && surf.fea;
+  const metrics = (surf && surf.quality_fields && surf.quality_fields.metrics) || {};
+  if (!fea) {
+    return cfdPastRows(surf).map((r) => ({ ...r, said: r.said(said), go: !!metrics[r.metric] }));
+  }
+  const rows = ((fea.check && fea.check.rows) || []).filter((r) => r && r.ok === false && !r.told);
+  return rows.map((r) => {
+    const places = r.places && Array.isArray(r.places.worst) && r.places.worst.length ? r.places : null;
+    const metric = r.metric && metrics[r.metric] ? r.metric : null;
+    const count = typeof r.past_count === "number" ? r.past_count
+      : /_nastran_past$/.test(String(r.key || "")) && typeof r.measured === "number" ? r.measured : null;
+    return { text: r.words || r.label, key: String(r.key || ""), count, noun: "element", metric, places,
+             go: !!(metric || places), quality: count != null || !!metric || !!places };
+  });
 }
 
 /** WHAT THE MESH IS MADE OF, in one plain line under the key numbers (S03-12 / S05-18 / S05-06: the element type,
@@ -286,17 +319,35 @@ export function noteParts(text) {
   return { title: roundNumbers(title), why: roundNumbers(why), measured: roundNumbers(measured) };
 }
 
-/** The Notes dropdown, grouped by kind: [{kind, items: [text]}]. Starts closed. */
+/* RESULT-tmp4: how many are past a limit, in the measure's own word ("4 elements past the limit", "1 face") */
+export function pastWords(count, noun = "element") {
+  const n = Number(count);
+  if (!Number.isFinite(n) || n < 0) return "";
+  const word = String(noun || "element");
+  return `${n.toLocaleString("en-US")} ${n === 1 ? word : `${word}s`} past the limit`;
+}
+
+/** A note: the server's words (a string), or a row past its limit ({text, count, noun, key, go}) - its count said
+ *  under its title and, when `go`, a button that takes the view to those elements (data-row = its key). */
+function noteItemHtml(it) {
+  const row = it && typeof it === "object" ? it : { text: it };
+  const p = noteParts(row.text);
+  const cnt = row.count != null ? pastWords(row.count, row.noun) : "";
+  const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
+    + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
+    + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "");
+  return row.go && row.key
+    ? `<button type="button" class="rp-kind rp-past" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
+    : `<div class="rp-kind">${inner}</div>`;
+}
+
+/** The Notes dropdown, grouped by kind: [{kind, items: [text | {text, count, noun, key, go}]}]. Starts closed. */
 export function notesHtml(groups, extra = "") {
   const live = groups.filter((g) => (g.items || []).length);
   const n = live.reduce((a, g) => a + g.items.length, 0);
   if (!n) return "";
   const body = live.map((g) => `<div class="rp-group"><p class="rp-gh">${esc(g.kind)}</p>`
-    + g.items.map((t) => {
-      const p = noteParts(t);
-      return `<div class="rp-kind"><b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
-        + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + `</div>`;
-    }).join("") + `</div>`).join("");
+    + g.items.map(noteItemHtml).join("") + `</div>`).join("");
   // THE TAG FOLLOWS WHAT IS LISTED: how many are past a limit when any is, else "worth a look" - never "nothing to
   // fix" over a note that says "round it off in CAD" (live walk 3 Dec, R-06 / A18)
   const past = live.filter((g) => g.past).reduce((a, g) => a + g.items.length, 0);

@@ -35,7 +35,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
 // solver limit, its plan and its hot spots (FEA build step 5)
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
-import { bindDownloadMenu, bindResultPanel, cfdPastLimit, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, notesHtml, verdictHtml, verdictOf } from "./result_panel.js";
+import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, notesHtml, pastRows, pastWords, verdictHtml, verdictOf } from "./result_panel.js";
 
 /* geometry fills: a mid-tone grey, each patch a step of tint so the parts read apart without
    shouting; the CRIMSON selection and the edges stand out on every one of them. The values come
@@ -125,13 +125,17 @@ export async function openViewer(job,anchorEl,opts){
   const box=document.createElement('div');box.className='viewer';box.id='viewer-'+job;
   // THE RESULT SCREEN (revamp 5/5) reads top to bottom the way a glance does: is it good, how big
   // and how good, take it away, then two folded lists. Everything long is in the Mesh report.
-  const notesFor=(fea,extra=[])=>{
+  const notesFor=(surf,extra=[])=>{
+    const fea=surf&&surf.fea;
     const fromRun=(opts.withNotes||[]).length||(opts.concerns||[]).length;
     // a mesh opened without the run's own notes still lists the figures past a limit, in the server's words
-    const feaRows=!fromRun&&fea&&fea.check?(fea.check.rows||[]).filter(r=>r.ok===false).map(r=>r.words||r.label):[];
+    // RESULT-tmp4: a QUALITY row past its limit is always listed, with its count and the way to its elements -
+    // the chat says it, the panel takes the user to it; any other row the run already said stays the chat's alone
+    const feaRows=fea&&fea.check?pastRows(surf).filter(r=>!fromRun||r.quality):[];
     // SAID ONCE (S05-16): the run's concerns and its figures past a limit are the chat's closing message, listed there
     // in full - the panel lists only what the chat does not say (a figure this page measured, or the check's own rows
-    // on a mesh opened without its run's notes). The reviewer's notes are the panel's: the chat points here (C-15).
+    // on a mesh opened without its run's notes), and the quality rows' counts. The reviewer's notes are the panel's:
+    // the chat points here (C-15).
     return notesHtml([
       {kind:'Why it was not signed off',items:opts.unreviewed?(opts.findings||[]):[],serious:true},
       {kind:'Past a limit',items:feaRows.concat(extra),past:true},
@@ -176,15 +180,30 @@ export async function openViewer(job,anchorEl,opts){
     const made=meshLine(surf||{});
     if(keys)keys.innerHTML=keyNumbersHtml(keyNumbers(surf||{},opts))+(made?`<p class="rp-made">${esc(made)}</p>`:'');
     const fea=surf&&surf.fea;
+    // RESULT-tmp4: a row past its limit takes the view to its elements; a second click (or Esc) comes back
+    const bindPast=()=>{const notes=document.getElementById('v-notes-'+job);if(!notes)return;
+      const rows=pastRows(surf||{},(opts.withNotes||[]).concat(opts.concerns||[]));
+      const heat0=(window._vdbg||{})[job+':heat'];
+      notes.querySelectorAll('.rp-past').forEach(b=>{const r=rows.find(x=>x.key===b.dataset.row);
+        // no view to take the user to (no heatmap on this mesh): the row stays, as words and its count, never a dead button
+        if(!r||!heat0||!heat0.select){const d=document.createElement('div');d.className='rp-kind';d.innerHTML=b.innerHTML;b.replaceWith(d);return;}
+        b.onclick=()=>{const heat=(window._vdbg||{})[job+':heat'];if(!heat||!heat.select)return;
+          heat.select({key:r.key,metric:r.metric,places:r.places,words:r.count!=null?pastWords(r.count,r.noun):''},
+            on=>notes.querySelectorAll('.rp-past').forEach(x=>x.setAttribute('aria-pressed',String(on&&x===b))));};});};
     if(!fea){
       // a CFD figure past its limit is a note, as the Mesh report says (dev-areen 2026-10-30: the
       // screen said "Passed." with the non-orthogonality in orange, the report "Passed with notes")
-      const past=cfdPastLimit(surf,(opts.withNotes||[]).concat(opts.concerns||[]));if(!past.length)return;
+      const said=(opts.withNotes||[]).concat(opts.concerns||[]);
+      const past=pastRows(surf||{},said);if(!past.length)return;
       const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(null,past);
+      bindPast();
+      // (a figure the run already said is the run's note, not one only this page found: the verdict reads as before)
+      const fresh=past.filter(r=>!r.said).length;
       const head=box.querySelector('.rp-verdict');
-      if(head)head.outerHTML=verdictHtml(verdictOf({...opts,pageNotes:past.length}));
+      if(head&&fresh)head.outerHTML=verdictHtml(verdictOf({...opts,pageNotes:fresh}));
       return;}
-    const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(fea);
+    const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(surf);
+    bindPast();
     const head=box.querySelector('.rp-verdict');
     if(head)head.outerHTML=verdictHtml(verdictOf(opts,fea));
     const host=document.getElementById('v-spots-'+job),spots=fea.hot_spots||[];
@@ -1344,7 +1363,7 @@ function initViewer(job,surf,uiCfg){
       for(const c of [v].concat(cands)){const w=offUp(c);if(!blocked(a.centre,w,d,keep))return w;}
       return offUp(v);}
 
-    let legend=null,probeEl=null,selArea=-1,onlyBad=false,curRp=null;
+    let legend=null,probeEl=null,selArea=-1,onlyBad=false,curRp=null,sel=null,selecting=false;
     let areaSet={list:[],total:0,offScreen:false},areaSig='';
     function hideProbe(){if(probeEl){probeEl.remove();probeEl=null;}}
     function goArea(i){
@@ -1398,18 +1417,29 @@ function initViewer(job,surf,uiCfg){
     /* ONLY BAD CELLS: every face below 80% of the bar goes one flat grey, so the clusters stand
        out at full view; off, the scale's colours come back. A viewer's preference - nothing in
        the payload changes. */
+    function setRgb(en,rgb){const mp=en.actor.getMapper();
+      en.pd.getCellData().setScalars(vtk.Common.Core.vtkDataArray.newInstance(
+        {name:'quality',values:rgb,numberOfComponents:3}));
+      mp.setScalarModeToUseCellData();mp.setColorModeToDirectScalars();
+      if(mp.setInterpolateScalarsBeforeMapping)mp.setInterpolateScalarsBeforeMapping(false);
+      mp.setScalarVisibility(true);}
+    // RESULT-tmp4: while elements are chosen (a row past its limit, a bar of the spread) every other face sinks a
+    // little toward the canvas, so the chosen ones stand out in their own colours
+    const DIM=0.45,BG=sceneBg.map(x=>x*255);
+    const dimAt=(rgb,o)=>{for(let k=0;k<3;k++)rgb[o+k]=rgb[o+k]*(1-DIM)+BG[k]*DIM;};
     function paintFaces(m,rp){const cut=m?NEAR*M[m].limit:0;
-      entries.forEach(en=>{const mp=en.actor.getMapper();
+      entries.forEach(en=>{const mp=en.actor.getMapper(),mk=sel?sel.mask.get(en):null;
         if(rp&&en.q[m]){
           const v=en.q[m],rgb=new Uint8Array(v.length*3);
           for(let i=0;i<v.length;i++){
             if(onlyBad&&!(v[i]>=cut)){rgb[i*3]=NEUTRAL[0];rgb[i*3+1]=NEUTRAL[1];rgb[i*3+2]=NEUTRAL[2];}
-            else rp.color(v[i],rgb,i*3);}
-          en.pd.getCellData().setScalars(vtk.Common.Core.vtkDataArray.newInstance(
-            {name:'quality',values:rgb,numberOfComponents:3}));
-          mp.setScalarModeToUseCellData();mp.setColorModeToDirectScalars();
-          if(mp.setInterpolateScalarsBeforeMapping)mp.setInterpolateScalarsBeforeMapping(false);
-          mp.setScalarVisibility(true);}
+            else rp.color(v[i],rgb,i*3);
+            if(sel&&!(mk&&mk[i]))dimAt(rgb,i*3);}
+          setRgb(en,rgb);}
+        else if(sel){const c=en.actor.getProperty().getColor(),rgb=new Uint8Array(en.nCells*3);
+          for(let i=0;i<en.nCells;i++){rgb[i*3]=c[0]*255;rgb[i*3+1]=c[1]*255;rgb[i*3+2]=c[2]*255;
+            if(!(mk&&mk[i]))dimAt(rgb,i*3);}
+          setRgb(en,rgb);}
         else mp.setScalarVisibility(false);});}
     function setOnlyBad(b){
       onlyBad=!!b&&!!activeMetric&&areaSet.list.length>0;
@@ -1418,8 +1448,129 @@ function initViewer(job,surf,uiCfg){
       if(bt)bt.setAttribute('aria-pressed',String(onlyBad));
       return onlyBad;}
 
+    /* RESULT-tmp4: THE WORST, GONE TO. A row past its limit (the Notes list) or a bar of the spread (the histogram
+       under the scale) chooses elements: the mesh is coloured by that measure, the chosen drawn faces are outlined,
+       the chosen elements no face shows (inside the volume; the worst stored with the result) are small rings over the
+       view, everything else sinks a little, and the camera glides to frame them, keeping its bearing. The same row
+       or bar again, or Esc, goes back: the colouring and the camera the user had. Nothing here changes the mesh. */
+    const SEL_LINE=themeRgb('--part-cut',[0.886,0.878,0.831]),MAX_OUTLINED=20000;
+    const SPREAD=m=>(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
+    const flipNat=(m,x)=>M[m].low?M[m].best-x:x;
+    const camNow=()=>({f:cam.getFocalPoint().slice(),p:cam.getPosition().slice()});
+    function dropSel(){const s=sel;if(!s)return null;sel=null;
+      if(s.actor){ren.removeActor(s.actor);s.actor.delete&&s.actor.delete();}
+      if(s.release)s.release();if(s.svg)s.svg.remove();
+      return s;}
+    function clearSel(){const s=dropSel();if(!s)return false;
+      if(activeMetric!==s.prev.metric){selecting=true;try{setMetric(s.prev.metric);}finally{selecting=false;}}
+      else paintFaces(activeMetric,curRp);
+      const c=s.prev.cam,v=[c.p[0]-c.f[0],c.p[1]-c.f[1],c.p[2]-c.f[2]],d=Math.hypot(v[0],v[1],v[2])||1e-9;
+      flyTo(c.f,unit(v),d);
+      if(!pointing()&&!measuring)hintEl.textContent=activeMetric?HEAT_HINT:MOUSE_HINT;
+      if(s.onState)s.onState(false);
+      rw.render();return true;}
+    function select(spec,onState){
+      spec=spec||{};
+      if(sel&&spec.key&&sel.key===spec.key){clearSel();return false;}
+      const prev=sel?sel.prev:{metric:activeMetric,cam:camNow()};
+      const was=dropSel();if(was&&was.onState)was.onState(false);
+      const m=spec.metric&&M[spec.metric]?spec.metric:null;
+      if(m&&activeMetric!==m){selecting=true;try{setMetric(m);}finally{selecting=false;}}
+      hideProbe();
+      const test=spec.test||(m?(v=>v>M[m].limit):null);
+      const mask=new Map(),box=[Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity];
+      const grow=p=>{for(let k=0;k<3;k++){box[2*k]=Math.min(box[2*k],p[k]);box[2*k+1]=Math.max(box[2*k+1],p[k]);}};
+      let faces=0;
+      if(m&&test)shown().forEach(en=>{const v=en.q[m];if(!v)return;let mk=null;
+        for(let i=0;i<v.length;i++)if(test(v[i])){if(!mk)mk=new Uint8Array(v.length);mk[i]=1;faces++;grow(cellCenter(en,i));}
+        if(mk)mask.set(en,mk);});
+      // the elements stored with the result (worst first): those of a row, or those of the bar's range
+      let pts=(spec.places&&spec.places.worst)||(m&&SPREAD(m)?SPREAD(m).worst:null)||[];
+      if(spec.pointTest)pts=pts.filter(spec.pointTest);
+      pts=pts.filter(p=>Array.isArray(p)&&p.length>=3&&p.slice(0,3).every(Number.isFinite));
+      pts.forEach(grow);
+      // the outline: each chosen face's own edges, a line strip per face
+      const lp=[],ll=[];let outlined=0;
+      mask.forEach((mk,en)=>{const off=cellOffsets(en);
+        for(let i=0;i<mk.length&&outlined<MAX_OUTLINED;i++){if(!mk[i])continue;
+          const o=off[i],n=en.polys[o],base=lp.length/3;
+          for(let j=1;j<=n;j++){const q=en.polys[o+j]*3;lp.push(en.pts[q],en.pts[q+1],en.pts[q+2]);}
+          ll.push(n+1);for(let j=0;j<n;j++)ll.push(base+j);ll.push(base);outlined++;}});
+      let actor=null;
+      if(outlined){const pd=vtk.Common.DataModel.vtkPolyData.newInstance();
+        pd.getPoints().setData(Float32Array.from(lp),3);pd.getLines().setData(Uint32Array.from(ll));
+        const mp=vtk.Rendering.Core.vtkMapper.newInstance();mp.setInputData(pd);
+        if(mp.setRelativeCoincidentTopologyLineOffsetParameters)mp.setRelativeCoincidentTopologyLineOffsetParameters(-2,-6);
+        if(mp.setResolveCoincidentTopology)mp.setResolveCoincidentTopology(1);
+        actor=vtk.Rendering.Core.vtkActor.newInstance();actor.setMapper(mp);actor.setPickable(false);
+        const pr=actor.getProperty();pr.setColor(SEL_LINE[0],SEL_LINE[1],SEL_LINE[2]);pr.setLineWidth(2);pr.setLighting(false);
+        ren.addActor(actor);}
+      // the elements no drawn face holds: a small ring each, over the view
+      let svg=null,release=null;
+      if(pts.length){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+        svg.setAttribute('class','v-selpts');svg.setAttribute('aria-hidden','true');
+        svg.innerHTML=pts.map(()=>'<circle r="4"/>').join('');host.appendChild(svg);
+        const cs=svg.children;
+        release=overlay.each((aspect,rect)=>{for(let i=0;i<pts.length;i++){const c=cs[i];
+          const nd=ren.worldToNormalizedDisplay(pts[i][0],pts[i][1],pts[i][2],aspect);
+          if(!(nd[2]>0&&nd[2]<1)){c.setAttribute('visibility','hidden');continue;}
+          c.setAttribute('visibility','visible');c.setAttribute('cx',nd[0]*rect.width);c.setAttribute('cy',(1-nd[1])*rect.height);}});}
+      sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,actor,svg,release,prev,onState:onState||null,
+           words:spec.words||''};
+      paintFaces(activeMetric,curRp);
+      if(!pointing()&&!measuring)hintEl.textContent=(spec.words?spec.words+' · ':'')+'Esc to go back';
+      if(onState)onState(true);
+      // the glide: the chosen places framed, from the bearing the user has
+      if(box[0]<=box[1]){const c=[(box[0]+box[1])/2,(box[2]+box[3])/2,(box[4]+box[5])/2];
+        const r=Math.max(0.5*Math.hypot(box[1]-box[0],box[3]-box[2],box[5]-box[4]),4*faceTyp(shown()));
+        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],1.25*r/tanHalf()));
+        const f=cam.getFocalPoint(),p=cam.getPosition();
+        flyTo(c,offUp(unit([p[0]-f[0],p[1]-f[1],p[2]-f[2]])),d);}
+      rw.render();
+      return true;}
+    document.addEventListener('keydown',function onEsc(e){
+      if(!document.body.contains(host)){document.removeEventListener('keydown',onEsc);return;}
+      if(e.key!=='Escape'||!sel||!host.offsetParent)return;
+      clearSel();});
+
+    /* THE SPREAD under the scale: a bar per band of the measure, best on the left, the limit one line, the part of
+       a bar past the limit in the warning colour, and one line of words. A bar chooses its elements. */
+    const natFmt=(m,x)=>fmt(m,flipNat(m,x));
+    function histWords(s){const noun=String(s.noun||NOUN);
+      return `${(s.n-s.past).toLocaleString('en-US')} of ${s.n.toLocaleString('en-US')} ${noun}${s.n===1?'':'s'} within the limit`
+        +(s.measured_on==='surface'?' (on the surface)':'');}
+    function binWords(m,s,i){const c=s.counts[i],noun=String(s.noun||NOUN),last=i===s.counts.length-1;
+      return `${c.toLocaleString('en-US')} ${noun}${c===1?'':'s'} `
+        +(last&&s.open_top?`${M[m].low?'at':'from'} ${natFmt(m,s.edges[i])} ${M[m].low?'or under':'and up'}`
+                          :`from ${natFmt(m,s.edges[i])} to ${natFmt(m,s.edges[i+1])}`);}
+    function histHtml(m){const s=SPREAD(m);if(!s||!Array.isArray(s.counts)||!s.counts.length)return '';
+      const nb=s.counts.length,mx=Math.max(...s.counts)||1;
+      const bars=s.counts.map((c,i)=>{const h=c?Math.max(6,100*Math.sqrt(c/mx)):0,pp=c?100*(s.past_counts[i]||0)/c:0;
+        return `<button type="button" class="hb" data-i="${i}" style="height:${h.toFixed(1)}%"${c?'':' disabled'} aria-pressed="false" `
+          +`title="${esc(binWords(m,s,i))}" aria-label="${esc(binWords(m,s,i))}">`
+          +(pp?`<i style="height:${pp.toFixed(1)}%"></i>`:'')+`</button>`;}).join('');
+      const lim=s.limit_at!=null?`<span class="hl" style="left:${(100*s.limit_at/nb).toFixed(2)}%" aria-hidden="true"></span>`:'';
+      // every element at one value (a mesh of perfect cubes) has no spread to draw: the words alone
+      return `<div class="v-hist" role="group" aria-label="How the ${esc(M[m].label)} is spread">`
+        +(nb>1?`<div class="hbars">${bars}${lim}</div>`:'')+`<p class="hw">${esc(histWords(s))}</p></div>`;}
+    function selectBar(m,i){const s=SPREAD(m);if(!s||!s.counts[i])return false;
+      const nb=s.counts.length,a=flipNat(m,s.edges[i]),b=flipNat(m,s.edges[i+1]);
+      const inBin=w=>(i===0||w>a)&&(i===nb-1||w<=b);
+      const words=binWords(m,s,i);
+      return select({key:`bar:${m}:${i}`,metric:m,test:inBin,pointTest:p=>inBin(flipNat(m,p[3])),words},on=>{
+        if(!legend)return;
+        legend.querySelectorAll('.v-hist .hb').forEach(x=>x.setAttribute('aria-pressed',String(on&&Number(x.dataset.i)===i)));
+        const hw=legend.querySelector('.v-hist .hw');if(!hw)return;
+        if(!on){hw.textContent=histWords(s);return;}
+        const shown=sel?sel.faces+sel.points:0;
+        hw.textContent=words+(shown<s.counts[i]?` · ${shown.toLocaleString('en-US')} shown`:'');});}
+    function wireHist(m){if(!legend)return;
+      legend.querySelectorAll('.v-hist .hb').forEach(b=>{b.onclick=()=>selectBar(m,Number(b.dataset.i));});}
+
     function setMetric(m){
       if(m===activeMetric)m=null;
+      // another measure chosen while elements are chosen: the choice goes (the camera stays where it is)
+      if(sel&&!selecting){const s=dropSel();if(s.onState)s.onState(false);}
       cancelFly();
       activeMetric=m;onlyBad=false;selArea=-1;
       const rp=m?ramp(m):null;curRp=rp;
@@ -1451,9 +1602,10 @@ function initViewer(job,surf,uiCfg){
              ?`<span class="over">${md.n_over.toLocaleString()} ${NOUN}${md.n_over!==1?'s':''} ${pastWord(m)}</span>`
              :rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`
                      :`<span class="ok">none over</span>`)
+          +histHtml(m)
           +areasHtml(m);
         legend.querySelector('.x').onclick=()=>setMetric(null);
-        wireAreas();
+        wireAreas();wireHist(m);
         // a press or a scroll on the scale is not the start of an orbit or a zoom
         shield(legend);
         host.appendChild(legend);}
@@ -1534,6 +1686,12 @@ function initViewer(job,surf,uiCfg){
       cellPx:i=>{const a=areaSet.list[i];if(!a)return null;
         return a.size*(host.clientHeight||600)/(2*camDist()*tanHalf());},
       probe:(patch,cid)=>{const en=entries.find(t=>t.patch===patch);if(en)showProbe(en,cid);return lastProbe;},
+      // RESULT-tmp4: choose elements as a row past its limit does ({key, metric, places, words}); the same key
+      // again, or clear(), goes back. selection(): what is chosen; spread(m): the bars stored with the result
+      select:(spec,onState)=>select(spec,onState),clear:()=>clearSel(),selectBar:(m,i)=>selectBar(m,i),
+      selection:()=>sel?{key:sel.key,metric:sel.metric,faces:sel.faces,outlined:sel.outlined,points:sel.points,
+                          words:sel.words}:null,
+      spread:m=>SPREAD(m),
       last:()=>lastProbe,legend:()=>!!legend,
       extras:()=>ren.getActors().filter(a=>!entries.some(en=>en.actor===a)
         &&!(chg&&chg.owns(a))).length,

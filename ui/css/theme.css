@@ -832,6 +832,22 @@ th,td{border-color:var(--border)}
 .v-legend .ar-over{color:var(--danger)}
 .v-legend .ar-v{color:var(--text);font-variant-numeric:tabular-nums}
 .v-legend .ar-none{margin:0;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4}
+/* RESULT-tmp4: the spread under the scale - quiet bars, best on the left, the limit one line, the part of a bar
+   past the limit in the warning colour, one line of words; a bar chooses its elements */
+.v-legend .v-hist{margin-top:8px}
+.v-hist .hbars{position:relative;display:flex;align-items:flex-end;gap:2px;height:34px;border-bottom:1px solid var(--divider)}
+.v-hist .hb{position:relative;flex:1;min-width:0;display:flex;align-items:flex-end;padding:0;border:0;
+  border-radius:1px 1px 0 0;background:var(--text-faint);opacity:.5;cursor:pointer}
+.v-hist .hb i{display:block;width:100%;border-radius:inherit;background:var(--warn)}
+.v-hist .hb:hover,.v-hist .hb[aria-pressed="true"]{opacity:1}
+.v-hist .hb:disabled{cursor:default}
+.v-hist .hb:focus-visible{outline:1px solid var(--border-strong);outline-offset:1px}
+.v-hist .hl{position:absolute;top:-4px;bottom:-1px;width:1px;margin-left:-1.5px;background:var(--text);pointer-events:none}
+.v-hist .hw{margin:5px 0 0;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.35;font-variant-numeric:tabular-nums;
+  white-space:normal}
+/* the chosen elements no face shows: a small ring each, over the view */
+.v-selpts{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:5}
+.v-selpts circle{fill:none;stroke:var(--part-cut);stroke-width:1.5}
 
 /* the readout: what the face reads, against the bar, and why it likely does */
 /* below the floating toolbar and the colour line, never under them; taller than the canvas it scrolls inside itself */
@@ -1493,6 +1509,9 @@ th,td{border-color:var(--border)}
 .rp-kind b{font-weight:500;color:var(--text);font-size:var(--fs-md)}
 .rp-c{font:var(--fs-sm)/1 var(--sans);color:var(--text-faint);font-variant-numeric:tabular-nums}
 .rp-why{grid-column:1/3;font-size:var(--fs-sm);color:var(--text-faint)}
+.rp-cnt{grid-column:1/3;font-size:var(--fs-sm);color:var(--warn);font-variant-numeric:tabular-nums}
+button.rp-past[aria-pressed="true"]{background:var(--hover)}
+button.rp-past[aria-pressed="true"] b{color:var(--accent-text)}
 .rp-at{grid-column:1/3;font-size:var(--fs-xs);color:var(--accent-text)}
 .rp-at:empty{display:none}
 button.rp-kind{cursor:pointer;border-radius:var(--r-sm,6px)}
