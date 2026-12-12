@@ -1738,6 +1738,8 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.fea-plan-opt,.fea-el .fea-conn-opt):not(:has(input:checked)){display:none}
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-plan:has(.fea-plan-opts)>.rc-row .rc-v{display:none}
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-gap-opt{cursor:default}
+/* D1-ui: a naming past its grace shows Proceed (and only Proceed) - the screen still goes on by itself after it */
+.gc-stage.info-tab.auto-go.go-shown .gc-actions{display:flex}
 /* the shell's legend is in the tab's Shell section: its quiet copy over the part is for a panel that has gone */
 .gc-stage.info-tab:is(.auto-go,.iv-plain) .iv-shell-note{display:none}
 /* a flow part's form as a quiet list: no table head, no "sure" column; a value looks like text until pointed at,
