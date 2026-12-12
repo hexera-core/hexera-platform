@@ -952,6 +952,10 @@ async def _run_async(req: JobRequest) -> dict:
         # WHAT THE CHECK TOLD THE USER about the part and they went on with (CHECK-1, CHECK-3): said on the result
         from meshpipeline.application.geometry_confirmation import confirmed_check_said
         initial_state["check_said"] = await asyncio.to_thread(confirmed_check_said, str(session_id or ""))
+        # LOOSE-1: SURFACES IN NO SOLID beside the solids, as the check measured them - a solid mesh leaves them out,
+        # and the result says how much of the model that is (never a pass above application/loose_surface's share)
+        from meshpipeline.application import loose_surface as _loose
+        initial_state["loose_surface"] = await asyncio.to_thread(_loose.for_run, str(session_id or ""))
         # THE HOLES THE USER MARKED NOT AN OPENING (INS-54): the inside wrap closes the ones that open into the fluid
         from meshpipeline.application.geometry_confirmation import confirmed_closed_holes
         initial_state["closed_holes"] = await asyncio.to_thread(confirmed_closed_holes, str(session_id or ""))
@@ -1333,6 +1337,10 @@ async def _run_async(req: JobRequest) -> dict:
         # of the surface (LAD-cfd-5) says how far the wrap lies from the CAD, and where it bridged
         from meshpipeline.application.final_result import wrapped_surface_caveat
         _wrap_caveat = wrapped_surface_caveat(_run_outcome)
+        # and the surfaces in no solid the solid mesh left out (LOOSE-1): above a small share of the model it is a check
+        # that did not pass, never "passed" (the yacht of 11 Dec: 98.8% of its surface left out, "Passed with notes")
+        from meshpipeline.application.final_result import loose_surface_caveat
+        _loose_caveat = loose_surface_caveat(_run_outcome)
         # and the part's cell need (RUN-18): a plan held under what the part needs - past the size we build without
         # asking, or the user's own count - says what it needs, roughly how long, what is short and what to type
         from meshpipeline.application.final_result import part_needs_more_caveat
@@ -1721,6 +1729,7 @@ async def _run_async(req: JobRequest) -> dict:
                                      + ([_narrow_caveat] if _narrow_caveat else [])
                                      + ([_scale_caveat] if _scale_caveat else [])
                                      + ([_wrap_caveat] if _wrap_caveat else [])
+                                     + ([_loose_caveat] if _loose_caveat else [])
                                      + ([_need_caveat] if _need_caveat else [])
                                      + ([_gap_named_caveat] if _gap_named_caveat else [])
                                      + ([_fidelity_caveat] if _fidelity_caveat else [])

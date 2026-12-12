@@ -3229,6 +3229,12 @@ def _fea_measure_cad(path: Path, interp_ref, ref):
         names = global_face_names(shape)
         if len(names) == len(surface.names):
             surface.names = list(names)
+    if not flat:
+        # LOOSE-1: solids with surfaces beside them that belong to no solid - what a solid mesh leaves out, and the
+        # check's thinnest wall and hot spots taken from the solids it meshes (a yacht's 28 fittings beside its hull)
+        from meshpipeline.application import loose_surface
+
+        loose_surface.measure(shape, record, surface)
     # TIME-21: how big the surface the sizing measures against is (application/big_sizing.predicted_worker_s)
     record["surface_triangles"] = int(len(surface.tris))
     return shape, record, surface
