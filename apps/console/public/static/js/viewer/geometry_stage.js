@@ -549,7 +549,9 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     goOn: () => { if (box.dataset.wait === "naming") delete box.dataset.wait; },
     // D1 (the yacht, 11 Dec: 9 min of naming with no Proceed): a naming that runs long never keeps the screen from
     // the user - the panel shows, with its Proceed, on the measured part; the names land on it when they come
-    showProceed: () => { if (box.dataset.wait === "naming") delete box.dataset.wait; box.classList.remove("auto-go"); } };
+    // D1-ui: Proceed SHOWN for the user to go on now with the measured part; the screen still goes on by itself
+    // when the naming lands (auto-go and the naming wait stay)
+    showProceed: () => { box.classList.add("go-shown"); } };
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */

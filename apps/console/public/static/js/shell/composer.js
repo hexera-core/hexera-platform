@@ -214,6 +214,9 @@ let _holdMs = 0;
 /* D1: how long a words-opened flow screen waits on the naming before it shows its Proceed (the measured part is
    enough to go on; the model's names are an improvement, not a gate) */
 export const NAMING_GRACE_MS = 45 * 1000;
+let _namingGraceMs = NAMING_GRACE_MS;
+/* support hook for the ui tier: a short grace (null: back to NAMING_GRACE_MS) */
+export function setNamingGrace(ms) { _namingGraceMs = ms == null ? NAMING_GRACE_MS : ms; }
 function holdInput(placeholder, ms) {
   _held = true; disableInput(); setPlaceholder(placeholder);
   _holdMs = ms;
@@ -272,15 +275,15 @@ export async function watchGeometryCheck(sessionId) {
   const routed = (d) => (d.thermal ? d : { ...d, go: true });
   const holds = () => stageKind === "thermal";
   // a flow screen goes on once the part is named and the chat has nothing waiting on the user (through or around)
-  // D1 (the yacht, 11 Dec: "Naming what it sees" for 9 min, no Proceed): past NAMING_GRACE_MS of naming the panel
-  // shows with its Proceed on the measured part - the names land on it when they come, or never, and it is still his
+  // D1 (the yacht, 11 Dec: "Naming what it sees" for 9 min, no Proceed): past NAMING_GRACE_MS of naming its Proceed
+  // shows, so he can go on now with the measured part; the screen still goes on by itself when the naming lands
   let namingSince = 0;
   const pace = (d) => {
     if (!stage || stageKind !== "flow" || !stage.hold || !d) return;
     if (d.status !== "ready" || d.named === false) {
+      stage.hold("naming");
       if (d.status === "scouted" && !namingSince) namingSince = Date.now();
-      if (namingSince && Date.now() - namingSince > NAMING_GRACE_MS && stage.showProceed) stage.showProceed();
-      else stage.hold("naming");
+      if (namingSince && Date.now() - namingSince > _namingGraceMs && stage.showProceed) stage.showProceed();
     }
     else if (d.ask && d.ask.reply) stage.hold("ask");
     else stage.goOn();
