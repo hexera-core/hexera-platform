@@ -121,6 +121,9 @@ def _link_rows(resp: dict, mesh) -> None:
                 cap=WORST_CAP)
             import logging
             logging.getLogger(__name__).info("solid element places: %.2fs (RESULT-4)", time.monotonic() - t0)
+        # an analysis model's view measured its solid elements itself (engines/fea_view_quality.model_fields): the
+        # places of the rows no measure reads come with it, in the view's lengths
+        places = places or (resp.get("quality_fields") or {}).get("row_places")
         link_rows(rows, metrics, places)
     except Exception as exc:  # noqa: BLE001 - a link is a convenience; the view stands without it
         import logging
