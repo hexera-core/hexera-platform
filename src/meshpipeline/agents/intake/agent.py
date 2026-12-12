@@ -1587,6 +1587,13 @@ async def node_intake(state: PipelineState) -> dict:
         system += _rw.model_engine_block(await asyncio.to_thread(_rw.model_plan, SimpleNamespace(
             id=str(state.get("session_id")), messages=list(state.get("messages") or []),
             user_notes=list(state.get("user_notes") or [])), None))
+        if state.get("request_txt"):
+            # CHAT-N11: at the plan step, the plan card as it is on screen and the check's state - the same facts the
+            # reply writer gets (the yacht's "which mesher will you use, and why?" is the intake's to answer)
+            _card_s = _rw.card_session_of(state)
+            system += _rw.plan_card_block(
+                await asyncio.to_thread(_rw.plan_card_said, _card_s),
+                await asyncio.to_thread(_rw.check_state, _card_s.id, _card_s.messages, planned=True))
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages, place_held=bool(_run_job))
 

@@ -306,6 +306,11 @@ async def _while_checking_reply(session_repo, owner_id: str, session_id, organiz
     except Exception:  # noqa: BLE001 - answered without the conversation
         pass
     reply = await RW.while_checking(messages, text, fallback=fallback, session_id=str(session_id), user_id=owner_id)
+    # CHAT-N11: THE CHECK MAY HAVE MOVED ON WHILE THE REPLY WAS WRITTEN (dev, 12 Dec, the yacht: asked as the check
+    # finished, answered "the part check is still being drawn" and "a snapped cube mesh" under the confirmed check and
+    # the plan card's "Engine: hex core") - then it is answered again as things stand, with the card's facts
+    again = await _after_the_check(session_repo, owner_id, session_id, organization_id, text=text)
+    reply = again or reply
     try:
         async with get_db() as db:
             await session_repo.append_message(db, session_id, "assistant", reply)
@@ -313,6 +318,48 @@ async def _while_checking_reply(session_repo, owner_id: str, session_id, organiz
     except Exception as exc:  # noqa: BLE001 - said, not kept: the next message is answered all the same
         logger.warning("chat: the part-check reply was not kept (%s) - session=%s", type(exc).__name__, session_id)
     return reply
+
+
+#: CHAT-N11: how long a message the check moved on from waits for the plan the confirm is making (the confirm's own turn)
+MOVED_ON_PLAN_WAIT_S = 30.0
+MOVED_ON_POLL_S = 1.0
+
+
+async def _after_the_check(session_repo, owner_id: str, session_id, organization_id, *, text: str) -> str:
+    """CHAT-N11: the reply to a message sent while the part was drawn, written again when the check has moved on since
+    (done, or confirmed) - from the plan step's facts: the plan card as it is on screen and the check's true state; a
+    plan being made by the confirm is waited for, bounded. "" when the check is still being drawn (the first reply
+    stands) or nothing could be written. Never raises."""
+    import asyncio
+    import time
+
+    from meshpipeline.agents.intake import plan_reply as PR
+    from meshpipeline.agents.intake import reply_writer as RW
+    sid = str(session_id)
+    try:
+        if not await asyncio.to_thread(RW.check_moved_on, sid):
+            return ""
+        t0 = time.monotonic()
+        while True:
+            async with get_db() as db:
+                held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+            if held is None:
+                return ""
+            planned = bool(getattr(held, "request_txt", None))
+            msgs = list(getattr(held, "messages", None) or [])
+            if planned or not RW.check_confirmed(sid, msgs) or time.monotonic() - t0 >= MOVED_ON_PLAN_WAIT_S:
+                break
+            await asyncio.sleep(MOVED_ON_POLL_S)
+        card = await asyncio.to_thread(RW.plan_card_said, held)
+        state = await asyncio.to_thread(RW.check_state, sid, msgs, planned=planned)
+        got = await PR.say(held, words=text, did=[RW.item(text, RW.NOTHING)], plain=RW.moved_on_plain(card, state),
+                           owner_id=owner_id, where="checking_moved_on", stage=RW.MOVED_ON_STAGE)
+        logger.info("chat: the check moved on while the reply was written - answered again (%s, %s) - session=%s",
+                    RW.RULE_CARD_SAID, got.get("source"), sid)
+        return str(got.get("text") or "")
+    except Exception as exc:  # noqa: BLE001 - the first reply stands
+        logger.info("chat: no reply after the check moved on (%s) - session=%s", type(exc).__name__, sid)
+        return ""
 
 
 async def _before_route_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
