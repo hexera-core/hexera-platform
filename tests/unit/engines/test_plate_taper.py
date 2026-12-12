@@ -301,7 +301,6 @@ def test_a_chamfer_is_read_and_a_rib_or_a_face_between_two_chamfers_is_not():
     ("all four top edges, 4 mm", 4.0, _top(24.0), (100.0, 60.0, 24.0), 4.0, 4),
     ("one top edge", 4.0, lambda a, b: _top(24.0)(a, b) and abs(a[1]) < 1e-6 and abs(b[1]) < 1e-6, (100.0, 60.0, 24.0), 4.0, 1),
     ("top and bottom edges, 2 mm on a 12 mm plate", 2.0, _flat_ends, (100.0, 60.0, 12.0), 4.0, 8),
-    ("a 1 mm chamfer at 4 mm: a narrow row", 1.0, _top(24.0), (100.0, 60.0, 24.0), 4.0, 4),
     ("four upright edges, 6 mm, at 2 mm", 6.0, _upright, (100.0, 60.0, 24.0), 2.0, 4),
 ])
 def test_a_chamfered_block_is_all_bricks_on_its_chamfers(tmp_path, name, d, pick, box, size, edges):
@@ -510,3 +509,134 @@ def test_a_wall_with_a_fillet_at_its_foot_on_both_sides_is_all_hexahedra(tmp_pat
         s = _cut(s, _cyl(x, 25, 0, 4.0, 10.0))
     _m, r, kinds = _build(s, tmp_path, 4.0)
     assert set(kinds) == {"CHEXA"} and r["tapered_holes"]["fillets"] == 2 and r["tapered_holes"]["kept"]
+
+
+# ---- PLAN-hex18: mitred corners, chamfers smaller than an element, a value at its limit ------------------------------
+
+def _grid(nx, ny, nz):
+    """A block of unit hexahedra: (nodes, hexahedra in CHEXA order)."""
+    ids = np.arange((nx + 1) * (ny + 1) * (nz + 1)).reshape(nx + 1, ny + 1, nz + 1)
+    xyz = np.array([[i, j, k] for i in range(nx + 1) for j in range(ny + 1) for k in range(nz + 1)], float)
+    hexa = [[ids[i, j, k], ids[i + 1, j, k], ids[i + 1, j + 1, k], ids[i, j + 1, k],
+             ids[i, j, k + 1], ids[i + 1, j, k + 1], ids[i + 1, j + 1, k + 1], ids[i, j + 1, k + 1]]
+            for i in range(nx) for j in range(ny) for k in range(nz)]
+    return xyz, np.array(hexa, int)
+
+
+def _two_steps():
+    """The steps of two chamfers (1 x 1) along the x = 0 and the y = 0 top edges of a block whose floor is z = 2."""
+    from meshpipeline.engines import plate_taper as pt
+
+    z, x, y = np.array([0.0, 0, 1]), np.array([1.0, 0, 0]), np.array([0.0, 1, 0])
+    return [pt.Ramp(up=z, out=-x, along=np.cross(z, -x), up_lo=2.0, up_hi=3.0, out_lo=-1.0, out_hi=0.0, run=(-3.0, 0.0)),
+            pt.Ramp(up=-y, out=z, along=np.cross(-y, z), up_lo=-1.0, up_hi=0.0, out_lo=2.0, out_hi=3.0, run=(0.0, 3.0))]
+
+
+def test_the_corner_two_steps_share_is_mitred_node_for_node():
+    """PLAN-hex18, the mitre alone: the corner's column of hexahedra goes, the two sides it leaves are one, on the
+    corner's diagonal. (The second chamfer is read with its two faces the other way round: only the order they were
+    read in.)"""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(3, 3, 2)
+    out, hx, pn, got = pt.mitred(xyz, hexa, np.zeros((0, 6), int), _two_steps(), 1e-9)
+    assert got == {"corners": 1, "left": 0} and len(hx) == len(hexa) - 2 and len(pn) == 0
+    assert len(out) == len(xyz) - 2 * 3                              # (the corner's own line, and one of each pair)
+    assert len(np.unique(hx)) == len(out)                            # no node left over
+    # the two hexahedra beside the corner now meet on the diagonal: a node at the corner, none at (1, 0) or (0, 1)
+    plan = {(round(float(p[0]), 9), round(float(p[1]), 9)) for p in out}
+    assert (0.0, 0.0) in plan and (1.0, 0.0) not in plan and (0.0, 1.0) not in plan and (1.0, 1.0) in plan
+    p = out[hx]
+    vol = np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 3] - p[:, 0]), p[:, 4] - p[:, 0])
+    assert (vol > 0.0).all()
+    # a corner that is not the body's own all the way (another element on its outer face) is left as it was
+    more = np.vstack([xyz, [[-1.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-1.0, 1, 1]]])
+    n = len(xyz)
+    ids = {tuple(int(v) for v in q): k for k, q in enumerate(xyz)}
+    beside = [n, ids[(0, 0, 0)], ids[(0, 1, 0)], n + 1, n + 2, ids[(0, 0, 1)], ids[(0, 1, 1)], n + 3]
+    _o, hx2, _p, got2 = pt.mitred(more, np.vstack([hexa, beside]), np.zeros((0, 6), int), _two_steps(), 1e-9)
+    assert got2 == {"corners": 0, "left": 1} and len(hx2) == len(hexa) + 1
+
+
+def test_a_hexahedron_folded_on_a_crease_is_two_wedges_and_so_is_the_one_behind_it():
+    """PLAN-hex18: the top face of a column of two hexahedra is folded on one diagonal (the body's surface is flat
+    up to the line x + y = 1 and slanted past it). Both become two wedges cut on that diagonal; a face that is only
+    twisted (no diagonal lies on the surface) is left whole and counted."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(1, 1, 2)
+    top = int(np.flatnonzero((xyz == [1.0, 1.0, 2.0]).all(axis=1))[0])
+    xyz[top, 2] = 2.5
+
+    def gap(p):
+        return abs(float(p[2]) - (2.0 + 0.5 * max(0.0, float(p[0] + p[1]) - 1.0))) if p[2] > 1.5 else 0.0
+
+    hx, pn, got = pt.split_creased(xyz, hexa, np.zeros((0, 6), int), gap)
+    assert got == {"columns": 1, "wedges": 4, "left": 0} and len(hx) == 0 and len(pn) == 4
+    p = xyz[pn]
+    assert (np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), p[:, 3] - p[:, 0]) > 0.0).all()
+    cut = {tuple(sorted((round(float(xyz[n][0])), round(float(xyz[n][1]))) for n in w[:3])) for w in pn}
+    assert all((1, 0) in tri and (0, 1) in tri for tri in cut)       # every wedge has the crease as an edge
+    hx, pn, got = pt.split_creased(xyz, hexa, np.zeros((0, 6), int), lambda p: 0.3)
+    assert got == {"columns": 0, "wedges": 0, "left": 1} and len(hx) == 2 and len(pn) == 0
+
+
+def test_where_two_chamfers_meet_an_element_edge_lies_on_the_line_between_them(tmp_path):
+    """PLAN-hex18 (read on dev, 12 Dec: warp 60 on 20 elements of this block at 4 mm). Now the four corners are
+    mitred: all hexahedra, no face folded 60 degrees, and nodes on each mitre line from its foot to its top."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import solid_shape as ss
+
+    m, r, kinds = _build(_chamfered(4.0, _top(24.0)), tmp_path, 4.0)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["mitres"] == {"corners": 4, "left": 0}, (kinds, th)
+    sq = ss.measure(m)
+    assert sq["invalid"] == 0 and sq["figures"]["warp_deg"]["worst"] < 30.0 and sq["figures"]["warp_deg"]["past"] <= 8
+    assert th["past_a_limit"] <= 8
+    x = np.asarray(m.nodes, float)
+    on = (np.abs(x[:, 0] - x[:, 1]) < 1e-6) & (x[:, 0] <= 4.0 + 1e-6) & (np.abs(x[:, 2] - 20.0 - x[:, 0]) < 1e-6)
+    assert int(on.sum()) >= 3 and x[on][:, 0].min() < 1e-6 and x[on][:, 0].max() > 4.0 - 1e-6
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
+
+
+def test_a_chamfer_smaller_than_an_element_is_one_line_of_nodes(tmp_path):
+    """PLAN-hex18 (read on dev: edge ratio 8.78 on 172 elements of this block, a 1 mm chamfer at 4 mm). Squared into
+    a step it is a column 0.5 mm wide. Filled instead, the edge's own line of nodes carries it: nothing past a limit,
+    every node of the body's skin still on the body."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.engines import plate_prism as pp
+    from meshpipeline.engines import plate_taper as pt
+    from meshpipeline.engines import solid_shape as ss
+
+    shape = _chamfered(1.0, _top(24.0))
+    sq = pt.squared(_solid(shape), 4.0)
+    assert sq is not None and all(r.fill for r in sq[1]) and pp.volume(sq[0]) > pp.volume(_solid(shape))
+    assert not any(r.fill for r in pt.squared(_solid(shape), 2.0)[1])          # at 2 mm it has a row of its own
+    m, r, kinds = _build(shape, tmp_path, 4.0)
+    th = r["tapered_holes"]
+    assert th["kept"] and th["small_edges"] == 4 and th["past_a_limit"] == 0, th
+    assert set(kinds) <= {"CHEXA", "CPENTA"} and kinds.get("CPENTA", 0) <= 0.05 * kinds["CHEXA"], kinds
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["past_any"] == 0 and got["figures"]["aspect"]["worst"] < 3.0
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 5e-3 * r["cad_volume_mm3"]
+    x = np.asarray(m.nodes, float)
+    shell = TopExp_Explorer(_solid(shape), TopAbs_SHELL).Current()
+    edge = np.flatnonzero((x[:, 2] > 23.0) & ((x[:, 0] < 1.0) | (x[:, 1] < 1.0)))
+    assert len(edge) and max(BRepExtrema_DistShapeShape(
+        BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(v) for v in x[n]])).Vertex(), shell).Value() for n in edge) < 1e-5
+    assert any("smaller than an element" in n for n in r.get("sweep_notes") or [])
+
+
+def test_a_value_at_its_limit_is_not_past_it():
+    from meshpipeline.engines import solid_shape as ss
+
+    assert ss._past(np.array([135.0000001, 135.01, 120.0]), "<=", 135.0).tolist() == [False, True, False]
+    assert ss._past(np.array([44.9999999, 44.9, 60.0]), ">=", 45.0).tolist() == [False, True, False]
