@@ -1,4 +1,4 @@
-# Responsibility: VIEW-thick1 - the wall thickness the check measured under every CAD face, for the stage's
+# Responsibility: VIEW-3 - the wall thickness the check measured under every CAD face, for the stage's
 # "Thickness" view before the run: the face map's triangles with their face, each face's wall (or "not measured"),
 # the range, and the part's thin spots as marks.
 # Owns: the per-face reading of the stored FEA measurement for the screen, its words and the payload.
@@ -15,7 +15,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-RULE = "VIEW-thick1"
+RULE = "VIEW-3"
 VERSION = 1
 #: the most thin spots marked (the record keeps the part's thinnest already: cad/fea_features.MAX_THIN_SPOTS_PART)
 MAX_MARKS = 12

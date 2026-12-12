@@ -1,4 +1,4 @@
-// Responsibility: VIEW-thick1 on the stage - before the run, every CAD face painted by the wall the check measured
+// Responsibility: VIEW-3 on the stage - before the run, every CAD face painted by the wall the check measured
 // under it on the muted ramp the shell's mid-surface uses (thin dark blue, thick sand), a legend of the range in mm
 // and of the faces with no wall measured, the thin spots dotted, and one line under the pointer: "1.52 mm wall".
 // Owns: the Thickness legend and its colours; the painting, the dots and the hover line are the shared face paint

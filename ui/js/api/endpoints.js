@@ -364,7 +364,7 @@ export async function getEdgeHealth(sessionId) {
   return r.json();
 }
 
-/** VIEW-thick1: the wall the check measured under every face, and the thin spots (application/wall_map) - the
+/** VIEW-3: the wall the check measured under every face, and the thin spots (application/wall_map) - the
  *  stage's Thickness view. Rejects (404) when no wall was measured. */
 export async function getThickness(sessionId) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/thickness`, { headers: headers() });

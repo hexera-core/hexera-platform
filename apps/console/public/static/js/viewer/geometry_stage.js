@@ -44,7 +44,7 @@ import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng,
 import { hasProblems, mountHealth } from "./health_view.js";
 // VIEW-sizes1: the plan's element size face by face, before Proceed, on a switch beside it
 import { mountSizes } from "./sizes_view.js";
-// VIEW-thick1: the wall the check measured under every face, before the run, on a third switch
+// VIEW-3: the wall the check measured under every face, before the run, on a third switch
 import { mountThickness } from "./thick_view.js";
 
 // the loader and the decoders moved to the one module every scene shares; they are re-exported
@@ -1357,7 +1357,7 @@ function initScene(sessionId, box, surf, p) {
      the full reading lands (`loadHealth`, from the stage's update). */
   let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
   let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-sizes1 (below)
-  let thick = null, thickBtn = null, thickBusy = false;     // VIEW-thick1 (below)
+  let thick = null, thickBtn = null, thickBusy = false;     // VIEW-3 (below)
   async function loadHealth() {
     if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
     healthBusy = true; healthTries += 1;
@@ -1401,7 +1401,7 @@ function initScene(sessionId, box, surf, p) {
     if (show || was) { offHealth(); offThick(); sizes.set(true); sizesBtn.set(true); }
   }
 
-  /* VIEW-thick1: THE WALLS, before the run - every face painted by the wall the check measured under it (the reading
+  /* VIEW-3: THE WALLS, before the run - every face painted by the wall the check measured under it (the reading
      the plan sizes by), its thin spots dotted, one line under the pointer ("1.52 mm wall"); a face with no wall
      measured keeps the part's grey and the legend counts it. Read from what the check stored (application/wall_map);
      asked for once the part is measured (`loadThickness`, from the FEA stage) and again each time it is turned on (a
@@ -1460,7 +1460,7 @@ function initScene(sessionId, box, surf, p) {
       legend: sizes.legend.hidden ? "" : sizes.legend.textContent.trim(),
       skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
     sizesLineAt: (x, y) => (sizes ? sizes.lineAt(x, y) : ""),
-    // VIEW-thick1: the Thickness view as drawn, and the line a screen point would show
+    // VIEW-3: the Thickness view as drawn, and the line a screen point would show
     thickness: () => (thick ? { on: thick.on(), button: !!thickBtn, marks: thick.marks(),
       pressed: thickBtn ? thickBtn.getAttribute("aria-pressed") === "true" : false,
       legend: thick.legend.hidden ? "" : thick.legend.textContent.trim(),
@@ -1671,7 +1671,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     loadOverlay();
     // VIEW-sizes1: a plan already made when the stage opens can be shown on the part at once
     if (f.plan && f.plan.state !== "sizing") scene.loadSizes();
-    // VIEW-thick1: so can the walls of a part already measured
+    // VIEW-3: so can the walls of a part already measured
     if (f.measure && f.measure.measured) scene.loadThickness();
     // NOTE-spec1: a "Your model" row pointed at marks its place on the part
     const onHover = (e) => {
@@ -1714,7 +1714,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan));
       // VIEW-sizes1: the plan is ready - its sizes can be shown on the part
       if (scene && !closed && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
-      // VIEW-thick1: the part is measured - its walls can be shown on it
+      // VIEW-3: the part is measured - its walls can be shown on it
       if (scene && !closed && !scene.hasThickness() && m && m.measured) scene.loadThickness();
       // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
       // line says what the run does now, never "Sizing" for good

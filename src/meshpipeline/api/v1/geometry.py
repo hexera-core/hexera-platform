@@ -784,7 +784,7 @@ async def get_check_plan_sizes(session_id: uuid.UUID, owner_id: str = Depends(ow
 @router.get("/{session_id}/check/thickness")
 async def get_check_thickness(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                               organization_id: str = Depends(org_dep)) -> dict:
-    """VIEW-thick1: the wall the check measured under every face, for the stage's Thickness view - the face map the
+    """VIEW-3: the wall the check measured under every face, for the stage's Thickness view - the face map the
     check kept, each face's wall from the stored FEA measurement (or none: not measured), and the thin spots
     (application/wall_map). Read from what is stored; nothing about the CAD is measured here (API-NO-CAD). 404 when
     the check measured no wall (a surface model, a flow part, a check not done)."""

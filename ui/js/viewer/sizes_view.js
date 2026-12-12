@@ -68,7 +68,7 @@ export function mountSizes(s, got) {
 }
 
 /**
- * EVERY FACE PAINTED BY ONE NUMBER (VIEW-sizes1, VIEW-thick1): the served faces' triangles (`got`: points_b64,
+ * EVERY FACE PAINTED BY ONE NUMBER (VIEW-sizes1, VIEW-3): the served faces' triangles (`got`: points_b64,
  * tris_b64, face_b64 - each triangle's face - faces [{line}], marks [{at_m, words}]) coloured face by face by
  * `opts.colour(face)` ([r, g, b] in 0..1, or null: the part's own grey, nothing said in colour), the marks as small
  * stone dots, the legend `opts.legendHtml` in the corner, and one line under the pointer for the face it is over.

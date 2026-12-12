@@ -1,4 +1,4 @@
-# Responsibility: Verify VIEW-thick1 - every face's wall on the Thickness view is the one the FEA plan reads from the
+# Responsibility: Verify VIEW-3 - every face's wall on the Thickness view is the one the FEA plan reads from the
 # check's stored measurement (never a second measure), a face with no wall measured is said as not measured and given
 # no value, the thin spots are marked, and a part with no wall measured gets no view. One real measurement of a
 # made-up pocketed block, and made-up records.

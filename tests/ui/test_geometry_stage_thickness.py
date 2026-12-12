@@ -1,4 +1,4 @@
-# Responsibility: Verify VIEW-thick1 in a real browser - on the FEA stage of a measured part, a "Thickness" switch on the
+# Responsibility: Verify VIEW-3 in a real browser - on the FEA stage of a measured part, a "Thickness" switch on the
 # view bar paints each face by the wall the check measured under it (the part's own skin hidden while it shows), the
 # legend gives the range in mm and counts the faces with no wall measured, the thin spots are dotted, and the pointer
 # over a face shows one line ("1.52 mm wall"); a face with no wall keeps the part's grey. One of Health, Sizes and
