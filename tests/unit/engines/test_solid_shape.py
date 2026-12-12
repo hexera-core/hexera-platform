@@ -138,6 +138,22 @@ def test_a_models_solver_rows_name_its_own_elements(tmp_path):
     assert rows[2]["outcome"] == "warnings" and rows[2]["words"].endswith("(some elements past its own checks).")
 
 
+def test_an_element_past_two_of_nastrans_checks_is_counted_once():
+    # RESULT-4: the GEOMCHECK row's count is elements, each once - the count its places and the panel say
+    folded = CUBE.copy()
+    folded[[4, 6]] = folded[[6, 4]]                         # folded: past HEX_DETJ, and its faces warped past HEX_WARP
+    m = md.Model()
+    ids = m.add_nodes(np.vstack([CUBE, folded + [5, 0, 0]]))
+    pid = m.new_pid({"kind": "PSOLID"})
+    m.blocks.append(md.Block("CHEXA", np.array([ids[:8], ids[8:]]), pid, "Part_1"))
+    q = SS.measure(m)
+    assert q["nastran_past"]["HEX_DETJ"] == 1 and sum(q["nastran_past"].values()) >= 2, q["nastran_past"]
+    row = next(r for r in SS.rows(q) if r["key"] == "solid_nastran_past")
+    assert row["measured"] == q["nastran_elements"] == 1
+    old = {k: v for k, v in q.items() if k != "nastran_elements"}  # a record from before it: the checks' sum, as it was
+    assert next(r for r in SS.rows(old) if r["key"] == "solid_nastran_past")["measured"] == sum(q["nastran_past"].values())
+
+
 def test_a_worst_value_at_its_limit_is_listed_as_met_by_the_verdict():
     """PLAN-hex18, read on dev (12 Dec, jobs e3465b85 and 4b12a0e1): "measured 45, limit at least 45" and "measured
     135, limit at most 135" stood under "past a limit" with no element past either - the verdict compares the row's

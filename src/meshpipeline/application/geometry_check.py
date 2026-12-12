@@ -862,6 +862,8 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         # whether the upload is CLEAN (cad/validity): the contract a mesh is promised on
         facts["validity"] = clean_verdict(fetched, canonical, started=early_verdict)
         _publish_validity(session_id, ref, facts["validity"])
+        # VIEW-1: the edges' classes and the clean check's places, stored for the stage's Health view
+        _keep_edge_health(session_id, facts)
         facts[intake_cad_check.FACT_KEY] = intake_cad_check.collect(cad_check, cad_task)
         # THE PART'S NAME FROM THE FILE (cad/part_name): a STEP's own product name, else the upload's
         # file name - what every stage shows when no model names the part (an FEA part never asks one)
@@ -1411,7 +1413,8 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
     scale_to_m = float(interp.scale_to_metres) if interp is not None else 0.001
     # THE SKIN FIRST, sized to the part (cad/scout.view_deflection): the stage can show the part
     # while the rest of it is measured, and a skin is all a preview needs
-    skin = write_view_stl(local_path, work / "skin.stl", prepared=prepared, shape=shape)
+    meshed: list = []
+    skin = write_view_stl(local_path, work / "skin.stl", prepared=prepared, shape=shape, meshed=meshed)
     gp.note_work(triangles=gp.skin_triangles(skin))
     if on_skin is not None:
         try:
@@ -1427,6 +1430,13 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
     if not declared:
         facts = read_joined(facts, local_path, prepared, shape)
     _note_loose_faces(facts, shape)
+    if not declared and meshed:
+        try:
+            place_scale: float | None = float(occ_scale_transform(prepared).ScaleFactor())
+        except Exception:  # noqa: BLE001 - the edges are still classed; the check's places are not drawn
+            place_scale = None
+        _read_edge_health(facts, meshed[0], place_scale=place_scale)
+    meshed.clear()
     # THE FLUID INSIDE THE PARTS, begun now beside the rest (cad/beside): the same child the reading
     # below waits for, so it works while the skin's holes are found
     early_fluid = None
@@ -2466,6 +2476,10 @@ def _scout_triangles(local_path: Path, work: Path, interp_ref, ref,
     result = scout_mesh(local_path, scale_to_m=scale)
     facts = result.as_dict()
     facts.update(getattr(result, "extra", {}) or {})
+    if not file_scale:
+        # VIEW-1: the skin's own triangle edges, by how many triangles use each (a thermal model's placed parts
+        # are the file's own boxes: nothing to show)
+        _read_triangle_health(facts, skin)
     facts["read_as"] = "mesh"
     facts["unit_assumed"] = bool(note)
     facts["scale_to_m"] = scale
@@ -2596,6 +2610,55 @@ def keep_a_stageable_proposal(facts: dict, local_path: Path, skin: Path, scale: 
 #: is (the area is the FEA measurement's, LOOSE-1: 20,000 NURBS faces take tens of seconds to integrate)
 LOOSE_FACES_KEY = "loose_faces"
 MOSTLY_LOOSE = 0.5
+
+
+def _read_edge_health(facts: dict, meshed_shape, *, place_scale: float | None) -> None:
+    """VIEW-1: the part's edges by how many faces use each, and its loose faces, read from the view copy the
+    skin was written from (cad/edge_health). The counts go on the facts; the drawing payload rides on them under
+    PAYLOAD_KEY until `_keep_edge_health` stores it. Never raises: a part not read has no Health view."""
+    from meshpipeline.cad import edge_health as EH
+
+    payload = EH.read_cad_health(meshed_shape, place_scale=place_scale)
+    if payload is None:
+        return
+    facts[EH.FACT_KEY] = {**EH.counts_of(payload), "rule": EH.RULE, "seconds": payload.get("seconds")}
+    facts[EH.PAYLOAD_KEY] = payload
+    logger.info("geometry scout: edges classed in %.2fs (%s)", float(payload.get("seconds") or 0.0),
+                EH.words(EH.counts_of(payload)))
+
+
+def _read_triangle_health(facts: dict, skin: Path) -> None:
+    """VIEW-1 for a triangle file, from its view skin (metres). Never raises."""
+    try:
+        import numpy as np
+
+        from meshpipeline.cad import edge_health as EH
+        from meshpipeline.cad.stl_io import read_binary_corners
+
+        payload = EH.read_triangle_health(np.asarray(read_binary_corners(Path(skin)), dtype=float).reshape(-1, 3, 3))
+        if payload is None:
+            return
+        facts[EH.FACT_KEY] = {**EH.counts_of(payload), "rule": EH.RULE, "seconds": payload.get("seconds")}
+        facts[EH.PAYLOAD_KEY] = payload
+    except Exception as exc:  # noqa: BLE001 - no Health view for this part
+        logger.info("geometry scout: triangle edges not classed (%s)", type(exc).__name__)
+
+
+def _keep_edge_health(session_id: str, facts: dict) -> None:
+    """VIEW-1: the drawing payload stored beside the skin (OBJECT_NAME), with the clean check's own places on
+    it, and its key on the facts' counts. The payload never stays on the facts. Never raises."""
+    from meshpipeline.cad import edge_health as EH
+
+    payload = facts.pop(EH.PAYLOAD_KEY, None)
+    if not isinstance(payload, dict):
+        return
+    try:
+        EH.with_check_places(payload, facts.get("validity"))
+        key = check_object_key(session_id, EH.OBJECT_NAME)
+        _store_json(key, payload)
+        facts[EH.FACT_KEY] = {**(facts.get(EH.FACT_KEY) or {}), **EH.counts_of(payload), "object_key": key}
+    except Exception as exc:  # noqa: BLE001 - the counts stand; the stage shows no Health switch
+        logger.warning("geometry scout: the edge health was not stored (%s: %s)", type(exc).__name__, str(exc)[:200])
 
 
 def _note_loose_faces(facts: dict, shape) -> None:

@@ -457,7 +457,7 @@ def part_facts(session_id: str) -> dict:
     seen = part_seen_of(str(session_id))
     if not bodies:
         # a file of surfaces has no body: what the check read of the file still reaches the chat (SURF-20)
-        bare = {k: extra[k] for k in ("the_file", "mostly_loose_surfaces") if extra.get(k)}
+        bare = {k: extra[k] for k in ("the_file", "mostly_loose_surfaces", "edges_and_loose_faces") if extra.get(k)}
         return {**({"seen": seen} if seen else {}), **bare}
     out: dict[str, Any] = {"bodies": bodies, "body_count": len(got.get("bodies") or ())}
     if any("typical_wall_mm" in b for b in bodies):
@@ -603,6 +603,11 @@ def _check_facts(session_id: str) -> dict:
         mostly = loose_surface.chat_count_fact(check.get("facts") or {})
         if mostly:
             out["mostly_loose_surfaces"] = mostly
+        # VIEW-1: the part's edges and loose faces, counted as the stage's Health view shows them
+        from meshpipeline.cad import edge_health
+        edges = edge_health.words((check.get("facts") or {}).get(edge_health.FACT_KEY))
+        if edges:
+            out["edges_and_loose_faces"] = edges
         prop = check.get("proposal") or {}
         if "defect_code" in prop:
             out["cad_clean"] = not prop.get("defect_code")

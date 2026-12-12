@@ -192,6 +192,10 @@ def measured_of(viewer: Mapping | None) -> dict:
                      ("skins_left_out", "skins_left_out")):
         if fea.get(src) not in (None, "", [], {}):
             out[dst] = fea[src]
+    if isinstance(out.get("checks"), Mapping) and isinstance(out["checks"].get("rows"), (list, tuple)):
+        # (a row's places are the screen's, for its jump to them; the chat has the worst elements below)
+        out["checks"] = {**out["checks"], "rows": [{k: x for k, x in r.items() if k != "places"}
+                                                    if isinstance(r, Mapping) else r for r in out["checks"]["rows"]]}
     fields = _map(surface.get("quality_fields"))
     # CHAT-llm12: THE WORST OF THE MESH, AND WHERE. The quality fields hold each measure under "metrics" (its worst value,
     # its limit, how many elements are past it) and the worst elements themselves under "hotspots" (the measure, the
@@ -201,6 +205,11 @@ def measured_of(viewer: Mapping | None) -> dict:
                for k, m in _map(fields.get("metrics")).items() if isinstance(m, Mapping)}
     if any(metrics.values()):
         out["worst_by_measure"] = {k: m for k, m in metrics.items() if m}
+    # RESULT-4: the same counts the result screen's histograms show - within and past each limit, of how many
+    from meshpipeline.render.quality_spread import counts_for_chat
+    spread = counts_for_chat(fields)
+    if spread:
+        out["spread_by_measure"] = spread
     worst = worst_places(fields.get("hotspots"), _map(v.get("quality")).get("mesh_units")
                          or surface.get("mesh_units"))
     if worst:
@@ -465,13 +474,16 @@ def place_wall_figures(block: dict, seen: Mapping) -> None:
         whole = seen.get("through_wall_whole_mesh") if isinstance(seen, Mapping) else None
         if not isinstance(whole, Mapping) or not (whole.get("face") or whole.get("faces")):
             return
-        placed = {k: whole[k] for k in ("where", "face", "faces", "wall_mm", "size_mm", "at_mm", "min")
+        placed = {k: whole[k] for k in ("where", "face", "faces", "wall_mm", "size_mm", "at_mm", "min",
+                                        "your_size_held")
                   if whole.get(k) not in (None, "", [], ())}
         block["thinnest_wall_is_at"] = {**placed, "what_this_is": WALL_PLACE_NOTE}
         for row in block.get("asks") or ():
             if isinstance(row, dict) and _WALL_LABEL in str(row.get("label") or row.get("words") or "").lower():
                 row["where"] = placed["where"]
                 row["wall_mm_there"] = placed.get("wall_mm")
+                if placed.get("your_size_held"):
+                    row["your_size_held"] = placed["your_size_held"]
         measured = block.get("measured") if isinstance(block.get("measured"), dict) else {}
         tw = measured.get("through_the_wall")
         if isinstance(tw, dict):
@@ -479,6 +491,10 @@ def place_wall_figures(block: dict, seen: Mapping) -> None:
                 tw.pop("words", None)
             tw["where"] = placed["where"]
             tw["wall_mm_there"] = placed.get("wall_mm")
+            if placed.get("your_size_held"):
+                # CHAT-N6: the plan's figure under `held` is said as planned; this run's is `min`
+                tw["your_size_held"] = placed["your_size_held"]
+                tw.pop("held", None)
     except Exception as exc:  # noqa: BLE001 - the overview's own row stands
         logger.info("run context: the thin wall was not placed on its copies (%s)", type(exc).__name__)
 

@@ -972,13 +972,7 @@ def _render_message(fr: FinalResult) -> str:
         # "REPAIR CAD ONLY" meshed nothing: its closing is the repair's, never a mesher's
         return render_standalone(repair)
     text = _render_outcome(fr)
-    # THE USER'S OWN NOTES: what the build did with them, in the steps' own one plain line
-    from meshpipeline.contracts.user_notes import result_lines
-    # (RESULT-3: a run's time is not something its notes asked - an older record's "Most of the time, ... went to ..."
-    # line is not said as "From your notes"; the time per step is in the Mesh report)
-    told = [_unrepeated(x, text) for x in result_lines(
-        [r for r in fr.notes_remarks if not str(r).startswith(_TIME_REMARK)], consumer="delivery")]
-    text = "\n".join([text, *(x for x in told if x)])
+    text = "\n".join([text, *_notes_told(fr, text)])
     # A DOUBT ABOUT THE PART THE USER WENT ON WITH (CHECK-1, CHECK-3) is said once more on the result, never lost
     checked = checked_before_line(fr)
     if checked:
@@ -1003,6 +997,36 @@ def _render_message(fr: FinalResult) -> str:
             and str(offer.get("text") or "").strip()):
         return "\n".join((text, str(offer["text"]).strip()))
     return text
+
+
+def _notes_told(fr: FinalResult, said: str) -> list[str]:
+    """THE USER'S OWN NOTES: what the build did with them, in the steps' own one plain line each ("From your notes:
+    ..."), without a row `said` already listed. One place, so the closing message and the sign-off report say the same."""
+    from meshpipeline.contracts.user_notes import result_lines
+    # (RESULT-3: a run's time is not something its notes asked - an older record's "Most of the time, ... went to ..."
+    # line is not said as "From your notes"; the time per step is in the Mesh report)
+    told = [_unrepeated(x, said) for x in result_lines(
+        [r for r in fr.notes_remarks if not str(r).startswith(_TIME_REMARK)], consumer="delivery")]
+    return [x for x in told if x]
+
+
+def signoff_lines(fr: FinalResult) -> dict:
+    """RESULT-5: the pieces of a delivered run's closing message the sign-off report prints, taken from the very
+    code that writes that message - never judged again. `past`: the rows under "Past a limit:" (key, label, measured,
+    op, limit, and the words said); `notes`: the "From your notes" lines; `verdict`: the closing's "Verdict: ..." or
+    "Review: ..." line; `engine`, `size`, `checked`: the engine line, the size line and the doubt the user went on with.
+    Empty pieces on a run that delivered nothing. Pure."""
+    if fr.status != TerminalStatus.succeeded:
+        return {"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}
+    text = _render_outcome(fr)
+    all_kinds = {(c or {}).get("kind") or "domain_extent" for c in fr.requirement_caveats}
+    past = [{**{k: r.get(k) for k in ("key", "label", "measured", "op", "limit")}, "words": _plain_rule_ids(_row_said(r))}
+            for c in fr.requirement_caveats if (c or {}).get("kind") == MEASURED_VERDICT
+            for r in _measured_rows(c, all_kinds)]
+    verdict = next((x for x in text.splitlines() if x.startswith(("Verdict: ", "Review: "))), "")
+    return {"past": past, "notes": [_plain_rule_ids(x) for x in _notes_told(fr, text)],
+            "verdict": verdict, "engine": _engine_line(fr) if fr.engine else "",
+            "size": _plain_rule_ids(_mesh_size_line(fr)), "checked": _plain_rule_ids(checked_before_line(fr))}
 
 
 def render_standalone(repair: Mapping) -> str:
@@ -1115,8 +1139,7 @@ def _render_outcome(fr: FinalResult) -> str:
                 if kind == MEASURED_VERDICT:
                     if GATE_CONCERN in kinds:
                         lines.append(PAST_A_LIMIT_HEADING)
-                    lines.extend(f"  - {_plan_said(_row_words(r))}"
-                                 for r in _measured_rows(c, all_kinds))
+                    lines.extend(f"  - {_row_said(r)}" for r in _measured_rows(c, all_kinds))
                 elif kind == "domain_extent":
                     req, meas, ruler = c.get("requested"), c.get("measured"), c.get("ruler_m")
                     if all(isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -2537,6 +2560,11 @@ def _row_words(r: Mapping) -> str:
         text = str(r.get("words") or r.get("label") or "")
     text = re.sub(r"\b1 element\(s\)", "1 element", text).replace("element(s)", "elements")
     return text.replace("at a cusp in the CAD", "at a sharp point in the CAD")
+
+
+def _row_said(r: Mapping) -> str:
+    """A row past a limit as the closing message lists it under "Past a limit:" (and the sign-off report too)."""
+    return _plan_said(_row_words(r))
 
 
 def _unrepeated(line: str, said: str) -> str:

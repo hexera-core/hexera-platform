@@ -136,6 +136,32 @@
   border-radius:var(--r-md);background:var(--toolbar-bg);color:var(--text-faint);font-size:var(--fs-sm);pointer-events:none}
 .iv-shell-note[hidden]{display:none}
 .iv-shell-note .fea-shell-legend{margin:0}
+/* VIEW-1 / VIEW-2: a view that is simply on or off has a switch on the bar (pressed while on) and one small
+   legend in the corner: what each colour means, a row a button that frames what it names */
+.vt-switch[aria-pressed="true"]{background:var(--overlay-bg);color:var(--text)}
+.gs-legend{position:absolute;left:14px;bottom:14px;z-index:6;display:flex;flex-direction:column;gap:1px;
+  max-width:min(340px,calc(100% - 130px));padding:4px;border:1px solid var(--border);border-radius:var(--r-md);
+  background:var(--toolbar-bg);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  font-size:var(--fs-sm);color:var(--text-muted)}
+.gs-legend[hidden]{display:none}
+.iv-shell-note:not([hidden]) ~ .gs-legend{bottom:52px}
+.gs-lg-row{display:flex;align-items:center;gap:8px;padding:3px 6px;border:0;border-radius:var(--r-sm);background:none;
+  color:inherit;font:inherit;text-align:left;cursor:pointer}
+.gs-lg-row:hover,.gs-lg-row:focus-visible{background:var(--hover);color:var(--text)}
+.gs-lg-clean{margin:0;padding:3px 6px}
+.gs-sw{flex:none;display:inline-block;width:14px}
+.gs-sw-line{height:2px;border-radius:1px}
+.gs-sw-fill{height:10px;border-radius:2px}
+.gs-sw-dot{width:7px;height:7px;border-radius:50%;margin:0 3.5px}
+/* VIEW-2: the planned-size ramp, its range, and the one line under the pointer */
+.gs-lg-ramp{display:flex;align-items:center;gap:8px;padding:3px 6px}
+.gs-ramp{flex:none;width:96px;height:8px;border-radius:2px}
+.gs-lg-v{color:var(--text);font-variant-numeric:tabular-nums}
+.gs-lg-note{display:flex;align-items:center;gap:8px;margin:0;padding:1px 6px 3px}
+.gs-sw-mark{background:#ece9e0}
+.gs-tip{position:absolute;z-index:9;pointer-events:none;padding:3px 8px;border:1px solid var(--border);
+  border-radius:var(--r-sm);background:var(--toolbar-bg);color:var(--text);font-size:var(--fs-sm);white-space:nowrap}
+.gs-tip[hidden]{display:none}
 /* NOTE-spec1 "Your model": what each body will be and what the deck carries, on the part's right, editable */
 .ms-card{position:absolute;top:52px;right:14px;z-index:7;width:316px;max-height:calc(100% - 160px);overflow:auto;
   padding:10px 12px 8px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--toolbar-bg);
