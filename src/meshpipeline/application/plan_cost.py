@@ -192,7 +192,9 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
 # (application/mesh_lookup.NOTES_PLAN_FILE)
 #: at most this many zones are kept (the finest first)
 NOTES_PLAN_ZONES = 800
-_ZONE_KEYS = ("id", "kind", "size_m", "thickness_m", "radius_m", "at_m", "rule", "valid_held", "part")
+_ZONE_KEYS = ("id", "kind", "size_m", "thickness_m", "radius_m", "at_m", "rule", "valid_held", "part",
+              # PLAN-fea-45: a zone the user's typed size holds coarser keeps its marks (said as held at the plan step)
+              "rule_size_m", "crossed", "user", "count_wins", "wall_elements")
 
 
 def zones_kept(plan: Mapping) -> dict:
@@ -232,7 +234,8 @@ def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
     and the plan card shows before Proceed: {"elements" (planned), "element" (words, from the plan's own order),
     "base_mm", "finest_mm", "finest_where", "edges_mm" (the size set at the edges, when asked), "from_you" (which of
     these the user's words set: "count", "sizes", "edges", "element" - the rest are our defaults), "not_applied"
-    (the user's words no setting of ours matches, quoted: said before Proceed, never "kept in mind")}. Pure."""
+    (the user's words no setting of ours matches, quoted: said before Proceed, never "kept in mind"), "thin_walls_held"
+    and "thin_walls" (PLAN-fea-45: the walls a size typed holds under 2 through, and the warning)}. Pure."""
     from meshpipeline.engines import fea_plan as P
 
     zs = [z for z in plan.get("zones") or [] if float(z.get("size_m") or 0.0) > 0.0]
@@ -270,6 +273,13 @@ def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
         out["edges_mm"] = [float(f"{min(edges) * 1e3:.3g}"), float(f"{max(edges) * 1e3:.3g}")]
     if isinstance(asked, Mapping) and asked.get("status") == "used":
         out["not_applied"] = [str(q) for q in asked.get("not_applied") or [] if str(q or "").strip()]
+    held = P.held_walls(zs)
+    if held:
+        # PLAN-fea-45: the walls the size typed holds under 2 through - said on the card and to the chat before the
+        # run, as a warning with the way back ("2 elements through the thin walls")
+        out["thin_walls_held"] = held
+        out["thin_walls"] = P.held_walls_words(held)
+        out["thin_walls_card"] = P.held_walls_card(held)          # the card's one short row
     return out
 
 
