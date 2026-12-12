@@ -79,3 +79,35 @@ def test_a_feature_next_to_the_mark_is_not_elsewhere(monkeypatch):
     plan = {"zones": [{"kind": "fillet", "faces": ["Face_32"]}]}
     ew = MM.elsewhere("ws", plan, "prev", marked_faces=["Face_31"])
     assert not ew["moved"] and "round edges" not in ew["said"]
+
+
+def test_on_a_real_mesh_the_faces_away_from_the_mark_are_found_and_measured(tmp_path):
+    """The real surface() carries what the rule needs (node rows shared along common edges): a box meshed twice, the
+    second time finer on Face_1 only - Face_1's four neighbours are next to the mark, the opposite face is away from
+    it, and the line says no change was measured there, never "the mesh got finer"."""
+    import pytest
+    gmsh = pytest.importorskip("gmsh")
+    for name, fine in (("prev", False), ("now", True)):
+        (tmp_path / name).mkdir()
+        gmsh.initialize()
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.model.add("box")
+            gmsh.model.occ.addBox(0, 0, 0, 0.02, 0.01, 0.01)
+            gmsh.model.occ.synchronize()
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 0.002)
+            if fine:
+                f = gmsh.model.mesh.field.add("Constant")
+                gmsh.model.mesh.field.setNumbers(f, "SurfacesList", [1])
+                gmsh.model.mesh.field.setNumber(f, "VIn", 0.0007)
+                gmsh.model.mesh.field.setNumber(f, "VOut", 0.002)
+                gmsh.model.mesh.field.setAsBackgroundMesh(f)
+            gmsh.model.mesh.generate(3)
+            gmsh.write(str(tmp_path / name / MM.MESH))
+        finally:
+            gmsh.finalize()
+    s0, s1 = MM.surface(tmp_path / "prev"), MM.surface(tmp_path / "now")
+    assert MM.away_faces(s0, s1, ["Face_1"]) == ["Face_2"]
+    ew = MM.elsewhere(tmp_path / "now", {"zones": []}, tmp_path / "prev", ["Face_1"])
+    assert ew["elements"][1] > 1.5 * ew["elements"][0]                       # the count rose with the marked face
+    assert not ew["moved"] and ew["said"].startswith("Elsewhere: no change measured - the rest of the surface kept")
