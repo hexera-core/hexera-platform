@@ -539,6 +539,11 @@ class EngineSpec:
     #: `first_pick` is (every row of the group holds, measured, on the flow it names). The CAD-fitted mesher's second
     #: group: an external file that is not one clean closed solid, wrapped first (LAD-cfd-30). Empty = none.
     first_pick_also: tuple[tuple[TurfRow, ...], ...] = ()
+    #: ENG-17: what is said when this engine is the first pick WHICHEVER WAY the one fact not measured yet turns out
+    #: (every fact that is known holds, and both values of the missing yes/no fact lead to one of its first-pick groups
+    #: on this flow - home_turf.first_pick_either_way): plain words that claim nothing that was not measured. Empty =
+    #: a plain sentence built from the fact's own words.
+    first_pick_unmeasured_words: str = ""
 
     def forms_for(self, flow: str) -> tuple[str, ...] | None:
         """The geometry forms this bundle consumes for `flow`, or None when it is not designed

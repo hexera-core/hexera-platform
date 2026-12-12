@@ -467,6 +467,11 @@ def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable
         elif base:
             row["planned_size_mm"] = round(base, 4)
             row["planned_from"] = "the plan's overall size (no zone of the plan is on this face)"
+        if row.get("planned_size_mm"):
+            # CHAT-N8: the size and why, in the size map's own words for this face (application/plan_sizes.line) - the
+            # chat, the Sizes view and the card say one size and one reason
+            from meshpipeline.application import plan_sizes
+            row["size_and_why"] = plan_sizes.line(row["planned_size_mm"], here[0] if sized else None, plan)
         mine = [r for r in req if pid in [str(i) for i in ((r.get("target") or {}).get("ids") or ())]]
         if mine:
             row["your_requirements_here"] = [{k: r[k] for k in ("what", "status", "why") if r.get(k)} for r in mine[:4]]
@@ -560,9 +565,14 @@ UNREAD_GRACE_S = 3.0
 #: the notes' state for the plan (notes_state)
 NOTES_NONE, NOTES_CURRENT, NOTES_PENDING, NOTES_UNREAD, NOTES_NOT_COSTED, NOTES_UNKNOWN = (
     "none", "current", "pending", "unread", "not_costed", "unknown")
+#: CHAT-N8: words typed before the plan was made (before the part check is confirmed) that ask something of the mesh
+#: - not taken into any plan yet: they are taken when the check is confirmed
+NOTES_TYPED = "typed"
 PLAN_PENDING = ("the plan with the user's notes (the sizes they typed) is still being worked out, so no planned size is "
                 "held for this place yet: say that plainly - it shows on the plan card in a moment, and they can ask "
-                "again - and never give the part check's earlier sizes (made before their notes) as the plan")
+                "again - and never give the part check's earlier sizes (made before their notes) as the plan, nor the "
+                "size they typed as the size at this place (the plan goes finer where a hole, a curve or a thin wall "
+                "needs it to build valid, so the size here is not known until it is worked out)")
 
 
 def notes_state(session_id: str, session: Any = None) -> str:
@@ -578,7 +588,8 @@ def notes_state(session_id: str, session: Any = None) -> str:
         if session is not None:
             notes = PM.notes_of(getattr(session, "user_notes", None), getattr(session, "request_txt", None))
             if not notes.strip():
-                return NOTES_NONE
+                # CHAT-N8: words typed before the plan was made are not notes yet - they are not in any plan's sizes
+                return NOTES_TYPED if typed_not_taken(session) else NOTES_NONE
             from meshpipeline.application.geometry_check import read_check
             seen = PM.parts_seen(read_check(sid)) or PM.NOTES_ONLY
             if stored.get("key") != PM.key_of(notes, seen["table"]):
@@ -592,9 +603,36 @@ def notes_state(session_id: str, session: Any = None) -> str:
             return NOTES_UNREAD
         if stored.get("cost"):
             return NOTES_CURRENT
-        return NOTES_PENDING if stored.get("cost_pending") else NOTES_NOT_COSTED
+        # CHAT-N8: read while the part was still being sized - costed again when the sizing lands, never "not costed"
+        return NOTES_PENDING if stored.get("cost_pending") or PM.waits_for_sizing(stored, sid) else NOTES_NOT_COSTED
     except Exception:  # noqa: BLE001 - not known: the kept plan as before
         return NOTES_UNKNOWN
+
+
+def typed_not_taken(session: Any) -> bool:
+    """CHAT-N8: whether the user typed words that ask something of the mesh (a size, a count, finer here...) while the
+    part check stands unconfirmed - the request not submitted yet, so none of them is a note the plan holds (they are
+    taken when the check is confirmed). A plan shown now is the check's own, made without them. Never raises."""
+    try:
+        if getattr(session, "request_txt", None):
+            return False
+        from meshpipeline.application.geometry_check import read_check
+        check = read_check(str(getattr(session, "id", "") or ""))
+        if not isinstance(check, Mapping) or check.get("confirmed"):
+            return False
+        from meshpipeline.agents.intake.flow import route_answer_asks_more
+        from meshpipeline.contracts.user_notes import _ASKS_SIZE, system_written
+        for m in getattr(session, "messages", None) or ():
+            if not isinstance(m, Mapping) or m.get("role") != "user" or m.get("_synthetic"):
+                continue
+            text = str(m.get("content") or "")
+            if system_written(text):
+                continue
+            if _ASKS_SIZE.search(text) or route_answer_asks_more(text):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - not known: nothing typed
+        return False
 
 
 async def next_run_plan(session_id: str, *, session: Any = None, wait_s: float | None = None) -> dict:
@@ -610,6 +648,9 @@ async def next_run_plan(session_id: str, *, session: Any = None, wait_s: float |
     while True:
         state = await asyncio.to_thread(notes_state, session_id, session)
         under_way = under_way or state == NOTES_PENDING
+        if state == NOTES_TYPED:
+            # CHAT-N8: nothing works them out until the check is confirmed: never waited for
+            return {"pending": NOTES_TYPED}
         if state == NOTES_NONE:
             plan = await asyncio.to_thread(kept_plan, session_id)
             return {**plan, "no_notes": True} if plan else {}

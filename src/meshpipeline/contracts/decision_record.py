@@ -111,7 +111,7 @@ def engine_pick(inputs: Mapping[str, Any]) -> tuple[str, str]:
         # (ENG-3), the declared first pick (ENG-12; ENG-13 for a messy external file, wrapped first; ENG-16 in
         # internal flow), or the ranked record (ENG-4)
         rule = str(inputs.get("recommended_rule") or "")
-        return approved, rule if rule in ("ENG-2", "ENG-3", "ENG-12", "ENG-13", "ENG-16") else "ENG-4"
+        return approved, rule if rule in ("ENG-2", "ENG-3", "ENG-12", "ENG-13", "ENG-16", "ENG-17") else "ENG-4"
     if source == _CONFIRMED:
         return approved, "ENG-9"
     # nobody named an engine and nothing was ranked: the run's own selection took the declared
@@ -151,7 +151,7 @@ def engine_for_asks(inputs: Mapping[str, Any]) -> tuple[str, str]:
 
 
 #: CHAT-N7: the declared first-pick rules a run's measured ranking may start it on, over the system's own suggestion
-FIRST_PICK_RULES = ("ENG-12", "ENG-13", "ENG-16")
+FIRST_PICK_RULES = ("ENG-12", "ENG-13", "ENG-16", "ENG-17")
 
 
 def first_pick(inputs: Mapping[str, Any]) -> tuple[str, str]:

@@ -269,6 +269,9 @@ def _view(session: Any, *, owner_id: str, start: bool, standard: Mapping | None 
     current = stored is not None and was.get("key") == key
     lapsed = current and was.get("status") == "reading" and (
         time.time() - float(was.get("at") or 0) > READING_STALE_S)
+    waits = waits_for_sizing(stored, sid) if current and was.get("status") == "done" else ""
+    if start and waits == "sized":
+        lapsed = True                   # CHAT-N8: read before the part was sized - read again now that it is
     if start and (not current or lapsed):
         if enqueue_reading(sid, key, getattr(session, "user_notes", None), getattr(session, "request_txt", None),
                            owner_id=owner_id or str(getattr(session, "owner_id", "") or ""), previous=stored,
@@ -280,8 +283,9 @@ def _view(session: Any, *, owner_id: str, start: bool, standard: Mapping | None 
             "status": "done", "rows": [], "unsure": []}
         got = with_counts(got, own, flow=seen.get("route") == ROUTE_CFD) or got
         got = with_cost(got, stored.get("cost"))
-        if stored.get("cost_pending"):
+        if stored.get("cost_pending") or waits:
             # NOTE-26: the cost is still being worked out - the console keeps asking, and its line follows the reply
+            # (CHAT-N8: or it waits for the part's sizing, and is read again when that lands)
             got = {**got, "cost_pending": True}
         if str((stored.get("section") or {}).get("status") or "") == "failed":
             # the model step did not answer: said so plainly (the run reads the notes again)
@@ -978,7 +982,17 @@ def run_reading(*, session_id: str, key: str, user_notes=None, request_txt: str 
         ai_state = {k: v for k, v in fea_state.items() if k != "user_notes"}
         cost = plan_cost.for_reading(session_id, section, user_notes, asked=fea_notes[0], base_asked=fea_notes[1],
                                      previous=previous if isinstance(previous, Mapping) else None, ai_state=ai_state)
-        keep_cost(session_id, key, cost)
+        later = None
+        if cost is None and not plan_cost.stage_sized(session_id) and plan_cost.sizing_under_way(session_id):
+            # CHAT-N8: read while the stage was still sizing the part - nothing to cost against yet. Kept as waiting
+            # for the sizing (never as "could not be worked out"), and read again when the sizing lands
+            later = {"user_notes": json.loads(json.dumps(list(user_notes or []), default=str)),
+                     "request_txt": str(request_txt or ""), "owner_id": str(owner_id or ""),
+                     **({"standard": json.loads(json.dumps(dict(meshing_standard), default=str))}
+                        if isinstance(meshing_standard, Mapping) else {})}
+        keep_cost(session_id, key, cost, after_sizing=later)
+        if later is not None and plan_cost.stage_sized(session_id):
+            cost_when_sized(session_id)             # the sizing landed while this reading was kept
     return {"status": "done", "entries": len(section.get("entries") or [])}
 
 
@@ -1002,19 +1016,75 @@ def enqueue_stand(session_id: str, facts: Mapping | None, *, owner_id: str = "",
         return False
 
 
-def keep_cost(session_id: str, key: str, cost: Mapping | None) -> bool:
+def keep_cost(session_id: str, key: str, cost: Mapping | None, *, after_sizing: Mapping | None = None) -> bool:
     """NOTE-26: the cost of a reading kept with it - only while the notes are still the ones it read (a newer
-    requirement's reading has its own: a stale count is never kept, so never said). False when it was not kept."""
+    requirement's reading has its own: a stale count is never kept, so never said). False when it was not kept.
+    `after_sizing` (CHAT-N8): no cost because the stage was still sizing the part - kept with what reads the notes
+    again once it is sized (cost_when_sized)."""
     now = _read(session_id, MATCHES)
     if now is None or now.get("key") != key or now.get("status") != "done":
         logger.info("part matches: the notes changed while they were costed - this cost dropped - session=%s",
                     session_id)
         return False
-    got = {k: v for k, v in now.items() if k != "cost_pending"}
+    got = {k: v for k, v in now.items() if k not in ("cost_pending", COST_AFTER_SIZING)}
     if cost is not None:
         got["cost"] = dict(cost)
+    elif isinstance(after_sizing, Mapping):
+        got[COST_AFTER_SIZING] = dict(after_sizing)
     _write(session_id, MATCHES, got)
     return True
+
+
+#: CHAT-N8 (dev, 12 Dec, exercise_jion, "FEA please, static stress, 2 mm on the whole part"): the notes were read the
+#: moment the check was confirmed, while the stage was still sizing the part - nothing to cost against, so the reading
+#: was kept as "could not be worked out" and stayed so: the card showed "11.5 mm: our default", the chat said the
+#: check's 0.76 mm on the thinnest wall as the plan, and nothing costed the 2 mm until the user's next message 90 s
+#: later. A reading costed before the sizing landed is kept as WAITING FOR THE SIZING (said as still being worked out)
+#: and read again the moment the sizing lands (geometry_check.store_plan_fact -> cost_when_sized)
+RULE_COST_AFTER_SIZING = "CHAT-N8"
+COST_AFTER_SIZING = "cost_after_sizing"
+
+
+def waits_for_sizing(stored: Mapping | None, session_id: str) -> str:
+    """CHAT-N8: a reading kept with no cost because the stage was still sizing the part: "sizing" while it still is,
+    "sized" once it landed (read again: cost_when_sized), "" for any other reading (or a sizing that ended unsized:
+    the run sizes it, and the reading is said as not costed). Never raises."""
+    try:
+        if not isinstance(stored, Mapping) or stored.get("cost") or not isinstance(stored.get(COST_AFTER_SIZING), Mapping):
+            return ""
+        from meshpipeline.application import plan_cost
+        if plan_cost.stage_sized(session_id):
+            return "sized"
+        return "sizing" if plan_cost.sizing_under_way(session_id) else ""
+    except Exception:  # noqa: BLE001 - not known: as before
+        return ""
+
+
+def cost_when_sized(session_id: str) -> bool:
+    """CHAT-N8: THE SIZING LANDED - a reading of the notes kept while the stage was still sizing the part is read
+    again now (the same notes, the same owner and standard), so its cost follows within seconds, not at the user's
+    next message. True when it was queued. Never raises."""
+    try:
+        stored = _read(session_id, MATCHES) or {}
+        later = stored.get(COST_AFTER_SIZING)
+        if stored.get("status") != "done" or stored.get("cost") or not isinstance(later, Mapping):
+            return False
+        from meshpipeline.application import plan_cost
+        if not plan_cost.stage_sized(session_id):
+            return False
+        last = stored.get("previous")
+        queued = enqueue_reading(session_id, str(stored.get("key") or ""), later.get("user_notes"),
+                                 later.get("request_txt"), owner_id=str(later.get("owner_id") or ""),
+                                 previous=last if isinstance(last, Mapping) else None,
+                                 notes_only=bool(stored.get("notes_only")),
+                                 standard=later.get("standard") if isinstance(later.get("standard"), Mapping) else None)
+        logger.info("part matches: the notes read again now the part is sized (%s, %s) - session=%s",
+                    RULE_COST_AFTER_SIZING, "queued" if queued else "not queued", session_id)
+        return queued
+    except Exception as exc:  # noqa: BLE001 - the user's next message reads them again
+        logger.warning("part matches: the notes were not read again after the sizing (%s) - session=%s",
+                       type(exc).__name__, session_id)
+        return False
 
 
 # #
@@ -1143,5 +1213,5 @@ def count_said(session_id: str, key: str) -> None:
 
 __all__ = ["CARD_PICTURES", "CARD_VIEWS", "MODEL", "NOTES_ONLY", "before_run", "finalize", "flow_route", "notes_lines",
            "read_notes", "card_picture", "model_bytes", "readable", "MATCHES", "PARTS_KEY", "PICKS", "PICTURE_NAMES", "ROUTE_CFD", "ROUTE_FEA", "copy_parts",
-           "enqueue_reading", "for_run", "key_of", "notes_of", "parts_seen", "parts_words", "pick", "picture_keys",
+           "enqueue_reading", "for_run", "key_of", "cost_when_sized", "waits_for_sizing", "COST_AFTER_SIZING", "notes_of", "parts_seen", "parts_words", "pick", "picture_keys",
            "rows_of", "run_reading", "size_words", "store_parts", "view", "with_faces", "with_picks"]

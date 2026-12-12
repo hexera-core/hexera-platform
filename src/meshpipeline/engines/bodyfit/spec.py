@@ -213,6 +213,10 @@ SPEC = EngineSpec(
         home_classes=(),
         first_pick=FIRST_PICK,
         first_pick_also=FIRST_PICK_WRAP,
+        # ENG-17: a CAD part in flow around it whose closedness is not measured yet is first either way (ENG-12 or
+        # ENG-13): said without claiming which
+        first_pick_unmeasured_words=("first for a CAD part in flow around it; whether it is wrapped first is decided "
+                                     "when the part is measured at the start of the run"),
         input_contract=InputContract(
             dimensionalities=("3D",),
             input_kind="solid",
