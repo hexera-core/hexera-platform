@@ -130,9 +130,9 @@ def test_one_nastran_table_is_read_everywhere_with_the_guides_own_definition():
     from meshpipeline.engines import shell_quality as SQ
     from meshpipeline.engines import solid_shape as SS
     table = {(el, fig): (op, lim, name) for el, fig, op, lim, name, _src in SL.nastran_geomcheck()}
-    kind = {"CTETRA": "tet", "CHEXA": "hex", "CPENTA": "wedge"}
+    kind = {"CTETRA": "tet", "CHEXA": "hex", "CPENTA": "wedge", "CPYRAM": "pyr"}
     assert {(kind[k], f): (op, lim, n) for k, f, op, lim, n in SS.NASTRAN_LIMITS} == {
-        k: v for k, v in table.items() if k[0] in ("tet", "hex", "wedge")}
+        k: v for k, v in table.items() if k[0] in ("tet", "hex", "wedge", "pyr")}
     # the shell's own tuple, as its steps have always held it (op: the side within)
     assert SQ.NASTRAN_LIMITS == (
         ("quad", "skew_deg", ">=", 30.0, "Q4_SKEW"), ("quad", "taper", "<=", 0.5, "Q4_TAPER"),
@@ -143,12 +143,41 @@ def test_one_nastran_table_is_read_everywhere_with_the_guides_own_definition():
     assert "fea_max_aspect_raw" not in rows and rows["fea_max_edge_ratio"][3] == table[("tet", "aspect")][1]
     src = {n: s for _e, _f, _o, _l, n, s in SL.nastran_geomcheck()}["TET_AR"]
     assert "Longest edge to shortest edge aspect ratio" in src and "2013.1" in src
-    assert "CPYRAM" not in {k for k, *_ in SS.NASTRAN_LIMITS}      # GEOMCHECK has no pyramid aspect/Jacobian/warp test
+    # pyramids judged exactly as before 13 Dec (no current guide read confirms MSC's own pyramid tests), said as ours
+    assert {r for r in SS.NASTRAN_LIMITS if r[0] == "CPYRAM"} == {
+        ("CPYRAM", "aspect", ">", 100.0, "PYR_AR"), ("CPYRAM", "scaled_jacobian", "<=", 0.0, "PYR_DETJ"),
+        ("CPYRAM", "warp_cos", "<", 0.707, "PYR_WARP")}
+    pyr_src = [s for e, _f, _o, _l, _n, s in SL.nastran_geomcheck() if e == "pyr"]
+    assert len(pyr_src) == 3 and all("our reading" in s and "lists no pyramid test" in s for s in pyr_src)
+
+
+def _pyramid_block():
+    """A unit cube cut into six pyramids round its centre, the centre pulled far out of one face: some pyramids
+    folded, some long."""
+    P = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1],
+                  [0.5, 0.5, 0.5]], float)
+    faces = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]
+    Y = np.asarray([f + [8] for f in faces])
+    return P, Y
+
+
+def test_pyramids_are_judged_as_before_and_the_view_counts_them_the_same():
+    """No silent verdict change: a pyramid past a limit is still past Nastran's row (our reading of GEOMCHECK, as
+    before 13 Dec), and "Check against: Nastran" counts the same pyramids, each once."""
+    from meshpipeline.engines import solid_shape as SS
+    P, Y = _pyramid_block()
+    P[8] = [0.5, 0.5, 2.5]                                 # the apex far out through the top: folded and long ones
+    sq = SS.measure(_model_of(P, [("pyr", Y)]))
+    row = next(r for r in SS.rows(sq) if r["key"] == "solid_nastran_past")
+    view = next(s for s in SC.fea(P, solids=[("pyr", Y)])["solvers"] if s["key"] == "nastran")
+    assert row["measured"] == view["elements_past"] == sq["nastran_elements"] > 0
+    assert set(sq["nastran_past"]) <= {"PYR_AR", "PYR_DETJ", "PYR_WARP"}
+    assert all("our reading" in c["source"] for c in view["checks"])
 
 
 def _model_of(P, groups):
     from types import SimpleNamespace
-    kinds = {"hex": "CHEXA", "tet": "CTETRA", "wedge": "CPENTA"}
+    kinds = {"hex": "CHEXA", "tet": "CTETRA", "wedge": "CPENTA", "pyr": "CPYRAM"}
     return SimpleNamespace(nodes=P, blocks=[SimpleNamespace(kind=kinds[e], body="1", conn=np.asarray(c) + 1)
                                             for e, c in groups])
 

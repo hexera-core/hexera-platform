@@ -75,10 +75,9 @@ HEADER_KEY = "fea_min_scaled_jacobian"
 ROW_KEYS = {"scaled_jacobian_brick": HEADER_KEY}
 
 #: MSC Nastran's own GEOMCHECK defaults for solids: (kind, figure, past when, limit, test name) - THE ONE NASTRAN TABLE
-#: (contracts/solver_limits.nastran_geomcheck), the same rows the "Check against: Nastran" view counts. Pyramids have
-#: no aspect, Jacobian or warp test in GEOMCHECK's table: none is judged (until 13 Dec PYR_AR, PYR_DETJ and PYR_WARP
-#: were judged here with no source).
-_NASTRAN_KIND = {"tet": "CTETRA", "hex": "CHEXA", "wedge": "CPENTA"}
+#: (contracts/solver_limits.nastran_geomcheck), the same rows the "Check against: Nastran" view counts. The pyramid
+#: rows (PYR_AR, PYR_DETJ, PYR_WARP) are our reading, judged as they always were here: see the table's PYRAMIDS note.
+_NASTRAN_KIND = {"tet": "CTETRA", "hex": "CHEXA", "wedge": "CPENTA", "pyr": "CPYRAM"}
 NASTRAN_LIMITS = tuple((_NASTRAN_KIND[el], fig, op, lim, name)
                        for el, fig, op, lim, name, _src in nastran_geomcheck() if el in _NASTRAN_KIND)
 

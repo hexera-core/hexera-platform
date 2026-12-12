@@ -32,7 +32,7 @@ from meshpipeline.contracts.solver_limits import (
 #: choice is not offered
 MAX_ELEMENTS = 5_000_000
 WORST_CAP = 500
-_KINDS = {"tet": "CTETRA", "hex": "CHEXA", "wedge": "CPENTA"}
+_KINDS = {"tet": "CTETRA", "hex": "CHEXA", "wedge": "CPENTA", "pyr": "CPYRAM"}
 _UNITS = {"min_angle": "°", "max_angle": "°", "skew_deg": "°", "non_ortho": "°"}
 
 
@@ -200,7 +200,7 @@ def attach_fea(fields: dict | None, mesh: Mapping | None, *, shell: bool) -> Non
     solid element is in the mesh: a model's drawn faces are then the skin of solids)."""
     if not isinstance(fields, dict) or not mesh:
         return
-    kinds = {4: "tet", 10: "tet", 8: "hex", 6: "wedge"}
+    kinds = {4: "tet", 10: "tet", 8: "hex", 6: "wedge", 5: "pyr", 13: "pyr"}
     cells = [np.asarray(c) for c in (mesh.get("cells") or ()) if len(c)]
     solids = [(kinds[c.shape[1]], c) for c in cells if c.ndim == 2 and c.shape[1] in kinds]
     if not cells and mesh.get("tets"):

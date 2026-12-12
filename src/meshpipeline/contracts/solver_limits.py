@@ -34,8 +34,18 @@ shortest height until 13 Dec).
 
 Q4_WARP 0.05 is GEOMCHECK's default; the coefficient is computed as 2H / (D1 + D2) (H the corners' distance from
 the mean plane, D1 and D2 the diagonals), as Altair's "Element quality calculations: Nastran" gives it - the guide
-names the coefficient but does not print its formula. Pyramids (CPYRAM) have no aspect, Jacobian or warp test in
-the 2013.1 table: none is judged here.
+names the coefficient but does not print its formula.
+
+PYRAMIDS ARE OUR READING, NOT THE GUIDE'S. The 2013.1 guide's GEOMCHECK table lists no test for pyramids (CPYRAM).
+A current MSC guide we could not read: the 2022.1 Quick Reference Guide's PDF (Hexagon's documentation site) is past
+our reader's size limit, and no 2021-or-later MSC page with the GEOMCHECK table was found to read instead. Autodesk
+Nastran's GEOMCHECK (Autodesk Nastran Reference Manual, Case Control, GEOMCHECK; a different product) lists pyramid
+tests PYR_IAMAX, PYR_IAMIN, PYR_SKEW, PYR_TAPER, PYR_WARP (a face warping ANGLE, default 45 degrees), PYR_EPAD and
+PYR_EPLR, and no pyramid aspect ratio or Jacobian. Siemens' NX Nastran element-check help lists aspect ratio,
+Jacobian sign and warp for CPYRAM, without the keyword defaults on the page we found. None of these confirms MSC's
+own pyramid keywords and defaults, so pyramids are judged exactly as they were before 13 Dec: longest edge over
+shortest past 100, a corner Jacobian at or under 0, a face warp cosine under 0.707 - the hexahedron's defaults, held
+for the pyramid by us (names PYR_AR, PYR_DETJ, PYR_WARP are ours). Every pyramid row's source says so.
 
 AT THE LIMIT. A solid element within one part in a million of a limit is AT it (PLAN-hex18, engines/solid_shape):
 met at a strict limit, past at an inclusive one (a Jacobian at 0). A plate within that margin of a Nastran limit is
@@ -53,6 +63,8 @@ from __future__ import annotations
 
 NASTRAN_QRG = "MSC Nastran 2013.1 Quick Reference Guide, Executive Control Statements, GEOMCHECK"
 ABAQUS_VERIFY = "Abaqus/CAE User's Guide, Verify Mesh: element shape criteria limits (defaults)"
+NASTRAN_PYR_OURS = ("our reading - the MSC Nastran 2013.1 guide's GEOMCHECK lists no pyramid test; the "
+                    "hexahedron's default held for the pyramid as before 13 Dec")
 ANSYS_SHPP = "Ansys Mechanical APDL Theory Reference 12.1 Element Shape Testing / SHPP, warning limits"
 CHECKMESH = "OpenFOAM checkMesh, primitiveMeshCheck.C (v2412) thresholds"
 
@@ -76,6 +88,11 @@ CHECKS: tuple[tuple[str, str, str, str, float, str, str], ...] = (
     ("nastran", "wedge", "scaled_jacobian", "<=", 0.0, "Folded or flat", f"{NASTRAN_QRG}: PEN_DETJ 0"),
     ("nastran", "wedge", "warp_cos", "<", 0.707, "Face warp (cosine between corner normals)",
      f"{NASTRAN_QRG}: PEN_WARP 0.707"),
+    # pyramids: OUR reading (see PYRAMIDS above), the hexahedron's defaults as judged before 13 Dec
+    ("nastran", "pyr", "aspect", ">", 100.0, "Longest edge over shortest", f"PYR_AR 100: {NASTRAN_PYR_OURS}"),
+    ("nastran", "pyr", "scaled_jacobian", "<=", 0.0, "Folded or flat", f"PYR_DETJ 0: {NASTRAN_PYR_OURS}"),
+    ("nastran", "pyr", "warp_cos", "<", 0.707, "Face warp (cosine between corner normals)",
+     f"PYR_WARP 0.707: {NASTRAN_PYR_OURS}"),
     ("nastran", "quad", "skew_deg", "<", 30.0, "Skew (degrees)", f"{NASTRAN_QRG}: Q4_SKEW 30"),
     ("nastran", "quad", "taper", ">", 0.5, "Taper", f"{NASTRAN_QRG}: Q4_TAPER 0.5"),
     ("nastran", "quad", "warp_coef", ">", 0.05, "Warp coefficient",
@@ -108,8 +125,8 @@ CHECKS: tuple[tuple[str, str, str, str, float, str, str], ...] = (
 #: RESULT-7: each solver's checks NOT judged here, said under its table in the sign-off report - so a solver's table
 #: is never read as every check that solver has
 NOT_JUDGED: dict[str, str] = {
-    "nastran": "its edge-point checks on midside nodes (EPLR, EPIA), its checks on pyramids, beams, bars and rigid "
-               "elements",
+    "nastran": "its edge-point checks on midside nodes (EPLR, EPIA), its checks on beams, bars and rigid elements; "
+               "the pyramid rows are our reading, not the guide's",
     "abaqus": "its geometric deviation factor, short and long edges, stable time increment and maximum frequency",
     "ansys": "its aspect ratio, angle and parallel deviation, Jacobian ratio and warping factor, every check on solid "
              "elements and on plates with midside nodes",
@@ -122,6 +139,7 @@ NASTRAN_NAMES: dict[tuple[str, str], str] = {
     ("tet", "aspect"): "TET_AR", ("tet", "scaled_jacobian"): "TET_DETJ",
     ("hex", "aspect"): "HEX_AR", ("hex", "scaled_jacobian"): "HEX_DETJ", ("hex", "warp_cos"): "HEX_WARP",
     ("wedge", "aspect"): "PEN_AR", ("wedge", "scaled_jacobian"): "PEN_DETJ", ("wedge", "warp_cos"): "PEN_WARP",
+    ("pyr", "aspect"): "PYR_AR", ("pyr", "scaled_jacobian"): "PYR_DETJ", ("pyr", "warp_cos"): "PYR_WARP",
     ("quad", "skew_deg"): "Q4_SKEW", ("quad", "taper"): "Q4_TAPER", ("quad", "warp_coef"): "Q4_WARP",
     ("quad", "min_angle"): "Q4_IAMIN", ("quad", "max_angle"): "Q4_IAMAX",
     ("tria", "skew_deg"): "T3_SKEW", ("tria", "max_angle"): "T3_IAMAX"}
@@ -144,6 +162,7 @@ def nastran_geomcheck() -> list[tuple[str, str, str, float, str, str]]:
 #: element -> (one, many) as the screen says them
 ELEMENT_WORDS: dict[str, tuple[str, str]] = {
     "tet": ("tetrahedron", "tetrahedra"), "hex": ("hexahedron", "hexahedra"), "wedge": ("wedge", "wedges"),
+    "pyr": ("pyramid", "pyramids"),
     "quad": ("quad", "quads"), "tria": ("triangle", "triangles"), "face": ("face", "faces"), "cell": ("cell", "cells")}
 
 
