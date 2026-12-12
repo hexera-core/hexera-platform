@@ -793,7 +793,7 @@ TET_ONLY = ("elements", "elements_at_least", "elements_before_this_message", "el
             "finest_mm", "finest_where", "coarsest_mm", "parts_mm")
 NOT_THIS_PLAN = ("the tetrahedral costing the part check made - NOT this plan: the user's model makes these parts of "
                  "{what}, so this count, element and these default sizes do not apply; never say them as the plan")
-BRICK_SIZE_LATER = "worked out from the part when the run starts (the bricks are not sized by the tetrahedral plan)"
+BRICK_SIZE_LATER = "worked out from the part when the run starts (the hexahedra are not sized by the tetrahedral plan)"
 
 
 def model_plan(session: Any, view: Mapping | None = None) -> dict:
@@ -842,7 +842,7 @@ def with_model_engine(plan: Mapping | None, model: Mapping | None) -> dict:
         return plan
     if "solid_hex" in kinds:
         element = SPEC.PLAN_HEX_ELEMENTS + ("; tetrahedra on the other solid parts" if "solid" in kinds else "")
-        what = "bricks"
+        what = "hexahedra"
     else:
         element = "plate elements on the shell parts, tetrahedra on the solid parts"
         what = "shells and solids"

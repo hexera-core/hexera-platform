@@ -169,7 +169,7 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
         pc.fill(pr, flat, list(washers))
     paired = pair_triangles(flat)
     if paired:
-        flat.notes.append(f"{paired} pair(s) of triangles side by side in one cell joined into quads (each a brick "
+        flat.notes.append(f"{paired} pair(s) of triangles side by side in one cell joined into quads (each a hexahedron "
                           f"in the sweep, not two wedges)")
     np.savez(kept, key=key, xyz=flat.xyz, quads=flat.quads, trias=flat.trias, cell=flat.cell,
              notes=np.array(flat.notes, dtype=str))
@@ -426,7 +426,7 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float, *, meet: 
              f"({RULE_ROWS})." if circles else f"The section is laid out directly in straight rows ({RULE_ROWS})."]
     if hard_u or hard_v or not panels.all():
         notes.append(f"The rows run straight along the section's {len(hard_u) + len(hard_v)} step line(s): every "
-                     f"brick is on one side of every step ({RULE_STEPS}).")
+                     f"hexahedron is on one side of every step ({RULE_STEPS}).")
     return Flat(xyz=xyz, quads=q, trias=np.zeros((0, 3), int), cell=-np.ones(len(q), int), level=level, notes=notes,
                 applied={"rows_and_rings": rec})
 
@@ -747,7 +747,7 @@ def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS
                 (hexa if len(conn) == 4 else penta).append(lower + upper)
     sw = Swept(xyz=np.array(xyz, float).reshape(-1, 3), hexa=np.array(hexa, int).reshape(-1, 8),
                penta=np.array(penta, int).reshape(-1, 6), layers=n)
-    sw.notes.append(f"swept {len(sw.hexa)} bricks and {len(sw.penta)} wedges in {sum(n)} layer(s) over "
+    sw.notes.append(f"swept {len(sw.hexa)} hexahedra and {len(sw.penta)} wedges in {sum(n)} layer(s) over "
                     f"{len(pr.slabs)} slab(s) (layers per slab {n})")
     return sw
 

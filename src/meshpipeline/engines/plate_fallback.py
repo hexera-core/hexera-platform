@@ -315,10 +315,10 @@ def mesh_mixed(solid, prism: pp.Prism | None, work: Path | str, *, size_mm: floa
     except Exception as exc:  # noqa: BLE001 - never a failed body: tetrahedra whole, said
         _gmsh_reset()
         if not whole_tets:
-            raise NoBricks(f"the bricks-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
+            raise NoBricks(f"the hexahedra-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
                            f"{str(exc)[:200]})") from exc
         got = mesh_tets(solid, work, size_mm=size_mm)
-        got.record["fallback"] = (f"the bricks-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
+        got.record["fallback"] = (f"the hexahedra-and-tetrahedra mesh could not be made ({type(exc).__name__}: "
                                   f"{str(exc)[:200]}): the body is meshed with tetrahedra whole")
         return got
 
@@ -586,7 +586,7 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
            "mesh_volume_mm3": round(vol, 3), "cad_volume_mm3": round(pr.volume_mm3, 3),
            "free_face_area_mm2": round(free_area(xyz, blocks), 3), "cad_area_mm2": round(pp.area(solid), 3),
            "where_tets": "the pieces that are not prisms (round every face neither flat on a level nor along the "
-                         "axis, one element size out), joined to the bricks by pyramids"}
+                         "axis, one element size out), joined to the hexahedra by pyramids"}
     if rings:
         # PLAN-hex3: where the rings are (centre in the body's frame, hole and ring radius) and how many caps got rows
         rec["hole_rings"] = {"rule": RULE_RING, "holes": len(rings), "caps_in_rows": int(ringed),

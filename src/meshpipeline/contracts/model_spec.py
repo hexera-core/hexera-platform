@@ -918,7 +918,7 @@ ACROSS_FEATURE_WHY = ("kept in your model's settings; the mesher has no count fo
                       "comes from your other sizes")
 HEX_NEXT_BEST = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
 #: NOTE-spec4: a hex body is swept by the model route (engines/model_route) - bricks, first order
-HEX_ORDER_NEXT_BEST = "swept as 8-node bricks (CHEXA) - the hex mesh is first order"
+HEX_ORDER_NEXT_BEST = "swept as 8-node hexahedra (CHEXA) - the hex mesh is first order"
 SHELL_ORDER_NEXT_BEST = "written as first-order shells (CQUAD4 / CTRIA3) - second-order shells are not written yet"
 SOLID_ORDER_NEXT_BEST = "meshed with 10-node tetrahedra - 4-node ones are too stiff to trust"
 LEAVE_OUT_ON_SOLID = "a solid mesh keeps every body - it is meshed with the rest"
@@ -1054,7 +1054,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
             got = made.get(pid) or {}
             if got.get("status") in STATUSES and got.get("treatment") == t:
                 status, why = str(got["status"]), str(got.get("why") or "")
-            what = {"shell": "Shell (mid-surface)", "solid": "3D solid", "solid_hex": "3D solid, hex (swept bricks)",
+            what = {"shell": "Shell (mid-surface)", "solid": "3D solid", "solid_hex": "3D solid, hex (swept hexahedra)",
                     "leave_out": "Left out of the mesh"}[t]
             body(pid, "treatment", what, t, status=status, why=why, source=own("treatment"),
                  edit={"kind": "treatment"})
@@ -1081,7 +1081,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
             body(pid, "element_order", "1st-order shells (CQUAD4 / CTRIA3)", 1, source="proposed",
                  edit={"kind": "order"})
         elif eff == "solid_hex":
-            body(pid, "element_order", "8-node bricks (CHEXA)", 1, source="proposed", edit={"kind": "order"})
+            body(pid, "element_order", "8-node hexahedra (CHEXA)", 1, source="proposed", edit={"kind": "order"})
         elif eff == "solid":
             body(pid, "element_order", "10-node tetrahedra", 2, source="proposed", edit={"kind": "order"})
         if b.get("size_mm") is not None:

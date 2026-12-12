@@ -50,11 +50,11 @@ _TRIAS = {
 #: above zero) is what blocks. The face figures are the plate targets (engines/shell_quality.LIMITS) read on a solid's
 #: own faces, so a brick's face is held to what a plate quad is.
 LIMITS: tuple[tuple[str, str, tuple[str, ...], str, float, str], ...] = (
-    ("scaled_jacobian_brick", "Worst brick or wedge, scaled Jacobian at its corners (1 is a perfect element)", BRICKS,
+    ("scaled_jacobian_brick", "Worst hexahedron or wedge, scaled Jacobian at its corners (1 is a perfect element)", BRICKS,
      ">=", 0.5, "Verdict library, acceptable range for hexahedra and wedges (0.5 to 1)"),
     ("scaled_jacobian_tet", "Worst tetrahedron or pyramid, scaled Jacobian at its corners (1 is a perfect element)",
      REST, ">=", 0.2, "Cubit/Verdict acceptable range for tetrahedra (0.2 to 1)"),
-    ("aspect", "Brick or wedge, longest edge over shortest edge", BRICKS, "<=", 5.0, "Femap / industry target"),
+    ("aspect", "Hexahedron or wedge, longest edge over shortest edge", BRICKS, "<=", 5.0, "Femap / industry target"),
     ("min_angle_quad", "Smallest corner angle of a four-sided face (degrees)", KINDS, ">=", 45.0,
      "industry target, as for a plate quad (GEOMCHECK Q4_IAMIN 30)"),
     ("max_angle_quad", "Largest corner angle of a four-sided face (degrees)", KINDS, "<=", 135.0,

@@ -56,12 +56,12 @@ MEANS = {
     "next_to": "the faces sharing an edge with it and their median element size in mm",
     "centre_mm": "where the face is (area-weighted middle, mm in the delivered mesh's frame)",
     # STAGE 3: shells and bricks, indexed by smooth region of the drawn surface (engines/place_index_polys)
-    "elements": "elements of the drawn surface in that region (quads and trias: plate elements on a shell, brick "
-                "faces on a solid of bricks)",
-    "bricks": "the result's own brick rows for the bricks carrying that region's faces: per measure the worst, the "
-              "limit and its direction (op), past_limit = bricks past it (bricks_measured: how many)",
+    "elements": "elements of the drawn surface in that region (quads and trias: plate elements on a shell, hexahedron "
+                "faces on a solid of hexahedra)",
+    "bricks": "the result's own hexahedron rows for the hexahedra carrying that region's faces: per measure the worst, the "
+              "limit and its direction (op), past_limit = hexahedra past it (bricks_measured: how many)",
     "thickness_mm": "the shell's plate thickness on that mid-face (the midsurface's own measure)",
-    "matched": "a pick on a shell or brick mesh: the region where the picked face is",
+    "matched": "a pick on a shell or hex mesh: the region where the picked face is",
     # STAGE 3b: a CFD mesh's walls, indexed by region (engines/place_index_cfd)
     "face_width_mm": "a CFD wall region: the surface faces' width there (square root of each face's area), "
                      "[smallest, median, largest] in mm - the median is the surface cell size there",

@@ -268,7 +268,7 @@ def test_hex_where_it_sweeps_is_the_next_best_said(tmp_path):
                         "bodies_made": {"Part_1": {"mesh": "hex and tets", "hexa": 30000, "tetra": 58000,
                                                    "pyramids": 2000}}})
     rows = CS.tell(ws, _state("bodies.Part_1.treatment", "solid_hex", "make the mesh hexahedral"))
-    assert rows[0]["status"] == "partly" and "30,000 bricks" in rows[0]["said"] and "58,000 tetrahedra" in rows[0][
+    assert rows[0]["status"] == "partly" and "30,000 hexahedra" in rows[0]["said"] and "58,000 tetrahedra" in rows[0][
         "said"]
 
 

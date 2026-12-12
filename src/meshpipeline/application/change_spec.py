@@ -484,9 +484,9 @@ def _hex_line(head: str, who: str, ids: list[str], rec: Mapping, made: Mapping) 
     if hexa and len(swept) == len(ids):
         n = sum(int(v.get("hexa") or 0) + int(v.get("penta") or 0) for v in (made.get(i) or {} for i in ids))
         return "done", (f"{head}: done - {'all ' + str(len(ids)) + ' parts' if len(ids) > 1 else who} meshed "
-                        f"with hexahedra: {_n(n)} elements ({_n(hexa)} bricks, {_n(penta)} wedges)."), ""
+                        f"with hexahedra: {_n(n)} elements ({_n(hexa)} hexahedra, {_n(penta)} wedges)."), ""
     if hexa:
-        return "partly", (f"{head}: hex where it sweeps - {_n(hexa)} bricks, with {_n(tets)} tetrahedra and "
+        return "partly", (f"{head}: hex where it sweeps - {_n(hexa)} hexahedra, with {_n(tets)} tetrahedra and "
                           f"{_n(pyr)} pyramids round the spots that do not sweep. Total: "
                           f"{_n(rec.get('elements'))} elements."), "some spots of the part do not sweep"
     why = "; ".join(str((made.get(i) or {}).get("fallback") or "") for i in ids if (made.get(i) or {}).get(

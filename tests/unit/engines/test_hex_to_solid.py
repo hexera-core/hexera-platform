@@ -45,7 +45,7 @@ def test_a_shape_no_brick_can_be_made_of_is_handed_over_before_any_tetrahedron(t
     assert rec["handed"] is True and _counts(m) == {}          # nothing meshed here: the solid route's to make
     lines = MRT.to_solid(rec)
     # NOTE-spec25: one sentence, and a part the file does not name is "Your part" - never the id
-    assert lines == [f"Your part could not be meshed with bricks, so it is meshed with tetrahedra instead: "
+    assert lines == [f"Your part could not be meshed with hexahedra, so it is meshed with tetrahedra instead: "
                      f"{MRT.NO_SWEEP}."]
     assert not any(w in lines[0] for w in RAW)
     assert rec["bodies"]["Part_1"]["fallback"]                 # the mesher's own words: kept for us
@@ -68,7 +68,7 @@ def test_a_model_that_stays_builds_at_the_size_the_notes_set_and_says_why_in_pla
                               solids=[fx.bent_tube_with_flanges()], whole_size_mm=8.0, hand_over=False)[0])
     assert coarse["CTETRA"] < 0.6 * _counts(m)["CTETRA"]       # the typed size is the size built
     _result, told = MRT.outcome(HEX, rec)
-    assert len(told) == 1 and "could not be meshed with bricks" in told[0]
+    assert len(told) == 1 and "could not be meshed with hexahedra" in told[0]
     assert not any(w in told[0] for w in RAW)
 
 
@@ -137,11 +137,11 @@ def test_a_hex_ask_no_brick_could_be_made_of_is_a_solid_run_with_the_typed_size(
     # one plain sentence on why bricks were not made, where the result's words are read from
     every = " ".join([*(str(r) for r in read_remarks(ws)), *(line for _k, line, _o in said),
                       *(str(w) for w in plan["words"]), json.dumps(results(ws))])
-    assert "could not be meshed with bricks" in every
+    assert "could not be meshed with hexahedra" in every
     # NOTE-spec25: said once, as the result's first line - with no "No shell mesh was made" round it (nobody asked
     # for a shell) and not again among the notes' lines
     lead = results(ws)["lead"]
-    assert lead == f"Your part could not be meshed with bricks, so it is meshed with tetrahedra instead: {MRT.NO_SWEEP}."
+    assert lead == f"Your part could not be meshed with hexahedra, so it is meshed with tetrahedra instead: {MRT.NO_SWEEP}."
     assert not [r for r in read_remarks(ws) if MRT.NO_SWEEP in str(r)]
     assert "No shell mesh" not in every and "Part_1" not in lead
     # the hex ask has its own row: met differently, never "not done - say shell"
@@ -275,7 +275,7 @@ def test_hex_typed_in_the_notes_and_handed_to_tetrahedra_is_told_right_on_the_re
     for name in (RECORD, OUTCOME_FILE):
         assert not any(w in (ws / name).read_text() for w in RAW), name
     assert MRT.raw_detail(ws)["handed"] is True
-    assert MR.line(hexrow) == ("Solid hex on the part: it could not be meshed with bricks, so it is meshed with "
+    assert MR.line(hexrow) == ("Solid hex on the part: it could not be meshed with hexahedra, so it is meshed with "
                                "tetrahedra, with the sizes you set.")
     assert MR.bucket(rows["global"]) in (MR.MET, MR.DIFFERENTLY)
     remarks = [str(r) for r in read_remarks(ws)]
@@ -285,7 +285,7 @@ def test_hex_typed_in_the_notes_and_handed_to_tetrahedra_is_told_right_on_the_re
     # "hex mesh" is the model's ask, told by that row: never "could not be applied"
     assert "could not be applied" not in every and "no mesh setting of ours matches" not in every
     # the first line of the result: the one sentence, no shell words, no id
-    lead = f"Your part could not be meshed with bricks, so it is meshed with tetrahedra instead: {MRT.NO_SWEEP}."
+    lead = f"Your part could not be meshed with hexahedra, so it is meshed with tetrahedra instead: {MRT.NO_SWEEP}."
     assert results(ws)["lead"] == lead
     assert _asked_not_made({"openfoam_workspace": str(ws)}, delivered=True) == [lead]
     assert "No shell mesh" not in every and "Part_1" not in every and every.count(MRT.NO_SWEEP) == 1
@@ -329,9 +329,9 @@ def test_a_shell_asked_and_not_made_still_says_so_and_a_handed_hex_model_does_no
     assert SR.asked_not_made(a) == "No shell mesh was made: its walls are too thick. A solid mesh is delivered instead."
     b = tmp_path / "b"
     b.mkdir()
-    (b / SR.RECORD).write_text(json.dumps({"made": False, "why": "Your part could not be meshed with bricks.",
+    (b / SR.RECORD).write_text(json.dumps({"made": False, "why": "Your part could not be meshed with hexahedra.",
                                            MRT.TO_SOLID_KEY: True}))
-    assert SR.asked_not_made(b) == "Your part could not be meshed with bricks."
+    assert SR.asked_not_made(b) == "Your part could not be meshed with hexahedra."
 
 
 def test_a_brick_run_made_on_the_mesh_machine_brings_home_everything_the_result_reads(tmp_path, monkeypatch):
@@ -379,7 +379,7 @@ def test_a_brick_run_made_on_the_mesh_machine_brings_home_everything_the_result_
     q = json.loads((ws / "quality.json").read_text())
     rows = {r["field"]: r for r in q["requirements"]["rows"]}
     assert rows["treatment"]["met"] is True and rows["global"]["met"] is True
-    assert rows["global"]["delivered"].startswith("bricks are about 2")
+    assert rows["global"]["delivered"].startswith("hexahedra are about 2")
     kept = {r["kind"]: r["outcome"] for r in PK.read(ws)["results"]}
     assert kept == {"treatment": PK.MET, "size": PK.MET}
     every = " ".join([*(str(r) for r in read_remarks(ws)), *(line for _k, line, _o in said)])

@@ -1,5 +1,5 @@
 # Responsibility: Verify in a real browser that the engine row of a run box follows the engine line said LAST before the
-# mesh is built - a hex run's "Hex mesh (bricks where the part sweeps)" in place of the engine's own first line.
+# mesh is built - a hex run's "Hex mesh (hexahedra where the part sweeps)" in place of the engine's own first line.
 # Boundaries: the events are fed to the stage as the stream would bring them; nothing is fetched.
 """NOTE-spec28 (dev, 11 Dec): every brick run said "Choosing the engine: Tetrahedral or shell mesh - Why: it meshes any
 solid or thin-walled part ...", then the result "Engine: Swept hex mesh (bricks)". The server now says the engine line
@@ -39,7 +39,7 @@ def test_the_engine_row_of_a_hex_run_names_the_brick_engine(live):
     second = run_engine_line({"bodies": {"Part_1": {"treatment": "solid_hex"}}})
     said = live.evaluate("(async () => {" + PLAY.replace("__FIRST__", json.dumps(FIRST))
                          .replace("__SECOND__", json.dumps(second)) + "})()", timeout=60)
-    assert said[:2] == ["Hex mesh (bricks where the part sweeps)",
-                        "Why: you asked for bricks; a part that cannot be bricks is meshed with tetrahedra."], said
+    assert said[:2] == ["Hex mesh (hexahedra where the part sweeps)",
+                        "Why: you asked for hexahedra; a part that cannot be hexahedra is meshed with tetrahedra."], said
     assert not any("Tetrahedral or shell" in s for s in said), said
     assert_clean(live, "the run box of a hex run")

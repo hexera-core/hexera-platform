@@ -38,40 +38,40 @@ DECKS = (("nastran_sol103", "model_sol103_modal.bdf"), ("nastran_sol101", "model
 PRIMARY = {"modal": ("nastran_sol103", "calculix_modal", "abaqus_modal"),
            "static": ("nastran_sol101", "calculix_static", "abaqus_static")}
 
-HEX_MADE = "{name}: swept hexahedra ({hexa:,} bricks, {penta:,} wedges; {share:.0%} bricks).{along}"
+HEX_MADE = "{name}: swept hex mesh ({hexa:,} hexahedra, {penta:,} wedges; {share:.0%} hexahedra).{along}"
 #: NOTE-spec18: the sweep's direction said in plain words - it is where the rows of bricks run, and when it is not
 #: through the part's largest flat face the reason is the holes it keeps (dev, 11 Dec: the note was in no line)
-HEX_ALONG = " The bricks are stacked along {axis}."
-HEX_ALONG_HOLES = " The bricks are stacked along {axis}, the direction its holes run, so every hole is kept open."
+HEX_ALONG = " The hexahedra are stacked along {axis}."
+HEX_ALONG_HOLES = " The hexahedra are stacked along {axis}, the direction its holes run, so every hole is kept open."
 RULE_WORDS = "NOTE-spec18"
 HEX_LOCAL = ("{name}: hex where it sweeps ({bricks}), {tets:,} tetrahedra joined by {pyr:,} pyramids "
              "round the spots that do not sweep.")
 #: PLAN-hex11: a brick part built finer than the size set, because its rows and rings fit at no coarser one
 BRICK_FITTED = ("{name}: built at {built:g} mm, not the {asked:g} mm you set - {why}, and at {built:g} mm the whole "
-                "part is bricks.")
+                "part is hexahedra.")
 
 
 def bricks_said(hexa: int, penta: int) -> str:
     """The bricks of a mesh in words, its wedges named when it has any (dev, 11 Dec: the sentence left out the 44
     wedges the tile listed): "1,406 bricks", "1,406 bricks and 44 wedges"."""
-    return f"{int(hexa):,} bricks" + (f" and {int(penta):,} wedges" if int(penta) else "")
+    return f"{int(hexa):,} hexahedra" + (f" and {int(penta):,} wedges" if int(penta) else "")
 #: NOTE-spec21: one plain sentence - why bricks were not possible, what was made instead. The mesher's own error text
 #: is ours (the record's `why`, the log), never the user's (dev, 11 Dec: "... (Exception: No corresponding point 882
 #: for periodic connection of surface 553 to 555 (min. distance = 0.0002001): meshed with tetrahedra instead")
 #: (one sentence: the result's first line keeps a line's first sentence, and "meshed with tetrahedra" is the news)
-HEX_TETS = "{name} could not be meshed with bricks, so it is meshed with tetrahedra instead: {why}."
+HEX_TETS = "{name} could not be meshed with hexahedra, so it is meshed with tetrahedra instead: {why}."
 #: NOTE-spec25: a part the file gives no name is "Your part" (the only one) or "Part 2" - never the id "Part_1"
 ONE_PART = "Your part"
-NO_SWEEP = "our brick mesh stacks one cross-section straight through a part, and this shape has none"
+NO_SWEEP = "our hex mesh stacks one cross-section straight through a part, and this shape has none"
 NO_FIT = "stacking one cross-section straight through it does not give its shape"
 #: NOTE-spec21: a size asked in one place, in a model whose bodies are all solids (bricks, or bricks and tetrahedra):
 #: each is built at one size here
 BRICK_LOCAL = "The size you set {where} is not applied: in this model each solid part is built at one size."
 #: NOTE-spec22: the next best for a finer size in one place of a brick part - the whole part at that size
 BRICK_LOCAL_WHOLE = ("{name}: the {asked:g} mm you set in one place is used for the whole part ({was:g} mm "
-                     "before) - a brick mesh is built at one size per part.")
-BRICK_LOCAL_CAPPED = ("{name}: you set {asked:g} mm in one place - a brick mesh is built at one size per part, and "
-                      "the whole part at {asked:g} mm would pass 3 million bricks, so it is built at {built:g} mm "
+                     "before) - a hex mesh is built at one size per part.")
+BRICK_LOCAL_CAPPED = ("{name}: you set {asked:g} mm in one place - a hex mesh is built at one size per part, and "
+                      "the whole part at {asked:g} mm would pass 3 million hexahedra, so it is built at {built:g} mm "
                       "({was:g} mm before).")
 #: the state key (engines/fea_driver.mesh_as_of) and the record key of a model handed to the standard solid route
 TO_SOLID_KEY = "model_to_solid"
@@ -590,19 +590,19 @@ def made_of(rec: Mapping | None) -> dict:
     solid = hexa + penta + tets + pyr
     if not plates + solid:
         return {}
-    named = [f"{n:,} {w}" for n, w in ((hexa, "bricks"), (penta, "wedges"), (tets, "tetrahedra"), (pyr, "pyramids"),
+    named = [f"{n:,} {w}" for n, w in ((hexa, "hexahedra"), (penta, "wedges"), (tets, "tetrahedra"), (pyr, "pyramids"),
                                         (plates, "plate elements")) if n]
     if not plates:
         kind, noun = "solid", "elements"
-        engine = ("Swept hex mesh (bricks)" if not tets + pyr else
-                  "Hex mesh (bricks where the part sweeps, tetrahedra round the rest)" if hexa else "Tetrahedral mesh")
+        engine = ("Swept hex mesh (hexahedra)" if not tets + pyr else
+                  "Hex mesh (hexahedra where the part sweeps, tetrahedra round the rest)" if hexa else "Tetrahedral mesh")
     elif not solid:
         kind, noun, engine = "shell", "shell elements", "Shell mesh"
     else:
         kind, noun, engine = "mixed", "elements", "Shell and solid mesh"
     # NOTE-spec28: the count in the mesh's own word where it has one - a mesh of bricks only is "7,775 bricks" (dev,
     # 11 Dec: "Passed - 69,504 shell elements" under a brick mesh). `noun` stays the run box's generic word
-    count_noun = "bricks" if hexa and hexa == plates + solid else noun
+    count_noun = "hexahedra" if hexa and hexa == plates + solid else noun
     return {"kind": kind, "engine": engine, "noun": noun, "count_noun": count_noun, "words": ", ".join(named),
             "rule": RULE_WORDS, "bricks": hexa, "wedges": penta, "tetrahedra": tets, "pyramids": pyr, "plates": plates}
 

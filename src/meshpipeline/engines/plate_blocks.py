@@ -324,26 +324,26 @@ def _build(solid, base, sides: list, planes, work: Path, size_mm: float, min_lay
                      {"lines": [(s, [float(x) for x in grid_across(s)])], "frozen": [p["face"]]})
         sw = ps.sweep(pr_b, flat, size_mm, 1, layers_at=[float(x) for x in layers])
         if not len(sw.hexa) + len(sw.penta):
-            raise _No(f"side block {k + 1} has no brick")
+            raise _No(f"side block {k + 1} has no hexahedron")
         want = pp.volume(p["side"])
         if abs(ps.volume(sw) / want - 1.0) > 2 * VOLUME_TOL:
-            raise _No(f"side block {k + 1}: its bricks are {100 * (ps.volume(sw) / want - 1.0):+.1f}% off its volume")
+            raise _No(f"side block {k + 1}: its hexahedra are {100 * (ps.volume(sw) / want - 1.0):+.1f}% off its volume")
         blocks.append(sw)
         axes.append([round(float(x), 6) for x in pr_b.axis])
     xyz, hexa, penta, joined = _joined(blocks, 1e-5 * diag)
     whole = ps.Swept(xyz=xyz, hexa=hexa, penta=penta, layers=[n for b in blocks for n in b.layers])
     vol, cad = ps.volume(whole), pp.volume(solid)
     if abs(vol / cad - 1.0) > VOLUME_TOL:
-        raise _No(f"the bricks are {100 * (vol / cad - 1.0):+.2f}% off the body's volume")
+        raise _No(f"the hexahedra are {100 * (vol / cad - 1.0):+.2f}% off the body's volume")
     open_ = _cracks(solid, xyz, hexa, penta, planes, 1e-5 * diag)
     if open_:
-        raise _No(f"{open_} brick face(s) between two blocks are not shared")
+        raise _No(f"{open_} hexahedron face(s) between two blocks are not shared")
     rec = {"rule": RULE, "blocks": len(blocks), "axes": axes, "nodes_joined": int(joined),
            "mesh_volume_mm3": round(float(vol), 3), "cad_volume_mm3": round(float(cad), 3),
            "bricks_per_block": [int(len(b.hexa) + len(b.penta)) for b in blocks],
            "cut_planes": [[*(round(float(x), 6) for x in n), round(float(w), 6)] for n, w in planes]}
     whole.notes.append(f"The body is cut into {len(blocks)} swept blocks that share their faces node for node "
-                       f"({joined} nodes joined): {len(hexa)} bricks and {len(penta)} wedges ({RULE}).")
+                       f"({joined} nodes joined): {len(hexa)} hexahedra and {len(penta)} wedges ({RULE}).")
     return whole, rec
 
 
