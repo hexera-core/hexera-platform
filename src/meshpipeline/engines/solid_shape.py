@@ -208,6 +208,63 @@ def measure(model) -> dict:
             "nastran_past": nastran, "within_nastran": not any(nastran.values())}
 
 
+def places(model, cap: int = 500) -> dict[str, dict]:
+    """RESULT-tmp4: where each row's elements past their limit are - the result's rows (`rows`), keyed as they are:
+    {row key: {"past": the true count, "worst": [[x, y, z, value], ...] at most `cap`, worst first, at the element's
+    centre (mm)}}, and "solid_nastran_past" the elements past any of Nastran's own checks (value: the scaled
+    Jacobian). The same measures and limits as `measure`; {} for a model with no solid element. Pure."""
+    x = np.asarray(model.nodes, float)
+    per = []
+    for b in model.blocks:
+        if b.kind in KINDS and len(b.conn):
+            c = np.asarray(b.conn, int) - 1
+            per.append((b.kind, c, element_measures(x, c, b.kind)))
+    if not per:
+        return {}
+
+    def _worst(sel: list[tuple[str, np.ndarray, np.ndarray, np.ndarray]], low: bool) -> list[list[float]]:
+        # sel: (kind, conn, indices past, their values)
+        if not sel:
+            return []
+        vals = np.concatenate([v for _k, _c, _i, v in sel])
+        bad = np.nan_to_num(-vals if low else vals, nan=-np.inf, posinf=1e30)
+        pick = np.argsort(-bad, kind="stable")[:cap]
+        offs = np.cumsum([0] + [len(i) for _k, _c, i, _v in sel])
+        out = []
+        for j in pick:
+            n = int(np.searchsorted(offs, j, side="right") - 1)
+            kind, conn, ix, v = sel[n]
+            e = int(ix[j - offs[n]])
+            cen = x[conn[e, :_CORNER_NODES[kind]]].mean(axis=0)
+            val = float(v[j - offs[n]])
+            out.append([round(float(cen[0]), 4), round(float(cen[1]), 4), round(float(cen[2]), 4),
+                        round(val, 5) if math.isfinite(val) else 1e30])
+        return out
+
+    got: dict[str, dict] = {}
+    for key, _label, kinds, op, limit, _source in LIMITS:
+        fig = _FIGURE.get(key, key)
+        sel = []
+        for kind, conn, m in per:
+            if kind in kinds:
+                gone = np.nonzero(_past(m[fig], op, limit))[0]
+                if len(gone):
+                    sel.append((kind, conn, gone, np.asarray(m[fig], float)[gone]))
+        got[ROW_KEYS.get(key, f"solid_{key}")] = {"past": int(sum(len(s[2]) for s in sel)),
+                                                 "worst": _worst(sel, op == ">=")}
+    sel = []
+    for kind, conn, m in per:
+        gone = np.zeros(len(conn), bool)
+        for k, fig, op, limit, _name in NASTRAN_LIMITS:
+            if k == kind:
+                gone |= (m[fig] <= limit) if op == "<=" else _past(m[fig], op, limit)
+        ix = np.nonzero(gone)[0]
+        if len(ix):
+            sel.append((kind, conn, ix, np.asarray(m["scaled_jacobian"], float)[ix]))
+    got["solid_nastran_past"] = {"past": int(sum(len(s[2]) for s in sel)), "worst": _worst(sel, True)}
+    return got
+
+
 def rows(sq: Mapping | None) -> list[dict]:
     """The verdict rows of a measured model: each LIMITS figure at its worst against its limit, then the elements
     past Nastran's own checks. [] when nothing was measured."""
@@ -255,4 +312,4 @@ def worst_words(sq: Mapping | None) -> str:
 
 
 __all__ = ["BRICKS", "HEADER_KEY", "KINDS", "LIMITS", "NASTRAN_LIMITS", "REST", "RULE", "element_measures", "measure",
-           "rows", "worst_words"]
+           "places", "rows", "worst_words"]
