@@ -431,3 +431,13 @@ and 12 min inside the 14-wide run.
 5. SST with layers, parallel per case, and a QoI-drift convergence rule - then a turbulent floor.
 6. More internal parts: `manifold_3port` (thread grooves and port-mouth chamfers on the wetted surface)
    is the obvious next one.
+
+## 2026-12-12 - the cost gate as a mode of this harness: `--mesh-only`
+
+CFD simplification starts from where the cells are. `--mesh-only` meshes the original, the noise runs and every
+single-feature removal exactly as a full run does (same placement, background box and snappy dictionary) and stops after
+checkMesh: per feature, the cells its removal saves, and per run snappy's last "Cells per refinement level" table
+(`cells_per_level`), with no flow solved. A feature whose removal saves cells inside the cell count's own jitter (the
+noise runs) is not worth a flow check; the first corpus run decides which feature kinds are. Checked by `--prepare-only`
+on nist_ftc_09 (cases written, the solve left out of Allrun) and by `--reread` over fake logs (summary and report);
+the meshing itself waits for the CFD VM (gcloud login lapsed, 12 Dec).

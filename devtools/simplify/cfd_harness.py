@@ -357,8 +357,9 @@ def _vec(v) -> str:
 
 
 def write_case(cd: Path, case: Case, ms: MeshSpec, stl: Path, tol_p: float, tol_u: float, iters: int,
-               patches: list[str]) -> dict:
-    """Write the OpenFOAM case into cd: background box, snappy, features, schemes, fields, Allrun."""
+               patches: list[str], solve: bool = True) -> dict:
+    """Write the OpenFOAM case into cd: background box, snappy, features, schemes, fields, Allrun (without the
+    solve when not `solve`: the mesh's cost alone)."""
     (cd / "system").mkdir(parents=True, exist_ok=True)
     (cd / "constant" / "triSurface").mkdir(parents=True, exist_ok=True)
     (cd / "0.orig").mkdir(exist_ok=True)
@@ -481,7 +482,7 @@ st blockMesh blockMesh || exit 1
 st surfaceFeatureExtract surfaceFeatureExtract || exit 1
 st snappyHexMesh snappyHexMesh -overwrite || exit 1
 st checkMesh checkMesh -constant || true
-rm -rf 0 && cp -r 0.orig 0
+{"rm -rf 0 && cp -r 0.orig 0" if solve else "exit 0"}
 st simpleFoam simpleFoam || exit 2
 rm -rf processor* [1-9]*/uniform
 """)
@@ -626,6 +627,13 @@ def read_case(cd: Path) -> dict:
             if mm:
                 wf += int(mm.group(2))
         r["wall_faces"] = wf
+    sl = cd / "log.snappyHexMesh"
+    if sl.exists():
+        # the LAST "Cells per refinement level" table snappy prints: the finished mesh's cells by level
+        blocks = re.split(r"Cells per refinement level:", sl.read_text(errors="replace"))
+        if len(blocks) > 1:
+            r["cells_per_level"] = {int(m.group(1)): int(m.group(2))
+                                    for m in re.finditer(r"^\s+(\d+)\s+(\d+)\s*$", blocks[-1].split("\n\n")[0], re.M)}
     st = r["stages"]
     r["mesh_s"] = sum(st.get(k, {}).get("s", 0.0) for k in ("blockMesh", "surfaceFeatureExtract", "snappyHexMesh"))
     r["solve_s"] = st.get("simpleFoam", {}).get("s", 0.0)
@@ -636,6 +644,10 @@ def read_case(cd: Path) -> dict:
         r["why"] = f"meshing failed at {bad[0] if bad else 'start'}"
         return r
     log = cd / "log.simpleFoam"
+    if "simpleFoam" not in st and r.get("cells"):
+        # MESH ONLY (--mesh-only): the cost of the geometry, no flow read
+        r["ok"], r["mesh_only"], r["qoi"] = True, True, {}
+        return r
     if not log.exists():
         r["why"] = "no solver log"
         return r
@@ -794,13 +806,14 @@ def report(path: str) -> str:
            f"h0 {d['mesh']['h0'] * 1000:.2f} mm, levels {d['mesh']['lmin']}-{d['mesh']['lmax']}", "",
            f"original: {o.get('cells')} cells, mesh {o.get('mesh_s', 0):.0f} s (peak {o.get('mesh_peak_mb') or 0:.0f} MB), "
            f"solve {o.get('solve_s', 0):.0f} s / {o.get('iterations')} it (peak {o.get('solve_peak_mb') or 0:.0f} MB), "
-           f"converged {o.get('converged')}, residuals {o.get('final_residuals')}", "",
+           f"converged {o.get('converged')}, residuals {o.get('final_residuals')}, "
+           f"cells per level {o.get('cells_per_level')}", "",
            "| noise run | cells | it | conv | " + " | ".join(o.get("named", {})) + " |",
            "|---|---|---|---|" + "---|" * len(o.get("named", {}))]
     for n, r in sorted(d.get("noise", {}).items()):
         if r.get("ok"):
-            out.append(f"| {n} | {r['cells']} | {r['iterations']} | {r['converged']} | "
-                       + " | ".join(f"{v:.6g}" for v in r["named"].values()) + " |")
+            out.append(f"| {n} | {r['cells']} | {r.get('iterations', '-')} | {r.get('converged', '-')} | "
+                       + " | ".join(f"{v:.6g}" for v in r.get("named", {}).values()) + " |")
         else:
             out.append(f"| {n} | failed: {r.get('why')} |")
     out += ["", "noise floor (max-min over the noise runs): " + ", ".join(
@@ -809,7 +822,7 @@ def report(path: str) -> str:
             + " | ".join(keys) + " |", "|---" * (10 + len(keys)) + "|"]
 
     def cell(row, k):
-        v = row["error"].get(k)
+        v = row.get("error", {}).get(k)
         if v is None:
             return "-"
         above = row.get("above_floor", {}).get(k)
@@ -825,7 +838,8 @@ def report(path: str) -> str:
             out.append(head + f" failed: {r.get('why')} |")
         else:
             out.append(head + f" {row['cells_saved']:+.2%} | {r['mesh_s']:.0f} | {r['solve_s']:.0f} | "
-                       f"{r['iterations']} | {r['converged']} | " + " | ".join(cell(row, k) for k in keys) + " |")
+                       f"{r.get('iterations', '-')} | {r.get('converged', '-')} | "
+                       + " | ".join(cell(row, k) for k in keys) + " |")
     out.append("")
     out.append("Bold: |change| above the noise floor of that QoI.")
     return "\n".join(out)
@@ -869,6 +883,8 @@ def main(argv=None) -> int:
     ap.add_argument("--extra", action="append", default=[], metavar="NAME=STEP",
                     help="also run this whole simplified part (same placement) as a variant")
     ap.add_argument("--reread", action="store_true", help="run nothing; parse every case directory again")
+    ap.add_argument("--mesh-only", action="store_true",
+                    help="mesh every run and stop: cells saved per feature (the cost gate), no flow solved")
     a = ap.parse_args(argv)
     out = Path(a.out).resolve()
     (out / "geom").mkdir(parents=True, exist_ok=True)
@@ -995,7 +1011,7 @@ def main(argv=None) -> int:
             continue
         if cd.exists():
             shutil.rmtree(cd)
-        bg = write_case(cd, case, ms, p, a.tol_p, a.tol_u, a.iters, patches)
+        bg = write_case(cd, case, ms, p, a.tol_p, a.tol_u, a.iters, patches, solve=not a.mesh_only)
         (cd / "spec.json").write_text(json.dumps({"mesh": asdict(ms)} | bg, default=float))
     (out / "meta.json").write_text(json.dumps(meta, indent=1, default=float))
     if a.prepare_only:
@@ -1042,13 +1058,13 @@ def summarise(out: Path, case: Case, meta: dict, rows: dict, results: dict) -> N
     if not ref.get("ok"):
         print("original did not solve:", ref.get("why"), file=sys.stderr)
     for r in results.values():
-        if r.get("ok"):
+        if r.get("ok") and not r.get("mesh_only"):
             r["named"] = derived(case, r["qoi"])
     noise = {n: r for n, r in results.items() if n.startswith("noise_") or n == "original"}
     floor: dict = {}
     oks = [r for r in noise.values() if r.get("ok")]
     if len(oks) >= 2:
-        for k in oks[0]["named"]:
+        for k in oks[0].get("named", {}):
             vals = [r["named"][k] for r in oks]
             if k in ("lift", "side"):
                 scale = abs(statistics.median(r["named"]["drag"] for r in oks))
@@ -1069,6 +1085,8 @@ def summarise(out: Path, case: Case, meta: dict, rows: dict, results: dict) -> N
             row["cells_saved"] = 1 - r["cells"] / ref["cells"]
             row["mesh_s_saved"] = 1 - r["mesh_s"] / max(ref["mesh_s"], 1e-9)
             row["solve_s_saved"] = 1 - r["solve_s"] / max(ref["solve_s"], 1e-9)
+            if r.get("mesh_only") or ref.get("mesh_only"):
+                continue
             row["error"] = compare(r["named"], ref["named"], case.mode)
             row["above_floor"] = {k: (abs(v) > floor.get(k, 0) if v is not None and floor.get(k) is not None else None)
                                   for k, v in row["error"].items()}
