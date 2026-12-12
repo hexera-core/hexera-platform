@@ -1355,6 +1355,21 @@ function initScene(sessionId, box, surf, p) {
      the full reading lands (`loadHealth`, from the stage's update). */
   let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
   let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-2 (below)
+  /* THE PARTS MODEL OVER THE PART (the notes' rows: intake_view.partsHost lays it on this viewer): the switches stay
+     on the bar above it. A view pressed: the painted part shows and the parts model steps aside, kept exactly as it
+     is, picks and marks too; every view off: it is back. A face is picked while a view is on as on the plain part
+     (viewer/face_pick: one set of picks, drawn on both). A VIEW IS NEVER LEFT ON OUT OF SIGHT: the parts model back
+     in front, or the bar gone from the screen, turns it off - and a view never comes on by itself behind it. */
+  const viewPressed = () => [healthBtn, sizesBtn].some((b) => b && b.getAttribute("aria-pressed") === "true");
+  const partsInFront = () => box.classList.contains("iv-parts-on") && !box.classList.contains("iv-parts-aside");
+  const barShown = () => { const bar = host.querySelector(".vt"); return !!bar && bar.getClientRects().length > 0; };
+  const syncAside = () => box.classList.toggle("iv-parts-aside", viewPressed());
+  const owned = (b) => { if (b) { const set = b.set; b.set = (on) => { set(on); syncAside(); }; } return b; };
+  const sight = new MutationObserver(() => {
+    if (!host.isConnected) { sight.disconnect(); return; }
+    if (partsInFront() || !barShown()) { offHealth(); offSizes(); }
+  });
+  sight.observe(box, { attributes: true, attributeFilter: ["class", "hidden"] });
   async function loadHealth() {
     if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
     healthBusy = true; healthTries += 1;
@@ -1364,8 +1379,8 @@ function initScene(sessionId, box, surf, p) {
     if (!got || health || !host.isConnected) return;
     health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
     shield(health.legend);
-    healthBtn = addSwitch(host, "health", "Health", (on) => { if (on) offSizes(); health.set(on); });
-    const start = hasProblems(got.counts) && !(sizes && sizes.on());
+    healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) offSizes(); health.set(on); }));
+    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !partsInFront();
     healthBtn.set(start); health.set(start);
   }
   loadHealth();
@@ -1427,11 +1442,11 @@ function initScene(sessionId, box, surf, p) {
     if (sizes) sizes.stop();
     sizes = mountSizes(sizeScene, got);
     shield(sizes.legend);
-    sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
+    sizesBtn = owned(addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizesIdle(); sizes.set(false); return; }
       offHealth();
       loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
-    });
+    }));
     if (wanted || was) { offHealth(); sizes.set(true); sizesBtn.set(true); }
   }
 
