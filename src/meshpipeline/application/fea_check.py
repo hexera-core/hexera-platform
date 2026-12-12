@@ -620,6 +620,11 @@ def plan_view(facts: dict | None) -> dict | None:
         full = {**full, **{k: v for k, v in stand.items() if k in (
             "elements", "at_least", "where", "machine", "cpus", "cores", "memory_gib", "standard", "minutes",
             "usual_minutes")}}
+        if stand.get("source") == "asked":
+            # NOTE-61: the count the notes state, before it is costed: the run aims at it - its time and machine are
+            # the run's to say, never the other count's
+            full = {k: v for k, v in full.items() if k not in ("minutes", "usual_minutes")}
+            full["asked"] = str(stand.get("mode") or "about")
     rec = PLAN_QUICKER if got.get("recommended") == PLAN_QUICKER else PLAN_FULL
     options = [_option(full, PLAN_FULL, rec)]
     if got.get("choice") and isinstance(got.get("quicker"), dict):
@@ -633,6 +638,9 @@ def plan_view(facts: dict | None) -> dict | None:
         # note under it each said "A retry can take longer.") - the count and the time, and the machine only when it
         # is not the standard one (RUN-10: a faster machine to finish sooner)
         count = _elements_words(int(full.get("elements") or 0), bool(full.get("at_least")))
+        if full.get("asked"):
+            bound = {"at_most": "at most", "at_least": "at least"}.get(str(full["asked"]), "about")
+            count = f"{bound} {count.split(' ', 1)[1]}, as you asked"
         where = "" if full.get("standard", True) else f" on {_machine_words(full)}"
         when = _time_words(full.get("minutes"), full.get("usual_minutes"))
         out["words"] = f"{count[:1].upper()}{count[1:]}{where}{f', {when}' if when else ''}."

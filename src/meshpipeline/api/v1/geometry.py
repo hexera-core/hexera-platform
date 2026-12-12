@@ -326,6 +326,12 @@ async def _with_stand(session_id: str, facts, session, owner_id: str, organizati
     try:
         from meshpipeline.application import part_matches as PM
         from meshpipeline.application import plan_cost
+        # NOTE-61: ONE NUMBER FOR THE MESH - with a count in the notes (or a cost of them landed), the card shows the
+        # count the run plans with them, never the count for nothing typed (the yacht, 11 Dec: the card said about
+        # 632,262, the run planned about 422k for the 400k he typed)
+        now = await asyncio.to_thread(PM.count_now, session) if session is not None else None
+        if now:
+            return {**facts, fea_check.PLAN_FACT_KEY: {**got, "stand": now}}
         standard = await _meshing_standard_of(organization_id)
         held = await asyncio.to_thread(plan_cost.stand_for, session_id, facts, standard)
         if held is None:
