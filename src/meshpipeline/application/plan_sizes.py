@@ -248,6 +248,18 @@ def build(plan: Mapping | None, fm, scale: float = 1.0, *, max_triangles: int = 
 
 #: the view's answer while the plan with the user's notes is being worked out: the stage waits and asks again
 PENDING = {"pending": True}
+#: CHAT-N8: why the sizes are not shown yet, in the stage's words: `pending_why` is mesh_lookup's notes state
+PENDING_WORDS = {
+    "typed": "Your typed sizes go into the plan once the part check is confirmed.",
+}
+PENDING_WORKING = "Working out the sizes with what you typed…"     # (the stage's own ellipsis, one character)
+
+
+def pending_payload(state: str) -> dict:
+    """CHAT-N8: the Sizes view's answer while the sizes are not the ones the next run will mesh: {"pending": True,
+    "pending_why", "words"} - the stage reads `pending`, shows `words`, and asks again. Pure."""
+    why = str(state or "pending")
+    return {**PENDING, "pending_why": why, "words": PENDING_WORDS.get(why, PENDING_WORKING)}
 
 
 async def next_payload(session_id: str, session=None) -> dict | None:
@@ -266,7 +278,7 @@ async def next_payload(session_id: str, session=None) -> dict | None:
         if not plan:
             return None
         if plan.get("pending"):
-            return dict(PENDING)
+            return pending_payload(str(plan.get("pending")))
         fm, scale = await asyncio.to_thread(face_pick.current, sid)
         got = await asyncio.to_thread(build, plan, fm, scale)
         if got and not plan.get("with_your_notes") and not plan.get("no_notes"):

@@ -30,7 +30,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 RULE = "CHAT-llm13"
-VERSION = 1
+VERSION = 2          # CHAT-N6: hidden CAD edges left out, no edge claims without a measure
 #: the window round a place with no size of its own: this many times the element size there, within the bounds below
 WINDOW_ELEMENTS = 10.0
 MIN_HALF_MM, MAX_HALF_FRACTION = 0.2, 0.5
@@ -47,8 +47,8 @@ TOOL = {
             "properties": {
                 "looks": {"type": "string", "description": "One to three sentences: what the mesh looks like there - "
                           "rows, rings, how the size grades, element shapes, how it sits on the feature."},
-                "against_cad": {"type": "string", "description": "How the mesh follows the CAD's sharp edges (dark "
-                                "red lines), or 'no CAD edges drawn'."},
+                "against_cad": {"type": "string", "description": "Only when the numbers give a measured gap between "
+                                "the mesh and the CAD's edges: that gap, from the number. Otherwise 'not measured'."},
                 "problems": {"type": "array", "items": {"type": "string"}, "description": "What looks wrong there, "
                              "each in a few words; empty when nothing does."},
                 "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
@@ -61,8 +61,11 @@ TOOL = {
 SYSTEM = ("You are an expert FEA and CFD meshing engineer looking at a close-up render of a delivered mesh at the place "
           "an engineer asked about. Left: the close-up, the place ringed in red; right: the same view further out, "
           "showing where on the part it is. Dark lines are element edges; dark red lines are the CAD's sharp edges "
-          "when drawn. The numbers measured there come with the picture and are the truth for sizes and counts: never "
-          "contradict them and never invent a number. Say what you see. Answer by calling describe_mesh_here.")
+          "when drawn, to show where the part's features are. The numbers measured there come with the picture and are "
+          "the truth for sizes and counts: never contradict them and never invent a number. Describe only what the "
+          "picture and the numbers show. A flat picture cannot tell how closely the mesh follows the CAD: never say "
+          "element edges cross, miss, cut or fail to trace a CAD edge unless the numbers give a measured gap there. "
+          "Answer by calling describe_mesh_here.")
 
 HOW = ("looked at a close-up render of the delivered mesh at that place (one picture, with the numbers measured there) - "
        "an impression from a picture: sizes and counts are the measured numbers'")

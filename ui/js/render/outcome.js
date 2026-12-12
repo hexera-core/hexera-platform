@@ -29,6 +29,10 @@ const IMPORTANT = /^IMPORTANT\s*[-–:]\s*/;
 const NOTE_PREFIX = /^Reviewer note:\s*/;
 /* a paragraph or a row longer than this is cut to its first sentence on the summary */
 const SHORT = 170;
+/* NOTE-spec32: what was built from the user's model is said whole - every line the builder told ("From your model:
+ * ...", engines/model_route.outcome), never its first sentence with the rest folded under Details (dev, 12 Dec: two
+ * told lines for one part showed only "Part_1: swept hex mesh (..., 48 wedges ...)." and not why) */
+const WHOLE_PARA = /^From your model:/;
 
 /** Plain words for the backend's fact labels; anything else keeps its own label. */
 const FACT_LABELS = {
@@ -173,7 +177,7 @@ export function outcomeHtml(text, opts = {}) {
   const whole = o.kind === "failed";
   for (const b of o.blocks) {
     if (b.type === "para") {
-      const short = whole ? b.text : lead(b.text);
+      const short = whole || WHOLE_PARA.test(b.text) ? b.text : lead(b.text);
       html += `<p class="oc-p">${fmtShort(short)}</p>`;
       if (short !== b.text) later.push(rest(b.text, short));
       continue;

@@ -66,6 +66,22 @@ class Circle:
     bore: float = 0.0           # PLAN-hex13: the radius of a round hole in the middle of that face (0: none)
 
 
+
+#: PLAN-hex21: THE SAME PART GIVES THE SAME COUNT ON EVERY PATH. A length's element count is the length over the
+#: size to the nearest whole one - and a 3 mm step at 2 mm is 1.5 elements. `int(round(1.5))` is 2, but the product
+#: reads its part in metres and scales it to millimetres, the step measures 2.9999999999 mm, 1.4999999 rounds to 1:
+#: the same file gave 17,390 hexahedra on dev and 16,935 built from the shape in the lab (12 Dec, job 7eb48893). A
+#: count within COUNT_FIRM of a half goes UP, whichever side of the half the noise put it.
+RULE_COUNT = "PLAN-hex21"
+COUNT_FIRM = 1e-6
+
+
+def whole(x: float) -> int:
+    """PLAN-hex21: how many elements a length takes - `x` (the length over the size) to the nearest whole number,
+    a half (to within COUNT_FIRM) going up."""
+    return int(math.floor(float(x) + 0.5 + COUNT_FIRM))
+
+
 def ring_width(r: float, size: float) -> float:
     return min(size, max(RING_FLOOR * size, RING_OF_RADIUS * r))
 
@@ -192,7 +208,7 @@ def _counts(c: Circle, clamp, w: float, size: float, rect):
     """Cells along the block's sides (ku along u, kv along v) as first planned."""
     u0, u1, v0, v1 = rect
     rho = c.r + w
-    k = max(2, int(round(BLOCK_PER_RADIUS * rho / size)))
+    k = max(2, whole(BLOCK_PER_RADIUS * rho / size))
     if all(h is None for h in clamp):
         return k, k
     v_held = clamp[1] is not None or clamp[3] is not None
@@ -204,10 +220,10 @@ def _counts(c: Circle, clamp, w: float, size: float, rect):
     top = (clamp[1] if clamp[1] is not None else 0.9 * rho) + (clamp[3] if clamp[3] is not None else 0.9 * rho)
     wide = (clamp[0] if clamp[0] is not None else 0.9 * rho) + (clamp[2] if clamp[2] is not None else 0.9 * rho)
     if v_held:
-        kv = max(2, int(round(top / size)))
-        return max(2, int(round(kv * a / max(1.0 - a, 1e-9)))), kv
-    ku = max(2, int(round(wide / size)))
-    return ku, max(2, int(round(ku * a / max(1.0 - a, 1e-9))))
+        kv = max(2, whole(top / size))
+        return max(2, whole(kv * a / max(1.0 - a, 1e-9))), kv
+    ku = max(2, whole(wide / size))
+    return ku, max(2, whole(ku * a / max(1.0 - a, 1e-9)))
 
 
 def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect):
@@ -263,7 +279,7 @@ def _fine(lines: np.ndarray, size: float) -> np.ndarray:
     """Every grid line: each stretch between two main lines in equal cells of about the element size."""
     out = [float(lines[0])]
     for a, b in zip(lines[:-1], lines[1:], strict=True):
-        n = max(1, int(round((b - a) / size)))
+        n = max(1, whole((b - a) / size))
         out.extend(float(a + (b - a) * k / n) for k in range(1, n + 1))
     return np.array(out)
 
@@ -418,7 +434,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
         fixed[rim] = True
         nxt = np.roll(np.arange(n), -1)
         wide = float((rad - c.r).mean())
-        layers = max(1, int(round(wide / size))) if wide > LAYER_FROM * size else 1
+        layers = max(1, whole(wide / size)) if wide > LAYER_FROM * size else 1
         if layers == 1 and float((rad - c.r).max()) > HELD_LONG * 2.0 * c.r * math.sin(math.pi / n):
             layers = 2                                                # (PLAN-hex9: never a cell five times as long)
         last = rim
@@ -439,7 +455,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
             # quads from its circle in to the hole's, on the outer ring's own spokes
             span = c.r - c.bore
             chord = 2.0 * c.bore * math.sin(math.pi / n)
-            m = max(1, int(round(span / size)), int(math.ceil(span / (BORE_LONG * max(chord, 1e-12)))))
+            m = max(1, whole(span / size), int(math.ceil(span / (BORE_LONG * max(chord, 1e-12)))))
             for s in range(1, m + 1):
                 layer = n_pts + np.arange(n)
                 extra.append(centre + (c.r - span * s / m) * dirs)
@@ -458,7 +474,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
                     inner[t] = pa + (pb - pa) * (t - a) / (b - a)
             on_circle = centre + c.r * dirs
             gap = float(np.linalg.norm(on_circle - inner, axis=1).mean())
-            m = max(1, int(round(gap / size)))
+            m = max(1, whole(gap / size))
             for s in range(1, m + 1):
                 layer = n_pts + np.arange(n)
                 extra.append(on_circle * (1 - s / m) + inner * (s / m))

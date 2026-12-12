@@ -622,7 +622,10 @@ class _Preview:
             _store_json(skin_key, _placed_skin_payload(fetched) if placed else skin_payload(skin))
             self.skin_key = skin_key
             record = {"named": False, "facts": facts, "proposal": _proposal(facts, None), "snapshots": [],
-                      "skin_key": skin_key, "source": ref.to_payload(), "preview": PREVIEW_RUNNING}
+                      "skin_key": skin_key, "source": ref.to_payload(), "preview": PREVIEW_RUNNING,
+                      # CHAT-N8: when the preview was first stored - Proceed's hold counts from here, whatever rewrites
+                      # the record after (application/geometry_confirmation.preview_hold)
+                      "preview_at": round(time.time(), 3)}
             current = read_check(self.session_id)
             if current is not None and current.get("status") != STATUS_PENDING:
                 return                    # the check moved on meanwhile; the preview is not needed
@@ -3123,6 +3126,11 @@ def store_plan_fact(session_id: str, token: str, make) -> bool:
         facts[PLAN_FACT_KEY] = make(dict(mark))
         write_status(session_id, STATUS_READY, **{**{k: v for k, v in current.items() if k not in _STAMPED_KEYS},
                                                   "facts": facts})
+        if (facts.get(PLAN_FACT_KEY) or {}).get("sized"):
+            # CHAT-N8: notes read while the part was still being sized are read again now, so the plan with them
+            # follows in seconds (application/part_matches.cost_when_sized)
+            from meshpipeline.application import part_matches
+            part_matches.cost_when_sized(session_id)
         return True
     except Exception:  # noqa: BLE001 - the stage then keeps saying it is sizing; the run sizes it
         logger.exception("geometry check: the FEA size choice could not be stored - session=%s", session_id)

@@ -266,7 +266,12 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
         # (a part whose walls were not measured) - the gate refuses that, never passes it
         "walls_checked": bool(walls),
         "through_wall": {"min": worst_wall, "needed": P.WALL_ELEMENTS, "walls": len(walls),
-                         "short": [w for w in walls if not w["ok"]][:20]},
+                         "short": [w for w in walls if not w["ok"]][:20],
+                         # CHAT-N6: the thinnest wall's own row (its face and thickness) and how many walls get fewer
+                         # than their count - the figures said after a run, never the plan's
+                         **({"least": {k: v for k, v in min(walls, key=lambda w: w["elements"]).items()
+                                       if k in ("face", "thickness_mm", "elements", "spot", "band")}} if walls else {}),
+                         "fewer": sum(1 for w in walls if w["elements"] < w["needed"])},
         "hot_spots": {"min_per_quarter_turn": worst_spot, "needed": per_quarter, "spots": len(spots),
                       "short": [s for s in spots if not s["ok"]][:20]},
         "corners": corners[:20],

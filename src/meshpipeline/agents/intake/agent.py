@@ -1467,6 +1467,9 @@ async def _measured_recommendation(state, state_messages):
     # API-NO-CAD: NOTHING IS FETCHED OR MEASURED IN A TURN (the yacht's confirm, 11 Dec: the measuring ran past the
     # request's 300 s and the confirm died with 503) - the traits the geometry worker kept, else none
     traits = await asyncio.to_thread(measured_choice.kept_traits, sid, flow_of(purpose), kind)
+    # CHAT-N7: what the part check already counted (loose faces, open edges) where the kept traits lack it - so a file
+    # that is not one closed solid gets its first pick at the plan, as the run's own measuring gives it
+    traits = await asyncio.to_thread(measured_choice.with_check_facts, traits, sid, flow_of(purpose), kind)
     form = await asyncio.to_thread(measured_choice.upload_form, "", ref, sid)
     try:
         return measured_choice.rank(

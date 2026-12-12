@@ -100,7 +100,17 @@ def index_of(viewer: Mapping | None) -> dict | None:
     got = surface.get("place_index") if isinstance(surface, Mapping) else None
     if got is None:
         got = viewer.get("place_index")
-    return dict(got) if isinstance(got, Mapping) and isinstance(got.get("faces"), Mapping) else None
+    if not (isinstance(got, Mapping) and isinstance(got.get("faces"), Mapping)):
+        return None
+    out = dict(got)
+    # CHAT-N6: the walls the user's typed size held under 2 through (the result's own record, engines/fea_results
+    # through_wall.held) - so the wall figures are said as their size held, never as a target missed
+    fea = surface.get("fea") if isinstance(surface, Mapping) else None
+    tw = fea.get("through_wall") if isinstance(fea, Mapping) else None
+    held = tw.get("held") if isinstance(tw, Mapping) else None
+    if isinstance(held, Mapping) and held.get("size_mm") and "through_wall_held" not in out:
+        out["through_wall_held"] = dict(held)
+    return out
 
 
 def pick_ids(picks: Iterable[Any] | None) -> list[str]:
@@ -271,6 +281,24 @@ def _wall_words(faces: Sequence[Any]) -> str:
     return f"the wall under {names[0]}" if names else "a wall"
 
 
+#: CHAT-N6: how a wall the user's typed size held is told after the run
+WALL_HELD_BUILT_NOTE = ("the user typed this size and it was HELD on the thin walls as they asked (their size, not "
+                        "ours): fewer than 2 elements through them is what their size gives, not a target this run "
+                        "missed. Say their size was held and the measured count it gives there; never call 2 a target, "
+                        "the aim or a miss. planned_through_wall is the plan's figure at the plan's thinnest spot - say "
+                        "it only as planned. To refine them they can say: ")
+
+
+def held_said(held: Mapping) -> dict:
+    """CHAT-N6: the walls the user's typed size held, as the chat is told them after the run. Pure."""
+    from meshpipeline.engines import fea_plan as FR
+    out = {"your_size_mm": held.get("size_mm"), "walls_held": held.get("walls"),
+           **({"planned_through_wall": held["through"], "planned_at_wall_mm": held.get("thickness_mm")}
+              if held.get("through") else {}),
+           "what_this_is": WALL_HELD_BUILT_NOTE + f'"{FR.WALL_ELEMENTS} elements through the thin walls"'}
+    return {k: v for k, v in out.items() if v not in (None, "", [])}
+
+
 def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
     """With no pick: the thinnest walls (count through them, where) and the worst faces by each quality measure.
     {} with no index."""
@@ -334,7 +362,17 @@ def overview(index: Mapping | None, n: int = OVERVIEW_N) -> dict:
                     whole[key] = val
         else:
             whole["where"] = WALL_NOT_PLACED
+        held = index.get("through_wall_held")
+        if isinstance(held, Mapping) and held.get("size_mm"):
+            # CHAT-N6: the user's own size held on the walls - the rule's 2 is not this run's target
+            whole.pop("needed", None)
+            whole["your_size_held"] = held_said(held)
         out["through_wall_whole_mesh"] = whole
+    held = index.get("through_wall_held")
+    if isinstance(held, Mapping) and held.get("size_mm") and out.get("walls_short_of_their_count"):
+        # the walls under 2 through ARE the walls their size held: never listed as short of a count this run aimed at
+        out["walls_under_2_at_your_size"] = [{k: v for k, v in w.items() if k not in ("needed", "ok")}
+                                             for w in out.pop("walls_short_of_their_count")]
     worst: dict[str, list[dict]] = {}
     keys = {k for v in faces.values() for k in (v.get("quality") or {})}
     for key in sorted(keys):
@@ -429,6 +467,11 @@ def planned_at(plan: Mapping | None, picks: Iterable[Any] | None, rows: Iterable
         elif base:
             row["planned_size_mm"] = round(base, 4)
             row["planned_from"] = "the plan's overall size (no zone of the plan is on this face)"
+        if row.get("planned_size_mm"):
+            # CHAT-N8: the size and why, in the size map's own words for this face (application/plan_sizes.line) - the
+            # chat, the Sizes view and the card say one size and one reason
+            from meshpipeline.application import plan_sizes
+            row["size_and_why"] = plan_sizes.line(row["planned_size_mm"], here[0] if sized else None, plan)
         mine = [r for r in req if pid in [str(i) for i in ((r.get("target") or {}).get("ids") or ())]]
         if mine:
             row["your_requirements_here"] = [{k: r[k] for k in ("what", "status", "why") if r.get(k)} for r in mine[:4]]
@@ -522,9 +565,14 @@ UNREAD_GRACE_S = 3.0
 #: the notes' state for the plan (notes_state)
 NOTES_NONE, NOTES_CURRENT, NOTES_PENDING, NOTES_UNREAD, NOTES_NOT_COSTED, NOTES_UNKNOWN = (
     "none", "current", "pending", "unread", "not_costed", "unknown")
+#: CHAT-N8: words typed before the plan was made (before the part check is confirmed) that ask something of the mesh
+#: - not taken into any plan yet: they are taken when the check is confirmed
+NOTES_TYPED = "typed"
 PLAN_PENDING = ("the plan with the user's notes (the sizes they typed) is still being worked out, so no planned size is "
                 "held for this place yet: say that plainly - it shows on the plan card in a moment, and they can ask "
-                "again - and never give the part check's earlier sizes (made before their notes) as the plan")
+                "again - and never give the part check's earlier sizes (made before their notes) as the plan, nor the "
+                "size they typed as the size at this place (the plan goes finer where a hole, a curve or a thin wall "
+                "needs it to build valid, so the size here is not known until it is worked out)")
 
 
 def notes_state(session_id: str, session: Any = None) -> str:
@@ -540,7 +588,8 @@ def notes_state(session_id: str, session: Any = None) -> str:
         if session is not None:
             notes = PM.notes_of(getattr(session, "user_notes", None), getattr(session, "request_txt", None))
             if not notes.strip():
-                return NOTES_NONE
+                # CHAT-N8: words typed before the plan was made are not notes yet - they are not in any plan's sizes
+                return NOTES_TYPED if typed_not_taken(session) else NOTES_NONE
             from meshpipeline.application.geometry_check import read_check
             seen = PM.parts_seen(read_check(sid)) or PM.NOTES_ONLY
             if stored.get("key") != PM.key_of(notes, seen["table"]):
@@ -554,9 +603,38 @@ def notes_state(session_id: str, session: Any = None) -> str:
             return NOTES_UNREAD
         if stored.get("cost"):
             return NOTES_CURRENT
-        return NOTES_PENDING if stored.get("cost_pending") else NOTES_NOT_COSTED
+        # CHAT-N8: read while the part was still being sized - costed again when the sizing lands, never "not costed"
+        return NOTES_PENDING if stored.get("cost_pending") or PM.waits_for_sizing(stored, sid) else NOTES_NOT_COSTED
     except Exception:  # noqa: BLE001 - not known: the kept plan as before
         return NOTES_UNKNOWN
+
+
+def typed_not_taken(session: Any) -> bool:
+    """CHAT-N8: whether the user typed words that ask something of the mesh (a size, a count, finer here...) on a part
+    whose check is stored, before the intake made the plan from them - the request not submitted yet (and no run
+    dispatched), so none of them is a note the plan holds. A plan shown now is the check's own, made without them.
+    CHAT-N10: that holds from the upload until the intake submits - confirming the check writes no notes
+    (application/geometry_confirmation): the intake's turn after it keeps them, so between the confirm and that
+    turn the words are still only typed. Never raises."""
+    try:
+        if getattr(session, "request_txt", None) or getattr(session, "job_id", None) is not None:
+            return False
+        from meshpipeline.application.geometry_check import read_check
+        if not isinstance(read_check(str(getattr(session, "id", "") or "")), Mapping):
+            return False
+        from meshpipeline.agents.intake.flow import route_answer_asks_more
+        from meshpipeline.contracts.user_notes import _ASKS_SIZE, system_written
+        for m in getattr(session, "messages", None) or ():
+            if not isinstance(m, Mapping) or m.get("role") != "user" or m.get("_synthetic"):
+                continue
+            text = str(m.get("content") or "")
+            if system_written(text):
+                continue
+            if _ASKS_SIZE.search(text) or route_answer_asks_more(text):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - not known: nothing typed
+        return False
 
 
 async def next_run_plan(session_id: str, *, session: Any = None, wait_s: float | None = None) -> dict:
@@ -572,6 +650,9 @@ async def next_run_plan(session_id: str, *, session: Any = None, wait_s: float |
     while True:
         state = await asyncio.to_thread(notes_state, session_id, session)
         under_way = under_way or state == NOTES_PENDING
+        if state == NOTES_TYPED:
+            # CHAT-N8: nothing works them out until the check is confirmed: never waited for
+            return {"pending": NOTES_TYPED}
         if state == NOTES_NONE:
             plan = await asyncio.to_thread(kept_plan, session_id)
             return {**plan, "no_notes": True} if plan else {}

@@ -605,6 +605,30 @@ def through_wall_held(fea: Mapping | None) -> dict | None:
         return None
 
 
+def through_wall_built(fea: Mapping | None) -> dict:
+    """CHAT-N6: the thinnest wall as the delivered mesh measured it - {"through", "thickness_mm"?, "face"?, "fewer"?}
+    (engines/fea_checks.measure's through_wall: its `least` row and `fewer` count; a record from before them reads its
+    place from the short walls' row with that count). {} when nothing was measured. Pure."""
+    f = fea if isinstance(fea, Mapping) else {}
+    tw = (f.get("rules") or {}).get("through_wall") if isinstance(f.get("rules"), Mapping) else None
+    tw = tw if isinstance(tw, Mapping) else {}
+    got = f.get("through_wall_min", tw.get("min"))
+    if not isinstance(got, (int, float)) or isinstance(got, bool):
+        return {}
+    out: dict = {"through": float(got)}
+    least = tw.get("least") if isinstance(tw.get("least"), Mapping) else None
+    if least is None:
+        least = next((w for w in tw.get("short") or () if isinstance(w, Mapping)
+                      and isinstance(w.get("elements"), (int, float)) and abs(float(w["elements"]) - got) <= 0.015),
+                     None)
+    for k in ("thickness_mm", "face"):
+        if least and least.get(k) not in (None, ""):
+            out[k] = least[k]
+    if isinstance(tw.get("fewer"), int) and not isinstance(tw.get("fewer"), bool):
+        out["fewer"] = int(tw["fewer"])
+    return out
+
+
 def fea_limits(quality: Mapping) -> list[dict]:
     """THE FEA ROWS (VER-2), for a mesh built from an FEA plan only (quality.fea.plan): the element
     quality limits - the strictest of the version-1 solvers (engines/fea_quality.LIMITS) - and the
@@ -638,11 +662,12 @@ def fea_limits(quality: Mapping) -> list[dict]:
     if held:
         # PLAN-fea-45: the walls held under 2 through by the size the user typed - judged above on what that size
         # gives, and TOLD here as a note (never a silent pass: Areen, 11 Dec - the size holds, warned)
-        from meshpipeline.engines.fea_plan import WALL_ELEMENTS, held_walls_words
-        rows.append({"key": "through_wall_held", "op": "empty", "limit": [],
-                     "measured": [held_walls_words(held)],
-                     "label": (f"Walls with fewer than {WALL_ELEMENTS} elements through them, held by the size you "
-                               "asked"),
+        # CHAT-N6: said ONCE, from the mesh measured (the thinnest wall's own count, thickness and face), never the
+        # plan's 0.76 through the 1.52 mm wall as if measured
+        from meshpipeline.engines.fea_plan import held_walls_built_words
+        said = held_walls_built_words(held, through_wall_built(fea_m))
+        rows.append({"key": "through_wall_held", "op": "empty", "limit": [], "measured": [said],
+                     "label": "Thin walls", "said": f"Thin walls: {said}",
                      "source": "docs/RULES.md PLAN-fea-45 (engines/fea_plan.held_walls)"})
     rows += [{"key": k, "label": lab, "op": op, "limit": lim, "measured": _plain(quality.get(k)),
               "source": src} for k, lab, op, lim, src in (*fea_rows, FEA_RULES_ROW)]
