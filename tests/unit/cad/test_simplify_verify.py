@@ -1454,6 +1454,29 @@ def test_an_original_the_bound_meshed_too_large_reserves_only_the_clusters_and_i
     assert V.TOO_MANY_TETS in pv.package["whole"]["why"]
 
 
+def test_a_cluster_that_cannot_be_measured_holds_back_only_its_members_where_the_clusters_decide_alone(monkeypatch):
+    # nist_ftc_06_e2 live (12 Dec): every piece measured and 5 holes accepted, the whole part too large to solve, and
+    # one cluster's pieces not measured - which kept none of the 5
+    plate = _plate_with_holes_at(30.0, 95.0, 105.0)
+    simplified, feats = _unlabelled(plate)
+    assert len(feats) == 3
+    real = V._cluster_feature
+    monkeypatch.setattr(V, "_cluster_feature",
+                        lambda n, members: dataclasses.replace(real(n, members), radius=1000.0))
+    pv = V.verify_package(plate, simplified, feats, budget=0.003, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=_OriginalTooLarge(), jobs=1)
+    lone = min(feats, key=lambda f: f.bbox[0])
+    assert pv.accepted == (lone.id,)
+    held = [v for v in pv.verdicts if v.id != lone.id]
+    assert {v.reason for v in held} == {"package_not_verified"}
+    assert all("removed with the features beside it" in v.detail for v in held)
+    assert pv.package["method"] == "clusters" and pv.package["whole"]["unread"] is True
+    assert sorted(pv.package["dropped"]) == sorted(v.id for v in held)
+    lone_change = next(e.estimate for e in pv.estimates if e.id == lone.id)
+    assert pv.estimated_change == pytest.approx(lone_change / V.CLUSTER_READS)
+    assert pv.spent == pytest.approx(abs(lone_change))
+
+
 def test_a_cluster_that_cannot_be_cut_leaves_the_package_to_the_whole_part_solve(monkeypatch):
     plate = _plate_with_holes_at(95.0, 105.0)
     simplified, feats = _unlabelled(plate)

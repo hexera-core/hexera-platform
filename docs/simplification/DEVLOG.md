@@ -4699,3 +4699,17 @@ the driver's size or less, so the reserve is now sized on them (CLUSTER_RESERVE_
 seconds each, and their pieces at the largest cluster's estimated tets times the seconds per estimated tet the pieces
 solved so far took - the driver's before any has - in as many rounds as the solver jobs need, 1.5x over, at most one
 driver solve. The reserve, read as each piece may start, is recorded as it stood after the pieces.
+
+**Live at 81824add.** abc_00015983_000 removed 1 fillet (0.022%), refused live before. nist_ftc_06_rd still ran out
+of the clock (a 197 s check, 7 features unstarted). nist_ftc_06_e2 went the other way: every piece now measured (none out
+of time) and 5 holes accepted, but "removed together they could not be measured" - the check stopping at 217 s of its
+300, so not the clock: with more holes accepted their regions overlap, and a cluster whose pieces cannot be measured (this
+part's pieces often fail to mesh, "PLC Error") refused the whole package. 2b15ad8 had kept 2.
+
+**A cluster that cannot be measured holds back only its members.** The clusters act on each other only through the
+driver's field (_clusters), so where they decide alone - the whole part unread or read against its sign - the rest read
+the same without them: they are kept on their own clusters' reading, and the unmeasured cluster's members are not
+(package_not_verified, "removed with the features beside it, it could not be measured"), the ledger's spend less theirs.
+Beside a whole-part reading of every member nothing changes: a cluster out of time leaves the package unmeasured, and one
+that cannot be measured leaves it to the whole part. Test: three holes, two overlapping and one apart, the whole part
+too large to solve and the pair's cluster unmeasurable - the lone hole kept, the pair held back.

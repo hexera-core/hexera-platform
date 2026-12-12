@@ -2150,21 +2150,35 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             (the whole part decides alone); not measured when the clock ran out."""
             groups, together, ccuts, cfailed = cut
             measured = solve_pieces(ccuts, 0.0)
-            for e in [*cfailed.values(), *measured.values()]:
-                if not e.ok and out_of_time(e.why):
-                    return {"ok": False, "method": "clusters", "why": f"{e.id}: {e.why}"}
-                if not e.ok or e.estimate is None or (e.cut_mismatch or 0.0) > CUT_MISMATCH_LIMIT:
-                    return None
-            lone = sum(float(results[g[0].id].estimate or 0.0) for g in groups if len(g) == 1)
-            local = group_change + lone + sum(float(e.estimate or 0.0) for e in measured.values())
+            # A CLUSTER THAT CANNOT BE MEASURED holds only its own members back: the clusters act on each other only
+            # through the driver's field (_clusters), so the rest read the same without them. That partial reading
+            # stands only where the clusters decide alone (`dropped`); beside a whole-part reading of every member
+            # the clusters are as before - out of time, or not measured here (`fallback`)
+            fallback: dict | None = None
+            dropped: dict[str, str] = {}
+            readings: list[tuple[FeatureToVerify, list[FeatureToVerify], FeatureEstimate]] = []
+            for c, g in zip(together, (g for g in groups if len(g) > 1), strict=True):
+                e = cfailed.get(c.id) or measured.get(c.id)
+                if e is not None and e.ok and e.estimate is not None and (e.cut_mismatch or 0.0) <= CUT_MISMATCH_LIMIT:
+                    readings.append((c, g, e))
+                    continue
+                why = (e.why or "its pieces' cuts disagree") if e is not None else "its pieces were not solved"
+                if e is not None and not e.ok and out_of_time(e.why) and fallback is None:
+                    fallback = {"ok": False, "method": "clusters", "why": f"{c.id}: {e.why}"}
+                dropped.update({f.id: why for f in g})
+            lone_groups = [g for g in groups if len(g) == 1]
+            if dropped and not readings and not lone_groups and not grouped:
+                return fallback
+            lone = sum(float(results[g[0].id].estimate or 0.0) for g in lone_groups)
+            local = group_change + lone + sum(float(e.estimate or 0.0) for _, _, e in readings)
             # only the local estimates read low (CLUSTER_READS): a bounded group's change is a whole-part reading
             change = group_change + (local - group_change) / CLUSTER_READS
-            return {"ok": True, "method": "clusters", "change": change, "local_sum": local,
-                    "clusters": [{"members": [f.id for f in g], "estimate": measured[c.id].estimate,
-                                  "members_sum": sum(float(results[f.id].estimate or 0.0) for f in g),
-                                  "elements": measured[c.id].elements}
-                                 for c, g in zip(together, (g for g in groups if len(g) > 1), strict=True)],
-                    "alone": sum(1 for g in groups if len(g) == 1), "group_change": group_change}
+            out = {"ok": True, "method": "clusters", "change": change, "local_sum": local,
+                   "clusters": [{"members": [f.id for f in g], "estimate": e.estimate,
+                                 "members_sum": sum(float(results[f.id].estimate or 0.0) for f in g),
+                                 "elements": e.elements} for _, g, e in readings],
+                   "alone": len(lone_groups), "group_change": group_change}
+            return {**out, "dropped": dropped, "fallback": fallback} if dropped else out
 
         def wanted(whole_part: dict) -> bool:
             # the clusters are wanted unless the whole part has refused the package: read the possible way, over
@@ -2218,8 +2232,10 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         # THE CLUSTERS AS WELL (PACKAGE_BY_CLUSTERS): a whole-part reading inside the budget is kept only when the
         # clusters' is too, and one read against its sign is replaced by theirs; one over the budget refuses. A
         # package that is one bounded group was measured whole by the bound
+        if local is not None and local.get("dropped") and not (package.get("noise") or package.get("unread")):
+            local = local["fallback"]
         if local is not None and wanted(package):
-            package = _with_clusters(package, local)
+            package = _with_clusters(package, {k: v for k, v in local.items() if k != "fallback"})
         if package.get("noise") and PACKAGE_REMEASURE:
             # the pair is timed as the solves already made were, alone; side by side when both fit the memory
             alone = max(driver_s, original_s) / (SIDE_BY_SIDE_SLOWDOWN if side_by_side else 1.0)
@@ -2240,6 +2256,13 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                          for v in verdicts)
         return PackageVerdict(verdicts, estimates, budget, margin, spent=0.0, estimated_change=0.0,
                               driver=driver_info, package=package)
+    held_back = package.get("dropped") or {}
+    if held_back:
+        # members of a cluster that could not be measured, held back while the rest are kept on their own reading
+        verdicts = tuple(FeatureVerdict(v.id, False, "package_not_verified", v.estimate,
+                                        f"removed with the features beside it, it could not be measured: "
+                                        f"{held_back[v.id]}") if v.id in held_back else v for v in verdicts)
+        spent = max(0.0, spent - sum(abs(float(v.estimate or 0.0)) for v in verdicts if v.id in held_back))
     # within budget: the package's own measurement is the change it is reported as costing
     return PackageVerdict(verdicts, estimates, budget, margin, spent=spent,
                           estimated_change=float(package["change"]), driver=driver_info, package=package)
