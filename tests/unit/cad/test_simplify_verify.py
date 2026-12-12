@@ -1406,7 +1406,9 @@ def test_a_whole_part_too_large_to_solve_is_unread_and_the_clusters_decide_alone
     assert V._unread_whole({"ok": False, "why": "the original did not solve: timed out"}).get("unread") is None
 
 
-def test_a_whole_part_too_large_to_solve_with_no_cluster_reading_keeps_nothing(monkeypatch):
+def test_a_whole_part_too_large_to_solve_with_no_cluster_reading_keeps_one_of_the_pair_alone(monkeypatch):
+    # the two holes' regions meet and their cluster cannot be measured: one of them alone is its own piece's reading,
+    # the other is held back
     plate = _plate_with_holes_at(95.0, 105.0)
     simplified, feats = _unlabelled(plate)
     real = V._cluster_feature
@@ -1414,8 +1416,11 @@ def test_a_whole_part_too_large_to_solve_with_no_cluster_reading_keeps_nothing(m
                         lambda n, members: dataclasses.replace(real(n, members), radius=1000.0))
     pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
                           max_tets=10 ** 6, runner=_OriginalTooLarge(), jobs=1)
-    assert pv.accepted == () and {v.reason for v in pv.verdicts} == {"package_not_verified"}
-    assert V.TOO_MANY_TETS in pv.package["why"]
+    assert len(pv.accepted) == 1
+    held = [v for v in pv.verdicts if not v.accepted]
+    assert len(held) == 1 and held[0].reason == "package_not_verified"
+    assert pv.package["method"] == "clusters" and V.TOO_MANY_TETS in pv.package["whole"]["why"]
+    assert list(pv.package["dropped"]) == [held[0].id]
 
 
 class _BoundOriginalTooLarge(_VolumeRunner):
@@ -1477,16 +1482,17 @@ def test_a_cluster_that_cannot_be_measured_holds_back_only_its_members_where_the
                         lambda n, members: dataclasses.replace(real(n, members), radius=1000.0))
     pv = V.verify_package(plate, simplified, feats, budget=0.003, margin=0.5, deadline=time.monotonic() + 120,
                           max_tets=10 ** 6, runner=_OriginalTooLarge(), jobs=1)
+    # the lone hole, and one of the pair alone (its region meets the other's only); the other is held back
     lone = min(feats, key=lambda f: f.bbox[0])
-    assert pv.accepted == (lone.id,)
-    held = [v for v in pv.verdicts if v.id != lone.id]
-    assert {v.reason for v in held} == {"package_not_verified"}
-    assert all("removed with the features beside it" in v.detail for v in held)
+    assert lone.id in pv.accepted and len(pv.accepted) == 2
+    held = [v for v in pv.verdicts if not v.accepted]
+    assert len(held) == 1 and held[0].reason == "package_not_verified"
+    assert "removed with the features beside it" in held[0].detail
     assert pv.package["method"] == "clusters" and pv.package["whole"]["unread"] is True
-    assert sorted(pv.package["dropped"]) == sorted(v.id for v in held)
-    lone_change = next(e.estimate for e in pv.estimates if e.id == lone.id)
-    assert pv.estimated_change == pytest.approx(lone_change / V.CLUSTER_READS)
-    assert pv.spent == pytest.approx(abs(lone_change))
+    assert list(pv.package["dropped"]) == [held[0].id]
+    kept = [e.estimate for e in pv.estimates if e.id in pv.accepted]
+    assert pv.estimated_change == pytest.approx(sum(kept) / V.CLUSTER_READS)
+    assert pv.spent == pytest.approx(sum(abs(k) for k in kept))
 
 
 def test_a_cluster_that_cannot_be_cut_leaves_the_package_to_the_whole_part_solve(monkeypatch):

@@ -4729,3 +4729,14 @@ at its one-driver cap of 101 s to 142 s live, more than was left after the drive
 the ACCEPTED features, so the reserve is now the time of the clusters among the features that have passed the screen so
 far: nothing before any has, so the pieces start, growing as they pass (kept_back, read as each piece may start). Test:
 two overlapping holes, neither passing - nothing kept back, every piece solved.
+
+**Live at 7a7c92cd.** The three that stopped short now simplify: abc_00012380_006 1 fillet (0.002%, a 298.1 s check),
+nist_ftc_06_rd 2 holes (0.029%, 198.6 s), abc_00015612_004 2 fillets (0.046%, 298.1 s). With the four above, 7 of the 9
+whose original meshes past what the check solves simplify live, where the bench at 5206be3 simplified 2 and the live
+worker 0. nist_ftc_06_e2 sits at the clock's edge live and has swung 2, 0, 1 and now 0 holes across the deploys: this
+time 4 holes passed, every one in a cluster whose pieces could not be measured.
+
+**A held-back cluster's members kept alone where they can be.** Of a cluster that cannot be measured, the members whose
+regions meet no other kept feature's region are kept after all, smallest change first: alone, a feature's own piece is
+its reading, as for any lone feature. A pair whose cluster fails keeps one of the two. Tests: the pair alone keeps one; a
+lone hole and a failed pair keep the lone hole and one of the pair.

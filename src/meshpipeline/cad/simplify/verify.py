@@ -2191,6 +2191,17 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     fallback = {"ok": False, "method": "clusters", "why": f"{c.id}: {e.why}"}
                 dropped.update({f.id: why for f in g})
             lone_groups = [g for g in groups if len(g) == 1]
+            # ...and of a cluster held back, the members whose regions meet no other kept feature's are kept after
+            # all, smallest change first: alone, a feature's own piece is its reading (nist_ftc_06_e2 live, 12 Dec:
+            # 4 holes passed, all in clusters whose pieces could not be measured, and none was kept)
+            regions_of = {f.id: region for f, region, _, _ in cuts}
+            taken = [regions_of[f.id] for g in lone_groups for f in g] + [regions_of[f.id] for _, g, _ in readings
+                                                                         for f in g]
+            for fid in sorted(dropped, key=lambda i: (abs(float(results[i].estimate or 0.0)), i)):
+                if not any(_regions_meet(regions_of[fid], r) for r in taken):
+                    taken.append(regions_of[fid])
+                    lone_groups.append([watched[fid]])
+                    del dropped[fid]
             if dropped and not readings and not lone_groups and not grouped:
                 return fallback
             lone = sum(float(results[g[0].id].estimate or 0.0) for g in lone_groups)
@@ -2422,11 +2433,15 @@ def _with_clusters(whole: dict, local: dict) -> dict:
     return {**local, "method": "clusters+whole", "change": worst, "whole": whole}
 
 
+def _regions_meet(a: Sequence[float], b: Sequence[float]) -> bool:
+    """Whether two regions (boxes: lo xyz, hi xyz) overlap."""
+    return all(a[i] < b[i + 3] and b[i] < a[i + 3] for i in range(3))
+
+
 def _clusters(features: Sequence[FeatureToVerify], regions: Mapping[str, Sequence[float]]) -> list[list[FeatureToVerify]]:
     """The features grouped by overlapping regions (transitively), in their order: features whose regions do not
     overlap act on each other only through the whole part's field, which the driver already holds."""
-    def overlap(a: Sequence[float], b: Sequence[float]) -> bool:
-        return all(a[i] < b[i + 3] and b[i] < a[i + 3] for i in range(3))
+    overlap = _regions_meet
     parent = {f.id: f.id for f in features}
 
     def find(k: str) -> str:
