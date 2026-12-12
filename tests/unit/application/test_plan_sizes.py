@@ -1,0 +1,130 @@
+# Responsibility: Verify VIEW-2 - the Sizes view's per-face size is planned_at's for the same face (one reading of
+# the plan, never a second calculation), the words say why in plain words with no zone ids, a whole-part size the user
+# typed shows as held, the plan's thinnest walls and smallest holes are marked on their faces, a big face map is merged
+# with every triangle keeping its face, and a part with no plan gets no view.
+# Boundaries: made-up plans and face maps; nothing is stored or read.
+from __future__ import annotations
+
+import base64
+
+import numpy as np
+
+from meshpipeline.application import mesh_lookup as ML
+from meshpipeline.application import plan_sizes as PS
+from meshpipeline.cad.face_map import FaceMap
+
+
+def _plan(**extra) -> dict:
+    return {"base_size_m": 0.004, "zones": [
+        {"id": "Z1", "kind": "wall", "faces": ["Face_1", "Face_2"], "size_m": 0.0015, "thickness_m": 0.003,
+         "rule": "PLAN-fea-1", "why": "wall on Face_1"},
+        {"id": "Z2", "kind": "hole", "faces": ["Face_2"], "size_m": 0.00118, "radius_m": 0.00225, "rule": "PLAN-fea-2"},
+        {"id": "Z3", "kind": "fillet", "faces": ["Part_2_Face_4"], "size_m": 0.002, "radius_m": 0.005},
+        {"id": "Z4", "kind": "wall_spot", "faces": ["Face_12"], "size_m": 0.0009, "thickness_m": 0.0018},
+        {"id": "Z5", "kind": "corner", "faces": ["Face_3"], "size_m": 0.0},           # no size: the base holds
+        {"id": "Z6", "kind": "hole", "faces": ["Face_9"], "size_m": 0.003, "radius_m": 0.004}],
+        **extra}
+
+
+def _face_map(names: list[str]) -> FaceMap:
+    """One unit square per face, side by side along x, two triangles each."""
+    xyz, tris, label = [], [], []
+    for k, _ in enumerate(names):
+        o = len(xyz)
+        xyz += [(k, 0, 0), (k + 1, 0, 0), (k + 1, 1, 0), (k, 1, 0)]
+        tris += [(o, o + 1, o + 2), (o, o + 2, o + 3)]
+        label += [k, k]
+    f = len(names)
+    return FaceMap(xyz=np.asarray(xyz, np.float32), tris=np.asarray(tris, np.int32), label=np.asarray(label, np.int32),
+                   names=list(names), kind=["plane"] * f, radius_mm=np.full(f, np.nan), area_m2=np.ones(f),
+                   centroid_m=np.asarray([(k + 0.5, 0.5, 0.0) for k in range(f)]), normal=np.tile([0.0, 0, 1], (f, 1)),
+                   extent_mm=np.ones((f, 2)), flat=np.ones(f, bool), scale_to_m=1.0, basis="cad")
+
+
+NAMES = ["Face_1", "Face_2", "Face_3", "Face_12", "Part_2_Face_1", "Part_2_Face_4", "Face_9", "Face_40"]
+
+
+def test_every_faces_size_is_planned_at_for_that_face():
+    plan = _plan()
+    got = PS.face_sizes(plan, NAMES)
+    for name in NAMES:
+        one = ML.planned_at(plan, [{"id": name}])["faces"][name]
+        assert got[name]["size_mm"] == one["planned_size_mm"], name
+        zones = one.get("plan_zones") or []
+        if got[name]["zone"] is None:
+            assert "planned_from" in one or not zones or "size_mm" not in zones[0], name
+        else:
+            assert got[name]["zone"]["kind"] == zones[0]["kind"], name
+    # the payload the stage gets carries the same numbers, face by face
+    built = PS.build(plan, _face_map(NAMES))
+    assert {f["id"]: f["size_mm"] for f in built["faces"]} == {
+        n: ML.planned_at(plan, [{"id": n}])["faces"][n]["planned_size_mm"] for n in NAMES}
+    assert built["min_mm"] == 0.9 and built["max_mm"] == 4.0
+
+
+def test_the_line_says_the_size_and_why_in_plain_words():
+    plan = _plan()
+    built = {f["id"]: f["line"] for f in PS.build(plan, _face_map(NAMES))["faces"]}
+    assert built["Face_2"] == "1.18 mm - finest zone here, from the 4.5 mm hole"
+    assert built["Face_1"] == "1.5 mm - finest zone here, from the 3 mm wall"
+    assert built["Face_12"] == "0.9 mm - finest zone here, from a 1.8 mm thin spot"
+    assert built["Part_2_Face_4"] == "2 mm - finest zone here, from the 5 mm fillet"
+    assert built["Face_40"] == "4 mm - the part's overall size"
+    assert built["Face_3"] == "4 mm - the part's overall size"
+    for text in built.values():
+        assert "Z" not in text and "PLAN" not in text and "Face" not in text
+
+
+def test_a_size_typed_for_the_whole_part_shows_as_held():
+    plan = _plan(with_your_notes=True, whole_mm=[5.0, 5.0], base_size_m=0.005)
+    built = PS.build(plan, _face_map(NAMES))
+    lines = {f["id"]: f["line"] for f in built["faces"]}
+    assert lines["Face_40"] == "5 mm - the size you typed for the whole part"
+    assert built["held"] == "Held at your 5 mm"
+    assert "held" not in PS.build(_plan(), _face_map(NAMES))
+
+
+def test_the_thinnest_walls_and_smallest_holes_are_marked_on_their_faces():
+    marks = PS.build(_plan(), _face_map(NAMES))["marks"]
+    walls = [m for m in marks if m["kind"] == "wall"]
+    holes = [m for m in marks if m["kind"] == "hole"]
+    assert [m["words"] for m in walls] == ["1.8 mm wall", "3 mm wall"]
+    assert [m["words"] for m in holes] == ["4.5 mm hole", "8 mm hole"]
+    # on the face itself: the 1.8 mm spot is on Face_12, the fourth square (x 3..4)
+    assert 3.0 < walls[0]["at_m"][0] < 4.0 and 0.0 < walls[0]["at_m"][1] < 1.0       # inside it, not at a corner
+    assert walls[0]["at_m"][2] == 0.0
+
+
+def test_the_triangles_carry_their_face_and_a_big_map_keeps_every_face():
+    fm = _face_map(NAMES)
+    built = PS.build(_plan(), fm)
+    face = np.frombuffer(base64.b64decode(built["face_b64"]), dtype=np.uint32)
+    assert built["triangles"] == len(face) == 2 * len(NAMES)
+    assert [built["faces"][i]["id"] for i in face[::2]] == NAMES
+    # a dense map over the budget is merged; the faces it keeps are still told apart
+    n = 60
+    xs, ys = np.meshgrid(np.linspace(0, 1, n), np.linspace(0, 1, n))
+    xyz = np.c_[xs.ravel(), ys.ravel(), np.zeros(n * n)]
+    tris = []
+    for j in range(n - 1):
+        for i in range(n - 1):
+            a = j * n + i
+            tris += [(a, a + 1, a + n + 1), (a, a + n + 1, a + n)]
+    tris = np.asarray(tris)
+    label = (xyz[tris[:, 0], 0] >= 0.5).astype(np.int64)
+    pts, t, lab = PS.merged(xyz, tris, label, max_triangles=800)
+    assert len(t) <= 800 and set(lab.tolist()) == {0, 1}
+    left = pts[t[lab == 0]].reshape(-1, 3)[:, 0]
+    assert left.max() <= 0.6
+
+
+def test_no_plan_no_face_map_no_view():
+    assert PS.build({}, _face_map(NAMES)) is None
+    assert PS.build(_plan(), None) is None
+    assert PS.build({"zones": [{"kind": "hole", "faces": ["Face_99"], "size_m": 0.001}]}, _face_map(["Face_1"])) is None
+
+
+def test_the_index_reads_a_part_name_as_planned_at_does():
+    zones = [{"faces": ["Part_1_Face_3"]}, {"faces": ["Face_1"]}, {"faces": ["Face_10"]}]
+    got = PS.zones_by_face(zones, ["Part_1", "Part_1_Face_3", "Face_1", "Face_10", "Part"])
+    assert got == {"Part_1": [0], "Part_1_Face_3": [0], "Face_1": [1], "Face_10": [2], "Part": [0]}

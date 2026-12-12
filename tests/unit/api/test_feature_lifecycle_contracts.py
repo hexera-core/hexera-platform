@@ -224,6 +224,8 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("POST", "/api/v1/geometry/{session_id}/check/model/read"),  # the user's words read into it
         ("POST", "/api/v1/geometry/{session_id}/check/faces/at"),  # NOTE-17: the face under a click on the stage
         ("GET", "/api/v1/geometry/{session_id}/check/shell-surface"),  # SHSTAGE-4: the mid-surface over the part
+        ("GET", "/api/v1/geometry/{session_id}/check/edge-health"),  # VIEW-1: the part's edges by class
+        ("GET", "/api/v1/geometry/{session_id}/check/plan-sizes"),   # VIEW-2: each face's planned size
         ("POST", "/api/v1/geometry/{session_id}/check/retry"),    # run the scout or the naming again
         ("POST", "/api/v1/ws/ticket"),
         # THE DATA-SUBJECT ROUTES (docs/compliance/dsar-runbook.md). Console session only - an API

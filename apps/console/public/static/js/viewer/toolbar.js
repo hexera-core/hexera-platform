@@ -118,6 +118,29 @@ export function bindToolbar(host, { onOpen, onClose } = {}) {
   return { open: (k) => open(k, false), close: () => close(false), current: () => current };
 }
 
+/* A SWITCH ON THE BAR (VIEW-1, VIEW-2): a way of looking that is simply on or off - the part's Health, its
+   planned Sizes - needs no overlay. One button after a hairline, pressed while on; added only once a view has
+   something to show, so a part without it has the bar it always had. `onPress(on)` gets the new state. Returns the
+   button (its `aria-pressed` is the state; `set(on)` changes it without a press). */
+const SWITCH_ICONS = {
+  health: `<svg viewBox="0 0 16 16" ${S} aria-hidden="true"><path d="M1.5 8.5h3l1.6-4 2.6 8 1.8-5.5 1 1.5h3"/></svg>`,
+  sizes: `<svg viewBox="0 0 16 16" ${S} aria-hidden="true"><path d="M2.5 13V9.5M6.2 13V7M9.8 13V4.8M13.5 13V2.8"/></svg>`,
+};
+export function addSwitch(host, key, label, onPress) {
+  const bar = host && host.querySelector(".vt");
+  if (!bar) return null;
+  let b = bar.querySelector(`.vt-switch[data-switch="${key}"]`);
+  if (!b) {
+    if (!bar.querySelector(".vt-switch")) bar.insertAdjacentHTML("beforeend", '<span class="vt-sep" aria-hidden="true"></span>');
+    bar.insertAdjacentHTML("beforeend", `<button type="button" class="vt-btn vt-switch" data-switch="${key}" `
+      + `aria-pressed="false" title="${label}">${SWITCH_ICONS[key] || ""}<span>${label}</span></button>`);
+    b = bar.querySelector(`.vt-switch[data-switch="${key}"]`);
+  }
+  b.set = (on) => b.setAttribute("aria-pressed", String(!!on));
+  b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; b.set(on); onPress(on); };
+  return b;
+}
+
 /* SMALL CONTROLS used inside the overlays */
 
 /** A row: a plain label on the left, a control on the right. */

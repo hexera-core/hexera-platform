@@ -742,6 +742,45 @@ async def get_check_skin(session_id: uuid.UUID, owner_id: str = Depends(owner_de
     return Response(content=raw, media_type="application/json")
 
 
+@router.get("/{session_id}/check/edge-health")
+async def get_check_edge_health(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                                organization_id: str = Depends(org_dep)) -> Response:
+    """VIEW-1: the part's edges by how many faces use each (open, branching), its loose faces and the clean
+    check's places, as the scout stored them beside the skin (cad/edge_health) - for the stage's Health view. The
+    stored bytes are handed through as they are; nothing about the CAD is read here (API-NO-CAD). 404 when the check
+    stored none."""
+    if not gcfg.GEOMETRY_CHECK_ENABLED:
+        raise HTTPException(404, "The geometry check is not enabled on this deployment")
+    await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.cad.edge_health import OBJECT_NAME
+    from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
+
+    try:
+        raw = await asyncio.to_thread(get_object_store().get_bytes,
+                                      object_key=check_object_key(str(session_id), OBJECT_NAME))
+    except ObjectNotFound:
+        raise HTTPException(404, "No edge health has been stored for this session's geometry check") from None
+    return Response(content=raw, media_type="application/json")
+
+
+@router.get("/{session_id}/check/plan-sizes")
+async def get_check_plan_sizes(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                               organization_id: str = Depends(org_dep)) -> dict:
+    """VIEW-2: the planned element size of every face, for the stage's Sizes view before Proceed - the face map
+    the check kept, each face's size from the plan the next run would make and why, in plain words
+    (application/plan_sizes). Read from what is stored; nothing about the CAD is measured here (API-NO-CAD). 404 when
+    the part has no plan face by face (a flow part, a check still sizing)."""
+    if not gcfg.GEOMETRY_CHECK_ENABLED:
+        raise HTTPException(404, "The geometry check is not enabled on this deployment")
+    await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import plan_sizes
+    got = await asyncio.to_thread(plan_sizes.payload, str(session_id))
+    if got is None:
+        raise HTTPException(404, "No planned sizes for this part yet.")
+    return got
+
+
 class PartPickIn(BaseModel):
     #: the phrase of the notes the row stands for (its index in the reading), and the parts the user picked for it
     phrase: int = Field(ge=0, le=500)

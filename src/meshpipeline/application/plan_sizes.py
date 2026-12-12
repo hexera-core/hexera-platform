@@ -1,0 +1,237 @@
+# Responsibility: VIEW-2 - the planned element size of every CAD face, for the stage's "Sizes" view before Proceed:
+# the face map's triangles with their face, each face's planned size and the plain words of why, the size range, and
+# the plan's thinnest walls and smallest holes as marks.
+# Owns: the per-face reading of the kept plan (`face_sizes`, the same zones and the same finest-first choice as
+# application/mesh_lookup.planned_at, indexed so every face is read at once), the words, the marks and the payload.
+# Boundaries: one reading, never a second calculation - the plan is the one the next run would make
+# (mesh_lookup.kept_plan: with the user's notes when costed, else the check's sizing), the faces are the face map the
+# check kept (application/face_pick.current). Nothing about the CAD is measured here: this serves stored facts
+# (API-NO-CAD). It shows the PLAN, never a mesh.
+from __future__ import annotations
+
+import base64
+import math
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+
+import numpy as np
+
+RULE = "VIEW-2"
+VERSION = 1
+#: the most triangles the stage is sent; a bigger face map is merged on a grid, every triangle keeping its face
+MAX_TRIANGLES = 300_000
+#: the plan's thinnest walls and smallest holes marked on the part, each
+MAX_MARKS = 3
+
+
+def _zone_size(z: Mapping) -> float | None:
+    from meshpipeline.application.mesh_lookup import _zone_size as size
+    return size(z)
+
+
+def zones_by_face(zones: list[Mapping], face_ids: Iterable[str]) -> dict[str, list[int]]:
+    """For each face id, the indices of the zones reaching it, in the plan's order - the test planned_at makes (the
+    face named, or a name under it: "Part_1" reaches "Part_1_Face_3"), read through one index of the zones' faces
+    instead of every zone for every face. Pure."""
+    exact: dict[str, set[int]] = defaultdict(set)
+    under: dict[str, set[int]] = defaultdict(set)
+    for i, z in enumerate(zones):
+        for f in z.get("faces") or ():
+            f = str(f)
+            exact[f].add(i)
+            parts = f.split("_")
+            for k in range(1, len(parts)):
+                under["_".join(parts[:k])].add(i)
+    return {pid: sorted(exact.get(pid, set()) | under.get(pid, set())) for pid in face_ids}
+
+
+def face_sizes(plan: Mapping | None, face_ids: Iterable[str]) -> dict[str, dict]:
+    """Each face's planned size: {id: {"size_mm", "zone" (the finest zone reaching it, the one the mesher holds there;
+    None where no zone reaches and the plan's overall size holds)}}; a face the plan gives no size is left out. The
+    numbers are planned_at's for the same face. Pure."""
+    plan = plan if isinstance(plan, Mapping) else {}
+    base = float(plan["base_size_m"]) * 1e3 if plan.get("base_size_m") else None
+    zones = [z for z in plan.get("zones") or () if isinstance(z, Mapping)]
+    ids = [str(f) for f in face_ids]
+    reach = zones_by_face(zones, ids)
+    out: dict[str, dict] = {}
+    for pid in ids:
+        here = sorted((zones[i] for i in reach[pid]), key=lambda z: _zone_size(z) or float("inf"))
+        sized = [s for s in (_zone_size(z) for z in here) if s]
+        if sized:
+            out[pid] = {"size_mm": round(min(sized), 4), "zone": here[0]}
+        elif base:
+            out[pid] = {"size_mm": round(base, 4), "zone": None}
+    return out
+
+
+def _mm(v: float) -> str:
+    """A length for the screen: three significant figures, no trailing zeros ("1.18", "12", "0.05")."""
+    v = float(v)
+    if v <= 0 or not math.isfinite(v):
+        return "0"
+    digits = max(0, 2 - int(math.floor(math.log10(v))))
+    return f"{round(v, digits):.{digits}f}".rstrip("0").rstrip(".")
+
+
+def _typed(plan: Mapping) -> str:
+    """The size the user typed for the whole part, held by the plan with their notes ("5 mm", "2-5 mm"), or ""."""
+    whole = plan.get("whole_mm") if plan.get("with_your_notes") else None
+    if not isinstance(whole, (list, tuple)) or len(whole) != 2:
+        return ""
+    try:
+        lo, hi = float(whole[0]), float(whole[1])
+    except (TypeError, ValueError):
+        return ""
+    return f"{_mm(lo)} mm" if abs(hi - lo) <= 1e-9 * max(hi, 1.0) else f"{_mm(lo)}-{_mm(hi)} mm"
+
+
+def why_words(zone: Mapping | None, plan: Mapping) -> str:
+    """Why a face has its size, in plain words: "finest zone here, from the 4.5 mm hole", "the size you typed for the
+    whole part", "the part's overall size". Never a zone id or a rule. Pure."""
+    typed = _typed(plan)
+    if zone is None or str(zone.get("kind") or "") == "part":
+        return "the size you typed for the whole part" if typed else "the part's overall size"
+    kind = str(zone.get("kind") or "")
+    if kind in ("area", "mark_spot") or zone.get("user"):
+        return "the size you asked for here"
+    r = float(zone["radius_m"]) * 1e3 if zone.get("radius_m") else None
+    t = float(zone["thickness_m"]) * 1e3 if zone.get("thickness_m") else None
+    where = {
+        "hole": f"the {_mm(2 * r)} mm hole" if r else "a hole",
+        "fillet": f"the {_mm(r)} mm fillet" if r else "a fillet",
+        "round": f"the {_mm(r)} mm round" if r else "a round",
+        "relief": f"the {_mm(r)} mm relief" if r else "a relief",
+        "wall": f"the {_mm(t)} mm wall" if t else "a thin wall",
+        "wall_spot": f"a {_mm(t)} mm thin spot" if t else "a thin spot",
+        "taper": f"a wall tapering to {_mm(t)} mm" if t else "a tapering wall",
+        "notch": "a notch", "corner": "a sharp corner", "edge": "a sharp edge",
+        "junction": "where parts meet", "section": "a thin section",
+    }.get(kind, "")
+    return f"finest zone here, from {where}" if where else "finest zone here"
+
+
+def line(size_mm: float, zone: Mapping | None, plan: Mapping) -> str:
+    """The one line the stage shows for a face: "1.18 mm - finest zone here, from the 4.5 mm hole". Pure."""
+    return f"{_mm(size_mm)} mm - {why_words(zone, plan)}"
+
+
+def _b64(a: np.ndarray) -> str:
+    return base64.b64encode(np.ascontiguousarray(a).tobytes()).decode("ascii")
+
+
+def merged(xyz: np.ndarray, tris: np.ndarray, label: np.ndarray, max_triangles: int = MAX_TRIANGLES):
+    """At most `max_triangles` triangles for drawing, each keeping its face: corners snapped to the centre of a grid
+    cell sized from the surface's area (render/skin_mesh.simplified's merge), collapsed triangles dropped with their
+    labels. Unchanged under the budget. Pure."""
+    xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    tris = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+    label = np.asarray(label, dtype=np.int64).reshape(-1)
+    if len(tris) <= max_triangles or not len(tris):
+        return xyz, tris, label
+    a, b, c = xyz[tris[:, 0]], xyz[tris[:, 1]], xyz[tris[:, 2]]
+    area = 0.5 * float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum())
+    lo = xyz.min(axis=0)
+    span = float(np.linalg.norm(xyz.max(axis=0) - lo)) or 1.0
+    h = max(math.sqrt(2.0 * area / max(max_triangles, 1)), 1e-6 * span)
+    best = (xyz, tris, label)
+    for _ in range(8):
+        key = np.floor((xyz - lo) / h).astype(np.int64)
+        _, inverse, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+        inverse = inverse.reshape(-1)
+        sums = np.zeros((len(counts), 3))
+        np.add.at(sums, inverse, xyz)
+        reps = sums / counts[:, None]
+        t = inverse[tris]
+        keep = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])
+        best = (reps, t[keep], label[keep])
+        if keep.sum() <= max_triangles:
+            break
+        h *= 1.4
+    return best
+
+
+def _marks(plan: Mapping, where_of) -> list[dict]:
+    """The plan's thinnest walls and smallest holes ({"kind", "at_m", "words"}), up to MAX_MARKS of each, at a point on
+    the first face of theirs the face map holds (`where_of(face id) -> xyz or None`). Pure but for `where_of`."""
+    zones = [z for z in plan.get("zones") or () if isinstance(z, Mapping)]
+    walls = sorted((z for z in zones if str(z.get("kind") or "") in ("wall", "wall_spot", "taper")
+                    and z.get("thickness_m")), key=lambda z: float(z["thickness_m"]))
+    holes = sorted((z for z in zones if str(z.get("kind") or "") == "hole" and z.get("radius_m")),
+                   key=lambda z: float(z["radius_m"]))
+    out: list[dict] = []
+    for kind, group, words in (("wall", walls, lambda z: f"{_mm(float(z['thickness_m']) * 1e3)} mm wall"),
+                               ("hole", holes, lambda z: f"{_mm(2e3 * float(z['radius_m']))} mm hole")):
+        seen: set[str] = set()
+        n = 0
+        for z in group:
+            at = next((p for p in (where_of(str(f)) for f in z.get("faces") or ()) if p is not None), None)
+            key = words(z)
+            if at is None or (key, tuple(np.round(at, 4))) in seen:
+                continue
+            seen.add((key, tuple(np.round(at, 4))))
+            out.append({"kind": kind, "at_m": [round(float(v), 9) for v in at], "words": key})
+            n += 1
+            if n >= MAX_MARKS:
+                break
+    return out
+
+
+def build(plan: Mapping | None, fm, scale: float = 1.0, *, max_triangles: int = MAX_TRIANGLES) -> dict | None:
+    """The Sizes payload for a plan and a face map (cad/face_map.FaceMap; `scale` its unit to the skin's): None when the
+    plan sizes no face of the map. Pure."""
+    if not isinstance(plan, Mapping) or not plan or fm is None or not len(fm.tris):
+        return None
+    sizes = face_sizes(plan, fm.names)
+    if not sizes:
+        return None
+    order = [k for k, name in enumerate(fm.names) if name in sizes]
+    slot = {k: i for i, k in enumerate(order)}
+    label = np.asarray(fm.label, dtype=np.int64)
+    keep = np.isin(label, np.asarray(order, dtype=np.int64))
+    xyz = np.asarray(fm.xyz, dtype=np.float64) * float(scale)
+    pts, tris, lab = merged(xyz, np.asarray(fm.tris)[keep], label[keep], max_triangles)
+    used, local = np.unique(tris.ravel(), return_inverse=True)
+    face_of = np.fromiter((slot[int(k)] for k in lab), dtype=np.uint32, count=len(lab))
+    faces = [{"id": fm.names[k], "size_mm": sizes[fm.names[k]]["size_mm"],
+              "line": line(sizes[fm.names[k]]["size_mm"], sizes[fm.names[k]]["zone"], plan)} for k in order]
+    all_mm = [f["size_mm"] for f in faces]
+
+    index = {name: k for k, name in enumerate(fm.names)}
+
+    def where_of(name: str):
+        k = index.get(name, -1)
+        if k < 0 or name not in sizes:
+            return None
+        own = np.asarray(fm.tris)[label == k]
+        if not len(own):
+            return None
+        # the middle of the face's own triangle nearest its centre: on the face, never at a corner of it
+        mids = xyz[own].mean(axis=1)
+        c = np.asarray(fm.centroid_m[k], dtype=np.float64) * float(scale)
+        return mids[int(np.argmin(np.linalg.norm(mids - c, axis=1)))]
+
+    typed = _typed(plan)
+    return {"version": VERSION, "rule": RULE, "units": "m",
+            "points_b64": _b64(pts[used].astype(np.float32)), "tris_b64": _b64(local.reshape(-1, 3).astype(np.uint32)),
+            "face_b64": _b64(face_of), "triangles": int(len(lab)), "faces": faces,
+            "min_mm": min(all_mm), "max_mm": max(all_mm),
+            **({"held": f"Held at your {typed}"} if typed else {}),
+            "marks": _marks(plan, where_of), "with_your_notes": bool(plan.get("with_your_notes"))}
+
+
+def payload(session_id: str) -> dict | None:
+    """The stage's Sizes view for a session: the plan the next run would make (mesh_lookup.kept_plan) on the face map
+    the check kept (face_pick.current) - None when either is missing (a flow part: no plan face by face; a check still
+    sizing). Never raises."""
+    try:
+        from meshpipeline.application import face_pick
+        from meshpipeline.application.mesh_lookup import kept_plan
+        plan = kept_plan(str(session_id))
+        if not plan:
+            return None
+        fm, scale = face_pick.current(str(session_id))
+        return build(plan, fm, scale)
+    except Exception:  # noqa: BLE001 - no Sizes view for this part
+        return None
+

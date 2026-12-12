@@ -202,14 +202,18 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
     # THE WHOLE MESH: the interior's worst elements as hot spots, and the counts where the result has none
     hot: list[dict] = []
     counted: dict[str, int] = {}
+    # RESULT-4: every element's value of each measure, kept (4 bytes an element a measure) for its spread
+    whole_vals: dict[str, np.ndarray] = {}
     if len(T) <= MAX_ELEMENTS_MEASURED:
         cand: dict[str, list] = {s["key"]: [] for s in specs}
+        whole_vals = {s["key"]: np.empty(len(T), dtype=np.float32) for s in specs}
         for s0 in range(0, len(T), _CHUNK):
             X = P[T[s0:s0 + _CHUNK]]
             mm = element_measures(X)
             cen = X[:, :4].mean(axis=1)
             for s in specs:
                 v = np.asarray(mm[s["figure"]], dtype=np.float64)
+                whole_vals[s["key"]][s0:s0 + len(v)] = np.nan_to_num(v, nan=np.nan, posinf=ENDLESS, neginf=-ENDLESS)
                 past = v < s["limit"] if s["low"] else v > s["limit"]
                 counted[s["key"]] = counted.get(s["key"], 0) + int(np.count_nonzero(past))
                 cand[s["key"]].extend(_hot(s["key"], v, cen, s["limit"], s["low"], s.get("best", 0.0)))
@@ -231,6 +235,7 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
             whole = np.concatenate([whole, np.asarray([h["value"] for h in hot if h["metric"] == s["key"]])])
         metrics[s["key"]] = _metric(s["label"], s["unit"], s["limit"], whole, n_over, len(T), low=s["low"],
                                     best=s.get("best"), floor=s.get("floor"), source=s["source"])
+    _spreads_of_solid(metrics, specs, whole_vals, per_face, P, T, tris)
     out_patches: dict[str, dict] = {}
     at0 = 0
     for name, t in drawn:
@@ -241,6 +246,31 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
                 len(T), len(tris), len(hot))
     return {"basis": "element_behind", "noun": "element", "metrics": metrics, "patches": out_patches,
             "hotspots": hot}
+
+
+def _spreads_of_solid(metrics: dict, specs: list[dict], whole_vals: Mapping[str, np.ndarray],
+                      per_face: Mapping[str, np.ndarray], P: np.ndarray, T: np.ndarray, tris: np.ndarray) -> None:
+    """RESULT-4: each measure's spread - over every tetrahedron when the whole mesh was measured, else over the
+    drawn surface's elements (said: `measured_on` "surface"). Never raises."""
+    from meshpipeline.render.quality_spread import spread
+    try:
+        for s in specs:
+            key = s["key"]
+            if key not in metrics:
+                continue
+            if key in whole_vals:
+                got = spread(whole_vals[key], s["limit"], low=s["low"],
+                             centres=lambda ix: P[T[ix, :4]].mean(axis=1), noun="element")
+            else:
+                vals = per_face[key]
+                got = spread(vals, s["limit"], low=s["low"],
+                             centres=lambda ix: P[tris[ix]].mean(axis=1), noun="surface triangle")
+                if got:
+                    got["measured_on"] = "surface"
+            if got:
+                metrics[key]["spread"] = got
+    except Exception:  # noqa: BLE001 - a spread is never worth the heatmap
+        logger.warning("FEA quality spreads not measured", exc_info=True)
 
 
 # ------------------------------------------------------------------------------- the shell ----
@@ -262,10 +292,12 @@ _SHELL: tuple[tuple[Any, ...], ...] = (
 
 
 def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mapping | None,
-                 patch_names: Sequence[str] | None = None, shell_quality: Mapping | None = None) -> dict | None:
+                 patch_names: Sequence[str] | None = None, shell_quality: Mapping | None = None, *,
+                 skin: bool = False) -> dict | None:
     """`quality_fields` for a delivered shell: `patches` the drawn elements [(name, polygons of 3 or 4 point
     indices)] in drawn order - each polygon one element. `shell_quality`: the measured record the result
-    reads (quality.json's `shell_quality` when not given)."""
+    reads (quality.json's `shell_quality` when not given). `skin`: the model has solid elements, so some drawn
+    polygons are the faces of solids, not elements (said so by the spreads)."""
     from meshpipeline.engines.shell_quality import LIMITS, quad_measures, tria_measures
 
     P = np.asarray(points, dtype=np.float64)
@@ -329,6 +361,15 @@ def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mappi
             n_over = int(np.count_nonzero(vals < limit if low else vals > limit))
         per_face[key] = vals
         metrics[key] = _metric(label, unit, limit, vals, n_over, n, low=low, best=best, floor=floor, source=source)
+        # RESULT-4: the spread over the drawn elements - a plate element each on a shell; on a model's solid
+        # parts a drawn face is the skin of an element, measured as a plate (its own rows are the solid's)
+        from meshpipeline.render.quality_spread import spread
+        got = spread(vals, limit, low=low, centres=lambda ix: _centres(P, [polys[i] for i in ix]),
+                     noun="surface face" if skin else "element")
+        if got:
+            if skin:
+                got["measured_on"] = "surface"
+            metrics[key]["spread"] = got
     if not metrics:
         return None
     out_patches: dict[str, dict] = {}
@@ -355,7 +396,8 @@ def fields_for(mesh: Mapping | None, workspace, *, shell: bool, names: Sequence[
     except (OSError, ValueError):
         quality = {}
     if shell:
-        return shell_fields(mesh["points"], mesh["patches"], quality, names)
+        return shell_fields(mesh["points"], mesh["patches"], quality, names,
+                            skin=any(len(c) for c in mesh.get("cells") or ()))
     if not mesh.get("tets"):
         return None
     return solid_fields(mesh["points"], mesh["tets"], mesh["patches"], quality, names)
