@@ -21,7 +21,9 @@ export const ORDERS = [["", "Order"], ["1", "1st"], ["2", "2nd"]];
 const SHELL_KINDS = [["quads", "Quad shells"], ["triangles", "Triangle shells"]];
 const EMPTY_HEAD = "Say what it is for, or set each part under More.";
 const SOURCE = { said: "said", clicked: "set by you", proposed: "proposed" };
-const WEIGHT = { stressed: "stressed", stated: "said", passing: "in passing" };
+// NOTE-spec6 / P3 (11 Dec): an ask the user insisted on reads "said" like the rest - a red "stressed" beside it read
+// as an error; how much it weighs only decides which of two rows wins (contracts/model_spec.fold)
+const WEIGHT = { stressed: "said", stated: "said", passing: "in passing" };
 const STATUS = { next_best: "Next best", not_possible: "Not possible yet" };
 
 function options(list, value) {

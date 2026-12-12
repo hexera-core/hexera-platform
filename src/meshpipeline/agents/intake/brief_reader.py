@@ -71,10 +71,14 @@ def facts_for_model(facts: Mapping) -> dict:
         holes = []
         for h in b.get("holes") or []:
             if isinstance(h, Mapping) and h.get("id"):
-                holes.append({k: _fmt(h[k]) for k in ("id", "count", "diameter_mm", "ring", "ring_diameter_mm", "name")
-                              if h.get(k) not in (None, "")})
+                holes.append({k: _fmt(h[k]) for k in ("id", "count", "diameter_mm", "ring", "ring_diameter_mm", "name",
+                                                      "bolt") if h.get(k) not in (None, "")})
         if holes:
             row["hole_groups"] = holes
+        flanges = [{k: _fmt(f[k]) for k in ("id", "name", "thickness_mm") if f.get(k) not in (None, "")}
+                   for f in b.get("flanges") or [] if isinstance(f, Mapping) and f.get("id")]
+        if flanges:
+            row["flanges"] = flanges
         out.append(row)
     got: dict[str, Any] = {"bodies": out}
     if lo and hi:
@@ -128,7 +132,8 @@ SYSTEM = (
     "- set: [] or the settings that carry the point out (optional - most rows have none)\n"
     "RULES: every row must quote its words - no quote, no row; never invent a point the text does not make. Use ids "
     "only from the FACTS; resolve names like \"the bottom plate\" or \"the flange\" from the bodies' names, sizes and "
-    "where they sit. A part or feature you cannot find: about.ids [] and ask ONE short plain question about it in "
+    "where they sit. A hole group with bolt true is one a bolt would use: \"the bolt holes\" or \"the mounting holes\" "
+    "are those groups; a body's flanges are its flange regions (\"the flanges\"). A part or feature you cannot find: about.ids [] and ask ONE short plain question about it in "
     "`question` (else \"\"). One row per point: merge repeats (keep the strongest weight). Skip greetings, signatures, "
     "pleasantries and filler. Keep numbers and units exactly as written.\n"
     "A QUESTION SETS NOTHING. An input item marked asks_nothing is a question or small talk (\"how does a tet mesh "
@@ -283,7 +288,7 @@ def _ids_of(facts: Mapping) -> tuple[set[str], set[str]]:
     for b in facts.get("bodies") or []:
         if isinstance(b, Mapping) and b.get("id"):
             bodies.add(str(b["id"]))
-            for h in b.get("holes") or []:
+            for h in [*(b.get("holes") or []), *(b.get("flanges") or [])]:
                 if isinstance(h, Mapping) and h.get("id"):
                     features.add(str(h["id"]))
     return bodies, features
@@ -658,6 +663,8 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
         logger.info("brief reader: %d row(s) dropped - their words are not in what the user gave",
                     counts["dropped_unquoted"])
     rows = placed(rows)
+    rows = bound_places(rows, facts)         # NOTE-54: bolt holes and flanges, by the part's own geometry
+    rows = MS.latest_whole_size(rows)        # NOTE-56: a whole size said later replaces a body's said before
     bodies = sorted(_ids_of(facts)[0])
     spec = MS.fold(rows, bodies=bodies)
     texts = [str(w.get("text") or "") for w in items]
@@ -749,6 +756,55 @@ def placed(rows: list[dict]) -> list[dict]:
                                                                                     s.get("value")))
         if gap and r["status"] == "applied":
             r["status"], r["why"] = "not_possible", gap
+    return rows
+
+
+#: NOTE-54: words that place a mesh ask (a size, finer, coarser) - the asks the notes reading sizes at an area
+RULE_BOLT = "NOTE-54"
+_MESH_ASK = re.compile(r"\b(?:fine|finer|finest|coarse|coarser|refine\w*|smaller|bigger|denser|mesh\w*|elements?|"
+                       r"sizes?|resolution)\b|\d\s*(?:mm|cm|m|in)\b", re.I)
+
+
+def bound_places(rows: list[dict], facts: Mapping) -> list[dict]:
+    """NOTE-54: A MESH ASK AT HOLES OR FLANGES THE READER LEFT UNPLACED IS BOUND TO THE PART'S OWN. Words that name
+    the holes a bolt uses ("make it finer around the bolt holes, about half the size there") on a part whose hole
+    groups do not say "bolt circle" were left "Not found yet: bolt holes" and asked about (dev, 11 Dec, exercise_jion:
+    six hole groups). The next best is the natural reading - the holes a bolt would use (cad/bolt_places: a flange's
+    through holes, else the small repeated ones), every hole when the part has none of those - applied and said
+    ("the two 4.5 mm holes and the two 11 mm holes; say if you meant other holes"); "the flanges" are the part's
+    flanges. The size there is the notes reading's (cad/part_words ties the same words to the same holes on the run),
+    so the row carries no setting of the spec's own. A part with no such place keeps the row as it was (a click).
+    In place; returns `rows`."""
+    from meshpipeline.cad import bolt_places as BP
+    holes = [h for b in facts.get("bodies") or [] if isinstance(b, Mapping) for h in b.get("holes") or []
+             if isinstance(h, Mapping) and h.get("id")]
+    flanges = [f for b in facts.get("bodies") or [] if isinstance(b, Mapping) for f in b.get("flanges") or []
+               if isinstance(f, Mapping) and f.get("id")]
+    for r in rows:
+        about = r.get("about") or {}
+        if str(about.get("kind") or "") not in ("part", "feature", "face") or about.get("ids") or r.get("set"):
+            continue
+        text = f"{r.get('quote') or ''} {about.get('name') or ''}"
+        if not _MESH_ASK.search(str(r.get("quote") or "")):
+            continue
+        bolt_words = bool(BP.BOLT_WORDS.search(text))
+        if holes and (bolt_words or BP.HOLE_WORDS.search(text)):
+            bolts = [h for h in holes if h.get("bolt")] if bolt_words else []
+            got = bolts or holes
+            words = BP.holes_words(got)
+            told = (f"at {words}, the holes a bolt would use - say if you meant other holes" if bolts
+                    else f"at {words}" + (" - no hole here is marked as a bolt's, so every hole" if bolt_words else ""))
+        elif flanges and BP.FLANGE_WORDS.search(text):
+            got = flanges
+            words = "the flange" if len(got) == 1 else f"the {len(got)} flanges"
+            told = f"at {words} ({'; '.join(str(f.get('name') or '') for f in got[:3])})"
+        else:
+            continue
+        r["about"] = {**about, "kind": "feature", "ids": [str(h["id"]) for h in got], "name": words}
+        r["point"] = f"{r.get('point') or ''} - {told}".strip(" -")[:200]
+        r["status"], r["why"] = "applied", ""
+        r["carried"] = MS.CARRIED_BY_NOTES
+        r["rule"] = RULE_BOLT
     return rows
 
 

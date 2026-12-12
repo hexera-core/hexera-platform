@@ -717,6 +717,8 @@ def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bou
 #: VER-mark22: what of a face asked coarser the other sizes are kept off - "surface" (the face itself: its edges keep
 #: the sizes of the faces they also bound), "all" (its edges and corners too), "" (nothing: the Min of every field)
 COARSE_WINS_ON_ITS_FACE = "all"
+#: NOTE-55: the zone kinds sized to build valid on a curve (PLAN-fea-30) - never taken off their faces by a coarser ask
+ROUND_KINDS = ("hole", "fillet", "notch", "round", "blend")
 
 
 def _off_coarse(gmsh, ids: list[int], zones: list[dict], base: float, tags_of) -> list[int]:
@@ -730,13 +732,20 @@ def _off_coarse(gmsh, ids: list[int], zones: list[dict], base: float, tags_of) -
     faces = {int(t) for z in zones if isinstance(z, dict) and z.get("user") and z.get("kind") in ("area", "mark_spot")
              and (float(z.get("size_m") or 0.0) > base * (1.0 + COARSE_MARGIN) or z.get("coarser"))
              for f in z.get("faces") or [] for t in tags_of(f)}
+    # NOTE-55 / PLAN-fea-30: a round (a hole, a fillet) that must stay fine to build valid keeps its sizes on its own
+    # faces and along their edges, picked or not - a face asked coarser meets it at the round's size
+    rounds = {int(t) for z in zones if isinstance(z, dict) and z.get("kind") in ROUND_KINDS and z.get("radius_m")
+              for f in z.get("faces") or [] for t in tags_of(f)}
+    faces -= rounds
     if not faces or not ids or not COARSE_WINS_ON_ITS_FACE:
         return ids
     curves: set[int] = set()
     points: set[int] = set()
     if COARSE_WINS_ON_ITS_FACE == "all":
+        kept = {abs(int(t)) for f in rounds
+                for _d, t in gmsh.model.getBoundary([(2, f)], oriented=False, combined=False)}
         curves = {abs(int(t)) for f in faces
-                  for _d, t in gmsh.model.getBoundary([(2, f)], oriented=False, combined=False)}
+                  for _d, t in gmsh.model.getBoundary([(2, f)], oriented=False, combined=False)} - kept
         points = {abs(int(t)) for c in curves
                   for _d, t in gmsh.model.getBoundary([(1, c)], oriented=False, combined=False)}
     lists = (("SurfacesList", [t for _d, t in gmsh.model.getEntities(2) if int(t) not in faces]),

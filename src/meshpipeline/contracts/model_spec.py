@@ -546,7 +546,15 @@ def _brief_row(raw: Any, k: int) -> dict | None:
                                                                      "name": _text(about.get("name"), 120)},
             "point": point, "weight": _pick(raw.get("weight"), WEIGHTS) or "stated", "quote": quote,
             "source": _text(raw.get("source"), 120), "status": status, "why": why,
-            "set": sets if status in ("applied", "next_best") else []}
+            "set": sets if status in ("applied", "next_best") else [],
+            # NOTE-54: a place's finer or size ask the notes reading carries out on the run (cad/part_words, the
+            # owner of sizes at areas) - applied with no setting of the spec's own
+            **({"carried": CARRIED_BY_NOTES} if raw.get("carried") == CARRIED_BY_NOTES and kind == "feature" and ids
+               else {})}
+
+
+#: NOTE-54: a brief row whose ask the notes reading carries out on the run
+CARRIED_BY_NOTES = "notes"
 
 
 def brief_rows(raw: Any) -> list[dict]:
@@ -569,6 +577,37 @@ def brief_rows(raw: Any) -> list[dict]:
 
 def _same(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
+
+
+#: NOTE-56: a whole-mesh size said AFTER a body's size replaces it - latest said is applied
+RULE_LATEST_SIZE = "NOTE-56"
+_ELSE_WORDS = re.compile(r"\b(?:else|elsewhere|rest|others?|remaining|everything\s+but)\b", re.I)
+LATER_WHOLE_WHY = "replaced by the size you gave the whole mesh later ({mm} mm)"
+
+
+def latest_whole_size(rows: list[dict]) -> list[dict]:
+    """NOTE-56: THE LATER SENTENCE WINS. A body's size from one sentence ("3 mm on the bracket") and a whole-mesh
+    size from a LATER one ("use 2 mm on the whole part") were both kept, and the body's stood on both routes (the run
+    holds a body's own size before the whole mesh's): the user's later words did nothing on that body. A row that sets
+    the whole mesh's size (options.global_size_mm, words not "everything else") takes the body sizes of the rows before
+    it off them; a row left with no setting says why ("noted", replaced). A body size said after the whole size, or
+    words for "the rest", stand. Rows in the order the user said them; in place, returns them."""
+    for j, later in enumerate(rows):
+        whole = next((s.get("value") for s in later.get("set") or [] if isinstance(s, Mapping)
+                      and s.get("path") == "options.global_size_mm" and _num(s.get("value")) is not None), None)
+        if whole is None or _ELSE_WORDS.search(str(later.get("quote") or "")):
+            continue
+        for r in rows[:j]:
+            sets = [s for s in r.get("set") or [] if isinstance(s, Mapping)]
+            kept = [s for s in sets if not (_path(str(s.get("path") or ""))[:1] == ["bodies"]
+                                            and _path(str(s.get("path") or ""))[2:] == ["size_mm"])]
+            if len(kept) == len(sets):
+                continue
+            r["set"] = kept
+            if not kept:
+                r["status"], r["why"] = "noted", LATER_WHOLE_WHY.format(mm=f"{float(whole):g}")
+                r["rule"] = RULE_LATEST_SIZE
+    return rows
 
 
 def fold(rows: Iterable[Mapping], *, bodies: Iterable[str] | None = None) -> dict:
@@ -784,8 +823,11 @@ def body_line(bid: str, b: Mapping) -> str:
 
 
 def name_of(bid: str, spec: Mapping, names: Mapping[str, str] | None = None) -> str:
-    b = (spec.get("bodies") or {}).get(bid) or {}
-    return str(b.get("name") or (names or {}).get(bid) or bid)
+    """A body by its spec name, else its file name, else "part k" as the Parts list says it (NOTE-52)."""
+    from meshpipeline.contracts import body_names as BN
+    b = BN.name_in(bid, spec.get("bodies") or {}) or {}      # keyed "6" or "Part_6"
+    own = str(b.get("name") or "") if isinstance(b, Mapping) else ""
+    return own if own and not BN.is_id_said(own) else BN.said(bid, names)
 
 
 def _where(at: Any, spec: Mapping, names: Mapping[str, str] | None) -> str:
@@ -1152,6 +1194,8 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
             name = "All parts"
         elif tkind == "face" and str(about.get("name") or "").endswith("you picked"):
             name = str(about["name"])                   # NOTE-38: the group of a row the pick placed
+        elif tkind == "feature" and r.get("carried") == CARRIED_BY_NOTES and about.get("name"):
+            name = str(about["name"])                   # NOTE-54: the holes or flanges bound, by their sizes
         else:
             name = ", ".join(nm.get(i, i.replace("_", " ")) for i in ids[:3]) + (
                 f" and {len(ids) - 3} more" if len(ids) > 3 else "")
@@ -1160,7 +1204,7 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
         gap = _gap(spec, sets) if status == "applied" else ""
         if gap:
             status, why = ("not_possible" if gap in (*NOT_IN_FILE.values(), NOT_BUILT_WHY) else "next_best"), gap
-        if status == "applied" and not sets:
+        if status == "applied" and not sets and r.get("carried") != CARRIED_BY_NOTES:
             status, why = "not_possible", NO_SETTING_WHY        # said to be done, but nothing does it: never faked
         if status in ("next_best", "not_possible") and not why:
             why = NO_SETTING_WHY

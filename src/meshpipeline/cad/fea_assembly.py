@@ -621,7 +621,8 @@ def record(shape, *, mm_per_unit: float, names: list[str] | None = None) -> dict
     rec["free_parts"] = [p["id"] for p in out_parts if p["id"] not in joined]
     if rec["free_parts"]:
         one = len(rec["free_parts"]) == 1
-        notes.append(f"{_list(rec['free_parts'])} touch{'es' if one else ''} no other part: in the mesh "
+        said = _said_parts(rec["free_parts"], {q["id"]: q.get("name") or "" for q in out_parts})
+        notes.append(f"{said} touch{'es' if one else ''} no other part: in the mesh "
                      f"{'it is a separate piece' if one else 'each is a separate piece'}, held only by the supports "
                      "you set in your solver.")
     n_over = sum(1 for i in interfaces if i["kind"] == "overlap")
@@ -648,6 +649,13 @@ def _index_of(faces: list, f) -> int | None:
 def _face_sort(name: str) -> tuple[int, int]:
     m = re.match(r"^Part_(\d+)_Face_(\d+)$", name)
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def _said_parts(ids: list[str], names: dict[str, str]) -> str:
+    """NOTE-52: parts as the Parts list names them, opening a sentence ("Block and part 3", "Part 1 and part 2")."""
+    from meshpipeline.contracts import body_names as BN
+    s = BN.listed(ids, names)
+    return "P" + s[1:] if s.startswith("part ") else s
 
 
 def _list(ids: list[str]) -> str:
@@ -892,7 +900,8 @@ def stage(shape, connection: str, out_dir: Path | str, *, names: list[str] | Non
     free = [part_id(p) for p in range(1, len(parts) + 1) if part_id(p) not in joined]
     if free:
         one = len(free) == 1
-        notes.append(f"{_list(free)} touch{'es' if one else ''} no other part{' it is joined to' if off else ''}: "
+        said = _said_parts(free, {part_id(p): name_of(p) for p in range(1, len(parts) + 1)})
+        notes.append(f"{said} touch{'es' if one else ''} no other part{' it is joined to' if off else ''}: "
                      f"in the mesh {'it is a separate piece' if one else 'each is a separate piece'}, held only by "
                      "the supports you set in your solver.")
     over = [i for i in interfaces if i["kind"] == "overlap"]

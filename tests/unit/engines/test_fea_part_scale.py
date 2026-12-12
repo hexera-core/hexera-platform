@@ -51,8 +51,8 @@ def test_the_whole_meshs_size_is_the_base_when_the_notes_give_one():
 def test_the_plan_says_what_was_done():
     sizes = PS.resolve_scales(PS.sizes_of(READING), ZONES, base_m=0.004)
     words = P.user_words({"user_sizes": sizes, "zones": P.user_sized(ZONES, sizes)})
-    assert "You asked for coarser elements on Part_2: its own size is doubled, from 4 mm to 8 mm" in words[0]
-    assert "You asked for finer elements on Part_3: its own size is halved, from 4 mm to 2 mm" in words[1]
+    assert "You asked for coarser elements on part 2: its own size is doubled, from 4 mm to 8 mm" in words[0]
+    assert "You asked for finer elements on part 3: its own size is halved, from 4 mm to 2 mm" in words[1]
 
 
 # an AREA asked finer or coarser with no number (NOTE-6): fea0254's "make the mesh finer at the fillets", round 7

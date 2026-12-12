@@ -745,7 +745,10 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
         # CHAT-new3: the user's words whole (the card wraps them), never cut with "…"
         rows.append({"phrase": e.get("phrase"), "words": " ".join(str(e.get("quote") or "").split()),
                      "quote": e.get("quote") or "", "parts": ids,
-                     "parts_text": "the edges" if edges else _where(e, ids, names, one_part),
+                     # NOTE-54: the holes our reading took for "the bolt holes", by their sizes
+                     "parts_text": "the edges" if edges else (str(e["chosen"]) if e.get("chosen") else
+                                                              _where(e, ids, names, one_part)),
+                     **({"chosen": True} if e.get("chosen") else {}),
                      "size": size_words(e), "picked": e.get("why") == "picked by you",
                      **({"edges": True} if edges else {}),
                      **({"rest": True} if one_part and e.get("rest_parts") and not e.get("parts") and not edges
@@ -799,18 +802,12 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
     return out
 
 
-_JUNK_NAME = re.compile(r"^(?:p|pt|part|body|solid|shape|component|comp|feature|brep|item|mesh|object|obj|unnamed|"
-                        r"default|copy|instance|occurrence|occ)?[\s_\-.#:]*\d*(?:\s*[(\[<]\d+[)\]>])?$", re.I)
-
-
 def readable(name: str) -> str:
     """A CAD part name shown to the user only when it reads as a name ("Bolt M8", "Rail"); "p5 (3)", "Body1",
-    "Solid_12" and the like say nothing and are left out."""
-    n = " ".join(str(name or "").split())
-    letters = re.sub(r"[^A-Za-z]", "", n)
-    if len(letters) < 3 or _JUNK_NAME.match(n) or re.fullmatch(r"[A-Za-z]{0,2}[\d\W_]+", n):
-        return ""
-    return n[:40]
+    "Solid_12" and the like say nothing and are left out. The one rule every body name follows (contracts/body_names,
+    NOTE-52)."""
+    from meshpipeline.contracts.body_names import readable as _readable
+    return _readable(name)
 
 
 def card_picture(session_id: str, name: str) -> bytes | None:

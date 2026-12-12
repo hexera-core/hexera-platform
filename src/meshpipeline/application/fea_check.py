@@ -700,6 +700,9 @@ SIZES_AT_RUN = ("The overall element size is worked out from the measured part w
                 "it, and the element count, once the run starts.")
 SIZES_BEING_PLANNED = ("The check is still sizing the mesh, so the overall element size and the element count will "
                        "be on the stage in a moment.")
+#: NOTE-57: the check sized the model all solid; with some parts shells its numbers are not this model's
+SIZES_FOR_THE_MIX = ("The check's element count was for every part as a solid; with some parts as shells, the count "
+                     "for the parts as you set them is worked out now and shows on the plan card.")
 #: the zone kinds of the FEA plan (engines/fea_plan.zones) in the words the answer names them by
 _ZONE_WORDS = {"wall": "the thin walls", "wall_spot": "thin spots in a wall", "taper": "the walls that thin towards an edge",
                "corner": "the sharp inside corners",
@@ -746,6 +749,13 @@ def planned_sizes(session_id: str, facts: dict | None = None) -> dict:
         if not isinstance(got, dict) or not got.get("sized"):
             if isinstance(got, dict) and got.get("sizing"):
                 out["why"] = SIZES_BEING_PLANNED
+            return out
+        from meshpipeline.application.plan_cost import mix_of
+        if mix_of(session_id) is not None:
+            # NOTE-57: the stage sized every body as a solid (panels.step: "at least 8.3 million elements, about 65
+            # minutes, down to about 1 mm at the thin walls") - never said for a model of shells and a solid; its
+            # count is the reading's cost (application/plan_cost.mix_side)
+            out["why"] = SIZES_FOR_THE_MIX
             return out
         pick = confirmed_plan_choice(session_id) or str(got.get("recommended") or PLAN_FULL)
         chosen, full = got.get(pick), got.get("full")

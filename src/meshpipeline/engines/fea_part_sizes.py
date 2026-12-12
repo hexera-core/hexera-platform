@@ -165,7 +165,10 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
                                    # VER-9: asked on a delivered mesh ("Request a change"): against that mesh
                                    **({"change_of": str(e["change_of"])} if e.get("change_of") else {}),
                                    # VER-18: a spot marked for a second look, and what that look found there
-                                   **({k: e[k] for k in _MARKED if k in e} if e.get("marked") else {})})
+                                   **({k: e[k] for k in _MARKED if k in e} if e.get("marked") else {}),
+                                   # NOTE-54: the holes our reading took for "the bolt holes", said with the result
+                                   **({"chosen": str(e["chosen"])} if e.get("chosen") else {}),
+                                   **({"left": str(e["left"])} if e.get("left") else {})})
             else:
                 out.setdefault(p, {"scale": scale, "quote": e.get("quote") or "", "rest": p in e.get("rest_parts", [])})
     for e in entries:
@@ -335,7 +338,14 @@ def _finer_area(v: Mapping, faces: set[str], own: list, *, around_m: float, scal
             "there_m": float(f"{there:.6g}"), "there_low_m": float(f"{there_low:.6g}"),
             "around_m": float(f"{around_m:.6g}"), "yours": yours, "kept": kept,
             "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
-            "name": v.get("name") or "", **_spot(v)}
+            "name": v.get("name") or "", **_chosen(v), **_spot(v)}
+
+
+def _chosen(v: Mapping) -> dict:
+    """NOTE-54: the holes our reading took for "the bolt holes", carried to the result's words."""
+    if not v.get("chosen"):
+        return {}
+    return {"chosen": str(v["chosen"]), **({"left": str(v["left"])} if v.get("left") else {})}
 
 
 def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, Mapping], *, in_part: str,
@@ -381,7 +391,7 @@ def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, 
             "kept": False, "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
             "name": v.get("name") or "", **{k: v[k] for k in _MARKED if k in v},
             **({"last_measured": True} if measured > 0 else {}),
-            **_spot(v)}
+            **_chosen(v), **_spot(v)}
 
 
 #: VER-mark23
@@ -443,14 +453,25 @@ def finer_outcomes(scaled: Mapping[str, Mapping] | None) -> list[dict]:
                    "where": str(v.get("marked_where") or "")} if v.get("marked") else {}),
                **({"floor_mm": float(f"{float(v['floor_m']) * 1e3:.4g}")} if v.get("floor_m") else {}),
                **({"spot_m": list(v["spot_m"])} if v.get("spot_m") else {}),
-               **({"spot_along": True} if v.get("spot_m") and v.get("spot_along") else {})}
+               **({"spot_along": True} if v.get("spot_m") and v.get("spot_along") else {}),
+               **_chosen(v)}
         row["words"] = finer_words(row)
         out.append(row)
     return out
 
 
 def finer_words(row: Mapping) -> str:
-    """One area's "finer" outcome in plain words (finer_outcomes' row)."""
+    """One area's "finer" outcome in plain words (finer_outcomes' row). NOTE-54: holes our reading took for "the
+    bolt holes" say so, and that the user may name others."""
+    said = _finer_words(row)
+    if row.get("chosen") and not row.get("marked"):
+        said += (f" We took {row['chosen']} as the holes a bolt would use"
+                 + (f"; {row['left']} are as they were" if row.get("left") else "")
+                 + " - say if you meant other holes.")
+    return said
+
+
+def _finer_words(row: Mapping) -> str:
     if row.get("change"):
         # VER-9: against the delivered mesh the person was looking at
         hi, lo = float(row["there_mm"]), float(row["there_low_mm"])

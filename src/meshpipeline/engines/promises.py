@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.contracts import body_names as BN
 from meshpipeline.engines import mesh_requirements as MR
 
 logger = logging.getLogger(__name__)
@@ -552,6 +553,9 @@ def turn_outcome(note: Mapping | None, spec: Mapping | None = None) -> list[dict
     for r in rows:
         about = r.get("about") or {}
         kind, ids = str(about.get("kind") or "model"), list(about.get("ids") or [])
+        if kind == "part" and ids and BN.is_id_said(about.get("name")):
+            # NOTE-52: a part said as the Parts list names it, never its id ("recorded for part 6" on Block)
+            about = {**about, "name": BN.listed([str(i) for i in ids], BN.of_spec(spec))}
         where = (str(about.get("name") or "") if kind in ("face", "feature", "part") and about.get("name") else
                  "the whole model" if kind == "model" else (f"{len(ids)} place{'s' if len(ids) != 1 else ''}"
                                                               if ids else "a place not found yet"))
@@ -628,16 +632,16 @@ _KIND_WORDS = {"shell": "a shell", "solid": "a solid", "solid_hex": "a hex solid
 
 
 def _body_name(spec: Mapping | None, bid: str, rec: Mapping | None = None) -> str:
-    b = ((spec or {}).get("bodies") or {}).get(bid)
+    b = BN.name_in(bid, (spec or {}).get("bodies") or {})       # NOTE-52: keyed "6" or "Part_6"
     name = str((b or {}).get("name") or "") if isinstance(b, Mapping) else ""
-    if name:
+    if name and not BN.is_id_said(name):         # NOTE-52: never "Part_6" for a body with a name
         return name
     # NOTE-spec20: else the CAD's own name, as the run's record holds it (dev, 11 Dec, H02: "Mesh part 6 as a
     # solid" for the body the user's file calls Block)
     for p in (rec or {}).get("parts") or []:
         if isinstance(p, Mapping) and str(p.get("id")) == bid and p.get("cad_name") and str(p.get("name") or "").strip():
             return str(p["name"]).strip()
-    return f"part {bid.split('_', 1)[1]}" if bid.startswith("Part_") and bid[5:].isdigit() else bid
+    return BN.said(bid)              # NOTE-52: "part 6", as the Parts list numbers it
 
 
 def delivered_bodies(rec: Mapping | None) -> dict[str, str]:

@@ -794,6 +794,9 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
     # not build valid coarser (a round's 3 per quarter-turn, PLAN-fea-30) keeps the face.
     raised = {str(f): k for k, v in areas.items() if k not in spots and not v.get("kept") and _raises(v)
               for f in v["faces"]}
+    # NOTE-55: the areas whose size typed is COARSER than a rules' size on their faces (a 2 mm sheet's walls at 1 mm under
+    # faces asked "3 mm"): held at the ask on their faces as a place asked coarser is (VER-mark29), whatever the base
+    lifted: set[str] = set()
     out = []
     for z in zone_list:
         zf0 = [str(f) for f in z.get("faces") or []]
@@ -802,6 +805,7 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             cut = [f for f in zf0 if f in raised and float(z["size_m"]) < float(areas[raised[f]]["min_m"])]
             if cut:
                 z = {**z, "faces": [f for f in zf0 if f not in cut], "faces_given_up": cut}
+                lifted.update(raised[f] for f in cut)
         # a zone is the area's only when ALL its faces are the area's: a wall zone running over fifty faces, one of them
         # a fillet asked finer, kept its own size off the fillet (the area's own zone, below, sizes the fillet itself) -
         # held to the fillet's 0.028 mm it put fea0254 at 124 million elements (round 7)
@@ -881,6 +885,8 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             held = AREA_REACH * new
             if float(z.get("reach_m") or 0.0) > held:
                 row["reach_m"] = _r(held)
+        if typed and on and new > size * (1 + 1e-9):
+            lifted.add(key)                 # NOTE-55: the size typed raised a rules' size on the area's own faces
         row["size_m"] = _r(new)
         if relative(want):
             row["relative"] = True
@@ -913,8 +919,18 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
                     # VER-mark29: asked coarser - held on its faces by that ask even below the base (the base is the
                     # coarsest far from any rule; a face held finer by the rules round it is coarsened to the ask)
                     **({"coarser": True} if v.get("scale") is not None and float(v["scale"]) > 1.0 else {}),
+                    # NOTE-55: a size typed coarser than the rules' sizes on its faces is held there the same way
+                    **({"coarser": True, "rule_coarser": RULE_TYPED_COARSER}
+                       if k in lifted and v.get("scale") is None else {}),
                     **graded})
     return out
+
+
+#: NOTE-55: a size typed for picked faces (or an area found) that is coarser than what the rules give there is held on
+#: those faces whatever the base - the size field keeps every other size off them (engines/gmsh/fea_adapter._off_coarse)
+RULE_TYPED_COARSER = "NOTE-55"
+#: NOTE-55: the key user_words' `measured` gives the size asked for the whole mesh under (its "global" row's measure)
+MEASURED_WHOLE = "(whole mesh)"
 
 
 #: VER-mark30: the rule that grades a place asked finer on a delivered mesh back to the size it had there
@@ -1454,14 +1470,19 @@ def _one_part(plan: Mapping) -> bool:
     return len(parts) <= 1
 
 
-def _part_said(v: Mapping, pid: str, one: bool) -> str:
+def _part_said(v: Mapping, pid: str, one: bool, names: Mapping[str, str] | None = None) -> str:
     """A part as the user knows it: its own name from the file, else "your part" on a one-part model - never the
-    internal "Part_1" (owner, 10 Dec) - else its id among the others."""
-    return str(v.get("name") or "") or ("your part" if one else str(pid))
+    internal "Part_1" (owner, 10 Dec) - else "part k" among the others, as the Parts list names it (NOTE-52; `names`:
+    the plan's own part names, part_sizes)."""
+    from meshpipeline.contracts import body_names as BN
+    own = BN.readable(v.get("name")) or BN.readable((names or {}).get(pid))
+    return BN.said(pid, {pid: own}, one=one)
 
 
-def user_words(plan: Mapping) -> list[str]:
-    """PLAN-fea-29 in plain words: each part the user sized, what it got, and what that leaves short."""
+def user_words(plan: Mapping, measured: Mapping[str, tuple[float, bool | None]] | None = None) -> list[str]:
+    """PLAN-fea-29 in plain words: each part the user sized, what it got, and what that leaves short. `measured`
+    (NOTE-55, after meshing): an ask's id -> (the size measured on its faces in mm, met or not) - then that ask is
+    said as built, never as planned (one story: "meshed at 3 mm" beside "not met: about 1.02 mm", 11 Dec)."""
     sizes = plan.get("user_sizes") or {}
     one = _one_part(plan)
     finer = plan.get("finer")
@@ -1473,6 +1494,9 @@ def user_words(plan: Mapping) -> list[str]:
     if not sizes:
         return out
     zs = list(plan.get("zones") or [])
+    # NOTE-52: the parts' own names, as the plan measured them (its part sizes)
+    names = {str(p["id"]): str(p.get("name") or "") for p in (plan.get("part_sizes") or {}).get("parts") or []
+             if isinstance(p, Mapping) and p.get("id")}
     by: dict[tuple[float, float], list[str]] = {}
     for pid, v in sizes.items():
         if v.get("faces") and "target_m" in v:
@@ -1484,7 +1508,7 @@ def user_words(plan: Mapping) -> list[str]:
                           if z.get("user") == pid and z.get("kind") in ("part", "area")),
                          0.5 * (float(v["min_m"]) + float(v["max_m"])))
             finer = float(v["scale"]) < 1.0
-            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {_part_said(v, pid, one)}: its own "
+            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {_part_said(v, pid, one, names)}: its own "
                        f"size is {'halved' if finer else 'doubled'}, from {float(v.get('rule_m') or 0) * 1e3:.3g} mm to "
                        f"{got_m * 1e3:.3g} mm; " + ("what was already finer there keeps its size." if finer else
                                                    "walls, rounds and hot spots keep the sizes their accuracy needs."))
@@ -1503,7 +1527,7 @@ def user_words(plan: Mapping) -> list[str]:
         finer_area = next((str(areas[str(z["user"])].get("name") or z["user"]) for z in
                            sorted(inside, key=lambda z: float(z["size_m"])) if built < finest * (1 - 1e-6)), "")
         rng = f"{lo * 1e3:.3g} mm" if abs(hi - lo) < 1e-12 else f"{lo * 1e3:.3g}-{hi * 1e3:.3g} mm"
-        said = [_part_said(sizes[i], i, one) for i in ids[:8]]
+        said = [_part_said(sizes[i], i, one, names) for i in ids[:8]]
         asked = ""
         # FEAREQ-new3: a size the parts reader read is said in the user's own words, never as the range held round it
         # ("You asked for 1-3 mm elements" for "2 mm elements")
@@ -1528,6 +1552,25 @@ def user_words(plan: Mapping) -> list[str]:
                 f"{meshed * 1e3:.3g} mm{held}, and nothing in them finer than "
                 f"{max(min(built, meshed), 0.0) * 1e3:.3g} mm"
                 + (f" (at {finer_area}, where you asked for finer)" if finer_area else ""))
+        got = [measured[i] for i in ids if i in (measured or {})]
+        if all(sizes[i].get("whole") for i in ids) and MEASURED_WHOLE in (measured or {}):
+            # NOTE-55: the size for the whole mesh said as its row measured it on the built mesh, never the setting
+            # ("meshed at 5 mm, and nothing in them finer than 1.83 mm" beside "about 2.93 mm": dev, job 19ec1c38)
+            mm, met = measured[MEASURED_WHOLE]
+            ask_mm = 0.5 * (lo + hi) * 1e3
+            how = ("" if met is not False else
+                   f", finer than the {ask_mm:.3g} mm asked" if mm < ask_mm else f", coarser than the {ask_mm:.3g} mm asked")
+            out.append(f"You asked for {asked or f'{rng} elements'} on {', '.join(said)}: its elements came out at "
+                       f"about {mm:.3g} mm{how}.")
+            continue
+        if got and len(got) == len(ids):
+            # NOTE-55: said as measured on the built mesh - the same number as the ask's own row in the result
+            short = [g for g in got if g[1] is False]
+            line = (f"You asked for {asked or f'{rng} elements'} on {', '.join(said)}"
+                    f"{' and more' if len(ids) > 8 else ''}: {'its elements' if asked else 'they'} came out at about "
+                    f"{(short or got)[0][0]:.3g} mm" + (f", not the {0.5 * (lo + hi) * 1e3:.3g} mm asked." if short else "."))
+            out.append(line)
+            continue
         across = max([float(z.get("diag_m") or 0.0) for z in own if z.get("kind") == "part"] or [0.0])
         if 0.0 < across < 3.0 * 0.5 * (lo + hi):
             # NOTE-14: a size larger than the part itself is no size it is meshed at - said as the result's row says it
