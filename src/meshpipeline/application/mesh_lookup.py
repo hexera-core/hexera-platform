@@ -610,15 +610,17 @@ def notes_state(session_id: str, session: Any = None) -> str:
 
 
 def typed_not_taken(session: Any) -> bool:
-    """CHAT-N8: whether the user typed words that ask something of the mesh (a size, a count, finer here...) while the
-    part check stands unconfirmed - the request not submitted yet, so none of them is a note the plan holds (they are
-    taken when the check is confirmed). A plan shown now is the check's own, made without them. Never raises."""
+    """CHAT-N8: whether the user typed words that ask something of the mesh (a size, a count, finer here...) on a part
+    whose check is stored, before the intake made the plan from them - the request not submitted yet (and no run
+    dispatched), so none of them is a note the plan holds. A plan shown now is the check's own, made without them.
+    CHAT-N10: that holds from the upload until the intake submits - confirming the check writes no notes
+    (application/geometry_confirmation): the intake's turn after it keeps them, so between the confirm and that
+    turn the words are still only typed. Never raises."""
     try:
-        if getattr(session, "request_txt", None):
+        if getattr(session, "request_txt", None) or getattr(session, "job_id", None) is not None:
             return False
         from meshpipeline.application.geometry_check import read_check
-        check = read_check(str(getattr(session, "id", "") or ""))
-        if not isinstance(check, Mapping) or check.get("confirmed"):
+        if not isinstance(read_check(str(getattr(session, "id", "") or "")), Mapping):
             return False
         from meshpipeline.agents.intake.flow import route_answer_asks_more
         from meshpipeline.contracts.user_notes import _ASKS_SIZE, system_written
