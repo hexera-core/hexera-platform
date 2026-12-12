@@ -4666,3 +4666,7 @@ pins (refused, the check never run).
 holes that a pin sits in, abc_00012141_000's hole9 and abc_00012119_026's hole5 - both measured and rejected by the
 check before, so nothing overlapping was ever delivered, but by chance. With hole5 back, abc_00012119_026's third solid
 is checked on its other feature alone and keeps it: 2 kept where 1 was. The removal's seconds: median +0.0, the most +0.1.
+
+**Live, dev-raymond at 2cb92179.** abc_00012119_026 ticked: removed 1 hole and 1 chamfer (chamfer28 and hole2 - the
+bench's two; hole5, the pinned one, put back), the solid that moved most 0.043% against 0.10% for each, a 30.3 s
+check, simplify 42.5 s.
