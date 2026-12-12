@@ -15,6 +15,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from meshpipeline.application.plan_sizes import length
+
 RULE = "VIEW-3"
 VERSION = 1
 #: the most thin spots marked (the record keeps the part's thinnest already: cad/fea_features.MAX_THIN_SPOTS_PART)
@@ -37,12 +39,6 @@ def face_wall(row: Mapping | None) -> float | None:
     return _f(_face_wall(row))
 
 
-def _mm(v: float) -> str:
-    v = float(v)
-    digits = max(0, 2 - int(math.floor(math.log10(v)))) if v > 0 else 0
-    return f"{round(v, digits):.{digits}f}".rstrip("0").rstrip(".") if digits else str(int(round(v)))
-
-
 def face_line(row: Mapping | None) -> str:
     """The one line the stage shows for a face: "3 mm wall", "3 mm wall, 1.52 mm at its thinnest spot", or
     "Wall not measured here". Pure."""
@@ -51,7 +47,7 @@ def face_line(row: Mapping | None) -> str:
         return "Wall not measured here"
     spots = [s for s in (_f(sp.get("thickness_mm")) for sp in (row or {}).get("thin_spots") or ()
                          if isinstance(sp, Mapping)) if s is not None and s < t]
-    return f"{_mm(t)} mm wall" + (f", {_mm(min(spots))} mm at its thinnest spot" if spots else "")
+    return f"{length(t)} wall" + (f", {length(min(spots))} at its thinnest spot" if spots else "")
 
 
 def _b64(a: np.ndarray) -> str:
@@ -84,13 +80,13 @@ def build(record: Mapping | None, fm, scale: float = 1.0) -> dict | None:
             t, at = _f((sp or {}).get("thickness_mm")), (sp or {}).get("at_mm")
             if t is None or not isinstance(at, (list, tuple)) or len(at) != 3:
                 continue
-            marks.append({"at_m": [round(float(v) * 1e-3, 9) for v in at], "words": f"{_mm(t)} mm thin spot",
+            marks.append({"at_m": [round(float(v) * 1e-3, 9) for v in at], "words": f"{length(t)} thin spot",
                           "mm": round(t, 4)})
     thick = record.get("thickness") if isinstance(record.get("thickness"), Mapping) else {}
     at, t = thick.get("at_mm"), _f(thick.get("min_mm"))
     if t is not None and isinstance(at, (list, tuple)) and len(at) == 3 and not any(
             abs(m["mm"] - t) <= 1e-9 * max(t, 1.0) for m in marks):
-        marks.append({"at_m": [round(float(v) * 1e-3, 9) for v in at], "words": f"{_mm(t)} mm, the thinnest wall",
+        marks.append({"at_m": [round(float(v) * 1e-3, 9) for v in at], "words": f"{length(t)}, the thinnest wall",
                       "mm": round(t, 4)})
     marks = sorted(marks, key=lambda m: m["mm"])[:MAX_MARKS]
     unmeasured = sum(1 for t in walls.values() if t is None)

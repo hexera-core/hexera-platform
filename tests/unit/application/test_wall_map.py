@@ -41,7 +41,7 @@ def test_a_real_measurement_is_painted_face_by_face_as_the_plan_reads_it():
     assert got["min_mm"] == min(measured) and got["max_mm"] == max(measured)
     # the pocket's floor reads its 1 mm wall
     floor = [f for f in got["faces"] if f.get("wall_mm") and abs(f["wall_mm"] - 1.0) < 0.05]
-    assert floor and floor[0]["line"].startswith("1 mm wall"), got["faces"]
+    assert floor and floor[0]["line"].startswith("{mm:1} wall"), got["faces"]
     assert got["measured_faces"] + got["unmeasured_faces"] == len(fm.names)
     # every triangle names its face; places are in metres
     face = np.frombuffer(base64.b64decode(got["face_b64"]), dtype=np.uint32)
@@ -78,14 +78,14 @@ def _record():
 def test_a_face_with_no_wall_is_said_as_not_measured_never_given_a_value():
     got = WM.build(_record(), _fm(["Face_1", "Face_2", "Face_3", "Face_4"]))
     rows = {f["id"]: f for f in got["faces"]}
-    assert rows["Face_1"]["line"] == "3 mm wall" and rows["Face_1"]["wall_mm"] == 3.0
-    assert rows["Face_2"]["line"] == "4 mm wall, 1.52 mm at its thinnest spot" and rows["Face_2"]["wall_mm"] == 4.0
+    assert rows["Face_1"]["line"] == "{mm:3} wall" and rows["Face_1"]["wall_mm"] == 3.0
+    assert rows["Face_2"]["line"] == "{mm:4} wall, {mm:1.52} at its thinnest spot" and rows["Face_2"]["wall_mm"] == 4.0
     for k in ("Face_3", "Face_4"):
         assert "wall_mm" not in rows[k] and rows[k]["line"] == "Wall not measured here"
     assert got["unmeasured_faces"] == 2 and got["measured_faces"] == 2
     assert got["min_mm"] == 3.0 and got["max_mm"] == 4.0
     # the thin spot is marked once (it is also the part's thinnest wall), in metres
-    assert got["marks"] == [{"at_m": [0.01, 0.02, 0.0], "words": "1.52 mm thin spot", "mm": 1.52}]
+    assert got["marks"] == [{"at_m": [0.01, 0.02, 0.0], "words": "{mm:1.52} thin spot", "mm": 1.52}]
 
 
 def test_no_wall_measured_no_view():

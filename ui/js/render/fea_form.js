@@ -24,6 +24,14 @@ function inMm(p) {
 }
 const lenUnit = (p) => (inMm(p) ? "mm" : unitOf(p));
 const len = (v, p) => (v == null || isNaN(v) ? "?" : inMm(p) ? fmt3(Number(v)) : shown(v, p));
+/** ONE UNIT ON THE STAGE: a served length (mm of the reading) said as the panel's own "Thinnest wall" row says it -
+ *  the same unit and rounding ("1.18 mm", "0.0465 in", "36.5 mm" for a small part drawn in metres). `p` is read when
+ *  called: a unit confirmed later is followed. */
+export const lengthText = (v, p) => `${len(v, p || {})} ${lenUnit(p || {})}`;
+/** The server's words with their lengths as tokens ("{mm:4.5} hole": application/plan_sizes.length), each said by
+ *  `lengthText`. Pure. */
+export const lengthsIn = (text, p) => String(text == null ? "" : text)
+  .replace(/\{mm:([-+0-9.eE]+)\}/g, (_, v) => lengthText(Number(v), p));
 
 /** Text for an attribute in double quotes (esc() leaves quotes alone: a reason or a JSON map has them). */
 const attr = (s) => esc(s).replace(/"/g, "&quot;");

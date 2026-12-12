@@ -1391,7 +1391,7 @@ function initScene(sessionId, box, surf, p) {
     if (!got || !host.isConnected) return;
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
-    sizes = mountSizes(sizeScene, got);
+    sizes = mountSizes(sizeScene, got, p);
     shield(sizes.legend);
     sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizes.set(false); return; }
@@ -1416,7 +1416,7 @@ function initScene(sessionId, box, surf, p) {
     if (!got || !host.isConnected) return;
     const was = !!(thick && thick.on());
     if (thick) thick.stop();
-    thick = mountThickness({ ...sizeScene, plain: BODY }, got);
+    thick = mountThickness({ ...sizeScene, plain: BODY }, got, p);
     shield(thick.legend);
     thickBtn = addSwitch(host, "thickness", "Thickness", (on) => {
       if (!on) { thick.set(false); return; }

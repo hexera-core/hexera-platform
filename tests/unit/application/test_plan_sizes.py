@@ -65,12 +65,12 @@ def test_every_faces_size_is_planned_at_for_that_face():
 def test_the_line_says_the_size_and_why_in_plain_words():
     plan = _plan()
     built = {f["id"]: f["line"] for f in PS.build(plan, _face_map(NAMES))["faces"]}
-    assert built["Face_2"] == "1.18 mm - finest zone here, from the 4.5 mm hole"
-    assert built["Face_1"] == "1.5 mm - finest zone here, from the 3 mm wall"
-    assert built["Face_12"] == "0.9 mm - finest zone here, from a 1.8 mm thin spot"
-    assert built["Part_2_Face_4"] == "2 mm - finest zone here, from the 5 mm fillet"
-    assert built["Face_40"] == "4 mm - the part's overall size"
-    assert built["Face_3"] == "4 mm - the part's overall size"
+    assert built["Face_2"] == "{mm:1.18} - finest zone here, from the {mm:4.5} hole"
+    assert built["Face_1"] == "{mm:1.5} - finest zone here, from the {mm:3} wall"
+    assert built["Face_12"] == "{mm:0.9} - finest zone here, from a {mm:1.8} thin spot"
+    assert built["Part_2_Face_4"] == "{mm:2} - finest zone here, from the {mm:5} fillet"
+    assert built["Face_40"] == "{mm:4} - the part's overall size"
+    assert built["Face_3"] == "{mm:4} - the part's overall size"
     for text in built.values():
         assert "Z" not in text and "PLAN" not in text and "Face" not in text
 
@@ -79,8 +79,8 @@ def test_a_size_typed_for_the_whole_part_shows_as_held():
     plan = _plan(with_your_notes=True, whole_mm=[5.0, 5.0], base_size_m=0.005)
     built = PS.build(plan, _face_map(NAMES))
     lines = {f["id"]: f["line"] for f in built["faces"]}
-    assert lines["Face_40"] == "5 mm - the size you typed for the whole part"
-    assert built["held"] == "Held at your 5 mm"
+    assert lines["Face_40"] == "{mm:5} - the size you typed for the whole part"
+    assert built["held"] == "Held at your {mm:5}"
     assert "held" not in PS.build(_plan(), _face_map(NAMES))
 
 
@@ -88,8 +88,8 @@ def test_the_thinnest_walls_and_smallest_holes_are_marked_on_their_faces():
     marks = PS.build(_plan(), _face_map(NAMES))["marks"]
     walls = [m for m in marks if m["kind"] == "wall"]
     holes = [m for m in marks if m["kind"] == "hole"]
-    assert [m["words"] for m in walls] == ["1.8 mm wall", "3 mm wall"]
-    assert [m["words"] for m in holes] == ["4.5 mm hole", "8 mm hole"]
+    assert [m["words"] for m in walls] == ["{mm:1.8} wall", "{mm:3} wall"]
+    assert [m["words"] for m in holes] == ["{mm:4.5} hole", "{mm:8} hole"]
     # on the face itself: the 1.8 mm spot is on Face_12, the fourth square (x 3..4)
     assert 3.0 < walls[0]["at_m"][0] < 4.0 and 0.0 < walls[0]["at_m"][1] < 1.0       # inside it, not at a corner
     assert walls[0]["at_m"][2] == 0.0

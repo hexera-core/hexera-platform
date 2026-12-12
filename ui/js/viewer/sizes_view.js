@@ -6,12 +6,14 @@
 // Boundaries: the sizes and the words are the server's, read from the stored plan (application/plan_sizes); nothing
 // here sizes anything. It shows the PLAN, never a mesh. The switch on the bar is the stage's (geometry_stage.js).
 import { esc } from "../core/format.js";
-import { SHELL_RAMP, wallColour } from "../render/fea_form.js";
+import { SHELL_RAMP, lengthText, lengthsIn, wallColour } from "../render/fea_form.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
 
 const rgb = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(",")})`;
-/** A size in mm for the screen: three significant figures. */
-export const mmText = (v) => `${Number(Number(v).toPrecision(3))} mm`;
+/** A legend's range: "1.18 mm – 4 mm", or one length; said as the panel says lengths (`p`: the stage's proposal). */
+export function rangeText(lo, hi, p) {
+  return Math.abs(hi - lo) <= 1e-9 ? lengthText(lo, p) : `${lengthText(lo, p)} – ${lengthText(hi, p)}`;
+}
 
 /** The ramp's colour for a size: fine sizes dark blue, coarse sand - logarithmic, so a 0.5 mm hole and a 10 mm base
  *  are both told apart from their neighbours. Pure. */
@@ -20,16 +22,16 @@ export function sizeColour(mm, lo, hi) {
   return wallColour(Math.log(Math.max(mm, 1e-9)), l, h);
 }
 
-/** The legend: "Planned size", the ramp, its range in mm; the size the user typed, held; what the marks are. Pure. */
-export function sizesLegendHtml(got) {
+/** The legend: "Planned size", the ramp, its range; the size the user typed, held; what the marks are. Pure. */
+export function sizesLegendHtml(got, p) {
   const lo = Number(got.min_mm), hi = Number(got.max_mm);
   const one = Math.abs(hi - lo) <= 1e-9;
   const stops = SHELL_RAMP.map((c, i) => `${rgb(c)} ${Math.round(100 * i / (SHELL_RAMP.length - 1))}%`).join(", ");
   const bar = one ? rgb(sizeColour(lo, lo, hi)) : `linear-gradient(90deg, ${stops})`;
   const marks = (got.marks || []).length;
   return `<div class="gs-lg-ramp"><span>Planned size</span><i class="gs-ramp" style="background:${bar}"></i>`
-    + `<span class="gs-lg-v">${one ? esc(mmText(lo)) : `${esc(mmText(lo))} – ${esc(mmText(hi))}`}</span></div>`
-    + (got.held ? `<p class="gs-lg-note">${esc(got.held)}</p>` : "")
+    + `<span class="gs-lg-v">${esc(rangeText(lo, hi, p))}</span></div>`
+    + (got.held ? `<p class="gs-lg-note">${esc(lengthsIn(got.held, p))}</p>` : "")
     + (marks ? '<p class="gs-lg-note"><i class="gs-sw gs-sw-dot gs-sw-mark"></i>Thinnest walls and smallest holes</p>' : "");
 }
 
@@ -58,20 +60,22 @@ function hitTriangle(T, o, d) {
 
 /**
  * Mount the Sizes view on a stage's scene. `s`: {ren, rw, host, skins (the part's own actors, hidden while the
- * paint is shown), rayAt(clientX, clientY) -> {origin, dir}}; `got`: the served payload. Returns {set(on), on(),
- * lineAt(clientX, clientY), faceLine(i), legend, stop()} - drawn off until `set(true)`.
+ * paint is shown), rayAt(clientX, clientY) -> {origin, dir}}; `got`: the served payload; `p`: the stage's proposal
+ * (its lengths are said in its unit). Returns {set(on), on(), lineAt(clientX, clientY), faceLine(i), legend, stop()} -
+ * drawn off until `set(true)`.
  */
-export function mountSizes(s, got) {
+export function mountSizes(s, got, p) {
   const lo = Number(got.min_mm), hi = Number(got.max_mm);
-  return mountFacePaint(s, got, { colour: (f) => sizeColour(Number(f.size_mm), lo, hi), legendHtml: sizesLegendHtml(got),
-                                   cls: "gs-sizes", label: "Planned sizes" });
+  return mountFacePaint(s, got, { colour: (f) => sizeColour(Number(f.size_mm), lo, hi), legendHtml: sizesLegendHtml(got, p),
+                                   cls: "gs-sizes", label: "Planned sizes", p });
 }
 
 /**
  * EVERY FACE PAINTED BY ONE NUMBER (VIEW-2, VIEW-3): the served faces' triangles (`got`: points_b64,
  * tris_b64, face_b64 - each triangle's face - faces [{line}], marks [{at_m, words}]) coloured face by face by
  * `opts.colour(face)` ([r, g, b] in 0..1, or null: the part's own grey, nothing said in colour), the marks as small
- * stone dots, the legend `opts.legendHtml` in the corner, and one line under the pointer for the face it is over.
+ * stone dots, the legend `opts.legendHtml` in the corner, and one line under the pointer for the face it is over,
+ * its lengths said in `opts.p`'s unit (fea_form.lengthsIn).
  */
 export function mountFacePaint(s, got, opts) {
   const pts = b64f32(got.points_b64), tri = b64u32(got.tris_b64), face = b64u32(got.face_b64);
@@ -144,7 +148,7 @@ export function mountFacePaint(s, got, opts) {
     const a = t * 9, hit = [T[a], T[a + 1], T[a + 2]];
     const near = marks.find((m) => Math.hypot(m.at_m[0] - hit[0], m.at_m[1] - hit[1], m.at_m[2] - hit[2]) <= 0.04 * (s.diag || 1));
     // a mark the line does not already name says what it is (a thin wall marked on a face sized by a hole)
-    return near && !f.line.includes(near.words) ? `${f.line} · ${near.words}` : f.line;
+    return lengthsIn(near && !f.line.includes(near.words) ? `${f.line} · ${near.words}` : f.line, opts.p);
   }
   let queued = null;
   function show(e) {
@@ -168,7 +172,7 @@ export function mountFacePaint(s, got, opts) {
   s.host.addEventListener("pointerleave", hide);
   return {
     set, on: () => on, lineAt, legend, tip,
-    faceLine: (i) => (faces[i] ? faces[i].line : ""),
+    faceLine: (i) => (faces[i] ? lengthsIn(faces[i].line, opts.p) : ""),
     colourOf: (id) => { const i = faces.findIndex((f) => f.id === id); return i < 0 ? null : faceRgb[i]; },
     marks: () => marks.length,
     stop: () => {
