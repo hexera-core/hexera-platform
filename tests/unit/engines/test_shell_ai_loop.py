@@ -549,3 +549,40 @@ def test_refusals_are_free_only_so_many_times():
     r = _run(tools, Scripted(free))
     assert r.kept == 0 and len(tools.calls) == L.LoopSettings().max_attempts + L.FREE_REFUSALS
     assert r.stop.startswith("every flagged area was tried")
+
+
+def test_a_panel_given_up_is_not_made_one_area_again():
+    # AILOOP-16: when no tool could better a whole panel, the loop stopped with the areas folded into it never
+    # tried. A panel given up is no longer one area: the areas on it come back one by one.
+    whole = F.find(BAD, panel_areas=True)
+    panel = next(r for r in whole.regions if r.kind == "panel_rows")
+    c = F.element_geometry(BAD, F.conn_of(BAD))[0][list(panel.elements)].mean(axis=0)
+    again = F.find(BAD, panel_areas=True, panels_given_up=[((panel.faces or [""])[0], tuple(float(x) for x in c), 1.0)])
+    assert not any(r.kind == "panel_rows" for r in again.regions) and again.regions
+    plain = F.find(BAD, panel_areas=False)
+    assert [r.kind for r in again.regions] == [r.kind for r in plain.regions]
+    # (a panel somewhere else on the same face is still taken whole)
+    far = F.find(BAD, panel_areas=True, panels_given_up=[((panel.faces or [""])[0], (1e6, 0.0, 0.0), 1.0)])
+    assert any(r.kind == "panel_rows" for r in far.regions)
+
+
+class RefusesWholePanels(FakeTools):
+    """every tool refuses an area of more than 60 elements (the whole panel); smaller areas get the clean grid"""
+
+    def apply(self, mesh, cad, name, args):
+        region = sorted(args.get("region") or ())
+        self.calls.append((name, region))
+        if len(region) > 60:
+            return Res(False, mesh, note="the panel is not one this tool can lay")
+        return Res(True, self.patch, touched=_near(self.patch))
+
+
+def test_the_areas_on_a_panel_no_tool_could_better_are_tried_one_by_one():
+    # (two knots far apart on a 16 x 16 panel: the panel is one area of 260 elements, each knot an area of 14)
+    bad = grid(16, 16, split={(3, 3), (3, 4), (12, 12), (12, 13)})
+    tools = RefusesWholePanels(grid(16, 16))
+    rows = {"verdict": "fix", "tool": "remesh_rows", "args": {}, "reason": "lay rows", "sure": True}
+    r = _run(tools, Scripted([rows]), mesh=bad, panel_areas=True)
+    facts = [e["facts"][0] for e in r.log["events"]]
+    assert facts[0].startswith("A WHOLE PANEL") and not facts[-1].startswith("A WHOLE PANEL")
+    assert r.kept == 1 and len(r.mesh.trias) == 0

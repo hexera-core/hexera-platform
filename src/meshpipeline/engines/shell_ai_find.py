@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -754,12 +755,15 @@ def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels,
 
 
 def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: list[str] | None = None,
-         asked_rings: int | None = None, panel_areas: bool = True) -> Findings:
+         asked_rings: int | None = None, panel_areas: bool = True,
+         panels_given_up: Sequence[tuple[str, tuple[float, float, float], float]] = ()) -> Findings:
     """AILOOP-1: the regions to look at (worst first), the holes, the row bends and the summary. Regions stay on
     one patch (one CAD face, no feature line inside); `cad` (the mid-surface) or `labels` name the faces.
     AILOOP-12: every washer and every face part is looked at the founder's way too (shell_ai_look); a face part not
     laid as rows is one area, whole, with its holes (`asked_rings`: the rings the user asked for, else one;
-    `panel_areas` False: panels are judged but not made areas)."""
+    `panel_areas` False: panels are judged but not made areas).
+    AILOOP-16: `panels_given_up` - (face, centre, radius) of whole panels no tool could better as a whole: such a
+    panel is not made one area again, so the hole and box areas on it come back one by one."""
     X = np.asarray(mesh.xyz, dtype=float)
     conn = conn_of(mesh)
     nq = len(mesh.quads)
@@ -823,7 +827,11 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     raw = build_regions(flag=flag, bad=bad, conn=conn, node_el=node_el, edges=edges, X=X, C=C, N=N, A=A,
                         patch=patch, labels=labs, holes=holes, med=med, washers=washers)
     if panel_areas:
-        raw = _panel_regions(raw, panels, bad, conn, holes, tints_of)
+        def given_up(pl) -> bool:
+            c = C[list(pl.elements)].mean(axis=0) if len(pl.elements) else np.zeros(3)
+            return any((pl.face or "") == face and float(np.linalg.norm(c - np.asarray(c0, dtype=float))) <= rad
+                       for face, c0, rad in panels_given_up)
+        raw = _panel_regions(raw, [pl for pl in panels if not given_up(pl)], bad, conn, holes, tints_of)
     raw.sort(key=lambda r: (-round(r["score"], 9), tuple(round(float(x), 3) for x in C[r["els"]].min(axis=0))))
     regions: list[Region] = []
     jump = figs["jump"]

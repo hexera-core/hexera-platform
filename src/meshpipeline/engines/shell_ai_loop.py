@@ -951,6 +951,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     follow: set[str] = set()                  # areas (signatures) in the band round the last hole / junction edit
     follow_from = ""                          # ... and the edit that made it, in words
     asked_rings = LK.rings_asked(notes)       # AILOOP-12: rings the user asked for (else one: the washer)
+    # AILOOP-16: whole panels set aside (face, centre, radius): no tool bettered the panel as a whole, so the areas
+    # folded into it (round its holes, its knots) are offered one by one from then on
+    given_up: list[tuple[str, tuple[float, float, float], float]] = []
+    refind = False
 
     def find(m: ShellMesh, wide: bool = False) -> F.Findings:
         # areas set aside are ranked too, so they never hide the next ones; wide: every area (for the band round a
@@ -958,7 +962,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         n = s.max_regions + len(done) + len(places_done) + len(aside)
         return F.find(m, cad=cad, max_regions=n + (WIDE_EXTRA if wide else 0),
                       labels=labels_of(m) if labels_of else None, asked_rings=asked_rings,
-                      panel_areas=s.panel_areas)
+                      panel_areas=s.panel_areas, panels_given_up=given_up)
 
     def place(r: F.Region, fd: F.Findings) -> str:
         # a hole's area is the same place however its elements change round it; any other area is its signature
@@ -1027,6 +1031,9 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         if kept >= s.max_edits:
             stop = f"{s.max_edits} edits kept (the guard)"
             break
+        if refind:
+            # (a whole panel was just set aside: the areas on it are found again, one by one)
+            f, refind = find(mesh), False
         if not f.regions:
             stop = "nothing is flagged"
             break
@@ -1040,10 +1047,18 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         hist = history.setdefault(pk, [])
         tried_here = tried.setdefault(pk, {})
 
-        def set_aside(why: str, region=region, sig=sig, pk=pk) -> None:
+        def set_aside(why: str, region=region, sig=sig, pk=pk, give_back: bool = True, m=mesh) -> None:
+            nonlocal refind
             done[sig] = why
             if pk != sig:
                 places_done[pk] = why
+            if region.kind == "panel_rows" and give_back:
+                # (not for a mid-surface defect or a panel that needs a tool we lack: spot tools do not patch those)
+                els = list(region.elements)
+                c = F.element_geometry(m, F.conn_of(m))[0][els].mean(axis=0)
+                given_up.append(((region.faces or [""])[0], (float(c[0]), float(c[1]), float(c[2])),
+                                 max(0.25 * min(region.half_u_mm, region.half_v_mm), 1e-6)))
+                refind = True
         if in_band(region, mesh):
             region = replace(region, facts=[*region.facts, f"This area is in the band round {follow_from}, just "
                                                            "redone: its rows must now meet the new rings or line "
@@ -1106,12 +1121,12 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                     "centre_mm": [round(x, 2) for x in region.centre], "reason": dec.reason, "source": dec.source}
             if dec.verdict == "model_defect":
                 send_back.append({**item, "defect": dec.defect})
-                set_aside("a mid-surface defect, sent back")
+                set_aside("a mid-surface defect, sent back", give_back=False)
                 ev.update(outcome="sent back to the mid-surface stage", why=dec.defect or dec.reason)
                 words = f"Area {region.label} is a mid-surface defect, sent back: {dec.defect or dec.reason}"
             else:
                 wanted.append({**item, "wanted": dec.wanted})
-                set_aside("needs a tool we lack")
+                set_aside("needs a tool we lack", give_back=False)
                 # (not revisited: neither this area nor one of its kind centred inside it after other edits)
                 aside.append((region.kind, np.asarray(region.centre, dtype=float),
                               max(min(region.half_u_mm, region.half_v_mm), median), frozenset(region.faces or ())))
