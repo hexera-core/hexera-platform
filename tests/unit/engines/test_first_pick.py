@@ -45,7 +45,7 @@ def test_a_body_on_the_ground_too():
 
 
 @pytest.mark.parametrize("change", [
-    {"closed": None},                        # nobody measured it: no first pick on a guess
+    # (closedness not measured on a CAD file: first either way, ENG-17 - tests/.../test_first_pick_either_way.py)
     {"form": "surface"},                     # a file of triangles has no CAD faces
     {"form": ""},
 ])
