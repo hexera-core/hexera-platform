@@ -883,6 +883,10 @@ def main(argv=None) -> int:
     ap.add_argument("--extra", action="append", default=[], metavar="NAME=STEP",
                     help="also run this whole simplified part (same placement) as a variant")
     ap.add_argument("--reread", action="store_true", help="run nothing; parse every case directory again")
+    ap.add_argument("--package", action="store_true",
+                    help="also run every feature that came off alone, removed together")
+    ap.add_argument("--package-only", action="store_true",
+                    help="with --package: run the original, the noise runs and the package, not each feature")
     ap.add_argument("--mesh-only", action="store_true",
                     help="mesh every run and stop: cells saved per feature (the cost gate), no flow solved")
     a = ap.parse_args(argv)
@@ -990,6 +994,25 @@ def main(argv=None) -> int:
             continue
         rows[f.id] = row
         runs.append((f.id, p, ms0))
+    if a.package:
+        # EVERY feature that came off alone, removed together: what simplification can save at once, where single
+        # removals each save little (a feature's cells are often the next feature's too)
+        alone = [fid for fid, r in rows.items() if "skipped" not in r]
+        by_id = {f.id: f for f in feats}
+        simp, why = H.remove(shape, [faces[j] for fid in alone for j in by_id[fid].faces]) if alone else (None, "none")
+        row = {"id": "package", "kind": "package", "members": alone}
+        if simp is None:
+            rows["package"] = row | {"skipped": why}
+        else:
+            row["volume_change"] = (H.volume(simp) - v0) / v0
+            p, why, info = stl_for("package", simp)
+            row.update(info)
+            rows["package"] = row | ({"skipped": why} if p is None else {})
+            if p is not None:
+                runs.append(("package", p, ms0))
+    if a.package_only:
+        # the single removals were only needed to choose the package's members: not meshed
+        runs = [r for r in runs if not (r[0] in rows and rows[r[0]].get("kind") != "package")]
     for spec in a.extra:
         # a whole-package variant from a file (e.g. the corpus's __simplified.step), same placement
         nm, path = spec.split("=", 1)
