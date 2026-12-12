@@ -49,6 +49,11 @@ def repair_report_key(job: str, digest: str = "") -> str:
         f"{_PREFIX}/{job}/repair_report.json"
 
 
+def signoff_report_key(job: str, digest: str) -> str:
+    """Where a delivered run's sign-off report (RESULT-tmp5) lives. Content-addressed, as the repair report's."""
+    return f"{_PREFIX}/{job}/signoff-report-{digest[:16]}.html"
+
+
 def investigation_trace_key(job: str, digest: str) -> str:
     """Where a repair's investigation trace (JSONL, dev diagnostics) lives. Content-addressed."""
     return f"{_PREFIX}/{job}/investigation-trace-{digest[:16]}.jsonl"

@@ -18,7 +18,7 @@ DELIVERY_MANIFEST_VERSION = 1
 #: deliverables panel. This is the same judgement the job route makes when it lists artifacts, in
 #: one place so the two cannot drift.
 _CUSTOMER_VISIBLE = ("mesh_bundle", "mesh", "repaired_cad", "returned_cad", "mesh_hints",
-                     "repair_report")
+                     "repair_report", "signoff_report")
 
 
 def _mapping(value) -> dict:

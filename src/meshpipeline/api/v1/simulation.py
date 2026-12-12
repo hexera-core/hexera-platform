@@ -174,6 +174,9 @@ def _artifact_label(artifact_type, engine: str, logical_key: str = "") -> str:
         return "Your geometry, unchanged (.step)"
     if _t == "mesh_hints":
         return "Mesh-size hints (.json)"
+    if _t == "signoff_report":
+        # RESULT-tmp5: the page to print and sign, beside the Report button on the result screen
+        return "Sign-off report (.html)"
     if _t == "mesh_bundle":
         try:
             from meshpipeline.engines.registry import get_spec
