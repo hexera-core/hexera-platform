@@ -4638,3 +4638,31 @@ no feature within the budget, 18 could not finish on the clock, 5 removal clock,
 solid's ends), 2 the kernel removed nothing, 1 the volume cap's set not removable in time, 1 too large. The check's
 seconds: median 99, mean 125, the most 298. CFD refinement on the 54: 3 a level down, 1 a level up (the gap gate,
 above).
+
+## 2026-12-12 - an assembly's removal never pushes one solid into another
+
+**The risk.** Filling a hole adds material where the hole was. In an assembly a pin or a bolt can sit in that hole, and
+filled, the hole would hold both: two solids overlapping in the delivered part, which neither mesher nor solver takes
+for an assembly. The check judges each solid alone and cannot see it. Nothing refused it before this branch either; it
+matters more now that assemblies simplify. Measured on the 11 multi-solid parts the branch simplifies (their kept
+features rebuilt, every pair of solids met by a Boolean, before and after): no kept removal overlapped another solid.
+
+**Not by the feature's box.** A first rule - another solid's material inside the feature's box keeps the feature - kept
+4 to 12 candidates on a dozen of the 34 multi-solid parts, and among them all 8 that abc_00018574_000 keeps: the box of a
+round on a hub's rim holds the shaft through the hub, while the sliver its removal fills never reaches it. A hole's box
+is the hole; a round's is not.
+
+**By the material.** `simplify.overlap_making`, in the same loop as the inside corners (`_without_new_corners`): after a
+removal, each solid a feature came off is found again (verify.match_solids), what it gained (it, less its original) is
+met with every other original solid whose box it reaches, and where they share material (over 1e-6 of the smaller
+solid) the features of that solid whose boxes reach the shared material go back in the part ("removing it would push
+material into another solid of the part"), the rest removed again, until nothing is shared. The rebuild of only the
+accepted features is checked the same way and refuses if it shares any. When every removal shares, the part is refused
+with `overlap`, said as such. Tests: a pin in one of two holes under a stacked plate (the pinned hole stays, the other
+goes: the plate touching the box shares nothing), a hub's round round its shaft (removed), a part whose one removal
+pins (refused, the check never run).
+
+**Bench, the 34 multi-solid parts, 5206be3 and this at once.** 33 the same outcome and accepted set. It put back two
+holes that a pin sits in, abc_00012141_000's hole9 and abc_00012119_026's hole5 - both measured and rejected by the
+check before, so nothing overlapping was ever delivered, but by chance. With hole5 back, abc_00012119_026's third solid
+is checked on its other feature alone and keeps it: 2 kept where 1 was. The removal's seconds: median +0.0, the most +0.1.

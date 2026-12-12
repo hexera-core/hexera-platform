@@ -794,20 +794,89 @@ def _longest_piece(points: np.ndarray, gap: np.ndarray, off: np.ndarray) -> floa
 
 
 CORNER_WHY = "removing it leaves a sharp inside corner"
+#: why a feature of an assembly stays when removing it would push material into another of its solids
+OVERLAP_WHY = "removing it would push material into another solid of the part"
+
+
+class Assembly:
+    """An assembly's solids as the removal is checked against them (overlap_making): the parts (verify.SolidPart), the
+    solid each face is on (verify.face_solids, recognise's order) and every face's signature in that order."""
+
+    def __init__(self, parts, on_solid: Sequence[int], all_sigs: Sequence) -> None:
+        self.parts, self.on_solid, self.all_sigs = list(parts), list(on_solid), list(all_sigs)
+
+
+def overlap_making(assembly: Assembly, simplified, features, tol: float) -> list[str]:
+    """The removed `features` (FeatureCandidates) of an assembly that push material into ANOTHER of its solids - a hole
+    filled round the pin that sat in it. Each solid a feature came off is found again in `simplified`
+    (verify.match_solids); what it gained (it, less the original solid) is met with every other original solid, and
+    where the two share material, the features of that solid whose boxes reach it are named. A rounded edge's box can
+    hold another solid (a hub's round round its shaft) whose filled sliver never reaches it: only material actually
+    shared counts. [] when nothing is shared, or when the solids cannot be found again (the check refuses that part
+    itself: verify.SOLIDS_CHANGED)."""
+    from meshpipeline.cad.simplify import verify as V
+
+    on = assembly.on_solid
+    touched = {i for c in features for i in c.faces}
+    untouched = {p.index: [assembly.all_sigs[i] for i, k in enumerate(on) if k == p.index and i + 1 not in touched]
+                 for p in assembly.parts}
+    after = V.match_solids(assembly.parts, simplified, untouched, tol)
+    if after is None:
+        return []
+    by_solid: dict[int, list] = {}
+    for c in features:
+        where = {on[i - 1] for i in c.faces if 1 <= i <= len(on)}
+        if len(where) == 1:
+            by_solid.setdefault(where.pop(), []).append(c)
+    making: list[str] = []
+    for p in assembly.parts:
+        mine = by_solid.get(p.index)
+        if not mine:
+            continue
+        gained = _cut(after[p.index], p.solid)
+        if gained is None or V.volume(gained) <= 0.0:
+            continue
+        gb = V.bbox_of(gained)
+        for q in assembly.parts:
+            if q.index == p.index or not V._boxes_touch(gb, V.bbox_of(q.solid), tol):
+                continue
+            shared = V.common(gained, q.solid)
+            if shared is None or V.volume(shared) <= OVERLAP_SHARE * min(V.volume(p.solid), V.volume(q.solid)):
+                continue
+            sb = V.bbox_of(shared)
+            near = [c.id for c in mine if V._boxes_touch(c.bbox, sb, tol)]
+            making += [fid for fid in (near or [c.id for c in mine]) if fid not in making]
+    return making
+
+
+#: material shared with another solid below this share of the smaller of the two is the Booleans' own noise
+OVERLAP_SHARE = 1e-6
+
+
+def _cut(a, b):
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    c = BRepAlgoAPI_Cut(a, b)
+    c.Build()
+    return c.Shape() if c.IsDone() else None
 
 
 def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, sigs: Mapping, tol: float,
                          failed: dict, deadline: float | None = None,
-                         bounds: Mapping | None = None) -> tuple[object, list[str]]:
-    """NO NEW INSIDE CORNER: the features whose removal leaves one are put back and the rest removed again from the
-    original, until no removal does (a smaller set extends its faces differently, so each round is checked again).
-    Each round puts back at least one feature, so it ends. Each removal again keeps to `deadline`: a feature not tried
-    by then stays in the part as late. (shape, removed ids); `failed` gains why."""
+                         bounds: Mapping | None = None,
+                         assembly: Assembly | None = None) -> tuple[object, list[str]]:
+    """NO NEW INSIDE CORNER, and in an `assembly` NO SOLID PUSHED INTO ANOTHER (overlap_making): the features whose
+    removal does either are put back and the rest removed again from the original, until no removal does (a smaller
+    set extends its faces differently, so each round is checked again). Each round puts back at least one feature, so
+    it ends. Each removal again keeps to `deadline`: a feature not tried by then stays in the part as late.
+    (shape, removed ids); `failed` gains why."""
     while removed:
         making = corner_making(shape, simplified, [by_id[fid] for fid in removed])
+        why = CORNER_WHY
+        if not making and assembly is not None:
+            making, why = overlap_making(assembly, simplified, [by_id[fid] for fid in removed], tol), OVERLAP_WHY
         if not making:
             break
-        failed.update(dict.fromkeys(making, CORNER_WHY))
+        failed.update(dict.fromkeys(making, why))
         rest = [fid for fid in removed if fid not in making]
         simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol,
                                                          deadline=deadline, bounds=bounds)
@@ -1064,8 +1133,9 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     # where the attempt's time went, for the run's record (pipeline/simplify_result: `seconds`)
     measurements["seconds"] = {"remove": round(time.monotonic() - t_remove, 1)}
     by_cid = {c.id: c for c in chosen}
+    assembly = Assembly(parts, on_solid, all_sigs) if parts is not None else None
     simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
-                                               deadline=removal_deadline, bounds=bounds)
+                                               deadline=removal_deadline, bounds=bounds, assembly=assembly)
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
         corner = CORNER_WHY
@@ -1077,12 +1147,18 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # in the first removal and were only put back for the redo the corners forced, which started past the clock
         whys = set(failed.values())
         corners = bool(failed) and corner in whys and whys <= {corner, REMOVE_LATE_WHY}
-        why = ("every removal would leave a sharp inside corner" if corners and whys == {corner}
+        # EVERY REMOVAL PUSHED INTO ANOTHER SOLID (an assembly: overlap_making), alone or beside the corners
+        overlaps = bool(failed) and OVERLAP_WHY in whys and whys <= {OVERLAP_WHY, corner}
+        why = ("every removal would push material into another solid of the part, or leave a sharp inside corner"
+               if overlaps and corner in whys
+               else "every removal would push material into another solid of the part" if overlaps
+               else "every removal would leave a sharp inside corner" if corners and whys == {corner}
                else "removing some would leave a sharp inside corner, and the rest could not be removed again within "
                     f"the {scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit" if corners
                else f"the features could not be removed within the {scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit"
                if late else "the kernel removed none of the chosen features")
-        measurements["refusal"] = "inside_corner" if corners else "late" if late else "removal_failed"
+        measurements["refusal"] = ("overlap" if overlaps else "inside_corner" if corners else "late" if late
+                                   else "removal_failed")
         raise SimplifyRefused(why, measurements=measurements)
     try:
         measurements["t0"] = t0_checks(shape, simplified)
@@ -1123,7 +1199,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
                                   measurements=measurements) from None
         # the cut-down set was removed again from the original: its own corners are checked
         simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
-                                                   deadline=trim_deadline, bounds=bounds)
+                                                   deadline=trim_deadline, bounds=bounds, assembly=assembly)
         if not removed:
             measurements["operations"] = _rows(chosen, skipped, failed, None)
             if time.monotonic() >= trim_deadline:
@@ -1208,6 +1284,13 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             measurements["refusal"] = "inside_corner"
             raise SimplifyRefused("removing only the accepted features would leave a sharp inside corner",
                                   measurements=measurements)
+        pushing = (overlap_making(assembly, simplified, [by_cid[fid] for fid in accepted], tol)
+                   if assembly is not None else [])
+        if pushing:
+            measurements["rebuild_overlaps"] = pushing
+            measurements["refusal"] = "overlap"
+            raise SimplifyRefused("removing only the accepted features would push material into another solid of "
+                                  "the part", measurements=measurements)
         try:
             measurements["t0"] = t0_checks(shape, simplified)
         except SimplifyRefused as exc:

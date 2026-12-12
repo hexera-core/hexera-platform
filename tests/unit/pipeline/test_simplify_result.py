@@ -487,6 +487,7 @@ def test_an_abstention_says_its_own_reason_never_size_for_all(why, words):
 
 @pytest.mark.parametrize("refusal, words", [
     ("inside_corner", "would leave a sharp inside corner"),
+    ("overlap", "push one of the part's solids into another"),
     ("late", "could not be removed again within the 60 s removal limit"),
     ("removal_failed", "could not be removed again on their own"),
     ("volume", "volume"),

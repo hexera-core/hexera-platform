@@ -13,6 +13,7 @@ import meshpipeline.settings.cad_simplify as scfg  # noqa: E402
 from meshpipeline.cad.simplify import verify as V  # noqa: E402
 from meshpipeline.cad.simplify.contracts import FeatureCandidate, FeatureKind  # noqa: E402
 from meshpipeline.cad.simplify.simplify import (  # noqa: E402
+    OVERLAP_WHY,
     VOLUME_CAP_WHY,
     SimplifyRefused,
     SimplifyUnavailable,
@@ -762,7 +763,8 @@ def test_the_refusal_names_the_corners_when_the_late_ones_were_their_redo(tmp_pa
     holes = [c.id for c in recognise(_read_shape(src))[0] if c.kind is FeatureKind.hole][:2]
     by = dict(zip(("a", "b"), holes))
 
-    def removed_then_put_back(shape, simplified, removed, by_cid, sigs, tol, failed, deadline=None, bounds=None):
+    def removed_then_put_back(shape, simplified, removed, by_cid, sigs, tol, failed, deadline=None, bounds=None,
+                              assembly=None):
         failed.update({by[k]: words[v] for k, v in whys.items()})
         return shape, []
     monkeypatch.setattr(S, "_without_new_corners", removed_then_put_back)
@@ -1579,3 +1581,103 @@ def test_an_assembly_whose_every_solid_is_too_large_is_refused_before_any_remova
     assert removals == [] and m["refusal"] == "too_large"
     assert [s.get("refused") for s in m["solids"]] == ["too_large", "too_large"]
     assert {op["reason"] for op in m["operations"]} >= {"too_large", "near_boundary_condition"}
+
+
+def test_a_hole_another_solid_sits_in_stays_and_one_a_neighbour_only_touches_is_removed(tmp_path):
+    # the material a removal adds, met with the other solids: the pin shares the filled hole's; the lid, touching the
+    # plate's face over both holes, shares nothing
+    # a plate with two holes; a pin in the larger; a second plate stacked on top, touching the plate's face over both
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.Interface import Interface_Static
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.TopoDS import TopoDS_Compound
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    for x, r in ((80.0, 4.0), (120.0, 2.0)):
+        plate = BRepAlgoAPI_Cut(plate, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 30, -1), gp_Dir(0, 0, 1)), r,
+                                                                 12.0).Shape()).Shape()
+    pin = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(80, 30, 0), gp_Dir(0, 0, 1)), 3.5, 10.0).Shape()
+    lid = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 10), gp_Pnt(200, 60, 14)).Shape()
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    for s in (plate, pin, lid):
+        b.Add(comp, s)
+    w = STEPControl_Writer()
+    Interface_Static.SetCVal_s("write.step.unit", "MM")
+    w.Transfer(comp, STEPControl_AsIs)
+    w.Write(str(tmp_path / "pinned.step"))
+    seen: list = []
+    report = simplify_step_file(tmp_path / "pinned.step", tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen))
+    kept_in = {op["feature"]: op["reason"] for op in report.operations if op["status"] == "not_removed"}
+    assert list(kept_in.values()) == [OVERLAP_WHY]
+    assert sorted(round(c.radius, 6) for c in report.candidates) == [2.0]
+    assert _holes_in(tmp_path / "out.step") == [4.0]
+    # the check judged only what was removed: the open hole, never the pinned one
+    assert [len(s["features"]) for s in seen] == [1]
+
+
+def _write_compound(path: Path, *shapes) -> Path:
+    from OCP.BRep import BRep_Builder
+    from OCP.Interface import Interface_Static
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.TopoDS import TopoDS_Compound
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    for s in shapes:
+        b.Add(comp, s)
+    w = STEPControl_Writer()
+    Interface_Static.SetCVal_s("write.step.unit", "MM")
+    w.Transfer(comp, STEPControl_AsIs)
+    w.Write(str(path))
+    return path
+
+
+def test_a_round_whose_box_holds_another_solid_is_removed_when_its_fill_never_reaches_it(tmp_path):
+    # a hub with a round on its outer rim and a shaft through its bore: the round's box holds the shaft, its filled
+    # sliver at the rim shares nothing with it (abc_00018574_000's rounds, which a box test would have kept)
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    # a hub (radius 12) with a collar (radius 20) mid-length, bored through at radius 5; the collar's outer rim at
+    # x = 70 rounded - mid-hub, clear of the hub's own ends
+    hub = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 12.0, 120.0).Shape(),
+                           BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 0, 0), gp_Dir(1, 0, 0)), 20.0, 20.0).Shape()
+                           ).Shape()
+    hub = BRepAlgoAPI_Cut(hub, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1, 0, 0), gp_Dir(1, 0, 0)), 5.0,
+                                                         122.0).Shape()).Shape()
+    fillet = BRepFilletAPI_MakeFillet(hub)
+    ex = TopExp_Explorer(hub, TopAbs_EDGE)
+    while ex.More():
+        b = V.bbox_of(ex.Current())
+        if abs(b[0] - 70) < 1e-6 and abs(b[3] - 70) < 1e-6 and b[4] - b[1] > 30:     # the collar's outer rim
+            fillet.Add(2.0, TopoDS.Edge_s(ex.Current()))
+            break
+        ex.Next()
+    hub = fillet.Shape()
+    shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-20, 0, 0), gp_Dir(1, 0, 0)), 5.0, 160.0).Shape()
+    src = _write_compound(tmp_path / "hub.step", hub, shaft)
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({2.0}, seen))
+    assert [c.kind for c in report.candidates] == [FeatureKind.blend]
+    assert not any(op.get("reason") == OVERLAP_WHY for op in report.operations)
+
+
+def test_an_assembly_whose_every_removal_pushes_into_another_solid_is_refused_and_says_so(tmp_path):
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(80, 30, -1), gp_Dir(0, 0, 1)), 4.0,
+                                                             12.0).Shape()).Shape()
+    pin = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(80, 30, 0), gp_Dir(0, 0, 1)), 3.5, 10.0).Shape()
+    src = _write_compound(tmp_path / "pinned.step", plate, pin)
+    seen: list = []
+    with pytest.raises(SimplifyRefused, match="push material into another solid") as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0}, seen))
+    assert caught.value.measurements["refusal"] == "overlap" and seen == []

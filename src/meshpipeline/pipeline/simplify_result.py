@@ -78,6 +78,9 @@ REFUSAL_WORDS = {
     "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
                       "was meshed as uploaded."),
     "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
+    # an assembly whose every removal would have pushed one solid into another (a hole filled round its pin)
+    "overlap": ("Removing the features would push one of the part's solids into another (a hole filled round the "
+                "part that sits in it), so the part was meshed as uploaded."),
     # the removal's clock ran out (cad/simplify/simplify.py) and its limit was not recorded: said by section's late branch,
     # which names the limit when it was
     "late": "The features could not be removed within the removal's time limit, so the part was meshed as uploaded.",
@@ -144,6 +147,7 @@ def _abstained_said(why: str) -> str:
 #: verdict is not the reason, so it is never reworded as one
 AFTER_CHECK_WORDS = {
     "inside_corner": "removing only those would leave a sharp inside corner, which spoils stress results",
+    "overlap": "removing only those would push one of the part's solids into another",
     "late": "they could not be removed again within {limit}",
     "removal_failed": "they could not be removed again on their own",
     "volume": "removing only those would change the part's volume by more than simplification allows",
