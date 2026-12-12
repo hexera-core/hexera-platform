@@ -334,6 +334,8 @@ export async function watchGeometryCheck(sessionId) {
     + JSON.stringify((d && d.fea && d.fea.plan) || null) + "|"
     + ((d && d.confirmed && d.confirmed.fea_mesh_as) || "");
   let shellSig = "";
+  // after Proceed the watch goes on, quietly, only for what the open stage still waits on: its mid-surface, or its plan
+  const awaitsAfter = () => !!stage && (stage.awaitsShell() || (!!stage.awaitsViews && stage.awaitsViews()));
   const followShell = (d) => {
     if (!d || !stage) return;
     const sig = shellSigOf(d);
@@ -409,7 +411,7 @@ export async function watchGeometryCheck(sessionId) {
     if (confirmedSeen) {
       // AFTER PROCEED THE WATCH IS QUIET: no live line, only the mid-surface the stage still waits on
       followShell(d);
-      if (!stage.awaitsShell()) return;
+      if (!awaitsAfter()) return;
       await new Promise((r) => setTimeout(r, CHECK_POLL_MS));
       continue;
     }
@@ -433,7 +435,9 @@ export async function watchGeometryCheck(sessionId) {
       _checkState = "done"; _stageOpen = false; releaseHold(); if (stage) (stage.settle || stage.release)();
       // THE SHELL CHECK TAKES MINUTES and the user may answer in seconds: an FEA stage whose settled choice is a
       // shell is told the check as it lands, until its mid-surface is drawn (or the run starts)
-      if (stage && stage.awaitsShell) { safeUpdate(stage, d); shellSig = shellSigOf(d); confirmedSeen = stage.awaitsShell(); }
+      // VIEW-2: so is one whose plan is still sizing - it goes on by itself, and the plan lands after Proceed: told it,
+      // the stage puts its Sizes switch on the part (12 Dec, V2 live: the watch stopped here and the switch never came)
+      if (stage && stage.awaitsShell) { safeUpdate(stage, d); shellSig = shellSigOf(d); confirmedSeen = awaitsAfter(); }
       if (!confirmedSeen) return;
       await new Promise((r) => setTimeout(r, CHECK_POLL_MS));
       continue;
