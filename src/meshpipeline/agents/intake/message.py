@@ -1675,7 +1675,7 @@ async def _keep_requirement(inbound: InboundMessage, db, *, locked, messages: li
         from meshpipeline.agents.intake import offer_yes as OY
         said_last = next((str(m.get("content") or "") for m in reversed(messages[:-1])
                           if isinstance(m, dict) and m.get("role") == "assistant"), "")
-        offer = await OY.taken(inbound.content, said_last, str(inbound.session_id), user_id=inbound.owner_id,
+        offer = await OY.taken(inbound.content, said_last, str(inbound.session_id), user_id=str(getattr(inbound, "owner_id", "") or ""),
                                notes=getattr(locked, "user_notes", None))
         picked = await asyncio.to_thread(OY.faces_of, str(inbound.session_id), offer) if offer else []
         if picked:
