@@ -64,6 +64,26 @@ def test_a_model_is_rechecked_on_nastrans_limits_with_true_counts_and_jumps(live
     assert_clean(live, "check against a solver")
 
 
+def test_a_clean_pass_with_no_notes_still_offers_check_against(live):
+    """Dev 13 Dec (chamfer block, 1,924 hexahedra, "Passed", no notes): the counts were in the payload but the lists
+    block hid itself for having no Notes, and "Check against" with it. A clean mesh can still be checked against a
+    solver: the choice shows, and choosing one lists its checks as met."""
+    surf, _by = _model(False)
+    surf["fea"]["check"]["rows"] = [r for r in surf["fea"]["check"]["rows"] if r.get("ok") is not False]
+    surf["fea"]["hot_spots"] = []
+    job = "ca-clean"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
+    assert live.evaluate(f"document.querySelector('#viewer-{job} .rp-notes')") is None   # nothing to note
+    seen = live.evaluate(f"""(() => {{ const s = document.querySelector('#viewer-{job} .rp-checksel');
+      return s ? s.getBoundingClientRect().height > 0 && getComputedStyle(s.closest('.rp-lists')).display !== 'none'
+               : null; }})()""")
+    assert seen is True, seen
+    _choose(live, job, "abaqus")
+    on = _panel(live, job)
+    assert on["note"] == "The result stays judged on the run's own limits." and on["groups"], on
+    assert_clean(live, "check against on a clean pass")
+
+
 def test_the_notes_naming_a_solver_start_there_and_the_report_carries_its_table(live, tmp_path):
     surf = _past(tmp_path)                    # one internal face at 68.2 degrees: past the run's 65, within checkMesh's 70
     files = [{"type": "signoff_report", "id": "a1", "url": "/x/signoff.html", "name": "signoff.html", "size": 10}]

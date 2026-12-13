@@ -1462,7 +1462,7 @@ th,td{border-color:var(--border)}
 /* what the mesh is made of, one quiet line under the numbers ("10-node tets · about 2.5 mm") */
 .rp-made{margin:10px 0 0;font-size:var(--fs-sm);color:var(--text-muted)}
 /* a lists section with nothing in it takes no room (R-07: an empty band between Download and Notes) */
-.rp-lists:not(:has(details)){display:none}
+.rp-lists:not(:has(details)):not(:has(.rp-checksel)){display:none}
 .rp-head .v-row{margin-top:-4px}
 .rp-head .v-status{margin-top:0;font-size:var(--fs-xs)}
 /* a delivered mesh's own line is the verdict's tooltip; the line shows only for news (an error) */
@@ -1528,7 +1528,7 @@ th,td{border-color:var(--border)}
   color:var(--text);font:inherit;font-size:var(--fs-sm);cursor:pointer}
 .rp-checksel:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px}
 .rp-checknote{flex-basis:100%;margin:0}
-.rp-lists:not(:has(details)){display:none}
+.rp-lists:not(:has(details)):not(:has(.rp-checksel)){display:none}
 .rp-drop{border:1px solid var(--divider);border-radius:var(--r-md)}
 .rp-drop>summary{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;cursor:pointer;
   list-style:none;color:var(--text);font-size:var(--fs-md);border-radius:var(--r-md)}
