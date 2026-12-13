@@ -1670,7 +1670,11 @@ function initViewer(job,surf,uiCfg){
       sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,pts,actor,svg,release,prev,onState:onState||null,
            words:spec.words||'',colors:L?L.colors:null,ring:ringR,own:m&&spec.spread?m:null};
       paintFaces(activeMetric,curRp);
-      if(!pointing()&&!measuring)hintEl.textContent=(spec.words?spec.words+' · ':'')+'Esc to go back';
+      // fewer ringed than counted (no face of theirs outlined): the hint says the rings are only the worst
+      const fewer=!ringR&&rp.length&&rp.length<pts.length?`the ${rp.length} worst ringed`:'';
+      // (each part whole on its line: a long hint wraps between the parts, never inside one)
+      if(!pointing()&&!measuring)hintEl.replaceChildren(...[spec.words||'',fewer,'Esc to go back'].filter(Boolean)
+        .flatMap((t,i)=>{const e=document.createElement('span');e.className='v-hp';e.textContent=t;return i?[' · ',e]:[e];}));
       if(onState)onState(true);
       // the glide: the chosen places framed, from the bearing the user has - inside the part of the canvas the
       // measure's card does not cover, so the chosen elements are never under it
