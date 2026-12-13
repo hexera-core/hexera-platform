@@ -41,6 +41,36 @@ LAYER_THIN = 0.2
 STRIP_THIN = 0.4
 STRIP_SPOKE = 50.0
 RING_PINCH = 0.4
+#: PLAN-hex29: A HOLE NEAR A CORNER OF THE SECTION HAS A RING, RUN OUT TO BOTH EDGES. It was refused ("a hole stands
+#: in a corner of the section"): a plate with a hole 4 mm from two edges that meet was built with wedges and 6 to 26
+#: elements past a limit at 4 to 8 mm, and with countersinks there as tetrahedra at 5 to 8 mm (230 to 287 past) and
+#: at half the size asked at 3 and 4 mm. Now (CORNER_HOLES):
+#: - its block is the free ring's with two of its sides on the two edges, its two free sides standing by
+#:   PLAN-hex27's spoke rule; the spoke from the section's corner halves that corner (45 degrees each side, the
+#:   least a square corner shared by two cells allows) - the hole's own nodes turn for it (`_spokes`);
+#: and for EVERY ring run out to an edge that has long cells - a cell over EVEN_FROM times as long as its shortest
+#: edge, the tallest layer the section is swept in counting as an edge (`high`), a countersink's cells counted where
+#: its cone takes them (CONE_IN, CONE_HIGH) - whichever of these leaves the fewest (as many: the longest least
+#: long by LESS_LONG; a ring with no long cell is laid out exactly as before):
+#: - the rim's nodes on the edge slid along it towards equal angles from the hole (RIM_SLIDE: half-way, all the way);
+#: - round a plain hole, the hole's own nodes spaced more evenly round it (HOLE_EVEN) - not on a round face (a
+#:   counterbore's floor, a countersink): a cone's cells on slanted spokes warp (measured: 15 degrees);
+#: - one layer more or fewer in the ring (RING_RELAYER);
+#: - the nodes on a round face's own hole spaced evenly round it when the cells there would be long (BORE_EVEN).
+#: - never a corner sharper or wider than the ring's own, once past 45 / 135 degrees.
+#: Measured, a hole 1 to 8 elements in radius, 0.3 to 1.6 elements from two edges that meet (the same room from both
+#: and not, 32 layouts): a layout every time, no corner under 45 or over 134 degrees, the longest cell 4.8 to 1
+#: except a 1-element hole 0.3 and 1 elements from the two edges (1 cell, 5.0). (All off: as before.)
+RULE_CORNER = "PLAN-hex29"
+CORNER_HOLES = True
+HOLE_EVEN = 1.0
+RIM_SLIDE = 1.0
+BORE_EVEN = 1.0
+RING_RELAYER = True
+CONE_IN = 0.3
+CONE_HIGH = 1.2
+LESS_LONG = 0.05
+EVEN_FROM = 4.0
 #: a side of a hole is free (the ring a circle there, rows past it) when the room past the ring is at least this
 #: many elements; with less the ring runs out to the section's edge
 ROW_ROOM = 0.75
@@ -133,7 +163,7 @@ def _sides(c: Circle, rect, size: float):
             out.append(float(far))
         else:
             raise NoLayout("a hole stands too near the section's edge for a ring")
-    if (out[0] is not None or out[2] is not None) and (out[1] is not None or out[3] is not None):
+    if not CORNER_HOLES and (out[0] is not None or out[2] is not None) and (out[1] is not None or out[3] is not None):
         raise NoLayout("a hole stands in a corner of the section")
     roomy = _roomy_width(c.r, size)
     if all(h is None for h in out) and min(u1 - c.u, v1 - c.v, c.u - u0, c.v - v0) - c.r >= roomy + ROW_ROOM * size:
@@ -270,6 +300,139 @@ def _rim(c: Circle, clamp, w: float, ku: int, kv: int, at=None, floor: float = 0
     return th, rad
 
 
+def _ring_cells(c: Circle, th, rad, ang, layers: int, high: float) -> tuple[int, float, float, float]:
+    """(cells of the ring that are long or sharp, the longest's ratio, the ring's least corner and its greatest,
+    degrees) with the hole's own nodes at the angles
+    `ang`: a cell counts when it is more than EVEN_FROM times as long as its shortest edge (an element's height
+    counts as one of its edges: the cell is swept that high) or has a corner under 45 / over 135 degrees. A round
+    face's own hole counts too (the cells on it are as wide as its nodes are apart)."""
+    n = len(th)
+    rim = np.asarray(rad, float)[:, None] * np.stack([np.cos(th), np.sin(th)], axis=1)
+    hole = c.r * np.stack([np.cos(ang), np.sin(ang)], axis=1)
+    nxt = np.roll(np.arange(n), -1)
+    past, worst, least, most = 0, 0.0, 180.0, 0.0
+    for s in range(layers):
+        a, b = rim + (hole - rim) * s / layers, rim + (hole - rim) * (s + 1) / layers
+        quad = np.stack([a, a[nxt], b[nxt], b], axis=1)
+        edge = np.linalg.norm(quad - np.roll(quad, -1, axis=1), axis=2)
+        if s == layers - 1 and c.disc and c.bore > 0.0:
+            # (a round face with a hole of its own may be a countersink: the ring's innermost cells then reach in
+            # down its cone - measured, to CONE_IN of the way from its foot to its mouth -, as much narrower there
+            # as the cone is)
+            edge[:, 2] *= (c.bore + CONE_IN * (c.r - c.bore)) / c.r
+        ratio = np.maximum(edge.max(axis=1), high) / np.maximum(edge.min(axis=1), 1e-12)
+        bad = ratio > EVEN_FROM + 1e-9
+        for k in range(4):
+            u, v = quad[:, k - 1] - quad[:, k], quad[:, (k + 1) % 4] - quad[:, k]
+            cos = np.einsum("ij,ij->i", u, v) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1), 1e-12)
+            deg = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+            bad |= (deg < 45.0 - 1e-6) | (deg > 135.0 + 1e-6)
+            least, most = min(least, float(deg.min())), max(most, float(deg.max()))
+        past += int(bad.sum())
+        worst = max(worst, float(ratio.max()))
+    if c.disc and c.bore > 0.0:
+        chord = 2.0 * c.bore * np.abs(np.sin(0.5 * (np.asarray(ang)[nxt] - np.asarray(ang))))
+        ratio = CONE_HIGH * high / np.maximum(chord, 1e-12)
+        past += int((ratio > EVEN_FROM + 1e-9).sum())
+        worst = max(worst, float(ratio.max()))
+    return past, worst, least, most
+
+
+def _spokes(c: Circle, clamp, th, rad, ku: int, kv: int, high: float, layers: int):
+    """(the rim's angles and radii, the directions of the hole's own nodes from its centre - one per rim node -, what
+    was done: {"slid": 0 to 1, "evened": 0 to 1}).
+
+    The rim as `_rim` made it and the hole's nodes on its spokes (radial), but (PLAN-hex29):
+
+    - where the ring is run out to two edges that meet, the spoke from that corner of the section lies on the line
+      that halves the corner (else one of the corner's two cells is under 45 degrees whenever the hole is not the
+      same distance from both edges), the hole's nodes between it and the block's next corners turned less and less;
+    - a ring run out to an edge whose cells are long (`_ring_cells`): the rim's nodes ON that edge are slid along it
+      towards equal angles from the hole and, round a plain hole, the hole's own nodes spaced more evenly round it -
+      as far as leaves fewer long cells, not at all when it leaves no fewer. (A block's nodes, evenly spaced along
+      its straight sides, are seen from the hole twice as close together at the block's corners as at its sides:
+      the cells on those spokes were a third of an element wide at the hole and the whole ring long. On a round
+      face - a counterbore's floor, a countersink - the spokes stay radial: a cone's cells on slanted spokes warp.)"""
+    n = len(th)
+    base = np.unwrap(np.asarray(th, float))
+    rad = np.asarray(rad, float)
+    turn_at = [0, kv, kv + ku, 2 * kv + ku]                           # BR, TR, TL, BL
+    sides = [(3, 0), (0, 1), (1, 2), (2, 3)]                          # the two sides that meet at each
+    lens = [kv, ku, kv, ku]                                           # cells on the side AFTER each corner
+    normal = [0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi]             # right, top, left, bottom
+
+    def slid(share: float):
+        s_th, s_rad = base.copy(), rad.copy()
+        if share <= 0.0:
+            return s_th, s_rad
+        for s in range(4):
+            if clamp[s] is None:
+                continue
+            lo, cells = turn_at[s], lens[s]
+            end = base[(lo + cells) % n] + (2.0 * math.pi if lo + cells >= n else 0.0)
+            for m in range(1, cells):
+                k = lo + m
+                ang = base[k] + share * (base[lo] + (end - base[lo]) * m / cells - base[k])
+                cos = abs(math.cos(ang - normal[s]))
+                if cos > 1e-6:
+                    s_th[k], s_rad[k] = ang, clamp[s] / cos
+        return s_th, s_rad
+
+    def turned(ang, r_th, r_rad):
+        out = np.array(ang, float)
+        for ci, (k, (sa, sb)) in enumerate(zip(turn_at, sides, strict=True)):
+            if not CORNER_HOLES or clamp[sa] is None or clamp[sb] is None:
+                continue
+            q = r_rad[k] * np.array([math.cos(r_th[k]), math.sin(r_th[k])])  # the section's corner, from the centre
+            d = -np.sign(q) / math.sqrt(2.0)
+            qd = float(q @ d)
+            under = qd * qd - float(q @ q) + c.r * c.r
+            if under <= 0.0:
+                continue                                              # (the halving line misses the hole)
+            h = q + (-qd - math.sqrt(under)) * d
+            turn = (math.atan2(h[1], h[0]) - ang[k] + math.pi) % (2.0 * math.pi) - math.pi
+            before, after = lens[ci - 1], lens[ci]
+            span = min(abs(ang[(k + after) % n] - ang[k]) % (2.0 * math.pi),
+                       abs(ang[k] - ang[(k - before) % n]) % (2.0 * math.pi))
+            turn = float(np.clip(turn, -0.6 * span, 0.6 * span))
+            for m in range(-before + 1, after):
+                out[(k + m) % n] += turn * (1.0 - abs(m) / (after if m >= 0 else before))
+        return out
+
+    def made(share: float, w: float, k: int = layers):
+        s_th, s_rad = slid(share)
+        ang = s_th
+        if w > 0.0:
+            even = s_th[0] + 2.0 * math.pi * np.arange(n) / n
+            ang = s_th + w * (even + float((s_th - even).mean()) - s_th)   # (evened, not turned as a whole)
+        ang = turned(ang, s_th, s_rad)
+        return s_th, s_rad, ang, _ring_cells(c, s_th, s_rad, ang, k, high)
+
+    best, done, kept = made(0.0, 0.0), (0, 0, 0.0, 0.0), layers
+    own = best[3]
+    if high > 0.0 and best[3][0] > 0 and any(h is not None for h in clamp):
+        shares = (0.0, 0.5 * RIM_SLIDE, RIM_SLIDE) if RIM_SLIDE > 0.0 else (0.0,)
+        evens = (0.0, 0.5 * HOLE_EVEN, HOLE_EVEN) if HOLE_EVEN > 0.0 and not c.disc else (0.0,)
+        counts = [layers] + ([k for k in range(1, layers + 2) if k != layers] if RING_RELAYER else [])
+        for k in counts:
+            for share in shares:
+                for w in evens:
+                    got = made(share, w, k)
+                    # (fewer long cells; as many: the longest less long; as long: its own layer count, then the least
+                    # of evening and of sliding)
+                    key = (int(k != layers), abs(k - layers), w, share)
+                    # (never a corner sharper or wider than the ring's own, once past 45 / 135 degrees)
+                    if (got[3][2] < min(own[2], 45.0) - 1e-6) or (got[3][3] > max(own[3], 135.0) + 1e-6):
+                        continue
+                    fewer = got[3][0] < best[3][0]
+                    same = got[3][0] == best[3][0]
+                    if (fewer or (same and got[3][1] < best[3][1] - LESS_LONG)
+                            or (same and abs(got[3][1] - best[3][1]) <= LESS_LONG and key < done)):
+                        best, done, kept = got, key, k
+    return (best[0], best[1], np.stack([np.cos(best[2]), np.sin(best[2])], axis=1), kept,
+            {"slid": done[3], "evened": done[2]})
+
+
 def _counts(c: Circle, clamp, w: float, size: float, rect):
     """Cells along the block's sides (ku along u, kv along v) as first planned."""
     u0, u1, v0, v1 = rect
@@ -278,6 +441,11 @@ def _counts(c: Circle, clamp, w: float, size: float, rect):
     if all(h is None for h in clamp):
         return k, k
     v_held = clamp[1] is not None or clamp[3] is not None
+    if v_held and (clamp[0] is not None or clamp[2] is not None):
+        # (a hole near a corner: its block is the free ring's, two sides of it on the two edges)
+        top = (clamp[1] if clamp[1] is not None else 0.9 * rho) + (clamp[3] if clamp[3] is not None else 0.9 * rho)
+        wide = (clamp[0] if clamp[0] is not None else 0.9 * rho) + (clamp[2] if clamp[2] is not None else 0.9 * rho)
+        return max(2, whole(wide / size)), max(2, whole(top / size))
     hs = [h for h in ((clamp[1], clamp[3]) if v_held else (clamp[0], clamp[2])) if h is not None]
     h = min(hs)
     # the ring's width beside the hole is about the room it has at the edge, never under the ring's own width
@@ -316,12 +484,15 @@ def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect, size: float = 0.0)
     x, y = rad * np.cos(th), rad * np.sin(th)
     cs = [0, kv, kv + ku, 2 * kv + ku, n]
     idx = [np.arange(cs[s], cs[s + 1] + 1) % n for s in range(4)]
+    # (a hole near a corner: both free sides stand by the spoke rule, however wide the strips)
+    corner = (clamp[0] is not None or clamp[2] is not None) and (clamp[1] is not None or clamp[3] is not None)
+
     def out(vals, beside) -> float:
         far = float(np.abs(vals).max())
         mid = float(np.abs(vals.mean()))
         # PLAN-hex27: beside a strip thinner than STRIP_THIN elements the side stands near enough for the spoke from
         # its corner on the edge to rise STRIP_SPOKE degrees from the edge
-        thin = [h for h in beside if h is not None and h - c.r < STRIP_THIN * size]
+        thin = [h for h in beside if h is not None and (corner or h - c.r < STRIP_THIN * size)]
         if thin and size > 0.0 and STRIP_SPOKE > 0.0:
             mid = min(mid, min(thin) / math.tan(math.radians(STRIP_SPOKE)))
         return max(mid, far - BLOCK_CROWD * size) if BLOCK_CROWD > 0.0 and size > 0.0 else mid
@@ -388,7 +559,7 @@ def _given(lines, lo: float, hi: float) -> np.ndarray:
 
 def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v: tuple = (),
          panels=None, lines_u=None, lines_v=None, frozen: tuple = (), must_u: tuple = (),
-         must_v: tuple = ()) -> tuple[np.ndarray, np.ndarray, dict]:
+         must_v: tuple = (), high: float = 0.0) -> tuple[np.ndarray, np.ndarray, dict]:
     """The section (u0, u1, v0, v1) with its round holes / inner faces as rows and rings.
     PLAN-hex7: `hard_u` / `hard_v` are the section's step lines (u = const / v = const, inside the rectangle): a grid
     line lies on each, kept straight, so every quad is on one side of every step. `panels` (bool, one per rectangle
@@ -400,6 +571,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
     lines the grid must have (the edges of a block that meets this one) - no step of the section: a ring may sit
     across one.
     Returns (uv (n, 2), quads (m, 4) counter-clockwise, record). Raises NoLayout."""
+    tall = max(float(high), 0.0) or float(size)                  # (the tallest layer the section is swept in)
     u0, u1, v0, v1 = (float(x) for x in rect)
     size = float(size)
     if not (u1 - u0 > 0 and v1 - v0 > 0 and size > 0):
@@ -552,28 +724,48 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
             # between the hole and an edge): no more layers than leave its cells least long, there and at its corners
             lo, hi = float((rad - c.r).min()) / size, float((rad - c.r).max()) / size
             layers = min(range(1, layers + 1), key=lambda k: (max(k / lo, SQUARE_CORNER * hi / k), k))
+        # (a hole near a corner: the spoke from the section's corner halves the corner - the hole's own nodes turn)
+        planned = layers
+        th, rad, hole_dirs, layers, spoked = _spokes(c, p["clamp"], th, rad, ku, kv, tall, layers)
+        xy[rim] = centre + rad[:, None] * np.stack([np.cos(th), np.sin(th)], axis=1)
+        on_hole = centre + c.r * hole_dirs
         last = rim
         for s in range(1, layers + 1):
             layer = n_pts + np.arange(n)
-            extra.append(centre + (rad + (c.r - rad) * s / layers)[:, None] * dirs)
+            extra.append(xy[rim] + (on_hole - xy[rim]) * s / layers)
             n_pts += n
             quads.append(np.stack([last, last[nxt], layer[nxt], layer], axis=1))
             last = layer
         rims.append(rim)
-        held = held or any(h is not None for h in p["clamp"])
+        held_here = any(h is not None for h in p["clamp"])
+        held = held or held_here
         rings.append({"at": [c.u, c.v], "radius": c.r, "cells_round": int(n), "disc": bool(c.disc),
                       "layers": int(layers), "width": [float((rad - c.r).min()), float((rad - c.r).max())],
                       "to_edge": [s for s, h in zip(("right", "top", "left", "bottom"), p["clamp"], strict=True)
                                   if h is not None]})
+        rings[-1].update({k: float(v) for k, v in spoked.items() if v > 0.0})
+        if layers != planned:
+            rings[-1]["layers_planned"] = int(planned)
+        dirs = (on_hole - centre) / c.r                              # (inside the circle: the hole's own spokes)
         if c.disc and c.bore > 0.0:
             # PLAN-hex13: the round face has a hole in its middle (a counterbore's floor, a drilled boss): rings of
             # quads from its circle in to the hole's, on the outer ring's own spokes
             span = c.r - c.bore
             chord = 2.0 * c.bore * math.sin(math.pi / n)
             m = max(1, whole(span / size), int(math.ceil(span / (BORE_LONG * max(chord, 1e-12)))))
+            # PLAN-hex29: the cells on the round face's own hole would be over EVEN_FROM times as high (an element)
+            # as wide where the rim's nodes are seen closest together: that hole's nodes are spaced evenly round it
+            ang = np.unwrap(np.arctan2(dirs[:, 1], dirs[:, 0]))
+            even = ang
+            least = 2.0 * c.bore * float(np.abs(np.sin(0.5 * (ang[nxt] - ang))).min())
+            if BORE_EVEN > 0.0 and held_here and CONE_HIGH * tall > EVEN_FROM * least:
+                even = ang[0] + 2.0 * math.pi * np.arange(n) / n
+                even = ang + BORE_EVEN * (even + float((ang - even).mean()) - ang)
+                rings[-1]["bore_evened"] = True
             for s in range(1, m + 1):
                 layer = n_pts + np.arange(n)
-                extra.append(centre + (c.r - span * s / m) * dirs)
+                turn = ang + (even - ang) * s / m
+                extra.append(centre + (c.r - span * s / m) * np.stack([np.cos(turn), np.sin(turn)], axis=1))
                 n_pts += n
                 quads.append(np.stack([last, last[nxt], layer[nxt], layer], axis=1))
                 last = layer

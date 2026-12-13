@@ -419,7 +419,7 @@ def _flat_rows(pr: pp.Prism, work: Path, size_mm: float, level: float, *, meet: 
         frozen.append((float(fu.min()), float(fu.max()), float(fv.min()), float(fv.max())))
     uv, q, rec = rg.mesh((u0, u1, v0, v1), circles, float(size_mm), hard_u=tuple(hard_u), hard_v=tuple(hard_v),
                          panels=panels, lines_u=given[0], lines_v=given[1], frozen=tuple(frozen),
-                         must_u=tuple(must_u), must_v=tuple(must_v))
+                         must_u=tuple(must_u), must_v=tuple(must_v), high=_tallest(pr, float(size_mm)))
     rec["frame"] = {"p0": [float(x) for x in p0], "a": [float(x) for x in a], "b": [float(x) for x in b]}
     xyz = p0 + uv[:, :1] * a + uv[:, 1:] * b
     notes = [f"The section is laid out directly: straight rows, and one ring of quads round each of its "
@@ -680,6 +680,16 @@ def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None, min_lay
         if not changed:
             break
     return n
+
+
+def _tallest(pr: pp.Prism, size_mm: float) -> float:
+    """The tallest layer the section is swept in at this size (PLAN-hex29: a ring's cells are counted long against
+    it); 0.0 when it cannot be read."""
+    try:
+        counts = layer_counts(pr, size_mm)
+        return max((float(s.hi - s.lo) / k for s, k in zip(pr.slabs, counts, strict=True) if k > 0), default=0.0)
+    except Exception:  # noqa: BLE001 - a count for a check, never the mesh
+        return 0.0
 
 
 def layers_through(pr: pp.Prism, size_mm: float, flat: Flat | None, min_layers: int, through: list[float],

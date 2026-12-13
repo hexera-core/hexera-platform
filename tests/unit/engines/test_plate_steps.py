@@ -239,3 +239,106 @@ def test_a_hole_nearer_an_edge_than_a_quarter_of_an_element_has_no_ring_and_othe
     for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
         uv0, q0, _ = rg.mesh(rect, [c], size)
         assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)
+
+
+def _corner_hole(radius, room_u, room_v):
+    rect = (0.0, 6.0 * radius + 16.0, 0.0, 5.0 * radius + 12.0)
+    return rect, rg.Circle(radius + room_u, radius + room_v, radius)
+
+
+@pytest.mark.parametrize(("radius", "room_u", "room_v"), [(1.0, 0.5, 0.5), (1.0, 1.0, 1.0), (2.0, 0.5, 1.2),
+                                                          (2.0, 0.3, 1.0), (4.0, 0.8, 1.4), (4.0, 0.3, 0.3),
+                                                          (8.0, 1.0, 1.6), (8.0, 0.5, 0.8), (8.0, 0.3, 1.0)])
+def test_a_hole_near_a_corner_of_the_section_has_a_ring_run_out_to_both_edges(radius, room_u, room_v, monkeypatch):
+    """PLAN-hex29. A hole near two edges that meet had no row-and-ring layout ("a hole stands in a corner of the
+    section"). Its ring runs out to both edges now: no corner under 45 or over 135 degrees, no cell 5 times as long
+    as wide, the section covered."""
+    rect, hole = _corner_hole(radius, room_u, room_v)
+    uv, q, rec = rg.mesh(rect, [hole], 1.0)
+    lo, hi, long_ = _corners(uv, q)
+    assert rec["rings"][0]["to_edge"] == ["left", "bottom"]
+    assert lo.min() > 45.0 - 1e-6 and hi.max() < 135.0 and long_.max() < 5.0
+    missing = (rect[1] * rect[3] - np.pi * radius ** 2) - _areas(uv, q).sum()    # (the hole is a polygon inside its circle)
+    assert -0.08 * np.pi * radius ** 2 < missing <= 1e-9
+    monkeypatch.setattr(rg, "CORNER_HOLES", False)
+    with pytest.raises(rg.NoLayout):
+        rg.mesh(rect, [hole], 1.0)                                              # as it was: no layout
+
+
+@pytest.mark.parametrize(("radius", "room_u", "room_v"), [(2.0, 0.5, 1.2), (4.0, 0.8, 1.4), (1.0, 1.0, 1.0)])
+def test_the_spoke_from_the_sections_corner_halves_that_corner(radius, room_u, room_v):
+    """PLAN-hex29: two cells share the section's square corner - 45 degrees each, however unequal the hole's
+    distances from the two edges (a radial spoke left one of them 33 to 43 degrees)."""
+    rect, hole = _corner_hole(radius, room_u, room_v)
+    uv, q, _rec = rg.mesh(rect, [hole], 1.0)
+    at = int(np.argmin(np.hypot(uv[:, 0], uv[:, 1])))
+    assert np.hypot(*uv[at]) < 1e-12
+    cells = q[(q == at).any(axis=1)]
+    assert len(cells) == 2
+    for cell in cells:
+        k = int(np.flatnonzero(cell == at)[0])
+        a, b = uv[cell[k - 1]] - uv[at], uv[cell[(k + 1) % 4]] - uv[at]
+        deg = np.degrees(np.arccos(a @ b / (np.linalg.norm(a) * np.linalg.norm(b))))
+        assert deg == pytest.approx(45.0, abs=1e-6)
+
+
+def test_a_ring_run_out_to_an_edge_with_no_long_cell_is_laid_out_as_before(monkeypatch):
+    """PLAN-hex29 slides, evens and re-layers only a ring that has long cells; a free ring never."""
+    cases = [((0.0, 60.0, 0.0, 40.0), rg.Circle(30.0, 4.0, 3.0), 1.0), ((0.0, 60.0, 0.0, 12.0), rg.Circle(30.0, 6.0, 5.0), 1.0),
+             ((0.0, 120.0, 0.0, 80.0), rg.Circle(60.0, 40.0, 20.0), 2.0), ((0.0, 120.0, 0.0, 80.0), rg.Circle(25.0, 20.0, 8.0, True, 4.0), 4.0),
+             ((0.0, 60.0, 0.0, 40.0), rg.Circle(30.0, 5.5, 4.0, True, 2.5), 1.0), ((0.0, 80.0, 0.0, 40.0), rg.Circle(40.0, 7.0, 6.0), 1.0)]
+    now = [rg.mesh(rect, [c], size) for rect, c, size in cases]
+    assert not any(k in r for _uv, _q, rec in now for r in rec["rings"]
+                   for k in ("slid", "evened", "bore_evened", "layers_planned"))
+    for name, off in (("RIM_SLIDE", 0.0), ("HOLE_EVEN", 0.0), ("BORE_EVEN", 0.0), ("RING_RELAYER", False)):
+        monkeypatch.setattr(rg, name, off)
+    for (rect, c, size), (uv, q, _rec) in zip(cases, now, strict=True):
+        uv0, q0, _ = rg.mesh(rect, [c], size)
+        assert uv0.shape == uv.shape and np.array_equal(q0, q) and np.allclose(uv0, uv, atol=1e-12)
+
+
+def test_a_ring_with_long_cells_is_given_the_spacing_and_layers_that_leave_fewest(monkeypatch):
+    """PLAN-hex29: a countersunk hole 4 mm from both edges of a corner at 6 mm, swept in layers 4 mm tall: one
+    layer left its corner cells 9 mm long and 2 mm wide where the cone takes them (edge ratio 5.66 built). The ring
+    takes a second layer and the rim's nodes on the two edges are slid. Off: one layer, as planned."""
+    rect, hole = (0.0, 120.0, 0.0, 80.0), rg.Circle(12.0, 12.0, 8.0, True, 4.0)
+    _uv, _q, rec = rg.mesh(rect, [hole], 6.0, high=4.0)
+    ring = rec["rings"][0]
+    assert (ring["layers"], ring["layers_planned"], ring["slid"]) == (2, 1, 1.0)
+    monkeypatch.setattr(rg, "RING_RELAYER", False)
+    _uv, _q, rec = rg.mesh(rect, [hole], 6.0, high=4.0)
+    assert rec["rings"][0]["layers"] == 1 and "layers_planned" not in rec["rings"][0]
+
+
+def test_the_tallest_layer_of_a_sweep_is_read_from_its_slabs():
+    """PLAN-hex29: the layout counts a ring's cells long against the tallest layer the section is swept in."""
+    from types import SimpleNamespace as NS
+
+    from meshpipeline.engines import plate_sweep as ps
+
+    pr = NS(slabs=[NS(lo=0.0, hi=8.0, prismatic=True), NS(lo=8.0, hi=12.0, prismatic=True)], occupied=None)
+    assert ps._tallest(pr, 6.0) == pytest.approx(8.0) and ps._tallest(pr, 3.5) == pytest.approx(4.0)
+    assert ps._tallest(NS(slabs=None, occupied=None), 6.0) == 0.0
+
+
+@pytest.mark.parametrize(("name", "size"), [("plain", 4.0), ("plain", 6.0), ("counterbored", 4.0), ("counterbored", 6.0)])
+def test_a_plate_with_a_hole_near_each_corner_is_hexahedra_at_the_size_set(tmp_path, name, size):
+    """PLAN-hex29 through the builder. Plain holes 4 mm from two edges: wedges and 9 to 20 elements past a limit
+    before. Counterbored ones: tetrahedra or half the size set before."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests.fea_fixtures import _box, _cut, _cyl
+
+    s = _box(0, 0, 0, 120, 80, 12)
+    if name == "plain":
+        for x, y in ((9, 9), (111, 9), (9, 69), (109, 72)):
+            s = _cut(s, _cyl(x, y, 0, 5.0, 12.0))
+    else:
+        for x, y in ((12, 12), (108, 12), (12, 68), (108, 68)):
+            s = _cut(_cut(s, _cyl(x, y, 0, 4.0, 12.0)), _cyl(x, y, 8, 8.0, 4.0))
+    b, sq = _build(tmp_path, s, size)
+    assert b["mesh"] == "swept hexahedra" and b["penta"] == 0 and b["hex_share"] == 1.0
+    assert b["size_mm"] == pytest.approx(size) and "size_fitted" not in b
+    assert abs(b["mesh_volume_mm3"] / b["cad_volume_mm3"] - 1.0) < 6e-3
+    assert sq["invalid"] == 0 and sq["past_any"] == 0
+

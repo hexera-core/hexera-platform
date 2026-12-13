@@ -183,3 +183,14 @@ def test_a_worst_value_at_its_limit_is_listed_as_met_by_the_verdict():
     m2.blocks.append(md.Block("CHEXA", np.array([m2.add_nodes(off)]), m2.new_pid({"kind": "PSOLID"}), "Part_1"))
     f2 = SS.measure(m2)["figures"]["max_angle_quad"]
     assert f2["past"] == 1 and f2["worst"] > 136.0 and limit_met(f2["worst"], f2["op"], f2["limit"]) is False
+
+
+def test_a_value_within_a_part_in_a_hundred_thousand_of_its_limit_is_at_it():
+    """PLAN-hex29: the two cells a ring's spoke makes of a plate's square corner are 45 degrees each as laid out
+    and measure 44.99992 once a countersink beside them has moved its rows. That is AT the limit; 44.99 is past."""
+    import numpy as np
+
+    assert SS._past(np.array([44.99992, 45.0, 44.99, 46.0]), "<", 45.0).tolist() == [False, False, True, False]
+    assert SS._past(np.array([135.0004, 135.01, 5.00004, 5.001]), ">", 135.0).tolist()[:2] == [False, True]
+    assert SS._past(np.array([5.00004, 5.001]), ">", 5.0).tolist() == [False, True]
+
