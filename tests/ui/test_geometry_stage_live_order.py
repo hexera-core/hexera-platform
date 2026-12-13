@@ -346,5 +346,7 @@ def test_a_thickness_answer_that_cannot_be_drawn_is_nothing_there(live):
     _nothing_there(live, sid, "thickness", "__walls", {})
     _nothing_there(live, sid, "thickness", "__walls", BAD_WALLS)
     live.evaluate(f"window.__walls = {json.dumps(_thickness())}")
-    _switch_by_itself(live, sid, "thickness", SLOWER_ASK_S)
+    # past six answers of nothing (the stage also asks each time the watch tells it the part is measured) it asks every
+    # 30 s: the switch comes within that one ask
+    _switch_by_itself(live, sid, "thickness", 32.0)
     assert_clean(live, "the Thickness view after answers that could not be drawn")
