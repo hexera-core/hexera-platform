@@ -23,8 +23,11 @@ def _write(shape, path: Path, unit: str = "MM") -> Path:
     from OCP.Interface import Interface_Static
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
-    Interface_Static.SetCVal_s("write.step.unit", unit)
+    # THE WRITER FIRST: in a fresh process the STEP statics exist only once a STEP translator is made, and setting
+    # one before that silently does nothing (SetCVal_s returns False) - this test then passed only when another test
+    # in the same process had made one first
     w = STEPControl_Writer()
+    assert Interface_Static.SetCVal_s("write.step.unit", unit)
     w.Transfer(shape, STEPControl_AsIs)
     w.Write(str(path))
     Interface_Static.SetCVal_s("write.step.unit", "MM")
