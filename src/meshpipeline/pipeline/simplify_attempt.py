@@ -178,8 +178,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     started: list = []
     made: list = []                 # the simplified file this attempt writes: deleted when the attempt breaks
     planned: dict = {}              # the planner's record (agents/simplify_plan), when it was asked
+    reviewed: dict = {}             # the reviewer's record (agents/simplify_review), when it was asked
     try:
-        out = await _attempt(state, started=started, made=made, planned=planned)
+        out = await _attempt(state, started=started, made=made, planned=planned, reviewed=reviewed)
     except (StaleExecutionPublish, StaleWorkerFenced):
         raise                       # a newer generation owns the run: this worker stops, it does not decline
     except Exception as exc:  # noqa: BLE001 - a simplification that breaks is never the run's end (a malformed record)
@@ -195,6 +196,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     if planned and isinstance(out.get("simplify_attempt"), dict):
         # beside whatever the attempt came to: what the planner proposed, so shadow plans can be read against verdicts
         out = {**out, "simplify_attempt": {**out["simplify_attempt"], "planner": planned}}
+    if reviewed and isinstance(out.get("simplify_attempt"), dict):
+        # ...and what the reviewer said each candidate is, read the same way
+        out = {**out, "simplify_attempt": {**out["simplify_attempt"], "reviewer": reviewed}}
     return out
 
 
@@ -224,7 +228,42 @@ async def _plan(state, candidates: list, *, job_id: str, planned: dict) -> dict 
     return ranks(result)
 
 
-async def _attempt(state: PipelineState, *, started: list, made: list, planned: dict | None = None) -> dict:
+async def _review(state, source: Path, candidates: list, *, job_id: str, reviewed: dict) -> list[str]:
+    """THE VISION REVIEW (agents/simplify_review), before the attempt's clock starts: the candidates the rules found
+    removable, drawn on the part (cad/simplify/views, the STEP read in the drawing's own child) and shown to the
+    model. Recorded in `shadow` and `live`; in `live` the ids it keeps are returned, to stay in the part. Total: no
+    pictures or no answer is no review."""
+    import asyncio
+
+    posture = str(scfg.CAD_SIMPLIFY_REVIEWER or "off")
+    if posture not in ("shadow", "live"):
+        return []
+    from meshpipeline.agents.simplify_review.reviewer import review
+    from meshpipeline.cad.simplify.views import review_sheets_from_file
+    shown = sorted(candidates, key=lambda c: (-float(c.get("est_surface_cells") or 0), str(c.get("id"))))
+    shown = shown[:max(1, int(scfg.CAD_SIMPLIFY_MAX_FEATURES))]
+    budget = float(scfg.CAD_SIMPLIFY_REVIEWER_RENDER_S)
+    try:
+        sheets = await asyncio.wait_for(on_daemon(review_sheets_from_file, source, shown, budget_s=budget,
+                                                  thread_name="simplify-review-draw"), timeout=budget + 10.0)
+    except Exception as exc:  # noqa: BLE001 - no pictures is no review
+        sheets = []
+        reviewed["why"] = f"no pictures: {type(exc).__name__}"
+    if not sheets:
+        reviewed.update({"posture": posture, "why": reviewed.get("why") or "no pictures were drawn"})
+        return []
+    facts = {"candidates": len(candidates), "engine": str(state.get("engine") or ""),
+             "purpose": str(state.get("purpose") or "")}
+    from meshpipeline.contracts import user_notes as un
+    words = "\n".join(x for x in [str(state.get("request_txt") or "").strip(),
+                                   un.prompt_block(state.get("user_notes") or [], consumer="simplify_reviewer")] if x)
+    result = await review(sheets, shown, facts=facts, words=words, job_id=job_id)
+    reviewed.update({"posture": posture, "sheets": len(sheets), **result.to_record()})
+    return result.kept(float(scfg.CAD_SIMPLIFY_REVIEWER_MIN_CONFIDENCE)) if posture == "live" else []
+
+
+async def _attempt(state: PipelineState, *, started: list, made: list, planned: dict | None = None,
+                   reviewed: dict | None = None) -> dict:
     """OFF TOUCHES NOTHING: with CAD_SIMPLIFY_ENABLED off this records the decline and returns before
     any kernel import. simplify_step_file checks the same switch again before its first kernel call.
     """
@@ -269,8 +308,11 @@ async def _attempt(state: PipelineState, *, started: list, made: list, planned: 
         # CANDIDATES, NONE REMOVABLE: said as nothing to remove - never handed on as an empty set, which the simplifier
         # refuses as `no_candidates` in words that blame inside fillets, the load's zones or marked faces
         return _declined("inspection found no feature a simplification could remove", outcome="no_candidates")
-    priority = await _plan(state, [c for c in candidates if isinstance(c, dict) and c.get("removable")],
-                           job_id=str(state.get("job_id", "unknown")), planned=planned if planned is not None else {})
+    removable = [c for c in candidates if isinstance(c, dict) and c.get("removable")]
+    kept_by_review = await _review(state, source, removable, job_id=str(state.get("job_id", "unknown")),
+                                   reviewed=reviewed if reviewed is not None else {})
+    priority = await _plan(state, removable, job_id=str(state.get("job_id", "unknown")),
+                           planned=planned if planned is not None else {})
     engine = str(state.get("engine", "") or "")
     # beside the geometry it replaces, in the job's own workspace, so it survives for the builder - UNDER A NAME OF
     # THIS ATTEMPT'S OWN, written there and promoted from there, never moved onto a name another attempt in the
@@ -307,6 +349,7 @@ async def _attempt(state: PipelineState, *, started: list, made: list, planned: 
                               feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None,
                               priority=priority,
+                              keep=kept_by_review or None,
                               # ONE CLOCK: the simplifier's deadline is measured from this node's start, never from
                               # when its thread got going
                               started_at=t_simplify),

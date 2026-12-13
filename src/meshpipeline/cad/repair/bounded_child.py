@@ -71,6 +71,8 @@ KERNELS: dict[str, tuple[str, str]] = {
     "investigator.render": ("meshpipeline.cad.repair.investigator_tools", "_render_kernel"),
     "mesh_hints.face_table": ("meshpipeline.cad.repair.mesh_hints", "_face_table"),
     "repair_v4.site_renders": ("meshpipeline.cad.repair_v4.site_renders", "_site_render_kernel"),
+    "simplify.review_sheets": ("meshpipeline.cad.simplify.views", "_sheets_kernel"),
+    "simplify.review_sheets_from_file": ("meshpipeline.cad.simplify.views", "_sheets_from_file_kernel"),
     "probe.echo": (_MODULE, "_probe_echo"),
     "probe.wrap": (_MODULE, "_probe_wrap"),
     "probe.slow_shape": (_MODULE, "_probe_slow_shape"),

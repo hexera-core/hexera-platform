@@ -1610,8 +1610,10 @@ def test_a_hole_another_solid_sits_in_stays_and_one_a_neighbour_only_touches_is_
     w.Write(str(tmp_path / "pinned.step"))
     seen: list = []
     report = simplify_step_file(tmp_path / "pinned.step", tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, seen))
-    kept_in = {op["feature"]: op["reason"] for op in report.operations if op["status"] == "not_removed"}
-    assert list(kept_in.values()) == [OVERLAP_WHY]
+    # the pin is ON the hole's axis: kept before any removal as the pin's seat (cad/simplify/occupancy)
+    skipped = {op["feature"]: op["reason"] for op in report.operations if op["status"] == "skipped"}
+    assert list(skipped.values()) == ["occupied"]
+    assert report.diagnostics["occupied"] and not any(op.get("reason") == OVERLAP_WHY for op in report.operations)
     assert sorted(round(c.radius, 6) for c in report.candidates) == [2.0]
     assert _holes_in(tmp_path / "out.step") == [4.0]
     # the check judged only what was removed: the open hole, never the pinned one
@@ -1675,7 +1677,9 @@ def test_an_assembly_whose_every_removal_pushes_into_another_solid_is_refused_an
     plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
     plate = BRepAlgoAPI_Cut(plate, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(80, 30, -1), gp_Dir(0, 0, 1)), 4.0,
                                                              12.0).Shape()).Shape()
-    pin = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(80, 30, 0), gp_Dir(0, 0, 1)), 3.5, 10.0).Shape()
+    # a dowel to ONE SIDE of the hole, off its axis: the axis test does not see it (occupancy), the fill would meet it -
+    # the overlap guard is the backstop
+    pin = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(82, 30, 0), gp_Dir(0, 0, 1)), 1.5, 10.0).Shape()
     src = _write_compound(tmp_path / "pinned.step", plate, pin)
     seen: list = []
     with pytest.raises(SimplifyRefused, match="push material into another solid") as caught:
@@ -1756,3 +1760,79 @@ def test_an_assembly_solid_the_kernel_cannot_measure_keeps_its_features_and_the_
     reasons = {op["feature"]: op["reason"] for op in report.operations if op.get("status") == "skipped"}
     assert "check_prepare" in reasons.values()
     assert [s.get("refused") for s in report.diagnostics["solids"]] == [None, "check_prepare"]
+
+
+# A HOLE ANOTHER SOLID PASSES THROUGH IS ITS SEAT (cad/simplify/occupancy, 13 Dec)
+
+
+def test_a_hole_with_a_solid_on_its_axis_is_occupied_and_coaxial_holes_of_two_solids_are_a_joint():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.cad.simplify import occupancy as O
+    from meshpipeline.cad.simplify.recognise import _faces, recognise
+
+    def plate(z0, z1, holes):
+        s = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, z0), gp_Pnt(100, 40, z1)).Shape()
+        for x, r in holes:
+            s = BRepAlgoAPI_Cut(s, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 20, z0 - 1), gp_Dir(0, 0, 1)), r,
+                                                             z1 - z0 + 2).Shape()).Shape()
+        return s
+    lower = plate(0, 10, [(30, 3.0), (70, 3.0)])
+    upper = plate(10, 20, [(30, 3.0)])                                # its hole over the lower's first: a joint
+    pin = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(70, 20, 0), gp_Dir(0, 0, 1)), 2.5, 10.0).Shape()   # in the second
+    solids = [lower, upper, pin]
+
+    def holes_of(shape, k):
+        cands, _ = recognise(shape)
+        faces, _ = _faces(shape)
+        return [(f"s{k}:{c.id}", k, [faces[i - 1] for i in c.faces]) for c in cands if c.kind is FeatureKind.hole]
+    holes = holes_of(lower, 0) + holes_of(upper, 1)
+    centre_x = {h[0]: round(V.bbox_of(h[2][0])[0] + 3.0) for h in holes}
+    occ = O.occupied(solids, holes, tol=1e-6)
+    assert [centre_x[h] for h in occ] == [70.0] and list(occ.values()) == [2]     # the pinned hole, by the pin
+    joint = O.joints(holes)
+    assert sorted(centre_x[h] for h in joint) == [30.0, 30.0]                    # the two holes at x = 30
+    assert O.occupied([lower], holes_of(lower, 0), tol=1e-6) == {}               # one solid: nothing to occupy
+
+
+def test_an_assembly_is_judged_by_the_solids_its_removal_changed_not_by_one_it_arrived_with_open():
+    # 13 Dec: 8 of the 43 real assemblies refused "not valid" / "not a closed solid" for solids no removal touched
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools_ReShape
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS, TopoDS_Compound
+
+    from meshpipeline.cad.simplify.simplify import t0_checks
+    box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(40, 20, 10)).Shape()
+    plate = BRepAlgoAPI_Cut(box, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 10, -1), gp_Dir(0, 0, 1)), 3.0,
+                                                           12.0).Shape()).Shape()
+    # a lid that arrived OPEN: a box with one face left out, made a solid anyway (as real STEP assemblies carry them)
+    sew = BRepBuilderAPI_Sewing()
+    ex, n = TopExp_Explorer(BRepPrimAPI_MakeBox(gp_Pnt(60, 0, 0), gp_Pnt(80, 20, 10)).Shape(), TopAbs_FACE), 0
+    while ex.More():
+        if n:                                    # every face but the first
+            sew.Add(ex.Current())
+        n += 1
+        ex.Next()
+    sew.Perform()
+    shell = TopoDS.Shell_s(TopExp_Explorer(sew.SewedShape(), TopAbs_SHELL).Current())
+    lid = BRepBuilderAPI_MakeSolid(shell).Solid()
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    b.Add(comp, plate)
+    b.Add(comp, lid)
+    # the hole filled: only the plate changes, put back in place
+    reshape = BRepTools_ReShape()
+    reshape.ModeConsiderLocation = False
+    reshape.Replace(_solids(comp)[0], _solids(box)[0])
+    after = reshape.Apply(comp)
+    m = t0_checks(comp, after)
+    assert m["judged"] == "changed solids" and m["closed"] and m["valid"]
+    assert m["volume_change"] > 0

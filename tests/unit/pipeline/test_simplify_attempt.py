@@ -125,7 +125,7 @@ def test_only_inspections_removable_candidates_are_offered_and_written_beside_th
     source, destination, kw = simplifies[0]
     # no planner (its posture off): the rule order stands
     assert {k: v for k, v in kw.items() if k != "started_at"} == {"feature_ids": ["hole0"], "picks": None,
-                                                                 "priority": None}
+                                                                 "priority": None, "keep": None}
     assert isinstance(kw["started_at"], float)                         # the node's clock (one clock, pass 151)
     # written under a name of this attempt's own, beside the source, and promoted from there - never moved onto a
     # name another attempt in the workspace could write
@@ -676,3 +676,124 @@ def test_the_simplifier_reaches_the_planned_features_first_then_the_rule_order()
 def dataclasses_replace(obj, **kw):
     import dataclasses
     return dataclasses.replace(obj, **kw)
+
+
+# THE REVIEWER (agents/simplify_review): an external model shown the candidates says what each is; it only ever KEEPS
+# features in the part, and in shadow it only records
+
+
+def _reviewer(monkeypatch, *, keep=("hole0",), sheets=((["hole0"], b"png"),)):
+    from meshpipeline.agents.simplify_review import reviewer as R
+    from meshpipeline.cad.simplify import views
+    drawn, asked = [], []
+
+    def draw(path, candidates, *, budget_s):
+        drawn.append([c["id"] for c in candidates])
+        return [(list(ids), png) for ids, png in sheets]
+
+    async def review(sheets_, candidates, *, facts, words, job_id=""):
+        asked.append({"sheets": len(sheets_), "words": words})
+        out = R.ReviewResult(called=1, cost_usd=0.01)
+        for c in candidates:
+            out.reviews[c["id"]] = R.Review("fastener_seat" if c["id"] in keep else "cosmetic", c["id"] in keep, 0.9,
+                                            "a screw goes through it" if c["id"] in keep else "an edge round")
+        return out
+    monkeypatch.setattr(views, "review_sheets_from_file", draw)
+    monkeypatch.setattr(R, "review", review)
+    return drawn, asked
+
+
+def test_with_the_reviewer_off_nothing_is_drawn_or_asked(tmp_path, monkeypatch, simplifies):
+    drawn, asked = _reviewer(monkeypatch)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REVIEWER", "off")
+    out = _run(_state(tmp_path))
+    assert drawn == [] and asked == [] and "reviewer" not in out["simplify_attempt"]
+    assert simplifies[0][2]["keep"] is None
+
+
+def test_in_shadow_the_review_is_recorded_and_keeps_nothing(tmp_path, monkeypatch, simplifies):
+    drawn, asked = _reviewer(monkeypatch)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REVIEWER", "shadow")
+    out = _run(_state(tmp_path, request_txt="load on the bolt holes"))
+    assert drawn == [["hole0"]] and "load on the bolt holes" in asked[0]["words"]
+    rec = out["simplify_attempt"]["reviewer"]
+    assert rec["posture"] == "shadow" and rec["reviews"]["hole0"]["role"] == "fastener_seat" and rec["sheets"] == 1
+    assert simplifies[0][2]["keep"] is None                     # recorded, never acted on
+
+
+def test_live_the_features_it_keeps_reach_the_simplifier_to_stay(tmp_path, monkeypatch, simplifies):
+    _reviewer(monkeypatch, keep=("hole0",))
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REVIEWER", "live")
+    out = _run(_state(tmp_path))
+    assert simplifies[0][2]["keep"] == ["hole0"] and out["simplify_attempt"]["reviewer"]["posture"] == "live"
+
+
+def test_no_pictures_is_no_review(tmp_path, monkeypatch, simplifies):
+    drawn, asked = _reviewer(monkeypatch, sheets=())
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REVIEWER", "live")
+    out = _run(_state(tmp_path))
+    assert asked == [] and simplifies[0][2]["keep"] is None
+    assert out["simplify_attempt"]["reviewer"]["why"] == "no pictures were drawn"
+
+
+def test_the_reviewer_validates_every_review_and_keeps_only_what_it_is_sure_of():
+    import asyncio
+
+    from meshpipeline.agents.simplify_review import reviewer as R
+    reply = {"reviews": [{"id": "hole0", "role": "passage", "keep": True, "confidence": 0.95, "why": "main bore"},
+                         {"id": "hole1", "role": "cosmetic", "keep": False, "confidence": 0.8, "why": "small hole"},
+                         {"id": "blend2", "role": "misread", "keep": True, "confidence": 0.4, "why": "gear tooth?"},
+                         {"id": "ghost", "role": "cosmetic", "keep": False, "confidence": 0.9, "why": ""},
+                         {"id": "hole1", "role": "cosmetic", "keep": False, "confidence": 0.8, "why": "again"},
+                         {"id": "blend3", "role": "decorative", "keep": False, "confidence": 0.9, "why": ""},
+                         {"id": "blend4", "role": "cosmetic", "keep": "no", "confidence": 0.9, "why": ""}]}
+    reviews, declines = R.validate(reply, ["hole0", "hole1", "blend2", "blend3", "blend4"])
+    assert sorted(reviews) == ["blend2", "hole0", "hole1"]
+    assert {d["reason"] for d in declines} >= {"unknown id", "reviewed twice", "keep is not true or false"}
+    result = R.ReviewResult(reviews=reviews)
+    assert result.kept(0.6) == ["hole0"]                         # blend2's keep is under the confidence: recorded only
+    # one call per sheet, within the calls; a call that fails leaves its sheet unreviewed
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), "white").save(buf, format="PNG")
+    png = buf.getvalue()
+    cands = [{"id": f"h{n}"} for n in range(5)]
+    sheets = [(["h0", "h1"], png), (["h2", "h3"], png), (["h4"], png)]
+    seen = []
+
+    async def call(messages):
+        ids = [c["id"] for c in __import__("json").loads(messages[1]["content"][0]["text"])["candidates"]]
+        seen.append(ids)
+        if ids == ["h2", "h3"]:
+            raise TimeoutError("slow")
+        return {"reviews": [{"id": i, "role": "cosmetic", "keep": False, "confidence": 0.9, "why": "ok"}
+                            for i in ids]}, 0.02
+
+    import meshpipeline.settings.cad_simplify as S
+    old = S.CAD_SIMPLIFY_REVIEWER_CALLS_MAX
+    S.CAD_SIMPLIFY_REVIEWER_CALLS_MAX = 2
+    try:
+        out = asyncio.run(R.review(sheets, cands, facts={}, words="", call=call))
+    finally:
+        S.CAD_SIMPLIFY_REVIEWER_CALLS_MAX = old
+    assert seen == [["h0", "h1"], ["h2", "h3"]] and out.called == 2       # the third sheet: past the calls
+    assert sorted(out.reviews) == ["h0", "h1"] and sorted(out.unreviewed) == ["h2", "h3", "h4"]
+    assert round(out.cost_usd, 4) == 0.02 and messages_have_an_image(sheets)
+
+
+def messages_have_an_image(sheets) -> bool:
+    from meshpipeline.cad.repair_v4.model_route import image_part
+    part = image_part(sheets[0][1])
+    return part["type"] == "image_url" and part["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_the_simplifier_keeps_what_the_reviewer_keeps_before_anything_else_is_tried():
+    from meshpipeline.cad.simplify.simplify import eligible
+    from meshpipeline.cad.simplify.verify import LoadCase
+    cands = [dataclasses_replace(_candidate(f"hole{n}"), est_surface_cells=c) for n, c in enumerate((900, 500))]
+    chosen, skipped = eligible(cands, None, 1.0, max_features=24,
+                               load_of=lambda c: (LoadCase(axis=0, lo=-1e6, hi=1e6, band=1.0, bend_dir=1), 1.0),
+                               keep={"hole0"})
+    assert [c.id for c in chosen] == ["hole1"] and skipped == [{"feature": "hole0", "reason": "reviewer_kept"}]

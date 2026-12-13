@@ -106,3 +106,29 @@ CAD_SIMPLIFY_LLM_PLANNER_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_LLM
 
 #: Confidence below which a proposed feature is not moved ahead of the rule order.
 CAD_SIMPLIFY_LLM_PLANNER_MIN_CONFIDENCE: float = float(optional_env("CAD_SIMPLIFY_LLM_PLANNER_MIN_CONFIDENCE", "0.3"))
+
+
+def _reviewer_posture() -> str:
+    """The reviewer posture, FAILING CLOSED: anything but exactly shadow or live reads as off."""
+    raw = optional_env("CAD_SIMPLIFY_REVIEWER", "off").strip().lower()
+    return raw if raw in ("shadow", "live") else "off"
+
+
+#: THE VISION REVIEW OF THE CANDIDATES (agents/simplify_review): an external model shown each candidate drawn on the
+#: part (cad/simplify/views) says what it really is - cosmetic, functional, a fastener's seat, a passage, misread - and
+#: which to keep. "off" draws and asks nothing. "shadow" asks and records beside the attempt, never acting - so its
+#: calls can be read against the check's verdicts and docs/simplification/RECOGNISER-REVIEW.md's labels first. "live"
+#: keeps in the part what it keeps. It only ever KEEPS features: a removal is still decided by the simulation check.
+CAD_SIMPLIFY_REVIEWER: str = _reviewer_posture()
+
+#: The most reviewer model calls (one per sheet of eight candidates) one simplification may make.
+CAD_SIMPLIFY_REVIEWER_CALLS_MAX: int = int(optional_env("CAD_SIMPLIFY_REVIEWER_CALLS_MAX", "3"))
+
+#: Seconds one reviewer model call may take before its sheet is left unreviewed.
+CAD_SIMPLIFY_REVIEWER_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_REVIEWER_TIMEOUT_S", "90"))
+
+#: Seconds the reviewer's pictures may take to draw (in a child) before the review is skipped.
+CAD_SIMPLIFY_REVIEWER_RENDER_S: float = float(optional_env("CAD_SIMPLIFY_REVIEWER_RENDER_S", "90"))
+
+#: Confidence below which a reviewer's `keep` is recorded but not acted on.
+CAD_SIMPLIFY_REVIEWER_MIN_CONFIDENCE: float = float(optional_env("CAD_SIMPLIFY_REVIEWER_MIN_CONFIDENCE", "0.6"))

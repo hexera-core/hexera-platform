@@ -642,7 +642,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (360 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (365 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -725,6 +725,11 @@ Every supported setting (360 entries). `template` settings are the ones `.env.ex
 | `CAD_SIMPLIFY_MAX_SOLVE_TETS` | internal | app |  |
 | `CAD_SIMPLIFY_MAX_VOLUME_CHANGE` | internal | app |  |
 | `CAD_SIMPLIFY_REMOVE_S` | internal | app |  |
+| `CAD_SIMPLIFY_REVIEWER` | internal | app |  |
+| `CAD_SIMPLIFY_REVIEWER_CALLS_MAX` | internal | app |  |
+| `CAD_SIMPLIFY_REVIEWER_MIN_CONFIDENCE` | internal | app |  |
+| `CAD_SIMPLIFY_REVIEWER_RENDER_S` | internal | app |  |
+| `CAD_SIMPLIFY_REVIEWER_TIMEOUT_S` | internal | app |  |
 | `CAD_SIMPLIFY_SCREEN_MARGIN` | internal | app |  |
 | `CAD_SIMPLIFY_TIMEOUT_S` | internal | app |  |
 | `CAD_INSPECT_MAX_BYTES` | internal | app |  |

@@ -69,8 +69,8 @@ ABSTAINED_WORDS = ("The part is too large for the simplification check to measur
 #: was made, so none is claimed
 REFUSAL_WORDS = {
     "no_candidates": ("None of the small holes or rounded edges found may be removed (each is an inside fillet, sits "
-                      "where the check holds or loads the part, or is on a face you marked or picked), so the part was meshed as "
-                      "uploaded."),
+                      "where the check holds or loads the part, is on a face you marked or picked, or holds another "
+                      "part such as a screw, pin or rod), so the part was meshed as uploaded."),
     "too_large": ABSTAINED_WORDS,
     # the load case's end trim did not finish (cad/simplify/verify.TRIM_TIMEOUT_S) or failed: nothing was measured
     "check_trim": ("The simplification check could not prepare the part for its test load in time, so it was meshed "

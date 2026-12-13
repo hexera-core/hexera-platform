@@ -30,7 +30,7 @@ import functools
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +80,8 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
              max_features: int, protect: Sequence[Sequence[float]] = (),
              load_of: Callable[[FeatureCandidate], tuple[Any, float] | None] | None = None,
              priority: Mapping[str, int] | None = None,
+             occupied: Mapping[str, int] | None = None,
+             keep: Collection[str] | None = None,
              ) -> tuple[list[FeatureCandidate], list[dict]]:
     """The candidates an attempt may remove, the costliest first, and why each other one is not. `protect` are the
     boxes of faces the customer marked: no feature within its own zone of one is removed, whatever load the check
@@ -94,6 +96,12 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
         own = load_of(c) if load_of is not None else (lc, diag)
         if c.kind is FeatureKind.slot_end or not c.removable:
             skipped.append({"feature": c.id, "reason": "not_removable"})
+        elif occupied and c.id in occupied:
+            # ANOTHER SOLID PASSES THROUGH IT (cad/simplify/occupancy): a screw's, pin's or rod's seat, not a feature
+            skipped.append({"feature": c.id, "reason": "occupied"})
+        elif keep and c.id in keep:
+            # THE REVIEWER KEEPS IT (agents/simplify_review, live): functional, a seat, a passage, or not this feature
+            skipped.append({"feature": c.id, "reason": "reviewer_kept"})
         elif c.kind in (FeatureKind.blend, FeatureKind.chamfer) and c.concave:
             # an inside fillet or an inside chamfer: removing either leaves a sharp inside corner
             skipped.append({"feature": c.id, "reason": "inside_corner"})
@@ -166,6 +174,31 @@ class _KernelChildren:
 #: the children of the simplify_step_file running in this thread (asyncio.to_thread runs it in a copy of the context);
 #: None - a direct call of remove_features, as the tests make - makes each kernel call in this process
 _KERNEL: contextvars.ContextVar[_KernelChildren | None] = contextvars.ContextVar("simplify_kernel", default=None)
+
+
+def _occupied_holes(shape, candidates: Sequence[FeatureCandidate], diag: float) -> dict[str, int]:
+    """{hole id: the solid that passes through it} in an assembly (cad/simplify/occupancy.occupied); {} for a part of
+    one solid, and for anything it cannot read - an unread hole is simply not reported occupied."""
+    from meshpipeline.cad.simplify import occupancy as O
+    from meshpipeline.cad.simplify import verify as V
+    from meshpipeline.cad.simplify.recognise import _faces
+    try:
+        solids = V.solids_of(shape)
+        if len(solids) < 2 or not any(c.kind is FeatureKind.hole for c in candidates):
+            return {}
+        faces, _ = _faces(shape)
+        on = V.face_solids(shape, solids)
+        holes = []
+        for c in candidates:
+            if c.kind is not FeatureKind.hole:
+                continue
+            own = {on[i - 1] if 1 <= i <= len(on) else -1 for i in c.faces}
+            if len(own) == 1 and -1 not in own:
+                holes.append((c.id, own.pop(), [faces[i - 1] for i in c.faces]))
+        return O.occupied(solids, holes, tol=1e-5 * diag)
+    except Exception as exc:  # noqa: BLE001 - total: an assembly it cannot read is not reported occupied
+        logger.info("simplify: occupancy not read (%s)", type(exc).__name__)
+        return {}
 
 
 def _solid_groups(shape, faces) -> list[tuple[Any, list, list]] | None:
@@ -387,28 +420,39 @@ def material_bound(c) -> tuple[bool | None, float | None]:
     return adds_material(c), most
 
 
+def _changed_solids(before, after) -> tuple[list, list] | None:
+    """(the solids of `before` not in `after`, the solids of `after` not in `before`) - what a removal put back solid
+    by solid (_defeature) changed; everything else is the same occurrence in both. None for a shape of one solid, or
+    when the solids do not pair up (a count that moved, or nothing changed)."""
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    try:
+        mb, ma = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(before, TopAbs_SOLID, mb)
+        TopExp.MapShapes_s(after, TopAbs_SOLID, ma)
+        if mb.Extent() < 2 or mb.Extent() != ma.Extent():
+            return None
+        gone = [mb.FindKey(i) for i in range(1, mb.Extent() + 1) if not ma.Contains(mb.FindKey(i))]
+        new = [ma.FindKey(i) for i in range(1, ma.Extent() + 1) if not mb.Contains(ma.FindKey(i))]
+    except Exception:  # noqa: BLE001 - a shape it cannot pair up is judged whole
+        return None
+    return (gone, new) if gone and len(gone) == len(new) else None
+
+
 def _changed_volume(before, after) -> tuple[float, float]:
     """(volume, change) of what a removal changed: in an assembly put back solid by solid (_defeature), only the solids
     that are not the same occurrence in both - the rest are untouched by construction - so a removal does not measure
     every solid of the assembly twice (142 volume calls, 13.6 s, on a 63-solid drone; 13 Dec). The whole shape's
     otherwise (one solid, or solids that do not pair up)."""
-    from OCP.TopAbs import TopAbs_SOLID
-    from OCP.TopExp import TopExp
-    from OCP.TopTools import TopTools_IndexedMapOfShape
-
     from meshpipeline.cad.simplify.verify import volume
-    try:
-        mb, ma = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
-        TopExp.MapShapes_s(before, TopAbs_SOLID, mb)
-        TopExp.MapShapes_s(after, TopAbs_SOLID, ma)
-        if mb.Extent() >= 2 and mb.Extent() == ma.Extent():
-            gone = [mb.FindKey(i) for i in range(1, mb.Extent() + 1) if not ma.Contains(mb.FindKey(i))]
-            new = [ma.FindKey(i) for i in range(1, ma.Extent() + 1) if not mb.Contains(ma.FindKey(i))]
-            if gone and len(gone) == len(new):
-                v0 = sum(volume(x) for x in gone)
-                return v0, sum(volume(x) for x in new) - v0
-    except Exception:  # noqa: BLE001 - a shape it cannot pair up is measured whole, as before
-        pass
+    pairs = _changed_solids(before, after)
+    if pairs is not None:
+        try:
+            v0 = sum(volume(x) for x in pairs[0])
+            return v0, sum(volume(x) for x in pairs[1]) - v0
+        except Exception:  # noqa: BLE001 - measured whole, as before
+            pass
     v0 = volume(before)
     return v0, volume(after) - v0
 
@@ -459,10 +503,20 @@ def t0_checks(before, after) -> dict:
     v0, v1 = volume(before), volume(after)
     solids0, _ = _solids_closed(before)
     solids1, closed1 = _solids_closed(after)
-    m = {"volume_before": v0, "volume_after": v1,
-         "volume_change": (v1 - v0) / v0 if v0 else 0.0,
-         "solids_before": solids0, "solids_after": solids1, "closed": closed1,
-         "valid": is_valid(after)}
+    valid = None
+    pairs = _changed_solids(before, after)
+    if pairs is not None:
+        # AN ASSEMBLY IS JUDGED BY WHAT THE REMOVAL CHANGED: the solids it put back must be no less valid and no less
+        # closed than the ones they replace - the rest are the same occurrences, and a real assembly often carries an
+        # open or invalid solid it arrived with (13 Dec: 8 of 43 refused for solids the removal never touched)
+        gone, new = pairs
+        valid = sum(not is_valid(x) for x in new) <= sum(not is_valid(x) for x in gone)
+        closed1 = sum(not _solids_closed(x)[1] for x in new) <= sum(not _solids_closed(x)[1] for x in gone)
+    m: dict[str, Any] = {"volume_before": v0, "volume_after": v1,
+                         "volume_change": (v1 - v0) / v0 if v0 else 0.0,
+                         "solids_before": solids0, "solids_after": solids1, "closed": closed1,
+                         "valid": is_valid(after) if valid is None else valid,
+                         "judged": "changed solids" if pairs else "whole"}
     if not m["valid"]:
         raise SimplifyRefused("the simplified shape is not valid", measurements=m)
     if not v0 or v0 <= 0:
@@ -1089,7 +1143,8 @@ def _prepare_solids(parts, chosen: list, skipped: list[dict], solid_of: Mapping[
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
                        verifier: Callable | None = None, held_faces: Sequence[int] = (),
                        loaded_faces: Sequence[int] = (), picks: Mapping | None = None,
-                       started_at: float | None = None, priority: Mapping[str, int] | None = None) -> SimplifyReport:
+                       started_at: float | None = None, priority: Mapping[str, int] | None = None,
+                       keep: Collection[str] | None = None) -> SimplifyReport:
     """Simplify `source` into `destination`, or refuse. The input is never modified. `priority`: a planner's places
     for some candidates (eligible), the order the removal and the check reach them in; None keeps the rule order.
 
@@ -1184,10 +1239,13 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         def load_of(c):
             p = by_index.get(solid_of.get(c.id, -1))
             return (p.lc, p.diag) if p is not None else None
+    occupied = _occupied_holes(shape, candidates, diag)
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect,
-                               load_of=load_of, priority=priority)
+                               load_of=load_of, priority=priority, occupied=occupied, keep=keep)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
+    if occupied:
+        measurements["occupied"] = dict(occupied)
     if load_note:
         measurements["load_note"] = load_note
         measurements["load_note_kind"] = note_kind

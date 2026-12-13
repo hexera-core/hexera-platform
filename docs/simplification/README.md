@@ -55,6 +55,23 @@ All in `settings/cad_simplify.py`, declared in `settings/inventory.py`, listed i
 | `CAD_SIMPLIFY_MAX_FEATURES` | `24` | The most features one attempt removes and checks. |
 | `CAD_SIMPLIFY_MAX_VOLUME_CHANGE` | `0.05` | A package moving the volume more than this is refused before any solve. |
 | `CAD_SIMPLIFY_MAX_SOLVE_TETS` | `500000` | The largest mesh the check solves; a larger part is not checked, so nothing is removed. |
+| `CAD_SIMPLIFY_REVIEWER` | `off` | The vision review of the candidates: `off`, `shadow` (asked and recorded only) or `live` (what it keeps stays). |
+| `CAD_SIMPLIFY_LLM_PLANNER` | `off` | The model's order of the candidates to try: `off`, `shadow` or `live`. |
+
+## What chooses the candidates, and what cannot
+
+Rules recognise holes, fillets and chamfers (`cad/simplify/recognise.py`). On machined single parts they are right; on
+real assemblies a fifth of what they name is not that feature (`RECOGNISER-REVIEW.md`). Three things now stand
+between the rules and a removal, each only ever KEEPING a feature in the part - the simulation check alone makes a
+removal safe:
+
+- **Occupancy** (always on, exact): a hole another solid passes through - a modelled screw, pin, rod or insert - is
+  kept (`occupied`), `cad/simplify/occupancy.py`.
+- **The reviewer** (`CAD_SIMPLIFY_REVIEWER`): an external vision model, on the CRS image route, is shown each candidate
+  drawn on the part (`cad/simplify/views.py`) and says what it is; in `live` its keeps stay (`reviewer_kept`).
+  Score it against the labels first: `devtools/simplify/review_eval.py`.
+- **The planner** (`CAD_SIMPLIFY_LLM_PLANNER`): a model orders what is left, so the check's clock goes to the
+  features most worth trying.
 
 ## Turning it on and off
 
