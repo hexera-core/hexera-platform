@@ -131,6 +131,49 @@ def test_the_wall_layers_row_colours_the_walls_and_frames_the_largest_place_with
     assert_clean(live, "the wall layers view")
 
 
+def test_a_wall_with_every_layer_built_reads_as_met_never_as_a_fault(live, tmp_path):
+    """Dev 13 Dec (round pipe, 5 layers on 100% of the walls): the chosen row's title turned the fault colour and the
+    Notes said "worth a look". A row that is met stays quiet when shown, and the tag says so."""
+    from meshpipeline.engines import place_index_cfd as PC
+    from meshpipeline.engines.snappy.viewer import polymesh_viewer
+    pm = tmp_path / "constant" / "polyMesh"
+    _write_column_mesh(pm, LAYERED, nx=NX)
+    col = np.concatenate([[0.0], np.cumsum(LAYERED)])
+    pts = [(float(i), -float(j), -float(col[k])) for k in range(7) for j in range(NX + 1) for i in range(NX + 1)]
+    (pm / "points").write_text(HDR.format(cls="vectorField", obj="points") + f"{len(pts)}\n(\n"
+                               + "\n".join(f"({x} {y} {z})" for x, y, z in pts) + "\n)\n")
+    roles = {"wall": "wall", "side": "patch"}
+    surf = polymesh_viewer(tmp_path, roles=roles, units="m")
+    PC.attach(surf, tmp_path, {"quality": {"layers_requested": 3, "layer_coverage_pct": 100.0,
+                                           "layer_coverage_source": "overall"}, "patch_types": roles})
+    surf.pop("place_index", None)
+    surf.update(is_mesh=True, cell_count=NX * NX * 6, parts=[],
+                quality={"cells": NX * NX * 6, "engine": "snappy", "units": "m", "max_non_ortho": 0.0,
+                         "max_skewness": round(surf["quality_fields"]["metrics"]["skewness"]["max"], 3)})
+    assert surf["quality_fields"]["layers"]["faces"] == {"none": 0, "fewer": 0, "all": NX * NX}
+    job = "fw-met"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
+    notes = f"#viewer-{job} .rp-notes"
+    assert live.evaluate(f"document.querySelector('{notes} .rp-hint').textContent") == "all met"
+    live.evaluate(f"document.querySelector('{notes}').open = true")
+    live.evaluate(f"document.querySelector('{notes} button.rp-past[data-row=layers]').click()")
+    heat = f"window._vdbg['{job}:heat']"
+    live.wait_for(f"{heat}.selection()", timeout=10, what="the layer view")
+    got = live.evaluate(f"""(() => {{ const b = document.querySelector('{notes} button.rp-past[data-row=layers]');
+      const t = getComputedStyle(b.querySelector('b')).color, n = getComputedStyle(b.querySelector('.rp-cnt')).color;
+      const plain = getComputedStyle(document.querySelector('{notes} .rp-gh')).color;
+      const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent-text').trim();
+      return {{met: b.classList.contains('rp-met'), pressed: b.getAttribute('aria-pressed'), t, n, plain, accent,
+               cnt: b.querySelector('.rp-cnt').textContent}}; }})()""")
+    assert got["met"] and got["pressed"] == "true" and got["cnt"] == "All 3 layers on every wall face", got
+    probe = live.evaluate("""(() => { const s = document.createElement('span'); s.style.color = 'var(--accent-text)';
+      document.body.appendChild(s); const c = getComputedStyle(s).color; s.remove(); return c; })()""")
+    assert got["t"] != probe, got                                             # the title: never the fault colour
+    live.press("Escape", vk=27)
+    live.wait_for(f"!{heat}.selection()", what="back")
+    assert_clean(live, "a met wall-layer row")
+
+
 def test_an_opening_placed_and_not_meshed_is_ringed_where_the_user_put_it(live, tmp_path):
     surf = _flow_case(tmp_path)
     miss = {o["name"]: o for o in surf["openings_missed"]}

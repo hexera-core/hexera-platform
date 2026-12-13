@@ -485,14 +485,20 @@ def repair_section_of(job, final_result: dict | None) -> dict:
 
 
 def changed_from_of(job) -> str | None:
-    """RESULT-8: the run a change run was made from (its dispatch payload's user_dispute.of_job_id, mode "rebuild"),
-    so the result screen can show the earlier mesh beside this one after a reload too; None on any other run."""
+    """RESULT-8: the run a change run was made from, so the result screen can show the earlier mesh beside this one
+    after a reload too: a second look's rebuild (its dispatch payload's user_dispute.of_job_id, mode "rebuild") or a
+    change (VER-9, "Finer here" or words asking a change: change_request.changed_from - dev 13 Dec, 21fe96f2 said none
+    after a reload); None on any other run."""
     p = getattr(job, "dispatch_payload", None)
+    own = str(getattr(job, "id", ""))
     d = p.get("user_dispute") if isinstance(p, dict) else None
-    if not isinstance(d, dict) or d.get("mode", "rebuild") != "rebuild":
-        return None
-    of = d.get("of_job_id")
-    return of if isinstance(of, str) and of and of != str(getattr(job, "id", "")) else None
+    if isinstance(d, dict):
+        if d.get("mode", "rebuild") != "rebuild":
+            return None
+        of = d.get("of_job_id")
+        return of if isinstance(of, str) and of and of != own else None
+    from meshpipeline.application.change_request import changed_from
+    return changed_from(p if isinstance(p, dict) else None, own)
 
 
 def geometry_filename_of(job) -> str | None:

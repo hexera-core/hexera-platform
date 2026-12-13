@@ -320,11 +320,31 @@ def change_note(comment: str, faces: Sequence[Mapping], *, of_job_id: str = "") 
                    change_of=str(of_job_id or ""))
 
 
+#: the head of brief_line, with the finished run's id cut to its first 8 characters
+CHANGE_BRIEF_HEAD = "CHANGE ASKED ON THE PREVIOUS RESULT (job "
+
+
+def changed_from(payload: Mapping | None, own_id: str = "") -> str | None:
+    """RESULT-8: the finished run a CHANGE run (VER-9: change_payload, the route's "Finer here" / words that ask a
+    change) was made from: the last of its notes stamped `change_of` (this change's own notes are added after the
+    earlier ones), when the last change line of its brief names that same run - so a fresh run whose notes still carry
+    an earlier change's stamp is never taken for a change. None when it is no change run. Pure."""
+    import re
+
+    p = payload if isinstance(payload, Mapping) else {}
+    stamps = [str(n.get("change_of") or "") for n in p.get("user_notes") or () if isinstance(n, Mapping)]
+    of = next((s for s in reversed(stamps) if s), "")
+    heads = re.findall(re.escape(CHANGE_BRIEF_HEAD) + r"([0-9a-fA-F-]{1,8})\)", str(p.get("review_brief_txt") or ""))
+    if not of or not heads or not of.startswith(heads[-1]) or of == str(own_id or ""):
+        return None
+    return of
+
+
 def brief_line(comment: str, faces: Sequence[Mapping], *, of_job_id: str) -> str:
     """What the reviewer of the NEW mesh is told about the change (it reviews the new mesh as any mesh, with this
     in its brief)."""
     where = ", ".join(str(f.get("label") or f.get("id")) for f in faces[:6]) or "the places they marked"
-    return ("\n\nCHANGE ASKED ON THE PREVIOUS RESULT (job " + str(of_job_id)[:8] + "): the engineer marked "
+    return ("\n\n" + CHANGE_BRIEF_HEAD + str(of_job_id)[:8] + "): the engineer marked "
             + where + " on the delivered mesh and asked: " + _words(comment)[:600]
             + "\nThis run was built with that as a requirement on those faces only. Check the mesh there "
               "and say what you measured; everything else was meant to stay as it was.")
@@ -778,7 +798,7 @@ __all__ = ["RULE_CHAT_CHANGE", "flags_of_picked", "RULE_PICKED_FACES", "RULE_PIN
            "ACCEPT_REPLY", "BUILT_MESH_KINDS", "KIND_ASK", "KIND_CANNOT", "KIND_CHANGE", "KIND_REVIEW", "MAX_FACES",
            "REWORK_ENGINES", "RULE_CANNOT_HERE", "cannot_here", "nothing_else_asked", "RULE_CHANGE_RUN", "RULE_DOUBT_REVIEW",
            "RULE_MARK_FACES", "RULE_REPLY", "SIZE_STEP_COARSER", "SIZE_STEP_FINER", "SMALL_FACE_SHARE", "UPLOAD_GONE",
-           "ChangeFacts", "MarkFaces", "brief_line",
+           "CHANGE_BRIEF_HEAD", "ChangeFacts", "MarkFaces", "brief_line", "changed_from",
            "change_note", "change_payload", "faces_of", "is_change", "marks_of", "minutes_of", "one_place_words",
            "plain_reply", "radius_of", "resolve_marks", "review_payload", "said_in_chat", "separate_spots", "size_step",
            "upload_gone"]
