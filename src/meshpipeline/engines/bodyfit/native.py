@@ -338,8 +338,21 @@ def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
     decompose. `surfaceFeatureExtract` reads an STL and writes edges; it never opens the mesh.
     `redistributePar` goes immediately BEFORE the snap because the refinement is local to the
     plan's fine box, so whatever balance the first decomposition had is gone by the last halving -
-    measured at `unbalance:1.94`, which alone caps an 8-rank speedup near 4.1x, against 0.010 with
-    it. `reconstructParMesh` stays serial because it beats the parallel alternative: 60 s against
+    measured at `unbalance:1.94`, against 0.010 with it.
+
+    THAT 1.94 IS WORSE THAN THIS USED TO SAY. The line here read "caps an 8-rank speedup near 4.1x",
+    which is 8/1.94 and reads OpenFOAM's `unbalance` as max/average. It is not: it is the largest
+    |1 - nCells/average| over the ranks. Verified to ten decimals on the delivered run, which
+    happens to be decided by its MINIMUM rank rather than its maximum -
+    `log.redistributePar:143` gives `Max number of cells = 8749210 (0.981117249779% above average
+    8664204)`, a deviation of 0.0098111725, while processor 3 at `log.redistributePar:92` holds
+    8,577,562 for a deviation of 0.0099999954, and `log.snappyHexMesh:79` prints
+    `unbalance:0.0099999953833`. The larger of the two, to every digit printed.
+
+    So an unbalance of 1.94 means the worst rank carries 2.94x the average, and the cap on an
+    8-rank speedup is 8/2.94 = 2.72x, not 4.1x. The arithmetic matters because it is the figure any
+    second `redistributePar` in the ladder would be justified by, and it was understating the
+    imbalance by half a rank. `reconstructParMesh` stays serial because it beats the parallel alternative: 60 s against
     `redistributePar -reconstruct`'s 78 s on the same decomposed mesh.
 
     TWO ARRANGEMENTS, AND WHEN THE OTHER ONE IS TAKEN. A plan that asks for layers puts
