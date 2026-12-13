@@ -197,8 +197,18 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # beside whatever the attempt came to: what the planner proposed, so shadow plans can be read against verdicts
         out = {**out, "simplify_attempt": {**out["simplify_attempt"], "planner": planned}}
     if reviewed and isinstance(out.get("simplify_attempt"), dict):
-        # ...and what the reviewer said each candidate is, read the same way
+        # ...and what the reviewer said each candidate is, read the same way - in the worker's log too, where a shadow
+        # review is read against the labels (docs/simplification/RECOGNISER-REVIEW.md), and in the training corpus
         out = {**out, "simplify_attempt": {**out["simplify_attempt"], "reviewer": reviewed}}
+        job_id = str(state.get("job_id", "unknown"))
+        try:
+            import json as _json
+            logger.info("node_simplify_attempt: reviewer %s - job_id=%s %s", reviewed.get("posture"), job_id,
+                        _json.dumps(reviewed, default=str)[:8000])
+            from meshpipeline.capture.logger import TrainingLogger
+            TrainingLogger(job_id).log("simplify_review", op_id="simplify:review", payload=dict(reviewed))
+        except Exception:  # noqa: BLE001 - a record the run never needs
+            pass
     return out
 
 

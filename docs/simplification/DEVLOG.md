@@ -4796,3 +4796,43 @@ solves (abc_00013283_003 1, abc_00013571_004 1, abc_00013691_000 3, abc_00015612
 terminal block 1, nist_ftc_06_e2 3, nist_ftc_06_rd 2) and abc_00012141_000, an assembly whose solid 0 now keeps 5 of 19.
 One smaller set: abc_00015606_000 6 -> 5, both sides on the clock with 13 and 14 features unmeasured and blend26 timed
 out on the new side - its reserve is the old formula (only recorded now), so the clock's edge, not the change.
+
+## 2026-12-13 - real assemblies, the recogniser measured, and a reviewer
+
+**The baseline.** The 43 real assemblies of `unsimplified_cad` (printers, toolheads, robot arms, a valve, a pump; up to
+1,259 solids) through the branch at 4db70dc: 6 of 41 simplified. 17 ran out of the 60 s removal clock, 5 the kernel
+removed nothing, 4 too large to check, 4 every feature over the limit, 1 every removal overlapping, 1 crashed
+(so101_arm: `Standard_NullObject` in the wall-thickness rays on a degenerate face).
+
+**Removal by solid** (1bde50e). A removal on an assembly was a kernel call on the whole assembly, and the signatures of
+all its faces were taken again around every call (cr10_printer: 32,407 faces, 8.7 s each, against 0.035 s for one
+solid); and the material check measured every solid's volume twice a call (the 63-solid drone: 142 calls, 13.6 s).
+Now each solid that loses a feature is defeatured alone and put back where it was (BRepTools_ReShape, location ignored:
+measured, it replaces only the occurrence named - a copy sharing its geometry elsewhere, and a solid inside a placed
+sub-assembly, stay as they were), its faces are found among the solids whose boxes hold them (`verify.sig_index`), and
+the volume and the validity are measured on the changed solids only. A solid the kernel cannot measure for the check is
+left out of it (`check_prepare`) instead of ending the part. Bench, the 43 assemblies and the 34 multi-solid parts, old
+and new at once: the removal's seconds median 14.3 -> 3.0 (ender3 116.5 -> 1.9, prexz_printer 70.2 -> 1.0); 74 of 77
+the same; so101 no longer crashes; abc_00011120_055 lost its package on the clock's edge (both sides 298.1 s); and
+abc_00012119_026 kept 1 where it kept 2 - not the removal: both hand the check the same solid (377.646 -> 388.249),
+and the driver of that 6k-element solid read 0.2908 against 0.2914 on two meshes of it, so hole2's verdict at 0.1%
+sits inside the mesh's own noise. Small solids are noise-limited: worth its own guard.
+
+**The recogniser measured** (docs/simplification/RECOGNISER-REVIEW.md). 66 candidates of 9 parts rendered (the
+candidate's faces in orange, the part see-through, along the feature and oblique) and labelled by hand: on the machined
+corpus parts every one is the feature it is called; on the real assemblies 9 of 42 are not (a valve's flow bore called a
+hole, gear tooth roots called holes, a header's bent pins called fillets, a hinge's pin barrel called a slot end), and
+16 are holes a fastener passes through - of which only the modelled ones are occupied.
+
+**Occupancy** (always on, exact): a hole another solid holds a point of the axis of is kept (`occupied`): on the
+pneumatic cylinder 11, every one right (the end caps' screw holes, the bores holding the piston). Coaxial holes through
+two solids are recorded as a joint (9 on the toolhead, 63 on the quadruped frame). **Validity by the changed solids**:
+8 of the 43 refused "not valid" / "not a closed solid" for solids no removal touched; a removal now may not make the
+solids it changed less valid or less closed than they were.
+
+**The reviewer** (`agents/simplify_review`, `CAD_SIMPLIFY_REVIEWER` off / shadow / live): the candidates drawn eight to a
+sheet in the bounded child, the STEP read there (`cad/simplify/views`, 3.5 s for ten), shown with their facts and the
+customer's words to the CRS image route, the answer forced through a `review_candidates` tool: a role (cosmetic,
+functional, fastener_seat, passage, misread, unsure), keep or try, a confidence, a reason. It only ever keeps a feature.
+Shadow in every personal environment on the simplification tick; `devtools/simplify/review_eval.py` scores it against
+the labels when a model key is at hand.
