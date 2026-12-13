@@ -171,11 +171,18 @@ def checks_for(solver: str) -> list[tuple[str, str, str, float, str, str]]:
     return [row[1:] for row in CHECKS if row[0] == solver]
 
 
+#: how near its limit a value is AT it, as a share of the limit: the one figure for a solver's limits (at_limit), our
+#: own limits (engines/solid_shape.AT_PART, PLAN-hex18 / PLAN-hex29) and a typed limit (engines/mesh_requirements
+#: .AT_LIMIT_TOL). One part in a hundred thousand: a 45 degree corner laid out exactly measures 44.99992 once a
+#: countersink beside it has moved its rows.
+AT_PART = 1e-5
+
+
 def at_limit(limit: float) -> float:
-    """How near its limit a value is AT it: one part in a million, as engines/solid_shape._eps judges our own limits
+    """How near its limit a value is AT it: AT_PART of it, as engines/solid_shape._eps judges our own limits
     (PLAN-hex18). A value at a strict limit (">", "<") is met, never past by a rounding hair; at an inclusive one
     ("<=", ">=" - Nastran's Jacobian at or under 0) it is past, as the solver's own rule says."""
-    return 1e-6 * max(1.0, abs(float(limit)))
+    return AT_PART * max(1.0, abs(float(limit)))
 
 
 def is_past(op: str, value, limit: float):

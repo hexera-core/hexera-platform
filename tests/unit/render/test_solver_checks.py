@@ -22,9 +22,9 @@ def test_every_limit_names_its_source_and_a_known_figure():
 
 
 def test_a_value_at_a_limit_is_judged_at_it_never_past_by_a_rounding_hair():
-    """PLAN-hex18's tolerance (engines/solid_shape._eps): within one part in a million of its limit a value is AT it -
+    """PLAN-hex18's tolerance (engines/solid_shape._eps): within one part in a hundred thousand of its limit a value is AT it -
     met at a strict limit, past at an inclusive one (Nastran's Jacobian at or under 0), in the count as in the test."""
-    v = np.array([150.0000001, 150.0, 149.9999999, 150.001, 0.0, 1e-9, -1e-3])
+    v = np.array([150.0000001, 150.0, 149.9999999, 150.002, 0.0, 1e-9, -1e-3])
     assert SC._past(v[:4], ">", 150.0).tolist() == [False, False, False, True]
     assert SC._past(v[:4], "<", 150.0).tolist() == [False, False, False, False]
     assert SC._past(v[4:], "<=", 0.0).tolist() == [True, True, True]

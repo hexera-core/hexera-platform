@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from meshpipeline.contracts.solver_limits import is_past, nastran_geomcheck
+from meshpipeline.contracts.solver_limits import AT_PART, is_past, nastran_geomcheck
 
 RULE = "NOTE-spec19"
 
@@ -152,8 +152,8 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
 
 #: how near its limit a value is AT it, as a share of the limit: for the figures told (AT_PART) and for the builder's
 #: own choice between candidate meshes (CHOOSE_PART, the tighter: a candidate with cells AT a limit - a layer a fifth
-#: of an element thin measures exactly 5 to 1 - loses to one with none, as it did before PLAN-hex29)
-AT_PART = 1e-5
+#: of an element thin measures exactly 5 to 1 - loses to one with none, as it did before PLAN-hex29). AT_PART is
+#: contracts/solver_limits.AT_PART (imported above), the one figure a solver's limits and a typed limit read too.
 CHOOSE_PART = 1e-6
 
 

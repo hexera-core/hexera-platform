@@ -69,6 +69,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from meshpipeline.contracts import mesh_controls as _MC
 from meshpipeline.contracts.event_stream import StaleExecutionPublish
+from meshpipeline.contracts.solver_limits import AT_PART as _SOLVER_AT_PART
 
 logger = logging.getLogger(__name__)
 
@@ -2962,8 +2963,9 @@ def forced_words(rec: Mapping | None, limit: float) -> str:
 
 #: RESULT-4 / PLAN-hex18: a value at a typed limit, to one part in a hundred thousand of it, is at the limit - inside
 #: it. The report's count and the result screen's (render/quality_spread.ask_spread) both read past_target; the same
-#: share as engines/solid_shape.AT_PART, so a typed limit and the run's own limits agree on what is AT a limit.
-AT_LIMIT_TOL = 1e-5
+#: share as engines/solid_shape.AT_PART (contracts/solver_limits.AT_PART), so a typed limit, the run's own limits and
+#: a solver's limits agree on what is AT a limit.
+AT_LIMIT_TOL = _SOLVER_AT_PART
 
 
 def past_target(values, op: str, target: float):

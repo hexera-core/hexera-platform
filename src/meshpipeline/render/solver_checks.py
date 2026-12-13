@@ -37,7 +37,7 @@ _UNITS = {"min_angle": "°", "max_angle": "°", "skew_deg": "°", "non_ortho": "
 
 
 def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
-    e = at_limit(limit)                       # a value AT the limit (to one part in a million) is judged as at it
+    e = at_limit(limit)                       # a value AT the limit (to one part in 100,000) is judged as at it
     with np.errstate(invalid="ignore"):
         got = {"<": v < limit - e, "<=": v <= limit + e, ">": v > limit + e, ">=": v >= limit - e}[op]
     return got & np.isfinite(v)
