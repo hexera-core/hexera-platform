@@ -168,7 +168,76 @@ class _KernelChildren:
 _KERNEL: contextvars.ContextVar[_KernelChildren | None] = contextvars.ContextVar("simplify_kernel", default=None)
 
 
+def _solid_groups(shape, faces) -> list[tuple[Any, list, list]] | None:
+    """The faces to remove grouped by the ONE solid each lies on, with each group's signatures as that solid gives
+    them: [(solid, faces, sigs)]. None - so the whole shape is called as before - for a shape of one solid, or when a
+    face lies on no solid or on several (a shared face), or cannot be signed on its own solid."""
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad.simplify import verify as V
+    solids = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_SOLID, solids)
+    if solids.Extent() < 2:
+        return None
+    owners = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_FACE, TopAbs_SOLID, owners)
+    groups: dict[int, list] = {}
+    for f in faces:
+        if not owners.Contains(f):
+            return None
+        anc = list(owners.FindFromKey(f))
+        own = {solids.FindIndex(x) for x in anc}
+        if len(own) != 1 or 0 in own:
+            return None
+        groups.setdefault(own.pop(), []).append(f)
+    out = []
+    for k, group in sorted(groups.items()):
+        solid = solids.FindKey(k)
+        signed = V.face_sigs(solid)
+        sigs = []
+        for f in group:
+            sig = next((sg for sg, face in signed if face.IsSame(f)), None)
+            if sig is None:
+                return None
+            sigs.append(sig)
+        out.append((solid, group, sigs))
+    return out
+
+
 def _defeature(shape, faces, sigs, tol: float, deadline: float | None):
+    """One removal (verify.defeature) - BY SOLID in an assembly: each solid that loses a feature is defeatured
+    alone and put back where it was (BRepTools_ReShape, only that placed occurrence: a copy sharing its geometry
+    elsewhere keeps its features), so a removal costs its own solid's kernel time, never the whole assembly's. Of the
+    43 real assemblies of unsimplified_cad (13 Dec) 17 ran out of the 60 s removal clock on whole-shape calls.
+    Every call BOUNDED when simplify_step_file runs (_defeature_one). (result or None, why)."""
+    try:
+        groups = _solid_groups(shape, faces) if len(faces) else None
+    except Exception:  # noqa: BLE001 - a shape it cannot group is called whole, as before
+        groups = None
+    if groups is None:
+        return _defeature_one(shape, faces, sigs, tol, deadline)
+    from OCP.BRepTools import BRepTools_ReShape
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    reshape = BRepTools_ReShape()
+    reshape.ModeConsiderLocation = False     # replaces only the occurrence named (measured: copies, nesting)
+    for solid, group, group_sigs in groups:
+        out, why = _defeature_one(solid, group, group_sigs, tol, deadline)
+        if out is None:
+            return None, why
+        found, ex = [], TopExp_Explorer(out, TopAbs_SOLID)
+        while ex.More():
+            found.append(ex.Current())
+            ex.Next()
+        if len(found) != 1:
+            return None, f"removing it left {len(found)} solids where its solid was one"
+        reshape.Replace(solid, found[0])
+    return reshape.Apply(shape), ""
+
+
+def _defeature_one(shape, faces, sigs, tol: float, deadline: float | None):
     """One removal kernel call (verify.defeature), BOUNDED when simplify_step_file runs: in a child killed
     REMOVE_GRACE_S past `deadline` (a call never runs on past the removal's clock), its feature then late
     (REMOVE_LATE_WHY). (result or None, why)."""
@@ -212,9 +281,11 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
     `bounds` ({id: material_bound}) are the ways each removal may move material: a result outside them is the kernel
     having done something other than remove the feature (_moved_wrong), and is not taken - together, it is tried
     one at a time; alone, the feature stays."""
-    from meshpipeline.cad.simplify.verify import face_sigs, find_faces
+    from meshpipeline.cad.simplify.verify import find_faces, sig_index
 
-    index = face_sigs(shape)
+    # SIGNED WHERE THE FEATURES ARE (verify.sig_index): in an assembly, only the solids that hold them
+    every_sig = [s for _, sigs in features for s in sigs]
+    index = sig_index(shape, every_sig, tol)
     located = []
     failed: dict[str, str] = {}
     for fid, sigs in features:
@@ -234,7 +305,7 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
     out, why = _defeature(shape, [f for _, _, faces in located for f in faces],
                           [s for _, sigs, _ in located for s in sigs], tol, deadline)
     if out is not None:
-        after = face_sigs(out)
+        after = sig_index(out, every_sig, tol)
         removed = []
         for fid, sigs, _ in located:
             if any(find_faces(out, [s], tol, index=after) is not None for s in sigs):
@@ -279,14 +350,15 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
         if deadline is not None and time.monotonic() >= deadline:
             failed[fid] = REMOVE_LATE_WHY
             continue
-        faces = find_faces(cur, sigs, tol)
+        faces = find_faces(cur, sigs, tol, index=sig_index(cur, sigs, tol))
         if faces is None:
             failed[fid] = "its faces were not found after an earlier removal"
             continue
         nxt, why_one = _defeature(cur, faces, sigs, tol, deadline)
+        nxt_index = sig_index(nxt, sigs, tol) if nxt is not None else []
         if nxt is None:
             failed[fid] = why_one
-        elif any(find_faces(nxt, [s], tol) is not None for s in sigs):
+        elif any(find_faces(nxt, [s], tol, index=nxt_index) is not None for s in sigs):
             # the same test as the one call's: success with the feature still there is not a removal, and its output
             # (possibly reshaped around it) is not taken
             failed[fid] = "the kernel left it in place"
@@ -315,14 +387,38 @@ def material_bound(c) -> tuple[bool | None, float | None]:
     return adds_material(c), most
 
 
+def _changed_volume(before, after) -> tuple[float, float]:
+    """(volume, change) of what a removal changed: in an assembly put back solid by solid (_defeature), only the solids
+    that are not the same occurrence in both - the rest are untouched by construction - so a removal does not measure
+    every solid of the assembly twice (142 volume calls, 13.6 s, on a 63-solid drone; 13 Dec). The whole shape's
+    otherwise (one solid, or solids that do not pair up)."""
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad.simplify.verify import volume
+    try:
+        mb, ma = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(before, TopAbs_SOLID, mb)
+        TopExp.MapShapes_s(after, TopAbs_SOLID, ma)
+        if mb.Extent() >= 2 and mb.Extent() == ma.Extent():
+            gone = [mb.FindKey(i) for i in range(1, mb.Extent() + 1) if not ma.Contains(mb.FindKey(i))]
+            new = [ma.FindKey(i) for i in range(1, ma.Extent() + 1) if not mb.Contains(ma.FindKey(i))]
+            if gone and len(gone) == len(new):
+                v0 = sum(volume(x) for x in gone)
+                return v0, sum(volume(x) for x in new) - v0
+    except Exception:  # noqa: BLE001 - a shape it cannot pair up is measured whole, as before
+        pass
+    v0 = volume(before)
+    return v0, volume(after) - v0
+
+
 def _moved_wrong(before, after, fids: Sequence[str], bounds) -> str:
     """'' when removing `fids` from `before` to give `after` moved material as their bounds allow (or a bound is not
     known), else why not, in the words of the feature rows."""
-    from meshpipeline.cad.simplify.verify import volume
     if not bounds or not fids or any(bounds.get(f) is None for f in fids):
         return ""
-    v0 = volume(before)
-    dv = volume(after) - v0
+    v0, dv = _changed_volume(before, after)
     tol = VOLUME_SIGN_TOL * abs(v0)
     signs = {bounds[f][0] for f in fids}
     it = "removing it" if len(fids) == 1 else "removing them"
@@ -961,7 +1057,14 @@ def _prepare_solids(parts, chosen: list, skipped: list[dict], solid_of: Mapping[
                 first = first or (why if late else f"the part could not be trimmed for the test load: {why}",
                                   "check_trim")
                 continue
-        p.prepared = V.prepare(p.solid, p.lc, trimmed=trimmed)
+        try:
+            p.prepared = V.prepare(p.solid, p.lc, trimmed=trimmed)
+        except Exception as exc:  # noqa: BLE001 - ONE SOLID the kernel cannot measure keeps its features, never the part's end
+            logger.warning("simplify: solid %d could not be measured for the check (%s) - its features stay",
+                           p.index, type(exc).__name__)
+            dropped[p.index] = "check_prepare"
+            first = first or (f"the part could not be measured for the check: {type(exc).__name__}", "check_prepare")
+            continue
         too_large = V.too_large_to_check(p.solid, p.lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), prepared=p.prepared)
         if too_large:
             p.prepared = None

@@ -619,6 +619,32 @@ def face_sigs(shape) -> list[tuple[FaceSig, Any]]:
     return out
 
 
+def sig_index(shape, sigs: Sequence[FaceSig], tol: float) -> list[tuple[FaceSig, Any]]:
+    """An index for finding `sigs` (find_faces `index`) - in an assembly, only the faces of the solids whose box holds
+    one of their centroids: a face's centroid lies in its own solid's box, so its face is always among them. Signing
+    every face of cr10_printer (32,407) took 8.7 s against 0.035 s for one solid, and the removal signed the whole
+    assembly at its start, after its joint call and again for each feature tried alone (13 Dec). A part of one solid,
+    or a centroid in no solid's box, is signed whole, as before."""
+    try:
+        solids = solids_of(shape)
+        boxes = [bbox_of(x) for x in solids] if len(solids) >= 2 else []
+    except Exception:  # noqa: BLE001 - a shape it cannot take apart is signed whole, as before
+        boxes = []
+    if not boxes:
+        return face_sigs(shape)
+    picked: set[int] = set()
+    for sg in sigs:
+        c = sg.centroid
+        hit = [k for k, b in enumerate(boxes) if all(b[i] - tol <= c[i] <= b[i + 3] + tol for i in range(3))]
+        if not hit:
+            return face_sigs(shape)
+        picked.update(hit)
+    out: list[tuple[FaceSig, Any]] = []
+    for k in sorted(picked):
+        out.extend(face_sigs(solids[k]))
+    return out
+
+
 def find_faces(shape, sigs: Sequence[FaceSig], tol: float, *, index=None) -> list | None:
     """The faces of `shape` matching every signature, or None when any one is missing."""
     index = face_sigs(shape) if index is None else index
@@ -842,8 +868,13 @@ def wall_thickness(shape, diag: float, *, percentile: float = 10.0, max_rays: in
     eps = 1e-5 * diag
     hits = []
     for i in pick:
+        if not np.all(np.isfinite(nrm[i])) or not np.all(np.isfinite(pts[i])):
+            continue
         o = pts[i] + eps * nrm[i]
-        ints.Perform(gp_Lin(gp_Pnt(*o), gp_Dir(*nrm[i])), 0.0, diag)
+        try:
+            ints.Perform(gp_Lin(gp_Pnt(*o), gp_Dir(*nrm[i])), 0.0, diag)
+        except Exception:  # noqa: BLE001, S112 - one ray the kernel cannot cast (a degenerate face: so101_arm, 13 Dec)
+            continue
         ws = [ints.WParameter(j) for j in range(1, ints.NbPnt() + 1)]
         ws = [x for x in ws if x > 1e-3 * diag]
         if ws:

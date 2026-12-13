@@ -75,6 +75,9 @@ REFUSAL_WORDS = {
     # the load case's end trim did not finish (cad/simplify/verify.TRIM_TIMEOUT_S) or failed: nothing was measured
     "check_trim": ("The simplification check could not prepare the part for its test load in time, so it was meshed "
                    "as uploaded."),
+    # a solid of an assembly the kernel could not measure for the check (cad/simplify/simplify._prepare_solids)
+    "check_prepare": ("The simplification check could not measure the part for its test load, so it was meshed as "
+                      "uploaded."),
     "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
                       "was meshed as uploaded."),
     "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",

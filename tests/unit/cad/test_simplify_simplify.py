@@ -1681,3 +1681,78 @@ def test_an_assembly_whose_every_removal_pushes_into_another_solid_is_refused_an
     with pytest.raises(SimplifyRefused, match="push material into another solid") as caught:
         simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0}, seen))
     assert caught.value.measurements["refusal"] == "overlap" and seen == []
+
+
+# AN ASSEMBLY'S REMOVAL COSTS ITS OWN SOLID, NEVER THE WHOLE ASSEMBLY (simplify._defeature, 13 Dec: 17 of 43 real
+# assemblies ran out of the removal clock on whole-shape kernel calls)
+
+
+def _copies():
+    """A plate with a hole, and a copy of it 100 along x sharing its geometry (a STEP instance), as one compound."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS_Compound
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 5)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 10, -1), gp_Dir(0, 0, 1)), 3,
+                                                             7).Shape()).Shape()
+    t = gp_Trsf()
+    t.SetTranslation(gp_Vec(100, 0, 0))
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    b.Add(comp, plate)
+    b.Add(comp, plate.Moved(TopLoc_Location(t)))
+    return comp
+
+
+def _solids(shape):
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    out, ex = [], TopExp_Explorer(shape, TopAbs_SOLID)
+    while ex.More():
+        out.append(ex.Current())
+        ex.Next()
+    return out
+
+
+def test_a_feature_of_one_placed_copy_comes_off_that_copy_alone_in_place():
+    from meshpipeline.cad.simplify.simplify import _solid_groups, remove_features
+    comp = _copies()
+    sigs = V.face_sigs(comp)
+    # the copy's cylindrical face: the hole of the solid at x = 100
+    hole = [(sg, f) for sg, f in sigs if V.bbox_of(f)[0] > 50 and abs(V.bbox_of(f)[3] - V.bbox_of(f)[0] - 6) < 0.1]
+    assert len(hole) == 1
+    groups = _solid_groups(comp, [hole[0][1]])
+    assert groups is not None and len(groups) == 1                    # one solid touched
+    out, removed, failed = remove_features(comp, [("copy_hole", [hole[0][0]])], 1e-5 * 120)
+    assert removed == ["copy_hole"] and not failed
+    after = sorted((round(V.bbox_of(s)[0]), round(V.volume(s), 1)) for s in _solids(out))
+    full, holed = 20 * 20 * 5, round(20 * 20 * 5 - np.pi * 9 * 5, 1)
+    assert after == [(0, holed), (100, float(full))]                 # the copy filled, in place; the original kept
+
+
+def test_a_part_of_one_solid_is_removed_from_whole_as_before():
+    from meshpipeline.cad.simplify.simplify import _solid_groups
+    one = _solids(_copies())[0]
+    faces = [f for _, f in V.face_sigs(one)]
+    assert _solid_groups(one, faces[:1]) is None
+
+
+def test_an_assembly_solid_the_kernel_cannot_measure_keeps_its_features_and_the_rest_go_on(tmp_path, monkeypatch):
+    # so101_arm (13 Dec): a degenerate face crashed the wall measurement of one solid, and the whole part with it
+    src = _write_assembly(tmp_path / "assembly.step")
+    real = V.prepare
+
+    def prepare(solid, lc, **kw):
+        if V.bbox_of(solid)[0] > 150:                                  # the second plate
+            raise RuntimeError("Standard_NullObject")
+        return real(solid, lc, **kw)
+    monkeypatch.setattr(V, "prepare", prepare)
+    seen: list = []
+    report = simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0, 3.0}, seen))
+    assert len(seen) == 1 and seen[0]["load"].axis == 0                # only the first plate was checked
+    reasons = {op["feature"]: op["reason"] for op in report.operations if op.get("status") == "skipped"}
+    assert "check_prepare" in reasons.values()
+    assert [s.get("refused") for s in report.diagnostics["solids"]] == [None, "check_prepare"]
