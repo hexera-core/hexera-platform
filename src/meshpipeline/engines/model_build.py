@@ -385,6 +385,8 @@ TAPER_MIN_SJ = 0.2
 TAPER_SPREAD_SJ = 0.5
 #: the shares of the full move the rows behind a step are tried at (the one with the fewest bricks past a limit wins)
 TAPER_FOLLOW = (1.0, 0.5)
+#: PLAN-hex28: the shares of a chamfer's reach its rows are tried following over (fewest elements past a limit wins)
+TAPER_REACH_SHARES = (1.0, 0.6, 0.35)
 
 
 def _layered(b: Body, work: Path, pr, asked: float, hexahedra: bool) -> tuple | None:
@@ -415,7 +417,8 @@ def _layered(b: Body, work: Path, pr, asked: float, hexahedra: bool) -> tuple | 
                 if ps.laid_in_rows(sect):
                     base = float(pr_f.origin @ pr_f.axis)
                     at = ps.layers_through(pr_f, b.size, sect, least,
-                                           [v - base for v in pt.layer_lines(filled[1], pr_f.axis)])
+                                           [v - base for v in pt.layer_lines(filled[1], pr_f.axis)],
+                                           near=pt.LAYER_MERGE * b.size)
                     sw = ps.sweep(pr_f, sect, b.size, least, layers_at=at)
                     if not ps.not_the_body(pr_f, sw) and not _onto_tapers(b, sw, filled[1], axis=pr_f.axis):
                         past = int(b.record["tapered_holes"]["past_a_limit"])
@@ -471,7 +474,18 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
     start, layers, on_chamfer = made.xyz, {}, None
     if layered:
         try:
-            start, layers, on_chamfer = pt.taper_layers(made.xyz, made.hexa, made.penta, layered, axis, tol)
+            # (PLAN-hex28: the rows follow over the chamfer's whole reach or less - fewest elements past a limit)
+            best = None
+            for share in TAPER_REACH_SHARES:
+                got = pt.taper_layers(made.xyz, made.hexa, made.penta, layered, axis, tol,
+                                      lift=pt.LAYER_MERGE * float(b.size), share=share)
+                n_past = shape_of(got[0], np.asarray(made.hexa, int), np.asarray(made.penta, int))[1]
+                if best is None or n_past < best[0]:
+                    best = (n_past, got, share)
+                if not n_past:
+                    break
+            start, layers, on_chamfer = best[1]
+            layers = {**layers, "reach_share": best[2]}
         except Exception as exc:  # noqa: BLE001 - not this way: the caller keeps the mesh it had
             b.record["tapered_holes"] = {"rule": pt.RULE_LAYERS, "kept": False, "layers": {"edges": len(layered)},
                                          "why": f"its layers could not be tapered ({str(exc)[:120]})"}
