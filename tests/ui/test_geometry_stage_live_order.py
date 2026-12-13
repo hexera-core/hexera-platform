@@ -290,3 +290,61 @@ def test_a_view_the_route_has_nothing_for_is_asked_ever_more_slowly_and_never_gi
         assert all(b >= a - 1.0 for a, b in zip(gaps, gaps[1:])), (key, gaps)   # only ever slower
         assert gaps[-1] <= 17.0, (key, gaps)
     assert not live.evaluate(f"!!document.querySelector('#gstage-{sid} .vt-switch')"), "no switch over nothing"
+
+
+# answers the routes never give, but a view must still never throw into the page with one: no faces' paint at all
+# ({}), the faces' paint that will not decode (Sizes), the edges that will not decode (Health)
+BROKEN = "@@@"
+BAD_SIZES = {"points_b64": BROKEN, "tris_b64": BROKEN, "face_b64": BROKEN, "faces": [], "marks": []}
+BAD_HEALTH = {"counts": {"open": 3}, "edges": {"points_b64": BROKEN, "lines_b64": BROKEN, "class_b64": BROKEN}}
+ASKS = {"sizes": "__sizeAsks", "health": "__healthAsks", "thickness": "__thickAsks"}
+
+
+def _nothing_there(live, sid: str, key: str, slot: str, bad) -> None:
+    """`bad` answered for the view (`slot`: the stood-in answer): asked again, no switch, a clean page."""
+    live.evaluate(f"window.{slot} = {json.dumps(bad)}")
+    n = live.evaluate(f"window.{ASKS[key]}")
+    live.wait_for(f"window.{ASKS[key]} >= {n + 2}", timeout=SLOWER_ASK_S * 2, what=f"the {key} view asked again")
+    sw = f"#gstage-{sid} .vt-switch[data-switch=\"{key}\"]"
+    assert live.evaluate(f"!document.querySelector({json.dumps(sw)})"), f"no {key} switch over {bad}"
+    assert_clean(live, f"a {key} answer that cannot be drawn")
+
+
+def test_a_sizes_answer_that_cannot_be_drawn_is_nothing_there(live):
+    sid = "bad-sizes"
+    _watch(live, sid, health=_clean())
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    live.evaluate("window.__sized = true")
+    _nothing_there(live, sid, "sizes", "__answer", {})
+    _nothing_there(live, sid, "sizes", "__answer", BAD_SIZES)
+    live.evaluate(f"window.__answer = {json.dumps(_sizes())}")
+    _switch_by_itself(live, sid, "sizes", SLOWER_ASK_S)
+    assert_clean(live, "the Sizes view after answers that could not be drawn")
+
+
+def test_a_health_answer_that_cannot_be_drawn_is_nothing_there(live):
+    sid = "bad-health"
+    _watch(live, sid, health=None)
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    _nothing_there(live, sid, "health", "__health", {})
+    _nothing_there(live, sid, "health", "__health", BAD_HEALTH)
+    live.evaluate(f"window.__health = {json.dumps(_payload())}")
+    _switch_by_itself(live, sid, "health", SLOWER_ASK_S)
+    assert_clean(live, "the Health view after answers that could not be drawn")
+
+
+BAD_WALLS = {"points_b64": BROKEN, "tris_b64": BROKEN, "face_b64": BROKEN, "faces": [], "marks": [], "min_mm": 1, "max_mm": 2}
+
+
+def test_a_thickness_answer_that_cannot_be_drawn_is_nothing_there(live):
+    # the stand-in of tests/ui/test_face_pick_after_send answered {} for every /api/ route: Thickness threw into the
+    # page (atob in vtk_load) - an answer the route never gives, and still never a page error
+    from test_geometry_stage_thickness import _thickness
+    sid = "bad-walls"
+    _watch(live, sid, health=_clean(), sizing=_check(), sized=_check())
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    _nothing_there(live, sid, "thickness", "__walls", {})
+    _nothing_there(live, sid, "thickness", "__walls", BAD_WALLS)
+    live.evaluate(f"window.__walls = {json.dumps(_thickness())}")
+    _switch_by_itself(live, sid, "thickness", SLOWER_ASK_S)
+    assert_clean(live, "the Thickness view after answers that could not be drawn")
