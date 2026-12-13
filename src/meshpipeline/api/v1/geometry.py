@@ -594,7 +594,29 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
                                    "unit_fixed_reason": fixing.fixed_unit_reason if fixing else ""})
     # A WHOLE THERMAL MODEL is the stored check's to say, never the form's
     from meshpipeline.contracts.intake_formats import THERMAL_CHECK
-    _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
+    # THE STANDING RESULT, NOT THE RAW RECORD, and this route was the only one of the three that
+    # got it wrong. A scout that dies mid-step does not rewrite scout.json - `kept_preview` is PURE
+    # and returns a copy - so the transition to a KEPT preview exists only in `time_boxed`'s view.
+    # The check GET (above) and the retry both read through it; this one read the file raw, so it
+    # saw `preview: running` for ever and `reading_still_to_land` kept raising PREVIEW_FIRST,
+    # whose own comment twelve lines down says "A KEPT preview is not refused either".
+    #
+    # MEASURED, as a customer, on ColdPlateAssembly_CLEAN.step: the geometry worker lost MinIO to a
+    # startup race, the check reported `scouted` with its own note "The full check did not finish
+    # (the worker drawing your part stopped) ... press Proceed", and then BOTH ways on were shut -
+    # Proceed with "Nothing is lost by waiting" (which was false: the hard limit is 2,153 s) and
+    # retry with "once it reports failed". A kept preview is never reported failed, by design, so
+    # Proceed was the only way on and it was the one that was blocked. The customer's first action
+    # on the product deadlocked for 36 minutes.
+    _raw_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
+    from meshpipeline.application import geometry_check as _gc
+    from meshpipeline.application.geometry_progress import read_progress as _read_progress
+    try:
+        _requested = await asyncio.to_thread(_gc.naming_requested, str(session_id))
+    except Exception:  # noqa: BLE001 - as the read treats it: not asked yet
+        _requested = None
+    _progress = await asyncio.to_thread(_read_progress, str(session_id))
+    _stored_check = _gc.time_boxed(_raw_check, _requested, progress=_progress) or _raw_check
     # AN FEA PART is the user's words' to say (application/purpose_map), never the form's: the
     # part itself is meshed, so there is no fluid, no opening and no flow to confirm
     from meshpipeline.application import fea_check

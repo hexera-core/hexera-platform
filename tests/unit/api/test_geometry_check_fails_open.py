@@ -585,3 +585,60 @@ async def test_through_a_part_with_no_inside_is_asked_about_not_meshed(served, m
     out = await route.confirm_check(SID, route.ConfirmIn(input_kind="solid-body", flow="external", openings=[],
                                                          scale_to_m=0.001, unit="mm"), "alice", "org-1")
     assert out["patches"] == []
+
+
+async def test_the_confirm_reads_the_check_through_the_time_box_like_the_other_two_routes(served):
+    """A KEPT PREVIEW IS CONFIRMABLE, and reading scout.json raw said it was not.
+
+    `kept_preview` is PURE - it returns a copy and never rewrites scout.json - so a scout that dies
+    mid-step leaves `preview: running` on disk for ever and the transition to `kept` exists only in
+    `time_boxed`'s view. `get_check` and `retry_check` both read through it; this route read the
+    file raw, so `reading_still_to_land` stayed True and PREVIEW_FIRST was raised no matter how long
+    the customer waited - against the comment at its own call site, which says a kept preview is not
+    refused.
+
+    MEASURED as a customer on ColdPlateAssembly_CLEAN.step: the geometry worker lost MinIO to a
+    startup race, the check served its own note "The full check did not finish (the worker drawing
+    your part stopped) ... press Proceed", and then both ways on were shut - Proceed with "Nothing
+    is lost by waiting" and retry with "once it reports failed", which a kept preview never is. The
+    only way out was the 2,153 s hard limit, on a product whose target for the whole job is 3,600 s.
+
+    The assertion is that the preview gate is PASSED, not that the whole confirm succeeds: it still
+    stops at the unit, which is a different and correct gate (`test_the_confirm_waits_for_the_files_unit`).
+    """
+    from meshpipeline.application import geometry_progress as gp
+
+    stopped = dict(_scouted(), session_id=str(SID), preview=gc.PREVIEW_RUNNING)
+    served({"scout.json": stopped,
+            # the worker ended without storing its result: `gp.beating` is False, which is what
+            # turns the running preview into a kept one
+            "progress.json": {"scout": {"ended_at": 1.0, "steps": {}}}})
+    assert gp.beating({"ended_at": 1.0}, time.time()) is False
+    assert gc.reading_still_to_land(stopped) is True            # raw: the gate that fired
+    boxed = gc.time_boxed(stopped, None, progress={"scout": {"ended_at": 1.0}})
+    assert boxed["preview"] == gc.PREVIEW_KEPT                  # boxed: the standing result
+    assert gc.reading_still_to_land(boxed) is False
+
+    body = route.ConfirmIn(input_kind="solid-body", flow="external", openings=[])
+    with pytest.raises(HTTPException) as refused:
+        await route.confirm_check(SID, body, "alice", "org-1")
+    assert refused.value.status_code == 409
+    assert refused.value.detail != route.PREVIEW_FIRST, (
+        "a kept preview is the check's standing result and must not be refused as still-measuring")
+    assert "unit" in refused.value.detail
+
+
+async def test_a_preview_whose_scout_is_still_alive_is_still_refused(served):
+    """THE CONTROL, and the reason the fix is not just deleting the gate. While the scout IS
+    beating the full reading is genuinely coming, and a confirmation built on the quick drawing
+    would write "the fluid flows around it. No openings." into the conversation as the USER'S
+    declaration, over the top of what they said in their first message. That is the defect
+    PREVIEW_FIRST exists to stop, measured on this same file (see its comment), so it has to keep
+    firing here."""
+    served({"scout.json": dict(_scouted(), session_id=str(SID), preview=gc.PREVIEW_RUNNING),
+            "progress.json": {"scout": {"beat_at": time.time(), "steps": {}}}})
+    body = route.ConfirmIn(input_kind="solid-body", flow="external", openings=[])
+    with pytest.raises(HTTPException) as refused:
+        await route.confirm_check(SID, body, "alice", "org-1")
+    assert refused.value.status_code == 409
+    assert refused.value.detail == route.PREVIEW_FIRST
