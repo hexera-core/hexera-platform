@@ -231,10 +231,11 @@ def test_a_clean_part_answered_before_its_reading_landed_gets_health_off_by_itse
     assert _state(live, sid)["health"] == {"onTop": True, "pressed": False}
 
 
-def test_measured_after_proceed_the_stage_gets_thickness_and_its_offer_line_lights_faces(live):
+def test_measured_after_proceed_the_stage_gets_its_thickness_switch_by_itself(live):
     # batch 2 in the same live order: the stage goes on by itself before the part is measured and the plan sized; the
-    # rows come over the part; then the walls and the plan land - the Thickness and Sizes switches come by themselves,
-    # Thickness paints when pressed, and the plan's offer line lights its faces on the part
+    # rows come over the part; then the walls and the plan land - the Thickness and Sizes switches come by themselves
+    # and Thickness paints when pressed. (The plan's offer line is not drawn here: a plan line settled at Proceed stays
+    # settled - render/fea_form.followPlan - so after Proceed there is no offer line to point at.)
     from test_geometry_stage_offers import _with_offers
     from test_geometry_stage_thickness import _thickness
     sid = "live-walls"
@@ -261,16 +262,8 @@ def test_measured_after_proceed_the_stage_gets_thickness_and_its_offer_line_ligh
     _press(live, sid, "thickness")
     live.wait_for(f"!window._vdbg['gstage:{sid}'].thickness().on", timeout=10, what="Thickness off")
     assert _state(live, sid)["parts"], "the parts model is back"
-    # the offer line, pointed at: its faces lit on the part, the parts model aside until the pointer leaves
-    offer = f"document.querySelector('#gstage-{sid} .fea-offer')"
-    live.wait_for(f"!!{offer}", timeout=10, what="the offer line on the panel")
-    live.evaluate(f"{offer}.dispatchEvent(new PointerEvent('pointerover', {{bubbles: true}}))")
-    assert live.evaluate(f"window._vdbg['gstage:{sid}'].lit()") == ["Face_1", "Face_3"]
-    assert not _state(live, sid)["parts"]
-    live.evaluate(f"{offer}.dispatchEvent(new PointerEvent('pointerout', {{bubbles: true}}))")
-    assert live.evaluate(f"window._vdbg['gstage:{sid}'].lit()") == [] and _state(live, sid)["parts"]
     live.wait_for("window.__watchDone === true", timeout=10, what="the watch to stop once both landed")
-    assert_clean(live, "Thickness and the offer line after Proceed")
+    assert_clean(live, "Thickness after Proceed")
 
 
 def _gaps(live, key: str, since: float) -> list:
