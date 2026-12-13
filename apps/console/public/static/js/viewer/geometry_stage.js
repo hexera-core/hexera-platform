@@ -1353,16 +1353,33 @@ function initScene(sessionId, box, surf, p) {
      switch on the bar; on by itself only when the check found something, off otherwise, and off the stage is exactly
      as before. Read from what the check stored (cad/edge_health); a stage opened on the quick preview asks again when
      the full reading lands (`loadHealth`, from the stage's update). */
-  let health = null, healthBusy = false, healthBtn = null, healthTimer = 0, healthMiss = 0;
+  let health = null, healthBusy = false, healthBtn = null, healthTimer = 0;
   /* A VIEW NOT THERE YET IS ASKED AGAIN BY ITSELF while the stage is open (12 Dec, V2 live: the stage went on by
      itself while the plan was still sizing, the watch stopped telling it anything after Proceed, and the Sizes
      switch never came): an answer of nothing, or one that says to wait, never ends the asking - only the stage
      going does, and a stage drawn again asks for itself. Slowly: one small read every few seconds. */
   const VIEW_SLOW_MS = 5000;
-  // a view the route has nothing for at all (no answer, not a wait) is asked ever more slowly - three times every
-  // 5 s, three times every 15 s, then every 30 s: a part that will never have it (a surface model's walls, a part
-  // with no plan face by face, a check that stored no edge health) costs one small read every half minute
-  const missWait = (n) => (n <= 3 ? VIEW_SLOW_MS : n <= 6 ? 15000 : 30000);
+  /* THE PACE OF ASKING AGAIN for a view the route has nothing for (no answer, or one that cannot be drawn - not a
+     wait), one rule for Health, Sizes and Thickness: three times every 5 s, three times every 15 s, then every 30 s -
+     a part that will never have it (a surface model's walls, a part with no plan face by face, a check that stored
+     no edge health) costs one small read every half minute. Only an ask the view's own timer made moves the pace on,
+     so it says how long the view has been missing: an ask the watch poked (each time the check moves) asks at once
+     and goes on at the pace in force, never slower for a busy watch. Any answer starts it again. */
+  const VIEW_PACE = [VIEW_SLOW_MS, VIEW_SLOW_MS, VIEW_SLOW_MS, 15000, 15000, 15000, 30000];
+  function viewPace() {
+    let n = 0;
+    const now = () => VIEW_PACE[Math.min(n, VIEW_PACE.length - 1)];
+    return { now, reset: () => { n = 0; }, missed: (byTimer) => { if (byTimer) n += 1; return now(); } };
+  }
+  const healthPace = viewPace(), sizesPace = viewPace();
+  /* AN ANSWER THAT CANNOT BE DRAWN IS NOTHING THERE (local fix, never fatal): a view is never thrown into the page -
+     an answer without the faces' paint, or one that will not decode, gives no switch and is asked again at the
+     slow pace, as an answer of nothing is. `paintable`: the served faces a face paint needs (sizes_view). */
+  const paintable = (got) => !!got && typeof got === "object"
+    && ["points_b64", "tris_b64", "face_b64"].every((k) => typeof got[k] === "string" && got[k].length > 0);
+  const drawn = (what, mount) => {
+    try { return mount(); } catch (e) { console.warn(`stage: the ${what} view could not be drawn:`, e && e.message); return null; }
+  };
   let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-2 (below)
   /* THE PARTS MODEL OVER THE PART (the notes' rows: intake_view.partsHost lays it on this viewer): the switches stay
      on the bar above it. A view pressed: the painted part shows and the parts model steps aside, kept exactly as it
@@ -1379,7 +1396,7 @@ function initScene(sessionId, box, surf, p) {
     if (partsInFront() || !barShown()) { offHealth(); offSizes(); }
   });
   sight.observe(box, { attributes: true, attributeFilter: ["class", "hidden"] });
-  async function loadHealth() {
+  async function loadHealth(byTimer = false) {
     if (health || healthBusy) return;     // asked on open, as the reading lands, and again by itself until it is there
     healthBusy = true;
     let got = null;
@@ -1387,8 +1404,10 @@ function initScene(sessionId, box, surf, p) {
     healthBusy = false;
     if (health || !host.isConnected) return;
     clearTimeout(healthTimer); healthTimer = 0;
-    if (!got) { healthTimer = setTimeout(() => { if (host.isConnected) loadHealth(); }, missWait(++healthMiss)); return; }
-    health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
+    const h = got && typeof got === "object" && got.counts
+      ? drawn("Health", () => mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got)) : null;
+    if (!h) { healthTimer = setTimeout(() => { if (host.isConnected) loadHealth(true); }, healthPace.missed(byTimer)); return; }
+    health = h;
     shield(health.legend);
     healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) offSizes(); health.set(on); }));
     const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !partsInFront();
@@ -1422,15 +1441,15 @@ function initScene(sessionId, box, surf, p) {
   // CHAT-N8: sizes typed before the part check is confirmed go into the plan only once it is - that can be minutes:
   // asked again slowly for as long as the stage is open, the line kept up, and the switch never let go for it
   const SIZES_TYPED = "typed";
-  let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0, sizesMiss = 0;
+  let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0;
   const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
   function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
-  async function loadSizes(show = false) {
+  async function loadSizes(show = false, byTimer = false) {
     if (sizesBusy) return;
     sizesBusy = true;
     let got = null;
     try { got = await getPlanSizes(sessionId); } catch { got = null; }
-    if (got) sizesMiss = 0;
+    if (got && (got.pending || paintable(got))) sizesPace.reset();
     sizesBusy = false;
     if (!host.isConnected) return;
     const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
@@ -1459,16 +1478,17 @@ function initScene(sessionId, box, surf, p) {
       return;
     }
     sizesIdle(); sizesQuiet = 0;
-    if (!got) {
+    const next = paintable(got) ? drawn("Sizes", () => mountSizes(sizeScene, got)) : null;
+    if (!next) {
       if (wanted) { sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
-      // NO PLAN YET (the part still sized, its faces not kept yet, the route not answering): with no switch, asked
-      // again by itself - after Proceed nothing else tells the stage the plan has landed
-      if (!sizes) sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, missWait(++sizesMiss));
+      // NO PLAN YET (the part still sized, its faces not kept yet, the route not answering, or an answer that cannot
+      // be drawn): with no switch, asked again by itself - after Proceed nothing else tells the stage the plan landed
+      if (!sizes) sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false, true); }, sizesPace.missed(byTimer));
       return;
     }
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
-    sizes = mountSizes(sizeScene, got);
+    sizes = next;
     shield(sizes.legend);
     sizesBtn = owned(addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizesIdle(); sizes.set(false); return; }
@@ -1512,6 +1532,8 @@ function initScene(sessionId, box, surf, p) {
       legend: sizes.legend.hidden ? "" : sizes.legend.textContent.trim(),
       waiting: sizesWait.hidden ? "" : sizesWait.textContent.trim(),
       skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
+    // the pace each view is asked again at now, and the pace's steps (ms)
+    pace: () => ({ health: healthPace.now(), sizes: sizesPace.now(), steps: VIEW_PACE.slice() }),
     sizesLineAt: (x, y) => (sizes ? sizes.lineAt(x, y) : ""),
     sizesColour: (id) => (sizes ? sizes.colourOf(id) : null),
     screenOf: (xyz) => { const r = host.getBoundingClientRect(), sz = apiRW.getSize(), a = sz[0] / Math.max(sz[1], 1);
