@@ -188,7 +188,8 @@ def test_a_typed_size_is_said_as_the_users_and_a_finer_valid_size_says_why():
 
 def test_a_plan_still_worked_out_with_the_notes_is_pending_never_the_earlier_plan(monkeypatch):
     got, _ = _served(monkeypatch, {"pending": "pending"})
-    assert got == {"pending": True}
+    # CHAT-N8: `pending` is what the stage reads; why, and the words it shows meanwhile, beside it
+    assert got == {"pending": True, "pending_why": "pending", "words": PS.PENDING_WORKING}
 
 
 def test_the_checks_plan_is_marked_only_when_notes_are_not_in_it(monkeypatch):

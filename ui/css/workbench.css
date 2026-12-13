@@ -174,7 +174,15 @@
   background:var(--viewer-canvas);cursor:grab;touch-action:none}
 #workbench .viewer>.iv-parts:active{cursor:grabbing}
 .iv-parts canvas{display:block}
-#workbench .viewer.iv-parts-on>.v-canvas{visibility:hidden}
+/* the part's own scene is out of sight under the parts model; its view bar stays on top with the view switches only,
+   so Health and Sizes are reachable with the notes' rows shown. A view pressed: the parts model steps aside, kept
+   exactly as it is (geometry_stage.js, iv-parts-aside) */
+#workbench .viewer.iv-parts-on:not(.iv-parts-aside)>.v-canvas{z-index:1;background:transparent;pointer-events:none}
+#workbench .viewer.iv-parts-on:not(.iv-parts-aside)>.v-canvas>:not(.vt){visibility:hidden}
+#workbench .viewer.iv-parts-on:not(.iv-parts-aside)>.v-canvas>.vt{pointer-events:auto}
+#workbench .viewer.iv-parts-on:not(.iv-parts-aside)>.v-canvas>.vt>:not(.vt-switch),
+#workbench .viewer.iv-parts-on:not(.iv-parts-aside)>.v-canvas>.vt:not(:has(.vt-switch)){display:none}
+#workbench .viewer.iv-parts-aside>.iv-parts{visibility:hidden}
 @media(max-width:900px){
   #app.wb.intake:not(.wb-collapsed){grid-template-columns:minmax(0,1fr)}
   .iv-split{display:none}

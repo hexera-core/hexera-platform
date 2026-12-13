@@ -1467,6 +1467,9 @@ async def _measured_recommendation(state, state_messages):
     # API-NO-CAD: NOTHING IS FETCHED OR MEASURED IN A TURN (the yacht's confirm, 11 Dec: the measuring ran past the
     # request's 300 s and the confirm died with 503) - the traits the geometry worker kept, else none
     traits = await asyncio.to_thread(measured_choice.kept_traits, sid, flow_of(purpose), kind)
+    # CHAT-N7: what the part check already counted (loose faces, open edges) where the kept traits lack it - so a file
+    # that is not one closed solid gets its first pick at the plan, as the run's own measuring gives it
+    traits = await asyncio.to_thread(measured_choice.with_check_facts, traits, sid, flow_of(purpose), kind)
     form = await asyncio.to_thread(measured_choice.upload_form, "", ref, sid)
     try:
         return measured_choice.rank(
@@ -1584,6 +1587,13 @@ async def node_intake(state: PipelineState) -> dict:
         system += _rw.model_engine_block(await asyncio.to_thread(_rw.model_plan, SimpleNamespace(
             id=str(state.get("session_id")), messages=list(state.get("messages") or []),
             user_notes=list(state.get("user_notes") or [])), None))
+        if state.get("request_txt"):
+            # CHAT-N11: at the plan step, the plan card as it is on screen and the check's state - the same facts the
+            # reply writer gets (the yacht's "which mesher will you use, and why?" is the intake's to answer)
+            _card_s = _rw.card_session_of(state)
+            system += _rw.plan_card_block(
+                await asyncio.to_thread(_rw.plan_card_said, _card_s),
+                await asyncio.to_thread(_rw.check_state, _card_s.id, _card_s.messages, planned=True))
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages, place_held=bool(_run_job))
 

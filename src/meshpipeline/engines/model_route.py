@@ -40,7 +40,12 @@ DECKS = (("nastran_sol103", "model_sol103_modal.bdf"), ("nastran_sol101", "model
 PRIMARY = {"modal": ("nastran_sol103", "calculix_modal", "abaqus_modal"),
            "static": ("nastran_sol101", "calculix_static", "abaqus_static")}
 
-HEX_MADE = "{name}: swept hex mesh ({hexa:,} hexahedra, {penta:,} wedges; {share:.0%} hexahedra).{along}"
+HEX_MADE = "{name}: swept hex mesh ({hexa:,} hexahedra, {penta:,} wedges; {share:.0%} hexahedra).{along}{wedges}"
+#: NOTE-spec32: why a swept body has wedges, in the line that counts them - the corner columns where two slanted faces
+#: meet (engines/model_build: creases). dev, 12 Dec (madeup_ch_small, 4 mm): "48 wedges" was said with no reason
+HEX_WEDGES_WHY = (" {head} where two slanted faces meet: an element edge follows the line between the two "
+                  "faces, so no element is folded across it.")
+RULE_WEDGES = "NOTE-spec32"
 #: NOTE-spec18: the sweep's direction said in plain words - it is where the rows of bricks run, and when it is not
 #: through the part's largest flat face the reason is the holes it keeps (dev, 11 Dec: the note was in no line)
 HEX_ALONG = " The hexahedra are stacked along {axis}."
@@ -161,7 +166,8 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
         if t == "solid_hex":
             if mesh == "swept hexahedra":
                 told.append(HEX_MADE.format(name=name, hexa=int(br.get("hexa") or 0), penta=int(br.get("penta") or 0),
-                                            share=float(br.get("hex_share") or 0), along=along_words(br)))
+                                            share=float(br.get("hex_share") or 0), along=along_words(br),
+                                            wedges=wedges_why(br)))
             elif "fallback" in mesh and not br.get("fallback"):
                 row.update(status="next_best", why="hex where it sweeps, tetrahedra + pyramids round the rest")
                 told.append(HEX_LOCAL.format(name=name, tets=int(br.get("tetra") or 0),
@@ -362,7 +368,7 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
         rec["words"] = SR.words(rec)
     rec["seconds"] = round(time.time() - started, 1)
     (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
-    _keep_outcome(ws, rec, told)
+    _keep_outcome(ws, rec, told, built)
     if rec.get("made") and solve and m is not None:
         # the decks checked in CalculiX where it is installed: after the files, so a stop here loses nothing
         try:
@@ -576,6 +582,20 @@ class _Handed(Exception):
     """The model is handed to the standard solid route (to_solid): nothing more is built here."""
 
 
+def wedges_why(br: Mapping) -> str:
+    """NOTE-spec32: the sentence that says why a swept body has wedges - the corner columns where two slanted faces
+    meet are built of them - or "" (no wedges, or none of them from such a column)."""
+    cr = (br.get("tapered_holes") or {}).get("creases") if isinstance(br.get("tapered_holes"), Mapping) else None
+    if not isinstance(cr, Mapping) or not cr.get("kept"):
+        return ""
+    w, c, penta = int(cr.get("wedges") or 0), int(cr.get("columns") or 0), int(br.get("penta") or 0)
+    if w <= 0 or c <= 0 or penta <= 0:
+        return ""
+    head = (f"The {penta:,} wedges are" if w >= penta else f"{w:,} of the wedges are") + (
+        " in the corner column" if c == 1 else f" in the {c} corner columns")
+    return HEX_WEDGES_WHY.format(head=head)
+
+
 def along_words(br: Mapping) -> str:
     """NOTE-spec18: a swept body's direction as the user reads it ("" when the record holds none)."""
     v = [float(x) for x in br.get("sweep_axis") or [] if isinstance(x, (int, float))]
@@ -694,14 +714,72 @@ def summary(checks: Mapping) -> dict:
     return out
 
 
-def _keep_outcome(ws: Path, rec: Mapping, told: list[str]) -> None:
-    """model_spec_outcome.json (engines/body_treatment.OUTCOME_FILE): the lines said, and each ask's status."""
+#: PLAN-hex21 (read on dev, 12 Dec): WHAT THE BUILDER DID TO EACH BODY IS KEPT WITH THE RESULT. A count on dev
+#: differed from the lab's and nothing delivered said how the body had been built (its layers, its rings, which of
+#: its steps were moved) - the record stayed on the worker. It is kept in the outcome file under its own key
+#: "built", apart from "rows" (which the card, the result's text and the chat read): numbers and our own notes
+#: only - no rule id in any sentence (they are listed once, under "rules"), no path, none of the mesher's words.
+TRACE_KEY = "built"
+TRACE_KEYS = ("treatment", "mesh", "size_mm", "size_from", "spec_size_mm", "sweep_axis", "levels_mm", "layers",
+              "hexa", "penta", "tetra", "pyramids", "hex_share", "volume_mm3", "cad_volume_mm3", "mesh_volume_mm3",
+              "seeded", "washer_rings", "tapered_holes", "size_fitted", "local_as_whole", "mesh_s", "fallback",
+              "sweep_notes", "flat_notes", "prism_notes", "not_prismatic")
+_RULE_ID = re.compile(r"\b(?:PLAN|NOTE)-[A-Za-z]*\d+\w*")
+_RULE_PAREN = re.compile(r"\s*\((?:\s*(?:PLAN|NOTE)-[A-Za-z]*\d+\w*\s*,?)+\s*\)")
+_NOT_OURS = re.compile(r"\b\w*(?:Error|Exception)\b|Traceback|(?:/[\w.\-]+){2,}|[A-Za-z]:\\\\")
+_TRACE_MOST = 40
+
+
+def trace(built: Mapping | None) -> dict:
+    """PLAN-hex21: {body: what the builder did to it} for the outcome file - TRACE_KEYS only, every sentence without
+    its rule ids (listed under the body's "rules"), a sentence holding a path or an error's name left out.
+    Never raises; {} with nothing built."""
+    out: dict = {}
+    try:
+        for pid, br in ((built or {}).get("bodies") or {}).items():
+            rules: set[str] = set()
+
+            def clean(v, rules=rules):
+                if isinstance(v, Mapping):
+                    got = {}
+                    for k, x in v.items():
+                        if str(k) == "rule":
+                            rules.update(_RULE_ID.findall(str(x)))
+                            continue
+                        y = clean(x)
+                        if y is not None:
+                            got[str(k)] = y
+                    return got
+                if isinstance(v, (list, tuple, np.ndarray)):
+                    return [y for y in (clean(x) for x in list(v)[:_TRACE_MOST]) if y is not None]
+                if isinstance(v, str):
+                    rules.update(_RULE_ID.findall(v))
+                    s = plain(_RULE_ID.sub("", _RULE_PAREN.sub("", v))) if v else ""
+                    s = re.sub(r"\(\s*,\s*", "(", re.sub(r"\s{2,}", " ", s)).strip()
+                    return None if _NOT_OURS.search(s) or s == NOT_THAT_WAY else s[:400]
+                return _plain(v) if isinstance(v, (np.integer, np.floating)) else v
+
+            row = {k: clean(br[k]) for k in TRACE_KEYS if br.get(k) is not None}
+            row = {k: v for k, v in row.items() if v is not None}
+            if row:
+                out[str(pid)] = {**row, "rules": sorted(rules)}
+    except Exception as exc:  # noqa: BLE001 - a trace for us; the model is the result
+        logger.info("model route: the builder's record was not kept (%s)", type(exc).__name__)
+        return {}
+    return out
+
+
+def _keep_outcome(ws: Path, rec: Mapping, told: list[str], built: Mapping | None = None) -> None:
+    """model_spec_outcome.json (engines/body_treatment.OUTCOME_FILE): the lines said, each ask's status, and
+    (PLAN-hex21, TRACE_KEY) what the builder did to each body."""
     from meshpipeline.engines.body_treatment import OUTCOME_FILE
 
     try:
+        kept = trace(built)
         Path(ws, OUTCOME_FILE).write_text(json.dumps({"told": told, "made": bool(rec.get("made")),
                                                       "treatments": rec.get("treatments"),
-                                                      "rows": rec.get("spec_outcome") or {}}, indent=1,
+                                                      "rows": rec.get("spec_outcome") or {},
+                                                      **({TRACE_KEY: kept} if kept else {})}, indent=1,
                                                      default=_plain))
         if told:
             from meshpipeline.contracts.user_notes import record_remark
@@ -724,4 +802,4 @@ def _plain(v):
 __all__ = ["DECKS", "FOLDER", "RULE", "RULE_WORDS", "along_words", "made_of", "not_taken", "outcome", "run", "taken", "TO_SOLID_KEY", "RULE_TO_SOLID",
            "no_bricks_why", "to_solid", "whole_size_mm", "built_sizes", "said_name", "plain", "keep_raw",
            "raw_detail", "DETAIL_FILE", "local_sizes", "local_by_body",
-           "wanted", "write_msh"]
+           "wanted", "write_msh", "trace", "TRACE_KEY", "TRACE_KEYS"]

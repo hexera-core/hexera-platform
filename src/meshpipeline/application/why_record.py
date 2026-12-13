@@ -46,6 +46,7 @@ _PICK_WORDS = {
     "ENG-12": "it is the first pick for a closed CAD solid in this flow{reason}.",
     "ENG-13": "it is the first pick for a file that is not one clean closed solid, wrapped into one first{reason}.",
     "ENG-16": "it is the first pick for flow through a CAD part with its openings confirmed{reason}.",
+    "ENG-17": "it is the first pick for this file whichever way the one fact not measured yet turns out{reason}.",
     "ENG-4": "it ranked first on its lab record for {shape}{reason}.",
     "ENG-4-thin": "it ranked first for {shape}, on little lab evidence{reason}.",
     "ENG-6": "the user named it, so it is never switched on its own.",

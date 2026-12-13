@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from meshpipeline.engines import plate_prism as pp
+from meshpipeline.engines import plate_ring_grid as _rg
 
 #: gmsh element type -> (our kind, node count)
 _GMSH = {4: ("CTETRA", 4), 5: ("CHEXA", 8), 6: ("CPENTA", 6), 7: ("CPYRAM", 5)}
@@ -281,12 +282,12 @@ def _ring_rows(gmsh, cap: int, origin, e1, e2, centre, r: float, big: float, siz
     turn = sum(a for _c, a in inner)
     if not inner or not outer or len(lines) != 2 or len(set(corners)) != 4             or abs(turn - sum(a for _c, a in outer)) > 1e-3:
         return None
-    n_arc = max(2, int(round(turn * 0.5 * (r + big) / size_mm)), len(inner), len(outer))
-    n_row = max(1, int(round((big - r) / size_mm)))
+    n_arc = max(2, _rg.whole(turn * 0.5 * (r + big) / size_mm), len(inner), len(outer))
+    n_row = max(1, _rg.whole((big - r) / size_mm))
     for group in (inner, outer):
         left = n_arc
         for k, (c, a) in enumerate(group):
-            n = left if k == len(group) - 1 else min(max(1, int(round(n_arc * a / turn))), left - (len(group) - 1 - k))
+            n = left if k == len(group) - 1 else min(max(1, _rg.whole(n_arc * a / turn)), left - (len(group) - 1 - k))
             left -= n
             gmsh.model.mesh.setTransfiniteCurve(c, n + 1)
     for c in lines:
@@ -448,7 +449,7 @@ def _mesh_mixed(solid, work: Path, *, size_mm: float) -> Solid:
                   <= 1e-6 * max(occ.getMass(2, low[0]), 1e-9))
             if ok:
                 prism_pieces[p] = (low[0], high[0], zl, zh)
-                layers[p] = max(1, int(round((zh - zl) / size_mm)))
+                layers[p] = max(1, _rg.whole((zh - zl) / size_mm))
             else:
                 tet_pieces.append(p)
         if not prism_pieces:

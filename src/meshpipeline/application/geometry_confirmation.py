@@ -986,23 +986,36 @@ ONE_MOUTH_QUESTION = ("The space inside this part has only one opening, so the f
 #: VER-hold: Proceed on the stage's unmeasured preview is held this long from the preview's writing (the stage's
 #: own wait, ui/js/viewer/geometry_stage.HOLD_MS); past it the user was told what is not known yet and goes on
 PREVIEW_HOLD_S = 60.0
-STILL_MEASURING = "Still measuring your part - a few seconds. Proceed again when its openings show."
+#: CHAT-N8 (dev, 12 Dec, the first case after a deploy, exercise_jion for FEA): "Could not confirm: Still measuring
+#: your part - a few seconds. Proceed again when its openings show." - on an FEA part, which has no openings, and for
+#: about 4 minutes, not a few seconds. The words name what is still measured ON THIS ROUTE and how long Proceed can be
+#: held at most; the hold is counted from when the preview was first stored (`preview_at`), never from the check's
+#: latest write (a naming landed on the preview, the size choice stored on it: each rewrite restarted the minute)
+RULE_HOLD_WORDS = "CHAT-N8"
+STILL_MEASURING = ("Still measuring your part: its openings and the clean check are not in yet. Press Proceed again "
+                   "in {s} s at most - it goes on then, with or without them.")
+STILL_MEASURING_FEA = ("Still measuring your part: its walls and the clean check are not in yet. Press Proceed again "
+                       "in {s} s at most - it goes on then, with or without them.")
 
 
-def preview_hold(stored_check: dict | None, now: float) -> str:
+def preview_hold(stored_check: dict | None, now: float, *, fea: bool = False) -> str:
     """VER-hold: the line that holds Proceed while the stored check is still the stage's quick preview - its
     "solid body, flow around it, no openings" are defaults, nobody's answer (case 6, 10 Dec) - for PREVIEW_HOLD_S
-    from its writing; "" once the full reading landed, the preview was left standing ("kept": nothing more is
-    coming), or the wait is over."""
+    from when the preview was first stored; "" once the full reading landed, the preview was left standing ("kept":
+    nothing more is coming), or the wait is over. `fea`: an FEA part's words (its walls, no openings)."""
     check = stored_check if isinstance(stored_check, dict) else {}
     facts = check.get("facts") if isinstance(check.get("facts"), dict) else {}
     if facts.get("preview") is not True or check.get("preview") == "kept":
         return ""
     try:
-        written = float(check.get("written_at") or 0.0)
+        since = float(check.get("preview_at") or check.get("written_at") or 0.0)
     except (TypeError, ValueError):
-        written = 0.0
-    return STILL_MEASURING if written and now - written < PREVIEW_HOLD_S else ""
+        since = 0.0
+    left = PREVIEW_HOLD_S - (now - since)
+    if not since or left <= 0:
+        return ""
+    import math
+    return (STILL_MEASURING_FEA if fea else STILL_MEASURING).format(s=max(1, math.ceil(left)))
 
 
 FLOW_SAID_RULE = "FLOW-said"

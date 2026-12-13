@@ -213,9 +213,15 @@ def roots_block(rules: Mapping) -> dict | None:
 def results(workspace) -> dict | None:
     """The block, or None for a workspace that holds no FEA plan."""
     from meshpipeline.contracts.decision_record import limit_met
-    from meshpipeline.engines.fea_plan import held_walls_words
+    from meshpipeline.engines.fea_plan import held_walls_built_words
     from meshpipeline.engines.fea_solvers import judge
-    from meshpipeline.engines.verdict_limits import fea_limits, through_wall_held, through_wall_planned, words
+    from meshpipeline.engines.verdict_limits import (
+        fea_limits,
+        through_wall_built,
+        through_wall_held,
+        through_wall_planned,
+        words,
+    )
 
     ws = Path(workspace)
     plan = _read(ws / "fea_plan.json")
@@ -276,8 +282,10 @@ def results(workspace) -> dict | None:
                          for s in short],
                # PLAN-fea-45: walls held under 2 through by the size typed - said as held, with the way back
                **({"held": held} if held else {}),
-               "words": (f"{'As planned' if reached else 'Fewer than planned'} - {tw_n:.3g} elements through the "
-                         f"thinnest wall. {held_walls_words(held)}"
+               # CHAT-N6: the held walls said once, from the mesh measured ("your 2 mm was held, so the thinnest gets
+               # about 0.86 elements through (1.68 mm wall at Face_7) ...")
+               "words": (f"{'As planned' if reached else 'Fewer than planned'} - "
+                         f"{held_walls_built_words(held, through_wall_built(fea))}"
                          if held and tw_n is not None else
                          f"Yes - at least {tw_n:.3g} elements through every wall "
                          f"({need} {'asked in your notes' if why else 'needed'})."

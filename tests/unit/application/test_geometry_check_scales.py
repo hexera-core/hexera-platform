@@ -283,7 +283,9 @@ def test_the_progress_line_says_the_part_is_shown_while_it_is_measured():
     view = gp.progress_view(stored, None, _scout_record(beat_at=T0 + 40), now=T0 + 60,
                             scout_limit_s=900, naming_limit_s=600)
     assert view["state"] == "running" and view["live"] and view["preview"]
-    assert "press Proceed now" in view["note"]
+    # (03b40491e, 10 Dec: Proceed is held on the preview - the line says the part is shown and still measured, and that
+    # Proceed follows the measuring; it no longer says "press Proceed now")
+    assert view["note"] == gp.PREVIEW_NOTE and "shown beside this chat" in view["note"]
 
 
 # ---------------------------------------------------------------------- the chat's hold ----

@@ -60,7 +60,7 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    opens; the values here are only the fallback. */
 /* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
 export const HOLD_MS = 60 * 1000;
-export const HOLD_WORDS = "Still measuring your part - a few seconds.";
+export const HOLD_WORDS = "Still measuring your part: its openings and the clean check. Proceed opens when they land, or in a minute at most.";
 export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
@@ -1355,20 +1355,47 @@ function initScene(sessionId, box, surf, p) {
      switch on the bar; on by itself only when the check found something, off otherwise, and off the stage is exactly
      as before. Read from what the check stored (cad/edge_health); a stage opened on the quick preview asks again when
      the full reading lands (`loadHealth`, from the stage's update). */
-  let health = null, healthBusy = false, healthBtn = null, healthTries = 0;
+  let health = null, healthBusy = false, healthBtn = null, healthTimer = 0, healthMiss = 0;
+  /* A VIEW NOT THERE YET IS ASKED AGAIN BY ITSELF while the stage is open (12 Dec, V2 live: the stage went on by
+     itself while the plan was still sizing, the watch stopped telling it anything after Proceed, and the Sizes
+     switch never came): an answer of nothing, or one that says to wait, never ends the asking - only the stage
+     going does, and a stage drawn again asks for itself. Slowly: one small read every few seconds. */
+  const VIEW_SLOW_MS = 5000;
+  // a view the route has nothing for at all (no answer, not a wait) is asked ever more slowly - three times every
+  // 5 s, three times every 15 s, then every 30 s: a part that will never have it (a surface model's walls, a part
+  // with no plan face by face, a check that stored no edge health) costs one small read every half minute
+  const missWait = (n) => (n <= 3 ? VIEW_SLOW_MS : n <= 6 ? 15000 : 30000);
   let sizes = null, sizesBtn = null, sizesBusy = false, sizesGot = null;     // VIEW-2 (below)
-  let thick = null, thickBtn = null, thickBusy = false;     // VIEW-3 (below)
+  let thick = null, thickBtn = null, thickBusy = false, thickTimer = 0, thickMiss = 0;     // VIEW-3 (below)
+  /* THE PARTS MODEL OVER THE PART (the notes' rows: intake_view.partsHost lays it on this viewer): the switches stay
+     on the bar above it. A view pressed: the painted part shows and the parts model steps aside, kept exactly as it
+     is, picks and marks too; every view off: it is back. A face is picked while a view is on as on the plain part
+     (viewer/face_pick: one set of picks, drawn on both). A VIEW IS NEVER LEFT ON OUT OF SIGHT: the parts model back
+     in front, or the bar gone from the screen, turns it off - and a view never comes on by itself behind it. */
+  const viewPressed = () => [healthBtn, sizesBtn, thickBtn].some((b) => b && b.getAttribute("aria-pressed") === "true");
+  const partsInFront = () => box.classList.contains("iv-parts-on") && !box.classList.contains("iv-parts-aside");
+  const barShown = () => { const bar = host.querySelector(".vt"); return !!bar && bar.getClientRects().length > 0; };
+  // an offer's faces lit while its line is pointed at show on the part too (lightFaces)
+  const syncAside = () => box.classList.toggle("iv-parts-aside", viewPressed() || !!lit);
+  const owned = (b) => { if (b) { const set = b.set; b.set = (on) => { set(on); syncAside(); }; } return b; };
+  const sight = new MutationObserver(() => {
+    if (!host.isConnected) { sight.disconnect(); return; }
+    if (partsInFront() || !barShown()) { lightFaces(null); offHealth(); offSizes(); offThick(); }
+  });
+  sight.observe(box, { attributes: true, attributeFilter: ["class", "hidden"] });
   async function loadHealth() {
-    if (health || healthBusy || healthTries >= 3) return;     // asked on open and as the reading lands, no more
-    healthBusy = true; healthTries += 1;
+    if (health || healthBusy) return;     // asked on open, as the reading lands, and again by itself until it is there
+    healthBusy = true;
     let got = null;
     try { got = await getEdgeHealth(sessionId); } catch { got = null; }
     healthBusy = false;
-    if (!got || health || !host.isConnected) return;
+    if (health || !host.isConnected) return;
+    clearTimeout(healthTimer); healthTimer = 0;
+    if (!got) { healthTimer = setTimeout(() => { if (host.isConnected) loadHealth(); }, missWait(++healthMiss)); return; }
     health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
     shield(health.legend);
-    healthBtn = addSwitch(host, "health", "Health", (on) => { if (on) { offSizes(); offThick(); } health.set(on); });
-    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !(thick && thick.on());
+    healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) { offSizes(); offThick(); } health.set(on); }));
+    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !(thick && thick.on()) && !partsInFront();
     healthBtn.set(start); health.set(start);
   }
   loadHealth();
@@ -1392,11 +1419,15 @@ function initScene(sessionId, box, surf, p) {
   function offThick() { if (thick && thick.on()) { thick.set(false); if (thickBtn) thickBtn.set(false); } }
   const sizesWait = document.createElement("div");      // said while the plan with the notes is worked out
   sizesWait.className = "gs-legend gs-sizes-wait"; sizesWait.hidden = true; sizesWait.setAttribute("role", "status");
-  sizesWait.innerHTML = '<p class="gs-lg-note">Working out the sizes with your notes…</p>';
+  sizesWait.innerHTML = '<p class="gs-lg-note"></p>';
   host.appendChild(sizesWait);
+  const SIZES_WAIT_WORDS = "Working out the sizes with your notes…";   // when the route gives no words of its own
   const SIZES_ASKS = 40, SIZES_ASK_MS = 1500;           // a minute of asking again, then the switch lets go
-  const SIZES_QUIET_ASKS = 90, SIZES_QUIET_MS = 2000;   // before there is a switch: three minutes, out of sight
-  let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0;
+  const SIZES_QUIET_ASKS = 90, SIZES_QUIET_MS = 2000;   // before there is a switch: three minutes, then slowly
+  // CHAT-N8: sizes typed before the part check is confirmed go into the plan only once it is - that can be minutes:
+  // asked again slowly for as long as the stage is open, the line kept up, and the switch never let go for it
+  const SIZES_TYPED = "typed";
+  let sizesTries = 0, sizesTimer = 0, sizesQuiet = 0, sizesMiss = 0;
   const sizesPressed = () => !!(sizesBtn && sizesBtn.getAttribute("aria-pressed") === "true");
   function sizesIdle() { clearTimeout(sizesTimer); sizesTimer = 0; sizesTries = 0; sizesWait.hidden = true; }
   async function loadSizes(show = false) {
@@ -1404,39 +1435,52 @@ function initScene(sessionId, box, surf, p) {
     sizesBusy = true;
     let got = null;
     try { got = await getPlanSizes(sessionId); } catch { got = null; }
+    if (got) sizesMiss = 0;
     sizesBusy = false;
     if (!host.isConnected) return;
     const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
     if (got && got.pending) {
-      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on
+      // the plan with the user's notes is not ready: nothing from before them is painted; asked again while it is on,
+      // the route's own words on the line (why it waits)
+      const typed = got.pending_why === SIZES_TYPED;
+      sizesWait.firstElementChild.textContent = String(got.words || "").trim() || SIZES_WAIT_WORDS;
       if (sizes && sizes.on()) sizes.set(false);
       if (!wanted) {
         // the stage opened while notes typed with the upload were still costed: there is no switch to press yet, so
-        // it is asked again out of sight until the plan is there - the switch then appears by itself
-        if (!sizes && ++sizesQuiet <= SIZES_QUIET_ASKS) {
+        // it is asked again out of sight until the plan is there - the switch then appears by itself (past three
+        // minutes more slowly, never given up while the stage is open)
+        if (!sizes) {
+          const slow = typed || ++sizesQuiet > SIZES_QUIET_ASKS;
           clearTimeout(sizesTimer);
-          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, SIZES_QUIET_MS);
+          sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, slow ? VIEW_SLOW_MS : SIZES_QUIET_MS);
         }
         return;
       }
-      if (++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
+      if (!typed && ++sizesTries > SIZES_ASKS) { sizesIdle(); sizesBtn.set(false); return; }
       sizesWait.hidden = false;
       clearTimeout(sizesTimer);
-      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); }, SIZES_ASK_MS);
+      sizesTimer = setTimeout(() => { if (host.isConnected && sizesPressed()) loadSizes(true); else sizesIdle(); },
+                              typed ? VIEW_SLOW_MS : SIZES_ASK_MS);
       return;
     }
     sizesIdle(); sizesQuiet = 0;
-    if (!got) { if (wanted) sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
+    if (!got) {
+      if (wanted) { sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
+      // NO PLAN YET (the part still sized, its faces not kept yet, the route not answering): with no switch, asked
+      // again by itself - after Proceed nothing else tells the stage the plan has landed
+      if (!sizes) sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, missWait(++sizesMiss));
+      return;
+    }
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
     sizesGot = got;
     sizes = mountSizes(sizeScene, got, p);
     shield(sizes.legend);
-    sizesBtn = addSwitch(host, "sizes", "Sizes", (on) => {
+    sizesBtn = owned(addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizesIdle(); sizes.set(false); return; }
       offHealth(); offThick();
       loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
-    });
+    }));
     if (wanted || was) { offHealth(); offThick(); sizes.set(true); sizesBtn.set(true); }
   }
 
@@ -1452,16 +1496,20 @@ function initScene(sessionId, box, surf, p) {
     let got = null;
     try { got = await getThickness(sessionId); } catch { got = null; }
     thickBusy = false;
-    if (!got || !host.isConnected) return;
+    if (!host.isConnected) return;
+    clearTimeout(thickTimer); thickTimer = 0;
+    // NO WALLS YET (the measurement stored after the stage opened, after Proceed too): with no switch, asked again by
+    // itself - nothing else tells an answered stage the walls have landed
+    if (!got) { if (!thick) thickTimer = setTimeout(() => { if (host.isConnected) loadThickness(false); }, missWait(++thickMiss)); return; }
     const was = !!(thick && thick.on());
     if (thick) thick.stop();
     thick = mountThickness({ ...sizeScene, plain: BODY }, got, p);
     shield(thick.legend);
-    thickBtn = addSwitch(host, "thickness", "Thickness", (on) => {
+    thickBtn = owned(addSwitch(host, "thickness", "Thickness", (on) => {
       if (!on) { thick.set(false); return; }
       offHealth(); offSizes(); thick.set(true);
       loadThickness(true);
-    });
+    }));
     if (show || was) { offHealth(); offSizes(); thick.set(true); thickBtn.set(true); }
   }
 
@@ -1476,7 +1524,7 @@ function initScene(sessionId, box, surf, p) {
     litKey = key;
     if (lit) { lit.set(false); lit.stop(); lit = null; }
     if (litHid) { litHid.set(true); litHid = null; }
-    if (!ids || !ids.length || !sizesGot || !host.isConnected) { rw.render(); return; }
+    if (!ids || !ids.length || !sizesGot || !host.isConnected) { syncAside(); rw.render(); return; }
     const want = new Set(ids.map(String));
     const acc = themeRgb(KEPT_TOKEN[0], KEPT_TOKEN[1]);
     litHid = [sizes, thick].find((v) => v && v.on()) || null;
@@ -1484,6 +1532,7 @@ function initScene(sessionId, box, surf, p) {
     lit = mountFacePaint({ ...sizeScene, plain: BODY }, sizesGot, { colour: (f) => (want.has(String(f.id)) ? acc : null),
                                                                     legendHtml: "", cls: "gs-lit", label: "", p, quiet: true });
     lit.set(true);
+    syncAside();                       // with the rows shown, the parts model steps aside while they are lit
   }
 
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
@@ -1539,7 +1588,7 @@ function initScene(sessionId, box, surf, p) {
   };
   let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
-    stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); if (thick) thick.stop(); if (lit) lit.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
+    stop: () => { clearTimeout(sizesTimer); clearTimeout(healthTimer); clearTimeout(thickTimer); detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); if (thick) thick.stop(); if (lit) lit.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
     rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt, loadHealth, loadSizes,
     hasSizes: () => !!sizes, loadThickness, hasThickness: () => !!thick, lightFaces,
   };
@@ -1792,10 +1841,11 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
       if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan, p));
-      // VIEW-2: the plan is ready - its sizes can be shown on the part
-      if (scene && !closed && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
-      // VIEW-3: the part is measured - its walls can be shown on it
-      if (scene && !closed && !scene.hasThickness() && m && m.measured) scene.loadThickness();
+      // VIEW-2: the plan is ready - its sizes can be shown on the part, answered or not (the stage goes on by itself
+      // while the plan is still sizing: the plan lands after Proceed, and the part stays on this viewer till the run)
+      if (scene && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
+      // VIEW-3: the part is measured - its walls can be shown on it, answered or not
+      if (scene && !scene.hasThickness() && m && m.measured) scene.loadThickness();
       // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
       // line says what the run does now, never "Sizing" for good
       if (closed) follow(() => settlePlan(panel));
@@ -1824,6 +1874,13 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     /** WORD-tmp2: whether the watch should go on for the size line: the panel still open and the check still sizing
      *  the mesh - so "Sizing the mesh..." is replaced by the sizes when they land, not left standing. */
     awaitsPlan: () => !closed && box.isConnected && !!f.plan && f.plan.state === "sizing",
+    /** Whether the watch should go on after Proceed for a view the stage cannot ask for yet: the Sizes view while the
+     *  plan is still sizing, the Thickness view while the part's measurement is still to come, with the part still on the page -
+     *  the stage asks once they land, and only the watch can tell it so (once asked, the stage keeps asking by itself
+     *  until the view is there). */
+    awaitsViews: () => box.isConnected && !!scene && (
+      (!scene.hasSizes() && !!f.plan && f.plan.state === "sizing")
+      || (!scene.hasThickness() && !f.measure)),
   };
 }
 

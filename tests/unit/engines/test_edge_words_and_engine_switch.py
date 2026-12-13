@@ -56,12 +56,16 @@ def test_a_place_not_on_a_one_body_model_never_moves_the_engine_but_a_named_part
     assert CR.steer(sec, "bodyfit", LADDER, regions=None)["engine"] == "snappy"
 
 
-def test_a_resolved_ask_the_first_pick_cannot_set_still_moves_it():
-    # a size on faces the user picked: located, and only the cube mesher sets a size there
+def test_a_size_on_picked_faces_keeps_hex_core_which_sizes_them_itself():
+    # a size on faces the user picked: located - and since VER-mark7 hex core sizes picked faces itself
+    # (cfd_requirements.PICKED_SIZE_ENGINES, engines/bodyfit/mark_sizing), so it is no reason to move. (This test said
+    # "only the cube mesher sets a size there": it passed only after other tests in its shard, and failed alone.)
     quote = "0.5 mm cells on this face"
     sec = _sec("this face", quote, what="size", value=0.5, unit="mm")
     notes = [{"text": quote, "faces": [{"id": 3, "label": "Face 3"}]}]
-    assert CR.steer(sec, "bodyfit", LADDER, regions=[], notes=notes)["engine"] == "snappy"
+    assert "bodyfit" in CR.PICKED_SIZE_ENGINES
+    got = CR.steer(sec, "bodyfit", LADDER, regions=[], notes=notes)
+    assert got["engine"] == "bodyfit" and got["words"] == "" and not got["missing"], got
     assert CR.steer(sec, "bodyfit", LADDER, regions=[])["engine"] == "bodyfit"
 
 

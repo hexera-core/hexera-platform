@@ -66,8 +66,37 @@ class Circle:
     bore: float = 0.0           # PLAN-hex13: the radius of a round hole in the middle of that face (0: none)
 
 
+
+#: PLAN-hex21: THE SAME PART GIVES THE SAME COUNT ON EVERY PATH. A length's element count is the length over the
+#: size to the nearest whole one - and a 3 mm step at 2 mm is 1.5 elements. `int(round(1.5))` is 2, but the product
+#: reads its part in metres and scales it to millimetres, the step measures 2.9999999999 mm, 1.4999999 rounds to 1:
+#: the same file gave 17,390 hexahedra on dev and 16,935 built from the shape in the lab (12 Dec, job 7eb48893). A
+#: count within COUNT_FIRM of a half goes UP, whichever side of the half the noise put it.
+RULE_COUNT = "PLAN-hex21"
+COUNT_FIRM = 1e-6
+
+
+def whole(x: float) -> int:
+    """PLAN-hex21: how many elements a length takes - `x` (the length over the size) to the nearest whole number,
+    a half (to within COUNT_FIRM) going up."""
+    return int(math.floor(float(x) + 0.5 + COUNT_FIRM))
+
+
+#: PLAN-hex25: the ring round a hole of RING_BIG[0] elements in radius or more is RING_BIG[1] elements wide (it is
+#: in two layers from about there: at one element wide its layers were half an element thin at the sides) - where
+#: it has the room for that on every side and beside every other hole; else it is the ring it was (a hole of radius
+#: 20 standing 2 mm from an edge, 1 mm elements: the wider ring had to run out to the edge, and a cell there was 14
+#: times as long as wide)
+RING_BIG = (7.0, 1.5)
+
+
 def ring_width(r: float, size: float) -> float:
     return min(size, max(RING_FLOOR * size, RING_OF_RADIUS * r))
+
+
+def _roomy_width(r: float, size: float) -> float:
+    """PLAN-hex25: the ring's width where it has the room: RING_BIG[1] elements round a big hole."""
+    return RING_BIG[1] * size if r >= RING_BIG[0] * size else ring_width(r, size)
 
 
 def _sides(c: Circle, rect, size: float):
@@ -86,6 +115,9 @@ def _sides(c: Circle, rect, size: float):
             raise NoLayout("a hole stands too near the section's edge for a ring")
     if (out[0] is not None or out[2] is not None) and (out[1] is not None or out[3] is not None):
         raise NoLayout("a hole stands in a corner of the section")
+    roomy = _roomy_width(c.r, size)
+    if all(h is None for h in out) and min(u1 - c.u, v1 - c.v, c.u - u0, c.v - v0) - c.r >= roomy + ROW_ROOM * size:
+        w = roomy                                                     # (PLAN-hex25: free on every side with room)
     return out, w
 
 
@@ -99,8 +131,11 @@ def _beside(circles, size: float) -> list[float]:
         for j in range(i + 1, len(circles)):
             b = circles[j]
             room = math.hypot(a.u - b.u, a.v - b.v) - a.r - b.r - ROW_ROOM * size
+            if _roomy_width(a.r, size) + _roomy_width(b.r, size) <= room:
+                continue
             wa, wb = ring_width(a.r, size), ring_width(b.r, size)
             if wa + wb <= room:
+                cap[i], cap[j] = min(cap[i], wa), min(cap[j], wb)     # (PLAN-hex25: no room for the wider rings)
                 continue
             if room < 2.0 * RING_FLOOR * size:
                 raise NoLayout("two holes stand too near each other for a ring each")
@@ -131,7 +166,31 @@ STEP_LONG = 4.0
 HELD_LONG = 4.0
 
 
-def _rim(c: Circle, clamp, w: float, ku: int, kv: int, at=None, floor: float = 0.0):
+#: PLAN-hex25: THE RING ROUND A BIG HOLE IS PART-WAY SQUARE ON ITS OUTER SIDE. The ring's outer nodes are the rim
+#: of a square block of cells, put on a circle: at each of the block's four corners the circle runs at 45 degrees to
+#: both rows, so the two cells beside the corner open at 45 degrees until the rows bend - and between a circle of
+#: radius R and its square there is more room to bend through the bigger R is in elements. Measured 12 Dec, the least
+#: corner in plan with no other feature near: 65 degrees at R = 2 elements, 57 at 4, 46.4 at 8, 38.9 at 12, 33.6 at
+#: 16, 28 at 21 - past the 45 degree limit from about 9 elements (and a countersink four elements wide tipped the 46
+#: over: 176 elements past on a plate at 1 mm). Now a free ring's outer side lies SQUARE of the way from its circle
+#: to the square round it - SQUARE_PER per element of the ring's radius over SQUARE_FROM, SQUARE_MOST at most - the
+#: ring wider at the four corners (an O-grid's rim), and in as many layers as its width there asks for. The hole's
+#: own circle is untouched. A countersunk plate at 1 mm: 176 elements past a limit -> 0. Least corner now 54 - 62
+#: degrees from 8 to 21 elements; a ring whose outer radius is SQUARE_FROM elements or fewer (a hole of about 3) is
+#: laid out exactly as before. A ring run out to an edge or a step line is not squared (PLAN-hex9 shapes that one).
+RULE_SQUARE = "PLAN-hex25"
+SQUARE_FROM = 4.0
+SQUARE_PER = 0.05
+SQUARE_MOST = 0.6
+SQUARE_CORNER = 1.25
+
+
+def squareness(rho: float, size: float) -> float:
+    """PLAN-hex25: how far a free ring's outer side lies from its circle (0) to the square round it (1)."""
+    return float(min(SQUARE_MOST, max(0.0, SQUARE_PER * (float(rho) / float(size) - SQUARE_FROM))))
+
+
+def _rim(c: Circle, clamp, w: float, ku: int, kv: int, at=None, floor: float = 0.0, square: float = 0.0):
     """The ring's outer nodes, counter-clockwise from the block's bottom-right corner: angles and radii.
     Equal angles; a node of a side run out to an edge lies on that edge, a free corner on the ring's circle, the
     nodes of a free side between its corners' radii.
@@ -177,6 +236,9 @@ def _rim(c: Circle, clamp, w: float, ku: int, kv: int, at=None, floor: float = 0
             for t in range(a + 1, b):
                 s = (t - a) / (b - a)
                 rad[t] = ra + (rb - ra) * s - dip * (1.0 - abs(2.0 * s - 1.0) ** SIDE_DIP_POWER)
+    if square > 0.0 and not held:
+        # PLAN-hex25: a free ring's outer side part-way out to the square round its circle
+        rad = rad * ((1.0 - square) + square / np.maximum(np.abs(np.cos(th)), np.abs(np.sin(th))))
     if at is not None and held:
         round_ = rad[:, None] * np.stack([np.cos(th), np.sin(th)], axis=1)
         for share in (HELD_SQUARE, 0.5 * HELD_SQUARE):               # (less square where the ring would get thin)
@@ -192,7 +254,7 @@ def _counts(c: Circle, clamp, w: float, size: float, rect):
     """Cells along the block's sides (ku along u, kv along v) as first planned."""
     u0, u1, v0, v1 = rect
     rho = c.r + w
-    k = max(2, int(round(BLOCK_PER_RADIUS * rho / size)))
+    k = max(2, whole(BLOCK_PER_RADIUS * rho / size))
     if all(h is None for h in clamp):
         return k, k
     v_held = clamp[1] is not None or clamp[3] is not None
@@ -204,10 +266,10 @@ def _counts(c: Circle, clamp, w: float, size: float, rect):
     top = (clamp[1] if clamp[1] is not None else 0.9 * rho) + (clamp[3] if clamp[3] is not None else 0.9 * rho)
     wide = (clamp[0] if clamp[0] is not None else 0.9 * rho) + (clamp[2] if clamp[2] is not None else 0.9 * rho)
     if v_held:
-        kv = max(2, int(round(top / size)))
-        return max(2, int(round(kv * a / max(1.0 - a, 1e-9)))), kv
-    ku = max(2, int(round(wide / size)))
-    return ku, max(2, int(round(ku * a / max(1.0 - a, 1e-9))))
+        kv = max(2, whole(top / size))
+        return max(2, whole(kv * a / max(1.0 - a, 1e-9))), kv
+    ku = max(2, whole(wide / size))
+    return ku, max(2, whole(ku * a / max(1.0 - a, 1e-9)))
 
 
 def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect):
@@ -263,7 +325,7 @@ def _fine(lines: np.ndarray, size: float) -> np.ndarray:
     """Every grid line: each stretch between two main lines in equal cells of about the element size."""
     out = [float(lines[0])]
     for a, b in zip(lines[:-1], lines[1:], strict=True):
-        n = max(1, int(round((b - a) / size)))
+        n = max(1, whole((b - a) / size))
         out.extend(float(a + (b - a) * k / n) for k in range(1, n + 1))
     return np.array(out)
 
@@ -313,7 +375,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
         clamp, w = _sides(c, own, size)
         w = min(_even(c, clamp, w, own, size), narrow[k])
         ku, kv = _counts(c, clamp, w, size, own)
-        th, rad = _rim(c, clamp, w, ku, kv)
+        th, rad = _rim(c, clamp, w, ku, kv, square=squareness(c.r + w, size))
         plans.append({"c": c, "clamp": clamp, "w": w, "box": _block(c, clamp, th, rad, ku, kv, own)})
     need_u = tuple(float(x) for x in must_u if not np.any(np.abs(us - float(x)) < 1e-7 * (u1 - u0)))
     need_v = tuple(float(x) for x in must_v if not np.any(np.abs(vs - float(x)) < 1e-7 * (v1 - v0)))
@@ -409,7 +471,8 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
         rim = np.array([ids[i1, j] for j in range(j0, j1)] + [ids[i, j1] for i in range(i1, i0, -1)]
                        + [ids[i0, j] for j in range(j1, j0, -1)] + [ids[i, j0] for i in range(i0, i1)])
         centre = np.array([c.u, c.v])
-        th, rad = _rim(c, p["clamp"], p["w"], ku, kv, xy[rim] - centre, RING_MIN * size)
+        square = 0.0 if any(h is not None for h in p["clamp"]) else squareness(c.r + p["w"], size)
+        th, rad = _rim(c, p["clamp"], p["w"], ku, kv, xy[rim] - centre, RING_MIN * size, square=square)
         if float((rad - c.r).min()) < RING_MIN * size:
             raise NoLayout("no room for a ring round a hole")
         n = len(rim)
@@ -418,7 +481,16 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
         fixed[rim] = True
         nxt = np.roll(np.arange(n), -1)
         wide = float((rad - c.r).mean())
-        layers = max(1, int(round(wide / size))) if wide > LAYER_FROM * size else 1
+        layers = max(1, whole(wide / size)) if wide > LAYER_FROM * size else 1
+        if square > 0.0:
+            # PLAN-hex25: a part-way square ring is narrow at its sides and wide at its corners: the layer count
+            # that leaves its cells least long, both there (thin across) and at the corners (long across). With the
+            # count from its mean width the corner cells were two elements long, and a countersink's cone
+            # stretched them past 5 to 1; with the count from its corners the side cells were a sixth of an element
+            # (a long corner cell counts SQUARE_CORNER times a thin side cell: it is the one a step or a cone on
+            # the hole stretches further)
+            lo, hi = float((rad - c.r).min()) / size, float((rad - c.r).max()) / size
+            layers = min(range(1, int(hi) + 2), key=lambda k: (max(k / lo, SQUARE_CORNER * hi / k), k))
         if layers == 1 and float((rad - c.r).max()) > HELD_LONG * 2.0 * c.r * math.sin(math.pi / n):
             layers = 2                                                # (PLAN-hex9: never a cell five times as long)
         last = rim
@@ -439,7 +511,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
             # quads from its circle in to the hole's, on the outer ring's own spokes
             span = c.r - c.bore
             chord = 2.0 * c.bore * math.sin(math.pi / n)
-            m = max(1, int(round(span / size)), int(math.ceil(span / (BORE_LONG * max(chord, 1e-12)))))
+            m = max(1, whole(span / size), int(math.ceil(span / (BORE_LONG * max(chord, 1e-12)))))
             for s in range(1, m + 1):
                 layer = n_pts + np.arange(n)
                 extra.append(centre + (c.r - span * s / m) * dirs)
@@ -458,7 +530,7 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
                     inner[t] = pa + (pb - pa) * (t - a) / (b - a)
             on_circle = centre + c.r * dirs
             gap = float(np.linalg.norm(on_circle - inner, axis=1).mean())
-            m = max(1, int(round(gap / size)))
+            m = max(1, whole(gap / size))
             for s in range(1, m + 1):
                 layer = n_pts + np.arange(n)
                 extra.append(on_circle * (1 - s / m) + inner * (s / m))
