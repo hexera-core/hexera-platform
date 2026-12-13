@@ -257,3 +257,19 @@ def test_a_mixed_models_measures_count_the_kinds_they_are_read_on(mixed):
         assert m["solid_aspect"]["label"] == "edge ratio"
         assert m["solid_min_angle_quad"]["label"] == "smallest corner angle (four-sided faces)"
     assert m["solid_scaled_jacobian_tet"]["spread"]["n"] == of("CTETRA", "CPYRAM")
+
+
+@pytest.mark.parametrize("case", ["plate", "foot", "mixed"])
+def test_the_reports_mesh_line_names_the_kinds_the_deck_holds(case, request):
+    from tests.hex_route_case import deck_kinds
+
+    from meshpipeline.render.signoff_report import facts_of, view_facts
+    ws, _rec, surf = request.getfixturevalue(case)
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=None, view=view_facts({"engine": "gmsh", "surface": surf}))
+    # "Solid mesh (<the kinds it holds>)" in the product's own kind words, never a bare "Solid mesh" - whichever kinds
+    # the mesher left (read from the delivered deck)
+    said = facts["route"]
+    assert said.startswith("Solid mesh (") and said.endswith(")"), said
+    words = {"CHEXA": "hexahedra", "CPENTA": "wedges", "CTETRA": "tetrahedra", "CPYRAM": "pyramids"}
+    assert set(said[len("Solid mesh ("):-1].split(", ")) == {words[k] for k in deck_kinds(ws)}, said

@@ -1478,6 +1478,8 @@ function initViewer(job,surf,uiCfg){
        view, everything else sinks a little, and the camera glides to frame them, keeping its bearing. The same row
        or bar again, or Esc, goes back: the colouring and the camera the user had. Nothing here changes the mesh. */
     const SEL_LINE=themeRgb('--part-cut',[0.886,0.878,0.831]),MAX_OUTLINED=20000;
+    // RESULT-6: the most elements ringed one by one, and how far apart (px) two rings must be to read as two
+    const RINGS_MAX=24,RING_APART=8;
     const SPREAD=m=>(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
     // ONE NUMBER (RESULT-4): the spread a measure stores, when it carries its count; its places past the limit as
     // the areas read them (turned over like every value here for a measure where lower is worse)
@@ -1538,16 +1540,23 @@ function initViewer(job,surf,uiCfg){
         actor=vtk.Rendering.Core.vtkActor.newInstance();actor.setMapper(mp);actor.setPickable(false);
         const pr=actor.getProperty();pr.setColor(SEL_LINE[0],SEL_LINE[1],SEL_LINE[2]);pr.setLineWidth(2);pr.setLighting(false);
         ren.addActor(actor);}
-      // the elements no drawn face holds: a small ring each, over the view
+      // the elements no drawn face holds: a small ring each, over the view - RESULT-6: only while rings help find them
+      // (RINGS_MAX at most, not piled on one another where the view lands); past that the outlines and the dimmed
+      // rest carry them, and the hint, the card and the problem areas still say the full count
       let svg=null,release=null;
-      if(pts.length){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      if(pts.length&&pts.length<=RINGS_MAX){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
         svg.setAttribute('class','v-selpts');svg.setAttribute('aria-hidden','true');
         svg.innerHTML=pts.map(()=>'<circle r="4"/>').join('');host.appendChild(svg);
         const cs=svg.children;
-        release=overlay.each((aspect,rect)=>{for(let i=0;i<pts.length;i++){const c=cs[i];
+        release=overlay.each((aspect,rect)=>{const xy=[];for(let i=0;i<pts.length;i++){const c=cs[i];
           const nd=ren.worldToNormalizedDisplay(pts[i][0],pts[i][1],pts[i][2],aspect);
           if(!(nd[2]>0&&nd[2]<1)){c.setAttribute('visibility','hidden');continue;}
-          c.setAttribute('visibility','visible');c.setAttribute('cx',nd[0]*rect.width);c.setAttribute('cy',(1-nd[1])*rect.height);}});}
+          const x=nd[0]*rect.width,y=(1-nd[1])*rect.height;xy.push([x,y]);
+          c.setAttribute('visibility','visible');c.setAttribute('cx',x);c.setAttribute('cy',y);}
+          // piled up (most rings within a ring's width of another): a blob finds nothing - the outlines carry it
+          let near=0;for(let i=0;i<xy.length;i++)for(let j=0;j<xy.length;j++)
+            if(i!==j&&Math.hypot(xy[i][0]-xy[j][0],xy[i][1]-xy[j][1])<RING_APART){near++;break;}
+          svg.style.visibility=xy.length>1&&near*2>xy.length?'hidden':'';});}
       sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,pts,actor,svg,release,prev,onState:onState||null,
            words:spec.words||''};
       paintFaces(activeMetric,curRp);
@@ -1746,7 +1755,7 @@ function initViewer(job,surf,uiCfg){
       // again, or clear(), goes back. selection(): what is chosen; spread(m): the bars stored with the result
       select:(spec,onState)=>select(spec,onState),clear:()=>clearSel(),selectBar:(m,i)=>selectBar(m,i),
       selection:()=>sel?{key:sel.key,metric:sel.metric,faces:sel.faces,outlined:sel.outlined,points:sel.points,
-                          words:sel.words}:null,
+                          words:sel.words,rings:sel.svg&&!sel.svg.style.visibility?sel.svg.children.length:0}:null,
       spread:m=>SPREAD(m),
       // the chosen elements' box on screen and the card's (host px), to check the one never covers the other
       selBox:()=>{if(!sel)return null;const W=host.clientWidth,H=host.clientHeight,b=[Infinity,Infinity,-Infinity,-Infinity];
