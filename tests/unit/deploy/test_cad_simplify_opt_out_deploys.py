@@ -75,3 +75,14 @@ def test_the_api_never_carries_the_simplify_choice_to_an_older_fleet():
     assert ok("true", "true", "true") and ok("true", "false", "false") and ok("false", "false", "true")
     # shared dev and production (no slug) never turn the setting on, so the tick there refuses nothing
     assert ok("true", "false", "true", slug="")
+
+
+def test_the_reviewer_runs_in_shadow_wherever_simplification_is_on_and_reaches_the_worker():
+    wf = WORKFLOW.read_text(encoding="utf-8")
+    line = next(x for x in wf.splitlines() if x.strip().startswith("CAD_SIMPLIFY_REVIEWER:"))
+    # shadow only - recorded, never acted on - and only where simplification itself is on (never shared dev or prod)
+    assert "'shadow'" in line and "'live'" not in line
+    assert "needs.target.outputs.deployment_id != 'prod'" in line and "needs.target.outputs.deployment_id != 'dev'" in line
+    assert "inputs.cad_simplify" in line
+    assert 'WORKER_METADATA+=("cad-simplify-reviewer=${CAD_SIMPLIFY_REVIEWER}")' in FLEET.read_text(encoding="utf-8")
+    assert '"cad-simplify-reviewer:CAD_SIMPLIFY_REVIEWER"' in BOOT.read_text(encoding="utf-8")

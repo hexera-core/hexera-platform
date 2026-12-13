@@ -822,6 +822,9 @@ WORKER_METADATA=(
 # is where node_simplify_attempt runs, so this is where it bites.
 [ -z "${CAD_SIMPLIFY_ENABLED:-}" ] \
   || WORKER_METADATA+=("cad-simplify-enabled=${CAD_SIMPLIFY_ENABLED}")
+# ...and its reviewer's posture (agents/simplify_review), also where node_simplify_attempt runs
+[ -z "${CAD_SIMPLIFY_REVIEWER:-}" ] \
+  || WORKER_METADATA+=("cad-simplify-reviewer=${CAD_SIMPLIFY_REVIEWER}")
 # The verdict by measured limits (docs/RULES.md VER), only when the target states it (dev does,
 # prod does not yet): the run decides pass, concerns or fail from the mesh's measured numbers and
 # the AI review only adds notes. Absent, the env object's value (the shipped default, off) stands.
