@@ -156,7 +156,8 @@ def _ai(record: dict, diag_m: float, asked: Mapping | None, ai_state: Mapping, *
 
 
 def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, asked: Mapping | None, user_notes,
-            ai_state: Mapping, state: Mapping, kept: dict | None, key: str, job_id: str = "") -> dict:
+            ai_state: Mapping, state: Mapping, kept: dict | None, key: str, job_id: str = "",
+            offers_unit_mm: float | None = None) -> dict:
     """THE COUNT THE RUN WOULD PLAN for one set of requirements - the run's own steps with the run's own inputs, and
     nothing else: the reading as the run takes it (cad/part_words.as_run: each area with its faces), the notes read
     with the team's standard (`asked`), the AI step's decision on the run's brief (`_ai`), the count the run aims at
@@ -184,8 +185,21 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
     if said:
         side["target"] = said
     side["plan"] = plan_facts(plan, asked)
+    zones = zones_kept(plan)
+    if offers_unit_mm and zones.get("zones"):
+        # PLAN-fea-46: THE OFFERS OF THIS PLAN - each group planned once more with its ask added to these very
+        # requirements (the run's own steps, as above), so "with" and "without" are of the plan the run will mesh: a
+        # size typed for the whole part first, an offer that no longer saves enough under it is not made
+        from meshpipeline.engines import fea_feature_offers as FO
+        tgt = FD.element_target(st, ai, asked)
+
+        def replan(ask: str, faces: list, size_mm: float) -> dict | None:
+            more = FO.with_ask(used, ask, faces, size_mm, surface)
+            return PO.requirements_plan(record, surface, diag_m, asked=asked, part_sizes=more, ai=ai, target=tgt,
+                                        state={**dict(state), "user_notes": st["user_notes"]}, kept=kept, key=key)[1]
+        zones["offers"] = FO.offers(rec, surface, diag_m, plan, unit_mm=float(offers_unit_mm), ai=ai, replan=replan)
     return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used",
-            "zones": zones_kept(plan)}
+            "zones": zones}
 
 
 # CHAT-F4: the plan the run would make with the user's notes, kept beside the check for the plan step's lookups
@@ -306,7 +320,7 @@ def target_said(plan: Mapping) -> dict | None:
 
 def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], section: Mapping | None,
            asked: Mapping | None, user_notes, base_asked: Mapping | None, ai_state: Mapping, state: Mapping,
-           kept: dict | None = None, key: str = "", job_id: str = "") -> dict:
+           kept: dict | None = None, key: str = "", job_id: str = "", offers_unit_mm: float | None = None) -> dict:
     """The cost kept with the reading: {"rule", "before" (None when not known), "after", "factor", "bigger_machine",
     "ai_args" (the AI step's answer, for the run), "floor" (the AI step gave no decision now: the run may still
     refine, so the count is said as "at least"), "seconds"}. `before`: before_of's answer. Raises what the planner
@@ -316,7 +330,8 @@ def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], sec
 
     t0 = time.time()
     common: dict[str, Any] = {"ai_state": ai_state, "state": state, "kept": kept, "key": key, "job_id": job_id}
-    after = planned(record, surface, diag_m, section=section, asked=asked, user_notes=user_notes, **common)
+    after = planned(record, surface, diag_m, section=section, asked=asked, user_notes=user_notes,
+                    offers_unit_mm=offers_unit_mm, **common)
     how, got = before
     b: dict | None = None
     if how == "chained":
@@ -626,9 +641,11 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
         state = {"fea_plan_choice": FC.confirmed_plan_choice(session_id)}
         with tempfile.TemporaryDirectory(prefix="plan_cost_") as tmp:
             record, surface, diag_m, key = _measured(session_id, stored, Path(tmp))
+            facts = stored.get("facts") or {}
             got = costed(record, surface, diag_m, before=before, section=section, asked=asked, user_notes=user_notes,
                          base_asked=base_asked, ai_state=dict(ai_state or {}), state=state,
-                         kept=FC._kept_plans(session_id), key=key, job_id=f"cost-{session_id}")
+                         kept=FC._kept_plans(session_id), key=key, job_id=f"cost-{session_id}",
+                         offers_unit_mm=1000.0 * float(facts.get("scale_to_m") or 0.001))
         try:
             from meshpipeline.application.shell_check import wants_shell
             shell = wants_shell(stored.get("facts"))
@@ -638,6 +655,14 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
             # NOTE-xx: a shell run's mesh is not this solid plan - its count is the shell plan's own (shell_side)
             got = shell_side(got, session_id, asked=asked, user_notes=user_notes)
         notes_plan = got.pop("_notes_plan", None)
+        if isinstance(notes_plan, dict) and "offers" in notes_plan:
+            # PLAN-fea-46: an offer the notes took was planned into this plan, which offers nothing there: kept
+            from meshpipeline.application.fea_check import PLAN_FACT_KEY
+            from meshpipeline.application.mesh_lookup import notes_plan_raw
+            from meshpipeline.engines import fea_feature_offers as FO
+            notes_plan["offers"] = FO.with_taken(notes_plan["offers"], [
+                notes_plan_raw(session_id).get("offers"),
+                ((stored.get("facts") or {}).get(PLAN_FACT_KEY) or {}).get("offers")], user_notes)
         if not shell:
             keep_notes_plan(session_id, notes_plan)
         base = got.pop("base", None)

@@ -423,6 +423,24 @@ def _num(v) -> float | None:
         return None
 
 
+def layer_cover_words(q: Mapping[str, Any] | None) -> str | None:
+    """THE RUN'S WALL-LAYER FIGURE, NAMED AS WHAT IT IS (RESULT-9). layer_coverage_pct is not one quantity: from
+    snappyHexMesh's log ("overall", engines/snappy_hexmesh.parse_layer_coverage) it is the layer cells built out of
+    the layer cells asked - not a share of the walls; its per-wall fallback ("per_patch_min") is the layer thickness
+    reached on the wall with least; the other routes' figure is a share of the walls. The run box, the result
+    panel's row and the chat's facts all say it in these words. None when the run measured none."""
+    q = q if isinstance(q, Mapping) else {}
+    cover = _num(q.get("layer_coverage_pct"))
+    if cover is None:
+        return None
+    src = q.get("layer_coverage_source")
+    if src == "overall":
+        return f"{cover:.0f}% of the wall-layer cells asked were built"
+    if src == "per_patch_min":
+        return f"{cover:.0f}% of the layer thickness asked was reached on the wall with least"
+    return f"Wall layers on {cover:.0f}% of the walls"
+
+
 def wall_count(tw: float) -> str:
     """The elements through a wall as ONE figure on every screen - two significant figures: "0.86", "2.6", "12"
     (CHAT-N6, dev 12 Dec: the panel's "0.9" beside the note's and the chat's "0.86" for the same wall). The result
@@ -559,10 +577,13 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
     layers = _num(q.get("layer_built") if not isinstance(q.get("layer_built"), bool) else None) \
         or _num(q.get("layers")) or _num(q.get("layer_count"))
     cover = _num(q.get("layer_coverage_pct"))
-    if layers and cover is not None:
+    said = layer_cover_words(q)                 # the figure named as what it is (a share of the walls only when it is)
+    if layers and cover is not None and q.get("layer_coverage_source") in ("overall", "per_patch_min"):
+        row("Wall layers", f"{int(layers)} wall layers asked: {said}")
+    elif layers and cover is not None:
         row("Wall layers", f"{int(layers)} wall layers on {cover:.0f}% of the walls")
-    elif cover is not None:
-        row("Wall layers", f"Wall layers on {cover:.0f}% of the walls")
+    elif said:
+        row("Wall layers", said)
     elif layers:
         row("Wall layers", f"{int(layers)} wall layers")
     # the measured notes on a flow mesh too (a wrapped wall, said with where)
@@ -670,5 +691,5 @@ __all__ = ["ATTEMPTS_UNIT", "KINDS", "MAX_CHARS", "MENDED_UNIT", "QUALITY_TITLE"
            "reason_words", "review_notes", "where_words", "wrap_note", "quality_facts", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
            "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
-           "grid_plan_lines", "length_words", "soften",
+           "grid_plan_lines", "layer_cover_words", "length_words", "soften",
            "stage_words", "still_words"]

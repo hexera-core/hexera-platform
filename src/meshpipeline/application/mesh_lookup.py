@@ -531,6 +531,21 @@ def notes_plan(session_id: str) -> dict:
         return {}
 
 
+def notes_plan_raw(session_id: str) -> dict:
+    """The plan last kept with the user's notes, whatever reading it was costed for ({} with none) - for what it
+    carries beyond the plan (PLAN-fea-46: the offers the notes took); never the plan the next run meshes. Never
+    raises."""
+    try:
+        import json
+
+        from meshpipeline.application.geometry_check import check_object_key
+        from meshpipeline.contracts.object_storage import get_object_store
+        got = json.loads(get_object_store().get_bytes(object_key=check_object_key(session_id, NOTES_PLAN_FILE)))
+        return got if isinstance(got, dict) else {}
+    except Exception:  # noqa: BLE001 - none kept
+        return {}
+
+
 def kept_plan(session_id: str) -> dict:
     """The plan for the next run: the one made with the user's notes (CHAT-F4, `notes_plan`) when the latest reading
     of them is costed, else the check's sizing's (made before the notes), of the size choice the run will take

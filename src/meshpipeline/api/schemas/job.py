@@ -82,6 +82,9 @@ class JobStatus_(BaseModel):
     # console read it here while it lived only inside `final_result`, so each row said "You asked: ..." alone (10 Dec).
     # [] on every run that is no change.
     mark_results: list[dict] = []
+    # RESULT-8: the run a change run was made from (its own dispatch payload's), so "Before | After" reads the earlier
+    # mesh after a reload too; None on every run that is no change
+    changed_from: str | None = None
     # WHY THE OWNER CANCELLED, in their words. Set only on a `cancelled` job, and only when they
     # gave one; the closing line itself is the final_message, the same on every surface.
     cancel_reason: str | None = None

@@ -27,22 +27,25 @@ ONE_ASK_S = 5.0 + LOAD_MARGIN_S    # asked every 5 s (a wait, or the first answe
 VIEW_CHECK = {k: v for k, v in _check().items() if k not in ("route", "fea")}   # RENDER FIRST: nothing said yet
 
 
-def _watch(live, sid: str, *, health, view_first: bool = False) -> None:
+def _watch(live, sid: str, *, health, view_first: bool = False, sizing: dict | None = None,
+           sized: dict | None = None) -> None:
     """The check watch (shell/composer) over a stood-in server. /check answers the FEA check with its plan sizing
     (`__sized`: sized), confirmed once the stage's Proceed went through; with `view_first`, the part view until
     `__route`. The planned sizes: 404 before `__answer` is set, then `__answer`; the edge health: 404 until
-    `__health` is set (or `health` from the start)."""
+    `__health` is set (or `health` from the start); the walls: 404 until `__walls` is set."""
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, SIZING = __SIZING__, SIZED = __SIZED__, VIEW = __VIEW__;
       const json = (b) => Promise.resolve(new Response(JSON.stringify(b), {status: 200, headers: {'Content-Type': 'application/json'}}));
       const none = () => Promise.resolve(new Response(JSON.stringify({detail: 'not yet'}), {status: 404, headers: {'Content-Type': 'application/json'}}));
-      Object.assign(window, {__polls: 0, __sizeAsks: 0, __healthAsks: 0, __sizeAt: [], __healthAt: [], __sized: false, __confirmed: false,
+      Object.assign(window, {__polls: 0, __sizeAsks: 0, __healthAsks: 0, __thickAsks: 0, __walls: null,
+                             __sizeAt: [], __healthAt: [], __thickAt: [], __sized: false, __confirmed: false,
                              __route: !__VIEW_FIRST__, __answer: null, __health: __HEALTH__, __faces: 3});
       const real = window.fetch.bind(window);
       window.fetch = (u, o) => {
         const s = String(u);
         if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
         if (s.includes('/geometry/__S__/check/edge-health')) { window.__healthAsks++; window.__healthAt.push(performance.now()); return window.__health ? json(window.__health) : none(); }
+        if (s.includes('/geometry/__S__/check/thickness')) { window.__thickAsks++; window.__thickAt.push(performance.now()); return window.__walls ? json(window.__walls) : none(); }
         if (s.includes('/geometry/__S__/check/plan-sizes')) { window.__sizeAsks++; window.__sizeAt.push(performance.now()); return window.__answer ? json(window.__answer) : none(); }
         if (s.endsWith('/geometry/__S__/check')) {
           window.__polls++;
@@ -65,8 +68,8 @@ def _watch(live, sid: str, *, health, view_first: bool = False) -> None:
       });
       st.set.sessionId('__S__');
       window.__watch = c.watchGeometryCheck('__S__').then(() => { window.__watchDone = true; });
-    })()""".replace("__SKIN__", json.dumps(_skin())).replace("__SIZING__", json.dumps(_check("sizing")))
-       .replace("__SIZED__", json.dumps(_check())).replace("__VIEW__", json.dumps(VIEW_CHECK))
+    })()""".replace("__SKIN__", json.dumps(_skin())).replace("__SIZING__", json.dumps(sizing or _check("sizing")))
+       .replace("__SIZED__", json.dumps(sized or _check())).replace("__VIEW__", json.dumps(VIEW_CHECK))
        .replace("__VIEW_FIRST__", "true" if view_first else "false")
        .replace("__HEALTH__", json.dumps(health)).replace("__S__", sid), timeout=60)
 
@@ -240,13 +243,48 @@ def test_a_clean_part_answered_before_its_reading_landed_gets_health_off_by_itse
     assert _state(live, sid)["health"] == {"onTop": True, "pressed": False}
 
 
+def test_measured_after_proceed_the_stage_gets_its_thickness_switch_by_itself(live):
+    # batch 2 in the same live order: the stage goes on by itself before the part is measured and the plan sized; the
+    # rows come over the part; then the walls and the plan land - the Thickness and Sizes switches come by themselves
+    # and Thickness paints when pressed. (The plan's offer line is not drawn here: a plan line settled at Proceed stays
+    # settled - render/fea_form.followPlan - so after Proceed there is no offer line to point at.)
+    from test_geometry_stage_offers import _with_offers
+    from test_geometry_stage_thickness import _thickness
+    sid = "live-walls"
+    sizing = _check("sizing")
+    del sizing["fea"]["measure"]                     # the measurement is still to come
+    _watch(live, sid, health=_clean(), sizing=sizing, sized=_with_offers(_check()))
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    live.evaluate(f"window.__answer = {json.dumps(_sizes())}")
+    live.wait_for("window.__confirmed", timeout=20, what="the stage to go on by itself")
+    live.wait_for(f"document.getElementById('gstage-{sid}').classList.contains('iv-plain')", timeout=10,
+                  what="the stage answered")
+    _rows(live, sid)
+    live.evaluate(f"window.__walls = {json.dumps(_thickness())}; window.__sized = true")
+    _switch_by_itself(live, sid, "thickness")
+    _switch_by_itself(live, sid, "sizes")
+    st = _state(live, sid)
+    assert st["sizes"] == {"onTop": True, "pressed": False} and st["parts"], st
+    assert live.evaluate(f"window._vdbg['gstage:{sid}'].thickness().on") is False
+    _press(live, sid, "thickness")
+    live.wait_for(f"window._vdbg['gstage:{sid}'].thickness().on", timeout=20, what="Thickness on, pressed")
+    on = _state(live, sid)
+    assert not on["parts"] and len(on["legends"]) == 1 and "1.52 mm – 10 mm" in on["legends"][0], on
+    _shot(live, "v2fix_live_order_thickness_on.png")
+    _press(live, sid, "thickness")
+    live.wait_for(f"!window._vdbg['gstage:{sid}'].thickness().on", timeout=10, what="Thickness off")
+    assert _state(live, sid)["parts"], "the parts model is back"
+    live.wait_for("window.__watchDone === true", timeout=10, what="the watch to stop once both landed")
+    assert_clean(live, "Thickness after Proceed")
+
+
 def _gaps(live, key: str, since: float) -> list:
     return live.evaluate(f"(() => {{ const a = window.{key}.filter((x) => x >= {since});"
                          " return a.slice(1).map((x, i) => (x - a[i]) / 1000); })()")
 
 
 def test_a_view_the_route_has_nothing_for_is_asked_ever_more_slowly_and_never_given_up(live):
-    # a part with no plan face by face and no edge health stored: the route answers 404 for good. The stage keeps
+    # a part with no plan face by face, no edge health and no walls stored: the route answers 404 for good. The stage keeps
     # asking - every 5 s at first, then every 15 s (then every 30 s) - one small read, never a stream of them
     sid = "live-none"
     _watch(live, sid, health=None)
@@ -254,8 +292,8 @@ def test_a_view_the_route_has_nothing_for_is_asked_ever_more_slowly_and_never_gi
     live.evaluate("window.__sized = true")
     live.wait_for("window.__watchDone === true", timeout=30, what="the watch to stop after Proceed")
     since = live.evaluate("performance.now()")
-    live.wait_for("window.__sizeAt.length >= 1 && window.__healthAt.length >= 1", timeout=10, what="the first asks")
-    for key in ("__sizeAt", "__healthAt"):
+    live.wait_for("window.__sizeAt.length >= 1 && window.__healthAt.length >= 1 && window.__thickAt.length >= 1", timeout=10, what="the first asks")
+    for key in ("__sizeAt", "__healthAt", "__thickAt"):
         live.wait_for(f"(() => {{ const a = window.{key}.filter((x) => x >= {since});"
                       " return a.length >= 2 && a[a.length - 1] - a[a.length - 2] > 13000; })()",
                       timeout=75, what=f"{key}: asked every 15 s once nothing came three times")
@@ -308,11 +346,28 @@ def test_a_health_answer_that_cannot_be_drawn_is_nothing_there(live):
     assert_clean(live, "the Health view after answers that could not be drawn")
 
 
+BAD_WALLS = {"points_b64": BROKEN, "tris_b64": BROKEN, "face_b64": BROKEN, "faces": [], "marks": [], "min_mm": 1, "max_mm": 2}
+
+
+def test_a_thickness_answer_that_cannot_be_drawn_is_nothing_there(live):
+    # the stand-in of tests/ui/test_face_pick_after_send answered {} for every /api/ route: Thickness threw into the
+    # page (atob in vtk_load) - an answer the route never gives, and still never a page error
+    from test_geometry_stage_thickness import _thickness
+    sid = "bad-walls"
+    _watch(live, sid, health=_clean(), sizing=_check(), sized=_check())
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    _nothing_there(live, sid, "thickness", "__walls", {})
+    _nothing_there(live, sid, "thickness", "__walls", BAD_WALLS)
+    live.evaluate(f"window.__walls = {json.dumps(_thickness())}")
+    _comes_after_nothing(live, sid, "thickness")
+    assert_clean(live, "the Thickness view after answers that could not be drawn")
+
+
 def test_the_watch_poking_never_slows_the_asking(live):
     # the watch tells the stage the check each time it moves (a busy watch: many times); each tell asks at once, and
     # never makes a view slower - the pace says how long the view has been missing, not how busy the watch was
     sid = "pokes"
-    keys = ("health", "sizes")
+    keys = ("health", "sizes", "thickness")
     _watch(live, sid, health=None)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
     told = json.dumps(dict(_check(), confirmed={"fea_mesh_as": ""}))

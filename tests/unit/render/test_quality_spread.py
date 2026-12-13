@@ -1,4 +1,4 @@
-# Responsibility: Verify RESULT-4's spread of a quality measure - the bars, the limit on a bar edge, the true count past it, the worst places worst first and capped - on the producers that store it with the result (a flow mesh, a solid of tetrahedra, a shell, a model's solid elements), the rows linked to their measure, and the counts the chat is told.
+# Responsibility: Verify RESULT-4's spread of a quality measure - the bars, the limit on a bar edge, the true count past it, the worst places worst first and capped - on the producers that store it with the result (a flow mesh, a solid of tetrahedra, a shell, a model's solid elements), the rows linked to their measure (a limit the user typed: counted and placed at THEIR limit, the report's count), and the counts the chat is told.
 # Boundaries: small meshes made here (numpy, the shared foam fixture); no engine runs.
 from __future__ import annotations
 
@@ -159,3 +159,107 @@ def test_the_chat_is_told_the_same_counts_the_screen_shows():
     from meshpipeline.application.run_context import measured_of
     got = measured_of({"surface": {"quality_fields": fields}})
     assert got["spread_by_measure"]["aspect ratio"]["past_the_limit"] == 4
+
+
+
+# ----------------------------------------------------------------- a limit the user typed (RESULT-4) ----
+
+def _tet_block(n: int = 3, stretch: float = 1.0, corner: float = 0.0):
+    """A block of n^3 cubes, each cut into six tetrahedra; the last layer in x stretched by `stretch`, the far corner
+    pulled out by `corner` along the diagonal (a few bad elements in one place)."""
+    g = np.stack(np.meshgrid(*(np.arange(n + 1.0),) * 3, indexing="ij"), -1).reshape(-1, 3)
+    g[g[:, 0] == n, 0] = n - 1 + stretch
+    g[-1] += corner
+    at = lambda i, j, k: (i * (n + 1) + j) * (n + 1) + k  # noqa: E731
+    T = []
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):
+                c = [at(i, j, k), at(i + 1, j, k), at(i + 1, j + 1, k), at(i, j + 1, k),
+                     at(i, j, k + 1), at(i + 1, j, k + 1), at(i + 1, j + 1, k + 1), at(i, j + 1, k + 1)]
+                for a, b in ((1, 2), (2, 3), (3, 7), (7, 4), (4, 5), (5, 1)):
+                    T.append([c[0], c[a], c[b], c[6]])
+    T = np.asarray(T)
+    faces = np.sort(np.concatenate([T[:, [0, 1, 2]], T[:, [0, 1, 3]], T[:, [0, 2, 3]], T[:, [1, 2, 3]]]), axis=1)
+    u, cnt = np.unique(faces, axis=0, return_counts=True)
+    return g, T, [("Face_1", u[cnt == 1].tolist())]
+
+
+def _report_row(P, T, rid: str, measure: str, op: str, target: float) -> dict:
+    """The requirement report's row for a typed limit, made the way engines/fea_requirements makes it."""
+    from meshpipeline.engines import fea_requirements as FR
+    mesh = SimpleNamespace(node_ids=np.arange(1, len(P) + 1), xyz=P, elements=T + 1)
+    lim = {"id": rid, "measure": measure, "shape": "any", "op": op, "target": target, "share": 0.0, "outer": None}
+    got = FR._limit_row(lim, FR._measures(mesh), len(T))
+    from meshpipeline.engines.mesh_requirements import MEASURES, _g
+    unit, name = MEASURES[measure][2], MEASURES[measure][3]
+    asked = f"{name} {'under' if op == '<=' else 'over'} {_g(target)}{unit}"
+    return {"id": rid, "field": f"limit:{measure}", "asked": asked, "op": op, **got}
+
+
+def test_a_typed_limit_on_tetrahedra_is_counted_and_placed_at_that_limit_with_the_reports_count():
+    from meshpipeline.engines.fea_view_quality import solid_fields
+    P, T, patches = _tet_block(3, stretch=4.0)
+    rows = [_report_row(P, T, "r1", "aspect_ratio", "<=", 2.7), _report_row(P, T, "r2", "min_angle", ">=", 30.0)]
+    assert rows[0]["outside"] > 0 and rows[1]["outside"] > 0 and rows[0]["met"] is False
+    f = solid_fields(P, T, patches, {"requirements": {"rows": rows}})
+    ar, ang = f["asks"]["r1"], f["asks"]["r2"]
+    # ONE NUMBER: the elements past the typed limit are the report's, each placed
+    assert ar["spread"]["past"] == rows[0]["outside"] == len(ar["spread"]["worst"])
+    assert ang["spread"]["past"] == rows[1]["outside"]
+    # the map's aspect ratio reads the user's limit (fea_view_quality._solid_specs): it colours this row
+    assert ar["metric"] == "aspect_ratio" and f["metrics"]["aspect_ratio"]["limit"] == 2.7 and ang["metric"] is None
+    result = [{"key": "asked_r1", "op": "==", "limit": 0, "measured": rows[0]["outside"], "ok": False},
+              {"key": "asked_r2", "op": "==", "limit": 0, "measured": rows[1]["outside"], "ok": False}]
+    assert QS.link_rows(result, f["metrics"], None, f["asks"]) == 2
+    a, b = result
+    assert (a["past_count"], a["past_of"], a["metric"]) == (rows[0]["outside"], "yours", "aspect_ratio")
+    assert "spread" not in a                                # the map's own line is the typed limit already
+    assert b["past_count"] == rows[1]["outside"] and "metric" not in b and len(b["places"]["worst"]) == b["past_count"]
+    assert b["ask"] == {"limit": 30.0, "op": ">="}
+    # the chat is told the same count
+    told = QS.counts_for_chat(f)
+    assert told["your limit: aspect ratio under 2.7"]["past_your_limit"] == rows[0]["outside"]
+
+
+def test_a_value_at_a_typed_limit_is_inside_it_in_the_report_and_on_the_screen():
+    from meshpipeline.engines.mesh_requirements import limit_row, past_target
+    v = np.array([1.0, 2.7, 2.7 * (1 + 1e-9), 2.7 * (1 + 1e-4), 3.0])
+    assert past_target(v, "<=", 2.7).tolist() == [False, False, False, True, True]
+    lim = {"measure": "aspect_ratio", "op": "<=", "target": 2.7, "share": 0.0, "outer": None}
+    assert limit_row(lim, v, len(v))["outside"] == 2
+    got = QS.ask_spread(v, {"id": "x", "measure": "aspect_ratio", "op": "<=", "limit": 2.7}, centres=np.zeros((5, 3)))
+    assert got["spread"]["past"] == 2
+
+
+def test_a_typed_limit_on_a_flow_mesh_counts_the_cells_the_report_counts(tmp_path):
+    import json
+
+    from meshpipeline.engines import cfd_cell_measures as CM
+    from meshpipeline.engines.mesh_requirements import limit_row
+    from meshpipeline.render import face_quality as FQ
+    pm = tmp_path / "constant" / "polyMesh"
+    write_row_of_hexes(pm, shear_last_y=SHEAR)
+    figs = CM.measure(tmp_path)
+    rows = []
+    for rid, measure, target in (("n1", "non_orthogonality", 5.0), ("s1", "skewness", 0.05), ("a1", "aspect_ratio", 1.1)):
+        lim = {"measure": measure, "op": "<=", "target": target, "share": 0.0, "outer": None}
+        rows.append({"id": rid, "field": f"limit:{measure}", "asked": measure, "op": "<=",
+                     **limit_row(lim, figs[measure], int(figs["n_cells"]))})
+    (tmp_path / "mesh_manifest.json").write_text(json.dumps({"quality": {"requirements": {"rows": rows}}}))
+    resp = {"patches": [{"name": "wall"}, {"name": "inlet"}, {"name": "outlet"}]}
+    FQ.attach_quality_fields(resp, pm, non_ortho_limit=65.0)
+    asks = resp["quality_fields"]["asks"]
+    for r in rows:
+        if not r["outside"]:
+            assert r["id"] not in asks
+            continue
+        a = asks[r["id"]]
+        assert a["spread"]["past"] == r["outside"] and a["spread"]["noun"] == "cell", (r, a["spread"])
+        assert len(a["spread"]["worst"]) == r["outside"]
+    no = asks["n1"]
+    assert no["metric"] == "non_ortho" and no["limit"] == 5.0
+    # the map's own line is 65: the row carries its own spread, drawn at 5 while it is chosen
+    result = [{"key": "asked_n1", "ok": False}]
+    QS.link_rows(result, resp["quality_fields"]["metrics"], None, asks)
+    assert result[0]["metric"] == "non_ortho" and result[0]["spread"]["past"] == rows[0]["outside"]

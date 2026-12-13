@@ -1,4 +1,4 @@
-# Responsibility: Verify the stage's views with the notes' "Your model" rows shown (dev-areen 2026-12-12, V2 failed in
+# Responsibility: Verify the stage's views (Health, Sizes, Thickness, an offer's lit faces) with the notes' "Your model" rows shown (dev-areen 2026-12-12, V2 failed in
 # the real console: a typed size drew the parts model over the part, and it hid the view bar with the Health and Sizes
 # switches in it). With the rows shown the switches are on the bar and reachable; pressed, the painted part shows and
 # the parts model steps aside; off, it is back exactly as it was, its picked face kept. A face is still picked while a
@@ -36,11 +36,11 @@ def _sizes() -> dict:
     return PS.build(_plan(), _face_map())
 
 
-def _open(live, health: dict, answers: list) -> None:
-    """The FEA stage, settled, then the notes' rows with the parts model laid over it. The n-th ask for the planned
-    sizes gets answers[n-1] (the last one from then on); a face asked for is Face_4, then Face_5."""
+def _open(live, health: dict, answers: list, check: dict | None = None, thickness: dict | None = None) -> None:
+    """The FEA stage. The n-th ask for the planned sizes gets answers[n-1] (the last one from then on); a face asked
+    for is Face_4, then Face_5; the walls are `thickness` (none: no Thickness switch)."""
     live.evaluate("""(async () => {
-      const SKIN = __SKIN__, HEALTH = __HEALTH__, CHECK = __CHECK__, ANSWERS = __ANSWERS__;
+      const SKIN = __SKIN__, HEALTH = __HEALTH__, CHECK = __CHECK__, ANSWERS = __ANSWERS__, THICK = __THICK__;
       const json = (b) => Promise.resolve(new Response(JSON.stringify(b), {status: 200, headers: {'Content-Type': 'application/json'}}));
       window.__sizeAsks = 0; window.__faces = 3;
       const real = window.fetch.bind(window);
@@ -52,6 +52,8 @@ def _open(live, health: dict, answers: list) -> None:
           window.__sizeAsks++;
           return json(ANSWERS[Math.min(window.__sizeAsks, ANSWERS.length) - 1]);
         }
+        if (s.includes('/geometry/__S__/check/thickness')) return THICK ? json(THICK)
+          : Promise.resolve(new Response(JSON.stringify({detail: 'none'}), {status: 404, headers: {'Content-Type': 'application/json'}}));
         if (s.includes('/check/faces/at')) {
           window.__faces++;
           return json({id: 'Face_' + window.__faces, label: 'Face ' + window.__faces});
@@ -63,16 +65,18 @@ def _open(live, health: dict, answers: list) -> None:
       window.__stage = await openGeometryStage('__S__', CHECK, async () => ({message: 'ok'}),
         {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }});
     })()""".replace("__SKIN__", json.dumps(_skin())).replace("__HEALTH__", json.dumps(health))
-       .replace("__CHECK__", json.dumps(_check())).replace("__ANSWERS__", json.dumps(answers))
+       .replace("__CHECK__", json.dumps(check or _check())).replace("__ANSWERS__", json.dumps(answers))
+       .replace("__THICK__", json.dumps(thickness))
        .replace("__S__", SESSION), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}'] && window._vdbg['gstage:{SESSION}'].health()"
                   f" && window._vdbg['gstage:{SESSION}'].sizes()", timeout=90, what="the FEA stage")
 
 
-def _rows(live) -> None:
-    """The notes' rows, as a typed size makes them: the parts model is drawn on the stage's viewer (intake_view)."""
+def _rows(live, settle: bool = True) -> None:
+    """The notes' rows, as a typed size makes them: the parts model is drawn on the stage's viewer (intake_view). The
+    stage settled first (a face pick is live), or not (its panel, with the offer line, stays)."""
     live.evaluate("""(async () => {
-      window.__stage.settle();
+      if (__SETTLE__) window.__stage.settle();
       const { Stage } = await import('/static/js/render/stage.js');
       const { mountPartsView } = await import('/static/js/viewer/parts_view.js');
       const { partsHost, dropPartsHost } = await import('/static/js/viewer/intake_view.js');
@@ -85,7 +89,7 @@ def _rows(live) -> None:
                      host: () => partsHost(), drop: (el) => dropPartsHost(el)};
       Stage.brief({purpose: 'structural', engine: 'gmsh', user_notes: [{text: '2 mm on the whole part'}],
                    part_matches: done}, async () => {}, parts);
-    })()""".replace("__MODEL__", MODEL), timeout=40)
+    })()""".replace("__MODEL__", MODEL).replace("__SETTLE__", json.dumps(settle)), timeout=40)
     live.wait_for("window.__view && window.__view.debug.ready()", timeout=40, what="the parts model to be drawn")
     assert live.evaluate(f"!!document.querySelector('#gstage-{SESSION} > .iv-parts')"), "the parts on the stage's viewer"
 
@@ -99,7 +103,7 @@ STATE = """(() => {
   const sw = (k) => { const b = document.querySelector(`${S} .vt-switch[data-switch="${k}"]`);
     return b ? {onTop: onTop(b), pressed: b.getAttribute('aria-pressed') === 'true'} : null; };
   const legends = [...document.querySelectorAll(`${S} .gs-legend`)].filter(onTop).map((e) => e.textContent.trim());
-  return {health: sw('health'), sizes: sw('sizes'), legends, parts: shown(document.querySelector(`${S} > .iv-parts`)),
+  return {health: sw('health'), sizes: sw('sizes'), thickness: sw('thickness'), legends, parts: shown(document.querySelector(`${S} > .iv-parts`)),
           picked: window._vdbg.facepick.picked(), tags: window.__view ? window.__view.debug.tags() : null,
           chips: window.__chips.items('chat').filter((i) => i.kind === 'face').map((i) => i.label)};
 })()""".replace("__S__", SESSION)
@@ -212,3 +216,42 @@ def test_with_the_rows_shown_sizes_waits_for_the_notes_and_says_sizes_from_befor
     assert on["sizes"] == {"onTop": True, "pressed": True} and not on["parts"], on
     _shot(live, "v2fix_rows_not_in_sizes.png")
     assert_clean(live, "the Sizes view waiting with the rows shown")
+
+
+def test_with_the_rows_shown_thickness_and_the_offer_line_show_on_the_part_and_give_it_back(live):
+    from test_geometry_stage_offers import _with_offers
+    from test_geometry_stage_thickness import _thickness
+    _open(live, _clean(), [_sizes()], check=_with_offers(_check()), thickness=_thickness())
+    _rows(live, settle=False)
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].thickness()", timeout=20, what="the Thickness view")
+    st = _state(live)
+    assert st["thickness"] == {"onTop": True, "pressed": False} and st["parts"], st
+
+    _press(live, "thickness")
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].thickness().on", timeout=20, what="Thickness on")
+    on = _state(live)
+    assert on["thickness"] == {"onTop": True, "pressed": True} and not on["parts"], on
+    assert len(on["legends"]) == 1 and "1.52 mm – 10 mm" in on["legends"][0], on
+    _shot(live, "v2fix_rows_thickness_on.png")
+    _press(live, "thickness")
+    live.wait_for(f"!window._vdbg['gstage:{SESSION}'].thickness().on", timeout=10, what="Thickness off")
+    assert _state(live)["parts"], "the parts model is back"
+
+    # the offer's line pointed at: its faces lit on the part, the parts model aside until the pointer leaves
+    offer = f"document.querySelector('#gstage-{SESSION} .fea-offer')"
+    live.evaluate(f"{offer}.dispatchEvent(new PointerEvent('pointerover', {{bubbles: true}}))")
+    assert _h(live, "lit()") == ["Face_1", "Face_3"] and not _state(live)["parts"]
+    _shot(live, "v2fix_rows_offer_hover.png")
+    live.evaluate(f"{offer}.dispatchEvent(new PointerEvent('pointerout', {{bubbles: true}}))")
+    assert _h(live, "lit()") == [] and _state(live)["parts"]
+
+    # never on out of sight: the viewer hidden turns Thickness off
+    _press(live, "thickness")
+    live.wait_for(f"window._vdbg['gstage:{SESSION}'].thickness().on", timeout=10, what="Thickness on again")
+    live.evaluate(f"document.getElementById('gstage-{SESSION}').hidden = true")
+    live.wait_for(f"!window._vdbg['gstage:{SESSION}'].thickness().on", timeout=10, what="Thickness off while hidden")
+    assert _h(live, "thickness()")["pressed"] is False
+    live.evaluate(f"document.getElementById('gstage-{SESSION}').hidden = false")
+    back = _state(live)
+    assert back["thickness"] == {"onTop": True, "pressed": False} and back["parts"] and back["legends"] == [], back
+    assert_clean(live, "Thickness and the offer with the rows shown")

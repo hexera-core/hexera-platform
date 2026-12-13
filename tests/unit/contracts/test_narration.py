@@ -281,3 +281,20 @@ def test_the_size_jump_note_says_where_and_rides_with_the_reviews_numbers():
     assert rows[-1]["why"] == ("Element sizes change faster than 1.3x from one element to the next "
                                "(at most 1.8x); the mesh is valid")
     assert N.review_notes({"fea_size_jump": {"smooth": True, "limit": 1.3}}) == []
+
+
+def test_the_wall_layer_figure_is_named_as_what_it_is_in_the_run_box():
+    """RESULT-9: snappy's figure (its log's "Added N out of M cells") is the layer cells built of those asked - never
+    said as a share of the walls; its per-wall fallback is a thickness; another route's figure is a share of the
+    walls and keeps its words."""
+    from meshpipeline.contracts.narration import layer_cover_words, quality_facts
+
+    def facts(**q):
+        return {r["label"]: r["why"] for r in quality_facts({"cells": 590131, **q})}.get("Wall layers")
+    assert layer_cover_words({"layer_coverage_pct": 98.3373, "layer_coverage_source": "overall"}) \
+        == "98% of the wall-layer cells asked were built"
+    assert facts(layer_coverage_pct=98.3373, layer_coverage_source="overall", layers=8) \
+        == "8 wall layers asked: 98% of the wall-layer cells asked were built"
+    assert "of the walls" not in facts(layer_coverage_pct=61.0, layer_coverage_source="per_patch_min", layers=5)
+    assert facts(layer_coverage_pct=93.0, layers=5) == "5 wall layers on 93% of the walls"      # a share of the walls
+    assert layer_cover_words({}) is None

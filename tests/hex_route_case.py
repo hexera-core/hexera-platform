@@ -88,8 +88,12 @@ def deck_kinds(ws: Path) -> dict[str, int]:
     return {k: names.count(k) for k in _KINDS if names.count(k)}
 
 
-def hex_result(ws: Path, *, size_mm: float = 6.0, mm_per_unit: float = 1.0, part: str = "plate") -> tuple[dict, dict]:
-    """(the model route's record, the viewer payload) of a part asked as "hex mesh, <size> mm" in a fresh `ws`."""
+def hex_result(ws: Path, *, size_mm: float = 6.0, mm_per_unit: float = 1.0, part: str = "plate",
+               limits: tuple = ()) -> tuple[dict, dict]:
+    """(the model route's record, the viewer payload) of a part asked as "hex mesh, <size> mm" in a fresh `ws`.
+    `limits`: quality limits typed in the notes, [(the words, measure, op, value)] ("aspect ratio under 4",
+    "aspect_ratio", "<=", 4.0) - read as the notes' reader keeps them (engines/mesh_requirements) and judged after the
+    run as engines/fea_driver judges them (engines/promises.settle_shell)."""
     from meshpipeline.engines import model_route as MRT
     from meshpipeline.engines import shell_delivery as SD
     from meshpipeline.engines.gmsh.spec import _viewer_surface
@@ -101,7 +105,21 @@ def hex_result(ws: Path, *, size_mm: float = 6.0, mm_per_unit: float = 1.0, part
     spec = {"bodies": {"Part_1": {"treatment": "solid_hex", "size_mm": size_mm}},
             "said": [{"text": f"hex mesh, {size_mm:g} mm", "applied_as": "Part_1 as a hex solid", "status": "applied"}]}
     (ws / "model_spec.json").write_text(json.dumps(spec))
+    if limits:
+        from meshpipeline.engines import mesh_requirements as MR
+        base = {"stated_unit": "none", "sizes": [], "element_kind": [], "other": [],
+                "limits": [{"measure": m, "shape": "any", "direction": "max" if op == "<=" else "min", "target": v,
+                            "allowed_percent": 0, "outer": 0, "has_outer": False, "quote": q}
+                           for q, m, op, v in limits]}
+        req, dropped, _na = MR.check(json.dumps(base), ", ".join(q for q, *_r in limits))
+        assert not dropped, dropped
+        MR.write(ws, {"status": "used", "requirements": req})
     rec = MRT.run(ws, step, mm_per_unit=mm_per_unit, source=source, spec=spec, solve=False)
     assert rec.get("made"), rec.get("error")
+    if limits:
+        from meshpipeline.engines import promises as PK
+        from meshpipeline.engines import shell_run as SR
+        assert PK.settle_shell(ws, spec, rec)
+        (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
     assert SD.deliver(ws, rec)
     return rec, _viewer_surface()(ws, roles={}, units="mm")

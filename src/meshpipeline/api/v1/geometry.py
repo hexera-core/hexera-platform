@@ -429,8 +429,12 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         # NOTE-26: the card's count for "go now" is the count such a run plans (with the team's standard and the AI
         # step's decision): kept, it is shown; not yet, it is asked for on the geometry worker
         _facts = await _with_stand(str(session_id), payload.get("facts"), session, owner_id, organization_id)
+        # PLAN-fea-46: the offers of the plan the next run will mesh (the plan kept with the notes; stored, not measured)
+        from meshpipeline.engines.fea_feature_offers import next_run_offers
+        _offers = await asyncio.to_thread(next_run_offers, str(session_id), session, _facts)
         payload["fea"] = await asyncio.to_thread(fea_check.fea_view, _facts,
-                                                 getattr(session, "messages", None), live=_live)
+                                                 getattr(session, "messages", None), live=_live,
+                                                 notes=getattr(session, "user_notes", None), offers=_offers)
         # SHSTAGE-2: A SHELL ONLY WHEN THE USER'S WORDS ASKED FOR ONE - the shell check as it stands (started now when
         # it was asked for after the naming); nothing at all for a solid, the stage from before shell existed
         from meshpipeline.application import shell_check
@@ -779,6 +783,23 @@ async def get_check_plan_sizes(session_id: uuid.UUID, owner_id: str = Depends(ow
     got = await plan_sizes.next_payload(str(session_id), session)
     if got is None:
         raise HTTPException(404, "No planned sizes for this part yet.")
+    return got
+
+
+@router.get("/{session_id}/check/thickness")
+async def get_check_thickness(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                              organization_id: str = Depends(org_dep)) -> dict:
+    """VIEW-3: the wall the check measured under every face, for the stage's Thickness view - the face map the
+    check kept, each face's wall from the stored FEA measurement (or none: not measured), and the thin spots
+    (application/wall_map). Read from what is stored; nothing about the CAD is measured here (API-NO-CAD). 404 when
+    the check measured no wall (a surface model, a flow part, a check not done)."""
+    if not gcfg.GEOMETRY_CHECK_ENABLED:
+        raise HTTPException(404, "The geometry check is not enabled on this deployment")
+    await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import wall_map
+    got = await asyncio.to_thread(wall_map.payload, str(session_id))
+    if got is None:
+        raise HTTPException(404, "No wall thickness was measured for this part.")
     return got
 
 

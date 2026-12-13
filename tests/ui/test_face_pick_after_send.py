@@ -142,6 +142,9 @@ SETUP = """
       ROWS.push(row);
       return json({session_id: SID, reply: 'Finer mesh is set on the faces you picked.', brief: brief(), awaiting_confirmation: true});
     }
+    // the stage's views (Health, Sizes, Thickness) as the routes answer a part that has none stored: 404
+    if (['/check/edge-health', '/check/plan-sizes', '/check/thickness'].some((k) => s.endsWith(k)))
+      return new Response(JSON.stringify({detail: 'none'}), {status: 404, headers: {'Content-Type': 'application/json'}});
     if (s.startsWith('/api/')) return json({});
     return real(u, o);
   };

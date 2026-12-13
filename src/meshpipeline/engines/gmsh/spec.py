@@ -124,7 +124,7 @@ def _link_rows(resp: dict, mesh) -> None:
         # an analysis model's view measured its solid elements itself (engines/fea_view_quality.model_fields): the
         # places of the rows no measure reads come with it, in the view's lengths
         places = places or (resp.get("quality_fields") or {}).get("row_places")
-        link_rows(rows, metrics, places)
+        link_rows(rows, metrics, places, (resp.get("quality_fields") or {}).get("asks"))
     except Exception as exc:  # noqa: BLE001 - a link is a convenience; the view stands without it
         import logging
         logging.getLogger(__name__).warning("result rows not linked: %s", type(exc).__name__)

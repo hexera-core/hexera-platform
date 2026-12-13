@@ -217,8 +217,10 @@ def limits(quality: Mapping) -> list[dict]:
                      "measured": measured, "source": f"engines/shell_quality.py ({source})"})
     past = _map(sq.get("nastran_past"))
     if not plates_unmeasured(quality):
+        # RESULT-7: the elements past any check, each once (a record from before it adds the checks' counts)
+        n = sq.get("nastran_elements")
         rows.append({"key": "shell_nastran_past", "label": "Elements past Nastran's own GEOMCHECK limits", "op": "==",
-                     "limit": 0, "measured": sum([int(v) for v in past.values()]),
+                     "limit": 0, "measured": int(n) if isinstance(n, int) else sum([int(v) for v in past.values()]),
                      "source": "engines/shell_quality.py (MSC Nastran GEOMCHECK defaults)"})
     # NOTE-spec19: a model's solid elements against the solid limits (engines/solid_shape)
     from meshpipeline.engines import solid_shape as _SS

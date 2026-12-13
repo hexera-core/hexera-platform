@@ -24,6 +24,14 @@ function inMm(p) {
 }
 const lenUnit = (p) => (inMm(p) ? "mm" : unitOf(p));
 const len = (v, p) => (v == null || isNaN(v) ? "?" : inMm(p) ? fmt3(Number(v)) : shown(v, p));
+/** ONE UNIT ON THE STAGE: a served length (mm of the reading) said as the panel's own "Thinnest wall" row says it -
+ *  the same unit and rounding ("1.18 mm", "0.0465 in", "36.5 mm" for a small part drawn in metres). `p` is read when
+ *  called: a unit confirmed later is followed. */
+export const lengthText = (v, p) => `${len(v, p || {})} ${lenUnit(p || {})}`;
+/** The server's words with their lengths as tokens ("{mm:4.5} hole": application/plan_sizes.length), each said by
+ *  `lengthText`. Pure. */
+export const lengthsIn = (text, p) => String(text == null ? "" : text)
+  .replace(/\{mm:([-+0-9.eE]+)\}/g, (_, v) => lengthText(Number(v), p));
 
 /** Text for an attribute in double quotes (esc() leaves quotes alone: a reason or a JSON map has them). */
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
@@ -355,19 +363,94 @@ export function assemblyHtml(a) {
    panel says so; then, when the full-rules mesh needs a bigger machine than the standard one, the two
    meshes - full rules, and a quicker one sized to the standard machine - each with its size, machine
    and time, the one the evidence recommends picked, and why. `pl` is the server's `fea.plan`. */
-// (the words too: a shell's count moves when a size is typed, SHSTAGE-n (card size))
-const planSig = (pl) => (pl ? `${pl.state}/${(pl.options || []).length}/${pl.recommended || ""}/${pl.words || ""}` : "none");
+// (the words too: a shell's count moves when a size is typed, SHSTAGE-n (card size); and each offer, taken or not)
+const offersSig = (pl) => ((pl && pl.offers) || []).map((o) => `${o.id}:${o.taken ? 1 : 0}`).join(",");
+const planSig = (pl) => (pl ? `${pl.state}/${(pl.options || []).length}/${pl.recommended || ""}/${pl.words || ""}/${offersSig(pl)}` : "none");
 
-export function planHtml(pl) {
+/* PLAN-fea-46: OFFERS TO MESH OVER SMALL FEATURES, WITH THEIR COST - one quiet line under "Mesh size" for the biggest
+   ("14 fillets under 1 mm cost about 40% of the elements. Mesh them at the size around them?") and one small button
+   that sends the user's own ask for them (a note with their faces picked); keeping them fine is doing nothing. Taken,
+   the line says so with Undo. More than one: "and 1 more" opens the rest. Lengths as the panel says them. */
+export const OFFER_USE = "Use the coarser size";
+/* What the user gives up, said with every offer: the stress at those features reads less exactly (FIX B, 12 Dec). */
+export const offerTradeOff = (n) => `Stress at ${n === 1 ? "it" : "them"} will read less exact.`;
+/** Taken: the size its faces really get - the size around them, or finer where their elements would not build valid
+ *  coarser (the tee's fillets asked 5 mm get 2.62 mm: said as that, never as 5). */
+export function offerTakenText(o, p) {
+  const n = Number(o.count) || 0, them = n === 1 ? "it" : "them";
+  const size = Number(o.size_mm) || 0, held = Number(o.held_mm) || size;
+  const why = held < size * 0.995 ? `the coarsest ${them === "it" ? "it meshes" : "they mesh"} validly` : `the size around ${them}`;
+  return `${lengthsIn(o.short, p)}: meshed at ${lengthText(held, p)}, ${why}.`;
+}
+function oneOfferHtml(o, p) {
+  const n = Number(o.count) || 0;
+  if (o.taken) {
+    return `<div class="fea-offer fea-offer-taken" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(offerTakenText(o, p))}</span> <button type="button" class="fea-offer-undo">Undo</button></div>`;
+  }
+  const line = `${lengthsIn(o.words, p)} ${n === 1 ? "costs" : "cost"} about ${Number(o.saving_pct) || 0}% of the elements. `
+    + `Mesh ${n === 1 ? "it" : "them"} at the size around ${n === 1 ? "it" : "them"}? ${offerTradeOff(n)}`;
+  return `<div class="fea-offer" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(line)}</span> <button type="button" class="v-btn v-quiet fea-offer-use">${OFFER_USE}</button></div>`;
+}
+export function offerHtml(pl, p) {
+  const offers = (pl && pl.state === "sized" && pl.offers) || [];
+  if (!offers.length) return "";
+  const [first, ...rest] = offers;
+  return `<div class="fea-offers">${oneOfferHtml(first, p)}${rest.length
+    ? `<button type="button" class="fea-offer-more" aria-expanded="false">and ${rest.length} more</button><div class="fea-offer-rest" hidden>${rest.map((o) => oneOfferHtml(o, p)).join("")}</div>`
+    : ""}</div>`;
+}
+
+/** The offers' button, Undo and hover (PLAN-fea-46), once per panel. `getPlan()`: the plan as it stands; `h`: {take(o)
+ *  -> the note's id, undo(o), light(faces | null)}. The line is redrawn from the answer, never guessed. */
+export function bindOffers(root, getPlan, p, h) {
+  const offerOf = (el) => {
+    const box = el && el.closest ? el.closest(".fea-offer") : null;
+    const pl = getPlan();
+    return box ? { box, o: ((pl && pl.offers) || []).find((x) => x.id === box.dataset.offer) } : null;
+  };
+  root.addEventListener("click", async (ev) => {
+    const more = ev.target.closest && ev.target.closest(".fea-offer-more");
+    if (more) {
+      const rest = more.nextElementSibling;
+      if (rest) { rest.hidden = false; more.hidden = true; more.setAttribute("aria-expanded", "true"); }
+      return;
+    }
+    const btn = ev.target.closest && ev.target.closest(".fea-offer-use,.fea-offer-undo");
+    const got = btn ? offerOf(btn) : null;
+    if (!got || !got.o) return;
+    btn.disabled = true;
+    try {
+      if (btn.classList.contains("fea-offer-use")) got.o.taken = (await h.take(got.o)) || "taken";
+      else { await h.undo(got.o); got.o.taken = ""; }
+    } catch (e) {
+      btn.disabled = false;
+      console.warn("offer not sent:", e && e.message);
+      return;
+    }
+    const open = !!root.querySelector(".fea-offer-rest:not([hidden])");
+    followPlan(root, getPlan(), p);
+    if (open) { const rest = root.querySelector(".fea-offer-rest"), m = root.querySelector(".fea-offer-more"); if (rest) rest.hidden = false; if (m) m.hidden = true; }
+  });
+  root.addEventListener("pointerover", (ev) => {
+    const got = offerOf(ev.target);
+    if (got && got.o) h.light(got.o.faces || []);
+  });
+  root.addEventListener("pointerout", (ev) => {
+    const got = offerOf(ev.target);
+    if (got && !(ev.relatedTarget && got.box.contains(ev.relatedTarget))) h.light(null);
+  });
+}
+
+export function planHtml(pl, p = null) {
   if (!pl) return "";
   const head = `<div class="rc-row"><div class="rc-k">Mesh size</div>`;
   if (pl.state !== "sized" || !pl.choice) {
-    return `<div class="fea-plan" data-sig="${esc(planSig(pl))}">${head}<div class="rc-v fea-plan-words">${esc(pl.words || "")}</div></div>${pl.why && pl.state === "sized" ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
+    return `<div class="fea-plan" data-sig="${esc(planSig(pl))}">${head}<div class="rc-v fea-plan-words">${esc(pl.words || "")}</div></div>${offerHtml(pl, p)}${pl.why && pl.state === "sized" ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
   }
   const opts = (pl.options || []).map((o) => `<label class="fea-plan-opt"><input type="radio" name="fea-plan" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.label)}</b>${o.recommended ? ' <span class="fea-plan-rec">recommended</span>' : ""} <span class="fea-plan-words">${esc(o.words)}</span>${(o.short || []).length ? `<ul class="fea-plan-short">${o.short.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}</label>`).join("");
   return `<div class="fea-plan" data-sig="${esc(planSig(pl))}">${head}<div class="rc-v">${esc(pl.question || "Which mesh?")}</div></div>
       <div class="fea-plan-opts" role="radiogroup" aria-label="${esc(pl.question || "Which mesh?")}">${opts}</div>
-      ${pl.why ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
+      ${offerHtml(pl, p)}${pl.why ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
 }
 
 /* WORD-tmp2: A "SIZING..." LINE NEVER OUTLIVES ITS STEP (S03-18, S05-05: "Sizing the mesh... You can go on" stood on a
@@ -389,14 +472,14 @@ export function settlePlan(root) {
 
 /** The size choice landing after the panel was drawn (the check sizes the mesh once the part is shown):
  *  drawn in place, a pick already made kept. True when it changed. */
-export function followPlan(root, pl) {
+export function followPlan(root, pl, p = null) {
   if (!pl) return false;
   const box = root.querySelector(".fea-plan");
   if (box && box.dataset.sig === planSig(pl)) return false;
   // a line settled at Proceed stays settled: the run sizes the mesh itself (settlePlan)
   if (box && box.dataset.sig === SETTLED) return false;
   const picked = root.querySelector('input[name="fea-plan"]:checked');
-  const html = planHtml(pl);
+  const html = planHtml(pl, p);
   if (box) box.outerHTML = html;
   else {
     const after = root.querySelector(".fea-assembly") || root.querySelector(".fea-measure");
@@ -759,7 +842,7 @@ export function feaPanelHtml(f, p) {
       </div>
       ${meshAsHtml(f.shell)}
       ${assemblyHtml(f.assembly)}
-      ${planHtml(f.plan)}
+      ${planHtml(f.plan, p)}
       ${repairChoiceHtml(p)}
       ${blocked ? `<div class="fea-blocked" role="alert">${esc(blocked)}</div>` : ""}
       <div class="gc-actions fea-foot"><button class="gc-proceed" type="button"${blocked || f.waiting ? " disabled" : ""} title="${attr(f.question || "Is this your part and are the units right?")}">Proceed</button>

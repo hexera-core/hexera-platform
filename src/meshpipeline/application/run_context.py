@@ -217,6 +217,14 @@ def measured_of(viewer: Mapping | None) -> dict:
     faces = worst_faces(fields)
     if faces:
         out["worst_by_face"] = faces
+    # RESULT-9: the wall layers as the result panel says them - the run's figure in its own words, and the wall faces
+    # counted with none and with fewer than asked, out of how many
+    lay = _map(fields.get("layers"))
+    f = _map(lay.get("faces"))
+    if f:
+        out["wall_layers"] = compact({"said": lay.get("coverage_words"), "asked": lay.get("asked"),
+                                      "wall_faces": int(sum(int(f.get(k) or 0) for k in ("none", "fewer", "all"))),
+                                      "with_none": int(f.get("none") or 0), "with_fewer": int(f.get("fewer") or 0)})
     for key in ("layers", "layer_coverage_pct", "per_patch_layers", "wrap"):
         if v.get(key) not in (None, "", [], {}):
             out[key] = v[key]

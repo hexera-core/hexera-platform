@@ -19,17 +19,17 @@
  * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
  * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
  */
-import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface } from "../api/endpoints.js";
+import { addNote, amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface, getThickness, removeNote } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
   followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
-import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
+import { bindFeaPanel, bindMeasure, bindOffers, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
-import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
+import { KEPT_TOKEN, attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
 import { aspectOf, fitBounds } from "./scene/fit.js";
@@ -43,7 +43,9 @@ import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng,
 // VIEW-1: the part's open and branching edges and its loose faces, on a switch on the bar
 import { hasProblems, mountHealth } from "./health_view.js";
 // VIEW-2: the plan's element size face by face, before Proceed, on a switch beside it
-import { mountSizes } from "./sizes_view.js";
+import { mountFacePaint, mountSizes } from "./sizes_view.js";
+// VIEW-3: the wall the check measured under every face, before the run, on a third switch
+import { mountThickness } from "./thick_view.js";
 
 // the loader and the decoders moved to the one module every scene shares; they are re-exported
 // here because this file is where the progressive mesh and the review view have always imported
@@ -1371,7 +1373,7 @@ function initScene(sessionId, box, surf, p) {
     const now = () => VIEW_PACE[Math.min(n, VIEW_PACE.length - 1)];
     return { now, reset: () => { n = 0; }, missed: (byTimer) => { if (byTimer) n += 1; return now(); } };
   }
-  const healthPace = viewPace(), sizesPace = viewPace();
+  const healthPace = viewPace(), sizesPace = viewPace(), thickPace = viewPace();
   /* AN ANSWER THAT CANNOT BE DRAWN IS NOTHING THERE (local fix, never fatal): a view is never thrown into the page -
      an answer without the faces' paint, or one that will not decode, gives no switch and is asked again at the
      slow pace, as an answer of nothing is. `paintable`: the served faces a face paint needs (sizes_view). */
@@ -1380,20 +1382,22 @@ function initScene(sessionId, box, surf, p) {
   const drawn = (what, mount) => {
     try { return mount(); } catch (e) { console.warn(`stage: the ${what} view could not be drawn:`, e && e.message); return null; }
   };
-  let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-2 (below)
+  let sizes = null, sizesBtn = null, sizesBusy = false, sizesGot = null;     // VIEW-2 (below)
+  let thick = null, thickBtn = null, thickBusy = false, thickTimer = 0;     // VIEW-3 (below)
   /* THE PARTS MODEL OVER THE PART (the notes' rows: intake_view.partsHost lays it on this viewer): the switches stay
      on the bar above it. A view pressed: the painted part shows and the parts model steps aside, kept exactly as it
      is, picks and marks too; every view off: it is back. A face is picked while a view is on as on the plain part
      (viewer/face_pick: one set of picks, drawn on both). A VIEW IS NEVER LEFT ON OUT OF SIGHT: the parts model back
      in front, or the bar gone from the screen, turns it off - and a view never comes on by itself behind it. */
-  const viewPressed = () => [healthBtn, sizesBtn].some((b) => b && b.getAttribute("aria-pressed") === "true");
+  const viewPressed = () => [healthBtn, sizesBtn, thickBtn].some((b) => b && b.getAttribute("aria-pressed") === "true");
   const partsInFront = () => box.classList.contains("iv-parts-on") && !box.classList.contains("iv-parts-aside");
   const barShown = () => { const bar = host.querySelector(".vt"); return !!bar && bar.getClientRects().length > 0; };
-  const syncAside = () => box.classList.toggle("iv-parts-aside", viewPressed());
+  // an offer's faces lit while its line is pointed at show on the part too (lightFaces)
+  const syncAside = () => box.classList.toggle("iv-parts-aside", viewPressed() || !!lit);
   const owned = (b) => { if (b) { const set = b.set; b.set = (on) => { set(on); syncAside(); }; } return b; };
   const sight = new MutationObserver(() => {
     if (!host.isConnected) { sight.disconnect(); return; }
-    if (partsInFront() || !barShown()) { offHealth(); offSizes(); }
+    if (partsInFront() || !barShown()) { lightFaces(null); offHealth(); offSizes(); offThick(); }
   });
   sight.observe(box, { attributes: true, attributeFilter: ["class", "hidden"] });
   async function loadHealth(byTimer = false) {
@@ -1409,8 +1413,8 @@ function initScene(sessionId, box, surf, p) {
     if (!h) { healthTimer = setTimeout(() => { if (host.isConnected) loadHealth(true); }, healthPace.missed(byTimer)); return; }
     health = h;
     shield(health.legend);
-    healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) offSizes(); health.set(on); }));
-    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !partsInFront();
+    healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) { offSizes(); offThick(); } health.set(on); }));
+    const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !(thick && thick.on()) && !partsInFront();
     healthBtn.set(start); health.set(start);
   }
   loadHealth();
@@ -1431,6 +1435,7 @@ function initScene(sessionId, box, surf, p) {
     }
   }
   function offHealth() { if (health && health.on()) { health.set(false); if (healthBtn) healthBtn.set(false); } }
+  function offThick() { if (thick && thick.on()) { thick.set(false); if (thickBtn) thickBtn.set(false); } }
   const sizesWait = document.createElement("div");      // said while the plan with the notes is worked out
   sizesWait.className = "gs-legend gs-sizes-wait"; sizesWait.hidden = true; sizesWait.setAttribute("role", "status");
   sizesWait.innerHTML = '<p class="gs-lg-note"></p>';
@@ -1478,7 +1483,7 @@ function initScene(sessionId, box, surf, p) {
       return;
     }
     sizesIdle(); sizesQuiet = 0;
-    const next = paintable(got) ? drawn("Sizes", () => mountSizes(sizeScene, got)) : null;
+    const next = paintable(got) ? drawn("Sizes", () => mountSizes(sizeScene, got, p)) : null;
     if (!next) {
       if (wanted) { sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
       // NO PLAN YET (the part still sized, its faces not kept yet, the route not answering, or an answer that cannot
@@ -1488,14 +1493,69 @@ function initScene(sessionId, box, surf, p) {
     }
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
+    sizesGot = got;
     sizes = next;
     shield(sizes.legend);
     sizesBtn = owned(addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizesIdle(); sizes.set(false); return; }
-      offHealth();
+      offHealth(); offThick();
       loadSizes(true);                 // the plan may have moved with the user's notes: shown as it stands now
     }));
-    if (wanted || was) { offHealth(); sizes.set(true); sizesBtn.set(true); }
+    if (wanted || was) { offHealth(); offThick(); sizes.set(true); sizesBtn.set(true); }
+  }
+
+  /* VIEW-3: THE WALLS, before the run - every face painted by the wall the check measured under it (the reading
+     the plan sizes by), its thin spots dotted, one line under the pointer ("1.52 mm wall"); a face with no wall
+     measured keeps the part's grey and the legend counts it. Read from what the check stored (application/wall_map);
+     asked for once the part is measured (`loadThickness`, from the FEA stage) and again each time it is turned on (a
+     unit confirmed later re-reads the lengths). No wall measured (a surface model): no switch. Off by itself; one of
+     Health, Sizes and Thickness at a time. */
+  async function loadThickness(show = false, byTimer = false) {
+    if (thickBusy) return;
+    thickBusy = true;
+    let got = null;
+    try { got = await getThickness(sessionId); } catch { got = null; }
+    thickBusy = false;
+    if (!host.isConnected) return;
+    clearTimeout(thickTimer); thickTimer = 0;
+    // NO WALLS YET (the measurement stored after the stage opened, after Proceed too), or walls that cannot be drawn:
+    // with no switch, asked again by itself - nothing else tells an answered stage the walls have landed
+    const next = paintable(got) ? drawn("Thickness", () => mountThickness({ ...sizeScene, plain: BODY }, got, p)) : null;
+    if (!next) { if (!thick) thickTimer = setTimeout(() => { if (host.isConnected) loadThickness(false, true); }, thickPace.missed(byTimer)); return; }
+    thickPace.reset();
+    const was = !!(thick && thick.on());
+    if (thick) thick.stop();
+    thick = next;
+    shield(thick.legend);
+    thickBtn = owned(addSwitch(host, "thickness", "Thickness", (on) => {
+      if (!on) { thick.set(false); return; }
+      offHealth(); offSizes(); thick.set(true);
+      loadThickness(true);
+    }));
+    if (show || was) { offHealth(); offSizes(); thick.set(true); thickBtn.set(true); }
+  }
+
+  /* PLAN-fea-46: AN OFFER'S FACES LIT while its line is pointed at - the Sizes payload's own faces (the face paint
+     VIEW-2 and VIEW-3 use), those faces in the quiet light a picked face keeps (face_pick KEPT_TOKEN: an offer is no
+     fault, never the accent red) and the rest the part's grey; the view that was on comes back after. Nothing when
+     the plan's faces are not loaded. */
+  let lit = null, litKey = "", litHid = null;
+  function lightFaces(ids) {
+    const key = (ids || []).join(",");
+    if (key === litKey) return;
+    litKey = key;
+    if (lit) { lit.set(false); lit.stop(); lit = null; }
+    if (litHid) { litHid.set(true); litHid = null; }
+    if (!ids || !ids.length || !sizesGot || !host.isConnected) { syncAside(); rw.render(); return; }
+    const want = new Set(ids.map(String));
+    const acc = themeRgb(KEPT_TOKEN[0], KEPT_TOKEN[1]);
+    litHid = [sizes, thick].find((v) => v && v.on()) || null;
+    if (litHid) litHid.set(false);
+    lit = drawn("offer", () => mountFacePaint({ ...sizeScene, plain: BODY }, sizesGot, {
+      colour: (f) => (want.has(String(f.id)) ? acc : null), legendHtml: "", cls: "gs-lit", label: "", p, quiet: true }));
+    if (!lit) { if (litHid) { litHid.set(true); litHid = null; } syncAside(); rw.render(); return; }
+    lit.set(true);
+    syncAside();                       // with the rows shown, the parts model steps aside while they are lit
   }
 
   /* support/debug hook - the browser tier drives the stage through it, without pixel picking */
@@ -1533,8 +1593,17 @@ function initScene(sessionId, box, surf, p) {
       waiting: sizesWait.hidden ? "" : sizesWait.textContent.trim(),
       skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
     // the pace each view is asked again at now, and the pace's steps (ms)
-    pace: () => ({ health: healthPace.now(), sizes: sizesPace.now(), steps: VIEW_PACE.slice() }),
+    pace: () => ({ health: healthPace.now(), sizes: sizesPace.now(), thickness: thickPace.now(), steps: VIEW_PACE.slice() }),
     sizesLineAt: (x, y) => (sizes ? sizes.lineAt(x, y) : ""),
+    // VIEW-3: the Thickness view as drawn, and the line a screen point would show
+    thickness: () => (thick ? { on: thick.on(), button: !!thickBtn, marks: thick.marks(),
+      pressed: thickBtn ? thickBtn.getAttribute("aria-pressed") === "true" : false,
+      legend: thick.legend.hidden ? "" : thick.legend.textContent.trim(),
+      skinShown: skins.every((k) => k.actor.getVisibility()) } : null),
+    thickLineAt: (x, y) => (thick ? thick.lineAt(x, y) : ""),
+    // PLAN-fea-46: the faces an offer lights now, and each face's colour while lit
+    lit: () => (lit ? litKey.split(",") : []), litColour: (id) => (lit ? lit.colourOf(id) : null),
+    thickColour: (id) => (thick ? thick.colourOf(id) : null),
     sizesColour: (id) => (sizes ? sizes.colourOf(id) : null),
     screenOf: (xyz) => { const r = host.getBoundingClientRect(), sz = apiRW.getSize(), a = sz[0] / Math.max(sz[1], 1);
       const v = ren.worldToNormalizedDisplay(xyz[0], xyz[1], xyz[2], a);
@@ -1544,9 +1613,9 @@ function initScene(sessionId, box, surf, p) {
   };
   let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
-    stop: () => { clearTimeout(sizesTimer); clearTimeout(healthTimer); detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
+    stop: () => { clearTimeout(sizesTimer); clearTimeout(healthTimer); clearTimeout(thickTimer); detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); if (health) health.stop(); if (sizes) sizes.stop(); if (thick) thick.stop(); if (lit) lit.stop(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
     rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt, loadHealth, loadSizes,
-    hasSizes: () => !!sizes,
+    hasSizes: () => !!sizes, loadThickness, hasThickness: () => !!thick, lightFaces,
   };
   /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
    *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
@@ -1730,6 +1799,23 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     confirm: (body, edits) => confirm(body, edits),
     done: () => { closed = true; settleIntake(box); drawNote(); refreshModel(sessionId, { read: true }); },
   });
+  // PLAN-fea-46: AN OFFER PRESSED IS THE USER'S OWN ASK - its words with its faces picked, kept as a note through the
+  // notes box (the card, its cost line and the run take it from there); Undo takes that note back. The card is
+  // redrawn from the answer and the model re-reads the words, as for any note.
+  const notesMoved = (r) => {
+    if (r && r.brief) window.dispatchEvent(new CustomEvent("hexera:brief", { detail: r.brief }));
+    refreshModel(sessionId, { read: true });
+  };
+  bindOffers(panel, () => f.plan, p, {
+    take: async (o) => {
+      const r = await addNote(sessionId, o.ask, { faces: (o.faces || []).map((id) => ({ id, label: "" })) });
+      notesMoved(r);
+      const mine = ((r && r.user_notes) || []).filter((n) => n.text === o.ask);
+      return mine.length ? mine[mine.length - 1].id : "";
+    },
+    undo: async (o) => { notesMoved(await removeNote(sessionId, o.taken)); },
+    light: (faces) => { if (scene && scene.lightFaces) scene.lightFaces(faces); },
+  });
   try {
     await loadVtk();
     const surf = await getGeometrySkin(sessionId);
@@ -1739,6 +1825,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     loadOverlay();
     // VIEW-2: a plan already made when the stage opens can be shown on the part at once
     if (f.plan && f.plan.state !== "sizing") scene.loadSizes();
+    // VIEW-3: so can the walls of a part already measured
+    if (f.measure && f.measure.measured) scene.loadThickness();
     // NOTE-spec1: a "Your model" row pointed at marks its place on the part
     const onHover = (e) => {
       if (!box.isConnected) { window.removeEventListener("hexera:model-hover", onHover); return; }
@@ -1777,10 +1865,12 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       if (d2 && d2.fea) { Object.assign(f, d2.fea); follow(() => followClean(panel, f)); }
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
-      if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan));
+      if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan, p));
       // VIEW-2: the plan is ready - its sizes can be shown on the part, answered or not (the stage goes on by itself
       // while the plan is still sizing: the plan lands after Proceed, and the part stays on this viewer till the run)
       if (scene && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();
+      // VIEW-3: the part is measured - its walls can be shown on it, answered or not
+      if (scene && !scene.hasThickness() && m && m.measured) scene.loadThickness();
       // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
       // line says what the run does now, never "Sizing" for good
       if (closed) follow(() => settlePlan(panel));
@@ -1810,9 +1900,12 @@ async function openFeaStage(sessionId, d, confirm, opts) {
      *  the mesh - so "Sizing the mesh..." is replaced by the sizes when they land, not left standing. */
     awaitsPlan: () => !closed && box.isConnected && !!f.plan && f.plan.state === "sizing",
     /** Whether the watch should go on after Proceed for a view the stage cannot ask for yet: the Sizes view while the
-     *  plan is still sizing, with the part still on the page - the stage asks once the plan is sized, and only the
-     *  watch can tell it so (once asked, the stage keeps asking by itself until the view is there). */
-    awaitsViews: () => box.isConnected && !!scene && !scene.hasSizes() && !!f.plan && f.plan.state === "sizing",
+     *  plan is still sizing, the Thickness view while the part's measurement is still to come, with the part still on the page -
+     *  the stage asks once they land, and only the watch can tell it so (once asked, the stage keeps asking by itself
+     *  until the view is there). */
+    awaitsViews: () => box.isConnected && !!scene && (
+      (!scene.hasSizes() && !!f.plan && f.plan.state === "sizing")
+      || (!scene.hasThickness() && !f.measure)),
   };
 }
 
