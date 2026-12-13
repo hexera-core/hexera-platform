@@ -49,3 +49,25 @@ loads it marks it.
   check still decides every one.
 
 The labels are the reference the reviewer is scored against before it may act.
+
+## The reviewer in shadow, live (13 Dec)
+
+Six of the labelled parts through dev-raymond with simplification ticked, the reviewer in shadow (50b2d67): 137
+candidates reviewed, none unreviewed, no reply declined; $0.96 in all, about $0.16 a part (three sheets of eight).
+
+| label | reviewer agrees | it does not |
+|---|---|---|
+| must stay (`misread`, `functional_bore`) | 8 of 8 kept | - |
+| `cosmetic` | 13 of 24 tried | 11 kept |
+
+- Every feature that must stay was kept: the valve's flow bore ("passage", 0.96), its gear's tooth roots ("unsure",
+  0.62, kept), the header's five pin bends ("misread", 0.99).
+- Past the labels it named what the rules cannot: a cross-recessed screw head's drive recess read as three fillets,
+  the formed bends of a hinge's sheet-metal tabs read as fillets, the servo's splined shaft bore read as a hole.
+- Of the 11 cosmetic candidates it kept: 3 are its mistakes (the header's housing edge rounds, read as pin shafts);
+  8 are a policy, not a mistake - it keeps a hole's mouth rounds and counterbored mounting holes as fastener seats,
+  because the prompt keeps anything not cosmetic. A fastener hole is where a real analysis puts its supports and
+  loads, where the standard test load's 0.1% says nothing; so this is the owner's call, not the reviewer's.
+- It read the run's request text as the customer's words and kept two rounds for "every face kept as a named group" -
+  the application's own declaration. Fixed: it is shown the user's notes only (`user_notes.words_block`, 10b19db).
+- Every error is a keep: a wrong review costs a removal, never accuracy.

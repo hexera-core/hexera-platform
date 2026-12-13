@@ -1797,6 +1797,76 @@ def test_a_hole_with_a_solid_on_its_axis_is_occupied_and_coaxial_holes_of_two_so
     assert O.occupied([lower], holes_of(lower, 0), tol=1e-6) == {}               # one solid: nothing to occupy
 
 
+# A FASTENER'S SEAT IS KEPT (cad/simplify/fasteners; owner, 13 Dec: fastener holes are never removed)
+
+
+def _seat_plate():
+    """A plate with a counterbored hole (x 20), a countersunk one (x 60), a plain one rounded at its mouth (x 100) and
+    a plain one (x 140); its candidates and faces as recognise reads them, and the id of the hole at each x."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder
+    from OCP.GeomAbs import GeomAbs_Circle
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad.simplify.recognise import _faces, recognise
+
+    def cyl(x, r, z0, h):
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 20, z0), gp_Dir(0, 0, 1)), r, h).Shape()
+    s = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(160, 40, 10)).Shape()
+    for tool in (cyl(20, 3.0, -1, 12), cyl(20, 5.5, 6, 5), cyl(60, 3.0, -1, 12),
+                 BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(60, 20, 7), gp_Dir(0, 0, 1)), 3.0, 6.5, 3.5).Shape(),
+                 cyl(100, 3.0, -1, 12), cyl(140, 3.0, -1, 12)):
+        s = BRepAlgoAPI_Cut(s, tool).Shape()
+    fillet = BRepFilletAPI_MakeFillet(s)
+    ex = TopExp_Explorer(s, TopAbs_EDGE)
+    while ex.More():
+        c = BRepAdaptor_Curve(TopoDS.Edge_s(ex.Current()))
+        if c.GetType() == GeomAbs_Circle and abs(c.Circle().Location().X() - 100) < 1e-6 \
+                and abs(c.Circle().Location().Z() - 10) < 1e-6:
+            fillet.Add(1.0, TopoDS.Edge_s(ex.Current()))
+        ex.Next()
+    s = fillet.Shape()
+    cands, _ = recognise(s)
+    faces, _ = _faces(s)
+    at = {}
+    for c in cands:
+        if c.kind is FeatureKind.hole:
+            at.setdefault(round((c.bbox[0] + c.bbox[3]) / 2), []).append(c.id)
+    return cands, faces, at
+
+
+def test_a_counterbored_or_countersunk_hole_is_a_seat_a_plain_one_is_not():
+    from meshpipeline.cad.simplify import fasteners as F
+    cands, faces, at = _seat_plate()
+    seats = F.seats(cands, faces, tol=1e-6)
+    assert len(at[20]) == 2                               # the recogniser reads a counterbore as a second hole
+    assert sorted(seats) == sorted(at[20] + at[60])       # both of the counterbore's, and the countersink's
+    assert not any(k.startswith("blend") for k in seats)  # a plain hole's mouth round is not one by itself
+
+
+def test_a_round_at_the_mouth_of_an_occupied_hole_or_a_bolt_path_is_a_seat():
+    from meshpipeline.cad.simplify import fasteners as F
+    cands, faces, at = _seat_plate()
+    (h100,), (h140,) = at[100], at[140]
+    seats = F.seats(cands, faces, occupied={h100: 1}, joints={h140: f"{h140}'"}, tol=1e-6)
+    blend = next(c.id for c in cands if c.kind is FeatureKind.blend)
+    assert seats[blend].startswith("the round or chamfer at the mouth of " + h100)
+    assert seats[h140] == "a bolt's path through two solids" and h100 not in seats    # occupied: occupancy's own
+
+
+def test_a_fastener_seat_is_never_chosen():
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    cands = [_candidate("hole0", FeatureKind.hole, 50), _candidate("hole1", FeatureKind.hole, 10)]
+    chosen, skipped = eligible(cands, lc, 210.0, max_features=24, seats={"hole0": "a screw head's seat"})
+    assert [c.id for c in chosen] == ["hole1"]
+    assert skipped == [{"feature": "hole0", "reason": "fastener_seat"}]
+
+
 def test_an_assembly_is_judged_by_the_solids_its_removal_changed_not_by_one_it_arrived_with_open():
     # 13 Dec: 8 of the 43 real assemblies refused "not valid" / "not a closed solid" for solids no removal touched
     from OCP.BRep import BRep_Builder

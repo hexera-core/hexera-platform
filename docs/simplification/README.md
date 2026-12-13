@@ -61,12 +61,16 @@ All in `settings/cad_simplify.py`, declared in `settings/inventory.py`, listed i
 ## What chooses the candidates, and what cannot
 
 Rules recognise holes, fillets and chamfers (`cad/simplify/recognise.py`). On machined single parts they are right; on
-real assemblies a fifth of what they name is not that feature (`RECOGNISER-REVIEW.md`). Three things now stand
+real assemblies a fifth of what they name is not that feature (`RECOGNISER-REVIEW.md`). Four things now stand
 between the rules and a removal, each only ever KEEPING a feature in the part - the simulation check alone makes a
 removal safe:
 
 - **Occupancy** (always on, exact): a hole another solid passes through - a modelled screw, pin, rod or insert - is
   kept (`occupied`), `cad/simplify/occupancy.py`.
+- **Fastener seats** (always on, exact; owner, 13 Dec: fastener holes are never removed): a counterbored or
+  countersunk hole, a hole on one axis with a hole of another solid (a bolt's path), and the round or chamfer at the
+  mouth of such a hole or an occupied one are kept (`fastener_seat`), `cad/simplify/fasteners.py`. A plain hole stays
+  a candidate: the check decides.
 - **The reviewer** (`CAD_SIMPLIFY_REVIEWER`): an external vision model, on the CRS image route, is shown each candidate
   drawn on the part (`cad/simplify/views.py`) and says what it is; in `live` its keeps stay (`reviewer_kept`).
   Score it against the labels first: `devtools/simplify/review_eval.py`.

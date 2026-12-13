@@ -82,6 +82,7 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
              priority: Mapping[str, int] | None = None,
              occupied: Mapping[str, int] | None = None,
              keep: Collection[str] | None = None,
+             seats: Mapping[str, str] | None = None,
              ) -> tuple[list[FeatureCandidate], list[dict]]:
     """The candidates an attempt may remove, the costliest first, and why each other one is not. `protect` are the
     boxes of faces the customer marked: no feature within its own zone of one is removed, whatever load the check
@@ -99,6 +100,9 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
         elif occupied and c.id in occupied:
             # ANOTHER SOLID PASSES THROUGH IT (cad/simplify/occupancy): a screw's, pin's or rod's seat, not a feature
             skipped.append({"feature": c.id, "reason": "occupied"})
+        elif seats and c.id in seats:
+            # A FASTENER'S SEAT (cad/simplify/fasteners; owner, 13 Dec): where a real analysis holds or loads the part
+            skipped.append({"feature": c.id, "reason": "fastener_seat"})
         elif keep and c.id in keep:
             # THE REVIEWER KEEPS IT (agents/simplify_review, live): functional, a seat, a passage, or not this feature
             skipped.append({"feature": c.id, "reason": "reviewer_kept"})
@@ -176,29 +180,45 @@ class _KernelChildren:
 _KERNEL: contextvars.ContextVar[_KernelChildren | None] = contextvars.ContextVar("simplify_kernel", default=None)
 
 
-def _occupied_holes(shape, candidates: Sequence[FeatureCandidate], diag: float) -> dict[str, int]:
-    """{hole id: the solid that passes through it} in an assembly (cad/simplify/occupancy.occupied); {} for a part of
-    one solid, and for anything it cannot read - an unread hole is simply not reported occupied."""
+def _fastener_context(shape, candidates: Sequence[FeatureCandidate], diag: float) -> tuple[dict[str, int],
+                                                                                           dict[str, str]]:
+    """({hole id: the solid that passes through it}, {candidate id: why it is a fastener's seat}): what a fastener
+    holds (cad/simplify/occupancy, an assembly's only) and what is a fastener's seat by its own geometry
+    (cad/simplify/fasteners - stepped holes and their mouth rounds on any part, bolt paths through an assembly's
+    solids). Both kept (owner, 13 Dec). Total: what it cannot read is not reported."""
+    from meshpipeline.cad.simplify import fasteners as F
     from meshpipeline.cad.simplify import occupancy as O
     from meshpipeline.cad.simplify import verify as V
     from meshpipeline.cad.simplify.recognise import _faces
+    tol = 1e-5 * diag
+    occupied: dict[str, int] = {}
+    joints: dict[str, str] = {}
+    try:
+        faces, _ = _faces(shape)
+    except Exception as exc:  # noqa: BLE001 - total
+        logger.info("simplify: fasteners not read (%s)", type(exc).__name__)
+        return {}, {}
     try:
         solids = V.solids_of(shape)
-        if len(solids) < 2 or not any(c.kind is FeatureKind.hole for c in candidates):
-            return {}
-        faces, _ = _faces(shape)
-        on = V.face_solids(shape, solids)
-        holes = []
-        for c in candidates:
-            if c.kind is not FeatureKind.hole:
-                continue
-            own = {on[i - 1] if 1 <= i <= len(on) else -1 for i in c.faces}
-            if len(own) == 1 and -1 not in own:
-                holes.append((c.id, own.pop(), [faces[i - 1] for i in c.faces]))
-        return O.occupied(solids, holes, tol=1e-5 * diag)
+        if len(solids) >= 2 and any(c.kind is FeatureKind.hole for c in candidates):
+            on = V.face_solids(shape, solids)
+            holes = []
+            for c in candidates:
+                if c.kind is not FeatureKind.hole:
+                    continue
+                own = {on[i - 1] if 1 <= i <= len(on) else -1 for i in c.faces}
+                if len(own) == 1 and -1 not in own:
+                    holes.append((c.id, own.pop(), [faces[i - 1] for i in c.faces]))
+            occupied = O.occupied(solids, holes, tol=tol)
+            joints = O.joints(holes)
     except Exception as exc:  # noqa: BLE001 - total: an assembly it cannot read is not reported occupied
         logger.info("simplify: occupancy not read (%s)", type(exc).__name__)
-        return {}
+    try:
+        seats = F.seats(candidates, faces, joints=joints, occupied=occupied, tol=max(tol, 1e-9))
+    except Exception as exc:  # noqa: BLE001 - total
+        logger.info("simplify: fastener seats not read (%s)", type(exc).__name__)
+        seats = {}
+    return occupied, {k: v for k, v in seats.items() if k not in occupied}
 
 
 def _solid_groups(shape, faces) -> list[tuple[Any, list, list]] | None:
@@ -1239,13 +1259,15 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         def load_of(c):
             p = by_index.get(solid_of.get(c.id, -1))
             return (p.lc, p.diag) if p is not None else None
-    occupied = _occupied_holes(shape, candidates, diag)
+    occupied, seats = _fastener_context(shape, candidates, diag)
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect,
-                               load_of=load_of, priority=priority, occupied=occupied, keep=keep)
+                               load_of=load_of, priority=priority, occupied=occupied, keep=keep, seats=seats)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
     if occupied:
         measurements["occupied"] = dict(occupied)
+    if seats:
+        measurements["fastener_seats"] = dict(seats)
     if load_note:
         measurements["load_note"] = load_note
         measurements["load_note_kind"] = note_kind
