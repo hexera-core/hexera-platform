@@ -22,8 +22,8 @@ from test_geometry_stage_sizes import _check
 
 pytestmark = pytest.mark.ui
 
-ONE_ASK_S = 7.0          # asking every 5 s: one ask and its answer
-SLOWER_ASK_S = 17.0      # after three asks with no answer it asks every 15 s
+LOAD_MARGIN_S = 6.0      # an ask's own answer and drawing, on a loaded machine
+ONE_ASK_S = 5.0 + LOAD_MARGIN_S    # asked every 5 s (a wait, or the first answers of nothing): one ask
 VIEW_CHECK = {k: v for k, v in _check().items() if k not in ("route", "fea")}   # RENDER FIRST: nothing said yet
 
 
@@ -126,6 +126,18 @@ def _switch_by_itself(live, sid: str, key: str, within: float = ONE_ASK_S) -> fl
     return time.monotonic() - t0
 
 
+def _pace(live, sid: str) -> dict:
+    """The pace each view of the stage is asked again at now, and the pace's steps, in seconds."""
+    p = live.evaluate(f"window._vdbg['gstage:{sid}'].pace()")
+    return {k: (v / 1000 if k != "steps" else [x / 1000 for x in v]) for k, v in p.items()}
+
+
+def _comes_after_nothing(live, sid: str, key: str) -> float:
+    """After answers of nothing, a good answer set: the switch within one ask at the pace in force now (read off the
+    stage, never guessed) and the margin."""
+    return _switch_by_itself(live, sid, key, _pace(live, sid)[key] + LOAD_MARGIN_S)
+
+
 def _press(live, sid: str, key: str) -> None:
     x, y = live.evaluate(f"""(() => {{ const r = document.querySelector('#gstage-{sid} .vt-switch[data-switch="{key}"]')
       .getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()""")
@@ -202,8 +214,8 @@ def test_a_stage_drawn_again_and_hidden_while_it_waits_still_gets_health_and_siz
     assert 1 <= a1[0] - a0[0] <= 3 and 1 <= a1[1] - a0[1] <= 3, (a0, a1)
     # both land: each switch comes by itself within one ask (by now every 15 s)
     live.evaluate(f"window.__health = {json.dumps(_payload())}; window.__answer = {json.dumps(_sizes())}")
-    _switch_by_itself(live, sid, "health", SLOWER_ASK_S)
-    _switch_by_itself(live, sid, "sizes", SLOWER_ASK_S)
+    _comes_after_nothing(live, sid, "health")
+    _comes_after_nothing(live, sid, "sizes")
     st = _state(live, sid)
     # in sight with nothing over it, a part with problems shows its Health by itself; Sizes waits to be pressed
     assert st["health"] == {"onTop": True, "pressed": True} and st["sizes"] == {"onTop": True, "pressed": False}, st
@@ -224,7 +236,7 @@ def test_a_clean_part_answered_before_its_reading_landed_gets_health_off_by_itse
     live.wait_for("window.__confirmed", timeout=20, what="the stage to go on by itself")
     _soon(live, "window.__healthAsks >= 2", 12)
     live.evaluate(f"window.__health = {json.dumps(_clean())}")
-    _switch_by_itself(live, sid, "health", SLOWER_ASK_S)
+    _comes_after_nothing(live, sid, "health")
     assert _state(live, sid)["health"] == {"onTop": True, "pressed": False}
 
 
@@ -266,7 +278,8 @@ def _nothing_there(live, sid: str, key: str, slot: str, bad) -> None:
     """`bad` answered for the view (`slot`: the stood-in answer): asked again, no switch, a clean page."""
     live.evaluate(f"window.{slot} = {json.dumps(bad)}")
     n = live.evaluate(f"window.{ASKS[key]}")
-    live.wait_for(f"window.{ASKS[key]} >= {n + 2}", timeout=SLOWER_ASK_S * 2, what=f"the {key} view asked again")
+    slowest = max(_pace(live, sid)["steps"])           # two asks, at most at the slowest pace
+    live.wait_for(f"window.{ASKS[key]} >= {n + 2}", timeout=2 * (slowest + LOAD_MARGIN_S), what=f"the {key} view asked again")
     sw = f"#gstage-{sid} .vt-switch[data-switch=\"{key}\"]"
     assert live.evaluate(f"!document.querySelector({json.dumps(sw)})"), f"no {key} switch over {bad}"
     assert_clean(live, f"a {key} answer that cannot be drawn")
@@ -280,7 +293,7 @@ def test_a_sizes_answer_that_cannot_be_drawn_is_nothing_there(live):
     _nothing_there(live, sid, "sizes", "__answer", {})
     _nothing_there(live, sid, "sizes", "__answer", BAD_SIZES)
     live.evaluate(f"window.__answer = {json.dumps(_sizes())}")
-    _switch_by_itself(live, sid, "sizes", SLOWER_ASK_S)
+    _comes_after_nothing(live, sid, "sizes")
     assert_clean(live, "the Sizes view after answers that could not be drawn")
 
 
@@ -291,5 +304,32 @@ def test_a_health_answer_that_cannot_be_drawn_is_nothing_there(live):
     _nothing_there(live, sid, "health", "__health", {})
     _nothing_there(live, sid, "health", "__health", BAD_HEALTH)
     live.evaluate(f"window.__health = {json.dumps(_payload())}")
-    _switch_by_itself(live, sid, "health", SLOWER_ASK_S)
+    _comes_after_nothing(live, sid, "health")
     assert_clean(live, "the Health view after answers that could not be drawn")
+
+
+def test_the_watch_poking_never_slows_the_asking(live):
+    # the watch tells the stage the check each time it moves (a busy watch: many times); each tell asks at once, and
+    # never makes a view slower - the pace says how long the view has been missing, not how busy the watch was
+    sid = "pokes"
+    keys = ("health", "sizes")
+    _watch(live, sid, health=None)
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage")
+    told = json.dumps(dict(_check(), confirmed={"fea_mesh_as": ""}))
+    before = {k: live.evaluate(f"window.{ASKS[k]}") for k in keys}
+    for _ in range(12):
+        live.evaluate(f"window.__stage.update({told})")
+        time.sleep(0.25)
+    for k in keys:
+        assert live.evaluate(f"window.{ASKS[k]}") - before[k] >= 6, (k, "each tell asks at once")
+    pace = _pace(live, sid)
+    for k in keys:
+        assert pace[k] == pace["steps"][0], (k, pace)           # not slower for all those tells
+    # and the next ask by the view's own timer comes at that pace
+    last = {k: live.evaluate(f"window.{ASKS[k]}") for k in keys}
+    t0 = time.monotonic()
+    for k in keys:
+        live.wait_for(f"window.{ASKS[k]} > {last[k]}", timeout=pace["steps"][0] + LOAD_MARGIN_S,
+                      what=f"the {k} view asked again by its own timer at the first pace")
+    assert time.monotonic() - t0 <= pace["steps"][0] + LOAD_MARGIN_S
+    assert_clean(live, "a busy watch")
