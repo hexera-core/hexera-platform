@@ -19,8 +19,28 @@ from dataclasses import dataclass
 import numpy as np
 
 RULE = "PLAN-hex6"
-#: the ring is at least this wide, in elements (thinner: no layout)
-RING_MIN = 0.4
+#: a hole stands at least this many elements from an edge its ring runs out to (nearer: no layout). PLAN-hex27: a
+#: quarter of an element (was 0.4) - one layer a quarter of an element thin under a hole is a cell four times as
+#: long as thin, inside the limit of five; thinner than a fifth cannot be inside it at that size.
+RING_MIN = 0.25
+#: PLAN-hex27: THE STRIP BETWEEN A HOLE AND AN EDGE, A QUARTER TO 0.4 OF AN ELEMENT THIN, IS PART OF THE HOLE'S RING.
+#: Under 0.4 of an element there was no row-and-ring layout at all: the section fell to the next way of meshing it,
+#: which left wedges and cells past a limit in and beside the strip (a hole 5 elements in radius, 0.375 of an
+#: element from an edge: 18 wedges, 21 elements past a limit, corner 37 degrees, longest edge over shortest 8.2).
+#: Now the ring runs out to that edge like any other ring near an edge, with three things for a strip thinner than
+#: STRIP_THIN elements:
+#: - the block's sides beside the strip stand near enough for the spoke from each of the block's corners on the edge
+#:   to rise STRIP_SPOKE degrees from the edge (the two cells there opened at 40 - 44 degrees: the ring is thin
+#:   where the corner's spoke leaves the edge, so a flat spoke is a sharp cell);
+#: - a ring whose layers would be thinner than LAYER_THIN elements in the strip gets no more layers than leave its
+#:   cells least long, in the strip and at its corners;
+#: - the ring may be as thin as its strip (every other ring keeps RING_PINCH elements at least).
+#: A ring with no strip under STRIP_THIN elements is laid out exactly as before.
+RULE_STRIP = "PLAN-hex27"
+LAYER_THIN = 0.2
+STRIP_THIN = 0.4
+STRIP_SPOKE = 50.0
+RING_PINCH = 0.4
 #: a side of a hole is free (the ring a circle there, rows past it) when the room past the ring is at least this
 #: many elements; with less the ring runs out to the section's edge
 ROW_ROOM = 0.75
@@ -109,7 +129,7 @@ def _sides(c: Circle, rect, size: float):
         room = far - c.r
         if room >= w + ROW_ROOM * size:
             out.append(None)
-        elif room >= RING_MIN * size:
+        elif room >= (RING_MIN - 1e-9) * size:
             out.append(float(far))
         else:
             raise NoLayout("a hole stands too near the section's edge for a ring")
@@ -296,15 +316,20 @@ def _block(c: Circle, clamp, th, rad, ku: int, kv: int, rect, size: float = 0.0)
     x, y = rad * np.cos(th), rad * np.sin(th)
     cs = [0, kv, kv + ku, 2 * kv + ku, n]
     idx = [np.arange(cs[s], cs[s + 1] + 1) % n for s in range(4)]
-    def out(vals) -> float:
+    def out(vals, beside) -> float:
         far = float(np.abs(vals).max())
         mid = float(np.abs(vals.mean()))
+        # PLAN-hex27: beside a strip thinner than STRIP_THIN elements the side stands near enough for the spoke from
+        # its corner on the edge to rise STRIP_SPOKE degrees from the edge
+        thin = [h for h in beside if h is not None and h - c.r < STRIP_THIN * size]
+        if thin and size > 0.0 and STRIP_SPOKE > 0.0:
+            mid = min(mid, min(thin) / math.tan(math.radians(STRIP_SPOKE)))
         return max(mid, far - BLOCK_CROWD * size) if BLOCK_CROWD > 0.0 and size > 0.0 else mid
 
-    right = u1 if clamp[0] is not None else c.u + out(x[idx[0]])
-    top = v1 if clamp[1] is not None else c.v + out(y[idx[1]])
-    left = u0 if clamp[2] is not None else c.u - out(x[idx[2]])
-    bottom = v0 if clamp[3] is not None else c.v - out(y[idx[3]])
+    right = u1 if clamp[0] is not None else c.u + out(x[idx[0]], (clamp[1], clamp[3]))
+    top = v1 if clamp[1] is not None else c.v + out(y[idx[1]], (clamp[0], clamp[2]))
+    left = u0 if clamp[2] is not None else c.u - out(x[idx[2]], (clamp[1], clamp[3]))
+    bottom = v0 if clamp[3] is not None else c.v - out(y[idx[3]], (clamp[0], clamp[2]))
     return left, right, bottom, top
 
 
@@ -493,8 +518,10 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
                        + [ids[i0, j] for j in range(j1, j0, -1)] + [ids[i, j0] for i in range(i0, i1)])
         centre = np.array([c.u, c.v])
         square = 0.0 if any(h is not None for h in p["clamp"]) else squareness(c.r + p["w"], size)
-        th, rad = _rim(c, p["clamp"], p["w"], ku, kv, xy[rim] - centre, RING_MIN * size, square=square)
-        if float((rad - c.r).min()) < RING_MIN * size:
+        # (PLAN-hex27: a ring run out to an edge nearer than RING_PINCH elements is as thin as its strip, no thinner)
+        pinch = min([RING_PINCH * size] + [h - c.r for h in p["clamp"] if h is not None])
+        th, rad = _rim(c, p["clamp"], p["w"], ku, kv, xy[rim] - centre, pinch, square=square)
+        if float((rad - c.r).min()) < pinch - 1e-9 * size:
             raise NoLayout("no room for a ring round a hole")
         n = len(rim)
         dirs = np.stack([np.cos(th), np.sin(th)], axis=1)
@@ -519,6 +546,12 @@ def mesh(rect, circles: list[Circle], size: float, *, hard_u: tuple = (), hard_v
             layers = min(layers, min(range(1, int(hi) + 2), key=lambda k: (max(k / lo, SQUARE_CORNER * hi / k), k)))
         if layers == 1 and float((rad - c.r).max()) > HELD_LONG * 2.0 * c.r * math.sin(math.pi / n):
             layers = 2                                                # (PLAN-hex9: never a cell five times as long)
+        strip = min([h - c.r for h in p["clamp"] if h is not None], default=math.inf) < STRIP_THIN * size
+        if strip and layers > 1 and float((rad - c.r).min()) < layers * LAYER_THIN * size:
+            # PLAN-hex27: its layers would be thinner than LAYER_THIN elements where the ring is narrowest (the strip
+            # between the hole and an edge): no more layers than leave its cells least long, there and at its corners
+            lo, hi = float((rad - c.r).min()) / size, float((rad - c.r).max()) / size
+            layers = min(range(1, layers + 1), key=lambda k: (max(k / lo, SQUARE_CORNER * hi / k), k))
         last = rim
         for s in range(1, layers + 1):
             layer = n_pts + np.arange(n)
