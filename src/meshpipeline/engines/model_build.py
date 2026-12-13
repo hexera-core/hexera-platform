@@ -507,18 +507,20 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
                 stay[np.unique(conn[on_chamfer[conn].any(axis=1)])] = True
     xyz, recs = pt.move_onto(base, tapers, tol)
     worst, past = shape_of(xyz)
-    spread, smooth = 0.0, False
+    spread, smooth, on_columns = 0.0, False, 0
     tried: list = [past]
     # (PLAN-hex20: last, one smooth move of every node near the steps - kept on the same terms)
     for part in (*TAPER_FOLLOW, "smooth") if tapers else ():
         try:
             # the rows behind each step follow it (plate_taper._spread) - kept when fewer bricks end past a limit
-            wide, _recs = pt.move_onto(base, tapers, tol, hexa=hexa0, penta=penta0, follow=part, stay=stay)
+            wide, w_recs = pt.move_onto(base, tapers, tol, hexa=hexa0, penta=penta0, follow=part, stay=stay)
             w_sj, w_past = shape_of(wide)
             tried.append(w_past)
             if w_sj >= min(worst, TAPER_SPREAD_SJ) - 1e-9 and (w_past < past or (w_past == past and w_sj > worst + 0.01)):
                 xyz, worst, past = wide, w_sj, w_past
                 spread, smooth = (1.0, True) if part == "smooth" else (part, False)
+                # (PLAN-hex30: small chamfers whose nodes went onto them along the elements' own columns)
+                on_columns = sum(bool(r.get("columns")) for r in w_recs)
         except Exception as exc:  # noqa: BLE001 - the step's own nodes alone, as before
             logger.debug("the rows behind a step were not moved (%s)", exc)
     why = ""
@@ -535,7 +537,8 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
     creases: dict = {}
     if not why:
         try:
-            hexa_c, penta_c, creases = pt.split_creased(xyz, hexa0, penta0, _gap_to(b.solid))
+            hexa_c, penta_c, creases = pt.split_creased(xyz, hexa0, penta0, _gap_to(b.solid),
+                                                        ends=pt.crease_ends(base, tapers, tol))
             if creases["columns"]:
                 c_sj, c_past = shape_of(xyz, hexa_c, penta_c)
                 c_vol = ps.volume(ps.Swept(xyz=xyz, hexa=hexa_c, penta=penta_c, layers=made.layers))
@@ -552,7 +555,8 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
     edges = sum(isinstance(t, pt.Ramp) for t in tapers) - fillets + len(layered)
     holes = len(tapers) - edges - fillets
     b.record["tapered_holes"] = {"rule": pt.RULE_TAPER, "kept": not why, "holes": holes, "edges": edges,
-                                 "fillets": fillets, "small_edges": small, "on_a_level": levelled, "mitres": mitres,
+                                 "fillets": fillets, "small_edges": small, "on_columns": on_columns,
+                                 "on_a_level": levelled, "mitres": mitres,
                                  "creases": creases, "layers": {"rule": pt.RULE_LAYERS, **layers} if layered else {},
                                  "past_a_limit": past, "why": why,
                                  "worst_scaled_jacobian": round(worst, 3), "rows_follow": spread,
@@ -576,6 +580,10 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
             made.notes.append(f"{small} chamfer(s) are smaller than an element at this size: each is one line of nodes "
                               f"on the chamfer, not a row of thin elements ({pt.RULE_CREASE}). A finer size gives them "
                               "rows of their own.")
+        if on_columns:
+            made.notes.append(f"A row of elements meets the edge of {on_columns} of them at a slant, so their nodes "
+                              f"are on the chamfer's lower edge, each on its own column: no row is bent and no face "
+                              f"between two elements is twisted ({pt.RULE_COLUMN}).")
         if levelled:
             made.notes.append(f"{levelled} chamfer(s) end within half an element of a level another feature already "
                               f"has: the layer line there bends onto the chamfer's edge, so no thin layer of elements "

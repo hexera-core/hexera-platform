@@ -1068,3 +1068,104 @@ def test_a_chamfer_a_millimetre_over_a_countersinks_end_makes_no_thin_layer_at_a
     got = ss.measure(m)
     assert got["invalid"] == 0 and got["figures"]["aspect"]["past"] == 0 and got["past_any"] <= (0 if size == 5.0 else 8), got["figures"]
     assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]
+
+
+# ---- PLAN-hex30: a small chamfer's nodes stay on their own columns where a row meets its edge at a slant ------------
+def _small_ramp(size=0.4, top=3.0):
+    """A chamfer `size` x `size` on the x = 0 top edge of a block whose top is z = `top`, smaller than an element."""
+    from meshpipeline.engines import plate_taper as pt
+
+    z, x = np.array([0.0, 0, 1]), np.array([1.0, 0, 0])
+    return pt.Ramp(up=z, out=-x, along=np.cross(z, -x), up_lo=top - size, up_hi=top, out_lo=-size, out_hi=0.0,
+                   run=(-1e9, 1e9), fill=True)
+
+
+@pytest.mark.parametrize("slant", [0.5, -0.7])
+def test_a_small_chamfers_nodes_go_onto_it_along_their_columns_where_a_row_meets_its_edge_at_a_slant(slant):
+    """A 4 x 3 x 3 block of unit hexahedra whose rows leave the x = 0 edge at a slant (a ring run out to the edge
+    does that), a 0.4 mm chamfer on that top edge. Its nodes go down their own columns to the chamfer's lower edge:
+    none moves in the layout, the nodes under each keep the layers even, and no other node moves."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(4, 3, 3)
+    xyz[:, 1] += slant * xyz[:, 0]
+    out, recs = pt.move_onto(xyz, [_small_ramp()], 1e-6, hexa=hexa, follow=1.0)
+    assert recs[0].get("columns") is True and recs[0]["moved_mm"] == pytest.approx(0.4)
+    on_edge = np.abs(xyz[:, 0]) < 1e-9
+    assert np.abs(out[:, :2] - xyz[:, :2]).max() < 1e-12                       # no node moves in the layout
+    assert np.abs(out[~on_edge] - xyz[~on_edge]).max() < 1e-12
+    assert np.allclose(out[on_edge, 2], xyz[on_edge, 2] * 2.6 / 3.0)            # the column's layers stay even
+    smooth, _recs = pt.move_onto(xyz, [_small_ramp()], 1e-6, hexa=hexa, follow="smooth")
+    assert np.allclose(smooth[on_edge], out[on_edge])
+
+
+def test_a_small_chamfers_nodes_go_straight_onto_it_where_the_rows_meet_its_edge_squarely(monkeypatch):
+    """The same block with its rows square to the edge: as before PLAN-hex30 - each node of the edge goes to the
+    middle of the chamfer. And with the rule off, slanted rows are as before too."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(4, 3, 3)
+    out, recs = pt.move_onto(xyz, [_small_ramp()], 1e-6, hexa=hexa, follow=1.0)
+    top = (np.abs(xyz[:, 0]) < 1e-9) & (np.abs(xyz[:, 2] - 3.0) < 1e-9)
+    assert "columns" not in recs[0]
+    assert np.allclose(out[top, 0], 0.2) and np.allclose(out[top, 2], 2.8)
+    monkeypatch.setattr(pt, "COLUMN_FROM", 0.0)
+    xyz[:, 1] += 0.5 * xyz[:, 0]
+    off, recs = pt.move_onto(xyz, [_small_ramp()], 1e-6, hexa=hexa, follow=1.0)
+    assert "columns" not in recs[0] and np.allclose(off[top, 0], 0.2) and np.allclose(off[top, 2], 2.8)
+
+
+def test_a_face_folded_at_a_corner_where_two_small_chamfers_meet_is_cut_from_that_corner():
+    """PLAN-hex30: the corner column's top face has three nodes on the chamfers' lower edges and one on the top
+    face, a whole element in - neither diagonal's middle is on the body, so by its gaps alone the face is left
+    whole. Told which node is on both chamfers, the column is cut on the diagonal from it."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(1, 1, 2)
+    low = (xyz[:, 2] == 2.0) & ((xyz[:, 0] == 0.0) | (xyz[:, 1] == 0.0))
+    xyz[low, 2] = 1.6
+    corner = (xyz[:, 0] == 0.0) & (xyz[:, 1] == 0.0) & low
+
+    def gap(_p):
+        return 0.3
+
+    none = np.zeros((0, 6), int)
+    assert pt.split_creased(xyz, hexa, none, gap)[2] == {"columns": 0, "wedges": 0, "left": 1}
+    hx, pn, got = pt.split_creased(xyz, hexa, none, gap, ends=corner)
+    assert got == {"columns": 1, "wedges": 4, "left": 0} and len(hx) == 0 and len(pn) == 4
+    far = int(np.flatnonzero((xyz == [1.0, 1.0, 2.0]).all(axis=1))[0])
+    top_wedges = [w for w in pn.tolist() if far in w]
+    assert len(top_wedges) == 2 and all(int(np.flatnonzero(corner)[0]) in w for w in top_wedges)
+
+
+def test_the_nodes_on_two_small_chamfers_are_the_ends_of_their_crease():
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, _hexa = _grid(3, 3, 3)
+    z, x, y = np.array([0.0, 0, 1]), np.array([1.0, 0, 0]), np.array([0.0, 1, 0])
+    two = [_small_ramp(),
+           pt.Ramp(up=z, out=-y, along=np.cross(z, -y), up_lo=2.6, up_hi=3.0, out_lo=-0.4, out_hi=0.0,
+                   run=(-1e9, 1e9), fill=True)]
+    ends = pt.crease_ends(xyz, two, 1e-6)
+    assert xyz[ends].tolist() == [[0.0, 0.0, 3.0]]
+    assert not pt.crease_ends(xyz, [_small_ramp()], 1e-6).any() and x is not None
+
+
+def test_a_chamfered_plate_with_countersinks_near_its_edges_is_within_every_limit_when_coarse(tmp_path):
+    """PLAN-hex30 (read on dev at 8 mm: warp 23.93 on 28 elements, scaled Jacobian 0.493, a corner of 141 degrees).
+    The 3 mm chamfer is under 0.4 of an element and each countersink's ring is run out to the chamfered edge: the
+    chamfers' nodes stay on their own columns and the four corner columns are cut on their crease."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import solid_shape as ss
+
+    m, r, kinds = _build(_chamfered_and_sunk(), tmp_path, 8.0)
+    th = r["tapered_holes"]
+    assert th["kept"] and th["small_edges"] == 4 and th["on_columns"] == 4 and th["past_a_limit"] == 0, th
+    assert th["creases"].get("kept") and set(kinds) <= {"CHEXA", "CPENTA"}, (th["creases"], kinds)
+    assert kinds["CPENTA"] <= 0.07 * kinds["CHEXA"], kinds
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["past_any"] == 0, got["figures"]
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2.5e-2 * r["cad_volume_mm3"]
+    assert any("own column" in n for n in r.get("sweep_notes") or [])
+
