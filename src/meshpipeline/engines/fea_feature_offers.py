@@ -446,9 +446,14 @@ def next_run_offers(session_id: str, session, facts: Mapping | None) -> dict | N
         from meshpipeline.application import mesh_lookup as ML
         from meshpipeline.application.fea_check import PLAN_FACT_KEY
         state = ML.notes_state(str(session_id), session)
-        if state in (ML.NOTES_NONE, ML.NOTES_NOT_COSTED, ML.NOTES_UNKNOWN):
-            return None
         check_record = ((facts or {}).get(PLAN_FACT_KEY) or {}).get("offers")
+        if state in (ML.NOTES_NONE, ML.NOTES_NOT_COSTED, ML.NOTES_UNKNOWN):
+            # nothing typed that changes the plan: the offers of the plan the card counts and a run started now
+            # meshes (application/plan_cost.stand: the team's standard and the AI step's decision with it) - the
+            # check's own sizing came before both (the bracket on dev, 13 Dec: card about 98,866, offers "of" 31,214)
+            from meshpipeline.application.plan_cost import stand_offers
+            held = stand_offers(str(session_id), facts)
+            return with_taken(held, [check_record], getattr(session, "user_notes", None)) if held is not None else None
         # costed: the plan kept for the notes as they stand; else the last one kept, for the offers it took
         kept = ML.notes_plan(str(session_id)) if state == ML.NOTES_CURRENT else ML.notes_plan_raw(str(session_id))
         return next_run(state, check_record, kept, getattr(session, "user_notes", None))
