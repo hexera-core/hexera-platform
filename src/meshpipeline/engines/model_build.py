@@ -464,7 +464,7 @@ def _onto_tapers(b: Body, made: ps.Swept, tapers: list, *, axis=None) -> str:
                 bad = np.zeros(len(conn), bool)
                 for key, _label, kinds, op, limit, _src in ss.LIMITS:
                     if kind in kinds:
-                        bad |= ss._past(got[ss._FIGURE.get(key, key)], op, limit)
+                        bad |= ss._past(got[ss._FIGURE.get(key, key)], op, limit, ss.CHOOSE_PART)
                 past += int(bad.sum())
         return sj, past
 

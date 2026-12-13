@@ -141,17 +141,25 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
             "min_angle_tria": t_lo, "max_angle_tria": t_hi, "warp_cos": wc, "warp_deg": np.degrees(np.arccos(wc))}
 
 
-def _eps(limit: float) -> float:
-    """How near its limit a value is AT it: one part in a million (a 45 degree chamfer's own corner measures
-    135.0000001)."""
-    return 1e-6 * max(1.0, abs(float(limit)))
+#: how near its limit a value is AT it, as a share of the limit: for the figures told (AT_PART) and for the builder's
+#: own choice between candidate meshes (CHOOSE_PART, the tighter: a candidate with cells AT a limit - a layer a fifth
+#: of an element thin measures exactly 5 to 1 - loses to one with none, as it did before PLAN-hex29)
+AT_PART = 1e-5
+CHOOSE_PART = 1e-6
 
 
-def _past(v: np.ndarray, op: str, limit: float) -> np.ndarray:
+def _eps(limit: float, part: float = AT_PART) -> float:
+    """How near its limit a value is AT it: one part in a hundred thousand (a 45 degree chamfer's own corner
+    measures 135.0000001; the two cells a ring's spoke makes of a plate's square corner, PLAN-hex29, are 45 degrees
+    each as laid out and measure 44.99992 once a countersink beside them has moved its rows)."""
+    return float(part) * max(1.0, abs(float(limit)))
+
+
+def _past(v: np.ndarray, op: str, limit: float, part: float = AT_PART) -> np.ndarray:
     v = np.asarray(v, float)
     ok = ~np.isnan(v)
     # (a value AT its limit is not past it)
-    eps = _eps(limit)
+    eps = _eps(limit, part)
     if op == ">=":
         return ok & (v < limit - eps)
     if op == "<=":
