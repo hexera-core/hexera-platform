@@ -1802,7 +1802,7 @@ def test_a_hole_with_a_solid_on_its_axis_is_occupied_and_coaxial_holes_of_two_so
 
 def _seat_plate():
     """A plate with a counterbored hole (x 20), a countersunk one (x 60), a plain one rounded at its mouth (x 100) and
-    a plain one (x 140); its candidates and faces as recognise reads them, and the id of the hole at each x."""
+    a plain one (x 140) and a blind drilled one, its drill point a cone that narrows (x 180); its candidates and faces as recognise reads them, and the id of the hole at each x."""
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
@@ -1817,10 +1817,11 @@ def _seat_plate():
 
     def cyl(x, r, z0, h):
         return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 20, z0), gp_Dir(0, 0, 1)), r, h).Shape()
-    s = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(160, 40, 10)).Shape()
+    s = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 40, 10)).Shape()
     for tool in (cyl(20, 3.0, -1, 12), cyl(20, 5.5, 6, 5), cyl(60, 3.0, -1, 12),
                  BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(60, 20, 7), gp_Dir(0, 0, 1)), 3.0, 6.5, 3.5).Shape(),
-                 cyl(100, 3.0, -1, 12), cyl(140, 3.0, -1, 12)):
+                 cyl(100, 3.0, -1, 12), cyl(140, 3.0, -1, 12), cyl(180, 3.0, 4, 7),
+                 BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(180, 20, 4), gp_Dir(0, 0, -1)), 3.0, 0.0, 1.8).Shape()):
         s = BRepAlgoAPI_Cut(s, tool).Shape()
     fillet = BRepFilletAPI_MakeFillet(s)
     ex = TopExp_Explorer(s, TopAbs_EDGE)
@@ -1840,12 +1841,13 @@ def _seat_plate():
     return cands, faces, at
 
 
-def test_a_counterbored_or_countersunk_hole_is_a_seat_a_plain_one_is_not():
+def test_a_counterbored_or_countersunk_hole_is_a_seat_a_plain_or_blind_drilled_one_is_not():
     from meshpipeline.cad.simplify import fasteners as F
     cands, faces, at = _seat_plate()
     seats = F.seats(cands, faces, tol=1e-6)
     assert len(at[20]) == 2                               # the recogniser reads a counterbore as a second hole
     assert sorted(seats) == sorted(at[20] + at[60])       # both of the counterbore's, and the countersink's
+    assert at[180] and not set(at[180]) & set(seats)      # a drill point's cone narrows: no seat (NIST ftc_06)
     assert not any(k.startswith("blend") for k in seats)  # a plain hole's mouth round is not one by itself
 
 

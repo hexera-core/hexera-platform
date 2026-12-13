@@ -7,7 +7,8 @@ The owner's decision (13 Dec): fastener holes are never removed, even when the s
 is where a real analysis puts its supports and loads, and the standard test load's 0.1% says nothing about those. The
 vision reviewer keeps them when it runs (`fastener_seat`); this keeps the ones geometry can name, when it does not:
 
-- a STEPPED hole: a hole with a coaxial countersink (a cone) or counterbore (a larger cylinder) at its mouth - the
+- a STEPPED hole: a hole with a coaxial countersink (a cone opening wider than the bore - not the drill point at a
+  blind hole's bottom, which narrows) or counterbore (a larger cylinder) at its mouth - the
   recogniser groups a countersink with its hole but reads a counterbore as a second hole, so two coaxial holes that
   touch with radii a step apart are both the seat;
 - a BOLT PATH: a hole on one axis with a hole of another solid (occupancy.joints) - a joint, modelled bolt or not;
@@ -34,7 +35,8 @@ MOUTH_RADIUS_SHARE = 0.6
 
 
 def _axis_of(face) -> tuple[np.ndarray, np.ndarray, float, str] | None:
-    """(origin, unit direction, radius, kind) of a cylindrical, conical or toroidal face; None for any other."""
+    """(origin, unit direction, radius, kind) of a cylindrical, conical or toroidal face; None for any other. A cone's
+    radius is its widest, over the face: a countersink opens wider than its bore, a drill point never does."""
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Torus
     s = BRepAdaptor_Surface(face)
@@ -42,7 +44,9 @@ def _axis_of(face) -> tuple[np.ndarray, np.ndarray, float, str] | None:
     if t == GeomAbs_Cylinder:
         g, kind, r = s.Cylinder(), "cyl", s.Cylinder().Radius()
     elif t == GeomAbs_Cone:
-        g, kind, r = s.Cone(), "cone", s.Cone().RefRadius()
+        g, kind = s.Cone(), "cone"
+        sin = np.sin(g.SemiAngle())
+        r = max(abs(g.RefRadius() + v * sin) for v in (s.FirstVParameter(), s.LastVParameter()))
     elif t == GeomAbs_Torus:
         g, kind, r = s.Torus(), "torus", s.Torus().MajorRadius()
     else:
@@ -86,7 +90,8 @@ def seats(candidates: Sequence[Any], faces: Sequence[Any], *, joints: Mapping[st
                     and max(bore[2], other[2]) > (1.0 + STEP_SHARE) * min(bore[2], other[2])}
     for c, axes, bore in holes:
         radii = sorted(a[2] for a in axes if a[3] == "cyl")
-        stepped = c.id in counterbored or any(a[3] == "cone" for a in axes) or (
+        countersunk = any(a[3] == "cone" and a[2] > (1.0 + STEP_SHARE) * bore[2] for a in axes)
+        stepped = c.id in counterbored or countersunk or (
             len(radii) >= 2 and radii[-1] > (1.0 + STEP_SHARE) * radii[0])
         if stepped:
             out[c.id] = "a counterbored or countersunk hole: a screw head's seat"
