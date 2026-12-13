@@ -902,11 +902,33 @@ def _row_index(tags: np.ndarray) -> np.ndarray:
     return idx
 
 
+#: a 5-point rule on the reference tet (barycentric points, weights summing to its volume 1/6), exact to degree 3: the
+#: Jacobian determinant of a 10-node tet is cubic, so it integrates a curved element's volume exactly
+_TET_POINTS = np.array([[0.25, 0.25, 0.25, 0.25], [0.5, 1 / 6, 1 / 6, 1 / 6], [1 / 6, 0.5, 1 / 6, 1 / 6],
+                        [1 / 6, 1 / 6, 0.5, 1 / 6], [1 / 6, 1 / 6, 1 / 6, 0.5]])
+_TET_WEIGHTS = np.array([-4 / 5, 9 / 20, 9 / 20, 9 / 20, 9 / 20]) / 6.0
+
+
+def _tet10_gradients(lam: np.ndarray) -> np.ndarray:
+    """d N / d (L1, L2, L3) of the ten C3D10 shape functions (corners 1-4, then mid-nodes 12 23 31 14 24 34), L4 the
+    rest: (10, 3)."""
+    l1, l2, l3, l4 = lam
+    return np.array([[4 * l1 - 1, 0, 0], [0, 4 * l2 - 1, 0], [0, 0, 4 * l3 - 1], [1 - 4 * l4] * 3,
+                     [4 * l2, 4 * l1, 0], [0, 4 * l3, 4 * l2], [4 * l3, 0, 4 * l1],
+                     [4 * (l4 - l1), -4 * l1, -4 * l1], [-4 * l2, 4 * (l4 - l2), -4 * l2],
+                     [-4 * l3, -4 * l3, 4 * (l4 - l3)]])
+
+
 def mesh_volume(m: Meshed) -> float:
-    """The tets' volume from their corner nodes (straight-edged; curved mid-nodes move it a little)."""
-    p = m.xyz[_row_index(m.tags)[m.conn[:, :4]]]
-    return float(np.abs(np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]),
-                                  p[:, 3] - p[:, 0])).sum() / 6.0)
+    """The volume of the 10-node tets AS THE SOLVER HAS THEM: curved mid-nodes counted. From the corner nodes alone a
+    curved boss read short by its facets - nist_ftc_06's hole pieces 1.1% at their size (13 Dec), refused as a
+    mesh not filling its part though the curved mesh held the CAD volume to 0.001%. A straight-sided mesh's mid-nodes
+    sit on its edges, so it reads as its corners do."""
+    p = m.xyz[_row_index(m.tags)[m.conn]]
+    each = np.zeros(len(p))
+    for lam, w in zip(_TET_POINTS, _TET_WEIGHTS, strict=True):
+        each += w * np.linalg.det(np.einsum("eni,nj->eij", p, _tet10_gradients(lam)))
+    return float(np.abs(each).sum())
 
 
 def _brep_volume(path: str) -> float | None:
@@ -2161,14 +2183,37 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     except Exception as exc:  # noqa: BLE001 - a runner that breaks fails its job only
                         return {"ok": False, "why": f"{type(exc).__name__}"}
 
-            specs = [x for _, so, ss in pending for x in (so, ss)]
-            if jobs <= 1:
-                answers = [_run(x) for x in specs]
-            else:
+            def _run_all(specs: list[dict]) -> list[dict]:
+                if jobs <= 1:
+                    return [_run(x) for x in specs]
                 with ThreadPoolExecutor(max_workers=jobs) as ex:
-                    answers = list(ex.map(_run, specs))
-            for n, (f, _, _) in enumerate(pending):
-                out[f.id] = _estimate(f.id, answers[2 * n], answers[2 * n + 1], float(w_global))
+                    return list(ex.map(_run, specs))
+
+            answers = _run_all([x for _, so, ss in pending for x in (so, ss)])
+            got = {f.id: (answers[2 * n], answers[2 * n + 1]) for n, (f, _, _) in enumerate(pending)}
+            # A PAIR THE MESHER FAILED is meshed again, BOTH pieces, in the next mode: the two are compared with each
+            # other only, so one mode per pair keeps the mesher out of the reading (nist_ftc_06 live, 13 Dec: three
+            # rounds' pieces "PLC Error" in Delaunay, each meshed by the frontal algorithm and accepted)
+            for k, (ho_k, alg_k) in enumerate(MESH_MODES):
+                again = [(f, so, ss) for f, so, ss in pending
+                         if (ho_k, alg_k) != (ho, alg3d) and any(_remeshable(a) for a in got[f.id])
+                         and not any(out_of_time(a) for a in got[f.id])]
+                if not again or left() <= 0:
+                    continue
+                specs = []
+                for f, so, ss in again:
+                    so_k = {**so, "ho": ho_k, "alg3d": alg_k, "work": f"{so['work']}{k}"}
+                    ss_k = {**ss, "ho": ho_k, "alg3d": alg_k, "work": f"{ss['work']}{k}"}
+                    with answers_lock:
+                        pairs[f.id] = (so_k["work"], ss_k["work"])
+                    specs += [so_k, ss_k]
+                answers = _run_all(specs)
+                for n, (f, _, _) in enumerate(again):
+                    got[f.id] = (answers[2 * n], answers[2 * n + 1])
+                    if all(a.get("ok") for a in got[f.id]):
+                        driver_info.setdefault("piece_modes", {})[f.id] = [ho_k, alg_k]
+            for f, _, _ in pending:
+                out[f.id] = _estimate(f.id, *got[f.id], float(w_global))
             return out
 
         results.update(solve_pieces([c for c in cuts if c[0].id not in grouped and c[0].id not in unreached],
@@ -3091,6 +3136,17 @@ def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[F
                           budget, margin, spent=worst[1].spent if worst else 0.0,
                           estimated_change=worst[1].estimated_change if worst else 0.0, driver=driver,
                           abstained=abstained, package=package)
+
+
+#: a piece's failure that meshing it another way cannot change: the clock (out_of_time), its size, a region with no cut
+_NOT_THE_MESHER = (TOO_MANY_TETS, "no cut faces")
+
+
+def _remeshable(answer: Mapping) -> bool:
+    """A failed piece another mesher mode may mesh: the mesher's own failure ("PLC Error", nodes at no finite
+    position, a mesh short of the part's volume) or a solver refusing its elements (a nonpositive jacobian)."""
+    why = str(answer.get("why") or "")
+    return not answer.get("ok") and not out_of_time(answer) and not any(w in why for w in _NOT_THE_MESHER)
 
 
 def _estimate(fid: str, po: Mapping, ps: Mapping, w_global: float) -> FeatureEstimate:

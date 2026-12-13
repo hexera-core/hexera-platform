@@ -4836,3 +4836,26 @@ customer's words to the CRS image route, the answer forced through a `review_can
 functional, fastener_seat, passage, misread, unsure), keep or try, a confidence, a reason. It only ever keeps a feature.
 Shadow in every personal environment on the simplification tick; `devtools/simplify/review_eval.py` scores it against
 the labels when a model key is at hand.
+
+## 2026-12-13 - fastener seats kept; a failed piece meshed again; a mesh measured with its curved mid-nodes
+
+**Fastener seats** (owner: fastener holes are never removed; `cad/simplify/fasteners.py`, skip reason
+`fastener_seat`): a counterbored hole (the recogniser reads the counterbore as a second coaxial hole, so two touching
+coaxial holes a step apart are both kept), a countersunk one (a cone opening wider than its bore - the first version
+also kept NIST ftc_06's two blind drilled holes by the drill point's cone, found live and fixed), a hole on one axis
+with a hole of another solid, and the round at the mouth of such a hole or an occupied one (its ring's radius near the
+hole's: a collar's rim round on a bored shaft shares the axis, not the radius). NIST ftc_06: 20 of its 22 holes.
+
+**Why NIST ftc_06 then simplified nothing** (live, "could not measure the features"): with its holes kept, its three
+rounds went to the check alone, and every piece failed to mesh - gmsh's Delaunay "PLC Error" on three, nodes at no
+finite position on one. The driver already tried the mesher's modes in turn (`MESH_MODES`); the pieces never did. A
+pair the mesher failed is now meshed again, BOTH pieces, in each other mode until one meshes them (one mode per pair
+still: the two are compared only with each other). The three rounds: the frontal algorithm meshes them, accepted at
+0.0013% together. CalculiX unpacked into a scratch directory (no install) ran this check on the workstation.
+
+**A mesh measured as the solver has it**: the mesh-volume gate (0.5%, against gmsh meshing a twelfth of a region
+silently) read the 10-node tets by their corners, so a curved boss read short by its facets - NIST's hole pieces 1.1%
+in every mode, refused. Integrated exactly (a 5-point rule, the Jacobian of a 10-node tet being cubic), the same mesh
+holds the CAD volume to 0.001%; a straight-sided mesh still reads by its facets, as it is. The holes now mesh and are
+refused for what they are: their region too small to judge them (the cut's resultant moved 100%). The framework13
+mainboard's blend239 ("piece mesh volume -0.96%", 13 Dec A/B) is the same gate.

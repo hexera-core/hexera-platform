@@ -313,6 +313,82 @@ def test_one_driver_solve_then_two_pieces_per_feature_cut_from_the_original():
     assert sorted(pv.accepted) == sorted(f.id for f in feats)
 
 
+class _DelaunayFails(_Runner):
+    """Pieces of the features in `fail` that gmsh's Delaunay (Algorithm3D 1) rejects as self-intersecting, as
+    nist_ftc_06's did (13 Dec); `why` replaces the reason (a failure meshing another way cannot change)."""
+
+    def __init__(self, fail, why="Exception: PLC Error:  A segment and a facet intersect at point"):
+        super().__init__()
+        self.fail, self.why = set(fail), why
+
+    def __call__(self, spec, budget_s):
+        if spec["kind"] == V.PIECE and Path(spec["brep"]).parent.name in self.fail and spec["alg3d"] == 1:
+            self.specs.append(dict(spec))
+            return {"ok": False, "why": self.why}
+        return super().__call__(spec, budget_s)
+
+
+def _piece_modes(runner, fid):
+    return [(s["ho"], s["alg3d"]) for s in runner.specs if s["kind"] == V.PIECE and Path(s["brep"]).parent.name == fid]
+
+
+def test_a_pair_the_mesher_failed_is_meshed_again_both_pieces_in_the_next_mode():
+    plate, simplified, feats = _package()
+    fid, other = feats[0].id, feats[1].id
+    runner = _DelaunayFails({fid})
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+    # both pieces in each mode, until one meshes them: one mode per pair, never the original one way and its
+    # defeatured twin another
+    assert _piece_modes(runner, fid) == [(1, 1), (1, 1), (0, 1), (0, 1), (1, 4), (1, 4)]
+    assert _piece_modes(runner, other) == [(1, 1), (1, 1)]                       # a pair that meshed: once
+    assert sorted(pv.accepted) == sorted(f.id for f in feats)
+    assert pv.driver["piece_modes"] == {fid: [1, 4]}
+
+
+def test_a_piece_too_large_or_out_of_time_is_not_meshed_again():
+    plate, simplified, feats = _package()
+    for why in (f"900000 {V.TOO_MANY_TETS}", "out of time"):
+        runner = _DelaunayFails({feats[0].id}, why=why)
+        pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
+                              deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+        assert _piece_modes(runner, feats[0].id) == [(1, 1), (1, 1)], why
+        assert feats[0].id not in pv.accepted
+
+
+def _tet10(corners, bulge=0.0):
+    """One 10-node tet: its mid-nodes on its edges, the 1-2 edge's pushed `bulge` out along z."""
+    c = np.asarray(corners, dtype=float)
+    mids = [(c[a] + c[b]) / 2 for a, b in ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))]
+    mids[0] = mids[0] + np.array([0.0, 0.0, -bulge])
+    xyz = np.vstack([c, mids])
+    tags = np.arange(1, 11)
+    return V.Meshed(tags, xyz, np.array([1]), tags.reshape(1, 10), {}, 0.0)
+
+
+def test_a_mesh_is_measured_as_the_solver_has_it_curved_mid_nodes_counted():
+    corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    assert V.mesh_volume(_tet10(corners)) == pytest.approx(1 / 6, rel=1e-12)     # straight: as its corners
+    # a mid-node pushed d out of a face of area A adds its quadratic bulge, the integral of 4 L1 L2 times d: A d / 3
+    assert V.mesh_volume(_tet10(corners, bulge=0.3)) == pytest.approx(1 / 6 + 0.5 * 0.3 / 3, rel=1e-9)
+
+
+def test_a_coarse_curved_mesh_holds_the_cad_volume_its_corners_alone_do_not(tmp_path):
+    pytest.importorskip("gmsh")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    brep = tmp_path / "boss.brep"
+    V.write_brep(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 16.0, 30.0).Shape(), brep)
+    m = V.mesh_brep(str(brep), 4.3, lambda b: None)          # nist_ftc_06's hole pieces: 1.1% short by corners
+    assert not isinstance(m, str), m
+    p = m.xyz[V._row_index(m.tags)[m.conn[:, :4]]]
+    corners = float(np.abs(np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]),
+                                     p[:, 3] - p[:, 0])).sum() / 6.0)
+    cad = np.pi * 16.0 ** 2 * 30.0
+    assert corners < (1 - V.MESH_VOLUME_TOLERANCE) * cad < V.mesh_volume(m)
+    assert V.mesh_volume(m) == pytest.approx(cad, rel=1e-3)
+
+
 def test_a_part_too_large_to_verify_abstains_without_solving():
     plate, simplified, feats = _package()
     runner = _Runner()
