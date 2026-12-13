@@ -40,9 +40,10 @@ def hexa(tmp_path_factory):
 RINGS_MAX = 24
 
 
-def _rings(n: int) -> int:
-    """The rings a jump to `n` elements draws: one each up to RINGS_MAX, none past it."""
-    return n if n <= RINGS_MAX else 0
+def _rings(n: int, outlined: int = 1) -> int:
+    """The rings a jump to `n` elements draws: one each up to RINGS_MAX; past it none while faces of theirs are
+    outlined, else the RINGS_MAX worst (the rings are then the only mark)."""
+    return n if n <= RINGS_MAX else 0 if outlined else RINGS_MAX
 
 
 @pytest.fixture(scope="module")
@@ -111,7 +112,7 @@ def test_every_row_past_a_limit_is_listed_with_its_count_and_goes_to_its_element
     n = row["past_count"]
     assert on["active"] == "solid_aspect" and on["pressed"] == "true", on
     # the elements past the limit: their skin faces outlined, each element ringed, the hint with the row's count
-    assert on["sel"]["outlined"] > 0 and on["sel"]["points"] == n and on["rings"] == _rings(n), on
+    assert on["sel"]["outlined"] > 0 and on["sel"]["points"] == n and on["rings"] == _rings(n, on["sel"]["outlined"]), on
     assert on["hint"].startswith(words(n)) and on["hint"].endswith("Esc to go back"), on
     assert on["focal"] != before["focal"] or on["dist"] != before["dist"], (before, on)
     dim = live.evaluate(f"window._vdbg['{job}:heat'].colorOf('{patch}', {face})")
@@ -135,7 +136,7 @@ def test_every_row_past_a_limit_is_listed_with_its_count_and_goes_to_its_element
         live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
         st = _state(live, job)
         n = past[key]["past_count"]
-        assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n), st
+        assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n, st["sel"]["outlined"]), st
         assert st["hint"].startswith(words(n)), st
         _clear_of_card(live, job)
         live.press("Escape", vk=27)
@@ -199,7 +200,7 @@ def _jumps_on_a_wide_canvas(live, job, surf, shot=None):
             live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
             st = _state(live, job)
             n = r["past_count"]
-            assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n), st
+            assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n, st["sel"]["outlined"]), st
             assert st["hint"].startswith(f"{n:,} element"), st
             _clear_of_card(live, job)
             if shot and key == "solid_aspect":
@@ -255,7 +256,7 @@ def test_a_mixed_models_rows_count_the_kinds_they_apply_to_and_go_to_them(live, 
         live.evaluate(f"document.querySelector('#viewer-{job} .rp-past[data-row=\"{key}\"]').click()")
         live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
         st = _state(live, job)
-        assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n), (key, st)
+        assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n, st["sel"]["outlined"]), (key, st)
         assert st["hint"].startswith(words(n)) and st["hint"].endswith("Esc to go back"), st
         # the histogram says the same count, of the kinds the measure is read on
         assert st["words"] == f"{of[key] - n:,} of {of[key]:,} elements within the limit", (key, st["words"])
