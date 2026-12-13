@@ -488,14 +488,18 @@ function initViewer(job,surf,uiCfg){
       const dGrid=stats.typ*(apiRW.getSize()[1]/(2*t))/GRID_PX;
       // The stop is never inside the fit itself: at 85% of it the opening view (which clamps once)
       // came up zoomed in past the part's edges.
-      const dMax=Math.max(dGrid,_fitDist*FRAME_FRAC,_fitDist*FIT_ROOM,_refitDist);
+      const dMax=Math.max(dGrid,_fitDist*FRAME_FRAC,_fitDist*FIT_ROOM,_refitDist,_selDist);
       const dMin=Math.min(FINE_FILL*stats.p10/(2*t),dMax*0.05);
       return [dMin,dMax];}
-    return [diag*0.02,Math.max(_fitDist*FIT_ROOM,_refitDist)];}
+    return [diag*0.02,Math.max(_fitDist*FIT_ROOM,_refitDist,_selDist)];}
   // set by refit(): the distance the CURRENT visible set needs. The zoom-out cap
   // must not hold the camera closer than this, or re-showing a large enclosing
   // boundary leaves the viewer stuck inside it.
   let _refitDist=0;
+  // RESULT-6: the distance the elements a row or a bar chose need to be framed clear of the card and of every edge -
+  // while they are chosen the zoom-out stop is never closer (elements all round a part on a narrow canvas need the
+  // camera farther than the usual stop); back to 0 once the view has come back
+  let _selDist=0,_selTok=0;
   // how far past the fit a user may still zoom out
   const FIT_ROOM=1.25;
   function clampCam(){
@@ -1529,6 +1533,8 @@ function initViewer(job,surf,uiCfg){
     // the limit is the user's: a typed limit's own spread, or a measure the worker coloured at the user's limit
     const yoursOf=(m,s)=>!!(ownSpread&&(s?ownSpread.s===s:ownSpread.m===m))||!!(m&&qf.metrics[m]&&qf.metrics[m].from==='your limit');
     const SPREAD=m=>(ownSpread&&ownSpread.m===m?ownSpread.s:null)||(m&&qf.metrics[m]&&qf.metrics[m].spread)||null;
+    // RESULT-6: the most elements ringed one by one, and how far apart (px) two rings must be to read as two
+    const RINGS_MAX=24,RING_APART=8;
     // ONE NUMBER (RESULT-4): the spread a measure stores, when it carries its count; its places past the limit as
     // the areas read them (turned over like every value here for a measure where lower is worse)
     const spreadOf=m=>{const s=SPREAD(m);return s&&typeof s.past==='number'?s:null;};
@@ -1547,7 +1553,9 @@ function initViewer(job,surf,uiCfg){
       if(activeMetric!==s.prev.metric){selecting=true;try{setMetric(s.prev.metric);}finally{selecting=false;}}
       else paintFaces(activeMetric,curRp);
       const c=s.prev.cam,v=[c.p[0]-c.f[0],c.p[1]-c.f[1],c.p[2]-c.f[2]],d=Math.hypot(v[0],v[1],v[2])||1e-9;
-      flyTo(c.f,unit(v),d);
+      // (the usual zoom-out stop again once the view is back - or the user took the camera on the way)
+      const tok=_selTok;
+      flyTo(c.f,unit(v),d).then(()=>{if(tok===_selTok&&!sel)_selDist=0;});
       if(!pointing()&&!measuring)hintEl.textContent=activeMetric?HEAT_HINT:MOUSE_HINT;
       if(s.onState)s.onState(false);
       rw.render();return true;}
@@ -1624,7 +1632,8 @@ function initViewer(job,surf,uiCfg){
       mask.forEach((mk,en)=>{const off=cellOffsets(en);
         for(let i=0;i<mk.length&&outlined<MAX_OUTLINED;i++){if(!mk[i])continue;
           const o=off[i],n=en.polys[o],base=lp.length/3;
-          for(let j=1;j<=n;j++){const q=en.polys[o+j]*3;lp.push(en.pts[q],en.pts[q+1],en.pts[q+2]);}
+          for(let j=1;j<=n;j++){const q=en.polys[o+j]*3;lp.push(en.pts[q],en.pts[q+1],en.pts[q+2]);
+            grow([en.pts[q],en.pts[q+1],en.pts[q+2]]);}
           ll.push(n+1);for(let j=0;j<n;j++)ll.push(base+j);ll.push(base);outlined++;}});
       let actor=null;
       if(outlined){const pd=vtk.Common.DataModel.vtkPolyData.newInstance();
@@ -1635,17 +1644,29 @@ function initViewer(job,surf,uiCfg){
         actor=vtk.Rendering.Core.vtkActor.newInstance();actor.setMapper(mp);actor.setPickable(false);
         const pr=actor.getProperty();pr.setColor(SEL_LINE[0],SEL_LINE[1],SEL_LINE[2]);pr.setLineWidth(2);pr.setLighting(false);
         ren.addActor(actor);}
-      // the elements no drawn face holds: a small ring each, over the view
+      // the elements no drawn face holds: a small ring each, over the view - RESULT-6: only while rings help find them
+      // (RINGS_MAX at most, not piled on one another where the view lands); past that the outlines and the dimmed
+      // rest carry them - or, where no face of theirs is outlined (a solver's check), the RINGS_MAX worst are ringed
+      // (the places come worst first) - and the hint, the card and the problem areas still say the full count
       let svg=null,release=null;
-      if(pts.length){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      const rp=ringR?pts:pts.length<=RINGS_MAX?pts:outlined?[]:pts.slice(0,RINGS_MAX);
+      if(rp.length){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
         svg.setAttribute('class','v-selpts');svg.setAttribute('aria-hidden','true');
-        svg.innerHTML=pts.map(()=>`<circle r="4"${ringR?' class="v-ring"':''}/>`).join('');host.appendChild(svg);
+        svg.innerHTML=rp.map(()=>`<circle r="4"${ringR?' class="v-ring"':''}/>`).join('');host.appendChild(svg);
         const cs=svg.children;
-        release=overlay.each((aspect,rect)=>{for(let i=0;i<pts.length;i++){const c=cs[i];
-          const nd=ren.worldToNormalizedDisplay(pts[i][0],pts[i][1],pts[i][2],aspect);
+        release=overlay.each((aspect,rect)=>{const xy=[];for(let i=0;i<rp.length;i++){const c=cs[i];
+          const nd=ren.worldToNormalizedDisplay(rp[i][0],rp[i][1],rp[i][2],aspect);
           if(!(nd[2]>0&&nd[2]<1)){c.setAttribute('visibility','hidden');continue;}
-          c.setAttribute('visibility','visible');c.setAttribute('cx',nd[0]*rect.width);c.setAttribute('cy',(1-nd[1])*rect.height);
-          if(ringR)c.setAttribute('r',Math.max(8,ringR*rect.height/(2*camDist()*tanHalf())).toFixed(1));}});}
+          const x=nd[0]*rect.width,y=(1-nd[1])*rect.height;xy.push([x,y]);
+          c.setAttribute('visibility','visible');c.setAttribute('cx',x);c.setAttribute('cy',y);
+          if(ringR)c.setAttribute('r',Math.max(8,ringR*rect.height/(2*camDist()*tanHalf())).toFixed(1));}
+          if(ringR)return;              // (an opening's ring is drawn at its own size: always shown)
+          // piled up (most rings within a ring's width of another): a blob finds nothing - the outlines carry it
+          // (with no outline the rings are the only mark, and stay)
+          if(!outlined)return;
+          let near=0;for(let i=0;i<xy.length;i++)for(let j=0;j<xy.length;j++)
+            if(i!==j&&Math.hypot(xy[i][0]-xy[j][0],xy[i][1]-xy[j][1])<RING_APART){near++;break;}
+          svg.style.visibility=xy.length>1&&near*2>xy.length?'hidden':'';});}
       sel={key:spec.key||null,metric:m,mask,faces,outlined,points:pts.length,pts,actor,svg,release,prev,onState:onState||null,
            words:spec.words||'',colors:L?L.colors:null,ring:ringR,own:m&&spec.spread?m:null};
       paintFaces(activeMetric,curRp);
@@ -1658,7 +1679,10 @@ function initViewer(job,surf,uiCfg){
         const f=cam.getFocalPoint(),p=cam.getPosition(),v=offUp(unit([p[0]-f[0],p[1]-f[1],p[2]-f[2]]));
         const W=host.clientWidth||800,H=host.clientHeight||600,F=freeRect(),t=tanHalf();
         // the places' reach fits half the free box's shorter side, with a quarter to spare
-        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],1.25*r*H/(t*Math.max(40,Math.min(F.w,F.h)))));
+        const need=1.25*r*H/(t*Math.max(40,Math.min(F.w,F.h)));
+        // RESULT-6: as far out as that needs - never held closer by the zoom-out stop, so no chosen element is past an edge
+        _selTok++;_selDist=need*1.001;
+        const rg=capRange(),d=Math.max(rg[0],Math.min(rg[1],need));
         // the camera turns about the places (the orbit stays on them) and the view slides so their middle lands in
         // the free box's middle, not the canvas's: a lens shift, which the pan clamp never pulls back
         const nx=(F.x+F.w/2)/(W/2)-1,ny=1-(F.y+F.h/2)/(H/2);
@@ -1843,6 +1867,7 @@ function initViewer(job,surf,uiCfg){
       select:(spec,onState)=>select(spec,onState),clear:()=>clearSel(),selectBar:(m,i)=>selectBar(m,i),
       selection:()=>sel?{key:sel.key,metric:sel.metric,faces:sel.faces,outlined:sel.outlined,points:sel.points,
                           words:sel.words,layers:!!sel.colors,ring:sel.ring||0,
+                          rings:sel.svg&&!sel.svg.style.visibility?sel.svg.children.length:0,
                           ringPx:sel.svg&&sel.svg.firstChild?Number(sel.svg.firstChild.getAttribute('r')):null}:null,
       // RESULT-9: the walls' layers face by face ({counts by kind, bare: faces of the largest place with none}), or null
       layers:()=>{const L=layerSpec();return L?{counts:{...L.counts},bare:L.bare}:null;},

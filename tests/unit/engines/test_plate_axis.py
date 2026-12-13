@@ -330,7 +330,8 @@ def test_a_section_that_is_no_rectangle_with_round_holes_goes_to_the_mesher(tmp_
     from meshpipeline.engines import plate_sweep as ps
 
     with pytest.raises(rg.NoLayout):
-        rg.mesh((0, 40, 0, 20), [rg.Circle(20, 2.5, 2.0)], 2.0)            # a hole nearly on the edge: no ring
+        rg.mesh((0, 40, 0, 20), [rg.Circle(20, 2.4, 2.0)], 2.0)            # a hole nearly on the edge (under a
+        #                                                                     quarter of an element, PLAN-hex27): no ring
     with pytest.raises(rg.NoLayout):
         rg.mesh((0, 40, 0, 20), [rg.Circle(17, 10, 3.0), rg.Circle(23.5, 10, 3.0)], 2.0)   # two holes too near
     s = _cut(_plate(), _box(-1, 40, 8, 152, 20, 4))                   # a rectangular window through the plate

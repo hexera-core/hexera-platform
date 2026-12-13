@@ -819,6 +819,14 @@ async def get_check_parts(session_id: uuid.UUID, owner_id: str = Depends(owner_d
     session = await _owned_session(session_id, owner_id, organization_id)
     from meshpipeline.application import part_matches as PM
     got = await asyncio.to_thread(lambda: PM.view(session, owner_id=owner_id))
+    if isinstance(got, dict) and got.get("status") == "ready" and PM.kept_notes_due(session):
+        # CHAT-N13: THE CARD'S OWN POLL READS KEPT NOTES IT FINDS UNREAD (the part measured after the confirm's turn
+        # kept them): their reading starts here, so the card's numbers follow by themselves - never at the user's
+        # next message. The poll keeps asking while it is read
+        from meshpipeline.application import meshing_standard_service as MSS
+        from meshpipeline.persistence.session import get_db as _get_db
+        _standard = await MSS.for_reading(_get_db, organization_id=organization_id)
+        got = await asyncio.to_thread(lambda: PM.read_kept(session, owner_id=owner_id, standard=_standard, shown=got))
     if not got or got.get("status") not in ("reading", "waiting"):
         from meshpipeline.agents.intake import plan_reply as PR
         from meshpipeline.persistence.repositories.session_repository import SessionRepository

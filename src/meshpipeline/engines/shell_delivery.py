@@ -615,6 +615,8 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
                      # (a row told, not judged - the nearest there is - is never shown as met)
                      "ok": None if r.get("told") else met,
                      **({k: r[k] for k in ("told", "status", "shown") if k in r} if r.get("told") else {}),
+                     # RESULT-4: a model's solid row says how many elements are past it, of how many (all of them)
+                     **{k: r[k] for k in ("past", "past_of") if isinstance(r.get(k), int) and not isinstance(r[k], bool)},
                      "gating": r in gating, "words": words(r)})
     # SHMESH-26: the header's worst-quality figure is the user's Jacobian line when they set one (in place of its row,
     # so it is listed once)

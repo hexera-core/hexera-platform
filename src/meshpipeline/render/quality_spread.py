@@ -187,6 +187,12 @@ ROW_METRIC: dict[str, str] = {
     # a solid of tetrahedra (engines/fea_quality.LIMITS)
     "fea_max_aspect_ratio": "aspect_ratio", "fea_min_scaled_jacobian": "scaled_jacobian",
     "fea_min_dihedral_deg": "min_dihedral",
+    # an analysis model's solid elements (engines/solid_shape.rows; its hexahedra's scaled Jacobian is the header's
+    # fea_min_scaled_jacobian above), measured element by element by engines/fea_view_quality.model_fields
+    "solid_aspect": "solid_aspect", "solid_scaled_jacobian_tet": "solid_scaled_jacobian_tet",
+    "solid_min_angle_quad": "solid_min_angle_quad", "solid_max_angle_quad": "solid_max_angle_quad",
+    "solid_min_angle_tria": "solid_min_angle_tria", "solid_max_angle_tria": "solid_max_angle_tria",
+    "solid_warp_deg": "solid_warp_deg",
     # a shell (engines/shell_delivery.row_key of shell_quality.LIMITS)
     "shell_aspect": "aspect_ratio", "shell_warp_deg": "warp", "shell_skew_deg": "skew", "shell_taper": "taper",
     "shell_min_angle_quad": "min_angle", "shell_min_angle_tria": "min_angle",

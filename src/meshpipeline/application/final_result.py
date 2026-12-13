@@ -1147,7 +1147,7 @@ def _render_outcome(fr: FinalResult) -> str:
                 if kind == MEASURED_VERDICT:
                     if GATE_CONCERN in kinds:
                         lines.append(PAST_A_LIMIT_HEADING)
-                    lines.extend(f"  - {_row_said(r)}" for r in _measured_rows(c, all_kinds))
+                    lines.extend(f"  - {_row_said(r)}{past_of_said(r)}" for r in _measured_rows(c, all_kinds))
                 elif kind == "domain_extent":
                     req, meas, ruler = c.get("requested"), c.get("measured"), c.get("ruler_m")
                     if all(isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -1860,7 +1860,9 @@ def measured_verdict_caveat(outcome: RunOutcome) -> dict | None:
         return None
     out = {"kind": MEASURED_VERDICT, "outcome": v["outcome"], "rule": v["rule"],
            "rules_version": v["rules_version"],
-           "missed": [{k: r.get(k) for k in ("key", "label", "measured", "op", "limit", "words")}
+           "missed": [{**{k: r.get(k) for k in ("key", "label", "measured", "op", "limit", "words")},
+                       # RESULT-4: a model's solid row's own count past it, of all its elements
+                       **{k: r[k] for k in ("past", "past_of") if isinstance(r.get(k), int) and not isinstance(r[k], bool)}}
                       for r in v["missed"]]}
     # WORD-tmp1: THE TYPED ASKS, COUNTED ONCE (engines/mesh_requirements.asks_tally) - the headline, the verdict line and
     # the API's review_asks read this, so the result screen, the run box and the chat say the same count
@@ -2578,6 +2580,20 @@ def _row_said(r: Mapping) -> str:
     return _plan_said(_row_words(r))
 
 
+#: the count a model's solid row is said with in the closing message (past_of_said), as it ends the row's line
+_PAST_OF = re.compile(r" \(\d[\d,]* of [\d,]+ elements? past the limit\)$")
+
+
+def past_of_said(r: Mapping) -> str:
+    """RESULT-4: how many elements are past a model's solid row, of how many - all of them, the number the result
+    screen, its card and the sign-off report say: " (12 of 17,390 elements past the limit)". "" for a row without
+    its count."""
+    n, of = r.get("past"), r.get("past_of")
+    if not (isinstance(n, int) and isinstance(of, int)) or isinstance(n, bool) or n <= 0 or of <= 0:
+        return ""
+    return f" ({n:,} of {of:,} element{'' if of == 1 else 's'} past the limit)"
+
+
 def _unrepeated(line: str, said: str) -> str:
     """A notes line without a row the message has already listed above it (RESULT-1: nothing said twice - the car of
     3 Dec listed its y+ row under "Past a limit" and again, word for word, after "Of the 1 thing ...")."""
@@ -2586,11 +2602,13 @@ def _unrepeated(line: str, said: str) -> str:
         body = row.strip()
         if not row.startswith("  - ") or len(body) < 42:
             continue
-        body = body[2:].rstrip(".")
+        body = _PAST_OF.sub("", body[2:]).rstrip(".")
         if body in s:
             s = s.replace(body, "")
     s = re.sub(r"\.(\s*\.)+", ".", re.sub(r"\s+\.", ".", re.sub(r"[ \t]{2,}", " ", s))).strip()
-    return "" if s.rstrip(":. ") in ("From your notes", "From the plan you accepted") else s
+    # (a lead whose rows were all said above leads nothing: no sentence ends at a colon)
+    from meshpipeline.render.signoff_report import no_empty_leads
+    return no_empty_leads(s)
 
 
 def _way_on_words(text: str) -> str:

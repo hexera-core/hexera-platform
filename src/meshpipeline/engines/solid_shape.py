@@ -122,6 +122,11 @@ def _warp_cos(p: np.ndarray, quads: tuple) -> np.ndarray:
     return np.clip(worst, -1.0, 1.0)
 
 
+def faces_of(kind: str) -> tuple[tuple[int, ...], ...]:
+    """The faces of an element of one kind, as corner positions: its four-sided faces, then its three-sided ones."""
+    return (*_QUADS[kind], *_TRIAS[kind])
+
+
 def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np.ndarray]:
     """Per element of one kind (conn: 0-based node rows): scaled_jacobian (the smallest corner Jacobian over the
     product of the corner's three edge lengths, scaled so a perfect element is 1; zero or less is a folded or flat
@@ -143,6 +148,34 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
     wc = _warp_cos(p, _QUADS[kind])
     return {"scaled_jacobian": sj, "aspect": aspect, "min_angle_quad": q_lo, "max_angle_quad": q_hi,
             "min_angle_tria": t_lo, "max_angle_tria": t_hi, "warp_cos": wc, "warp_deg": np.degrees(np.arccos(wc))}
+
+
+#: A LIMIT THE USER TYPED, read on a model's solid elements (engines/mesh_requirements.MEASURES and its direction):
+#: the figures of element_measures it reads, the worst of them an element's value - an edge ratio and a scaled Jacobian
+#: of every element, the corner angles of all its faces, the warp of its four-sided faces (none on a tetrahedron)
+ASKED: dict[tuple[str, str], tuple[str, ...]] = {
+    ("aspect_ratio", "<="): ("aspect",), ("jacobian", ">="): ("scaled_jacobian",),
+    ("min_angle", ">="): ("min_angle_quad", "min_angle_tria"), ("max_angle", "<="): ("max_angle_quad", "max_angle_tria"),
+    ("warpage", "<="): ("warp_deg",)}
+
+
+def asked_values(x: np.ndarray, blocks, measure: str, op: str) -> np.ndarray | None:
+    """Every solid element's value of the figure a typed limit reads (ASKED), block after block in the order of
+    `blocks` [(kind, 0-based node rows)]; nan where the element has no such figure (a tetrahedron's warp). None when
+    the limit reads no figure of a solid element. The report's row (engines/promises.model_limit_rows) and the result
+    screen's count (engines/fea_view_quality.model_fields) read these, so they say one number."""
+    figs = ASKED.get((str(measure), str(op)))
+    if not figs:
+        return None
+    out = []
+    for kind, conn in blocks:
+        m = element_measures(x, conn, kind)
+        v = np.full(len(conn), np.nan)
+        for f in figs:
+            w = np.asarray(m[f], dtype=np.float64)
+            v = np.fmin(v, w) if op == ">=" else np.fmax(v, w)
+        out.append(v)
+    return np.concatenate(out) if out else np.zeros(0)
 
 
 def _eps(limit: float) -> float:
@@ -189,6 +222,7 @@ def measure(model) -> dict:
         fig = _FIGURE.get(key, key)
         best: dict | None = None
         n_past = 0
+        n_of = 0
         for n, (kind, body, cen, m) in enumerate(per):
             if kind not in kinds:
                 continue
@@ -196,6 +230,7 @@ def measure(model) -> dict:
             live = ~np.isnan(v)
             if not live.any():
                 continue
+            n_of += int(live.sum())
             gone = _past(v, op, limit)
             n_past += int(gone.sum())
             marks[n] |= gone
@@ -209,7 +244,9 @@ def measure(model) -> dict:
             if best is None or (worst < best["worst"] if op == ">=" else worst > best["worst"]):
                 best = {"worst": worst, "at": [round(float(t), 3) for t in cen[pick]], "body": body, "kind": kind}
         if best is not None:
-            figures[key] = {**best, "past": n_past, "op": op, "limit": limit}
+            # RESULT-4: `of` - how many elements the figure is read on (all of them on a model of hexahedra), so a
+            # count past the limit is said of the whole mesh, never of the skin the viewer draws
+            figures[key] = {**best, "past": n_past, "of": n_of, "op": op, "limit": limit}
     invalid = 0
     nastran: dict[str, int] = {}
     nastran_elements = 0
@@ -300,7 +337,8 @@ def rows(sq: Mapping | None) -> list[dict]:
             continue
         out.append({"key": ROW_KEYS.get(key, f"solid_{key}"), "label": label, "op": op, "limit": limit,
                     "measured": float(f["worst"]), "source": f"engines/solid_shape.py ({source})",
-                    "past": int(f.get("past") or 0), "at": list(f.get("at") or [])})
+                    "past": int(f.get("past") or 0), "at": list(f.get("at") or []),
+                    **({"past_of": int(f["of"])} if isinstance(f.get("of"), int) else {})})
     raw = sq.get("nastran_past")
     past: Mapping = raw if isinstance(raw, Mapping) else {}
     # RESULT-4: the ELEMENTS past any of the checks, each once (an element past two checks was counted twice, so the
@@ -336,5 +374,5 @@ def worst_words(sq: Mapping | None) -> str:
     return line
 
 
-__all__ = ["BRICKS", "HEADER_KEY", "KINDS", "LIMITS", "NASTRAN_LIMITS", "REST", "RULE", "element_measures", "measure",
+__all__ = ["ASKED", "BRICKS", "HEADER_KEY", "KINDS", "LIMITS", "NASTRAN_LIMITS", "REST", "RULE", "asked_values", "element_measures", "faces_of", "measure",
            "places", "rows", "worst_words"]

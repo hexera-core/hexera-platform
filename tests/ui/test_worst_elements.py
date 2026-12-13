@@ -278,7 +278,9 @@ def test_a_models_warp_and_geomcheck_rows_count_and_go_to_their_elements(live, m
         live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
         st = _state(live, job)
         # it lands on the elements: each ringed, all on screen, nothing under a card; the hint says the row's count
-        assert st["sel"]["key"] == key and st["sel"]["points"] == row["past_count"] == st["rings"], st
+        # (each ringed while rings help find them: RINGS_MAX at most, ui/js/viewer/viewer.js - past it the outlines)
+        n = row["past_count"]
+        assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == (n if n <= 24 else 0 if st["sel"]["outlined"] else 24), st
         assert st["pressed"] is not None and st["hint"].startswith(words(row["past_count"])), st
         _clear_of_card(live, job)
         if key == "solid_warp_deg" and not mixed:
