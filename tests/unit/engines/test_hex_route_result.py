@@ -9,6 +9,10 @@
 #             (13 Dec: PLAN-hex28 took the plate from 1,153 hexahedra and three rows past to 1,036 and one). Every
 #             number is read from the delivered deck or the run's own records and compared across the screens. Rows
 #             past a limit are REQUIRED only on the "foot" part, where the geometry and the asked size force them.
+#             Batch 2 on the same rule: a typed "aspect ratio under 4" is missed on the foot by construction (its
+#             elements are 8 times longer than tall), and Abaqus's edge ratio of 10 is past on the foot asked at
+#             18 mm (12 times); Nastran's limits are past on neither part, so its rows are checked as met, one number
+#             with the record's own Nastran count.
 from __future__ import annotations
 
 import base64
@@ -273,3 +277,172 @@ def test_the_reports_mesh_line_names_the_kinds_the_deck_holds(case, request):
     assert said.startswith("Solid mesh (") and said.endswith(")"), said
     words = {"CHEXA": "hexahedra", "CPENTA": "wedges", "CTETRA": "tetrahedra", "CPYRAM": "pyramids"}
     assert set(said[len("Solid mesh ("):-1].split(", ")) == {words[k] for k in deck_kinds(ws)}, said
+
+
+# ------------------------------------------------------------------ batch 2: typed limits, Check against ----
+LIMIT = ("aspect ratio under 4", "aspect_ratio", "<=", 4.0)
+JACOBIAN = ("jacobian over 0.5", "jacobian", ">=", 0.5)
+#: the foot asked at this size: its elements through the 1.5 mm foot are 12 times longer than tall, past Abaqus's 10
+FOOT_ABAQUS_MM = 18.0
+FORCED_ASK = ("the foot part's typed 'aspect ratio under 4' is met: its 1.5 mm foot asked at 12 mm must leave elements "
+              "8 times longer than tall (tests/hex_route_case.py) - give these tests a part that forces it, never a count")
+FORCED_ABAQUS = ("no element of the foot part asked at 18 mm is past Abaqus's edge ratio of 10: its 1.5 mm foot must "
+                 "leave elements 12 times longer than tall - give these tests a part that forces it, never a count")
+
+
+@pytest.fixture(scope="module")
+def foot_typed(tmp_path_factory):
+    from tests.hex_route_case import FOOT_SIZE_MM, hex_result
+    ws = tmp_path_factory.mktemp("foot_typed")
+    rec, surf = hex_result(ws, size_mm=FOOT_SIZE_MM, part="foot", limits=(LIMIT, JACOBIAN))
+    return ws, rec, surf
+
+
+@pytest.fixture(scope="module")
+def mixed_typed(tmp_path_factory):
+    from tests.hex_route_case import hex_result
+    ws = tmp_path_factory.mktemp("mixed_typed")
+    rec, surf = hex_result(ws, size_mm=6.0, mm_per_unit=0.02, limits=(LIMIT,))
+    return ws, rec, surf
+
+
+@pytest.fixture(scope="module")
+def foot18(tmp_path_factory):
+    from tests.hex_route_case import hex_result
+    ws = tmp_path_factory.mktemp("foot18")
+    rec, surf = hex_result(ws, size_mm=FOOT_ABAQUS_MM, part="foot")
+    return ws, rec, surf
+
+
+def _every_aspect(ws):
+    """Every solid element's longest over shortest edge, worked out here from the model the route kept."""
+    from meshpipeline.engines.fea_view_quality import load_model_solid
+    pairs_of = {8: [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)],
+                6: [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)],
+                5: [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)],
+                4: [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)]}
+    ms = load_model_solid(ws)
+    out = []
+    for _kind, conn in ms["blocks"]:
+        p = ms["x_mm"][conn]
+        L = np.stack([np.linalg.norm(p[:, a] - p[:, b], axis=1) for a, b in pairs_of[conn.shape[1]]], axis=1)
+        out.append(L.max(axis=1) / L.min(axis=1))
+    return np.concatenate(out)
+
+
+def _ask_row(ws, field):
+    q = json.loads((ws / "quality.json").read_text())
+    rows = [r for r in q["requirements"]["rows"] if r["field"] == field]
+    assert len(rows) == 1, q["requirements"]["rows"]
+    return q, rows[0]
+
+
+@pytest.mark.parametrize("case", ["foot_typed", "mixed_typed"])
+def test_a_typed_limit_is_one_count_of_every_element(case, request):
+    from tests.hex_route_case import deck_kinds
+    ws, rec, surf = request.getfixturevalue(case)
+    kinds = deck_kinds(ws)
+    every = _every_aspect(ws)
+    n_all = sum(kinds.values())
+    assert len(every) == n_all and rec["solid_quality"]["by_kind"] == kinds
+    n = int((every > 4.0 * (1 + 1e-6)).sum())           # worked out here, on every element of every kind
+    if case == "foot_typed":
+        assert 0 < n < n_all, FORCED_ASK
+    q, ask = _ask_row(ws, "limit:aspect_ratio")
+    # the record: the run's row of the ask
+    assert ask["outside"] == n and ask["excess"] == n and ask["applied"] is True and ask["met"] is (n == 0), ask
+    asks = surf["quality_fields"].get("asks") or {}
+    if not n:                                           # (the mixed model as the mesher leaves it may meet it)
+        assert ask["id"] not in asks
+        return
+    assert f"({n:,})" in ask["delivered"] and "over 4" in ask["delivered"], ask
+    # the view: the ask's places and spread, over all the elements
+    a = asks[ask["id"]]
+    assert a["spread"]["past"] == n and a["spread"]["n"] == n_all and a["spread"]["noun"] == "element", a["spread"]
+    assert len(a["spread"]["worst"]) == min(n, 500)
+    # the row: a jump with the same count, its limit the user's
+    row = next(r for r in surf["fea"]["check"]["rows"] if r["key"] == f"asked_{ask['id']}")
+    assert row["past_count"] == n and row["past_of"] == "yours" and row["ask"] == {"limit": 4.0, "op": "<="}, row
+    assert len(row["places"]["worst"]) == min(n, 500)
+    m = surf["quality_fields"]["metrics"][row["metric"]]
+    if set(kinds) <= {"CHEXA", "CPENTA"}:
+        # hexahedra and wedges only: the result's own edge ratio reads these same elements - coloured by it, with the
+        # user's line drawn while the row is chosen (its own line is the result's)
+        assert row["metric"] == "solid_aspect" and m["limit"] != 4.0 and row["spread"]["past"] == n, row
+    else:
+        # tetrahedra or pyramids too: the result's edge ratio reads only the hexahedra and wedges, the ask every
+        # element - so the ask is a measure of its own, at the user's limit, of all of them
+        assert row["metric"] == f"solid_asked_{ask['id']}" and "spread" not in row, row
+        assert m["label"] == "edge ratio (your limit)" and m["limit"] == 4.0 and m["from"] == "your limit", m
+        assert m["spread"]["past"] == m["n_over"] == n and m["spread"]["n"] == n_all
+        assert np.count_nonzero(_values(surf, row["metric"]) > 4.0) > 0
+    # the report: the ask's row, with the same count (in the product's own words for the measure)
+    from meshpipeline.render.signoff_report import facts_of, signoff_html, view_facts
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=q["requirements"], view=view_facts({"engine": "gmsh", "surface": surf}))
+    html = signoff_html(facts)
+    assert "Aspect ratio under 4: not fully met - " in html and f"of elements ({n:,}) are over 4" in html
+
+
+def test_a_typed_jacobian_says_it_is_read_as_the_scaled_jacobian(foot_typed):
+    ws, _rec, _surf = foot_typed
+    _q, row = _ask_row(ws, "limit:jacobian")
+    assert row["applied"] is True and "the Jacobian read as the scaled Jacobian at each element's corners" in \
+        row["delivered"], row
+    # ... and the aspect ratio, a figure the model reads as it is, says nothing of the kind
+    _q, ar = _ask_row(ws, "limit:aspect_ratio")
+    assert "scaled Jacobian" not in ar["delivered"] and "solid elements only" not in ar["delivered"], ar
+
+
+def test_a_typed_limit_on_a_model_with_plates_says_it_counted_the_solids(foot_typed):
+    from tests.hex_route_case import deck_kinds
+
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines import promises as PK
+    ws, rec, _surf = foot_typed
+    n_all = sum(deck_kinds(ws).values())
+    req = MR.requirements_of(MR.read(ws))
+    # the same model, as if it also had plate elements: the count is of the solids, and the row says so
+    rows = {r["field"]: r for r in PK.model_limit_rows(ws, {**rec, "quads": 12, "trias": 0}, req)}
+    said = rows["limit:aspect_ratio"]["delivered"]
+    assert said.endswith(f"(counted on the {n_all:,} solid elements only - the 12 plate elements are not counted)"), said
+    one = {r["field"]: r for r in PK.model_limit_rows(ws, {**rec, "quads": 0, "trias": 1}, req)}
+    assert one["limit:aspect_ratio"]["delivered"].endswith("the 1 plate element is not counted)"), one
+
+
+@pytest.mark.parametrize("case", ["foot", "foot18", "mixed"])
+def test_check_against_counts_the_models_elements(case, request):
+    from tests.hex_route_case import deck_kinds
+    ws, rec, surf = request.getfixturevalue(case)
+    by_kind = deck_kinds(ws)
+    kinds = {"hexahedron": "CHEXA", "wedge": "CPENTA", "tetrahedron": "CTETRA", "pyramid": "CPYRAM"}
+    solvers = {s["key"]: s for s in surf["quality_fields"]["solver_checks"]["solvers"]}
+    # every check of the model's elements, each of ALL the elements of its kind - none of the skin read as plates
+    for s in solvers.values():
+        assert {c["element"] for c in s["checks"]} <= {w for w, k in kinds.items() if k in by_kind}, s["checks"]
+        for c in s["checks"]:
+            assert c["of"] == by_kind[kinds[c["element"]]], (s["key"], c)
+            assert len(c["places"]["worst"]) == min(c["past"], 500), c
+    nas = solvers["nastran"]
+    assert {c["element"] for c in nas["checks"]} == {w for w, k in kinds.items() if k in by_kind}
+    # the elements past any of Nastran's checks: the record's own count (engines/solid_shape reads the same table)
+    sq = rec["solid_quality"]
+    assert nas["elements_past"] == sq["nastran_elements"], (nas["elements_past"], sq["nastran_elements"])
+    assert sum(c["past"] for c in nas["checks"]) == sum(sq["nastran_past"].values()), sq["nastran_past"]
+    if case == "foot18":
+        # the edge ratio Abaqus holds at 10, past by construction on the foot: counted, every one placed
+        ab = {c["key"]: c for c in solvers["abaqus"]["checks"]}
+        assert ab["hex:aspect:>10"]["past"] > 0, FORCED_ABAQUS
+        n = int((_every_aspect(ws) > 10.0 * (1 + 1e-6)).sum())
+        assert ab["hex:aspect:>10"]["past"] == n, (ab["hex:aspect:>10"]["past"], n)
+    # the report's table: one row a check, the same counts
+    from meshpipeline.render.signoff_report import facts_of, signoff_html, view_facts, with_check
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=None, view=view_facts({"engine": "gmsh", "surface": surf}))
+    for key, s in solvers.items():
+        html = with_check(signoff_html(facts), key, s["name"])
+        sec = html.split(f'<section class="pre on" id="check-{key}">', 1)[1].split("</section>", 1)[0]
+        assert sec.count("<tr><td>") == len(s["checks"]), key
+        for c in s["checks"]:
+            said = f"{c['past']:,} of {c['of']:,} {c['elements']}" if c["past"] else "none"
+            assert f"<td class=\"n\">{said}</td>" in sec, (c, sec)

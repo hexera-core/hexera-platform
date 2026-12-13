@@ -932,7 +932,11 @@ def model_limit_rows(ws: Path | str, rec: Mapping | None, req: Mapping | None) -
     reading `req`) measured over EVERY solid element of the delivered model (engines/solid_shape.asked_values, on the
     model the route kept, engines/fea_view_quality.MODEL_SOLID_FILE) by the report's own rule (mesh_requirements
     .limit_row) - the count the result's row, the view's jump and the report say. A limit no figure of a solid
-    element reads is told "not applied", with why - never left out. [] on any other run, or with no such row."""
+    element reads is told "not applied", with why - never left out. Said in the row as read: a typed Jacobian is read
+    as the scaled Jacobian at the element's corners (the model's own measure, solid_shape); on a model that also has
+    plate elements, the count is of its solid elements and the row says so (a plate's figure of the same name is
+    another measure - engines/shell_quality - and is not mixed into one number). [] on any other run, or with no such
+    row."""
     import numpy as np
 
     from meshpipeline.engines import solid_shape as SS
@@ -948,6 +952,7 @@ def model_limit_rows(ws: Path | str, rec: Mapping | None, req: Mapping | None) -
     if not ms:
         return []
     n = sum(len(c) for _k, c in ms["blocks"])
+    plates = int(rec.get("quads") or 0) + int(rec.get("trias") or 0)
     rows = []
     for r in asked:
         lim = limits[str(r["id"])]
@@ -959,6 +964,15 @@ def model_limit_rows(ws: Path | str, rec: Mapping | None, req: Mapping | None) -
                    "delivered": f"not applied - {name} is not a measure of this model's solid elements"}
         else:
             got = MR.limit_row(lim, v[np.isfinite(v)], n)
+            said = []
+            if measure == "jacobian":
+                said.append("the Jacobian read as the scaled Jacobian at each element's corners (1 is a perfect "
+                            "element)")
+            if plates:
+                said.append(f"counted on the {n:,} solid elements only - the {plates:,} plate "
+                            f"element{' is' if plates == 1 else 's are'} not counted")
+            if said:
+                got["delivered"] = f"{got['delivered']} ({'; '.join(said)})"
         rows.append({"id": r["id"], "field": str(r["field"]), "asked": str(r.get("asked") or lim.get("quote") or ""),
                      "op": op, **got, **({"from": r["from"]} if r.get("from") else {}), **MR.carried(r)})
     return MR.finish_report(rows, n, "")["rows"]

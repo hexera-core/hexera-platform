@@ -275,3 +275,133 @@ def test_a_mixed_models_rows_count_the_kinds_they_apply_to_and_go_to_them(live, 
     kind = {"CHEXA": "hexahedra", "CPENTA": "wedges", "CTETRA": "tetrahedra", "CPYRAM": "pyramids"}
     assert set(facts["route"][len("Solid mesh ("):-1].split(", ")) == {kind[k] for k in by}, facts["route"]
     assert_clean(live, "a mixed model's rows")
+
+
+# ------------------------------------------------------------------ batch 2: typed limits, Check against ----
+LIMIT = ("aspect ratio under 4", "aspect_ratio", "<=", 4.0)
+FOOT_ABAQUS_MM = 18.0       # the foot's elements 12 times longer than tall: past Abaqus's edge ratio of 10 by construction
+
+
+@pytest.fixture(scope="module")
+def typed(tmp_path_factory):
+    """The foot part (where "aspect ratio under 4" is missed by construction) and the mixed model, both with the
+    limit in the notes; the foot asked at 18 mm (past Abaqus's edge ratio by construction)."""
+    from tests.hex_route_case import FOOT_SIZE_MM, hex_result
+    out = {}
+    for name, kw in (("foot", {"size_mm": FOOT_SIZE_MM, "part": "foot", "limits": (LIMIT,)}),
+                     ("mixed", {"size_mm": 6.0, "mm_per_unit": 0.02, "limits": (LIMIT,)}),
+                     ("foot18", {"size_mm": FOOT_ABAQUS_MM, "part": "foot"})):
+        ws = tmp_path_factory.mktemp(f"typed_{name}")
+        rec, surf = hex_result(ws, **kw)
+        surf["is_mesh"] = True
+        out[name] = (ws, rec, surf)
+    return out
+
+
+def _typed_state(live, job: str) -> dict:
+    return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}'), h = window._vdbg['{job}:heat'];
+      return {{sel: h.selection(), active: h.active(), hint: document.getElementById('v-hint-{job}').textContent,
+               line: !!v.querySelector('.v-legend .v-hist .hl'),
+               lim: (v.querySelector('.v-legend .lim') || {{}}).textContent || '',
+               words: (v.querySelector('.v-legend .v-hist .hw') || {{}}).textContent || '',
+               over: (v.querySelector('.v-legend .over') || {{}}).textContent || '',
+               rings: v.querySelectorAll('.v-selpts circle').length}}; }})()""")
+
+
+@pytest.mark.parametrize("case", ["foot", "mixed"])
+def test_a_typed_limit_on_a_hex_result_goes_to_every_element_past_it(live, typed, case):
+    from tests.hex_route_case import deck_kinds
+    ws, rec, surf = typed[case]
+    ask = next(r for r in json.loads((ws / "quality.json").read_text())["requirements"]["rows"]
+               if r["field"] == "limit:aspect_ratio")
+    n, key = ask["outside"], f"asked_{ask['id']}"
+    kinds = deck_kinds(ws)
+    total = sum(kinds.values())
+    if case == "foot":
+        assert 0 < n < total, "the foot part must miss 'aspect ratio under 4' (tests/hex_route_case.py)"
+    elif not n:
+        return                                          # (the mixed model as the mesher leaves it meets it)
+    job = f"hx-typed-{case}"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": [], "outcome": "asks_not_met",
+                            "asks": {"missed": 1, "total": 1}})
+    rows = {r["key"]: r for r in _rows(live, job)}
+    cnt = f"{n:,} element{'' if n == 1 else 's'} past your limit"
+    assert rows.get(key, {}).get("tag") == "BUTTON" and rows[key]["cnt"] == cnt, rows
+    heat = f"window._vdbg['{job}:heat']"
+    live.evaluate(f"document.querySelector('#viewer-{job} .rp-past[data-row=\"{key}\"]').click()")
+    live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=10, what="the glide to the typed limit")
+    on = _typed_state(live, job)
+    metric = "solid_aspect" if set(kinds) <= {"CHEXA", "CPENTA"} else f"solid_asked_{ask['id']}"
+    # every element past the user's 4 framed and counted - the record's count, of every element; ringed by the rule
+    assert on["active"] == metric and on["sel"]["key"] == key and on["sel"]["points"] == n, on
+    assert on["rings"] == _rings(n, on["sel"]["outlined"]), on
+    assert on["hint"] == f"{cnt} · Esc to go back" and on["over"] == cnt, on
+    # the scale and the histogram's line are the user's 4 while the row is chosen (the result's own line is 5)
+    assert on["line"] and on["lim"].startswith("4") and on["lim"].endswith("limit"), on
+    assert on["words"] == f"{total - n:,} of {total:,} elements within your limit", on
+    assert live.evaluate(f"{heat}.spread('{metric}').past") == n
+    _clear_of_card(live, job)
+    _shot(live, f"batch2_typed_limit_{case}.png")
+    live.press("Escape", vk=27)
+    live.wait_for(f"!{heat}.selection() && !{heat}.flying()", timeout=10, what="back")
+    if metric == "solid_aspect":
+        # back: the result's own edge ratio, its own line and count again
+        own = surf["quality_fields"]["metrics"]["solid_aspect"]["spread"]["past"]
+        assert live.evaluate(f"{heat}.spread('solid_aspect').past") == own
+    assert_clean(live, f"a typed limit on a hex-route result ({case})")
+
+
+def _panel(live, job: str) -> dict:
+    return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}');
+      const sel = v.querySelector('.rp-checksel'), d = v.querySelector('.rp-notes'); if (d) d.open = true;
+      return {{options: sel ? [...sel.options].map(o => o.value) : null,
+               note: (v.querySelector('.rp-checknote') || {{}}).textContent || '',
+               rows: d ? [...d.querySelectorAll('.rp-kind')].map(k => ({{tag: k.tagName, key: k.dataset.row || '',
+                 title: (k.querySelector('b') || {{}}).textContent || '',
+                 cnt: (k.querySelector('.rp-cnt') || {{}}).textContent || ''}})) : []}}; }})()""")
+
+
+@pytest.mark.parametrize("case,solver", [("foot18", "abaqus"), ("foot18", "nastran"), ("mixed", "nastran"),
+                                         ("mixed", "abaqus")])
+def test_check_against_a_solver_on_a_hex_result_counts_and_jumps_over_every_element(live, typed, case, solver):
+    # (past Abaqus's edge ratio on the foot at 18 mm by construction; Nastran's limits are past on neither part, so
+    # its rows say every check is met; the mixed model's are whatever the mesher leaves)
+    _ws, rec, surf = typed[case]
+    nas = next(s for s in surf["quality_fields"]["solver_checks"]["solvers"] if s["key"] == solver)
+    if solver == "nastran":
+        assert nas["elements_past"] == rec["solid_quality"]["nastran_elements"]
+    past = [c for c in nas["checks"] if c["past"]]
+    if (case, solver) == ("foot18", "abaqus"):
+        assert any(c["key"] == "hex:aspect:>10" for c in past), "the foot at 18 mm must be past Abaqus's edge ratio"
+    job = f"hx-{solver}-{case}"
+    _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
+    assert solver in (_panel(live, job)["options"] or []), _panel(live, job)
+    live.evaluate(f"""(() => {{ const s = document.querySelector('#viewer-{job} .rp-checksel'); s.value = '{solver}';
+      s.dispatchEvent(new Event('change')); }})()""")
+    on = _panel(live, job)
+    assert on["note"] == "The result stays judged on the run's own limits.", on
+    rows = {r["key"]: r for r in on["rows"] if r["key"]}
+    # each check past its limit is a jump with its true count, of the model's elements (never skin faces)
+    assert {f"check:{solver}:{c['key']}" for c in past} == set(rows), (rows, past)
+    heat = f"window._vdbg['{job}:heat']"
+    for c in past:
+        k = f"check:{solver}:{c['key']}"
+        noun = c["elements"] if c["past"] != 1 else c["element"]
+        assert rows[k]["tag"] == "BUTTON" and rows[k]["cnt"] == f"{c['past']:,} {noun} past {nas['name']}'s limit", rows[k]
+        live.evaluate(f"document.querySelector('#viewer-{job} .rp-past[data-row=\"{k}\"]').click()")
+        live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=10, what="the solver's elements")
+        st = _typed_state(live, job)
+        n = min(c["past"], 500)
+        assert st["sel"]["points"] == n and st["rings"] == _rings(n, st["sel"]["outlined"]), (k, st)
+        _clear_of_card(live, job)
+        if c is past[0]:
+            _shot(live, f"batch2_{solver}_{case}.png")
+        live.press("Escape", vk=27)
+        live.wait_for(f"!{heat}.selection() && !{heat}.flying()", timeout=10, what="back")
+    # the checks met are said as met, in one line - none hidden
+    met = [r for r in on["rows"] if not r["key"]]
+    if not past:
+        assert [r["title"] for r in met] == [f"Every {nas['name']} check we measure is met ({len(nas['checks'])})"], on
+    else:
+        assert len(past) == len(nas["checks"]) or (met and met[-1]["title"].startswith("The other ")), on
+    assert_clean(live, f"check against {solver} on a hex-route result ({case})")
