@@ -21,6 +21,32 @@ _TOOLS: dict[str, tuple[str, str]] = {
     "createPatch": ("patches", "naming the boundaries"),
     "improveMeshQuality": ("improving", "improving cell quality"),
     "checkMesh": ("checking", "checking the cells"),
+    # THE BODY-FITTED CHAIN'S OWN STAGES, which until now left the live line with nothing but a
+    # clock for most of the run. MEASURED on the delivered 69,313,632-cell run by mapping each of
+    # its 31 logs onto report["seconds"] (the keys differ from the log names: `log.split` is
+    # `splitMeshRegions`, `log.refineMesh.8.fine.z` is `refine8`, `log.topoSet.zones` is `zones`):
+    #
+    #     splitMeshRegions   903.6 s      refine1..8      1,247.0 s
+    #     zones (topoSet)    598.2 s      topoSet1..8       133.1 s
+    #     redistributePar    492.4 s
+    #
+    # 3,374.3 s of the 7,625.5 s those stages account for - 44.3% of it, 56 minutes - was a stage
+    # this module returned None for, so the customer watching a run that was working normally was
+    # shown a clock and no words. The comment on read_stage used to say `log.split` and
+    # `log.topoSet.zones` "stay unknown, which is a clock and not a wrong line"; that is true of
+    # one pulse and wrong as a share of the run.
+    "refineMesh": ("refining", "refining the cells around the passages"),
+    "topoSet": ("selecting", "selecting the cells to work on"),
+    "split": ("regions", "separating the metal from the coolant"),
+    "splitMeshRegions": ("regions", "separating the metal from the coolant"),
+    "redistributePar": ("balancing", "spreading the mesh across the processors"),
+    "foamToVTK": ("exporting", "exporting the mesh for the viewer"),
+    # ...and the post-mesh work, which is the last thing between a finished mesh and the viewer.
+    # Named off `<tool>.log` rather than `log.<stage>`, so the tool is the stem's first field.
+    "bodyfit": ("measuring", "measuring the mesh"),
+    "boundary": ("indexing", "indexing the surfaces for the viewer"),
+    "review": ("surface", "building the surface the viewer draws"),
+    "return": ("returning", "sending the mesh back"),
 }
 #: snappyHexMesh's phases, by the headers it prints - the LAST one in the log is the one running.
 _SNAPPY = [
@@ -76,9 +102,11 @@ def read_stage(workspace) -> dict | None:
         # (bodyfit/native.Stage.log_name) and not this repository's `<tool>.log`. There the tool
         # is the first dotted field AFTER "log" and never the stem: `Path("log.snappyHexMesh")`
         # has stem "log" and suffix ".snappyHexMesh", so the stem names nothing. Read that way,
-        # `log.snappyHexMesh` is snappyHexMesh and `log.checkMesh.fluid` is checkMesh - the three
-        # longest stages of that chain - while `log.split` and `log.topoSet.zones` stay unknown,
-        # which is a clock and not a wrong line.
+        # `log.snappyHexMesh` is snappyHexMesh and `log.checkMesh.fluid` is checkMesh.
+        # `log.split`, `log.topoSet.zones` and `log.refineMesh.8.fine.z` USED to fall through here
+        # and return None; between them they are 44.3% of that chain's stage time, so they are in
+        # `_TOOLS` now with the measurement beside them. A tool still missing from the table is a
+        # clock and not a wrong line, which is why the fall-through stays.
         named = newest.name.split(".", 2)[1] if newest.name.startswith("log.") else newest.stem
         tool = named.split("_")[0]
         if tool == "snappyHexMesh":

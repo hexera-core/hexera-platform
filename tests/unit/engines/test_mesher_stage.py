@@ -130,3 +130,57 @@ def test_each_attempt_has_its_own_stage_identity(tmp_path):
     a = mesh_progress.stage_op_prefix(tmp_path / "generation_0" / "attempt_1", 1)
     b = mesh_progress.stage_op_prefix(tmp_path / "generation_0" / "attempt_2", 1)
     assert a == "mesh_stage:generation_0/attempt_1:1" and a != b
+
+
+# THE BODY-FITTED CHAIN'S OWN LOG NAMES. Measured on the delivered 69,313,632-cell run by mapping
+# each of its 31 logs onto report["seconds"] - the keys differ from the log names, so the mapping
+# is the measurement: `log.split` is `splitMeshRegions` (903.6 s), `log.refineMesh.8.fine.z` is
+# `refine8` (637.5 s), `log.topoSet.zones` is `zones` (598.2 s). Those three families plus
+# `redistributePar` (492.4 s) and `topoSet1..8` (133.1 s) are 3,374.3 s of the 7,625.5 s the stages
+# account for: 44.3% of the chain, 56 minutes, during which a run that was working perfectly showed
+# the customer a clock and no words at all.
+#: log name -> (key, label, tool), each taken from a log the delivered run actually wrote.
+BODYFIT_LOGS = [
+    ("log.split", "regions", "separating the metal from the coolant", "split"),
+    ("log.refineMesh.8.fine.z", "refining", "refining the cells around the passages", "refineMesh"),
+    ("log.topoSet.zones", "selecting", "selecting the cells to work on", "topoSet"),
+    ("log.topoSet.1", "selecting", "selecting the cells to work on", "topoSet"),
+    ("log.redistributePar", "balancing", "spreading the mesh across the processors", "redistributePar"),
+    ("log.foamToVTK", "exporting", "exporting the mesh for the viewer", "foamToVTK"),
+    ("bodyfit_measure.log", "measuring", "measuring the mesh", "bodyfit"),
+    ("boundary_index.log", "indexing", "indexing the surfaces for the viewer", "boundary"),
+    ("review_surface.log", "surface", "building the surface the viewer draws", "review"),
+    ("return_home.log", "returning", "sending the mesh back", "return"),
+]
+
+
+def test_every_stage_the_body_fitted_chain_writes_a_log_for_has_words(tmp_path):
+    """Each log the delivered run wrote, read one at a time so the newest is the one under test."""
+    for name, key, label, tool in BODYFIT_LOGS:
+        ws = tmp_path / name.replace("/", "_").replace(".", "_")
+        ws.mkdir()
+        _log(ws, name, "Time = 1\n")
+        assert read_stage(ws) == {"key": key, "label": label, "tool": tool}, name
+
+
+def test_the_three_longest_unnamed_stages_are_no_longer_a_bare_clock(tmp_path):
+    """THE 44.3%, as one assertion. splitMeshRegions, the refinement ladder and the zones pass are
+    903.6 + 1,247.0 + 598.2 s of the delivered run and every one of them returned None."""
+    for name in ("log.split", "log.refineMesh.1.fine.x", "log.topoSet.zones"):
+        ws = tmp_path / name.replace(".", "_")
+        ws.mkdir()
+        _log(ws, name, "x")
+        got = read_stage(ws)
+        assert got is not None, f"{name} still shows a clock and no words"
+        assert got["label"] and not got["label"].startswith("starting"), got
+
+
+def test_snappy_still_wins_over_the_table_and_an_unknown_tool_still_has_no_stage(tmp_path):
+    """The additions must not have turned the fall-through off: snappyHexMesh is still read by its
+    PHASE and not by its name, and a tool nobody knows is still None rather than a wrong line."""
+    _log(tmp_path, "log.snappyHexMesh", "Refinement phase\n")
+    assert read_stage(tmp_path)["key"] == "castellating"
+    other = tmp_path / "other"
+    other.mkdir()
+    _log(other, "log.transformPoints", "x")
+    assert read_stage(other) is None
