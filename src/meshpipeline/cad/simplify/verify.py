@@ -2052,6 +2052,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         driver_info["reserve_s"] = round(reserve, 1)
 
         memory = TetBudget(max_tets)
+        # each feature's descriptors before its pieces are solved (feature_descriptors), kept on the driver's record
+        descriptors: dict[str, dict] = driver_info.setdefault("descriptors", {})
         # (seconds, estimated tets) of each piece solved
         piece_rates: list[tuple[float, int]] = []
         # each piece's answer by its work directory, and each feature's two directories, as the pieces finish
@@ -2098,6 +2100,11 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                     out[f.id] = FeatureEstimate(f.id, False, why="the driver has no nodes in its region")
                     continue
                 np.savez(wd / "drive.npz", xyz=gxyz[near], u=gu[near])
+                try:
+                    descriptors[f.id] = feature_descriptors(f, region, gxyz[near], gu[near], lc=lc, diag=diag,
+                                                            w_global=float(w_global), est_tets=int(est_p or 0))
+                except Exception as exc:  # noqa: BLE001 - a diagnostic never costs the check anything
+                    descriptors[f.id] = {"why": type(exc).__name__}
                 base = {"kind": PIECE, "h": h_loc, "ho": ho, "alg3d": alg3d, "lc": lc.to_dict(),
                         "max_tets": max_tets, "region": list(region), "tol": tol, "drive": str(wd / "drive.npz"),
                         "est_tets": est_p}
@@ -2447,6 +2454,35 @@ def _with_clusters(whole: dict, local: dict) -> dict:
         return {**local, "whole": whole}
     worst = max((float(whole["change"]), float(local["change"])), key=abs)
     return {**local, "method": "clusters+whole", "change": worst, "whole": whole}
+
+
+def feature_descriptors(f: FeatureToVerify, region: Sequence[float], xyz: np.ndarray, u: np.ndarray, *,
+                        lc: AnyLoadCase, diag: float, w_global: float, est_tets: int) -> dict:
+    """What the driver solve and the geometry say about one feature BEFORE its pieces are solved - recorded beside
+    its measurement (driver `descriptors`), the data a learned ordering of the pieces is fitted on. Diagnostics only:
+    nothing here decides anything.
+
+    The driver is the SIMPLIFIED part solved whole, so near a removed feature its field is smooth: the least-squares
+    displacement gradient over the driver's nodes in the feature's region is the local strain the feature sits in,
+    the quantity analysis-aware defeaturing estimators read from the simplified solution."""
+    lo, hi = np.asarray(region[:3], float), np.asarray(region[3:], float)
+    ext = np.maximum(hi - lo, 1e-12)
+    out: dict = {"kind": f.kind, "radius_rel": float(f.radius) / max(diag, 1e-12),
+                 "region_rel": float(ext.max()) / max(diag, 1e-12), "est_tets": int(est_tets),
+                 "n_nodes": int(len(xyz)), "adds": f.adds}
+    if len(xyz) >= 4:
+        a = np.hstack([xyz - xyz.mean(axis=0), np.ones((len(xyz), 1))])
+        coef, *_ = np.linalg.lstsq(a, u, rcond=None)
+        grad = coef[:3].T                                   # d u_i / d x_j
+        eps = 0.5 * (grad + grad.T)
+        strain2 = float(np.sum(eps * eps))
+        out.update(strain2=strain2, grad_norm=float(np.linalg.norm(grad)),
+                   energy_share=strain2 * float(np.prod(ext)) / max(abs(float(w_global)), 1e-30))
+    if isinstance(lc, LoadCase):
+        c = 0.5 * (lo[lc.axis] + hi[lc.axis])
+        span = max(lc.hi_cut - lc.lo_cut, 1e-12)
+        out["end_dist"] = float(min(c - lc.lo_cut, lc.hi_cut - c) / span)
+    return out
 
 
 def _regions_meet(a: Sequence[float], b: Sequence[float]) -> bool:

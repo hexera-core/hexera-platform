@@ -2228,3 +2228,22 @@ def test_a_solid_that_is_another_moved_is_checked_once_and_a_turned_or_different
     by = {s["solid"]: s for s in v.driver["solids"]}
     assert by[1]["driver"] == {"copy_of": 0} and by[1]["features"] == ["a_moved"]
     assert v.driver["elements"] == 300                        # the copy solved nothing
+
+
+def test_each_feature_s_descriptors_are_recorded_before_its_pieces_and_decide_nothing():
+    # the data a learned ordering of the pieces is fitted on: the driver's local strain, the feature's size and place
+    plate, simplified, feats = _package()
+    pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5, deadline=time.monotonic() + 120,
+                          max_tets=10 ** 6, runner=_Runner(), jobs=1)
+    d = pv.driver["descriptors"]
+    assert sorted(d) == sorted(f.id for f in feats)
+    for row in d.values():
+        assert {"kind", "radius_rel", "region_rel", "est_tets", "n_nodes", "strain2", "energy_share",
+                "end_dist"} <= set(row)
+        assert row["strain2"] == pytest.approx(0.0) and 0.0 <= row["end_dist"] <= 0.5     # _Runner's field is still
+    # a field that strains: the gradient read back
+    xyz = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], float)
+    u = np.c_[0.01 * xyz[:, 0], np.zeros(8), np.zeros(8)]                               # 1% stretch along x
+    row = V.feature_descriptors(feats[0], (0, 0, 0, 1, 1, 1), xyz, u, lc=None, diag=10.0, w_global=1.0,
+                                est_tets=100)
+    assert row["strain2"] == pytest.approx(1e-4) and "end_dist" not in row
