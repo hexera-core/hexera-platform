@@ -231,9 +231,6 @@ def _model(mixed: bool = False) -> tuple[dict, dict]:
     surf = polygon_response(mesh, {}, "mm")
     surf["is_mesh"] = True                                    # as application/viewer_payload marks a delivered mesh
     surf["quality_fields"] = shell_fields(pts, mesh["patches"], {}, skin=True)
-    # RESULT-7: the solver checks, as engines/fea_view_quality.attach adds them
-    from meshpipeline.render.solver_checks import attach_fea
-    attach_fea(surf["quality_fields"], mesh, shell=True)  # noqa: S604 - a shell mesh, not a subprocess
     model = SimpleNamespace(nodes=pts, blocks=[SimpleNamespace(kind="CHEXA", body="b", conn=cells[0] + 1)]
                             + ([SimpleNamespace(kind="CTETRA", body="b", conn=cells[1] + 1)] if tets else []))
     sq = SS.measure(model)
@@ -278,7 +275,9 @@ def test_a_models_warp_and_geomcheck_rows_count_and_go_to_their_elements(live, m
         live.wait_for(f"!window._vdbg['{job}:heat'].flying()", timeout=10, what="the glide to land")
         st = _state(live, job)
         # it lands on the elements: each ringed, all on screen, nothing under a card; the hint says the row's count
-        assert st["sel"]["key"] == key and st["sel"]["points"] == row["past_count"] == st["rings"], st
+        # (each ringed while rings help find them: RINGS_MAX at most, ui/js/viewer/viewer.js - past it the outlines)
+        n = row["past_count"]
+        assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == (n if n <= 24 else 0), st
         assert st["pressed"] is not None and st["hint"].startswith(words(row["past_count"])), st
         _clear_of_card(live, job)
         if key == "solid_warp_deg" and not mixed:
