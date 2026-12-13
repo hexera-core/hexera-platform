@@ -1836,3 +1836,35 @@ def test_an_assembly_is_judged_by_the_solids_its_removal_changed_not_by_one_it_a
     m = t0_checks(comp, after)
     assert m["judged"] == "changed solids" and m["closed"] and m["valid"]
     assert m["volume_change"] > 0
+
+
+def test_solids_put_back_in_place_are_paired_by_place_even_among_identical_copies():
+    # 13 Dec: among an assembly's identical screws the faces matched two parts to one solid; a removal that put its
+    # solids back in place (by solid, BRepTools_ReShape) is paired by place
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.BRepTools import BRepTools_ReShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS_Compound
+    comp = _copies()                                   # a holed plate and its copy, sharing their geometry
+    parts = V.solid_parts(comp)
+    filled = _solids(BRepPrimAPI_MakeBox(gp_Pnt(100, 0, 0), gp_Pnt(120, 20, 5)).Shape())[0]
+    reshape = BRepTools_ReShape()
+    reshape.ModeConsiderLocation = False
+    reshape.Replace(_solids(comp)[1], filled)          # the copy's hole filled, in place
+    after = reshape.Apply(comp)
+    paired = V._paired_in_place(parts, V.solids_of(after))
+    assert paired is not None and paired[0].IsSame(parts[0].solid) and not paired[1].IsSame(parts[1].solid)
+    assert V.match_solids(parts, after, {p.index: [] for p in parts}, 1e-6) is not None
+    # the same solids in another order: not paired by place (an unchanged one sits at another's place)
+    swapped, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(swapped)
+    for x in reversed(V.solids_of(comp)):
+        b.Add(swapped, x)
+    assert V._paired_in_place(parts, V.solids_of(swapped)) is None
+    # a changed solid far from its original's place: not paired by place
+    far = _solids(BRepPrimAPI_MakeBox(gp_Pnt(500, 0, 0), gp_Pnt(520, 20, 5)).Shape())[0]
+    moved = BRepTools_ReShape()
+    moved.ModeConsiderLocation = False
+    moved.Replace(_solids(comp)[1], far)
+    assert V._paired_in_place(parts, V.solids_of(moved.Apply(comp))) is None

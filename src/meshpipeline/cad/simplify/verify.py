@@ -2906,6 +2906,42 @@ def _sig_hits(sigs: Sequence[FaceSig], index: Sequence[tuple[FaceSig, Any]], tol
     return n
 
 
+#: how far, as a share of the original solid's diagonal, a changed solid's box may sit from its original's to be paired
+#: by place
+IN_PLACE_BOX_SHARE = 0.05
+
+
+def _paired_in_place(parts: Sequence[SolidPart], simp: Sequence[Any]) -> dict[int, Any] | None:
+    """Each part's solid by its PLACE, when the removal put solids back where they were (simplify._defeature): every
+    untouched solid the same occurrence at its own place, every changed one at its original's place and no original
+    occurrence at all. None when that does not hold - then the faces decide (match_solids). Exact where it holds, and
+    it signs no face: among a real assembly's identical screws the faces matched two parts to one solid, and 6 of 43
+    assemblies were refused as "the removal changed the part's solids" (13 Dec)."""
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    try:
+        originals = TopTools_IndexedMapOfShape()
+        for p in parts:
+            originals.Add(p.solid)
+        out: dict[int, Any] = {}
+        for p in parts:
+            if not 0 <= p.index < len(simp):
+                return None
+            s = simp[p.index]
+            if not s.IsSame(p.solid):
+                if originals.Contains(s):
+                    return None
+                # A CHANGED SOLID STAYS WHERE IT WAS: a removal moves a solid's box by its feature at most, where a
+                # reordering (a whole-shape call that rebuilt every solid) puts another solid's box there
+                b0, b1 = np.asarray(bbox_of(p.solid), dtype=float), np.asarray(bbox_of(s), dtype=float)
+                if float(np.abs(b1 - b0).max()) > IN_PLACE_BOX_SHARE * max(float(np.linalg.norm(b0[3:] - b0[:3])),
+                                                                         1e-12):
+                    return None
+            out[p.index] = s
+    except Exception:  # noqa: BLE001 - a shape it cannot pair by place is paired by its faces
+        return None
+    return out
+
+
 def match_solids(parts: Sequence[SolidPart], simplified, untouched: Mapping[int, Sequence[FaceSig]],
                  tol: float) -> dict[int, Any] | None:
     """Each of `parts`' solids as the removal left it: the simplified part's solid holding the most of its faces no
@@ -2915,6 +2951,9 @@ def match_solids(parts: Sequence[SolidPart], simplified, untouched: Mapping[int,
     simp = solids_of(simplified)
     if len(simp) != len(parts):
         return None
+    in_place = _paired_in_place(parts, simp)
+    if in_place is not None:
+        return in_place
     index = [face_sigs(s) for s in simp]
     boxes = [np.asarray(bbox_of(s), dtype=float) for s in simp]
     out: dict[int, Any] = {}
