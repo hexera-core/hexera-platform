@@ -132,6 +132,13 @@ Where a node lives: `agents/` if it runs a multi-turn tool loop, else `pipeline/
   time and its module imported lazily (`settings/cad_repair.CAD_REPAIR_LLM_PLANNER`), so
   `off` touches nothing. Unrelated to the snappy strategy planner below, which merely
   shares the word.
+- **CAD simplification** (`cad/simplify/*` + `pipeline/simplify_inspect.py`, `pipeline/simplify_attempt.py`,
+  `pipeline/simplify_promote.py`): the FEA run's optional defeaturing, built the way CAD repair is - its own kill
+  switch (`settings/cad_simplify.CAD_SIMPLIFY_ENABLED`), its own nodes after repair and before geometry admission,
+  and the same promote proof (`stages_for(engine)`) before the simplified part replaces the original. It removes
+  only what a local CalculiX check (`cad/simplify/verify.py`: one driver solve, local pieces per feature, then the
+  kept features together) measures under the error budget; anything else stays, and on any refusal or failure the
+  run goes on with the geometry it already had. Operator guide: `docs/simplification/README.md`.
 - **Mesh engine** (`engines/runtime.py`): `get_engine(name)` returns the engine's
   adapter (`engines/<name>/adapter.py`); only adapters touch the concrete runners
   (`engines/cfmesh/cfmesh_runner.py`, `engines/snappy/snappy_runner.py`, …). The

@@ -36,7 +36,7 @@ composition root is the only place a concrete adapter is attached to it.
 | `prompts/` | the shipped prompt text, one directory per role | nothing |
 | `engines/` | the engine contract, the registry, and one directory per engine | contracts |
 | `sandbox/` | rendering and the confinement fence every artifact passes | contracts |
-| `cad/` | geometry inspection, unit evidence, staging, and the repair surface's deterministic portion (`cad/repair/`) | contracts |
+| `cad/` | geometry inspection, unit evidence, staging, the repair surface's deterministic portion (`cad/repair/`), and simplification's recognition, removal and simulation check (`cad/simplify/`) | contracts |
 | `persistence/` | the ORM models, repositories and the durable lease | contracts |
 | `adapters/` | concrete implementations of the contracts (Redis, object stores, providers, execution backends) | contracts |
 | `capture/` | training and diagnostic capture | contracts |

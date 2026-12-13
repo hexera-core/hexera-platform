@@ -227,7 +227,12 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
         out = _section(state)
         if isinstance(out.get("said"), str):
             out["said"] = _as_meshed(out["said"], state) if delivered else _unmeshed(out["said"])
-            if not delivered and out.get("ran") and _meshed_other(state):
+            if out.get("ran") and _reverted(state):
+                # THE SIMPLIFIED PART FAILED and the run went back to the part as it was (pipeline/simplify_revert):
+                # nothing of the removal is this mesh's - said so, and why, before anything a resume would say
+                out = {"asked": out.get("asked", True), "ran": False, "outcome": "reverted",
+                       "said": REVERTED_WORDS if delivered else REVERTED_UNDELIVERED_WORDS}
+            elif not delivered and out.get("ran") and _meshed_other(state):
                 # resumed elsewhere (the upload meshed, below), and then the run failed: none of the removal was this
                 # run's part - said so, never "removed before meshing"
                 out = {"asked": out.get("asked", True), "ran": False, "outcome": "resumed",
@@ -236,7 +241,7 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
                 # simplified, then the run failed: no claim of a smaller mesh or a faster solve. "Signed off", not "no
                 # mesh": a run the reviewer would not pass can still show the mesh it built
                 out["said"] = out["said"].replace("to make the mesh smaller and the solve faster.", UNDELIVERED_ENDING)
-            if delivered and out.get("ran") and _meshed_other(state):
+            if delivered and out.get("ran") and _meshed_other(state) and not _reverted(state):
                 # RESUMED ELSEWHERE: a run restarted from its checkpoint on another worker fetches its geometry again
                 # - the upload (application/fenced_checkpointer) - and the simplified file stayed on the first
                 # worker, so the mesh is of the part as uploaded
@@ -274,6 +279,19 @@ RESUMED_WORDS = ("The features were removed, but the run then restarted and mesh
 #: ...and then ended without a signed-off mesh
 RESUMED_UNDELIVERED_WORDS = ("The features were removed, but the run then restarted, worked on your part as uploaded, "
                              "and ended without a signed-off mesh.")
+
+
+#: the simplified part failed to mesh or solve, and the run meshed the part as it was before the simplification
+REVERTED_WORDS = ("The features were removed, but the simplified part did not mesh, so the run went back to your part "
+                  "with every feature and meshed that.")
+#: ...and that failed too
+REVERTED_UNDELIVERED_WORDS = ("The features were removed, but the simplified part did not mesh, so the run went back "
+                              "to your part with every feature; that ended without a signed-off mesh too.")
+
+
+def _reverted(state: Mapping) -> bool:
+    from meshpipeline.pipeline.simplify_promote import simplify_reverted
+    return simplify_reverted(state)
 
 
 def _meshed_other(state: Mapping) -> bool:

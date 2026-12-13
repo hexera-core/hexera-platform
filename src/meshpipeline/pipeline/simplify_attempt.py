@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import meshpipeline.settings.cad_simplify as scfg
+from meshpipeline.pipeline.detached import on_daemon
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +271,7 @@ async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
         # (the kernel has no interruption point); the solver children carry the same deadline.
         simplified_report = await asyncio.wait_for(
-            asyncio.to_thread(_simplify_into, destination, abandoned, simplify_step_file, source,
+            on_daemon(_simplify_into, destination, abandoned, simplify_step_file, source, thread_name="simplify-attempt",
                               feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None,
                               # ONE CLOCK: the simplifier's deadline is measured from this node's start, never from
@@ -337,8 +338,8 @@ async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
     unstarted = False   # no proof was started: too little of the clock was left (PROOF_MIN_S)
     try:
         # hashed off the event loop: a simplified STEP can be large, and heartbeats and lease renewals run on it
-        simplified = await asyncio.to_thread(_derived_source, original, destination,
-                                             name=f"{source.stem}-simplified{source.suffix}")
+        simplified = await on_daemon(_derived_source, original, destination, thread_name="simplify-hash",
+                                     name=f"{source.stem}-simplified{source.suffix}")
         t_promote = time.monotonic()
         # THE PROOF GETS WHAT IS LEFT, and is told so: a staging ladder sized for the whole clock would spend all of
         # it on its first rung and never reach the cheaper ones (repair_promote.stages_for)
@@ -349,7 +350,7 @@ async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
             raise ProofOutOfTime(f"only {max(0.0, deadline - t_promote):.1f}s was left for the staging proof")
         try:
             update = await asyncio.wait_for(
-                asyncio.to_thread(promote, state, simplified=simplified, engine=engine,
+                on_daemon(promote, state, thread_name="simplify-proof", simplified=simplified, engine=engine,
                                   attempt=int(state.get("retry_count", 0) or 0), features=kept,
                                   estimated_change=_estimate(verification.get("estimated_change")),
                                   budget_s=left),

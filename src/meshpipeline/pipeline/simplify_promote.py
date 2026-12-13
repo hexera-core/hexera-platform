@@ -176,6 +176,29 @@ def simplified_part_in_use(state) -> bool:
     return simplified_cad_is_meshed(state) or handback_repair_in_use(state)
 
 
+def revert_wanted(state) -> tuple[bool, str]:
+    """Whether a run about to end on a failed attempt should have ONE more on the geometry the simplification replaced
+    (pipeline/simplify_revert.py): the simplified part (or a handback's repair of it) is what it meshes, the replaced
+    geometry is recorded, it has not reverted before, and it is not a dispute's rebuild. (ok, why not)."""
+    simp = (state or {}).get("simplify_lineage") or {}
+    if not simp.get("simplified"):
+        return False, "no simplification was promoted"
+    if simp.get("reverted"):
+        return False, "the run already went back to the geometry the simplification replaced"
+    if not simp.get("replaced_geometry"):
+        return False, "the replaced geometry is not recorded"
+    if (state or {}).get("user_dispute"):
+        return False, "a dispute's rebuild"
+    if not simplified_part_in_use(state):
+        return False, "the run is not meshing the simplified part"
+    return True, ""
+
+
+def simplify_reverted(state) -> bool:
+    """Whether the run went back to the geometry the simplification replaced after the simplified part failed."""
+    return bool(((state or {}).get("simplify_lineage") or {}).get("reverted", {}).get("done"))
+
+
 def repaired_cad_state(state) -> dict | None:
     """The geometry to hand back as the REPAIRED CAD (application/pipeline_run.py), as state: the file a simplification
     replaced when the repair came first (`geometry` names the simplified bytes then), else the run's geometry - the
@@ -239,7 +262,9 @@ def simplify_lineage_record(state, *, delivered: bool = True) -> dict:
             "meshed": simplified_cad_is_meshed(state),
             # a handback repaired the simplified part: the mesh is still built from simplified geometry, handed back
             # as the repaired CAD - not after a resume fetched the upload again (meshed, it has every feature)
-            "repaired_after": handback_repair_in_use(state)}
+            "repaired_after": handback_repair_in_use(state),
+            # the simplified part failed and the run went back to the geometry it replaced (pipeline/simplify_revert)
+            "reverted": simplify_reverted(state)}
 
 
 def simplified_cad_is_meshed(state) -> bool:

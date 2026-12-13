@@ -31,6 +31,8 @@ from meshpipeline.pipeline.repair_handback import node_repair_handback
 from meshpipeline.pipeline.repair_inspect import node_repair_inspect
 from meshpipeline.pipeline.simplify_attempt import node_simplify_attempt
 from meshpipeline.pipeline.simplify_inspect import node_simplify_inspect
+from meshpipeline.pipeline.simplify_promote import revert_wanted as _simplify_revert_wanted
+from meshpipeline.pipeline.simplify_revert import node_simplify_revert
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +310,7 @@ def route_after_geometry_admission(
 
 def _sound_or_end(
     state: PipelineState,
-) -> Literal["node_deliver_sound", "node_cfd_wrap", "__end__"]:
+) -> Literal["node_deliver_sound", "node_cfd_wrap", "node_simplify_revert", "__end__"]:
     """THE RUN ENDS ON A FAILED ATTEMPT: when an earlier attempt built a sound mesh, that mesh is
     delivered instead of the failure (LAD-cfd-3, node_deliver_sound) - a retry that came out broken
     never throws an earlier sound mesh away. With none, a flow run whose engines all failed on the
@@ -326,6 +328,12 @@ def _sound_or_end(
         logger.warning("route_after_executor: the mesh filled another region than the fluid - no wrap rung on "
                        "the same staging (LAD-cfd-8) → END - job_id=%s", state.get("job_id"))
         return _END
+    if _simplify_revert_wanted(state)[0]:
+        # THE SIMPLIFIED PART FAILED, with no sound mesh to deliver: ONE more mesh on the geometry it replaced
+        # (pipeline/simplify_revert.py) - a simplification never costs the run a part the original would have meshed
+        logger.warning("route_after_executor: the simplified part failed and no attempt built a sound mesh → "
+                       "node_simplify_revert, once - job_id=%s", state.get("job_id"))
+        return "node_simplify_revert"
     if _wrap.wanted(state):
         logger.warning("route_after_executor: every engine failed on the surface as drawn, and "
                        "no attempt built a sound mesh → node_cfd_wrap (LAD-cfd-5) - job_id=%s",
@@ -336,7 +344,7 @@ def _sound_or_end(
 
 def route_after_handback(
     state: PipelineState,
-) -> Literal["node_geometry_admission", "node_deliver_sound", "node_cfd_wrap", "__end__"]:
+) -> Literal["node_geometry_admission", "node_deliver_sound", "node_cfd_wrap", "node_simplify_revert", "__end__"]:
     """After the ONE handback: the re-mesh, or the end the mesher already wrote.
 
     A handback that COMMITTED a repair promoted new geometry, so the run goes back through the
@@ -359,7 +367,7 @@ def route_after_handback(
 def route_after_executor(
     state: PipelineState,
 ) -> Literal["node_reviewer", "node_classifier", "node_guard_replay", "node_deliver_sound",
-             "node_cfd_wrap", "node_repair_handback",
+             "node_cfd_wrap", "node_repair_handback", "node_simplify_revert",
              "__end__"]:
     success            = state.get("executor_success", False)
     retry_count        = state.get("retry_count", 0)
@@ -806,6 +814,7 @@ def build_graph(checkpointer):
     b.add_node("node_repair_deliver",   _fenced("node_repair_deliver", node_repair_deliver))
     b.add_node("node_simplify_inspect", _fenced("node_simplify_inspect", node_simplify_inspect))
     b.add_node("node_simplify_attempt", _fenced("node_simplify_attempt", node_simplify_attempt))
+    b.add_node("node_simplify_revert",  _fenced("node_simplify_revert", node_simplify_revert))
     b.add_node("node_geometry_admission", _fenced("node_geometry_admission", node_geometry_admission))
     b.add_node("node_builder",         _fenced("node_builder", node_builder))
     b.add_node("node_executor",        _fenced("node_executor", node_executor))
@@ -879,16 +888,21 @@ def build_graph(checkpointer):
             "node_deliver_sound": "node_deliver_sound",
             "node_cfd_wrap":      "node_cfd_wrap",
             "node_repair_handback": "node_repair_handback",
+            "node_simplify_revert": "node_simplify_revert",
             END:                  END,
         },
     )
+    # THE SIMPLIFIED PART FAILED (pipeline/simplify_revert.py): the geometry it replaced, then one re-mesh through the
+    # admission gate, which re-measures it
+    b.add_edge("node_simplify_revert", "node_geometry_admission")
     # THE MESHER'S HANDBACK (MESH-2): one scoped repair, then one re-mesh through the admission
     # gate - or the refusal the mesher already wrote, when the repair committed nothing
     b.add_conditional_edges(
         "node_repair_handback",
         route_after_handback,
         {"node_geometry_admission": "node_geometry_admission",
-         "node_deliver_sound": "node_deliver_sound", "node_cfd_wrap": "node_cfd_wrap", END: END},
+         "node_deliver_sound": "node_deliver_sound", "node_cfd_wrap": "node_cfd_wrap",
+         "node_simplify_revert": "node_simplify_revert", END: END},
     )
     # A GUARD-CLOCK REPLAY runs the same attempt again (docs/RULES.md TIME-3)
     b.add_edge("node_guard_replay", "node_builder")

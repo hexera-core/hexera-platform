@@ -527,7 +527,10 @@ STATE_FIELDS: dict[str, str] = {
                              "a decline leaves the run on the geometry it had",
     "simplify_lineage":      "which geometry a promoted simplification replaced (the upload or the "
                              "repaired part), the features removed and the estimated change; "
-                             "empty unless simplified geometry became the geometry this run meshes",
+                             "empty unless simplified geometry became the geometry this run meshes. "
+                             "`reverted` marks a run whose simplified part failed and went back to the "
+                             "geometry it replaced for one more mesh (pipeline/simplify_revert.py) - "
+                             "also the latch that holds it to one",
     "simplify_requested":    "the customer's per-run opt-in to CAD simplification, as confirmed on the "
                              "FEA form; simplification runs only when this AND the deployment switch "
                              "are on",

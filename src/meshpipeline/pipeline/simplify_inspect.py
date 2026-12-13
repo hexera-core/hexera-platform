@@ -85,7 +85,9 @@ async def _inspect_node(state: PipelineState) -> dict:
                                              engine=state.get("engine", "") or "")
 
     try:
-        result = await asyncio.wait_for(asyncio.to_thread(_inspect),
+        # ON A DAEMON THREAD (pipeline/detached.py): a read abandoned on the clock must not hold the run's task once it ends
+        from meshpipeline.pipeline.detached import on_daemon
+        result = await asyncio.wait_for(on_daemon(_inspect, thread_name="simplify-inspect"),
                                         timeout=scfg.CAD_SIMPLIFY_INSPECT_TIMEOUT_S)
     except TimeoutError:
         logger.warning("node_simplify_inspect: inspection exceeded %.1fs - continuing without it "
