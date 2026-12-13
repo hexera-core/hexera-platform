@@ -642,3 +642,37 @@ async def test_a_preview_whose_scout_is_still_alive_is_still_refused(served):
         await route.confirm_check(SID, body, "alice", "org-1")
     assert refused.value.status_code == 409
     assert refused.value.detail == route.PREVIEW_FIRST
+
+
+async def test_a_kept_preview_can_be_measured_again_because_a_retry_is_never_refused_for_good(served):
+    """THE RETRY ROUTE PROMISES "a retry is never refused for good" AND A KEPT PREVIEW BROKE IT.
+
+    The time box turns a lost worker into a FAILED check only for a record still `pending`. One that
+    had reached the preview becomes a KEPT preview instead - still `scouted`, on purpose, so the
+    quick drawing stays confirmable. The route then only ran a FAILED check again, so a kept
+    preview's status never changed again and its retry was shut for ever: observed live, 409 "This
+    geometry check is still running ... once it reports failed", on a check whose own note already
+    said the worker drawing the part had stopped.
+
+    AND THE STEP IS THE SCOUT, NOT THE NAMING. A kept preview is the only `scouted` record whose
+    facts were never measured - `openings: []` and `confidence.input_kind: 0.0` by construction - so
+    `retry_step`'s plain scouted answer would have re-run the vision model over a part nobody has
+    measured. For a cold plate that means being told "no openings" a second time.
+    """
+    store = served({"scout.json": dict(_scouted(), session_id=str(SID), preview=gc.PREVIEW_RUNNING),
+                    "progress.json": {"scout": {"ended_at": 1.0, "steps": {}}}})
+    assert gc.retry_step({"status": gc.STATUS_SCOUTED}) == gc.RETRY_NAMING          # a measured one
+    assert gc.retry_step({"status": gc.STATUS_SCOUTED,
+                          "preview": gc.PREVIEW_KEPT}) == gc.RETRY_SCOUT            # a kept one
+    assert gc.preview_was_kept({"preview_reason": gc.SCOUT_STOPPED}) is True
+    assert gc.preview_was_kept({"preview": gc.PREVIEW_RUNNING}) is False
+
+    queued: list = []
+    monkey = gc.start_scout
+    try:
+        gc.start_scout = lambda *a, **k: queued.append(k.get("where")) or True
+        out = await route.retry_check(SID, route.RetryIn(step="scout"), "alice", "org-1")
+    finally:
+        gc.start_scout = monkey
+    assert queued == ["retry"], "a kept preview's retry must queue the SCOUT again"
+    assert out is not None and store is not None

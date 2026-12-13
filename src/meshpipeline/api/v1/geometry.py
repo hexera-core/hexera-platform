@@ -478,7 +478,15 @@ async def retry_check(session_id: uuid.UUID, body: RetryIn | None = None,
     from meshpipeline.application.geometry_progress import read_progress
     progress = await asyncio.to_thread(read_progress, str(session_id))
     reported = gc.time_boxed(stored, requested, progress=progress) or stored
-    step = gc.retry_step(reported) if reported.get("status") == gc.STATUS_FAILED else None
+    # A KEPT PREVIEW IS RUN AGAIN TOO, and leaving it out broke the promise three lines up. The time
+    # box turns a lost worker into a failed check for a PENDING record, but a record that had got as
+    # far as the preview is turned into a KEPT preview instead - still `scouted`, deliberately, since
+    # the quick drawing is an answer the user can proceed on. Only a failed check was run again, so
+    # for a kept preview "never refused for good" was false: its status never changes again and the
+    # retry was shut for ever. Its scout is not a worker still at work either - a preview is only
+    # kept once that worker has died or run out of time - so there is nothing left to race.
+    _kept = gc.preview_was_kept(reported)
+    step = gc.retry_step(reported) if reported.get("status") == gc.STATUS_FAILED or _kept else None
     if step is None:
         raise HTTPException(409, STILL_RUNNING if reported.get("status") in (gc.STATUS_PENDING, gc.STATUS_SCOUTED)
                             else "This geometry check has nothing to run again")

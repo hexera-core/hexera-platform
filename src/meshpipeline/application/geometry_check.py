@@ -316,6 +316,14 @@ def retry_step(reported: dict | None) -> str | None:
     if status == STATUS_PENDING:
         return RETRY_SCOUT
     if status == STATUS_SCOUTED:
+        # A KEPT PREVIEW IS SCOUTED WITHOUT HAVING BEEN MEASURED, so the step to run again is the
+        # SCOUT and not the naming. `kept_preview` leaves the status alone - a kept preview is the
+        # check's standing result, not a failure - so this is the one scouted record whose facts are
+        # the quick drawing's: `openings: []` and `confidence.input_kind: 0.0` by construction
+        # (`preview_facts`). Naming those facts again would re-run the vision model over a part
+        # nobody has measured, which is how the cold plate got "no openings" twice instead of once.
+        if preview_was_kept(reported):
+            return RETRY_SCOUT
         return RETRY_NAMING
     if status == STATUS_FAILED:
         if reported.get("retry") in (RETRY_SCOUT, RETRY_NAMING):
@@ -590,6 +598,17 @@ def built_on_preview(stored: dict | None) -> bool:
             or bool((s.get("facts") or {}).get("preview")))
 
 
+def preview_was_kept(stored: dict | None) -> bool:
+    """Whether this record is a preview the scout never finished measuring - the quick drawing left
+    standing as the check's answer because the full reading died or ran out of time (`kept_preview`).
+
+    The positive form of the test `reading_still_to_land` makes negatively. `preview_reason` is the
+    key that survives the naming's write, so it is what tells a kept preview from a live one once
+    `preview` itself has been popped off (`_land_named`)."""
+    s = stored or {}
+    return s.get("preview") == PREVIEW_KEPT or bool(s.get("preview_reason"))
+
+
 def reading_still_to_land(stored: dict | None) -> bool:
     """Whether a record is built on the preview AND the full reading is still coming - so nothing
     on it may be confirmed, because the part has not been measured yet.
@@ -600,7 +619,7 @@ def reading_still_to_land(stored: dict | None) -> bool:
     deliberate way on. `preview_reason` is the key that survives the naming's write, so it is what
     tells the two apart once `preview` itself has been popped off (`_land_named`)."""
     s = stored or {}
-    if s.get("preview") == PREVIEW_KEPT or s.get("preview_reason"):
+    if preview_was_kept(s):
         return False
     return built_on_preview(s)
 
