@@ -682,17 +682,24 @@ def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None, min_lay
     return n
 
 
-def layers_through(pr: pp.Prism, size_mm: float, flat: Flat | None, min_layers: int, through: list[float]) -> list[float]:
+def layers_through(pr: pp.Prism, size_mm: float, flat: Flat | None, min_layers: int, through: list[float],
+                   near: float = 0.0) -> list[float]:
     """PLAN-hex23: every layer position of the sweep (for `sweep(layers_at=...)`) with a layer line at each height of
     `through` that lies inside a slab: the slab is cut there and each piece takes its own count (its height over the
     size, at least one), never fewer in all than the slab had (`layer_counts`: the size, and the elements through
-    the thickness asked)."""
+    the thickness asked). PLAN-hex28, `near`: a height nearer than that to one of the slab's own two levels is left
+    out."""
     counts = layer_counts(pr, size_mm, flat, min_layers)
     tol = 1e-7 * max(pr.height, 1.0)
     out: list[float] = []
     for s, k in zip(pr.slabs, counts, strict=True):
         marks = [s.lo, *sorted(float(g) for g in through if s.lo + 100.0 * tol < float(g) < s.hi - 100.0 * tol), s.hi]
         marks = [m for i, m in enumerate(marks) if i == 0 or m - marks[i - 1] > 100.0 * tol]
+        if near > 0.0:
+            # PLAN-hex28: a line nearer than `near` to a level of the slab makes no layer of its own (the layer line
+            # already there is brought onto it where it is needed)
+            marks = [m for i, m in enumerate(marks)
+                     if i in (0, len(marks) - 1) or (m - s.lo >= near - tol and s.hi - m >= near - tol)]
         n = [max(1, _rg.whole((b - a) / size_mm)) for a, b in zip(marks, marks[1:], strict=False)]
         while sum(n) < k:
             j = max(range(len(n)), key=lambda i: (marks[i + 1] - marks[i]) / n[i])

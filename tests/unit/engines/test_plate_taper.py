@@ -1006,3 +1006,65 @@ def test_a_chamfer_meshed_well_as_a_step_stays_a_step(tmp_path):
     assert kinds == {"CHEXA": 1924} and th["kept"] and not th["layers"] and "layers_tried" not in th, (kinds, th)
     assert th["mitres"] == {"corners": 4, "left": 0} and th["past_a_limit"] == 0
 
+
+def test_a_layer_line_just_off_a_chamfers_lower_edge_is_lifted_onto_it_at_the_outline():
+    """PLAN-hex28. A 12 x 3 x 4 block of unit hexahedra, a chamfer on its x = 0 top edge whose lower edge is at 2.25 -
+    a quarter above the layer line at 2: with `lift` that line is the chamfer's (on the edge at the outline, a
+    straight slope back to its own height where the reach ends, nothing under it moved); without, no layer line."""
+    from meshpipeline.engines import plate_taper as pt
+
+    xyz, hexa = _grid(12, 3, 4)
+    r, z = _top_ramp(height=1.75), np.array([0.0, 0, 1])
+    with pytest.raises(ValueError, match="layer line"):
+        pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [r], z, 1e-9)
+    with pytest.raises(ValueError, match="layer line"):
+        pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [r], z, 1e-9, lift=0.2)
+    out, rec, _on = pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [r], z, 1e-9, lift=0.3)
+    assert rec["line_lifted_mm"] == 0.25 and rec["reach_mm"] == [12.0]
+    line = xyz[:, 2] == 2.0
+    assert np.allclose(out[line, 2], 2.0 + 0.25 * np.clip(1.0 - xyz[line, 0] / 12.0, 0.0, 1.0))
+    assert np.allclose(out[line, :2], xyz[line, :2]) and np.allclose(out[xyz[:, 2] < 2.0], xyz[xyz[:, 2] < 2.0])
+    edge = (xyz[:, 0] == 0.0) & (xyz[:, 2] > 2.0)
+    assert np.allclose(out[edge, 0], (xyz[edge, 2] - 2.25) * 2.0 / 1.75)          # on the chamfer's own face
+    p = out[hexa]
+    assert (np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 3] - p[:, 0]), p[:, 4] - p[:, 0]) > 0.0).all()
+    _out, rec, _on = pt.taper_layers(xyz, hexa, np.zeros((0, 6), int), [_top_ramp()], z, 1e-9, share=0.5)
+    assert rec["reach_mm"] == [6.0] and "line_lifted_mm" not in rec               # (the rows follow over half of it)
+
+
+def test_a_line_nearer_a_slabs_level_than_asked_makes_no_layer_of_its_own():
+    """PLAN-hex28. A 24 mm block at 6 mm: a line at 23 is a fifth layer 1 mm thin - left out when lines within 1.5 mm
+    of a level the slab has are not to be layers; a line at 20 stays."""
+    pytest.importorskip("OCP")
+    from tests.fea_fixtures import _box
+
+    from meshpipeline.engines import plate_prism as pp
+    from meshpipeline.engines import plate_sweep as ps
+
+    pr = pp.read(_solid(_box(0, 0, 0, 40.0, 30.0, 24.0)), axis=np.array([0.0, 0, 1]))
+    base = float(pr.origin @ pr.axis)
+    assert np.allclose(np.array(ps.layers_through(pr, 6.0, None, 2, [23.0 - base])) + base, [0, 23 / 4, 46 / 4, 69 / 4, 23, 24])
+    assert np.allclose(np.array(ps.layers_through(pr, 6.0, None, 2, [23.0 - base], near=1.5)) + base, [0, 6, 12, 18, 24])
+    assert np.allclose(np.array(ps.layers_through(pr, 6.0, None, 2, [20.0 - base], near=1.5)) + base, [0, 20 / 3, 40 / 3, 20, 24])
+
+
+@pytest.mark.parametrize("size", [5.0, 6.0, 7.0])
+def test_a_chamfer_a_millimetre_over_a_countersinks_end_makes_no_thin_layer_at_a_coarse_size(tmp_path, size):
+    """PLAN-hex28. The plate of `_chamfered_and_sunk` (chamfer's lower edge at 9 mm, countersinks end at 8 mm): the
+    two levels made a layer 1 mm thin across the whole plate - past the edge ratio limit from 5 mm up (measured 12
+    Dec on the product's route: 248 of 1,120 elements at 7 mm, longest edge over shortest 12.2; 48 at 6 mm). Now the
+    line at 8 is lifted onto the chamfer's edge at the outline: no layer under 3 mm, no element past the edge ratio."""
+    pytest.importorskip("OCP")
+    pytest.importorskip("gmsh")
+    from meshpipeline.engines import solid_shape as ss
+
+    m, r, kinds = _build(_chamfered_and_sunk(), tmp_path, size)
+    th = r["tapered_holes"]
+    assert set(kinds) == {"CHEXA"} and th["kept"] and th["layers"]["edges"] == 4, (kinds, th)
+    assert th["layers"]["line_lifted_mm"] == 1.0, th
+    x = np.asarray(m.nodes, float)
+    wall = np.unique(np.round(x[(x[:, 0] < 1e-6) & (np.abs(x[:, 1] - 40.0) < 12.0), 2], 6))
+    assert wall[0] == 0.0 and wall[-1] == 9.0 and np.diff(wall).min() > 3.0, wall
+    got = ss.measure(m)
+    assert got["invalid"] == 0 and got["figures"]["aspect"]["past"] == 0 and got["past_any"] <= (0 if size == 5.0 else 8), got["figures"]
+    assert abs(r["mesh_volume_mm3"] - r["cad_volume_mm3"]) < 2e-3 * r["cad_volume_mm3"]

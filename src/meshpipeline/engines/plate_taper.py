@@ -548,7 +548,21 @@ def layer_lines(tapers: list, axis: np.ndarray) -> list[float]:
     return sorted({round(v, 9) for v in out})
 
 
-def taper_layers(xyz: np.ndarray, hexa, penta, tapers: list, axis: np.ndarray, tol: float) -> tuple:
+#: PLAN-hex28: A LAYER LINE NEARER THAN A QUARTER OF AN ELEMENT TO A CHAMFER'S LOWER EDGE IS THAT CHAMFER'S LINE.
+#: Tapered layers need a layer line on each chamfer's lower edge. When another level of the body lies just beside it
+#: (a countersink ending 1 mm under a 3 mm chamfer's lower edge), the two lines made a layer 1 mm thin across the
+#: whole body: fine at 4 mm elements, every one of its cells past the limit of five from 5 mm up (a plate with four
+#: countersinks and chamfered edges at 7 mm: 216 of 1,120 elements, longest edge over shortest 12.2 - and at 6 mm
+#: the tapered layers lost to the older way, which left 48 past a limit at the plate's corners). Now a chamfer's
+#: line nearer than LAYER_MERGE elements to a level the body already has makes no layer of its own: the layer line
+#: there is lifted onto the chamfer's lower edge at the outline, the rows within the chamfer's reach following
+#: (never as far as a face that line lies on - a countersink's floor stays where it is).
+RULE_MERGE = "PLAN-hex28"
+LAYER_MERGE = 0.25
+
+
+def taper_layers(xyz: np.ndarray, hexa, penta, tapers: list, axis: np.ndarray, tol: float, lift: float = 0.0,
+                 share: float = 1.0) -> tuple:
     """PLAN-hex23: (the nodes of a mesh of the body with its tapered chamfers FILLED, each layer's outline moved in
     onto its chamfer and the rows near the outline following; {"edges", "reach_mm" (per chamfer), "moved_mm"}; the
     nodes now on a chamfer, above its lower edge).
@@ -559,6 +573,38 @@ def taper_layers(xyz: np.ndarray, hexa, penta, tapers: list, axis: np.ndarray, t
     xyz = np.asarray(xyz, float)
     axis = np.asarray(axis, float)
     faces, normals = _skin(xyz, hexa, penta)
+    # PLAN-hex28, `lift`: a chamfer with no layer line on its lower edge takes the nearest one, no farther than
+    # `lift`: lifted onto the edge at the outline, less and less over the chamfer's reach (two chamfers at a corner:
+    # the greater move of the two)
+    lifted, lift_by = np.zeros_like(xyz), np.zeros(len(xyz))
+    for r in tapers:
+        if not (isinstance(r, Ramp) and r.taper) or lift <= 0.0:
+            continue
+        c, level, d, at, width, height = _end_leg(r, axis)
+        up, depth, run = xyz @ c - level, at - xyz @ d, xyz @ r.along
+        inside = (run >= r.run[0] - tol) & (run <= r.run[1] + tol) & (depth >= -tol)
+        edge = inside & (np.abs(depth) <= tol)
+        if not edge.any() or (edge & (np.abs(up) <= tol)).any():
+            continue
+        u0 = float(up[edge][np.argmin(np.abs(up[edge]))])
+        if abs(u0) > lift + tol:
+            continue
+        line = inside & (np.abs(up - u0) <= tol)
+        room = np.inf
+        for fc, nm in zip(faces, normals, strict=True):
+            other = fc[np.abs(nm @ c) > 1e-6].ravel()
+            other = other[line[other] & (depth[other] > 10.0 * tol)]
+            if len(other):
+                room = min(room, float(depth[other].min()))
+        reach = min(TAPER_REACH * width, room)
+        if reach < TAPER_ROOM * width - tol:
+            continue
+        # (a straight slope: every face of the lifted line stays flat, whatever its shape in plan)
+        by = np.where(line, abs(u0) * np.clip(1.0 - depth / reach, 0.0, 1.0), 0.0)
+        more = by > lift_by
+        lifted[more] = (-np.sign(u0) * c)[None, :] * by[more, None]
+        lift_by[more] = by[more]
+    xyz = xyz + lifted
     total = np.zeros_like(xyz)
     reaches: list[float] = []
     on = np.zeros(len(xyz), bool)
@@ -581,6 +627,7 @@ def taper_layers(xyz: np.ndarray, hexa, penta, tapers: list, axis: np.ndarray, t
         reach = min(TAPER_REACH * width, room)
         if reach < TAPER_ROOM * width - tol:
             raise ValueError(f"a chamfer {width:.3g} mm wide has {room:.3g} mm of room for its rows")
+        reach = max(TAPER_ROOM * width, float(share) * reach)        # (`share`: the rows follow over less of it)
         ease = float(np.clip(TAPER_SQUEEZE * reach / width, 1.0, TAPER_EASE))
         follow = np.clip(1.0 - depth / reach, 0.0, 1.0) ** ease
         shift = np.where(above, np.clip(up, 0.0, height) * (width / height) * follow, 0.0)
@@ -589,8 +636,10 @@ def taper_layers(xyz: np.ndarray, hexa, penta, tapers: list, axis: np.ndarray, t
         reaches.append(round(float(reach), 4))
     if not reaches:
         return xyz.copy(), {"edges": 0, "reach_mm": [], "moved_mm": 0.0}, on
-    return xyz + total, {"edges": len(reaches), "reach_mm": reaches,
-                         "moved_mm": round(float(np.linalg.norm(total, axis=1).max()), 4)}, on
+    rec = {"edges": len(reaches), "reach_mm": reaches, "moved_mm": round(float(np.linalg.norm(total, axis=1).max()), 4)}
+    if float(lift_by.max()) > 0.0:
+        rec["line_lifted_mm"] = round(float(lift_by.max()), 4)
+    return xyz + total, rec, on
 
 
 def _cut_steps(solid, tapers: list, ramps: list) -> tuple[object, list] | None:
