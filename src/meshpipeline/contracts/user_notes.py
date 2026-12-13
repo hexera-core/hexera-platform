@@ -479,6 +479,17 @@ def write_file(workspace: Any, notes: Any, *, consumer: str = "builder_workspace
     return False
 
 
+def words_block(notes: Any, *, consumer: str, limit: int = PROMPT_CHARS) -> str:
+    """The user's own notes, word for word and nothing else ('' with none) - for a step that weighs a choice against
+    what the user said (the simplification's planner and reviewer), where the mesh guidance of `prompt_block` and the
+    judging rules of `context_block` would be read as instructions about the choice. Never the run's request text,
+    which carries the application's own declaration (geometry_confirmation: "every face ... is kept as a named group")
+    that a model shown it took for the user's (13 Dec, the simplification reviewer)."""
+    _reader(consumer)
+    text = render(notes, limit=limit)
+    return ("THE USER'S OWN NOTES, word for word:\n" + text) if text else ""
+
+
 def context_block(notes: Any, *, consumer: str, limit: int = PROMPT_CHARS) -> str:
     """The notes for a step that JUDGES (the reviewer): context about what the user cares about,
     stated as never a criterion (NOTE-3). '' with no notes."""

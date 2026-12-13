@@ -213,11 +213,10 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
 
 
 def _words(state) -> str:
-    """The customer's own words about the run: their request, and their notes as the notes contract hands them to a
-    step (contracts/user_notes, consumer `simplify_planner`)."""
+    """The customer's own notes, word for word (contracts/user_notes.words_block, consumer `simplify_planner`) - never
+    the run's request text, which carries the application's own declaration."""
     from meshpipeline.contracts import user_notes as un
-    notes = un.prompt_block(state.get("user_notes") or [], consumer="simplify_planner")
-    return "\n".join(x for x in [str(state.get("request_txt") or "").strip(), notes] if x)
+    return un.words_block(state.get("user_notes") or [], consumer="simplify_planner")
 
 
 async def _plan(state, candidates: list, *, job_id: str, planned: dict) -> dict | None:
@@ -265,8 +264,8 @@ async def _review(state, source: Path, candidates: list, *, job_id: str, reviewe
     facts = {"candidates": len(candidates), "engine": str(state.get("engine") or ""),
              "purpose": str(state.get("purpose") or "")}
     from meshpipeline.contracts import user_notes as un
-    words = "\n".join(x for x in [str(state.get("request_txt") or "").strip(),
-                                   un.prompt_block(state.get("user_notes") or [], consumer="simplify_reviewer")] if x)
+    # THE USER'S OWN NOTES ONLY: never the request text, whose declaration a reviewer took for the user's (13 Dec)
+    words = un.words_block(state.get("user_notes") or [], consumer="simplify_reviewer")
     result = await review(sheets, shown, facts=facts, words=words, job_id=job_id)
     reviewed.update({"posture": posture, "sheets": len(sheets), **result.to_record()})
     return result.kept(float(scfg.CAD_SIMPLIFY_REVIEWER_MIN_CONFIDENCE)) if posture == "live" else []

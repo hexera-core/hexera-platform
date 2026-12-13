@@ -622,9 +622,11 @@ def test_with_the_planner_off_no_model_is_asked_and_the_rule_order_stands(tmp_pa
 def test_in_shadow_the_plan_is_recorded_beside_the_attempt_and_never_acted_on(tmp_path, monkeypatch, simplifies):
     asked = _planner(monkeypatch)
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_LLM_PLANNER", "shadow")
-    out = _run(_state(tmp_path, request_txt="static load on the end face"))
+    out = _run(_state(tmp_path, user_notes=[{"id": "n1", "text": "static load on the end face", "source": "chat"}],
+                      request_txt="Every face of the part is kept as a named group in the delivered file."))
     assert asked[0]["ids"] == ["hole0"]                       # only the removable candidates are shown
-    assert "static load on the end face" in asked[0]["words"]
+    # the user's own notes, never the request text and its declaration (13 Dec)
+    assert "static load on the end face" in asked[0]["words"] and "named group" not in asked[0]["words"]
     assert simplifies[0][2]["priority"] is None               # not acted on
     planner = out["simplify_attempt"]["planner"]
     assert planner["posture"] == "shadow" and planner["order"] == ["hole0"] and planner["called"] == 1
@@ -714,8 +716,10 @@ def test_with_the_reviewer_off_nothing_is_drawn_or_asked(tmp_path, monkeypatch, 
 def test_in_shadow_the_review_is_recorded_and_keeps_nothing(tmp_path, monkeypatch, simplifies):
     drawn, asked = _reviewer(monkeypatch)
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REVIEWER", "shadow")
-    out = _run(_state(tmp_path, request_txt="load on the bolt holes"))
+    out = _run(_state(tmp_path, user_notes=[{"id": "n1", "text": "load on the bolt holes", "source": "chat"}],
+                      request_txt="Every face of the part is kept as a named group in the delivered file."))
     assert drawn == [["hole0"]] and "load on the bolt holes" in asked[0]["words"]
+    assert "named group" not in asked[0]["words"]
     rec = out["simplify_attempt"]["reviewer"]
     assert rec["posture"] == "shadow" and rec["reviews"]["hole0"]["role"] == "fastener_seat" and rec["sheets"] == 1
     assert simplifies[0][2]["keep"] is None                     # recorded, never acted on
