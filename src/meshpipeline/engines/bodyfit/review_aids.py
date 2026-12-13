@@ -142,12 +142,36 @@ VOLUME_LOG = "log.foamToVTK"
 #:                 <<HEXERA_FILL_THIS_IN>> values and leaves a time directory with no .vtm beside
 #:                 it (foam_exec.NO_FIELD_TIME has the four-row measurement).
 #:   -noFaceZones  this chain tags cell zones to split on and the zones are not evidence.
-#:   -allRegions   WITHOUT IT the serial command reads the UNSPLIT root mesh that
-#:                 `splitMeshRegions -overwrite` leaves on disk - the merged block, the one thing a
-#:                 review of a split must not be handed. The serial command takes no -region, so
-#:                 -allRegions is how a per-region tree is got at all, and READ_VOLUME_REGION then
-#:                 picks which file comes back.
-VOLUME_ARGV = ("foamToVTK", "-constant", "-noZero", "-noFaceZones", "-allRegions")
+#:   -region       THE COOLANT AND NOTHING ELSE. This used to be `-allRegions`, on the written
+#:                 grounds that "the serial command takes no -region, so -allRegions is how a
+#:                 per-region tree is got at all". THAT IS NOT TRUE OF THE DEPLOYED IMAGE and was
+#:                 checked rather than argued: `foamToVTK -help` in mesh@sha256:bd444ec2fa19 - the
+#:                 digest the Cloud Run job points at - prints "-region <name>  Use specified mesh
+#:                 region. Eg, -region gas" beside "-allRegions". Probed on a two-region case built
+#:                 and split inside that image with this exact argv, `-allRegions` wrote
+#:                 `VTK/case_0/internal.vtu` and `-region fluid` wrote
+#:                 `VTK/fluid/case_0/internal.vtu` - which is the path `review_volume` already
+#:                 reads (`ws / "VTK" / region`), so nothing downstream changes. `splitMeshRegions`
+#:                 writes `system/<region>/` itself, so the region's own fvSchemes lookup resolves.
+#:
+#:                 WHAT IT IS WORTH, measured on the delivered 69,313,632-cell run's own logs:
+#:                 `log.foamToVTK` line 47 says `End: 681.11 s`, and the solid is 49-51% of the
+#:                 mesh by four independent bases from those same logs - cells 34,060,243/69,313,632
+#:                 = 49.14%, faces 109,994,885/220,199,567 = 49.95%, points 41,883,964/81,709,812 =
+#:                 51.26%, and bytes 2,696,249,210/5,261,094,696 = 51.25%. So ~335-349 s of that
+#:                 export built a file `_drop_unread_volumes` then deleted.
+#:
+#:                 AND IT LOWERS THE PEAK, which deleting afterwards explicitly could not do
+#:                 (`_drop_unread_volumes`: "WHAT IT DOES NOT DO is lower the PEAK: the files exist
+#:                 while foamToVTK is writing them"). The 2.70 GB solid copy is now never written.
+#:                 `_drop_unread_volumes` stays and is kept honest by a test: a delivery with a
+#:                 third region still has only the coolant's copy on the disk.
+#:
+#:                 WITHOUT A REGION FLAG AT ALL the serial command reads the UNSPLIT root mesh that
+#:                 `splitMeshRegions -overwrite` leaves behind - the merged block, the one thing a
+#:                 review of a split must not be handed. That part of the old note was right and is
+#:                 why this is `-region <name>` and not nothing.
+VOLUME_ARGV = ("foamToVTK", "-constant", "-noZero", "-noFaceZones", "-region", READ_VOLUME_REGION)
 
 #: Said when no OpenFOAM environment was named. The export is the one thing in this module that
 #: needs a tool on PATH, and a run reaches here with `bashrc` from `_run_bodyfit_local`; every
@@ -469,10 +493,11 @@ def _slab(ws: Path, out: dict, *, thin_axis: int | None) -> None:
     NON-FATAL IN EVERY BRANCH, like everything else here: a mesh that cost hours is never lost
     over a picture of it, and the full interior stays on disk and stays named either way.
 
-    THE CUT IS MADE WITH pyvista AND NOT WITH subsetMesh, deliberately. `foamToVTK`'s serial form
-    takes no `-region` on this route (see VOLUME_ARGV, where that is why `-allRegions` is there),
-    so an OpenFOAM subset would have to be exported through a flag this bundle has measured as
-    unavailable. The .vtu is already on the disk of a machine with hundreds of gigabytes, a read
+    THE CUT IS MADE WITH pyvista AND NOT WITH subsetMesh, deliberately - but NOT for the reason
+    this used to give. It said `foamToVTK`'s serial form "takes no `-region` on this route ... a
+    flag this bundle has measured as unavailable", and VOLUME_ARGV now records the probe that
+    refutes that: the flag is there in the deployed image and the engine uses it. The real reason
+    is simpler. The .vtu is already on the disk of a machine with hundreds of gigabytes, a read
     runs at about 250 MB/s (manifest._published_cuts has the measurement), and a clip is one call.
     """
     vol = out.get("volume")
