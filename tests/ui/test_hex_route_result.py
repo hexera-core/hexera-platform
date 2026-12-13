@@ -298,6 +298,17 @@ def typed(tmp_path_factory):
     return out
 
 
+def _hint_says_the_rings(st: dict, count: str) -> None:
+    """The hint: the row's count first, "Esc to go back" last, and - only when fewer elements are ringed than
+    counted - "the N worst ringed" between them, N read from the rings the jump drew."""
+    hint, rings, n = st["hint"], st["rings"], st["sel"]["points"]
+    assert hint.startswith(count) and hint.endswith("Esc to go back"), st
+    if 0 < rings < n:
+        assert hint == f"{count} · the {rings} worst ringed · Esc to go back", st
+    else:
+        assert "worst ringed" not in hint, st
+
+
 def _typed_state(live, job: str) -> dict:
     return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}'), h = window._vdbg['{job}:heat'];
       return {{sel: h.selection(), active: h.active(), hint: document.getElementById('v-hint-{job}').textContent,
@@ -335,7 +346,8 @@ def test_a_typed_limit_on_a_hex_result_goes_to_every_element_past_it(live, typed
     # every element past the user's 4 framed and counted - the record's count, of every element; ringed by the rule
     assert on["active"] == metric and on["sel"]["key"] == key and on["sel"]["points"] == n, on
     assert on["rings"] == _rings(n, on["sel"]["outlined"]), on
-    assert on["hint"] == f"{cnt} · Esc to go back" and on["over"] == cnt, on
+    _hint_says_the_rings(on, cnt)
+    assert on["over"] == cnt, on
     # the scale and the histogram's line are the user's 4 while the row is chosen (the result's own line is 5)
     assert on["line"] and on["lim"].startswith("4") and on["lim"].endswith("limit"), on
     assert on["words"] == f"{total - n:,} of {total:,} elements within your limit", on
@@ -393,6 +405,7 @@ def test_check_against_a_solver_on_a_hex_result_counts_and_jumps_over_every_elem
         st = _typed_state(live, job)
         n = min(c["past"], 500)
         assert st["sel"]["points"] == n and st["rings"] == _rings(n, st["sel"]["outlined"]), (k, st)
+        _hint_says_the_rings(st, rows[k]["cnt"])
         _clear_of_card(live, job)
         if c is past[0]:
             _shot(live, f"batch2_{solver}_{case}.png")
