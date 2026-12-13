@@ -3,7 +3,11 @@
 #                 the count is ONE number of ALL the elements - the row, the card's spread, the quality record and the
 #                 builder's record - never of the skin the viewer draws; that the sign-off report names the mesh as the
 #                 solid mesh it is, fills its "Past the limit" column, ends no sentence at a colon and has no build line
-#                 when the build is not known; and that the closing message says each row's count.
+#                 when the build is not known; and that the closing message says each row's count. Batch 2 on the
+#                 same results: a limit the user typed ("edge ratio under 4") counted over every solid element, one
+#                 number in the record, the row, the view's jump and the report; "Check against: Nastran" counted on
+#                 the model's elements (never its skin read as plates), the record's own Nastran count, and the
+#                 report's table.
 # Boundaries: a made-up part meshed by engines/model_route; nothing in the payloads is written by hand.
 from __future__ import annotations
 
@@ -199,3 +203,124 @@ def test_the_mixed_model_route_is_every_solid_kind(mixed):
                      when="", purpose="", requirements=None, view=view_facts({"engine": "gmsh", "surface": surf}))
     assert facts["route"] == "Solid mesh (hexahedra, wedges, tetrahedra, pyramids)", facts["route"]
     assert m["solid_min_angle_quad"]["label"] == "smallest corner angle (four-sided faces)"
+
+
+# ------------------------------------------------------------------ batch 2: typed limits, Check against ----
+LIMIT = ("edge ratio under 4", "aspect_ratio", "<=", 4.0)
+
+
+@pytest.fixture(scope="module")
+def hexa_typed(tmp_path_factory):
+    from tests.hex_route_case import hex_result
+    ws = tmp_path_factory.mktemp("hex6_typed")
+    rec, surf = hex_result(ws, size_mm=6.0, limits=(LIMIT,))
+    return ws, rec, surf
+
+
+@pytest.fixture(scope="module")
+def mixed_typed(tmp_path_factory):
+    from tests.hex_route_case import hex_result
+    ws = tmp_path_factory.mktemp("mixed_typed")
+    rec, surf = hex_result(ws, size_mm=6.0, mm_per_unit=0.02, limits=(LIMIT,))
+    return ws, rec, surf
+
+
+def _every_aspect(ws):
+    """Every solid element's longest over shortest edge, worked out here from the model the route kept."""
+    from meshpipeline.engines.fea_view_quality import load_model_solid
+    ms = load_model_solid(ws)
+    out = []
+    for _kind, conn in ms["blocks"]:
+        p = ms["x_mm"][conn]
+        e = np.linalg.norm(p[:, :, None, :] - p[:, None, :, :], axis=-1)
+        k = conn.shape[1]
+        if k == 8:                                       # a hexahedron's 12 edges
+            pairs = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+        elif k == 6:                                     # a wedge's 9
+            pairs = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)]
+        elif k == 5:                                     # a pyramid's 8
+            pairs = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)]
+        else:                                            # a tetrahedron's 6
+            pairs = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)]
+        L = np.stack([e[:, a, b] for a, b in pairs], axis=1)
+        out.append(L.max(axis=1) / L.min(axis=1))
+    return np.concatenate(out)
+
+
+@pytest.mark.parametrize("case", ["hexa_typed", "mixed_typed"])
+def test_a_typed_limit_is_one_count_of_every_element(case, request):
+    ws, rec, surf = request.getfixturevalue(case)
+    every = _every_aspect(ws)
+    n_all = sum(rec["solid_quality"]["by_kind"].values())
+    assert len(every) == n_all
+    n = int((every > 4.0 * (1 + 1e-6)).sum())           # worked out here, on every element of every kind
+    assert 0 < n < n_all
+    # the record: the run's row of the ask
+    q = json.loads((ws / "quality.json").read_text())
+    rows = [r for r in q["requirements"]["rows"] if r["field"] == "limit:aspect_ratio"]
+    assert len(rows) == 1, q["requirements"]["rows"]
+    ask = rows[0]
+    assert ask["outside"] == n and ask["excess"] == n and ask["met"] is False and ask["applied"] is True, ask
+    assert f"({n:,})" in ask["delivered"] and "over 4" in ask["delivered"], ask
+    # the view: the ask's places and spread, over all the elements
+    a = surf["quality_fields"]["asks"][ask["id"]]
+    assert a["spread"]["past"] == n and a["spread"]["n"] == n_all and a["spread"]["noun"] == "element", a["spread"]
+    assert len(a["spread"]["worst"]) == min(n, 500)
+    # the row: a jump with the same count, its limit the user's
+    row = next(r for r in surf["fea"]["check"]["rows"] if r["key"] == f"asked_{ask['id']}")
+    assert row["past_count"] == n and row["past_of"] == "yours" and row["ask"] == {"limit": 4.0, "op": "<="}, row
+    assert len(row["places"]["worst"]) == min(n, 500)
+    m = surf["quality_fields"]["metrics"][row["metric"]]
+    if case == "hexa_typed":
+        # a model of hexahedra: the result's own edge ratio reads these same elements - coloured by it, with the
+        # user's line drawn while the row is chosen (its own line is the result's 5)
+        assert row["metric"] == "solid_aspect" and m["limit"] == 5.0 and row["spread"]["past"] == n, row
+    else:
+        # a mixed model: the result's edge ratio reads its hexahedra and wedges only, the ask every element - so the
+        # ask is a measure of its own, at the user's limit, of all of them
+        assert row["metric"] == f"solid_asked_{ask['id']}" and "spread" not in row, row
+        assert m["label"] == "edge ratio (your limit)" and m["limit"] == 4.0 and m["from"] == "your limit", m
+        assert m["spread"]["past"] == m["n_over"] == n and m["spread"]["n"] == n_all
+        v = _values(surf, row["metric"])
+        assert np.count_nonzero(v > 4.0) > 0
+    # the report: the ask's row, with the same count
+    from meshpipeline.render.signoff_report import facts_of, signoff_html, view_facts
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=q["requirements"], view=view_facts({"engine": "gmsh", "surface": surf}))
+    html = signoff_html(facts)
+    # (the ask in the product's own words for the measure: "Aspect ratio under 4")
+    assert "Aspect ratio under 4: not fully met - " in html and f"of elements ({n:,}) are over 4" in html
+
+
+@pytest.mark.parametrize("case", ["hexa", "mixed"])
+def test_check_against_nastran_counts_the_models_elements(case, request):
+    from meshpipeline.contracts.solver_limits import checks_for
+    _ws, rec, surf = request.getfixturevalue(case)
+    by_kind = rec["solid_quality"]["by_kind"]
+    kinds = {"hexahedron": "CHEXA", "wedge": "CPENTA", "tetrahedron": "CTETRA", "pyramid": "CPYRAM"}
+    solvers = {s["key"]: s for s in surf["quality_fields"]["solver_checks"]["solvers"]}
+    nas = solvers["nastran"]
+    # every check of the model's elements, each of ALL the elements of its kind - none of the skin read as plates
+    assert {c["element"] for c in nas["checks"]} == {w for w, k in kinds.items() if k in by_kind}, nas["checks"]
+    for s in solvers.values():
+        for c in s["checks"]:
+            assert c["of"] == by_kind[kinds[c["element"]]], (s["key"], c)
+    expect = [r for r in checks_for("nastran") if r[0] in {"hex": "CHEXA", "wedge": "CPENTA", "tet": "CTETRA",
+                                                           "pyr": "CPYRAM"} and
+              {"hex": "CHEXA", "wedge": "CPENTA", "tet": "CTETRA", "pyr": "CPYRAM"}[r[0]] in by_kind]
+    assert len(nas["checks"]) == len(expect)
+    # the elements past any of Nastran's checks: the record's own count (engines/solid_shape reads the same table)
+    sq = rec["solid_quality"]
+    assert nas["elements_past"] == sq["nastran_elements"], (nas["elements_past"], sq["nastran_elements"])
+    assert sum(c["past"] for c in nas["checks"]) == sum(sq["nastran_past"].values()), sq["nastran_past"]
+    # the report's table: one row a check, the same counts
+    from meshpipeline.render.signoff_report import facts_of, signoff_html, view_facts, with_check
+    facts = facts_of({"past": [], "notes": [], "verdict": "", "engine": "", "size": "", "checked": ""}, part="x",
+                     when="", purpose="", requirements=None, view=view_facts({"engine": "gmsh", "surface": surf}))
+    html = with_check(signoff_html(facts), "nastran", "Nastran")
+    sec = html.split('<section class="pre on" id="check-nastran">', 1)[1].split("</section>", 1)[0]
+    assert sec.count("<tr><td>") == len(nas["checks"])
+    for c in nas["checks"]:
+        said = f"{c['past']:,} of {c['of']:,} {c['elements']}" if c["past"] else "none"
+        assert f"<td class=\"n\">{said}</td>" in sec, (c, sec)
+

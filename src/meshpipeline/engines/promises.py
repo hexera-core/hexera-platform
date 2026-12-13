@@ -927,6 +927,43 @@ def model_size_rows(spec: Mapping | None, rec: Mapping | None, kept: Mapping | N
     return rows
 
 
+def model_limit_rows(ws: Path | str, rec: Mapping | None, req: Mapping | None) -> list[dict]:
+    """RESULT-4 on the analysis model: each quality limit the user typed (a "limit:<measure>" row of the notes'
+    reading `req`) measured over EVERY solid element of the delivered model (engines/solid_shape.asked_values, on the
+    model the route kept, engines/fea_view_quality.MODEL_SOLID_FILE) by the report's own rule (mesh_requirements
+    .limit_row) - the count the result's row, the view's jump and the report say. A limit no figure of a solid
+    element reads is told "not applied", with why - never left out. [] on any other run, or with no such row."""
+    import numpy as np
+
+    from meshpipeline.engines import solid_shape as SS
+    from meshpipeline.engines.fea_view_quality import load_model_solid
+
+    rec = rec or {}
+    if not (rec.get("model_route") and rec.get("made")) or not req:
+        return []
+    limits = {str(x.get("id")): x for x in req.get("limits") or [] if isinstance(x, Mapping)}
+    asked = [r for r in req.get("rows") or [] if isinstance(r, Mapping)
+             and str(r.get("field") or "").startswith("limit:") and str(r.get("id")) in limits]
+    ms = load_model_solid(ws) if asked else None
+    if not ms:
+        return []
+    n = sum(len(c) for _k, c in ms["blocks"])
+    rows = []
+    for r in asked:
+        lim = limits[str(r["id"])]
+        measure, op = str(lim.get("measure")), str(lim.get("op"))
+        v = SS.asked_values(ms["x_mm"], ms["blocks"], measure, op)
+        if v is None or not np.isfinite(v).any():
+            name = MR.MEASURES[measure][3] if measure in MR.MEASURES else measure.replace("_", " ")
+            got = {"applied": False, "met": None,
+                   "delivered": f"not applied - {name} is not a measure of this model's solid elements"}
+        else:
+            got = MR.limit_row(lim, v[np.isfinite(v)], n)
+        rows.append({"id": r["id"], "field": str(r["field"]), "asked": str(r.get("asked") or lim.get("quote") or ""),
+                     "op": op, **got, **({"from": r["from"]} if r.get("from") else {}), **MR.carried(r)})
+    return MR.finish_report(rows, n, "")["rows"]
+
+
 def check_shell(ws: Path | str, state: Mapping | None, *, route: str, req: Mapping | None = None) -> list[dict]:
     """NOTE-36 / NOTE-40 before a shell or mixed run: each body's treatment promise is in the model the run is handed
     (state["model_spec"], which the bodies route meshes body by body, engines/body_treatment) and is judged on the
@@ -971,6 +1008,11 @@ def settle_shell(ws: Path | str, spec: Mapping | None, rec: dict) -> list[dict]:
         except Exception as exc:  # noqa: BLE001 - the treatments' rows as before
             logger.warning("promises: the sizes were not judged (%s: %s)", type(exc).__name__, str(exc)[:200])
             sized = []
+        # RESULT-4: ... and each quality limit typed, over every solid element of the model
+        try:
+            sized = [*sized, *model_limit_rows(ws, rec, asked)]
+        except Exception as exc:  # noqa: BLE001 - the other rows as before
+            logger.warning("promises: the typed limits were not judged (%s: %s)", type(exc).__name__, str(exc)[:200])
         if not rows and not sized:
             return []
         req = dict(rec.get("requirements") or {})
@@ -978,7 +1020,7 @@ def settle_shell(ws: Path | str, spec: Mapping | None, rec: dict) -> list[dict]:
         req["rows"] = [*[r for r in req.get("rows") or [] if isinstance(r, Mapping) and r.get("field") != "treatment"
                          and r.get("id") not in mine], *rows, *sized]
         rec["requirements"] = req
-        by_promise = {r["promise"]: r for r in sized}
+        by_promise = {r["promise"]: r for r in sized if r.get("promise")}
         for res in kept.get("results") or []:
             if res.get("id") in by_promise:
                 res.update(outcome=MR.bucket(by_promise[res["id"]]), said=MR.line(by_promise[res["id"]]))
@@ -1041,4 +1083,4 @@ def settle(rows: list[dict], kept: Mapping | None) -> list[dict]:
 
 
 __all__ = ["AFTER", "DIFFERENTLY", "FILE", "MET", "NOT_CHECKED", "NOT_MET", "RULE_CHECK", "RULE_LIST",
-           "RULE_MODEL_SIZE", "RULE_TREATMENT", "build", "model_size_rows", "with_typed_size", "check_shell", "check_solid", "delivered_bodies", "settle_shell", "treatment_rows", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]
+           "RULE_MODEL_SIZE", "RULE_TREATMENT", "build", "model_limit_rows", "model_size_rows", "with_typed_size", "check_shell", "check_solid", "delivered_bodies", "settle_shell", "treatment_rows", "from_pick", "held_reach", "keep_solid", "lines", "mend_solid", "turn_outcome", "not_checked", "read", "settle", "where_words", "write"]

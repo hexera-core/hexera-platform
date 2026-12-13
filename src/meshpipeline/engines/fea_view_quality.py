@@ -436,6 +436,12 @@ _MODEL: tuple[tuple[Any, ...], ...] = (
     ("max_angle_tria", "solid_max_angle_tria", "largest corner angle (three-sided faces)", "°", False, None, 60.0),
     ("warp_deg", "solid_warp_deg", "warp", "°", False, None, 0.0),
 )
+#: a limit the user typed on a model's solid elements, coloured as a measure of its own when no measure of the result
+#: reads the same elements by the same figure (a mixed model's edge ratio): measure -> (label, unit, best, floor)
+_MODEL_ASKED: dict[str, tuple[str, str, float | None, float | None]] = {
+    "aspect_ratio": ("edge ratio", "", None, 1.0), "jacobian": ("scaled Jacobian", "", 1.0, None),
+    "min_angle": ("smallest corner angle", "°", 90.0, None), "max_angle": ("largest corner angle", "°", None, 60.0),
+    "warpage": ("warp", "°", None, 0.0)}
 _QUAD = np.dtype([("a", "<i8"), ("b", "<i8"), ("c", "<i8"), ("d", "<i8")])
 
 
@@ -585,6 +591,7 @@ def model_fields(mesh: Mapping, workspace, quality: Mapping | None, names: Seque
             metrics.setdefault(key, md)
         for name, row in ((plates or {}).get("patches") or {}).items():
             per_patch[name].update({k: v for k, v in row.items() if k != "count"})
+    asks = _asks_of_model(quality, ms, vals, metrics, per_patch, solid_patches, behind_of, cen)
     # every patch carries every measure (NaN where it does not apply: the view leaves it calm)
     for name, polys in drawn:
         for key in metrics:
@@ -609,7 +616,72 @@ def model_fields(mesh: Mapping, workspace, quality: Mapping | None, names: Seque
            "elements": int(n_el)}
     if places:
         out["row_places"] = places
+    if asks:
+        out["asks"] = asks
+    checks = _solver_checks_of_model(ms, xv, P, plate_patches)
+    if checks:
+        out["solver_checks"] = checks
     return out
+
+
+def _asks_of_model(quality: Mapping | None, ms: Mapping, vals: Mapping[str, np.ndarray], metrics: dict,
+                   per_patch: dict, solid_patches: list, behind_of: Mapping[str, np.ndarray], cen: np.ndarray) -> dict:
+    """RESULT-4: each limit the user typed, past somewhere, counted and placed over EVERY solid element by the figure
+    it reads (engines/solid_shape.asked_values - the report's own count, engines/promises.model_limit_rows). Coloured
+    by the result's measure of the same elements by the same figure when there is one (a model of hexahedra's edge
+    ratio: its line moves to the user's limit while the row is chosen), else by a measure of its own at the user's
+    limit ("edge ratio (your limit)": a mixed model's edge ratio reads its tetrahedra too). Never raises."""
+    from meshpipeline.engines import solid_shape as SS
+    from meshpipeline.engines.mesh_requirements import AT_LIMIT_TOL
+    from meshpipeline.render.quality_spread import ask_spread, typed_asks
+    out: dict = {}
+    try:
+        for a in typed_asks(quality):
+            v = SS.asked_values(ms["x_mm"], ms["blocks"], a["measure"], a["op"])
+            live = np.flatnonzero(np.isfinite(v)) if v is not None else np.zeros(0, dtype=np.int64)
+            if not len(live):
+                continue
+            same = np.isfinite(v)
+            mk = next((k for key, k, *_r in _MODEL if k in metrics and np.array_equal(np.isfinite(vals[key]), same)
+                       and np.allclose(vals[key][live], v[live], rtol=1e-12, atol=0.0)), None)
+            got = ask_spread(v[live], a, centres=lambda ix, live=live: cen[live[ix]], noun="element",
+                             metric=mk)
+            if not got:
+                continue
+            if mk is None and a["measure"] in _MODEL_ASKED:
+                label, unit, best, floor = _MODEL_ASKED[a["measure"]]
+                lim, low = float(a["limit"]), a["op"] == ">="
+                # (a value AT the user's limit is inside it, as the report reads it: shipped as the limit)
+                shown = np.where(np.abs(v - lim) <= AT_LIMIT_TOL * max(1.0, abs(lim)), lim, v)
+                mk = f"solid_asked_{a['id']}"
+                metrics[mk] = _metric(f"{label} (your limit)", unit, lim, shown, int(got["spread"]["past"]),
+                                      len(live), low=low, best=best, floor=floor, source=FROM_YOU)
+                metrics[mk]["spread"] = got["spread"]
+                for name, _polys in solid_patches:
+                    el = behind_of[name]
+                    per_patch[name][f"{mk}_b64"] = _b64(np.where(el >= 0, shown[np.maximum(el, 0)], np.nan))
+                got["metric"] = mk
+            out[a["id"]] = got
+    except Exception:  # noqa: BLE001 - a typed limit's places are never worth the heatmap
+        logger.warning("typed limits on the model not placed", exc_info=True)
+    return out
+
+
+def _solver_checks_of_model(ms: Mapping, xv: np.ndarray, P: np.ndarray, plate_patches: list) -> dict | None:
+    """RESULT-7: the model's EVERY solid element (and its plates) counted against each solver's own default limits -
+    never the skin's drawn faces read as plates. Places in the view's lengths. None on failure."""
+    try:
+        from meshpipeline.render.solver_checks import fea
+        kinds = {"CHEXA": "hex", "CPENTA": "wedge", "CTETRA": "tet", "CPYRAM": "pyr"}
+        polys = [p for _n, ps in plate_patches for p in ps]
+        off = len(xv)
+        q = np.asarray([p for p in polys if len(p) == 4], dtype=np.int64).reshape(-1, 4) + off
+        t = np.asarray([p for p in polys if len(p) == 3], dtype=np.int64).reshape(-1, 3) + off
+        return fea(np.concatenate([xv, np.asarray(P, dtype=np.float64)]),
+                   solids=[(kinds[k], c) for k, c in ms["blocks"] if k in kinds], plates=[("quad", q), ("tria", t)])
+    except Exception:  # noqa: BLE001 - the choice is a convenience; the heatmap stands without it
+        logger.warning("model solver checks not counted", exc_info=True)
+        return None
 
 
 # ------------------------------------------------------------------------------- the hook ----

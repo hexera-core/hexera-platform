@@ -150,6 +150,34 @@ def element_measures(x: np.ndarray, conn: np.ndarray, kind: str) -> dict[str, np
             "min_angle_tria": t_lo, "max_angle_tria": t_hi, "warp_cos": wc, "warp_deg": np.degrees(np.arccos(wc))}
 
 
+#: A LIMIT THE USER TYPED, read on a model's solid elements (engines/mesh_requirements.MEASURES and its direction):
+#: the figures of element_measures it reads, the worst of them an element's value - an edge ratio and a scaled Jacobian
+#: of every element, the corner angles of all its faces, the warp of its four-sided faces (none on a tetrahedron)
+ASKED: dict[tuple[str, str], tuple[str, ...]] = {
+    ("aspect_ratio", "<="): ("aspect",), ("jacobian", ">="): ("scaled_jacobian",),
+    ("min_angle", ">="): ("min_angle_quad", "min_angle_tria"), ("max_angle", "<="): ("max_angle_quad", "max_angle_tria"),
+    ("warpage", "<="): ("warp_deg",)}
+
+
+def asked_values(x: np.ndarray, blocks, measure: str, op: str) -> np.ndarray | None:
+    """Every solid element's value of the figure a typed limit reads (ASKED), block after block in the order of
+    `blocks` [(kind, 0-based node rows)]; nan where the element has no such figure (a tetrahedron's warp). None when
+    the limit reads no figure of a solid element. The report's row (engines/promises.model_limit_rows) and the result
+    screen's count (engines/fea_view_quality.model_fields) read these, so they say one number."""
+    figs = ASKED.get((str(measure), str(op)))
+    if not figs:
+        return None
+    out = []
+    for kind, conn in blocks:
+        m = element_measures(x, conn, kind)
+        v = np.full(len(conn), np.nan)
+        for f in figs:
+            w = np.asarray(m[f], dtype=np.float64)
+            v = np.fmin(v, w) if op == ">=" else np.fmax(v, w)
+        out.append(v)
+    return np.concatenate(out) if out else np.zeros(0)
+
+
 def _eps(limit: float) -> float:
     """How near its limit a value is AT it: one part in a million (a 45 degree chamfer's own corner measures
     135.0000001)."""
@@ -346,5 +374,5 @@ def worst_words(sq: Mapping | None) -> str:
     return line
 
 
-__all__ = ["BRICKS", "HEADER_KEY", "KINDS", "LIMITS", "NASTRAN_LIMITS", "REST", "RULE", "element_measures", "faces_of", "measure",
+__all__ = ["ASKED", "BRICKS", "HEADER_KEY", "KINDS", "LIMITS", "NASTRAN_LIMITS", "REST", "RULE", "asked_values", "element_measures", "faces_of", "measure",
            "places", "rows", "worst_words"]
