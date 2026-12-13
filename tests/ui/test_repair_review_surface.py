@@ -406,10 +406,20 @@ def test_the_parked_copy_does_not_claim_nothing_changed_when_repairs_were_kept(l
 
 
 def test_offer_review_stops_asking_once_the_server_says_review_is_off(live):
+    """THE LATCH, IN THE ONE CASE THAT STILL REACHES IT. The page now reads `review.enabled` from
+    client-config and does not ask at all on a deployment that has the feature off, so the stub
+    below also has to break the client-config fetch - otherwise `offerReview` returns before it
+    can count anything and this measures nothing. That is not a contrivance: an unreadable config
+    document is exactly when the latch is load-bearing, because `reviewEnabled()` answers true
+    rather than guessing a live feature is off, and the 409 goes back to being the only gate.
+    Three finished runs, one request."""
     out = live.evaluate("""(async () => {
+      const cfg = await import('/static/js/shell/client_config.js');
+      cfg._resetClientConfig();              // this page already read the document on load
       let gets = 0;
       const real = window.fetch.bind(window);
       window.fetch = (u, o) => {
+        if (String(u).includes('/client-config')) return Promise.reject(new TypeError('offline'));
         if (String(u).endsWith('/review')) { gets += 1;
           return Promise.resolve(new Response(JSON.stringify({detail: 'Per-defect repair review is not enabled'}),
             {status: 409, headers: {'Content-Type': 'application/json'}})); }
@@ -417,6 +427,7 @@ def test_offer_review_stops_asking_once_the_server_says_review_is_off(live):
       const { offerReview } = await import('/static/js/review/review.js');
       const a = document.createElement('div'); document.body.appendChild(a);
       await offerReview('job-a', a); await offerReview('job-b', a); await offerReview('job-c', a);
+      window.fetch = real; cfg._resetClientConfig();
       return gets;
     })()""")
     assert out == 1, out

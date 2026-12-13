@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+import meshpipeline.settings.cad_repair as rcfg
 import meshpipeline.settings.policy as polcfg
 from meshpipeline.contracts.intake_formats import capability_payload
 
@@ -22,6 +23,15 @@ async def client_config() -> dict:
         # account against the project's public web API key without asking this endpoint first.
         "auth": {
             "signup_enabled": polcfg.CONSOLE_SIGNUP_ENABLED,
+        },
+        # WHETHER THE PAGE SHOULD ASK FOR A REPAIR REVIEW AT ALL. Advisory, like everything else
+        # here - `repair_review` re-checks the same setting and answers 409 either way. What this
+        # removes is a request that is DESIGNED to fail: with the feature off (its default), the
+        # console asked every finished run for its review, was refused, and left
+        # "Failed to load resource: the server responded with a status of 409 (Conflict)" in the
+        # browser console of a delivered, passing mesh. Observed on job 3e50f7df, 2026-12-13.
+        "review": {
+            "enabled": rcfg.CAD_REPAIR_REVIEW_ENABLED,
         },
         "viewer": {
             "grid_px":          polcfg.VIEWER_GRID_PX,

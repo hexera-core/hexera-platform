@@ -14,6 +14,7 @@
 import { esc, fmtBytes } from "../core/format.js";
 import { getSurface } from "../api/endpoints.js";
 import { headers } from "../api/client.js";
+import { loadClientConfig } from "../shell/client_config.js";
 import { acceptMesh, flagDispute } from "./dispute.js";
 import { VIEWER_FALLBACK } from "./config.js";
 import { roundNumbers } from "../render/outcome.js";
@@ -419,8 +420,10 @@ export async function openViewer(job,anchorEl,opts){
       // policy values come from the backend (single source of truth in settings, served by
       // api/v1/client_config.py); VIEWER_FALLBACK is only the degraded-mode default
       const uiCfg={...VIEWER_FALLBACK};
-      const cr=await fetch('/api/v1/client-config',{headers:headers()}).catch(()=>null);
-      if(cr&&cr.ok)Object.assign(uiCfg,(await cr.json()).viewer||{});
+      // through shell/client_config.js, which the composer already asked: one fetch a page, not
+      // three. A document it could not read leaves VIEWER_FALLBACK standing, exactly as before.
+      const cfgDoc=await loadClientConfig();
+      if(cfgDoc)Object.assign(uiCfg,cfgDoc.viewer||{});
       const surf=await getSurface(job);
       initViewer(job,surf,uiCfg);
       document.getElementById('v-load-'+job)?.remove();

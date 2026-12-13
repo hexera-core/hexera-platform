@@ -12,23 +12,21 @@
  * browser deliberately permits selection rather than inventing a client-side allowlist - a
  * degraded fetch must not become the security boundary.
  */
-import { headers } from "../api/client.js";
+import { loadClientConfig } from "./client_config.js";
 
-let _cache = null;
-
-/** The capability description, or null when it could not be fetched. */
+/** The capability description, or null when it could not be fetched.
+ *
+ *  THE FETCH MOVED, the behaviour did not. This held its own `_cache` and its own fetch, with no
+ *  guard against a second caller arriving before the first answered - and `shell/composer.js`
+ *  asks twice on the way in, so two requests for the same document went out every page load.
+ *  `shell/client_config.js` caches the in-flight PROMISE, so the second caller joins the first
+ *  request. It also keeps the whole document rather than this one key, which is what let
+ *  `viewer/viewer.js` fetch it a third time for the viewer block. */
 export async function loadIntakeFormats() {
-  if (_cache) return _cache;
-  try {
-    const r = await fetch("/api/v1/client-config", { headers: headers() });
-    if (!r.ok) return null;
-    const intake = (await r.json()).intake;
-    if (!intake || !Array.isArray(intake.formats)) return null;
-    _cache = intake;
-    return _cache;
-  } catch {
-    return null;                       // offline / blocked: fall through to permissive
-  }
+  const cfg = await loadClientConfig();
+  const intake = cfg && cfg.intake;
+  if (!intake || !Array.isArray(intake.formats)) return null;
+  return intake;
 }
 
 /** Advisory accept attribute; empty string means "offer everything, let the server decide".

@@ -49,3 +49,46 @@ def test_dispute_endpoint_reads_flag_limit_from_config():
     src = (Path(__file__).parent.parent.parent.parent / "src" / "meshpipeline" / "api" / "v1" / "simulation.py").read_text()
     assert "polcfg.DISPUTE_MAX_FLAGS" in src
     assert "> 20:" not in src              # the old hardcoded literal is gone
+
+
+# A REQUEST DESIGNED TO FAIL. `CAD_REPAIR_REVIEW_ENABLED` defaults to false
+# (settings/cad_repair.py), so `repair_review.get_review` answers 409 "Per-defect repair review is
+# not enabled" for every run. The console asked anyway, on every finished job, because nothing told
+# it the feature was off - leaving "Failed to load resource: the server responded with a status of
+# 409 (Conflict)" in the browser console of a DELIVERED, PASSING mesh. Observed opening job
+# 3e50f7df in the viewer, 2026-12-13.
+#
+# The page already fetches this document; publishing the flag here lets it not ask. Advisory, like
+# every other key: `repair_review` re-checks the setting itself and refuses either way, so a client
+# that ignores this is wrong about the offer and never about the gate.
+
+def test_the_page_is_told_whether_to_ask_for_a_repair_review(monkeypatch):
+    import meshpipeline.settings.cad_repair as rcfg
+
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", False)
+    assert _client().get("/api/v1/client-config").json()["review"] == {"enabled": False}
+
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", True)
+    assert _client().get("/api/v1/client-config").json()["review"] == {"enabled": True}
+
+
+def test_the_flag_is_the_one_the_route_itself_refuses_on(monkeypatch):
+    """THE TWO MUST NOT DRIFT. If the published flag ever stopped being the setting the route
+    reads, the console would be told to ask and then refused, which is the state this removed."""
+    import pytest
+    from fastapi import HTTPException
+
+    import meshpipeline.settings.cad_repair as rcfg
+    from meshpipeline.api.v1 import repair_review
+
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", False)
+    served = _client().get("/api/v1/client-config").json()["review"]["enabled"]
+    assert served is False
+    # the route's own gate, read through the same module object the route holds
+    with pytest.raises(HTTPException) as refused:
+        repair_review._require_enabled()
+    assert refused.value.status_code == 409 and "not enabled" in refused.value.detail
+
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", True)
+    assert _client().get("/api/v1/client-config").json()["review"]["enabled"] is True
+    repair_review._require_enabled()          # no raise: the published flag and the gate agree
