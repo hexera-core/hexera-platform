@@ -481,3 +481,22 @@ go. One at a time, ftc09's best saves 2.1% (25 of 47 over 0.5%), ctc05's 1.2%, s
   customer's ~350M cells a quarter is ~90M.
 - Nothing above is a flow result. A package that saves cells still needs the flow check (T2 of the recommendation) before
   it may be kept; the hole at incidence and the pocket blend that moved ftc09's lift (2026-11-19) are in its package.
+
+## 2026-12-12 - the two packages that save a quarter of the cells, solved
+
+`flow4.sh`: the original, the package and two jittered meshes (the noise floor), laminar simpleFoam at Re 500, feature
+edges at level 6, all converged (213-256 iterations).
+
+| part | cells saved | drag | lift / drag | side / drag | dp | floor (drag, dp) |
+|---|---|---|---|---|---|---|
+| ftc09, 47 features | 23.4% | -0.079% | -0.009% | -0.004% | -0.088% | 0.063%, 0.094% |
+| sk08, 4 holes (+11.4% volume) | 24.9% | **-2.191%** | +0.000% | **-1.740%** | **-3.715%** | 0.153%, 0.073% |
+
+- **ftc09 is what CFD simplification should be:** a quarter of the cells gone, every flow quantity within 0.1% - drag just
+  above its 0.063% floor, the rest at or under theirs.
+- **sk08 is what it must refuse:** the same quarter, and drag and pressure drop move 2-4%, 15-50x their floors. Its four
+  holes are a ninth of the part's volume; the flow goes through them.
+- So the cost gate alone is not enough and the flow check is not optional: the same saving can be free or wrong. The two
+  together - mesh the package (keep it only if it saves cells), then compare the flow on the original and the package
+  (keep it only if every quantity moves less than the budget) - would have kept ftc09's and refused sk08's.
+- Solve time for each 500k-700k-cell pair: 12-18 min per solve on one core, beside the meshing (6-15 min).
