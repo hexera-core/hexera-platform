@@ -201,6 +201,60 @@ def _argv_for(st) -> tuple[str, ...]:
     return (("mpirun", "-np", str(ranks), "--oversubscribe", "--allow-run-as-root")
             + tuple(st.argv) + ("-parallel",))
 
+#: The pre-split block `splitMeshRegions -overwrite` leaves at `constant/polyMesh`.
+ROOT_BLOCK = "constant/polyMesh"
+
+
+def drop_root_block(ws, report: dict) -> int:
+    """Take the pre-split root block off the disk once every region is merged. Returns the bytes
+    freed, 0 when it was kept.
+
+    IT IS THE SAME OBJECT `_parallelise` REFUSES ON THE RANKS, and it was never taken off the disk.
+    `splitMeshRegions -overwrite` leaves blockMesh's unsnapped background box standing at
+    `constant/polyMesh`, carrying every patch with the regions' face counts ADDED TOGETHER. The
+    deliverable's two-star `must_contain` refuses to be SATISFIED by it (spec.py says why at
+    length), and that is all it does: every byte was still archived on the mesher, uploaded,
+    downloaded, inflated at home and compressed again into the customer's bundle.
+
+    MEASURED on the delivered 69,313,632-cell run (the bundle under /home/rehaan/harvest):
+    17,405,232,956 B of a 43,718,737,739 B return, 39.81% of it, and its `faces` file alone -
+    8,162,107,471 B - IS `returned_bytes.largest` and the measured FLOOR of the 86.2 s return scope
+    (`return_scope.estimate_archive_bytes`: "The floor is one file"). Within the bundle's own
+    members it is 44.0%.
+
+    NOTHING READS IT, checked and not assumed. `RegionAddressing` does not occur anywhere in src/
+    or tests/, so nothing maps region entities back through face/cellRegionAddressing.
+    `render/detail_window.delivered_regions` skips it by name and reaches the root ONLY when no
+    named region exists. `engines/bodyfit/viewer.py` refuses it outright - "draws a mesh that was
+    never delivered". `boundary_index` and `boundary_quality` take the root path only when called
+    with no region. The sibling snapgrid route already deletes this same block by default once its
+    check has run (`snapgrid/cli.py`; `--keep-merged` is the opt-in), so the precedent is in-tree.
+
+    THE GUARD ASKS THE ROSTER THE DELIVERY WILL ASK, not the stage name. Two named regions must be
+    readable through `delivered_regions` before the root goes; if they are not, the root is the
+    only mesh on the disk and it stays, whatever it costs to send. A delivery is never traded for
+    a saving - which is also why this returns rather than raises, and why the caller does not
+    check it.
+    """
+    from meshpipeline.render.detail_window import delivered_regions
+
+    root = Path(ws) / "constant" / "polyMesh"
+    if not root.is_dir():
+        return 0
+    named = [n for n, _p in delivered_regions(ws) if n]
+    if len(named) < 2:
+        logger.info("bodyfit: KEPT %s - delivered_regions found %d named region(s), not the two a "
+                    "split owes, so the root is still the only mesh on the disk",
+                    ROOT_BLOCK, len(named))
+        return 0
+    freed = sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
+    shutil.rmtree(root, ignore_errors=True)
+    report.setdefault("dropped", {})[ROOT_BLOCK] = freed
+    logger.info("bodyfit: dropped the pre-split root block %s (%d B) - regions %s are merged and "
+                "are what ships", ROOT_BLOCK, freed, "+".join(named))
+    return freed
+
+
 def _run(case: Path, argv: tuple[str, ...], log: str, *, bashrc: str,
          timeout: int | None) -> tuple[int, str]:
     """One stage, in a guarded child process, with its output on disk under its own log name.
@@ -495,6 +549,8 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
                 for pdir in sorted(ws.glob("processor*")):
                     if pdir.is_dir():
                         shutil.rmtree(pdir, ignore_errors=True)
+
+                drop_root_block(ws, report)
         report["stages"].append({"name": st.name, "argv": list(st.argv), "rc": rc,
                                  "log": st.log_name(), "seconds": _secs})
         report["seconds"][st.name] = _secs
