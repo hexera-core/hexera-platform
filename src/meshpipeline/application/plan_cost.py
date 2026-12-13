@@ -199,7 +199,7 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
                                         state={**dict(state), "user_notes": st["user_notes"]}, kept=kept, key=key)[1]
         zones["offers"] = FO.offers(rec, surface, diag_m, plan, unit_mm=float(offers_unit_mm), ai=ai, replan=replan)
     return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used",
-            "zones": zones}
+            "zones": zones, "offers_planned": bool(offers_unit_mm)}
 
 
 # CHAT-F4: the plan the run would make with the user's notes, kept beside the check for the plan step's lookups
@@ -342,8 +342,11 @@ def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], sec
                     user_notes=got.get("user_notes"), **common)["side"]
     base: dict | None = None
     if how == "base":
+        # PLAN-fea-46: the card's count is kept from this plan (keep_stand) - its offers with it, so the stage never
+        # offers against a plan the run will not mesh
         base = planned(record, surface, diag_m, section=None,
-                       asked=base_asked if base_asked is not None else MR.section("none"), user_notes=[], **common)
+                       asked=base_asked if base_asked is not None else MR.section("none"), user_notes=[],
+                       offers_unit_mm=offers_unit_mm, **common)
         b = base["side"]
     a = after["side"]
     factor = a["elements"] / b["elements"] if b and b.get("elements") else None
@@ -808,9 +811,27 @@ def keep_stand(session_id: str, facts: Mapping | None, standard: Mapping | None,
                                              "standard": standard_key(standard), "side": dict(base["side"]),
                                              "row": {k: v for k, v in dict(base.get("row") or {}).items()
                                                      if not isinstance(v, (dict, list)) or k == "short_kinds"},
-                                             "ai_args": str(base.get("ai_args") or ""), "at": time.time()})
+                                             "ai_args": str(base.get("ai_args") or ""), "at": time.time(),
+                                             # PLAN-fea-46: the offers of this very plan (none found: an empty list)
+                                             **({"offers": dict((base.get("zones") or {}).get("offers")
+                                                                or {"rule": "PLAN-fea-46", "offers": []})}
+                                                if base.get("offers_planned") else {})})
     except Exception as exc:  # noqa: BLE001 - the card keeps the sizing's own count
         logger.warning("plan cost: the card's count was not kept (%s) - session=%s", type(exc).__name__, session_id)
+
+
+def stand_offers(session_id: str, facts: Mapping | None) -> dict | None:
+    """PLAN-fea-46: the offers kept with the card's count for this sizing (keep_stand: of the plan a run started with
+    nothing typed meshes - the team's standard and the AI step's decision with it), else None (none kept, kept for
+    another sizing, or kept before offers were planned with it). Never raises."""
+    try:
+        got = _read_json(_stand_key(session_id))
+        sk = sizing_key(facts)
+        if not got or not sk or got.get("sizing") != sk or not isinstance(got.get("offers"), Mapping):
+            return None
+        return dict(got["offers"])
+    except Exception:  # noqa: BLE001 - the check's own
+        return None
 
 
 def stand_wanted(session_id: str, facts: Mapping | None, standard: Mapping | None) -> bool:
@@ -857,7 +878,9 @@ def stand(session_id: str, *, standard: Mapping | None = None, owner_id: str = "
             record, surface, diag_m, key = _measured(session_id, stored, Path(tmp))
             got = planned(record, surface, diag_m, section=None, asked=base_asked, user_notes=[], ai_state=ai_state,
                           state={"fea_plan_choice": FC.confirmed_plan_choice(session_id)},
-                          kept=FC._kept_plans(session_id), key=key, job_id=f"stand-{session_id}")
+                          kept=FC._kept_plans(session_id), key=key, job_id=f"stand-{session_id}",
+                          # PLAN-fea-46: the offers of the plan the card counts (and a run started now meshes)
+                          offers_unit_mm=1000.0 * float((stored.get("facts") or {}).get("scale_to_m") or 0.001))
         keep_stand(session_id, stored.get("facts"), standard, got)
         logger.info("plan cost: the card's count %d elements (%s) - session=%s", got["side"]["elements"], RULE,
                     session_id)
@@ -870,4 +893,4 @@ def stand(session_id: str, *, standard: Mapping | None = None, owner_id: str = "
 
 __all__ = ["NOTHING", "RULE", "STAND_FILE", "WORTH_SAYING", "before_of", "costed", "for_reading",
            "inputs", "keep_stand", "nothing_typed", "planned", "sizing_key", "sizing_under_way", "stage_sized", "stand", "stand_for",
-           "stand_wanted", "standard_key", "target_of", "wanted", "worth_saying"]
+           "stand_offers", "stand_wanted", "standard_key", "target_of", "wanted", "worth_saying"]
