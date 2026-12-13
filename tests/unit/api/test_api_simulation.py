@@ -290,3 +290,25 @@ async def test_a_change_run_names_the_run_it_was_made_from():
     assert (await _get(job)).json()["changed_from"] is None
     job.dispatch_payload = {"session_id": "s"}
     assert (await _get(job)).json()["changed_from"] is None
+
+
+async def test_a_change_asked_on_the_result_screen_names_its_run_after_a_reload():
+    """RESULT-8 on the change path (VER-9: "Finer here" or words asking a change - change_request.change_payload, no
+    user_dispute): dev 13 Dec, 21fe96f2 made from bcd4b9f2 said changed_from None after a reload, so no Before | After.
+    The run is named by its own change notes and brief; a chain names the run just before; a fresh run whose notes
+    still carry an earlier change's stamp names none."""
+    from meshpipeline.application import change_request as CR
+    a = "aaaaaaaa-0000-4000-8000-000000000001"
+    b = "bbbbbbbb-0000-4000-8000-000000000002"
+    job = _make_mock_job()
+    first = CR.change_note("Finer here", [{"id": "Face_3"}], of_job_id=a)
+    job.dispatch_payload = {"session_id": "s", "user_notes": [first],
+                            "review_brief_txt": "brief" + CR.brief_line("Finer here", [], of_job_id=a)}
+    assert (await _get(job)).json()["changed_from"] == a
+    second = CR.change_note("coarser there", [{"id": "Face_9"}], of_job_id=b)
+    job.dispatch_payload = {"session_id": "s", "user_notes": [first, second],
+                            "review_brief_txt": "brief" + CR.brief_line("Finer here", [], of_job_id=a)
+                            + CR.brief_line("coarser there", [], of_job_id=b)}
+    assert (await _get(job)).json()["changed_from"] == b
+    job.dispatch_payload = {"session_id": "s", "user_notes": [first], "review_brief_txt": "a fresh run's brief"}
+    assert (await _get(job)).json()["changed_from"] is None

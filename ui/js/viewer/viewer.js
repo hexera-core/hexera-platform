@@ -1609,7 +1609,7 @@ function initViewer(job,surf,uiCfg){
       hideProbe();
       // past the row's own limit: a typed one when the row is the user's (a value at it, to one part in a million, is
       // inside it - the report's rule); the stored values of a lower-is-worse measure are turned over (flip)
-      const askTest=a=>{const L=Number(a.limit),e=1e-6*Math.max(1,Math.abs(L));
+      const askTest=a=>{const L=Number(a.limit),e=1e-5*Math.max(1,Math.abs(L));/* AT a limit: contracts/solver_limits.AT_PART */
         return M[m].low?(v=>flipNat(m,v)<L-e):a.op==='>='?(v=>v<L-e):(v=>v>L+e);};
       const test=spec.test||(m&&spec.ask?askTest(spec.ask):m?(v=>v>M[m].limit):null);
       const mask=new Map(),box=[Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity];

@@ -383,7 +383,7 @@ function noteItemHtml(it) {
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
     + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + (row.keyHtml || "");
   return row.go && row.key
-    ? `<button type="button" class="rp-kind rp-past" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
+    ? `<button type="button" class="rp-kind rp-past${row.met ? " rp-met" : ""}" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
     : `<div class="rp-kind">${inner}</div>`;
 }
 
@@ -413,7 +413,8 @@ export function layerRow(surf = {}) {
   if (f.none) parts.push(`${n0(f.none)} of ${n0(total)} wall faces ${has(f.none)} none`);
   if (f.fewer) parts.push(`${n0(f.fewer)}${parts.length ? "" : ` of ${n0(total)} wall faces`} ${has(f.fewer)} fewer than the ${
     asked} asked`);
-  return { text, key: "layers", view: "layers", go: true, hint: "Wall layers",
+  // met: every wall face has every layer asked - a click still paints the walls, but the row never reads as a fault
+  return { text, key: "layers", view: "layers", go: true, hint: "Wall layers", met: !f.none && !f.fewer,
            countText: parts.length ? parts.join(", ") : `All ${asked} layers on every wall face`,
            keyHtml: `<span class="rp-lkey">${dot(2)}All asked${dot(1)}Fewer${dot(0)}None</span>` };
 }
@@ -469,8 +470,8 @@ export function presetRows(solver) {
     const n = Number(c.past);
     const places = c.places && Array.isArray(c.places.worst) && c.places.worst.length ? c.places : null;
     const metric = c.metric || null;
-    // a value AT the limit, to one part in a million, is judged as at it (contracts/solver_limits.at_limit)
-    const e = 1e-6 * Math.max(1, Math.abs(Number(lim))), L = Number(lim);
+    // a value AT the limit, to one part in a hundred thousand, is judged as at it (contracts/solver_limits.AT_PART)
+    const e = 1e-5 * Math.max(1, Math.abs(Number(lim))), L = Number(lim);
     const past = { ">": (v) => v > L + e, ">=": (v) => v >= L - e, "<": (v) => v < L - e, "<=": (v) => v <= L + e }[c.op];
     return { text: `${c.words}, ${c.elements}: measured ${fig(c.worst)}${u}, limit ${OP_WORDS[c.op] || c.op} ${fig(lim)}${u}`,
              key: `check:${solver.key}:${c.key}`, count: n, noun: c.element,
@@ -507,7 +508,9 @@ export function notesHtml(groups, extra = "") {
   // THE TAG FOLLOWS WHAT IS LISTED: how many are past a limit when any is, else "worth a look" - never "nothing to
   // fix" over a note that says "round it off in CAD" (live walk 3 Dec, R-06 / A18)
   const past = live.filter((g) => g.past).reduce((a, g) => a + g.items.length, 0);
-  const hint = past ? `${past} past a limit` : "worth a look";
+  // every row listed met (a wall-layer row with every layer built, a solver's checks all met): said so
+  const allMet = live.every((g) => g.items.every((i) => i && typeof i === "object" && i.met));
+  const hint = past ? `${past} past a limit` : allMet ? "all met" : "worth a look";
   return `<details class="rp-drop rp-notes"><summary>${ICON.chev}Notes <span class="rp-n">${n}</span>`
     + `<span class="rp-hint">${hint}</span></summary><div class="rp-body">${body}${extra}</div></details>`;
 }
