@@ -1363,6 +1363,14 @@ function initScene(sessionId, box, surf, p) {
   // 5 s, three times every 15 s, then every 30 s: a part that will never have it (a surface model's walls, a part
   // with no plan face by face, a check that stored no edge health) costs one small read every half minute
   const missWait = (n) => (n <= 3 ? VIEW_SLOW_MS : n <= 6 ? 15000 : 30000);
+  /* AN ANSWER THAT CANNOT BE DRAWN IS NOTHING THERE (local fix, never fatal): a view is never thrown into the page -
+     an answer without the faces' paint, or one that will not decode, gives no switch and is asked again at the
+     slow pace, as an answer of nothing is. `paintable`: the served faces a face paint needs (sizes_view). */
+  const paintable = (got) => !!got && typeof got === "object"
+    && ["points_b64", "tris_b64", "face_b64"].every((k) => typeof got[k] === "string" && got[k].length > 0);
+  const drawn = (what, mount) => {
+    try { return mount(); } catch (e) { console.warn(`stage: the ${what} view could not be drawn:`, e && e.message); return null; }
+  };
   let sizes = null, sizesBtn = null, sizesBusy = false;     // VIEW-2 (below)
   /* THE PARTS MODEL OVER THE PART (the notes' rows: intake_view.partsHost lays it on this viewer): the switches stay
      on the bar above it. A view pressed: the painted part shows and the parts model steps aside, kept exactly as it
@@ -1387,8 +1395,10 @@ function initScene(sessionId, box, surf, p) {
     healthBusy = false;
     if (health || !host.isConnected) return;
     clearTimeout(healthTimer); healthTimer = 0;
-    if (!got) { healthTimer = setTimeout(() => { if (host.isConnected) loadHealth(); }, missWait(++healthMiss)); return; }
-    health = mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got);
+    const h = got && typeof got === "object" && got.counts
+      ? drawn("Health", () => mountHealth({ ren, rw, apiRW, cam, canvas, host, diag }, got)) : null;
+    if (!h) { healthTimer = setTimeout(() => { if (host.isConnected) loadHealth(); }, missWait(++healthMiss)); return; }
+    health = h;
     shield(health.legend);
     healthBtn = owned(addSwitch(host, "health", "Health", (on) => { if (on) offSizes(); health.set(on); }));
     const start = hasProblems(got.counts) && !(sizes && sizes.on()) && !partsInFront();
@@ -1430,7 +1440,7 @@ function initScene(sessionId, box, surf, p) {
     sizesBusy = true;
     let got = null;
     try { got = await getPlanSizes(sessionId); } catch { got = null; }
-    if (got) sizesMiss = 0;
+    if (got && (got.pending || paintable(got))) sizesMiss = 0;
     sizesBusy = false;
     if (!host.isConnected) return;
     const wanted = show && sizesPressed();          // turned on, and still on now the answer is here
@@ -1459,16 +1469,17 @@ function initScene(sessionId, box, surf, p) {
       return;
     }
     sizesIdle(); sizesQuiet = 0;
-    if (!got) {
+    const next = paintable(got) ? drawn("Sizes", () => mountSizes(sizeScene, got)) : null;
+    if (!next) {
       if (wanted) { sizesBtn.set(false); return; }   // no answer: the switch does not stay on over nothing
-      // NO PLAN YET (the part still sized, its faces not kept yet, the route not answering): with no switch, asked
-      // again by itself - after Proceed nothing else tells the stage the plan has landed
+      // NO PLAN YET (the part still sized, its faces not kept yet, the route not answering, or an answer that cannot
+      // be drawn): with no switch, asked again by itself - after Proceed nothing else tells the stage the plan landed
       if (!sizes) sizesTimer = setTimeout(() => { if (host.isConnected) loadSizes(false); }, missWait(++sizesMiss));
       return;
     }
     const was = !!(sizes && sizes.on());
     if (sizes) sizes.stop();
-    sizes = mountSizes(sizeScene, got);
+    sizes = next;
     shield(sizes.legend);
     sizesBtn = owned(addSwitch(host, "sizes", "Sizes", (on) => {
       if (!on) { sizesIdle(); sizes.set(false); return; }
