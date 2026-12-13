@@ -177,8 +177,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
 
     started: list = []
     made: list = []                 # the simplified file this attempt writes: deleted when the attempt breaks
+    planned: dict = {}              # the planner's record (agents/simplify_plan), when it was asked
     try:
-        out = await _attempt(state, started=started, made=made)
+        out = await _attempt(state, started=started, made=made, planned=planned)
     except (StaleExecutionPublish, StaleWorkerFenced):
         raise                       # a newer generation owns the run: this worker stops, it does not decline
     except Exception as exc:  # noqa: BLE001 - a simplification that breaks is never the run's end (a malformed record)
@@ -191,10 +192,39 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     # simplify_inspect) - never a feed that stops on "Looking for small holes..." with no word of how it ended
     if started or (state.get("simplify_requested") is True and state.get("simplify_report")):
         await _progress(str(state.get("job_id", "unknown")), _ended_line(out, state), op="ended")
+    if planned and isinstance(out.get("simplify_attempt"), dict):
+        # beside whatever the attempt came to: what the planner proposed, so shadow plans can be read against verdicts
+        out = {**out, "simplify_attempt": {**out["simplify_attempt"], "planner": planned}}
     return out
 
 
-async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
+def _words(state) -> str:
+    """The customer's own words about the run: their request, and their notes as the notes contract hands them to a
+    step (contracts/user_notes, consumer `simplify_planner`)."""
+    from meshpipeline.contracts import user_notes as un
+    notes = un.prompt_block(state.get("user_notes") or [], consumer="simplify_planner")
+    return "\n".join(x for x in [str(state.get("request_txt") or "").strip(), notes] if x)
+
+
+async def _plan(state, candidates: list, *, job_id: str, planned: dict) -> dict | None:
+    """THE PLANNER'S ORDER (agents/simplify_plan), asked before the attempt's clock starts: None with the posture off
+    or no usable plan, its places for the simplifier in `live`; in `shadow` asked and recorded only. Total."""
+    posture = str(scfg.CAD_SIMPLIFY_LLM_PLANNER or "off")
+    if posture not in ("shadow", "live"):
+        return None
+    from meshpipeline.agents.simplify_plan.planner import plan, ranks
+    facts = {"candidates": len(candidates), "engine": str(state.get("engine") or ""),
+             "purpose": str(state.get("purpose") or ""), "marked_faces": bool(state.get("simplify_faces"))}
+    result = await plan(candidates, facts=facts, words=_words(state), job_id=job_id)
+    planned.update({"posture": posture, "called": result.called, "order": list(result.order),
+                    "leave_out": list(result.leave_out), "rationales": dict(result.rationales),
+                    "declines": list(result.declines)[:20]})
+    if posture != "live" or not (result.order or result.leave_out):
+        return None
+    return ranks(result)
+
+
+async def _attempt(state: PipelineState, *, started: list, made: list, planned: dict | None = None) -> dict:
     """OFF TOUCHES NOTHING: with CAD_SIMPLIFY_ENABLED off this records the decline and returns before
     any kernel import. simplify_step_file checks the same switch again before its first kernel call.
     """
@@ -239,6 +269,8 @@ async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
         # CANDIDATES, NONE REMOVABLE: said as nothing to remove - never handed on as an empty set, which the simplifier
         # refuses as `no_candidates` in words that blame inside fillets, the load's zones or marked faces
         return _declined("inspection found no feature a simplification could remove", outcome="no_candidates")
+    priority = await _plan(state, [c for c in candidates if isinstance(c, dict) and c.get("removable")],
+                           job_id=str(state.get("job_id", "unknown")), planned=planned if planned is not None else {})
     engine = str(state.get("engine", "") or "")
     # beside the geometry it replaces, in the job's own workspace, so it survives for the builder - UNDER A NAME OF
     # THIS ATTEMPT'S OWN, written there and promoted from there, never moved onto a name another attempt in the
@@ -274,6 +306,7 @@ async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
             on_daemon(_simplify_into, destination, abandoned, simplify_step_file, source, thread_name="simplify-attempt",
                               feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None,
+                              priority=priority,
                               # ONE CLOCK: the simplifier's deadline is measured from this node's start, never from
                               # when its thread got going
                               started_at=t_simplify),

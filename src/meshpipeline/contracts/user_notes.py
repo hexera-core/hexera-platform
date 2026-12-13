@@ -92,6 +92,9 @@ CONSUMERS: dict[str, str] = {
     "snappy_part_levels": "engines/snappy/part_levels.py: the same reading on the flow route; each part's size "
                           "becomes its own snappyHexMesh level against the background cell",
     "reviewer": "agents/reviewer/visual.py: shown as context, never as criteria",
+    "simplify_planner": "agents/simplify_plan/planner.py: shown with the features a simplification may remove, so "
+                        "the order it proposes leaves for last what the notes say matters; the simulation check "
+                        "still decides every removal",
     "delivery": "application/final_result.py: a step's 'From your notes' line on the result",
     "chat": "agents/intake/chat_facts.py: every chat answer, before and after the run, is given "
             "them - a question about what the mesh will do is answered with what the notes ask",
@@ -101,7 +104,7 @@ COMMON_CONSUMERS = ("intake", "builder_workspace", "reviewer", "delivery", "chat
 #: Each route of application/purpose_map.ROUTES, and the AI steps that read the notes on it.
 ROUTE_CONSUMERS: dict[str, tuple[str, ...]] = {
     "flow": (*COMMON_CONSUMERS, "builder_model", "snappy_planner", "snappy_part_levels", "mesh_requirements"),
-    "fea": (*COMMON_CONSUMERS, "fea_ai", "fea_part_sizes", "mesh_requirements", "builder_model"),
+    "fea": (*COMMON_CONSUMERS, "fea_ai", "fea_part_sizes", "mesh_requirements", "builder_model", "simplify_planner"),
     # an ECXML model is built by snapgrid's deterministic driver: no AI step in the build, so the
     # intake sets what fits a field and the reviewer reads them beside the result
     "electronics": (*COMMON_CONSUMERS, "mesh_requirements"),

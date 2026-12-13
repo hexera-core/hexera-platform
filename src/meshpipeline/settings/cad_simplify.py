@@ -82,3 +82,27 @@ CAD_SIMPLIFY_MAX_VOLUME_CHANGE: float = float(optional_env("CAD_SIMPLIFY_MAX_VOL
 #: turned away short of a million tets, with room left on a 16 GB worker. A part whose driver would
 #: be larger is not verified, so nothing is removed from it.
 CAD_SIMPLIFY_MAX_SOLVE_TETS: int = int(optional_env("CAD_SIMPLIFY_MAX_SOLVE_TETS", "500000"))
+
+
+def _planner_posture() -> str:
+    """The planner posture, FAILING CLOSED: anything but exactly shadow or live reads as off."""
+    raw = optional_env("CAD_SIMPLIFY_LLM_PLANNER", "off").strip().lower()
+    return raw if raw in ("shadow", "live") else "off"
+
+
+#: THE MODEL'S SEAT IN CHOOSING WHAT TO SIMPLIFY, as CAD_REPAIR_LLM_PLANNER is in repair (agents/simplify_plan):
+#: "off" makes no model call - the candidates go in the rule order, the costliest first. "shadow" asks the model which
+#: features to try first and records its plan beside what the rules did, without acting on it - so its choices can be
+#: measured against the check's own verdicts before it is trusted. "live" lets that order decide which features the
+#: removal and the check reach first. Either way the model only ORDERS candidates the rules already found removable;
+#: the simulation check still decides every removal, and an unknown value reads as "off".
+CAD_SIMPLIFY_LLM_PLANNER: str = _planner_posture()
+
+#: The most planner model calls one simplification may make. A hard ceiling on spend.
+CAD_SIMPLIFY_LLM_PLANNER_CALLS_MAX: int = int(optional_env("CAD_SIMPLIFY_LLM_PLANNER_CALLS_MAX", "2"))
+
+#: Seconds one planner model call may take before the rule order stands. Spent before the attempt's own clock starts.
+CAD_SIMPLIFY_LLM_PLANNER_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_LLM_PLANNER_TIMEOUT_S", "20.0"))
+
+#: Confidence below which a proposed feature is not moved ahead of the rule order.
+CAD_SIMPLIFY_LLM_PLANNER_MIN_CONFIDENCE: float = float(optional_env("CAD_SIMPLIFY_LLM_PLANNER_MIN_CONFIDENCE", "0.3"))

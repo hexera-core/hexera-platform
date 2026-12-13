@@ -79,6 +79,7 @@ def _occ() -> None:
 def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
              max_features: int, protect: Sequence[Sequence[float]] = (),
              load_of: Callable[[FeatureCandidate], tuple[Any, float] | None] | None = None,
+             priority: Mapping[str, int] | None = None,
              ) -> tuple[list[FeatureCandidate], list[dict]]:
     """The candidates an attempt may remove, the costliest first, and why each other one is not. `protect` are the
     boxes of faces the customer marked: no feature within its own zone of one is removed, whatever load the check
@@ -104,7 +105,11 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
             skipped.append({"feature": c.id, "reason": "on_marked_face"})
         else:
             chosen.append(c)
-    chosen.sort(key=lambda c: (-c.est_surface_cells, c.id))
+    # THE ORDER THE REMOVAL AND THE CHECK REACH THEM IN, which the clock makes the order that is judged: the costliest
+    # first, unless a planner placed some (agents/simplify_plan `ranks`) - those first in its order, the unnamed after
+    # them in the rule order. It orders only what the rules above let through; it never adds or protects a feature
+    after = len(priority or {})
+    chosen.sort(key=lambda c: ((priority or {}).get(c.id, after), -c.est_surface_cells, c.id))
     for c in chosen[max(0, int(max_features)):]:
         skipped.append({"feature": c.id, "reason": "over_feature_cap"})
     return chosen[:max(0, int(max_features))], skipped
@@ -981,8 +986,9 @@ def _prepare_solids(parts, chosen: list, skipped: list[dict], solid_of: Mapping[
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
                        verifier: Callable | None = None, held_faces: Sequence[int] = (),
                        loaded_faces: Sequence[int] = (), picks: Mapping | None = None,
-                       started_at: float | None = None) -> SimplifyReport:
-    """Simplify `source` into `destination`, or refuse. The input is never modified.
+                       started_at: float | None = None, priority: Mapping[str, int] | None = None) -> SimplifyReport:
+    """Simplify `source` into `destination`, or refuse. The input is never modified. `priority`: a planner's places
+    for some candidates (eligible), the order the removal and the check reach them in; None keeps the rule order.
 
     Raises SimplifyUnavailable when simplification is switched off or the kernel or the solver is
     missing, and SimplifyRefused when nothing could be kept - the two are not the same answer and
@@ -1076,7 +1082,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             p = by_index.get(solid_of.get(c.id, -1))
             return (p.lc, p.diag) if p is not None else None
     chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect,
-                               load_of=load_of)
+                               load_of=load_of, priority=priority)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
     if load_note:

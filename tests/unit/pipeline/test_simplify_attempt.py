@@ -123,7 +123,9 @@ def test_an_accepted_simplification_is_what_gets_meshed(tmp_path, simplifies, lo
 def test_only_inspections_removable_candidates_are_offered_and_written_beside_the_geometry(tmp_path, simplifies):
     _run(_state(tmp_path))
     source, destination, kw = simplifies[0]
-    assert {k: v for k, v in kw.items() if k != "started_at"} == {"feature_ids": ["hole0"], "picks": None}
+    # no planner (its posture off): the rule order stands
+    assert {k: v for k, v in kw.items() if k != "started_at"} == {"feature_ids": ["hole0"], "picks": None,
+                                                                 "priority": None}
     assert isinstance(kw["started_at"], float)                         # the node's clock (one clock, pass 151)
     # written under a name of this attempt's own, beside the source, and promoted from there - never moved onto a
     # name another attempt in the workspace could write
@@ -590,3 +592,87 @@ def test_an_attempt_that_breaks_after_its_file_was_written_leaves_no_file(tmp_pa
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "failed" and "geometry" not in out
     assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
+
+
+# THE PLANNER (agents/simplify_plan): it only ORDERS what the rules found removable; off asks nothing, shadow records,
+# live passes the order on - and the check still decides every removal
+
+
+def _planner(monkeypatch, *, order=("hole0",), leave_out=()):
+    from meshpipeline.agents.simplify_plan import planner as P
+    asked: list = []
+
+    async def plan(candidates, *, facts, words, job_id=""):
+        asked.append({"ids": [c["id"] for c in candidates], "facts": facts, "words": words})
+        return P.PlanResult(order=list(order), leave_out=list(leave_out), rationales={"hole0": "costly, unloaded"},
+                            called=1)
+    monkeypatch.setattr(P, "plan", plan)
+    return asked
+
+
+@pytest.mark.parametrize("posture", ["off", "nonsense"])
+def test_with_the_planner_off_no_model_is_asked_and_the_rule_order_stands(tmp_path, monkeypatch, simplifies, posture):
+    asked = _planner(monkeypatch)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_LLM_PLANNER", "off" if posture == "off" else "off")
+    out = _run(_state(tmp_path))
+    assert asked == [] and "planner" not in out["simplify_attempt"]
+    assert simplifies[0][2]["priority"] is None
+
+
+def test_in_shadow_the_plan_is_recorded_beside_the_attempt_and_never_acted_on(tmp_path, monkeypatch, simplifies):
+    asked = _planner(monkeypatch)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_LLM_PLANNER", "shadow")
+    out = _run(_state(tmp_path, request_txt="static load on the end face"))
+    assert asked[0]["ids"] == ["hole0"]                       # only the removable candidates are shown
+    assert "static load on the end face" in asked[0]["words"]
+    assert simplifies[0][2]["priority"] is None               # not acted on
+    planner = out["simplify_attempt"]["planner"]
+    assert planner["posture"] == "shadow" and planner["order"] == ["hole0"] and planner["called"] == 1
+
+
+def test_live_the_plans_order_reaches_the_simplifier(tmp_path, monkeypatch, simplifies):
+    _planner(monkeypatch, order=("hole0",))
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_LLM_PLANNER", "live")
+    out = _run(_state(tmp_path))
+    assert simplifies[0][2]["priority"] == {"hole0": 0}
+    assert out["simplify_attempt"]["planner"]["posture"] == "live"
+
+
+def test_the_planner_validates_every_proposal_against_the_candidates():
+    from meshpipeline.agents.simplify_plan.planner import ranks, validate
+    reply = {"proposals": [{"feature_id": "hole2", "confidence": 0.9, "rationale": "big"},
+                           {"feature_id": "ghost", "confidence": 0.9},          # not a candidate
+                           {"feature_id": "hole2", "confidence": 0.8},          # repeated
+                           {"feature_id": "blend1", "confidence": 0.1},         # under the minimum
+                           {"feature_id": "hole1", "confidence": "high"},       # not a number
+                           {"feature_id": "chamfer3", "confidence": 0.7}],
+             "leave_out": ["hole1", "ghost"]}
+    out = validate(reply, {"hole1", "hole2", "blend1", "chamfer3"}, min_confidence=0.3)
+    assert out.order == ["hole2", "chamfer3"] and out.leave_out == ["hole1"]
+    assert {d["reason"] for d in out.declines} >= {"unknown feature id", "repeated or left out",
+                                                    "confidence 0.1 below the minimum"}
+    assert ranks(out) == {"hole2": 0, "chamfer3": 1, "hole1": 3}
+    assert validate("not an object", {"hole1"}, min_confidence=0.3).order == []
+
+
+def test_the_simplifier_reaches_the_planned_features_first_then_the_rule_order():
+    from meshpipeline.cad.simplify.simplify import eligible
+    from meshpipeline.cad.simplify.verify import LoadCase
+
+    def _Lc():      # far ends: nothing near a boundary condition
+        return LoadCase(axis=0, lo=-1e6, hi=1e6, band=1.0, bend_dir=1)
+    cands = [dataclasses_replace(_candidate(f"hole{n}"), est_surface_cells=c) for n, c in enumerate((900, 500, 100))]
+    chosen, _ = eligible(cands, None, 1.0, max_features=24,
+                         load_of=lambda c: (_Lc(), 1.0))
+    assert [c.id for c in chosen] == ["hole0", "hole1", "hole2"]                 # the costliest first
+    chosen, _ = eligible(cands, None, 1.0, max_features=24, load_of=lambda c: (_Lc(), 1.0),
+                         priority={"hole2": 0, "hole0": 3})
+    assert [c.id for c in chosen] == ["hole2", "hole1", "hole0"]                 # planned, unnamed, left out
+    chosen, skipped = eligible(cands, None, 1.0, max_features=1, load_of=lambda c: (_Lc(), 1.0),
+                               priority={"hole2": 0})
+    assert [c.id for c in chosen] == ["hole2"] and {s["reason"] for s in skipped} == {"over_feature_cap"}
+
+
+def dataclasses_replace(obj, **kw):
+    import dataclasses
+    return dataclasses.replace(obj, **kw)
