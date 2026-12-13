@@ -441,3 +441,43 @@ checkMesh: per feature, the cells its removal saves, and per run snappy's last "
 noise runs) is not worth a flow check; the first corpus run decides which feature kinds are. Checked by `--prepare-only`
 on nist_ftc_09 (cases written, the solve left out of Allrun) and by `--reread` over fake logs (summary and report);
 the meshing itself waits for the CFD VM (gcloud login lapsed, 12 Dec).
+
+## 2026-12-12 - the cost gate on 8 parts: where the cells are, and what removing features does to them
+
+`--mesh-only` on `dev-raymond-cfd` (the commands: `cost.sh`, `cost2.sh`, `cost3.sh` in the session scratchpad; every
+number below read from a `result.json`). External parts at Re 500, base 12, surface levels 3-4; the manifold internal as
+before (inset 1.2, Re 100, base 8, levels 1-3). Mesh only: no flow was solved, so nothing here says a removal is SAFE -
+only what it costs or saves.
+
+**One feature at a time, feature edges at the surface level (4).** Almost nothing: on ftc09, hpr2, hs19 and the Ahmed
+body no removal saves 0.05% and many add cells; ctc05's best is a 19 mm hole at 0.5% (34 of 61 save exactly nothing);
+the 8-fin heat sink's best 1.3%. The exception is sk08: each of its 4 holes saves 3.7-4.6%. The manifold's threads,
+removed together (its `__simplified` package), save **48.1%**; its other 37 features are dry and cost nothing.
+
+**Feature edges two levels above the surface (6), as the product's sizing allows (`recommend_refinement`: feature level
+up to surface + 2).** The mesh is 4x larger and levels 5-6 hold 71-73% of the cells: the feature edges are where the cells
+go. One at a time, ftc09's best saves 2.1% (25 of 47 over 0.5%), ctc05's 1.2%, sk08's holes 5.9-6.5% each.
+
+**Every feature that came off alone, removed together (`--package`).**
+
+| part | features | at level 4 | at level 6 | volume |
+|---|---|---|---|---|
+| sk08 | 4 holes | -15.8% cells | **-24.9%** | +11.4% |
+| ftc09 | 47 (holes and blends) | -0.3% | **-23.4%** | +3.0% |
+| ctc05 | 61 | -0.7% | -4.6% | +0.4% |
+| hpr2 | 16 holes | +0.1% | **+13.0%** | +1.1% |
+| hs19 | 70 blends (0.25 mm) | -0.1% | **+14.2%** | +0.3% |
+| heatsink_8f_tips | 36 blends | +1.3% | **+62.8%** | -0.7% |
+
+**What it says.**
+- *Removing features can make a CFD mesh much LARGER.* A round has no sharp edge; take it off and the part has one, which
+  snappy refines at the feature level (`surfaceFeatureExtract includedAngle 150` and the eMesh edges at level 6): the heat
+  sink's 36 fin fillets, removed, cost 63% more cells. A hole's removal takes its edges away instead (sk08, ftc09). hpr2's
+  holes go the wrong way too, not yet understood.
+- *So CFD simplification needs the gate per part, not a rule per kind:* mesh the package once, with the settings the run
+  will use, and keep it only if it saves cells. At the surface-level settings the same packages move by under 1.5%
+  (except sk08), so the gate must use the real feature level.
+- *Where it pays, it pays a lot:* a quarter of the cells on sk08 and ftc09, half on the manifold's threads. At the
+  customer's ~350M cells a quarter is ~90M.
+- Nothing above is a flow result. A package that saves cells still needs the flow check (T2 of the recommendation) before
+  it may be kept; the hole at incidence and the pocket blend that moved ftc09's lift (2026-11-19) are in its package.
