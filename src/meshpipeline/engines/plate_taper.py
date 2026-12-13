@@ -65,6 +65,19 @@ RULE_LEVEL = "PLAN-hex19"
 LEVEL_SNAP = 0.5
 #: a four-sided face is folded when its two halves are this far (degrees) from one plane: the panel's own limit
 CREASE_WARP_DEG = 10.0
+#: PLAN-hex30 (13 Dec, read on dev: a plate with a 3 mm chamfer all round and countersinks near its edges at 8 mm -
+#: warp 23.93 on 28 elements, scaled Jacobian 0.493, a corner of 141 degrees). A chamfer smaller than an element is
+#: one line of nodes (PLAN-hex18), and each node went straight in onto the chamfer's plane - across its edge. Where a
+#: ring is run out to that edge the rows leave the edge at a slant (measured 0.72 of their length), so the node
+#: left its row's own line and the element face along that row was twisted 17 to 24 degrees. Sliding the node along
+#: its row mends one face and not the other where two rows leave one node (the corner of a ring's block: 29
+#: degrees, measured). So where a row meets a small chamfer's edge at a slant of more than COLUMN_FROM, every small
+#: chamfer's nodes go onto its plane ALONG THEIR OWN COLUMNS (to the chamfer's lower edge): no node moves in the
+#: layout, no row is bent, the faces between the elements stay plane. The nodes under each go by their share of the
+#: way up the column, so the layers stay evenly spaced. (COLUMN_FROM <= 0: off, as before.)
+RULE_COLUMN = "PLAN-hex30"
+COLUMN_FROM = 0.2
+COLUMN_STRAIGHT = 0.02
 #: a cone is a tapered hole when its faces close all the way round (share of a full turn)
 FULL_TURN = 0.999
 #: the cone's narrow end is a hole or a floor, never a point: its radius is at least this share of the wide one
@@ -934,6 +947,77 @@ def _move_ramp(xyz: np.ndarray, r: Ramp, tol: float) -> tuple[np.ndarray, np.nda
                         "moved_mm": round(float(np.linalg.norm(move, axis=1).max()) if pick.any() else 0.0, 4)}
 
 
+def _edge_pairs(hexa, penta) -> np.ndarray:
+    """Every element edge of the mesh, both ways round: (n, 2) node pairs."""
+    pairs = []
+    for conn, idx in ((hexa, _HEX_EDGES), (penta, _PENTA_EDGES)):
+        if conn is not None and len(conn):
+            conn = np.asarray(conn, int)
+            pairs.append(np.vstack([conn[:, [a, b]] for a, b in idx]))
+    if not pairs:
+        return np.zeros((0, 2), int)
+    pairs = np.unique(np.sort(np.vstack(pairs), axis=1), axis=0)
+    return np.vstack([pairs, pairs[:, ::-1]])
+
+
+def _column_axis(xyz: np.ndarray, ramps: list, pairs: np.ndarray, tol: float) -> np.ndarray | None:
+    """PLAN-hex30: the direction of the mesh's columns beside its small (filled) chamfers, where a ROW meets such a
+    chamfer's edge at a slant of more than COLUMN_FROM - else None. Of the two faces that met at the sharp edge,
+    the one whose element edges leave the edge at a slant is the face the mesh was laid out on; the columns go
+    square to it."""
+    picks = [_move_ramp(xyz, r, tol)[0] for r in ramps]
+    on = np.sum(picks, axis=0)
+    for r, pick in zip(ramps, picks, strict=True):
+        if not r.fill:
+            continue
+        mine = pairs[pick[pairs[:, 0]] & (on[pairs[:, 0]] == 1) & (on[pairs[:, 1]] == 0)]
+        if not len(mine):
+            continue
+        d = xyz[mine[:, 1]] - xyz[mine[:, 0]]
+        worst = []
+        for level, into in ((r.out, r.up), (r.up, r.out)):
+            inward = -(d @ into)
+            ok = (np.abs(d @ level) <= tol) & (inward > tol)
+            worst.append(float(np.abs(d[ok] @ r.along / inward[ok]).max()) if ok.any() else 0.0)
+        if max(worst) > COLUMN_FROM and min(worst) <= COLUMN_STRAIGHT:
+            return np.asarray(r.out if worst[0] > worst[1] else r.up, float)
+    return None
+
+
+def _down_columns(xyz: np.ndarray, move: np.ndarray, tops: np.ndarray, fixed: np.ndarray, pairs: np.ndarray,
+                  axis: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
+    """PLAN-hex30: (per node its move, the nodes moved) for the nodes in the column under each node of `tops`, which
+    moves by `move` along `axis`: each by its share of the way up its column (the column's foot, or its first node
+    another step holds, stays), so the layers under a chamfer's line stay evenly spaced."""
+    more = np.zeros_like(xyz)
+    took = np.zeros(len(xyz), bool)
+    d = xyz[pairs[:, 1]] - xyz[pairs[:, 0]]
+    run = d @ axis
+    straight = np.linalg.norm(d - run[:, None] * axis[None, :], axis=1) <= tol
+    step = {}
+    for (a, b), go, ok in zip(pairs.tolist(), run.tolist(), straight.tolist(), strict=True):
+        if ok and abs(go) > tol:
+            step[(a, go > 0.0)] = b
+    for top in np.flatnonzero(tops).tolist():
+        went = float(move[top] @ axis)
+        if abs(went) <= tol:
+            continue
+        chain, at = [], top
+        while (at, went > 0.0) in step:
+            at = step[(at, went > 0.0)]
+            chain.append(at)
+            if fixed[at] or tops[at]:
+                break
+        if len(chain) < 2:
+            continue
+        foot = xyz[chain[-1]] @ axis
+        whole = (xyz[top] @ axis) - foot
+        for n in chain[:-1]:
+            more[n] += went * ((xyz[n] @ axis) - foot) / whole * axis
+            took[n] = True
+    return more, took
+
+
 def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=None,
               follow: float | str = 1.0, stay: np.ndarray | None = None) -> tuple[np.ndarray, list[dict]]:
     """The nodes of a mesh of the squared solid with each step's floor and wall nodes moved onto its cone or its
@@ -951,12 +1035,24 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
     picks: dict[int, np.ndarray] = {}
     recs: list[dict] = []
     # chamfers first, all read from the nodes as they are (two of them share the nodes of a corner)
+    ramps = [r for r in tapers if isinstance(r, Ramp)]
+    axis, columns = None, np.zeros(len(out), bool)
+    if hexa is not None and COLUMN_FROM > 0.0 and any(r.fill for r in ramps):
+        pairs = _edge_pairs(hexa, penta)
+        axis = _column_axis(out, ramps, pairs, tol)
     total = np.zeros_like(out)
     held: list[tuple[Ramp, np.ndarray, np.ndarray]] = []
     for k, r in enumerate(tapers):
         if not isinstance(r, Ramp):
             continue
         pick, move, rec = _move_ramp(out, r, tol)
+        if axis is not None and r.fill and pick.any():
+            # PLAN-hex30: onto the chamfer's plane along the node's own column, not across the edge
+            beyond = ((out @ r.up) - r.up_lo) / r.wall + ((out @ r.out) - r.out_lo) / r.floor - 1.0
+            slope = float(r.up @ axis) / r.wall + float(r.out @ axis) / r.floor
+            move = np.zeros_like(out)
+            move[pick] = -(beyond[pick] / slope)[:, None] * axis[None, :]
+            rec = {**rec, "moved_mm": round(float(np.linalg.norm(move, axis=1).max()), 4), "columns": True}
         picks[k] = pick
         for other, opick, omove in held:
             both = pick & opick
@@ -970,6 +1066,12 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
         total += move
         held.append((r, pick, move))
         recs.append(rec)
+    if axis is not None:
+        tops = np.logical_or.reduce([p for r, p, _m in held if r.fill])
+        fixed = np.logical_or.reduce([p for r, p, _m in held if not r.fill] or [np.zeros(len(out), bool)])
+        more, took = _down_columns(out, total, tops, fixed, pairs, axis, tol)
+        total = total + more
+        columns = tops | took
     out = out + total
     for k, t in enumerate(tapers):
         if isinstance(t, Ramp):
@@ -991,6 +1093,8 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
         out[pick] = new
         picks[k] = pick
         recs.append({"floor_nodes": int(floor.sum()), "wall_nodes": int(wall.sum()), "moved_mm": round(moved, 4)})
+    if columns.any():
+        stay = columns if stay is None else np.asarray(stay, bool) | columns
     if hexa is not None and follow == "smooth":
         own = np.logical_or.reduce([picks[k] for k in range(len(tapers))])
         return _smooth(start, out, own if stay is None else own | np.asarray(stay, bool), hexa,
@@ -998,7 +1102,9 @@ def move_onto(xyz: np.ndarray, tapers: list, tol: float, *, hexa=None, penta=Non
                        SPREAD_REACH * max(max(f.floor, f.wall) for f in tapers),
                        _mitre_lines(start, list(tapers), tol)), recs
     if hexa is not None:
-        more = float(follow) * _spread(start, list(tapers), [picks[k] for k in range(len(tapers))], tol, hexa,
+        # (PLAN-hex30: a small chamfer whose nodes went along their columns takes no row with it)
+        spreads = [k for k, t in enumerate(tapers) if not (axis is not None and isinstance(t, Ramp) and t.fill)]
+        more = float(follow) * _spread(start, [tapers[k] for k in spreads], [picks[k] for k in spreads], tol, hexa,
                                        penta if penta is not None else np.zeros((0, 6), int))
         if stay is not None:
             more[np.asarray(stay, bool)] = 0.0
@@ -1011,11 +1117,22 @@ _ACROSS = ((4, 5, 6, 7, 0, 1, 2, 3), (4, 5, 6, 7, 0, 1, 2, 3), (3, 2, 1, 0, 7, 6
            (3, 2, 1, 0, 7, 6, 5, 4), (1, 0, 3, 2, 5, 4, 7, 6))
 
 
-def split_creased(xyz: np.ndarray, hexa, penta, gap, warp_deg: float = CREASE_WARP_DEG) -> tuple:
+def crease_ends(xyz: np.ndarray, tapers: list, tol: float) -> np.ndarray:
+    """Per node of the mesh of the squared body: it is on two small (filled) chamfers - a corner of the body where
+    the crease between the two starts."""
+    on = np.zeros(len(xyz), int)
+    for r in tapers:
+        if isinstance(r, Ramp) and r.fill:
+            on += _move_ramp(np.asarray(xyz, float), r, tol)[0].astype(int)
+    return on >= 2
+
+
+def split_creased(xyz: np.ndarray, hexa, penta, gap, warp_deg: float = CREASE_WARP_DEG, ends=None) -> tuple:
     """PLAN-hex18 (a): (hexahedra, wedges, {"columns", "wedges", "left"}) with every hexahedron that has an OUTER
     face folded on a crease of the body cut on that crease into two wedges - and so each hexahedron behind it, to the
     body's far face (the cut must end on the body's surface: a column that does not is left whole, and counted).
     `gap(point)` is a point's distance to the body's surface: the crease is the diagonal whose middle lies on it.
+    `ends` (per node: it is on two small chamfers, `crease_ends`): where no middle does, the diagonal from such a node.
     No node is added or moved."""
     hexa = np.asarray(hexa, int).reshape(-1, 8)
     penta = np.asarray(penta, int).reshape(-1, 6)
@@ -1042,9 +1159,15 @@ def split_creased(xyz: np.ndarray, hexa, penta, gap, warp_deg: float = CREASE_WA
             continue
         g = [float(gap(0.5 * (xyz[q[k]] + xyz[q[k + 2]]))) for k in (0, 1)]
         k = 0 if g[0] <= g[1] else 1
-        if g[k] > 0.5 * g[1 - k]:                      # (no diagonal is the crease: a twisted face, not a folded one)
-            left += 1
-            continue
+        if g[k] > 0.5 * g[1 - k]:
+            # no diagonal's middle is on the body: a twisted face, not a folded one - but for a face at a corner of
+            # the body where two small chamfers meet (PLAN-hex30: its nodes are a whole element from the crease's
+            # other end, so neither middle is on the body), whose crease is the diagonal from that corner
+            at = [i for i in range(4) if ends is not None and ends[q[i]]]
+            if len(at) != 1:
+                left += 1
+                continue
+            k = at[0] % 2
         q = q[k:] + q[:k]
         column: list[tuple[int, list[int], list[int]]] = []
         whole = True
