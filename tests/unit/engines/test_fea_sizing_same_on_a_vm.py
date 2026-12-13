@@ -23,6 +23,15 @@ def _without_clock(v):
     return v
 
 
+def _answer(options: dict) -> dict:
+    """The options without their recorded seconds, and the mesh-over offers' words apart: an offer not planned says
+    how long one plan took ("one plan of this part takes 116 s, over the 30 s an offer may take"), a clock reading."""
+    v = _without_clock(options)
+    if isinstance(v.get("offers"), dict):
+        v["offers"] = {k: x for k, x in v["offers"].items() if k != "said"}
+    return v
+
+
 def _digest(v) -> str:
     return hashlib.sha256(json.dumps(_without_clock(v), sort_keys=True, default=str).encode()).hexdigest()
 
@@ -77,8 +86,9 @@ def _as_worker_and_as_vm(tmp_path, shape, *, here: list[int], there: list[int], 
 
 def _the_same(on_worker, plans_worker, on_vm, plans_vm) -> None:
     """THE SAME ANSWER: the size choice, both options' element counts, the plans (digest apart from recorded
-    seconds) and the key the run reuses them by."""
-    assert on_vm == on_worker
+    seconds) and the key the run reuses them by. The options too apart from recorded seconds (the mesh-over offers,
+    PLAN-fea-46, record how long their count took, and an offer not planned says in words how long one plan took)."""
+    assert _answer(on_vm) == _answer(on_worker)
     assert on_vm["recommended"] == on_worker["recommended"]
     assert on_vm["full"]["elements"] == on_worker["full"]["elements"] > 0
     assert (on_vm.get("quicker") or {}).get("elements") == (on_worker.get("quicker") or {}).get("elements")
