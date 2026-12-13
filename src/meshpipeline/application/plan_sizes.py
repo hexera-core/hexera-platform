@@ -91,10 +91,17 @@ def plain_lengths(text: str) -> str:
     unit (the chat's facts). Pure."""
     import re
 
-    def said(m: re.Match) -> str:
-        v = float(m.group(1))
-        return f"{v:.3g} mm" if v < 100 else f"{round(v)} mm"
-    return re.sub(r"\{mm:([-+0-9.eE]+)\}", said, str(text or ""))
+    return re.sub(r"\{mm:([-+0-9.eE]+)\}", lambda m: f"{_mm(float(m.group(1)))} mm", str(text or ""))
+
+
+def _mm(v: float) -> str:
+    """A length in mm as the chat has always been told it: three significant figures, no trailing zeros ("1.18",
+    "12", "0.05", "1234"). Pure."""
+    v = float(v)
+    if v <= 0 or not math.isfinite(v):
+        return "0"
+    digits = max(0, 2 - int(math.floor(math.log10(v))))
+    return f"{round(v, digits):.{digits}f}".rstrip("0").rstrip(".")
 
 
 def _moved_by_the_user(zone: Mapping) -> bool:
@@ -147,9 +154,12 @@ def why_words(zone: Mapping | None, plan: Mapping) -> str:
     return f"finest zone here, from {where}" if where else "finest zone here"
 
 
-def line(size_mm: float, zone: Mapping | None, plan: Mapping) -> str:
-    """The one line the stage shows for a face: "1.18 mm - finest zone here, from the 4.5 mm hole". Pure."""
-    return f"{length(size_mm)} - {why_words(zone, plan)}"
+def line(size_mm: float, zone: Mapping | None, plan: Mapping, *, tokens: bool = False) -> str:
+    """The one line for a face: its size and why, "1.18 mm - finest zone here, from the 4.5 mm hole". In plain mm for
+    every reader with no stage unit (the chat: application/mesh_lookup's size_and_why); with `tokens` the lengths are
+    `length` tokens the stage says in the panel's unit ("{mm:1.18} - ... the {mm:4.5} hole"). Pure."""
+    said = f"{length(size_mm)} - {why_words(zone, plan)}"
+    return said if tokens else plain_lengths(said)
 
 
 def _b64(a: np.ndarray) -> str:
@@ -230,7 +240,8 @@ def build(plan: Mapping | None, fm, scale: float = 1.0, *, max_triangles: int = 
     used, local = np.unique(tris.ravel(), return_inverse=True)
     face_of = np.fromiter((slot[int(k)] for k in lab), dtype=np.uint32, count=len(lab))
     faces = [{"id": fm.names[k], "size_mm": sizes[fm.names[k]]["size_mm"],
-              "line": line(sizes[fm.names[k]]["size_mm"], sizes[fm.names[k]]["zone"], plan)} for k in order]
+              "line": line(sizes[fm.names[k]]["size_mm"], sizes[fm.names[k]]["zone"], plan,
+                                      tokens=True)} for k in order]
     all_mm = [f["size_mm"] for f in faces]
 
     index = {name: k for k, name in enumerate(fm.names)}
