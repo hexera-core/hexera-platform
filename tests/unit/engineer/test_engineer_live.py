@@ -202,6 +202,12 @@ def test_a_change_carries_the_engineers_thread(tmp_path, wired, monkeypatch):
     for b in s["builds"].values():
         assert not b.get("mesh_path") or b["mesh_path"].startswith(str(change_ws))
     assert json.loads((change_ws / "quality.json").read_text())["cells"] > 3 * cells_before
+    # the result's row for the change's words says what the engineer did, measured before and after - never
+    # "nothing in this run acted on these words" (dev trial, 14 Dec)
+    from meshpipeline.application import mark_results
+    rows = mark_results.rows({**state, "openfoam_workspace": str(change_ws)}, remarks=[])
+    assert len(rows) == 1 and rows[0]["status"] == "done", rows
+    assert "about 2 mm" in rows[0]["said"] and "->" in rows[0]["said"]
 
 
 def test_a_change_on_another_worker_restores_the_thread_from_the_seed(tmp_path, monkeypatch):

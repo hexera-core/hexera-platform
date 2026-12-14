@@ -320,6 +320,11 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
                            "again.", f"the mesh could not be written: {type(exc).__name__}")
     from meshpipeline.contracts.user_notes import record_remark
     record_remark(ws, report, by="mesh_engineer", whole=True)
+    if parent:
+        try:
+            tell_change(ws, state, session.t, build)
+        except Exception:  # noqa: BLE001 - the delivered mesh stands; the change's rows are a courtesy
+            logger.warning("fea engineer: the change's rows were not written", exc_info=True)
     (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
                                                     "build": out.delivered}, indent=1))
     await run.fence("deliver builder outcome")
@@ -327,4 +332,80 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     return outcome.produced_deliverable, (outcome.terminal_value or FD.BUILD_FAILED), outcome
 
 
-__all__ = ["ENGINEER_DIR", "carry_over", "drive", "mm_factor", "turn_input", "write_delivery"]
+#: the unit each measure's number is in, for the change's rows (engineer/acceptance.MEASURES)
+_UNITS = {"element_size": "mm", "size_at": "mm", "size_ratio": "x", "element_count": "elements",
+          "layer_count": "layers"}
+#: where a change's reading keeps its words' rows (application/change_spec.FILE - named here, since engines/ never
+#: imports application/); application/mark_results reads them
+WORDS_FILE = "change_spec.json"
+
+
+def _num(v: Any) -> str:
+    return f"{v:.3g}" if isinstance(v, int | float) else str(v)
+
+
+def _change_rows(state: Mapping | None, turn: Mapping, build: Mapping) -> tuple[list[dict], list[dict]]:
+    """(the rows of the change's words, the rows of its marks): one per line the engineer locked for what the user
+    asked, done when the checker passed it on the delivered mesh, with its number before and after. A line is a
+    mark's when it measures the face or edge that mark picked (with one mark, every asked line is that mark's)."""
+    from meshpipeline.contracts.user_notes import mark_of
+    from meshpipeline.engineer import acceptance as ACC
+    from meshpipeline.engines.mark_measure import change_job_of
+
+    job = str(change_job_of(state) or "")
+    notes = [n for n in _notes(state) if str(n.get("change_of") or "") == job]
+    words = "; ".join(" ".join(str(n.get("text") or "").split()) for n in notes if str(n.get("text") or "").strip())
+    marks = [(int(m.get("ordinal") or 0), " ".join(str(n.get("text") or "").split()))
+             for n in notes if (m := mark_of(n))]
+    picked: dict[int, set[str]] = {}
+    for p in turn.get("picks") or []:
+        k = next((o for o, text in marks if text and text == " ".join(str(p.get("said_with") or "").split())), None)
+        if k is not None:
+            picked.setdefault(k, set()).update(str(p[x]) for x in ("face", "edge") if p.get(x))
+    verdicts = build.get("verdicts") or {}
+    measured, before = build.get("measured") or {}, build.get("before") or {}
+    by_words: list[dict] = []
+    by_mark: list[dict] = []
+    for ln in turn.get("lines") or []:
+        if str(ln.get("kind") or "") != "asked":
+            continue
+        lid, m = str(ln.get("id")), ln.get("measure") or {}
+        ok = verdicts.get(lid)
+        if ok is None:
+            ok = ACC.within(ln, measured.get(lid))
+        after, was = measured.get(lid), before.get(lid)
+        unit = _UNITS.get(str(m.get("what") or ""), "")
+        said = f"You asked for {str(ln.get('says') or '').strip().rstrip('.')}: " + (
+            f"{_num(was)} -> {_num(after)} {unit}".strip() if was is not None and after is not None else
+            f"measured {_num(after)} {unit}".strip() if after is not None else "not measured") + "."
+        why = "" if ok else "The delivered mesh does not meet it; the report says the closest thing done."
+        places = {str(x) for key in ("where", "to") for x in m.get(key) or [] if isinstance(x, str)}
+        mine = [k for k, ids in picked.items() if ids & places]
+        if not mine and len(marks) == 1:
+            mine = [marks[0][0]]
+        if mine:
+            by_mark += [{"ordinal": k, "status": "done" if ok else "not_done", "said": said, "why": why,
+                         "measured": [{"what": str(m.get("what") or ""), "before": was, "after": after,
+                                       "unit": unit}] if after is not None else []} for k in mine]
+        else:
+            by_words.append({"quote": words, "status": "done" if ok else "not_done", "said": said, "why": why,
+                             "rule": "VER-any4"})
+    return by_words, by_mark
+
+
+def tell_change(ws: Path, state: Mapping | None, turn: Mapping, build: Mapping) -> None:
+    """A change's rows for the result (application/mark_results): its words' rows where the change's reading keeps
+    them (WORDS_FILE), its marks' rows where a mark's rework keeps them (engines/mark_rework.RESULTS)."""
+    from meshpipeline.engines.mark_measure import change_job_of
+    from meshpipeline.engines.mark_rework import RESULTS as MARKS_FILE
+
+    by_words, by_mark = _change_rows(state, turn, build)
+    if by_words:
+        (ws / WORDS_FILE).write_text(json.dumps({"rule": "VER-any4", "of_job": str(change_job_of(state) or ""),
+                                                 "rows": by_words}, indent=1, default=str))
+    if by_mark:
+        (ws / MARKS_FILE).write_text(json.dumps(by_mark, indent=1, default=str))
+
+
+__all__ = ["ENGINEER_DIR", "WORDS_FILE", "carry_over", "drive", "mm_factor", "tell_change", "turn_input",
+           "write_delivery"]
