@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 #: pictures kept in the live thread (older ones are replaced by a line saying LOOK again; the record keeps them all)
 LIVE_PICTURES = 2
+#: the most pictures the user's one message hands the model (addendum 2; the newest kept, as user_pictures does)
+MAX_USER_PICTURES = 4
 #: a message whose numbers are not in the record goes back to the engineer this many times; then the record's own
 #: numbers are said instead (a report) or the message is kept with the numbers marked unchecked in the record
 NUMBER_REFUSALS = 2
@@ -83,6 +86,13 @@ def _plain_yes(words: str) -> bool | None:
         return bool(consent.is_yes(words))
     except Exception:      # noqa: BLE001
         return None
+
+
+def _users_own(m: dict[str, Any]) -> bool:
+    """A user message this session wrote from the user's turn (PR.turn_text starts it), pictures and all."""
+    c = m.get("content")
+    return (m.get("role") == "user" and isinstance(c, list) and bool(c) and isinstance(c[0], dict)
+            and str(c[0].get("text") or "").startswith(PR.TURN_LEAD))
 
 
 def _expect(a: dict[str, Any]) -> list[int] | None:
@@ -161,6 +171,8 @@ class EngineerSession:
         seen = 0
         for i in range(len(self.live) - 1, -1, -1):
             m = self.live[i]
+            if _users_own(m):
+                continue      # the user's own message keeps its pictures (their picks, what they pasted)
             if isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"]):
                 seen += 1
                 if seen > LIVE_PICTURES:
@@ -214,15 +226,47 @@ class EngineerSession:
 
     # ------------------------------------------------------------------------------------------------------- turn
     async def turn(self, words: str, *, picks: list[dict[str, Any]] | None = None,
-                   camera: dict[str, Any] | None = None) -> TurnOutcome:
+                   camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None) -> TurnOutcome:
         """A build turn (Proceed, or a change sent straight to a run): plan, build, check, fix, review, deliver."""
-        return await self._turn(words, picks, camera, mode="build")
+        return await self._turn(words, picks, camera, mode="build", images=images)
 
     async def talk(self, words: str, *, picks: list[dict[str, Any]] | None = None,
-                   camera: dict[str, Any] | None = None) -> TurnOutcome:
+                   camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None) -> TurnOutcome:
         """A chat turn before Proceed (or between runs): the engineer looks, sets the commands it would build with,
-        and answers in one reply from the record - never a build."""
-        return await self._turn(words, picks, camera, mode="talk")
+        and answers in one reply from the record - never a build. `images`: the pictures the user pasted or
+        attached with this message, [{name, mime, data}] (bytes) - the model sees them; the record keeps them."""
+        return await self._turn(words, picks, camera, mode="talk", images=images)
+
+    def _keep_pictures(self, picks: list[dict[str, Any]], images: list[dict[str, Any]] | None,
+                       camera: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+        """ADDENDUM 2: the pictures that come with the user's message - the part with their picked faces highlighted,
+        and the pictures they pasted or attached - saved in the record (pictures/) and handed to the model as data
+        URLs. Returns (the record's file names, the data URLs). A picture that cannot be drawn or kept is skipped."""
+        names: list[str] = []
+        urls: list[str] = []
+        turn = len(self.s["turns"]) + 1
+        (self.dir / "pictures").mkdir(exist_ok=True)
+        faces = [str(p["face"]) for p in picks if str(p.get("face") or "").startswith("F")]
+        if faces:
+            try:
+                basis = self._basis(camera if camera is not None else None)
+                png, _info = PIC.render(self._ensure_scene(), basis, highlight=faces, label=["parts", *faces])
+                name = f"user_t{turn}_picked.png"
+                (self.dir / "pictures" / name).write_bytes(png)
+                names.append(name)
+                urls.append(PIC.data_url(png))
+            except Exception:  # noqa: BLE001 - the ids still go with the words
+                logger.info("engineer: the picked faces' picture was not drawn", exc_info=True)
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+        for i, im in enumerate((images or [])[:MAX_USER_PICTURES], 1):
+            data, mime = im.get("data"), str(im.get("mime") or "")
+            if not isinstance(data, bytes | bytearray) or mime not in ext:
+                continue
+            name = f"user_t{turn}_{i}.{ext[mime]}"
+            (self.dir / "pictures" / name).write_bytes(bytes(data))
+            names.append(name)
+            urls.append(f"data:{mime};base64," + base64.b64encode(bytes(data)).decode("ascii"))
+        return names, urls
 
     def _last_delivered(self) -> dict[str, Any] | None:
         """The delivered mesh as the record holds it: its settings and its measured numbers."""
@@ -245,7 +289,7 @@ class EngineerSession:
         self._chat("assistant", message, mode=self.t.get("mode"))
 
     async def _turn(self, words: str, picks: list[dict[str, Any]] | None, camera: dict[str, Any] | None, *,
-                    mode: str) -> TurnOutcome:
+                    mode: str, images: list[dict[str, Any]] | None = None) -> TurnOutcome:
         sc = self._ensure_scene()
         self.s["said"].append(words)
         before = self._last_delivered()
@@ -255,7 +299,8 @@ class EngineerSession:
                   "phase": "talk" if mode == "talk" else "working", "mode": mode, "report": "", "question": "",
                   "proposed_engine": self.s.get("proposed_engine"), "messages": [], "nudges": 0, "rounds": 0,
                   "warnings": [], "stuck": {}, "number_refusals": 0, "unmet": []}
-        self._chat("user", words, picks=self.t["picks"], mode=mode)
+        shown, urls = self._keep_pictures(self.t["picks"], images, camera)
+        self._chat("user", words, picks=self.t["picks"], mode=mode, pictures=shown)
         if not self.s["messages"]:
             header = (f"Job: {self.purpose.upper()} mesh. The part: {json.dumps(sc.summary())}. "
                       f"Engine now: {self.s['engine']} (the default for {self.purpose.upper()}; "
@@ -267,7 +312,18 @@ class EngineerSession:
         if mode == "talk":
             text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
                      "build with, and answer with reply.")
-        self.live.append({"role": "user", "content": text})
+        if urls:
+            told = []
+            if any(n.endswith("_picked.png") for n in shown):
+                told.append("the part with the faces they picked highlighted in red")
+            if any(not n.endswith("_picked.png") for n in shown):
+                told.append("the pictures they pasted or attached with this message")
+            text += "\nBelow: " + "; then ".join(told) + "."
+            self.live.append({"role": "user", "content": [{"type": "text", "text": text},
+                                                          *[{"type": "image_url", "image_url": {"url": u}}
+                                                            for u in urls]]})
+        else:
+            self.live.append({"role": "user", "content": text})
         out = TurnOutcome()
         self._said_upto = 0
         try:

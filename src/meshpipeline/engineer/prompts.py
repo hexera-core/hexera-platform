@@ -126,8 +126,12 @@ octagon: 8 segments round a 5.5 mm hole". An item without a place and a number i
 You may NOT add wishes. "Could be smoother", "could be finer", "could be nicer" are not fails and not broken."""
 
 
+#: how a turn's own message starts (the session keeps that message's pictures in the live thread)
+TURN_LEAD = "The user says: "
+
+
 def turn_text(words: str, picks: list[dict] | None, camera_given: bool, before: dict | None) -> str:
-    parts = [f"The user says: {words}"]
+    parts = [f"{TURN_LEAD}{words}"]
     if picks:
         parts.append("They picked: " + json.dumps(picks))
     parts.append("Their camera is given: use camera 'user' to see what they see." if camera_given

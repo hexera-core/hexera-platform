@@ -33,7 +33,7 @@ def _members(folder: Path) -> list[Path]:
             keep.append(p)
         elif top == "builds" and p.name in BUILD_FILES:
             keep.append(p)
-        elif top == "pictures" and p.suffix == ".png":
+        elif top == "pictures" and p.suffix in (".png", ".jpg", ".webp"):
             keep.append(p)
     return keep
 

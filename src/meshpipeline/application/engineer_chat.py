@@ -85,8 +85,10 @@ def plan_of(session_id: str) -> str:
 
 
 # --------------------------------------------------------------------------------------------------- the API side
-def ask(session, *, owner_id: str, text: str, faces: list | tuple = ()) -> str:
-    """Queue one talk turn for this message; the key the console polls. '' when it could not be queued."""
+def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: list | tuple = ()) -> str:
+    """Queue one talk turn for this message; the key the console polls. '' when it could not be queued. `faces`:
+    the faces picked with it (the face map's id, label and signature); `images`: the pictures pasted or attached
+    with it (the session's attachment rows - the worker reads their bytes)."""
     from meshpipeline.contracts.geometry_check import enqueue_engineer_talk
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
 
@@ -98,7 +100,9 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = ()) -> str:
         _write_owed(str(session.id), {"key": key, "status": "thinking", "since": time.time(),
                                       "plan": before.get("plan") or ""})
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
-                                   faces=[dict(f) for f in faces or ()], source=source)
+                                   faces=[dict(f) for f in faces or ()], source=source,
+                                   images=[{k: r.get(k) for k in ("id", "kind", "mime", "name")}
+                                           for r in images or () if isinstance(r, dict) and r.get("kind") == "image"])
     except Exception:  # noqa: BLE001 - not queued: the caller answers plainly
         logger.warning("engineer chat: the talk turn was not queued - session=%s", session.id, exc_info=True)
         return ""
@@ -132,13 +136,43 @@ async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
 
 # ------------------------------------------------------------------------------------------------ the worker side
 def _picks(faces: list, text: str) -> list[dict]:
+    """The picked faces as the engineer's scene takes them: matched to its own faces by area and centre (the face
+    map's signature), the console's id only when no signature came."""
     from meshpipeline.engines.fea_engineer import _face_id
-    return [{"face": _face_id(f.get("id")), "label": str(f.get("label") or ""), "said_with": text}
-            for f in faces or [] if isinstance(f, dict) and str(f.get("id") or "")]
+    out = []
+    for f in faces or []:
+        if not isinstance(f, dict) or not str(f.get("id") or ""):
+            continue
+        row = {"label": str(f.get("label") or ""), "picked_as": str(f["id"]), "said_with": text}
+        if isinstance(f.get("sig"), dict):
+            row["sig"] = f["sig"]
+        else:
+            row["face"] = _face_id(f.get("id"))
+        out.append(row)
+    return out
+
+
+def _pictures(session_id: str, images: list) -> list[dict]:
+    """The bytes of the pictures sent with a message (the object store), [{name, mime, data}]; one that cannot be
+    read now is left out - the words still go."""
+    from meshpipeline.contracts.object_storage import get_object_store
+    from meshpipeline.contracts.user_pictures import MIMES, attachment_key
+    out = []
+    for r in images or []:
+        mime = str((r or {}).get("mime") or "")
+        if mime not in MIMES or not str((r or {}).get("id") or ""):
+            continue
+        try:
+            data = get_object_store().get_bytes(object_key=attachment_key(session_id, str(r["id"]), "file"))
+        except Exception:  # noqa: BLE001 - said without it
+            logger.warning("engineer chat: picture %s could not be read", r.get("id"))
+            continue
+        out.append({"name": str(r.get("name") or ""), "mime": mime, "data": data})
+    return out
 
 
 def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
-             source: dict | None = None) -> dict:
+             source: dict | None = None, images: list | None = None) -> dict:
     """THE WORKER'S STEP: the record brought back, the part read (once per conversation), one talk turn, the record
     stored again and the reply owed written. Never raises: a turn that fails owes the plain NO_ANSWER line."""
     import meshpipeline.settings.runtime as rtcfg
@@ -151,7 +185,8 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     try:
         REC.restore(str(session_id), here)
         reply, plan = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
-                                        faces=list(faces or []), source=source))
+                                        faces=list(faces or []), source=source,
+                                        images=_pictures(str(session_id), list(images or []))))
         if reply:
             row.update(status="done", reply=reply, plan=plan)
         REC.save(here, str(session_id))
@@ -168,7 +203,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 
 
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
-                source: dict | None) -> tuple[str, str]:
+                source: dict | None, images: list | None = None) -> tuple[str, str]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -194,7 +229,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
-    out = await session.talk(words, picks=_picks(faces, text))
+    out = await session.talk(words, picks=_picks(faces, text), images=images)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
     return reply, str(session.s.get("card_plan") or "")

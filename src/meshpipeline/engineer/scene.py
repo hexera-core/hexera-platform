@@ -174,10 +174,39 @@ class Scene:
             out["edge_gap_mm"] = round(float(np.linalg.norm(self.L[j] - p)), 4)
         return out
 
+    def match_face(self, sig: dict[str, Any]) -> str | None:
+        """The face of this part a picked face is (geometry, not words): the console's face map gives its area and
+        centre; the face with the same area (5%) nearest that centre (2% of the part's size) is it. The map's unit is
+        tried as metres first, then as the part's own unit. None when no face fits."""
+        try:
+            area = float(sig["area_m2"])
+            cen = np.asarray(sig["centroid_m"], float).reshape(3)
+        except (KeyError, TypeError, ValueError):
+            return None
+        best: tuple[float, str] | None = None
+        for k in (1000.0, 1.0, 25.4):
+            for f in self.facts["faces"]:
+                a = float(f.get("area_mm2") or 0.0)
+                if a <= 0 or abs(a - area * k * k) > 0.05 * a:
+                    continue
+                d = float(np.linalg.norm(np.asarray(f.get("centre_mm") or [0, 0, 0], float) - cen * k))
+                if d <= 0.02 * self.diag and (best is None or d < best[0]):
+                    best = (d, str(f["id"]))
+            if best is not None:
+                return best[1]
+        return None
+
     def describe_pick(self, pick: dict[str, Any]) -> dict[str, Any]:
         if pick.get("point") is not None:
             got = self.nearest(pick["point"])
             got.update({k: v for k, v in pick.items() if k != "point"})
+            return got
+        if isinstance(pick.get("sig"), dict):
+            got = {k: v for k, v in pick.items() if k != "sig"}
+            found = self.match_face(pick["sig"])
+            got["face"] = found or got.get("face")
+            if not got.get("face"):
+                got["not_found"] = "no face of this part has that face's area and centre: LOOK and ask if unsure"
             return got
         return dict(pick)
 
