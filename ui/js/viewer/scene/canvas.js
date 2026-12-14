@@ -49,7 +49,8 @@ const DEFAULT_IGNORE = ".vt,.v-ov";
  *
  * @param {HTMLElement} host    the element the canvas is appended to; it must be positioned.
  * @param {object} opts
- *   - `background`: the scene colour, as vtk's [r,g,b] in 0..1.
+ *   - `background`: the scene colour, as vtk's [r,g,b] in 0..1 (the foot of the gradient when `background2` is given).
+ *   - `background2`: optional, the top of a vertical gradient.
  *   - `lights`: `false` to keep vtk's default headlight instead of the three-light rig.
  *   - `mouse`: `false` to skip `bindMouse` (nothing does this today).
  *   - `ignore`: selector for on-canvas HTML whose presses are not camera moves.
@@ -64,6 +65,12 @@ export function mountCanvas(host, opts = {}) {
   const grw = vtk.Rendering.Misc.vtkGenericRenderWindow.newInstance({ background: sceneBg });
   grw.setContainer(host);
   const ren = grw.getRenderer(), rw = grw.getRenderWindow();
+  // `background2`: the top of a vertical gradient (`background` is its foot) - the mesh viewport's navy-to-slate
+  // backdrop, the way pre-processors draw it (14 Dec)
+  // (vtk.js draws no gradient: the scene is drawn clear and the host's own CSS gradient shows through it)
+  // (fully clear - 0,0,0,0: the page's canvas is premultiplied, so any colour left in a clear pixel would be ADDED to
+  //  the gradient under it and wash it out)
+  if (opts.background2) ren.setBackground(0, 0, 0, 0);
   const apiRW = grw.getApiSpecificRenderWindow ? grw.getApiSpecificRenderWindow() : grw.getOpenGLRenderWindow();
   const cam = ren.getActiveCamera();
   // 2x is the cap: a 3x phone screen costs nine times the fragments for a difference nobody sees

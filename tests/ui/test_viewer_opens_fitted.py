@@ -221,3 +221,29 @@ def test_the_shared_fit_holds_for_any_view_and_any_pane(live):
         cam = {**r, "size": [r["aspect"] * 1000, 1000]}
         worst = _worst(cam, pts)
         assert SNUG < worst <= EDGE, (r["name"], r["v"], r["aspect"], worst)
+
+
+def test_each_part_is_one_colour_and_parts_differ(live):
+    """14 Dec (the pre-processor look): every CAD face of a part takes its part's colour - a part reads as one
+    body - while the next part takes the next colour; a one-part model is one colour; a patch that is not a CAD
+    face (a CFD wall, inlet) keeps a colour of its own."""
+    a, b = _box(1.0, 0.5, 0.2), [(x + 2.0, y, z) for x, y, z in _box(1.0, 0.5, 0.2)]
+    asm = _mesh(a)
+    asm["patches"] = [_patch("Part_1_Face_1", a), _patch("Part_1_Face_7", a),
+                      _patch("Part_2_Face_1", b), _patch("Part_2_Face_3", b)]
+    _open_viewer(live, "colour-asm", asm)
+    col = live.evaluate("window._vdbg['colour-asm'].colours()")
+    assert col["Part_1_Face_1"] == col["Part_1_Face_7"], col
+    assert col["Part_2_Face_1"] == col["Part_2_Face_3"], col
+    assert col["Part_1_Face_1"] != col["Part_2_Face_1"], col
+    one = _mesh(a)
+    one["patches"] = [_patch("Face_1", a), _patch("Face_2", a), _patch("Face_9", a)]
+    _open_viewer(live, "colour-one", one)
+    col = live.evaluate("window._vdbg['colour-one'].colours()")
+    assert len({tuple(c) for c in col.values()}) == 1, col
+    cfd = _mesh(a)
+    cfd["patches"] = [_patch("inlet", a), _patch("outlet", a), _patch("wall", a)]
+    _open_viewer(live, "colour-cfd", cfd)
+    col = live.evaluate("window._vdbg['colour-cfd'].colours()")
+    assert len({tuple(c) for c in col.values()}) == 3, col
+    assert_clean(live, "parts coloured one colour each")

@@ -228,11 +228,11 @@ export const cssRgb = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(",")}
 /* THE SNAPSHOT. The render window draws one frame at the chosen size (1x, 2x or 4x the canvas)
    onto the chosen background - the scene's own, transparent, or white - and the colour bar can be
    drawn in beside the part. Nothing on the page is changed by it. */
-export async function snapshotPng({ ren, rw, apiRW, background, scale, sceneBg, bar }) {
+export async function snapshotPng({ ren, rw, apiRW, background, scale, sceneBg, sceneTop, bar }) {
   const old = ren.getBackground().slice();
   const white = background === "white", clear = background === "transparent";
   if (white) ren.setBackground(1, 1, 1, 1);
-  else if (clear) ren.setBackground(sceneBg[0], sceneBg[1], sceneBg[2], 0);
+  else if (clear) ren.setBackground(0, 0, 0, 0);
   let url;
   try {
     const p = apiRW.captureNextImage("image/png", { scale: scale || 1 });
@@ -246,6 +246,12 @@ export async function snapshotPng({ ren, rw, apiRW, background, scale, sceneBg, 
   const cv = document.createElement("canvas");
   cv.width = img.naturalWidth; cv.height = img.naturalHeight;
   const g = cv.getContext("2d");
+  // the scene's own background, when it is a gradient the page draws behind a clear scene: painted in under the part
+  if (!white && !clear && sceneTop && old.length === 4 && old[3] === 0) {
+    const gr = g.createLinearGradient(0, 0, 0, cv.height);
+    gr.addColorStop(0, cssRgb(sceneTop)); gr.addColorStop(1, cssRgb(sceneBg));
+    g.fillStyle = gr; g.fillRect(0, 0, cv.width, cv.height);
+  }
   g.drawImage(img, 0, 0);
   if (bar) drawBar(g, cv.width, cv.height, (scale || 1) * Math.min(window.devicePixelRatio || 1, 2), bar, white);
   const blob = await new Promise((res) => cv.toBlob(res, "image/png"));

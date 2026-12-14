@@ -1961,3 +1961,18 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
   font:500 var(--fs-xs)/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;text-shadow:0 1px 2px rgba(0,0,0,.8);pointer-events:none}
 .v-split-b{right:20px}.v-split-a{left:20px}
 .v-split-drag,.v-split-drag *{cursor:ew-resize!important;user-select:none}
+
+/* ---- the mesh viewport: the same navy-to-slate gradient as the scene, so the frame never flashes black (14 Dec) ---- */
+.v-canvas{background:linear-gradient(180deg,var(--viewer-canvas-top) 0%,var(--viewer-canvas) 100%)}
+
+/* ---- the controls over the mesh viewport: quiet glass on the gradient, no web-link underlines (14 Dec) ---- */
+.viewer .vt,.viewer .v-heatctl,.viewer .v-hint,.viewer .v-count{
+  background:rgba(6,12,22,.55);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  border:1px solid rgba(255,255,255,.07);box-shadow:none}
+.viewer .vt{top:14px}
+.viewer .v-heatctl{top:58px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:3px 4px 3px 10px;
+  color:var(--text-faint);white-space:nowrap;font-size:var(--fs-sm)}
+.viewer .v-heatctl a{padding:3px 8px;border-radius:6px;color:var(--text-muted);text-decoration:none;cursor:pointer}
+.viewer .v-heatctl a:hover{color:var(--text)}
+.viewer .v-heatctl a.on{background:rgba(255,255,255,.09);color:var(--text-bright)}
+.viewer .v-hint,.viewer .v-count{color:rgba(226,224,212,.62);font-size:11px;padding:3px 8px}

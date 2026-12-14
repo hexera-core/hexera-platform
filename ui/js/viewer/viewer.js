@@ -37,16 +37,16 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
 import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf, LAYER_RGB, whereGroups } from "./result_panel.js";
 
-/* geometry fills: a mid-tone grey, each patch a step of tint so the parts read apart without
-   shouting; the CRIMSON selection and the edges stand out on every one of them. The values come
-   from the theme (tokens.css --part-body, --part-tint-1..5), so a new theme recolours the part;
-   these are only the fallback. The material is matte: little ambient, little shine. */
-const _PATCH_FALLBACK=[[0.53,0.52,0.49],[0.47,0.54,0.52],[0.58,0.53,0.42],
-                       [0.49,0.52,0.56],[0.55,0.50,0.54],[0.51,0.54,0.47]];
+/* THE MESH VIEWPORT READS LIKE A PRE-PROCESSOR (14 Dec, Areen: "like ANSA", with its pictures): a navy-to-slate
+   gradient behind the part, one solid copper body, and on an assembly each part its own muted colour the way a
+   pre-processor colours its property ids - so parts read apart at a glance; dark mesh lines on every cell and a soft
+   sheen. Values from the theme (tokens.css --viewer-*, --part-body, --part-tint-1..7); these are the fallback. */
+const _PATCH_FALLBACK=[[0.690,0.396,0.227],[0.773,0.561,0.639],[0.741,0.718,0.518],[0.561,0.749,0.749],
+                       [0.831,0.678,0.235],[0.541,0.659,0.227],[0.557,0.353,0.651],[0.659,0.624,0.569]];
 function patchColours(){
   return _PATCH_FALLBACK.map((c,i)=>themeRgb(i?`--part-tint-${i}`:'--part-body',c));}
-const _AMB=0.22,_DIF=0.80,_SPEC=0.06;
-const _EDGE=[0.27,0.25,0.22];          /* hairline edges at rest */
+const _AMB=0.20,_DIF=0.85,_SPEC=0.22;
+const _EDGE=[0.11,0.09,0.08];          /* dark mesh lines on every cell, as a pre-processor draws them */
 /* darker while the faces carry colour, so every cell still reads against the data (the original
    heatmap's edge, lightened with the calm end of its scale so a whole part does not read dark) */
 const _EDGE_HEAT=[0.24,0.23,0.22];
@@ -315,8 +315,8 @@ export async function openViewer(job,anchorEl,opts){
 
 function initViewer(job,surf,uiCfg){
   const host=document.getElementById('v-canvas-'+job);
-  // the scene is the theme's viewer canvas, so the part sits on the same black as the page
-  const sceneBg=themeRgb('--viewer-canvas',[0.02,0.02,0.02]);
+  // the scene: a vertical gradient, navy at the top to slate at the foot (the theme's --viewer-canvas-top / --viewer-canvas)
+  const sceneBg=themeRgb('--viewer-canvas',[0.196,0.271,0.349]),sceneTop=themeRgb('--viewer-canvas-top',[0.047,0.094,0.165]);
   // THE SHARED BOOT. Two things change here for the delivered mesh, both deliberate:
   //  - THE LIGHTS. This viewer rode vtk's default headlight while the geometry stage used a
   //    three-camera-light rig, so the same part was lit two ways depending on which panel it was
@@ -325,7 +325,7 @@ function initViewer(job,surf,uiCfg){
   //    gives the panel its real size a tick AFTER the first fit - so the opening framing was the
   //    one computed against a placeholder box. It now re-frames until the user takes the camera
   //    (canvas.fit, assigned once the camera envelope is live), and never after.
-  const canvas=mountCanvas(host,{background:sceneBg,ignore:ON_CANVAS_UI});
+  const canvas=mountCanvas(host,{background:sceneBg,background2:sceneTop,ignore:ON_CANVAS_UI});
   const {ren,rw,apiRW}=canvas;
   const overlay=makeOverlay(canvas);
 
@@ -350,17 +350,25 @@ function initViewer(job,surf,uiCfg){
     mapper.setInputData(pd);
     const actor=vtk.Rendering.Core.vtkActor.newInstance();
     actor.setMapper(mapper);
-    const base=_PATCH_COLS[i%_PATCH_COLS.length];
+    const base=_PATCH_COLS[colourSlot(p.name,i)%_PATCH_COLS.length];
     const pr=actor.getProperty();
     pr.setColor(base[0],base[1],base[2]);
     pr.setEdgeVisibility(true);pr.setEdgeColor(_EDGE[0],_EDGE[1],_EDGE[2]);pr.setLineWidth(1);
     pr.setAmbient(_AMB);pr.setDiffuse(_DIF);
-    pr.setSpecular(_SPEC);pr.setSpecularPower(18);pr.setSpecularColor(1,1,1);
+    pr.setSpecular(_SPEC);pr.setSpecularPower(28);pr.setSpecularColor(1,1,1);
     // DOUBLE-SIDED. An OpenFOAM boundary face points out of the FLUID, so a car's wall faces point
     // into the car; with back faces culled the near side vanished and the viewer drew the inside of
     // the body (a car read as an open tray). The depth test does the hiding instead.
     if(pr.setBackfaceCulling)pr.setBackfaceCulling(false);
     return {actor,pd,pts,polys,nCells};}
+  /* ONE COLOUR PER PART, as a pre-processor colours a property: every CAD face of a part (Face_j on one part,
+     Part_k_Face_j on an assembly) takes its part's colour, so a part reads as one body, not a quilt of faces.
+     A patch that is not a CAD face (a CFD inlet, wall, outlet) keeps a colour of its own. */
+  const _slotOf=new Map();
+  function colourSlot(name,i){
+    const n=String(name||''),k=n.lastIndexOf('_Face_'),key=k>=0?n.slice(0,k):(/^Face_\d+$/.test(n)?'':'#'+n);
+    if(!_slotOf.has(key))_slotOf.set(key,_slotOf.size);
+    return _slotOf.get(key);}
   (surf.patches||[]).forEach((p,i)=>{
     const {actor,pd,pts,polys,nCells}=patchActor(p,i);
     ren.addActor(actor);
@@ -1018,6 +1026,7 @@ function initViewer(job,surf,uiCfg){
       const d=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||1e-12;
       return stats?stats.typ*(apiRW.getSize()[1]/(2*Math.tan(cam.getViewAngle()*Math.PI/360)))/d:null;},
     fitDist:()=>_fitDist,stats:stats,diag:diag,size:()=>apiRW.getSize(),
+    colours:()=>Object.fromEntries(entries.map(e=>[e.patch,e.actor.getProperty().getColor().map(c=>+c.toFixed(3))])),
     markers:()=>chg?chg.count():0,up:()=>cam.getViewUp().slice(),
     upAxis:()=>upSel?upSel.value:'+z',setUp:axis=>setUp(axis),
     view:()=>({focal:cam.getFocalPoint().slice(),position:cam.getPosition().slice(),
@@ -1805,7 +1814,7 @@ function initViewer(job,surf,uiCfg){
       const ctl=document.createElement('div');ctl.className='v-heatctl';ctl.id='v-heatctl-'+job;
       // tabindex: a link with no href is never a Tab stop; Enter and Space work it (main.js, role="button")
       ctl.innerHTML='Colour by '+avail.map(m=>
-        `<a data-metric="${m}" role="button" tabindex="0" aria-pressed="false">${esc(M[m].label)}</a>`).join(' · ');
+        `<a data-metric="${m}" role="button" tabindex="0" aria-pressed="false">${esc(M[m].label)}</a>`).join('');
       ctl.querySelectorAll('a').forEach(a=>{a.onclick=()=>setMetric(a.dataset.metric);});
       shield(ctl);host.appendChild(ctl);}
 
@@ -2067,7 +2076,7 @@ function initViewer(job,surf,uiCfg){
     bindSeg(ov('snapshot'),'snap-bar',v=>{snap.bar=v;});
     async function takeSnapshot(o){
       o=Object.assign({},snap,o||{});
-      return snapshotPng({ren,rw,apiRW,background:o.bg,scale:Number(o.scale)||1,sceneBg,
+      return snapshotPng({ren,rw,apiRW,background:o.bg,scale:Number(o.scale)||1,sceneBg,sceneTop,
                           bar:o.bar==='yes'?barSpec:null});}
     const saveBtn=document.getElementById('v-snap-save-'+job);
     saveBtn.onclick=async()=>{

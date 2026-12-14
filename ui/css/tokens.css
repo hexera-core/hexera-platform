@@ -44,7 +44,8 @@
   --surface-2:#161615;
   --surface-raised:#1c1c1b;
   --viewer-frame:#0c0c0c;
-  --viewer-canvas:#050505;
+  --viewer-canvas:#32455a;              /* the mesh viewport's gradient foot: slate */
+  --viewer-canvas-top:#0c182a;          /* ... and its top: navy (14 Dec, the ANSA look) */
   --border:rgba(175,174,162,.14);
   --border-strong:rgba(175,174,162,.28);
   --border-bright:rgba(175,174,162,.6);    /* the chosen card, the armed control, a text box with the caret */
@@ -131,12 +132,14 @@
   --overlay-line:var(--border-strong);
   --overlay-well:var(--surface-1);       /* the sunken track of a choice or a search box */
   --overlay-on:var(--surface-2);         /* the chosen side of a choice */
-  --part-body:#86857c;                   /* stone, mid-tone: no blue in it */
-  --part-tint-1:#7d8a85;
-  --part-tint-2:#8f8778;
-  --part-tint-3:#80858a;
-  --part-tint-4:#8a8189;
-  --part-tint-5:#838a7c;
+  --part-body:#b0653a;                   /* one part: copper, as a pre-processor draws a solid (14 Dec) */
+  --part-tint-1:#c58fa3;                 /* an assembly: each part its own muted colour */
+  --part-tint-2:#bdb784;
+  --part-tint-3:#8fbfbf;
+  --part-tint-4:#d4ad3c;
+  --part-tint-5:#8aa83a;
+  --part-tint-6:#8e5aa6;
+  --part-tint-7:#a89f91;                 /* (no red: the picked faces are the theme's red) */
   --part-cut:var(--text);                /* the line a section draws across the part */
 }
 
