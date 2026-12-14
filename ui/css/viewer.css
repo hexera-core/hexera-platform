@@ -1,7 +1,7 @@
 /* Responsibility: Style the mesh viewer - its frame, toolbar, flag pins and modals. */
 /* Boundaries: the chrome around the canvas; what is drawn inside it is vtk.js output, not CSS. */
 
-.viewer{margin:14px 0;border:1px solid var(--border);border-radius:14px;background:var(--viewer-frame);overflow:hidden;box-shadow:0 10px 30px rgba(5,5,5,.28)}
+.viewer{margin:14px 0;border:1px solid var(--border);border-radius:14px;background:var(--viewer-frame);overflow:hidden;box-shadow:0 10px 30px rgba(var(--glass-rgb),.28)}
 .v-bar{display:flex;flex-direction:column;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);font-size:12.5px;color:var(--text-faint);background:var(--background)}
 .v-bar b{font-weight:650;color:var(--text);font-size:13px;letter-spacing:.2px}
 .v-row{display:flex;align-items:center;gap:8px;width:100%;flex-wrap:wrap}
@@ -42,8 +42,8 @@
 .v-btn:disabled{opacity:.38;cursor:default}
 .v-canvas{position:relative;height:min(68vh,760px);min-height:420px;background:var(--viewer-canvas);overflow:hidden}
 .v-canvas canvas{display:block}
-.v-hint{position:absolute;left:10px;bottom:8px;font-size:11.5px;color:var(--text-muted);background:rgba(5,5,5,.62);padding:4px 10px;border-radius:7px;pointer-events:none;z-index:5}
-.v-count{position:absolute;right:10px;bottom:8px;font-size:11.5px;color:var(--text-muted);background:rgba(5,5,5,.62);padding:4px 10px;border-radius:7px;pointer-events:none;z-index:5}
+.v-hint{position:absolute;left:10px;bottom:8px;font-size:11.5px;color:var(--text-muted);background:rgba(var(--glass-rgb),.62);padding:4px 10px;border-radius:7px;pointer-events:none;z-index:5}
+.v-count{position:absolute;right:10px;bottom:8px;font-size:11.5px;color:var(--text-muted);background:rgba(var(--glass-rgb),.62);padding:4px 10px;border-radius:7px;pointer-events:none;z-index:5}
 .v-brush{display:inline-flex;align-items:center;gap:6px;color:var(--text-faint);font-size:11.5px}
 .v-brush input[type=range]{width:84px;accent-color:var(--stone)}
 .v-chip{width:17px;height:17px;border-radius:50%;display:inline-block;flex:none;position:relative;top:2px;color:#fff;font-weight:600;font-size:10px;line-height:17px;text-align:center}
@@ -80,23 +80,23 @@
 /* QUALITY HEATMAP - the figures are the controls; the legend and the probe live on the canvas.
    The interface stays grey: the only colour on screen is the data on the mesh. The figure rows,
    the scale and the readout are dressed in theme.css. */
-.v-heatctl{position:absolute;left:10px;top:10px;font-size:11.5px;color:var(--text-muted);background:rgba(5,5,5,.62);padding:4px 10px;border-radius:7px;z-index:5}
+.v-heatctl{position:absolute;left:10px;top:10px;font-size:11.5px;color:var(--text-muted);background:rgba(var(--glass-rgb),.62);padding:4px 10px;border-radius:7px;z-index:5}
 .v-heatctl a{cursor:pointer;color:var(--text);text-decoration:underline dotted var(--border-strong)}
-.v-heatctl a.on{color:#fff;text-decoration:underline solid var(--text-muted)}
+.v-heatctl a.on{color:var(--glass-bright);text-decoration:underline solid var(--text-muted)}
 .v-legend{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);display:flex;align-items:center;gap:9px;
-  font-size:11.5px;color:var(--text-muted);background:rgba(5,5,5,.74);padding:6px 12px;border-radius:9px;z-index:6;white-space:nowrap}
-.v-legend b{color:#fff;font-weight:600}
+  font-size:11.5px;color:var(--text-muted);background:rgba(var(--glass-rgb),.74);padding:6px 12px;border-radius:9px;z-index:6;white-space:nowrap}
+.v-legend b{color:var(--glass-bright);font-weight:600}
 .v-legend .bar{position:relative;width:150px;height:8px;border-radius:4px;flex:none}
 .v-legend .bar i{position:absolute;top:-3px;width:2px;height:14px;background:#fff;border-radius:1px}
 .v-legend .sep{color:var(--border-strong)}
 .v-legend .over{color:var(--danger)}
 .v-legend .ok{color:var(--ok)}
 .v-legend .x{cursor:pointer;color:var(--text-faint);padding:0 2px}
-.v-legend .x:hover{color:#fff}
-.v-probe{position:absolute;right:10px;top:10px;max-width:310px;background:rgba(5,5,5,.88);color:var(--text);
+.v-legend .x:hover{color:var(--glass-bright)}
+.v-probe{position:absolute;right:10px;top:10px;max-width:310px;background:rgba(var(--glass-rgb),.88);color:var(--text);
   font-size:12px;line-height:1.55;padding:10px 12px;border-radius:10px;z-index:7;border:1px solid var(--border)}
 .v-probe .pk{color:var(--text-faint);font-family:var(--mono);font-size:11px;margin-bottom:3px}
-.v-probe b{color:#fff;font-weight:600}
+.v-probe b{color:var(--glass-bright);font-weight:600}
 .v-probe .over{color:var(--danger);font-weight:600}
 .v-probe .ok{color:var(--ok)}
 .v-probe .why{margin-top:6px;color:var(--text-muted)}
@@ -259,7 +259,7 @@
 .gc-tools .gc-add,.gc-tools .gc-measure{padding:5px 10px;font-size:12px}
 .gc-tools .gc-add.armed,.gc-tools .gc-measure.armed{background:var(--selected);border-color:var(--border-bright);color:var(--text-bright)}
 .gc-mlabel{position:absolute;transform:translate(-50%,-140%);padding:2px 7px;border-radius:5px;pointer-events:none;
-  background:rgba(5,5,5,.85);border:1px solid var(--accent-line);color:var(--text-bright);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  background:rgba(var(--glass-rgb),.85);border:1px solid var(--accent-line);color:var(--text-bright);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .gc-tools-hint{font-size:11.5px;color:var(--text-faint)}
 .gc-card .gc-tools{display:none}
 .gc-del{width:22px;text-align:center}

@@ -29,7 +29,7 @@ import { makeOverlay } from "./scene/overlay.js";
 import { bindFreshDownloads } from "../render/download.js";
 import { MOUSE_HINT, UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upScope, upVector } from "./view_controls.js";
 // the floating toolbar (View, Section, Parts, Measure, Snapshot) and the part's theme colours
-import { ICONS, axesHtml, bindSeg, bindToolbar, cssRgb, drawAxes, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+import { ICONS, axesHtml, bindSeg, bindToolbar, cssRgb, drawAxes, onTheme, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
 // a delivered thermal model (an ECXML upload) is read part by part, with slices and its own files
 import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml } from "./thermal_results.js";
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
@@ -322,7 +322,8 @@ export async function openViewer(job,anchorEl,opts){
 function initViewer(job,surf,uiCfg){
   const host=document.getElementById('v-canvas-'+job);
   // the scene: a vertical gradient, near-black at the top to warm charcoal at the foot (--viewer-canvas-top / --viewer-canvas)
-  const sceneBg=themeRgb('--viewer-canvas',[0.220,0.200,0.180]),sceneTop=themeRgb('--viewer-canvas-top',[0.078,0.075,0.067]);
+  // (re-read when Settings changes the theme or the viewport: the snapshot paints them under the part, a selection dims toward them)
+  let sceneBg=themeRgb('--viewer-canvas',[0.220,0.200,0.180]),sceneTop=themeRgb('--viewer-canvas-top',[0.078,0.075,0.067]);
   // THE SHARED BOOT. Two things change here for the delivered mesh, both deliberate:
   //  - THE LIGHTS. This viewer rode vtk's default headlight while the geometry stage used a
   //    three-camera-light rig, so the same part was lit two ways depending on which panel it was
@@ -334,6 +335,11 @@ function initViewer(job,surf,uiCfg){
   const canvas=mountCanvas(host,{background:sceneBg,background2:sceneTop,ignore:ON_CANVAS_UI});
   const {ren,rw,apiRW}=canvas;
   const overlay=makeOverlay(canvas);
+  // SETTINGS CHANGED (Dark / Light, Charcoal / Neutral): the page's gradient follows by itself; the scene re-reads it
+  let themeReads=0;
+  onTheme(host,()=>{
+    sceneBg=themeRgb('--viewer-canvas',sceneBg);sceneTop=themeRgb('--viewer-canvas-top',sceneTop);
+    canvas.sceneBg=sceneBg;themeReads++;rw.render();});
 
   /* one IMMUTABLE actor per patch - real polygon cells */
   const entries=[];let totalFaces=0;
@@ -1040,6 +1046,7 @@ function initViewer(job,surf,uiCfg){
     upAxis:()=>upSel?upSel.value:'+z',setUp:axis=>setUp(axis),
     view:()=>({focal:cam.getFocalPoint().slice(),position:cam.getPosition().slice(),
                dir:cam.getDirectionOfProjection().slice()}),
+    scene:()=>({top:sceneTop.slice(),foot:sceneBg.slice(),reads:themeReads}),
     render:()=>rw.render()};
 
   /* PARAVIEW EXPORT - the same boundary and the same per-face numbers as a legacy VTK file,
@@ -1512,9 +1519,10 @@ function initViewer(job,surf,uiCfg){
       mp.setScalarVisibility(true);}
     // RESULT-4: while elements are chosen (a row past its limit, a bar of the spread) every other face sinks a
     // little toward the canvas, so the chosen ones stand out in their own colours
-    const DIM=0.45,BG=sceneBg.map(x=>x*255);
+    const DIM=0.45;let BG=sceneBg.map(x=>x*255);
     const dimAt=(rgb,o)=>{for(let k=0;k<3;k++)rgb[o+k]=rgb[o+k]*(1-DIM)+BG[k]*DIM;};
-    function paintFaces(m,rp){const cut=m?NEAR*M[m].limit:0;
+    // (Settings may have changed the backdrop since the last paint: the faces sink toward the one on screen now)
+    function paintFaces(m,rp){const cut=m?NEAR*M[m].limit:0;BG=sceneBg.map(x=>x*255);
       // RESULT-9: the walls by their layers while that view is on (every other face sinks)
       if(sel&&sel.colors){entries.forEach(en=>{const c=sel.colors.get(en);if(c){setRgb(en,c.slice());return;}
         const pc=en.actor.getProperty().getColor(),rgb=new Uint8Array(en.nCells*3);
@@ -1533,6 +1541,8 @@ function initViewer(job,surf,uiCfg){
             if(!(mk&&mk[i]))dimAt(rgb,i*3);}
           setRgb(en,rgb);}
         else mp.setScalarVisibility(false);});}
+    // a selection dims the rest toward the backdrop: when Settings changes the backdrop, the dimmed faces follow
+    onTheme(host,()=>{if(activeMetric&&curRp&&sel){paintFaces(activeMetric,curRp);rw.render();}});
     function setOnlyBad(b){
       onlyBad=!!b&&!!activeMetric&&areaSet.list.length>0;
       if(activeMetric&&curRp){paintFaces(activeMetric,curRp);rw.render();}

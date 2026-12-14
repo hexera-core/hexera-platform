@@ -39,7 +39,7 @@ import { makeMarks } from "./scene/marks.js";
 import { endIntake, holdIntake, intakeBox, settleIntake, takeOver } from "./intake_view.js";
 import { UP_AXES, VIEW_PRESETS, isUpAxis, orient, presetView, saveUp, savedUp, shield, upVector } from "./view_controls.js";
 // the viewer's floating toolbar (View, Measure, Snapshot here) and the part's theme colours
-import { addSwitch, bindSeg, bindToolbar, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
+import { addSwitch, bindSeg, bindToolbar, onTheme, optRow, savePng, segHtml, snapshotPng, themeRgb, toolbarHtml } from "./toolbar.js";
 // VIEW-1: the part's open and branching edges and its loose faces, on a switch on the bar
 import { hasProblems, mountHealth } from "./health_view.js";
 // VIEW-2: the plan's element size face by face, before Proceed, on a switch beside it
@@ -166,7 +166,7 @@ function bindStageTools(box, sessionId, s) {
   bindSeg(ov("snapshot"), "snap-scale", (v) => { snap.scale = v; });
   const shoot = (o) => {
     o = Object.assign({}, snap, o || {});
-    return snapshotPng({ ren: s.ren, rw: s.rw, apiRW: s.apiRW, background: o.bg, scale: Number(o.scale) || 1, sceneBg: s.sceneBg, sceneTop: backgroundTop() });
+    return snapshotPng({ ren: s.ren, rw: s.rw, apiRW: s.apiRW, background: o.bg, scale: Number(o.scale) || 1, sceneBg: background(), sceneTop: backgroundTop() });
   };
   const save = document.getElementById("gs-snap-save-" + sessionId);
   save.onclick = async () => {
@@ -628,6 +628,9 @@ function initScene(sessionId, box, surf, p) {
   // a press on a mark is a click on it, not the user taking the camera
   const canvas = mountCanvas(host, { background: sceneBg, background2: backgroundTop(), ignore: ".vt,.v-ov,.vm,.vm-group,.gs-legend" });
   const { ren, rw, apiRW, cam } = canvas;
+  // SETTINGS CHANGED (Dark / Light, Charcoal / Neutral): the gradient behind the clear scene follows by itself; the
+  // scene re-reads it for its snapshot and draws again
+  onTheme(host, () => { canvas.sceneBg = background(); rw.render(); });
   const setRenderScale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);
 
@@ -2002,6 +2005,7 @@ function initThermalScene(sessionId, box, surf, t, panel) {
   // press on it is not the user taking the camera
   const canvas = mountCanvas(host, { background: sceneBg, background2: backgroundTop(), ignore: ".vt,.v-ov,.v-showall" });
   const { ren, rw, apiRW, cam } = canvas;
+  onTheme(host, () => { canvas.sceneBg = background(); rw.render(); });   // Settings changed: as the flow stage does
   const setRenderScale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);
   const rows = new Map((t.tree || []).filter((r) => r.region).map((r) => [r.region, r]));

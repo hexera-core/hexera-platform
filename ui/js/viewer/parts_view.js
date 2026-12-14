@@ -13,7 +13,7 @@ import { b64f32, b64u8, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { orient } from "./view_controls.js";
-import { parseColour, themeRgb } from "./toolbar.js";
+import { onTheme, parseColour, themeRgb } from "./toolbar.js";
 
 const AMBIENT = 0.24, DIFFUSE = 0.74, SPECULAR = 0.06;
 const BODY_FALLBACK = [0.53, 0.52, 0.49];
@@ -57,6 +57,11 @@ export async function mountPartsView(host, payload, opts = {}) {
   const BODY = themeRgb("--part-body", BODY_FALLBACK);
   const canvas = mountCanvas(host, { background: bg, ignore: ".pv-tags" });
   const { ren, rw, apiRW, cam } = canvas;
+  // Settings changed Dark / Light: the card under the model changed colour, so the scene's backdrop follows it
+  onTheme(host, () => {
+    const now = parseColour(getComputedStyle(card).backgroundColor) || themeRgb("--viewer-canvas", bg);
+    ren.setBackground(...now); rw.render();
+  });
   const overlay = makeOverlay(canvas);
 
   /* THE MODEL: one actor, coloured per triangle */

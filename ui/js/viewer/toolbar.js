@@ -222,6 +222,17 @@ export function themeRgb(name, fallback) {
     return parseColour(v) || fallback;
   } catch { return fallback; }
 }
+/* THE SETTINGS MENU (shell/appearance.js) can switch Dark / Light or the viewport's backdrop while a view is open, and
+   says so with "hexera:theme" on document. A view hands its re-read here: `fn` runs on each change while `host` is on
+   the page, and the listener goes with the view. Returns the unhook. */
+export function onTheme(host, fn) {
+  const h = () => {
+    if (!host.isConnected) { document.removeEventListener("hexera:theme", h); return; }
+    try { fn(); } catch (e) { console.warn("theme change", e); }
+  };
+  document.addEventListener("hexera:theme", h);
+  return () => document.removeEventListener("hexera:theme", h);
+}
 /** A colour as the CSS a swatch is painted with. */
 export const cssRgb = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(",")})`;
 
