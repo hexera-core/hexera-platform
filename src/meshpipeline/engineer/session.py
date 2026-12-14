@@ -547,7 +547,7 @@ class EngineerSession:
         if not failed:
             self.t["phase"] = "must_report"
             return {"checker": "passed every line", "build": best, "summary": verdict.get("summary"),
-                    "next": "write the report (report)"}
+                    "delivering": self._delivering(best), "next": "write the report (report)"}
         if self.t["sendbacks"] < self.caps.checker_sendbacks and self.t["rebuilds"] < self.caps.rebuilds \
                 and not self.t.get("delivering_anyway"):
             self.t["sendbacks"] += 1
@@ -555,8 +555,18 @@ class EngineerSession:
             return {"checker": "failed", "build": best, "failed": rows, "summary": verdict.get("summary"),
                     "next": "decide again: rebuild to fix it, or deliver and tell them what is not met"}
         self.t["phase"] = "must_report"
-        return {"checker": "failed", "build": best, "failed": rows,
+        return {"checker": "failed", "build": best, "failed": rows, "delivering": self._delivering(best),
                 "next": "deliver this mesh: write the report, saying what is not met and the closest thing done"}
+
+    def _delivering(self, bid: str) -> dict[str, Any]:
+        """What the user gets - the one build the report must describe (its numbers, not another build's)."""
+        b = self.s["builds"].get(str(bid)) or {}
+        order = next((int(c.get("order") or 1) for c in reversed(b.get("controls") or [])
+                      if c.get("op") == "elements"), 1)
+        return {"build": bid, "elements": b.get("elements"), "element_order": order, "engine": b.get("engine"),
+                "measured": b.get("measured") or {}, "verdicts": b.get("verdicts") or {}, "notes": b.get("notes") or [],
+                "rule": "the report describes THIS mesh only - it is the one the user gets; numbers from other "
+                        "builds are history and may be mentioned only as what was tried"}
 
     async def _run_checker(self, bid: str) -> dict[str, Any]:
         b = self.s["builds"][bid]
@@ -649,8 +659,12 @@ class EngineerSession:
         self.t["stopped_by"] = why
         if not self.t.get("best"):
             await self._safety_build()
-        note = ("Time is up for this run" if why == "time" else "This run has used its steps") + \
-               f": write the report now for the best mesh ({self.t.get('best')}), saying what is met and what is not."
+        lead = "Time is up for this run" if why == "time" else "This run has used its steps"
+        if self.t.get("best"):
+            note = (f"{lead}: write the report now for the best mesh ({self.t['best']}), saying what is met and what "
+                    f"is not. It is the mesh the user gets: {json.dumps(self._delivering(self.t['best']), default=str)}")
+        else:
+            note = f"{lead}: write the report now: no mesh could be built; say plainly what failed."
         self.live.append({"role": "user", "content": note})
 
     def _fallback_words(self, why: str) -> str:

@@ -1,7 +1,7 @@
-# Responsibility: The live FEA solid job on gmsh driven by the AI mesh engineer (engineer/session.py) instead of the planner chain, behind the FEA_ENGINEER switch: the user's words and picks in, the engineer's plan line and report out, the best mesh delivered in the route's own files.
-# Owns: the switch, the engineer's folder in the attempt workspace (and bringing it back for a change), and writing the delivered mesh as the gmsh route's files (metres).
-# Boundaries: no meshing decision of its own - the engineer decides, its route builds; anything it cannot do (no part read, no mesh, the shell route asked for) goes to engines/fea_driver.drive unchanged.
-# Collaborates with: engines/fea_driver.py (the chooser and the fallback), engineer/session.py, engineer/routes/gmsh_fea.py, engineer/ports.py, contracts/narration.py, contracts/user_notes.py.
+# Responsibility: The live FEA solid job on gmsh, meshed by the AI mesh engineer (engineer/session.py): the user's words and picks in, the engineer's plan line and report out, the best mesh delivered in the route's own files.
+# Owns: the engineer's folder in the attempt workspace (and bringing it back for a change), writing the delivered mesh as the gmsh route's files (metres), and saying plainly why when no mesh could be made.
+# Boundaries: no meshing decision of its own - the engineer decides, its route builds. There is no other FEA solid mesher behind it: a part it cannot mesh ends with the reason said. Only a shell the engineer reads in the user's words goes on, to the shell route, with the words unchanged.
+# Collaborates with: engines/fea_driver.py (the chooser, and the shell route), engineer/session.py, engineer/routes/gmsh_fea.py, engineer/ports.py, contracts/narration.py, contracts/user_notes.py.
 from __future__ import annotations
 
 import asyncio
@@ -13,24 +13,16 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from meshpipeline.settings.env import optional_env
-
 logger = logging.getLogger(__name__)
 
-#: FEA_ENGINEER=on: a 3D FEA solid job is meshed by the AI mesh engineer; off (the default) = the planner chain.
-FEA_ENGINEER: bool = (optional_env("FEA_ENGINEER", "off") or "off").strip().lower() in ("on", "true", "1", "yes")
 #: the engineer's folder in the attempt workspace: its thread (session.json), the part's scene, every build
 ENGINEER_DIR = "engineer"
 #: the engineer's lines in the live chat
 OP_PLAN = "fea:engineer:plan"
 OP_REPORT = "fea:engineer:report"
+OP_STOPPED = "fea:engineer:stopped"
 #: the engineer's thread restored for a change is looked for under the parent job's workspace on this machine
 _ATTEMPT_GLOB = "generation_*/attempt_*"
-
-
-def on(state: Mapping | None = None) -> bool:
-    """Whether the engineer meshes this run (the switch; the state is for a later per-job choice)."""
-    return FEA_ENGINEER
 
 
 # ------------------------------------------------------------------------------------------------ the user's turn
@@ -210,7 +202,9 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "deck": deck, **({"fea_size_jump": jump} if jump else {}),
         **{k: shape.get(k) for k in ("fea_min_scaled_jacobian", "fea_max_jacobian_ratio", "fea_max_aspect_ratio",
                                      "fea_min_dihedral_deg", "fea_max_dihedral_deg", "fea_inverted") if k in shape},
-        "fea": {"plan": False, "quality": shape, "exports": exports},
+        # the FEA route's own bar (gmsh_runner.quality_shortfalls): an FEA solid fails only on an invalid element;
+        # a worst shape under the 0.1 floor is a note on the delivery, never a refusal
+        "fea": {"plan": True, "made_by": "engineer", "quality": shape, "exports": exports},
         "engineer": {"controls": controls, "report": report},
     }
     (ws / "quality.json").write_text(json.dumps(figures, indent=1, default=float))
@@ -231,22 +225,31 @@ async def _say(publish: Any, text: str, op_id: str, quoted: list[str]) -> None:
 
 
 async def drive(workspace, state, *, job_id: str, publish, run, source_path: str = ""):
-    """engines/fea_driver.drive's contract, the engineer meshing. Falls back to that driver (never fatal) when the
-    part cannot be read here, no mesh was made, or the user's words take the job to the shell route."""
+    """engines/fea_driver.drive's contract, the engineer meshing. When no mesh can be made the run ends with the
+    reason said in plain words and what would fix it; a shell read in the user's words goes to the shell route."""
     from meshpipeline.engineer.ports import router_checker, router_engineer
     from meshpipeline.engineer.routes.gmsh_fea import GmshFea
     from meshpipeline.engineer.session import EngineerSession
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines.mark_measure import change_job_of
 
-    async def _old(why: str):
-        logger.info("fea engineer: the planner chain meshes this run (%s) - job_id=%s", why, job_id)
-        return await FD.drive(workspace, state, job_id=job_id, publish=publish, run=run, source_path=source_path)
+    async def _stop(words: str, why: str):
+        logger.warning("fea engineer: no mesh (%s) - job_id=%s", why, job_id)
+        await _say(publish, words, OP_STOPPED, [])
+        try:
+            from meshpipeline.contracts.user_notes import record_remark
+            record_remark(workspace, words, by="mesh_engineer", whole=True)
+        except Exception:  # noqa: BLE001
+            logger.info("fea engineer: the reason was not kept as a remark", exc_info=True)
+        await run.fence("deliver builder outcome")
+        outcome = run.outcome(produced_deliverable=False, exhausted=True, failure_marker=FD.BUILD_FAILED)
+        return False, (outcome.terminal_value or FD.BUILD_FAILED), outcome
 
     ws = Path(workspace)
     step = FD.staged_solid(ws)
     if step is None:
-        return await _old("no staged solid")
+        return await _stop("The part's solid did not reach the mesher, so no mesh was made. Please upload the file "
+                           "again.", "no staged solid")
     here = ws / ENGINEER_DIR
     parent = change_job_of(state)
     if parent and not (here / "session.json").exists():
@@ -256,7 +259,8 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     try:
         _box, metre_diag = await asyncio.to_thread(FD._metre_box, step)
     except Exception:  # noqa: BLE001
-        return await _old("the part's size could not be read")
+        return await _stop("gmsh could not read this part, so no mesh was made. Re-exporting it from your CAD tool "
+                           "as STEP usually fixes this.", "the part's size could not be read")
     s = state or {}
     user = str(s.get("user_id") or "")
     carried = (here / "scene" / "scene.json").exists()
@@ -274,7 +278,8 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
                 shutil.rmtree(here / "scene", ignore_errors=True)
                 await asyncio.to_thread(route.scene, here)
     except Exception as exc:  # noqa: BLE001
-        return await _old(f"the part was not read: {exc}")
+        return await _stop("gmsh could not read this part, so no mesh was made. Re-exporting it from your CAD tool "
+                           "as STEP usually fixes this.", f"the part was not read: {exc}")
 
     session = EngineerSession(here, purpose="fea", routes={"gmsh": route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user))
@@ -291,13 +296,19 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     session.on_say = on_say
     try:
         out = await session.turn(words, picks=picks)
-    except Exception as exc:  # noqa: BLE001 - never fatal: the planner chain meshes it
+    except Exception as exc:  # noqa: BLE001
         logger.warning("fea engineer: the turn failed", exc_info=True)
-        return await _old(f"the engineer stopped: {type(exc).__name__}")
+        return await _stop("Something went wrong on our side while meshing, and nothing was delivered. Please send "
+                           "it again.", f"the engineer stopped: {type(exc).__name__}")
     if out.handoff:
-        return await _old("the user's words ask for the shell route")
+        # the shell route (out of the engineer's scope) takes the job, with the user's words unchanged
+        logger.info("fea engineer: the user's words ask for a shell - the shell route meshes it - job_id=%s", job_id)
+        return await FD.drive(workspace, {**s, "fea_mesh_as": "shell"}, job_id=job_id, publish=publish, run=run,
+                              source_path=source_path)
     if not out.mesh_path or not Path(out.mesh_path).exists():
-        return await _old("the engineer delivered no mesh")
+        return await _stop("gmsh could not mesh this part, not even with one plain size everywhere. That usually "
+                           "means the CAD has a defect, such as faces that overlap or do not close. Repairing or "
+                           "re-exporting it should fix it.", "the engineer delivered no mesh")
     build = session.s["builds"].get(str(out.delivered), {})
     report = "\n".join(out.messages[1:]) if len(out.messages) > 1 else (out.messages[0] if out.messages else "")
     try:
@@ -305,7 +316,8 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
                                 report=report)
     except Exception as exc:  # noqa: BLE001
         logger.warning("fea engineer: the delivered mesh could not be written", exc_info=True)
-        return await _old(f"the mesh could not be written: {type(exc).__name__}")
+        return await _stop("The mesh was made but could not be saved, so nothing was delivered. Please send it "
+                           "again.", f"the mesh could not be written: {type(exc).__name__}")
     from meshpipeline.contracts.user_notes import record_remark
     record_remark(ws, report, by="mesh_engineer", whole=True)
     (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
@@ -315,4 +327,4 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     return outcome.produced_deliverable, (outcome.terminal_value or FD.BUILD_FAILED), outcome
 
 
-__all__ = ["ENGINEER_DIR", "FEA_ENGINEER", "carry_over", "drive", "mm_factor", "on", "turn_input", "write_delivery"]
+__all__ = ["ENGINEER_DIR", "carry_over", "drive", "mm_factor", "turn_input", "write_delivery"]
