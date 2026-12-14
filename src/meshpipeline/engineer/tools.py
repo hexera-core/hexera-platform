@@ -1,0 +1,160 @@
+# Responsibility: The engineer's tools as the model sees them: LOOK (pictures, parts, faces and edges, measured sizes, the plan, the engines), ACT (the mesher's own controls) and the flow (state the plan, build, decide, report, ask).
+# Boundaries: declarations only; engineer/session.py carries each call out. Nothing here lists what a user may ask:
+#             a tool is a mesher control or a measurement, and the model maps any words onto them.
+# Collaborates with: engineer/session.py, engineer/controls.py, engineer/acceptance.py.
+from __future__ import annotations
+
+from typing import Any
+
+_PLACE = {"description": "a part 'P3', a face 'F12', an edge 'E7', 'all', or a region in mm: "
+                         "{'box': [xmin,ymin,zmin,xmax,ymax,zmax]} | {'sphere': [x,y,z,r]} | {'point': [x,y,z], "
+                         "'radius_mm': r}"}
+_PLACES = {"type": "array", "items": _PLACE}
+_SOURCE = {
+    "type": "object",
+    "description": "where a number came from: {'from': 'user', 'quote': exact words} | {'from': 'measured', "
+                   "'look': 'L4'} | {'from': 'derived', 'how': 'one line: which measurement or words, and the "
+                   "arithmetic'}",
+    "properties": {"from": {"type": "string", "enum": ["user", "measured", "derived"]},
+                   "quote": {"type": "string"}, "look": {"type": "string"}, "how": {"type": "string"}},
+    "required": ["from"],
+}
+
+
+def _sources(*keys: str) -> dict[str, Any]:
+    return {"type": "object", "description": "one source per number: " + ", ".join(keys),
+            "properties": dict.fromkeys(keys, _SOURCE), "required": list(keys)}
+
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": properties, "required": required}}}
+
+
+_CAMERA = {"type": "string", "description": "'user' (what the user sees now), or front, back, left, right, top, "
+                                            "bottom, iso, iso_back"}
+
+LOOK = [
+    _tool("look_parts", "The part list: every part's number, name, size, position, volume, what it touches, and "
+          "where it sits on the user's screen (x -1 left .. +1 right, y -1 bottom .. +1 top, depth 0 near .. 1 far).",
+          {"camera": _CAMERA}, []),
+    _tool("look_faces_edges", "Faces and edges: kind (Plane, Cylinder, BSpline...), area or length, radius, width, "
+          "thickness, the wedge angle at an edge, neighbours, owning parts, and where each sits on screen. Give "
+          "`of` (parts/faces/edges) or `near` (a point and radius).",
+          {"of": {"type": "array", "items": {"type": "string"}},
+           "near": {"type": "object", "properties": {"point": {"type": "array", "items": {"type": "number"}},
+                                                     "radius_mm": {"type": "number"}}},
+           "want": {"type": "string", "enum": ["both", "faces", "edges"]},
+           "limit": {"type": "integer"}, "camera": _CAMERA}, []),
+    _tool("look_picture", "A picture of the part, or of a built mesh coloured by element size, with numbered labels. "
+          "Label 'parts', 'faces', 'edges' or a list of numbers; highlight places in red.",
+          {"show": {"type": "string", "enum": ["part", "mesh"]},
+           "build": {"type": "string", "description": "which build's mesh: 'latest', 'best', 'delivered' or an id"},
+           "camera": _CAMERA,
+           "label": {"description": "'parts' | 'faces' | 'edges' | a list such as ['parts', 'E7', 'F3']"},
+           "highlight": {"type": "array", "items": {"type": "string"}}}, []),
+    _tool("look_mesh_sizes", "Measured element size (mean edge length per element, mm) of a built mesh on parts, "
+          "faces, edges or regions, and at points; with the count, kinds and quality.",
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+           "where": _PLACES,
+           "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, []),
+    _tool("look_plan", "The commands set now, the locked acceptance list, every build so far with its numbers, "
+          "the engine, the delivered mesh, the time used.", {}, []),
+    _tool("look_engines", "Every engine for this job, described by its cells, layers, speed, what it is good at "
+          "and its limits.", {}, []),
+]
+
+ACT = [
+    _tool("set_size", "Element size on places (a part's size holds through its volume; a face, edge or region "
+          "gets its size and grows back at the growth rate). 'all' sets every part. A later command on the same "
+          "place wins.",
+          {"where": _PLACES, "size_mm": {"type": "number"}, "sources": _sources("size_mm")},
+          ["where", "size_mm", "sources"]),
+    _tool("set_graded_size", "A size that changes with distance from places: near_mm at them, far_mm at over_mm "
+          "away (linear between). With `within` (parts), it is THE size through those parts; without, it only "
+          "refines near the places.",
+          {"from": _PLACES, "near_mm": {"type": "number"}, "far_mm": {"type": "number"},
+           "over_mm": {"type": "number"}, "within": {"type": "array", "items": {"type": "string"}},
+           "sources": _sources("near_mm", "far_mm", "over_mm")},
+          ["from", "near_mm", "far_mm", "over_mm", "sources"]),
+    _tool("set_expression_size", "A size given by a gmsh expression of x, y, z in mm (for example "
+          "'0.5 + 2.5*Fabs(y-100)/100'), through `within` parts or everywhere it is finer.",
+          {"expression": {"type": "string"}, "within": {"type": "array", "items": {"type": "string"}},
+           "sources": _sources("expression")}, ["expression", "sources"]),
+    _tool("set_automatic_refinement", "Switch the mesher's automatic refinement on or off on places ('all' by "
+          "default). On: curved faces get points_per_circle elements round a full circle (12 unless set), thin "
+          "walls elements_through_thickness (2 unless set).",
+          {"on": {"type": "boolean"}, "where": _PLACES, "points_per_circle": {"type": "integer"},
+           "elements_through_thickness": {"type": "integer"},
+           "sources": {"type": "object", "properties": {"points_per_circle": _SOURCE,
+                                                         "elements_through_thickness": _SOURCE}}},
+          ["on"]),
+    _tool("set_layers", "Boundary layers (CFD) on wall places: count, first layer height, growth, total height. "
+          "count 0 removes them.",
+          {"where": _PLACES, "count": {"type": "integer"}, "first_mm": {"type": "number"},
+           "growth": {"type": "number"}, "total_mm": {"type": "number"},
+           "sources": {"type": "object", "properties": dict.fromkeys(("count", "first_mm", "growth", "total_mm"),
+                                                                       _SOURCE)}},
+          ["where", "count"]),
+    _tool("set_growth", "How fast sizes grow away from a finer place, per element (about 1.2-1.5).",
+          {"rate": {"type": "number"}, "sources": _sources("rate")}, ["rate", "sources"]),
+    _tool("set_elements", "Element shape and order. FEA on gmsh: 'tetrahedra', 'hexahedra' (block-shaped parts), "
+          "'hexahedra_by_splitting'; order 1 or 2. CFD shapes come with the engine.",
+          {"kind": {"type": "string"}, "order": {"type": "integer"}}, ["kind"]),
+    _tool("set_count_target", "Aim for about this many elements: every size is scaled together to get near it "
+          "(never exact). Above about 20 M needs the user's own words.",
+          {"elements": {"type": "integer"}, "sources": _sources("elements")}, ["elements", "sources"]),
+    _tool("set_flow", "CFD: the way the air or water flows past the body, as an axis and sign. The far-field box "
+          "is laid along it (inlet upstream, outlet downstream). Without it the route lays the flow along the "
+          "body's longest side and says so - a wing's flow is along its chord, not its span.",
+          {"direction": {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
+           "sources": _sources("direction")}, ["direction", "sources"]),
+    _tool("set_engine", "Choose the engine by what the user means and the job needs (look_engines). `meaning`: "
+          "what in their words or the part called for it; as_asked: true when the user's words chose it.",
+          {"engine": {"type": "string"}, "meaning": {"type": "string"}, "as_asked": {"type": "boolean"}},
+          ["engine", "meaning"]),
+    _tool("remove_commands", "Take commands out of the plan by their ids (look_plan lists them).",
+          {"ids": {"type": "array", "items": {"type": "string"}}}, ["ids"]),
+]
+
+FLOW = [
+    _tool("state_plan", "Before building: the ONE short chat message the user reads now (what you will do, with "
+          "numbers; the line 'Engine: X'; about how many elements) and the acceptance list that becomes the bar. "
+          "The list locks at the first build of this turn.",
+          {"message": {"type": "string"},
+           "acceptance": {"type": "array", "items": {"type": "object", "description":
+                          "{id, says, kind: asked|quality, measure: {what, ...}, target + tolerance_pct | "
+                          "tolerance_abs | at_most | at_least | equals}"}}},
+          ["message", "acceptance"]),
+    _tool("build", "Build the mesh with the commands set now. Returns its measured numbers against the "
+          "acceptance list.", {"note": {"type": "string", "description": "what changed since the last build"}}, []),
+    _tool("decide", "After a build, reason out loud and decide: rebuild (change commands, then build) or deliver "
+          "(the best mesh so far goes to the checker). Fill every reasoning field.",
+          {"action": {"type": "string", "enum": ["rebuild", "deliver"]},
+           "how_far_off": {"type": "string"}, "likely_gain": {"type": "string"},
+           "build_time": {"type": "string"}, "user_waited": {"type": "string"},
+           "same_fix_failed_before": {"type": "string"}, "why": {"type": "string"}},
+          ["action", "how_far_off", "likely_gain", "build_time", "user_waited", "same_fix_failed_before", "why"]),
+    _tool("report", "Deliver: the ONE short chat message the user reads with the mesh: what was met with "
+          "numbers (before -> after on a change), what was not and the closest thing done instead.",
+          {"message": {"type": "string"}}, ["message"]),
+    _tool("ask_user", "Only when two readings are equally likely: ask one short question showing both readings "
+          "(pictures with highlights help). Ends this turn.",
+          {"question": {"type": "string"}, "readings": {"type": "array", "items": {"type": "string"}},
+           "highlight": {"type": "array", "items": {"type": "string"}},
+           "proposed_engine": {"type": "string"}}, ["question"]),
+]
+
+ALL = LOOK + ACT + FLOW
+REPORT_ONLY = [t for t in FLOW if t["function"]["name"] == "report"]
+
+CHECKER = [_tool("verdict", "Your verdict on each acceptance line: pass or fail with the measured number you "
+                 "judged by. Only the locked lines; no new wishes.",
+                 {"lines": {"type": "array", "items": {"type": "object", "properties": {
+                     "id": {"type": "string"}, "pass": {"type": "boolean"}, "measured": {},
+                     "note": {"type": "string"}}, "required": ["id", "pass"]}},
+                  "summary": {"type": "string"}}, ["lines"])]
+
+
+def names(tools: list[dict[str, Any]]) -> list[str]:
+    return [t["function"]["name"] for t in tools]

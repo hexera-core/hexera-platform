@@ -1,0 +1,384 @@
+# Responsibility: Carry the engineer's size commands out as gmsh's own size fields (Constant, Distance + Threshold, Box, Ball, MathEval, Restrict, Min, Max), and say for each command whether gmsh took it.
+# Boundaries: runs inside a gmsh child; lengths are millimetres (the model is scaled to mm on load). It carries out
+#             exactly what the commands say - it chooses no size of its own except the documented automatic
+#             refinement, which the engineer switches on or off anywhere.
+# Collaborates with: engineer/routes/gmsh_fea.py and engineer/routes/cfd_routes.py (call it), engineer/controls.py (the command shapes).
+"""HOW THE COMMANDS BECOME ONE SIZE FIELD.
+
+    base    = Min over parts of Constant(part's size)          - a part's own size through its volume
+              (a part whose size is a graded/expression field "within" it takes that field instead)
+              plus a blend off every face two parts share (the finer part's size growing into the coarser one)
+    middle  = Max(base, every size asked COARSER than what is under it)   - Constant / Box / Ball with 0 outside
+    final   = Min(middle, every size asked FINER, every graded or expression size, automatic refinement)
+              - each finer size grows away at the growth rate and stops where it reaches the size around it
+
+Automatic refinement (on unless the engineer switches it off, anywhere): a curved face gets 2 pi r / points_per_circle,
+a thin face half its measured thickness (two elements through it), never finer than a tenth of its part's size.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any
+
+#: automatic refinement's defaults (the engineer can change both with an auto_refinement command)
+POINTS_PER_CIRCLE = 12
+THROUGH_THICKNESS = 2
+#: automatic refinement never asks finer than this share of its part's size
+AUTO_FLOOR_SHARE = 0.1
+#: the growth rate when the engineer sets none (sizes grow about 1.2-1.5x per element)
+DEFAULT_GROWTH = 1.3
+HUGE = 1.0e9
+
+
+def _ref_kind(ref: Any) -> tuple[str, Any]:
+    if isinstance(ref, dict):
+        for key in ("box", "sphere", "point"):
+            if key in ref:
+                return key, ref
+        return "unknown", ref
+    s = str(ref)
+    if s == "all":
+        return "all", None
+    if len(s) > 1 and s[0] in "PFE" and s[1:].isdigit():
+        return {"P": "part", "F": "face", "E": "edge"}[s[0]], int(s[1:])
+    return "unknown", ref
+
+
+class Sizer:
+    """Builds the background field from the commands, one command at a time, recording what became of each."""
+
+    def __init__(self, gmsh, scene: dict[str, Any]):
+        self.g = gmsh
+        self.f = gmsh.model.mesh.field
+        self.scene = scene
+        self.vols = [t for _d, t in gmsh.model.getEntities(3)]
+        self.part_faces = {int(p["tag"]): [int(f[1:]) for f in p["faces"]] for p in scene["parts"]}
+        self.face = {int(f["tag"]): f for f in scene["faces"]}
+        self.edge = {int(e["tag"]): e for e in scene["edges"]}
+        self.applied: list[dict[str, Any]] = []
+        self.growth = DEFAULT_GROWTH
+        self.base: dict[int, tuple[float, str]] = {}
+        self.replaced: dict[int, int] = {}       # part tag -> the field that sizes it instead of its Constant
+        self.finer: list[int] = []
+        self.coarser: list[int] = []
+        self.auto: dict[int, bool] = {}           # face tag -> automatic refinement on/off
+        self.ppc = POINTS_PER_CIRCLE
+        self.through = THROUGH_THICKNESS
+
+    # -- small helpers -------------------------------------------------------------------------------------------
+    def _done(self, c: dict, done: bool, note: str = "") -> None:
+        self.applied.append({"id": c.get("id"), "op": c.get("op"), "done": bool(done), "note": note})
+
+    def _owner_base(self, faces: Sequence[int] = (), curves: Sequence[int] = (), vols: Sequence[int] = ()) -> float:
+        owners = set(vols)
+        for s in faces:
+            owners.update(int(p[1:]) for p in self.face.get(s, {}).get("parts", []))
+        for c in curves:
+            owners.update(int(p[1:]) for p in self.edge.get(c, {}).get("parts", []))
+        sizes = [self.base[v][0] for v in owners if v in self.base]
+        if sizes:
+            return max(sizes)
+        return max((b for b, _ in self.base.values()), default=float(self.scene.get("diag_mm") or 1.0) / 10)
+
+    def _sampling(self, dim: int, tags: list[int], size: float) -> int:
+        span = 0.0
+        for t in tags:
+            x0, y0, z0, x1, y1, z1 = self.g.model.getBoundingBox(dim, t)
+            span = max(span, math.dist((x0, y0, z0), (x1, y1, z1)))
+        cap = 2000 if dim == 1 else 300
+        return int(min(cap, max(20, 2.5 * span / max(size, 1e-9))))
+
+    def _distance(self, refs: list[Any]) -> tuple[int | None, list[int], list[int], list[int], float]:
+        """A Distance field from parts, faces, edges and points named in refs; returns (field, faces, curves,
+        volumes, extent)."""
+        faces, curves, vols, points = [], [], [], []
+        for r in refs:
+            kind, v = _ref_kind(r)
+            if kind == "part":
+                vols.append(v)
+                faces += self.part_faces.get(v, [])
+            elif kind == "face":
+                faces.append(v)
+            elif kind == "edge":
+                curves.append(v)
+            elif kind == "point":
+                tag = self.g.model.occ.addPoint(*[float(x) for x in v["point"]])
+                points.append(tag)
+            elif kind == "all":
+                vols += self.vols
+                for vv in self.vols:
+                    faces += self.part_faces.get(vv, [])
+        if points:
+            self.g.model.occ.synchronize()
+        if not (faces or curves or points):
+            return None, [], [], [], 0.0
+        d = self.f.add("Distance")
+        if faces:
+            self.f.setNumbers(d, "SurfacesList", sorted(set(faces)))
+        if curves:
+            self.f.setNumbers(d, "CurvesList", sorted(set(curves)))
+        if points:
+            self.f.setNumbers(d, "PointsList", points)
+        return d, sorted(set(faces)), sorted(set(curves)), sorted(set(vols)), 0.0
+
+    def _threshold(self, dist: int, near: float, far: float, d_min: float, d_max: float, stop: bool) -> int:
+        th = self.f.add("Threshold")
+        self.f.setNumber(th, "InField", dist)
+        self.f.setNumber(th, "SizeMin", float(near))
+        self.f.setNumber(th, "SizeMax", float(far))
+        self.f.setNumber(th, "DistMin", float(d_min))
+        self.f.setNumber(th, "DistMax", float(max(d_max, d_min + 1e-9)))
+        if stop:
+            self.f.setNumber(th, "StopAtDistMax", 1)
+        return th
+
+    def _restrict(self, field: int, vols: list[int]) -> int:
+        r = self.f.add("Restrict")
+        self.f.setNumber(r, "InField", field)
+        self.f.setNumbers(r, "VolumesList", vols)
+        faces = sorted({s for v in vols for s in self.part_faces.get(v, [])})
+        if faces:
+            self.f.setNumbers(r, "SurfacesList", faces)
+        try:
+            self.f.setNumber(r, "IncludeBoundary", 1)
+        except Exception:      # noqa: BLE001 - an older gmsh without the option restricts to the volumes as listed
+            pass
+        return r
+
+    def _region(self, ref: dict, inside: float, outside: float, thickness: float) -> int:
+        if "box" in ref:
+            x0, y0, z0, x1, y1, z1 = (float(v) for v in ref["box"])
+            b = self.f.add("Box")
+            for key, val in (("XMin", min(x0, x1)), ("XMax", max(x0, x1)), ("YMin", min(y0, y1)),
+                             ("YMax", max(y0, y1)), ("ZMin", min(z0, z1)), ("ZMax", max(z0, z1)),
+                             ("VIn", inside), ("VOut", outside), ("Thickness", thickness)):
+                self.f.setNumber(b, key, val)
+            return b
+        if "sphere" in ref:
+            x, y, z, r = (float(v) for v in ref["sphere"])
+        else:
+            x, y, z = (float(v) for v in ref["point"])
+            r = float(ref.get("radius_mm") or 0.0)
+        b = self.f.add("Ball")
+        for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", inside),
+                         ("VOut", outside), ("Thickness", thickness)):
+            self.f.setNumber(b, key, val)
+        return b
+
+    def _grow(self, size: float, around: float) -> float:
+        return max(around - size, 0.0) / max(self.growth - 1.0, 1e-6)
+
+    # -- the commands --------------------------------------------------------------------------------------------
+    def run(self, controls: list[dict[str, Any]]) -> int | None:
+        for c in controls:
+            if c.get("op") == "growth":
+                self.growth = float(c["rate"])
+                self._done(c, True, f"sizes grow {self.growth:g}x per element away from a finer place")
+        # part sizes first (later commands on the same part win), so every other size knows what is under it
+        for c in controls:
+            if c.get("op") != "size":
+                continue
+            for r in c.get("where") or []:
+                kind, v = _ref_kind(r)
+                if kind == "all":
+                    for vv in self.vols:
+                        self.base[vv] = (float(c["size_mm"]), str(c.get("id")))
+                elif kind == "part" and v in self.vols:
+                    self.base[v] = (float(c["size_mm"]), str(c.get("id")))
+        for v in self.vols:
+            self.auto[v] = True
+        face_auto = dict.fromkeys(self.face, True)
+        for c in controls:
+            op = c.get("op")
+            if op == "size":
+                self._size(c)
+            elif op == "graded_size":
+                self._graded(c)
+            elif op == "expression_size":
+                self._expression(c)
+            elif op == "auto_refinement":
+                on = bool(c.get("on"))
+                if c.get("points_per_circle"):
+                    self.ppc = int(c["points_per_circle"])
+                if c.get("elements_through_thickness"):
+                    self.through = int(c["elements_through_thickness"])
+                touched = 0
+                for r in c.get("where") or ["all"]:
+                    kind, v = _ref_kind(r)
+                    faces = (list(self.face) if kind == "all" else self.part_faces.get(v, []) if kind == "part"
+                             else [v] if kind == "face" else [])
+                    for s in faces:
+                        face_auto[s] = on
+                        touched += 1
+                self._done(c, touched > 0, f"automatic refinement {'on' if on else 'off'} on {touched} face(s)"
+                           if touched else "names no face or part of this model")
+        auto_fields = self._automatic(face_auto)
+        return self._combine(auto_fields)
+
+    def _size(self, c: dict) -> None:
+        size = float(c["size_mm"])
+        notes = []
+        any_done = False
+        for r in c.get("where") or []:
+            kind, v = _ref_kind(r)
+            if kind in ("all", "part"):
+                any_done = any_done or kind == "all" or v in self.vols
+                notes.append(f"{'every part' if kind == 'all' else r} at {size:g} mm")
+                continue
+            if kind in ("box", "sphere", "point"):
+                under = self._owner_base()
+                if size < under:
+                    self.finer.append(self._region(v, size, HUGE, self._grow(size, under)))
+                else:
+                    self.coarser.append(self._region(v, size, 0.0, 0.0))
+                any_done = True
+                notes.append(f"the {kind} region at {size:g} mm")
+                continue
+            if kind not in ("face", "edge"):
+                notes.append(f"{r!r} is not a part, face or edge of this model")
+                continue
+            faces = [v] if kind == "face" else []
+            curves = [v] if kind == "edge" else []
+            if (kind == "face" and v not in self.face) or (kind == "edge" and v not in self.edge):
+                notes.append(f"{r} is not in this model")
+                continue
+            under = self._owner_base(faces=faces, curves=curves)
+            if size < under:
+                d, *_ = self._distance([r])
+                if d is None:
+                    continue
+                self.f.setNumber(d, "Sampling", self._sampling(2 if faces else 1, faces or curves, size))
+                self.finer.append(self._threshold(d, size, under, 0.0, self._grow(size, under), True))
+            else:
+                const = self.f.add("Constant")
+                self.f.setNumber(const, "VIn", size)
+                self.f.setNumber(const, "VOut", 0.0)
+                self.f.setNumbers(const, "SurfacesList" if faces else "CurvesList", faces or curves)
+                try:
+                    self.f.setNumber(const, "IncludeBoundary", 1)
+                except Exception:      # noqa: BLE001
+                    pass
+                self.coarser.append(const)
+            any_done = True
+            notes.append(f"{r} at {size:g} mm ({'finer' if size < under else 'not finer'} than the {under:g} mm "
+                         "around it)")
+        self._done(c, any_done, "; ".join(notes))
+
+    def _graded(self, c: dict) -> None:
+        d, faces, curves, _vols, _ = self._distance(list(c.get("from") or []))
+        if d is None:
+            self._done(c, False, "the grading starts from nothing in this model")
+            return
+        near, far, over = float(c["near_mm"]), float(c["far_mm"]), float(c["over_mm"])
+        self.f.setNumber(d, "Sampling", self._sampling(2 if faces else 1, faces or curves, min(near, far)))
+        within = [v for r in c.get("within") or [] for kind, v in [_ref_kind(r)] if kind == "part" and v in self.vols]
+        th = self._threshold(d, near, far, float(c.get("start_mm") or 0.0), over, stop=not within)
+        if within:
+            field = self._restrict(th, within)
+            for v in within:
+                self.replaced[v] = field
+            self._done(c, True, f"{near:g} mm at {', '.join(map(str, c.get('from') or []))} to {far:g} mm "
+                                f"{over:g} mm away, through {', '.join(f'P{v}' for v in within)}")
+        else:
+            self.finer.append(th)
+            self._done(c, True, f"{near:g} mm at {', '.join(map(str, c.get('from') or []))} growing to {far:g} mm "
+                                f"{over:g} mm away")
+
+    def _expression(self, c: dict) -> None:
+        m = self.f.add("MathEval")
+        try:
+            self.f.setString(m, "F", str(c["expression"]))
+        except Exception as exc:      # noqa: BLE001 - gmsh's own refusal goes back to the engineer
+            self._done(c, False, f"gmsh refused the expression: {exc}")
+            return
+        within = [v for r in c.get("within") or [] for kind, v in [_ref_kind(r)] if kind == "part" and v in self.vols]
+        if within:
+            field = self._restrict(m, within)
+            for v in within:
+                self.replaced[v] = field
+        else:
+            self.finer.append(m)
+        self._done(c, True, f"size = {c['expression']} (mm, x y z in mm)"
+                            + (f" through {', '.join(f'P{v}' for v in within)}" if within else ""))
+
+    def _automatic(self, face_auto: dict[int, bool]) -> list[int]:
+        fields = []
+        self.auto_rows: list[dict[str, Any]] = []
+        for s, on in face_auto.items():
+            if not on:
+                continue
+            f = self.face[s]
+            under = self._owner_base(faces=[s])
+            want = []
+            if f.get("radius_mm") and f.get("kind") != "Plane":
+                want.append(2 * math.pi * float(f["radius_mm"]) / self.ppc)
+            if f.get("thickness_mm"):
+                want.append(float(f["thickness_mm"]) / self.through)
+            if not want:
+                continue
+            size = max(min(want), under * AUTO_FLOOR_SHARE)
+            if size >= under * 0.95:
+                continue
+            d = self.f.add("Distance")
+            self.f.setNumbers(d, "SurfacesList", [s])
+            self.f.setNumber(d, "Sampling", self._sampling(2, [s], size))
+            fields.append(self._threshold(d, size, under, 0.0, self._grow(size, under), True))
+            self.auto_rows.append({"face": f"F{s}", "size_mm": round(size, 4)})
+        return fields
+
+    def _combine(self, auto_fields: list[int]) -> int | None:
+        base_fields = []
+        for v in self.vols:
+            if v in self.replaced:
+                if self.replaced[v] not in base_fields:
+                    base_fields.append(self.replaced[v])
+                continue
+            if v not in self.base:
+                continue
+            const = self.f.add("Constant")
+            self.f.setNumber(const, "VIn", self.base[v][0])
+            self.f.setNumber(const, "VOut", HUGE)
+            self.f.setNumbers(const, "VolumesList", [v])
+            try:
+                self.f.setNumber(const, "IncludeBoundary", 1)
+            except Exception:      # noqa: BLE001
+                pass
+            base_fields.append(const)
+        # bonded parts blend at the faces they share: the finer part's size grows into the coarser one
+        for v in self.vols:
+            for s in self.part_faces.get(v, []):
+                others = [int(p[1:]) for p in self.face[s]["parts"] if int(p[1:]) != v]
+                for o in others:
+                    if v in self.base and o in self.base and self.base[o][0] < self.base[v][0]:
+                        d = self.f.add("Distance")
+                        self.f.setNumbers(d, "SurfacesList", [s])
+                        self.f.setNumber(d, "Sampling", self._sampling(2, [s], self.base[o][0]))
+                        base_fields.append(self._threshold(d, self.base[o][0], self.base[v][0], 0.0,
+                                                           self._grow(self.base[o][0], self.base[v][0]), True))
+        if not base_fields and not self.finer and not auto_fields and not self.coarser:
+            return None
+        base = None
+        if base_fields:
+            base = base_fields[0]
+            if len(base_fields) > 1:
+                base = self.f.add("Min")
+                self.f.setNumbers(base, "FieldsList", base_fields)
+        middle = base
+        if self.coarser:
+            middle = self.f.add("Max")
+            self.f.setNumbers(middle, "FieldsList", ([base] if base is not None else []) + self.coarser)
+        finals = ([middle] if middle is not None else []) + self.finer + auto_fields
+        if len(finals) == 1:
+            return finals[0]
+        top = self.f.add("Min")
+        self.f.setNumbers(top, "FieldsList", finals)
+        return top
+
+
+def set_background(gmsh, field: int | None) -> None:
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+    if field is not None:
+        gmsh.model.mesh.field.setAsBackgroundMesh(field)

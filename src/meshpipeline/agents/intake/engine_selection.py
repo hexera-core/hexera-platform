@@ -430,11 +430,16 @@ def quote_is_from_user(quote: str, latest_user_message: str) -> bool:
 
 
 def user_named_engine(engine: str, quote: str, latest_user_message: str) -> bool:
+    """Whether the user's own words chose `engine`. THE MODEL READS THE MEANING (ai_drives_mesher brief): the words
+    may name the engine or only say what they want from it ("polyhedral cells at the wall", "keep it all gmsh",
+    "whatever is fastest"); no list of engine names is matched here. Two guards stay: the quote must be the user's
+    own words from their latest message, and a plain yes is never a choice of an engine - it answers the question
+    that was asked and binds to what was proposed (confirm)."""
     if not quote_is_from_user(quote, latest_user_message):
         return False
-    q = _norm(quote)
-    names = {_norm(engine), _norm(engine_label(engine)), *(_norm(s) for s in _vocab.engine_spellings(engine))}
-    return any(n and n in q for n in names)
+    if _consent.is_yes(quote):
+        return False
+    return bool(str(engine or "").strip())
 
 
 def _confirmed(sel: dict, revision: str) -> dict:

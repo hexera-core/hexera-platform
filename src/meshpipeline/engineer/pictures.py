@@ -1,0 +1,251 @@
+# Responsibility: Pictures for the engineer and the checker: the part or its mesh from the user's camera (or a named view), with numbered labels on parts, faces and edges, chosen places highlighted, and the mesh coloured by element size.
+# Boundaries: a small z-buffer renderer in numpy that writes PNG bytes, so it runs anywhere the mesher runs (no display,
+#             no GPU). It draws what it is given; the model reads the labels and says "edge 7".
+# Collaborates with: engineer/scene.py (geometry, camera), engineer/mesh_facts.py (the mesh), engineer/tools.py.
+from __future__ import annotations
+
+import base64
+import struct
+import zlib
+from typing import Any
+
+import numpy as np
+
+# 5 x 7 bitmap glyphs: each row's 5 bits, top row first
+_GLYPHS = {
+    "0": [14, 17, 19, 21, 25, 17, 14], "1": [4, 12, 4, 4, 4, 4, 14], "2": [14, 17, 1, 2, 4, 8, 31],
+    "3": [30, 1, 1, 14, 1, 1, 30], "4": [2, 6, 10, 18, 31, 2, 2], "5": [31, 16, 30, 1, 1, 17, 14],
+    "6": [6, 8, 16, 30, 17, 17, 14], "7": [31, 1, 2, 4, 8, 8, 8], "8": [14, 17, 17, 14, 17, 17, 14],
+    "9": [14, 17, 17, 15, 1, 2, 12], "P": [30, 17, 17, 30, 16, 16, 16], "F": [31, 16, 16, 30, 16, 16, 16],
+    "E": [31, 16, 16, 30, 16, 16, 31], " ": [0] * 7, ".": [0, 0, 0, 0, 0, 12, 12], "-": [0, 0, 0, 31, 0, 0, 0],
+}
+BG = np.array([250, 250, 248], np.uint8)
+SOLID = np.array([200, 202, 198], float)
+HIGHLIGHT = np.array([214, 96, 77], float)
+LINE = np.array([70, 72, 74], np.uint8)
+EDGE_HIGHLIGHT = np.array([190, 40, 30], np.uint8)
+
+
+def png(img: np.ndarray) -> bytes:
+    h, w, _ = img.shape
+    raw = b"".join(b"\x00" + img[y].tobytes() for y in range(h))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def data_url(png_bytes: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+
+
+def _size_colour(h: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    """Fine = deep blue, coarse = yellow, on a log scale between lo and hi."""
+    t = np.clip((np.log(np.maximum(h, 1e-12)) - np.log(lo)) / max(np.log(hi) - np.log(lo), 1e-9), 0, 1)
+    stops = np.array([[38, 70, 160], [40, 150, 170], [120, 190, 110], [235, 210, 70]], float)
+    x = t * (len(stops) - 1)
+    i = np.minimum(x.astype(int), len(stops) - 2)
+    f = (x - i)[:, None]
+    return stops[i] * (1 - f) + stops[i + 1] * f
+
+
+class Canvas:
+    def __init__(self, basis: dict[str, Any], points: np.ndarray, width: int = 960, height: int = 720):
+        self.b = basis
+        self.w, self.h = width, height
+        P = self._plane(points) if len(points) else np.zeros((1, 2))
+        lo, hi = P.min(axis=0), P.max(axis=0)
+        span = np.maximum(hi - lo, 1e-9)
+        self.scale = 0.88 * min(width / span[0], height / span[1])
+        self.mid = (lo + hi) / 2
+        self.img = np.tile(BG, (height, width, 1))
+        self.z = np.full((height, width), np.inf)
+        self.id = np.full((height, width), -1, dtype=np.int64)
+
+    def _plane(self, p: np.ndarray) -> np.ndarray:
+        rel = p - self.b["target"]
+        return np.stack([rel @ self.b["right"], rel @ self.b["up"]], axis=1)
+
+    def project(self, p: np.ndarray) -> np.ndarray:
+        """Pixels (x right, y down) and depth."""
+        q = self._plane(p)
+        x = (q[:, 0] - self.mid[0]) * self.scale + self.w / 2
+        y = self.h / 2 - (q[:, 1] - self.mid[1]) * self.scale
+        d = (p - self.b["eye"]) @ self.b["forward"]
+        return np.stack([x, y, d], axis=1)
+
+    def triangles(self, X: np.ndarray, T: np.ndarray, colours: np.ndarray, ids: np.ndarray) -> None:
+        if not len(T):
+            return
+        S = self.project(X)
+        A, B, C = S[T[:, 0]], S[T[:, 1]], S[T[:, 2]]
+        n = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
+        nn = np.linalg.norm(n, axis=1)
+        light = 0.45 + 0.55 * np.abs((n / np.where(nn > 0, nn, 1)[:, None]) @ self.b["forward"])
+        shade = np.clip(colours * light[:, None], 0, 255).astype(np.uint8)
+        xmin = np.floor(np.minimum(np.minimum(A[:, 0], B[:, 0]), C[:, 0])).astype(int)
+        xmax = np.ceil(np.maximum(np.maximum(A[:, 0], B[:, 0]), C[:, 0])).astype(int)
+        ymin = np.floor(np.minimum(np.minimum(A[:, 1], B[:, 1]), C[:, 1])).astype(int)
+        ymax = np.ceil(np.maximum(np.maximum(A[:, 1], B[:, 1]), C[:, 1])).astype(int)
+        small = (xmax - xmin) * (ymax - ymin) <= 4
+        # tiny triangles: one pixel each, nearest drawn last
+        idx = np.nonzero(small)[0]
+        if len(idx):
+            cx = np.clip(((A[idx, 0] + B[idx, 0] + C[idx, 0]) / 3).astype(int), 0, self.w - 1)
+            cy = np.clip(((A[idx, 1] + B[idx, 1] + C[idx, 1]) / 3).astype(int), 0, self.h - 1)
+            cz = (A[idx, 2] + B[idx, 2] + C[idx, 2]) / 3
+            order = np.argsort(-cz)
+            for j in order:
+                x, y = cx[j], cy[j]
+                if cz[j] < self.z[y, x]:
+                    self.z[y, x] = cz[j]
+                    self.img[y, x] = shade[idx[j]]
+                    self.id[y, x] = ids[idx[j]]
+        for i in np.nonzero(~small)[0]:
+            x0, x1 = max(xmin[i], 0), min(xmax[i], self.w - 1)
+            y0, y1 = max(ymin[i], 0), min(ymax[i], self.h - 1)
+            if x0 > x1 or y0 > y1:
+                continue
+            gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+            a, b, c = A[i], B[i], C[i]
+            den = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+            if abs(den) < 1e-12:
+                continue
+            l1 = ((b[1] - c[1]) * (gx - c[0]) + (c[0] - b[0]) * (gy - c[1])) / den
+            l2 = ((c[1] - a[1]) * (gx - c[0]) + (a[0] - c[0]) * (gy - c[1])) / den
+            l3 = 1 - l1 - l2
+            inside = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6)
+            if not inside.any():
+                continue
+            z = l1 * a[2] + l2 * b[2] + l3 * c[2]
+            zb = self.z[y0:y1 + 1, x0:x1 + 1]
+            win = inside & (z < zb)
+            zb[win] = z[win]
+            self.img[y0:y1 + 1, x0:x1 + 1][win] = shade[i]
+            self.id[y0:y1 + 1, x0:x1 + 1][win] = ids[i]
+
+    def lines(self, P0: np.ndarray, P1: np.ndarray, colour: np.ndarray, width: int = 1, tol: float = 0.0) -> None:
+        """Segments drawn where they are not hidden behind a surface (tol: how far in front they may sit)."""
+        if not len(P0):
+            return
+        a, b = self.project(P0), self.project(P1)
+        length = np.ceil(np.maximum(np.abs(b[:, 0] - a[:, 0]), np.abs(b[:, 1] - a[:, 1]))).astype(int) + 1
+        length = np.clip(length, 2, 2000)
+        seg = np.repeat(np.arange(len(a)), length)
+        t = np.concatenate([np.linspace(0, 1, n) for n in length]) if len(length) < 4000 else \
+            (np.arange(len(seg)) - np.repeat(np.cumsum(length) - length, length)) / np.repeat(length - 1, length)
+        p = a[seg] + (b[seg] - a[seg]) * t[:, None]
+        for dx in range(width):
+            for dy in range(width):
+                x = np.clip((p[:, 0] + dx - width // 2).astype(int), 0, self.w - 1)
+                y = np.clip((p[:, 1] + dy - width // 2).astype(int), 0, self.h - 1)
+                ok = p[:, 2] <= self.z[y, x] + tol
+                self.img[y[ok], x[ok]] = colour
+
+    def text(self, label: str, x: int, y: int, colour=(20, 20, 20), box=(255, 255, 255), scale: int = 2) -> None:
+        w = (6 * len(label) + 1) * scale
+        h = 9 * scale
+        x0 = int(np.clip(x - w // 2, 0, self.w - w - 1))
+        y0 = int(np.clip(y - h // 2, 0, self.h - h - 1))
+        self.img[y0:y0 + h, x0:x0 + w] = box
+        self.img[y0, x0:x0 + w] = (90, 90, 90)
+        self.img[y0 + h - 1, x0:x0 + w] = (90, 90, 90)
+        for k, ch in enumerate(label):
+            rows = _GLYPHS.get(ch, _GLYPHS[" "])
+            for r, bits in enumerate(rows):
+                for col in range(5):
+                    if bits >> (4 - col) & 1:
+                        yy = y0 + (r + 1) * scale
+                        xx = x0 + (1 + 6 * k + col) * scale
+                        self.img[yy:yy + scale, xx:xx + scale] = colour
+
+
+def _anchor(canvas: Canvas, ids: set[int]) -> tuple[int, int] | None:
+    mask = np.isin(canvas.id, list(ids))
+    if not mask.any():
+        return None
+    ys, xs = np.nonzero(mask)
+    # the visible pixel nearest the middle of the visible patch (so a label sits ON its face)
+    mx, my = np.median(xs), np.median(ys)
+    k = int(np.argmin((xs - mx) ** 2 + (ys - my) ** 2))
+    return int(xs[k]), int(ys[k])
+
+
+def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | None = None,
+           label: str | list[str] = "parts", width: int = 960, height: int = 720) -> tuple[bytes, dict[str, Any]]:
+    """A picture of the part (or of its mesh, coloured by element size) and what it shows, for the model."""
+    highlight = list(highlight or [])
+    hl_faces = {int(r[1:]) for r in highlight if r.startswith("F")}
+    hl_parts = {r for r in highlight if r.startswith("P")}
+    hl_edges = {int(r[1:]) for r in highlight if r.startswith("E")}
+    face_part = {int(f["tag"]): f["parts"] for f in scene.facts["faces"]}
+    for s, parts in face_part.items():
+        if hl_parts & set(parts):
+            hl_faces.add(s)
+    info: dict[str, Any] = {"view": basis["source"], "highlighted": highlight}
+    if mesh is not None and len(mesh.MT):
+        X, T, owner = mesh.MX, mesh.MT, mesh.MF
+        edge_len = (np.linalg.norm(X[T[:, 0]] - X[T[:, 1]], axis=1) + np.linalg.norm(X[T[:, 1]] - X[T[:, 2]], axis=1)
+                    + np.linalg.norm(X[T[:, 2]] - X[T[:, 0]], axis=1)) / 3
+        lo, hi = float(np.percentile(edge_len, 1)), float(np.percentile(edge_len, 99))
+        hi = max(hi, lo * 1.01)
+        colours = _size_colour(edge_len, lo, hi)
+        if hl_faces:
+            colours[np.isin(owner, list(hl_faces))] = colours[np.isin(owner, list(hl_faces))] * 0.5 + HIGHLIGHT * 0.5
+        info["colour_scale"] = f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)"
+    else:
+        X, T, owner = scene.X, scene.T, scene.F
+        colours = np.tile(SOLID, (len(T), 1))
+        if hl_faces:
+            colours[np.isin(owner, list(hl_faces))] = HIGHLIGHT
+    cv = Canvas(basis, X, width, height)
+    cv.triangles(X, T, colours, owner)
+    tol = basis["diag"] * 2e-3
+    if mesh is not None and len(T):
+        e = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+        e = np.unique(np.sort(e, axis=1), axis=0)
+        cv.lines(X[e[:, 0]], X[e[:, 1]], LINE, 1, tol)
+    # the CAD's edges as lines (the shape's outline), highlighted ones thick and red
+    L, Lc = scene.L, scene.Lc
+    if len(L) > 1:
+        same = Lc[:-1] == Lc[1:]
+        a, b, c = L[:-1][same], L[1:][same], Lc[:-1][same]
+        if mesh is None:
+            cv.lines(a, b, LINE, 1, tol)
+        if hl_edges:
+            m = np.isin(c, list(hl_edges))
+            cv.lines(a[m], b[m], EDGE_HIGHLIGHT, 3, tol * 3)
+    shown: list[str] = []
+    wanted = [label] if isinstance(label, str) else list(label)
+    if "parts" in wanted:
+        for p in scene.facts["parts"]:
+            ids = {int(f[1:]) for f in p["faces"]}
+            at = _anchor(cv, ids)
+            if at:
+                cv.text(p["id"], *at, colour=(255, 255, 255), box=(40, 40, 40))
+                shown.append(p["id"])
+    face_ids = ([int(f["tag"]) for f in scene.facts["faces"]] if "faces" in wanted else
+                [int(r[1:]) for r in wanted if isinstance(r, str) and r.startswith("F")])
+    for s in face_ids:
+        at = _anchor(cv, {s})
+        if at:
+            cv.text(f"F{s}", *at)
+            shown.append(f"F{s}")
+    edge_ids = ([int(e["tag"]) for e in scene.facts["edges"]] if "edges" in wanted else
+                [int(r[1:]) for r in wanted if isinstance(r, str) and r.startswith("E")])
+    for c in edge_ids:
+        pts = L[Lc == c]
+        if not len(pts):
+            continue
+        S = cv.project(pts)
+        for k in (len(S) // 2, len(S) // 3, 2 * len(S) // 3, 1, len(S) - 2):
+            k = int(np.clip(k, 0, len(S) - 1))
+            x, y = int(np.clip(S[k, 0], 0, cv.w - 1)), int(np.clip(S[k, 1], 0, cv.h - 1))
+            if S[k, 2] <= cv.z[y, x] + tol * 3:
+                cv.text(f"E{c}", x, y, colour=(150, 20, 20))
+                shown.append(f"E{c}")
+                break
+    info["labels_shown"] = shown
+    return png(cv.img), info

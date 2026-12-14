@@ -1,0 +1,175 @@
+# Responsibility: The acceptance list - each thing the user asked for with its tolerance, plus the quality limits - locked BEFORE the build, measured on every build, and the rule that keeps the best mesh so far.
+# Boundaries: code measures each line the way the engineer wrote it and says whether the number is inside the
+#             tolerance; the checker (another model) gives the pass/fail. Nobody changes a locked list after seeing a result.
+# Collaborates with: engineer/tools.py (state_plan writes it), engineer/mesh_facts.py (the numbers), engineer/checker.py, engineer/session.py.
+"""HOW A LINE IS MEASURED (the engineer picks one per line; these are what code can measure, not kinds of request):
+
+    element_size   {"where": [places], "stat": "median|mean|min|max|p10|p90"}  -> mm
+    size_ratio     {"where": [places], "to": [places], "stat": ...}             -> where / to
+    size_at        {"point": [x, y, z]}                                          -> mm near that point
+    spread         {"where": [places]}                                           -> p90 / p10 of the sizes there
+    element_count  {}                                                            -> elements
+    layer_count    {"where": [places]}                                           -> layers on that wall
+    min_quality    {"kind": optional "tetrahedra|hexahedra|prisms|pyramids"}    -> gmsh minSICN, worst element (of that kind)
+    inverted       {}                                                            -> inverted elements
+    max_non_ortho  {}                                                            -> OpenFOAM checkMesh, degrees (CFD)
+    max_skewness   {}                                                            -> OpenFOAM checkMesh (CFD)
+    kind_share     {"kind": "hexahedra|tetrahedra|prisms|pyramids"}              -> % of the elements
+    engine         {}                                                            -> the engine that built it
+    by_eye         {"look_for": "..."}                                           -> no number: the checker looks
+
+A line's bar is one of: target with tolerance_pct (or tolerance_abs); at_most; at_least; equals.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "min_quality",
+            "inverted", "max_non_ortho", "max_skewness", "kind_share", "engine", "by_eye")
+
+
+def check_line(line: dict[str, Any], exists) -> str:
+    m = line.get("measure") or {}
+    what = m.get("what")
+    if what not in MEASURES:
+        return f"{line.get('id')}: measure.what is one of {', '.join(MEASURES)}"
+    if what in ("element_size", "size_ratio", "spread") and not m.get("where"):
+        return f"{line.get('id')}: measure.where names no place; name the parts, faces, edges or regions"
+    if what == "size_ratio" and not m.get("to"):
+        return f"{line.get('id')}: measure.to names no place to compare with"
+    if what == "size_at" and not isinstance(m.get("point"), list):
+        return f"{line.get('id')}: measure.point is [x, y, z] in mm"
+    for key in ("where", "to"):
+        for r in m.get(key) or []:
+            if not isinstance(r, dict) and not exists(str(r)):
+                return f"{line.get('id')}: {r!r} is not in this model"
+    if what == "by_eye":
+        return "" if str(m.get("look_for") or "").strip() else f"{line.get('id')}: say what to look for"
+    bars = [k for k in ("target", "at_most", "at_least", "equals") if line.get(k) is not None]
+    if len(bars) != 1:
+        return f"{line.get('id')}: give exactly one of target (+ tolerance), at_most, at_least, equals"
+    if line.get("target") is not None and line.get("tolerance_pct") is None and line.get("tolerance_abs") is None:
+        return f"{line.get('id')}: a target needs tolerance_pct or tolerance_abs (sizes are about +-10-20%)"
+    if not str(line.get("says") or "").strip():
+        return f"{line.get('id')}: write the line in plain words in 'says'"
+    return ""
+
+
+def digest(lines: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps(lines, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def measure(line: dict[str, Any], mesh, engine: str) -> Any:
+    """The number this line is judged by, on one built mesh (None when it cannot be measured there)."""
+    m = line.get("measure") or {}
+    what = m.get("what")
+    stat = m.get("stat") or "median"
+
+    def size(places: list[Any]) -> float | None:
+        vals = []
+        weights = []
+        for r in places or []:
+            got = mesh.size_of(r)
+            if got.get("count"):
+                vals.append(float(got.get(stat, got.get("median"))))
+                weights.append(float(got["count"]))
+        if not vals:
+            return None
+        if stat == "min":
+            return min(vals)
+        if stat == "max":
+            return max(vals)
+        return sum(v * w for v, w in zip(vals, weights, strict=True)) / sum(weights)
+
+    if what == "element_size":
+        return size(m.get("where") or [])
+    if what == "size_ratio":
+        a, b = size(m.get("where") or []), size(m.get("to") or [])
+        return a / b if a and b else None
+    if what == "size_at":
+        got = mesh.at_points([m.get("point")])
+        return got[0].get("size_mm") if got else None
+    if what == "spread":
+        vals = [mesh.size_of(r) for r in m.get("where") or ["all"]]
+        p10 = min((v["p10"] for v in vals if v.get("count")), default=None)
+        p90 = max((v["p90"] for v in vals if v.get("count")), default=None)
+        return p90 / p10 if p10 and p90 else None
+    if what == "element_count":
+        return mesh.facts.get("elements")
+    if what == "layer_count":
+        layers = mesh.facts.get("layers") or {}
+        got = [layers.get(str(r)) for r in m.get("where") or ["all"]]
+        got = [g for g in got if g is not None]
+        return min(got) if got else layers.get("all")
+    if what == "min_quality":
+        quality = mesh.facts.get("quality") or {}
+        if m.get("kind"):
+            return (quality.get("min_by_kind") or {}).get(str(m["kind"]))
+        return quality.get("min")
+    if what == "inverted":
+        return (mesh.facts.get("quality") or {}).get("inverted")
+    if what in ("max_non_ortho", "max_skewness"):
+        return (mesh.facts.get("quality") or {}).get(what)
+    if what == "kind_share":
+        kinds = mesh.facts.get("kinds") or {}
+        total = sum(kinds.values()) or 1
+        return round(100.0 * kinds.get(str(m.get("kind")), 0) / total, 2)
+    if what == "engine":
+        return engine
+    return None
+
+
+def within(line: dict[str, Any], value: Any) -> bool | None:
+    """Is the measured number inside the line's bar? None when there is no number to judge."""
+    if (line.get("measure") or {}).get("what") == "by_eye" or value is None:
+        return None
+    if line.get("equals") is not None:
+        return str(value) == str(line["equals"])
+    v = float(value)
+    if line.get("at_most") is not None:
+        return v <= float(line["at_most"])
+    if line.get("at_least") is not None:
+        return v >= float(line["at_least"])
+    t = float(line["target"])
+    tol = abs(t) * float(line["tolerance_pct"]) / 100.0 if line.get("tolerance_pct") is not None \
+        else float(line.get("tolerance_abs") or 0.0)
+    return abs(v - t) <= tol
+
+
+def miss(line: dict[str, Any], value: Any) -> float:
+    """How far outside its bar a line is, as a share (0 = inside). A line with no number counts 0 here; the checker's
+    verdict carries it."""
+    ok = within(line, value)
+    if ok is None or ok:
+        return 0.0
+    if line.get("equals") is not None:
+        return 1.0
+    v = float(value)
+    for key, worse in (("at_most", v - float(line.get("at_most") or 0)), ("at_least", float(line.get("at_least") or 0) - v)):
+        if line.get(key) is not None:
+            return max(0.0, worse) / max(abs(float(line[key])), 1e-12)
+    t = float(line["target"])
+    tol = abs(t) * float(line["tolerance_pct"]) / 100.0 if line.get("tolerance_pct") is not None \
+        else float(line.get("tolerance_abs") or 0.0)
+    return max(0.0, abs(v - t) - tol) / max(abs(t), 1e-12)
+
+
+def scores(lines: list[dict[str, Any]], measured: dict[str, Any], verdicts: dict[str, bool] | None) -> dict[str, float]:
+    """Per line: how far off (0 = met). A checker fail on a line with no number counts as 1."""
+    out = {}
+    for ln in lines:
+        lid = ln["id"]
+        out[lid] = miss(ln, measured.get(lid))
+        if verdicts and verdicts.get(lid) is False and out[lid] == 0.0 and within(ln, measured.get(lid)) is None:
+            out[lid] = 1.0
+    return out
+
+
+def better(new: dict[str, float], best: dict[str, float], eps: float = 0.02) -> bool:
+    """The rebuild replaces the best mesh only if it is better on a line the best one failed and no worse anywhere."""
+    failed = [k for k, v in best.items() if v > 0]
+    gains = any(new.get(k, 0.0) < best[k] - 1e-9 for k in failed)
+    worse = any(new.get(k, 0.0) > best.get(k, 0.0) + eps for k in new)
+    return gains and not worse
