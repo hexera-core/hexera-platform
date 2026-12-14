@@ -63,10 +63,22 @@ How to read the table:
 
 ## Out of reach today, and why
 
-- **Not wired into the live job.** The engineer is a session object with its own tools. The intake chat, the
-  job graph and the mesh executor still run the old pipeline. Wiring it in means: start a session per job,
-  feed it the user's messages, picks and camera, stream its echo and report to the chat, and run its builds
-  where the meshers run. Not done here.
+- **Wired into the live job for FEA solids only, behind a switch that is off.** With `FEA_ENGINEER=on`, a 3D FEA
+  solid job on gmsh goes to the engineer (engines/fea_engineer.py) instead of the planner chain:
+  - The run's notes become its turn: the words, picked faces and marks.
+  - Its plan line goes to the live chat before the build, and its report after.
+  - The best mesh is written as the gmsh route's own files in metres. gmsh's finalize step and all gmsh gates
+    accept them (test_engineer_live).
+  - A change job carries the engineer's thread on from the job it was asked on. The thread lives in the attempt
+    workspace, so the review seed carries it to another worker.
+  - Anything it cannot finish goes back to the planner chain unchanged: the part not read, no mesh, or a shell.
+
+  Not wired yet:
+  - CFD (hex core, gmsh only).
+  - The camera view: the console does not send one.
+  - The old reviewer still runs after the engineer's checker.
+  - The engineer's builds run on the worker, not on the mesh machines. That is fine for small and mid-size parts.
+    Large parts need its builds sent to the mesh executor first.
 - **Only three engines are connected to the engineer:** gmsh (FEA), hex core, and gmsh only (CFD). snappy,
   cfMesh and snapgrid are described to the model but not connected. Asked for one, the engineer says so.
 - **Hex core cubes in WSL.** The hex core ran end to end for the engineer here (wall, 7 layers, checkMesh OK).

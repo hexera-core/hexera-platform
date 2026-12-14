@@ -1,0 +1,318 @@
+# Responsibility: The live FEA solid job on gmsh driven by the AI mesh engineer (engineer/session.py) instead of the planner chain, behind the FEA_ENGINEER switch: the user's words and picks in, the engineer's plan line and report out, the best mesh delivered in the route's own files.
+# Owns: the switch, the engineer's folder in the attempt workspace (and bringing it back for a change), and writing the delivered mesh as the gmsh route's files (metres).
+# Boundaries: no meshing decision of its own - the engineer decides, its route builds; anything it cannot do (no part read, no mesh, the shell route asked for) goes to engines/fea_driver.drive unchanged.
+# Collaborates with: engines/fea_driver.py (the chooser and the fallback), engineer/session.py, engineer/routes/gmsh_fea.py, engineer/ports.py, contracts/narration.py, contracts/user_notes.py.
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import shutil
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from meshpipeline.settings.env import optional_env
+
+logger = logging.getLogger(__name__)
+
+#: FEA_ENGINEER=on: a 3D FEA solid job is meshed by the AI mesh engineer; off (the default) = the planner chain.
+FEA_ENGINEER: bool = (optional_env("FEA_ENGINEER", "off") or "off").strip().lower() in ("on", "true", "1", "yes")
+#: the engineer's folder in the attempt workspace: its thread (session.json), the part's scene, every build
+ENGINEER_DIR = "engineer"
+#: the engineer's lines in the live chat
+OP_PLAN = "fea:engineer:plan"
+OP_REPORT = "fea:engineer:report"
+#: the engineer's thread restored for a change is looked for under the parent job's workspace on this machine
+_ATTEMPT_GLOB = "generation_*/attempt_*"
+
+
+def on(state: Mapping | None = None) -> bool:
+    """Whether the engineer meshes this run (the switch; the state is for a later per-job choice)."""
+    return FEA_ENGINEER
+
+
+# ------------------------------------------------------------------------------------------------ the user's turn
+def _notes(state: Mapping | None) -> list[Mapping]:
+    return [n for n in (state or {}).get("user_notes") or [] if isinstance(n, Mapping)]
+
+
+def turn_input(state: Mapping | None, already_said: list[str]) -> tuple[str, list[dict[str, Any]]]:
+    """(the words of this turn, the picks) from the run's notes: every note's words the engineer has not been given
+    yet, in order, and the faces / marks they carry (marks in millimetres, the engineer's frame)."""
+    from meshpipeline.contracts.user_notes import said
+
+    given = set(already_said)
+    words: list[str] = []
+    picks: list[dict[str, Any]] = []
+    for n in _notes(state):
+        text = said(n).strip()
+        if not text or text in given:
+            continue
+        given.add(text)
+        words.append(text)
+        for f in n.get("faces") or []:
+            if isinstance(f, Mapping) and str(f.get("id") or ""):
+                picks.append({"face": _face_id(f.get("id")), "label": str(f.get("label") or ""),
+                              "said_with": text})
+        m = n.get("mark")
+        if isinstance(m, Mapping) and isinstance(m.get("center_m"), list | tuple):
+            picks.append({"point": [float(v) * 1000.0 for v in m["center_m"]],
+                          "radius_mm": float(m.get("radius_m") or 0.0) * 1000.0,
+                          "ask": str(m.get("ask") or ""), "said_with": text})
+    return "\n".join(words), picks
+
+
+def _face_id(raw: Any) -> str:
+    """The scene's face id (F<gmsh tag>) of a picked face (the console's Face_k / k)."""
+    s = str(raw).strip()
+    digits = "".join(ch for ch in s if ch.isdigit())
+    return f"F{int(digits)}" if digits else s
+
+
+# ------------------------------------------------------------------------------------------- the engineer's folder
+def _parent_folder(parent_job: str) -> Path | None:
+    """The engineer's folder of the job a change was asked on, from that job's workspace on this machine or from its
+    review seed (which carries the attempt's small files). None when it cannot be had."""
+    if not parent_job:
+        return None
+    try:
+        import meshpipeline.settings.runtime as rtcfg
+        root = Path(rtcfg.WORKSPACE_BASE) / str(parent_job)
+        found = sorted(root.glob(f"{_ATTEMPT_GLOB}/{ENGINEER_DIR}/session.json"))
+        if found:
+            return found[-1].parent
+    except Exception:  # noqa: BLE001 - none found here: the seed below
+        logger.info("fea engineer: no local workspace for %s", parent_job, exc_info=True)
+    try:
+        from dataclasses import replace
+
+        import meshpipeline.settings.runtime as rtcfg
+        from meshpipeline.artifact_keys import review_seed_key
+        from meshpipeline.contracts.object_storage import get_object_store
+        from meshpipeline.sandbox.safe_extract import default_limits, safe_extract_tar
+
+        dest = Path(rtcfg.WORKSPACE_BASE) / ".engineer_seed" / str(parent_job)[:64]
+        got = dest / "out" / "attempt" / ENGINEER_DIR
+        if (got / "session.json").is_file():
+            return got
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        tgz = dest / "seed.tar.gz"
+        get_object_store().download_file(object_key=review_seed_key(str(parent_job)), destination=tgz)
+        # the seed's own limits (application/review_seed.restore): it is at most a few GB of small files
+        limits = replace(default_limits(), max_archive_bytes=max(tgz.stat().st_size + 1, 1),
+                         max_total_uncompressed_bytes=3 * 1024 ** 3, max_file_bytes=1024 ** 3)
+        safe_extract_tar(path=tgz, dest=dest / "out", limits=limits)
+        tgz.unlink(missing_ok=True)
+        return got if (got / "session.json").is_file() else None
+    except Exception as exc:  # noqa: BLE001 - no thread to carry on: the change starts a fresh one, said so
+        logger.info("fea engineer: the thread of %s was not restored (%s)", parent_job, type(exc).__name__)
+        return None
+
+
+def carry_over(parent: Path, here: Path) -> bool:
+    """Copy the parent's engineer folder into this run's, with every path in its thread pointed at the copy."""
+    try:
+        shutil.copytree(parent, here, dirs_exist_ok=True)
+        path = here / "session.json"
+        s = json.loads(path.read_text(encoding="utf-8"))
+        for b in (s.get("builds") or {}).values():
+            for k in ("mesh_path", "facts_path", "arrays_path"):
+                v = str(b.get(k) or "").replace("\\", "/")
+                at = v.rfind("/builds/")
+                if at < 0:
+                    continue
+                # the thread was written on another worker (or restored from the seed): the part from builds/ on
+                moved = here / v[at + 1:]
+                b[k] = str(moved) if moved.exists() else ""   # a file the seed left out (too big): not measured again
+        path.write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
+        return True
+    except Exception:  # noqa: BLE001 - a fresh thread then
+        logger.warning("fea engineer: the parent thread could not be carried over", exc_info=True)
+        return False
+
+
+# ------------------------------------------------------------------------------------------------------- units
+def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
+    """Millimetres per unit of the engineer's reading so its frame is the product's metres x 1000 (snapped to a power
+    of ten, as engines/fea_driver.staged_mm_per_unit does)."""
+    if scene_diag_mm <= 0 or metre_diag <= 0:
+        return 1.0
+    ratio = 1000.0 * metre_diag / scene_diag_mm
+    return 10.0 ** round(math.log10(ratio))
+
+
+# ----------------------------------------------------------------------------------------------------- delivery
+def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str) -> dict:
+    """The delivered engineer mesh (millimetres) as the gmsh route's files in the workspace, in metres: mesh.msh on
+    the CAD's face tags, the decks (mesh.inp, .bdf, .cdb), quality.json with the figures the gates and the result read,
+    and gmsh_spec.json. Returns quality.json's figures."""
+    import gmsh
+    import numpy as np
+
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
+    from meshpipeline.engines import fea_grading as FG
+    from meshpipeline.engines import fea_quality, fea_writers
+    from meshpipeline.engines.fea_quality import QUADRATIC_SCALED_JACOBIAN
+    from meshpipeline.engines.gmsh import driver as D
+    from meshpipeline.engines.gmsh import fea_region_tools as RT
+
+    source = "Hexera gmsh engine (AI mesh engineer)"
+    started = not gmsh.isInitialized()
+    if started:
+        gmsh.initialize(["-noenv"], interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("engineer_delivery")
+        gmsh.merge(str(mesh_mm))
+        gmsh.model.mesh.affineTransform([1e-3, 0, 0, 0, 0, 1e-3, 0, 0, 0, 0, 1e-3, 0])
+        gmsh.option.setNumber("Mesh.SaveAll", 1)
+        gmsh.write(str(ws / "mesh.msh"))
+        gmsh.model.remove()
+    finally:
+        if started and gmsh.isInitialized():
+            gmsh.finalize()
+    mesh, cad = RT.load_run(ws)
+    try:
+        RT.write_msh(mesh, cad, ws / "mesh.msh", keep_model=True)
+        deck = D._write_deck(gmsh, ws, discrete=False, source=source, by_tag=True)
+        etype = 11 if np.asarray(mesh.elements).shape[1] == 10 else 4
+        tags, _n = gmsh.model.mesh.getElementsByType(etype)
+        q = np.asarray(gmsh.model.mesh.getElementQualities(list(tags), "minSICN"), float) if len(tags) \
+            else np.zeros(0)
+        bounds = D._final_node_bounds(gmsh)
+    finally:
+        if gmsh.isInitialized() and gmsh.model.list():
+            gmsh.model.remove()
+        if cad is not None:
+            cad.close()
+        elif gmsh.isInitialized():
+            gmsh.finalize()
+    order = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
+    floor = QUADRATIC_SCALED_JACOBIAN if order > 1 else D.SICN_FLOOR
+    exports = fea_writers.write_all(ws, mesh, cad_names=deck.get("cad_face_names") or {},
+                                    units=str(COMPLETED_MESH_UNIT.value), source=source)
+    shape = fea_quality.measure(mesh)
+    ix = RT._Ix(mesh)
+    jump = FG.size_jumps(ix.X, ix.C)
+    edges = RT._edge_len(ix.X, ix.C)
+    n_el, low = int(len(mesh.elements)), int((q < floor).sum())
+    fatal = [f"{shape['fea_inverted']} inverted element(s) (Jacobian not above zero)"] if shape.get("fea_inverted") \
+        else []
+    figures = {
+        "cells": n_el, "nodes": int(len(mesh.node_ids)), "element_order": order,
+        "min_sicn": round(float(q.min()), 4) if len(q) else 0.0,
+        "sicn_low_fraction": round(low / n_el, 6) if n_el else 1.0,
+        "fatal": fatal, "quality_bar": "fea", "sicn_floor": floor, "elements_under_floor": low,
+        "bounds": bounds, "groups": {"free": "free"}, "default_group": "free", "default_group_used": True,
+        "deck": deck, **({"fea_size_jump": jump} if jump else {}),
+        **{k: shape.get(k) for k in ("fea_min_scaled_jacobian", "fea_max_jacobian_ratio", "fea_max_aspect_ratio",
+                                     "fea_min_dihedral_deg", "fea_max_dihedral_deg", "fea_inverted") if k in shape},
+        "fea": {"plan": False, "quality": shape, "exports": exports},
+        "engineer": {"controls": controls, "report": report},
+    }
+    (ws / "quality.json").write_text(json.dumps(figures, indent=1, default=float))
+    median = float(np.median(edges)) if len(edges) else 0.0
+    (ws / "gmsh_spec.json").write_text(json.dumps({
+        "element_order": order, "size": {"mode": "absolute", "value": round(median, 9)}, "optimize": True,
+        "made_by": "the AI mesh engineer", "controls": controls}, indent=1, default=str))
+    return figures
+
+
+# ---------------------------------------------------------------------------------------------------------- run
+async def _say(publish: Any, text: str, op_id: str, quoted: list[str]) -> None:
+    from meshpipeline.contracts import narration as N
+    try:
+        await N.asay(publish, text, op_id=op_id, quoted=quoted)
+    except Exception:  # noqa: BLE001 - a line not shown never costs the run
+        logger.info("fea engineer: a chat line was not published", exc_info=True)
+
+
+async def drive(workspace, state, *, job_id: str, publish, run, source_path: str = ""):
+    """engines/fea_driver.drive's contract, the engineer meshing. Falls back to that driver (never fatal) when the
+    part cannot be read here, no mesh was made, or the user's words take the job to the shell route."""
+    from meshpipeline.engineer.ports import router_checker, router_engineer
+    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
+    from meshpipeline.engineer.session import EngineerSession
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines.mark_measure import change_job_of
+
+    async def _old(why: str):
+        logger.info("fea engineer: the planner chain meshes this run (%s) - job_id=%s", why, job_id)
+        return await FD.drive(workspace, state, job_id=job_id, publish=publish, run=run, source_path=source_path)
+
+    ws = Path(workspace)
+    step = FD.staged_solid(ws)
+    if step is None:
+        return await _old("no staged solid")
+    here = ws / ENGINEER_DIR
+    parent = change_job_of(state)
+    if parent and not (here / "session.json").exists():
+        got = await asyncio.to_thread(_parent_folder, parent)
+        if got is not None:
+            await asyncio.to_thread(carry_over, got, here)
+    try:
+        _box, metre_diag = await asyncio.to_thread(FD._metre_box, step)
+    except Exception:  # noqa: BLE001
+        return await _old("the part's size could not be read")
+    s = state or {}
+    user = str(s.get("user_id") or "")
+    carried = (here / "scene" / "scene.json").exists()
+    try:
+        if carried:
+            # the change's thread already has the part's scene (and its millimetres): its ids stay the same
+            loaded = json.loads((here / "scene" / "scene.json").read_text()).get("loaded") or {}
+            route = GmshFea(step, float(loaded.get("unit_to_mm") or 1.0))
+        else:
+            route = GmshFea(step, 1.0)
+            scene = json.loads((await asyncio.to_thread(route.scene, here)).read_text())
+            k = mm_factor(float(scene.get("diag_mm") or 0.0), metre_diag)
+            if abs(k - 1.0) > 1e-9:
+                route = GmshFea(step, k)
+                shutil.rmtree(here / "scene", ignore_errors=True)
+                await asyncio.to_thread(route.scene, here)
+    except Exception as exc:  # noqa: BLE001
+        return await _old(f"the part was not read: {exc}")
+
+    session = EngineerSession(here, purpose="fea", routes={"gmsh": route},
+                              engineer=router_engineer(job_id, user), checker=router_checker(job_id, user))
+    words, picks = turn_input(state, list(session.s.get("said") or []))
+    if not words:
+        words = "Mesh this part for FEA."
+    quoted = [w for w in words.splitlines() if w]
+    first = [True]
+
+    async def on_say(text: str) -> None:
+        await _say(publish, text, OP_PLAN if first[0] else OP_REPORT, quoted)
+        first[0] = False
+
+    session.on_say = on_say
+    try:
+        out = await session.turn(words, picks=picks)
+    except Exception as exc:  # noqa: BLE001 - never fatal: the planner chain meshes it
+        logger.warning("fea engineer: the turn failed", exc_info=True)
+        return await _old(f"the engineer stopped: {type(exc).__name__}")
+    if out.handoff:
+        return await _old("the user's words ask for the shell route")
+    if not out.mesh_path or not Path(out.mesh_path).exists():
+        return await _old("the engineer delivered no mesh")
+    build = session.s["builds"].get(str(out.delivered), {})
+    report = "\n".join(out.messages[1:]) if len(out.messages) > 1 else (out.messages[0] if out.messages else "")
+    try:
+        await asyncio.to_thread(write_delivery, ws, Path(out.mesh_path), controls=list(build.get("controls") or []),
+                                report=report)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fea engineer: the delivered mesh could not be written", exc_info=True)
+        return await _old(f"the mesh could not be written: {type(exc).__name__}")
+    from meshpipeline.contracts.user_notes import record_remark
+    record_remark(ws, report, by="mesh_engineer", whole=True)
+    (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
+                                                    "build": out.delivered}, indent=1))
+    await run.fence("deliver builder outcome")
+    outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
+    return outcome.produced_deliverable, (outcome.terminal_value or FD.BUILD_FAILED), outcome
+
+
+__all__ = ["ENGINEER_DIR", "FEA_ENGINEER", "carry_over", "drive", "mm_factor", "on", "turn_input", "write_delivery"]

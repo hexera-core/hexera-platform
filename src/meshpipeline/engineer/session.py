@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,6 +88,9 @@ class EngineerSession:
         self.scene: Scene | None = None
         self.t: dict[str, Any] = {}
         self.live: list[dict[str, Any]] = []
+        #: called with each line the user reads, as soon as it is written (the live chat); None = read at the end
+        self.on_say: Callable[[str], Awaitable[None]] | None = None
+        self._said_upto = 0
 
     # ------------------------------------------------------------------------------------------------ persistence
     def save(self) -> None:
@@ -185,8 +188,10 @@ class EngineerSession:
         self.live.append({"role": "user", "content": PR.turn_text(words, self.t["picks"], camera is not None,
                                                                    before)})
         out = TurnOutcome()
+        self._said_upto = 0
         try:
             await self._run(out)
+            await self._flush(out)
         finally:
             self.s["turns"].append({k: v for k, v in self.t.items() if k not in ("started",)})
             self.save()
@@ -233,6 +238,7 @@ class EngineerSession:
                     self.live.append(tool_result_turn(call, json.dumps({"skipped": "the turn already ended"})))
                     continue
                 result, pics, terminal = await self._call(call.name, args, out)
+                await self._flush(out)
                 self.live.append(tool_result_turn(call, json.dumps(result, default=str)))
                 pictures += [(result.get("look", ""), p) for p in pics]
                 ended = ended or terminal
@@ -245,6 +251,18 @@ class EngineerSession:
             self.save()
             if ended:
                 break
+
+    async def _flush(self, out: TurnOutcome) -> None:
+        """Hand every line written since the last flush to on_say (a line that cannot be shown never ends the turn)."""
+        while self._said_upto < len(out.messages):
+            line = out.messages[self._said_upto]
+            self._said_upto += 1
+            if self.on_say is None:
+                continue
+            try:
+                await self.on_say(line)
+            except Exception:      # noqa: BLE001
+                logger.warning("engineer: a line was not shown live", exc_info=True)
 
     async def _ask_engineer(self, tools: list[dict[str, Any]]) -> ModelRoundResult | None:
         for _attempt in range(2):
