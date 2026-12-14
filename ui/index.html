@@ -31,7 +31,6 @@
       <span class="brand-name">HEXERA</span>
     </div>
     <div class="h-spacer"></div>
-    <button class="chip" id="wb-toggle" type="button" hidden aria-pressed="false">Hide conversation</button>
     <div class="chip chip-status" id="api-status" data-state="checking" role="status" aria-live="polite"><div class="dot" id="dot"></div><span id="api-lbl">Checking connection</span></div>
   </header>
 
@@ -39,6 +38,8 @@
 
   <div id="upload-bar">
     <input type="file" id="step-file-input" data-accept-from-capabilities="" class="sr-only" aria-label="Upload a geometry file">
+    <!-- the chat fold: shown once a viewer owns the page (css/workbench.css) -->
+    <button class="chip" id="wb-toggle" type="button" hidden aria-pressed="false">Hide chat</button>
     <span id="file-label"></span>
     <button id="upload-btn" type="button">Browse files</button>
   </div>

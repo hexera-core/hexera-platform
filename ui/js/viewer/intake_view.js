@@ -18,14 +18,14 @@ export function takeOver(box, anchorEl) {
   const tg = document.getElementById("wb-toggle");
   if (tg) { tg.hidden = false;
     tg.onclick = () => { const on = app.classList.toggle("wb-collapsed");
-      tg.textContent = on ? "Show conversation" : "Hide conversation";
+      tg.textContent = on ? "Show chat" : "Hide chat";
       tg.setAttribute("aria-pressed", on ? "true" : "false"); }; }
   return () => {
     box.remove();
     const left = [...wb.querySelectorAll(".viewer")];
     if (left.length) { left[left.length - 1].hidden = false; return; }
     app.classList.remove("wb", "wb-collapsed");
-    if (tg) { tg.hidden = true; tg.textContent = "Hide conversation"; tg.setAttribute("aria-pressed", "false"); }
+    if (tg) { tg.hidden = true; tg.textContent = "Hide chat"; tg.setAttribute("aria-pressed", "false"); }
   };
 }
 
