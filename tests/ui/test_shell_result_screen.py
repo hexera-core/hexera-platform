@@ -85,7 +85,9 @@ def test_the_result_screen_of_a_shell_run_is_the_shell(live, shell_payload):
                status: document.getElementById('v-status-{job}').textContent,
                verdict: bar.querySelector('.rp-verdict').innerText.trim(),
                text: document.getElementById('viewer-{job}').innerText}}; }})()""")
-    assert got["keys"] == ["Elements", "Worst Jacobian", "Time"], got
+    # the count is the viewport's own line (clean screen, 14 Dec); what the mesh is made of is the last row
+    assert got["keys"] == ["Worst Jacobian", "Time", "Element type"], got
+    assert got["vals"][2].startswith("4-node quads"), got
     assert got["status"].startswith("your delivered FEA mesh · A mid-surface shell: ")
     assert "each element carries its wall thickness in the file" in got["status"]
     assert f"{rec['elements']:,} plate elements" in got["status"]

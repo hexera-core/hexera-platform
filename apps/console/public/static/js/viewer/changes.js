@@ -68,6 +68,58 @@ export function rowWords(r) {
   return { main, elsewhere: sentence(r && r.elsewhere && r.elsewhere.said), moved: !!(r && r.elsewhere && r.elsewhere.moved) };
 }
 
+/* a size as a row shows it: two figures under 10 ("0.39", "1.7"), whole numbers above */
+const sizeFig = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "";
+  return Math.abs(n) >= 10 ? String(Math.round(n)) : String(Number(n.toPrecision(2)));
+};
+
+/** A changed place's name as a table row says it: "the flat face, 5 × 4.25 mm" reads "Flat face 5 × 4.25 mm". */
+export function placeName(label) {
+  const s = String(label || "").replace(/\s+/g, " ").trim().replace(/^the\s+/i, "")
+    .replace(/^(.*?\b(?:face|hole|wall|surface|fillet|edge|pipe)),\s*/i, "$1 ");
+  return s ? cap(s) : "A face";
+}
+
+/** CLEAN SCREEN (14 Dec): A CHANGED PLACE IN ONE ROW - what was asked in a word, the size before -> after as measured
+ *  ("0.15 → 0.39 mm"; "now 0.39 mm" when the size before is not known), the state when it is not plainly done
+ *  ("Partly done", "Not done", "Not measured" when the server measured neither), and the full sentence (the reason,
+ *  what to try) kept for the state's small expand.
+ *  `r`: the server's mark result (mark_results[i]) or null; `ask`: the button's key, `note`: the user's own words. */
+export function changeFacts(r, { ask = "", note = "" } = {}) {
+  const st = String((r && r.status) || "");
+  const asked = (r && r.asked) || {};
+  const own = String(asked.words || note || "").trim();
+  const word = ASK_SHORT[asked.kind] || ASK_SHORT[ask]
+    || (own ? (own.length > 40 ? own.slice(0, 39).trimEnd() + "…" : own).replace(/^./, (c) => c.toLowerCase()) : "");
+  const m = (r && Array.isArray(r.measured) ? r.measured : []).find((x) => x && (x.before != null || x.after != null));
+  const w = r ? rowWords(r) : { main: "", elsewhere: "", moved: false };
+  let value = "", unmeasured = false;
+  if (m) {
+    const u = m.unit ? ` ${m.unit}` : "";
+    // the size before and after; with no size before, the size now (never a made-up "before")
+    value = m.before != null && m.after != null ? `${sizeFig(m.before)} → ${sizeFig(m.after)}${u}`
+      : m.after != null ? `now ${sizeFig(m.after)}${u}` : `was ${sizeFig(m.before)}${u}`;
+  } else if (r && /not measured|could not be measured|is not known/i.test(String(r.said || ""))) unmeasured = true;
+  const state = st === "not_done" ? { word: "Not done", cls: "d-no" } : st === "partly" ? { word: "Partly done", cls: "d-part" }
+    : unmeasured ? { word: "Not measured", cls: "d-unk" } : null;
+  // the sentence under the expand: the server's, without the lead the state already says
+  const why = w.main.replace(/^(?:Not done|Partly done)\.\s*/, "");
+  // a done row with no figures says its own sentence on the row - the measure in words ("now about 1.7 mm, down from 3.3")
+  const line = !value && !state && why ? why : "";
+  return { ask: word, value, state, why: state ? why : "", line, words: w.main, elsewhere: w.elsewhere, moved: w.moved };
+}
+
+/** The elsewhere line as table rows: "Elsewhere: no change measured - 300,468 -> 295,325 elements." reads
+ *  [["Elsewhere", "no change measured"], ["Elements", "300,468 → 295,325"]]. */
+export function elsewhereRows(said) {
+  const t = String(said || "").trim().replace(/^Elsewhere:\s*/i, "").replace(/\.$/, "");
+  const n = t.match(/^(.*?)(?:\s*[-,]\s*|\s+)([\d,]+)\s*->\s*([\d,]+)\s+elements$/);
+  if (n && n[1]) return [["Elsewhere", n[1]], ["Elements", `${n[2]} → ${n[3]}`]];
+  return [["Elsewhere", t.replace(/\s*->\s*/g, " → ")]];
+}
+
 /** VER-mark23: the counts of two meshes, said when the server measured nothing elsewhere - measured, never assumed.
  *  CHAT-N3 (job 7208969d, 12 Dec): "Elsewhere: the mesh got finer, 19,005 -> 27,232" from the totals alone, while an
  *  untouched face kept its size - most of the rise was the marked face. Totals say nothing of elsewhere: totals only. */
@@ -546,7 +598,8 @@ function showDone(ctx, { flyTo }) {
     const label = m ? m.label : where.whole ? "The whole mesh"
       : (where.faces && where.faces.length ? faceWords(where.faces[0].label || where.faces[0]) : "The place you marked");
     const asked = m ? (m.note || ASK_WORDS[m.ask] || "") : ((r && r.asked && (r.asked.words || ASK_WORDS[r.asked.kind])) || "");
-    rows.push({ n: i + 1, c, rad, nrm: m && m.nrm, light: m && m.light, col: ACCENT_HEX, label, asked, r });
+    const facts = changeFacts(r, { ask: m ? m.ask : "", note: m ? m.note : "" });
+    rows.push({ n: i + 1, c, rad, nrm: m && m.nrm, light: m && m.light, col: ACCENT_HEX, label, asked, r, facts });
   }
   const actors = [], pins = [];
   rows.forEach((row) => {
@@ -562,18 +615,29 @@ function showDone(ctx, { flyTo }) {
     pins.push(ctx.overlay.anchor(el, () => row.c, { normal: () => row.nrm || null }));
   });
   rw.render();
-  const line = (row) => {
-    const r = row.r;
-    if (!r) return `<p class="d-said">${row.asked ? "You asked: " + esc(sentence(row.asked)) : "Changed as you asked."}</p>`
-      + (elseWords ? `<p class="d-said d-else">${esc(elseWords)}</p>` : "");
-    const st = String(r.status || "");
-    const w = rowWords(r);
-    const other = w.elsewhere || elseWords;
-    return `<p class="d-said ${st === "not_done" ? "d-no" : st === "partly" ? "d-part" : ""}">${esc(w.main)}</p>`
-      + (other ? `<p class="d-said d-else${w.moved ? " d-part" : ""}">${esc(other)}</p>` : "");
+  // WHAT MOVED ELSEWHERE is one line under the rows when every row says the same (it is the whole mesh's), else each
+  // row keeps its own under its expand
+  const elses = [...new Set(rows.map((row) => row.facts.elsewhere).filter(Boolean))];
+  const common = elses.length === 1 && rows.every((row) => !row.r || row.facts.elsewhere === elses[0]) ? elses[0] : "";
+  const commonMoved = !!common && rows.some((row) => row.facts.moved);
+  /* one row: the number, the place and what was asked, the size before -> after (or the state), Show; the reason and
+     what to try under the state's own small expand */
+  const rowHtml = (row) => {
+    const f = row.facts;
+    const own = !common && f.elsewhere ? f.elsewhere : "";
+    const why = [f.why, own].filter(Boolean).join(" ");
+    const l2 = row.r ? `${f.value ? `<span class="d-val num">${esc(f.value)}</span>` : ""}`
+        + (f.line ? `<span class="d-line">${esc(f.line)}</span>` : "")
+        + (f.state ? `<button type="button" class="d-st ${f.state.cls}" aria-expanded="false" title="Why">${esc(f.state.word)}</button>` : "")
+      : `<span class="d-line">${row.asked ? "Asked: " + esc(sentence(row.asked).replace(/\.$/, "")) : "Changed as you asked"}</span>`;
+    return `<div class="d-row" data-n="${row.n}"><span class="v-num num">${row.n}</span>
+        <div class="d-body"><div class="d-l1"><span class="d-name">${esc(placeName(row.label))}</span>`
+      + (row.r && f.ask ? `<span class="d-ask"> · ${esc(f.ask)}</span>` : "") + `</div>`
+      + (l2 ? `<div class="d-l2">${l2}</div>` : "")
+      + (why || (!f.state && own) ? `<p class="d-said d-why"${f.state ? " hidden" : ""}>${esc(why || own)}</p>` : "")
+      + `</div>${row.c ? `<button type="button" class="v-btn v-quiet d-show" data-n="${row.n}">Show</button>` : ""}</div>`;
   };
-  // VER-mark23: no measure from the server -> the two meshes' element counts, measured (the job records), when known
-  let elseWords = "";
+  const elseRow = (k, v, moved) => `<div class="d-else"><span>${esc(k)}</span><span class="num${moved ? " d-part" : ""}">${esc(v)}</span></div>`;
   // RESULT-8: one control - the earlier mesh left of a line across the canvas, the new one right of it; not offered on
   // a mesh too big to hold twice in the page
   const drawn = ctx.entries.reduce((a, e) => a + (e.nCells || 0), 0);
@@ -582,20 +646,27 @@ function showDone(ctx, { flyTo }) {
   const canSplit = !!earlier && drawn <= SPLIT_MAX_FACES;
   sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${canSplit
       ? `<button type="button" class="d-ba" aria-pressed="false" title="The earlier mesh and the new one side by side - drag the line to compare">Before | After</button>` : ""}</div>`
-    + rows.map((row) => `<div class="d-row"><span class="v-num num">${row.n}</span>
-        <div class="d-body"><div class="f-title">${esc(row.label)}</div>${line(row)}</div>
-        ${row.c ? `<button type="button" class="v-btn v-quiet d-show" data-n="${row.n}">Show</button>` : ""}</div>`).join("");
+    + rows.map(rowHtml).join("")
+    + (common ? `<div class="d-elses">${elsewhereRows(common).map(([k, v], i) => elseRow(k, v, commonMoved && !i)).join("")}</div>` : "");
   sec.hidden = false;
+  // a state opens its reason in place
+  sec.querySelectorAll(".d-st").forEach((b) => {
+    b.onclick = () => {
+      const p = b.closest(".d-body").querySelector(".d-why");
+      if (!p) return;
+      const on = b.getAttribute("aria-expanded") !== "true";
+      b.setAttribute("aria-expanded", String(on)); p.hidden = !on;
+    };
+  });
+  // VER-mark23: no measure from the server -> the two meshes' element counts, measured (the job records), when known
   if (opts.replaces && !rows.some((row) => row.r && row.r.elsewhere)) {
     const cells = (d) => d && d.final_result && d.final_result.mesh_size && d.final_result.mesh_size.cells;
     Promise.all([getJob(opts.replaces, { throwOnError: false }), getJob(job, { throwOnError: false })])
       .then(([a, b]) => {
-        elseWords = countsWords(cells(a), cells(b));
-        if (!elseWords) return;
-        sec.querySelectorAll(".d-body").forEach((el) => {
-          if (el.querySelector(".d-else")) return;
-          const p = document.createElement("p"); p.className = "d-said d-else"; p.textContent = elseWords; el.appendChild(p);
-        });
+        const x = Math.round(Number(cells(a)) || 0), y = Math.round(Number(cells(b)) || 0);
+        if (!x || !y || sec.querySelector(".d-else")) return;
+        const n0 = (v) => v.toLocaleString("en-US");
+        sec.insertAdjacentHTML("beforeend", elseRow("Elements", `${n0(x)} → ${n0(y)}`, false));
       }).catch(() => {});
   }
   sec.querySelectorAll(".d-show").forEach((b) => {
@@ -705,7 +776,8 @@ function showDone(ctx, { flyTo }) {
   };
   if (ba) ba.onclick = () => (split ? close() : open());
   window._vdbg = window._vdbg || {};
-  window._vdbg[job + ":done"] = { rows: () => rows.map((r) => ({ n: r.n, label: r.label, said: sec.querySelectorAll(".d-said")[r.n - 1]?.textContent || "" })),
+  window._vdbg[job + ":done"] = { rows: () => rows.map((r) => ({ n: r.n, label: r.label, said: r.facts.words || "",
+      shown: sec.querySelector(`.d-row[data-n="${r.n}"]`)?.textContent.replace(/\s+/g, " ").trim() || "" })),
     rings: () => actors.length, pins: () => pins.length,
     // RESULT-8: the split - where the line is (0..1 across the canvas) and its two planes' normals, the earlier mesh's
     // actors shown; to(fx) moves the line as a drag does

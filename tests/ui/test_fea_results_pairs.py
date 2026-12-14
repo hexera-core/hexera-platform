@@ -48,7 +48,8 @@ def _render(live, block: dict, host: str) -> dict:
               colour: alert ? getComputedStyle(alert.querySelector('b')).color : null,
               border: alert ? getComputedStyle(alert).borderTopColor : null,
               pairs: [...el.querySelectorAll('.fe-pair')].map((li) => [li.className, li.textContent]),
-              summary: el.querySelector('.fe-asm .tr-sum').textContent};
+              summary: el.querySelector('.fe-asm .tr-sum').textContent,
+              joins: (el.querySelector('.fe-joins > div') || {}).title || ''};
     })()""".replace("__HOST__", host).replace("__BLOCK__", json.dumps(block)), timeout=30)
 
 
@@ -70,7 +71,10 @@ def test_an_open_bonded_pair_is_named_in_red_and_a_closed_run_is_quiet(live):
     # the screen keeps the short form: how the parts are joined, in one line. Every pair as it was
     # joined is in the Mesh report (tests/unit/render/test_mesh_report.py), never a list here
     assert got["pairs"] == []
-    assert "Pairs: 2 bonded, 1 contact, 0 off (1 set on the stage)." in got["summary"]
+    # clean screen (14 Dec): a row of the key table - "Joins  2 bonded · 1 contact  tied · 1 set on the stage" - and
+    # the server's whole sentence on hover
+    assert got["summary"] == "2 bonded · 1 contacttied · 1 set on the stage", got["summary"]
+    assert "Pairs: 2 bonded, 1 contact, 0 off (1 set on the stage)." in got["joins"]
     from meshpipeline.render.mesh_report import mesh_report_html
     page = mesh_report_html({"surface": {"fea": {"assembly": assembly_block(_asm([OPEN]))}}})
     assert "Part_2 and Part_3: Contact - set to Contact on the stage" in page and 'class="alert"' in page

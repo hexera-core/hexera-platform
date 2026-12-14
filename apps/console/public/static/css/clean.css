@@ -1,0 +1,162 @@
+/* Responsibility: The clean screen (14 Dec): lay out the result panel, the file bar and the run box in the chat the
+   way an engineering tool lays out a property table - one line per item, the label left and the value right in
+   tabular figures, hairline dividers, 4/8 px spacing, two text sizes (13 px for values and names, 12 px for labels
+   and notes).
+   Boundaries: layout, spacing and type only. Every colour is a token from tokens.css; the theme is theme.css's and
+   this sheet recolours nothing. Loaded last (ui/index.html, apps/console legacy-styles.tsx). */
+
+/* ============================== the result panel ============================== */
+
+/* the panel's order: the verdict and its table, how the parts are joined (a row of the same table), then the
+   downloads, the lists, the change and the selection */
+.v-bar>*{order:2}
+.v-bar>.rp-head{order:0}
+.v-bar>.v-fea{order:1}
+.v-bar>.v-sec{padding:12px 16px}
+
+/* ---------- the verdict ---------- */
+.v-bar>.rp-head{gap:8px;padding:16px 16px 12px}
+.rp-verdict{align-items:flex-start;gap:8px;line-height:18px}
+.rp-verdict .rp-vm{width:18px;height:18px}
+.rp-verdict .rp-vm svg{width:10px;height:10px}
+.v-bar .rp-verdict b.v-title{font:600 13px/18px var(--sans);letter-spacing:0;white-space:normal}
+.rp-vt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.rp-vsub{font:400 12px/16px var(--sans);color:var(--text-muted)}
+.rp-current-h{font:600 13px/18px var(--sans)}
+
+/* ---------- the key figures: a property table ---------- */
+.rp-keys,.rp-kv{display:flex;flex-direction:column;gap:0;margin:0}
+.rp-keys>div,.rp-kv>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px;min-width:0;
+  min-height:28px;padding:5px 0;border-top:1px solid var(--divider)}
+.rp-keys>div:first-child{border-top:0}
+.rp-keys dt,.rp-kv dt{flex:none;margin:0;font:400 12px/18px var(--sans);color:var(--text-muted)}
+.rp-keys dd,.rp-kv dd{min-width:0;margin:0;text-align:right;font:500 13px/18px var(--sans);color:var(--text-bright,var(--text));
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.rp-keys dd small,.rp-kv dd small{margin-left:6px;font:400 12px/18px var(--sans);color:var(--text-faint)}
+.rp-keys .bad dd{color:var(--warn)}
+.rp-keys .rp-made{margin:0}
+.rp-keys .rp-made dd{font-weight:400;color:var(--text)}
+/* how the parts are joined, right under the table it belongs to */
+.v-bar:has(>.v-fea .fe-asm)>.rp-head{padding-bottom:0}
+.v-bar>.v-fea>.v-sec{padding:0 16px 12px;border-top:0}
+.v-fea .fe-asm{display:flex;flex-direction:column;gap:8px}
+.v-fea .fe-asm:has(.fe-open) .fe-joins>div{border-top:0}
+.v-fea .tr-sum{font:400 12px/18px var(--sans);color:var(--text-muted)}
+.v-fea .fe-joins dd.tr-sum{font:500 13px/18px var(--sans);color:var(--text-bright,var(--text))}
+.v-fea .fe-view-note,.v-fea .fe-faces-short{padding-top:4px}
+
+/* ---------- download and report ---------- */
+.v-bar>.v-sec.v-dl{padding:12px 16px}
+.rp-dlrow{gap:8px}
+.rp-dltrig,.rp-signoff{height:32px;font-size:13px}
+.rp-dltrig{gap:8px;padding:0 10px}
+.rp-signoff{gap:6px;padding:0 12px}
+.rp-dltrig span{font-size:12px}
+
+/* ---------- limits, hot spots, notes: one row each, the figure right ---------- */
+.v-bar>.v-sec.rp-lists{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:4px 16px}
+.rp-lists>*{width:100%;min-width:0}
+.rp-gh.rp-gh-same{display:none}
+.rp-gh.rp-gh-same+.rp-kind{border-top:0}
+.rp-lists>.rp-check-host:not(:empty){display:block;order:0}
+.rp-lists>.rp-spots-host{order:1}
+.rp-lists>.rp-notes-host{order:2}
+.rp-lists .rp-check{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;justify-self:stretch;
+  gap:0 12px;min-height:32px}
+.rp-lists .rp-check label{font:400 12px/18px var(--sans);color:var(--text-muted)}
+.rp-lists .rp-checksel{height:24px;padding:0 4px;font:500 13px/18px var(--sans);text-align:right}
+.rp-lists .rp-checknote{flex-basis:100%;margin:0 0 8px;font:400 12px/16px var(--sans);color:var(--text-faint)}
+.rp-lists .rp-spots-host:not(:empty),.rp-lists .rp-notes-host:not(:empty){border-top:1px solid var(--divider)}
+.rp-lists>.rp-check-host:empty+.rp-notes-host,.rp-lists>.rp-spots-host:first-child:not(:empty){border-top:0}
+.rp-notes-host .rp-drop{margin-top:0;padding-top:0;border-top:0}
+.rp-drop>summary{height:32px;gap:6px;padding:0;font:500 13px/18px var(--sans);color:var(--text)}
+.rp-drop>summary .rp-n{margin-left:auto;font:400 12px/18px var(--sans);color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rp-drop .rp-hint{margin-left:0;font:400 12px/18px var(--sans);color:var(--text-faint)}
+.rp-drop .rp-hint::before{content:"· "}
+.rp-body{padding:0 0 8px 16px}
+.rp-gh{margin:8px 0 0;font:400 12px/16px var(--sans);color:var(--text-faint)}
+.rp-kind{padding:6px 0;row-gap:2px}
+.rp-kind b{font:500 13px/18px var(--sans)}
+.rp-c,.rp-cnt,.rp-why,.rp-at,.rp-lkey{font-size:12px;line-height:16px}
+.rp-foot{margin:8px 0 0;font:400 12px/16px var(--sans);color:var(--text-faint)}
+
+/* ---------- section heads: sentence case, quiet, no shouting capitals ---------- */
+.v-bar .v-sec-h,.v-bar .v-sec-l{font:500 12px/18px var(--sans);letter-spacing:0;text-transform:none;color:var(--text-muted)}
+
+/* ---------- your change: one row per place ---------- */
+.v-bar>.v-done{border-bottom:0}
+.v-done .d-head{display:flex;align-items:center;justify-content:space-between;min-height:24px;margin:0 0 4px}
+.v-done .d-ba{height:24px;margin-left:auto;padding:0 8px;border-radius:var(--r-sm);font:500 12px/1 var(--sans)}
+.v-done .d-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:8px;align-items:start;margin:0;
+  padding:8px 0;border-top:1px solid var(--divider)}
+.v-done .d-head+.d-row,.v-done .d-nobefore+.d-row{border-top:0}
+.v-done .d-row .v-num{margin-top:0}
+.v-done .d-body{min-width:0}
+.v-done .d-l1{display:flex;min-width:0;font:500 13px/20px var(--sans);color:var(--text);white-space:nowrap}
+.v-done .d-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.v-done .d-ask{flex:none;font-weight:400;color:var(--text-muted);white-space:pre}
+.v-done .d-l2{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;font:400 12px/18px var(--sans);color:var(--text-muted)}
+.v-done .d-val{color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.v-done .d-line{min-width:0}
+.v-done .d-st{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;
+  font:500 12px/18px var(--sans);color:var(--text-muted);cursor:pointer}
+.v-done .d-val+.d-st::before{content:'·';margin-right:2px;color:var(--text-faint);font-weight:400}
+.v-done .d-st::after{content:'';width:4px;height:4px;margin-top:-2px;border-right:1.5px solid currentColor;
+  border-bottom:1.5px solid currentColor;transform:rotate(45deg);transition:transform .16s}
+.v-done .d-st[aria-expanded="true"]::after{margin-top:2px;transform:rotate(-135deg)}
+.v-done .d-st.d-part,.v-done .d-st.d-no{color:var(--warn)}
+.v-done .d-st.d-unk{color:var(--text-faint)}
+.v-done .d-st:hover{color:var(--text)}
+.v-done .d-st:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px;border-radius:2px}
+.v-done .d-said.d-why{margin:4px 0 0;font:400 12px/18px var(--sans);color:var(--text-muted)}
+.v-done .d-said.d-why[hidden]{display:none}
+.v-done .d-said.d-nobefore{margin:0 0 4px;font:400 12px/18px var(--sans);color:var(--text-faint)}
+.v-done .d-show{height:24px;padding:0 8px;font:500 12px/1 var(--sans)}
+.v-done .d-else{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:8px 0 0;
+  border-top:1px solid var(--divider);font:400 12px/18px var(--sans);color:var(--text-muted)}
+.v-done .d-else .num{min-width:0;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+.v-done .d-else .num.d-part{color:var(--warn)}
+.v-done .d-else+.d-else{padding-top:4px;border-top:0}
+@media (prefers-reduced-motion:reduce){.v-done .d-st::after{transition:none}}
+
+/* ---------- the selection ---------- */
+.v-sel-h{min-height:24px;margin-bottom:4px}
+.v-sel-h .v-pick{gap:4px}
+.v-sel-h .v-btn{height:24px;padding:0 8px;font:500 12px/1 var(--sans)}
+.v-empty{margin:0;font:400 12px/18px var(--sans)}
+.v-review .v-brush{font-size:12px}
+.v-flag{padding:8px 0}
+.v-flag .f-title{font-size:13px}
+.v-flag .f-shape{font-size:12px}
+
+/* ============================== the file bar and the tabs ============================== */
+
+/* the file's name, plain: no glowing dot that says nothing the name does not */
+#file-label.ready{padding-left:0}
+#file-label.ready::before{display:none}
+/* upload is a quiet secondary button, the same shape as every other button: no pill */
+#upload-bar #upload-btn{height:28px;padding:0 10px 0 8px;border-radius:var(--r-md)}
+.rr-tab{font-size:13px}
+
+/* ============================== the run box in the chat ============================== */
+
+.proc{border-radius:var(--r-md)}
+.proc-head{padding:10px 16px}
+.tl{padding:8px 16px}
+.rr-box .tl-node{padding-bottom:8px}
+.tl-name{padding:4px 0}
+/* the facts under a step are plain lines, aligned with its name: no bullets */
+.rr-dec{gap:0;margin:0 0 4px}
+.rr-dec li{padding-left:0;font:400 12px/18px var(--sans)}
+.rr-dec li::before{display:none}
+.rr-line{font:400 12px/18px var(--sans)}
+.rr-verdict-h{font:500 12px/18px var(--sans)}
+.rr-steps li{font-size:12px;line-height:18px}
+/* "and 2 more" is a quiet control, not a link */
+.rr-open{text-decoration:none;color:var(--text-faint)}
+.rr-open:hover{color:var(--text)}
+/* the pictures: each keeps its caption in view (owner, 3 Dec: a picture with no words explains nothing) */
+.e-shots,.rr-said .e-shots{margin:8px 0 4px}
+.e-shots-h{margin-bottom:4px;font:400 12px/16px var(--sans);letter-spacing:0;text-transform:none;color:var(--text-faint)}
+.e-shots-grid{gap:4px}
+.e-shot{border-radius:var(--r-sm)}
