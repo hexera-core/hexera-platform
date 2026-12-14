@@ -4893,3 +4893,16 @@ against 26,958 and its package flipped over the budget); it measures a copy now,
 Bench (df559e190 against this, same boot, the 77 multi-solid parts), first 29: humblebee_3in_drone refused -> 1,
 low_cost_robot_follower refused -> 3, low_cost_robot_leader refused -> 3, pedal_driven_pump 2 -> 11, voron_mobius_m4
 refused -> 1; none worse.
+
+**What the cap exposed on the largest assembly** (voron_v1_printer, 78 MB: no answer in the bench's 40 minutes on the
+new side, 13 Dec): walking every eligible feature, the solids were prepared with no clock but the trims'; the inside
+corners were classified on every edge of the assembly (130 s) though only the features' boxes are sampled; and its
+volume was measured whole before and after (21 s each). Now: no solid is started past the trims' clock (its features
+late); only the solids a feature's widest box reaches are classified; an assembly's volume after is the one before
+and what its changed solids moved. Workstation, removal-only: 687 s -> 537 s, the rest its reading and recognition.
+
+Bench, the 77 multi-solid parts (df559e190 against 3ba1c6091): 18 -> 23 simplified, 74 -> 94 features, none worse.
+The 114 single parts (69387d6d4 against df559e190, the fastener seats and the piece re-mesh): 62 -> 59 simplified,
+324 -> 308 features - the seats: abc_00014204_001 16 -> 0 (its 16 were counterbored holes; its other 5 refused on
+their merits on both sides, the same on the workstation), abc_00019143_001 and lcr_follower_shoulder_to_elbow left no
+candidate, abc_00012380_006's kept fillets left a 530k-tet mesh, fc_LinearSlide 8 -> 2.

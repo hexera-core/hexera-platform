@@ -482,7 +482,7 @@ def test_a_new_inside_corner_is_found_by_where_it_is_not_by_a_count(monkeypatch)
     def samples(edges, step, box=None):
         seen_boxes.append(list(box))
         return shapes[edges]
-    monkeypatch.setattr(S, "concave_edges", lambda shape: shape)       # the shape's name stands for its edges
+    monkeypatch.setattr(S, "concave_edges", lambda shape, near=None: shape)       # the shape's name stands for its edges
     monkeypatch.setattr(S, "concave_edge_samples", samples)
     assert S.corner_making("pieces", "joined", [hole]) == []
     assert S.corner_making("joined", "split", [hole]) == []
@@ -513,7 +513,7 @@ def test_each_feature_is_judged_at_its_own_size_and_on_its_own_corners(monkeypat
     def samples(edges, step, box=None):
         steps.append(step)
         return _edges(*edges)
-    monkeypatch.setattr(S, "concave_edges", lambda shape: shape)
+    monkeypatch.setattr(S, "concave_edges", lambda shape, near=None: shape)
     monkeypatch.setattr(S, "concave_edge_samples", samples)
     old, same = ((0, 10, 0),), ((0, 10, 0),)
     assert S.corner_making(old, same, [hole, tiny]) == []
@@ -1876,6 +1876,27 @@ def test_a_solid_whose_features_a_round_left_alone_is_not_removed_from_again_eve
     assert len(calls) == 2                                             # no kernel call past the clock
     assert sorted(again) == sorted(h for h, _ in holes if plate[h] == "y")
     assert [h for h, why in failed.items() if why == S.REMOVE_LATE_WHY] == [h for h, _ in rest if plate[h] == "x"]
+
+
+def test_an_assemblys_inside_corners_are_classified_only_on_the_solids_a_feature_reaches(tmp_path):
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+
+    import meshpipeline.cad.simplify.simplify as S
+    from meshpipeline.cad.repair.brep import _read_shape
+
+    def ell(x0):                                                        # an L-block: one inside corner along z
+        block = BRepPrimAPI_MakeBox(gp_Pnt(x0, 0, 0), gp_Pnt(x0 + 40, 40, 10)).Shape()
+        return BRepAlgoAPI_Cut(block, BRepPrimAPI_MakeBox(gp_Pnt(x0 + 20, 20, -1), gp_Pnt(x0 + 41, 41, 11)).Shape()
+                               ).Shape()
+    shape = _read_shape(_write_compound(tmp_path / "asm.step", ell(0.0), ell(160.0)))
+    every = S.concave_edges(shape)
+    x_plate = [b for b in [V.bbox_of(s) for s in V.solids_of(shape)] if b[0] < 150]
+    near_x = S.concave_edges(shape, near=x_plate)
+    assert 0 < len(near_x) < len(every)
+    assert all(box is None or box[0] < 150 for _, box in near_x)        # the y-plate never classified
+    assert len(S.concave_edges(shape, near=[(-10.0, -10.0, -10.0, 300.0, 300.0, 300.0)])) == len(every)
 
 
 def _holes_count(shape) -> int:

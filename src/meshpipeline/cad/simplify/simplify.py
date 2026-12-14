@@ -614,11 +614,15 @@ def t0_checks(before, after) -> dict:
     same number of solids, or if it moved more material than CAD_SIMPLIFY_MAX_VOLUME_CHANGE."""
     from meshpipeline.cad.simplify.verify import is_valid, volume
 
-    v0, v1 = volume(before), volume(after)
     solids0, _ = _solids_closed(before)
     solids1, closed1 = _solids_closed(after)
     valid = None
     pairs = _changed_solids(before, after)
+    v0 = volume(before)
+    # an assembly's volume after is the one before and what the changed solids moved: the rest are the same
+    # occurrences (voron_v1_printer's whole volume took 21 s, 13 Dec)
+    v1 = (v0 + sum(volume(x) for x in pairs[1]) - sum(volume(x) for x in pairs[0]) if pairs is not None
+          else volume(after))
     if pairs is not None:
         # AN ASSEMBLY IS JUDGED BY WHAT THE REMOVAL CHANGED: the solids it put back must be no less valid and no less
         # closed than the ones they replace - the rest are the same occurrences, and a real assembly often carries an
@@ -937,9 +941,33 @@ CORNER_NEW_PIECE_RADII = 2.75
 CORNER_MAX_SAMPLES = 20_000
 
 
-def concave_edges(shape) -> list[tuple[object, np.ndarray | None]]:
+def concave_edges(shape, near: Sequence[Sequence[float] | np.ndarray] | None = None) -> list[tuple[object, np.ndarray | None]]:
     """Every edge where the part's faces meet in a sharp INSIDE corner (concave_edge_points' edges), with its bounding
-    box (lo..., hi...; None when OpenCASCADE gives it none) - classified once, sampled per feature after."""
+    box (lo..., hi...; None when OpenCASCADE gives it none) - classified once, sampled per feature after.
+
+    `near` (boxes, lo..., hi...): in an assembly only the solids whose box meets one are classified - corner_making
+    samples nothing outside them, and the classification of every edge of voron_v1_printer took 130 s (13 Dec)."""
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.cad.simplify import verify as V
+    if near is not None:
+        solids, ex = [], TopExp_Explorer(shape, TopAbs_SOLID)
+        while ex.More():
+            solids.append(ex.Current())
+            ex.Next()
+        if len(solids) > 1:
+            boxes = [tuple(float(v) for v in b) for b in near]
+            out: list[tuple[object, np.ndarray | None]] = []
+            for solid in solids:
+                sb = V.bbox_of(solid)
+                if any(V._boxes_touch(sb, b, 0.0) for b in boxes):
+                    out += _concave_edges_of(solid)
+            return out
+    return _concave_edges_of(shape)
+
+
+def _concave_edges_of(shape) -> list[tuple[object, np.ndarray | None]]:
     from OCP.Bnd import Bnd_Box
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepOffset import BRepOffset_Analyse
@@ -1017,15 +1045,17 @@ def corner_making(original, simplified, features) -> list[str]:
         return []
     from scipy.spatial import cKDTree
 
-    after_edges = concave_edges(simplified)
-    if not after_edges:
-        return []
-    before_edges = concave_edges(original)
     boxes = np.asarray([[*f.bbox[:3], *f.bbox[3:]] for f in feats], dtype=float)
 
     def padded(k: int, radii: float) -> np.ndarray:
         pad = radii * float(feats[k].radius)
         return np.r_[boxes[k, :3] - pad, boxes[k, 3:] + pad]
+    # only what a feature's widest box reaches is ever sampled below
+    reach = [padded(k, CORNER_PAD_RADII + CORNER_NEW_RADII) for k in range(len(feats))]
+    after_edges = concave_edges(simplified, near=reach)
+    if not after_edges:
+        return []
+    before_edges = concave_edges(original, near=reach)
 
     making = []
     for k, f in enumerate(feats):
@@ -1282,7 +1312,13 @@ def _prepare_solids(parts, chosen: list, skipped: list[dict], solid_of: Mapping[
         if k not in state:
             state[k] = None
             p = by_index.get(k)
-            if p is not None:
+            if p is not None and time.monotonic() >= trim_end:
+                # THE SOLIDS ARE PREPARED ON THE TRIMS' CLOCK: none started past it, its features kept as late - the
+                # cap walks every eligible feature, and voron_v1_printer's 1,412 measured solids past the bench's 40
+                # minutes (13 Dec)
+                state[k] = "check_trim"
+                first = first or (V.TRIM_LATE_WHY, "check_trim")
+            elif p is not None:
                 trimmed = None
                 # TOO LARGE BEFORE ITS TRIM: the trims share one clock, never spent on a solid that cannot be checked
                 try:
