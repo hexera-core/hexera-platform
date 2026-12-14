@@ -249,6 +249,23 @@ services:
       # and test_product_mode_authority.test_no_catalogue_default_is_duplicated_in_compose refuse.
       # Unset resolves to the empty string either way, so the stack behaves exactly as before.
       HEXERA_LAYER_FEATURE_ANGLE: "${HEXERA_LAYER_FEATURE_ANGLE}"
+      # THE PINNED SNAPPY RANK COUNT, forwarded for exactly the reason the angle above is. This is
+      # the DISPATCHING side of the knob: `contracts/mesh_execution.submitting_snappy_ranks` reads
+      # it from this worker per dispatch and `adapters/mesh_execution/gce_vm` puts it on the VM as
+      # the `mesh-snappy-ranks` metadata key, which the startup script forwards into the mesher's
+      # container as MESH_SNAPPY_RANKS. Without this line an operator could export the pin, bring
+      # the stack up and get NO metadata key and no pin: `env_file: .env` only carries what is
+      # written in .env, and a value exported into the shell that runs `docker compose up` reaches
+      # a service only through an interpolation like this one. The rank sweep named under
+      # `engines/determinism.SNAPPY_HARD_MAX_RANKS` would then stamp every one of its five runs
+      # `the job's CPU quota (32), at most 12` - five identical measurements, which is worse than
+      # not running it, because the table would look like a result.
+      #
+      # EMPTY BY DEFAULT AND THAT IS THE SHIPPED BEHAVIOUR, as with the angle: unset resolves to
+      # the empty string, `submitting_snappy_ranks` returns "", gce_vm omits the metadata key and
+      # the mesher sizes its ranks from the job's CPU quota exactly as before. Interpolated
+      # WITHOUT a `:-` fallback for the reason stated above - the catalogue owns the default.
+      MESH_SNAPPY_RANKS: "${MESH_SNAPPY_RANKS}"
     ports:
       - "127.0.0.1:9100:9100"   # worker metrics (localhost-only; for scraping/verify)
     volumes:
