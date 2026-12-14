@@ -214,7 +214,7 @@ def test_an_fea_solid_message_goes_to_the_engineer_never_the_old_replies(monkeyp
     body = SimpleNamespace(session_id=held.id, content="make the holes finer", faces=None, attachments=None)
     got = asyncio.run(chat.chat_message(body, owner_id="u1", organization_id="o1", plan="free"))
     assert got.engineer_reply == "key1" and got.reply_later and got.awaiting_confirmation
-    assert asked == [{"owner_id": "u1", "text": "make the holes finer", "faces": []}]
+    assert asked == [{"owner_id": "u1", "text": "make the holes finer", "faces": [], "images": []}]
     # the plan stays offered, answerable by the user's next message
     from meshpipeline.agents.intake import approval as ap
     assert ap.is_live(held.intake_gate["approval"])
