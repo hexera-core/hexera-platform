@@ -3129,9 +3129,16 @@ def verify_by_solid(parts: Sequence[SolidPart], simplified, features: Sequence[F
     weight = {p.index: max(1, p.prepared.original_mesh_tets() if p.prepared is not None else 1) for p in reps}
     judged: dict[str, tuple[FeatureVerdict, FeatureEstimate]] = {}
     each: list[tuple[SolidPart, PackageVerdict]] = []
+    # THE CLOCK GOES WHERE THE MESH IS OR WHERE THE FEATURES ARE, whichever asks more: a solid of a small mesh carrying
+    # many features needs its pieces solved after its driver (humblebee_3in_drone at a live worker's pace, 14 Dec: a
+    # solid of 6 features had 13.5 s, left all six unsolved, while later solids used a third of their shares). What a
+    # solid leaves unused rolls on to the rest
+    count = {p.index: len(mine[p.index]) + sum(len(mine[q.index]) for q, _ in copies[p.index]) for p in reps}
     for k, p in enumerate(reps):
         rest = sum(weight[q.index] for q in reps[k:])
-        share = max(0.0, deadline - time.monotonic()) * weight[p.index] / rest
+        rest_n = sum(count[q.index] for q in reps[k:])
+        part = max(weight[p.index] / rest, count[p.index] / rest_n if rest_n else 0.0)
+        share = max(0.0, deadline - time.monotonic()) * part
         v = verify(p.solid, after[p.index], mine[p.index], budget=budget, margin=margin,
                    deadline=time.monotonic() + share, max_tets=max_tets, load=p.lc, prepared=p.prepared)
         each.append((p, v))

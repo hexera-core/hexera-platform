@@ -4915,3 +4915,20 @@ inside-corner classification had spent the slower worker's removal clock. Two th
 simplification's: a worker that retired mid-mesh left the run to start again from nothing ("checkpoint absent"), and
 a cancelled run carries no `simplification` section though its simplification had finished hours before (the cancel
 writes the terminal record without the run's state) - a known gap.
+
+## 2026-12-14 - an assembly's check: the clock by mesh or features, and 450 s for it
+
+Live on dev-raymond (8d0d35b07, the attempt record now in the worker's log), against the bench: pedal_driven_pump 11
+= 11, voron_tap_r8 2 = 2, framework13_hinge_r 6 = 6; low_cost_robot_follower 1 against 3 and humblebee_3in_drone 0
+against 1, each with 8-10 features unsolved; nist_ftc_06 2 against 3 (its blind holes, candidates again, take their
+share of the check). The live worker solves at about half the bench's pace.
+
+**The clock went where the mesh was.** verify_by_solid gave each solid a share by its original mesh, what it left
+rolling on: humblebee's solid of 6 features had 13.5 s and solved none, while the later solids used a third of theirs.
+A solid now gets the larger of its mesh's share and its features' share. Workstation at 136 s (the live worker's 300 s
+at its pace): humblebee unsolved 10 -> 1 (it keeps 1: the rest refused on their merits), low_cost_robot_follower 1 ->
+3, pedal_driven_pump 11 -> 11.
+
+**The check's clock to 450 s** (owner, 14 Dec): CAD_SIMPLIFY_CHECK_S 300 -> 450, CAD_SIMPLIFY_CHECK_MARKED_S 360 ->
+510 (kept 60 s above), CAD_SIMPLIFY_TIMEOUT_S 600 -> 750 (the same room beside the check for the removal, the trims and
+the proof). The most a run waits for its simplification is 12.5 minutes.

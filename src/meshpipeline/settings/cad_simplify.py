@@ -37,7 +37,9 @@ CAD_SIMPLIFY_SCREEN_MARGIN: float = float(optional_env("CAD_SIMPLIFY_SCREEN_MARG
 #: geometry it already had. As CAD_REPAIR_TIMEOUT_S: the kernel
 #: cannot be interrupted, so its thread is abandoned; the solver children are bounded by the same
 #: deadline and killed with it.
-CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "600"))
+#: 750 s since 14 Dec, with the check's clock: the same 300 s beside the standard check (240 s beside the marked one)
+#: for the removal, the trims and the staging proof.
+CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "750"))
 
 #: Seconds the SIMULATION CHECK itself may spend (the driver solve, the bound, the per-feature pieces and the
 #: package check), inside CAD_SIMPLIFY_TIMEOUT_S. The check is only worth its time when it costs less than the
@@ -50,14 +52,17 @@ CAD_SIMPLIFY_TIMEOUT_S: float = float(optional_env("CAD_SIMPLIFY_TIMEOUT_S", "60
 #: keeps 14 features at 201 s against 4, its CFD refinement 9 levels down to 7 and the check's mesh 37% smaller;
 #: abc_00016879_000 (28% smaller) at 273 s. Past 300 s the parts kept save little, and the 35 refused at 600 s waited
 #: a median 279 s for no answer. A refusal now costs up to 300 s; against a 350M-cell CFD run that is small.
-CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "300"))
+#: 450 s since 14 Dec (owner): the live worker (e2-standard-4) solves at about half the bench's pace, and on assemblies
+#: of many solids the 300 s ran out where the bench finished - live low_cost_robot_follower kept 1 against the bench's
+#: 3, humblebee_3in_drone 0 against 1, each with 8-10 features unsolved.
+CAD_SIMPLIFY_CHECK_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_S", "450"))
 
 #: ...and when the customer marked where the part is held and loaded. A small loaded face concentrates the energy
 #: where two meshes of the part differ most, so the whole-part bound often reads as noise and every feature is solved
 #: on its own, then the package in clusters: live on the heat sink (6 Dec) that took 104-118 s on every run against
 #: 120, and once ran out - nothing removed - where the standard load takes 27-37 s. Inside CAD_SIMPLIFY_TIMEOUT_S, and
-#: kept above CAD_SIMPLIFY_CHECK_S (360 s since that became 300).
-CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARKED_S", "360"))
+#: kept above CAD_SIMPLIFY_CHECK_S (360 s since that became 300; 510 s since it became 450).
+CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARKED_S", "510"))
 
 #: Seconds the FEATURE REMOVAL may start new kernel calls for, before the check. One call removes every feature on
 #: most parts; when it fails, each feature is removed alone, a kernel call on the whole part each - nist_ftc_07 spent

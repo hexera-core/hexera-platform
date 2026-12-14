@@ -2322,13 +2322,14 @@ def test_a_feature_too_costly_for_its_own_small_solid_is_refused_however_stiff_i
     assert v.accepted == () and {x.reason for x in v.verdicts} == {"over_screen"}
 
 
-def test_each_solid_gets_a_share_of_the_clock_by_its_mesh_and_a_solid_that_abstains_keeps_only_its_own():
+def test_each_solid_gets_a_share_of_the_clock_by_its_mesh_or_its_features_and_an_abstaining_one_keeps_only_its_own():
     comp, parts, untouched, feats, solid_of = _assembly(weights=(1, 3))
     seen: list = []
     v = V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
                           deadline=time.monotonic() + 100, max_tets=10 ** 6,
                           verifier=_by_solid_verifier(seen, abstain=(0,)))
-    assert seen[0]["seconds"] == pytest.approx(25.0, abs=1.0)
+    # a quarter of the mesh but two of the three features: the features ask more (humblebee, 14 Dec)
+    assert seen[0]["seconds"] == pytest.approx(200.0 / 3, abs=1.0)
     assert seen[1]["seconds"] == pytest.approx(100.0, abs=1.0)        # the first finished at once: the rest rolls on
     assert v.accepted == ("b1",) and v.abstained == ""
     assert {x.id: x.detail for x in v.verdicts if not x.accepted} == {"a1": "the part needs about 9 tets",
@@ -2337,6 +2338,14 @@ def test_each_solid_gets_a_share_of_the_clock_by_its_mesh_and_a_solid_that_absta
                               deadline=time.monotonic() + 100, max_tets=10 ** 6,
                               verifier=_by_solid_verifier([], abstain=(0, 1)))
     assert every.accepted == () and every.abstained == "the part needs about 9 tets"
+
+
+def test_a_solid_whose_mesh_asks_more_than_its_features_gets_the_mesh_share():
+    comp, parts, untouched, feats, solid_of = _assembly(weights=(9, 1))
+    seen: list = []
+    V.verify_by_solid(parts, comp, feats, solid_of=solid_of, untouched=untouched, budget=0.001, margin=0.5,
+                      deadline=time.monotonic() + 100, max_tets=10 ** 6, verifier=_by_solid_verifier(seen))
+    assert seen[0]["seconds"] == pytest.approx(90.0, abs=1.0)            # nine tenths of the mesh, two thirds of features
 
 
 def test_an_assembly_whose_solids_cannot_be_found_again_is_not_judged_and_a_feature_on_no_solid_never_is():

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from tests._geometry_support import geometry_state, source_ref
 
+import meshpipeline.settings.cad_simplify as scfg
 from meshpipeline.contracts.geometry_source import GeometryInterpretationRef, MaterializedGeometry
 from meshpipeline.pipeline.simplify_promote import PromotionRefused, derived_interpretation, promote
 
@@ -58,7 +59,8 @@ def test_simplified_geometry_that_stages_becomes_the_geometry_with_its_lineage(t
     assert lineage["simplified"]["sha256"] == simplified.ref.sha256
     assert (lineage["engine_staged_for"], lineage["attempt"]) == ("gmsh", 1)
     assert lineage["features"] == ["hole0"] and lineage["estimated_change"] == -2e-5
-    assert staging[0] == [(simplified.ref.sha256, "gmsh", 600.0)]
+    # with no budget given, the staging proof has the attempt's whole clock
+    assert staging[0] == [(simplified.ref.sha256, "gmsh", float(scfg.CAD_SIMPLIFY_TIMEOUT_S))]
 
 
 def test_the_repair_lineage_before_it_is_left_alone(tmp_path, staging):

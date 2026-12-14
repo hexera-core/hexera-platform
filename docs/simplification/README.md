@@ -49,8 +49,8 @@ All in `settings/cad_simplify.py`, declared in `settings/inventory.py`, listed i
 | `CAD_SIMPLIFY_ENABLED` | `false` | **The kill switch.** Off: the box is not offered, and an attempt is refused in the node and again before any kernel call. |
 | `CAD_SIMPLIFY_BUDGET` | `0.001` | The largest stiffness change a kept simplification may make (0.1%). |
 | `CAD_SIMPLIFY_SCREEN_MARGIN` | `0.5` | A feature is kept only when its estimate is within this share of the budget. |
-| `CAD_SIMPLIFY_TIMEOUT_S` | `600` | The whole attempt (removal, check, proof). Past it the run goes on with the original. |
-| `CAD_SIMPLIFY_CHECK_S` | `300` | The simulation check's clock (`CAD_SIMPLIFY_CHECK_MARKED_S`, 360, when loads are marked). A feature not reached in time stays in the part. |
+| `CAD_SIMPLIFY_TIMEOUT_S` | `750` | The whole attempt (removal, check, proof). Past it the run goes on with the original. |
+| `CAD_SIMPLIFY_CHECK_S` | `450` | The simulation check's clock (`CAD_SIMPLIFY_CHECK_MARKED_S`, 510, when loads are marked). A feature not reached in time stays in the part. |
 | `CAD_SIMPLIFY_REMOVE_S` | `60` | How long removal may start new kernel calls. |
 | `CAD_SIMPLIFY_MAX_FEATURES` | `24` | The most features one attempt removes and checks. |
 | `CAD_SIMPLIFY_MAX_VOLUME_CHANGE` | `0.05` | A package moving the volume more than this is refused before any solve. |
