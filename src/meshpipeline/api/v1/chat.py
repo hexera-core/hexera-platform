@@ -286,7 +286,7 @@ async def _question_reply(session_repo, owner_id: str, session_id, organization_
 
 
 async def _engineer_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str, faces=(),
-                          session=None, first: bool = False, attachments=()) -> ChatResponse | None:
+                          session=None, first: bool = False, attachments=(), job_id=None) -> ChatResponse | None:
     """ADDENDUM 1: an FEA solid's message at the plan step or after a run goes to the AI mesh engineer, who answers
     from the job record on the geometry worker; the send answers at once with the key the console polls. The plan
     stays offered, so Proceed builds what the engineer told them. None when this is not the engineer's session (or,
@@ -305,16 +305,22 @@ async def _engineer_reply(session_repo, owner_id: str, session_id, organization_
         # the engineer's first turn reads every word the user said while the job was set up, verbatim
         text = "\n".join(str(m.get("content") or "") for m in getattr(session, "messages", None) or []
                           if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip())
-    await EC.offer_plan_again(session_id, session_repo=session_repo, db_factory=get_db)
+    running = job_id is not None
+    if not running:
+        await EC.offer_plan_again(session_id, session_repo=session_repo, db_factory=get_db)
     from meshpipeline.application import chat_attachments as ca
     images = [r for r in ca.resolve(session, attachments or ()) if r.get("kind") == "image"]
     key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()),
-                                  images=images)
+                                  images=images, running=running)
     async with get_db() as db:
         if not key:
             await session_repo.append_message(db, session_id, "assistant", EC.NO_ANSWER)
             await db.commit()
         held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if running:
+        # a run is going: the engineer answers from the record as it stands; the run's own box is untouched
+        return ChatResponse(session_id=session_id, reply="" if key else EC.NO_ANSWER, reply_later=bool(key),
+                            engineer_reply=key or None, done=True, job_id=job_id)
     if not key:
         return ChatResponse(session_id=session_id, reply=EC.NO_ANSWER, awaiting_confirmation=True,
                             brief=await _brief(held, owner_id))
@@ -544,7 +550,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     if outcome.status in (msg.MessageStatus.requirement, msg.MessageStatus.plan_question):
         # ADDENDUM 1: an FEA solid's words at the plan step are the AI mesh engineer's to answer
         mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
-                                     faces=faces, session=outcome.session, attachments=body.attachments or ())
+                                     faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or ())
         if mine is not None:
             return mine
     if outcome.status is msg.MessageStatus.requirement:
@@ -553,6 +559,12 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
         return await _question_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
                                      faces=faces, chat=bool(getattr(outcome, "chat", False)))
     if outcome.status is msg.MessageStatus.already_dispatched:
+        # ONE VOICE: on an FEA solid the engineer answers while its run is going, from the record as it stands
+        mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
+                                     faces=faces, session=outcome.session, attachments=getattr(body, "attachments", None) or (),
+                                     job_id=outcome.job_id)
+        if mine is not None:
+            return mine
         reply = await _while_running_reply(session_repo, owner_id, session_id, organization_id,
                                            text=body.content, fallback=outcome.reply, job_id=outcome.job_id)
         return ChatResponse(session_id=session_id, reply=reply, done=True,
@@ -586,7 +598,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     # ADDENDUM 1: after a run (or at the plan step), an FEA solid's words go to the AI mesh engineer - never the old
     # intake's change replies
     mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content, faces=faces,
-                                 session=session, attachments=body.attachments or ())
+                                 session=session, attachments=getattr(body, "attachments", None) or ())
     if mine is not None:
         return mine
     previous_run = outcome.previous_run
@@ -637,7 +649,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
         # ADDENDUM 1: THE TURN THAT MADE AN FEA SOLID'S PLAN is answered by the engineer alone: its own plan, as
         # targets, from the record. The old intake's reply (and its planner numbers) is taken back, never shown.
         first = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text="", session=_sess,
-                                      first=True, faces=faces, attachments=body.attachments or ())
+                                      first=True, faces=faces, attachments=getattr(body, "attachments", None) or ())
         if first is not None:
             await msg.take_back_turn_reply(session_id, (_reply, result.get("then_ask")), session_repo=session_repo,
                                            db_factory=get_db)

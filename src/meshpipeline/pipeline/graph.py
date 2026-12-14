@@ -354,6 +354,16 @@ def route_after_handback(
     return _sound_or_end(state)
 
 
+def engineer_delivered(state: PipelineState) -> bool:
+    """The AI mesh engineer built and reviewed this mesh (FEA solid): its own review is the only one, so no ladder
+    retry, no other review and no rebuild follows (ai_mesh_engineer addendum 1, sections 2 and 6)."""
+    ws = state.get("openfoam_workspace") or ""
+    if not ws:
+        return False
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
+    return is_engineer_workspace(ws)
+
+
 def route_after_executor(
     state: PipelineState,
 ) -> Literal["node_reviewer", "node_classifier", "node_guard_replay", "node_deliver_sound",
@@ -362,6 +372,13 @@ def route_after_executor(
     success            = state.get("executor_success", False)
     retry_count        = state.get("retry_count", 0)
     solvability_failed = state.get("solvability_failed", False)
+
+    if success and engineer_delivered(state):
+        # ONE AI: the engineer's mesh goes to the review step only to have the engineer's own verdict recorded
+        # (agents/reviewer/visual.node_reviewer says nothing and judges nothing on it), then the run ends
+        logger.info("route_after_executor: the AI mesh engineer delivered → its own review stands - job_id=%s",
+                    state.get("job_id"))
+        return "node_reviewer"
 
     if success:
         from meshpipeline.engines import resolution_policy as _rp
@@ -727,6 +744,11 @@ def limits_end_the_review(state: PipelineState) -> bool:
 def route_after_reviewer(
     state: PipelineState,
 ) -> Literal["__end__", "node_classifier", "node_failure_handler", "node_review_retry"]:
+    if state.get("executor_success") is True and engineer_delivered(state):
+        # the engineer's own review was the review: nothing is rebuilt or reviewed again, whatever else is set
+        logger.info("route_after_reviewer: the AI mesh engineer's own review stands → END - job_id=%s",
+                    state.get("job_id"))
+        return _END
     if limits_end_the_review(state):
         # THE REVIEW ONLY ADDS NOTES, AND A REVIEW THAT DID NOT CONCLUDE ADDS NONE (VER-5). No rerun
         # of a review that cannot change the outcome, no failure because a model was busy or down:

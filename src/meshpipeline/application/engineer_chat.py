@@ -85,10 +85,12 @@ def plan_of(session_id: str) -> str:
 
 
 # --------------------------------------------------------------------------------------------------- the API side
-def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: list | tuple = ()) -> str:
+def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: list | tuple = (),
+        running: bool = False) -> str:
     """Queue one talk turn for this message; the key the console polls. '' when it could not be queued. `faces`:
     the faces picked with it (the face map's id, label and signature); `images`: the pictures pasted or attached
-    with it (the session's attachment rows - the worker reads their bytes)."""
+    with it (the session's attachment rows - the worker reads their bytes); `running`: a run is going - the engineer
+    answers from the record as it stands and the record is not written (the run owns it)."""
     from meshpipeline.contracts.geometry_check import enqueue_engineer_talk
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
 
@@ -102,7 +104,8 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
                                    faces=[dict(f) for f in faces or ()], source=source,
                                    images=[{k: r.get(k) for k in ("id", "kind", "mime", "name")}
-                                           for r in images or () if isinstance(r, dict) and r.get("kind") == "image"])
+                                           for r in images or () if isinstance(r, dict) and r.get("kind") == "image"],
+                                   **({"running": True} if running else {}))
     except Exception:  # noqa: BLE001 - not queued: the caller answers plainly
         logger.warning("engineer chat: the talk turn was not queued - session=%s", session.id, exc_info=True)
         return ""
@@ -172,7 +175,7 @@ def _pictures(session_id: str, images: list) -> list[dict]:
 
 
 def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
-             source: dict | None = None, images: list | None = None) -> dict:
+             source: dict | None = None, images: list | None = None, running: bool = False) -> dict:
     """THE WORKER'S STEP: the record brought back, the part read (once per conversation), one talk turn, the record
     stored again and the reply owed written. Never raises: a turn that fails owes the plain NO_ANSWER line."""
     import meshpipeline.settings.runtime as rtcfg
@@ -186,10 +189,12 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         REC.restore(str(session_id), here)
         reply, plan = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
                                         faces=list(faces or []), source=source,
-                                        images=_pictures(str(session_id), list(images or []))))
+                                        images=_pictures(str(session_id), list(images or [])), running=running))
         if reply:
-            row.update(status="done", reply=reply, plan=plan)
-        REC.save(here, str(session_id))
+            row.update(status="done", reply=reply, plan=plan if not running else "")
+        if not running:
+            # (while a run is going the run owns the record: an answer read from it never writes it back)
+            REC.save(here, str(session_id))
     except Exception:  # noqa: BLE001 - said plainly; the plan stands
         logger.warning("engineer chat: the talk turn failed - session=%s", session_id, exc_info=True)
     finally:
@@ -203,7 +208,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 
 
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
-                source: dict | None, images: list | None = None) -> tuple[str, str]:
+                source: dict | None, images: list | None = None, running: bool = False) -> tuple[str, str]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -229,7 +234,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
-    out = await session.talk(words, picks=_picks(faces, text), images=images)
+    out = await session.talk(words, picks=_picks(faces, text), images=images, running=running)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
     return reply, str(session.s.get("card_plan") or "")

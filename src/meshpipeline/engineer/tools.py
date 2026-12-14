@@ -182,6 +182,8 @@ REPLY = _tool("reply", "Answer the user now, in ONE short chat message: what you
                 "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "
                 "expectation ('expect about 15k-25k elements'), never as a fact"}}, ["message"])
 TALK = LOOK + ACT + [REPLY] + [t for t in FLOW if t["function"]["name"] == "ask_user"]
+#: while a run is going: look at the record and answer - nothing set, nothing planned (the run cannot change now)
+TALK_RUNNING = LOOK + [REPLY]
 
 CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
                  "by; and anything clearly broken the list missed, each with where it is and a number. No wishes.",

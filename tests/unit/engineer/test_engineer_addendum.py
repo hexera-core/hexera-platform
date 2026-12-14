@@ -35,13 +35,14 @@ def test_numbers_are_read_as_written():
 def test_the_delivery_bar_is_strict_again():
     from meshpipeline.engines.gmsh.gmsh_runner import quality_shortfalls
     low = {"min_sicn": 0.05, "quality_bar": "fea"}
-    # an engineer mesh under the floor fails, unless the engineer checked it in its loop, could not reach it within
-    # its caps and told the user (one bad spot never ends a run) - and an invalid element fails always
+    # an engineer mesh under the floor fails, unless the engineer checked it in its loop, tried a fix or spent its caps
+    # and told the user (one bad spot never ends a run) - and an invalid element fails always
     assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": {"checked_in_loop": True,
                                                                                  "met": True}}})
     assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": {"checked_in_loop": True,
                                                                                  "met": False, "note": ""}}})
-    told = {"made_by": "engineer", "floor": {"checked_in_loop": True, "met": False, "note": "one spot at F28: 0.05"}}
+    told = {"made_by": "engineer", "floor": {"checked_in_loop": True, "met": False, "note": "one spot at F28: 0.05",
+                                             "spent": "all 4 rebuilds used"}}
     assert quality_shortfalls({**low, "fea": told}) == []
     assert quality_shortfalls({"min_sicn": 0.0, "quality_bar": "fea", "fea": told})
     assert quality_shortfalls({"min_sicn": 0.2, "quality_bar": "fea", "fea": {"made_by": "engineer"}}) == []
@@ -214,7 +215,7 @@ def test_an_fea_solid_message_goes_to_the_engineer_never_the_old_replies(monkeyp
     body = SimpleNamespace(session_id=held.id, content="make the holes finer", faces=None, attachments=None)
     got = asyncio.run(chat.chat_message(body, owner_id="u1", organization_id="o1", plan="free"))
     assert got.engineer_reply == "key1" and got.reply_later and got.awaiting_confirmation
-    assert asked == [{"owner_id": "u1", "text": "make the holes finer", "faces": [], "images": []}]
+    assert asked == [{"owner_id": "u1", "text": "make the holes finer", "faces": [], "images": [], "running": False}]
     # the plan stays offered, answerable by the user's next message
     from meshpipeline.agents.intake import approval as ap
     assert ap.is_live(held.intake_gate["approval"])

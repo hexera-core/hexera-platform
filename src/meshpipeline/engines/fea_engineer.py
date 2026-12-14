@@ -455,6 +455,8 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     floor = {"checked_in_loop": True, "met": not misses, "misses": misses,
              # a floor the engineer could not reach is let out only with its tries spent and the note said
              "note": report if misses else "",
+             # why it may go out under the floor ("" = it may not): a fix tried, a cap or the stop rule hit
+             "spent": session.floor_spent() if misses else "",
              "tries": len(session.t.get("builds") or []), "review_sendbacks": session.t.get("sendbacks", 0)}
     try:
         await asyncio.to_thread(write_delivery, ws, Path(out.mesh_path), controls=list(build.get("controls") or []),

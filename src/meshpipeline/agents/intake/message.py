@@ -408,6 +408,23 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
     return outcome
 
 
+def _engineer_session(locked) -> bool:
+    """An FEA solid's plan step or after a run: the AI mesh engineer answers every message there (addendum 1:
+    one voice) - this authority still decides only whether the run starts."""
+    try:
+        from meshpipeline.application import engineer_chat as EC
+        return bool(EC.applies(locked))
+    except Exception:  # noqa: BLE001 - unknown is the old path
+        return False
+
+
+def _to_engineer(revision: str) -> MessageOutcome:
+    """The plan stands, nothing starts, nothing is said here: the engineer answers the message."""
+    return MessageOutcome(status=MessageStatus.plan_question, awaiting_confirmation=True,
+                          transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
+                                                    approval_status=ap.AWAITING))
+
+
 async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: list,
                   revision: str, session_repo, logger) -> MessageOutcome:
     changed = await _settle_unit_change(inbound, db, locked=locked, messages=messages,
@@ -553,6 +570,12 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                     status=MessageStatus.plan_question, awaiting_confirmation=True,
                     transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                               approval_status=ap.AWAITING))
+            if talk in (PT.ASK, PT.HOLD) and _engineer_session(locked):
+                # ONE VOICE: whether to start, or "wait" - nothing starts and nothing is kept; the engineer answers
+                await session_repo.set_intake_gate(db, inbound.session_id, gate)
+                logger.info("intake message: %s at the plan step - the engineer answers - session=%s", talk,
+                            inbound.session_id)
+                return _to_engineer(revision)
             if talk in (PT.ASK, PT.HOLD):
                 # asked once whether to start; or "wait": nothing starts, nothing is kept, and we say so
                 line = PT.ASK_LINE if talk == PT.ASK else PT.HOLD_LINE
@@ -579,7 +602,7 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
             await keep_asks_since_run(inbound, db, locked=locked, messages=messages, session_repo=session_repo,
                                       logger=logger)
         if intent == ap.APPROVE_INTENT and not (approval or {}).get("notes_read_first") \
-                and await notes_unread(inbound, locked):
+                and not _engineer_session(locked) and await notes_unread(inbound, locked):
             # A YES BEFORE THE NOTES WERE FINALIZED (NOTE-5): the words are read now - the card shows
             # "Reading your notes…" and then the parts they name - and the same yes starts the run once
             # they land (the console sends it again; a minute at most). Held once: the next yes runs.
@@ -616,6 +639,9 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
             # user's next clear answer still lands on it.
             gate["approval"] = ap.defer(approval)
             await session_repo.set_intake_gate(db, inbound.session_id, gate)
+            if _engineer_session(locked):
+                # ONE VOICE: the engineer asks what they meant (nothing starts)
+                return _to_engineer(revision)
             ask = _plan_line(messages, approval)
             await session_repo.append_message(db, inbound.session_id, "assistant", ask)
             return MessageOutcome(

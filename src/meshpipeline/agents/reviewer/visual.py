@@ -108,9 +108,21 @@ def _with_adjudicated_deviations(brief: str, caveats: list) -> str:
               "not fail the mesh for these deviations themselves.")
 
 
+#: A mesh the AI mesh engineer built and reviewed (FEA solid): its own review is the only one (addendum 1, sections 2
+#: and 6). Nothing is said in the chat, no model is called, nothing can ask for a rebuild; the verdict recorded is the
+#: engineer's - a pass, a floor it could not reach told in its own report.
+_ENGINEER_REVIEWED = {"reviewer_result": "PASS\n(the AI mesh engineer's own review)", "reviewer_verdict": "PASS",
+                      "reviewer_feedback": "", "reviewer_rebuild_required": False}
+
+
 async def node_reviewer(state: PipelineState) -> dict:
     job_id    = state.get("job_id", "unknown")
     workspace = Path(state.get("openfoam_workspace", ""))
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
+    if state.get("executor_success") is True and str(workspace) not in ("", ".") \
+            and is_engineer_workspace(workspace):
+        logger.info("Reviewer: the AI mesh engineer reviewed this mesh itself - no second review - job_id=%s", job_id)
+        return _reviewer_return(**_ENGINEER_REVIEWED, reviewer_axis_findings=[], reviewer_tool_calls=[0])
     manifest  = _recover_manifest(state.get("mesh_manifest", {}), workspace, job_id)
 
     from meshpipeline.engines.registry import get_spec

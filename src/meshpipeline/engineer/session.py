@@ -231,11 +231,13 @@ class EngineerSession:
         return await self._turn(words, picks, camera, mode="build", images=images)
 
     async def talk(self, words: str, *, picks: list[dict[str, Any]] | None = None,
-                   camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None) -> TurnOutcome:
+                   camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None,
+                   running: bool = False) -> TurnOutcome:
         """A chat turn before Proceed (or between runs): the engineer looks, sets the commands it would build with,
         and answers in one reply from the record - never a build. `images`: the pictures the user pasted or
-        attached with this message, [{name, mime, data}] (bytes) - the model sees them; the record keeps them."""
-        return await self._turn(words, picks, camera, mode="talk", images=images)
+        attached with this message, [{name, mime, data}] (bytes) - the model sees them; the record keeps them.
+        `running`: a run is going - the engineer only looks and answers from the record as it stands."""
+        return await self._turn(words, picks, camera, mode="talk", images=images, running=running)
 
     def _keep_pictures(self, picks: list[dict[str, Any]], images: list[dict[str, Any]] | None,
                        camera: dict[str, Any] | None) -> tuple[list[str], list[str]]:
@@ -289,7 +291,7 @@ class EngineerSession:
         self._chat("assistant", message, mode=self.t.get("mode"))
 
     async def _turn(self, words: str, picks: list[dict[str, Any]] | None, camera: dict[str, Any] | None, *,
-                    mode: str, images: list[dict[str, Any]] | None = None) -> TurnOutcome:
+                    mode: str, images: list[dict[str, Any]] | None = None, running: bool = False) -> TurnOutcome:
         sc = self._ensure_scene()
         self.s["said"].append(words)
         before = self._last_delivered()
@@ -309,7 +311,12 @@ class EngineerSession:
         else:
             self.live = list(self.s["messages"])
         text = PR.turn_text(words, self.t["picks"], camera is not None, before)
-        if mode == "talk":
+        self.t["running"] = bool(running and mode == "talk")
+        if self.t["running"]:
+            text += ("\nA RUN IS GOING NOW, started from the plan: nothing in it can change. Answer with reply from the "
+                     "record as it stands: say plainly that the run is still going, and that a change can be made once "
+                     "it ends. Set nothing and plan nothing now.")
+        elif mode == "talk":
             text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
                      "build with, and answer with reply.")
         if urls:
@@ -348,7 +355,7 @@ class EngineerSession:
                 await self._force_report(out, "time" if over_time else "rounds")
                 continue
             tools = TL.REPORT_ONLY if self.t["phase"] == "must_report" else \
-                TL.TALK if self.t["mode"] == "talk" else TL.ALL
+                TL.TALK_RUNNING if self.t.get("running") else TL.TALK if self.t["mode"] == "talk" else TL.ALL
             reply = await self._ask_engineer(tools)
             if reply is None:
                 await self._fallback_end(out, "the engineer could not be reached")
@@ -682,7 +689,9 @@ class EngineerSession:
         if not message:
             return {"refused": "write the one short message the user reads"}
         expect = _expect(a)
-        refused = self._numbers_refused(message, "plan", extra=[lines, expect])
+        refused, message = self._checked(message, "plan", extra=[lines, expect],
+                                         instead=lambda: "Plan: " + "; ".join(str(ln.get("says") or "")
+                                                                             for ln in lines if ln.get("says")) + ".")
         if refused:
             return refused
         self._keep_expect(expect)
@@ -701,16 +710,43 @@ class EngineerSession:
         return [dict(ln, kind="quality", product_floor=True) for ln in (got() if callable(got) else [])]
 
     # NUMBERS ARE TRUE ---------------------------------------------------------------------------------------------
+    def _part_sizes(self) -> list[float]:
+        """The part's facts a person would quote: how many parts, faces and edges, the part's size (its extents and
+        diagonal, each part's extents), wall thicknesses, and radii and diameters. Never coordinates, boxes or areas:
+        a made-up size must not pass because some face happens to have that number somewhere."""
+        f = self._ensure_scene().facts
+
+        def extents(b: Any) -> list[float]:
+            b = list(b or [])
+            return [abs(float(b[i + 3]) - float(b[i])) for i in range(3)] if len(b) == 6 else []
+
+        out = [float(len(f.get(k) or [])) for k in ("parts", "faces", "edges")]
+        out += [float(f.get("diag_mm") or 0.0), *extents(f.get("box_mm"))]
+        for p in f.get("parts") or []:
+            out += extents(p.get("box_mm"))
+        for row in [*(f.get("faces") or []), *(f.get("edges") or [])]:
+            r = row.get("radius_mm")
+            if isinstance(r, int | float) and r > 0:
+                out += [float(r), 2.0 * float(r)]
+            t = row.get("thickness_mm")
+            if isinstance(t, int | float) and t > 0:
+                out.append(float(t))
+        return out
+
+    def _delivered_ids(self) -> list[str]:
+        """Every mesh the user was given in this job, oldest first."""
+        ids = [tt.get("delivered") for tt in self.s["turns"]] + [self.s.get("delivered"), self.t.get("delivered")]
+        return list(dict.fromkeys(str(i) for i in ids if i and i in self.s["builds"]))
+
     def _allowed_numbers(self, kind: str, extra: Any = None) -> list[float]:
-        """The numbers a message may say: the user's words, the part's measured facts, the settings and checklists,
-        and measured meshes - for a report only the delivered mesh and the one before it (another build's numbers
-        are never the delivered mesh's)."""
+        """The numbers a message may say: the user's words, the part's sizes, this turn's settings and checklist,
+        and measured meshes - the meshes the user was given (and, while this turn builds, its own tries); for a
+        report only the delivered mesh and the one before it (another build's numbers are never the delivered
+        mesh's)."""
         vals: list[float] = []
         for words in self.s["said"]:
             vals += list(NUM.values(words))
-        sc = self._ensure_scene()
-        vals += list(NUM.values({k: v for k, v in sc.facts.items() if k in ("parts", "faces", "edges", "box_mm",
-                                                                             "diag_mm", "loaded")}))
+        vals += self._part_sizes()
         vals += list(NUM.values(self.s["controls"]))
         vals += list(NUM.values(self.t.get("lines") or []))
         vals += list(NUM.values(extra))
@@ -726,7 +762,9 @@ class EngineerSession:
             for t in self.t.get("builds") or []:
                 vals += list(NUM.values(builds.get(t, {}).get("controls")))
         else:
-            keep = list(builds)
+            # a reply quotes the meshes the user has had, never a try nobody was given - this turn's own tries only
+            # while it is building them (a question about which to keep)
+            keep = self._delivered_ids() + [b for b in self.t.get("builds") or [] if b in builds]
         pairs: list[tuple[float, float]] = []
         for bid in [k for k in keep if k]:
             b = builds.get(bid, {})
@@ -743,9 +781,11 @@ class EngineerSession:
                     if isinstance(v, int | float) and isinstance(after, int | float):
                         pairs.append((float(v), float(after)))
         else:
-            counts = [float(b.get("elements") or 0) for b in builds.values() if b.get("elements")]
+            counts = [float(builds[k].get("elements") or 0) for k in keep if builds.get(k, {}).get("elements")]
             pairs += [(x, y) for x in counts for y in counts]
-            for b in builds.values():
+            pairs += [(x, float(e)) for x in counts for e in (self.s.get("expect_elements") or [])
+                      if isinstance(e, int | float) and e > 0]
+            for b in (builds[k] for k in keep if k in builds):
                 for lid, v in (b.get("before") or {}).items():
                     after = (b.get("measured") or {}).get(lid)
                     if isinstance(v, int | float) and isinstance(after, int | float):
@@ -759,13 +799,25 @@ class EngineerSession:
             self.s.setdefault("estimates", []).append({"elements": expect, "time": round(time.time(), 3),
                                                        "turn": len(self.s["turns"])})
 
-    def _numbers_refused(self, message: str, kind: str, extra: Any = None) -> dict[str, Any] | None:
+    def _checked(self, message: str, kind: str, extra: Any = None,
+                 instead: Any = None) -> tuple[dict[str, Any] | None, str]:
+        """(a refusal for the engineer, or None; the words the user may read). A number not in the record is sent
+        back to the engineer; after NUMBER_REFUSALS it is never sent to the user either: the sentences that say it
+        are left out, and when nothing is left the user gets `instead()` - words built from the record only."""
         missing = NUM.unknown(message, self._allowed_numbers(kind, extra))
         if not missing:
-            return None
+            return None, message
+        refused = self._numbers_refused(missing, kind)
+        if refused:
+            return refused, ""
+        kept = NUM.without(message, missing)
+        sent = kept or (instead() if callable(instead) else "")
+        self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing, "sent": sent})
+        return None, sent
+
+    def _numbers_refused(self, missing: list[str], kind: str) -> dict[str, Any] | None:
         self.t["number_refusals"] += 1
         if self.t["number_refusals"] > NUMBER_REFUSALS:
-            self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing})
             return None
         where = ("the delivered mesh (or the one before it, for before -> after)" if kind == "report"
                  else "the record (a measured mesh, the part's facts, a setting, the checklist or the user's words)")
@@ -900,6 +952,47 @@ class EngineerSession:
     def _stuck(self) -> list[str]:
         return [k for k, v in self.t["stuck"].items() if v >= STUCK_STOP]
 
+    def floor_spent(self) -> str:
+        """Why a mesh under the product's quality floor may go out this turn, or "" when it may not yet: a fix aimed
+        at the floor was tried (a rebuild after a build the product check caught), the rebuilds are spent, the same
+        complaint came back with no gain, the turn ran out of time or steps, or only the safety build made a mesh."""
+        if self.t.get("stopped_by"):
+            return f"the turn ran out of {self.t['stopped_by']}"
+        if self.t["rebuilds"] >= self.caps.rebuilds:
+            return f"all {self.caps.rebuilds} rebuilds used"
+        if self.t["stuck"].get("product_check", 0) >= STUCK_STOP:
+            return "the same quality complaint came back with no gain"
+        builds = self.t["builds"]
+        if any(self.s["builds"].get(builds[i - 1], {}).get("final_check") for i in range(1, len(builds))):
+            return "a fix for the quality floor was tried"
+        if self.t.get("safety_build") and self.t.get("best") == self.t.get("safety_build"):
+            return "only the plain safety mesh could be built"
+        return ""
+
+    @staticmethod
+    def _floor_line(m: dict[str, Any]) -> str:
+        where = m.get("where") or {}
+        place = ", ".join(where.get("touches") or []) or (where.get("inside") or {}).get("nearest_face") or ""
+        return (f"Still under the quality floor: {m.get('under_floor') or 'some'} element(s), worst {m.get('measured')}"
+                + (f" at {place}" if place else "") + ".")
+
+    def _unnamed_floor(self, message: str, bid: str | None) -> list[str]:
+        """The product check's catches on the delivered mesh that the message does not name - its place (a face,
+        edge or part id) and its worst value both - as the code's own plain lines."""
+        said = NUM.numbers_in(message)
+        words = set("".join(ch if ch.isalnum() or ch == "_" else " " for ch in message).split())
+        out: list[str] = []
+        for m in (self.s["builds"].get(str(bid or ""), {}).get("final_check") or []):
+            v = m.get("measured")
+            where = m.get("where") or {}
+            places = [*(where.get("touches") or []), (where.get("inside") or {}).get("nearest_face"), where.get("part")]
+            places = [str(p) for p in places if p]
+            has_value = isinstance(v, int | float) and any(abs(x - float(v)) <= t + 1e-12 for _r, x, t in said)
+            has_place = not places or any(p in words for p in places)
+            if not (has_value and has_place):
+                out.append(self._floor_line(m))
+        return out
+
     async def _t_decide(self, a, out):
         if not self.t["builds"]:
             return {"refused": "build first"}
@@ -936,6 +1029,15 @@ class EngineerSession:
         rows += [{"id": f"broken{k + 1}", "broken": item} for k, item in enumerate(verdict.get("broken") or [])]
         # THE PRODUCT'S FINAL CODE CHECK, here inside the loop: a catch is a fail like any other, never a dead job
         final = self.s["builds"][best].get("final_check") or []
+        if final and not self.floor_spent():
+            # UNDER THE FLOOR GOES OUT ONLY ONCE A FIX WAS TRIED (or a cap or the stop rule was hit): never on the
+            # first look. The place and the value are here, from the product check itself
+            return {"refused": "the product's quality check fails this mesh: "
+                               + " ".join(self._floor_line(m) for m in final)
+                               + " Try a fix there first (look_bad_elements, then a local size or set_optimise), "
+                                 "then build. A mesh under the floor goes out only after a fix was tried or the caps "
+                                 "are spent.",
+                    "product_check": final, "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"]}
         rows += [{"id": "product_check", **m} for m in final]
         if not rows:
             self.t["phase"] = "must_report"
@@ -1044,9 +1146,17 @@ class EngineerSession:
             return {"refused": "write the reply"}
         plan = str(a.get("plan") or "").strip()
         expect = _expect(a)
-        refused = self._numbers_refused(message + ("\n" + plan if plan else ""), "reply", extra=expect)
-        if refused:
-            return refused
+        missing = NUM.unknown(message + ("\n" + plan if plan else ""), self._allowed_numbers("reply", expect))
+        if missing:
+            refused = self._numbers_refused(missing, "reply")
+            if refused:
+                return refused
+            # out of refusals: what the user reads keeps only checked numbers, the plan line likewise
+            said = message
+            message = NUM.without(message, missing) or self._record_reply()
+            plan = NUM.without(plan, missing) if plan else ""
+            expect = None
+            self.t.setdefault("unchecked_numbers", []).append({"message": said, "numbers": missing, "sent": message})
         self._keep_expect(expect)
         if plan:
             self.s["card_plan"] = plan
@@ -1059,7 +1169,8 @@ class EngineerSession:
         q = str(a.get("question") or "").strip()
         if not q:
             return {"refused": "write the question"}
-        refused = self._numbers_refused(q, "reply")
+        refused, q = self._checked(q, "reply", instead=lambda: "Could you say a little more about what you want "
+                                                               "from the mesh?")
         if refused:
             return refused
         self.t["question"] = q
@@ -1080,12 +1191,22 @@ class EngineerSession:
             self.s["delivered"] = best
             self.t["delivered"] = best
             out.delivered = best
-            out.mesh_path = self.s["builds"][best].get("mesh_path", "")
+            b = self.s["builds"][best]
+            out.mesh_path = b.get("mesh_path", "")
+            # THE COMMANDS LEFT SET ARE THE DELIVERED MESH'S: the next change starts from what the user has, not from
+            # a later try that was worse (the prompt tells the engineer these are the delivered mesh's settings)
+            self.s["controls"] = [dict(c) for c in (b.get("controls") or [])]
+            if b.get("engine"):
+                self.s["engine"] = b["engine"]
 
     async def _deliver(self, out: TurnOutcome, message: str) -> None:
         if not self.t.get("best"):
             await self._safety_build()
         self._mark_delivered(out)
+        # A MESH UNDER THE FLOOR IS NEVER SILENT: the report names where and how bad, else the code's own line says it
+        missing = self._unnamed_floor(message, self.t.get("best"))
+        if missing:
+            message = (message + " " + " ".join(missing)).strip()
         self.t["report"] = message
         self._say(out, message)
         self.t["phase"] = "done"
@@ -1128,6 +1249,15 @@ class EngineerSession:
             note = f"{lead}: write the report now: no mesh could be built; say plainly what failed."
         self.live.append({"role": "user", "content": note})
 
+    def _record_reply(self) -> str:
+        """A reply made only of record numbers, for when the engineer's own words could not be checked."""
+        last = self._last_delivered()
+        if last and last.get("elements"):
+            return (f"The mesh you have now has {int(last['elements']):,} elements. I'll only quote numbers I have "
+                    "measured: tell me what to change and I'll measure it before I say more.")
+        return ("I'll only quote numbers I have measured. Tell me what you need from the mesh, or press Proceed and "
+                "I'll build it and report the measured numbers.")
+
     def _fallback_words(self, why: str) -> str:
         best = self.t.get("best")
         if not best:
@@ -1147,10 +1277,7 @@ class EngineerSession:
         if missed:
             words.append("Not met: " + "; ".join(missed) + ".")
         for m in b.get("final_check") or []:
-            where = m.get("where") or {}
-            place = ", ".join(where.get("touches") or []) or (where.get("inside") or {}).get("nearest_face") or ""
-            words.append(f"Still under the quality floor: {m.get('under_floor') or 'some'} element(s), worst "
-                         f"{m.get('measured')}" + (f" at {place}" if place else "") + ".")
+            words.append(self._floor_line(m))
         return " ".join(words)
 
     async def _fallback_end(self, out: TurnOutcome, why: str) -> None:

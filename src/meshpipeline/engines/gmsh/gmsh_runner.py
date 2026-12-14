@@ -37,10 +37,11 @@ def quality_shortfalls(q: dict) -> list[dict]:
                  "threshold": 0}] if bad else []
     eng = (q.get("fea") or {}).get("floor") if (q.get("fea") or {}).get("made_by") == "engineer" else None
     if isinstance(eng, dict) and eng.get("checked_in_loop") and not eng.get("met") and str(eng.get("note") or "") \
-            and sicn is not None:
-        # A MESH THE ENGINEER DELIVERED UNDER THE FLOOR: it ran this same strict check inside its loop, fixed what it
-        # could within its caps, and told the user what is left, where and by how much (one bad spot never ends a
-        # run). It still fails when it is not valid. Every other engineer mesh is held to the strict floor below
+            and str(eng.get("spent") or "") and sicn is not None:
+        # A MESH THE ENGINEER DELIVERED UNDER THE FLOOR: it ran this same strict check inside its loop, tried a fix
+        # there or spent its caps (`spent` says which), and told the user what is left, where and by how much (one bad
+        # spot never ends a run). It still fails when it is not valid. Every other engineer mesh is held to the strict
+        # floor below
         if float(sicn) <= 0.0:
             out.append({"key": "min_sicn", "label": "element quality (SICN)", "measured": float(sicn),
                         "op": ">", "threshold": 0.0})

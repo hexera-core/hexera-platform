@@ -10,14 +10,35 @@ import numpy as np
 
 #: a number right after a digit run that scales it ("111k", "1.2M")
 _SCALE = {"k": 1e3, "K": 1e3, "M": 1e6}
-#: small whole numbers are counts ("2 elements through", "5 holes", "12 round a circle", "3 times"), always allowed
+#: a scale written as a word after the number ("0.1 million", "63 thousand")
+_SCALE_WORDS = {"thousand": 1e3, "million": 1e6, "billion": 1e9}
+#: small whole numbers are counts ("2 elements through", "5 holes", "12 round a circle", "3 times"), allowed - unless
+#: a unit follows: "8 mm", "5 %", "2x" are sizes and ratios, checked like any other number
 SMALL_COUNT = 12
+#: what makes a small whole number a measure rather than a count (the text right after it)
+_UNITS = ("mm", "cm", "um", "µm", "m", "%", "×", "x", "°", "degrees", "deg")
+
+
+def _unit_follows(s: str, j: int) -> bool:
+    k = j
+    while k < len(s) and s[k] == " ":
+        k += 1
+    for u in _UNITS:
+        if s.startswith(u, k):
+            e = k + len(u)
+            if e >= len(s) or not (s[e].isalpha() or s[e].isdigit()) or u in ("%", "×", "°"):
+                return True
+    return False
 
 
 def numbers_in(text: str) -> list[tuple[str, float, float]]:
     """(as written, value, the tolerance the writing implies) for each number in a message: 1.93 -> +-0.005,
-    16,960 -> +-0.5, 17,000 -> +-500 (at most 5%), 111k -> +-500."""
-    out: list[tuple[str, float, float]] = []
+    16,960 -> +-0.5, 17,000 -> +-500 (at most 5%), 111k -> +-500, 0.1 million -> +-5,000 (a scale is at most 5%)."""
+    return [(raw, v, tol) for raw, v, tol, _unit in _scan(text)]
+
+
+def _scan(text: str) -> list[tuple[str, float, float, bool]]:
+    out: list[tuple[str, float, float, bool]] = []
     s = str(text or "")
     i, n = 0, len(s)
     while i < n:
@@ -54,11 +75,24 @@ def numbers_in(text: str) -> list[tuple[str, float, float]]:
         zeros = len(whole) - len(whole.rstrip("0")) if decimals == 0 and whole.strip("0") else 0
         tol = 0.5 * 10.0 ** (-decimals) if decimals else min(0.5 * 10.0 ** zeros, max(0.05 * value, 0.5))
         k = j
+        scale, word = None, ""
         if k < n and s[k] in _SCALE and (k + 1 >= n or not s[k + 1].isalpha()):
-            value *= _SCALE[s[k]]
-            tol = max(tol * _SCALE[s[k]], 0.005 * value)
-            raw += s[k]
-        out.append((raw, value, tol))
+            scale, word = _SCALE[s[k]], s[k]
+        else:
+            m = k
+            while m < n and s[m] == " ":
+                m += 1
+            for w, f in _SCALE_WORDS.items():
+                e = m + len(w)
+                if s[m:e].lower() == w and (e >= n or not s[e].isalpha()):
+                    scale, word = f, s[k:e]
+                    break
+        if scale:
+            value *= scale
+            # the scale says how many figures were meant, never more slack than 5% ("0.1 million" is not 67,000)
+            tol = max(min(tol * scale, 0.05 * value), 0.005 * value)
+            raw += word
+        out.append((raw, value, tol, _unit_follows(s, j)))
     return out
 
 
@@ -92,12 +126,37 @@ def derived(pairs: Iterable[tuple[float, float]]) -> list[float]:
     return out
 
 
+def sentences(text: str) -> list[str]:
+    """The message cut into sentences: after . ! ? followed by a space or a line end, and at line ends (a decimal
+    point is never a cut)."""
+    out: list[str] = []
+    s, start, i = str(text or ""), 0, 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\n" or (ch in ".!?" and (i + 1 >= len(s) or s[i + 1] in " \n")):
+            piece = s[start:i + 1].strip()
+            if piece:
+                out.append(piece)
+            start = i + 1
+        i += 1
+    if s[start:].strip():
+        out.append(s[start:].strip())
+    return out
+
+
+def without(text: str, refused: Iterable[str]) -> str:
+    """The message with every sentence that says a refused number left out (what the user may still read)."""
+    bad = set(refused)
+    keep = [p for p in sentences(text) if not ({raw for raw, _v, _t in numbers_in(p)} & bad)]
+    return " ".join(keep).strip()
+
+
 def unknown(message: str, allowed: Iterable[float]) -> list[str]:
     """The numbers in a message that are in none of the allowed numbers (within the precision they are written to)."""
     pool = np.unique(np.asarray([abs(v) for v in allowed], float)) if allowed is not None else np.zeros(0)
     missing: list[str] = []
-    for raw, value, tol in numbers_in(message):
-        if value <= SMALL_COUNT and float(value).is_integer():
+    for raw, value, tol, unit in _scan(message):
+        if value <= SMALL_COUNT and float(value).is_integer() and not unit:
             continue
         if len(pool):
             k = int(np.searchsorted(pool, value))
