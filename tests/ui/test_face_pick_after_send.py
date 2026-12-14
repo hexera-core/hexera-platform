@@ -312,7 +312,8 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     _wait_view(live)
     s = live.evaluate("window.__t.state()")
     assert s["chips"] == [] and s["ready"] and s["cards"] == 1, s
-    assert live.evaluate("document.querySelector('#plan-bar .pb-count').textContent.trim()") == "1 requirement"
+    # no checklist above the box (Areen, 14 Dec): no count of requirements to open
+    assert live.evaluate("document.querySelectorAll('#plan-bar .pb-count').length") == 0
     # THE NEXT CLICK ON THE MODEL PICKS A FACE (the live fault: it only turned the model), and a second click drops it
     _pick(live, "Face_3")
     assert live.evaluate("window.__t.state().picked") == ["Face_3"]
@@ -327,14 +328,12 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
         _all(seen, [f for f in ("Face_3", "Face_7") if f in seen], "grey")
     _look(live, "front")
     _shot(live, "01_after_first_send_marks.png")
-    # 2) THE NEXT CLICK STILL PICKS: with the bar's list open, and closed again
-    live.evaluate("document.querySelector('#plan-bar .pb-count').click()")
+    # 2) THE NEXT CLICK STILL PICKS
     _pick(live, "Face_3")
     seen = _look(live, None)
     _all(seen, ["Face_3"], "bright")
     _all(seen, ["Face_1", "Face_2"], "quiet")
     _shot(live, "02_second_pick_bright_beside_marks.png")
-    live.evaluate("document.querySelector('#plan-bar .pb-count').click()")
     _look(live, "end")                    # the near end and the bore in view
     # 3) a requirement whose reply comes later, with the poll: a pick while "Reading…" stands stays for the next one
     live.evaluate("window.__t.type('2 mm here, later is fine')")
@@ -359,10 +358,8 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     seen = _look(live, "front")
     _all(seen, ["Face_2"], "bright")              # picked again: the accent wins over its mark
     _all(seen, ["Face_1", "Face_3"], "quiet")
-    live.evaluate("document.querySelector('#plan-bar .pb-count').click()")
     live.settle(0.3)
-    _shot(live, "03_bar_open.png")
-    live.evaluate("document.querySelector('#plan-bar .pb-count').click()")
+    _shot(live, "03_bar.png")
     # 5) A REQUIREMENT GONE: its faces' marks go with it (the reading no longer holds the first row)
     live.evaluate("document.querySelector('.box-chips[data-box=\"chat\"] .box-chip-face .box-chip-x').click()")
     live.evaluate("window.__slow = 300; window.__t.type('drop the first one')")

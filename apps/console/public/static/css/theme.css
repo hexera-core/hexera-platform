@@ -245,14 +245,6 @@ th,td{border-color:var(--border)}
 #plan-bar{max-width:1060px;margin:0 auto 10px}
 #plan-bar [hidden]{display:none!important}
 #plan-bar .pb-line{display:flex;align-items:center;gap:10px;min-height:34px}
-#plan-bar .pb-count{display:inline-flex;align-items:center;gap:6px;flex:none;height:30px;padding:0 10px;
-  border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-2);color:var(--text);
-  font:500 var(--fs-sm)/1 var(--sans);cursor:pointer;transition:border-color .12s,background .12s}
-#plan-bar .pb-count:hover{border-color:var(--border-strong);background:var(--surface-raised)}
-/* a small chevron: up while the list is closed (it opens upward), down while it is open */
-#plan-bar .pb-chev{width:5px;height:5px;margin:3px 2px 0 4px;border-right:1.5px solid var(--text-faint);
-  border-bottom:1.5px solid var(--text-faint);transform:rotate(-135deg)}
-#plan-bar .pb-count[aria-expanded="true"] .pb-chev{transform:rotate(45deg);margin-top:-3px}
 /* in the bar the list itself scrolls; a row's chips never get a scroll area of their own */
 #plan-bar .rc-pm-chips{max-height:none;overflow:visible}
 #plan-bar .pb-hint{flex:1;min-width:0;color:var(--text-faint);font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;

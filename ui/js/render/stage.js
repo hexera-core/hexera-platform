@@ -323,38 +323,32 @@ export const Stage = {
     this.brief(card,null,null,null);
     this._briefEl=null;this._briefSig='';},
 
-  /* THE PLAN BAR (NOTE-18): "3 requirements ▾ ........ Proceed", pinned above the chat box while the plan stands. The
-     count opens the list in place (each row: the words, the size, its face or part chips with their x); with no
-     requirement yet it is a quiet hint and the Proceed button. `go`: Proceed's press, or null (no Proceed). */
+  /* THE PLAN BAR (NOTE-18): a quiet hint and Proceed, pinned above the chat box while the plan stands. No list and no
+     count of what was read (Areen, 14 Dec: "it still feels like a checklist ... if the person wants to see what the
+     AI has in mind can't they just ask?") - what is meant is said in the chat, and asked in the chat. The list's
+     element stays, hidden: the reading's poll that brings the chat's replies lives on it. `go`: Proceed's press, or
+     null (no Proceed). */
   _planBar(live,go){
     let bar=document.getElementById('plan-bar');
     if(!live){if(bar)bar.remove();return;}
     if(!bar){
       bar=document.createElement('div');bar.id='plan-bar';
       bar.innerHTML='<div class="pb-list" hidden><div class="rc-pm"></div></div>'
-        +'<div class="pb-line"><button type="button" class="pb-count" aria-expanded="false"></button>'
-        +'<span class="pb-hint"></span><button type="button" class="gc-proceed rc-go">Proceed</button></div>';
+        +'<div class="pb-line"><span class="pb-hint"></span><button type="button" class="gc-proceed rc-go">Proceed</button></div>';
       const host=document.getElementById('input-bar');
-      if(host)host.insertBefore(bar,host.firstChild);else document.body.appendChild(bar);
-      const count=bar.querySelector('.pb-count'),list=bar.querySelector('.pb-list');
-      count.onclick=()=>{const open=list.hidden;list.hidden=!open;count.setAttribute('aria-expanded',String(open));};}
+      if(host)host.insertBefore(bar,host.firstChild);else document.body.appendChild(bar);}
     const goBtn=bar.querySelector('.rc-go');
     goBtn.hidden=!go;goBtn.disabled=false;
     goBtn.onclick=()=>{if(goBtn.disabled||!go)return;goBtn.disabled=true;go();};
     this._pbLine();},
 
-  // the bar's line: how many requirements there are - every ask the list holds (its rows, the phrases not placed and
-  // the reader's own lines: a count, layers and a first layer are 3, never "1 requirement"), or the quiet hint
+  // the bar's line: "Reading…" while what was typed is read, else one quiet hint (the list stays hidden: no checklist)
   _pbLine(){
     const bar=document.getElementById('plan-bar');if(!bar)return;
-    const m=this._pm,n=m?(m.rows||[]).length+(m.unsure||[]).length+(m.lines||[]).length:0;
-    const count=bar.querySelector('.pb-count'),hint=bar.querySelector('.pb-hint'),list=bar.querySelector('.pb-list');
-    const reading=!!(m&&m.status==='reading');
-    count.hidden=!n;
-    if(n)count.innerHTML=`<span>${n} requirement${n===1?'':'s'}</span><span class="pb-chev" aria-hidden="true"></span>`;
-    if(!n){list.hidden=true;count.setAttribute('aria-expanded','false');}
-    hint.textContent=reading?'Reading…':(n?'':this._briefRepairOnly?'Press Proceed to start the repair.'
-      :'Type any mesh requirement below, or press Proceed.');},
+    const m=this._pm,hint=bar.querySelector('.pb-hint'),list=bar.querySelector('.pb-list');
+    list.hidden=true;
+    hint.textContent=m&&m.status==='reading'?'Reading…':this._briefRepairOnly?'Press Proceed to start the repair.'
+      :'Tell me anything about the mesh, or press Proceed.';},
 
   // the plan bar's list element (the checklist lives there at the plan step)
   _pmEl(){const bar=document.getElementById('plan-bar');return bar&&bar.querySelector('.rc-pm');},
@@ -483,12 +477,12 @@ export const Stage = {
     if(want&&!this._pmFig){
       const parts=this._pmParts;
       // THE ONE VIEWER: the model is drawn where the part already is, beside the conversation
+      // only there: the list it used to fall back to is never shown (no checklist, Areen 14 Dec), and a viewer
+      // already on screen keeps its place (intake_view.partsHost says null)
       const out=m.model&&parts&&parts.host&&parts.mount&&parts.model&&!this._pm3dFailed?parts.host():null;
-      const fig=out||document.createElement('div');
-      if(!out){fig.className='rc-pm-fig';fig.setAttribute('role','img');}
-      fig.setAttribute('aria-label','Your model; the parts each note means are in its colour');
-      this._pmFig=fig;this._pmFigOut=!!out;this._pmFigKey=key;}
-    if(this._pmFig&&!this._pmFigOut&&this._pmFig.parentNode!==body)body.insertBefore(this._pmFig,rowsEl);
+      if(out){
+        out.setAttribute('aria-label','Your model; the parts each note means are in its colour');
+        this._pmFig=out;this._pmFigOut=true;this._pmFigKey=key;}}
     rowsEl.innerHTML=this._pmRowsHtml(m);},
 
   // the approval question, said once under the card when a reading the user waited on has landed
