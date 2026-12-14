@@ -162,13 +162,113 @@
 }
 
 /* /
-   THE VIEWPORT'S BACKDROP (Settings > Viewport). Charcoal is the default above; Neutral is the navy-to-slate gradient.
-   shell/appearance.js sets data-viewport (and data-theme) on <html> before the first paint; the viewers re-read these
-   two values when it changes ("hexera:theme").
+   THE COLOUR SETS (Settings > Colours). Each set is one block: the panels and the viewport's gradient (top, then foot).
+   shell/appearance.js sets data-viewport on <html> before the first paint; the viewers re-read the gradient when it
+   changes ("hexera:theme"). The menu's swatches wear the same attribute, so each swatch is drawn from its own block
+   here and no colour is written twice.
+     Classic CAE is the default when nothing is saved (14 Dec, Areen: a bluish viewport). Charcoal is the midnight
+   look of :root above, exactly; Neutral is the old navy-to-slate. The panel sets keep the chat on --background and
+   the input strip on --surface-2, one step lighter, as the midnight look does.
 / */
-html[data-viewport="neutral"]{
-  --viewer-canvas-top:#0c182a;          /* navy at the top */
-  --viewer-canvas:#32455a;              /* slate at the foot */
+[data-viewport="charcoal"],[data-viewport="softblue"],[data-viewport="neutral"],[data-viewport="studio"]{
+  /* the midnight panels, as :root has them */
+  --canvas:#050505;
+  --background:#0c0c0c;
+  --surface-1:#111110;
+  --surface-2:#161615;
+  --surface-raised:#1c1c1b;
+  --viewer-frame:#0c0c0c;
+  --border:rgba(175,174,162,.14);
+  --border-strong:rgba(175,174,162,.28);
+  --border-bright:rgba(175,174,162,.6);
+  --divider:rgba(175,174,162,.1);
+  --text:#e2e0d4;
+  --text-muted:#b9b8ad;
+  --text-faint:#86857c;
+}
+[data-viewport="charcoal"]{--viewer-canvas-top:#141311;--viewer-canvas:#38332e}
+[data-viewport="softblue"]{--viewer-canvas-top:#121a24;--viewer-canvas:#46586c}
+[data-viewport="neutral"]{--viewer-canvas-top:#0c182a;--viewer-canvas:#32455a}     /* navy to slate */
+[data-viewport="studio"]{--viewer-canvas-top:#3a3d42;--viewer-canvas:#a3a8ae}      /* studio grey */
+:root:where(:not([data-viewport])),[data-viewport="cae"]{
+  /* Classic CAE: cool graphite panels, a bright blue viewport */
+  --canvas:#0f1114;
+  --background:#14171b;
+  --surface-1:#191d22;
+  --surface-2:#1f242a;
+  --surface-raised:#262c33;
+  --viewer-frame:#14171b;
+  --border:rgba(170,185,200,.13);
+  --border-strong:rgba(170,185,200,.25);
+  --border-bright:rgba(170,185,200,.55);
+  --divider:rgba(170,185,200,.09);
+  --text:#e6e9ed;
+  --text-muted:#b4bcc6;
+  --text-faint:#808a96;
+  --viewer-canvas-top:#1b3a5c;
+  --viewer-canvas:#8aa5c0;
+}
+[data-viewport="teal"]{
+  /* Deep teal: teal-black panels, a teal-slate viewport */
+  --canvas:#090d0e;
+  --background:#0d1213;
+  --surface-1:#121a1b;
+  --surface-2:#172122;
+  --surface-raised:#1d2a2b;
+  --viewer-frame:#0d1213;
+  --border:rgba(160,200,200,.13);
+  --border-strong:rgba(160,200,200,.25);
+  --border-bright:rgba(160,200,200,.55);
+  --divider:rgba(160,200,200,.09);
+  --text:#e2e8e7;
+  --text-muted:#b0bdbc;
+  --text-faint:#7d8b8a;
+  --viewer-canvas-top:#0b1c20;
+  --viewer-canvas:#355258;
+}
+[data-viewport="blueprint"]{
+  /* Blueprint: navy panels, a blue viewport */
+  --canvas:#0b1220;
+  --background:#0f1828;
+  --surface-1:#142033;
+  --surface-2:#192840;
+  --surface-raised:#1f3049;
+  --viewer-frame:#0f1828;
+  --border:rgba(150,175,210,.13);
+  --border-strong:rgba(150,175,210,.25);
+  --border-bright:rgba(150,175,210,.55);
+  --divider:rgba(150,175,210,.09);
+  --text:#e4eaf3;
+  --text-muted:#aebbd0;
+  --text-faint:#7c8aa3;
+  --viewer-canvas-top:#0d2747;
+  --viewer-canvas:#3d6a96;
+}
+:root[data-viewport="blueprint"]:not([data-theme="light"]){
+  /* ... and an amber accent in place of the crimson (dark only: Light keeps its own) */
+  --accent:#e8a33d;
+  --accent-text:#f0b45a;
+  --accent-display:#f0b45a;
+  --accent-line:rgba(240,180,90,.55);
+  --focus:#f0b45a;
+}
+[data-viewport="slate"]{
+  /* Slate: lifted grey-blue panels, a slate viewport */
+  --canvas:#181c22;
+  --background:#1d222a;
+  --surface-1:#232931;
+  --surface-2:#2a313a;
+  --surface-raised:#323a45;
+  --viewer-frame:#1d222a;
+  --border:rgba(190,200,215,.13);
+  --border-strong:rgba(190,200,215,.25);
+  --border-bright:rgba(190,200,215,.55);
+  --divider:rgba(190,200,215,.09);
+  --text:#e8ebef;
+  --text-muted:#b9c0ca;
+  --text-faint:#8a93a0;
+  --viewer-canvas-top:#222a35;
+  --viewer-canvas:#5b6b7d;
 }
 
 /* /
@@ -241,8 +341,11 @@ html[data-theme="light"]{
   --split-line:rgba(40,38,30,.45);
   --pin-line:rgba(40,38,30,.16);
 }
-html[data-theme="light"][data-viewport="neutral"]{
-  --viewer-canvas-top:#c9d3de;          /* light neutral: a soft blue-grey at the top... */
+/* Light keeps its own paper panels and its own light viewport whatever the Colours set: the sets' dark gradients read
+   as a hole in a paper page, and the paper glass's dark hints vanish on them. Only the hue follows the set: the
+   warm sets (Charcoal, Studio grey) keep light charcoal, every cool set wears the light blue-grey. */
+html[data-theme="light"]:not([data-viewport="charcoal"]):not([data-viewport="studio"]){
+  --viewer-canvas-top:#c9d3de;          /* light blue-grey: a soft blue-grey at the top... */
   --viewer-canvas:#eef2f6;              /* ...to near-white at the foot */
 }
 html[data-theme="light"] ::selection{background:rgba(210,19,25,.2)}

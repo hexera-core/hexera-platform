@@ -34,7 +34,7 @@ def test_the_cad_stage_has_view_measure_and_snapshot_and_a_mid_tone_part(live):
     # the scene is drawn clear over the canvas's own navy-to-slate gradient
     assert seen["bg"] == [0, 0, 0, 0], seen
     grad = live.evaluate(f"getComputedStyle(document.getElementById('gs-canvas-{sid}')).backgroundImage")
-    assert "linear-gradient" in grad and "rgb(20, 19, 17)" in grad and "rgb(56, 51, 46)" in grad, grad
+    assert "linear-gradient" in grad and "rgb(27, 58, 92)" in grad and "rgb(138, 165, 192)" in grad, grad
 
     # VIEW: the set views turn the camera; the Up select and Fit live in the overlay; Esc closes it
     view = live.evaluate(f"""(() => {{ const h = {H};

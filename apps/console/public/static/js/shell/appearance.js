@@ -1,8 +1,9 @@
-// Responsibility: The header's Settings menu - Dark or Light, and the viewport's backdrop - kept in this browser.
+// Responsibility: The header's Settings menu - Dark or Light, and the colour set - kept in this browser.
 // Boundaries: it sets two attributes on <html> and announces the change ("hexera:theme" on document); every colour
 //             lives in css/tokens.css, and each open view re-reads its own (viewer/toolbar.js onTheme).
 
-/* TWO CHOICES, SAVED HERE. The page's first paint already wears them: a few lines inline in ui/index.html (and the
+/* TWO CHOICES, SAVED HERE. The colour set keeps the old key and attribute (hexera.viewport, data-viewport), so a
+ * Charcoal or Neutral saved before the sets came still applies. The page's first paint already wears them: a few lines inline in ui/index.html (and the
  * console's dashboard layout) read the same two keys and set the same two attributes before any stylesheet applies,
  * so a light page never flashes dark. This module only builds the menu, writes the keys and says what changed. */
 
@@ -12,7 +13,10 @@ export const THEME_EVENT = "hexera:theme";
 
 const CHOICES = {
   theme: { key: THEME_KEY, label: "Appearance", options: [["dark", "Dark"], ["light", "Light"]] },
-  viewport: { key: VIEWPORT_KEY, label: "Viewport", options: [["charcoal", "Charcoal"], ["neutral", "Neutral"]] },
+  // the first is the default; the colours live in css/tokens.css, one block per set
+  viewport: { key: VIEWPORT_KEY, label: "Colours", options: [["cae", "Classic CAE"], ["softblue", "Soft blue"],
+    ["charcoal", "Charcoal"], ["neutral", "Neutral"], ["studio", "Studio grey"], ["teal", "Deep teal"],
+    ["blueprint", "Blueprint"], ["slate", "Slate"]] },
 };
 
 const GEAR = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" '
@@ -53,6 +57,16 @@ function segHtml(kind) {
     + "</div></div>";
 }
 
+// the colour sets: a short list, each row its set's swatch (drawn by the set's own tokens) and its name
+function listHtml(kind) {
+  const { label, options } = CHOICES[kind];
+  return `<div class="set-col"><span class="set-l" id="set-l-${kind}">${label}</span>`
+    + `<div class="set-list" role="group" aria-labelledby="set-l-${kind}">`
+    + options.map(([v, w]) => `<button type="button" data-kind="${kind}" data-value="${v}" aria-pressed="false">`
+      + `<span class="set-sw" data-viewport="${v}" aria-hidden="true"></span>${w}</button>`).join("")
+    + "</div></div>";
+}
+
 /** Put the gear at the right end of the header, once. Returns the button. */
 export function mountSettings(header = document.querySelector("#app>header")) {
   if (!header) return null;
@@ -62,7 +76,7 @@ export function mountSettings(header = document.querySelector("#app>header")) {
   wrap.className = "h-settings";
   wrap.innerHTML = `<button class="chip h-gear" id="settings-btn" type="button" title="Settings" aria-label="Settings" `
     + `aria-haspopup="true" aria-expanded="false" aria-controls="settings-pop">${GEAR}</button>`
-    + `<div class="set-pop" id="settings-pop" role="group" aria-label="Settings" hidden>${segHtml("theme")}${segHtml("viewport")}</div>`;
+    + `<div class="set-pop" id="settings-pop" role="group" aria-label="Settings" hidden>${segHtml("theme")}${listHtml("viewport")}</div>`;
   header.appendChild(wrap);
   const btn = wrap.querySelector("#settings-btn"), pop = wrap.querySelector("#settings-pop");
 

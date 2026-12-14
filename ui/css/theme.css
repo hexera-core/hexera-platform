@@ -47,8 +47,8 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
   display:flex;position:absolute;z-index:20;top:0;right:0;height:auto;padding:8px 12px;border-bottom:0;
   background:transparent;pointer-events:none}
 
-/* THE SETTINGS GEAR (shell/appearance.js) at the header's right end: a quiet icon; its menu a small panel under it,
-   two choices, each a segmented switch */
+/* THE SETTINGS GEAR (shell/appearance.js) at the header's right end: a quiet icon; its menu a small panel under it:
+   Dark or Light as a segmented switch, then the colour sets as a short list */
 .h-settings{position:relative;display:flex;pointer-events:auto}
 .chip.h-gear{width:30px;padding:0;justify-content:center;border-color:transparent;color:var(--text-faint)}
 .chip.h-gear:hover,.chip.h-gear[aria-expanded="true"]{border-color:var(--border);background:var(--hover);color:var(--text)}
@@ -66,6 +66,17 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
 .set-seg button[aria-pressed="true"]{background:var(--overlay-on);color:var(--text-bright);
   box-shadow:inset 0 0 0 1px var(--border);cursor:default}
 .set-seg button:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px}
+.set-col{display:flex;flex-direction:column;gap:8px}
+.set-list{display:flex;flex-direction:column;gap:1px}
+.set-list button{display:flex;align-items:center;gap:10px;height:28px;padding:0 8px;border:0;border-radius:4px;
+  background:transparent;color:var(--text-muted);font:500 var(--fs-sm)/1 var(--sans);text-align:left;cursor:pointer}
+.set-list button:hover{background:var(--hover);color:var(--text)}
+.set-list button[aria-pressed="true"]{background:var(--overlay-on);color:var(--text-bright);
+  box-shadow:inset 0 0 0 1px var(--border);cursor:default}
+.set-list button:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px}
+/* the swatch wears its own set (data-viewport, css/tokens.css): its panel colour, then its viewport top to foot */
+.set-sw{flex:none;width:26px;height:16px;border-radius:3px;box-shadow:inset 0 0 0 1px var(--border-strong);
+  background:linear-gradient(var(--viewer-canvas-top),var(--viewer-canvas)) right/58% 100% no-repeat,var(--background)}
 
 /* the file bar names the file once there is one; before that the drop zone holds the button */
 /* ONE QUIET LINE, the height of the result's tab bar beside it, so the two read as one top edge: the file's name takes
