@@ -478,11 +478,11 @@ export function settlePlan(root) {
    land minutes later, and no run starts before they do - the offer was never seen). A line settled at Proceed keeps
    its words; the offers are drawn under it while the run has not started. Keyed by the offers and their state, so a
    poll that brings nothing new redraws nothing. True when it changed. */
-const offersSig = (pl) => JSON.stringify(((pl && pl.state === "sized" && pl.offers) || []).map((o) => [o.id, o.taken || ""]));
+const followSig = (pl) => JSON.stringify(((pl && pl.state === "sized" && pl.offers) || []).map((o) => [o.id, o.taken || ""]));
 export function followOffers(root, pl, p = null) {
   const box = root && root.querySelector ? root.querySelector(".fea-plan") : null;
   if (!box || box.dataset.sig !== SETTLED) return false;
-  const sig = offersSig(pl);
+  const sig = followSig(pl);
   if (box.dataset.offers === sig) return false;
   box.dataset.offers = sig;
   const was = box.querySelector(".fea-offers");
