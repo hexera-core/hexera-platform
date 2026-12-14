@@ -69,6 +69,12 @@ class CloudRunMeshExecutor:
         return collect_mesh_remote(workspace, engine=engine, timeout=timeout,
                                    operation_key=operation_key)
 
+    def finished_mesh_waiting(self, operation_key: str) -> bool:
+        # Whether an EARLIER GENERATION's coordinates still hold a mesh worth collecting, so the
+        # authority can read it instead of meshing the same payload a second time. See the module
+        # function for what it requires and why it can only answer from the exchange.
+        return finished_mesh_waiting(operation_key)
+
 
 def require_cloudrun_config() -> None:
     # WHERE the job runs, WHERE the exchange lives, and WHICH job - the three facts a dispatch
@@ -672,6 +678,58 @@ def _start(on_vm: bool, bucket_name: str, in_key: str, out_key: str, *, engine: 
 def run_mesh_remote(workspace, *, engine: str, timeout: int, operation_key: str) -> dict:
     return _exchange(workspace, engine=engine, timeout=timeout, operation_key=operation_key,
                      submit=True)
+
+
+def finished_mesh_waiting(operation_key: str) -> bool:
+    """True when this operation's exchange still holds a FINISHED, SUCCESSFUL mesh to collect.
+
+    WHY THE EXCHANGE AND NOT THE CLAIM. The claims table records what a worker was asked to do.
+    The worker that would have recorded the outcome is the one that died, so job 93e92d71's
+    generation-1 row still reads `claimed` with an empty provider_reference while its mesh - rc 0,
+    5.05 GiB, checkMesh-clean on both regions - sits in the bucket under that same key. Only the
+    objects can say what came back, so only the objects are asked.
+
+    BOTH OBJECTS, NOT ONE. The mesh job uploads the output tar and THEN the result document
+    (adapters/mesh_execution/gcs_exchange.upload_result), so a result ordinarily implies a
+    collectable output - but this decides whether to SKIP two and a half hours of meshing, and an
+    output deleted by a half-finished cleanup would turn that saving into a lost run. The pair is
+    checked.
+
+    AND rc 0, WHICH `_exchange`'s cleanup invariant deliberately does NOT key on. The two want
+    different things and the difference is written down in both places: cleanup asks "was this
+    exchange fully read", where a failing mesh's workspace and logs are just as much the answer
+    as a passing one's; this asks "may a replacement skip re-meshing", where only a mesh worth
+    delivering earns the skip. A previous generation that failed is re-meshed exactly as before.
+
+    NEVER RAISES. A storage error, an unreadable document, a missing object: all of them mean
+    "no", and the caller submits as it always did. This is an optimisation over a correct path,
+    and it must never be the reason a run does not happen.
+    """
+    try:
+        from meshpipeline.adapters.mesh_execution.gcs_exchange import storage_client
+        coords = coordinates_for(operation_key)
+        bucket = storage_client().bucket(provcfg.GCP_MESH_BUCKET)
+        out = bucket.blob(coords.output_object_key)
+        if not out.exists():
+            return False
+        doc = bucket.blob(coords.result_object_key)
+        if not doc.exists():
+            return False
+        result = json.loads(doc.download_as_bytes())
+    except Exception as exc:                     # noqa: BLE001 - never a reason not to mesh
+        logger.info("could not tell whether operation %s has a finished mesh waiting (%s); "
+                    "submitting as usual", operation_key[:12], type(exc).__name__)
+        return False
+    # `or 1` HERE WOULD READ EVERY SUCCESS AS A FAILURE: rc 0 is falsy, so the idiom this file
+    # uses for strings turns the one value worth collecting into the one value refused. The first
+    # run of this against job 93e92d71's real exchange returned False on an rc-0 mesh.
+    rc = result.get("rc") if isinstance(result, dict) else None
+    if not isinstance(rc, int) or isinstance(rc, bool) or rc != 0:
+        return False
+    logger.info("operation %s already holds a finished mesh (rc 0, %s): it will be collected "
+                "instead of meshed again", operation_key[:12],
+                (result.get("returned_bytes") or {}).get("raw", "size unknown"))
+    return True
 
 
 def collect_mesh_remote(workspace, *, engine: str, timeout: int, operation_key: str) -> dict:

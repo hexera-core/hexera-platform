@@ -479,3 +479,73 @@ def test_a_valid_fixture_extracts_so_the_preservation_cases_are_not_vacuous(tmp_
     safe_extract_tar(fileobj=io.BytesIO(_tar_gz({"mesh.msh": b"solver"})), dest=str(dest))
     assert (dest / "mesh.msh").read_bytes() == b"solver"
     assert gzip.decompress(_tar_gz({"mesh.msh": b"solver"}))[:8] != b""
+
+
+# ------------------------------------------------------------------------------------------
+# A FINISHED MESH UNDER AN EARLIER GENERATION'S COORDINATES.
+#
+# The operation key carries the execution generation, and persistence/lease.claim_execution
+# raises that generation whenever a different execution takes over - which a worker whose child
+# died always is. So the replacement arrives with a fresh key and an empty namespace, and the
+# recovery above (same key, same coordinates) can never fire for it.
+#
+# MEASURED, JOB 93e92d71 (2026-12-13). Generation 1 meshed the customer's cold plate for
+# 2 h 32 min, uploaded 5.05 GiB with rc 0, and its collector died on a SIGSEGV. Generation 2
+# meshed the SAME payload_digest for another 2 h 32 min and was thrown away the same way. Both
+# claims are still in native_submission_claims differing in nothing but the generation.
+#
+# `finished_mesh_waiting` is what lets the replacement see the first one.
+
+def test_a_finished_mesh_under_another_key_is_recognised(bucket):
+    coords = coordinates_for(KEY)
+    bucket(_seeded(coords, output=_tar_gz({"case/x": b"mesh"}),
+                   result={"rc": 0, "outcome": "ok", "returned_bytes": {"raw": 23398069458}}))
+    assert crc.finished_mesh_waiting(KEY) is True
+
+
+def test_rc_zero_is_not_read_as_a_failure(bucket):
+    """THE BUG THIS CAUGHT. `int(result.get("rc", 1) or 1)` is the idiom the rest of this file
+    uses for strings, and rc 0 is falsy - so the first version of this check turned the ONE
+    value worth collecting into the one value refused. Run against job 93e92d71's real
+    exchange it answered False on an rc-0, checkMesh-clean, 5.05 GiB mesh."""
+    coords = coordinates_for(KEY)
+    bucket(_seeded(coords, output=_tar_gz({"case/x": b"mesh"}), result={"rc": 0}))
+    assert crc.finished_mesh_waiting(KEY) is True, (
+        "an rc of 0 is the success case and must not be read as a failure")
+
+
+@pytest.mark.parametrize("result, why", [
+    ({"rc": 1}, "a mesh that failed is re-meshed, not collected"),
+    ({"rc": "0"}, "a string rc is not evidence of a clean run"),
+    ({"outcome": "ok"}, "a document with no rc says nothing about the mesh"),
+    (b"{not json", "an unreadable document is not evidence"),
+])
+def test_only_a_clean_finished_mesh_earns_the_skip(bucket, result, why):
+    coords = coordinates_for(KEY)
+    bucket(_seeded(coords, output=_tar_gz({"case/x": b"mesh"}), result=result))
+    assert crc.finished_mesh_waiting(KEY) is False, why
+
+
+def test_both_objects_are_required(bucket):
+    """A result ordinarily implies an output - the mesher uploads the tar first. But this
+    decides whether to SKIP two and a half hours of meshing, and an output a half-finished
+    cleanup removed would turn that saving into a lost run."""
+    coords = coordinates_for(KEY)
+    objects = _seeded(coords, output=_tar_gz({"case/x": b"mesh"}), result={"rc": 0})
+    del objects[coords.output_object_key]
+    bucket(objects)
+    assert crc.finished_mesh_waiting(KEY) is False, "a result with no output is not collectable"
+
+    objects = _seeded(coords, output=_tar_gz({"case/x": b"mesh"}))   # no result document
+    bucket(objects)
+    assert crc.finished_mesh_waiting(KEY) is False, "an output with no result is not finished"
+
+
+def test_an_unreachable_exchange_is_never_a_reason_not_to_mesh(bucket, monkeypatch):
+    """Degrading to False means the caller submits exactly as it always did. Raising here would
+    turn an optimisation into an outage."""
+    coords = coordinates_for(KEY)
+    bucket(_seeded(coords, output=_tar_gz({"case/x": b"mesh"}), result={"rc": 0}))
+    monkeypatch.setattr("google.cloud.storage.Client",
+                        lambda project=None: (_ for _ in ()).throw(_Fault("no credentials")))
+    assert crc.finished_mesh_waiting(KEY) is False

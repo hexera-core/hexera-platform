@@ -231,6 +231,55 @@ class ClaimingMeshExecutor:
             # outcome is not known here.
             return _infrastructure_failure(engine, outcome.detail or str(outcome.result))
 
+        # A FINISHED MESH FROM AN EARLIER GENERATION IS COLLECTED, NOT MESHED AGAIN.
+        #
+        # The branch above catches the case the operation key was designed for: the SAME
+        # generation claimed twice, where the coordinates are identical and the result is simply
+        # read. It cannot catch the case that actually happens. `persistence/lease.claim_execution`
+        # raises the generation whenever a DIFFERENT execution takes over, and a worker whose
+        # child died is always a different execution - so the replacement arrives here with a
+        # fresh generation, a fresh key, an empty namespace, and no way to see the finished mesh
+        # waiting under its predecessor's.
+        #
+        # MEASURED, JOB 93e92d71 (2026-12-13). Generation 1 meshed the customer's cold plate on a
+        # n2-highmem-32 for 2 h 32 min, uploaded a 5.05 GiB output with rc 0 - both regions
+        # checkMesh-clean, the interface conformal to 6.6e-16 - and the worker collecting it died
+        # on a SIGSEGV. Generation 2 then meshed the same `payload_digest` on a second VM for
+        # another 2 h 32 min and was thrown away the same way. The customer was told "the machine
+        # running this job stopped before it finished", which no machine did. Five hours of
+        # meshing, two finished meshes, nothing delivered.
+        #
+        # THE IDENTITY IS THE WHOLE GUARD. `prior_identical_operations` matches on job, semantic
+        # operation (which carries attempt, pass and machine class), engine AND payload digest, so
+        # a reused result is one that was asked for with the same bytes, the same engine and the
+        # same intent. `finished_mesh_waiting` then requires BOTH exchange objects to be present
+        # and the stored rc to be 0. A predecessor that failed, was half-cleaned, or meshed
+        # anything else is not reused and this submits exactly as it did before.
+        #
+        # IT IS NEVER A REASON NOT TO MESH. Every step degrades to submitting: no `collect` on the
+        # executor, no predecessors, a storage error, an unreadable document.
+        _collect = getattr(self._inner, "collect", None)
+        _waiting = getattr(self._inner, "finished_mesh_waiting", None)
+        if _collect is not None and _waiting is not None and own.execution_generation > 1:
+            try:
+                _priors = claims.prior_identical_operations(
+                    job_id=own.job_id, execution_generation=own.execution_generation,
+                    engine=engine, payload_digest=digest, semantic_operation=operation)
+            except Exception as exc:  # noqa: BLE001 - an optimisation, never a blocked run
+                logger.info("could not look for an earlier finished mesh for job %s (%s); "
+                            "submitting as usual", own.job_id, type(exc).__name__)
+                _priors = []
+            for _key in _priors:
+                if not _waiting(_key):
+                    continue
+                logger.warning(
+                    "job %s generation %s was about to mesh a payload generation-%s coordinates "
+                    "already hold a finished mesh for; collecting that instead of meshing it "
+                    "again", own.job_id, own.execution_generation, _key[:12])
+                with abandonment_watch(abandonment_watch_for(own)):
+                    return _collect(workspace, engine=engine, timeout=timeout,
+                                    operation_key=_key)
+
         try:
             # THE WATCH the provider waits under: a run whose job was cancelled, moved or ended
             # stops waiting and stops its execution, instead of paying for a mesh nobody reads.

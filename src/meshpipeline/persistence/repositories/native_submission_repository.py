@@ -101,6 +101,30 @@ select disposition, engine, payload_digest, provider_reference, failure_class
  where job_id = %(job)s and execution_generation = %(gen)s and semantic_operation = %(op)s
 """
 
+#: EVERY EARLIER GENERATION THAT WAS ASKED FOR THE SAME WORK. The identity tuple deliberately
+#: carries the generation (see `operation_key`), so a replacement worker meshes under a NEW key -
+#: which is correct for a run that must start again and wrong for one that already finished. Job
+#: 93e92d71 is what that costs: its generation-1 mesh ran 2 h 32 min, uploaded a 5.05 GiB output
+#: with rc 0, and the worker that was collecting it died; generation 2 then meshed THE SAME
+#: payload_digest on a second VM for another 2 h 32 min and was thrown away too. Both claims are
+#: still in this table, differing in nothing but the generation.
+#:
+#: ENGINE AND DIGEST ARE IN THE WHERE, not in a comparison afterwards, and so is the semantic
+#: operation - which carries the attempt, the pass and the machine
+#: (`native_mesh_submission:attempt_1:pass_1:on_n2-highmem-32`). Two rows that match on all four
+#: were asked to mesh the same bytes with the same engine for the same attempt on the same class
+#: of machine. Nothing weaker may be reused.
+_PRIOR_IDENTICAL = """
+select operation_key, execution_generation
+  from native_submission_claims
+ where job_id = %(job)s
+   and semantic_operation = %(op)s
+   and engine = %(engine)s
+   and payload_digest = %(digest)s
+   and execution_generation < %(gen)s
+ order by execution_generation desc
+"""
+
 _IS_CURRENT = """
 select 1 from simulation_jobs
  where id = %(job)s and execution_generation = %(gen)s and active_worker_token = %(token)s
@@ -178,6 +202,28 @@ def claim(*, job_id, execution_generation: int, worker_token, engine: str, paylo
                             reference, failure,
                             detail="an earlier invocation holds this operation and its outcome "
                                    "is not durably known; it must not be submitted again")
+
+
+def prior_identical_operations(*, job_id, execution_generation: int, engine: str,
+                               payload_digest: str,
+                               semantic_operation: str = NATIVE_MESH_SUBMISSION) -> list[str]:
+    """The operation keys of earlier generations asked for exactly this work, newest first.
+
+    IT ANSWERS WITH KEYS AND NOT WITH A VERDICT. Whether any of them has a result worth having is
+    a question about the EXCHANGE, not about this table - a claim says what was asked for, and
+    only the object storage says what came back. The caller checks that; see
+    `application/native_submission`. This deliberately does not filter on `disposition` either:
+    the worker that would have written `accepted` is precisely the one that died, so generation 1
+    of job 93e92d71 is still sitting here as `claimed` with an empty provider_reference while its
+    finished 5.05 GiB mesh waits in the bucket.
+    """
+    args = {"job": str(job_id), "gen": int(execution_generation), "op": semantic_operation,
+            "engine": engine, "digest": payload_digest}
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(_PRIOR_IDENTICAL, args)
+        rows = cur.fetchall()
+        conn.commit()
+    return [str(r[0]) for r in rows]
 
 
 def still_owned(*, job_id, execution_generation: int, worker_token) -> bool:
