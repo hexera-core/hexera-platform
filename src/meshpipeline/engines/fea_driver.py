@@ -2735,7 +2735,9 @@ def _measured_changes(ws: Path, plan: dict) -> None:
         if not job:
             return
         prev = MM.previous_mesh(ws, job)
-        for key, words in MM.finer_lines(ws, plan, prev):
+        # the marks' rows were measured just before (built_remark): a line falls back on their numbers, so the closing
+        # message never says "not measured" of a face its row measured
+        for key, words in MM.finer_lines(ws, plan, prev, MM.known_pairs(ws, plan)):
             drop_remark(ws, by=key)
             record_remark(ws, words, by=key)
         whole = MM.whole_line(ws, plan, prev)

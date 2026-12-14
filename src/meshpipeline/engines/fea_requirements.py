@@ -431,7 +431,9 @@ def _picked_row(row: Mapping, req: Mapping, entry: Mapping, mesh, *, places: Map
     met = None if asked is None else bool(0.5 * float(asked) <= got <= 1.5 * float(asked))
     return {"applied": True, "met": met, "measured": float(f"{got:.4g}"),
             "delivered": f"elements on {where} are about {MR._g(round(got, 2))} mm", **({"area": part} if part else {}),
-            **({"target_mm": float(asked)} if asked else {}), **({"at_spot": True} if at_spot else {})}
+            **({"target_mm": float(asked)} if asked else {}), **({"at_spot": True} if at_spot else {}),
+            # VER-mark21: the way a mark asked it, so its row is judged against the last mesh's size when that is known
+            **({"mark_ask": str(local["what"])} if local.get("what") in ("finer", "coarser") else {})}
 
 
 def spot_words(mesh, spot, along: bool, *, mm_per_unit: float = 1000.0) -> str:

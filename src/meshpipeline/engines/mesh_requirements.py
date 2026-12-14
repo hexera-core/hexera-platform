@@ -3601,6 +3601,25 @@ def asks_said(rep: Mapping | None) -> str:
                     and not r.get("mark"))
 
 
+_ABOUT = re.compile(r"^(.*?)\s+(?:are|is)\s+about\s+[\d.]+\s*mm$")
+
+
+def _judged(said: str, direction: str, before: float, after: float) -> tuple[str, str]:
+    """VER-mark21: (status, words) of a mark asked finer or coarser with both sizes measured and no size aimed at - done
+    when it moved by mark_measure.CHANGED_SHARE or more the way asked, not done otherwise, said with both numbers
+    ("elements on the flat face went from about 0.083 mm to about 0.17 mm")."""
+    from meshpipeline.engines.mark_measure import _g as g
+    from meshpipeline.engines.mark_measure import judge
+    verdict = judge(before, after, direction)
+    m = _ABOUT.match(" ".join(str(said or "").split()))
+    head = m.group(1) if m else (str(said or "").strip() or "elements there")
+    if verdict == "changed":
+        return "done", f"{head} went from about {g(before)} mm to about {g(after)} mm"
+    if verdict == "other_way":
+        return "not_done", f"{head} went the other way: about {g(before)} mm before, about {g(after)} mm now"
+    return "not_done", f"{head} kept their size: about {g(before)} mm before, about {g(after)} mm now"
+
+
 def mark_rows(rep: Mapping | None, *, spot_kinds: tuple[str, ...] = ()) -> list[dict]:
     """VER-mark12 / VER-mark13: the report's rows that are a mark's ask, as the mark's row of the result
     (engines/mark_rework.RESULTS: {ordinal, kind, status, said, measured}). Done only when the numbers show it: met, or a
@@ -3626,6 +3645,10 @@ def mark_rows(rep: Mapping | None, *, spot_kinds: tuple[str, ...] = ()) -> list[
             status = "done" if ok else "partly"
             if not ok:
                 said += f" - short of the {_g(float(target))} mm aimed at"
+        elif got is not None and before and (r.get("mark_ask") or ("coarser" if coarser else "")) in ("finer", "coarser"):
+            # VER-mark21: no size aimed at, but the size the last mesh had there IS known - judged by the two measures
+            # (mark_measure.judge), never said "not known"
+            status, said = _judged(said, str(r.get("mark_ask") or "coarser"), float(before), float(got))
         else:
             status = "partly"
             said += (" (not measured on the built mesh)" if got is None else
