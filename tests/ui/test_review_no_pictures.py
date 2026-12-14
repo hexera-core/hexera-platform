@@ -22,6 +22,8 @@ def test_a_review_with_no_pictures_says_so_in_view(live):
       const running = lineSeen();
       ev({{type:'verdict', stage:'reviewer', verdict:'PASS', summary:''}});
       Stage.final({{pass:true, createdAt:'2026-11-13T02:51:00Z', endedAt:'2026-11-13T03:04:42Z', attempts:1}});
+      // a delivered run's box folds to its header (owner, 14 Dec): opened, the review row says it in view
+      document.querySelector('.proc .proc-head').click();
       return {{running, ended: lineSeen(), folded: !row().classList.contains('open'),
                slot: !!row().querySelector('.rr-pics-slot'), shots: pictures().count}};
     }})()""", timeout=60)

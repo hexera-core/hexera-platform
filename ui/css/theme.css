@@ -1420,11 +1420,38 @@ th,td{border-color:var(--border)}
   .oc-facts{grid-template-columns:minmax(0,1fr)}
   .oc-fact dt{margin-top:4px}
 }
+/* a delivered mesh's closing, lean (render/outcome.js leanHtml): a headline, a few plain lines, one Details */
+.oc-lean{gap:6px}
+.oc-lean .oc-h{margin-top:2px!important}
+.oc-lean .oc-look{margin:0;padding:0;border:0;border-radius:0;gap:2px;font-size:var(--fs-md)}
+.oc-look .oc-row{padding:0 0 0 12px;border-top:0;position:relative}
+.oc-look .oc-row::before{content:'';position:absolute;left:2px;top:.72em;width:4px;height:4px;border-radius:50%;
+  background:var(--text-faint)}
+.oc-lean .oc-more{margin-top:2px}
+.oc-lean .oc-more .oc-facts{margin:8px 0 0;font-size:var(--fs-sm)}
 /* ---------------------------------------------------------------- polish ---- */
 /* the run header holds a sub-line only when it has something the live line does not say */
 .proc-sub:empty{display:none}
 .proc-sub:empty+.proc-clock{margin-left:auto}
 .proc-title{white-space:nowrap}
+/* a delivered run's box, folded to its header (render/stage.js _foldBox): the header opens the steps; the reviewer's
+   pictures stay in view as one row of small thumbnails */
+.proc.proc-fold .proc-head{cursor:pointer;border-bottom:0}
+.proc.proc-fold.proc-open .proc-head{border-bottom:1px solid var(--divider)}
+.proc.proc-fold:not(.proc-open) .tl{display:none}
+.proc.proc-fold .proc-head:hover .proc-title{color:var(--text-bright)}
+.proc-chev{display:grid;place-items:center;width:14px;height:14px;color:var(--text-faint)}
+.proc-chev[hidden]{display:none}
+.proc-chev::before{content:'';width:5px;height:5px;margin-top:-3px;border-right:1.5px solid currentColor;
+  border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
+.proc.proc-open .proc-chev::before{margin-top:3px;transform:rotate(-135deg)}
+.proc-pics{padding:0 16px 12px}
+.proc.proc-open .proc-pics{padding-top:4px}
+.proc-pics .e-shots{margin:0;max-width:none}
+.proc-pics .e-shots-h{display:none}
+.proc-pics .e-shots-grid{display:flex;gap:6px;max-height:none;overflow-x:auto;overflow-y:hidden;padding:0 0 2px}
+.proc-pics .e-shot{flex:0 0 76px}
+.proc-pics .e-shot-cap{display:none}
 .v-bar b.v-title{white-space:nowrap}
 /* a narrow screen: the live line keeps its mark, words, time and toggle on one row (the grid in
    css/chat.css already does that), and the words wrap against the top of the row */

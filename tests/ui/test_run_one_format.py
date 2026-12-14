@@ -258,7 +258,8 @@ def _replay(live, route, part):
     events = r["mid"] if part == "mid" else r["mid"] + r["end"]
     body = "events.forEach(ev);" + ("" if part == "mid" else f"""
       Stage.final({{pass: true, reviewOutcome: {json.dumps(r.get('outcome', 'passed'))}, notes: {json.dumps(r.get('notes', []))},
-                   createdAt: iso(0), endedAt: iso({r['total']}), attempts: 1}});""")
+                   createdAt: iso(0), endedAt: iso({r['total']}), attempts: 1}});
+      document.querySelector('.proc .proc-head').click();""")
     return live.evaluate("(async () => {" + SETUP.replace("__TOTAL__", str(r["total"])) + "const events = "
                          + json.dumps(events) + ";" + body
                          + "await new Promise((res) => setTimeout(res, 1200)); Stage.drawLive(); return card(); })()",
