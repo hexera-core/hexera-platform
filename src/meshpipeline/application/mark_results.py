@@ -239,14 +239,48 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
 #: VER-mark24: a "Not done" row's one plain reason when no step said why
 NOT_ACTED = "Nothing in this run acted on this mark."
 #: VER-mark24: what the user can try after a "Not done" or "Partly done", by what the mark asked
-TRY = {"finer": 'You can try typing a size here, for example "2 mm here".',
+#: (finer, coarser, even: said with an example size worked out from the size measured there - try_words; these are the
+#: tips when nothing was measured)
+TRY = {"finer": "You can try typing a size in mm here.",
        "size": 'You can try a different size here, or mark a smaller spot.',
-       "coarser": 'You can try typing a size here, for example "16 mm on this face".',
+       "coarser": "You can try typing a size in mm for this face.",
        "quality": 'You can try "finer here": smaller elements there usually have better shapes.',
        "layers": "You can try saying how many layers or how thin the first one should be, in mm.",
-       "even": 'You can try a size here, for example "2 mm here", or mark a larger area so the size has room to blend.',
+       "even": "You can try a size in mm here, or mark a larger area so the size has room to blend.",
        "smooth": "You can try marking a larger area, so the size has more room to change gently.",
        "words": "You can try saying it again with a size or a place, or mark the spot on the part."}
+
+
+#: VER-mark24: the size a "try" example suggests, from the size measured there now - twice it for coarser, half it for
+#: finer, the same for an even blend (a fixed "16 mm on this face" was said beside a 0.17 mm face 5 mm wide: dev, 14 Dec)
+TRY_STEP = {"coarser": 2.0, "finer": 0.5, "even": 1.0}
+
+
+def _now_mm(row: Mapping) -> float | None:
+    """The size measured at a mark now (else before), in mm, from the row's own measures; None when none is."""
+    for x in row.get("measured") or ():
+        if not isinstance(x, Mapping) or str(x.get("unit") or "") != "mm":
+            continue
+        for k in ("after", "before"):
+            v = x.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                return float(v)
+    return None
+
+
+def try_words(kind: str, row: Mapping) -> str:
+    """VER-mark24: what the user can try after a "Not done" or "Partly done" row, with an example size worked out
+    from the size measured there (TRY_STEP); the same tip without a number when none was measured."""
+    now = _now_mm(row) if kind in TRY_STEP else None
+    if not now:
+        return TRY.get(kind, TRY["words"])
+    from meshpipeline.engines.mark_measure import _g
+    mm = _g(now * TRY_STEP[kind])
+    if kind == "coarser":
+        return f'You can try typing a size here, for example "{mm} mm on this face".'
+    if kind == "finer":
+        return f'You can try typing a size here, for example "{mm} mm here".'
+    return f'You can try a size here, for example "{mm} mm here", or mark a larger area so the size has room to blend.'
 
 
 def _sentence(s: str) -> str:
@@ -301,7 +335,7 @@ def _tidy(row: dict) -> dict:
         row["why_not"] = why
     if row.get("status") in ("not_done", "partly"):
         kind = str((row.get("asked") or {}).get("kind") or "words")
-        row["try"] = row.get("try") or TRY.get(kind, TRY["words"])
+        row["try"] = row.get("try") or try_words(kind, row)
     else:
         row.pop("try", None)
     return row
