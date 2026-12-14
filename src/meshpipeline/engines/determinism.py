@@ -135,7 +135,7 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 #: every run of it would have been stamped `the job's CPU quota (32), at most 12`, which is what
 #: the run in flight on 2026-12-14 was stamped.
 #:
-#: WHAT CARRIES THE PIN NOW, added in <this commit>: the submitting side reads MESH_SNAPPY_RANKS
+#: WHAT CARRIES THE PIN NOW, added in fbaf047c9: the submitting side reads MESH_SNAPPY_RANKS
 #: through `contracts/mesh_execution.submitting_snappy_ranks` and `gce_vm.instance_body` writes it
 #: onto the instance as the `snappy-ranks` metadata key ONLY when one is pinned, the startup
 #: script reads that attribute back and passes it to the container as MESH_SNAPPY_RANKS, and this
