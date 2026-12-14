@@ -628,3 +628,34 @@ def test_the_check_s_reasons_for_a_load_that_reaches_nothing_are_the_words_this_
     assert "not joined through material" in _abstained_said(f"the driver solve failed: {V.NOT_JOINED}")
     assert "does not reach any of the features" in _abstained_said(V.UNREACHED)
     assert "judge each solid on its own" in _abstained_said(V.SOLIDS_CHANGED)
+
+
+def _with_seats(attempt: dict, *reasons: str) -> dict:
+    rows = [{"name": "remove_feature", "feature": f"s{i}", "status": "skipped", "reason": r}
+            for i, r in enumerate(reasons)]
+    if "measurements" in (attempt.get("detail") or {}):
+        detail = dict(attempt["detail"])
+        detail["measurements"] = {**detail["measurements"],
+                                  "operations": list(detail["measurements"].get("operations") or []) + rows}
+        return {**attempt, "detail": detail}
+    return {**attempt, "operations": list(attempt["operations"]) + rows}
+
+
+def test_a_simplified_run_says_which_features_it_kept_because_the_part_is_fastened_there():
+    # owner, 13 Dec: fastener holes are kept; the customer is told so, never left to wonder why a bolt hole stayed
+    s = section({"simplify_requested": True,
+                 "simplify_attempt": _with_seats(SIMPLIFIED, "fastener_seat", "occupied", "fastener_seat")})
+    assert s["seats_count"] == 3
+    assert s["said"].endswith(" 3 other features are where the part is fastened (a hole a screw, bolt or pin goes "
+                              "through, a counterbore or countersink, or the round at such a hole's mouth), so they "
+                              "were left alone.")
+    assert "seats_count" not in section({"simplify_requested": True, "simplify_attempt": SIMPLIFIED})
+
+
+def test_a_refusal_counts_the_fastened_features_apart_and_says_so_once():
+    s = section({"simplify_requested": True, "simplify_attempt": _with_seats(REFUSED_LBRACKET, "fastener_seat")})
+    assert s["seats_count"] == 1
+    assert (" 1 other feature is where the part is fastened (a hole a screw, bolt or pin goes through, a counterbore or "
+            "countersink, or the round at such a hole's mouth), so it was left alone. The part was meshed as "
+            "uploaded.") in s["said"]
+    assert s["said"].count("fastened") == 1

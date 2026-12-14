@@ -462,6 +462,10 @@ def _section(state: Mapping) -> dict:
                said=_said(len(removed), count, verification, load,
                           str(attempt.get("load_note_kind") or ("picks_lost" if attempt.get("load_note") else "")),
                           marks_lost=bool(attempt.get("marks_lost"))))
+    seats = sum(1 for r in rows if r.get("reason") in SEAT_REASONS)
+    if seats:
+        out["seats_count"] = seats
+        out["said"] += _seats_said(seats)
     if timed := _seconds(attempt.get("seconds"), verification):
         out["seconds"] = timed
     return out
@@ -555,6 +559,7 @@ def _checked(attempt: Mapping) -> dict:
     screened = bool(checked) and all(r.get("reason") == "over_screen" for r in rows if r.get("estimate") is not None)
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
     marked = sum(1 for r in rows if r.get("reason") == "on_marked_face")
+    seats = sum(1 for r in rows if r.get("reason") in SEAT_REASONS)
     reasons = {r.get("reason") for r in rows}
     package_raw = verification.get("package")
     package: Mapping[str, Any] = package_raw if isinstance(package_raw, Mapping) else {}
@@ -563,6 +568,7 @@ def _checked(attempt: Mapping) -> dict:
                 else ("noise" if package.get("noise") else "unmeasured") if "package_not_verified" in reasons
                 else "")
     return {"checked": checked, "checked_count": len(checked), "held_count": held, "marked_count": marked,
+            "seats_count": seats,
             "tried_count": tried, "unjudged_count": unjudged,
             "screened": screened,
             "together": together, "together_pct": _pct(package.get("change")) if together else None,
@@ -581,6 +587,20 @@ def _checked(attempt: Mapping) -> dict:
             "remove_late": int(measurements.get("remove_out_of_time") or 0),
             "remove_s": measurements.get("remove_s"),
             "check_s": measurements.get("check_s")}
+
+
+#: why a candidate was kept as part of how the part is fastened (cad/simplify/simplify.eligible): a hole a modelled
+#: screw, pin or rod passes through, and a fastener's seat by its geometry (owner, 13 Dec: fastener holes are kept)
+SEAT_REASONS = ("occupied", "fastener_seat")
+
+
+def _seats_said(n: int) -> str:
+    """One sentence for the features kept because the part is fastened there; '' for none."""
+    if not n:
+        return ""
+    return (f" {n} other feature{'s' if n != 1 else ''} {'are' if n != 1 else 'is'} where the part is fastened (a hole a "
+            f"screw, bolt or pin goes through, a counterbore or countersink, or the round at such a hole's mouth), so "
+            f"{'they were' if n != 1 else 'it was'} left alone.")
 
 
 def _refused_said(c: dict) -> str:
@@ -640,6 +660,7 @@ def _refused_said(c: dict) -> str:
     if marked:
         said += (f" {marked} other feature{'s' if marked != 1 else ''} {'sit' if marked != 1 else 'sits'} on or next to "
                  f"a face you marked or picked, so {'they were' if marked != 1 else 'it was'} left alone.")
+    said += _seats_said(int(c.get("seats_count") or 0))
     return said + " The part was meshed as uploaded."
 
 
