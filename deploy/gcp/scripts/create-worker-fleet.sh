@@ -829,9 +829,34 @@ WORKER_METADATA=(
 [ -z "${SHELL_AI_FIX:-}" ] || WORKER_METADATA+=("shell-ai-fix=${SHELL_AI_FIX}")
 [ -z "${SHELL_AI_FIX_MAX_SECONDS:-}" ] || WORKER_METADATA+=("shell-ai-fix-max-seconds=${SHELL_AI_FIX_MAX_SECONDS}")
 [ -z "${SHELL_AI_FIX_MAX_CALLS:-}" ] || WORKER_METADATA+=("shell-ai-fix-max-calls=${SHELL_AI_FIX_MAX_CALLS}")
+# THE AI MODEL OF EVERY ROLE, per personal environment and only when stated (the workflow's
+# <ROLE>_PROVIDER/_MODEL/_EFFORT_<SLUG> variables, or AI_MODEL_ALL_<SLUG> for all roles at once - see
+# resolve_ai_models in lib.sh). Absent attributes leave the env object's shipped routes in force.
+resolve_ai_models
+[ -z "${INTAKE_PROVIDER:-}" ] || WORKER_METADATA+=("intake-provider=${INTAKE_PROVIDER}")
+[ -z "${INTAKE_MODEL:-}" ] || WORKER_METADATA+=("intake-model=${INTAKE_MODEL}")
+[ -z "${INTAKE_EFFORT:-}" ] || WORKER_METADATA+=("intake-effort=${INTAKE_EFFORT}")
+[ -z "${CHAT_PROVIDER:-}" ] || WORKER_METADATA+=("chat-provider=${CHAT_PROVIDER}")
+[ -z "${CHAT_MODEL:-}" ] || WORKER_METADATA+=("chat-model=${CHAT_MODEL}")
+[ -z "${CHAT_EFFORT:-}" ] || WORKER_METADATA+=("chat-effort=${CHAT_EFFORT}")
+[ -z "${BUILDER_PROVIDER:-}" ] || WORKER_METADATA+=("builder-provider=${BUILDER_PROVIDER}")
+[ -z "${BUILDER_MODEL:-}" ] || WORKER_METADATA+=("builder-model=${BUILDER_MODEL}")
+[ -z "${BUILDER_EFFORT:-}" ] || WORKER_METADATA+=("builder-effort=${BUILDER_EFFORT}")
+[ -z "${VISUAL_REVIEWER_PROVIDER:-}" ] || WORKER_METADATA+=("visual-reviewer-provider=${VISUAL_REVIEWER_PROVIDER}")
+[ -z "${VISUAL_REVIEWER_MODEL:-}" ] || WORKER_METADATA+=("visual-reviewer-model=${VISUAL_REVIEWER_MODEL}")
+[ -z "${VISUAL_REVIEWER_EFFORT:-}" ] || WORKER_METADATA+=("visual-reviewer-effort=${VISUAL_REVIEWER_EFFORT}")
+[ -z "${SEARCH_SUMMARIZER_PROVIDER:-}" ] || WORKER_METADATA+=("search-summarizer-provider=${SEARCH_SUMMARIZER_PROVIDER}")
+[ -z "${SEARCH_SUMMARIZER_MODEL:-}" ] || WORKER_METADATA+=("search-summarizer-model=${SEARCH_SUMMARIZER_MODEL}")
+[ -z "${SEARCH_SUMMARIZER_EFFORT:-}" ] || WORKER_METADATA+=("search-summarizer-effort=${SEARCH_SUMMARIZER_EFFORT}")
+[ -z "${PLANNER_PROVIDER:-}" ] || WORKER_METADATA+=("planner-provider=${PLANNER_PROVIDER}")
+[ -z "${PLANNER_MODEL:-}" ] || WORKER_METADATA+=("planner-model=${PLANNER_MODEL}")
+[ -z "${PLANNER_EFFORT:-}" ] || WORKER_METADATA+=("planner-effort=${PLANNER_EFFORT}")
 [ -z "${SHELL_FIXER_PROVIDER:-}" ] || WORKER_METADATA+=("shell-fixer-provider=${SHELL_FIXER_PROVIDER}")
 [ -z "${SHELL_FIXER_MODEL:-}" ] || WORKER_METADATA+=("shell-fixer-model=${SHELL_FIXER_MODEL}")
 [ -z "${SHELL_FIXER_EFFORT:-}" ] || WORKER_METADATA+=("shell-fixer-effort=${SHELL_FIXER_EFFORT}")
+# capture provenance (the job record's model names), kept equal to the routes above
+[ -z "${DEEPSEEK_MODEL:-}" ] || WORKER_METADATA+=("deepseek-model=${DEEPSEEK_MODEL}")
+[ -z "${REVIEWER_MODEL:-}" ] || WORKER_METADATA+=("reviewer-model=${REVIEWER_MODEL}")
 # The FEA local change (VER-mark24), only when stated: off by default everywhere. With it on, a change asked at marks on
 # a delivered solid mesh is made there on the worker (engines/fea_local_rework), every other element as it was.
 [ -z "${FEA_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("fea-local-rework=${FEA_LOCAL_REWORK}")
