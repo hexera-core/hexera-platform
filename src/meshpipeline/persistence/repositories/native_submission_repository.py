@@ -206,8 +206,15 @@ def claim(*, job_id, execution_generation: int, worker_token, engine: str, paylo
 
 def prior_identical_operations(*, job_id, execution_generation: int, engine: str,
                                payload_digest: str,
-                               semantic_operation: str = NATIVE_MESH_SUBMISSION) -> list[str]:
-    """The operation keys of earlier generations asked for exactly this work, newest first.
+                               semantic_operation: str = NATIVE_MESH_SUBMISSION,
+                               ) -> list[tuple[str, int]]:
+    """(operation key, generation) of earlier generations asked for exactly this work, newest
+    first.
+
+    THE GENERATION COMES BACK BECAUSE THE CALLER SAYS IT. The log line that reports a reuse reads
+    "generation-N coordinates already hold a finished mesh", and with keys alone it had to print
+    a truncated operation key where its own sentence promised a generation - the one number an
+    operator needs to find the predecessor in this table. `_PRIOR_IDENTICAL` already selects it.
 
     IT ANSWERS WITH KEYS AND NOT WITH A VERDICT. Whether any of them has a result worth having is
     a question about the EXCHANGE, not about this table - a claim says what was asked for, and
@@ -223,7 +230,7 @@ def prior_identical_operations(*, job_id, execution_generation: int, engine: str
         cur.execute(_PRIOR_IDENTICAL, args)
         rows = cur.fetchall()
         conn.commit()
-    return [str(r[0]) for r in rows]
+    return [(str(r[0]), int(r[1])) for r in rows]
 
 
 def still_owned(*, job_id, execution_generation: int, worker_token) -> bool:

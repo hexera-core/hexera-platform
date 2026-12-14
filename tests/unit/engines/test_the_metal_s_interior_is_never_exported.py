@@ -14,8 +14,10 @@
 #   2. Probed in that image on a two-region case built and split inside it, with this exact argv:
 #      `-allRegions` wrote VTK/case_0/internal.vtu and `-region fluid` wrote
 #      VTK/fluid/case_0/internal.vtu - the path `review_volume` already reads.
-#   3. THIS ENGINE ALREADY DOES IT. The decomposed arm exports every rank with `-region fluid`
-#      (test_a_decomposed_delivery_still_has_an_interior asserts the flag is in the command), so
+#   3. THE SAME BINARY IS ALREADY DRIVEN THIS WAY IN THIS TREE - by cfmesh_conjugate, NOT by
+#      bodyfit, which is what this note first claimed. Its decomposed arm exports every rank with
+#      `-region fluid` (test_a_decomposed_delivery_still_has_an_interior asserts the flag is in
+#      the command, and imports cfmesh_conjugate.foam_exec to do it). Same foamToVTK, so
 #      the same binary on the same route was already taking it.
 #
 # AND IT NEEDS NOTHING NEW. The measurement recorded in test_the_mesh_uses_the_cores_the_plan_paid_for

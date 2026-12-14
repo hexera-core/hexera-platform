@@ -15,9 +15,11 @@ reviewer_evidence_missing before the model was asked a single question - and the
 engine exists to deliver was invisible from outside, by the engine's own argument.
 
 A slab fixes it at the only place it can be fixed: where the mesh and the memory are. The cut is
-made with pyvista rather than subsetMesh because `foamToVTK`'s serial form takes no `-region` on
-this route - that is why `VOLUME_ARGV` carries `-allRegions` - and the file is already on the disk
-of a machine with hundreds of gigabytes.
+made with pyvista rather than subsetMesh because the file is already on the disk of a machine
+with hundreds of gigabytes, a read runs at about 250 MB/s and a clip is one call. The reason this
+note USED to give - that `foamToVTK`'s serial form takes no `-region`, so `VOLUME_ARGV` had to
+carry `-allRegions` - was refuted by probing the deployed image: the flag is there and `VOLUME_ARGV`
+now carries `-region`.
 """
 from __future__ import annotations
 
@@ -191,7 +193,7 @@ def test_the_review_pass_runs_the_slab_after_the_export(staged):
     assert names.index("_slab") > names.index("_volume"), names
 
 
-def test_the_longest_stage_says_where_its_time_went(staged):
+def test_the_longest_stage_says_where_its_time_went(tmp_path, caplog):
     """`review_aids` is ONE name in `report["seconds"]` and it is the biggest one there.
 
     MEASURED on job 93e92d71: review_aids 2,830.7 s of a 7,325.7 s chain - 38.6%, 2.2x the snap
@@ -201,13 +203,19 @@ def test_the_longest_stage_says_where_its_time_went(staged):
     the one stage most worth attacking could not be attacked without paying for another run to
     find out where it went.
     """
-    out = RA.review_aids(staged, ["fluid"], bashrc="", refused=True, cells=0, thin_axis=2)
+    import logging
+    with caplog.at_level(logging.INFO, logger=RA.__name__):
+        out = RA.review_aids(tmp_path, [], bashrc="", refused=True, cells=0, thin_axis=2)
+
     secs = out.get("seconds")
     assert isinstance(secs, dict), out.keys()
     assert {"surface", "volume", "slab", "total"} <= set(secs), secs
     assert all(isinstance(v, (int, float)) and v >= 0 for v in secs.values()), secs
     # the total covers the three, so it cannot be smaller than any of them
     assert secs["total"] >= max(secs["surface"], secs["volume"], secs["slab"]), secs
+    # ...and it reaches an operator, not just the report
+    assert any("interior" in r.getMessage() and "slab" in r.getMessage()
+               for r in caplog.records), [r.getMessage() for r in caplog.records]
 
 
 def test_the_caller_hands_over_the_streamwise_axis(staged):

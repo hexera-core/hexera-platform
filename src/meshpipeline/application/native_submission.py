@@ -256,6 +256,27 @@ class ClaimingMeshExecutor:
         # and the stored rc to be 0. A predecessor that failed, was half-cleaned, or meshed
         # anything else is not reused and this submits exactly as it did before.
         #
+        # WHAT THE IDENTITY DOES NOT COVER, said plainly rather than left to be discovered: the
+        # mesh IMAGE and the engine settings carried as container environment. Deploy a new image
+        # between a job's first attempt and its replacement and the replacement delivers the mesh
+        # the OLD image built. That is accepted rather than guarded, for one reason - the
+        # delivered record is not silent about it. The result document being collected is the
+        # predecessor's own, and it carries `reproducibility.image`, so the artifact says which
+        # build made it whatever this code does. The reuse is logged with that build named, so an
+        # operator reading either end sees the same answer. Guarding it instead would mean asking
+        # the provider for the job's current image on every submission, which is a network call
+        # on the path that must not fail.
+        #
+        # THE CLAIM ROW STAYS `claimed` ON THIS PATH, and that is a known leak, not an oversight.
+        # The four dispositions the schema admits are claimed, accepted, indeterminate and failed
+        # (models.py check constraint); `accepted` means a provider took a submission and is
+        # additionally required to carry a unique provider_reference, and `indeterminate` means a
+        # submission may have reached a provider. Nothing was submitted here, so both would be
+        # untrue, and inventing a reference to satisfy the constraint would put a value no
+        # provider issued into a uniquely-indexed column every reader treats as the provider's.
+        # Recording this honestly needs a fifth disposition and a migration; until then the row
+        # is left as it is and the warning below is the record.
+        #
         # IT IS NEVER A REASON NOT TO MESH. Every step degrades to submitting: no `collect` on the
         # executor, no predecessors, a storage error, an unreadable document.
         _collect = getattr(self._inner, "collect", None)
@@ -269,13 +290,15 @@ class ClaimingMeshExecutor:
                 logger.info("could not look for an earlier finished mesh for job %s (%s); "
                             "submitting as usual", own.job_id, type(exc).__name__)
                 _priors = []
-            for _key in _priors:
+            for _key, _prior_gen in _priors:
                 if not _waiting(_key):
                     continue
                 logger.warning(
-                    "job %s generation %s was about to mesh a payload generation-%s coordinates "
-                    "already hold a finished mesh for; collecting that instead of meshing it "
-                    "again", own.job_id, own.execution_generation, _key[:12])
+                    "job %s generation %s was about to mesh a payload generation %s already "
+                    "holds a finished mesh for; collecting that instead of meshing it again "
+                    "(operation %s - the mesh it returns is the one THAT generation built, and "
+                    "its own result document names the image)",
+                    own.job_id, own.execution_generation, _prior_gen, _key[:12])
                 with abandonment_watch(abandonment_watch_for(own)):
                     return _collect(workspace, engine=engine, timeout=timeout,
                                     operation_key=_key)

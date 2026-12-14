@@ -60,6 +60,9 @@ def owned(monkeypatch, tmp_path):
     from meshpipeline.persistence.repositories import native_submission_repository as claims
 
     def _make(*, generation: int, priors: list[str]):
+        # the repository answers (key, generation) pairs so the reuse log can name
+        # the predecessor GENERATION rather than a truncated operation key
+        pairs = [(k, 1) for k in priors]
         ws = tmp_path / f"generation_{generation}" / "attempt_1"
         ws.mkdir(parents=True, exist_ok=True)
         (ws / "plan.json").write_text("{}")
@@ -78,7 +81,7 @@ def owned(monkeypatch, tmp_path):
 
         def _priors(**kw):
             asked.update(kw)
-            return list(priors)
+            return list(pairs)
 
         monkeypatch.setattr(claims, "prior_identical_operations", _priors)
         return ws, own, asked

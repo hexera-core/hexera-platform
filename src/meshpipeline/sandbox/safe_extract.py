@@ -109,8 +109,23 @@ def _validate_member(m: tarfile.TarInfo, dest: Path, limits: ExtractionLimits,
     THE BOMB GUARD STILL FIRES BEFORE THE BOMB IS WRITTEN, because it is checked against the
     sizes the headers DECLARE, and a decompression bomb declares them: the running total and the
     ratio are both tested here, before this member's data is read. A header that LIES about its
-    size is caught by the two checks that were always downstream of this one and still are - the
-    mid-stream `written` cap and the `actual != m.size` comparison after the file is closed.
+    size is caught by `actual != m.size` after the file is closed; the writer asks for at most
+    `m.size` bytes, so a lying header cannot overflow anything in between. The mid-stream
+    `written` cap in the loop can therefore never fire on this path - `written` never exceeds
+    the declared running total, which was already tested here - and it is left where it is as an
+    assertion rather than a live guard. Saying otherwise, as this note first did, credits a
+    check that does no work.
+
+    WHAT DID CHANGE IS PEAK DISK BEFORE A REFUSAL, and it is a real regression rather than a
+    wash. The whole-archive form refused a bomb with ZERO bytes written, because it had every
+    header before it wrote anything. Here the members before the offending header are already
+    on disk, so an archive can occupy up to `max_total_uncompressed_bytes` - 55,450,905,600 B
+    under the limits a real mesh return gets - before the header that crosses the cap arrives.
+    Accepted deliberately: returns come from our own mesher rather than an arbitrary sender, so
+    the live threat is corruption and not a crafted bomb, the writes land in `_extract_over`'s
+    staging directory and are removed with it, and the collecting hosts carry hundreds of
+    gigabytes. It is still the thing to revisit first if this ever extracts an untrusted
+    archive.
 
     The rejection wording is kept, because it is what the security suite reads.
     """
