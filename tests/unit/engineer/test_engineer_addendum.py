@@ -219,6 +219,39 @@ def test_an_fea_solid_message_goes_to_the_engineer_never_the_old_replies(monkeyp
     assert held.intake_gate["approval"]["status"] == "awaiting"
 
 
+def test_the_old_intake_reply_on_the_plan_turn_is_taken_back():
+    """The turn that makes an FEA solid's plan is the engineer's alone: the old intake's stored reply (with its
+    planner numbers) comes out; earlier turns and the user's words stay."""
+    import contextlib
+
+    from meshpipeline.agents.intake import message as msg
+    held = SimpleNamespace(messages=[
+        {"role": "assistant", "content": "Uploaded."},
+        {"role": "user", "content": "Mesh this for a stress analysis, solid elements."},
+        {"role": "assistant", "content": "Base size 8.49 mm (our default), about 111k elements. Proceed?"}])
+
+    class _Repo:
+        async def get_for_update(self, db, sid):
+            return held
+
+        async def set_messages(self, db, sid, messages):
+            held.messages = list(messages)
+
+    @contextlib.asynccontextmanager
+    async def _db():
+        async def commit():
+            return None
+        yield SimpleNamespace(commit=commit)
+
+    said = "Base size 8.49 mm (our default), about 111k elements. Proceed?"
+    gone = asyncio.run(msg.take_back_turn_reply("s1", (said, None), session_repo=_Repo(), db_factory=_db))
+    assert gone == 1
+    assert [m["content"] for m in held.messages] == ["Uploaded.", "Mesh this for a stress analysis, solid elements."]
+    # an earlier assistant message with the same words, before the user's last message, is never touched
+    held.messages = [{"role": "assistant", "content": said}, {"role": "user", "content": "go"}]
+    assert asyncio.run(msg.take_back_turn_reply("s1", (said,), session_repo=_Repo(), db_factory=_db)) == 0
+
+
 def test_the_closing_is_the_engineers_report_with_no_notes_lines(tmp_path):
     from meshpipeline.application import pipeline_run as PR
     from meshpipeline.contracts import mesh_design

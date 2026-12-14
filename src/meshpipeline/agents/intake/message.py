@@ -1491,6 +1491,29 @@ async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
     return True
 
 
+async def take_back_turn_reply(session_id, texts, *, session_repo, db_factory) -> int:
+    """ADDENDUM 1 (an FEA solid): the turn that made the plan is answered by the AI mesh engineer alone, so the old
+    intake's reply this turn stored (and its one follow-up) comes out of the conversation again. Only assistant
+    messages after the user's last message, with exactly these texts. Returns how many were taken back."""
+    want = {str(t) for t in texts or () if str(t or "").strip()}
+    if not want:
+        return 0
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None:
+            return 0
+        kept = list(getattr(locked, "messages", None) or [])
+        last_user = max((i for i, m in enumerate(kept) if isinstance(m, dict) and m.get("role") == "user"),
+                        default=-1)
+        out = [m for i, m in enumerate(kept) if not (i > last_user and isinstance(m, dict)
+               and m.get("role") == "assistant" and str(m.get("content") or "") in want)]
+        gone = len(kept) - len(out)
+        if gone:
+            await session_repo.set_messages(db, session_id, out)
+            await db.commit()
+    return gone
+
+
 async def keep_reply_once(session_id, reply: str, *, key: str, by: str, session_repo, db_factory) -> bool:
     """A reply that came later (the AI mesh engineer's, application/engineer_chat) kept in the conversation exactly once,
     under the session's lock - however many times the console asks for it. True when it was kept now."""
@@ -1818,4 +1841,4 @@ def _reply_of(result: dict) -> str:
 __all__ = ["STILL_RUNNING_REPLY", "GateChange", "GateTransition", "InboundMessage", "NoteStatus",
            "add_console_note", "ask_flow_kind", "keep_one_place_ask",
            "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "keep_reply_once", "offer_plan_again",
-           "persist_turn"]
+           "persist_turn", "take_back_turn_reply"]

@@ -631,11 +631,14 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     _reply = _extract_reply(result)
     _then = str(result.get("then_ask") or "") if _reply.strip() else ""
     if _sess is not None and _sess.job_id is None:
-        # ADDENDUM 1: THE TURN THAT MADE AN FEA SOLID'S PLAN: the engineer's own plan, as targets, follows the reply
+        # ADDENDUM 1: THE TURN THAT MADE AN FEA SOLID'S PLAN is answered by the engineer alone: its own plan, as
+        # targets, from the record. The old intake's reply (and its planner numbers) is taken back, never shown.
         first = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text="", session=_sess,
                                       first=True)
         if first is not None:
-            return ChatResponse(session_id=session_id, reply=_reply, reply_later=True,
+            await msg.take_back_turn_reply(session_id, (_reply, result.get("then_ask")), session_repo=session_repo,
+                                           db_factory=get_db)
+            return ChatResponse(session_id=session_id, reply="", reply_later=True,
                                 engineer_reply=first.engineer_reply, awaiting_confirmation=True, brief=first.brief,
                                 trace=project_all(result.get("_public_trace", [])))
     return ChatResponse(
