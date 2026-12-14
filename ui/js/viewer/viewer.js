@@ -375,6 +375,9 @@ function initViewer(job,surf,uiCfg){
     const n=String(name||''),k=n.lastIndexOf('_Face_'),key=k>=0?n.slice(0,k):(/^Face_\d+$/.test(n)?'':'#'+n);
     if(!_slotOf.has(key))_slotOf.set(key,_slotOf.size);
     return _slotOf.get(key);}
+  // a CFD wall is the body: it takes the body colour (copper) whatever order the patches come in, as the chat's
+  // pictures do (render/user_look.py)
+  {const w=(surf.patches||[]).find(p=>/^wall/i.test(String(p.name||'')));if(w)colourSlot(w.name,0);}
   (surf.patches||[]).forEach((p,i)=>{
     const {actor,pd,pts,polys,nCells}=patchActor(p,i);
     ren.addActor(actor);

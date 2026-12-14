@@ -246,4 +246,6 @@ def test_each_part_is_one_colour_and_parts_differ(live):
     _open_viewer(live, "colour-cfd", cfd)
     col = live.evaluate("window._vdbg['colour-cfd'].colours()")
     assert len({tuple(c) for c in col.values()}) == 3, col
+    # the wall is the body: copper, though it came last
+    assert col["wall"] == pytest.approx([0xb0 / 255, 0x65 / 255, 0x3a / 255], abs=2e-3), col
     assert_clean(live, "parts coloured one colour each")
