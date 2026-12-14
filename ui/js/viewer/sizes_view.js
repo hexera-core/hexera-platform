@@ -1,6 +1,6 @@
 // Responsibility: VIEW-2 on the stage - before Proceed, each CAD face painted by the element size the plan puts
 // there on one muted ramp, a legend of the range in mm, the plan's thinnest walls and smallest holes marked, and one
-// line under the pointer for the face it is over: the size and why ("1.18 mm - finest zone here, from the 4.5 mm hole").
+// line under the pointer for the face it is over: the size and why ("1.18 mm - set by the 4.5 mm hole").
 // Owns: the painted faces, the marks' dots, the legend and the hover line. Off, it hides all of them and the part is
 // drawn as before.
 // Boundaries: the sizes and the words are the server's, read from the stored plan (application/plan_sizes); nothing
@@ -22,18 +22,17 @@ export function sizeColour(mm, lo, hi) {
   return wallColour(Math.log(Math.max(mm, 1e-9)), l, h);
 }
 
-/** The legend: "Planned size", the ramp, its range; the size the user typed, held; what the marks are. Pure. */
+/** The legend: "Planned size", the ramp, its range; the size the user typed, held. No marks (dev 14 Dec: at the faces'
+ *  middles they read as specks with nothing under them - the colours and the hover line say where it is finest). Pure. */
 export function sizesLegendHtml(got, p) {
   const lo = Number(got.min_mm), hi = Number(got.max_mm);
   const one = Math.abs(hi - lo) <= 1e-9;
   const stops = SHELL_RAMP.map((c, i) => `${rgb(c)} ${Math.round(100 * i / (SHELL_RAMP.length - 1))}%`).join(", ");
   const bar = one ? rgb(sizeColour(lo, lo, hi)) : `linear-gradient(90deg, ${stops})`;
-  const marks = (got.marks || []).length;
   return `<div class="gs-lg-ramp"><span>Planned size</span><i class="gs-ramp" style="background:${bar}"></i>`
     + `<span class="gs-lg-v">${esc(rangeText(lo, hi, p))}</span></div>`
     + (got.held ? `<p class="gs-lg-note">${esc(lengthsIn(got.held, p))}</p>` : "")
-    + (got.before_your_notes ? '<p class="gs-lg-note">Your notes are not in these sizes yet</p>' : "")
-    + (marks ? '<p class="gs-lg-note"><i class="gs-sw gs-sw-dot gs-sw-mark"></i>Thinnest walls and smallest holes</p>' : "");
+    + (got.before_your_notes ? '<p class="gs-lg-note">Your notes are not in these sizes yet</p>' : "");
 }
 
 /** The first triangle a ray meets, or -1 (Möller-Trumbore over the painted faces). */
@@ -68,7 +67,29 @@ function hitTriangle(T, o, d) {
 export function mountSizes(s, got, p) {
   const lo = Number(got.min_mm), hi = Number(got.max_mm);
   return mountFacePaint(s, got, { colour: (f) => sizeColour(Number(f.size_mm), lo, hi), legendHtml: sizesLegendHtml(got, p),
-                                   cls: "gs-sizes", label: "Planned sizes", p });
+                                   cls: "gs-sizes", label: "Planned sizes", p, marks: false });
+}
+
+/** Small spheres at `centres` ([[x, y, z]]), radius `r`, as one polydata (8 x 6 bands each). */
+export function beads(centres, r) {
+  const NU = 8, NV = 6, pts = [], polys = [];
+  centres.forEach((c) => {
+    const base = pts.length / 3;
+    for (let v = 0; v <= NV; v++) {
+      const ph = Math.PI * v / NV;
+      for (let u = 0; u < NU; u++) {
+        const th = 2 * Math.PI * u / NU;
+        pts.push(c[0] + r * Math.sin(ph) * Math.cos(th), c[1] + r * Math.sin(ph) * Math.sin(th), c[2] + r * Math.cos(ph));
+      }
+    }
+    for (let v = 0; v < NV; v++) for (let u = 0; u < NU; u++) {
+      const a = base + v * NU + u, b = base + v * NU + (u + 1) % NU;
+      polys.push(4, a, b, b + NU, a + NU);
+    }
+  });
+  const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+  pd.getPoints().setData(Float32Array.from(pts), 3); pd.getPolys().setData(Uint32Array.from(polys));
+  return pd;
 }
 
 /**
@@ -110,15 +131,14 @@ export function mountFacePaint(s, got, opts) {
   paint.setVisibility(false); s.ren.addActor(paint);
 
   // the marks (the plan's thinnest walls and smallest holes; the thin spots): small stone dots, said in the hover line
-  const marks = opts.quiet ? [] : (got.marks || []).filter((m) => m && m.at_m && m.at_m.length === 3);
+  const marks = opts.quiet || opts.marks === false ? []
+    : (got.marks || []).filter((m) => m && m.at_m && m.at_m.length === 3);
   let dots = null;
   if (marks.length) {
-    const mpd = vtk.Common.DataModel.vtkPolyData.newInstance();
-    mpd.getPoints().setData(Float32Array.from(marks.flatMap((m) => m.at_m)), 3);
-    mpd.getVerts().setData(Uint32Array.from(marks.flatMap((_m, i) => [1, i])));
-    const mm = vtk.Rendering.Core.vtkMapper.newInstance(); mm.setInputData(mpd);
+    // small round beads, lit like the part (a screen point is a square speck: dev 14 Dec)
+    const mm = vtk.Rendering.Core.vtkMapper.newInstance(); mm.setInputData(beads(marks.map((m) => m.at_m), 0.007 * (s.diag || 1)));
     dots = vtk.Rendering.Core.vtkActor.newInstance(); dots.setMapper(mm); dots.setPickable(false);
-    const dp = dots.getProperty(); dp.setColor(0.93, 0.92, 0.88); dp.setPointSize(7); dp.setLighting(false);
+    const dp = dots.getProperty(); dp.setColor(0.93, 0.92, 0.88); dp.setAmbient(0.45); dp.setDiffuse(0.6); dp.setSpecular(0.1);
     dots.setVisibility(false); s.ren.addActor(dots);
   }
 

@@ -300,11 +300,11 @@ def typed(tmp_path_factory):
 
 def _hint_says_the_rings(st: dict, count: str) -> None:
     """The hint: the row's count first, "Esc to go back" last, and - only when fewer elements are ringed than
-    counted - "the N worst ringed" between them, N read from the rings the jump drew."""
+    counted - "the worst ringed" between them (no number: stacked elements share a ring on screen)."""
     hint, rings, n = st["hint"], st["rings"], st["sel"]["points"]
     assert hint.startswith(count) and hint.endswith("Esc to go back"), st
     if 0 < rings < n:
-        assert hint == f"{count} · the {rings} worst ringed · Esc to go back", st
+        assert hint == f"{count} · the worst ringed · Esc to go back", st
     else:
         assert "worst ringed" not in hint, st
 

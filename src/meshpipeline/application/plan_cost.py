@@ -815,7 +815,12 @@ def keep_stand(session_id: str, facts: Mapping | None, standard: Mapping | None,
                                              # PLAN-fea-46: the offers of this very plan (none found: an empty list)
                                              **({"offers": dict((base.get("zones") or {}).get("offers")
                                                                 or {"rule": "PLAN-fea-46", "offers": []})}
-                                                if base.get("offers_planned") else {})})
+                                                if base.get("offers_planned") else {}),
+                                             # VIEW-2: its sizes face by face, for the Sizes view (stand_plan)
+                                             **({"zones": {k: v for k, v in dict(base["zones"]).items()
+                                                           if k != "offers"}}
+                                                if isinstance(base.get("zones"), Mapping)
+                                                and base["zones"].get("zones") else {})})
     except Exception as exc:  # noqa: BLE001 - the card keeps the sizing's own count
         logger.warning("plan cost: the card's count was not kept (%s) - session=%s", type(exc).__name__, session_id)
 
@@ -830,6 +835,21 @@ def stand_offers(session_id: str, facts: Mapping | None) -> dict | None:
         if not got or not sk or got.get("sizing") != sk or not isinstance(got.get("offers"), Mapping):
             return None
         return dict(got["offers"])
+    except Exception:  # noqa: BLE001 - the check's own
+        return None
+
+
+def stand_plan(session_id: str, facts: Mapping | None) -> dict | None:
+    """VIEW-2: the sizes face by face of the plan the card counts (keep_stand: a run started with nothing typed meshes
+    it - the team's standard and the AI step's decision with it), as zones_kept gives them; None when none is kept for
+    this sizing. The Sizes view paints it, not the check's own sizing (dev 14 Dec, bracket: the legend said up to
+    13 mm, the run "Base size 11.2 mm"). Never raises."""
+    try:
+        got = _read_json(_stand_key(session_id))
+        sk = sizing_key(facts)
+        if not got or not sk or got.get("sizing") != sk or not isinstance(got.get("zones"), Mapping):
+            return None
+        return dict(got["zones"]) if got["zones"].get("zones") else None
     except Exception:  # noqa: BLE001 - the check's own
         return None
 
@@ -893,4 +913,4 @@ def stand(session_id: str, *, standard: Mapping | None = None, owner_id: str = "
 
 __all__ = ["NOTHING", "RULE", "STAND_FILE", "WORTH_SAYING", "before_of", "costed", "for_reading",
            "inputs", "keep_stand", "nothing_typed", "planned", "sizing_key", "sizing_under_way", "stage_sized", "stand", "stand_for",
-           "stand_offers", "stand_wanted", "standard_key", "target_of", "wanted", "worth_saying"]
+           "stand_offers", "stand_plan", "stand_wanted", "standard_key", "target_of", "wanted", "worth_saying"]

@@ -108,19 +108,20 @@ def test_sizes_paints_the_plan_and_says_each_faces_size_and_why(live):
     on = _h(live, "sizes()")
     assert on["on"] is True and on["pressed"] is True and on["skinShown"] is False, on
     assert "Planned size" in on["legend"] and "1.18 mm – 4 mm" in on["legend"], on
-    assert "Thinnest walls and smallest holes" in on["legend"] and on["marks"] == 2, on
+    # no marks: at the faces' middles they read as specks (dev 14 Dec) - the colours and the hover line say it
+    assert "Thinnest walls and smallest holes" not in on["legend"] and on["marks"] == 0, on
     # the finest face is the ramp's dark end, the base size its light end
     fine, base = _h(live, f"sizesColour('{TOP}')"), _h(live, "sizesColour('Face_6')")
     assert sum(fine) < sum(base), (fine, base)
 
     # the pointer over the top face: one line, the size and why
     x, y = _h(live, "screenOf([0.06, 0.03, 0.1])")
-    assert _h(live, f"sizesLineAt({x}, {y})") == "1.18 mm - finest zone here, from the 4.5 mm hole"
+    assert _h(live, f"sizesLineAt({x}, {y})") == "1.18 mm - set by the 4.5 mm hole"
     live.evaluate(f"""(() => {{ const host = document.querySelector('#gstage-{SESSION} .gs-sizes').parentElement;
       host.dispatchEvent(new PointerEvent('pointermove', {{clientX: {x}, clientY: {y}, bubbles: true}})); }})()""")
     live.wait_for(f"!document.querySelector('#gstage-{SESSION} .gs-tip').hidden", timeout=5, what="the hover line")
     tip = live.evaluate(f"document.querySelector('#gstage-{SESSION} .gs-tip').textContent")
-    assert tip == "1.18 mm - finest zone here, from the 4.5 mm hole", tip
+    assert tip == "1.18 mm - set by the 4.5 mm hole", tip
     _shot(live, "feature2_sizes_on.png")
 
     # Health on turns Sizes off: never both

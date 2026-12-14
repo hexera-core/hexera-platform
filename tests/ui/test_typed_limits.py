@@ -21,7 +21,8 @@ pytestmark = pytest.mark.ui
 def _rows(live, job: str) -> dict:
     return live.evaluate(f"""(() => {{ const d = document.querySelector('#viewer-{job} .rp-notes'); d.open = true;
       return Object.fromEntries([...d.querySelectorAll('.rp-kind')].map(k => [k.dataset.row || (k.querySelector('b') || {{}}).textContent,
-        {{tag: k.tagName, cnt: (k.querySelector('.rp-cnt') || {{}}).textContent || ''}}])); }})()""")
+        {{tag: k.tagName, cnt: (k.querySelector('.rp-cnt') || {{}}).textContent || '',
+          why: (k.querySelector('.rp-why') || {{}}).textContent || ''}}])); }})()""")
 
 
 def _state(live, job: str) -> dict:
@@ -59,8 +60,11 @@ def test_a_typed_limit_on_tetrahedra_goes_to_the_elements_past_it(live):
     _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": [], "outcome": "asks_not_met",
                             "asks": {"missed": 2, "total": 2}})
     rows = _rows(live, job)
-    assert rows["asked_r1"] == {"tag": "BUTTON", "cnt": f"{n_ar} elements past your limit"}, rows
-    assert rows["asked_r2"] == {"tag": "BUTTON", "cnt": f"{n_ang} elements past your limit"}, rows
+    assert {k: rows["asked_r1"][k] for k in ("tag", "cnt")} == {"tag": "BUTTON", "cnt": f"{n_ar} elements past your limit"}, rows
+    assert {k: rows["asked_r2"][k] for k in ("tag", "cnt")} == {"tag": "BUTTON", "cnt": f"{n_ang} elements past your limit"}, rows
+    # the count is said once: the row's words keep their share, not the count again (dev 14 Dec, "(12)")
+    for key, n in (("asked_r1", n_ar), ("asked_r2", n_ang)):
+        assert f"({n})" not in rows[key]["why"] and f"({n:,})" not in rows[key]["why"], rows[key]
     heat = f"window._vdbg['{job}:heat']"
     live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=asked_r1]').click()")
     live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=10, what="the glide to the typed limit")
@@ -112,7 +116,7 @@ def test_a_typed_limit_on_a_flow_mesh_draws_its_own_line_while_chosen(live, tmp_
                             "withNotes": [row["asked"]], "outcome": "asks_not_met", "asks": {"missed": 1, "total": 1}})
     rows = _rows(live, job)
     cnt = f"{n} cell{'s' if n != 1 else ''} past your limit"
-    assert rows["ask:n1"] == {"tag": "BUTTON", "cnt": cnt}, rows
+    assert {k: rows["ask:n1"][k] for k in ("tag", "cnt")} == {"tag": "BUTTON", "cnt": cnt}, rows
     heat = f"window._vdbg['{job}:heat']"
     live.evaluate(f"document.querySelector('#viewer-{job} button.rp-past[data-row=\"ask:n1\"]').click()")
     live.wait_for(f"{heat}.selection() && !{heat}.flying()", timeout=10, what="the glide")

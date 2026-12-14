@@ -39,7 +39,9 @@ LIMITS: tuple[tuple[str, str, str, float, str], ...] = (
      "Cubit/Verdict acceptable range for tetrahedra (0.2 to 1)"),
     ("fea_max_jacobian_ratio", "Worst Jacobian ratio across an element's nodes", "<=", 30.0,
      "Ansys MAPDL shape check, corner-node Jacobian ratio warning"),
-    ("fea_max_aspect_ratio", "Worst aspect ratio (1 is a perfect element)", "<=", 20.0,
+    # dev 14 Dec: beside a typed "aspect ratio under 2.7" (longest edge over shortest, engines/fea_requirements) the
+    # report read 4.41 here and 3.008 there - each says which aspect ratio it is
+    ("fea_max_aspect_ratio", "Worst aspect ratio, Ansys's measure (1 is a perfect element)", "<=", 20.0,
      "Ansys MAPDL shape check, aspect ratio warning"),
     ("fea_min_dihedral_deg", "Smallest angle between two faces of an element (degrees)", ">=", 5.0,
      "Hexera's internal gate: the dihedral range 5 to 170 degrees"),

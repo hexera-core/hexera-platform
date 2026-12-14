@@ -136,6 +136,14 @@
   border-radius:var(--r-md);background:var(--toolbar-bg);color:var(--text-faint);font-size:var(--fs-sm);pointer-events:none}
 .iv-shell-note[hidden]{display:none}
 .iv-shell-note .fea-shell-legend{margin:0}
+/* PLAN-fea-47: the offers once the panel has gone - one small card on the part until the run starts */
+.iv-offers{position:absolute;left:14px;top:52px;z-index:7;width:min(340px,calc(100% - 28px));padding:10px 12px;
+  border:1px solid var(--border);border-radius:var(--r-md);background:var(--toolbar-bg);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);font-size:var(--fs-sm)}
+.iv-offers[hidden]{display:none}
+.iv-offers .fea-plan{margin:0}
+.iv-offers-h{margin:0 0 4px;color:var(--text-muted);font-weight:500}
+.iv-offers .fea-offers{margin:0}
 /* VIEW-1 / VIEW-2: a view that is simply on or off has a switch on the bar (pressed while on) and one small
    legend in the corner: what each colour means, a row a button that frames what it names */
 .vt-switch[aria-pressed="true"]{background:var(--overlay-bg);color:var(--text)}
@@ -148,7 +156,9 @@
 .gs-lg-row{display:flex;align-items:center;gap:8px;padding:3px 6px;border:0;border-radius:var(--r-sm);background:none;
   color:inherit;font:inherit;text-align:left;cursor:pointer}
 .gs-lg-row:hover,.gs-lg-row:focus-visible{background:var(--hover);color:var(--text)}
-.gs-lg-clean{margin:0;padding:3px 6px}
+.gs-lg-clean{display:flex;align-items:center;gap:8px;margin:0;padding:3px 6px}
+/* a clean part's Health: one calm tick, the stone of the page warmed a little (never a loud green) */
+.gs-ok{flex:none;width:6px;height:10px;margin:0 3px 3px 4px;border:solid var(--text-muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
 .gs-sw{flex:none;display:inline-block;width:14px}
 .gs-sw-line{height:2px;border-radius:1px}
 .gs-sw-fill{height:10px;border-radius:2px}

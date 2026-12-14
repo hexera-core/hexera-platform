@@ -115,6 +115,23 @@ def test_the_page_stands_alone_and_says_the_rest_in_order():
     assert "@media print" in page and "bricks" not in page.lower()
 
 
+def test_an_ask_not_met_is_never_said_as_no_limit_past():
+    # dev 14 Dec (bracket, "aspect ratio under 2.7" not met, every limit of the table within): "Limits past" said "No
+    # limit was past." under the ask marked not met
+    view = {**VIEW, "fea": {**VIEW["fea"], "rows": [r for r in VIEW["fea"]["rows"]
+                                                    if r["key"] != "fea_min_scaled_jacobian"]}}
+    out = _result(requirement_caveats=[{"kind": FR.MEASURED_VERDICT, "outcome": "concerns", "rule": "VER-2",
+                                        "rules_version": 1, "missed": MISSED[:1], "asks": MR.asks_tally(REP)}])
+    lines = FR.signoff_lines(out.result)
+    facts = facts_of(lines, part="bracket", when="14 December 2026", purpose="Structural analysis (FEA)",
+                     requirements=REP, view=view)
+    page = signoff_html(facts)
+    assert facts["past"] == [] and "No limit was past." not in page
+    assert "None of the limits in the table was past. The thing you asked for that was not met is listed above." in page
+    # nothing asked and nothing past: as before
+    assert "No limit was past." in signoff_html({**facts, "asks": []})
+
+
 def test_a_flow_mesh_prints_its_measures_with_the_faces_past_the_limit():
     view = {"engine": "snappy", "metrics": {
         "non_ortho": {"label": "non-orthogonality", "unit": "°", "limit": 70, "max": 74.2,

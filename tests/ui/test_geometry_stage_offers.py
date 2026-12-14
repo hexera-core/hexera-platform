@@ -41,7 +41,7 @@ def _with_offers(check: dict, taken: str = "", unit: str = "mm", held: float = 4
     return c
 
 
-def _open(live, check: dict) -> None:
+def _open(live, check: dict, sized: bool = True) -> None:
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, SIZES = __SIZES__, HEALTH = __HEALTH__, CHECK = __CHECK__;
       const json = (b) => Promise.resolve(new Response(JSON.stringify(b), {status: 200, headers: {'Content-Type': 'application/json'}}));
@@ -72,6 +72,10 @@ def _open(live, check: dict) -> None:
     })()""".replace("__SKIN__", json.dumps(_skin())).replace("__SIZES__", json.dumps(_sizes()))
        .replace("__HEALTH__", json.dumps(_clean())).replace("__CHECK__", json.dumps(check))
        .replace("__S__", SESSION), timeout=60)
+    if not sized:   # the plan still sizing: no faces to show yet - the part itself
+        live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}'] && window.__stage", timeout=90,
+                      what="the FEA stage, its plan still sizing")
+        return
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}'] && window._vdbg['gstage:{SESSION}'].sizes()",
                   timeout=90, what="the FEA stage with its plan's faces")
 
@@ -149,6 +153,60 @@ def test_an_offer_already_taken_reads_as_taken_in_the_panels_unit(live):
     assert live.evaluate("window.__sent")[0]["url"].endswith(f"/chat/notes/{SESSION}/n4")
     assert _offer_lines(live)[0].startswith("2 fillets under 0.0394 in cost about 40%")
     assert_clean(live, "an offer taken, in inches")
+
+
+SETTLED_WORDS = "The run sizes the mesh when it starts: the sizes you set, and our rules for the rest."
+
+
+@pytest.mark.parametrize("go", [False, True], ids=["proceed_pressed", "said_in_words"])
+def test_offers_landing_after_the_part_is_confirmed_stay_until_the_run_starts(live, go):
+    """PLAN-fea-47 (dev 13 Dec, fillet bracket, "FEA please"): the part confirmed itself in 2 s, its plan and offers
+    landed minutes later, and the run had not started - but the size line had settled and the offer was never seen.
+    Confirmed before they land, the offers still show until the run starts: under the settled line where the panel
+    stays (the stage opened by the user's words), else in one small card on the part. Taking one sends the same note."""
+    sizing = _check("sizing")
+    if go:
+        sizing["go"] = True
+    _open(live, sizing, sized=False)
+    if not go:
+        live.evaluate(f"{_q(live, '.gc-proceed')}.click()")
+    live.wait_for(f"{_q(live, '.fea-panel .fea-plan-words')}.textContent === {json.dumps(SETTLED_WORDS)}",
+                  timeout=30, what="the size line settled at Proceed")
+    assert _offer_lines(live) == []
+    landed = {**_with_offers(_check()), "confirmed": {"unit": "mm"}, **({"go": True} if go else {})}
+    live.evaluate(f"window.__stage.update({json.dumps(landed)})")
+    first = ("2 fillets under 1 mm cost about 40% of the elements. Mesh them at the size around them? Stress at them "
+             "will read less exact. Use the coarser size")
+    assert _offer_lines(live) == [first]
+    seen = live.evaluate(f"""(() => {{ const o = [...document.querySelectorAll('#gstage-{SESSION} .fea-offer')]
+        .find((e) => e.offsetParent !== null); const card = {_q(live, '.iv-offers')};
+      return {{inCard: !!o.closest('.iv-offers'), inPanel: !!o.closest('.fea-panel'), card: !card.hidden,
+               head: (card.querySelector('.iv-offers-h') || {{}}).textContent || '',
+               panel: {_q(live, '.fea-panel')}.offsetParent !== null,
+               words: {_q(live, '.fea-panel .fea-plan-words')}.textContent}}; }})()""")
+    if go:      # the panel stays as the information tab: the offers under its settled line, no second card
+        assert seen["inPanel"] and not seen["card"] and seen["panel"], seen
+    else:       # the panel gone: one small card on the part
+        assert seen["inCard"] and seen["card"] and not seen["panel"], seen
+        assert seen["head"] == "Before the run starts", seen
+    assert seen["words"] == SETTLED_WORDS, seen
+    # a poll that brings the same plan redraws nothing
+    live.evaluate(f"window.__stage.update({json.dumps(landed)})")
+    assert _offer_lines(live) == [first]
+    _shot(live, f"feature_offers_after_confirm_{'words' if go else 'pressed'}.png")
+    # the button: the same note as on the panel before Proceed
+    live.evaluate(f"[...document.querySelectorAll('#gstage-{SESSION} .fea-offer-use')].find((e) => e.offsetParent !== null).click()")
+    live.wait_for(f"[...document.querySelectorAll('#gstage-{SESSION} .fea-offer-taken')].some((e) => e.offsetParent !== null)",
+                  timeout=10, what="the offer taken")
+    sent = live.evaluate("window.__sent")
+    assert [(x["method"], x["url"].split("/api/v1")[-1]) for x in sent] == [("POST", "/chat/notes")], sent
+    assert sent[0]["body"]["text"] == FILLETS
+    assert _offer_lines(live)[0] == "Fillets under 1 mm: meshed at 4 mm, the size around them. Undo"
+    # the next poll says it taken (the note is in): it stays taken
+    taken = {**_with_offers(_check(), taken="n2"), "confirmed": {"unit": "mm"}, **({"go": True} if go else {})}
+    live.evaluate(f"window.__stage.update({json.dumps(taken)})")
+    assert _offer_lines(live)[0] == "Fillets under 1 mm: meshed at 4 mm, the size around them. Undo"
+    assert_clean(live, "offers after the part is confirmed")
 
 
 def test_no_offer_no_line(live):
