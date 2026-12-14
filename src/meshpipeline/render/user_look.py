@@ -106,12 +106,14 @@ def part_key(name: str) -> str:
 
 def assign(names: Iterable[str], roles: Mapping[str, str] | None = None) -> dict[str, tuple[int, int, int]]:
     """Each patch's colour in the user's copy: one per part, in the order the parts first appear (as the viewport
-    does); a context patch (far field) the quiet slate."""
+    does); a patch named wall (any name starting "wall", any case) first, so a CFD wall is the body's copper and the
+    inlet, outlet ... follow in order; a context patch (far field) the quiet slate."""
     role_map = {str(k): str(v).strip().lower() for k, v in (roles or {}).items()}
     slot: dict[str, int] = {}
     out: dict[str, tuple[int, int, int]] = {}
-    for n in names:
-        n = str(n)
+    given = [str(n) for n in names]
+    # a stable sort: the wall patches first, every other patch keeping its own order
+    for n in sorted(given, key=lambda s: not s.lower().startswith("wall")):
         if role_map.get(n, "") in CONTEXT_ROLES:
             out[n] = CONTEXT_COLOUR
             continue
@@ -119,7 +121,7 @@ def assign(names: Iterable[str], roles: Mapping[str, str] | None = None) -> dict
         if key not in slot:
             slot[key] = len(slot)
         out[n] = PART_COLOURS[slot[key] % len(PART_COLOURS)]
-    return out
+    return {n: out[n] for n in given}
 
 
 def unit(rgb: Sequence[int]) -> tuple[float, float, float]:

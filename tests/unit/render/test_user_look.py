@@ -55,8 +55,22 @@ def test_an_assembly_takes_one_colour_per_part_in_the_order_parts_appear():
 
 def test_flow_patches_take_one_colour_each_and_a_far_field_stays_quiet():
     got = UL.assign(["inlet", "outlet", "wall", "farfield"], {"farfield": "farfield"})
-    assert [got[n] for n in ("inlet", "outlet", "wall")] == list(UL.PART_COLOURS[:3])
+    assert [got[n] for n in ("wall", "inlet", "outlet")] == list(UL.PART_COLOURS[:3])
     assert got["farfield"] == UL.CONTEXT_COLOUR and UL.CONTEXT_COLOUR not in UL.PART_COLOURS
+    assert list(got) == ["inlet", "outlet", "wall", "farfield"], "the patches come back in the order given"
+
+
+@pytest.mark.parametrize("wall", ["wall", "Wall", "WALL_pipe", "walls"])
+def test_a_wall_takes_the_body_copper_first_and_the_other_patches_follow_in_order(wall):
+    got = UL.assign(["inlet", "outlet", wall, "symmetry"])
+    assert got[wall] == UL.PART_COLOURS[0] == (0xB0, 0x65, 0x3A)
+    assert [got[n] for n in ("inlet", "outlet", "symmetry")] == list(UL.PART_COLOURS[1:4])
+    # a name that only contains "wall" is not a wall patch
+    other = UL.assign(["inlet", "inner_wall"])
+    assert other["inlet"] == UL.PART_COLOURS[0] and other["inner_wall"] == UL.PART_COLOURS[1]
+    # two walls: both before the rest, in their own order
+    two = UL.assign(["inlet", "wall_b", "outlet", "wall_a"])
+    assert [two[n] for n in ("wall_b", "wall_a", "inlet", "outlet")] == list(UL.PART_COLOURS[:4])
 
 
 def test_the_copy_sits_beside_its_picture(tmp_path):
