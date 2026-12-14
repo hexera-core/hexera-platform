@@ -211,7 +211,7 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     oldKeys = p["keys"]
 
     # THE RUN DELIVERS: its mesh takes the old one's place, on the same camera, with nothing left to send and
-    # the changed place ringed, with the server's own sentence for it
+    # the changed place numbered (no ring), with the server's own sentence for it
     said = "The cells in this spot are now about 1.7 mm across, down from 3.3 mm."
     _finish(live, "succeeded", "Mesh ready. The cells at your mark are finer now.",
             [{"ordinal": 1, "status": "done", "said": said, "asked": {"kind": "finer"}}])
@@ -222,7 +222,7 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     assert n["keys"] != oldKeys, (oldKeys, n["keys"])
     assert n["done"] and n["done"][0]["said"] == said and "Your change" in n["doneText"], n
     assert "Before" in n["doneText"] and "Show" in n["doneText"], n
-    assert live.evaluate(f"window._vdbg['{NEW}:done'].rings()") == 1
+    assert live.evaluate(f"[window._vdbg['{NEW}:done'].rings(), window._vdbg['{NEW}:done'].pins()]") == [0, 1]
     now = live.evaluate(f"window._vdbg['{NEW}:tools'].camera()")
     # the same camera; the viewer's own camera envelope (the orbit target kept in the part's box) may
     # nudge it by a hair, as it would the old view on its next move
@@ -245,7 +245,7 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
                pressed: document.querySelector('#v-done-{NEW} .d-ba').getAttribute('aria-pressed')}}; }})()""")
     assert sp["fx"] == 0.5 and sp["before"] > 0 and sp["after"] > 0 and sp["line"] and sp["pressed"] == "true", sp
     assert sp["rightDot"] > 0 > sp["leftDot"], sp                     # the new mesh kept right of the line, the old left
-    assert live.evaluate(f"window._vdbg['{NEW}:done'].rings()") == 1
+    assert live.evaluate(f"[window._vdbg['{NEW}:done'].rings(), window._vdbg['{NEW}:done'].pins()]") == [0, 1]
     live.evaluate(f"window._vdbg['{NEW}:done'].to(0.3)")
     assert live.evaluate(f"window._vdbg['{NEW}:done'].split().fx") == 0.3
     assert live.evaluate(f"document.querySelector('#v-canvas-{NEW} .v-split').style.left") == "30%"

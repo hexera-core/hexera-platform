@@ -555,12 +555,8 @@ function showDone(ctx, { flyTo }) {
     // a quiet tint: the new cells on the face must still read through it
     if (row.light) lightOn(ctx.entries.map((e) => e.pd), row.light.pts, row.light.tris, rgb, { opacity: 0.3, outline: true })
       .forEach((a) => { ren.addActor(a); actors.push(a); });
-    else if (row.rad > 0) {
-      const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(ctx.ringPd(row.c, row.nrm || [0, 0, 1], row.rad));
-      const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
-      const pp = ac.getProperty(); pp.setColor(...rgb); pp.setAmbient(1); pp.setDiffuse(0); pp.setLighting(false);
-      ren.addActor(ac); actors.push(ac);
-    }
+    // NO RINGS (14 Dec, Areen: "what are these ugly circles"): a place with no lit face - a spot, or a face on a reloaded
+    // page - is marked by its number alone; Show still flies there
     const el = document.createElement("div"); el.className = "v-pin v-pin-done";
     el.textContent = String(row.n); el.title = row.label; ctx.host.appendChild(el);
     pins.push(ctx.overlay.anchor(el, () => row.c, { normal: () => row.nrm || null }));
