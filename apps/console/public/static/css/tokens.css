@@ -44,8 +44,8 @@
   --surface-2:#161615;
   --surface-raised:#1c1c1b;
   --viewer-frame:#0c0c0c;
-  --viewer-canvas:#32455a;              /* the mesh viewport's gradient foot: slate */
-  --viewer-canvas-top:#0c182a;          /* ... and its top: navy (14 Dec, the ANSA look) */
+  --viewer-canvas:#38332e;              /* the mesh viewport's gradient foot: warm charcoal */
+  --viewer-canvas-top:#141311;          /* ... and its top: near-black (14 Dec, the site's midnight, a charcoal viewport) */
   --border:rgba(175,174,162,.14);
   --border-strong:rgba(175,174,162,.28);
   --border-bright:rgba(175,174,162,.6);    /* the chosen card, the armed control, a text box with the caret */

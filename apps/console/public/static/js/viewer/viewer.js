@@ -37,7 +37,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
 import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf, LAYER_RGB, whereGroups } from "./result_panel.js";
 
-/* THE MESH VIEWPORT READS LIKE A PRE-PROCESSOR (14 Dec, Areen: "like ANSA", with its pictures): a navy-to-slate
+/* THE MESH VIEWPORT READS LIKE A PRE-PROCESSOR (14 Dec, Areen: "like ANSA", with its pictures): a charcoal
    gradient behind the part, one solid copper body, and on an assembly each part its own muted colour the way a
    pre-processor colours its property ids - so parts read apart at a glance; dark mesh lines on every cell and a soft
    sheen. Values from the theme (tokens.css --viewer-*, --part-body, --part-tint-1..7); these are the fallback. */
@@ -321,8 +321,8 @@ export async function openViewer(job,anchorEl,opts){
 
 function initViewer(job,surf,uiCfg){
   const host=document.getElementById('v-canvas-'+job);
-  // the scene: a vertical gradient, navy at the top to slate at the foot (the theme's --viewer-canvas-top / --viewer-canvas)
-  const sceneBg=themeRgb('--viewer-canvas',[0.196,0.271,0.349]),sceneTop=themeRgb('--viewer-canvas-top',[0.047,0.094,0.165]);
+  // the scene: a vertical gradient, near-black at the top to warm charcoal at the foot (--viewer-canvas-top / --viewer-canvas)
+  const sceneBg=themeRgb('--viewer-canvas',[0.220,0.200,0.180]),sceneTop=themeRgb('--viewer-canvas-top',[0.078,0.075,0.067]);
   // THE SHARED BOOT. Two things change here for the delivered mesh, both deliberate:
   //  - THE LIGHTS. This viewer rode vtk's default headlight while the geometry stage used a
   //    three-camera-light rig, so the same part was lit two ways depending on which panel it was

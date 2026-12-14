@@ -64,8 +64,8 @@ export const HOLD_WORDS = "Still measuring your part: its openings and the clean
 export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
-// the top of the viewport gradient (navy), the same backdrop as the delivered mesh (14 Dec)
-const backgroundTop = () => themeRgb("--viewer-canvas-top", [0.047, 0.094, 0.165]);
+// the top of the viewport gradient (near-black charcoal), the same backdrop as the delivered mesh (14 Dec)
+const backgroundTop = () => themeRgb("--viewer-canvas-top", [0.078, 0.075, 0.067]);
 const body = () => themeRgb("--part-body", BODY_FALLBACK);
 const AMBIENT = 0.22, DIFFUSE = 0.76, SPECULAR = 0.06;
 const EDGE = [0.31, 0.31, 0.29];

@@ -65,7 +65,7 @@ export function mountCanvas(host, opts = {}) {
   const grw = vtk.Rendering.Misc.vtkGenericRenderWindow.newInstance({ background: sceneBg });
   grw.setContainer(host);
   const ren = grw.getRenderer(), rw = grw.getRenderWindow();
-  // `background2`: the top of a vertical gradient (`background` is its foot) - the mesh viewport's navy-to-slate
+  // `background2`: the top of a vertical gradient (`background` is its foot) - the mesh viewport's charcoal
   // backdrop, the way pre-processors draw it (14 Dec)
   // (vtk.js draws no gradient: the scene is drawn clear and the host's own CSS gradient shows through it)
   // (fully clear - 0,0,0,0: the page's canvas is premultiplied, so any colour left in a clear pixel would be ADDED to
