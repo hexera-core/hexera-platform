@@ -29,7 +29,8 @@ def _png(arr) -> str:
 # the palette: the viewport's numbers and its part rule
 
 def test_the_look_is_the_viewports():
-    assert UL.BACKGROUND_TOP == (0x0C, 0x18, 0x2A) and UL.BACKGROUND_FOOT == (0x32, 0x45, 0x5A)
+    assert UL.BACKGROUND_TOP == (0x0D, 0x0C, 0x0B) and UL.BACKGROUND_FOOT == (0x38, 0x33, 0x2E)
+    assert UL.LABEL_PLATE[:3] == (14, 13, 12) and 0.65 <= UL.LABEL_PLATE[3] / 255 <= 0.75
     assert UL.PART_COLOURS[0] == (0xB0, 0x65, 0x3A)
     assert [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in UL.PART_COLOURS[1:]] == [
         "#c58fa3", "#bdb784", "#8fbfbf", "#d4ad3c", "#8aa83a", "#8e5aa6", "#a89f91"]
@@ -79,7 +80,7 @@ def test_the_copy_sits_beside_its_picture(tmp_path):
     assert UL.is_user_copy(UL.user_path("a/b.png")) and not UL.is_user_copy("a/b.png")
 
 
-def test_the_gradient_runs_navy_at_the_top_to_slate_at_the_foot():
+def test_the_gradient_runs_near_black_charcoal_at_the_top_to_warm_charcoal_at_the_foot():
     g = UL.gradient(240, 320)
     assert g.shape == (240, 320, 3)
     assert _near(g[0, 0], TOP, 0) and _near(g[-1, -1], FOOT, 0)
@@ -203,8 +204,8 @@ def test_every_picture_has_its_copy_with_the_viewports_gradient_corners(drawn):
         assert a.shape == np.asarray(Image.open(shot)).shape[:2] + (3,)
         if shot.name in ("005.png", "006.png"):     # zoomed in and a magnified crop: the part fills the corners
             continue
-        assert _near(a[0, 0], TOP) and _near(a[0, -1], TOP), f"{copy.name}: the top corners are not navy"
-        assert _near(a[-1, 0], FOOT) and _near(a[-1, -1], FOOT), f"{copy.name}: the foot corners are not slate"
+        assert _near(a[0, 0], TOP) and _near(a[0, -1], TOP), f"{copy.name}: the top corners are not near-black charcoal"
+        assert _near(a[-1, 0], FOOT) and _near(a[-1, -1], FOOT), f"{copy.name}: the foot corners are not warm charcoal"
     assert not list(drawn[False].glob("*.user.png")), "a copy was drawn while switched off"
 
 

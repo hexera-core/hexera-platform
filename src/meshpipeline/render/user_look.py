@@ -1,4 +1,4 @@
-# Responsibility: Draw the USER'S COPY of a review picture in the 3D viewport's look - its navy-to-slate gradient, a
+# Responsibility: Draw the USER'S COPY of a review picture in the 3D viewport's look - its charcoal gradient, a
 #       copper part (one muted colour per part on an assembly), dark mesh lines and a soft sheen - and say where that
 #       copy is kept beside the reviewer's own picture.
 # Owns: the viewport look's numbers (from ui/css/tokens.css and ui/js/viewer/viewer.js), which part a patch belongs to,
@@ -12,7 +12,7 @@
 """THE PICTURES IN THE CHAT LOOK LIKE THE VIEWPORT BESIDE THEM.
 
 The reviewer's pictures are drawn for a vision model: a white background and bright colours that clear a 3:1
-contrast against it (render/review_palette). Shown to a person next to the viewport - navy-to-slate gradient, copper
+contrast against it (render/review_palette). Shown to a person next to the viewport - charcoal gradient, copper
 part, dark lines - they looked like another product (owner, 14 Dec: "can't the background of these pics be the same
 as the renderer, otherwise it just seems super off").
 
@@ -36,9 +36,9 @@ RULE = "PIC-look1"
 #: drawing the copies can be switched off (a test proves the reviewer's pictures do not change either way)
 ENABLED = True
 
-#: the viewport's gradient (tokens.css --viewer-canvas-top / --viewer-canvas): navy at the top, slate at the foot
-BACKGROUND_TOP: tuple[int, int, int] = (0x0C, 0x18, 0x2A)
-BACKGROUND_FOOT: tuple[int, int, int] = (0x32, 0x45, 0x5A)
+#: the viewport's gradient (the charcoal theme, 14 Dec): near-black charcoal at the top, warm charcoal at the foot
+BACKGROUND_TOP: tuple[int, int, int] = (0x0D, 0x0C, 0x0B)
+BACKGROUND_FOOT: tuple[int, int, int] = (0x38, 0x33, 0x2E)
 #: one part copper (--part-body); an assembly one muted colour per part (--part-tint-1..7), in this order
 PART_COLOURS: tuple[tuple[int, int, int], ...] = (
     (0xB0, 0x65, 0x3A),     # copper
@@ -65,8 +65,8 @@ SPECULAR_POWER = 28.0
 SLICE_COLOUR = PART_COLOURS[0]
 #: labels drawn into a picture: light words on a dark see-through plate (never a white box)
 LABEL_TEXT: tuple[int, int, int] = (236, 232, 225)
-LABEL_PLATE: tuple[int, int, int, int] = (8, 14, 24, 184)
-#: the scale bar of the CAD comparison: the site's red, which reads on navy
+LABEL_PLATE: tuple[int, int, int, int] = (14, 13, 12, 179)    # rgba(14,13,12,.7): warm, never navy
+#: the scale bar of the CAD comparison: the site's red, which reads on charcoal
 BAR: tuple[int, int, int] = (226, 72, 64)
 #: the copy is kept beside the reviewer's picture: 004.png -> 004.user.png
 SUFFIX = ".user.png"
@@ -129,7 +129,7 @@ def unit(rgb: Sequence[int]) -> tuple[float, float, float]:
 
 
 def gradient(height: int, width: int):
-    """The viewport's background as an RGB array (top navy to foot slate), for compositing and for tests."""
+    """The viewport's background as an RGB array (near-black charcoal at the top to warm charcoal at the foot), for compositing and for tests."""
     import numpy as np
     t = np.linspace(0.0, 1.0, max(int(height), 1))[:, None]
     top, foot = np.asarray(BACKGROUND_TOP, float), np.asarray(BACKGROUND_FOOT, float)
