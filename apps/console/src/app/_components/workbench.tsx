@@ -38,9 +38,6 @@ export function Workbench({
 
       <div id="app">
         <header>
-          <button aria-pressed="false" className="chip" hidden id="wb-toggle" type="button">
-            Hide conversation
-          </button>
           <div className="h-spacer" />
           {/* quiet while connected: it shows only when the connection is actually down */}
           <div aria-live="polite" className="chip chip-status" data-state="checking" id="api-status" role="status">
@@ -59,6 +56,11 @@ export function Workbench({
             id="step-file-input"
             type="file"
           />
+          {/* the chat fold: first in the file bar, shown once a viewer owns the page
+              (static/css/workbench.css) */}
+          <button aria-pressed="false" className="chip" hidden id="wb-toggle" type="button">
+            Hide chat
+          </button>
           {/* the file's name, once there is one; until then the button sits in the drop zone
               the stage draws (render/stage.js) */}
           <span id="file-label" />

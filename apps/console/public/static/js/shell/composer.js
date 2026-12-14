@@ -102,7 +102,7 @@ export function holdForRun({ keepPrompt = false } = {}) {
 export function showRunFile(name) {
   const lbl = $("file-label");
   if (!name || !lbl || getState.sessionId()) return;
-  lbl.textContent = name; lbl.className = "ready";
+  lbl.textContent = lbl.title = name; lbl.className = "ready";
 }
 
 function autoResize(el) {
@@ -150,7 +150,7 @@ async function upload(file, many) {
   // words that say the limit and what to do instead.
   const btn = $("upload-btn"), lbl = $("file-label");
   btn.disabled = true; btn.textContent = "Uploading…";
-  lbl.textContent = many ? `${many.length} files (one assembly)` : file.name;
+  lbl.textContent = lbl.title = many ? `${many.length} files (one assembly)` : file.name;
   // A large file travels straight to storage and can take minutes, so the button counts it up,
   // then says what happens while the server reads it back.
   const progress = (p) => {
@@ -164,7 +164,7 @@ async function upload(file, many) {
     const d = many ? await uploadAssembly(many) : await uploadGeometry(file, { onProgress: progress });
     setState.sessionId(d.session_id);
     deps.sessionStarted(d.session_id);
-    lbl.textContent = d.step_filename; lbl.className = "ready";
+    lbl.textContent = lbl.title = d.step_filename; lbl.className = "ready";
     // The geometry a session was opened on is FINAL: the intake conversation, the admission
     // verdict and the approved contract are all bound to it, so swapping the file underneath
     // them would silently invalidate every answer given so far. The control is removed, not
@@ -176,7 +176,7 @@ async function upload(file, many) {
     watchGeometryCheck(d.session_id);
   } catch (e) {
     btn.disabled = false; btn.textContent = "Upload geometry";
-    lbl.textContent = "No geometry file selected"; lbl.className = "";
+    lbl.textContent = "No geometry file selected"; lbl.title = ""; lbl.className = "";
     // stays until dismissed or the next upload: a refusal says what to do instead, and that
     // takes longer to read, and to act on, than a notice that fades
     if (e.status !== 401) deps.notice.show("Upload failed: " + e.message, "error", { sticky: true });
@@ -722,7 +722,7 @@ onModelChanged(planAfterModel);
 export function resumeSession(sessionId, history, { watch = true } = {}) {
   setState.sessionId(sessionId);
   const lbl = $("file-label"), btn = $("upload-btn");
-  if (lbl && history && history.geometry_filename) { lbl.textContent = history.geometry_filename; lbl.className = "ready"; }
+  if (lbl && history && history.geometry_filename) { lbl.textContent = lbl.title = history.geometry_filename; lbl.className = "ready"; }
   if (btn) btn.remove();
   const inp = $("step-file-input"); if (inp) inp.disabled = true;
   deps.choices((history && history.choices) || [], sendText);

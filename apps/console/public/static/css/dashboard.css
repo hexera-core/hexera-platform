@@ -123,6 +123,10 @@
   border:1px solid var(--border)}
 .shell--hidden .main > .page{padding-left:clamp(3.25rem,3vw,2.6rem)}
 .shell--hidden #app > header{padding-left:3rem}
+/* the run page's file bar is the top edge that button rides on: it starts clear of the button, so
+   the file's name is never read from its second letter (14 Dec: "ocket_ANSI..."). Below 861px the
+   button is gone (the sidebar is a bar) and the bar keeps its own padding. */
+@media (min-width:861px){.shell--hidden #upload-bar{padding-left:3rem}}
 
 /* Page frame. One type scale: a 20px title, 14px section titles, 13px body and cells,
    12px captions. Sentence case throughout; mono only for ids and file names. */

@@ -47,22 +47,13 @@
 }
 
 #app.wb>header .brand{display:none}
-/* THE FOLD IS AN EDGE TAB, not a chip: a slim vertical pull on the drawer's edge, kept wholly
-   inside the drawer column while it is open so no click meant for the canvas can land on it
-   (the stage's own tests click the part's edge, which can project beside the seam). It is
-   narrow so it only covers the conversation's padding gutter, and it ends shy of the seam so
-   the intake's drag grip keeps its 10 px strip. Folded, the tab rides the workbench's left
-   edge - the only spot the fold-out can live; stacked narrow it rides the right edge. */
-#app.wb #wb-toggle{position:absolute;top:50%;left:var(--drawer-w);z-index:35;
-  transform:translate(calc(-100% - 2px),-50%);
-  writing-mode:vertical-rl;height:auto;padding:12px 5px;border-right:0;border-radius:8px 0 0 8px}
-#app.wb.intake #wb-toggle{left:var(--intake-w,33.333%)}
-#app.wb.wb-collapsed #wb-toggle{left:0;transform:translate(0,-50%);
-  border-right:1px solid var(--border);border-left:0;border-radius:0 8px 8px 0}
-@media(max-width:900px){
-  #app.wb #wb-toggle{left:auto;right:0;transform:translate(0,-50%);
-    border-right:0;border-left:1px solid var(--border);border-radius:8px 0 0 8px}
-}
+/* THE CHAT FOLD is one plain button at the start of the file bar, the run's top edge: where a panel
+   switch is looked for, and the same spot with the chat open or folded, on a phone as on a wide
+   window. It used to be a slim vertical tab on the drawer's seam - easy to miss, and stacked narrow
+   it folded the mesh away with the chat and left a blank page (14 Dec). In the file bar it sits in
+   the drawer column, so no click meant for the canvas can land on it. */
+#upload-bar #wb-toggle{flex:none;height:28px;padding:0 10px 0 9px}
+#upload-bar #upload-btn{margin-left:auto}
 /* a notice still drops in below the floating chips, the way it used to sit below the bar */
 #app.wb>#notice.show{margin-top:48px}
 
@@ -77,9 +68,15 @@
 #app.wb>#workbench{grid-area:wb;min-height:0;min-width:0;display:flex;flex-direction:column;
   background:var(--viewer-canvas)}
 
-/* the drawer folded: the viewport takes the whole width */
-#app.wb.wb-collapsed{grid-template-columns:0 minmax(0,1fr)}
-#app.wb.wb-collapsed>#upload-bar,#app.wb.wb-collapsed>#stage,#app.wb.wb-collapsed>#input-bar{display:none}
+/* the chat folded: the file bar runs across the top (it holds the way back) and the mesh takes the
+   whole width below it, on every width - stacked narrow too, where the old two-column fold left the
+   mesh a zero-width column */
+#app.wb.wb-collapsed{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);
+  grid-template-areas:"notice" "upload" "wb"}
+#app.wb.wb-collapsed>#stage,#app.wb.wb-collapsed>#input-bar{display:none}
+#app.wb.wb-collapsed>#upload-bar{border-right:0}
+/* the status chip, when it has something to say, rides the mesh's corner below the bar */
+#app.wb.wb-collapsed>header{top:44px}
 
 /* the conversation column is narrow now, so the turns use its full width */
 #app.wb .chat-col{max-width:none;padding:22px 20px 30px;gap:16px}

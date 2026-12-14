@@ -277,7 +277,7 @@ export async function openViewer(job,anchorEl,opts){
     const _tg=document.getElementById('wb-toggle');
     if(_tg){_tg.hidden=false;
       _tg.onclick=()=>{const on=_app.classList.toggle('wb-collapsed');
-        _tg.textContent=on?'Show conversation':'Hide conversation';
+        _tg.textContent=on?'Show chat':'Hide chat';
         _tg.setAttribute('aria-pressed',on?'true':'false');};}
   } else anchorEl.after(box);
   // CASE B - "this is acceptable": the user amends the ACCEPTANCE CRITERIA, not the
