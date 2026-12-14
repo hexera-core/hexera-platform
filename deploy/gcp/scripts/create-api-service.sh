@@ -318,6 +318,19 @@ fi
 [ -z "${FEA_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("FEA_LOCAL_REWORK=${FEA_LOCAL_REWORK}")
 # ...and the shell local change (VER-shmark3/4), for a reply that may promise the rest only when it is used.
 [ -z "${SHELL_LOCAL_REWORK:-}" ] || API_ENV_PAIRS+=("SHELL_LOCAL_REWORK=${SHELL_LOCAL_REWORK}")
+# THE AI MODEL OF EVERY ROLE, only when stated - the same names the worker fleet is given
+# (create-worker-fleet.sh), from the workflow's <ROLE>_PROVIDER/_MODEL/_EFFORT_<SLUG> variables or
+# AI_MODEL_ALL_<SLUG> (resolve_ai_models, lib.sh). The API writes the chat (intake + chat writer) and
+# reads pictures and searches for it, so it must be on the same models the worker is.
+resolve_ai_models
+AI_MODEL_SETTINGS=()
+for _role in "${AI_MODEL_ROLES[@]}"; do
+  AI_MODEL_SETTINGS+=("${_role}_PROVIDER" "${_role}_MODEL" "${_role}_EFFORT")
+done
+AI_MODEL_SETTINGS+=(DEEPSEEK_MODEL REVIEWER_MODEL)
+for _name in "${AI_MODEL_SETTINGS[@]}"; do
+  [ -z "${!_name:-}" ] || API_ENV_PAIRS+=("${_name}=${!_name}")
+done
 # UNTICKED IS A STATED INTENT TOO. The live-setting check below refuses to drop a name this run
 # does not declare, so a revision that once had repair on could never be deployed with it off: the
 # rollout stopped and the old revision kept serving with repair enabled. An unset opt-in is named
@@ -355,6 +368,10 @@ OPT_IN_DROPPABLE=()
 [ -n "${CAD_REPAIR_INVESTIGATION_TRACE:-}" ] || OPT_IN_DROPPABLE+=(CAD_REPAIR_INVESTIGATION_TRACE)
 [ -n "${FEA_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(FEA_LOCAL_REWORK)
 [ -n "${SHELL_LOCAL_REWORK:-}" ] || OPT_IN_DROPPABLE+=(SHELL_LOCAL_REWORK)
+# an AI model setting no longer stated goes back to the shipped route
+for _name in "${AI_MODEL_SETTINGS[@]}"; do
+  [ -n "${!_name:-}" ] || OPT_IN_DROPPABLE+=("${_name}")
+done
 # The database this deployment migrated. POSTGRES_* and not DATABASE_URL: a DSN carries the
 # password, and DATABASE_URL is declared secret precisely because it does.
 if [ -n "${MIGRATE_DB_HOST:-}" ]; then
@@ -424,6 +441,13 @@ if [ -n "${API_EXTRA_ENV:-}" ]; then
       [ "${name}" != "${forbidden}" ] || die "API_EXTRA_ENV sets ${name}, which is declared
    secret-bearing in src/meshpipeline/settings/inventory.py. A credential reaches this service as a
    Secret Manager reference and never as a value: set ${name}_SECRET to the container name instead."
+    done
+    # An AI model setting has its own per-environment variable, which reaches the workers too; the
+    # same name stated here as well would be two values for one setting on the API alone.
+    for _name in "${AI_MODEL_SETTINGS[@]}"; do
+      [ "${name}" != "${_name}" ] || [ -z "${!_name:-}" ] || die "API_EXTRA_ENV sets ${name}, which this
+   deployment also states as an AI model setting (${name}_<SLUG> or AI_MODEL_ALL_<SLUG>). State it once,
+   in the per-role variable, so the API and the workers run the same model."
     done
     API_ENV_PAIRS+=("${pair}")
   done

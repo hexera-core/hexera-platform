@@ -1671,6 +1671,31 @@ jobs:
       SHELL_FIXER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
       SHELL_FIXER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_MODEL_{0}', github.event.inputs.slug)] || '' }}
       SHELL_FIXER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('SHELL_FIXER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      # EVERY AI ROLE'S MODEL, per PERSONAL environment only, the same way: repository variables
+      # <ROLE>_PROVIDER_<SLUG> / <ROLE>_MODEL_<SLUG> / <ROLE>_EFFORT_<SLUG> for INTAKE, CHAT, BUILDER,
+      # VISUAL_REVIEWER, SEARCH_SUMMARIZER and PLANNER (SHELL_FIXER above), or AI_MODEL_ALL_<SLUG> =
+      # provider/model (e.g. anthropic/claude-opus-5-5) for every role that states neither its own
+      # provider nor model. Both the worker fleet and the API are given them. Empty = not stated, the
+      # shipped route stands. Shared dev and prod (no slug) never read one.
+      AI_MODEL_ALL: ${{ github.event.inputs.slug != '' && vars[format('AI_MODEL_ALL_{0}', github.event.inputs.slug)] || '' }}
+      INTAKE_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('INTAKE_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
+      INTAKE_MODEL: ${{ github.event.inputs.slug != '' && vars[format('INTAKE_MODEL_{0}', github.event.inputs.slug)] || '' }}
+      INTAKE_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('INTAKE_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      CHAT_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('CHAT_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
+      CHAT_MODEL: ${{ github.event.inputs.slug != '' && vars[format('CHAT_MODEL_{0}', github.event.inputs.slug)] || '' }}
+      CHAT_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('CHAT_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      BUILDER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('BUILDER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
+      BUILDER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('BUILDER_MODEL_{0}', github.event.inputs.slug)] || '' }}
+      BUILDER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('BUILDER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      VISUAL_REVIEWER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('VISUAL_REVIEWER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
+      VISUAL_REVIEWER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('VISUAL_REVIEWER_MODEL_{0}', github.event.inputs.slug)] || '' }}
+      VISUAL_REVIEWER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('VISUAL_REVIEWER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      SEARCH_SUMMARIZER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('SEARCH_SUMMARIZER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
+      SEARCH_SUMMARIZER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('SEARCH_SUMMARIZER_MODEL_{0}', github.event.inputs.slug)] || '' }}
+      SEARCH_SUMMARIZER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('SEARCH_SUMMARIZER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
+      PLANNER_PROVIDER: ${{ github.event.inputs.slug != '' && vars[format('PLANNER_PROVIDER_{0}', github.event.inputs.slug)] || '' }}
+      PLANNER_MODEL: ${{ github.event.inputs.slug != '' && vars[format('PLANNER_MODEL_{0}', github.event.inputs.slug)] || '' }}
+      PLANNER_EFFORT: ${{ github.event.inputs.slug != '' && vars[format('PLANNER_EFFORT_{0}', github.event.inputs.slug)] || '' }}
       # THE FEA LOCAL CHANGE (VER-mark24), per PERSONAL environment only and off unless stated: repository variable
       # FEA_LOCAL_REWORK_<SLUG> (on | off). The worker makes the change; the API's reply before the run says "the rest
       # stays as it is" only when it is on. Shared dev and prod (no slug) never read one.

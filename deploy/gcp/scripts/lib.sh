@@ -80,6 +80,41 @@ require_vars() {
   [ ${#missing[@]} -eq 0 ] || die "required config missing: ${missing[*]}"
 }
 
+# THE AI MODEL ROLES a personal environment may move (the workflow's <ROLE>_PROVIDER_<SLUG>,
+# <ROLE>_MODEL_<SLUG> and <ROLE>_EFFORT_<SLUG> repository variables; settings/inventory.py ROUTE_MATRIX
+# plus the chat writer). Both the worker fleet and the API service are given every stated one.
+AI_MODEL_ROLES=(INTAKE CHAT BUILDER VISUAL_REVIEWER SEARCH_SUMMARIZER PLANNER SHELL_FIXER)
+
+# resolve_ai_models - fill the role settings from AI_MODEL_ALL ("provider/model", e.g.
+# anthropic/claude-opus-5-5) for every role that states neither its provider nor its model, so a
+# per-role variable always wins. Then carry the two capture-provenance names (DEEPSEEK_MODEL is
+# intake's model, REVIEWER_MODEL the visual reviewer's) so a moved role is not recorded under the
+# shipped model. Nothing stated: nothing changes and the shipped routes stand.
+resolve_ai_models() {
+  local all="${AI_MODEL_ALL:-}" role pv mv
+  if [ -n "${all}" ]; then
+    local provider="${all%%/*}" model="${all#*/}"
+    case "${all}" in
+      */*) ;;
+      *) die "AI_MODEL_ALL='${all}' is not provider/model (e.g. anthropic/claude-opus-5-5)" ;;
+    esac
+    [ -n "${provider}" ] && [ -n "${model}" ] \
+      || die "AI_MODEL_ALL='${all}' is not provider/model (e.g. anthropic/claude-opus-5-5)"
+    for role in "${AI_MODEL_ROLES[@]}"; do
+      pv="${role}_PROVIDER"
+      mv="${role}_MODEL"
+      if [ -z "${!pv:-}" ] && [ -z "${!mv:-}" ]; then
+        printf -v "${pv}" '%s' "${provider}"
+        printf -v "${mv}" '%s' "${model}"
+        export "${pv}" "${mv}"
+      fi
+    done
+  fi
+  if [ -n "${INTAKE_MODEL:-}" ]; then DEEPSEEK_MODEL="${INTAKE_MODEL}"; export DEEPSEEK_MODEL; fi
+  if [ -n "${VISUAL_REVIEWER_MODEL:-}" ]; then REVIEWER_MODEL="${VISUAL_REVIEWER_MODEL}"; export REVIEWER_MODEL; fi
+  return 0
+}
+
 # gcloud with project pinned (never relies on ambient config).
 gc() { gcloud --project "${GCP_PROJECT_ID}" "$@"; }
 

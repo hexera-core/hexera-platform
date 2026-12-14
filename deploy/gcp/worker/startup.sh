@@ -119,9 +119,29 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "shell-ai-fix:SHELL_AI_FIX" \
             "shell-ai-fix-max-seconds:SHELL_AI_FIX_MAX_SECONDS" \
             "shell-ai-fix-max-calls:SHELL_AI_FIX_MAX_CALLS" \
+            "intake-provider:INTAKE_PROVIDER" \
+            "intake-model:INTAKE_MODEL" \
+            "intake-effort:INTAKE_EFFORT" \
+            "chat-provider:CHAT_PROVIDER" \
+            "chat-model:CHAT_MODEL" \
+            "chat-effort:CHAT_EFFORT" \
+            "builder-provider:BUILDER_PROVIDER" \
+            "builder-model:BUILDER_MODEL" \
+            "builder-effort:BUILDER_EFFORT" \
+            "visual-reviewer-provider:VISUAL_REVIEWER_PROVIDER" \
+            "visual-reviewer-model:VISUAL_REVIEWER_MODEL" \
+            "visual-reviewer-effort:VISUAL_REVIEWER_EFFORT" \
+            "search-summarizer-provider:SEARCH_SUMMARIZER_PROVIDER" \
+            "search-summarizer-model:SEARCH_SUMMARIZER_MODEL" \
+            "search-summarizer-effort:SEARCH_SUMMARIZER_EFFORT" \
+            "planner-provider:PLANNER_PROVIDER" \
+            "planner-model:PLANNER_MODEL" \
+            "planner-effort:PLANNER_EFFORT" \
             "shell-fixer-provider:SHELL_FIXER_PROVIDER" \
             "shell-fixer-model:SHELL_FIXER_MODEL" \
             "shell-fixer-effort:SHELL_FIXER_EFFORT" \
+            "deepseek-model:DEEPSEEK_MODEL" \
+            "reviewer-model:REVIEWER_MODEL" \
             "fea-local-rework:FEA_LOCAL_REWORK" \
             "shell-local-rework:SHELL_LOCAL_REWORK" \
             "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
