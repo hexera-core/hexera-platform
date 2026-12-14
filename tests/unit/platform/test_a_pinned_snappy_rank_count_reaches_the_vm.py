@@ -11,7 +11,8 @@ called it "runnable today with no code change because a pinned MESH_SNAPPY_RANKS
 
 Both halves of that are true in this module and neither reached the machine. `MESH_SNAPPY_RANKS`
 is a module-level read of the MESH CONTAINER's own environment, and nothing put it there:
-`instance_body` wrote six metadata keys plus two optional ones and no rank key, the startup
+`instance_body` wrote six values and the startup script, plus three conditional keys (the layer
+angle, the return budget and the CPU count) and no rank key; the startup
 script's `docker run` passed eight `-e` flags and none of them this, and no Dockerfile or deploy/
 script sets it. A plate-sized mesh is dispatched down this route and no other, so every run of
 that experiment would have been stamped `the job's CPU quota (32), at most 12` - which is what the

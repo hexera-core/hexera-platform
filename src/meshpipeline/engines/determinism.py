@@ -128,8 +128,9 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 #: IT SAID "RUNNABLE TODAY WITH NO CODE CHANGE BECAUSE A PINNED MESH_SNAPPY_RANKS IS NOT CAPPED",
 #: AND THAT WAS FALSE ON THE ROUTE A PLATE TAKES. The pin is genuinely uncapped and `snappy_ranks`
 #: genuinely prefers it, but MESH_SNAPPY_RANKS is read from the MESH CONTAINER's environment and
-#: nothing put it there: `adapters/mesh_execution/gce_vm.instance_body` wrote six metadata keys
-#: plus two optional ones and no rank key, its STARTUP_SCRIPT's `docker run` passed eight `-e`
+#: nothing put it there: `adapters/mesh_execution/gce_vm.instance_body` wrote six values and the
+#: startup script, plus three conditional keys (the layer angle, the return budget and the CPU
+#: count) and no rank key, its STARTUP_SCRIPT's `docker run` passed eight `-e`
 #: flags and none of them this, and no Dockerfile or deploy/ script sets it either. A plate-sized
 #: mesh goes down that route and no other, so the experiment above could not be run as written:
 #: every run of it would have been stamped `the job's CPU quota (32), at most 12`, which is what
