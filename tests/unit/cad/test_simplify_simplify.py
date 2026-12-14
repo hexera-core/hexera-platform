@@ -218,7 +218,7 @@ def test_features_measured_over_the_cap_are_the_volume_however_late_their_measur
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 1.0)
     real = S.remove_features
 
-    def slow_single(shape, features, tol, deadline=None, bounds=None):
+    def slow_single(shape, features, tol, deadline=None, bounds=None, memo=None):
         got = real(shape, features, tol, deadline=deadline)
         if len(features) == 1:
             time.sleep(0.6)                    # one kernel call per feature on a big part
@@ -764,7 +764,7 @@ def test_the_refusal_names_the_corners_when_the_late_ones_were_their_redo(tmp_pa
     by = dict(zip(("a", "b"), holes))
 
     def removed_then_put_back(shape, simplified, removed, by_cid, sigs, tol, failed, deadline=None, bounds=None,
-                              assembly=None):
+                              assembly=None, memo=None):
         failed.update({by[k]: words[v] for k, v in whys.items()})
         return shape, []
     monkeypatch.setattr(S, "_without_new_corners", removed_then_put_back)
@@ -871,7 +871,7 @@ def test_new_corners_are_checked_again_after_every_put_back(monkeypatch):
     # removing a and b together leaves a corner at a; removing b alone then leaves one at b
     corners = {frozenset("ab"): ["a"], frozenset("b"): ["b"], frozenset(): []}
     monkeypatch.setattr(S, "corner_making", lambda original, shape, feats: corners[frozenset(shape)])
-    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol, deadline=None, bounds=None: (frozenset(f for f, _ in feats),
+    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol, deadline=None, bounds=None, memo=None: (frozenset(f for f, _ in feats),
                                                                                        [f for f, _ in feats], {}))
     failed: dict = {}
     shape, removed = S._without_new_corners("orig", frozenset("ab"), ["a", "b"], {"a": "A", "b": "B"},
@@ -1056,7 +1056,7 @@ def test_the_volume_cap_names_what_it_did_not_measure_by_its_own_reason(monkeypa
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.01)
     removed_alone = {"small": 1.001, "big": 1.5}      # volume after removing each alone, against 1.0
 
-    def remove(shape, feats, tol, deadline=None, bounds=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None, memo=None):
         ids = [f for f, _ in feats]
         if ids == ["stuck"]:
             return shape, [], {"stuck": "the kernel refused it"}
@@ -1080,7 +1080,7 @@ def test_a_set_inside_the_volume_cap_the_kernel_will_not_remove_is_never_said_as
     from meshpipeline.cad.simplify import simplify as S
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.01)
 
-    def remove(shape, feats, tol, deadline=None, bounds=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None, memo=None):
         ids = [f for f, _ in feats]
         if len(ids) > 1:
             return shape, [], dict.fromkeys(ids, "the kernel refused them together")
@@ -1098,7 +1098,7 @@ def test_every_removal_after_the_first_keeps_to_a_clock(monkeypatch):
     from meshpipeline.cad.simplify import simplify as S
     seen = []
 
-    def remove(shape, feats, tol, deadline=None, bounds=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None, memo=None):
         seen.append(deadline)
         return frozenset(f for f, _ in feats), [f for f, _ in feats], {}
     monkeypatch.setattr(S, "remove_features", remove)
@@ -1118,7 +1118,7 @@ def test_a_rebuild_its_clock_stopped_is_refused_as_late(tmp_path, monkeypatch):
     src = _write_plate(tmp_path / "part.step")
     real, checked = S.remove_features, []
 
-    def remove(shape, feats, tol, deadline=None, bounds=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None, memo=None):
         assert deadline is not None
         if checked:                                   # the rebuild after the check: its clock has run out
             return shape, [], {f: S.REMOVE_LATE_WHY for f, _ in feats}
@@ -1429,7 +1429,7 @@ def test_the_deadline_is_measured_from_the_callers_start(tmp_path, monkeypatch):
     seen = []
     real = S.remove_features
 
-    def spy(shape, feats, tol, deadline=None, bounds=None):
+    def spy(shape, feats, tol, deadline=None, bounds=None, memo=None):
         seen.append(deadline)
         return real(shape, feats, tol, deadline=deadline)
     monkeypatch.setattr(S, "remove_features", spy)
@@ -1795,6 +1795,134 @@ def test_a_hole_with_a_solid_on_its_axis_is_occupied_and_coaxial_holes_of_two_so
     joint = O.joints(holes)
     assert sorted(centre_x[h] for h in joint) == [30.0, 30.0]                    # the two holes at x = 30
     assert O.occupied([lower], holes_of(lower, 0), tol=1e-6) == {}               # one solid: nothing to occupy
+
+
+# AN ASSEMBLY'S CAP COUNTS ONLY WHAT THE CHECK CAN REACH (framework13_display, 13 Dec: 22 of 24 places on a solid
+# too large to check, 170 turned away; 27 of the real assemblies gave places so)
+
+
+def _assembly_holes(tmp_path):
+    """The two-plate assembly (_write_assembly) read back, its holes' (id, signatures) and the plate each is on (the
+    x-plate's centres below x = 150)."""
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import recognise
+    shape = _read_shape(_write_assembly(tmp_path / "asm.step"))
+    cands, _ = recognise(shape)
+    sigs = V.face_sigs(shape)
+    holes = [(c.id, tuple(sigs[i - 1][0] for i in c.faces)) for c in cands if c.kind is FeatureKind.hole]
+    plate = {c.id: "x" if (c.bbox[0] + c.bbox[3]) / 2 < 150 else "y" for c in cands if c.kind is FeatureKind.hole}
+    return shape, holes, plate
+
+
+def test_an_assemblys_removal_is_its_solids_one_failing_solid_costs_only_its_own(tmp_path, monkeypatch):
+    import meshpipeline.cad.simplify.simplify as S
+    shape, holes, plate = _assembly_holes(tmp_path)
+    assert sorted(plate.values()) == ["x", "x", "y", "y"]
+    real = S._defeature_one
+
+    def x_plate_fails(sh, faces, sigs, tol, deadline):
+        if V.bbox_of(sh)[0] < 150:                       # every call on the x-plate fails in the kernel
+            return None, "defeaturing failed"
+        return real(sh, faces, sigs, tol, deadline)
+    monkeypatch.setattr(S, "_defeature_one", x_plate_fails)
+    out, removed, failed = S.remove_features(shape, holes, 1e-4)
+    assert sorted(removed) == sorted(h for h, _ in holes if plate[h] == "y")
+    assert sorted(failed) == sorted(h for h, _ in holes if plate[h] == "x")
+    assert len(V.solids_of(out)) == 2 and _holes_count(out) == 2       # the y-plate's two holes gone, the x-plate's not
+
+
+def test_each_solid_removes_on_its_share_of_the_clock_and_a_late_solid_keeps_its_features(tmp_path, monkeypatch):
+    import time
+
+    import meshpipeline.cad.simplify.simplify as S
+    shape, holes, plate = _assembly_holes(tmp_path)
+    seen: list = []
+
+    def record(sh, feats, tol, deadline=None, bounds=None):
+        seen.append((len(feats), round(deadline - time.monotonic())))
+        if len(seen) == 1:                                  # the first solid runs its share out and past the clock
+            return sh, [], dict.fromkeys((fid for fid, _ in feats), S.REMOVE_LATE_WHY)
+        return sh, [fid for fid, _ in feats], {}
+    monkeypatch.setattr(S, "_remove_together", record)
+    S.remove_features(shape, holes, 1e-4, deadline=time.monotonic() + 60)
+    assert [n for n, _ in seen] == [2, 2] and 28 <= seen[0][1] <= 30   # half the clock for half the features
+    monkeypatch.setattr(S, "_remove_together", lambda sh, feats, tol, deadline=None, bounds=None:
+                        (time.sleep(0.05), (sh, [], {}))[1])
+    _, removed, failed = S.remove_features(shape, holes, 1e-4, deadline=time.monotonic() + 0.02)
+    late = [fid for fid, why in failed.items() if why == S.REMOVE_LATE_WHY]
+    assert removed == [] and len(late) == 2                            # the second solid never started: late
+
+
+def test_a_solid_whose_features_a_round_left_alone_is_not_removed_from_again_even_past_the_clock(tmp_path,
+                                                                                                    monkeypatch):
+    import time
+
+    import meshpipeline.cad.simplify.simplify as S
+    shape, holes, plate = _assembly_holes(tmp_path)
+    real, calls = S._remove_together, []
+
+    def counted(sh, feats, tol, deadline=None, bounds=None):
+        calls.append(sorted(fid for fid, _ in feats))
+        return real(sh, feats, tol, deadline=deadline, bounds=bounds)
+    monkeypatch.setattr(S, "_remove_together", counted)
+    memo: dict = {}
+    _, first, _ = S.remove_features(shape, holes, 1e-4, memo=memo)
+    assert len(calls) == 2 and len(first) == 4
+    # the next round puts back one x-plate hole: only the x-plate is removed from again; the y-plate's removal is
+    # taken as it was, though the clock has run out
+    back = next(h for h, _ in holes if plate[h] == "x")
+    rest = [h for h in holes if h[0] != back]
+    out, again, failed = S.remove_features(shape, rest, 1e-4, deadline=time.monotonic() - 1.0, memo=memo)
+    assert len(calls) == 2                                             # no kernel call past the clock
+    assert sorted(again) == sorted(h for h, _ in holes if plate[h] == "y")
+    assert [h for h, why in failed.items() if why == S.REMOVE_LATE_WHY] == [h for h, _ in rest if plate[h] == "x"]
+
+
+def _holes_count(shape) -> int:
+    from meshpipeline.cad.simplify.recognise import recognise
+    return sum(1 for c in recognise(shape)[0] if c.kind is FeatureKind.hole)
+
+
+def test_an_assemblys_cap_counts_only_features_on_solids_the_check_can_reach(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from meshpipeline.cad.simplify.simplify import _prepare_solids
+    lc = V.load_case((0, 0, 0, 10, 10, 10))
+    parts = [SimpleNamespace(index=k, solid=name, lc=lc, diag=17.0, prepared=None)
+             for k, name in enumerate(("big", "small", "never"))]
+    prepared: list = []
+    monkeypatch.setattr(V, "prepare", lambda solid, lc, trimmed=None: prepared.append(solid) or solid)
+    monkeypatch.setattr(V, "too_large_to_check",
+                        lambda solid, lc, n, prepared=None: "about 9e6 tets" if solid == "big" else "")
+    chosen = [_candidate(f"{w}{i}", FeatureKind.hole, 10) for w in ("b", "s", "n") for i in range(3)]
+    solid_of = {c.id: {"b": 0, "s": 1, "n": 2}[c.id[0]] for c in chosen}
+    skipped: list = []
+    measurements: dict = {}
+    kept = _prepare_solids(parts, chosen, skipped, solid_of, kids=None, deadline=time.monotonic() + 60,
+                           measurements=measurements, cap=2)
+    assert [c.id for c in kept] == ["s0", "s1"]                        # the cap filled by what can be checked
+    reasons = {r["feature"]: r["reason"] for r in skipped}
+    assert reasons == {"b0": "too_large", "b1": "too_large", "b2": "too_large", "s2": "over_feature_cap",
+                       "n0": "over_feature_cap", "n1": "over_feature_cap", "n2": "over_feature_cap"}
+    assert prepared == ["big", "small"]                                # a solid past the cap is never prepared
+    assert [(r["solid"], r["features"], r.get("refused")) for r in measurements["solids"]] == [
+        (0, ["b0", "b1", "b2"], "too_large"), (1, ["s0", "s1"], None)]
+
+
+def test_an_assembly_whose_every_reached_solid_is_too_large_is_refused_with_its_reason(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from meshpipeline.cad.simplify.simplify import SimplifyRefused, _prepare_solids
+    lc = V.load_case((0, 0, 0, 10, 10, 10))
+    parts = [SimpleNamespace(index=0, solid="big", lc=lc, diag=17.0, prepared=None)]
+    monkeypatch.setattr(V, "prepare", lambda solid, lc, trimmed=None: solid)
+    monkeypatch.setattr(V, "too_large_to_check", lambda solid, lc, n, prepared=None: "about 9e6 tets")
+    with pytest.raises(SimplifyRefused, match="9e6") as e:
+        _prepare_solids(parts, [_candidate("b0", FeatureKind.hole, 10)], [], {"b0": 0}, kids=None,
+                        deadline=time.monotonic() + 60, measurements={}, cap=24)
+    assert e.value.measurements["refusal"] == "too_large"
 
 
 # A FASTENER'S SEAT IS KEPT (cad/simplify/fasteners; owner, 13 Dec: fastener holes are never removed)

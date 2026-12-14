@@ -423,6 +423,45 @@ def test_a_coarse_curved_mesh_holds_the_cad_volume_its_corners_alone_do_not(tmp_
     assert V.mesh_volume(m) == pytest.approx(cad, rel=1e-3)
 
 
+def test_a_solid_far_past_the_check_is_too_large_before_its_trim_one_near_it_is_not():
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    slab = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 2)).Shape()      # a 2 mm wall: h = 1
+    lc = V.load_case(V.bbox_of(slab))
+    trimmed = V.prepare(slab, lc)
+    est = V.estimated_tets(V.volume(trimmed.trimmed), trimmed.h)
+    # far past what the check solves: known without the trim, in the words of the trimmed gate
+    why = V.too_large_untrimmed(slab, lc, int(est / (2 * V.UNTRIMMED_MARGIN)))
+    assert why.startswith("the part needs at least") and "more than this check solves" in why
+    # past it, but within the margin: only the trim can tell
+    assert V.too_large_untrimmed(slab, lc, int(est / 1.5)) == ""
+    assert V.too_large_untrimmed(slab, V.UserLoadCase.__new__(V.UserLoadCase), 1) == ""   # named faces: never
+
+
+
+def test_the_size_screen_before_the_trim_leaves_the_solid_as_it_was():
+    # its wall rays triangulate what they cast on; the trim and the check after it must make their own
+    pytest.importorskip("OCP")
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    def triangulated(s):
+        n, ex = 0, TopExp_Explorer(s, TopAbs_FACE)
+        while ex.More():
+            n += BRep_Tool.Triangulation_s(TopoDS.Face_s(ex.Current()), TopLoc_Location()) is not None
+            ex.Next()
+        return n
+    rod = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 5.0, 120.0).Shape()
+    V.too_large_untrimmed(rod, V.load_case(V.bbox_of(rod)), 10 ** 9)
+    assert triangulated(rod) == 0
+
+
 def test_a_part_too_large_to_verify_abstains_without_solving():
     plate, simplified, feats = _package()
     runner = _Runner()

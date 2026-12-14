@@ -320,11 +320,105 @@ def _kernel_in_children(fn):
     return wrapper
 
 
+def _features_by_solid(shape, features: Sequence[tuple[str, Sequence]], tol: float,
+                       ) -> list[tuple[int, Any, list]] | None:
+    """An assembly's features by the ONE solid each lies on, in the order of each solid's first feature:
+    [(the solid's index in the shape, solid, [(id, signatures)])]. None - the shape removed as one - for a shape of one solid, or when a feature is not
+    found or lies on no solid or on several."""
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad.simplify.verify import find_faces, sig_index
+    solids = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_SOLID, solids)
+    if solids.Extent() < 2:
+        return None
+    owners = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_FACE, TopAbs_SOLID, owners)
+    index = sig_index(shape, [g for _, sigs in features for g in sigs], tol)
+    groups: dict[int, list] = {}
+    for fid, sigs in features:
+        faces = find_faces(shape, sigs, tol, index=index)
+        if faces is None:
+            return None
+        own: set[int] = set()
+        for f in faces:
+            if not owners.Contains(f):
+                return None
+            own |= {solids.FindIndex(x) for x in owners.FindFromKey(f)}
+        if len(own) != 1 or 0 in own:
+            return None
+        groups.setdefault(own.pop(), []).append((fid, sigs))
+    return [(k, solids.FindKey(k), feats) for k, feats in groups.items()]
+
+
 def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
                     deadline: float | None = None,
                     bounds: Mapping[str, tuple[bool | None, float | None]] | None = None,
+                    memo: dict | None = None,
                     ) -> tuple[object, list[str], dict[str, str]]:
     """Remove each (id, face signatures) from `shape`. Returns (shape, removed ids, {id: why not}).
+
+    AN ASSEMBLY'S REMOVAL IS ITS SOLIDS' REMOVALS: each solid that holds a feature is removed from on its own
+    (_remove_together, its own joint call and its own one-at-a-time) on its share of the clock - its features' share
+    of those still waiting, what an earlier solid left unused passed on - and put back where it was. One slow or
+    failing solid costs its own features, never the others': with the cap filled by what can be checked, 9 of the
+    real assemblies (13 Dec) ran a single joint call past the 60 s clock and kept nothing.
+
+    `memo` keeps each solid's removal between calls on the same `shape`, by the solid and the features asked of it:
+    the rounds of _without_new_corners put back a few features and remove the rest again, and a solid none of whose
+    features was put back is the same removal - taken again with no kernel call, even past the clock."""
+    try:
+        split = _features_by_solid(shape, features, tol) if len(features) > 1 else None
+    except Exception:  # noqa: BLE001 - a shape it cannot split is removed from as one, as before
+        split = None
+    if not split or len(split) < 2:
+        return _remove_together(shape, features, tol, deadline=deadline, bounds=bounds)
+    from OCP.BRepTools import BRepTools_ReShape
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    reshape = BRepTools_ReShape()
+    reshape.ModeConsiderLocation = False     # replaces only the occurrence named (measured: copies, nesting)
+    removed: list[str] = []
+    failed: dict[str, str] = {}
+    waiting = sum(len(feats) for _, _, feats in split)
+    for k, solid, feats in split:
+        key = (k, frozenset(fid for fid, _ in feats))
+        now = time.monotonic()
+        if memo is not None and key in memo:
+            out, done, why = memo[key]
+            waiting -= len(feats)
+        elif deadline is not None and now >= deadline:
+            failed.update(dict.fromkeys((fid for fid, _ in feats), REMOVE_LATE_WHY))
+            waiting -= len(feats)
+            continue
+        else:
+            share = None if deadline is None else now + (deadline - now) * len(feats) / waiting
+            waiting -= len(feats)
+            out, done, why = _remove_together(solid, feats, tol, deadline=share, bounds=bounds)
+            if memo is not None and REMOVE_LATE_WHY not in why.values():
+                memo[key] = (out, done, why)
+        failed.update(why)
+        if not done:
+            continue
+        found, ex = [], TopExp_Explorer(out, TopAbs_SOLID)
+        while ex.More():
+            found.append(ex.Current())
+            ex.Next()
+        if len(found) != 1:
+            failed.update(dict.fromkeys(done, f"removing it left {len(found)} solids where its solid was one"))
+            continue
+        reshape.Replace(solid, found[0])
+        removed += done
+    return (reshape.Apply(shape) if removed else shape), removed, failed
+
+
+def _remove_together(shape, features: Sequence[tuple[str, Sequence]], tol: float,
+                     deadline: float | None = None,
+                     bounds: Mapping[str, tuple[bool | None, float | None]] | None = None,
+                     ) -> tuple[object, list[str], dict[str, str]]:
+    """remove_features on one shape as one: (shape, removed ids, {id: why not}).
 
     One call first. The kernel can report success for a set in which some features did not move,
     so afterwards each feature counts as removed only when none of its faces is still there. When that call fails,
@@ -370,8 +464,8 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
             # that change would ride in `out` unmeasured. So what came off cleanly is removed again, on its own, from
             # the original - a smaller set each time, so this ends
             keep = set(removed)
-            again, done, more = remove_features(shape, [(fid, sigs) for fid, sigs, _ in located if fid in keep], tol,
-                                                deadline=deadline, bounds=bounds)
+            again, done, more = _remove_together(shape, [(fid, sigs) for fid, sigs, _ in located if fid in keep],
+                                                 tol, deadline=deadline, bounds=bounds)
             failed.update(more)
             return again, done, failed
         wrong = _moved_wrong(shape, out, removed, bounds) if removed else ""
@@ -981,14 +1075,19 @@ class Assembly:
         self.parts, self.on_solid, self.all_sigs = list(parts), list(on_solid), list(all_sigs)
 
 
-def overlap_making(assembly: Assembly, simplified, features, tol: float) -> list[str]:
+def overlap_making(assembly: Assembly, simplified, features, tol: float,
+                   seen: dict | None = None) -> list[str]:
     """The removed `features` (FeatureCandidates) of an assembly that push material into ANOTHER of its solids - a hole
     filled round the pin that sat in it. Each solid a feature came off is found again in `simplified`
     (verify.match_solids); what it gained (it, less the original solid) is met with every other original solid, and
     where the two share material, the features of that solid whose boxes reach it are named. A rounded edge's box can
     hold another solid (a hub's round round its shaft) whose filled sliver never reaches it: only material actually
     shared counts. [] when nothing is shared, or when the solids cannot be found again (the check refuses that part
-    itself: verify.SOLIDS_CHANGED)."""
+    itself: verify.SOLIDS_CHANGED).
+
+    `seen` carries each solid's answer between the rounds of _without_new_corners, by the solid and the features that
+    came off it: a solid whose removal a round did not change answers as it did (each solid is removed from on its
+    own: remove_features), and only the solids whose features changed are met with their neighbours again."""
     from meshpipeline.cad.simplify import verify as V
 
     on = assembly.on_solid
@@ -1004,24 +1103,69 @@ def overlap_making(assembly: Assembly, simplified, features, tol: float) -> list
         if len(where) == 1:
             by_solid.setdefault(where.pop(), []).append(c)
     making: list[str] = []
+    copies: dict[int, Any] = {}       # each original solid copied once for this call's Booleans (_overlap_of)
     for p in assembly.parts:
         mine = by_solid.get(p.index)
         if not mine:
             continue
-        gained = _cut(after[p.index], p.solid)
-        if gained is None or V.volume(gained) <= 0.0:
+        key = (p.index, frozenset(c.id for c in mine))
+        if seen is not None and key in seen:
+            making += [fid for fid in seen[key] if fid not in making]
             continue
-        gb = V.bbox_of(gained)
+        found = _overlap_of(p, mine, after[p.index], assembly, tol, copies)
+        if seen is not None:
+            seen[key] = found
+        making += [fid for fid in found if fid not in making]
+    return making
+
+
+def _overlap_of(p, mine: Sequence, after_solid, assembly: Assembly, tol: float, copies: dict) -> list[str]:
+    """The features of solid `p` (`mine`) whose removal, `after_solid`, pushes material into another of the assembly's
+    solids (overlap_making). ITS BOOLEANS ON COPIES: an OpenCASCADE Boolean may widen its arguments' tolerances
+    (verify.prepare), and these solids are the ones the check meshes next - the removed solid itself, and the original
+    solids an assembly's untouched ones share (fclib_pneumatic_cylinder, 13 Dec: one original solid read 897.64 and
+    896.27 on two runs that differed only in which Booleans met it)."""
+    from meshpipeline.cad.simplify import verify as V
+
+    def copy_of(q):
+        if q.index not in copies:
+            copies[q.index] = V._copy(q.solid)
+        return copies[q.index]
+
+    making: list[str] = []
+    gained = _cut(V._copy(after_solid), copy_of(p))
+    if gained is None or V.volume(gained) <= 0.0:
+        return making
+    # EACH PIECE GAINED ON ITS OWN: one sliver per removed feature, scattered over the solid - their one box
+    # touched nearly every neighbour, and low_cost_robot_follower's removal spent 55 s of its 60 on 119 Booleans
+    # of the whole gain against them (13 Dec). The same material met with the same solids, piece by piece
+    for piece in _pieces_of(gained):
+        pb = V.bbox_of(piece)
         for q in assembly.parts:
-            if q.index == p.index or not V._boxes_touch(gb, V.bbox_of(q.solid), tol):
+            if q.index == p.index or not V._boxes_touch(pb, V.bbox_of(q.solid), tol):
                 continue
-            shared = V.common(gained, q.solid)
+            shared = V.common(piece, copy_of(q))
             if shared is None or V.volume(shared) <= OVERLAP_SHARE * min(V.volume(p.solid), V.volume(q.solid)):
                 continue
             sb = V.bbox_of(shared)
             near = [c.id for c in mine if V._boxes_touch(c.bbox, sb, tol)]
             making += [fid for fid in (near or [c.id for c in mine]) if fid not in making]
     return making
+
+
+def _pieces_of(shape) -> list:
+    """The solids of `shape` that hold material, or the shape itself when it has none (a Boolean's result may be a
+    compound of solids, or one solid, or faces only)."""
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    from meshpipeline.cad.simplify import verify as V
+    out, ex = [], TopExp_Explorer(shape, TopAbs_SOLID)
+    while ex.More():
+        if V.volume(ex.Current()) > 0.0:
+            out.append(ex.Current())
+        ex.Next()
+    return out or [shape]
 
 
 #: material shared with another solid below this share of the smaller of the two is the Booleans' own noise
@@ -1038,23 +1182,25 @@ def _cut(a, b):
 def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, sigs: Mapping, tol: float,
                          failed: dict, deadline: float | None = None,
                          bounds: Mapping | None = None,
-                         assembly: Assembly | None = None) -> tuple[object, list[str]]:
+                         assembly: Assembly | None = None, memo: dict | None = None) -> tuple[object, list[str]]:
     """NO NEW INSIDE CORNER, and in an `assembly` NO SOLID PUSHED INTO ANOTHER (overlap_making): the features whose
     removal does either are put back and the rest removed again from the original, until no removal does (a smaller
     set extends its faces differently, so each round is checked again). Each round puts back at least one feature, so
     it ends. Each removal again keeps to `deadline`: a feature not tried by then stays in the part as late.
     (shape, removed ids); `failed` gains why."""
+    seen: dict = {}                 # each solid's overlap answer, by the features that came off it (overlap_making)
     while removed:
         making = corner_making(shape, simplified, [by_id[fid] for fid in removed])
         why = CORNER_WHY
         if not making and assembly is not None:
-            making, why = overlap_making(assembly, simplified, [by_id[fid] for fid in removed], tol), OVERLAP_WHY
+            making, why = (overlap_making(assembly, simplified, [by_id[fid] for fid in removed], tol, seen=seen),
+                           OVERLAP_WHY)
         if not making:
             break
         failed.update(dict.fromkeys(making, why))
         rest = [fid for fid in removed if fid not in making]
         simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol,
-                                                         deadline=deadline, bounds=bounds)
+                                                         deadline=deadline, bounds=bounds, memo=memo)
                                          if rest else (shape, [], {}))
         failed.update(refailed)
     return simplified, list(removed)
@@ -1108,49 +1254,75 @@ def _rows(chosen, skipped, failed, verdict) -> list[dict]:
 
 
 def _prepare_solids(parts, chosen: list, skipped: list[dict], solid_of: Mapping[str, int], *, kids, deadline: float,
-                    measurements: dict) -> list:
+                    measurements: dict, cap: int | None = None) -> list:
     """An assembly's solids that carry a chosen feature, each trimmed for its own load case and measured
     (verify.prepare, into its SolidPart) and gated on its size (verify.too_large_to_check), as a part of one solid is.
     A solid that cannot be trimmed in time or is too large to check keeps its features (skipped, `check_trim` or
     `too_large`); the chosen features left are returned, and the part is refused - with the first solid's reason -
-    when none is. The trims share one TRIM_TIMEOUT_S, as the whole part's one trim had it."""
+    when none is. The trims share one TRIM_TIMEOUT_S, as the whole part's one trim had it.
+
+    THE CAP COUNTS ONLY WHAT CAN BE CHECKED: `chosen` in the order the check reaches them, each solid prepared when
+    its first feature comes up, and the first `cap` features on solids that can be checked are returned - the rest
+    skipped `over_feature_cap`, their solids never prepared. framework13_display (13 Dec) gave 22 of its 24 places to
+    features of a solid too large to check, and turned 170 others away over the cap."""
     from meshpipeline.cad.simplify import verify as V
 
-    used = {solid_of.get(c.id, -1) for c in chosen}
+    by_index = {p.index: p for p in parts}
     trim_end = min(deadline, time.monotonic() + V.TRIM_TIMEOUT_S)
-    dropped: dict[int, str] = {}
+    state: dict[int, str | None] = {}          # each solid reached: None when it can be checked, else why not
     first: tuple[str, str] | None = None
-    for p in parts:
-        if p.index not in used:
+    kept: list = []
+    reached: list = []
+    room = len(chosen) if cap is None else max(0, int(cap))
+    for c in chosen:
+        if len(kept) >= room:
+            skipped.append({"feature": c.id, "reason": "over_feature_cap"})
             continue
-        trimmed = None
-        if kids is not None:
-            trimmed, why, late = kids.trim(p.solid, p.lc, p.diag, max(0.0, trim_end - time.monotonic()))
-            if trimmed is None:
-                dropped[p.index] = "check_trim"
-                first = first or (why if late else f"the part could not be trimmed for the test load: {why}",
-                                  "check_trim")
-                continue
-        try:
-            p.prepared = V.prepare(p.solid, p.lc, trimmed=trimmed)
-        except Exception as exc:  # noqa: BLE001 - ONE SOLID the kernel cannot measure keeps its features, never the part's end
-            logger.warning("simplify: solid %d could not be measured for the check (%s) - its features stay",
-                           p.index, type(exc).__name__)
-            dropped[p.index] = "check_prepare"
-            first = first or (f"the part could not be measured for the check: {type(exc).__name__}", "check_prepare")
-            continue
-        too_large = V.too_large_to_check(p.solid, p.lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), prepared=p.prepared)
-        if too_large:
-            p.prepared = None
-            dropped[p.index] = "too_large"
-            first = first or (too_large, "too_large")
+        k = solid_of.get(c.id, -1)
+        if k not in state:
+            state[k] = None
+            p = by_index.get(k)
+            if p is not None:
+                trimmed = None
+                # TOO LARGE BEFORE ITS TRIM: the trims share one clock, never spent on a solid that cannot be checked
+                try:
+                    too_large = V.too_large_untrimmed(p.solid, p.lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS))
+                except Exception:  # noqa: BLE001 - a solid it cannot measure untrimmed is trimmed and measured as before
+                    too_large = ""
+                if too_large:
+                    state[k] = "too_large"
+                    first = first or (too_large, "too_large")
+                elif kids is not None:
+                    trimmed, why, late = kids.trim(p.solid, p.lc, p.diag, max(0.0, trim_end - time.monotonic()))
+                    if trimmed is None:
+                        state[k] = "check_trim"
+                        first = first or (why if late else f"the part could not be trimmed for the test load: {why}",
+                                          "check_trim")
+                if state[k] is None:
+                    try:
+                        p.prepared = V.prepare(p.solid, p.lc, trimmed=trimmed)
+                    except Exception as exc:  # noqa: BLE001 - ONE SOLID the kernel cannot measure keeps its features, never the part's end
+                        logger.warning("simplify: solid %d could not be measured for the check (%s) - its features "
+                                       "stay", p.index, type(exc).__name__)
+                        state[k] = "check_prepare"
+                        first = first or (f"the part could not be measured for the check: {type(exc).__name__}",
+                                          "check_prepare")
+                if state[k] is None:
+                    too_large = V.too_large_to_check(p.solid, p.lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS),
+                                                     prepared=p.prepared)
+                    if too_large:
+                        p.prepared = None
+                        state[k] = "too_large"
+                        first = first or (too_large, "too_large")
+        reached.append(c)
+        if state[k] is None:
+            kept.append(c)
+        else:
+            skipped.append({"feature": c.id, "reason": state[k]})
     measurements["solids"] = [{"solid": p.index, "load_case": p.lc.to_dict(), "diagonal": p.diag,
-                               "features": [c.id for c in chosen if solid_of.get(c.id) == p.index],
-                               **({"refused": dropped[p.index]} if p.index in dropped else {})}
-                              for p in parts if p.index in used]
-    kept = [c for c in chosen if solid_of.get(c.id) not in dropped]
-    skipped += [{"feature": c.id, "reason": dropped[solid_of[c.id]]} for c in chosen
-                if solid_of.get(c.id) in dropped]
+                               "features": [c.id for c in reached if solid_of.get(c.id) == p.index],
+                               **({"refused": state[p.index]} if state[p.index] else {})}
+                              for p in parts if p.index in state]
     if not kept:
         why, kind = first or ("no solid of the part could be checked", "too_large")
         measurements["operations"] = _rows([], skipped, {}, None)
@@ -1260,8 +1432,12 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             p = by_index.get(solid_of.get(c.id, -1))
             return (p.lc, p.diag) if p is not None else None
     occupied, seats = _fastener_context(shape, candidates, diag)
-    chosen, skipped = eligible(candidates, lc, diag, max_features=scfg.CAD_SIMPLIFY_MAX_FEATURES, protect=protect,
-                               load_of=load_of, priority=priority, occupied=occupied, keep=keep, seats=seats)
+    # an assembly's cap is applied as its solids are prepared (_prepare_solids): a feature on a solid the check cannot
+    # reach takes no place in it
+    cap = int(scfg.CAD_SIMPLIFY_MAX_FEATURES)
+    chosen, skipped = eligible(candidates, lc, diag, max_features=cap if parts is None else len(candidates),
+                               protect=protect, load_of=load_of, priority=priority, occupied=occupied, keep=keep,
+                               seats=seats)
     measurements: dict = {"diagonal": diag, "load_case": lc.to_dict(), "load_source": load_source,
                           "budget": scfg.CAD_SIMPLIFY_BUDGET, "screen_margin": scfg.CAD_SIMPLIFY_SCREEN_MARGIN}
     if occupied:
@@ -1287,7 +1463,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # each solid a feature is on, trimmed and measured as the whole part is below: a solid that cannot be keeps its
         # features, and the part is refused only when no solid can be checked
         chosen = _prepare_solids(parts, chosen, skipped, solid_of, kids=kids, deadline=deadline,
-                                 measurements=measurements)
+                                 measurements=measurements, cap=cap)
     else:
         trimmed = None
         if kids is not None:
@@ -1317,14 +1493,16 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     t_remove = time.monotonic()
     removal_deadline = min(deadline, t_remove + float(scfg.CAD_SIMPLIFY_REMOVE_S))
     bounds = {c.id: material_bound(c) for c in chosen}
+    memo: dict = {}                 # each solid's removal, kept for the rounds that follow (remove_features)
     simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol,
-                                                  deadline=removal_deadline, bounds=bounds)
+                                                  deadline=removal_deadline, bounds=bounds, memo=memo)
     # where the attempt's time went, for the run's record (pipeline/simplify_result: `seconds`)
     measurements["seconds"] = {"remove": round(time.monotonic() - t_remove, 1)}
     by_cid = {c.id: c for c in chosen}
     assembly = Assembly(parts, on_solid, all_sigs) if parts is not None else None
     simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
-                                               deadline=removal_deadline, bounds=bounds, assembly=assembly)
+                                               deadline=removal_deadline, bounds=bounds, assembly=assembly,
+                                               memo=memo)
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
         corner = CORNER_WHY

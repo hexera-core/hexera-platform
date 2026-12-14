@@ -1885,6 +1885,37 @@ def too_large_to_check(original, lc: AnyLoadCase, max_tets: int, *, trimmed=None
     return ""
 
 
+#: an untrimmed solid is called too large without its trim only when even its smallest possible trimmed volume needs
+#: this many times what the check solves: the trim may move the measured wall a little, never by this much
+UNTRIMMED_MARGIN = 2.0
+
+
+def too_large_untrimmed(original, lc: AnyLoadCase, max_tets: int) -> str:
+    """Why `original` is too large to check, known WITHOUT its end trim (a Boolean that may take most of a minute),
+    or '' when only the trim can tell. The trim keeps all but two end bands, so the volume left is at least the
+    whole less the bands' boxes; at the untrimmed wall's mesh size, that lower bound past UNTRIMMED_MARGIN x max_tets
+    is too large whatever the trim gives (framework13_laptop, 13 Dec: two such solids' trims spent the time its two
+    small solids needed)."""
+    if not isinstance(lc, LoadCase):
+        return ""
+    # ON A COPY: casting the wall's rays leaves a triangulation on the faces, and the trim and every measure after it
+    # would read that one instead of making their own (fclib_pneumatic_cylinder, 13 Dec: its solid's mesh 26,958 tets
+    # against 26,410, the package reading +0.097% against -0.166%)
+    original = _copy(original)
+    bb = bbox_of(original)
+    diag = math.dist(bb[:3], bb[3:])
+    across = [bb[i + 3] - bb[i] for i in range(3) if i != lc.axis]
+    least = volume(original) - 2.0 * lc.band * across[0] * across[1]
+    if least <= 0:
+        return ""
+    h = mesh_size(diag, wall_thickness(original, diag))
+    est = estimated_tets(least, h)
+    if est <= UNTRIMMED_MARGIN * max_tets:
+        return ""
+    return (f"the part needs at least {est} tets at {h:.3g} (half its thinnest wall), more than this check solves "
+            f"({max_tets})")
+
+
 def verify_package(original, simplified, features: Sequence[FeatureToVerify], *, budget: float,
                    margin: float, deadline: float, max_tets: int, runner=None,
                    jobs: int = PIECE_JOBS, load: AnyLoadCase | None = None,

@@ -4869,3 +4869,27 @@ is refused for its region), voron_tap_r8 refused both (the removal's 60 s); six 
 fast. The hinge's 12 features on its body stay unmeasured: that solid arrives with two coincident faces back to back
 (0.9 mm^2 at y = -4, a zero-width slit), valid to OpenCASCADE and unmeshable in every mode - a repair's defect, not the
 check's.
+
+## 2026-12-13 - an assembly's removal: the cap filled by what can be checked, each solid on its own share of the clock
+
+**The cap** (24) was filled before the solids were prepared, so it went to features of solids too large to check: of
+the 43 real assemblies 27 gave places so, 9 all 24 (ender3, voron_v1_printer's 1,412 turned away). It now counts only
+features on solids the check can reach, each solid prepared as its first feature comes up. A solid far past the check
+(its least possible trimmed volume over 2x the limit at its untrimmed wall) is called too large before its trim, so the
+trims' shared minute is not spent on it (framework13_laptop's two small solids lost their trims to two such).
+
+**That moved the wall to the removal**: 24 features reached it and 9 assemblies ran out of its 60 s. Where it went,
+on low_cost_robot_follower: 3.3 s of kernel calls, 55 s of `overlap_making` - 119 Booleans of all a solid's gained
+material against every neighbour its one box touched. Now: each removed feature's sliver met with the neighbours ITS box
+touches (the same material, piece by piece), each solid's answer kept between rounds; each solid removed from on its own
+(its joint call, its one-at-a-time) on its features' share of the clock, a slow or failing solid costing only its own
+features; and a solid none of whose features a round put back keeps its removal, with no kernel call, even past the
+clock.
+
+**Two of my own side effects, found by the bench and fixed**: the size screen's wall rays triangulated the original
+solid, and the trim and check after it read that triangulation (fclib_pneumatic_cylinder's solid meshed 26,410 tets
+against 26,958 and its package flipped over the budget); it measures a copy now, and the overlap Booleans run on copies.
+
+Bench (df559e190 against this, same boot, the 77 multi-solid parts), first 29: humblebee_3in_drone refused -> 1,
+low_cost_robot_follower refused -> 3, low_cost_robot_leader refused -> 3, pedal_driven_pump 2 -> 11, voron_mobius_m4
+refused -> 1; none worse.
