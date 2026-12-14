@@ -85,6 +85,16 @@ def _plain_yes(words: str) -> bool | None:
         return None
 
 
+def _expect(a: dict[str, Any]) -> list[int] | None:
+    """expect_elements as [low, high] whole counts, or None when it is missing or not two sensible numbers."""
+    got = a.get("expect_elements")
+    try:
+        low, high = sorted(int(x) for x in got)          # type: ignore[union-attr]
+    except (TypeError, ValueError):
+        return None
+    return [low, high] if 0 < low <= high else None
+
+
 def _check_miss(misses: list[dict[str, Any]]) -> float:
     """How far a build is from passing the product's final check: 0 when it passes; else the summed shortfall
     of each miss against its floor (at least 0.01 a miss, 1 when a miss has no number)."""
@@ -615,9 +625,11 @@ class EngineerSession:
         message = str(a.get("message") or "").strip()
         if not message:
             return {"refused": "write the one short message the user reads"}
-        refused = self._numbers_refused(message, "plan", extra=lines)
+        expect = _expect(a)
+        refused = self._numbers_refused(message, "plan", extra=[lines, expect])
         if refused:
             return refused
+        self._keep_expect(expect)
         # THE PRODUCT'S QUALITY FLOOR IS ON EVERY CHECKLIST: the same floor the final code check holds the mesh to
         floor = self._floor_lines()
         lines = [ln for ln in lines if ln.get("id") not in {f["id"] for f in floor}] + floor
@@ -646,6 +658,9 @@ class EngineerSession:
         vals += list(NUM.values(self.s["controls"]))
         vals += list(NUM.values(self.t.get("lines") or []))
         vals += list(NUM.values(extra))
+        if kind != "report":
+            # the engineer's own stated estimate, kept as an estimate: it may say it again as one before the build
+            vals += list(NUM.values(self.s.get("expect_elements")))
         builds = self.s["builds"]
         if kind == "report":
             keep = [self.t.get("best") or self.s.get("delivered")]
@@ -680,6 +695,13 @@ class EngineerSession:
                     if isinstance(v, int | float) and isinstance(after, int | float):
                         pairs.append((float(v), float(after)))
         return vals + NUM.derived(pairs)
+
+    def _keep_expect(self, expect: list[int] | None) -> None:
+        """The engineer's estimate of the element count, in the record as an estimate (with when it was said)."""
+        if expect:
+            self.s["expect_elements"] = expect
+            self.s.setdefault("estimates", []).append({"elements": expect, "time": round(time.time(), 3),
+                                                       "turn": len(self.s["turns"])})
 
     def _numbers_refused(self, message: str, kind: str, extra: Any = None) -> dict[str, Any] | None:
         missing = NUM.unknown(message, self._allowed_numbers(kind, extra))
@@ -965,9 +987,11 @@ class EngineerSession:
         if not message:
             return {"refused": "write the reply"}
         plan = str(a.get("plan") or "").strip()
-        refused = self._numbers_refused(message + ("\n" + plan if plan else ""), "reply")
+        expect = _expect(a)
+        refused = self._numbers_refused(message + ("\n" + plan if plan else ""), "reply", extra=expect)
         if refused:
             return refused
+        self._keep_expect(expect)
         if plan:
             self.s["card_plan"] = plan
         self.t["reply"] = message

@@ -43,6 +43,12 @@ class GmshCfd(GmshFea):
     purpose = "cfd"
     module = MODULE
 
+    @staticmethod
+    def floor_lines() -> list[dict[str, Any]]:
+        """CFD's floor is not the FEA shape floor: thin wall prisms sit far below minSICN 0.1 by design. Only an
+        inverted element is a fail on every mesh; the case's own check (checkMesh) runs in the build."""
+        return [{"id": "valid", "says": "no inverted elements", "measure": {"what": "inverted"}, "at_most": 0}]
+
     def build(self, run_dir: Path, build_id: str, controls: list[dict[str, Any]], *,
               budget_s: float) -> BuildResult:
         out = run_dir / "builds" / build_id

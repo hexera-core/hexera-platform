@@ -144,6 +144,9 @@ FLOW = [
           "numbers; the line 'Engine: X'; about how many elements) and the acceptance list that becomes the bar. "
           "The list locks at the first build of this turn.",
           {"message": {"type": "string"},
+           "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":
+                "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "
+                "expectation ('expect about 15k-25k elements'), never as a fact"},
            "acceptance": {"type": "array", "items": {"type": "object", "description":
                           "{id, says, kind: asked|quality, measure: {what, ...}, target + tolerance_pct | "
                           "tolerance_abs | at_most | at_least | equals}"}}},
@@ -174,7 +177,10 @@ REPORT_ONLY = [t for t in FLOW if t["function"]["name"] == "report"]
 REPLY = _tool("reply", "Answer the user now, in ONE short chat message: what you will do with the numbers as "
               "targets, or the answer to their question with real numbers from the record. Ends this turn. "
               "`plan`: the plan in one line of targets for the plan card (leave it out when nothing changed).",
-              {"message": {"type": "string"}, "plan": {"type": "string"}}, ["message"])
+              {"message": {"type": "string"}, "plan": {"type": "string"},
+               "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":
+                "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "
+                "expectation ('expect about 15k-25k elements'), never as a fact"}}, ["message"])
 TALK = LOOK + ACT + [REPLY] + [t for t in FLOW if t["function"]["name"] == "ask_user"]
 
 CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
