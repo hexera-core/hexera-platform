@@ -2,7 +2,7 @@
 # application itself serves: the step running now with a moving mark and a counting time, the steps
 # done folded under it, one quiet line once the check is done, a plain message with "Try again"
 # when a step fails, a still mark while the check waits on the user or the server is quiet - and
-# that it stays at the foot of the conversation only while it works.
+# that it sits right after the conversation's first message and stays there (time order).
 # Boundaries: the console's own module in the page; the lines are application/geometry_progress's.
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ def _run(live, body: str):
       const { Stage } = await import('/static/js/render/stage.js');
       const L = __LINES__;
       const col = Stage.col();
+      Stage.chat('assistant', 'Got your part.');      // the conversation's first message
       const line = m.createCheckProgress();
       const el = () => document.getElementById('check-progress');
       const snap = () => { const g = el().querySelector('.gp'); return {
@@ -57,6 +58,7 @@ def _run(live, body: str):
         advice: g.querySelector('.gp-advice')?.textContent || '', reason: g.querySelector('.gp-reason')?.textContent || '',
         retry: !!g.querySelector('.gp-retry'), toggle: g.querySelector('.gp-toggle')?.textContent || '',
         open: !g.querySelector('.gp-steps').hidden, last: col.lastElementChild === el(),
+        second: [...col.children].filter(c => c.classList.contains('im'))[1] === el(),
         steps: [...g.querySelectorAll('.gp-step')].map(s => s.className.replace('gp-step ', '') + ':' + s.querySelector('.gp-label').textContent),
         role: g.querySelector('.gp-now').getAttribute('role') }; };
       __BODY__
@@ -103,14 +105,15 @@ def test_waiting_on_the_answer_is_still_and_the_steps_done_unfold(live):
     assert out["opened"]["open"] is True
     assert out["opened"]["steps"] == ["done:Queued", "done:Read your CAD", "done:Measured the shape",
                                       "done:Found the openings", "done:Drew the pictures"]
-    assert out["after"]["last"] is True and out["after"]["open"] is True   # moved below the answer, still open
+    assert out["after"]["last"] is False and out["after"]["second"] is True   # stays where it began
+    assert out["after"]["open"] is True
 
 
 def test_a_done_check_is_one_quiet_line_that_stays_where_it_ended(live):
     out = _run(live, """
       line.show(col, L.reading, {});
       Stage.chat('user', 'water through an elbow');
-      line.show(col, L.done, {});              // it ended after the answer: it ends below it
+      line.show(col, L.done, {});              // it ended after the answer: it ends where it began
       const done = snap();
       Stage.chat('assistant', 'Which fluid is it?');
       line.show(col, L.done, {});
@@ -118,8 +121,8 @@ def test_a_done_check_is_one_quiet_line_that_stays_where_it_ended(live):
     """)
     assert out["done"]["state"] == "done" and out["done"]["live"] is False
     assert out["done"]["now"] == "Checked in 24 s" and out["done"]["toggle"].startswith("Details")
-    assert out["done"]["last"] is True
-    assert out["after"]["last"] is False                       # the conversation goes on below it
+    assert out["done"]["last"] is False and out["done"]["second"] is True
+    assert out["after"]["second"] is True                      # the conversation goes on below it
     assert out["state"]["live"] is False
 
 
@@ -243,3 +246,42 @@ def test_a_steps_receipt_is_drawn_and_opens_in_place(live):
     assert out["kept"] == {"hidden": False, "expanded": "true"}
     assert out["closed"] is True
     assert_clean(live, "a step's receipt")
+
+
+def test_the_line_stays_after_the_first_message_while_the_user_types_and_after_a_reload(live):
+    """Areen, 13 Dec: the check's line jumped down the chat each time he typed. It began with the
+    upload, so it sits right after the first message - while it works, when it ends, and when a
+    conversation is drawn again from its history with the line coming last."""
+    out = _run(live, """
+      const order = () => [...col.children].filter(c => c.classList.contains('im'))
+        .map(c => c === el() ? 'LINE' : c.innerText.replace(/\\s+/g, ' ').trim().slice(-14));
+      line.show(col, L.reading, {});
+      const started = order();
+      Stage.chat('user', 'FEA please');
+      line.show(col, L.reading, {});
+      Stage.chat('assistant', 'Here is the plan.');
+      Stage.chat('user', 'finer at the holes');
+      line.show(col, L.waiting, {});
+      line.show(col, L.done, {});
+      const typed = order();
+      Stage.chat('assistant', 'Starting the run.');
+      line.show(col, L.done, {});
+      const ended = order();
+      // a reload: the history is drawn first, then the line arrives
+      Stage.mount();
+      const c2 = Stage.col();
+      Stage.chat('assistant', 'Got your part.');
+      Stage.chat('user', 'FEA please');
+      Stage.chat('assistant', 'Here is the plan.');
+      const again = m.createCheckProgress();
+      again.show(c2, L.done, {});
+      const reloaded = [...c2.children].filter(c => c.classList.contains('im'))
+        .map(c => c.id === 'check-progress' ? 'LINE' : c.innerText.replace(/\\s+/g, ' ').trim().slice(-14));
+      return {started, typed, ended, reloaded};
+    """)
+    assert out["started"][1] == "LINE"
+    for k in ("typed", "ended", "reloaded"):
+        assert out[k][1] == "LINE", (k, out[k])
+        assert out[k].count("LINE") == 1
+    assert len(out["typed"]) == 5 and len(out["ended"]) == 6 and len(out["reloaded"]) == 4
+    assert_clean(live, "the check line in time order")

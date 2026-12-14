@@ -719,9 +719,9 @@ export const Stage = {
         ${formHtml(p)}
       </div>`;
     this.clearEmpty();
-    if(this._gcEl)this._gcEl.remove();
+    const was0=this._gcEl;
     const g=document.createElement('div');g.className='im assistant';g.innerHTML=html;
-    this.col().appendChild(g);this._gcEl=g;this._gcP=p;
+    this._gcPut(was0,g);this._gcEl=g;this._gcP=p;
     if(was)this._gcRestore(g,was,p);
     applyFlow(g);bindUnit(g,p);bindAxis(g,p);noteDrawn(g);
     g.querySelectorAll('.gc-overview,.gc-thumb').forEach(im=>{im.onclick=()=>openLightbox(im.src);});
@@ -768,13 +768,17 @@ export const Stage = {
      typed on it stays. A confirmed card is left as it is. */
   /* A THERMAL MODEL AS A CARD: the same panel the stage shows, without the picture - the parts,
      the file's numbers, the detail level and "Mesh this model". */
+  /* IN TIME ORDER: a re-drawn part card (the model's labels arriving, a unit changed) takes the
+     old card's place in the conversation; only a first card is added at the foot. Areen, 13 Dec:
+     nothing in the chat may jump down past what was said after it. */
+  _gcPut(old,g){if(old&&old.isConnected&&old.parentNode===this.col())old.replaceWith(g);else this.col().appendChild(g);},
   thermalCheck(d,confirm){
     this.clearEmpty();
-    if(this._gcEl)this._gcEl.remove();
+    const was0=this._gcEl;
     const g=document.createElement('div');g.className='im assistant';
     g.innerHTML=`<div class="who">Thermal model · what Hexera read from the file</div>
       <div class="req-card tm-card">${thermalPanelHtml(d.thermal)}</div>`;
-    this.col().appendChild(g);this._gcEl=g;this._gcP=null;
+    this._gcPut(was0,g);this._gcEl=g;this._gcP=null;
     bindThermalPanel(g.querySelector('.tm-card'),d.thermal,{confirm:async(body)=>{
       await confirm(body,'');g.querySelector('.tm-card').classList.add('ok');this.scrollBottom();}});
     this.scrollBottom();},
@@ -783,12 +787,12 @@ export const Stage = {
      unit box, the bodies, the clean check and the one question. No flow form, no stickers. */
   feaCheck(d,confirm){
     this.clearEmpty();
-    if(this._gcEl)this._gcEl.remove();
+    const was0=this._gcEl;
     const p={...(d.proposal||{}),openings:[]};
     const g=document.createElement('div');g.className='im assistant';
     g.innerHTML=`<div class="who">Your part · for structural analysis</div>
       <div class="req-card fea-card">${feaPanelHtml(d.fea||{},p)}</div>`;
-    this.col().appendChild(g);this._gcEl=g;this._gcP=p;
+    this._gcPut(was0,g);this._gcEl=g;this._gcP=p;
     bindFeaPanel(g.querySelector('.fea-card'),d.fea||{},p,{confirm:(body,edits)=>confirm(body,edits),
       done:()=>{g.querySelector('.fea-card').classList.add('ok');this.scrollBottom();}});
     this.scrollBottom();},

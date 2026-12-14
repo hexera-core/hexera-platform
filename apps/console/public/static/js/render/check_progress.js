@@ -34,8 +34,6 @@ export function barWidth(progress) {
   if (!Number.isFinite(v)) return "";
   return `${(Math.max(0, Math.min(1, v)) * 100).toFixed(1)}%`;
 }
-/* the states a line ends in: nothing on it works any more */
-const SETTLED = ["done", "failed", "unsupported"];
 
 /** A step's RECEIPT, collapsed: the quiet affordance and the two-column rows behind it.
  *  Shown as published - label, its value, and the one-line derivation under it when there is one.
@@ -137,9 +135,10 @@ function signature(p, opts) {
       s.receipt ? s.receipt.rows.length : 0])]);
 }
 
-/** THE ONE LINE in the conversation. `show` places it on the first progress and follows it after;
- *  while the check works, the line stays at the foot of the conversation, as a "thinking" line
- *  does, and once it is done or failed it stays where it ended. Its time counts up every second
+/** THE ONE LINE in the conversation. It sits where the check began - right after the
+ *  conversation's first message ("Got your part…") - and it stays there while it works and when it
+ *  ends: the conversation is in time order, so nothing typed later ever pushes it down, and a
+ *  reloaded conversation draws it in the same place. Its time counts up every second
  *  between polls, from the server's own count, so a slow poll never freezes it - and it stops
  *  the moment the check is not working, so nothing spins forever. */
 export function createCheckProgress() {
@@ -151,6 +150,11 @@ export function createCheckProgress() {
   const elapsedNow = () => (last && last.elapsed_s != null ? Number(last.elapsed_s) + (Date.now() - got) / 1000 : null);
   const working = () => !!(last && last.live && !flags.offline && !flags.ended);
   function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
+  /* the line's one place: straight after the first message of the conversation */
+  function placeAfterFirst(col) {
+    const first = [...col.children].find((c) => c !== el && c.classList.contains("im"));
+    if (first && first.nextElementSibling !== el) col.insertBefore(el, first.nextSibling);
+  }
   function tick() {
     if (!el || !el.isConnected) { stopTimer(); return; }
     const t = el.querySelector(".gp-time");
@@ -188,22 +192,22 @@ export function createCheckProgress() {
     show(col, p, opts = {}) {
       if (opts.retry) retry = opts.retry;
       flags = { offline: !!opts.offline, ended: !!opts.ended };
-      const wasSettled = !!(last && SETTLED.includes(last.state));
       if (p) { last = p; got = Date.now(); }
       if (!last || !col) return;
       if (el && !el.isConnected) { stopTimer(); return; }
-      let moved = false;
+      let made = false;
       if (!el) {
         el = document.createElement("div");
         // a PINNED line (the run card's) sits at the top of its host and never moves
         el.className = opts.pinned ? "gp-pinned" : "im assistant gp-row";
         el.id = opts.id || "check-progress";
         if (opts.pinned) col.prepend(el); else col.appendChild(el);
-        moved = !opts.pinned;
+        made = !opts.pinned;
       }
-      // a line still working (or waiting on the answer) stays below the newest message, and ends
-      // there; once it has ended, the conversation goes on below it
-      if (!opts.pinned && el.nextSibling && !(wasSettled && SETTLED.includes(last.state))) { col.appendChild(el); moved = true; }
+      // IN TIME ORDER: the check began with the upload, so its line belongs right after the
+      // conversation's first message, whatever is said after it. Placed there once; it moves
+      // only if it was drawn before that first message existed.
+      if (!opts.pinned) placeAfterFirst(col);
       const next = signature(last, flags);
       if (next !== sig) { sig = next; draw(); }
       else tick();
@@ -213,9 +217,10 @@ export function createCheckProgress() {
       const width = working() ? barWidth(last.progress) : "";
       if (fill && width) fill.style.width = width;
       if (working()) { if (!timer) timer = setInterval(tick, 1000); } else stopTimer();
-      // the conversation follows the line only when it moved, never on a poll that changed a word
+      // a new line at the foot of the conversation is brought into view, once; a line drawn
+      // higher up (a reloaded conversation) never scrolls the page under the reader
       const scroller = col.closest(".scroll");
-      if (moved && scroller) scroller.scrollTop = scroller.scrollHeight;
+      if (made && !el.nextElementSibling && scroller) scroller.scrollTop = scroller.scrollHeight;
     },
     /** What the line holds now: for the ui tier. */
     state() { return { state: last && last.state, live: working(), open, connected: !!(el && el.isConnected) }; },

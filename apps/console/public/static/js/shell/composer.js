@@ -17,6 +17,7 @@ import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupp
 import { get as getState, set as setState } from "../core/state.js";
 import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import * as chips from "./chips.js";
+import { activeDraft, onDraft } from "../viewer/dispute.js";
 import { idle, mountAttach, say as sayUnder, sentRows } from "./attach.js";
 
 
@@ -63,6 +64,7 @@ export function enableInput() {
   i.placeholder = "Type your reply…";
   $("send-btn").disabled = false;
   i.focus();
+  syncSend();
 }
 
 export function disableInput() {
@@ -571,15 +573,8 @@ export function offerNewRun() {
   again.type = "button"; again.className = "rerun-chip"; again.id = "rerun-again";
   again.textContent = "Run again";
   again.onclick = () => sendText(RUN_AGAIN_TEXT);
-  const change = document.createElement("button");
-  change.type = "button"; change.className = "rerun-chip"; change.id = "rerun-change";
-  change.textContent = "Change something";
-  change.onclick = () => {
-    clearNewRunOffer();
-    enableInput();
-    setPlaceholder("Tell me what to change, and I will set up the next run…");
-  };
-  row.append(lead, again, change);
+  // ONE PLACE TO TYPE (14 Dec): "Change something" only pointed at this box - the box itself is that
+  row.append(lead, again);
   inner.parentElement.insertBefore(row, inner);
   _offerEl = row;
 }
@@ -596,7 +591,48 @@ async function send() {
   const inp = $("chat-input");
   // a file still uploading: the send waits for it (its chip shows it going)
   if (chips.busy("chat")) await idle("chat");
+  // CHOICES ON THE SELECTION (Finer / Coarser / Fix quality on the mesh's picked places): the words and the choices go
+  // as one change, the way the result panel's own Send used to send them
+  const d = activeDraft();
+  // with no conversation to send to (a mesh opened by its link), words on picked places still go as a change
+  // a marked SPOT has no chip for the chat to carry, so words typed with one on the part go with it as the change
+  if (d && (d.pending() > 0 || (text.trim() && d.spots() > 0) || (!getState.sessionId() && d.count() > 0))) {
+    const text = inp.value.trim();
+    if (d.send(text)) { clearNewRunOffer(); inp.value = ""; autoResize(inp); syncSend(); }
+    return;
+  }
   await sendText(inp.value.trim(), { extra: chips.payload("chat") });
+}
+
+/* THE ONE SEND's label and its summary line: "Apply 3 changes" with choices made on the selection, else "Send";
+   the line above the box says what the choices add up to ("2 faces: finer · 1 face: fix quality"). */
+let _openedForSelection = null;
+export function syncSend() {
+  const btn = $("send-btn"), inp = $("chat-input");
+  if (!btn || !inp) return;
+  const d = activeDraft(), n = d ? d.pending() : 0, picked = d ? d.count() : 0;
+  // A MESH OPENED BY ITS LINK has no conversation, so its box is shut - but picked places can still be changed:
+  // the box opens for them, and shuts again (as it was) when the selection is gone
+  if (!getState.sessionId()) {
+    if (picked && inp.disabled && _openedForSelection == null) {
+      _openedForSelection = inp.placeholder; inp.disabled = false; inp.placeholder = "Say what to change at the picked places…";
+    } else if (!picked && _openedForSelection != null) {
+      inp.placeholder = _openedForSelection; _openedForSelection = null; inp.disabled = true; btn.disabled = true;
+    }
+  }
+  btn.textContent = n ? `Apply ${n} change${n > 1 ? "s" : ""}` : "Send";
+  btn.classList.toggle("is-apply", !!n);
+  let line = $("draft-line");
+  const words = n ? d.words() : "";
+  if (words && !line) {
+    line = document.createElement("div"); line.id = "draft-line"; line.setAttribute("role", "status");
+    const inner = $("input-inner"); inner.parentElement.insertBefore(line, inner);
+  }
+  if (line) { line.textContent = words; line.hidden = !words; }
+  if (!inp.disabled) {
+    const p = chips.payload("chat");
+    btn.disabled = !(inp.value.trim() || n || p.attachments.length || p.faces.length);
+  }
 }
 
 /* `extra`: what the message carries beside its words - the files attached and faces picked under the box
@@ -607,7 +643,8 @@ async function sendText(txt, { again = false, extra = null } = {}) {
   const carries = !!(extra && (extra.attachments.length || extra.faces.length));
   if ((!txt && !carries) || !sessionId) return;
   // the chips this message carries (chips.payload's own rule): only they go once it is in
-  const carried = carries ? chips.items("chat").filter((i) => !i.pending && i.value != null).map((i) => i.key) : [];
+  // a STICKY chip (a face picked on a delivered mesh) is the selection itself: it rides along and stays
+  const carried = carries ? chips.items("chat").filter((i) => !i.pending && i.value != null && !i.sticky).map((i) => i.key) : [];
   clearNewRunOffer();
   inp.value = ""; autoResize(inp);
   // the user's bubble shows what they attached, as the conversation will show it after a reload
@@ -738,6 +775,10 @@ export function mountComposer() {
   $("send-btn").addEventListener("click", send);
   // THE CHIP ROW under the chat box: files attached and faces picked, empty and hidden until there is one
   chips.mount("chat", $("input-inner"), { input: $("chat-input") });
+  // the one Send follows the words, the chips and the selection's choices
+  $("chat-input").addEventListener("input", syncSend);
+  chips.listen((name) => { if (name === "chat") syncSend(); });
+  onDraft(syncSend);
   // the paper-clip, Ctrl+V of a picture and a drop on the box (shell/attach.js), for the chat box and the notes box
   mountAttach();
   $("chat-input").addEventListener("keydown", (e) => {

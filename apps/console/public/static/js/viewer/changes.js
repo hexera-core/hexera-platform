@@ -10,12 +10,15 @@ import { faceOnMesh, getJob, getSurface } from "../api/endpoints.js";
 import * as chips from "../shell/chips.js";
 import { bindDelivered, lightOn } from "./face_pick.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
-import { registerChangeBox, sendChange } from "./dispute.js";
+import { draftChanged, registerChangeBox, registerDraft, sendChange } from "./dispute.js";
+import { themeRgb } from "./toolbar.js";
 
 /* WHAT THE USER SEES. Two ways to point: "Pick faces" (hover lights the face under the pointer, a click picks it, a
- * second click drops it) and "Mark a spot" (a round mark). Each picked face or spot is one row beside Send: its number,
- * its name in plain words, three one-click asks and a line for their own words. The box under the rows is optional
- * ("anything else"). Send puts their ask in the chat as their message, switches pointing off and holds this mesh as
+ * second click drops it) and "Mark a spot" (a round mark). The panel is the SELECTION: one quiet row per picked face or
+ * spot - its number, its name, its shape in muted type, and one choice of Finer · Coarser · Fix quality. ONE PLACE TO
+ * TYPE (Areen, 14 Dec): there is no text box here and no Send - the chat box is the one input and its Send the one
+ * send. With a choice made on any row the chat's Send reads "Apply N changes" and sends the choices and the words as
+ * one change; with none it is a chat message that carries the picked faces. Either way the mesh is held as
  * "being changed" - the run's one progress box in the chat is the only progress. Cancel stops that run and leaves this
  * mesh as it was. The new mesh opens with each changed place ringed, a plain sentence of what was done there, a Show
  * that flies to it and Before / After.
@@ -24,10 +27,14 @@ import { registerChangeBox, sendChange } from "./dispute.js";
  * face, and a change asked in words there goes the chat's way. The chip's ✕ drops the face; dropping the face drops
  * its chip. A chat message takes the chips and leaves the faces picked here. */
 
-export const ASKS = [["finer", "Finer here"], ["coarser", "Coarser here"], ["quality", "Fix the quality here"]];
-const ASK_WORDS = Object.fromEntries(ASKS);
-const COLS = ["#e8613c", "#f2c744", "#3fa650", "#3f7fd9", "#b455c8", "#38c2c2"];
-const HOVER_RGB = [0.98, 0.62, 0.52];
+/* the choice's short label on the row, and the words it says in the user's message */
+export const ASKS = [["finer", "Finer"], ["coarser", "Coarser"], ["quality", "Fix quality"]];
+const ASK_WORDS = { finer: "Finer here", coarser: "Coarser here", quality: "Fix the quality here" };
+const ASK_SHORT = { finer: "finer", coarser: "coarser", quality: "fix quality" };
+/* ONE ACCENT: every picked face and spot wears the theme's accent - their numbers tell them apart, not a rainbow */
+const ACCENT_HEX = "#e22c2c";   /* the theme's mesh selection colour (tokens.css --mesh-selection) */
+const accentRgb = () => themeRgb("--mesh-selection", [0xe2 / 255, 0x2c / 255, 0x2c / 255]);
+const HOVER_RGB = [1, 1, 1];
 
 export const FACE_HINT = "Click a face to pick it · Click it again to drop it · Esc to stop";
 export const SPOT_HINT = "Click the mesh to mark a spot · Drag still rotates · Esc to stop";
@@ -35,8 +42,7 @@ export const NO_FACES = "Faces can't be picked on this part. Mark a spot instead
 export const OFF_FACE = "That click wasn't on a face of the part. Try again.";
 export const FACE_FAILED = "I couldn't read that face just now. Try again, or mark a spot.";
 export const BUSY_LINE = "Applying your change. This mesh stays here until the new one is ready.";
-const ASK_PLACEHOLDER = "What should change?";
-const MORE_PLACEHOLDER = "Anything else? (optional)";
+export const EMPTY_LINE = "Click faces in the viewport to refine them.";
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -71,7 +77,6 @@ export function countsWords(before, after) {
   const n = (v) => v.toLocaleString("en-US");
   return `The mesh went from ${n(b)} to ${n(a)} elements.`;
 }
-const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
 /** Where a boundary is, in plain words, from its name - never the name itself. */
 export function placeWords(patch) {
@@ -93,6 +98,32 @@ export function faceWords(label) {
   return cap(s);
 }
 
+/** A picked face's name and its shape, apart: the server's "Board:1 face 8 · round Ø2 mm" reads
+ *  ["Board:1 · face 8", "round Ø2 mm"]; "Face 4 · flat 100 × 60 mm" reads ["Face 4", "flat 100 × 60 mm"]. */
+export function nameAndShape(label) {
+  const s = String(label || "").replace(/\s+/g, " ").trim();
+  const i = s.indexOf(" · ");
+  let name = i < 0 ? s : s.slice(0, i), shape = i < 0 ? "" : s.slice(i + 3);
+  name = name.replace(/^(.+?)\s+(face|region)\s*(\d+)$/i, (_, body, w, n) => `${body} · ${w.toLowerCase()} ${n}`)
+    .replace(/^(face|region)[\s_#-]*(\d+)$/i, (_, w, n) => `${cap(w.toLowerCase())} ${n}`);
+  return [name || "A face", shape];
+}
+/** The chip's short words for a row: its number and its name, "face 8" as "f8" when a body names it. */
+export function chipWords(n, it) {
+  const [name] = it.kind === "face" ? nameAndShape(it.raw || it.label) : [it.label];
+  return `${n} ${name.replace(/ · face (\d+)$/i, " · f$1")}`;
+}
+/** What the pending choices add up to, in one line: "2 faces: finer · 1 face: fix quality". */
+export function pendingWords(items) {
+  const by = {};
+  items.forEach((it) => { if (it.ask) (by[it.ask] = by[it.ask] || []).push(it); });
+  return ASKS.filter(([k]) => by[k]).map(([k]) => {
+    const list = by[k], spots = list.filter((it) => it.kind === "spot").length, faces = list.length - spots;
+    const what = faces && spots ? `${list.length} places` : spots ? `${spots} spot${spots > 1 ? "s" : ""}` : `${faces} face${faces > 1 ? "s" : ""}`;
+    return `${what}: ${ASK_SHORT[k]}`;
+  }).join(" · ");
+}
+
 /** What a row asks, in words: its own words win, else the button's. */
 function askOf(it) { return it.note || (it.ask ? ASK_WORDS[it.ask] : ""); }
 
@@ -103,29 +134,26 @@ export function saidOf(items, comment) {
     const a = it.note || (it.ask ? ASK_WORDS[it.ask].toLowerCase() : "");
     return `${i + 1}. ${it.label}${a ? ": " + a : ""}`;
   });
-  if (comment) lines.push(items.length ? `Anything else: ${comment}` : comment);
+  if (comment) lines.push(comment);
   return lines.join("\n");
 }
 
-/** The Changes section's markup (inside the result panel). `faces`: picking faces is offered. */
+/** The Selection section's markup (inside the result panel). `faces`: picking faces is offered. No text box and no
+ *  Send: the chat box is the one place to type. */
 export function changesHtml(job, { faces = true } = {}) {
   return `<div class="v-sec v-done" id="v-done-${job}" hidden></div>
     <div class="v-sec v-review" id="v-review-${job}">
-      <div class="v-sec-h">Changes</div>
-      <div class="v-row v-pick" role="group" aria-label="Point at the mesh">
-        <button type="button" class="v-btn" id="v-facebtn-${job}" aria-pressed="false"${faces ? "" : " hidden"}>Pick faces</button>
-        <button type="button" class="v-btn" id="v-selbtn-${job}" aria-pressed="false">Mark a spot</button>
-        <span class="v-brush" id="v-brushrow-${job}" title="How big a marked spot is: it follows your zoom" hidden>Spot size
-          <input type="range" id="v-brush-${job}" min="2" max="30" value="8" aria-label="Spot size">
-          <span id="v-brushlbl-${job}"></span></span>
-      </div>
+      <div class="v-sel-h"><span class="v-sec-l">Selection</span>
+        <div class="v-pick" role="group" aria-label="Point at the mesh">
+          <button type="button" class="v-btn v-ghost" id="v-facebtn-${job}" aria-pressed="false"${faces ? "" : " hidden"}>Pick faces</button>
+          <button type="button" class="v-btn v-ghost" id="v-selbtn-${job}" aria-pressed="false">Mark a spot</button>
+        </div></div>
+      <span class="v-brush" id="v-brushrow-${job}" title="How big a marked spot is: it follows your zoom" hidden>Spot size
+        <input type="range" id="v-brush-${job}" min="2" max="30" value="8" aria-label="Spot size">
+        <span id="v-brushlbl-${job}" class="num"></span></span>
+      <p class="v-empty" id="v-empty-${job}">${EMPTY_LINE}</p>
       <div class="v-flags" id="v-flags-${job}" hidden></div>
-      <textarea class="v-ask" id="v-ask-${job}" rows="2" maxlength="2000" placeholder="${ASK_PLACEHOLDER}" aria-label="${ASK_PLACEHOLDER}"></textarea>
       <p class="v-cnote" id="v-cnote-${job}" role="status" hidden></p>
-      <div class="v-row v-act">
-        <button type="button" class="v-btn primary" id="v-submit-${job}" disabled>Send change</button>
-        <button type="button" class="v-btn v-quiet" id="v-cancel-${job}" hidden>Cancel</button>
-      </div>
     </div>`;
 }
 
@@ -139,14 +167,11 @@ export function bindChanges(ctx) {
   const { job, host, ren, rw, cam } = ctx;
   const $ = (id) => document.getElementById(id + job);
   const faceBtn = $("v-facebtn-"), spotBtn = $("v-selbtn-"), brushRow = $("v-brushrow-"), sizeEl = $("v-brush-"),
-    sizeLbl = $("v-brushlbl-"), listEl = $("v-flags-"), askEl = $("v-ask-"), noteEl = $("v-cnote-"),
-    sendBtn = $("v-submit-"), cancelBtn = $("v-cancel-");
+    sizeLbl = $("v-brushlbl-"), listEl = $("v-flags-"), emptyEl = $("v-empty-"), noteEl = $("v-cnote-");
   const toM = /^mm$/i.test(ctx.units || "") ? 1e-3 : 1;       // the mesh's own unit -> metres, for the server
   const items = [];
   let mode = null, busy = false, faces = !faceBtn.hidden && !ctx.noFaces, lastR = 0;
   if (ctx.noFaces) faceBtn.hidden = true;
-  // each mark its own colour: the first one no mark on screen has, so a dropped mark's colour comes back
-  const nextCol = () => COLS.find((c) => !items.some((it) => it.col === c)) || COLS[items.length % COLS.length];
 
   /* ---------- pointing: which mode ---------- */
   function setMode(m) {
@@ -175,8 +200,8 @@ export function bindChanges(ctx) {
 
   /* ---------- a picked face or a marked spot: one item ---------- */
   function pin(it) {
-    const el = document.createElement("div"); el.className = "v-pin"; el.style.background = it.col;
-    el.onclick = (ev) => { ev.stopPropagation(); listEl.querySelector(`[data-i="${items.indexOf(it)}"] .f-words`)?.focus(); };
+    const el = document.createElement("div"); el.className = "v-pin";
+    el.onclick = (ev) => { ev.stopPropagation(); listEl.querySelector(`[data-i="${items.indexOf(it)}"] .f-ask`)?.focus(); };
     host.appendChild(el);
     it.el = el;
     it.off = ctx.overlay.anchor(el, () => [it.x, it.y, it.z], { normal: () => it.nrm || null });
@@ -189,7 +214,7 @@ export function bindChanges(ctx) {
   function addSpot(en, cid) {
     if (busy || full()) return null;
     const r = ctx.worldR(), c = ctx.cellCenter(en, cid), nrm = ctx.cellNormal(en, cid);
-    const col = nextCol(), rgb = rgbOf(col), actors = [];
+    const col = ACCENT_HEX, rgb = accentRgb(), actors = [];
     [ctx.ringPd(c, nrm, r), ctx.spherePd(c[0], c[1], c[2], r * 0.09)].forEach((pd) => {
       const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
       const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
@@ -205,13 +230,13 @@ export function bindChanges(ctx) {
   function addFace(f, hit, light) {
     if (busy || full()) return null;
     if (chips.items("chat").filter((i) => i.kind === "face").length >= ctx.maxFlags) return null;
-    const col = nextCol();
-    // the face lit in a paler shade of its mark's colour, so the numbered pin on it still stands out
-    const actors = lightOn(ctx.entries.map((e) => e.pd), light.pts, light.tris, rgbOf(col).map((v) => v * 0.62 + 0.3));
+    const col = ACCENT_HEX;
+    // the face in the accent at 30% with a fine accent outline: the part shows through, the numbered pin stands out
+    const actors = lightOn(ctx.entries.map((e) => e.pd), light.pts, light.tris, accentRgb(), { opacity: 0.3, outline: true });
     actors.forEach((a) => ren.addActor(a));
     const it = { kind: "face", x: hit.c[0], y: hit.c[1], z: hit.c[2], nrm: hit.nrm, r: light.r, span: light.r * ctx.spanF,
       patch: hit.patch, col, actors, faces: [{ id: f.id, label: String(f.label || "").slice(0, 120) }],
-      light, label: faceWords(f.label), ask: "", note: "" };
+      light, label: faceWords(f.label), raw: String(f.label || ""), ask: "", note: "" };
     chipFor(it, f);
     pin(it); items.push(it);
     rw.render(); render();
@@ -220,8 +245,10 @@ export function bindChanges(ctx) {
   /* the same chip the plan step puts above the chat box: the next message carries the face */
   function chipFor(it, f) {
     const label = String(f.label || f.id).slice(0, 80);
-    it.chip = chips.add("chat", { kind: "face", label, title: label, value: { id: f.id, label },
-      onRemove: () => { it.chip = null; if (items.includes(it)) { drop(it); rw.render(); render(); } } });
+    // STICKY: a chat message carries the picked faces and leaves them picked - the chip and the row are one
+    // selection, so a chip goes only when its face does (or when a change on them starts)
+    it.chip = chips.add("chat", { kind: "face", label: chipWords(items.length + 1, it), title: label, sticky: true,
+      value: { id: f.id, label }, onRemove: () => { it.chip = null; if (items.includes(it)) { drop(it); rw.render(); render(); } } });
   }
   const chipLive = (it) => !!it.chip && chips.items("chat").some((i) => i.key === it.chip);
   /** A click on a face already picked: its chip again when a message took it (asked about it again), else dropped. */
@@ -239,7 +266,7 @@ export function bindChanges(ctx) {
   }
   function clearAll() {
     [...items].forEach(drop);
-    askEl.value = ""; say("");
+    say("");
     rw.render(); render();
   }
 
@@ -281,7 +308,7 @@ export function bindChanges(ctx) {
     if (hover && got && hover.id === got.f.id) return;
     clearHover();
     if (!got || !got.light || picked(got.f.id) || mode !== "face") return;
-    const actors = lightOn(ctx.entries.map((e) => e.pd), got.light.pts, got.light.tris, HOVER_RGB);
+    const actors = lightOn(ctx.entries.map((e) => e.pd), got.light.pts, got.light.tris, HOVER_RGB, { opacity: 0.15 });
     actors.forEach((a) => ren.addActor(a));
     hover = { id: got.f.id, actors };
     rw.render();
@@ -346,20 +373,23 @@ export function bindChanges(ctx) {
     else ctx.pickCell(e, (en, cid) => { pickFace(en, cid); });
   }, true);
 
-  /* ---------- the rows beside Send ---------- */
+  /* ---------- the Selection rows ---------- */
   function render() {
     listEl.hidden = !items.length;
+    emptyEl.hidden = !!items.length || busy;
     listEl.innerHTML = "";
     items.forEach((it, i) => {
       if (it.el) { it.el.textContent = String(i + 1); it.el.title = it.label; }
+      if (it.chip) chips.update("chat", it.chip, { label: chipWords(i + 1, it) });
+      const [name, shape] = it.kind === "face" ? nameAndShape(it.raw || it.label)
+        : [it.label, `about ${ctx.fmtR(it.r * 2)} across`];
       const d = document.createElement("div"); d.className = "v-flag"; d.dataset.i = String(i);
-      d.innerHTML = `<span class="v-chip" style="background:${it.col}">${i + 1}</span>`
-        + `<div class="f-body"><div class="f-title">${esc(it.label)}</div>`
-        + (it.kind === "spot" ? `<div class="f-meta">about ${esc(ctx.fmtR(it.r * 2))} across</div>` : "")
-        + `<div class="f-asks" role="group" aria-label="What to do here">${ASKS.map(([k, t]) =>
+      d.innerHTML = `<span class="v-num num">${i + 1}</span>`
+        + `<div class="f-body"><div class="f-title"><span class="f-name">${esc(name)}</span>`
+        + (shape ? `<span class="f-shape num">${esc(shape)}</span>` : "") + `</div>`
+        + `<div class="f-seg" role="group" aria-label="What to do at ${i + 1}">${ASKS.map(([k, t]) =>
           `<button type="button" class="f-ask${it.ask === k ? " on" : ""}" data-ask="${k}" aria-pressed="${it.ask === k}">${t}</button>`).join("")}</div>`
-        + `<input class="f-words" type="text" maxlength="480" placeholder="Or say it in your words" aria-label="Your words for mark ${i + 1}" value="${esc(it.note)}">`
-        + `</div><button type="button" class="fx fx-del" title="Remove" aria-label="Remove mark ${i + 1}">✕</button>`;
+        + `</div><button type="button" class="fx fx-del" title="Remove" aria-label="Remove ${i + 1}">×</button>`;
       d.querySelectorAll(".f-ask").forEach((b) => {
         b.onclick = () => {
           if (busy) return;
@@ -369,28 +399,18 @@ export function bindChanges(ctx) {
           });
           sync();
         };
+        b.disabled = busy;
       });
-      const w = d.querySelector(".f-words");
-      w.addEventListener("input", () => { it.note = w.value.trim().slice(0, 480); sync(); });
-      w.disabled = busy;
       d.querySelector(".fx-del").onclick = () => { if (busy) return; drop(it); rw.render(); render(); };
+      d.querySelector(".fx-del").disabled = busy;
       listEl.appendChild(d);
     });
-    askEl.placeholder = items.length ? MORE_PLACEHOLDER : ASK_PLACEHOLDER;
-    askEl.setAttribute("aria-label", askEl.placeholder);
     sync();
   }
 
-  function sync() {
-    const comment = askEl.value.trim();
-    const open = items.findIndex((it) => !askOf(it));
-    const ready = !busy && (items.length ? open < 0 || !!comment : !!comment);
-    sendBtn.disabled = !ready;
-    cancelBtn.hidden = busy || (!items.length && !comment);
-    if (!busy && items.length && open >= 0 && !comment && items.some((it) => askOf(it))) say(`Say what to do at mark ${open + 1}.`);
-    else if (noteEl.textContent.startsWith("Say what to do")) say("");
-  }
-  askEl.addEventListener("input", sync);
+  /* the chat box reads the selection's pending choices from here (its Send label, its one-line summary) */
+  function sync() { draftChanged(); }
+  const pendingOf = () => (busy || !host.isConnected ? [] : items.filter((it) => it.ask));
 
   /* ---------- send, the wait, and cancel ---------- */
   let pill = null;
@@ -398,10 +418,16 @@ export function bindChanges(ctx) {
     busy = !!on;
     if (busy) setMode(null);
     ctx.box.classList.toggle("v-changing", busy);
-    askEl.disabled = busy; faceBtn.disabled = busy; spotBtn.disabled = busy;
+    faceBtn.disabled = busy; spotBtn.disabled = busy;
     listEl.querySelectorAll("button,input").forEach((x) => { x.disabled = busy; });
-    // one cancel while it runs: the progress box's own "Cancel change"; this one only drops a change being written
-    cancelBtn.textContent = "Cancel";
+    // A CHANGE ON THE SELECTION STARTED: the chips under the chat box are spent with it (the rows stay, held, as
+    // what is being changed); a change that ends without a new mesh gives them back
+    if (busy) {
+      const spent = items.map((it) => it.chip).filter(Boolean);
+      items.forEach((it) => { it.chip = null; });
+      if (spent.length) chips.clear("chat", { keys: spent });
+    } else items.forEach((it) => { if (it.kind === "face" && !it.chip && host.isConnected) chipFor(it, it.faces[0]); });
+    emptyEl.hidden = !!items.length || busy;
     // the numbers at the top are the mesh on screen, not the change: they must not read as the change having passed
     const head = ctx.box.querySelector(".rp-head");
     if (head) {
@@ -416,21 +442,21 @@ export function bindChanges(ctx) {
     } else if (!busy && pill) { pill.remove(); pill = null; }
     sync();
   }
-  sendBtn.onclick = () => {
-    if (sendBtn.disabled) return;
-    const comment = askEl.value.trim();
+  /** THE ONE SEND (the chat box's): the words and every picked place - with its choice - as one change. */
+  function sendDraft(text) {
+    if (busy || !items.length) return false;
+    const comment = String(text || "").trim();
     const flags = items.map((it) => ({ x: it.x, y: it.y, z: it.z, span: it.span, patch: it.patch,
       ...(it.nrm ? { normal: Array.from(it.nrm) } : {}), ...(it.ask ? { ask: it.ask } : {}), ...(it.note ? { note: it.note } : {}),
       ...(it.kind === "face" ? { faces: it.faces } : {}) }));
     const marks = marksOf(items);
     say("");
-    // the change goes as its own message: the faces' chips are spent with it (the faces stay picked here)
-    const spent = items.map((it) => it.chip).filter(Boolean);
-    items.forEach((it) => { it.chip = null; });
-    if (spent.length) chips.clear("chat", { keys: spent });
     sendChange(job, flags, comment, { said: saidOf(items, comment), marks, busy: (on) => setBusy(on) });
-  };
-  cancelBtn.onclick = () => { if (!busy) { setMode(null); clearAll(); } };
+    return true;
+  }
+  registerDraft(job, { pending: () => pendingOf().length, words: () => pendingWords(pendingOf()), send: sendDraft,
+    count: () => (busy || !host.isConnected ? 0 : items.length),
+    spots: () => (busy || !host.isConnected ? 0 : items.filter((it) => it.kind === "spot").length), live: () => host.isConnected });
 
   /* A CHANGE ASKED IN THE CHAT (CHAT-llm13) on faces picked here: held as Send holds it - its marks are the picked faces
      it went on, in the order sent (the server's mark order), so the new mesh rings them as it rings a sent change */
@@ -447,7 +473,7 @@ export function bindChanges(ctx) {
   function escape(e) {
     if (mode) { setMode(null); return true; }
     const inBox = e && e.target && e.target.closest && e.target.closest("#v-review-" + job);
-    if (inBox && !busy && (items.length || askEl.value.trim())) { clearAll(); return true; }
+    if (inBox && !busy && items.length) { clearAll(); return true; }
     return false;
   }
 
@@ -489,6 +515,7 @@ export function bindChanges(ctx) {
 
   return {
     mode: () => mode, stop: () => setMode(null), addSpot, count: () => items.length,
+    picksFaces: () => faces && !busy && (!ctx.clickFree || ctx.clickFree()),
     owns: (a) => items.some((it) => it.actors.includes(a)) || !!(hover && hover.actors.includes(a)), escape,
   };
 }
@@ -519,14 +546,14 @@ function showDone(ctx, { flyTo }) {
     const label = m ? m.label : where.whole ? "The whole mesh"
       : (where.faces && where.faces.length ? faceWords(where.faces[0].label || where.faces[0]) : "The place you marked");
     const asked = m ? (m.note || ASK_WORDS[m.ask] || "") : ((r && r.asked && (r.asked.words || ASK_WORDS[r.asked.kind])) || "");
-    rows.push({ n: i + 1, c, rad, nrm: m && m.nrm, light: m && m.light, col: (m && m.col) || COLS[i % COLS.length], label, asked, r });
+    rows.push({ n: i + 1, c, rad, nrm: m && m.nrm, light: m && m.light, col: ACCENT_HEX, label, asked, r });
   }
   const actors = [], pins = [];
   rows.forEach((row) => {
     if (!row.c) return;
-    const rgb = rgbOf(row.col);
+    const rgb = accentRgb();
     // a quiet tint: the new cells on the face must still read through it
-    if (row.light) lightOn(ctx.entries.map((e) => e.pd), row.light.pts, row.light.tris, rgb.map((v) => v * 0.35 + 0.45))
+    if (row.light) lightOn(ctx.entries.map((e) => e.pd), row.light.pts, row.light.tris, rgb, { opacity: 0.3, outline: true })
       .forEach((a) => { ren.addActor(a); actors.push(a); });
     else if (row.rad > 0) {
       const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(ctx.ringPd(row.c, row.nrm || [0, 0, 1], row.rad));
@@ -534,7 +561,7 @@ function showDone(ctx, { flyTo }) {
       const pp = ac.getProperty(); pp.setColor(...rgb); pp.setAmbient(1); pp.setDiffuse(0); pp.setLighting(false);
       ren.addActor(ac); actors.push(ac);
     }
-    const el = document.createElement("div"); el.className = "v-pin v-pin-done"; el.style.background = row.col;
+    const el = document.createElement("div"); el.className = "v-pin v-pin-done";
     el.textContent = String(row.n); el.title = row.label; ctx.host.appendChild(el);
     pins.push(ctx.overlay.anchor(el, () => row.c, { normal: () => row.nrm || null }));
   });
@@ -559,7 +586,7 @@ function showDone(ctx, { flyTo }) {
   const canSplit = !!earlier && drawn <= SPLIT_MAX_FACES;
   sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${canSplit
       ? `<button type="button" class="d-ba" aria-pressed="false" title="The earlier mesh and the new one side by side - drag the line to compare">Before | After</button>` : ""}</div>`
-    + rows.map((row) => `<div class="d-row"><span class="v-chip" style="background:${row.col}">${row.n}</span>
+    + rows.map((row) => `<div class="d-row"><span class="v-num num">${row.n}</span>
         <div class="d-body"><div class="f-title">${esc(row.label)}</div>${line(row)}</div>
         ${row.c ? `<button type="button" class="v-btn v-quiet d-show" data-n="${row.n}">Show</button>` : ""}</div>`).join("");
   sec.hidden = false;
@@ -639,16 +666,34 @@ function showDone(ctx, { flyTo }) {
     const line = document.createElement("div");
     line.className = "v-split";
     line.innerHTML = `<span class="v-split-t v-split-b">Before</span><span class="v-split-t v-split-a">After</span>`
-      + `<span class="v-split-h" role="slider" tabindex="0" aria-label="Before and after divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></span>`;
+      + `<span class="v-split-h" role="slider" tabindex="0" aria-label="Before and after divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">`
+      + `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 4 2 8l4 4M10 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
     ctx.host.appendChild(line); split.line = line;
     const handle = line.querySelector(".v-split-h");
     const to = (fx) => { split.fx = Math.max(0.02, Math.min(0.98, fx)); handle.setAttribute("aria-valuenow", String(Math.round(split.fx * 100))); place(); };
     const drag = (e) => { const r = ctx.host.getBoundingClientRect(); to((e.clientX - r.left) / (r.width || 1)); };
-    handle.addEventListener("pointerdown", (e) => {
-      e.preventDefault(); e.stopPropagation(); handle.setPointerCapture(e.pointerId);
-      const mv = (ev) => drag(ev), up = () => { handle.removeEventListener("pointermove", mv); handle.removeEventListener("pointerup", up); };
-      handle.addEventListener("pointermove", mv); handle.addEventListener("pointerup", up);
-    });
+    // THE DRAG IS THE LINE'S, NEVER THE CAMERA'S (14 Dec: "it drags the whole thing"): the whole strip round the line
+    // takes the press, caught on the viewer's box before the canvas's own handlers can see it, and the moves and the
+    // release are kept from them until the button is up - so the part never turns while the line moves
+    const down = (e) => {
+      if (!split || !e.target || !e.target.closest || !e.target.closest(".v-split")) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      const id = e.pointerId;
+      ctx.box.classList.add("v-split-drag");
+      drag(e);
+      const mv = (ev) => { if (ev.pointerId !== id) return; ev.stopPropagation(); ev.preventDefault(); drag(ev); };
+      const up = (ev) => {
+        if (ev.pointerId !== id) return;
+        ev.stopPropagation();
+        window.removeEventListener("pointermove", mv, true); window.removeEventListener("pointerup", up, true);
+        window.removeEventListener("pointercancel", up, true);
+        ctx.box.classList.remove("v-split-drag");
+      };
+      window.addEventListener("pointermove", mv, true); window.addEventListener("pointerup", up, true);
+      window.addEventListener("pointercancel", up, true);
+    };
+    ctx.box.addEventListener("pointerdown", down, true);
+    split.off.push(() => ctx.box.removeEventListener("pointerdown", down, true));
     handle.addEventListener("keydown", (e) => {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); to(split.fx + (e.key === "ArrowLeft" ? -0.02 : 0.02)); }
     });

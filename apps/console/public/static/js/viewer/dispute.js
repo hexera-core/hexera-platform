@@ -74,6 +74,21 @@ export async function sendChange(job, flags, comment, { busy = () => {}, said = 
 const boxes = new Map();
 export function registerChangeBox(job, take) { boxes.set(String(job), take); }
 
+/* THE SELECTION AS A DRAFT (14 Dec, one place to type): each delivered mesh's Selection panel registers what its
+   picked places ask - {pending() -> n, words() -> "2 faces: finer", send(text) -> bool, live() -> bool}; the chat
+   box reads the live one for its Send label and its one-line summary, and sends through it when a choice is made. */
+const drafts = new Map();
+const draftListeners = new Set();
+export function registerDraft(job, api) { drafts.set(String(job), api); draftChanged(); }
+/** The draft of the mesh on screen, or null. */
+export function activeDraft() {
+  let last = null;
+  drafts.forEach((d, job) => { if (d.live()) last = d; else drafts.delete(job); });
+  return last;
+}
+export function onDraft(fn) { draftListeners.add(fn); return () => draftListeners.delete(fn); }
+export function draftChanged() { draftListeners.forEach((fn) => { try { fn(); } catch (e) { console.warn("draft listener", e); } }); }
+
 /** CHAT-llm13: A CHANGE ASKED IN THE CHAT on delivered mesh `job` started run `newJob`: the same as Send's ending
  *  above - the mesh held as "being changed" with the faces it was sent on as its marks, the run's one progress box,
  *  the new mesh ringed where they were. With the mesh no longer on screen, the run still opens as a change. */

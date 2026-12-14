@@ -115,3 +115,22 @@ def test_the_card_keeps_only_what_the_user_changed_when_it_is_drawn_again(live):
     assert state["said"]["body"]["extents"]["lateral"] == 8
     assert state["said"]["edits"] == ("Changed on the picture: "
                                       "far field, in part lengths: 8 to each side (was 5)."), state["said"]
+
+
+def test_a_card_drawn_again_keeps_its_place_in_the_conversation(live):
+    """Areen, 13 Dec: the chat is in time order. A part card re-drawn after the user typed (the
+    model's labels landing) stays where it was, above what was said after it."""
+    check = _check(); check["skin"] = False
+    named = json.loads(json.dumps(check)); named["proposal"]["input_kind"] = "fluid-domain"
+    order = live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.mount();
+      Stage.chat('assistant', 'Got your part.');
+      Stage.geometryCheck(__CHECK__, async () => ({message: 'ok'}));
+      Stage.chat('user', 'water through an elbow');
+      Stage.geometryCheck(__NAMED__, async () => ({message: 'ok'}));
+      return [...Stage.col().children].filter(c => c.classList.contains('im'))
+        .map(c => c.querySelector('.gc-card') ? 'CARD' : c.innerText.replace(/\\s+/g, ' ').trim().slice(-22));
+    })()""".replace("__CHECK__", json.dumps(check)).replace("__NAMED__", json.dumps(named)))
+    assert order.count("CARD") == 1, order
+    assert order.index("CARD") == 1 and order[-1].endswith("water through an elbow"), order

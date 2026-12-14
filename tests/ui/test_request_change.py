@@ -1,4 +1,4 @@
-# Responsibility: Verify "Send change" on a delivered mesh in a real browser: pick a face or mark a spot, say what to do there (one click, or their own words), send; their ask is in the chat as their message, Hexera's reply after it; while the change is applied the old mesh stays on screen, usable, held as "being changed", with the run's one progress box titled for their change; when it delivers, its mesh takes the old one's place on the same camera with each changed place ringed and said; a reply that starts no run leaves the marks and the words; a failed or cancelled change leaves the old mesh as it was.
+# Responsibility: Verify a change on a delivered mesh in a real browser: pick a face or mark a spot, choose what to do there (one click) and/or say it in the one chat box, send with its one Send; their ask is in the chat as their message, Hexera's reply after it; while the change is applied the old mesh stays on screen, usable, held as "being changed", with the run's one progress box titled for their change; when it delivers, its mesh takes the old one's place on the same camera with each changed place ringed and said; a reply that starts no run leaves the marks and the words; a failed or cancelled change leaves the old mesh as it was.
 # Boundaries: the page's own wiring (ui/js/main.js and the shipped viewer); only the network is stood in for, per the console contract (POST /simulation/{id}/dispute, mode rebuild, answers {kind, reply, job_id, session_id}; POST /simulation/{id}/faces/at, answers {id, label, sig, highlight} or {id: null}, 404 when the part has no face map; the run's mark_results).
 from __future__ import annotations
 
@@ -55,11 +55,12 @@ PANEL = r"""((j) => {
   const c = window._vdbg[j + ':changes'], note = document.getElementById('v-cnote-' + j);
   const proc = [...document.querySelectorAll('#cc .proc .proc-title')].pop();
   return {shown: !v.hidden && v.getBoundingClientRect().width > 0,
-          send: document.getElementById('v-submit-' + j).textContent,
-          sendOff: document.getElementById('v-submit-' + j).disabled,
-          cancel: document.getElementById('v-cancel-' + j).hidden ? '' : document.getElementById('v-cancel-' + j).textContent,
-          ask: document.getElementById('v-ask-' + j).value,
-          placeholder: document.getElementById('v-ask-' + j).placeholder,
+          send: document.getElementById('send-btn').textContent,
+          sendOff: document.getElementById('send-btn').disabled,
+          ask: document.getElementById('chat-input').value,
+          inputs: v.querySelectorAll('textarea, input[type=text]').length,
+          chips: [...document.querySelectorAll('.box-chips[data-box=chat] .box-chip')].map((c) => c.innerText.replace(/\s*✕\s*$/, '')),
+          draftLine: (() => { const d = document.getElementById('draft-line'); return d && !d.hidden ? d.textContent : ''; })(),
           note: note.hidden ? '' : note.textContent,
           changing: v.classList.contains('v-changing'),
           pill: (v.querySelector('.v-changing-pill') || {}).textContent || '',
@@ -116,13 +117,17 @@ def _mark_and_type(live, words: str) -> None:
     live.evaluate(f"""(() => {{
       window._vdbg['{OLD}:heat'].probe('outlet', 0);
       document.querySelector('#viewer-{OLD} .v-probe [data-a=mark]').click();
-      const ta = document.getElementById('v-ask-{OLD}');
-      ta.value = {json.dumps(words)}; ta.dispatchEvent(new Event('input'));
     }})()""")
+    _type(live, words)
+
+
+def _type(live, words: str) -> None:
+    live.evaluate(f"""(() => {{ const ta = document.getElementById('chat-input');
+      ta.value = {json.dumps(words)}; ta.dispatchEvent(new Event('input', {{bubbles: true}})); }})()""")
 
 
 def _send(live) -> None:
-    live.evaluate(f"document.getElementById('v-submit-{OLD}').click()")
+    live.evaluate("document.getElementById('send-btn').click()")
 
 
 def _chat(live) -> str:
@@ -147,22 +152,26 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     _setup(live, tmp_path, [{"kind": "ask", "reply": QUESTION, "job_id": None},
                             {"kind": "change", "reply": STARTED, "job_id": NEW, "session_id": None}])
     p = _panel(live, OLD)
-    # ONE BOX AND ONE BUTTON in the panel: nothing marked and nothing typed keeps it off, and nothing to cancel
-    assert p["send"] == "Send change" and p["sendOff"] and p["placeholder"] == "What should change?", p
-    assert "Pick faces" in p["text"] and "Mark a spot" in p["text"] and not p["cancel"], p
+    # ONE PLACE TO TYPE (14 Dec): the panel has no box and no send of its own; the chat box's Send is the only one,
+    # off while nothing is marked and nothing typed. The empty selection says what to do in one line
+    assert p["inputs"] == 0 and p["send"] == "Send" and p["sendOff"], p
+    assert "Pick faces" in p["text"] and "Mark a spot" in p["text"], p
+    assert "Click faces in the viewport to refine them." in p["text"], p
     for gone in JARGON:
         assert gone not in p["text"], (gone, p["text"])
 
     # A QUESTION BACK starts nothing: its words are in the chat, the marks and the words stay
     _mark_and_type(live, "finer cells here")
     p = _panel(live, OLD)
-    # the mark is a row beside Send, named in plain words; the box under it is now "anything else"
-    assert not p["sendOff"] and p["cancel"] == "Cancel" and p["placeholder"] == "Anything else? (optional)", p
-    assert p["rows"] and "Spot on the outlet" in p["rows"][0] and "Finer here" in p["rows"][0], p
+    # the mark is a row named in plain words with its three choices; the words in the chat box make Send live
+    assert not p["sendOff"] and p["send"] == "Send", p
+    assert p["rows"] and "Spot on the outlet" in p["rows"][0] and "Finer" in p["rows"][0] and "Fix quality" in p["rows"][0], p
+    assert "Click faces" not in p["text"], p
     _send(live)
     live.wait_for(f"document.getElementById('cc').innerText.includes({json.dumps(QUESTION)})", what="the question back")
     p = _panel(live, OLD)
-    assert p["markers"] == 1 and p["ask"] == "finer cells here" and not p["sendOff"] and not p["changing"], p
+    # their words went as their message; the mark stays for the next try
+    assert p["markers"] == 1 and p["ask"] == "" and not p["changing"], p
     assert not p["modal"], p
     ask = live.evaluate("window.__asks[0]")
     assert ask["comment"] == "finer cells here" and ask["mode"] == "rebuild" and len(ask["flags"]) == 1, ask
@@ -171,6 +180,10 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     chat = _chat(live)
     assert "1. Spot on the outlet" in chat and chat.index("finer cells here") < chat.index(QUESTION), chat
 
+    # ONE CLICK ON A CHOICE: Send reads "Apply 1 change" and the line above the box says what it adds up to
+    _ask(live, 0, "finer")
+    p = _panel(live, OLD)
+    assert p["send"] == "Apply 1 change" and not p["sendOff"] and p["draftLine"] == "1 spot: finer", p
     # SEND AGAIN: a run starts. The old mesh stays, marks and all, held as "being changed"; the run's one
     # progress box says it is their change; the tools still work on the mesh
     _send(live)
@@ -180,7 +193,7 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     assert p["shown"] and p["markers"] == 1 and p["sendOff"] and p["changing"] and p["mode"] is None, p
     # said twice only: the run's box (with the one Cancel) and the line on the mesh. Send just goes quiet, the
     # panel has no second cancel, the chat box keeps its own words, and the numbers read as the mesh on screen
-    assert p["send"] == "Send change" and not p["cancel"] and p["procCancel"] == "Cancel change", p
+    assert p["send"] == "Send" and p["procCancel"] == "Cancel change" and not p["draftLine"], p
     assert p["pill"].startswith("Applying your change") and p["procTitle"] == "Applying your change", p
     assert "Applying" not in p["composer"] and "Generating" not in p["composer"], p
     assert p["head"].startswith("Current mesh") and "Passed" not in p["head"], p
@@ -236,6 +249,20 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     live.evaluate(f"window._vdbg['{NEW}:done'].to(0.3)")
     assert live.evaluate(f"window._vdbg['{NEW}:done'].split().fx") == 0.3
     assert live.evaluate(f"document.querySelector('#v-canvas-{NEW} .v-split').style.left") == "30%"
+    # DRAG THE LINE, NEVER THE PART (14 Dec: "it drags the whole thing"): a real press on the strip beside the line,
+    # off its grip, moves the line with the pointer; the camera does not turn
+    cam0 = live.evaluate(f"window._vdbg['{NEW}:tools'].camera()")
+    at = live.evaluate(f"""(() => {{ const b = document.querySelector('#v-canvas-{NEW} .v-split').getBoundingClientRect();
+      return [b.left + b.width / 2 + 6, b.top + 60]; }})()""")
+    for kind, x in (("mousePressed", at[0]), ("mouseMoved", at[0] + 60), ("mouseMoved", at[0] + 120), ("mouseReleased", at[0] + 120)):
+        live._send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": at[1], "button": "left",
+                                                 "buttons": 0 if kind == "mouseReleased" else 1, "clickCount": 1})
+    fx = live.evaluate(f"window._vdbg['{NEW}:done'].split().fx")
+    assert fx > 0.33, fx
+    cam1 = live.evaluate(f"window._vdbg['{NEW}:tools'].camera()")
+    for k in ("position", "focal", "up"):
+        assert cam1[k] == pytest.approx(cam0[k], abs=1e-9), (k, cam0, cam1)
+    assert not live.evaluate(f"document.getElementById('viewer-{NEW}').classList.contains('v-split-drag')")
     _shot(live, "featureB_before_after.png")
     live.press("Escape", vk=27)
     live.wait_for(f"!document.getElementById('viewer-{NEW}').classList.contains('v-split-on')", what="closed")
@@ -269,24 +296,27 @@ def test_one_click_asks_need_no_typing_and_a_mark_with_no_ask_is_named(live, tmp
     assert not _panel(live, OLD)["sendOff"]
     live.evaluate(f"window._vdbg['{OLD}:changes'].spotAt(0, 1)")
     p = _panel(live, OLD)
-    assert p["sendOff"] and p["note"] == "Say what to do at mark 2.", p
-    live.evaluate(f"""(() => {{ const w = document.querySelector('#v-flags-{OLD} .v-flag[data-i="1"] .f-words');
-      w.value = 'keep the layers here'; w.dispatchEvent(new Event('input')); }})()""")
+    assert not p["sendOff"] and p["send"] == "Apply 1 change" and p["draftLine"] == "1 spot: coarser", p
+    # clicking the chosen one again clears it
+    _ask(live, 0, "coarser")
+    assert _panel(live, OLD)["sendOff"]
+    _ask(live, 0, "coarser")
+    _type(live, "keep the layers here")
     p = _panel(live, OLD)
     assert not p["sendOff"] and not p["note"], p
     _send(live)
     live.wait_for("window.__asks.length === 1", what="the ask sent")
     ask = live.evaluate("window.__asks[0]")
-    assert ask["comment"] == "" and [f.get("ask") for f in ask["flags"]] == ["coarser", None], ask
-    assert ask["flags"][1]["note"] == "keep the layers here", ask
+    # ONE REQUEST: the choice and the typed words together
+    assert ask["comment"] == "keep the layers here" and [f.get("ask") for f in ask["flags"]] == ["coarser", None], ask
     chat = _chat(live)
-    assert "1. Spot on the outlet: coarser here" in chat and "2. Spot on the inlet: keep the layers here" in chat, chat
-    # ESCAPE from inside the box drops the change being written; CANCEL does the same
-    live.evaluate(f"document.getElementById('v-ask-{OLD}').focus()")
-    live.evaluate(f"""document.getElementById('v-ask-{OLD}').dispatchEvent(
-      new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true}}))""")
+    assert "1. Spot on the outlet: coarser here" in chat and "2. Spot on the inlet" in chat, chat
+    assert "keep the layers here" in chat, chat
+    # ESCAPE from inside the selection drops it
+    live.evaluate(f"""(() => {{ const b = document.querySelector('#v-flags-{OLD} .f-ask'); b.focus();
+      b.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true}})); }})()""")
     p = _panel(live, OLD)
-    assert p["markers"] == 0 and not p["rows"] and not p["cancel"], p
+    assert p["markers"] == 0 and not p["rows"], p
 
 
 def test_picking_a_face_names_it_in_plain_words_and_a_second_click_drops_it(live, tmp_path):
@@ -295,12 +325,24 @@ def test_picking_a_face_names_it_in_plain_words_and_a_second_click_drops_it(live
     assert r == {"picked": "Face_3"}, r
     p = _panel(live, OLD)
     assert p["items"] == [{"kind": "face", "label": "Round Ø15 mm face", "ask": "", "note": ""}], p
-    assert "Face 3" not in "".join(p["rows"]) and "Face_3" not in "".join(p["rows"]), p
+    # ONE SELECTION, ONE NUMBER: the row and the chip under the chat box are the same face, numbered 1
+    assert "Face 3" in p["rows"][0] and "round Ø15 mm" in p["rows"][0] and "Face_3" not in "".join(p["rows"]), p
+    assert p["chips"] == ["1 Face 3"], p
     q = live.evaluate("window.__faceAsks[0]")
     assert len(q["point_m"]) == 3 and len(q["normal"]) == 3, q
     # the same face again: dropped, one click
     assert live.evaluate(f"window._vdbg['{OLD}:changes'].faceAt(0, 0)") == {"dropped": "Face_3"}
-    assert _panel(live, OLD)["items"] == []
+    p = _panel(live, OLD)
+    assert p["items"] == [] and p["chips"] == [], p
+    # REMOVED ANYWHERE, REMOVED EVERYWHERE: the chip's x drops the row, the row's x drops the chip
+    live.evaluate(f"window._vdbg['{OLD}:changes'].faceAt(0, 0)")
+    live.evaluate("document.querySelector('.box-chips[data-box=chat] .box-chip .box-chip-x').click()")
+    p = _panel(live, OLD)
+    assert p["items"] == [] and not p["rows"] and p["chips"] == [], p
+    live.evaluate(f"window._vdbg['{OLD}:changes'].faceAt(0, 0)")
+    live.evaluate(f"document.querySelector('#v-flags-{OLD} .fx-del').click()")
+    p = _panel(live, OLD)
+    assert p["items"] == [] and p["chips"] == [], p
     # picked, asked for, sent: the face goes with its id and the server's own label
     live.evaluate(f"window._vdbg['{OLD}:changes'].faceAt(0, 0)")
     _ask(live, 0, "finer")

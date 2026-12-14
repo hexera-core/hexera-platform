@@ -1842,3 +1842,122 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .gc-panel>.ms-card{position:static;z-index:auto;flex:none;width:auto;max-height:none;overflow:visible;padding:14px 0 20px;
   border:0;border-top:1px solid var(--divider);border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none}
 .gc-panel>.ms-card .ms-ctrls{flex-wrap:wrap}
+
+/* ======================================================================== the calm pass, 14 Dec ====
+   Areen: "cluttered and kiddish". One place to type, one accent, no boxes inside boxes. The theme's own colours
+   (tokens.css, unchanged - Areen 14 Dec: keep the theme, keep the simplicity). 8px grid: panel padding 16px, rows 36-40px, sections 24px apart.
+   Weights 400 and 500 only; numbers tabular. Radii: 6px controls, 4px chips and pills, 8px panels. */
+
+/* ---- the chat box: chips and the choices' summary above one field; attach left, Send right ---- */
+#input-bar{display:flex;flex-direction:column;padding:12px 16px 16px}
+#input-bar>.rerun{order:0}
+#input-bar>.box-chips{order:1}
+#input-bar>#draft-line{order:2}
+#input-bar>#input-inner{order:3}
+#input-bar>.box-msg{order:4}
+#input-bar>.box-chips[data-box="chat"]{display:flex;flex-wrap:wrap;gap:6px;margin:0 auto 8px;padding-left:40px}
+#input-bar>.box-chips[hidden]{display:none}
+#draft-line{max-width:1060px;margin:0 auto 8px;padding-left:40px;width:100%;color:var(--text-muted);
+  font:400 var(--fs-sm)/1.4 var(--sans);font-variant-numeric:tabular-nums}
+#draft-line[hidden]{display:none}
+#app.wb #input-bar>#draft-line{max-width:none}
+.box-chip{height:24px;max-width:220px;gap:4px;padding:0 2px 0 8px;border:0;border-radius:4px;
+  background:var(--surface-raised);color:var(--text-muted);font:400 var(--fs-sm)/1 var(--sans);font-variant-numeric:tabular-nums}
+.box-chip-face::before{display:none}
+.box-chip-x{width:18px;height:18px;padding:0;border-radius:4px;color:var(--text-faint);font-size:11px}
+.box-chip-x:hover{background:var(--hover);color:var(--text)}
+.rerun{gap:6px}
+.rerun-lead{color:var(--text-faint);font:400 var(--fs-sm)/1 var(--sans)}
+.rerun-chip{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--text-muted);
+  font:500 var(--fs-sm)/1 var(--sans)}
+.rerun-chip:hover{background:var(--hover);color:var(--text);border:0}
+
+/* ---- buttons: one look for the secondary and the ghost ---- */
+.v-btn.v-ghost{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--text-muted);
+  font:500 var(--fs-sm)/1 var(--sans)}
+.v-btn.v-ghost:hover:not(:disabled){background:var(--hover);color:var(--text)}
+.v-btn.v-ghost.armed,.v-pick .v-btn.v-ghost.armed{background:var(--selected);border:0;color:var(--accent-text);font-weight:500}
+
+/* ---- the right panel: sections by space and one hairline, never a box inside a box ---- */
+.v-bar>.v-sec{padding:16px}
+.v-bar>.v-sec+.v-sec{border-top:1px solid var(--divider)}
+.v-sec-h,.v-sec-l{display:block;margin:0;color:var(--text-muted);font:500 var(--fs-xs)/1 var(--sans);letter-spacing:.04em;
+  text-transform:uppercase}
+
+/* one status line on top of the lists: "Hot spots 165 · all refined" left, "Limits  Ours" right */
+.rp-lists{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:4px;align-items:center}
+.rp-lists>.rp-spots-host{grid-column:1;grid-row:1;min-width:0}
+.rp-lists>.rp-check-host{display:contents}
+.rp-lists .rp-check{grid-column:2;grid-row:1;justify-self:end;display:flex;align-items:center;gap:6px;
+  font:400 var(--fs-sm)/1 var(--sans);color:var(--text-muted)}
+.rp-lists .rp-check label{color:var(--text-muted);font:400 var(--fs-sm)/1 var(--sans)}
+.rp-lists .rp-checksel{height:28px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--text);
+  font:500 var(--fs-sm)/1 var(--sans);cursor:pointer}
+.rp-lists .rp-checksel:hover{background:var(--hover)}
+.rp-lists .rp-checknote{grid-column:1/-1;grid-row:2;margin:0;color:var(--text-faint);font:400 var(--fs-xs)/1.4 var(--sans)}
+.rp-lists>.rp-notes-host{grid-column:1/-1;grid-row:3}
+.rp-lists>.rp-spots-host:empty+.rp-check-host .rp-check,.rp-lists>.rp-check-host:only-child .rp-check{grid-column:1/-1}
+.rp-drop{border:0;border-radius:0}
+.rp-drop>summary{height:32px;padding:0;gap:6px;font:500 var(--fs-md)/1 var(--sans);color:var(--text)}
+.rp-drop>summary:hover{background:transparent;color:var(--text)}
+.rp-drop .rp-n{color:var(--text-muted);font-weight:400;font-variant-numeric:tabular-nums}
+.rp-drop .rp-hint{margin-left:0;color:var(--text-faint);font:400 var(--fs-sm)/1 var(--sans)}
+.rp-drop .rp-hint::before{content:"· ";color:var(--text-faint)}
+.rp-notes-host .rp-drop{margin-top:8px;border-top:1px solid var(--divider);padding-top:4px}
+
+/* ---- the Selection inspector ---- */
+.v-sel-h{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;margin-bottom:8px}
+.v-sel-h .v-pick{display:flex;gap:2px}
+.v-review .v-brush{display:flex;align-items:center;gap:8px;margin:0 0 8px;color:var(--text-muted);font-size:var(--fs-sm)}
+.v-review .v-brush[hidden]{display:none}
+.v-empty{margin:4px 0 0;color:var(--text-faint);font:400 var(--fs-sm)/1.5 var(--sans)}
+.v-empty[hidden]{display:none}
+.v-flags{margin:0;padding:0;border:0;background:transparent;max-height:40vh;overflow-y:auto}
+.v-flag{display:grid;grid-template-columns:20px minmax(0,1fr) 24px;align-items:start;gap:0 10px;margin:0;padding:10px 0;
+  border:0;border-top:1px solid var(--divider);border-radius:0;background:transparent}
+.v-flag:first-child{border-top:0;padding-top:4px}
+.v-num{display:inline-block;width:20px;height:20px;border-radius:50%;background:var(--surface-raised);color:var(--text);
+  font:500 var(--fs-xs)/20px var(--sans);text-align:center;font-variant-numeric:tabular-nums}
+.v-flag:hover .v-num{background:var(--accent);color:var(--accent-ink)}
+.v-flag .f-title{display:flex;align-items:baseline;gap:8px;min-width:0;min-height:20px;color:var(--text);
+  font:500 var(--fs-md)/20px var(--sans)}
+.v-flag .f-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v-flag .f-shape{flex:none;color:var(--text-muted);font-weight:400;font-size:var(--fs-sm)}
+.f-seg{display:inline-flex;gap:2px;margin-top:8px;padding:2px;border-radius:6px;background:var(--surface-1)}
+.f-seg .f-ask{height:24px;padding:0 10px;border:0;border-radius:4px;background:transparent;color:var(--text-muted);
+  font:400 var(--fs-sm)/1 var(--sans)}
+.f-seg .f-ask:hover:not(:disabled){color:var(--text);border:0}
+.f-seg .f-ask.on{background:var(--surface-raised);color:var(--text);font-weight:500;border:0}
+.f-seg .f-ask:disabled{opacity:.5;cursor:default}
+.v-flag .fx-del{width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-faint);
+  font-size:14px;line-height:1;opacity:0;transition:opacity .12s}
+.v-flag:hover .fx-del,.v-flag .fx-del:focus-visible{opacity:1}
+.v-flag .fx-del:hover{background:var(--hover);color:var(--text)}
+.v-cnote{margin:8px 0 0;color:var(--text-muted);font:400 var(--fs-sm)/1.5 var(--sans)}
+
+/* ---- the numbers on the part: small neutral pills; the one under the pointer takes the accent ---- */
+.v-pin{min-width:18px;height:18px;padding:0 5px;border:1px solid rgba(255,255,255,.12);border-radius:4px;
+  background:var(--surface-raised);color:var(--text);font:500 var(--fs-xs)/16px var(--sans);font-variant-numeric:tabular-nums;
+  box-shadow:0 1px 2px rgba(0,0,0,.5)}
+.v-pin:hover{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);box-shadow:0 1px 2px rgba(0,0,0,.5)}
+.v-pin.back{opacity:.45;border-color:rgba(255,255,255,.12)}
+
+/* ---- the changed places on a changed mesh: plain rows ---- */
+.v-done .d-row{gap:10px;margin:0;padding:10px 0;border-top:1px solid var(--divider)}
+.v-done .d-row:first-of-type{border-top:0}
+#input-bar>#input-inner,#input-bar>.box-chips[data-box="chat"],#input-bar>#draft-line,#input-bar>.rerun{width:100%;max-width:1060px;margin-left:auto;margin-right:auto}
+#app.wb #input-bar>#input-inner,#app.wb #input-bar>.box-chips[data-box="chat"],#app.wb #input-bar>.rerun{max-width:none}
+#input-inner{align-items:flex-end}
+#input-inner>#chat-input{flex:1 1 auto;min-width:0}
+
+/* ---- Before | After: a hairline and one small round grip; the whole 24px strip round the line drags it (14 Dec) ---- */
+.v-split{width:24px;margin-left:-12px;border-left:0;pointer-events:auto;cursor:ew-resize;touch-action:none}
+.v-split::before{content:"";position:absolute;top:0;bottom:0;left:11.5px;width:1px;background:rgba(232,233,235,.5)}
+.v-split-h{top:50%;left:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;display:grid;place-items:center;
+  background:var(--surface-raised);border:1px solid var(--border-strong);color:var(--text-muted);box-shadow:0 1px 3px rgba(0,0,0,.5)}
+.v-split:hover::before,.v-split-drag .v-split::before{background:var(--accent)}
+.v-split:hover .v-split-h,.v-split-drag .v-split-h{border-color:var(--accent);color:var(--text)}
+.v-split-t{top:12px;bottom:auto;padding:0;border-radius:0;background:none;color:var(--text-muted);
+  font:500 var(--fs-xs)/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;text-shadow:0 1px 2px rgba(0,0,0,.8);pointer-events:none}
+.v-split-b{right:20px}.v-split-a{left:20px}
+.v-split-drag,.v-split-drag *{cursor:ew-resize!important;user-select:none}

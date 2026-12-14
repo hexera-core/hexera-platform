@@ -187,7 +187,7 @@ export async function openViewer(job,anchorEl,opts){
       const url=URL.createObjectURL(await r.blob()),d=document.createElement('a');
       d.href=url;d.download=`signoff_${String(job).slice(0,8)}_${k}.html`;document.body.appendChild(d);d.click();d.remove();
       setTimeout(()=>URL.revokeObjectURL(url),10000);}
-    catch(err){a.title="The report with this solver's table isn't available; choose Our limits to download it.";
+    catch(err){a.title="The report with this solver's table isn't available; choose Ours under Limits to download it.";
       console.warn('signoff report',err);}
     finally{delete a.dataset.busy;}},true);
   bindFreshDownloads(box);
@@ -2053,7 +2053,9 @@ function initViewer(job,surf,uiCfg){
       if(e.target&&e.target.closest&&e.target.closest(ON_CANVAS_UI))return;
       if(Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>6)return;
       if(measuring){measureAt(e.clientX,e.clientY);return;}
-      if(!activeMetric&&selectPart)pickCell(e,en=>selectPart(en.patch));},true);
+      // a plain click picks the FACE it lands on when faces can be picked (viewer/changes.js): choosing the whole part
+      // as well lit the part and opened its menu over the selection (14 Dec) - parts are chosen in Parts then
+      if(!activeMetric&&selectPart&&!(chg&&chg.picksFaces&&chg.picksFaces()))pickCell(e,en=>selectPart(en.patch));},true);
 
     /* SNAPSHOT: the view as a PNG - on the scene's background, a transparent one or white, at
        1x, 2x or 4x the canvas, with the colour bar when the part is coloured by a figure. */

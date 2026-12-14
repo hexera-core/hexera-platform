@@ -1,4 +1,4 @@
-# Responsibility: Verify in a real browser that "Send change" stays in sight on a short window (768 px tall) with
+# Responsibility: Verify in a real browser that the Selection's "Pick faces" stays in sight on a short window (768 px tall) with
 # the result panel's Notes and Hot spots both open, and that the panel scrolls to show everything else.
 # Boundaries: the shipped viewer opened as the workbench, fed the backend's own surface; only the network is stood in for.
 from __future__ import annotations
@@ -12,7 +12,7 @@ pytestmark = pytest.mark.ui
 
 PROBE = """((j) => {
   const v = document.getElementById('viewer-' + j), bar = v.querySelector('.v-bar');
-  const btn = document.getElementById('v-submit-' + j), r = btn.getBoundingClientRect(), b = bar.getBoundingClientRect();
+  const btn = document.getElementById('v-facebtn-' + j), r = btn.getBoundingClientRect(), b = bar.getBoundingClientRect();
   const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   return {vh: innerHeight, btn: [r.top, r.bottom], bar: [b.top, b.bottom], scroll: [bar.scrollHeight, bar.clientHeight],
           changes: v.querySelector('.v-review').getBoundingClientRect().bottom, overflow: getComputedStyle(bar).overflowY,
@@ -51,7 +51,7 @@ def test_send_change_stays_in_sight_with_notes_and_hot_spots_open(live, tmp_path
           bar.scrollTop = bar.scrollHeight;
           const rows = [...v.querySelectorAll('.rp-spots .rp-spotkind')], last = rows[rows.length - 1];
           return {{last: last.getBoundingClientRect().bottom, changes: v.querySelector('.v-review').getBoundingClientRect().top,
-                   btn: document.getElementById('v-submit-{job}').getBoundingClientRect().bottom, vh: innerHeight}};
+                   btn: document.getElementById('v-facebtn-{job}').getBoundingClientRect().bottom, vh: innerHeight}};
         }})()""")
     finally:
         live._send("Emulation.clearDeviceMetricsOverride", {})

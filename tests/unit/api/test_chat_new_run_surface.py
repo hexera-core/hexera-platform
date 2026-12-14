@@ -16,11 +16,12 @@ SRC = REPO / "src" / "meshpipeline"
 
 # the console offers the next run
 
-def test_the_composer_offers_to_run_again_or_change_something():
+def test_the_composer_offers_to_run_again_and_the_one_chat_box_takes_changes():
     composer = (UI / "js" / "shell" / "composer.js").read_text()
     assert "export function offerNewRun" in composer
     assert "export function clearNewRunOffer" in composer
-    assert "Run again" in composer and "Change something" in composer
+    # "Change something" only opened the chat box, which is open anyway: one place to type (14 Dec)
+    assert "Run again" in composer and "Change something" not in composer
     # "Run again" sends a real chat message: the server takes it from there, through the
     # ordinary proposal -> summary -> approval cycle, and nothing dispatches from the browser.
     assert "sendText(RUN_AGAIN_TEXT)" in composer

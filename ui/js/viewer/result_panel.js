@@ -492,10 +492,11 @@ export function presetRows(solver) {
 export function checkChoiceHtml(job, solvers = [], chosen = "") {
   if (!solvers.length) return "";
   const opt = (v, t) => `<option value="${attr(v)}"${v === chosen ? " selected" : ""}>${esc(t)}</option>`;
-  return `<div class="rp-check"><label for="v-check-${attr(job)}">Check against</label>`
-    + `<select id="v-check-${attr(job)}" class="rp-checksel">${opt("", "Our limits")}${solvers.map((s) => opt(s.key, s.name)).join("")}</select>`
-    + (chosen ? `<p class="rp-checknote">The result stays judged on the run's own limits.</p>` : "")
-    + `</div>`;
+  // ONE STATUS LINE (14 Dec): "Limits  Ours ▾" at the right of "Hot spots"; the note goes on the line under it
+  return `<div class="rp-check"><label for="v-check-${attr(job)}">Limits</label>`
+    + `<select id="v-check-${attr(job)}" class="rp-checksel" aria-label="Check against">${opt("", "Ours")}${solvers.map((s) => opt(s.key, s.name)).join("")}</select>`
+    + `</div>`
+    + (chosen ? `<p class="rp-checknote">The result stays judged on the run's own limits.</p>` : "");
 }
 
 /** The Notes dropdown, grouped by kind: [{kind, items: [text | {text, count, noun, key, go}]}]. Starts closed. */

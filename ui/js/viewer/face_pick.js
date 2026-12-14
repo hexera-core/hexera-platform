@@ -345,14 +345,49 @@ function lightActor(pd, colour = ACCENT_TOKEN) {
 
 /** A server face (`pts` xyz in the view's frame, `tris` vertex ids) lit on another view's skin (vtkPolyData list) in
  *  `rgb`: the same light the stage draws, for the delivered mesh's face pick (viewer/changes.js). Actors, not added. */
-export function lightOn(skins, pts, tris, rgb) {
+export function lightOn(skins, pts, tris, rgb, { opacity = 1, outline = false } = {}) {
   let parts = null;
   try { parts = onSkin(skins, pts, tris); } catch (e) { console.warn("face pick: the skin could not be read", e && e.message); }
-  return (parts || [null]).map((part) => {
-    const a = lightActor(surfaceOf(part, { pts, tris }));
+  const out = [];
+  (parts || [null]).forEach((part) => {
+    const pd = surfaceOf(part, { pts, tris });
+    const a = lightActor(pd);
     a.getProperty().setColor(rgb[0], rgb[1], rgb[2]);
-    return a;
+    // A SELECTION IS A WASH (14 Dec): the part shows through the face at this opacity, the accent outline marks it
+    if (opacity < 1) { a.getProperty().setOpacity(opacity); a.getProperty().setAmbient(1); a.getProperty().setDiffuse(0); }
+    out.push(a);
+    if (outline) { const o = outlineActor(pd, rgb); if (o) out.push(o); }
   });
+  return out;
+}
+
+/** The face's own border - the edges only one of its triangles has - as a fine line in `rgb`, drawn a hair in front
+ *  of the skin so it holds at every angle. */
+function outlineActor(pd, rgb) {
+  const polys = pd.getPolys().getData();
+  if (!polys || !polys.length) return null;
+  const seen = new Map();
+  for (let i = 0; i < polys.length;) {
+    const n = polys[i];
+    for (let k = 0; k < n; k++) {
+      const a = polys[i + 1 + k], b = polys[i + 1 + ((k + 1) % n)];
+      const key = a < b ? a + "," + b : b + "," + a;
+      seen.set(key, (seen.get(key) || 0) + 1);
+    }
+    i += n + 1;
+  }
+  const lines = [];
+  seen.forEach((c, key) => { if (c === 1) { const [a, b] = key.split(","); lines.push(2, +a, +b); } });
+  if (!lines.length) return null;
+  const lp = vtk.Common.DataModel.vtkPolyData.newInstance();
+  lp.getPoints().setData(pd.getPoints().getData(), 3);
+  lp.getLines().setData(Uint32Array.from(lines));
+  const m = vtk.Rendering.Core.vtkMapper.newInstance(); m.setInputData(lp);
+  if (m.setResolveCoincidentTopology) m.setResolveCoincidentTopology(1);
+  if (m.setRelativeCoincidentTopologyLineOffsetParameters) m.setRelativeCoincidentTopologyLineOffsetParameters(-1, -4);
+  const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(m); ac.setPickable(false);
+  const pr = ac.getProperty(); pr.setColor(rgb[0], rgb[1], rgb[2]); pr.setLighting(false); pr.setLineWidth(1.5);
+  return ac;
 }
 
 function remove(e) {
