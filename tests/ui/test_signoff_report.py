@@ -39,11 +39,6 @@ def test_a_delivered_result_has_one_report_button_beside_download(live, tmp_path
     assert got["id"] == FILES[1]["id"] and got["job"] == "so-done", got
     # and the Download menu lists it too, by its name
     assert "Sign-off report (.html)" in got["menu"], got
-    # a change run on this view: the button is gone while it runs, back after
-    live.evaluate("document.getElementById('viewer-so-done').classList.add('v-changing')")
-    assert _buttons(live, "so-done")["shown"] is False
-    live.evaluate("document.getElementById('viewer-so-done').classList.remove('v-changing')")
-    assert _buttons(live, "so-done")["shown"] is True
     _shot(live, "feature2_report_button.png")
     assert_clean(live, "the Report button")
 

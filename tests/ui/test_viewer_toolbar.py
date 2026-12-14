@@ -199,11 +199,11 @@ def test_parts_lists_finds_hides_and_picks_the_parts(live, tmp_path):
     assert style["colourRow"] and style["metric"] == "non_ortho" and style["pressed"] == "true", style
     assert style["back"] is None, style
 
-    # a click on the part picks the FACE it lands on where faces can be picked (14 Dec: one selection, the
-    # Selection list; parts are chosen in Parts), else the part it lands on
+    # a click on the part picks the FACE it lands on where faces can be picked (a chip in the chat box, addendum 2;
+    # parts are chosen in Parts), else the part it lands on
     live.evaluate(f"{T}.close()")
     x, y = live.evaluate(f"{T}.screenOf([3, 0.5, 0.5])")
-    chg = f"(window._vdbg['{JOB}:changes'] || null)"
+    chg = f"(window._vdbg['{JOB}:pick'] || null)"
     faces = live.evaluate(f"!!({chg} && {chg}.faces && {chg}.faces())")
     live.click(x, y)
     if faces:

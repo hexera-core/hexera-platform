@@ -42,11 +42,6 @@ export function verdictOf(opts = {}, fea = null) {
     const missed = asksWords(opts.asks) || "something you asked for was not met";
     return { cls: "warn", head: `Delivered, but ${missed}.`, sub: "" };
   }
-  // VER-mark24: A CHANGE NOT MADE is never a bare "Passed." (case 7, 10 Dec: the only ask not done) - said once
-  const notMade = (opts.markResults || []).filter((r) => r && (r.status === "not_done" || r.status === "partly")).length;
-  if (notMade)
-    return { cls: "warn", head: `Passed, but ${notMade} change${notMade === 1 ? "" : "s"} you asked for `
-      + `${notMade === 1 ? "was" : "were"} not made.`, sub: "" };
   // ...and a figure only this page measured (`pageNotes`), or the reviewer's notes, are listed under Notes here
   const notes = (opts.withNotes || []).length || opts.outcome === "passed_with_notes"
     || outcome === "concerns" || outcome === "unmeasured" || Number(opts.pageNotes) > 0;

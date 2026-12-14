@@ -44,22 +44,9 @@
 .v-canvas canvas{display:block}
 .v-hint{position:absolute;left:10px;bottom:8px;font-size:11.5px;color:var(--text-muted);background:rgba(5,5,5,.62);padding:4px 10px;border-radius:7px;pointer-events:none;z-index:5}
 .v-count{position:absolute;right:10px;bottom:8px;font-size:11.5px;color:var(--text-muted);background:rgba(5,5,5,.62);padding:4px 10px;border-radius:7px;pointer-events:none;z-index:5}
-.v-brush{display:inline-flex;align-items:center;gap:6px;color:var(--text-faint);font-size:11.5px}
-.v-brush input[type=range]{width:84px;accent-color:var(--stone)}
+
 .v-chip{width:17px;height:17px;border-radius:50%;display:inline-block;flex:none;position:relative;top:2px;color:#fff;font-weight:600;font-size:10px;line-height:17px;text-align:center}
-.v-flags{padding:12px 14px;border-top:1px solid var(--border);font-size:13px;background:var(--viewer-frame);color:var(--text-muted)}
-.v-flags b{color:var(--text)}
-.v-flags .v-fhint{font-size:12px;color:var(--text-faint);margin:2px 0 4px}
-.v-flag{display:flex;gap:11px;align-items:flex-start;padding:9px 12px;margin:7px 0;background:var(--surface-1);border:1px solid var(--border);border-radius:10px;color:var(--text-muted)}
-.v-flag b{color:var(--text)}
-.v-flag .f-body{flex:1;min-width:0}
-.v-flag .f-title{font-weight:600;color:var(--text);font-size:13px}
-.v-flag .f-meta{font-size:11.5px;color:var(--text-faint);margin-top:1px}
-.v-flag .f-note{margin-top:5px;font-size:12.5px;color:var(--text)}
-.v-flag .f-note.empty{color:var(--text-faint);font-style:italic;cursor:pointer}
-.v-flag .f-note.empty:hover{color:var(--text-muted)}
-.v-flag .fx{color:var(--danger);cursor:pointer;font-size:14px;padding:2px 5px;border-radius:6px}
-.v-flag .fx:hover{background:var(--hover)}
+
 .v-modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:60}
 .v-modal .box{background:#fff;border-radius:12px;max-width:460px;padding:20px 22px;font-size:13.5px;color:#16171b}
 .v-modal .box h3{margin:0 0 8px;font-size:15px}
@@ -69,9 +56,6 @@
 /* a pin whose surface faces away from the camera is on the FAR side of the mesh */
 .v-pin.back{opacity:.42;transform:translate(-50%,-50%) scale(.78);border-color:rgba(255,255,255,.5)}
 .v-pin.back:hover{opacity:.85}
-/* ONE primary action + an honest note about what it costs */
-.v-act{gap:12px}
-.v-cost{font-size:11.5px;color:var(--text-faint)}
 /* notes are edited in place - no browser prompt() */
 .f-edit{width:100%;margin-top:5px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;
   background:var(--canvas);color:var(--text);font:inherit;font-size:12.5px;line-height:1.5;resize:vertical}

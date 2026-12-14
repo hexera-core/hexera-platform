@@ -32,7 +32,7 @@ import { configureComposer, continueSession, disableInput, enableInput, holdForR
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
-import { adoptChange, configureDispute, revisionEnded, revisionMarks, revisionOf, revisionStep } from "./viewer/dispute.js";
+import { adoptChange, configureDispute, revisionEnded, revisionOf } from "./viewer/dispute.js";
 import { offerReview, openParked } from "./review/review.js";
 import { openGeometryStage } from "./viewer/geometry_stage.js";
 import { dropPartsHost, endIntake, partsHost } from "./viewer/intake_view.js";
@@ -54,8 +54,6 @@ setNotifier({
 /* one event interpretation path, live and replayed alike */
 function onEvent(ev) {
   setState.laneCursor(dispatch(ev, Stage, getState.laneCursor()));
-  // a run revising a mesh on screen says its step on that mesh's progress line too
-  revisionStep(getState.jobId(), Stage.liveNow());
 }
 
 /* LIVE STEPS THAT CANNOT REACH THE PAGE. The run itself is fine - the poller still reads its
@@ -185,7 +183,7 @@ setResultHandler((data, anchor) => {
   const surface = resultSurface(data);
   // A REVISION'S MESH TAKES THE REVISED ONE'S PLACE, on its camera; a revision that delivered no
   // mesh leaves the revised one where it is, usable again
-  const replaces = revisionOf(job), changes = revisionMarks(job);
+  const replaces = revisionOf(job);
   revisionEnded(job);
   // "REPAIR CAD ONLY": the repaired part IS the result. It takes the stage the way a delivered mesh does, and there
   // is no mesh to open.
@@ -207,14 +205,12 @@ setResultHandler((data, anchor) => {
           ? (data.concerns || []) : null,
         // WORD-tmp1: a typed ask the mesh did not meet is said as that, never as "Passed with notes."
         asks: data.reviewOutcome === "asks_not_met" ? (data.asks || { missed: 1, total: 0 }) : null,
-        notes: data.notes || [], replaces, changes, markResults: data.markResults || null,
-        earlier: replaces || data.changedFrom || null });
+        notes: data.notes || [], replaces });
   } else if (surface === "unreviewed") {
     openViewer(job, anchor,
       { metrics: { attempts: data.attempts, pass: false }, files: data.files || [],
         createdAt: data.createdAt, endedAt: data.endedAt,
-        unreviewed: true, findings: data.findings || [], reasoning: data.reasoning || "", replaces,
-        changes, markResults: data.markResults || null, earlier: replaces || data.changedFrom || null });
+        unreviewed: true, findings: data.findings || [], reasoning: data.reasoning || "", replaces });
   } else {
     // A TERMINAL failure - no valid mesh was ever produced. Any mesh file left in the workspace
     // is structurally INVALID; showing it as "your mesh" would be a lie, and the outcome message
@@ -319,8 +315,8 @@ configureComposer({
   choices: (list, pick) => Stage.choices(list, pick),
   supportedCopy: (t, short) => Stage.setSupportedCopy(t, short),
   onJobStarted: (id) => attachJob(id),
-  // CHAT-llm13: a change asked in the chat runs exactly as one sent from the mesh's Changes box (one progress format)
-  onChangeStarted: (from, id, { faces, sessionId } = {}) => adoptChange(from, id, { faces, sessionId }),
+  // a change asked in the chat: its run's mesh takes the old one's place (what changed is told in the chat)
+  onChangeStarted: (from, id, { sessionId } = {}) => adoptChange(from, id, { sessionId }),
   // THE GEOMETRY CHECK TAKES THE STAGE, the way a delivered mesh does: the part in 3D with its
   // stickers, the form beside it. When the stage cannot open, the same form arrives as a card.
   geometryCheck: (sessionId, d, confirm, retry) => openGeometryStage(sessionId, d, confirm,
@@ -338,9 +334,6 @@ configureDispute({
   // (a change names the conversation its run belongs to; when it does not, the disputed run's)
   onRerun: (id, message, disputedJobId, sessionId) => attachJob(id,
     { message, origin: sessionId || getState.runOrigin(disputedJobId), change: true }),
-  say: (text) => Stage.chat("assistant", text),
-  // what the user asked, in the chat as their own message
-  tell: (text) => Stage.chat("user", text),
 });
 
 /* what "stop this run" means: ask first, then the API. The ending arrives through the stream and
@@ -349,7 +342,7 @@ setCancelHandler(() => Stage.isChangeRun() ? stopChange() : confirmCancel(getSta
   { onError: (msg) => Stage.chat("assistant", msg) }));
 
 /* A CHANGE TO A DELIVERED MESH stops at once from its box's one "Cancel change": nothing is lost (the mesh it changes
-   is still on screen, as it was, with the marks), so there is no second question. */
+   is still on screen, as it was), so there is no second question. */
 async function stopChange() {
   const b = document.getElementById("proc-cancel");
   if (b) { b.disabled = true; b.textContent = "Cancelling…"; }

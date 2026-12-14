@@ -22,7 +22,6 @@
 .v-bar .rp-verdict b.v-title{font:600 13px/18px var(--sans);letter-spacing:0;white-space:normal}
 .rp-vt{display:flex;flex-direction:column;gap:2px;min-width:0}
 .rp-vsub{font:400 12px/16px var(--sans);color:var(--text-muted)}
-.rp-current-h{font:600 13px/18px var(--sans)}
 
 /* ---------- the key figures: a property table ---------- */
 .rp-keys,.rp-kv{display:flex;flex-direction:column;gap:0;margin:0}
@@ -82,52 +81,6 @@
 
 /* ---------- section heads: sentence case, quiet, no shouting capitals ---------- */
 .v-bar .v-sec-h,.v-bar .v-sec-l{font:500 12px/18px var(--sans);letter-spacing:0;text-transform:none;color:var(--text-muted)}
-
-/* ---------- your change: one row per place ---------- */
-.v-bar>.v-done{border-bottom:0}
-.v-done .d-head{display:flex;align-items:center;justify-content:space-between;min-height:24px;margin:0 0 4px}
-.v-done .d-ba{height:24px;margin-left:auto;padding:0 8px;border-radius:var(--r-sm);font:500 12px/1 var(--sans)}
-.v-done .d-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:8px;align-items:start;margin:0;
-  padding:8px 0;border-top:1px solid var(--divider)}
-.v-done .d-head+.d-row,.v-done .d-nobefore+.d-row{border-top:0}
-.v-done .d-row .v-num{margin-top:0}
-.v-done .d-body{min-width:0}
-.v-done .d-l1{display:flex;min-width:0;font:500 13px/20px var(--sans);color:var(--text);white-space:nowrap}
-.v-done .d-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.v-done .d-ask{flex:none;font-weight:400;color:var(--text-muted);white-space:pre}
-.v-done .d-l2{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;font:400 12px/18px var(--sans);color:var(--text-muted)}
-.v-done .d-val{color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
-.v-done .d-line{min-width:0}
-.v-done .d-st{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;
-  font:500 12px/18px var(--sans);color:var(--text-muted);cursor:pointer}
-.v-done .d-val+.d-st::before{content:'·';margin-right:2px;color:var(--text-faint);font-weight:400}
-.v-done .d-st::after{content:'';width:4px;height:4px;margin-top:-2px;border-right:1.5px solid currentColor;
-  border-bottom:1.5px solid currentColor;transform:rotate(45deg);transition:transform .16s}
-.v-done .d-st[aria-expanded="true"]::after{margin-top:2px;transform:rotate(-135deg)}
-.v-done .d-st.d-part,.v-done .d-st.d-no{color:var(--warn)}
-.v-done .d-st.d-unk{color:var(--text-faint)}
-.v-done .d-st:hover{color:var(--text)}
-.v-done .d-st:focus-visible{outline:2px solid var(--accent-line);outline-offset:2px;border-radius:2px}
-.v-done .d-said.d-why{margin:4px 0 0;font:400 12px/18px var(--sans);color:var(--text-muted)}
-.v-done .d-said.d-why[hidden]{display:none}
-.v-done .d-said.d-nobefore{margin:0 0 4px;font:400 12px/18px var(--sans);color:var(--text-faint)}
-.v-done .d-show{height:24px;padding:0 8px;font:500 12px/1 var(--sans)}
-.v-done .d-else{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:8px 0 0;
-  border-top:1px solid var(--divider);font:400 12px/18px var(--sans);color:var(--text-muted)}
-.v-done .d-else .num{min-width:0;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
-.v-done .d-else .num.d-part{color:var(--warn)}
-.v-done .d-else+.d-else{padding-top:4px;border-top:0}
-@media (prefers-reduced-motion:reduce){.v-done .d-st::after{transition:none}}
-
-/* ---------- the selection ---------- */
-.v-sel-h{min-height:24px;margin-bottom:4px}
-.v-sel-h .v-pick{gap:4px}
-.v-sel-h .v-btn{height:24px;padding:0 8px;font:500 12px/1 var(--sans)}
-.v-empty{margin:0;font:400 12px/18px var(--sans)}
-.v-review .v-brush{font-size:12px}
-.v-flag{padding:8px 0}
-.v-flag .f-title{font-size:13px}
-.v-flag .f-shape{font-size:12px}
 
 /* ============================== the file bar and the tabs ============================== */
 
