@@ -4906,3 +4906,12 @@ The 114 single parts (69387d6d4 against df559e190, the fastener seats and the pi
 324 -> 308 features - the seats: abc_00014204_001 16 -> 0 (its 16 were counterbored holes; its other 5 refused on
 their merits on both sides, the same on the workstation), abc_00019143_001 and lcr_follower_shoulder_to_elbow left no
 candidate, abc_00012380_006's kept fillets left a 530k-tet mesh, fc_LinearSlide 8 -> 2.
+
+**Live, dev-raymond (14 Dec)**: pedal_driven_pump on 3ba1c6091 kept 2 (twice, the same estimate) where the bench and
+the workstation kept 11 - with both clocks scaled to the slower worker the workstation still kept 11, so it was not the
+check's clock. On 41b72a3d1 it kept 11 live, solid by solid as the bench (the new `node_simplify_attempt: record` line,
+8d0d35b07: solid 1's nine rounds, the two chamfers and their copy; remove 27.2 s, check 211.1 s): the whole-assembly
+inside-corner classification had spent the slower worker's removal clock. Two things seen on the way, not
+simplification's: a worker that retired mid-mesh left the run to start again from nothing ("checkpoint absent"), and
+a cancelled run carries no `simplification` section though its simplification had finished hours before (the cancel
+writes the terminal record without the run's state) - a known gap.
