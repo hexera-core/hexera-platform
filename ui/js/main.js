@@ -32,6 +32,7 @@ import { configureComposer, continueSession, disableInput, enableInput, holdForR
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
+import { mountSettings } from "./shell/appearance.js";
 import { adoptChange, configureDispute, revisionEnded, revisionMarks, revisionOf, revisionStep } from "./viewer/dispute.js";
 import { offerReview, openParked } from "./review/review.js";
 import { openGeometryStage } from "./viewer/geometry_stage.js";
@@ -385,6 +386,7 @@ window.addEventListener("online", () => { Notice.release("net"); refreshHealth()
 function bootLive() {
   Stage.mount();
   mountComposer();
+  mountSettings();
   refreshHealth();
 
   /* Deep link: /ui?job=<id>[&user=<owner>]

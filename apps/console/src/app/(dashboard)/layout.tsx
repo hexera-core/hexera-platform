@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { APPEARANCE_SCRIPT } from "@/app/_components/appearance-script";
 import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { SignOutButton } from "@/app/_components/auth-buttons";
 import { DashboardStyles } from "@/app/_components/legacy-styles";
@@ -35,6 +36,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   return (
     <>
+      {/* the saved Settings (Dark / Light, the viewport) on <html> before the shell paints */}
+      <script dangerouslySetInnerHTML={{ __html: APPEARANCE_SCRIPT }} id="hexera-appearance" />
       <DashboardStyles />
       <Shell initialHidden={sidebarHidden(jar.get(SIDEBAR_COOKIE)?.value)}>
         <Sidebar

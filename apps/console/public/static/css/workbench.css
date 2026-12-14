@@ -26,6 +26,8 @@
 #app.wb>header{position:absolute;z-index:20;inset:0;height:auto;padding:10px 12px;
   border-bottom:0;background:transparent;pointer-events:none}
 #app.wb>header .chip{pointer-events:auto}
+/* the Settings gear rides the top right corner, at the end of the result's tab bar */
+#app.wb>header .h-settings{position:absolute;top:7px;right:10px}
 /* THE STATUS CHIP NEVER SITS ON TEXT: when it has something to say (the connection is down or cannot be told) it leaves
    the floating layer. With the conversation open it takes a thin row of its own at the top of the conversation column
    (the viewer keeps its full height); with the conversation folded it rides the viewer's top-left corner, clear of the

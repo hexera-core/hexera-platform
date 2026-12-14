@@ -33,7 +33,7 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
 /* QUIET WHEN CONNECTED: the readiness chip shows only when something is actually wrong
    (shell/settings.js sets data-state); its words stay in the DOM for a screen reader */
 .chip-status[data-state="ok"],.chip-status[data-state="checking"]{display:none}
-.chip-status[data-state="down"]{color:var(--warn);border-color:rgba(241,189,99,.28);background:var(--warn-soft)}
+.chip-status[data-state="down"]{color:var(--warn);border-color:rgba(var(--warn-rgb),.28);background:var(--warn-soft)}
 .dot{width:6px;height:6px;border-radius:50%;background:var(--stone-muted)}
 .dot.online{background:var(--ok)}
 .dot.error{background:var(--warn);animation:dot-wait 1.6s ease-in-out infinite}
@@ -41,6 +41,31 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
 /* the console's header holds only the drawer switch and the status chip: when neither has
    anything to say the bar takes no room (ui/index.html's own header keeps its brand) */
 #app>header:not(:has(.brand)):not(:has(#wb-toggle:not([hidden]))):not(:has(.chip-status[data-state="down"],.chip-status[data-state="unknown"])){display:none}
+/* ...except for the Settings gear, which is always there: then the bar is no row at all, only the gear in the top
+   right corner over the page */
+#app>header:has(.h-settings):not(:has(.brand)):not(:has(#wb-toggle:not([hidden]))):not(:has(.chip-status[data-state="down"],.chip-status[data-state="unknown"])){
+  display:flex;position:absolute;z-index:20;top:0;right:0;height:auto;padding:8px 12px;border-bottom:0;
+  background:transparent;pointer-events:none}
+
+/* THE SETTINGS GEAR (shell/appearance.js) at the header's right end: a quiet icon; its menu a small panel under it,
+   two choices, each a segmented switch */
+.h-settings{position:relative;display:flex;pointer-events:auto}
+.chip.h-gear{width:30px;padding:0;justify-content:center;border-color:transparent;color:var(--text-faint)}
+.chip.h-gear:hover,.chip.h-gear[aria-expanded="true"]{border-color:var(--border);background:var(--hover);color:var(--text)}
+.chip.h-gear svg{width:16px;height:16px;flex:none}
+.set-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:40;display:flex;flex-direction:column;gap:10px;
+  width:max-content;padding:12px;border:1px solid var(--overlay-line);border-radius:var(--r-md);
+  background:var(--overlay-bg);box-shadow:var(--shadow-2)}
+.set-pop[hidden]{display:none}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.set-l{font:400 var(--fs-sm)/1 var(--sans);color:var(--text-muted)}
+.set-seg{display:flex;padding:2px;border-radius:var(--r-md);background:var(--overlay-well)}
+.set-seg button{min-width:76px;height:26px;padding:0 10px;border:0;border-radius:4px;background:transparent;
+  color:var(--text-muted);font:500 var(--fs-sm)/1 var(--sans);cursor:pointer}
+.set-seg button:hover{color:var(--text)}
+.set-seg button[aria-pressed="true"]{background:var(--overlay-on);color:var(--text-bright);
+  box-shadow:inset 0 0 0 1px var(--border);cursor:default}
+.set-seg button:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px}
 
 /* the file bar names the file once there is one; before that the drop zone holds the button */
 /* ONE QUIET LINE, the height of the result's tab bar beside it, so the two read as one top edge: the file's name takes
@@ -128,8 +153,8 @@ header{height:48px;padding:0 16px;gap:12px;background:var(--background);color:va
   border-radius:var(--r-md);background:var(--surface-2);color:var(--text);box-shadow:none;
   font-size:var(--fs-md)}
 #notice.info{color:var(--text)}
-#notice.warn{background:var(--warn-soft);border-color:rgba(241,189,99,.32);color:var(--warn)}
-#notice.error{background:var(--danger-soft);border-color:rgba(255,107,94,.32);color:var(--danger)}
+#notice.warn{background:var(--warn-soft);border-color:rgba(var(--warn-rgb),.32);color:var(--warn)}
+#notice.error{background:var(--danger-soft);border-color:rgba(var(--danger-rgb),.32);color:var(--danger)}
 #notice .nt-act{padding:5px 10px;border-radius:var(--r-sm);font-weight:500}
 #notice .nt-act:hover{background:var(--hover)}
 
@@ -575,7 +600,7 @@ th,td{border-color:var(--border)}
 /* while a change is applied: this mesh stays, marks and all, and says it is being changed */
 .v-changing-pill{position:absolute;left:50%;bottom:44px;transform:translateX(-50%);z-index:6;max-width:calc(100% - 40px);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  padding:6px 14px;border:1px solid var(--border-strong);border-radius:999px;background:rgba(5,5,5,.82);
+  padding:6px 14px;border:1px solid var(--border-strong);border-radius:999px;background:rgba(var(--glass-rgb),.82);
   color:var(--text);font:var(--fs-sm)/1.4 var(--sans);pointer-events:none;text-align:center}
 .v-changing-pill::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;border-radius:50%;
   background:var(--live,var(--accent));vertical-align:1px;animation:vchg 1.4s ease-in-out infinite}
@@ -766,7 +791,7 @@ th,td{border-color:var(--border)}
    the cell count along the bottom - small, translucent, never in the way of the mesh */
 .v-tools{position:absolute;left:12px;top:12px;z-index:6;display:flex;align-items:center;gap:6px}
 .v-up{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 2px 0 10px;
-  border:1px solid var(--border);border-radius:var(--r-md);background:rgba(5,5,5,.74);
+  border:1px solid var(--border);border-radius:var(--r-md);background:rgba(var(--glass-rgb),.74);
   -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);color:var(--text-faint);
   font:500 var(--fs-sm)/1 var(--sans)}
 .v-up select{height:28px;padding:0 22px 0 4px;border:0;border-radius:var(--r-sm);
@@ -774,11 +799,11 @@ th,td{border-color:var(--border)}
   background:transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2386857c' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 7px center/9px 6px}
 .v-up select option{background:var(--surface-2);color:var(--text)}
 .v-up:hover{border-color:var(--border-strong)}
-.v-btn.v-tool{height:30px;background:rgba(5,5,5,.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+.v-btn.v-tool{height:30px;background:rgba(var(--glass-rgb),.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   font-size:var(--fs-sm)}
 /* a near-solid backing: over a light mesh the faint text on a see-through pill could not be read (10 Dec) */
 .v-hint,.v-count{bottom:12px;padding:5px 10px;border:0;border-radius:var(--r-md);
-  background:rgba(5,5,5,.86);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  background:rgba(var(--glass-rgb),.86);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   color:var(--text-muted);font:var(--fs-sm)/1.3 var(--sans)}
 /* a long hint wraps upward rather than losing its end ("Esc to go back" is always read) */
 .v-hint{left:12px;max-width:calc(100% - 180px);white-space:normal;overflow-wrap:break-word;color:var(--text)}
@@ -786,14 +811,14 @@ th,td{border-color:var(--border)}
 .v-count{right:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 /* "Colour by": under the toolbar with room to spare, the toolbar's touch-size buttons included */
 .v-heatctl{left:12px;top:66px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--r-md);
-  background:rgba(5,5,5,.74);color:var(--text-faint);font:var(--fs-sm)/1.4 var(--sans)}
+  background:rgba(var(--glass-rgb),.74);color:var(--text-faint);font:var(--fs-sm)/1.4 var(--sans)}
 .v-heatctl a{color:var(--text);text-decoration:underline;text-decoration-color:var(--text-faint);text-underline-offset:3px}
 .v-heatctl a.on{color:var(--text-bright);text-decoration-color:var(--accent-text)}
 
 /* the heatmap's scale: an upright bar with the limit as a tick, the reading, and the two tools */
 .v-legend{left:auto;right:12px;top:auto;bottom:52px;transform:none;display:flex;flex-direction:column;
   align-items:stretch;gap:6px;width:200px;padding:12px;border:1px solid var(--border);border-radius:10px;
-  background:rgba(5,5,5,.86);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  background:rgba(var(--glass-rgb),.86);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
   color:var(--text-muted);font:var(--fs-sm)/1.3 var(--sans);white-space:nowrap}
 .v-legend .lg-h{display:flex;align-items:center;gap:8px}
 .v-legend b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);
@@ -866,7 +891,7 @@ th,td{border-color:var(--border)}
 /* the readout: what the face reads, against the bar, and why it likely does */
 /* below the floating toolbar and the colour line, never under them; taller than the canvas it scrolls inside itself */
 .v-probe{right:12px;top:104px;max-width:340px;max-height:calc(100% - 160px);overflow-y:auto;padding:12px 14px;border:1px solid var(--border);
-  border-radius:10px;background:rgba(5,5,5,.9);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  border-radius:10px;background:rgba(var(--glass-rgb),.9);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
   color:var(--text-muted);font:var(--fs-md)/1.5 var(--sans)}
 .v-probe .pk{margin-bottom:8px;color:var(--text-faint);font:var(--fs-sm)/1.4 var(--sans)}
 .v-probe .pr-rows{display:grid;grid-template-columns:auto auto minmax(0,1fr);column-gap:12px;row-gap:3px;
@@ -886,7 +911,7 @@ th,td{border-color:var(--border)}
 .v-probe .acts .v-btn{height:28px;font-size:var(--fs-sm)}
 
 /* dialogs */
-.v-modal{background:rgba(0,0,0,.7)}
+.v-modal{background:var(--scrim)}
 .v-modal .box{border:1px solid var(--border);border-radius:10px;background:var(--surface-1);
   color:var(--text);box-shadow:var(--shadow-2)}
 .v-modal .box h3{color:var(--text);font-size:var(--fs-lg);font-weight:600;letter-spacing:-.01em}
@@ -909,7 +934,7 @@ th,td{border-color:var(--border)}
 
 .gc-banner{gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);
   background:var(--surface-2);color:var(--text-muted);font-size:var(--fs-sm);line-height:1.5}
-.gc-banner.warn{border-color:rgba(241,189,99,.3);background:var(--warn-soft);color:var(--warn)}
+.gc-banner.warn{border-color:rgba(var(--warn-rgb),.3);background:var(--warn-soft);color:var(--warn)}
 .gc-spin{border-color:rgba(175,174,162,.22);border-top-color:var(--live)}
 .gc-banner .gc-retry{height:28px;padding:0 10px;border:1px solid var(--border-strong);border-radius:var(--r-md);
   background:transparent;color:inherit;font:500 var(--fs-sm)/1 var(--sans)}
@@ -999,19 +1024,19 @@ th,td{border-color:var(--border)}
 .vm{position:absolute;z-index:6;width:16px;height:16px;transform:translate(-50%,-50%);cursor:pointer;
   user-select:none;font-size:0;line-height:0}
 .vm::before{content:"";position:absolute;left:50%;top:50%;width:7px;height:7px;border-radius:50%;
-  transform:translate(-50%,-50%);background:var(--stone);box-shadow:0 0 0 1px rgba(5,5,5,.6);
+  transform:translate(-50%,-50%);background:var(--stone);box-shadow:0 0 0 1px rgba(var(--glass-rgb),.6);
   transition:transform .12s ease,background-color .12s ease}
 .vm.k-join::before{width:8px;height:8px;background:transparent;
-  box-shadow:inset 0 0 0 1.5px var(--stone),0 0 0 1px rgba(5,5,5,.5)}
+  box-shadow:inset 0 0 0 1.5px var(--stone),0 0 0 1px rgba(var(--glass-rgb),.5)}
 .vm.k-problem::before{background:#d9645a}
 .vm.k-solid::before{background:#cc9e52}
 .vm:hover::before,.vm.hot::before{transform:translate(-50%,-50%) scale(1.4)}
-.vm.sel::before{background:var(--accent);box-shadow:0 0 0 1.5px rgba(5,5,5,.75),0 0 0 4px rgba(210,19,25,.25)}
+.vm.sel::before{background:var(--accent);box-shadow:0 0 0 1.5px rgba(var(--glass-rgb),.75),0 0 0 4px rgba(210,19,25,.25)}
 .vm.hot,.vm.sel,.vm:hover{z-index:8}
 .vm.back{opacity:.35}
 /* the words beside a mark: its tag and what it is, only while pointed at or chosen */
 .vm-l{display:none;position:absolute;left:calc(50% + 9px);top:50%;transform:translateY(-50%);padding:2px 7px;
-  border:1px solid var(--border-strong);border-radius:var(--r-sm);background:rgba(12,12,12,.88);
+  border:1px solid var(--border-strong);border-radius:var(--r-sm);background:rgba(var(--glass-panel-rgb),.88);
   color:var(--text);font:500 11px/1.4 var(--sans);white-space:nowrap;pointer-events:none}
 .vm-l i{font-style:normal;color:var(--text-muted);margin-left:6px}
 .vm:hover .vm-l,.vm.hot .vm-l,.vm.sel .vm-l{display:block}
@@ -1020,13 +1045,13 @@ th,td{border-color:var(--border)}
    still draw them yellow: they are rendered by the server.) */
 .vm.vm-chip{width:auto;min-width:17px;height:17px;padding:0 5px;border-radius:9px;background:rgba(226,224,212,.92);
   color:var(--primary-ink);font:600 10.5px/17px var(--sans);text-align:center;font-variant-numeric:tabular-nums;
-  box-shadow:0 0 0 1px rgba(5,5,5,.55)}
+  box-shadow:0 0 0 1px rgba(var(--glass-rgb),.55)}
 .vm.vm-chip::before{content:none}
 .vm.vm-chip:hover{background:var(--primary-hover)}
 .vm.vm-chip.sel{background:var(--accent);color:var(--accent-ink)}
 /* marks merged at this zoom: their count, quietly */
 .vm-group{position:absolute;z-index:7;min-width:18px;height:18px;padding:0 5px;transform:translate(-50%,-50%);
-  border:1px solid rgba(175,174,162,.5);border-radius:9px;background:rgba(12,12,12,.8);color:var(--text-muted);
+  border:1px solid rgba(175,174,162,.5);border-radius:9px;background:rgba(var(--glass-panel-rgb),.8);color:var(--text-muted);
   font:600 10.5px/16px var(--sans);text-align:center;font-variant-numeric:tabular-nums;cursor:zoom-in;user-select:none}
 .vm-group:hover{border-color:var(--text);color:var(--text-bright)}
 .vm-group.warn{border-color:rgba(217,100,90,.75)}
@@ -1130,7 +1155,7 @@ th,td{border-color:var(--border)}
 
 /* warnings: only when the file gives a real reason, with the parts they are about */
 .tm-warns ul{display:flex;flex-direction:column;gap:8px;list-style:none}
-.tm-warn{display:flex;gap:10px;padding:9px 11px;border:1px solid rgba(241,189,99,.28);border-radius:var(--r-md);
+.tm-warn{display:flex;gap:10px;padding:9px 11px;border:1px solid rgba(var(--warn-rgb),.28);border-radius:var(--r-md);
   background:var(--warn-soft);color:var(--text);font-size:var(--fs-sm);line-height:1.5}
 .tm-warn.info{border-color:var(--border);background:var(--surface-1);color:var(--text-muted)}
 .tm-mark{flex:none;display:inline-grid;place-items:center;width:16px;height:16px;margin-top:1px;border-radius:50%;
@@ -1148,7 +1173,7 @@ th,td{border-color:var(--border)}
 
 /* the foot: the one choice and the one button, held in view while the list scrolls */
 .tm-foot{position:sticky;bottom:0;z-index:3;padding:14px 18px 16px;border-top:1px solid var(--border);
-  background:var(--background);box-shadow:0 -14px 24px -14px rgba(0,0,0,.7)}
+  background:var(--background);box-shadow:var(--shadow-up)}
 .tm-levels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .tm-level{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;padding:8px 10px;
   border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-1);color:var(--text);
@@ -1172,7 +1197,7 @@ th,td{border-color:var(--border)}
 .v-btn.v-tool.on{border-color:var(--border-bright);color:var(--text-bright)}
 .v-btn.v-tool[hidden]{display:none}
 .tm-tip{position:absolute;z-index:7;display:flex;flex-direction:column;gap:1px;max-width:240px;padding:6px 10px;
-  border:1px solid var(--border);border-radius:var(--r-md);background:rgba(5,5,5,.88);pointer-events:none;
+  border:1px solid var(--border);border-radius:var(--r-md);background:rgba(var(--glass-rgb),.88);pointer-events:none;
   -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 .tm-tip[hidden]{display:none}
 .tm-tip b{color:var(--text-bright);font:500 var(--fs-sm)/1.35 var(--mono)}
@@ -1709,8 +1734,8 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rpv-dot.not_fixed,.rp-pin.not_fixed{background:var(--danger)}
 .rpv-dot.left_as_is,.rp-pin.left_as_is{background:var(--warn)}
 .rp-pin{color:#111;font:600 11px/18px var(--sans);padding:0 4px}
-.rp-pin.sel{outline:2px solid #fff;outline-offset:2px}
-.rp-pin:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.rp-pin.sel{outline:2px solid var(--glass-bright);outline-offset:2px}
+.rp-pin:focus-visible{outline:2px solid var(--glass-bright);outline-offset:2px}
 .rp-pin[hidden]{display:none!important}
 .rpv-ctl{position:absolute;left:14px;top:14px;z-index:9;display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;
   max-width:calc(100% - 28px)}
@@ -1720,7 +1745,7 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 /* (2026-12-01, owner: "cleaner and sleeker"): one dark glass pill per switch, the chosen side a raised stone chip in
    bright ink - clear without being the brightest thing on the screen; a side's reason in small quiet type under it */
 .rpv-sw{display:flex;flex-direction:column;align-items:flex-start;gap:5px;max-width:260px}
-.vo-seg.rpv-switch{gap:2px;padding:3px;border:1px solid var(--border);border-radius:9px;background:rgba(12,12,12,.78);
+.vo-seg.rpv-switch{gap:2px;padding:3px;border:1px solid var(--border);border-radius:9px;background:rgba(var(--glass-panel-rgb),.78);
   -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);box-shadow:none}
 .vo-seg.rpv-switch button{height:26px;padding:0 11px;border-radius:6px;color:var(--text-faint);font:500 var(--fs-sm)/1 var(--sans);
   transition:color .12s,background .12s}
@@ -1743,7 +1768,7 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rpv-opt:disabled{opacity:.45;cursor:default}
 .rpv-opt:focus-visible{outline:2px solid var(--accent-line,var(--accent));outline-offset:-2px}
 .rpv-legend{position:absolute;left:14px;bottom:14px;z-index:9;display:flex;gap:14px;padding:6px 12px;
-  border:1px solid var(--border);border-radius:999px;background:rgba(12,12,12,.78);-webkit-backdrop-filter:blur(8px);
+  border:1px solid var(--border);border-radius:999px;background:rgba(var(--glass-panel-rgb),.78);-webkit-backdrop-filter:blur(8px);
   backdrop-filter:blur(8px);color:var(--text-muted);font-size:var(--fs-xs)}
 .rpv-legend .rpv-dot{width:8px;height:8px;transform:none}
 .rpv-legend[hidden]{display:none}
@@ -1963,11 +1988,11 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .v-cnote{margin:8px 0 0;color:var(--text-muted);font:400 var(--fs-sm)/1.5 var(--sans)}
 
 /* ---- the numbers on the part: small neutral pills; the one under the pointer takes the accent ---- */
-.v-pin{min-width:18px;height:18px;padding:0 5px;border:1px solid rgba(255,255,255,.12);border-radius:4px;
+.v-pin{min-width:18px;height:18px;padding:0 5px;border:1px solid var(--pin-line);border-radius:4px;
   background:var(--surface-raised);color:var(--text);font:500 var(--fs-xs)/16px var(--sans);font-variant-numeric:tabular-nums;
   box-shadow:0 1px 2px rgba(0,0,0,.5)}
 .v-pin:hover{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);box-shadow:0 1px 2px rgba(0,0,0,.5)}
-.v-pin.back{opacity:.45;border-color:rgba(255,255,255,.12)}
+.v-pin.back{opacity:.45;border-color:var(--pin-line)}
 
 /* ---- the changed places on a changed mesh: plain rows ---- */
 .v-done .d-row{gap:10px;margin:0;padding:10px 0;border-top:1px solid var(--divider)}
@@ -1979,13 +2004,13 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 
 /* ---- Before | After: a hairline and one small round grip; the whole 24px strip round the line drags it (14 Dec) ---- */
 .v-split{width:24px;margin-left:-12px;border-left:0;pointer-events:auto;cursor:ew-resize;touch-action:none}
-.v-split::before{content:"";position:absolute;top:0;bottom:0;left:11.5px;width:1px;background:rgba(232,233,235,.5)}
+.v-split::before{content:"";position:absolute;top:0;bottom:0;left:11.5px;width:1px;background:var(--split-line)}
 .v-split-h{top:50%;left:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;display:grid;place-items:center;
   background:var(--surface-raised);border:1px solid var(--border-strong);color:var(--text-muted);box-shadow:0 1px 3px rgba(0,0,0,.5)}
 .v-split:hover::before,.v-split-drag .v-split::before{background:var(--accent)}
 .v-split:hover .v-split-h,.v-split-drag .v-split-h{border-color:var(--accent);color:var(--text)}
 .v-split-t{top:12px;bottom:auto;padding:0;border-radius:0;background:none;color:var(--text-muted);
-  font:500 var(--fs-xs)/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;text-shadow:0 1px 2px rgba(0,0,0,.8);pointer-events:none}
+  font:500 var(--fs-xs)/1 var(--sans);letter-spacing:.04em;text-transform:uppercase;text-shadow:0 1px 2px var(--glass-shadow);pointer-events:none}
 .v-split-b{right:20px}.v-split-a{left:20px}
 .v-split-drag,.v-split-drag *{cursor:ew-resize!important;user-select:none}
 
@@ -1994,12 +2019,16 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 
 /* ---- the controls over the mesh viewport: quiet glass on the gradient, no web-link underlines (14 Dec) ---- */
 .viewer .vt,.viewer .v-heatctl,.viewer .v-hint,.viewer .v-count{
-  background:rgba(14,13,12,.6);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
-  border:1px solid rgba(255,255,255,.07);box-shadow:none}
+  background:rgba(var(--glass-panel-rgb),.6);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  border:1px solid var(--glass-line);box-shadow:none}
 .viewer .vt{top:14px}
 .viewer .v-heatctl{top:58px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:3px 4px 3px 10px;
   color:var(--text-faint);white-space:nowrap;font-size:var(--fs-sm)}
 .viewer .v-heatctl a{padding:3px 8px;border-radius:6px;color:var(--text-muted);text-decoration:none;cursor:pointer}
 .viewer .v-heatctl a:hover{color:var(--text)}
-.viewer .v-heatctl a.on{background:rgba(255,255,255,.09);color:var(--text-bright)}
-.viewer .v-hint,.viewer .v-count{color:rgba(226,224,212,.62);font-size:11px;padding:3px 8px}
+.viewer .v-heatctl a.on{background:var(--glass-on);color:var(--text-bright)}
+.viewer .v-hint,.viewer .v-count{color:var(--glass-ink);font-size:11px;padding:3px 8px}
+
+/* ---------------------------------------------------------------- light ---- */
+/* LIGHT (Settings > Appearance, tokens.css html[data-theme="light"]): the few rules a token cannot carry */
+html[data-theme="light"] .rpv-why{text-shadow:none}

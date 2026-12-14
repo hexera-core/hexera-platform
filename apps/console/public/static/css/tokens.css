@@ -141,7 +141,112 @@
   --part-tint-6:#8e5aa6;
   --part-tint-7:#a89f91;                 /* (no red: the picked faces are the theme's red) */
   --part-cut:var(--text);                /* the line a section draws across the part */
+
+  /* THE GLASS over the viewport (the toolbar, "Colour by", the hints, the readouts), as rgb triples so each rule keeps
+     its own strength: rgba(var(--glass-rgb),.74). Dark glass on the dark viewport; paper glass on the light one. */
+  --glass-rgb:5,5,5;
+  --glass-panel-rgb:12,12,12;            /* the warmer glass of labels and switches on the part */
+  --glass-line:rgba(255,255,255,.07);    /* the glass's own hairline */
+  --glass-on:rgba(255,255,255,.09);      /* the chosen word on the glass */
+  --glass-ink:rgba(226,224,212,.62);     /* the quiet words on the glass: the hint, the count */
+  --glass-bright:#fff;                   /* a figure or a mark that must stand out on the glass */
+  --glass-shadow:rgba(0,0,0,.8);         /* the shadow that lifts a word straight off the part */
+  --scrim:rgba(0,0,0,.7);                /* behind a dialog */
+  --split-line:rgba(232,233,235,.5);     /* Before | After: the hairline across the viewport */
+  --pin-line:rgba(255,255,255,.12);      /* the numbers on the part: their edge */
+  --shadow-up:0 -14px 24px -14px rgba(0,0,0,.7);
+  /* the status colours as rgb triples, for their hairlines at the strength each rule picks */
+  --warn-rgb:241,189,99;
+  --danger-rgb:255,107,94;
+  --warn-hover:#f6d08f;
 }
+
+/* /
+   THE VIEWPORT'S BACKDROP (Settings > Viewport). Charcoal is the default above; Neutral is the navy-to-slate gradient.
+   shell/appearance.js sets data-viewport (and data-theme) on <html> before the first paint; the viewers re-read these
+   two values when it changes ("hexera:theme").
+/ */
+html[data-viewport="neutral"]{
+  --viewer-canvas-top:#0c182a;          /* navy at the top */
+  --viewer-canvas:#32455a;              /* slate at the foot */
+}
+
+/* /
+   LIGHT (Settings > Appearance). Warm paper under the same three colours: near-black ink, stone hairlines and the
+   same crimson. The ladder still climbs toward the eye: the page, the panels, then white for what floats. Every text
+   value holds 4.5:1 on the panels (faint labels 3:1 or better); the status colours are darkened to hold it on paper.
+   The part keeps its colours: copper with dark mesh lines reads on the light viewport as it does on the dark one.
+/ */
+html[data-theme="light"]{
+  --canvas:#ebe8e1;
+  --background:#f4f2ed;
+  --surface-1:#f9f8f5;
+  --surface-2:#efede7;
+  --surface-raised:#ffffff;
+  --viewer-frame:#f4f2ed;
+  --viewer-canvas-top:#d9d6d0;          /* light charcoal: warm grey at the top... */
+  --viewer-canvas:#f1efea;              /* ...to paper at the foot */
+  --border:rgba(40,38,30,.14);
+  --border-strong:rgba(40,38,30,.26);
+  --border-bright:rgba(40,38,30,.5);
+
+  --text:#1f1d18;
+  --text-muted:#57544b;
+  --text-faint:#74716a;
+  --text-bright:#0f0e0b;
+
+  --accent-text:#b5161b;
+  --accent-display:#c0161c;
+  --accent-line:rgba(181,22,27,.5);
+  --selected:rgba(40,38,30,.07);
+
+  /* the primary action on paper: solid ink, the site's dark button */
+  --primary:#1f1d18;
+  --primary-hover:#000;
+  --primary-ink:#f7f6f2;
+  --live:#1f1d18;
+
+  --stone:#7a786e;
+  --stone-bright:#57544b;
+  --stone-muted:#a3a196;
+  --stone-soft:rgba(40,38,30,.08);
+  --chart-s3:#bdbbb1;
+  --chart-s4:#d6d4cb;
+
+  --ok:#1c7a4a;      --ok-soft:rgba(28,122,74,.1);
+  --warn:#8f5507;    --warn-soft:rgba(176,110,10,.12);
+  --danger:#be3328;  --danger-soft:rgba(190,51,40,.09);
+  --warn-rgb:143,85,7;
+  --danger-rgb:190,51,40;
+  --warn-hover:#6e4105;
+
+  --mesh-canvas:#f4f2ed;
+  --divider:rgba(40,38,30,.09);
+  --hover:rgba(40,38,30,.05);
+  --shadow-1:0 1px 2px rgba(40,38,30,.12);
+  --shadow-2:0 18px 48px -24px rgba(40,38,30,.35);
+  --shadow-up:0 -14px 24px -14px rgba(40,38,30,.16);
+
+  --overlay-well:#ebe8e1;
+  --overlay-on:#ffffff;
+
+  --glass-rgb:250,249,246;
+  --glass-panel-rgb:250,249,246;
+  --glass-line:rgba(40,38,30,.12);
+  --glass-on:rgba(40,38,30,.08);
+  --glass-ink:var(--text-muted);
+  --glass-bright:var(--text-bright);
+  --glass-shadow:rgba(255,255,255,.7);
+  --scrim:rgba(31,29,24,.4);
+  --split-line:rgba(40,38,30,.45);
+  --pin-line:rgba(40,38,30,.16);
+}
+html[data-theme="light"][data-viewport="neutral"]{
+  --viewer-canvas-top:#c9d3de;          /* light neutral: a soft blue-grey at the top... */
+  --viewer-canvas:#eef2f6;              /* ...to near-white at the foot */
+}
+html[data-theme="light"] ::selection{background:rgba(210,19,25,.2)}
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{background:rgba(40,38,30,.4)}
 
 html,body{height:100%;font-family:var(--sans);font-size:14px;line-height:1.65;
   color:var(--text);background:var(--canvas);
