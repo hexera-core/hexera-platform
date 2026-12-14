@@ -1,6 +1,7 @@
 # Responsibility: Verify archive extraction bounds every dimension and refuses every hostile entry shape.
 from __future__ import annotations
 
+import gzip
 import io
 import tarfile
 
@@ -352,3 +353,67 @@ def test_the_archive_is_inflated_once_and_not_twice(tmp_path):
     assert reader.bytes_read <= compressed * 1.2, (
         f"the archive was read {reader.bytes_read / compressed:.2f} times over "
         f"({reader.bytes_read} of {compressed} compressed bytes): the header pass is back")
+
+
+def _raw_tar(entries):
+    """Uncompressed tar bytes with the end-of-archive marker STRIPPED, so a following gzip
+    member's blocks read as a continuation of the same tar stream."""
+    buf = io.BytesIO()
+    tf = tarfile.open(fileobj=buf, mode="w")
+    for name, data in entries:
+        ti = tarfile.TarInfo(name)
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+    # EXACTLY where the end-of-archive marker would start. Stripping trailing NULs instead would
+    # also eat the last member's own 512-block padding and corrupt the boundary.
+    end = tf.offset
+    tf.close()
+    return buf.getvalue()[:end]
+
+
+def test_a_truncated_return_is_refused_at_every_cut_point(tmp_path):
+    """A SHORT DOWNLOAD MUST NEVER READ AS A COMPLETE MESH.
+
+    tarfile's own streaming gzip mode (`r|gz`) drives `tarfile._Stream`, which inflates without
+    ever reading the gzip CRC/length trailer: a truncated archive ends through StopIteration
+    rather than raising, and the extraction returns SUCCESS having written only the members that
+    happened to decompress. `_extract_over` then merges that partial tree over the attempt's live
+    workspace, overwriting staged inputs - the exact outcome the staging design exists to prevent.
+
+    Measured on this archive shape: `r:gz` refused all 99 cut points, `r|gz` reported success at
+    three of them. This asserts every cut is refused.
+    """
+    import random as _random
+    payload = _random.Random(99).randbytes(4096)
+    buf = _tar([(f"constant/f{i}", payload) for i in range(60)])
+    whole = buf.getvalue()
+
+    accepted = []
+    for pct in range(1, 100):
+        cut = len(whole) * pct // 100
+        dest = tmp_path / f"ws{pct}"
+        try:
+            safe_extract_tar(fileobj=io.BytesIO(whole[:cut]), dest=dest, limits=_SMALL)
+            accepted.append(pct)
+        except WorkspaceExtractionError:
+            pass
+        assert not dest.exists() or not any(dest.iterdir()), f"partial tree left at {pct}%"
+    assert not accepted, f"a truncated archive extracted as complete at {accepted}% cut points"
+
+
+def test_only_the_first_member_of_a_concatenated_gzip_is_not_the_whole_archive(tmp_path):
+    """EVERY GUARD MUST SEE THE WHOLE FILE, not a prefix the sender chose.
+
+    `tarfile._Stream` decodes only the FIRST member of a concatenated gzip stream, where
+    `gzip.GzipFile` decodes all of them. Under `r|gz` an archive built as
+    gzip(benign) || gzip(offending) extracted the benign prefix and returned success, while the
+    ratio guard still counted the bytes of the parts it never inspected. Here the traversal in
+    the second member has to be found.
+    """
+    head = gzip.compress(_raw_tar([("constant/ok1", b"x" * 100)]))
+    tail = gzip.compress(_raw_tar([("../evil", b"y" * 100)]))
+    dest = tmp_path / "ws"
+    with pytest.raises(WorkspaceExtractionError) as ei:
+        safe_extract_tar(fileobj=io.BytesIO(head + tail), dest=dest, limits=_SMALL)
+    assert "traversal" in str(ei.value).lower(), str(ei.value)
+    assert not dest.exists() or not any(dest.iterdir()), "partial tree not removed"

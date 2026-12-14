@@ -2,10 +2,13 @@
 # Boundaries: bounded by size, entry count, compression ratio and member type, and confined to the destination.
 from __future__ import annotations
 
+import contextlib
+import gzip
 import shutil
 import stat
 import tarfile
 import tempfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, NoReturn, cast
@@ -306,8 +309,26 @@ def _extract_fresh(*, fileobj: BinaryIO | None, path: str | Path | None, dest_p:
         # single bit flipped (bit 23, then bit 30) and the cgroup never passed 6.91 GiB of its
         # 16 GiB, so the CAUSE is below this file and is not claimed here - but this pass was
         # the exposure, and removing it removes a full archive's worth of it.
-        with tarfile.open(name=str(path) if path is not None else None,
-                          fileobj=fileobj, mode="r|gz") as tf:
+        # THE GZIP LAYER IS EXPLICIT, AND `r|gz` IS NOT USED. Streaming tarfile's OWN gzip mode
+        # drives `tarfile._Stream`, which inflates without ever reading the gzip trailer: a
+        # TRUNCATED archive then ends through StopIteration instead of raising, and this function
+        # returned SUCCESS having written only the members that happened to decompress. Measured
+        # on a 60-member, 247,456 B archive cut at every 1% point: `r:gz` refused all 99 of them,
+        # `r|gz` reported success at 3. `_extract_over` would then merge that partial tree over
+        # the attempt's live workspace and overwrite staged inputs with it - the exact outcome
+        # the staging design exists to prevent. `_Stream` also decodes only the FIRST member of a
+        # CONCATENATED gzip stream, so every guard below would apply to a prefix the sender chose
+        # while the ratio guard still counted the whole file's bytes.
+        #
+        # `gzip.GzipFile` does both correctly - it verifies the CRC and length trailer, and it
+        # decodes every member - and it is still ONE forward pass over the compressed bytes,
+        # which is the whole point of the change. `mode="r|"` reads the uncompressed tar from it
+        # as a stream.
+        with contextlib.ExitStack() as stack:
+            raw = (stack.enter_context(open(path, "rb")) if path is not None
+                   else cast("BinaryIO", fileobj))
+            gz = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb"))
+            tf = stack.enter_context(tarfile.open(fileobj=gz, mode="r|"))
             run = _Running()
             members = iter(tf)
             while True:
@@ -347,10 +368,24 @@ def _extract_fresh(*, fileobj: BinaryIO | None, path: str | Path | None, dest_p:
                 actual = target.stat().st_size
                 if actual != m.size:
                     _reject(f"archive entry {m.name!r} wrote {actual} bytes, expected {m.size}")
+
+            # THE TAR ENDS BEFORE THE GZIP STREAM DOES. tarfile stops at the two zero blocks, so
+            # the trailer that proves the archive is whole - CRC32 and ISIZE - is still unread,
+            # and a return truncated after its last member would pass silently. The two-pass form
+            # got this for free by inflating everything; here it is one short read of the padding
+            # that follows the marker, and it is what makes a truncated archive raise.
+            try:
+                while gz.read(1024 * 1024):
+                    pass
+            except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+                _reject(f"archive is malformed or truncated: {type(exc).__name__}")
     except WorkspaceExtractionError:
         shutil.rmtree(dest_p, ignore_errors=True)               # remove the partial tree, fail closed
         raise
-    except (tarfile.TarError, OSError, EOFError) as exc:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+        # zlib.error IS IN THE LIST because gzip can surface a raw one on corrupt deflate data,
+        # and an exception that is not caught here skips the rmtree above: the partial tree would
+        # survive a failure, which is the one thing this function must never do.
         shutil.rmtree(dest_p, ignore_errors=True)
         raise WorkspaceExtractionError(
             f"archive extraction failed: {type(exc).__name__}") from exc
