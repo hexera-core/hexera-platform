@@ -140,13 +140,26 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 #: through `contracts/mesh_execution.submitting_snappy_ranks` and `gce_vm.instance_body` writes it
 #: onto the instance as the `snappy-ranks` metadata key ONLY when one is pinned, the startup
 #: script reads that attribute back and passes it to the container as MESH_SNAPPY_RANKS, and this
-#: module's read above is the other end of it. Unpinned is byte-identical to before: no key, an
-#: empty variable, no pin (tests/unit/platform/test_a_pinned_rank_count_reaches_the_mesher). The
-#: experiment is now a matter of setting MESH_SNAPPY_RANKS on the worker between dispatches - it
-#: is read at submit time, so no restart - and nothing here needs editing until its table exists.
+#: module's read above is the other end of it. Unpinned dispatches the keys it always dispatched:
+#: no key, an empty variable, no pin
+#: (tests/unit/platform/test_a_pinned_snappy_rank_count_reaches_the_vm, and the whole-body
+#: comparison in tests/unit/engines/test_the_machine_outlives_the_whole_chain). The experiment is
+#: now a matter of putting MESH_SNAPPY_RANKS in the DISPATCHING WORKER's environment and sending
+#: one plate run per value: the submitting read happens per dispatch rather than at import, so one
+#: worker process serves successive values - though giving a containerised worker a new
+#: environment is still that worker's restart, which is not free while a job is in flight.
+#: Nothing here needs editing until the table exists.
+#:
 #: THE CLOUD RUN ROUTE STILL DOES NOT CARRY IT (adapters/mesh_execution/cloud_run_client
-#: ._trigger_job passes five overrides), so the two routes differ; that route's job is 8 vCPU, its
-#: quota arm already gives 8, and no plate goes down it.
+#: ._trigger_job passes five named overrides plus the return budget), so the two routes differ -
+#: as they already did for the layer angle, which that route does not carry either. That job is
+#: 8 vCPU, so its quota arm gives 8 whatever this says, and no plate-sized mesh goes down it.
+#:
+#: NOR DOES EITHER ROUTE CARRY MESH_THREADS OR MESH_CFMESH_THREADS, which is the same gap one
+#: step further on and is NOT fixed here: no metadata key, no `-e`, no Dockerfile or deploy/ line,
+#: so every mesh this product has built ran on this module's defaults - MESH_THREADS 8 and
+#: MESH_CFMESH_THREADS blank, which `threads_for` resolves to the same 8 - on boxes of up to 64
+#: cores. Those are a cfMesh question rather than a snappy one and want their own measurement.
 SNAPPY_HARD_MAX_RANKS: int = 12
 
 #: THE CONJUGATE MESHER'S MPI RANKS, and the one reason it has them is not speed.

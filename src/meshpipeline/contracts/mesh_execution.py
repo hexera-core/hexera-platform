@@ -217,7 +217,10 @@ def submitting_snappy_ranks() -> str:
     mesher's own reader: `determinism` resolves `MESH_SNAPPY_RANKS` once at import, so an operator
     who sets it after the worker started gets it carried to the next VM while the worker's own
     local meshes stay unpinned. That is the right way round - the pin is for the machine the mesh
-    is built on - and it is why a pinned experiment does not need the worker restarted.
+    is built on - and it is what lets ONE worker process dispatch a rank sweep at several values.
+    It is not a claim that the sweep needs no restart: a containerised worker takes its
+    environment at container start (docker-compose.yml forwards `.env` into this service), so
+    changing the value there is still that worker's restart.
 
     STRIPPED AND OTHERWISE RAW. "" means carry nothing, and a metadata key present with an empty
     value is the one shape the mesher must not be sent: `get` of an absent attribute yields
