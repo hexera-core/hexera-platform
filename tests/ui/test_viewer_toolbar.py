@@ -260,8 +260,8 @@ def test_snapshot_saves_the_view_on_the_chosen_background_and_size(live, tmp_pat
     assert (shots["white"]["width"], shots["white"]["height"]) == (2 * w, 2 * h), shots
     assert shots["white"]["corner"] == [255, 255, 255, 255], shots
     assert shots["clear"]["corner"][3] == 0, shots
-    # the scene's own background is the gradient: its top-left corner is the gradient's top (charcoal, #141311)
-    assert shots["scene"]["corner"][:3] == pytest.approx([0x14, 0x13, 0x11], abs=3), shots
+    # the scene's own background is the gradient: its top-left corner is the gradient's top (Classic CAE, #1b3a5c)
+    assert shots["scene"]["corner"][:3] == pytest.approx([0x1b, 0x3a, 0x5c], abs=3), shots
     assert shots["scene"]["corner"][3] == 255, shots
     # the canvas is the same size after every picture
     assert live.evaluate(f"{V}.size()") == [w, h]
@@ -293,6 +293,6 @@ def test_the_part_is_a_matte_mid_tone_grey_read_from_the_theme(live, tmp_path):
     # the wall wears the body colour (copper, 14 Dec), whatever order the patches come in; a soft sheen, little ambient
     assert got["first"] == pytest.approx([0xb0 / 255, 0x65 / 255, 0x3a / 255], abs=1e-3), got
     assert got["material"]["ambient"] == pytest.approx(0.20) and got["material"]["specular"] == pytest.approx(0.22), got
-    # the scene is drawn clear over the theme's navy-to-slate gradient
-    assert got["canvas"] == "#38332e" and got["bg"] == [0, 0, 0, 0], got
+    # the scene is drawn clear over the theme's gradient (Classic CAE, the default set: blue to light steel)
+    assert got["canvas"] == "#8aa5c0" and got["bg"] == [0, 0, 0, 0], got
     assert_clean(live, "the part's colours")

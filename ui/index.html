@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@300;400;500;600&family=Cormorant:wght@600&family=Geist:wght@300;400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <!-- SETTINGS BEFORE THE FIRST PAINT (shell/appearance.js keeps the same two keys): a light page never flashes dark -->
-<script>try{var d=document.documentElement,s=localStorage;d.dataset.theme=s.getItem("hexera.theme")==="light"?"light":"dark";d.dataset.viewport=s.getItem("hexera.viewport")==="neutral"?"neutral":"charcoal"}catch(e){}</script>
+<script>try{var d=document.documentElement,s=localStorage,v;d.dataset.theme=s.getItem("hexera.theme")==="light"?"light":"dark";v=s.getItem("hexera.viewport");d.dataset.viewport=/^(cae|softblue|charcoal|neutral|studio|teal|blueprint|slate)$/.test(v)?v:"cae"}catch(e){}</script>
 <link rel="stylesheet" href="/static/css/tokens.css">
 <link rel="stylesheet" href="/static/css/shell.css">
 <link rel="stylesheet" href="/static/css/chat.css">
