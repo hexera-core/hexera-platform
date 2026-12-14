@@ -286,3 +286,69 @@ def test_default_limits_are_sane():
     validate_limits(lim)
     assert lim.max_total_uncompressed_bytes > lim.max_file_bytes > 0
     assert not lim.allow_symlinks and not lim.allow_hardlinks
+
+
+class _CountingReader:
+    """A seekable file-like that remembers how many bytes were actually READ through it.
+
+    `_extract_fresh` measures the archive with seek/tell before it opens it, and seeking reads
+    nothing, so a count of read() bytes is a clean count of the compressed stream's passes.
+    """
+
+    def __init__(self, buf):
+        self._buf = buf
+        self.bytes_read = 0
+
+    def read(self, n=-1):
+        chunk = self._buf.read(n)
+        self.bytes_read += len(chunk)
+        return chunk
+
+    def readinto(self, b):                       # gzip/tarfile may use the buffered form
+        data = self.read(len(b))
+        b[:len(data)] = data
+        return len(data)
+
+    def seek(self, *a, **k):
+        return self._buf.seek(*a, **k)
+
+    def tell(self):
+        return self._buf.tell()
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def close(self):
+        pass
+
+
+def test_the_archive_is_inflated_once_and_not_twice(tmp_path):
+    """A returned workspace is decompressed ONE time, not two.
+
+    `mode="r:gz"` plus `getmembers()` walked every header by inflating the whole archive, then
+    the write loop inflated it again: on job 93e92d71's 5,420,841,416 B return that was 58.7 s
+    and 23.4 GB of zlib spent to learn 140 TarInfos, and it is the pass both of that job's
+    SIGSEGVs died in - each leaving an EMPTY staging directory and an instruction pointer inside
+    zlib's `inflate_fast`. This asserts the bytes actually read through the archive's own file
+    handle, so restoring the second pass fails here rather than only showing up as a slower run.
+    """
+    import random
+    # INCOMPRESSIBLE AND DETERMINISTIC. A repeating pattern compresses ~120x and trips the
+    # ratio guard before the read count can be asserted; a fixed seed keeps the archive the
+    # same on every run while leaving gzip nothing to find.
+    payload = random.Random(20261213).randbytes(512 * 1024)
+    buf = _tar([(f"constant/f{i}", payload) for i in range(8)])
+    compressed = len(buf.getvalue())
+    buf.seek(0)
+    reader = _CountingReader(buf)
+
+    written = safe_extract_tar(fileobj=reader, dest=tmp_path / "ws", limits=_SMALL)
+
+    assert written == len(payload) * 8
+    assert (tmp_path / "ws" / "constant" / "f0").read_bytes() == payload
+    assert reader.bytes_read <= compressed * 1.2, (
+        f"the archive was read {reader.bytes_read / compressed:.2f} times over "
+        f"({reader.bytes_read} of {compressed} compressed bytes): the header pass is back")

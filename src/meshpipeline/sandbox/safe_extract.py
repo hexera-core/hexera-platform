@@ -79,37 +79,66 @@ def _safe_member_path(dest: Path, name: str, limits: ExtractionLimits) -> Path:
     return target
 
 
-def _validate_members(members: list[tarfile.TarInfo], dest: Path, limits: ExtractionLimits,
-                      archive_bytes: int) -> None:
-    if len(members) > limits.max_entries:
-        _reject(f"archive has {len(members)} entries, over the {limits.max_entries} cap")
-    total = 0
-    seen: set[str] = set()
-    for m in members:
-        _safe_member_path(dest, m.name, limits)                 # path safety (raises on violation)
-        norm = m.name.replace("\\", "/").rstrip("/")
-        if norm in seen:
-            _reject(f"archive has a duplicate entry path: {m.name!r}")
-        seen.add(norm)
-        if m.issym() and not limits.allow_symlinks:
-            _reject(f"archive contains a symlink (disallowed): {m.name!r}")
-        if m.islnk() and not limits.allow_hardlinks:
-            _reject(f"archive contains a hard link (disallowed): {m.name!r}")
-        if m.ischr() or m.isblk() or m.isfifo() or m.isdev():
-            _reject(f"archive contains a device/FIFO special file: {m.name!r}")
-        if m.mode & (stat.S_ISUID | stat.S_ISGID):
-            _reject(f"archive entry has setuid/setgid bits: {m.name!r}")
-        if m.isreg():
-            if m.size > limits.max_file_bytes:
-                _reject(f"archive entry {m.name!r} is {m.size} bytes, over the "
-                        f"{limits.max_file_bytes} per-file cap")
-            total += m.size
-    if total > limits.max_total_uncompressed_bytes:
-        _reject(f"archive expands to {total} bytes, over the "
-                f"{limits.max_total_uncompressed_bytes} total cap (possible decompression bomb)")
-    if archive_bytes > 0 and (total / archive_bytes) > limits.max_ratio:
-        _reject(f"archive compression ratio {total / archive_bytes:.1f}x exceeds the "
-                f"{limits.max_ratio}x cap (possible decompression bomb)")
+class _Running:
+    """What the per-header validator carries between members: a count, the paths already seen,
+    and the uncompressed bytes the headers have declared so far."""
+
+    __slots__ = ("count", "declared", "seen")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.declared = 0
+        self.seen: set[str] = set()
+
+
+def _validate_member(m: tarfile.TarInfo, dest: Path, limits: ExtractionLimits,
+                     archive_bytes: int, run: _Running) -> None:
+    """Every check the whole-archive validator made, applied as each header arrives.
+
+    NONE OF THESE EVER NEEDED EVERY HEADER IN HAND. Each is either per-member - path safety,
+    member type, mode bits, the per-file size cap - or a running total: the entry count, the
+    duplicate-path set, the total uncompressed bytes, and the compression ratio. Collecting all
+    of them first bought nothing but the order the rejections come in, and it cost a complete
+    inflation of the archive before a single byte was written: measured at 58.7 s on job
+    93e92d71's 5,420,841,416 B return (140 members, expanding to 23,398,069,489 B), for 140
+    headers and 10 MB of RSS.
+
+    THE BOMB GUARD STILL FIRES BEFORE THE BOMB IS WRITTEN, because it is checked against the
+    sizes the headers DECLARE, and a decompression bomb declares them: the running total and the
+    ratio are both tested here, before this member's data is read. A header that LIES about its
+    size is caught by the two checks that were always downstream of this one and still are - the
+    mid-stream `written` cap and the `actual != m.size` comparison after the file is closed.
+
+    The rejection wording is kept, because it is what the security suite reads.
+    """
+    run.count += 1
+    if run.count > limits.max_entries:
+        _reject(f"archive has at least {run.count} entries, over the {limits.max_entries} cap")
+    _safe_member_path(dest, m.name, limits)                     # path safety (raises on violation)
+    norm = m.name.replace("\\", "/").rstrip("/")
+    if norm in run.seen:
+        _reject(f"archive has a duplicate entry path: {m.name!r}")
+    run.seen.add(norm)
+    if m.issym() and not limits.allow_symlinks:
+        _reject(f"archive contains a symlink (disallowed): {m.name!r}")
+    if m.islnk() and not limits.allow_hardlinks:
+        _reject(f"archive contains a hard link (disallowed): {m.name!r}")
+    if m.ischr() or m.isblk() or m.isfifo() or m.isdev():
+        _reject(f"archive contains a device/FIFO special file: {m.name!r}")
+    if m.mode & (stat.S_ISUID | stat.S_ISGID):
+        _reject(f"archive entry has setuid/setgid bits: {m.name!r}")
+    if m.isreg():
+        if m.size > limits.max_file_bytes:
+            _reject(f"archive entry {m.name!r} is {m.size} bytes, over the "
+                    f"{limits.max_file_bytes} per-file cap")
+        run.declared += m.size
+        if run.declared > limits.max_total_uncompressed_bytes:
+            _reject(f"archive expands to {run.declared} bytes, over the "
+                    f"{limits.max_total_uncompressed_bytes} total cap "
+                    f"(possible decompression bomb)")
+        if archive_bytes > 0 and (run.declared / archive_bytes) > limits.max_ratio:
+            _reject(f"archive compression ratio {run.declared / archive_bytes:.1f}x exceeds the "
+                    f"{limits.max_ratio}x cap (possible decompression bomb)")
 
 
 #: Naming what made an archive too big reads its headers, which means inflating it: no longer
@@ -262,15 +291,36 @@ def _extract_fresh(*, fileobj: BinaryIO | None, path: str | Path | None, dest_p:
 
     written = 0
     try:
+        # ONE PASS, NOT TWO. `mode="r:gz"` plus `tf.getmembers()` inflated the ENTIRE archive to
+        # walk its headers and then inflated it again to write the files: 23,398,069,489 B of
+        # zlib twice over for one collection, the first pass measured at 58.7 s on job
+        # 93e92d71's return and producing nothing but 140 TarInfos.
+        #
+        # THAT PASS IS WHERE THE WORKER DIED, TWICE, ON THE SAME CUSTOMER MESH. Both SIGSEGVs
+        # (14:53:35Z and 18:55:51Z, 4 h 02 m apart) left their staging directory EMPTY - past
+        # the mkdtemp, before the first `open(target, "wb")` - and both faulting instruction
+        # pointers resolve inside zlib's `inflate_fast` in the python3.11 binary. The gap from
+        # "collected ... (5.05 GiB)" to the crash was 48 s and 44 s against an enumeration
+        # measured at 58.7 s. A finished 69,313,632-cell mesh, rc 0 and checkMesh clean on both
+        # regions, was discarded each time. The fault address is the instruction pointer with a
+        # single bit flipped (bit 23, then bit 30) and the cgroup never passed 6.91 GiB of its
+        # 16 GiB, so the CAUSE is below this file and is not claimed here - but this pass was
+        # the exposure, and removing it removes a full archive's worth of it.
         with tarfile.open(name=str(path) if path is not None else None,
-                          fileobj=fileobj, mode="r:gz") as tf:
-            try:
-                members = tf.getmembers()
-            except (tarfile.TarError, OSError, EOFError) as exc:
-                _reject(f"archive is malformed or truncated: {type(exc).__name__}")
-            _validate_members(members, dest_p, lim, archive_bytes)
-
-            for m in members:
+                          fileobj=fileobj, mode="r|gz") as tf:
+            run = _Running()
+            members = iter(tf)
+            while True:
+                # ONLY the header advance is read as "malformed or truncated". A failure writing
+                # a member is not the archive's fault and still falls to the handler below, which
+                # is the split the two-pass form got from having a `getmembers()` to wrap.
+                try:
+                    m = next(members)
+                except StopIteration:
+                    break
+                except (tarfile.TarError, OSError, EOFError) as exc:
+                    _reject(f"archive is malformed or truncated: {type(exc).__name__}")
+                _validate_member(m, dest_p, lim, archive_bytes, run)
                 target = _safe_member_path(dest_p, m.name, lim)
                 if m.isdir():
                     target.mkdir(parents=True, exist_ok=True)
@@ -278,6 +328,8 @@ def _extract_fresh(*, fileobj: BinaryIO | None, path: str | Path | None, dest_p:
                 if not m.isreg():
                     continue                                    # non-reg already rejected in validation
                 target.parent.mkdir(parents=True, exist_ok=True)
+                # IN STREAM MODE this handle is only good until the next header, which is why the
+                # member is written here and not collected for later.
                 src = tf.extractfile(m)
                 if src is None:
                     _reject(f"archive entry {m.name!r} could not be read")
