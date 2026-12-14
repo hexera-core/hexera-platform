@@ -620,14 +620,38 @@ def review_aids(workspace, found, *, bashrc: str = "", refused: bool = False, ce
                  "cuts": [], "cuts_why": NO_CUTS_WHY}
     found = list(found or ())
 
+    # WHERE THE LONGEST STAGE GOES. `review_aids` is one name in `report["seconds"]` and on job
+    # 93e92d71 it was 2,830.7 s - 38.6% of a 7,325.7 s chain, 2.2x the snap and the largest single
+    # item in the run. Only one of its three passes could be priced afterwards, and only from a
+    # log the pass happens to write: `log.foamToVTK` ends `End: 506.39 s`, which is 18% of the
+    # block. The other 82% had no number anywhere, so the biggest thing between a customer's
+    # upload and their viewer could not be attacked without paying for another run to measure it.
+    #
+    # `started` was already here and was spent entirely on the budget. These three numbers cost
+    # nothing and are what the next run reports about itself.
+    seconds: dict[str, float] = {}
+    out["seconds"] = seconds
+
+    _t = time.monotonic()
     _surface(ws, found, budget_left_s=budget_left_s, out=out)
+    seconds["surface"] = round(time.monotonic() - _t, 1)
+
     left = (None if budget_left_s is None
             else max(0.0, float(budget_left_s) - (time.monotonic() - started)))
+    _t = time.monotonic()
     _volume(ws, found, bashrc=bashrc, refused=refused, cells=int(cells or 0),
             budget_left_s=left, out=out)
+    seconds["volume"] = round(time.monotonic() - _t, 1)
+
     # AFTER the export and after `_drop_unread_volumes`, because it reads what the export actually
     # landed (`volume` and `volume_bytes`) rather than what it was asked to land.
+    _t = time.monotonic()
     _slab(ws, out, thin_axis=thin_axis)
+    seconds["slab"] = round(time.monotonic() - _t, 1)
+
+    seconds["total"] = round(time.monotonic() - started, 1)
+    logger.info("%s: surface %.1f s, interior %.1f s, slab %.1f s (total %.1f s)", WHO,
+                seconds["surface"], seconds["volume"], seconds["slab"], seconds["total"])
     return out
 
 

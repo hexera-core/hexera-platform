@@ -191,6 +191,25 @@ def test_the_review_pass_runs_the_slab_after_the_export(staged):
     assert names.index("_slab") > names.index("_volume"), names
 
 
+def test_the_longest_stage_says_where_its_time_went(staged):
+    """`review_aids` is ONE name in `report["seconds"]` and it is the biggest one there.
+
+    MEASURED on job 93e92d71: review_aids 2,830.7 s of a 7,325.7 s chain - 38.6%, 2.2x the snap
+    (1,268.5 s) and the largest single item between a customer's upload and their viewer. Only
+    one of its three passes could be priced after the fact, and only because foamToVTK happens
+    to write its own `End: 506.39 s` line; the other 82% of the block had no number anywhere, so
+    the one stage most worth attacking could not be attacked without paying for another run to
+    find out where it went.
+    """
+    out = RA.review_aids(staged, ["fluid"], bashrc="", refused=True, cells=0, thin_axis=2)
+    secs = out.get("seconds")
+    assert isinstance(secs, dict), out.keys()
+    assert {"surface", "volume", "slab", "total"} <= set(secs), secs
+    assert all(isinstance(v, (int, float)) and v >= 0 for v in secs.values()), secs
+    # the total covers the three, so it cannot be smaller than any of them
+    assert secs["total"] >= max(secs["surface"], secs["volume"], secs["slab"]), secs
+
+
 def test_the_caller_hands_over_the_streamwise_axis(staged):
     """The plan is the only thing that knows it, so the runner must pass it."""
     import ast
