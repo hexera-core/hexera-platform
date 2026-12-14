@@ -457,7 +457,7 @@ class FakePublisher:
         self._rec("tool_result", id=rid, call_id=call_id, tool_name=tool_name, status=status,
                   duration_ms=duration_ms, op_id=op_id)
     def search(self, query) -> None:                self._rec("search", query=query)
-    def screenshot(self, image_b64, op_id="", caption="") -> None:
+    def screenshot(self, image_b64, op_id="", caption="", look="") -> None:
         self._rec("screenshot", op_id=op_id)
     # `history` and `op_id` are accepted because `ameshing`/`ameshed` pass them: a double that
     # refuses an argument the protocol sends raises a TypeError the callers swallow, which is the

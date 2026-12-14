@@ -209,8 +209,8 @@ def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False, user: bool
     """One composite picture: the CAD left, the mesh wall (faces with their edges) right, one camera, parallel
     projection, a red scale bar in each panel. `fixed`: the camera from the CAD alone, so every mesh of one part is
     seen from exactly the same place (the lab's before/after pairs). `user` (PIC-look1): the user's copy - the same
-    picture in the viewport's look (render/user_look): its gradient, the part in copper with dark lines, the words on
-    dark plates."""
+    picture in the viewport's look (render/user_look): the part in copper with dark lines, the words on dark plates,
+    see-through round them (the page puts the user's own background behind it)."""
     import pyvista as pv
 
     from meshpipeline.engines.cad_fidelity import _polydata
@@ -245,7 +245,7 @@ def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False, user: bool
         for col, (surf, title, edges) in enumerate(((cad, TITLES[0], False), (wall, TITLES[1], not whole))):
             p.subplot(0, col)
             if user:
-                UL.set_background(p.renderer)
+                UL.clear_background(p.renderer)
                 UL.use_headlight(p.renderer)
                 actor =p.add_mesh(_polydata(surf), color=UL.unit(UL.PART_COLOURS[0]), show_edges=edges,
                                    smooth_shading=not edges)
@@ -269,7 +269,7 @@ def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False, user: bool
             p.screenshot(str(path))
             return path
         from PIL import Image
-        img = Image.fromarray(p.screenshot(None, return_img=True)[:, :, :3])
+        img = Image.fromarray(UL.see_through(p))      # RGBA: the page puts the user's background behind it
         half = WINDOW[0] // 2
         for col, title in enumerate(TITLES):
             UL.label(img, title, (col * half + 12, 12), size=20)

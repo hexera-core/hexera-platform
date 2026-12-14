@@ -133,11 +133,14 @@ def search(stage_: str, query: str) -> UiEvent:
     return UiEvent(SEARCH, stage_, {"query": str(query)})
 
 
-def screenshot(stage_: str, image_b64: str, caption: str = "") -> UiEvent:
+def screenshot(stage_: str, image_b64: str, caption: str = "", look: str = "") -> UiEvent:
     # `caption`: what the picture shows, in two to five plain words ("Wall, front", "Middle slice, x")
+    # `look` (PIC-look1): "viewport" on a user's copy - see-through; the page paints the viewport's gradient behind it
     data: dict[str, Any] = {"image": image_b64}
     if caption:
         data["caption"] = str(caption)
+    if look:
+        data["look"] = str(look)
     return UiEvent(SCREENSHOT, stage_, data)
 
 

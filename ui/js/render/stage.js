@@ -52,8 +52,10 @@ const Run = createRunProgress();
 export const CHANGE_TITLE = "Applying your change";
 
 /* The lightbox is its own DOM region (#lb) but too small to be its own module. */
-export function openLightbox(src) {
-  document.getElementById("lb-img").src = src;
+export function openLightbox(src, look = false) {
+  const im = document.getElementById("lb-img");
+  im.src = src;
+  im.classList.toggle("e-look", !!look);   // a see-through user's copy: the viewport's gradient behind it
   document.getElementById("lb").classList.add("open");
 }
 export function closeLightbox() {
@@ -1549,7 +1551,9 @@ export const Stage = {
   // drawn but never seen. Past a few rows the grid scrolls on its own. Each picture says in a few words what it
   // shows ("Wall, front", "Middle slice, x"); the run's replay log keeps them (adapters/event_stream/redis), so a
   // finished run opened again shows them too. The grid sits in the row's lines (render/review_row.PICS_SLOT).
-  screenshot(b64,caption){const n=this.node('reviewer');
+  // `look` "viewport" (PIC-look1): a user's copy, see-through - the viewport's own gradient is painted behind it
+  // (img.e-look); an older run's white pictures carry no look and get none
+  screenshot(b64,caption,look){const n=this.node('reviewer');
     // a live event can arrive twice; the same render must not stack up. A picture's last bytes hold
     // its checksum, so two different renders of the same size are still told apart.
     const s=String(b64),k=s.length+':'+s.slice(-64);
@@ -1567,7 +1571,8 @@ export const Stage = {
     b.setAttribute('aria-label',cap?`Enlarge: ${cap}`:`Enlarge picture ${n.shots.size}`);
     if(cap)b.title=cap;
     const im=document.createElement('img');im.alt=cap;im.src=pictureSrc(s);
-    b.onclick=()=>openLightbox(im.src);
+    const own=look==='viewport';if(own)im.classList.add('e-look');
+    b.onclick=()=>openLightbox(im.src,own);
     b.appendChild(im);
     if(cap){const c=document.createElement('span');c.className='e-shot-cap';c.textContent=cap;b.appendChild(c);}
     grid.appendChild(b);

@@ -223,8 +223,8 @@ class JobPublisher:
              op_id: str = "") -> None:
         self._emit_keyed(E.file(self.agent, display_path, byte_count, operation), op_id)
 
-    def screenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
-        self._emit_keyed(E.screenshot(self.agent, image_b64, caption), op_id)
+    def screenshot(self, image_b64: str, op_id: str = "", caption: str = "", look: str = "") -> None:
+        self._emit_keyed(E.screenshot(self.agent, image_b64, caption, look), op_id)
 
     def meshing(self, engine: str, budget_s: int, history: dict | None = None,
                 op_id: str = "") -> None:

@@ -42,14 +42,21 @@ def _part_name(geometry_name: str) -> str:
 def _pictures(workspace: Path) -> list[dict]:
     """The reviewer's pictures (application/chat_views.pick), each as a data URL so the page stands alone - PIC-look1:
     each in its user's copy (the viewport's look, render/user_look) when the review drew one, else as the reviewer saw
-    it."""
+    it. A copy is see-through; the report has no background setting, so it is put on the viewport's default charcoal
+    (user_look.report_png) - opaque, as a printed page needs."""
     try:
         from meshpipeline.application.chat_views import pick
-        from meshpipeline.render.user_look import user_path
+        from meshpipeline.render.user_look import report_png, user_path
         out = []
         for path, caption in pick(workspace):
-            copy = user_path(path)
-            data = (copy if copy.is_file() and copy.stat().st_size else Path(path)).read_bytes()
+            copy, data = user_path(path), b""
+            if copy.is_file() and copy.stat().st_size:
+                try:
+                    data = report_png(copy.read_bytes())
+                except Exception:  # noqa: BLE001 - a copy that cannot be read: the reviewer's own picture
+                    logger.warning("signoff report: the user's copy %s could not be read", copy.name, exc_info=True)
+            if not data:
+                data = Path(path).read_bytes()
             if len(data) > MAX_PICTURE_BYTES:
                 continue
             cap = str(caption or "")

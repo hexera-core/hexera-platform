@@ -74,7 +74,7 @@ const HANDLERS = {
   action:      (ev, r, st) => (ev.actions || []).forEach((a) => r.tool(st, a)),
   search:      (ev, r, st) => r.mcp(st, ev.query),
   // a picture the reviewer looked at, with what it shows in a few words; an old run's replay has no bytes
-  screenshot:  (ev, r) => { if (ev.image) r.screenshot(ev.image, ev.caption || ""); },
+  screenshot:  (ev, r) => { if (ev.image) r.screenshot(ev.image, ev.caption || "", ev.look || ""); },
   file:        (ev, r, st) => r.file(st, ev.display_path, fmtBytes(ev.byte_count), ev.operation),
   reasoning:   (ev, r, st) => r.reasoning(st, ev),
   tool_call:   (ev, r, st) => r.toolCall(st, ev),

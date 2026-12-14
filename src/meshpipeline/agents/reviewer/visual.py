@@ -40,6 +40,7 @@ from meshpipeline.contracts.review_evidence import (
     ReviewRenderError,
 )
 from meshpipeline.engines.assurance import derive_assurance_plan
+from meshpipeline.render import user_look
 
 logger = logging.getLogger(__name__)
 
@@ -715,7 +716,9 @@ async def _render_failure_result(inputs: VisualReviewInteractionInputs,
 
 
 async def _publish_inspection_image(publish: ExecutionEventPublisher | None,
-                                    image_b64: str, op_id: str = "", caption: str = "") -> None:
+                                    image_b64: str, op_id: str = "", caption: str = "", look: str = "") -> None:
+    """`look` (PIC-look1): the picture is a user's copy (render/user_look.LOOK) - sent see-through, and marked so the
+    page paints the viewport's gradient behind it; "" for the reviewer's own picture, sent as before."""
     if publish is None or not image_b64:
         return
     try:
@@ -723,10 +726,13 @@ async def _publish_inspection_image(publish: ExecutionEventPublisher | None,
         if current_mode() != RAW:
             # the activity is still reported - by the tool trace, in words
             return
+        shown = compact_user_picture(image_b64) if look else compact_picture(image_b64)
+        extra: dict[str, str] = {}
         if caption:
-            await publish.ascreenshot(compact_picture(image_b64), op_id=op_id, caption=caption)
-        else:
-            await publish.ascreenshot(compact_picture(image_b64), op_id=op_id)
+            extra["caption"] = caption
+        if look:
+            extra["look"] = look
+        await publish.ascreenshot(shown, op_id=op_id, **extra)
     except StaleExecutionPublish:
         raise
     except Exception:      # observability never fails a review
@@ -790,6 +796,39 @@ def compact_picture(image_b64: str) -> str:
         return image_b64
 
 
+#: THE PAGE'S COPY OF A USER'S PICTURE (PIC-look1): see-through, so never a JPEG (it has no alpha) - a WebP that keeps
+#: the alpha, as wide and under the same cap as the reviewer's (compact_picture)
+USER_PICTURE_QUALITY = 80
+#: the start of a WebP's base64 ("RIFF"): one already made is sent as it is
+WEBP_B64 = "UklGR"
+
+
+def compact_user_picture(image_b64: str) -> str:
+    """The page's copy of a user's picture: a WebP with its alpha, at most PAGE_PICTURE_PX wide, as base64. One that
+    is already such a WebP, or anything that does not decode, is returned unchanged."""
+    import base64
+    import io
+    if image_b64.startswith(WEBP_B64) and len(image_b64) <= PAGE_PICTURE_MAX_B64:
+        return image_b64
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(base64.b64decode(image_b64, validate=True)))
+        im.load()
+        im = im.convert("RGBA")
+        out = ""
+        for px, q in ((PAGE_PICTURE_PX, USER_PICTURE_QUALITY), (720, 65)):
+            small = im.copy()
+            small.thumbnail((px, px))
+            buf = io.BytesIO()
+            small.save(buf, "WEBP", quality=q, alpha_quality=100, method=4)
+            out = base64.b64encode(buf.getvalue()).decode()
+            if len(out) <= PAGE_PICTURE_MAX_B64:
+                break
+        return out if out and len(out) < len(image_b64) else image_b64
+    except Exception:  # noqa: BLE001 - not an image we can read: sent as it came
+        return image_b64
+
+
 class _LivePictures:
     """Puts the opening render, then each view the reviewer takes in its loop, on the live page.
 
@@ -809,7 +848,7 @@ class _LivePictures:
         #: every picture the review looked at, shown on the page or not (a cap, a mode) - "none" is said only at 0
         self.looked = 0
         # the pictures kept for a later review of this same evidence (_show_kept_pictures); a new review replaces them
-        self._kept: list[tuple[str, str]] | None = None
+        self._kept: list[tuple[str, str, str]] | None = None
         if evidence_key:
             self._kept = []
             _KEPT_PICTURES[evidence_key] = self._kept
@@ -849,10 +888,12 @@ class _LivePictures:
                 self.sent += 1
                 op_id = f"review-render:{self._scope}:{self.sent}"
             self._seen.add(key)
-            page = user_b64 or image_b64
+            # the user's copy goes see-through and marked (the page paints the viewport's gradient behind it only)
+            look = user_look.LOOK if user_b64 else ""
+            page = compact_user_picture(user_b64) if user_b64 else compact_picture(image_b64)
             if self._kept is not None:
-                self._kept.append((compact_picture(page), caption))
-            await _publish_inspection_image(self._publish, page, op_id=op_id, caption=caption)
+                self._kept.append((page, caption, look))
+            await _publish_inspection_image(self._publish, page, op_id=op_id, caption=caption, look=look)
         except StaleExecutionPublish:
             raise
         except Exception:  # noqa: BLE001 - a picture for the page never costs the review
@@ -863,7 +904,7 @@ class _LivePictures:
 #: mesh shown the same evidence, which is reused, never judged again (_reuse_review). The page's compact copies; the
 #: last few reviews only (about 0.8 MB each at the cap).
 KEPT_REVIEWS_MAX = 4
-_KEPT_PICTURES: OrderedDict[str, list[tuple[str, str]]] = OrderedDict()
+_KEPT_PICTURES: OrderedDict[str, list[tuple[str, str, str]]] = OrderedDict()
 #: said in the review row when the review looked at no picture at all
 NUMBERS_ONLY = "This check was made from the numbers only, with no pictures."
 
@@ -873,8 +914,9 @@ async def _show_kept_pictures(publish: ExecutionEventPublisher | None, scope: st
     under this review's ids and the same rules (_LivePictures). How many were sent; 0 when none were kept here."""
     kept = list(_KEPT_PICTURES.get(evidence_key) or ()) if evidence_key else []
     again = _LivePictures(publish, f"{scope}:again")
-    for image_b64, caption in kept:
-        await again._send(image_b64, "", caption)
+    for image_b64, caption, look in kept:
+        # a user's copy is sent again as one (already compact, so as it is), marked as before
+        await again._send(image_b64, "", caption, image_b64 if look else "")
     return again.sent
 
 

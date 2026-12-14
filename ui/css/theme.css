@@ -2003,3 +2003,6 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .viewer .v-heatctl a:hover{color:var(--text)}
 .viewer .v-heatctl a.on{background:rgba(255,255,255,.09);color:var(--text-bright)}
 .viewer .v-hint,.viewer .v-count{color:rgba(226,224,212,.62);font-size:11px;padding:3px 8px}
+
+/* PIC-look1: a user's copy of a review picture comes see-through; the viewport's own background goes behind it */
+.e-shot img.e-look,#lb img.e-look{background:linear-gradient(180deg,var(--viewer-canvas-top),var(--viewer-canvas))}

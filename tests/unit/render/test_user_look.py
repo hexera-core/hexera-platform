@@ -1,6 +1,7 @@
-# Responsibility: Verify PIC-look1 - every picture the reviewer takes gets a user's copy in the viewport's look (its
-# gradient, copper parts, dark lines), the page and the report show the copy, and the reviewer's own pictures stay the
-# same bytes they were with no copy at all.
+# Responsibility: Verify PIC-look1 - every picture the reviewer takes gets a user's copy in the viewport's look (copper
+# parts, dark lines, see-through round them with clean edges), the page is sent the copy marked so it paints the user's
+# own viewport background behind it, the report puts the default charcoal behind it, and the reviewer's own pictures
+# stay the same bytes they were with no copy at all.
 from __future__ import annotations
 
 import asyncio
@@ -84,6 +85,47 @@ def test_the_gradient_runs_near_black_charcoal_at_the_top_to_warm_charcoal_at_th
     g = UL.gradient(240, 320)
     assert g.shape == (240, 320, 3)
     assert _near(g[0, 0], TOP, 0) and _near(g[-1, -1], FOOT, 0)
+
+
+def _premultiplied(rgb, alpha):
+    """What the renderer reads back for a colour covering `alpha` of a pixel over black, alpha 0 (it averages its
+    samples in linear light)."""
+    lin = UL._to_linear(np.asarray(rgb, float) / 255.0) * (alpha / 255.0)
+    return np.rint(UL._to_srgb(lin) * 255.0).astype(np.uint8)
+
+
+def test_an_edge_pixel_gets_its_own_colour_back_never_a_dark_fringe():
+    copper = UL.PART_COLOURS[0]
+    px = np.zeros((1, 5, 4), np.uint8)
+    for i, a in enumerate((0, 64, 128, 191, 255)):
+        px[0, i, :3] = _premultiplied(copper, a) if a else (9, 9, 9)
+        px[0, i, 3] = a
+    out = UL.unpremultiply(px)
+    assert tuple(out[0, 0]) == (0, 0, 0, 0), "an empty pixel is black at alpha 0"
+    for i in range(1, 5):
+        assert _near(out[0, i], copper, 3), f"alpha {px[0, i, 3]}: {out[0, i]} is not the part's copper"
+        assert out[0, i, 3] == px[0, i, 3], "the coverage is kept"
+
+
+def test_a_see_through_picture_has_clean_edges_over_a_dark_and_a_light_page():
+    import pyvista as pv
+    p = pv.Plotter(off_screen=True, window_size=[200, 150])
+    try:
+        UL.clear_background(p.renderer)
+        p.add_mesh(pv.Sphere(radius=0.4), color=UL.unit(UL.PART_COLOURS[0]), lighting=False)
+        img = UL.see_through(p)
+    finally:
+        p.close()
+    alpha = img[:, :, 3]
+    assert img.shape == (150, 200, 4) and alpha[0, 0] == 0 and alpha[75, 100] == 255
+    edge = (alpha > 0) & (alpha < 255)
+    assert edge.sum() > 50, "no soft edge: the outline is jagged"
+    assert np.abs(img[edge][:, :3].astype(int) - np.array(UL.PART_COLOURS[0])).max() <= 4, "an edge pixel is fringed"
+    # laid on any page, an edge pixel lies between the part and the page - never darker than both (a dark halo)
+    for page in ((0x14, 0x13, 0x11), (0x0C, 0x18, 0x2A), (0xE6, 0xE6, 0xE4)):
+        k = alpha[edge][:, None] / 255.0
+        mixed = img[edge][:, :3] * k + np.array(page) * (1 - k)
+        assert (mixed.sum(axis=1) >= min(sum(page), sum(UL.PART_COLOURS[0])) - 6).all(), f"a dark halo on {page}"
 
 
 def test_a_label_is_light_words_on_a_dark_plate():
@@ -194,34 +236,38 @@ def test_the_reviewers_pictures_are_the_same_bytes_with_or_without_the_copies(dr
     assert _near(first[0, 0], (255, 255, 255), 0) and _near(first[-1, -1], (255, 255, 255), 0)
 
 
-def test_every_picture_has_its_copy_with_the_viewports_gradient_corners(drawn):
+def test_every_picture_has_its_copy_see_through_round_the_part(drawn):
     from PIL import Image
     shots = sorted(drawn[True].glob("[0-9][0-9][0-9].png"))
     for shot in shots:
         copy = UL.user_path(shot)
         assert copy.is_file(), f"no user's copy of {shot.name}"
-        a = np.asarray(Image.open(copy).convert("RGB"))
-        assert a.shape == np.asarray(Image.open(shot)).shape[:2] + (3,)
+        im = Image.open(copy)
+        assert im.mode == "RGBA", f"{copy.name} has no alpha"
+        a = np.asarray(im)
+        assert a.shape == np.asarray(Image.open(shot)).shape[:2] + (4,)
         if shot.name in ("005.png", "006.png"):     # zoomed in and a magnified crop: the part fills the corners
             continue
-        assert _near(a[0, 0], TOP) and _near(a[0, -1], TOP), f"{copy.name}: the top corners are not near-black charcoal"
-        assert _near(a[-1, 0], FOOT) and _near(a[-1, -1], FOOT), f"{copy.name}: the foot corners are not warm charcoal"
+        corners = a[[0, 0, -1, -1], [0, -1, 0, -1]]
+        assert (corners[:, 3] == 0).all(), f"{copy.name}: a corner is not see-through"
+        assert (a[:, :, 3] == 255).sum() > 5000, f"{copy.name}: no solid part in it"
     assert not list(drawn[False].glob("*.user.png")), "a copy was drawn while switched off"
 
 
 def test_the_copy_shows_the_parts_in_their_colours_and_the_lines_dark(drawn):
     from PIL import Image
-    a = np.asarray(Image.open(UL.user_path(drawn[True] / "001.png")).convert("RGB")).astype(int)
-    drawn_px = a[np.any(np.abs(a - UL.gradient(*a.shape[:2]).astype(int)) > 12, axis=2)]
-    assert len(drawn_px) > 5000, "nothing drawn on the gradient"
+    a = np.asarray(Image.open(UL.user_path(drawn[True] / "001.png"))).astype(int)
+    drawn_px = a[a[:, :, 3] == 255][:, :3]
+    assert len(drawn_px) > 5000, "nothing drawn"
     hue = drawn_px[:, 0] - drawn_px[:, 2]
     assert (hue > 40).mean() > 0.3, "no copper part in the copy"
     dark = (drawn_px.max(axis=1) < 60).mean()
     assert 0.01 < dark < 0.6, "the mesh lines do not read (or swallow the part)"
-    # the slice too: the part's colour on the gradient, not the review's pale blue
-    s = np.asarray(Image.open(UL.user_path(drawn[True] / "007.png")).convert("RGB")).astype(int)
+    # the slice too: the part's colour, solid, see-through round it - not the review's pale blue on white
+    s = np.asarray(Image.open(UL.user_path(drawn[True] / "007.png"))).astype(int)
     centre = s[s.shape[0] // 2 - 20: s.shape[0] // 2 + 20, s.shape[1] // 2 - 20: s.shape[1] // 2 + 20]
-    assert (centre[..., 0] - centre[..., 2]).mean() > 40
+    assert (centre[..., 0] - centre[..., 2]).mean() > 40 and (centre[..., 3] == 255).all()
+    assert s[0, 0, 3] == 0
 
 
 def test_a_copy_left_under_a_number_by_an_earlier_session_is_cleared(tmp_path):
@@ -263,11 +309,13 @@ def test_the_cad_comparison_has_a_copy_in_the_look_and_the_reviewers_stays_white
     ai = CV.render(s, s, spot, tmp_path / "cad_compare_body.png")
     user = CV.render(s, s, spot, UL.user_path(ai), user=True)
     a = np.asarray(Image.open(ai).convert("RGB"))
-    u = np.asarray(Image.open(user).convert("RGB"))
+    u = np.asarray(Image.open(user))
     assert _near(a[-1, -1], (255, 255, 255), 0)
-    assert _near(u[0, -1], TOP) and _near(u[-1, -1], FOOT)
-    # the titles sit on dark plates, never white boxes
-    assert u[14:30, 14:120].mean() < 120
+    assert u.shape[2] == 4 and u[0, -1, 3] == 0 and u[-1, -1, 3] == 0, "the copy is not see-through round the part"
+    assert (u[:, :, 3] == 255).sum() > 5000
+    # the titles sit on dark plates, never white boxes - and the plates stay (a page of any colour shows them)
+    plate = u[14:30, 14:120]
+    assert plate[..., :3].mean() < 120 and plate[..., 3].min() >= 170
 
 
 # the page and the report get the copy; the model never does
@@ -285,34 +333,77 @@ def test_the_runtime_reads_the_copy_beside_a_picture_and_nothing_when_there_is_n
 class _Pub:
     def __init__(self):
         self.pictures = []
+        self.looks = []
 
-    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
+    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "", look: str = "") -> None:
         self.pictures.append(image_b64)
+        self.looks.append(look)
 
 
-def test_the_page_is_sent_the_copy_and_an_older_picture_with_none_as_it_is(monkeypatch):
+def _see_through(h=60, w=80, part=UL.PART_COLOURS[0]):
+    a = np.zeros((h, w, 4), np.uint8)
+    a[h // 4: 3 * h // 4, w // 4: 3 * w // 4] = (*part, 255)
+    return a
+
+
+def _content(b64):
+    return [{"type": "text", "text": "t"}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]
+
+
+def test_the_page_is_sent_the_copy_see_through_and_marked_and_an_older_picture_as_it_is(monkeypatch):
+    from PIL import Image
+
     import meshpipeline.agents.reviewer.visual as visual
     from meshpipeline.trace import policy as trace_policy
     monkeypatch.setattr(trace_policy, "current_mode", lambda: trace_policy.RAW)
     ai = _png(np.full((60, 80, 3), 255) - np.arange(80)[None, :, None])
-    copy = _png(UL.gradient(60, 80))
+    copy = _png(_see_through())
     pub = _Pub()
     pics = visual._LivePictures(pub, "s")
-
-    def content(b64):
-        return [{"type": "text", "text": "t"}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]
-    asyncio.run(pics(content(ai), "Wall, front", copy))
-    assert pub.pictures == [visual.compact_picture(copy)]
+    asyncio.run(pics(_content(ai), "Wall, front", copy))
+    assert pub.pictures == [visual.compact_user_picture(copy)] and pub.looks == [UL.LOOK] == ["viewport"]
+    # the page's copy keeps its alpha (a WebP, never a JPEG): see-through corners, a solid part
+    sent = Image.open(io.BytesIO(base64.b64decode(pub.pictures[0])))
+    assert sent.format == "WEBP" and sent.mode == "RGBA"
+    got = np.asarray(sent)
+    assert got[0, 0, 3] == 0 and got[30, 40, 3] == 255 and _near(got[30, 40], UL.PART_COLOURS[0], 8)
+    assert visual.compact_user_picture(pub.pictures[0]) == pub.pictures[0], "a compact copy is compacted again"
     # the same view again (the same picture the model saw) is not sent twice, whatever its copy
-    asyncio.run(pics(content(ai), "Wall, front", _png(UL.gradient(60, 81))))
+    asyncio.run(pics(_content(ai), "Wall, front", _png(_see_through(w=81))))
     assert len(pub.pictures) == 1
-    # no copy (an older renderer): the picture itself
+    # no copy (an older renderer): the picture itself, unmarked - the page paints nothing behind it
     ai2 = _png(np.full((60, 80, 3), 200) - np.arange(80)[None, :, None])
-    asyncio.run(pics(content(ai2), "Mesh, top"))
-    assert pub.pictures[-1] == visual.compact_picture(ai2)
-    # a blank picture the model saw is not shown, even with a copy on a gradient
-    asyncio.run(pics(content(_png(np.full((60, 80, 3), 255))), "Without free", copy))
+    asyncio.run(pics(_content(ai2), "Mesh, top"))
+    assert pub.pictures[-1] == visual.compact_picture(ai2) and pub.looks[-1] == ""
+    # a blank picture the model saw is not shown, even with a copy
+    asyncio.run(pics(_content(_png(np.full((60, 80, 3), 255))), "Without free", copy))
     assert len(pub.pictures) == 2
+
+
+def test_a_reused_reviews_copies_are_sent_again_marked(monkeypatch):
+    import meshpipeline.agents.reviewer.visual as visual
+    from meshpipeline.trace import policy as trace_policy
+    monkeypatch.setattr(trace_policy, "current_mode", lambda: trace_policy.RAW)
+    visual._KEPT_PICTURES.clear()
+    first = visual._LivePictures(_Pub(), "s", evidence_key="ev")
+    ai = _png(np.full((60, 80, 3), 255) - np.arange(80)[None, :, None])
+    ai2 = _png(np.full((60, 80, 3), 200) - np.arange(80)[None, :, None])
+    asyncio.run(first(_content(ai), "Wall, front", _png(_see_through())))
+    asyncio.run(first(_content(ai2), "Mesh, top"))
+    pub = _Pub()
+    assert asyncio.run(visual._show_kept_pictures(pub, "s", "ev")) == 2
+    assert pub.looks == [UL.LOOK, ""]
+    assert pub.pictures == [p for p, _c, _l in visual._KEPT_PICTURES["ev"]]
+    visual._KEPT_PICTURES.clear()
+
+
+def test_the_screenshot_event_carries_the_mark_through_to_the_page():
+    import meshpipeline.events as E
+    from meshpipeline.trace import policy as trace_policy
+    wire = E.screenshot("reviewer", "UklGRabc", "Wall, front", UL.LOOK).wire()
+    shown = trace_policy.project(wire, trace_policy.RAW)
+    assert shown["look"] == "viewport" and shown["caption"] == "Wall, front"
+    assert "look" not in E.screenshot("reviewer", "/9j/abc", "Mesh, top").wire()
 
 
 def test_the_report_shows_the_copy_and_the_chat_model_still_gets_the_reviewers_picture(tmp_path, monkeypatch):
@@ -324,13 +415,22 @@ def test_the_report_shows_the_copy_and_the_chat_model_still_gets_the_reviewers_p
     ai[:, 5::10] = 0
     from PIL import Image
     Image.fromarray(ai).save(review / "001.png")
-    Image.fromarray(UL.gradient(300, 400)).save(UL.user_path(review / "001.png"))
+    Image.fromarray(_see_through(300, 400)).save(UL.user_path(review / "001.png"))
     picked = chat_views.pick(tmp_path)
     assert [p.name for p, _c in picked] == ["001.png"], "the chat model must keep the reviewer's own picture"
     pics = signoff_delivery._pictures(tmp_path)
     assert len(pics) == 1
-    raw = base64.b64decode(pics[0]["src"].split(",", 1)[1])
-    assert raw == UL.user_path(review / "001.png").read_bytes()
+    # the report has no background setting: the copy on the default charcoal, opaque
+    im = Image.open(io.BytesIO(base64.b64decode(pics[0]["src"].split(",", 1)[1])))
+    assert im.mode == "RGB", "the report's picture is not opaque"
+    got = np.asarray(im)
+    assert _near(got[0, 0], TOP, 1) and _near(got[0, -1], TOP, 1)
+    assert _near(got[-1, 0], FOOT, 1) and _near(got[-1, -1], FOOT, 1)
+    assert _near(got[150, 200], UL.PART_COLOURS[0], 0)
+    # an older run's picture (no copy) is the reviewer's own, as it was
+    UL.user_path(review / "001.png").unlink()
+    raw = base64.b64decode(signoff_delivery._pictures(tmp_path)[0]["src"].split(",", 1)[1])
+    assert raw == (review / "001.png").read_bytes()
 
 
 def test_a_viewer_tool_hands_the_model_its_picture_and_the_page_the_copy(tmp_path):

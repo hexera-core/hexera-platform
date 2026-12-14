@@ -1,8 +1,9 @@
-# Responsibility: Draw the USER'S COPY of a review picture in the 3D viewport's look - its charcoal gradient, a
-#       copper part (one muted colour per part on an assembly), dark mesh lines and a soft sheen - and say where that
-#       copy is kept beside the reviewer's own picture.
+# Responsibility: Draw the USER'S COPY of a review picture in the 3D viewport's look - a copper part (one muted colour
+#       per part on an assembly), dark mesh lines and a soft sheen on a SEE-THROUGH background, so the page puts the
+#       user's own viewport background behind it - and say where that copy is kept beside the reviewer's own picture.
 # Owns: the viewport look's numbers (from ui/css/tokens.css and ui/js/viewer/viewer.js), which part a patch belongs to,
-#       dressing a scene in that look for one picture and putting it back exactly, and the label plates.
+#       dressing a scene in that look for one picture and putting it back exactly, reading the picture back with clean
+#       see-through edges, the label plates, and the default charcoal a page with no setting (the report) puts behind it.
 # Boundaries: the AI reviewer's pictures are NEVER drawn here: they stay render/review_palette's white background and
 #       contrast-measured colours, byte for byte. A copy that cannot be drawn is left out - the page then shows the
 #       reviewer's picture, as an older run does - and never costs the review.
@@ -20,6 +21,13 @@ So every picture the reviewer takes gets a second copy, drawn from the same came
 viewport's look, and saved beside it as `NNN.user.png`. The model is shown the original; the chat and the sign-off
 report show the copy. The scene is dressed for the copy and put back exactly as it was before the next view, so the
 reviewer's pictures are byte-identical to the ones drawn with no copy at all (tests hold this).
+
+THE BACKGROUND IS THE USER'S (14 Dec): the console lets each user pick the viewport's background (charcoal by default,
+a navy-to-slate one, a light one), so a gradient baked into the picture is often the wrong one. The copy is drawn on
+nothing - alpha 0 wherever there is no part - and the chat paints the viewport's own gradient behind it (ui/css
+theme.css, `img.e-look`). The edges are read back clean: the renderer averages its 8 samples in linear light, so an
+edge pixel is un-premultiplied there (`see_through`), never left with a dark fringe that shows on a light background.
+The sign-off report has no setting: it puts the default charcoal behind each copy (`report_png`).
 """
 from __future__ import annotations
 
@@ -36,7 +44,11 @@ RULE = "PIC-look1"
 #: drawing the copies can be switched off (a test proves the reviewer's pictures do not change either way)
 ENABLED = True
 
-#: the viewport's gradient (the charcoal theme, 14 Dec): near-black charcoal at the top, warm charcoal at the foot
+#: the event's mark on a picture that is a user's copy: the page paints the viewport's gradient behind those only (an
+#: older run's white pictures get none)
+LOOK = "viewport"
+#: the viewport's default gradient (the charcoal theme, 14 Dec): near-black charcoal at the top, warm charcoal at the
+#: foot - what the report puts behind a copy; the chat uses the user's own (--viewer-canvas-top / --viewer-canvas)
 BACKGROUND_TOP: tuple[int, int, int] = (0x14, 0x13, 0x11)
 BACKGROUND_FOOT: tuple[int, int, int] = (0x38, 0x33, 0x2E)
 #: one part copper (--part-body); an assembly one muted colour per part (--part-tint-1..7), in this order
@@ -137,11 +149,12 @@ def gradient(height: int, width: int):
     return np.repeat(rows[:, None, :], max(int(width), 1), axis=1)
 
 
-def set_background(renderer: Any) -> None:
-    """The viewport's gradient behind one VTK renderer."""
-    renderer.SetGradientBackground(True)
-    renderer.SetBackground(*unit(BACKGROUND_FOOT))     # VTK: Background is the bottom ...
-    renderer.SetBackground2(*unit(BACKGROUND_TOP))     # ... Background2 the top
+def clear_background(renderer: Any) -> None:
+    """Nothing behind one VTK renderer: black at alpha 0, so where there is no part the picture is see-through and an
+    edge pixel is the part's colour times its coverage (see_through un-premultiplies it)."""
+    renderer.SetGradientBackground(False)
+    renderer.SetBackground(0.0, 0.0, 0.0)
+    renderer.SetBackgroundAlpha(0.0)
     # lit from both sides, as vtk.js lights them: a face whose normal points away (a mesher's inward wall) is lit as
     # its other side, never left at the ambient floor - black, its lines lost in it
     renderer.SetTwoSidedLighting(True)
@@ -163,7 +176,7 @@ def style(prop: Any, rgb: Sequence[int], *, edges: bool = True) -> None:
 _PROP_FIELDS = ("Color", "EdgeVisibility", "EdgeColor", "LineWidth", "Ambient", "Diffuse", "Specular",
                 "SpecularPower", "SpecularColor")
 _BACK_FIELDS = ("Color", "Ambient", "Diffuse", "Specular", "SpecularPower", "SpecularColor")
-_RENDERER_FIELDS = ("GradientBackground", "Background", "Background2", "TwoSidedLighting")
+_RENDERER_FIELDS = ("GradientBackground", "Background", "Background2", "BackgroundAlpha", "TwoSidedLighting")
 
 
 def _save(obj: Any, fields: Sequence[str]) -> dict[str, Any]:
@@ -210,7 +223,7 @@ def dressed(renderers: Iterable[Any], actors: Mapping[Any, Sequence[int]]) -> It
                         back, _save(back, _BACK_FIELDS) if back is not None else None))
     try:
         for r, _ in saved_r:
-            set_background(r)
+            clear_background(r)
             # the reviewer's light (one, from above-left) is switched off for the copy and the viewport's headlight
             # put in; after, the headlight is taken out and every light switched back as it was
             lights = r.GetLights()
@@ -280,21 +293,99 @@ def label(img, text: str, xy: tuple[int, int], *, size: int = 18, anchor_bottom:
     return img
 
 
+def _to_linear(x):
+    import numpy as np
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def _to_srgb(x):
+    import numpy as np
+    return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1.0 / 2.4) - 0.055)
+
+
+def unpremultiply(rgba):
+    """A see-through read-back with clean edges. The renderer averages its samples in linear light over a black,
+    alpha-0 background, so an edge pixel covered `a` of the way holds srgb(a * linear(colour)): left so, it carries a
+    dark fringe that shows on a light page. Each partly covered pixel gets back its own colour, srgb(linear(c) / a);
+    a pixel with nothing in it is black at alpha 0; a full one is untouched."""
+    import numpy as np
+    out = np.array(rgba, dtype=np.uint8, copy=True)
+    alpha = out[:, :, 3]
+    out[alpha == 0, :3] = 0
+    part = (alpha > 0) & (alpha < 255)
+    if part.any():
+        a = alpha[part].astype(float)[:, None] / 255.0
+        lin = _to_linear(out[part, :3].astype(float) / 255.0) / a
+        out[part, :3] = np.rint(np.clip(_to_srgb(np.clip(lin, 0.0, 1.0)), 0.0, 1.0) * 255.0).astype(np.uint8)
+    return out
+
+
+def see_through(plotter: Any, **kwargs: Any):
+    """The plotter's picture with its alpha (RGBA, uint8): see-through where there is no part, the edges clean
+    (unpremultiply). The plotter's own screenshot setting is put back after, so the reviewer's next picture is read
+    exactly as before."""
+    import numpy as np
+    rw = plotter.render_window
+    if rw is None:
+        raise RuntimeError("pyvista plotter has no render window (already closed?)")
+    planes = rw.GetAlphaBitPlanes()
+    was = getattr(plotter, "image_transparent_background", False)
+    try:
+        if not planes:
+            rw.SetAlphaBitPlanes(1)
+        rw.Render()
+        shot = plotter.screenshot(return_img=True, transparent_background=True, **kwargs)
+    finally:
+        plotter.image_transparent_background = was
+        if not planes:
+            rw.SetAlphaBitPlanes(planes)
+    img = np.asarray(shot)
+    if img.ndim != 3 or img.shape[2] != 4:
+        raise RuntimeError("the renderer gave no alpha for the user's copy")
+    return unpremultiply(img)
+
+
+def on_background(rgba):
+    """A see-through copy on the viewport's default charcoal (RGB, uint8), mixed as a browser mixes it."""
+    import numpy as np
+    a = np.asarray(rgba)
+    if a.ndim != 3 or a.shape[2] != 4:
+        return a[:, :, :3] if a.ndim == 3 else a
+    k = a[:, :, 3:4].astype(float) / 255.0
+    bg = gradient(a.shape[0], a.shape[1]).astype(float)
+    return np.rint(a[:, :, :3].astype(float) * k + bg * (1.0 - k)).astype(np.uint8)
+
+
+def report_png(data: bytes) -> bytes:
+    """The report's picture of a copy: on the default charcoal, opaque (the report has no background setting)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+    im = Image.open(io.BytesIO(data))
+    im.load()
+    if im.mode not in ("RGBA", "LA", "PA") and "transparency" not in im.info:
+        return data
+    buf = io.BytesIO()
+    Image.fromarray(on_background(np.asarray(im.convert("RGBA")))).save(buf, format="PNG", compress_level=6)
+    return buf.getvalue()
+
+
 def png_bytes(array) -> bytes:
+    """A copy as PNG, its alpha kept (RGBA), or RGB when it has none."""
     import io
 
     import numpy as np
     from PIL import Image
     buf = io.BytesIO()
-    a = np.asarray(array)
-    if a.ndim == 3 and a.shape[2] == 4:
-        a = a[:, :, :3]
-    # the fastest compression: a gradient compresses poorly and slowly, and the page gets a small JPEG of it anyway
-    Image.fromarray(a.astype(np.uint8)).save(buf, format="PNG", compress_level=1)
+    a = np.asarray(array).astype(np.uint8)
+    # the fastest compression: the page gets a small WebP of it anyway (agents/reviewer/visual.compact_user_picture)
+    Image.fromarray(a).save(buf, format="PNG", compress_level=1)      # 4 channels: RGBA
     return buf.getvalue()
 
 
 __all__ = ["AMBIENT", "BACKGROUND_FOOT", "BACKGROUND_TOP", "BAR", "CONTEXT_COLOUR", "CONTEXT_ROLES", "DIFFUSE",
-           "EDGE", "ENABLED", "LABEL_PLATE", "LABEL_TEXT", "LINE_WIDTH", "PART_COLOURS", "RULE", "SLICE_COLOUR",
-           "SPECULAR", "SPECULAR_POWER", "SUFFIX", "assign", "dressed", "gradient", "headlight", "is_user_copy",
-           "label", "part_key", "png_bytes", "set_background", "style", "unit", "use_headlight", "user_path"]
+           "EDGE", "ENABLED", "LABEL_PLATE", "LABEL_TEXT", "LINE_WIDTH", "LOOK", "PART_COLOURS", "RULE",
+           "SLICE_COLOUR", "SPECULAR", "SPECULAR_POWER", "SUFFIX", "assign", "clear_background", "dressed", "gradient",
+           "headlight", "is_user_copy", "label", "on_background", "part_key", "png_bytes", "report_png", "see_through",
+           "style", "unit", "unpremultiply", "use_headlight", "user_path"]
