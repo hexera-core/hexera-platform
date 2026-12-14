@@ -258,11 +258,14 @@ INTAKE_TOOLS: list[dict] = [
                     "user_named_verbatim": {
                         "type": "string",
                         "description": (
-                            "The user's OWN words naming this engine, quoted exactly from their "
-                            "latest message (e.g. 'use snappyHexMesh'). Supply this whenever they "
-                            "named it themselves - the application then selects it directly instead "
-                            "of asking them to confirm what they just said. Leave it out if they "
-                            "did not name the engine; never invent or paraphrase it."),
+                            "The user's OWN words that ask for this engine, quoted exactly from "
+                            "their latest message - by its name ('use snappyHexMesh') or by what they "
+                            "want from it ('polyhedral cells at the wall', 'keep it all gmsh', "
+                            "'whatever is fastest'): you read what they mean. Supply this whenever "
+                            "their words chose it - the application then selects it directly instead "
+                            "of asking them to confirm what they just said. A plain yes is not a "
+                            "choice of an engine (it answers the question asked). Leave it out if "
+                            "their words did not ask for an engine; never invent or paraphrase it."),
                     },
                 },
                 "required": ["engine"],

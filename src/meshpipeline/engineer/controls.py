@@ -1,0 +1,209 @@
+# Responsibility: The mesher's own controls as the engineer sets them (a size anywhere, a graded or expression size, automatic refinement on/off, layers, growth, element type and order, a count target, the engine), and the checks code makes on each: the places exist, the units are sane, and every number has a source.
+# Boundaries: it checks; it never decides what the user meant. A value past a physical limit is WARNED about and kept
+#             (the user wins); only a value no mesher can take (zero, negative, not a number) is refused.
+# Collaborates with: engineer/tools.py (the ACT tools are made from these), engineer/gmsh_sizes.py (carries them out).
+"""EVERY NUMBER HAS A SOURCE.
+
+A number comes from one of three places, and the engineer says which with each command:
+
+    {"from": "user",     "quote": "<the user's words, copied exactly>"}
+    {"from": "measured", "look": "<the id of the LOOK result it came from, e.g. L4>"}
+    {"from": "derived",  "how": "<the derivation in one line, e.g. 'plate measured 0.8 mm, so the boxes get 0.8 mm'>"}
+
+Code checks only that the quote really is in the user's words, that the LOOK result exists, and that a derivation is
+written out. It no longer asks that the number itself appear in the user's words - that old rule made every relative
+ask ("same size as the plate", "half the base", "2x coarser than now") impossible.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+#: physical limits the model is told and code warns on (never refuses)
+GROWTH_USUAL = (1.05, 1.5)
+CELLS_NEED_OK = 20_000_000
+
+
+def quote_found(quote: str, said: list[str]) -> bool:
+    """Provenance, not intent: is this exact quote in what the user wrote (spacing and letter case aside)?"""
+    q = " ".join(str(quote or "").split()).casefold()
+    return bool(q) and any(q in " ".join(str(s or "").split()).casefold() for s in said)
+
+
+def check_source(src: Any, *, said: list[str], looks: set[str]) -> str:
+    """'' when the source is good, else what is wrong with it (the model reads this and fixes it)."""
+    if not isinstance(src, dict):
+        return "give a source: from user (quote), from measured (look id) or from derived (how)"
+    kind = src.get("from")
+    if kind == "user":
+        if not quote_found(str(src.get("quote") or ""), said):
+            return (f"the quote {src.get('quote')!r} is not in the user's words; copy their words exactly, or say "
+                    "how you derived the number")
+        return ""
+    if kind == "measured":
+        if str(src.get("look") or "") not in looks:
+            return f"no LOOK result {src.get('look')!r} in this job; name the look id the number came from"
+        return ""
+    if kind == "derived":
+        if len(str(src.get("how") or "").strip()) < 8:
+            return "write the derivation out in one line (which measurement or words, and the arithmetic)"
+        return ""
+    return "a source is from user, from measured or from derived"
+
+
+def _num(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _region_problem(r: dict[str, Any]) -> str:
+    if "box" in r:
+        return "" if isinstance(r["box"], list) and len(r["box"]) == 6 and all(_num(v) is not None for v in r["box"]) \
+            else "a box is [xmin, ymin, zmin, xmax, ymax, zmax] in mm"
+    if "sphere" in r:
+        ok = isinstance(r["sphere"], list) and len(r["sphere"]) == 4 and all(_num(v) is not None for v in r["sphere"])
+        return "" if ok and float(r["sphere"][3]) > 0 else "a sphere is [x, y, z, radius] in mm"
+    if "point" in r:
+        ok = isinstance(r["point"], list) and len(r["point"]) == 3 and all(_num(v) is not None for v in r["point"])
+        return "" if ok and (_num(r.get("radius_mm")) or 0) > 0 else "a point needs [x, y, z] and radius_mm"
+    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|point}"
+
+
+class Checker:
+    """Checks one command at a time against the scene, the user's words and the LOOK log."""
+
+    def __init__(self, exists: Callable[[str], bool], diag_mm: float, said: list[str], looks: set[str],
+                 engines: dict[str, dict[str, Any]]):
+        self.exists = exists
+        self.diag = float(diag_mm or 1.0)
+        self.said = said
+        self.looks = looks
+        self.engines = engines
+
+    def places(self, refs: Any, what: str) -> str:
+        if not isinstance(refs, list) or not refs:
+            return f"{what}: name at least one place"
+        for r in refs:
+            if isinstance(r, dict):
+                p = _region_problem(r)
+                if p:
+                    return f"{what}: {p}"
+            elif not self.exists(str(r)):
+                return f"{what}: {r!r} is not a part, face or edge of this model (LOOK to find the right number)"
+        return ""
+
+    def length(self, c: dict[str, Any], key: str, warnings: list[str]) -> str:
+        v = _num(c.get(key))
+        if v is None or v <= 0:
+            return f"{key} must be a length above 0 mm"
+        if v < self.diag * 1e-5:
+            warnings.append(f"{key} {v:g} mm is under 1/100000 of the part's {self.diag:g} mm size: expect a huge "
+                            "mesh or a mesher failure; tell the user")
+        if v > self.diag * 2:
+            warnings.append(f"{key} {v:g} mm is bigger than the whole part ({self.diag:g} mm)")
+        return self.source(c, key)
+
+    def source(self, c: dict[str, Any], key: str) -> str:
+        src = (c.get("sources") or {}).get(key)
+        why = check_source(src, said=self.said, looks=self.looks)
+        return f"{key}: {why}" if why else ""
+
+    def review(self, c: dict[str, Any]) -> tuple[list[str], list[str]]:
+        """(problems that refuse the command, warnings that keep it)."""
+        op = c.get("op")
+        p: list[str] = []
+        w: list[str] = []
+
+        def add(msg: str) -> None:
+            if msg:
+                p.append(msg)
+
+        if op == "size":
+            add(self.places(c.get("where"), "where"))
+            add(self.length(c, "size_mm", w))
+        elif op == "graded_size":
+            add(self.places(c.get("from"), "from"))
+            if c.get("within"):
+                add(self.places(c.get("within"), "within"))
+            for key in ("near_mm", "far_mm", "over_mm"):
+                add(self.length(c, key, w))
+            near, far, over = (_num(c.get(k)) or 0 for k in ("near_mm", "far_mm", "over_mm"))
+            if near and far and over and far > near:
+                rate = (far - near) / over
+                if rate > 0.5:
+                    w.append(f"growing from {near:g} to {far:g} mm over {over:g} mm is a jump of more than about "
+                             "1.5x per element; the mesher will smooth it")
+        elif op == "expression_size":
+            if not str(c.get("expression") or "").strip():
+                add("expression: write the size in mm as a gmsh expression of x, y, z (mm)")
+            if c.get("within"):
+                add(self.places(c.get("within"), "within"))
+            add(self.source(c, "expression"))
+        elif op == "auto_refinement":
+            if not isinstance(c.get("on"), bool):
+                add("on: true or false")
+            if c.get("where"):
+                add(self.places(c.get("where"), "where"))
+            for key in ("points_per_circle", "elements_through_thickness"):
+                if c.get(key) is not None:
+                    v = _num(c.get(key))
+                    if v is None or v < 1:
+                        add(f"{key} must be 1 or more")
+                    else:
+                        add(self.source(c, key))
+        elif op == "layers":
+            add(self.places(c.get("where"), "where"))
+            n = _num(c.get("count"))
+            if n is None or n < 0 or n != int(n):
+                add("count: a whole number of layers (0 removes them)")
+            elif n:
+                add(self.source(c, "count"))
+                for key in ("first_mm", "total_mm"):
+                    if c.get(key) is not None:
+                        add(self.length(c, key, w))
+                if c.get("growth") is not None:
+                    g = _num(c.get("growth"))
+                    if g is None or g <= 1.0:
+                        add("growth must be above 1")
+                    else:
+                        add(self.source(c, "growth"))
+                        if not GROWTH_USUAL[0] <= g <= GROWTH_USUAL[1]:
+                            w.append(f"layer growth {g:g} is outside the usual {GROWTH_USUAL[0]}-{GROWTH_USUAL[1]}")
+        elif op == "growth":
+            g = _num(c.get("rate"))
+            if g is None or g <= 1.0:
+                add("rate must be above 1 (sizes grow about 1.2-1.5x per element)")
+            else:
+                add(self.source(c, "rate"))
+                if not GROWTH_USUAL[0] <= g <= GROWTH_USUAL[1]:
+                    w.append(f"growth {g:g} is outside the usual {GROWTH_USUAL[0]}-{GROWTH_USUAL[1]} per element")
+        elif op == "elements":
+            if not str(c.get("kind") or "").strip():
+                add("kind: the element shape to make")
+            if c.get("order") is not None and _num(c.get("order")) not in (1, 2):
+                add("order is 1 (linear) or 2 (quadratic)")
+        elif op == "flow":
+            if str(c.get("direction") or "") not in ("+x", "-x", "+y", "-y", "+z", "-z"):
+                add("direction: one of +x -x +y -y +z -z")
+            else:
+                add(self.source(c, "direction"))
+        elif op == "count_target":
+            n = _num(c.get("elements"))
+            if n is None or n < 1:
+                add("elements: a count above 0")
+            else:
+                add(self.source(c, "elements"))
+                if n > CELLS_NEED_OK and (c.get("sources") or {}).get("elements", {}).get("from") != "user":
+                    add(f"{int(n):,} elements is above about {CELLS_NEED_OK:,}: that needs the user's OK - ask them")
+                w.append("counts are approximate: the mesher scales every size together to get near it")
+        elif op == "engine":
+            name = str(c.get("name") or "")
+            if name not in self.engines:
+                add(f"engine: one of {', '.join(sorted(self.engines))}")
+        else:
+            add(f"unknown command {op!r}")
+        return p, w

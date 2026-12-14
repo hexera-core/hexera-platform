@@ -1,0 +1,421 @@
+# Responsibility: The gmsh side of LOOK: load a CAD file the same way every time (so numbered parts, faces and edges keep their numbers), measure each one, tessellate it for pictures, and measure the element sizes of a built mesh.
+# Boundaries: runs only inside a gmsh child process (routes/*); facts only - it decides nothing. Lengths are millimetres.
+# Collaborates with: engineer/scene.py and engineer/mesh_facts.py (read what this writes), engineer/routes/gmsh_fea.py.
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+#: a fixed, deliberately skewed direction for the inside test (a ray along an axis would graze box edges)
+_PARITY_DIR = np.array([0.5377, 0.7311, 0.4198]) / np.linalg.norm([0.5377, 0.7311, 0.4198])
+#: thickness samples per face, and per part in all (the cost guard on a big assembly)
+_SAMPLES_PER_FACE = 6
+_SAMPLES_PER_PART = 1500
+#: corner-node edges of the linear element shapes, by gmsh element type (corner count decides)
+_EDGES = {
+    4: [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)],                     # tetrahedron
+    8: [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)],  # hexahedron
+    6: [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)],  # prism
+    5: [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)],     # pyramid
+}
+
+
+def load(gmsh, cad_path: str, unit_to_mm: float = 1.0) -> dict[str, Any]:
+    """Import the CAD, scale it to millimetres, and make an assembly conformal (bonded parts share their faces), the
+    same way in every child, so a number the engineer saw in the scene names the same entity in the build."""
+    gmsh.model.add("part")
+    gmsh.option.setString("Geometry.OCCTargetUnit", "MM")
+    gmsh.model.occ.importShapes(str(cad_path))
+    gmsh.model.occ.synchronize()
+    k = float(unit_to_mm or 1.0)
+    if abs(k - 1.0) > 1e-12:
+        gmsh.model.occ.dilate(gmsh.model.getEntities(), 0.0, 0.0, 0.0, k, k, k)
+        gmsh.model.occ.synchronize()
+    vols = gmsh.model.getEntities(3)
+    fused = False
+    if len(vols) > 1:
+        gmsh.model.occ.fragment(vols[:1], vols[1:])
+        gmsh.model.occ.synchronize()
+        fused = True
+    return {"volumes": len(gmsh.model.getEntities(3)), "bonded": fused, "unit_to_mm": k}
+
+
+def _box(gmsh, dim: int, tag: int) -> list[float]:
+    return [float(v) for v in gmsh.model.getBoundingBox(dim, tag)]
+
+
+def _r(v: float, k: int = 4) -> float:
+    if v == 0 or not math.isfinite(v):
+        return float(v)
+    return float(f"{v:.{k}g}")
+
+
+def tessellate(gmsh, diag: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A light surface tessellation for pictures, thickness rays and pick lookups: nodes (n,3) mm, triangles (m,3),
+    the face tag of each triangle."""
+    gmsh.option.setNumber("Mesh.MeshSizeMax", diag / 30.0)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", diag / 3000.0)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 16)
+    gmsh.option.setNumber("Mesh.Algorithm", 6)
+    gmsh.model.mesh.generate(2)
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
+    index[tags.astype(np.int64)] = np.arange(len(tags))
+    X = xyz.reshape(-1, 3)
+    tris, owner = [], []
+    for _d, s in gmsh.model.getEntities(2):
+        types, _et, nodes = gmsh.model.mesh.getElements(2, s)
+        for t, n in zip(types, nodes, strict=True):
+            if t != 2:
+                continue
+            T = index[np.asarray(n, dtype=np.int64).reshape(-1, 3)]
+            tris.append(T)
+            owner.append(np.full(len(T), s, dtype=np.int64))
+    T = np.vstack(tris) if tris else np.zeros((0, 3), dtype=np.int64)
+    F = np.concatenate(owner) if owner else np.zeros(0, dtype=np.int64)
+    return X, T, F
+
+
+def ray_hits(origins: np.ndarray, dirs: np.ndarray, A: np.ndarray, B: np.ndarray, C: np.ndarray,
+             *, eps: float) -> tuple[np.ndarray, np.ndarray]:
+    """Moller-Trumbore, batched: for each ray the nearest hit distance past eps (inf for none) and how many
+    triangles it crosses past eps (for the inside test)."""
+    k = len(origins)
+    nearest = np.full(k, np.inf)
+    count = np.zeros(k, dtype=np.int64)
+    if k == 0 or len(A) == 0:
+        return nearest, count
+    e1, e2 = B - A, C - A
+    step = max(1, int(2_000_000 // max(len(A), 1)))
+    for i0 in range(0, k, step):
+        o = origins[i0:i0 + step, None, :]
+        d = dirs[i0:i0 + step, None, :]
+        p = np.cross(d, e2[None, :, :])
+        det = np.einsum("rtk,tk->rt", p, e1)
+        ok = np.abs(det) > 1e-14
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        s = o - A[None, :, :]
+        u = np.einsum("rtk,rtk->rt", s, p) * inv
+        q = np.cross(s, e1[None, :, :])
+        v = np.einsum("rtk,rtk->rt", d, q) * inv
+        t = np.einsum("tk,rtk->rt", e2, q) * inv
+        hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > eps)
+        tt = np.where(hit, t, np.inf)
+        nearest[i0:i0 + step] = tt.min(axis=1)
+        count[i0:i0 + step] = hit.sum(axis=1)
+    return nearest, count
+
+
+def _outward_and_thickness(X, T, part_tris: np.ndarray, samples: np.ndarray, eps: float):
+    """For sample triangles of one part: their outward normals and the solid's thickness under each (inf where the
+    ray found no far side)."""
+    A, B, C = X[T[part_tris, 0]], X[T[part_tris, 1]], X[T[part_tris, 2]]
+    sA, sB, sC = X[T[samples, 0]], X[T[samples, 1]], X[T[samples, 2]]
+    q = (sA + sB + sC) / 3.0
+    n = np.cross(sB - sA, sC - sA)
+    norm = np.linalg.norm(n, axis=1)
+    n = n / np.where(norm > 0, norm, 1.0)[:, None]
+    probe = q + eps * n
+    _, crossings = ray_hits(probe, np.repeat(_PARITY_DIR[None, :], len(q), axis=0), A, B, C, eps=0.0)
+    inside = crossings % 2 == 1
+    n = np.where(inside[:, None], -n, n)        # outward
+    thick, _ = ray_hits(q, -n, A, B, C, eps=eps * 10)
+    return q, n, thick
+
+
+def scene_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Every part, face and edge with what it is and how big, in mm: the LOOK tools read this."""
+    k = float(unit_to_mm)
+    vols = [t for _d, t in gmsh.model.getEntities(3)]
+    surfs = [t for _d, t in gmsh.model.getEntities(2)]
+    curves = [t for _d, t in gmsh.model.getEntities(1)]
+    boxes = [_box(gmsh, d, t) for d, t in gmsh.model.getEntities(3)] or [_box(gmsh, 2, s) for s in surfs]
+    lo = np.min([b[:3] for b in boxes], axis=0)
+    hi = np.max([b[3:] for b in boxes], axis=0)
+    diag = float(np.linalg.norm(hi - lo)) or 1.0
+    X, T, F = tessellate(gmsh, diag)
+    eps = diag * 1e-7
+
+    face_parts: dict[int, list[int]] = {s: [] for s in surfs}
+    part_faces: dict[int, list[int]] = {}
+    for v in vols:
+        _up, down = gmsh.model.getAdjacencies(3, v)
+        part_faces[v] = [int(s) for s in down]
+        for s in down:
+            face_parts.setdefault(int(s), []).append(v)
+    face_edges: dict[int, list[int]] = {}
+    edge_faces: dict[int, list[int]] = {c: [] for c in curves}
+    for s in surfs:
+        _up, down = gmsh.model.getAdjacencies(2, s)
+        face_edges[s] = [int(c) for c in down]
+        for c in down:
+            edge_faces.setdefault(int(c), []).append(s)
+
+    # thickness: per part, rays from sample triangles of each face, through that part's own triangles only
+    tri_of_face: dict[int, np.ndarray] = {s: np.nonzero(F == s)[0] for s in surfs}
+    face_thick: dict[int, list[float]] = {s: [] for s in surfs}
+    face_out_normal: dict[int, list[float]] = {}
+    edge_samples: dict[int, list[tuple[np.ndarray, float]]] = {c: [] for c in curves}
+    edge_nodes: dict[int, set[int]] = {}
+    tag_index = {}
+    ntags, _x, _p = gmsh.model.mesh.getNodes()
+    for i, t in enumerate(ntags):
+        tag_index[int(t)] = i
+    for c in curves:
+        nt, _x, _p = gmsh.model.mesh.getNodes(1, c, includeBoundary=True)
+        edge_nodes[c] = {tag_index[int(t)] for t in nt if int(t) in tag_index}
+    for v in vols:
+        own = np.concatenate([tri_of_face[s] for s in part_faces[v] if len(tri_of_face.get(s, ()))] or
+                             [np.zeros(0, dtype=np.int64)])
+        if not len(own):
+            continue
+        per = max(1, min(_SAMPLES_PER_FACE, _SAMPLES_PER_PART // max(len(part_faces[v]), 1)))
+        picks, owners, near_edge = [], [], []
+        rng = np.random.default_rng(int(v))
+        for s in part_faces[v]:
+            tri = tri_of_face.get(s, np.zeros(0, dtype=np.int64))
+            if not len(tri):
+                continue
+            chosen = tri if len(tri) <= per else rng.choice(tri, per, replace=False)
+            for t in chosen:
+                picks.append(int(t))
+                owners.append(s)
+                near_edge.append(-1)
+            # one sample beside each of the face's edges (thickness and outward normal NEXT TO the edge)
+            for c in face_edges.get(s, []):
+                nodes = edge_nodes.get(c) or set()
+                if not nodes:
+                    continue
+                touching = [int(t) for t in tri if T[t, 0] in nodes or T[t, 1] in nodes or T[t, 2] in nodes]
+                if touching:
+                    picks.append(touching[len(touching) // 2])
+                    owners.append(s)
+                    near_edge.append(c)
+        if not picks:
+            continue
+        q, n, thick = _outward_and_thickness(X, T, own, np.asarray(picks), eps)
+        for i, s in enumerate(owners):
+            if near_edge[i] >= 0:
+                edge_samples[near_edge[i]].append((n[i], float(thick[i])))
+            else:
+                if math.isfinite(thick[i]):
+                    face_thick[s].append(float(thick[i]))
+                face_out_normal.setdefault(s, [float(x) for x in n[i]])
+
+    parts = []
+    for v in vols:
+        b = _box(gmsh, 3, v)
+        parts.append({
+            "id": f"P{v}", "tag": v, "name": gmsh.model.getEntityName(3, v) or "",
+            "box_mm": [_r(x * k) for x in b],
+            "centre_mm": [_r(x * k) for x in gmsh.model.occ.getCenterOfMass(3, v)],
+            "volume_mm3": _r(gmsh.model.occ.getMass(3, v) * k ** 3),
+            "faces": [f"F{s}" for s in part_faces[v]],
+            "touches": sorted({f"P{o}" for s in part_faces[v] for o in face_parts.get(s, []) if o != v}),
+        })
+    faces = []
+    for s in surfs:
+        kind = gmsh.model.getType(2, s)
+        lo_p, hi_p = gmsh.model.getParametrizationBounds(2, s)
+        mid = [(a + b) / 2 for a, b in zip(lo_p, hi_p, strict=True)]
+        radius = None
+        try:
+            kmax, kmin, _d1, _d2 = gmsh.model.getPrincipalCurvatures(s, mid)
+            kk = max(abs(float(kmax[0])), abs(float(kmin[0])))
+            if kk > 1e-9 and kind != "Plane":
+                radius = _r(1.0 / kk * k)
+        except Exception:      # noqa: BLE001 - a surface type gmsh cannot take curvatures on: no radius
+            radius = None
+        area = gmsh.model.occ.getMass(2, s)
+        perim = sum(gmsh.model.occ.getMass(1, c) for c in face_edges.get(s, []))
+        th = sorted(face_thick.get(s) or [])
+        nb = sorted({f"F{o}" for c in face_edges.get(s, []) for o in edge_faces.get(c, []) if o != s})
+        faces.append({
+            "id": f"F{s}", "tag": s, "kind": kind, "area_mm2": _r(area * k * k),
+            "box_mm": [_r(x * k) for x in _box(gmsh, 2, s)],
+            "centre_mm": [_r(x * k) for x in gmsh.model.occ.getCenterOfMass(2, s)],
+            "radius_mm": radius,
+            "outward_normal": [_r(x, 3) for x in face_out_normal[s]] if s in face_out_normal else None,
+            "width_mm": _r(2.0 * area / perim * k) if perim > 0 else None,
+            "thickness_mm": _r(th[len(th) // 2] * k) if th else None,
+            "thinnest_mm": _r(th[0] * k) if th else None,
+            "parts": [f"P{v}" for v in face_parts.get(s, [])],
+            "edges": [f"E{c}" for c in face_edges.get(s, [])],
+            "neighbours": nb,
+        })
+    edges = []
+    for c in curves:
+        kind = gmsh.model.getType(1, c)
+        lo_p, hi_p = gmsh.model.getParametrizationBounds(1, c)
+        tm = [(lo_p[0] + hi_p[0]) / 2]
+        mid = gmsh.model.getValue(1, c, tm)
+        radius = None
+        if kind != "Line":
+            try:
+                kk = abs(float(gmsh.model.getCurvature(1, c, tm)[0]))
+                radius = _r(1.0 / kk * k) if kk > 1e-9 else None
+            except Exception:      # noqa: BLE001
+                radius = None
+        smp = edge_samples.get(c) or []
+        wedge = None
+        if len(smp) >= 2:
+            n1, n2 = smp[0][0], smp[1][0]
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(n1, n2))))))
+            wedge = _r(180.0 - ang, 3)
+        th = sorted(t for _n, t in smp if math.isfinite(t))
+        edges.append({
+            "id": f"E{c}", "tag": c, "kind": kind, "length_mm": _r(gmsh.model.occ.getMass(1, c) * k),
+            "box_mm": [_r(x * k) for x in _box(gmsh, 1, c)],
+            "middle_mm": [_r(x * k) for x in mid],
+            "radius_mm": radius,
+            "wedge_deg": wedge,
+            "thickness_beside_mm": _r(th[0] * k) if th else None,
+            "faces": [f"F{s}" for s in edge_faces.get(c, [])],
+            "parts": sorted({f"P{v}" for s in edge_faces.get(c, []) for v in face_parts.get(s, [])}),
+        })
+    # the polyline of each edge (pictures draw and label it)
+    lines = []
+    line_owner = []
+    for c in curves:
+        lo_p, hi_p = gmsh.model.getParametrizationBounds(1, c)
+        ts = np.linspace(lo_p[0], hi_p[0], 24)
+        pts = np.asarray(gmsh.model.getValue(1, c, list(ts))).reshape(-1, 3)
+        lines.append(pts)
+        line_owner.append(np.full(len(pts), c, dtype=np.int64))
+    facts = {
+        "unit_to_mm": k,
+        "box_mm": [_r(x * k) for x in [*lo, *hi]],
+        "diag_mm": _r(diag * k),
+        "parts": parts, "faces": faces, "edges": edges,
+    }
+    arrays = {
+        "X": X * k, "T": T, "F": F,
+        "L": np.vstack(lines) * k if lines else np.zeros((0, 3)),
+        "Lc": np.concatenate(line_owner) if line_owner else np.zeros(0, dtype=np.int64),
+    }
+    return facts, arrays
+
+
+def _edge_lengths(X: np.ndarray, conn: np.ndarray) -> np.ndarray:
+    """Mean edge length of each element from its corner nodes (rows of `conn`, corners first)."""
+    corners = conn.shape[1]
+    pairs = _EDGES.get(corners)
+    if pairs is None:            # a triangle (3) or a quad (4 in 2D is handled by the caller)
+        pairs = [(i, (i + 1) % corners) for i in range(corners)]
+    total = np.zeros(len(conn))
+    for a, b in pairs:
+        total += np.linalg.norm(X[conn[:, a]] - X[conn[:, b]], axis=1)
+    return total / len(pairs)
+
+
+def _stats(v: np.ndarray) -> dict[str, float | int]:
+    if not len(v):
+        return {"count": 0}
+    return {"count": int(len(v)), "median": _r(float(np.median(v))), "mean": _r(float(v.mean())),
+            "min": _r(float(v.min())), "max": _r(float(v.max())),
+            "p10": _r(float(np.percentile(v, 10))), "p90": _r(float(np.percentile(v, 90)))}
+
+
+#: gmsh element types: corners of the linear shape each one starts with
+_CORNERS = {1: 2, 8: 2, 2: 3, 9: 3, 3: 4, 10: 4, 16: 4, 4: 4, 11: 4, 5: 8, 12: 8, 17: 8, 6: 6, 13: 6, 18: 6,
+            7: 5, 14: 5, 19: 5}
+_KIND = {4: "tetrahedra", 11: "tetrahedra", 5: "hexahedra", 12: "hexahedra", 17: "hexahedra", 6: "prisms",
+         13: "prisms", 18: "prisms", 7: "pyramids", 14: "pyramids", 19: "pyramids"}
+#: the most element centroids kept for "what size is it here?" lookups after the build
+SAMPLE_CAP = 300_000
+
+
+def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """The measured element size of the built mesh on every part, face and edge (mean edge length of each element,
+    then its spread), the element kinds and counts, and gmsh's quality; plus element centroids and sizes for lookups
+    anywhere."""
+    k = float(unit_to_mm)
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
+    index[tags.astype(np.int64)] = np.arange(len(tags))
+    X = xyz.reshape(-1, 3) * k
+    out: dict[str, Any] = {"parts": {}, "faces": {}, "edges": {}, "kinds": {}, "elements": 0, "nodes": int(len(tags))}
+    cents, sizes, owner = [], [], []
+    worst = []
+    by_kind: dict[str, float] = {}
+    for _d, v in gmsh.model.getEntities(3):
+        types, etags, nodes = gmsh.model.mesh.getElements(3, v)
+        per = []
+        q_here = None
+        for t, et, n in zip(types, etags, nodes, strict=True):
+            c = _CORNERS.get(int(t))
+            if c is None:
+                continue
+            nn = gmsh.model.mesh.getElementProperties(int(t))[3]
+            conn = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)[:, :c]]
+            h = _edge_lengths(X, conn)
+            per.append(h)
+            cents.append(X[conn].mean(axis=1))
+            sizes.append(h)
+            owner.append(np.full(len(h), v, dtype=np.int64))
+            kind = _KIND.get(int(t), str(t))
+            out["kinds"][kind] = out["kinds"].get(kind, 0) + int(len(h))
+            out["elements"] += int(len(h))
+            q = np.asarray(gmsh.model.mesh.getElementQualities(list(et), "minSICN"))
+            if len(q):
+                worst.append(q)
+                by_kind[kind] = min(by_kind.get(kind, 1.0), _r(float(q.min()), 3))
+                q_here = _r(float(q.min()), 3) if q_here is None else min(q_here, _r(float(q.min()), 3))
+        allh = np.concatenate(per) if per else np.zeros(0)
+        out["parts"][f"P{v}"] = _stats(allh)
+        if q_here is not None:
+            out["parts"][f"P{v}"]["min_quality"] = q_here
+    q_all = np.concatenate(worst) if worst else np.zeros(0)
+    out["quality"] = {"metric": "gmsh minSICN (1 is ideal, under 0 is inverted)",
+                      "min": _r(float(q_all.min()), 3) if len(q_all) else None,
+                      "p1": _r(float(np.percentile(q_all, 1)), 3) if len(q_all) else None,
+                      "under_0.1": int((q_all < 0.1).sum()) if len(q_all) else 0,
+                      "inverted": int((q_all <= 0).sum()) if len(q_all) else 0,
+                      "min_by_kind": by_kind}
+    for _d, s in gmsh.model.getEntities(2):
+        types, _et, nodes = gmsh.model.mesh.getElements(2, s)
+        per = []
+        for t, n in zip(types, nodes, strict=True):
+            c = _CORNERS.get(int(t))
+            if c is None:
+                continue
+            nn = gmsh.model.mesh.getElementProperties(int(t))[3]
+            conn = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)[:, :c]]
+            per.append(_edge_lengths(X, conn))
+        out["faces"][f"F{s}"] = _stats(np.concatenate(per) if per else np.zeros(0))
+    for _d, c in gmsh.model.getEntities(1):
+        types, _et, nodes = gmsh.model.mesh.getElements(1, c)
+        per = []
+        for t, n in zip(types, nodes, strict=True):
+            if _CORNERS.get(int(t)) != 2:
+                continue
+            nn = gmsh.model.mesh.getElementProperties(int(t))[3]
+            conn = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)[:, :2]]
+            per.append(np.linalg.norm(X[conn[:, 0]] - X[conn[:, 1]], axis=1))
+        out["edges"][f"E{c}"] = _stats(np.concatenate(per) if per else np.zeros(0))
+    C = np.vstack(cents) if cents else np.zeros((0, 3))
+    H = np.concatenate(sizes) if sizes else np.zeros(0)
+    O = np.concatenate(owner) if owner else np.zeros(0, dtype=np.int64)
+    if len(H) > SAMPLE_CAP:
+        keep = np.random.default_rng(0).choice(len(H), SAMPLE_CAP, replace=False)
+        C, H, O = C[keep], H[keep], O[keep]
+    # the surface mesh for pictures of the mesh
+    tris, towner = [], []
+    for _d, s in gmsh.model.getEntities(2):
+        types, _et, nodes = gmsh.model.mesh.getElements(2, s)
+        for t, n in zip(types, nodes, strict=True):
+            c = _CORNERS.get(int(t))
+            if c not in (3, 4):
+                continue
+            nn = gmsh.model.mesh.getElementProperties(int(t))[3]
+            conn = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)[:, :c]]
+            if c == 4:
+                conn = np.vstack([conn[:, [0, 1, 2]], conn[:, [0, 2, 3]]])
+            tris.append(conn)
+            towner.append(np.full(len(conn), s, dtype=np.int64))
+    arrays = {"C": C, "H": H, "O": O, "MX": X,
+              "MT": np.vstack(tris) if tris else np.zeros((0, 3), dtype=np.int64),
+              "MF": np.concatenate(towner) if towner else np.zeros(0, dtype=np.int64)}
+    return out, arrays
