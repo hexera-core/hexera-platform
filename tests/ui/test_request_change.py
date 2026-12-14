@@ -220,7 +220,7 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     n = _panel(live, NEW)
     assert n["shown"] and n["markers"] == 0 and not n["changing"] and n["ask"] == "" and n["sendOff"], n
     assert n["keys"] != oldKeys, (oldKeys, n["keys"])
-    assert n["done"] and n["done"][0]["said"] == said and "Your change" in n["doneText"], n
+    assert n["done"] and n["done"][0]["said"] == said and "your change" in n["doneText"].lower(), n
     assert "Before" in n["doneText"] and "Show" in n["doneText"], n
     assert live.evaluate(f"[window._vdbg['{NEW}:done'].rings(), window._vdbg['{NEW}:done'].pins()]") == [0, 1]
     now = live.evaluate(f"window._vdbg['{NEW}:tools'].camera()")
@@ -253,7 +253,7 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     # off its grip, moves the line with the pointer; the camera does not turn
     cam0 = live.evaluate(f"window._vdbg['{NEW}:tools'].camera()")
     at = live.evaluate(f"""(() => {{ const b = document.querySelector('#v-canvas-{NEW} .v-split').getBoundingClientRect();
-      return [b.left + b.width / 2 + 6, b.top + 60]; }})()""")
+      return [b.left + b.width / 2 + 6, b.top + b.height * 0.75]; }})()""")   # below the grip, clear of the toolbar strips
     for kind, x in (("mousePressed", at[0]), ("mouseMoved", at[0] + 60), ("mouseMoved", at[0] + 120), ("mouseReleased", at[0] + 120)):
         live._send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": at[1], "button": "left",
                                                  "buttons": 0 if kind == "mouseReleased" else 1, "clickCount": 1})

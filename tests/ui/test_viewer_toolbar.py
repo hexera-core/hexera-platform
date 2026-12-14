@@ -199,11 +199,20 @@ def test_parts_lists_finds_hides_and_picks_the_parts(live, tmp_path):
     assert style["colourRow"] and style["metric"] == "non_ortho" and style["pressed"] == "true", style
     assert style["back"] is None, style
 
-    # a click on the part picks the part it lands on
+    # a click on the part picks the FACE it lands on where faces can be picked (14 Dec: one selection, the
+    # Selection list; parts are chosen in Parts), else the part it lands on
     live.evaluate(f"{T}.close()")
     x, y = live.evaluate(f"{T}.screenOf([3, 0.5, 0.5])")
+    chg = f"(window._vdbg['{JOB}:changes'] || null)"
+    faces = live.evaluate(f"!!({chg} && {chg}.faces && {chg}.faces())")
     live.click(x, y)
-    live.wait_for(f"{T}.selected() === 'outlet'", timeout=5, what="a click on the outlet to pick it")
+    if faces:
+        # the click went to face picking (the face lookup is the network's, stood in for here): the whole part
+        # is not chosen behind the user's back
+        live.settle(1.0)
+        assert live.evaluate(f"{T}.selected()") != "outlet"
+    else:
+        live.wait_for(f"{T}.selected() === 'outlet'", timeout=5, what="a click on the outlet to pick it")
     assert_clean(live, "the Parts overlay")
 
 
@@ -251,7 +260,8 @@ def test_snapshot_saves_the_view_on_the_chosen_background_and_size(live, tmp_pat
     assert (shots["white"]["width"], shots["white"]["height"]) == (2 * w, 2 * h), shots
     assert shots["white"]["corner"] == [255, 255, 255, 255], shots
     assert shots["clear"]["corner"][3] == 0, shots
-    assert shots["scene"]["corner"][:3] == pytest.approx([round(c * 255) for c in shots["bg"][:3]], abs=2), shots
+    # the scene's own background is the gradient: its top-left corner is the gradient's top (navy, #0c182a)
+    assert shots["scene"]["corner"][:3] == pytest.approx([0x0c, 0x18, 0x2a], abs=3), shots
     assert shots["scene"]["corner"][3] == 255, shots
     # the canvas is the same size after every picture
     assert live.evaluate(f"{V}.size()") == [w, h]
@@ -279,10 +289,10 @@ def test_the_part_is_a_matte_mid_tone_grey_read_from_the_theme(live, tmp_path):
       return {{body: css.getPropertyValue('--part-body').trim(), canvas: css.getPropertyValue('--viewer-canvas').trim(),
               first: {T}.colourOf(document.querySelector('#v-bnd-chips-{JOB} .vo-row').dataset.label),
               material: {T}.material(), bg: {T}.background()}}; }})()""")
-    assert got["body"] == "#86857c", got
-    # the first patch wears the body grey; the material is matte
-    assert got["first"] == pytest.approx([0x86 / 255, 0x85 / 255, 0x7c / 255], abs=1e-3), got
-    assert got["material"]["ambient"] == pytest.approx(0.22) and got["material"]["specular"] == pytest.approx(0.06), got
-    # the scene is the theme's viewer canvas
-    assert got["canvas"] == "#050505" and got["bg"][:3] == pytest.approx([0x05 / 255, 0x05 / 255, 0x05 / 255], abs=1e-3), got
+    assert got["body"] == "#b0653a", got
+    # the first part wears the body colour (copper, 14 Dec); a soft sheen, little ambient
+    assert got["first"] == pytest.approx([0xb0 / 255, 0x65 / 255, 0x3a / 255], abs=1e-3), got
+    assert got["material"]["ambient"] == pytest.approx(0.20) and got["material"]["specular"] == pytest.approx(0.22), got
+    # the scene is drawn clear over the theme's navy-to-slate gradient
+    assert got["canvas"] == "#32455a" and got["bg"] == [0, 0, 0, 0], got
     assert_clean(live, "the part's colours")

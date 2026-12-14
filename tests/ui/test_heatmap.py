@@ -92,8 +92,9 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
       const live = [...document.querySelectorAll('#v-heatctl-{JOB} a')].map(c => c.dataset.metric);
       return {{metrics: h.metrics, live, active: h.active(), legend: h.legend()}};
     }})()""")
-    assert state["metrics"] == ["non_ortho", "skewness", "aspect_ratio"]
-    assert state["live"] == ["non_ortho", "skewness", "aspect_ratio"], state
+    assert state["metrics"] == ["non_ortho", "skewness", "aspect_ratio", "size"]
+    # ...plus "size", the size of each drawn face, measured in the page (S03-11)
+    assert state["live"] == ["non_ortho", "skewness", "aspect_ratio", "size"], state
     assert state["active"] is None and state["legend"] is False
 
     # the viewer opens z-up, as CAD is drawn, and Fit keeps it that way
@@ -423,8 +424,8 @@ def test_an_fea_solid_is_coloured_by_its_own_measures_with_the_same_control(live
     h = f"window._vdbg['{job}:heat']"
     state = live.evaluate(f"""(() => ({{metrics: {h}.metrics,
       words: [...document.querySelectorAll('#v-heatctl-{job} a')].map(a => a.textContent)}}))()""")
-    assert state["metrics"] == ["aspect_ratio", "scaled_jacobian", "min_dihedral"]
-    assert state["words"] == ["aspect ratio", "scaled Jacobian", "angle between faces"]
+    assert state["metrics"] == ["aspect_ratio", "scaled_jacobian", "min_dihedral", "size"]
+    assert state["words"] == ["aspect ratio", "scaled Jacobian", "angle between faces", "size"]
     # lower is worse for a scaled Jacobian: the sliver is past its limit and red, the good element calm
     sj = payload["quality_fields"]["metrics"]["scaled_jacobian"]
     after = live.evaluate(f"""(() => {{

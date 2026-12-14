@@ -64,6 +64,8 @@ export const HOLD_WORDS = "Still measuring your part: its openings and the clean
 export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
+// the top of the viewport gradient (navy), the same backdrop as the delivered mesh (14 Dec)
+const backgroundTop = () => themeRgb("--viewer-canvas-top", [0.047, 0.094, 0.165]);
 const body = () => themeRgb("--part-body", BODY_FALLBACK);
 const AMBIENT = 0.22, DIFFUSE = 0.76, SPECULAR = 0.06;
 const EDGE = [0.31, 0.31, 0.29];
@@ -164,7 +166,7 @@ function bindStageTools(box, sessionId, s) {
   bindSeg(ov("snapshot"), "snap-scale", (v) => { snap.scale = v; });
   const shoot = (o) => {
     o = Object.assign({}, snap, o || {});
-    return snapshotPng({ ren: s.ren, rw: s.rw, apiRW: s.apiRW, background: o.bg, scale: Number(o.scale) || 1, sceneBg: s.sceneBg });
+    return snapshotPng({ ren: s.ren, rw: s.rw, apiRW: s.apiRW, background: o.bg, scale: Number(o.scale) || 1, sceneBg: s.sceneBg, sceneTop: backgroundTop() });
   };
   const save = document.getElementById("gs-snap-save-" + sessionId);
   save.onclick = async () => {
@@ -624,7 +626,7 @@ function initScene(sessionId, box, surf, p) {
   // the boot, the DPR, the resize policy, the mouse and the three-light rig all live in one
   // module now; this file keeps only what is about a PART
   // a press on a mark is a click on it, not the user taking the camera
-  const canvas = mountCanvas(host, { background: sceneBg, ignore: ".vt,.v-ov,.vm,.vm-group,.gs-legend" });
+  const canvas = mountCanvas(host, { background: sceneBg, background2: backgroundTop(), ignore: ".vt,.v-ov,.vm,.vm-group,.gs-legend" });
   const { ren, rw, apiRW, cam } = canvas;
   const setRenderScale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);
@@ -1998,7 +2000,7 @@ function initThermalScene(sessionId, box, surf, t, panel) {
   const sceneBg = background();
   // the same shared boot the flow stage gets; the showall chip is on-canvas furniture, so a
   // press on it is not the user taking the camera
-  const canvas = mountCanvas(host, { background: sceneBg, ignore: ".vt,.v-ov,.v-showall" });
+  const canvas = mountCanvas(host, { background: sceneBg, background2: backgroundTop(), ignore: ".vt,.v-ov,.v-showall" });
   const { ren, rw, apiRW, cam } = canvas;
   const setRenderScale = canvas.setRenderScale;
   const overlay = makeOverlay(canvas);

@@ -91,7 +91,10 @@ def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_
       return r;
     }})()""")
     # ...and the size of each drawn face, measured in the page (S03-11)
-    assert chip["text"] == "Colour by non-orthogonality · skewness · aspect ratio · size", chip
+    # one word per measure, each its own button on the strip (14 Dec: no dots, no link underlines)
+    assert chip["text"].startswith("Colour by"), chip
+    assert live.evaluate(f"[...document.querySelectorAll('#v-heatctl-{JOB} a')].map(a => a.textContent)") == \
+        ["non-orthogonality", "skewness", "aspect ratio", "size"], chip
     assert chip["role"] == "button" and chip["off"] == [False, "false", False], chip
     assert chip["on"] == [True, "true", True] and chip["closed"] == [False, "false", False], chip
     assert chip["again"] == [True, "true", True] and chip["offAgain"] == [False, "false", False], chip

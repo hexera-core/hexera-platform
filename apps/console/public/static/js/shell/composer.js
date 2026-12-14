@@ -593,15 +593,14 @@ async function send() {
   if (chips.busy("chat")) await idle("chat");
   // CHOICES ON THE SELECTION (Finer / Coarser / Fix quality on the mesh's picked places): the words and the choices go
   // as one change, the way the result panel's own Send used to send them
-  const d = activeDraft();
+  const d = activeDraft(), text = inp.value.trim();
   // with no conversation to send to (a mesh opened by its link), words on picked places still go as a change
   // a marked SPOT has no chip for the chat to carry, so words typed with one on the part go with it as the change
   if (d && (d.pending() > 0 || (text.trim() && d.spots() > 0) || (!getState.sessionId() && d.count() > 0))) {
-    const text = inp.value.trim();
     if (d.send(text)) { clearNewRunOffer(); inp.value = ""; autoResize(inp); syncSend(); }
     return;
   }
-  await sendText(inp.value.trim(), { extra: chips.payload("chat") });
+  await sendText(text, { extra: chips.payload("chat") });
 }
 
 /* THE ONE SEND's label and its summary line: "Apply 3 changes" with choices made on the selection, else "Send";
