@@ -128,6 +128,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/chat"),                 # the caller's own conversations, keyset paged
         ("GET", "/api/v1/chat/history/{session_id}"),
         ("POST", "/api/v1/chat/message"),
+        ("GET", "/api/v1/chat/engineer/{session_id}/{key}"),  # the console polls the AI mesh engineer's reply
         ("POST", "/api/v1/chat/notes"),          # the console's notes box, kept word for word
         ("DELETE", "/api/v1/chat/notes/{session_id}/{note_id}"),  # PLAN-fea-46: Undo of an offer pressed
         ("POST", "/api/v1/chat/attachments"),    # a picture or text file attached in either box (NOTE-16)
@@ -192,6 +193,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         # CRS v5 beta, Decision 2: the repair view (original + repaired CAD, pins, deviation) and
         # the repair report as HTML and JSON - the console's repair result (PR 3)
         ("GET", "/api/v1/simulation/{job_id}/repair/surfaces"),
+        ("POST", "/api/v1/simulation/{job_id}/faces/at"),  # the CAD face under a click on a delivered mesh (chat chip)
         ("GET", "/api/v1/simulation/{job_id}/repair/report.html"),
         ("GET", "/api/v1/simulation/{job_id}/repair/report.json"),
         ("GET", "/api/v1/simulation"),           # the tenant's run list, keyset paged

@@ -162,6 +162,83 @@ class Canvas:
                         self.img[yy:yy + scale, xx:xx + scale] = colour
 
 
+MARK = np.array([220, 30, 30], np.uint8)
+
+
+def closeup(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] | None = None,
+            width: int = 720, height: int = 540) -> tuple[bytes, dict[str, Any]]:
+    """A close-up of the mesh round one spot (a bad element's centre): the mesh surface within radius_mm of it,
+    coloured by element size with its edges drawn, seen from outside the nearest surface, the spot marked with a red
+    cross and the named faces and edges labelled. A spot inside the part shows the surface nearest it."""
+    X, T, owner = mesh.MX, mesh.MT, mesh.MF
+    p = np.asarray(at, float)
+    info: dict[str, Any] = {"at_mm": [round(float(v), 4) for v in p]}
+    if not len(T):
+        return png(np.tile(BG, (height, width, 1))), {**info, "note": "no surface mesh to show"}
+    cent = X[T].mean(axis=1)
+    d = np.linalg.norm(cent - p, axis=1)
+    r = max(float(radius_mm), 1e-6)
+    near = d <= r
+    while near.sum() < 12 and r < float(scene.diag):
+        r *= 2.0
+        near = d <= r
+    sel = np.flatnonzero(near)
+    info["radius_mm"] = round(r, 4)
+    n = np.cross(X[T[sel, 1]] - X[T[sel, 0]], X[T[sel, 2]] - X[T[sel, 0]])
+    # look from the side of the nearest surface the spot is on: the direction from the surface to the eye
+    k = int(np.argmin(d[sel]))
+    normal = n[k] / (np.linalg.norm(n[k]) or 1.0)
+    centre_of_part = (np.asarray(scene.box[:3], float) + np.asarray(scene.box[3:], float)) / 2
+    if float(normal @ (cent[sel[k]] - centre_of_part)) < 0:
+        normal = -normal
+    view = normal + np.array([0.35, -0.35, 0.3]) * 0.5
+    view /= np.linalg.norm(view) or 1.0
+    eye = p + view * r * 6.0
+    from meshpipeline.engineer.scene import view_basis
+    basis = view_basis({"eye": list(eye), "target": list(p), "up": [0, 0, 1] if abs(view[2]) < 0.9 else [0, 1, 0]},
+                       scene.box)
+    basis["source"] = f"a close-up {info['radius_mm']:g} mm round the spot"
+    Ts = T[sel]
+    edge_len = (np.linalg.norm(X[Ts[:, 0]] - X[Ts[:, 1]], axis=1) + np.linalg.norm(X[Ts[:, 1]] - X[Ts[:, 2]], axis=1)
+                + np.linalg.norm(X[Ts[:, 2]] - X[Ts[:, 0]], axis=1)) / 3
+    lo, hi = float(edge_len.min()), float(edge_len.max())
+    hi = max(hi, lo * 1.01)
+    cv = Canvas(basis, X[np.unique(Ts)], width, height)
+    cv.triangles(X, Ts, _size_colour(edge_len, lo, hi), owner[sel])
+    e = np.unique(np.sort(np.vstack([Ts[:, [0, 1]], Ts[:, [1, 2]], Ts[:, [2, 0]]]), axis=1), axis=0)
+    tol = r * 0.02
+    cv.lines(X[e[:, 0]], X[e[:, 1]], LINE, 1, tol)
+    shown: list[str] = []
+    for ref in label or []:
+        if ref.startswith("F") and ref[1:].isdigit():
+            got = _anchor(cv, {int(ref[1:])})
+            if got:
+                cv.text(ref, *got)
+                shown.append(ref)
+        elif ref.startswith("E") and ref[1:].isdigit():
+            pts = scene.L[scene.Lc == int(ref[1:])]
+            if len(pts):
+                inside = pts[np.linalg.norm(pts - p, axis=1) <= r * 1.5]
+                if len(inside) > 1:
+                    cv.lines(inside[:-1], inside[1:], EDGE_HIGHLIGHT, 3, tol * 3)
+                    s = cv.project(inside[len(inside) // 2:len(inside) // 2 + 1])[0]
+                    cv.text(ref, int(np.clip(s[0], 0, cv.w - 1)), int(np.clip(s[1], 0, cv.h - 1)),
+                            colour=(150, 20, 20))
+                    shown.append(ref)
+    s = cv.project(p[None, :])[0]
+    x, y = int(round(s[0])), int(round(s[1]))
+    for t in range(-9, 10):
+        for dx, dy in ((t, t), (t, -t)):
+            for w in (-1, 0, 1):
+                xx, yy = x + dx + w, y + dy
+                if 0 <= xx < cv.w and 0 <= yy < cv.h:
+                    cv.img[yy, xx] = MARK
+    info.update(view=basis["source"], labels_shown=shown,
+                colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)",
+                mark="the red cross is the spot")
+    return png(cv.img), info
+
+
 def _anchor(canvas: Canvas, ids: set[int]) -> tuple[int, int] | None:
     mask = np.isin(canvas.id, list(ids))
     if not mask.any():

@@ -408,6 +408,23 @@ async def accept(inbound: InboundMessage, *, session_repo, db_factory, logger,
     return outcome
 
 
+def _engineer_session(locked) -> bool:
+    """An FEA solid's plan step or after a run: the AI mesh engineer answers every message there (addendum 1:
+    one voice) - this authority still decides only whether the run starts."""
+    try:
+        from meshpipeline.application import engineer_chat as EC
+        return bool(EC.applies(locked))
+    except Exception:  # noqa: BLE001 - unknown is the old path
+        return False
+
+
+def _to_engineer(revision: str) -> MessageOutcome:
+    """The plan stands, nothing starts, nothing is said here: the engineer answers the message."""
+    return MessageOutcome(status=MessageStatus.plan_question, awaiting_confirmation=True,
+                          transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
+                                                    approval_status=ap.AWAITING))
+
+
 async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: list,
                   revision: str, session_repo, logger) -> MessageOutcome:
     changed = await _settle_unit_change(inbound, db, locked=locked, messages=messages,
@@ -553,6 +570,12 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                     status=MessageStatus.plan_question, awaiting_confirmation=True,
                     transition=GateTransition(change=GateChange.approval_deferred, revision=revision,
                                               approval_status=ap.AWAITING))
+            if talk in (PT.ASK, PT.HOLD) and _engineer_session(locked):
+                # ONE VOICE: whether to start, or "wait" - nothing starts and nothing is kept; the engineer answers
+                await session_repo.set_intake_gate(db, inbound.session_id, gate)
+                logger.info("intake message: %s at the plan step - the engineer answers - session=%s", talk,
+                            inbound.session_id)
+                return _to_engineer(revision)
             if talk in (PT.ASK, PT.HOLD):
                 # asked once whether to start; or "wait": nothing starts, nothing is kept, and we say so
                 line = PT.ASK_LINE if talk == PT.ASK else PT.HOLD_LINE
@@ -579,7 +602,7 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
             await keep_asks_since_run(inbound, db, locked=locked, messages=messages, session_repo=session_repo,
                                       logger=logger)
         if intent == ap.APPROVE_INTENT and not (approval or {}).get("notes_read_first") \
-                and await notes_unread(inbound, locked):
+                and not _engineer_session(locked) and await notes_unread(inbound, locked):
             # A YES BEFORE THE NOTES WERE FINALIZED (NOTE-5): the words are read now - the card shows
             # "Reading your notes…" and then the parts they name - and the same yes starts the run once
             # they land (the console sends it again; a minute at most). Held once: the next yes runs.
@@ -616,6 +639,9 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
             # user's next clear answer still lands on it.
             gate["approval"] = ap.defer(approval)
             await session_repo.set_intake_gate(db, inbound.session_id, gate)
+            if _engineer_session(locked):
+                # ONE VOICE: the engineer asks what they meant (nothing starts)
+                return _to_engineer(revision)
             ask = _plan_line(messages, approval)
             await session_repo.append_message(db, inbound.session_id, "assistant", ask)
             return MessageOutcome(
@@ -1471,6 +1497,62 @@ _REQUIREMENT_WRITES: tuple[tuple[str, str], ...] = (
 _EVENT_KEYS = ("_intake_training_event", "_intake_agent_run_event")
 
 
+async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
+    """ADDENDUM 1 (an FEA solid, application/engineer_chat): the AI mesh engineer answered a message about the plan, so
+    the plan stays offered - a fresh awaiting snapshot of the same approved submission, answerable by the user's next
+    message (a plain yes or Proceed builds what the engineer told them). False when there is no plan to offer."""
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None:
+            return False
+        gate = dict(getattr(locked, "intake_gate", None) or {})
+        approval = gate.get("approval")
+        if not approval or not approval.get("payload"):
+            return False
+        users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict)
+                    and m.get("role") == "user")
+        gate["approval"] = ap.rearm(approval, user_msg_count=users)
+        await session_repo.set_intake_gate(db, session_id, gate)
+        await db.commit()
+    return True
+
+
+async def take_back_turn_reply(session_id, texts, *, session_repo, db_factory) -> int:
+    """ADDENDUM 1 (an FEA solid): the turn that made the plan is answered by the AI mesh engineer alone, so the old
+    intake's reply this turn stored (and its one follow-up) comes out of the conversation again. Only assistant
+    messages after the user's last message, with exactly these texts. Returns how many were taken back."""
+    want = {str(t) for t in texts or () if str(t or "").strip()}
+    if not want:
+        return 0
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None:
+            return 0
+        kept = list(getattr(locked, "messages", None) or [])
+        last_user = max((i for i, m in enumerate(kept) if isinstance(m, dict) and m.get("role") == "user"),
+                        default=-1)
+        out = [m for i, m in enumerate(kept) if not (i > last_user and isinstance(m, dict)
+               and m.get("role") == "assistant" and str(m.get("content") or "") in want)]
+        gone = len(kept) - len(out)
+        if gone:
+            await session_repo.set_messages(db, session_id, out)
+            await db.commit()
+    return gone
+
+
+async def keep_reply_once(session_id, reply: str, *, key: str, by: str, session_repo, db_factory) -> bool:
+    """A reply that came later (the AI mesh engineer's, application/engineer_chat) kept in the conversation exactly once,
+    under the session's lock - however many times the console asks for it. True when it was kept now."""
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None or any(isinstance(m, dict) and m.get("reply_key") == key
+                                 for m in getattr(locked, "messages", None) or []):
+            return False
+        await session_repo.append_message(db, session_id, "assistant", reply, extra={"reply_key": key, "by": by})
+        await db.commit()
+    return True
+
+
 async def offer_again_after_failed_start(session_id, owner_id: str, *, session_repo, db_factory=None) -> str:
     """A RUN REFUSED AT DISPATCH is told at that moment, in our words, and its plan offered again - never an HTTP
     error the console shows as "Could not send that: ..." (a fingerprint mismatch, m483 round 10). Returns the line;
@@ -1784,4 +1866,5 @@ def _reply_of(result: dict) -> str:
 
 __all__ = ["STILL_RUNNING_REPLY", "GateChange", "GateTransition", "InboundMessage", "NoteStatus",
            "add_console_note", "ask_flow_kind", "keep_one_place_ask",
-           "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "persist_turn"]
+           "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "keep_reply_once", "offer_plan_again",
+           "persist_turn", "take_back_turn_reply"]

@@ -32,7 +32,8 @@ def _first_mesh(plate_mm: float, boxes_mm: float):
         reply(("look_parts", {})),
         reply(("set_size", {"where": ["P1"], "size_mm": plate_mm, "sources": {"size_mm": user("plate 3 mm")}}),
               ("set_size", {"where": ["P2", "P3"], "size_mm": boxes_mm, "sources": {"size_mm": user("boxes 1 mm")}}),
-              ("state_plan", {"message": "Plate at 3 mm, the two boxes at 1 mm. Engine: gmsh. About 60k elements.",
+              ("state_plan", {"message": "Plate at 3 mm, the two boxes at 1 mm. Engine: gmsh. Expect between 50k "
+                                         "and 70k elements.", "expect_elements": [50000, 70000],
                               "acceptance": [
                                   {"id": "A1", "says": "plate about 3 mm", "kind": "asked",
                                    "measure": {"what": "element_size", "where": ["P1"]}, "target": plate_mm,

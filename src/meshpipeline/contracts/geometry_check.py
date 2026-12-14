@@ -73,6 +73,28 @@ def enqueue_part_words(**kwargs: Any) -> bool:
     return True
 
 
+EngineerTalkEnqueuer = Callable[..., Any]
+"""Starts one talk turn of the AI mesh engineer (application/engineer_chat.run_talk): enqueue_engineer_talk(
+session_id=..., owner_id=..., key=..., text=..., faces=..., source=...)."""
+
+_engineer_talk_enqueuer: EngineerTalkEnqueuer | None = None
+
+
+def set_engineer_talk_enqueuer(enqueuer: EngineerTalkEnqueuer | None) -> None:
+    global _engineer_talk_enqueuer
+    _engineer_talk_enqueuer = enqueuer
+
+
+def enqueue_engineer_talk(**kwargs: Any) -> bool:
+    """Hand one message to the engineer on the geometry worker (it looks at the part with tools: minutes, never on a
+    request). False when nothing is configured to run it: the chat then says it could not answer."""
+    if _engineer_talk_enqueuer is None:
+        logger.info("engineer talk not configured - skipping enqueue for session=%s", kwargs.get("session_id"))
+        return False
+    _engineer_talk_enqueuer(**kwargs)
+    return True
+
+
 ShellCheckEnqueuer = Callable[..., Any]
 """Starts one shell check (SHSTAGE-2): enqueue_shell_check(session_id=..., owner_id=..., interpretation=...)."""
 

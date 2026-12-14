@@ -99,7 +99,7 @@
    (as the FEA stage's foot is), on a window tall enough to give it the room */
 @media(min-width:901px) and (min-height:560px){
   #workbench .viewer .v-bar{padding-bottom:0}
-  #workbench .viewer .v-bar>.v-review{position:sticky;bottom:0;z-index:2;background:var(--background)}
+
 }
 #workbench .viewer .v-bnd-cols{grid-template-columns:1fr}
 #workbench .viewer .v-bnd-list{border-right:0;max-height:220px}

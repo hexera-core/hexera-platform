@@ -30,9 +30,9 @@ const views = new Set();                         // {ren, rw, skin}: where the p
 const lit = new Map();                           // chip key -> {id, box, hl: {pts, tris}, actors: Map(view -> [actor])}
 const kept = new Map();                          // face id -> the same, for a face already sent: drawn quiet
 let asking = false, unwatch = null;
-let delivered = null;                            // {pick(hit), live()}: the delivered mesh's own pick (viewer/changes.js)
+let delivered = null;                            // {pick(hit), live()}: the delivered mesh's own pick (viewer/mesh_pick.js)
 
-/** CHAT-llm13: the result screen's face pick (viewer/changes.js): pickAt on that screen picks there, the chip the same. */
+/** CHAT-llm13: the result screen's face pick (viewer/mesh_pick.js): pickAt on that screen picks there, the chip the same. */
 export function bindDelivered(pick, live) { delivered = { pick, live }; }
 
 /** A press and its release are one click (not a turn of the model). */
@@ -344,7 +344,7 @@ function lightActor(pd, colour = ACCENT_TOKEN) {
 }
 
 /** A server face (`pts` xyz in the view's frame, `tris` vertex ids) lit on another view's skin (vtkPolyData list) in
- *  `rgb`: the same light the stage draws, for the delivered mesh's face pick (viewer/changes.js). Actors, not added. */
+ *  `rgb`: the same light the stage draws, for the delivered mesh's face pick (viewer/mesh_pick.js). Actors, not added. */
 export function lightOn(skins, pts, tris, rgb, { opacity = 1, outline = false } = {}) {
   let parts = null;
   try { parts = onSkin(skins, pts, tris); } catch (e) { console.warn("face pick: the skin could not be read", e && e.message); }

@@ -1,4 +1,4 @@
-# Responsibility: Small synthetic CAD parts for the engineer's tests (no customer CAD): a plate with boxes on top, a wing with a thin trailing edge, two blocks side by side, a bracket with holes.
+# Responsibility: Small synthetic CAD parts for the engineer's tests (no customer CAD): a plate with boxes on top, a wing with a thin trailing edge, two blocks side by side, a bracket with holes, the dev trial's plate with five holes.
 # Boundaries: test data only; each maker writes a .brep in mm and returns its path.
 # Collaborates with: tests/unit/engineer/*.
 from __future__ import annotations
@@ -50,6 +50,19 @@ def bracket_with_holes(folder: Path) -> Path:
     h2 = gmsh.model.occ.addCylinder(65, 20, -1, 0, 0, 12, 4)
     gmsh.model.occ.cut([(3, b)], [(3, h1), (3, h2)])
     return _write(gmsh, folder / "bracket.brep")
+
+
+#: the plate of the 14 Dec dev trial: 60 x 4 x 60 mm (x, y, z) with five 5.5 mm holes through its 4 mm thickness
+PLATE_HOLES_XZ = ((15.0, 15.0), (45.0, 15.0), (30.0, 30.0), (15.0, 45.0), (45.0, 45.0))
+
+
+def plate_with_holes(folder: Path) -> Path:
+    """A 60 x 4 x 60 mm plate (thin along y) with five 5.5 mm holes through it (PLATE_HOLES_XZ)."""
+    gmsh = _start("plate_holes")
+    b = gmsh.model.occ.addBox(0, 0, 0, 60, 4, 60)
+    holes = [(3, gmsh.model.occ.addCylinder(x, -1, z, 0, 6, 0, 2.75)) for x, z in PLATE_HOLES_XZ]
+    gmsh.model.occ.cut([(3, b)], holes)
+    return _write(gmsh, folder / "plate_holes.brep")
 
 
 def wing(folder: Path, chord: float = 100.0, span: float = 200.0, te_mm: float = 0.6) -> Path:

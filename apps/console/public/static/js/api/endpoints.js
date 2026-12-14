@@ -113,6 +113,14 @@ export async function sendMessage(sessionId, content, extra = {}) {
   return r.json();
 }
 
+/** THE AI MESH ENGINEER'S ANSWER to one message of an FEA solid conversation: {status: "thinking"} while it works,
+ *  then {status: "done", reply, brief, awaiting_confirmation} ("failed": its plain line, the plan still offered). */
+export async function getEngineerReply(sessionId, key) {
+  const r = await apiFetch(`/api/v1/chat/engineer/${sessionId}/${encodeURIComponent(key)}`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** The console's notes box: the user's own text, kept word for word beside the session's other
  *  notes, with the files attached and faces picked ({attachments, faces}). Resolves to {session_id, brief} - the
  *  card as it now stands. */
@@ -270,20 +278,6 @@ export async function wsTicket(jobId) {
   } catch {
     return null;
   }
-}
-
-/** SEND CHANGE: the marks on a delivered mesh and the words typed beside them, on the dispute
- *  route in rebuild mode (the server decides from the words whether it is a change or a doubt).
- *  Answers `kind` ("change" | "review" | "ask"), Hexera's `reply` in words, the new run's `job_id`
- *  (null for "ask": nothing started) and the conversation it belongs to (`session_id`). */
-export async function requestChange(jobId, { flags = [], comment = "" } = {}) {
-  const r = await apiFetch(`/api/v1/simulation/${jobId}/dispute`,
-    { method: "POST", headers: headers(),
-      body: JSON.stringify({ flags, comment: String(comment).slice(0, 2000), mode: "rebuild" }) });
-  if (!r.ok) throw await readError(r);
-  const d = await r.json();
-  return { kind: String(d.kind || ""), reply: String(d.reply || ""), job_id: d.job_id || null,
-           session_id: d.session_id || null };
 }
 
 /** The CAD face under a click on a FINISHED run's mesh: {id, label, sig, highlight} as the intake's face finder

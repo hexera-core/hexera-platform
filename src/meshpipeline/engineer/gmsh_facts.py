@@ -327,6 +327,105 @@ _KIND = {4: "tetrahedra", 11: "tetrahedra", 5: "hexahedra", 12: "hexahedra", 17:
 SAMPLE_CAP = 300_000
 
 
+#: the product's FEA shape floor (gmsh minSICN): the same number the final code check holds a solid to
+#: (engines/gmsh/gmsh_runner.quality_shortfalls, SICN_FLOOR). The list names every element under it.
+SHAPE_FLOOR = 0.1
+#: the worst elements always listed, and the most listed in all
+WORST_LISTED = 20
+WORST_CAP = 200
+#: element faces by corner count (padded to 4 with -1), for neighbours across a shared face
+_FACES = {4: [(0, 1, 2, -1), (0, 1, 3, -1), (0, 2, 3, -1), (1, 2, 3, -1)],
+          8: [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)],
+          6: [(0, 1, 2, -1), (3, 4, 5, -1), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)],
+          5: [(0, 1, 2, 3), (0, 1, 4, -1), (1, 2, 4, -1), (2, 3, 4, -1), (3, 0, 4, -1)]}
+
+
+def _node_places(gmsh, index: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """For every node row: the dimension (0 corner, 1 edge, 2 face, 3 inside) and tag of the CAD entity it lies on."""
+    dim = np.full(n, 3, dtype=np.int64)
+    tag = np.zeros(n, dtype=np.int64)
+    for d in (2, 1, 0):
+        for _d, t in gmsh.model.getEntities(d):
+            got = gmsh.model.mesh.getNodes(d, t, includeBoundary=False, returnParametricCoord=False)[0]
+            if len(got):
+                rows = index[np.asarray(got, dtype=np.int64)]
+                rows = rows[rows >= 0]
+                dim[rows], tag[rows] = d, t
+    return dim, tag
+
+
+def bad_elements(gmsh, index: np.ndarray, X: np.ndarray, blocks: list[dict[str, Any]],
+                 floor: float = SHAPE_FLOOR) -> dict[str, Any]:
+    """The worst elements and every element under the floor (at most WORST_CAP): each one's shape value, kind, size
+    and shortest edge, where it is (coordinates, part, the CAD faces / edges / corners its nodes lie on, or the
+    nearest face when it is inside), and the median size of the elements round it."""
+    q = np.concatenate([b["q"] for b in blocks])
+    C = np.vstack([b["c"] for b in blocks])
+    H = np.concatenate([b["h"] for b in blocks])
+    starts = np.cumsum([0] + [len(b["q"]) for b in blocks])
+    under = int((q < floor).sum())
+    order = np.argsort(q, kind="stable")
+    pick = order[:max(WORST_LISTED, min(under, WORST_CAP))]
+    ndim, ntag = _node_places(gmsh, index, len(X))
+    on_face = np.flatnonzero(ndim == 2)
+    prefix = {0: "V", 1: "E", 2: "F"}
+    rows = []
+    for k, i in enumerate(pick):
+        bi = int(np.searchsorted(starts, i, side="right") - 1)
+        b = blocks[bi]
+        conn = b["conn"][int(i - starts[bi])]
+        pts = X[conn]
+        edges = [float(np.linalg.norm(pts[a] - pts[c])) for a, c in _EDGES.get(len(conn), [])]
+        touches = sorted({f"{prefix[int(ndim[r])]}{int(ntag[r])}" for r in conn if ndim[r] < 3})
+        row: dict[str, Any] = {
+            "rank": k + 1, "shape": _r(float(q[i]), 4), "kind": b["kind"], "at_mm": [_r(float(x)) for x in C[i]],
+            "size_mm": _r(float(H[i])), "shortest_edge_mm": _r(min(edges)) if edges else None,
+            "part": f"P{b['v']}", "touches": touches}
+        if not touches and len(on_face):
+            d = np.linalg.norm(X[on_face] - C[i], axis=1)
+            j = int(np.argmin(d))
+            row["inside"] = {"nearest_face": f"F{int(ntag[on_face[j]])}", "depth_mm": _r(float(d[j]))}
+        if k < 40:
+            near = np.linalg.norm(C - C[i], axis=1) <= 3.0 * max(float(H[i]), 1e-12)
+            near[i] = False
+            if near.any():
+                row["neighbours_size_mm"] = _r(float(np.median(H[near])))
+        rows.append(row)
+    return {"floor": floor, "under_floor": under, "listed": len(rows), "worst": rows}
+
+
+def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """How fast the element size changes between neighbours (elements sharing a face): the largest ratio of the two
+    sizes, and the 99th percentile of it."""
+    keys, owner = [], []
+    H = np.concatenate([b["h"] for b in blocks])
+    start = 0
+    for b in blocks:
+        faces = _FACES.get(b["conn"].shape[1])
+        if faces is None:
+            start += len(b["h"])
+            continue
+        conn = b["conn"]
+        for f in faces:
+            cols = [conn[:, j] if j >= 0 else np.full(len(conn), -1, dtype=np.int64) for j in f]
+            keys.append(np.sort(np.stack(cols, axis=1), axis=1))
+            owner.append(np.arange(len(conn), dtype=np.int64) + start)
+        start += len(b["h"])
+    if not keys:
+        return None
+    K = np.vstack(keys)
+    O = np.concatenate(owner)
+    order = np.lexsort(K.T[::-1])
+    K, O = K[order], O[order]
+    same = np.all(K[1:] == K[:-1], axis=1)
+    if not same.any():
+        return None
+    a, b = O[:-1][same], O[1:][same]
+    ratio = np.maximum(H[a], H[b]) / np.maximum(np.minimum(H[a], H[b]), 1e-12)
+    return {"max": _r(float(ratio.max()), 3), "p99": _r(float(np.percentile(ratio, 99)), 3),
+            "meaning": "the size ratio of two elements that share a face"}
+
+
 def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """The measured element size of the built mesh on every part, face and edge (mean edge length of each element,
     then its spread), the element kinds and counts, and gmsh's quality; plus element centroids and sizes for lookups
@@ -340,6 +439,8 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
     cents, sizes, owner = [], [], []
     worst = []
     by_kind: dict[str, float] = {}
+    # every element's shape, place, size and corners, for the worst-element list and the growth rate
+    blocks: list[dict[str, Any]] = []
     for _d, v in gmsh.model.getEntities(3):
         types, etags, nodes = gmsh.model.mesh.getElements(3, v)
         per = []
@@ -363,6 +464,8 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
                 worst.append(q)
                 by_kind[kind] = min(by_kind.get(kind, 1.0), _r(float(q.min()), 3))
                 q_here = _r(float(q.min()), 3) if q_here is None else min(q_here, _r(float(q.min()), 3))
+            blocks.append({"q": q if len(q) == len(h) else np.ones(len(h)), "c": cents[-1], "h": h, "v": v,
+                           "kind": kind, "conn": conn})
         allh = np.concatenate(per) if per else np.zeros(0)
         out["parts"][f"P{v}"] = _stats(allh)
         if q_here is not None:
@@ -374,6 +477,14 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
                       "under_0.1": int((q_all < 0.1).sum()) if len(q_all) else 0,
                       "inverted": int((q_all <= 0).sum()) if len(q_all) else 0,
                       "min_by_kind": by_kind}
+    if blocks:
+        try:
+            out["bad_elements"] = bad_elements(gmsh, index, X, blocks)
+        except Exception as exc:      # noqa: BLE001 - the list is a LOOK; the mesh stands without it
+            out["bad_elements"] = {"error": f"{type(exc).__name__}: {exc}"}
+        g = growth(blocks)
+        if g is not None:
+            out["growth"] = g
     for _d, s in gmsh.model.getEntities(2):
         types, _et, nodes = gmsh.model.mesh.getElements(2, s)
         per = []

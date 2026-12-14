@@ -185,6 +185,24 @@ def read_part_words(**kwargs) -> dict:
         return run_reading(**kwargs)
 
 
+@celery_app.task(
+    name="worker.tasks.engineer_talk",
+    bind=False,
+    max_retries=0,
+    acks_late=True,
+    # the engineer's talk turn (application/engineer_chat.TALK_LIMIT_S), the part's first reading and the store besides
+    soft_time_limit=900,
+    time_limit=960,
+)
+def engineer_talk(**kwargs) -> dict:
+    # THE AI MESH ENGINEER ANSWERS ONE MESSAGE (addendum 1): an FEA solid's chat at the plan step and after a run,
+    # from the job record. The geometry queue: the same worker slot and model routes as the parts reading.
+    from meshpipeline.adapters.pipeline_execution.geometry_running import running
+    from meshpipeline.application.engineer_chat import run_talk
+    with running(_task_id(engineer_talk, f"engineer-talk-{kwargs.get('session_id', '')}")):
+        return run_talk(**kwargs)
+
+
 def _sizing_limits() -> tuple[int, int]:
     from meshpipeline.application.geometry_check import SIZING_MARGIN_S
     from meshpipeline.engines.fea_plan_options import BUDGET_S

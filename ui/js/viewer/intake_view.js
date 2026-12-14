@@ -157,6 +157,11 @@ export function partsHost() {
   if (partsEl && partsEl.isConnected) return partsEl;
   let box = intakeBox();
   if (!box) {
+    // A VIEWER ALREADY ON SCREEN STAYS (Areen, 14 Dec): a change typed on a finished mesh swapped the mesh for the
+    // bare part in a row's colour. The parts model only ever shares the intake's own viewer; it never takes another
+    // one's place (the caller then keeps it in the card)
+    const wb = document.getElementById("workbench");
+    if ([...wb.querySelectorAll(".viewer")].some((v) => !v.hidden)) return null;
     box = document.createElement("div");
     box.className = "viewer iv-view iv-plain";
     box.innerHTML = '<div class="v-canvas"></div>';

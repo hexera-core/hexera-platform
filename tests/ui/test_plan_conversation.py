@@ -105,7 +105,6 @@ SETUP = """
               parts: [...it.querySelectorAll('.rc-pm-chip')].map(c => c.dataset.part),
               xs: it.querySelectorAll('.rc-pm-x').length})),
             aboveBox: r.bottom <= box.top + 1, goRight: Math.round(box.right - g.right),
-            goOnLine: Math.abs((g.top + g.bottom) / 2 - (count.hidden ? (g.top + g.bottom) / 2 : (count.getBoundingClientRect().top + count.getBoundingClientRect().bottom) / 2)) <= 2,
             inside: r.left >= -0.5 && r.right <= window.innerWidth + 0.5 && document.documentElement.scrollWidth <= window.innerWidth}; };
   window.__t = {C, A, chips, sleep, pic, type, paste, inp, bar};
   await C.say('static stress');
@@ -151,7 +150,7 @@ def test_the_plan_step_has_one_input_and_the_plan_bar_with_proceed_above_the_cha
     assert out["inCard"] == 0 and out["heads"] == ["Mesh plan", "Checked"], out
     b = out["bar"]
     # with no requirement yet: a quiet hint and Proceed, at the right end, just above the chat box
-    assert b["count"] == "" and b["hint"] == "Type any mesh requirement below, or press Proceed.", b
+    assert b["count"] == "" and b["hint"] == "Tell me anything about the mesh, or press Proceed.", b
     assert b["go"] == "Proceed" and b["aboveBox"] and abs(b["goRight"]) <= 1 and b["inside"], b
     _shot(live, "01_plan_step_empty.png")
     assert_clean(live, "the plan step")
@@ -200,7 +199,8 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
     assert len({k for _w, k in walk["steps"]}) == len(walk["kinds"]) >= 4 and walk["drawn"], walk
     assert "Face 32" in first["during"]["chip"] and first["during"]["words"].startswith("can you do"), first
     assert first["reply"] == REPLY_FACE and first["pendingLeft"] == 0, first
-    assert first["bar"]["count"] == "1 requirement" and not first["bar"]["open"] and first["bar"]["go"] == "Proceed", first
+    # NO CHECKLIST (Areen, 14 Dec): no count of requirements and no list - only the hint and Proceed
+    assert first["bar"]["count"] == "" and not first["bar"]["open"] and first["bar"]["go"] == "Proceed", first
     assert first["sent"]["faces"] == [FACE] and first["chipsLeft"] == 0, first
     # 2) a picture pasted, with words
     second = live.evaluate("""(async () => {
@@ -215,7 +215,7 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
               bar: bar()};
     })()""", timeout=60)
     assert second["img"] and len(second["sent"]["attachments"]) == 1, second
-    assert second["reply"] == REPLY_PIC and second["bar"]["count"] == "2 requirements", second
+    assert second["reply"] == REPLY_PIC and second["bar"]["count"] == "", second
     # 3) A READING SLOWER THAN THE SEND WAITS: the send answers at once, "Reading…" stays, and the reply arrives with
     #    the card's poll of the reading, in the place "Reading…" held
     third = live.evaluate("""(async () => {
@@ -236,23 +236,15 @@ def test_requirements_are_answered_and_kept_in_reach_in_the_plan_bar_and_saying_
     h = third["held"]
     assert h["pending"] == 1 and h["took"] < 50 and h["hint"] == "Reading…", third   # the bubble, "Reading…": no long wait
     assert third["pendingLeft"] == 0 and third["reply"] == REPLY_RAIL and third["after"] == ["user", "assistant"], third
-    assert third["bar"]["count"] == "3 requirements", third
-    # THE LIST OPENS IN PLACE: each row's words, size, and its face or part chips (parts with their x)
-    opened = live.evaluate("(() => { document.querySelector('#plan-bar .pb-count').click(); return window.__t.bar(); })()")
-    assert opened["open"] and [r["size"] for r in opened["rows"]] == ["1 mm", "finer", "2 mm"], opened
-    assert opened["rows"][0]["faces"] == ["Face 32 · round Ø6 mm"], opened
-    assert opened["rows"][1]["parts"] == ["Feature_3"] and opened["rows"][1]["xs"] == 1, opened
-    assert opened["rows"][2]["parts"] == ["Part_2"] and opened["rows"][2]["xs"] == 1, opened
-    assert opened["aboveBox"] and abs(opened["goRight"]) <= 1 and opened["goOnLine"] and opened["inside"], opened
-    _shot(live, "02_three_requirements_list_open.png")
-    closed = live.evaluate("(() => { document.querySelector('#plan-bar .pb-count').click(); return window.__t.bar(); })()")
-    assert not closed["open"] and closed["count"] == "3 requirements", closed
-    _shot(live, "03_list_closed.png")
-    # THE NARROW PANEL: the bar fits, Proceed at its right end, the list opens inside it
+    assert third["bar"]["count"] == "" and not third["bar"]["open"], third
+    # the bar never opens a list: there is nothing to click but Proceed
+    assert live.evaluate("[...document.querySelectorAll('#plan-bar button')]"
+                         ".filter(e => !e.hidden && e.getBoundingClientRect().height > 0).length") == 1
+    _shot(live, "02_three_said_no_checklist.png")
+    # THE NARROW PANEL: the bar fits, Proceed at its right end
     _size(live, 400, 820)
-    narrow = live.evaluate("(() => { document.querySelector('#plan-bar .pb-count').click(); return window.__t.bar(); })()")
-    assert narrow["open"] and narrow["inside"] and abs(narrow["goRight"]) <= 1 and narrow["goOnLine"], narrow
-    _shot(live, "04_narrow_list_open.png")
+    narrow = live.evaluate("window.__t.bar()")
+    assert narrow["inside"] and abs(narrow["goRight"]) <= 1 and not narrow["open"], narrow
     _size(live, 1280, 860)
     # 4) saying so starts the mesh, the same as the button; the bar goes with the plan step
     go = live.evaluate("""(async () => {

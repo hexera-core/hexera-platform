@@ -31,6 +31,17 @@ def review_seed_key(job: str) -> str:
     return f"{_PREFIX}/{job}/review_seed.tar.gz"
 
 
+def engineer_record_key(session: str) -> str:
+    """The AI mesh engineer's job record for one conversation (engineer/record.py): every message, mesh, checklist,
+    decision and verdict, read before Proceed, in every run and in every change after it."""
+    return f"sessions/{session}/engineer/record.tar.gz"
+
+
+def engineer_chat_key(session: str, name: str) -> str:
+    """The engineer's chat state for one conversation (application/engineer_chat.py): the reply owed, the plan."""
+    return f"sessions/{session}/engineer/{name}"
+
+
 def export_key(job: str, file_name: str) -> str:
     """One solver file of an FEA mesh (mesh once, export many): jobs/<job>/exports/<file>."""
     return f"{_PREFIX}/{job}/exports/{file_name}"

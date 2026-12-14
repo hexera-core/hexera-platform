@@ -137,7 +137,9 @@ def _viewer_surface():
 
     def _hook(workspace, *, roles, units, skip_names=()):
         from pathlib import Path
-        if (Path(workspace) / "fea_plan.json").exists():
+
+        from meshpipeline.engines.fea_engineer import is_engineer_workspace
+        if (Path(workspace) / "fea_plan.json").exists() or is_engineer_workspace(workspace):
             # AN FEA MESH (FEA build step 5): every CAD face its own clickable part, Face_k as the
             # deck names it, and the FEA result block. Its heatmap is the FEA's own measures (the
             # verdict's figures and limits, engines/fea_view_quality) - never a flow mesh's

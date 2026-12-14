@@ -206,17 +206,8 @@ def test_a_face_and_a_file_go_together_a_refused_send_keeps_both_and_the_face_lo
       // RELOADED: the stored turn carries both, and draws both
       const turn = carried({role: 'user', content: '2 mm here', attachments: [{id: 'a100000000000000', kind: 'image', name: 'bore.png'}],
                             faces: [{id: 'Face_12', label: 'Face 12 · round Ø15 mm'}]});
-      // THE CHECKLIST ROW for words sent with a face shows the same chip (NOTE-18: the notes list is gone)
-      Stage.brief({purpose: 'structural', engine: 'gmsh', user_notes: [{text: '2 mm here', attachments: [],
-                   faces: [{id: 'Face_12', label: 'Face 12 · round Ø15 mm'}]}],
-                   part_matches: {status: 'done', unsure: [], rows: [{phrase: 0, quote: '2 mm here', words: '2 mm here',
-                   size: '2 mm', parts: [], picked: true, faces: [{id: 'Face_12', label: 'Face 12 · round Ø15 mm'}]}]}}, null);
-      await sleep(0);
-      // the list lives in the plan bar above the chat box: opened, as the user opens it
-      const list = document.querySelector('#plan-bar .pb-list');
-      if (list && list.hidden) document.querySelector('#plan-bar .pb-count').click();
-      const note = document.querySelector('.rc-pm-item.face');
-      return {before, refused, sent, done, turn, onNote: note ? look(note) : []};
+      // (the checklist row that showed the chip a third time is gone with the checklist, Areen 14 Dec)
+      return {before, refused, sent, done, turn};
     })()""".replace("__S__", sid), timeout=60)
     face = {"id": "Face_12", "label": "Face 12 · round Ø15 mm"}
     # REFUSED: the face, the file and the words all stay; the face stays lit; the server's line under the box
@@ -229,10 +220,10 @@ def test_a_face_and_a_file_go_together_a_refused_send_keeps_both_and_the_face_lo
     assert out["done"]["chips"] == 0 and out["done"]["lit"] == 0 and out["done"]["picked"] == [], out
     assert out["done"]["pic"], out
     assert out["turn"]["attachments"][0]["id"] == "a100000000000000" and out["turn"]["faces"] == [face], out
-    # ONE LOOK: the same chip, the same dot, the same height under the box, in the bubble and on a saved note
-    (u,), (b,), (n,) = out["before"], out["done"]["inBubble"], out["onNote"]
-    assert u["label"] == b["label"] == n["label"] == "Face 12 · round Ø15 mm", out
-    assert u["dot"] == b["dot"] == n["dot"] == "7px" and u["h"] == b["h"] == n["h"], out
+    # ONE LOOK: the same chip, the same dot, the same height under the box and in the bubble
+    (u,), (b,) = out["before"], out["done"]["inBubble"]
+    assert u["label"] == b["label"] == "Face 12 · round Ø15 mm", out
+    assert u["dot"] == b["dot"] == "7px" and u["h"] == b["h"], out
 
 
 def test_the_checklist_shows_a_picked_face_and_a_click_in_the_parts_view_with_no_row_open_picks_a_face(live):

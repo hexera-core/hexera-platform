@@ -15,7 +15,17 @@ import { esc, fmtBytes } from "../core/format.js";
 import { getSurface } from "../api/endpoints.js";
 import { headers } from "../api/client.js";
 import { acceptMesh } from "./dispute.js";
-import { bindChanges, changesHtml, placeWords } from "./changes.js";
+import { bindMeshPick } from "./mesh_pick.js";
+
+/** Where a boundary is, in plain words, from its name - never the name itself. */
+function placeWords(patch) {
+  const n = String(patch || "").toLowerCase();
+  if (/inlet|intake|inflow/.test(n)) return "the inlet";
+  if (/outlet|exhaust|outflow/.test(n)) return "the outlet";
+  if (/symm/.test(n)) return "the symmetry plane";
+  if (/far.?field|free.?stream|tunnel|domain|ground|floor|^sides?$|^top$|^bottom$/.test(n)) return "the outer boundary";
+  return "the part";
+}
 // a boundary named in plain words, as a line starts: "The part", "The inlet" - never "wall" or "walls_3"
 const placeLine = (patch) => { const w = placeWords(patch); return w.charAt(0).toUpperCase() + w.slice(1); };
 import { VIEWER_FALLBACK } from "./config.js";
@@ -35,7 +45,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
 // solver limit, its plan and its hot spots (FEA build step 5)
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
-import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf, LAYER_RGB, whereGroups } from "./result_panel.js";
+import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf, LAYER_RGB, whereGroups } from "./result_panel.js";
 
 /* THE MESH VIEWPORT READS LIKE A PRE-PROCESSOR (14 Dec, Areen: "like ANSA", with its pictures): a charcoal
    gradient behind the part, one solid copper body, and on an assembly each part its own muted colour the way a
@@ -161,14 +171,14 @@ export async function openViewer(job,anchorEl,opts){
         <div class="v-why-act"><button class="v-btn primary" id="v-accept-${job}">This is acceptable →</button></div>
         </div>`:''}
       <div class="v-sec v-dl">${downloadsHtml(job,opts.files||[],{report:signoffHtml(job,opts.files||[],
-        // RESULT-5: never while a run is going (a change being run on this view hides it too: .v-changing)
+        // RESULT-5: never while a run is going
         {live:['pending','queued','running'].includes(getState.jobStatus())})})}</div>
       <div class="v-fea" id="v-fea-${job}"></div>
       <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-check-host" id="v-checkh-${job}"></div>
         <div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
         <div class="rp-spots-host" id="v-spots-${job}"></div></div>
       <div class="v-thermal" id="v-thermal-${job}"></div>
-      ${changesHtml(job)}</div>
+      </div>
     <div class="v-canvas" id="v-canvas-${job}">
       <div class="v-loading" id="v-load-${job}"><svg class="v-spin" viewBox="0 0 24 24" aria-hidden="true"><circle class="sp-arm" cx="12" cy="12" r="7.2"/><path class="sp-hd" d="M19.20 8.16L22.40 14.56L16.00 14.56Z"/><path class="sp-hd" d="M4.80 15.84L1.60 9.44L8.00 9.44Z"/></svg><div>Loading mesh…</div></div>
       ${viewerToolsHtml(job,upAxis)}
@@ -202,7 +212,8 @@ export async function openViewer(job,anchorEl,opts){
     // CLEAN SCREEN (14 Dec): one table - each figure a row. The count is the viewport's own count line, never said twice;
     // what the mesh is made of is a row of the same table, named for what it says ("Element type  10-node tets · ≈ 0.14 mm",
     // "Cell type" for CFD) - it carries no count, so it never wears the count's name
-    const made=meshLine(surf||{}).replace(/^[\d,]+\s+/,'').replace(/\babout (?=\d)/g,'≈ ');
+    // (the engineer's mesh says what its elements are on its count row: no second row for it)
+    const made=surf&&surf.fea&&surf.fea.panel?'':meshLine(surf||{}).replace(/^[\d,]+\s+/,'').replace(/\babout (?=\d)/g,'≈ ');
     const kl=keyNumbers(surf||{},opts).filter(x=>!x.count);
     if(keys)keys.innerHTML=keyNumbersHtml(kl).replace(/<\/dl>$/,'')
       +(made?`${kl.length?'':'<dl class="rp-keys">'}<div class="rp-made"><dt>${surf&&surf.fea?'Element type':'Cell type'}</dt><dd>${esc(made.charAt(0).toUpperCase()+made.slice(1))}</dd></div>`:'')
@@ -312,8 +323,7 @@ export async function openViewer(job,anchorEl,opts){
       // PLAIN WORDS, never a status code; and with no view there is nothing to mark or pick on
       document.getElementById('v-status-'+job).textContent=String(e.message).includes('404')
         ? 'The 3D view could not load. This run may belong to another account.'
-        : 'The 3D view could not load. The downloads have the full mesh.';
-      for(const id of ['v-selbtn-','v-facebtn-','v-brushrow-'])document.getElementById(id+job)?.setAttribute('hidden','');}};
+        : 'The 3D view could not load. The downloads have the full mesh.';}};
   const io=new IntersectionObserver(es=>{
     if(es.some(x=>x.isIntersecting)){io.disconnect();start();}},{threshold:0.05});
   io.observe(box);
@@ -499,8 +509,7 @@ function initViewer(job,surf,uiCfg){
      uses bbox-derived caps instead. */
   const stats=surf.cell_stats||null;
   const GRID_PX=uiCfg.grid_px, FINE_FILL=uiCfg.fine_fill,
-        FRAME_FRAC=uiCfg.frame_frac, SPAN_F=uiCfg.flag_span_factor,
-        MAX_FLAGS=uiCfg.max_flags;
+        FRAME_FRAC=uiCfg.frame_frac, MAX_FLAGS=uiCfg.max_flags;
   const setRenderScale=canvas.setRenderScale;
   function capRange(){
     const t=Math.tan(cam.getViewAngle()*Math.PI/360);
@@ -553,11 +562,10 @@ function initViewer(job,surf,uiCfg){
      of cells only to be collapsed into {centroid, span} for the reviewer
      anyway. A marker IS that payload - it scales to any cell count. */
   const hintEl=document.getElementById('v-hint-'+job);
-  const sizeEl=document.getElementById('v-brush-'+job);
   const units=surf.mesh_units||'m';
-  // the Changes box (viewer/changes.js): picked faces, marked spots, Send; bound once the scene helpers exist
+  // picking faces for the chat (viewer/mesh_pick.js): bound once the scene helpers exist; no pointing mode of its own
   let chg=null,downXY=null;
-  const pointing=()=>!!(chg&&chg.mode());
+  const pointing=()=>false;
   // THE TOOLBAR'S STATE, declared before the frame loop below reads it: the toolbar itself, the
   // two-point measurement, the axes in the corner, and the colour bar a snapshot can carry
   let tb=null,measuring=false,measureLabel=null,axesOn=true,barSpec=null,onMetric=null,heatApi=null;
@@ -795,14 +803,6 @@ function initViewer(job,surf,uiCfg){
     return pd;}
 
 
-  function fmtR(r){return lengthWords(r,units);}
-  // region size scales with the CURRENT view - a fraction of the visible
-  // height - so a mark placed zoomed-in is small, one placed zoomed-out is big
-  function worldR(){
-    const f=cam.getFocalPoint(),q=cam.getPosition();
-    const dist=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||diag;
-    const viewH=2*dist*Math.tan(cam.getViewAngle()*Math.PI/360);
-    return viewH*(+sizeEl.value)/200;}
 
   function pickCell(e,cb){
     const rect=host.getBoundingClientRect(),size=apiRW.getSize();
@@ -839,27 +839,7 @@ function initViewer(job,surf,uiCfg){
   function cellNormal(en,cid){          // unit normal of the polygon, pointing out of its part
     const v=newell(en,cid),s=outSign(en)/(Math.hypot(v[0],v[1],v[2])||1);
     return [v[0]*s,v[1]*s,v[2]*s];}
-  function ringPd(c,nrm,r){             // thin circle in the surface tangent plane
-    let u=Math.abs(nrm[0])>0.9?[0,1,0]:[1,0,0];
-    let ux=u[1]*nrm[2]-u[2]*nrm[1],uy=u[2]*nrm[0]-u[0]*nrm[2],uz=u[0]*nrm[1]-u[1]*nrm[0];
-    const ul=Math.hypot(ux,uy,uz)||1;ux/=ul;uy/=ul;uz/=ul;
-    const vx=nrm[1]*uz-nrm[2]*uy,vy=nrm[2]*ux-nrm[0]*uz,vz=nrm[0]*uy-nrm[1]*ux;
-    const lift=r*0.08;
-    const cx=c[0]+nrm[0]*lift,cy=c[1]+nrm[1]*lift,cz=c[2]+nrm[2]*lift;
-    const N=48,pts=new Float32Array(N*3),lines=new Uint32Array(N+2);
-    lines[0]=N+1;
-    for(let i=0;i<N;i++){const t=2*Math.PI*i/N,co=Math.cos(t)*r,si=Math.sin(t)*r;
-      pts[i*3]=cx+ux*co+vx*si;pts[i*3+1]=cy+uy*co+vy*si;pts[i*3+2]=cz+uz*co+vz*si;
-      lines[i+1]=i;}
-    lines[N+1]=0;
-    const pd=vtk.Common.DataModel.vtkPolyData.newInstance();
-    pd.getPoints().setData(pts,3);
-    pd.getLines().setData(lines);
-    return pd;}
-  /* The marks place themselves, as overlay anchors on the panel's one loop (viewer/changes.js). A mark's DEPTH CUE
-     is the overlay's: the pin is HTML and cannot be occluded by the mesh, so a mark whose surface
-     normal points away from the camera is dimmed rather than drawn as a near one. What is left
-     here is the work that is not a single point - the axes gizmo and the two-ended measure line. */
+  /* The panel's one overlay loop: the axes gizmo and the two-ended measure line. */
   overlay.each((aspect,rect)=>{
     if(axesOn)drawAxes(axesEl,cam);
     // the measured line, over the part, with its distance at the middle
@@ -875,18 +855,13 @@ function initViewer(job,surf,uiCfg){
   // the press a click starts from, for the toolbar's and the heatmap's own clicks below
   host.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY];},true);
 
-  /* THE CHANGES BOX (viewer/changes.js): picked faces and marked spots, what to do at each, Send and Cancel, and on a
-     mesh a change delivered, the changed places ringed. It is handed this view's scene; it owns its own clicks. */
-  chg=bindChanges({job,box:document.getElementById('viewer-'+job),host,ren,rw,cam,overlay,entries,pickCell,
-    cellCenter,cellNormal,ringPd,spherePd,worldR,fmtR,units,maxFlags:MAX_FLAGS,spanF:SPAN_F,ignore:ON_CANVAS_UI,
-    noFaces:!!surf.thermal,opts:_openOpts[job]||{},
-    // marking and measuring both take the click: one at a time
-    onArm:()=>{if(measuring&&tb)tb.close();},
-    // a plain click picks a face (CHAT-llm13) only when no other tool has the click
+  /* PICKING FOR THE CHAT (addendum 2: the main chat is the only place to ask): a plain click on a face lights it and
+     puts it in the chat box as a chip; the words sent with it say what to do. Nothing is drawn in the result panel. */
+  chg=bindMeshPick({job,host,ren,rw,entries,pickCell,cellCenter,cellNormal,units,maxFlags:MAX_FLAGS,
+    ignore:ON_CANVAS_UI,noFaces:!!surf.thermal,
+    // a plain click picks a face only when no other tool has the click
     clickFree:()=>!measuring&&!activeMetric,
-    hint:t=>{hintEl.textContent=t||(activeMetric?HEAT_HINT:MOUSE_HINT);},
-    settle:()=>{clampCam();ren.resetCameraClippingRange();rw.render();},
-    buildBefore:old=>(old.patches||[]).map((p,i)=>patchActor(p,i).actor)});
+    hint:t=>{hintEl.textContent=t||(activeMetric?HEAT_HINT:MOUSE_HINT);}});
   document.addEventListener('keydown',e=>{
     if(e.key!=='Escape'||!host.isConnected)return;
     if(chg.escape(e))e.preventDefault();});
@@ -1868,7 +1843,7 @@ function initViewer(job,surf,uiCfg){
       probeEl.innerHTML=`<div class="pk">On ${esc(placeWords(en.patch))}</div>`
         +`<div class="pr-rows">${rows}</div>`
         +(over.length&&cf!=null?`<div class="why">likely: ${esc(why(cf,role))}</div>`:'');
-      probeActs(()=>chg.addSpot(en,cid));}
+      probeActs(null);}
     // one reading: what it is, its value, and where it sits against the gate's bar
     function probeRow(m,v){const md=M[m],bad=v>md.limit;
       return `<div class="pr"><span class="pr-k">${esc(md.label)}</span><span class="pr-v">${esc(fmt(m,v))}</span>`
@@ -2014,7 +1989,6 @@ function initViewer(job,surf,uiCfg){
     const MEASURE_COL=_SEL;
     function setMeasuring(on){
       measuring=on;
-      if(on&&pointing())chg.stop();
       host.style.cursor=on||pointing()?'crosshair':'';
       hintEl.textContent=on?MEASURE_HINT:(pointing()?hintEl.textContent:(activeMetric?HEAT_HINT:MOUSE_HINT));}
     function fmtLen(d){
@@ -2082,7 +2056,7 @@ function initViewer(job,surf,uiCfg){
       if(e.target&&e.target.closest&&e.target.closest(ON_CANVAS_UI))return;
       if(Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>6)return;
       if(measuring){measureAt(e.clientX,e.clientY);return;}
-      // a plain click picks the FACE it lands on when faces can be picked (viewer/changes.js): choosing the whole part
+      // a plain click picks the FACE it lands on when faces can be picked (viewer/mesh_pick.js): choosing the whole part
       // as well lit the part and opened its menu over the selection (14 Dec) - parts are chosen in Parts then
       if(!activeMetric&&selectPart&&!(chg&&chg.picksFaces&&chg.picksFaces()))pickCell(e,en=>selectPart(en.patch));},true);
 
