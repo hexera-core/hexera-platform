@@ -17,7 +17,9 @@ const legacyFontLinks = [
 // <link rel="stylesheet"> renders where it sits, in <body>, and the browser paints the page
 // unstyled until it arrives. Resources are also never removed, so the three groups keep every
 // sheet in the same cascade order whichever route group added it first.
-const OVERLAYS = new Set(["/static/css/a11y.css", "/static/css/theme.css"]);
+// clean.css is the console's last word (14 Dec clean screen): it lays out the result panel, the top bar and the run
+// box over theme.css, so it sits in the overlay group after it.
+const OVERLAYS = new Set(["/static/css/a11y.css", "/static/css/theme.css", "/static/css/clean.css"]);
 
 function precedenceOf(href: string): string {
   if (TOKENS.includes(href)) return "base";
@@ -61,6 +63,7 @@ const DASHBOARD_SHEETS = [
   "/static/css/review.css",
   "/static/css/a11y.css",
   "/static/css/theme.css",
+  "/static/css/clean.css",
 ];
 
 export function AuthStyles() {

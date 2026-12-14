@@ -27,6 +27,8 @@ const ICON = {
  *  run's own outcome (`opts.outcome`, the API's review_outcome) is the same word the chat and the run box say. */
 export function verdictOf(opts = {}, fea = null) {
   const outcome = fea && fea.check ? fea.check.outcome : "";
+  // CLEAN SCREEN (14 Dec): the head is the verdict; a second line only when there is something to do about it - a
+  // pass needs no "Your mesh is ready." under it (the Download button says that)
   if (opts.unreviewed) return { cls: "fail", head: "Not signed off.", sub: "The mesh is valid, but the review did not pass it." };
   if (outcome === "fail" || (opts.metrics && opts.metrics.pass === false))
     return { cls: "fail", head: "Failed.", sub: "This mesh did not pass its checks." };
@@ -34,27 +36,27 @@ export function verdictOf(opts = {}, fea = null) {
   // in the chat): the same words as the chat and the review row
   // the concerns and the figures past a limit are listed once, in the chat's closing message: the verdict points there
   if ((opts.concerns || []).length || opts.outcome === "delivered_with_concerns")
-    return { cls: "warn", head: "Delivered with concerns.", sub: "Your mesh is ready. Read the concerns in the chat before you rely on it." };
+    return { cls: "warn", head: "Delivered with concerns.", sub: "Read them in the chat before you rely on it." };
   // WORD-tmp1: A TYPED ASK THE MESH MISSED is never a pass: the count in the words the chat and the run box say
   if (opts.outcome === "asks_not_met" || asksWords(opts.asks)) {
     const missed = asksWords(opts.asks) || "something you asked for was not met";
-    return { cls: "warn", head: `Delivered, but ${missed}.`, sub: "Your mesh is ready. Each one is listed in the chat." };
+    return { cls: "warn", head: `Delivered, but ${missed}.`, sub: "" };
   }
   // VER-mark24: A CHANGE NOT MADE is never a bare "Passed." (case 7, 10 Dec: the only ask not done) - said once
   const notMade = (opts.markResults || []).filter((r) => r && (r.status === "not_done" || r.status === "partly")).length;
   if (notMade)
-    return { cls: "warn", head: `Passed its checks, but ${notMade} change${notMade === 1 ? "" : "s"} you asked for `
-      + `${notMade === 1 ? "was" : "were"} not made.`, sub: "Your mesh is ready. See Your change below." };
+    return { cls: "warn", head: `Passed, but ${notMade} change${notMade === 1 ? "" : "s"} you asked for `
+      + `${notMade === 1 ? "was" : "were"} not made.`, sub: "" };
   // ...and a figure only this page measured (`pageNotes`), or the reviewer's notes, are listed under Notes here
   const notes = (opts.withNotes || []).length || opts.outcome === "passed_with_notes"
     || outcome === "concerns" || outcome === "unmeasured" || Number(opts.pageNotes) > 0;
-  if (notes) return { cls: "notes", head: "Passed with notes.", sub: "Your mesh is ready." };
-  return { cls: "pass", head: "Passed.", sub: "Your mesh is ready." };
+  if (notes) return { cls: "notes", head: "Passed with notes.", sub: "" };
+  return { cls: "pass", head: "Passed.", sub: "" };
 }
 
 export function verdictHtml(v) {
   return `<p class="rp-verdict ${v.cls}" role="status"><span class="rp-vm" aria-hidden="true">${ICON[v.cls]}</span>`
-    + `<span><b class="v-title">${esc(v.head)}</b> <span class="rp-vsub">${esc(v.sub)}</span></span></p>`;
+    + `<span class="rp-vt"><b class="v-title">${esc(v.head)}</b>${v.sub ? ` <span class="rp-vsub">${esc(v.sub)}</span>` : ""}</span></p>`;
 }
 
 /** "9 min 40 s" from two server times; "" when either is missing. */
@@ -125,18 +127,20 @@ export function keyNumbers(surf = {}, opts = {}) {
   const fea = surf.fea || null, q = surf.quality || {};
   const cells = Number((fea && fea.elements) || surf.cell_count || q.cells || 0);
   // WORD-tmp7: a built count in full digits ("1,553,935", never "1.55M"), as the chat and the run box say it
-  if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: cells.toLocaleString("en-US"), title: cells.toLocaleString("en-US") });
+  // (`count`: the figure the viewport's own count line already shows - a screen that has that line leaves it out)
+  if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: cells.toLocaleString("en-US"), title: cells.toLocaleString("en-US"), count: true });
   if (fea) {
     const rows = (fea.check && fea.check.rows) || [];
     const sj = rows.find((r) => WORST_ELEMENT[r.key]);
-    // what the number means, in a few words: 1 is a perfect element, and the limit the check holds it to
+    // the figure and the limit the check holds it to (an engineer knows a perfect element is 1)
     if (sj && typeof sj.measured === "number")
       out.push({ k: WORST_ELEMENT[sj.key], v: three(sj.measured),
-                 sub: `1 is perfect · limit ${three(sj.limit)}`, bad: sj.ok === false });
+                 sub: `limit ${three(sj.limit)}`, title: "1 is a perfect element", bad: sj.ok === false });
     const tw = fea.through_wall || {};
     // the thinnest wall in elements across it, two figures ("2.6", "0.86" elements across, never "All 2.56+ across")
     if (tw.ok) out.push({ k: "Thinnest wall", v: tw.min != null ? wallCount(tw.min) : "OK",
-                          sub: tw.min != null ? "elements across" : "2 or more elements across" });
+                          sub: tw.min == null ? "2 or more elements across"
+                            : wallCount(tw.min) === "1" ? "element across" : "elements across" });
     else if ((tw.short || []).length) out.push({ k: "Thin walls", v: `${tw.short.length}`, sub: "under 2 elements across", bad: true });
   } else if (typeof q.max_non_ortho === "number") {
     const lim = surf.quality_fields && surf.quality_fields.metrics && surf.quality_fields.metrics.non_ortho
@@ -506,7 +510,11 @@ export function notesHtml(groups, extra = "") {
   const live = groups.filter((g) => (g.items || []).length);
   const n = live.reduce((a, g) => a + g.items.length, 0);
   if (!n) return "";
-  const body = live.map((g) => `<div class="rp-group"><p class="rp-gh">${esc(g.kind)}</p>`
+  // a group's head that its one row already starts with ("Wall layers" over "Wall layers on 100% of the walls") is
+  // kept for readers and tools but not drawn: never the same words twice
+  const same = (g) => live.length === 1 && g.items.length === 1 && String(g.kind || "")
+    && String((g.items[0] && g.items[0].text) || g.items[0] || "").toLowerCase().startsWith(String(g.kind).toLowerCase());
+  const body = live.map((g) => `<div class="rp-group"><p class="rp-gh${same(g) ? " rp-gh-same" : ""}">${esc(g.kind)}</p>`
     + g.items.map(noteItemHtml).join("") + `</div>`).join("");
   // THE TAG FOLLOWS WHAT IS LISTED: how many are past a limit when any is, else "worth a look" - never "nothing to
   // fix" over a note that says "round it off in CAD" (live walk 3 Dec, R-06 / A18)
@@ -536,9 +544,10 @@ export function groupSpots(spots = []) {
   }
   return [...by.values()].sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind)).map((g) => {
     const lo = Math.min(...g.radii), hi = Math.max(...g.radii);
-    const size = g.radii.length ? (lo === hi ? `Radius ${three(lo)} mm.` : `Radius ${three(lo)} to ${three(hi)} mm.`) : "";
-    const rule = g.short ? `${g.short} short of the finer cells planned.` : "Each one got finer cells.";
-    return { kind: g.kind, count: g.count, short: g.short, ids: g.ids, why: [size, rule].filter(Boolean).join(" ") };
+    // one short line: the radii, and only what is short (the list's own tag says "all refined" when none is)
+    const size = g.radii.length ? (lo === hi ? `Radius ${three(lo)} mm` : `Radius ${three(lo)}–${three(hi)} mm`) : "";
+    const rule = g.short ? `${g.short} short of the finer cells planned` : "";
+    return { kind: g.kind, count: g.count, short: g.short, ids: g.ids, why: [size, rule].filter(Boolean).join(" · ") };
   });
 }
 
@@ -552,7 +561,7 @@ export function hotSpotsHtml(spots = []) {
     + groups.map((g) => `<button type="button" class="rp-kind rp-spotkind" data-kind="${attr(g.kind)}">`
       + `<b>${esc(plural(g.kind.charAt(0).toUpperCase() + g.kind.slice(1), g.count))}</b><span class="rp-c">${g.count.toLocaleString()}</span>`
       + `<span class="rp-why">${esc(g.why)}</span><span class="rp-at" aria-live="polite"></span></button>`).join("")
-    + `<p class="rp-foot">Click a kind to show its places on the part, one at a time. Every place is in the Mesh report.</p>`
+    + `<p class="rp-foot">Click a kind to step through its places.</p>`
     + `</div></details>`;
 }
 

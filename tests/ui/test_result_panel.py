@@ -73,8 +73,9 @@ def test_an_fea_result_is_a_verdict_four_numbers_the_downloads_and_two_folded_li
     got = _read(live, "rp-fea")
     # the run's figures past a limit are the chat's closing message (said once, S05-16), not listed again here
     assert got["verdict"].startswith("Passed with notes.") and "notes" in got["verdictCls"], got
-    # each figure names its measure (S02-12 / S03-13): never "Worst quality"
-    assert got["keys"] == ["Elements", "Worst scaled Jacobian", "Thinnest wall", "Time"], got
+    # each figure names its measure (S02-12 / S03-13): never "Worst quality"; the count is the viewport's own line
+    # (clean screen, 14 Dec: never said twice) and what the mesh is made of is the table's last row
+    assert got["keys"] == ["Worst scaled Jacobian", "Thinnest wall", "Time", "Element type"], got
     # Everything first, then each file, then the Mesh report
     assert got["downloads"][0] == "Everything" and got["downloads"][1] == "Nastran bulk data (.bdf)", got
     assert "Mesh report" in got["downloads"], got
@@ -84,7 +85,7 @@ def test_an_fea_result_is_a_verdict_four_numbers_the_downloads_and_two_folded_li
     # 348 hot spots are four kinds, never 348 rows
     assert got["spotRows"] == 4 and got["spotKinds"][0] == "Sharp inside corners", got
     # what the mesh is made of, in one line under the numbers (S03-12)
-    made = live.evaluate("(document.querySelector('#v-keys-rp-fea .rp-made') || {}).textContent || ''")
+    made = live.evaluate("(document.querySelector('#v-keys-rp-fea .rp-made dd') || {}).textContent || ''")
     assert made.startswith("10-node tets"), made
     # a note keeps its title and sends its places to the report (verdict_limits.words: "... . At (x, y, z) mm")
     part = live.evaluate("""(async () => { const { noteParts, notesHtml } = await import('/static/js/viewer/result_panel.js');
@@ -123,7 +124,8 @@ def test_a_passed_cfd_mesh_has_no_empty_lists(live, tmp_path):
     _open(live, "rp-cfd", surf, {"metrics": {"pass": True}, "files": FILES[1:], "notes": []})
     got = _read(live, "rp-cfd")
     assert got["verdict"].startswith("Passed.") and "pass" in got["verdictCls"], got
-    assert got["keys"][0] == "Cells" and "Time" not in got["keys"], got
+    # the cell count is the viewport's own count line, not a row here (clean screen, 14 Dec)
+    assert "Cells" not in got["keys"] and "Time" not in got["keys"], got
     assert got["drops"] == [] and got["downloads"] == ["Everything", "ParaView", "Mesh report"], got
     # Areen 2026-11-14: "make it the same as FEA" - no "Delivered mesh" block of cell types and
     # quality rows under the panel; those are in the Mesh report, and the heat map is the canvas's
