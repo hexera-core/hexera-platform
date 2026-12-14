@@ -227,6 +227,7 @@ docker run --rm --name mesh --shm-size=32g --cap-add=SYS_PTRACE ${CPUS:+--cpus="
   -e HEXERA_MESH_CONTRACT="$(get instance/attributes/mesh-contract)" \
   -e HEXERA_RETURN_CELL_BUDGET="$(get instance/attributes/return-cell-budget)" \
   -e HEXERA_LAYER_FEATURE_ANGLE="$(get instance/attributes/layer-feature-angle)" \
+  -e MESH_SNAPPY_RANKS="$(get instance/attributes/snappy-ranks)" \
   -e TMPDIR=/work -v /mnt/stateful_partition/work:/work \
   "$IMG" python -m meshpipeline.runtime.mesh_runner 2>&1 | tee "$CONSOLE"
 # ${PIPESTATUS[0]} AND NOT $?: $? is tee's, and tee succeeds whatever the mesher did.
@@ -448,6 +449,7 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
         MESH_EXCHANGE_VERSION,
         submitting_cell_budget,
         submitting_layer_feature_angle,
+        submitting_snappy_ranks,
     )
     cores = cpus if cpus else cpus_of(machine)
     meta = {"mesh-image": image, "input-uri": input_uri, "output-uri": output_uri, "engine": engine,
@@ -471,6 +473,24 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     _budget = submitting_cell_budget()
     if _budget is not None:
         meta["return-cell-budget"] = str(_budget)
+    # A PINNED SNAPPY RANK COUNT, and before this key existed there was no way to send one. The
+    # mesher reads `MESH_SNAPPY_RANKS` (engines/determinism) and takes a pin ahead of everything
+    # else, UNCAPPED by SNAPPY_HARD_MAX_RANKS - which is the whole point of it - but nothing on
+    # this route ever put the variable in the container: no metadata key, no `-e`, and no
+    # Dockerfile or deploy script sets it. So the comment under SNAPPY_HARD_MAX_RANKS was wrong
+    # to call its own experiment "runnable today with no code change"; this key is that change.
+    #
+    # THE ONLY ROUTE THAT MATTERS FOR IT. A plate-sized mesh is dispatched here and nowhere else,
+    # and the rank count the ceiling governs is a plate-scale question (the delivered plate ran
+    # 12 ranks on a box with 32 cores).
+    #
+    # Only when a pin exists, the shape the two attributes above use: a key present with an empty
+    # value is the one thing the mesher must not be sent, and absent means `get` yields nothing,
+    # the container sees an empty variable and `determinism._int_or_none` reads it as no pin - so
+    # an unpinned run dispatches with exactly the keys it dispatched with before.
+    _ranks = submitting_snappy_ranks()
+    if _ranks:
+        meta["snappy-ranks"] = _ranks
     # HOW MANY CPUS THE CONTAINER MAY USE, so the mesher sizes its MPI ranks from the box the
     # PLAN chose. Without it the container has no cgroup CPU quota at all, `determinism
     # .job_cpu_quota` finds none, and `snappy_ranks` falls through to MESH_THREADS: measured

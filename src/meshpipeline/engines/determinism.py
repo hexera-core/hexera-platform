@@ -58,7 +58,13 @@ MESH_CFMESH_THREADS: str = optional_env("MESH_CFMESH_THREADS", "")
 #: MESH_THREADS when the container has no quota - never the host's core count. Memory may still
 #: lower it (3 GiB a rank), and the stamp then says so. A PINNED VALUE IS NOT CAPPED (_int_or_none
 #: bounds it below at 1 and not above), which is what makes the experiment named under
-#: SNAPPY_HARD_MAX_RANKS runnable without editing this module at all.
+#: SNAPPY_HARD_MAX_RANKS a question of what to set rather than what to edit.
+#:
+#: IT HAS ONLY BEEN REACHABLE ON THE MESH ROUTE SINCE THE COMMIT NAMED UNDER SNAPPY_HARD_MAX_RANKS.
+#: This is a module-level read of the CONTAINER's environment, and until then nothing on either
+#: dispatch route put the variable there, so on a plate the pin could not be set from outside at
+#: all. `contracts/mesh_execution.submitting_snappy_ranks` now reads it on the submitting side and
+#: `adapters/mesh_execution/gce_vm` carries it as the `snappy-ranks` instance-metadata key.
 MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 
 #: THE RANK CEILING IS AN UNMEASURED GUESS. Written down because an unexplained multiplier is one
@@ -111,14 +117,35 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 #: 29,813/29,261 parallel, because topoSet classifies a cell on a processor boundary differently.
 #: Raising this therefore re-meshes every part that was delivered at 12.
 #:
-#: THE EXPERIMENT THAT WOULD SETTLE IT, runnable today with no code change because a pinned
-#: MESH_SNAPPY_RANKS is not capped: one body-fitted plate case, unchanged but for
+#: THE EXPERIMENT THAT WOULD SETTLE IT: one body-fitted plate case, unchanged but for
 #: MESH_SNAPPY_RANKS at 8, 12, 16, 24 and 32, on one n2-highmem-32. Record per run the snap and
 #: layer wall clock, the container's own /sys/fs/cgroup/memory.peak (the whole container, so it
 #: covers every rank), and checkMesh's illegal-face count and layer coverage. Then raise this to
 #: the largest count whose wall clock still improves, whose peak leaves headroom on 256 GiB and
 #: whose quality does not move, and put that table here. Until it exists the number stays at 12,
 #: because 12 is what the delivered meshes were built on and not because 12 is right.
+#:
+#: IT SAID "RUNNABLE TODAY WITH NO CODE CHANGE BECAUSE A PINNED MESH_SNAPPY_RANKS IS NOT CAPPED",
+#: AND THAT WAS FALSE ON THE ROUTE A PLATE TAKES. The pin is genuinely uncapped and `snappy_ranks`
+#: genuinely prefers it, but MESH_SNAPPY_RANKS is read from the MESH CONTAINER's environment and
+#: nothing put it there: `adapters/mesh_execution/gce_vm.instance_body` wrote six metadata keys
+#: plus two optional ones and no rank key, its STARTUP_SCRIPT's `docker run` passed eight `-e`
+#: flags and none of them this, and no Dockerfile or deploy/ script sets it either. A plate-sized
+#: mesh goes down that route and no other, so the experiment above could not be run as written:
+#: every run of it would have been stamped `the job's CPU quota (32), at most 12`, which is what
+#: the run in flight on 2026-12-14 was stamped.
+#:
+#: WHAT CARRIES THE PIN NOW, added in <this commit>: the submitting side reads MESH_SNAPPY_RANKS
+#: through `contracts/mesh_execution.submitting_snappy_ranks` and `gce_vm.instance_body` writes it
+#: onto the instance as the `snappy-ranks` metadata key ONLY when one is pinned, the startup
+#: script reads that attribute back and passes it to the container as MESH_SNAPPY_RANKS, and this
+#: module's read above is the other end of it. Unpinned is byte-identical to before: no key, an
+#: empty variable, no pin (tests/unit/platform/test_a_pinned_rank_count_reaches_the_mesher). The
+#: experiment is now a matter of setting MESH_SNAPPY_RANKS on the worker between dispatches - it
+#: is read at submit time, so no restart - and nothing here needs editing until its table exists.
+#: THE CLOUD RUN ROUTE STILL DOES NOT CARRY IT (adapters/mesh_execution/cloud_run_client
+#: ._trigger_job passes five overrides), so the two routes differ; that route's job is 8 vCPU, its
+#: quota arm already gives 8, and no plate goes down it.
 SNAPPY_HARD_MAX_RANKS: int = 12
 
 #: THE CONJUGATE MESHER'S MPI RANKS, and the one reason it has them is not speed.

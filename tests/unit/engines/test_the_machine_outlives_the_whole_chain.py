@@ -494,6 +494,19 @@ LAYER_ANGLE_STARTUP_LINE = (
     '  -e HEXERA_LAYER_FEATURE_ANGLE="$(get instance/attributes/layer-feature-angle)" \\')
 LAYER_ANGLE_META_KEY = "layer-feature-angle"
 
+#: ...AND WHAT THE PINNED-RANK CHANGE ADDED, named here for the same reason. `MESH_SNAPPY_RANKS` is
+#: read inside the mesh container (engines/determinism) and takes precedence over everything else,
+#: UNCAPPED, but nothing on this route ever put the variable there - so the experiment the comment
+#: under SNAPPY_HARD_MAX_RANKS calls "runnable today with no code change" could not be run as
+#: written, and every run of it would have come home stamped `the job's CPU quota (32), at most
+#: 12`. One `-e` on the docker run and a metadata key written ONLY when a pin exists, so an
+#: unpinned body carries no new key at all - which is why only the startup line is subtracted here
+#: and the key is not. tests/unit/platform/test_a_pinned_snappy_rank_count_reaches_the_vm holds
+#: what the key then does.
+SNAPPY_RANKS_STARTUP_LINE = (
+    '  -e MESH_SNAPPY_RANKS="$(get instance/attributes/snappy-ranks)" \\')
+SNAPPY_RANKS_META_KEY = "snappy-ranks"
+
 #: ...AND WHAT THE FAILED-RUN DIAGNOSTICS ADDED, named here for the same reason the two above are.
 #: The box deletes itself pass or fail, so a run that did not finish had one chance to speak and
 #: took none of it: job 110daca9 meshed for 1 h 53 m on 2026-11-24, stopped, and was deleted six
@@ -604,6 +617,11 @@ def _without_later_startup_changes(body: dict, *, added: bool = True) -> dict:
                 "the container is no longer handed the layer featureAngle - the metadata key "
                 "would then be written and never read")
             lines = [ln for ln in lines if ln != LAYER_ANGLE_STARTUP_LINE]
+            assert SNAPPY_RANKS_STARTUP_LINE in lines, (
+                "the container is no longer handed a pinned rank count - the metadata key would "
+                "then be written and never read, and the rank experiment would silently go on "
+                "measuring the same 12 ranks five times")
+            lines = [ln for ln in lines if ln != SNAPPY_RANKS_STARTUP_LINE]
             assert MESH_CPUS_STARTUP_LINE in lines, (
                 "the container is no longer handed the CPU budget - the metadata key would then "
                 "be written and never read")

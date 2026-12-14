@@ -119,6 +119,28 @@ RETURN_BUDGET_ENV = "HEXERA_RETURN_CELL_BUDGET"  # noqa: S105 - an env var name,
 LAYER_FEATURE_ANGLE_ENV = "HEXERA_LAYER_FEATURE_ANGLE"  # noqa: S105 - an env var name
 LAYER_ITER_ENV = "HEXERA_LAYER_ITER"  # noqa: S105 - an env var name
 
+#: THE PINNED SNAPPY RANK COUNT RIDES THE SAME SEAM, and it had to be added because it did not.
+#: `engines/determinism.MESH_SNAPPY_RANKS` is read inside the mesh container, and NOTHING PUT IT
+#: THERE: `adapters/mesh_execution/gce_vm.instance_body` wrote no such metadata key, the startup
+#: script's `docker run` passed no such `-e`, and no Dockerfile or deploy script sets it - so on
+#: the GCE VM route, the only route a plate-sized mesh takes, the pin could only ever be empty and
+#: the rank count could only ever be the job's CPU quota capped at `SNAPPY_HARD_MAX_RANKS`. The
+#: comment under that constant named an experiment "runnable today with no code change because a
+#: pinned MESH_SNAPPY_RANKS is not capped"; the pin is uncapped, but it did not reach the mesher.
+#:
+#: THE NAME IS THE SAME ON BOTH SIDES, unlike the three above, and that is deliberate rather than
+#: careless: the mesher-side reader is `determinism`'s own module-level `optional_env`, which
+#: spells `MESH_SNAPPY_RANKS` and is a declared entry of `settings/inventory.py`. A HEXERA_-
+#: prefixed carrier would be a second spelling of one variable, which is the defect this seam
+#: exists to prevent.
+#:
+#: NO PARSE HERE, for the reason the two layer knobs give: the bound is engine knowledge
+#: (`determinism._int_or_none` takes a whole number at or above 1 and raises ConfigurationError
+#: otherwise) and `contracts/` must not import an engine to hold it. A value this side cannot
+#: parse is therefore one the container refuses at import - the same refusal an operator would
+#: have got setting it locally, and never a quiet fallback to an unpinned run.
+SNAPPY_RANKS_ENV = "MESH_SNAPPY_RANKS"  # noqa: S105 - an env var name
+
 
 def submitting_cell_budget() -> int | None:
     """This process's own cell budget, as the value to carry to a mesher - or None when it cannot
@@ -176,6 +198,34 @@ def submitting_layer_feature_angle() -> str:
     """
     from meshpipeline.settings.env import optional_env
     return optional_env("HEXERA_LAYER_FEATURE_ANGLE", "").strip()
+
+
+def submitting_snappy_ranks() -> str:
+    """This process's own pinned snappy rank count, as the value to carry to a mesher - "" when
+    nothing is pinned, in which case nothing is carried and the mesher sizes its ranks from the
+    job's CPU quota exactly as before.
+
+    THE SAME SHAPE AS `submitting_layer_feature_angle` ABOVE, and for the same three reasons: an
+    adapter may not import `runtime/`, no production module may take a developer setting straight
+    from the environment, and the name is spelled out as a LITERAL because
+    `devtools/quality/config_inventory.py` resolves every read from the syntax tree and a name
+    handed to the loader as a variable is an unresolved dynamic consumer. The literal is the
+    declared entry `MESH_SNAPPY_RANKS` of `settings/inventory.py`, which is also what the mesher
+    side reads, so the two sides cannot drift apart.
+
+    READ AT SUBMIT TIME, not at import, which is the one place it differs in effect from the
+    mesher's own reader: `determinism` resolves `MESH_SNAPPY_RANKS` once at import, so an operator
+    who sets it after the worker started gets it carried to the next VM while the worker's own
+    local meshes stay unpinned. That is the right way round - the pin is for the machine the mesh
+    is built on - and it is why a pinned experiment does not need the worker restarted.
+
+    STRIPPED AND OTHERWISE RAW. "" means carry nothing, and a metadata key present with an empty
+    value is the one shape the mesher must not be sent: `get` of an absent attribute yields
+    nothing, the container sees an empty variable, and `determinism._int_or_none` reads that as
+    no pin.
+    """
+    from meshpipeline.settings.env import optional_env
+    return optional_env("MESH_SNAPPY_RANKS", "").strip()
 
 
 def parse_cell_budget(raw: object) -> int | None:
