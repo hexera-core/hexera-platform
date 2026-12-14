@@ -573,7 +573,7 @@ export function offerNewRun() {
   again.type = "button"; again.className = "rerun-chip"; again.id = "rerun-again";
   again.textContent = "Run again";
   again.onclick = () => sendText(RUN_AGAIN_TEXT);
-  // ONE PLACE TO TYPE (14 Dec): "Change something" only pointed at this box - the box itself is that
+  // ONE PLACE TO TYPE (14 Dec): the old second button only pointed at this box - the box itself is that
   row.append(lead, again);
   inner.parentElement.insertBefore(row, inner);
   _offerEl = row;
