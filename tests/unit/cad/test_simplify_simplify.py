@@ -1945,6 +1945,37 @@ def test_features_whose_overlap_the_clock_left_unjudged_go_back_as_late_and_the_
     assert failed == {"a": S.OVERLAP_WHY, "c": S.REMOVE_LATE_WHY}
 
 
+def test_a_removal_that_failed_on_one_solid_is_not_tried_again_on_its_copies(tmp_path, monkeypatch):
+    # pedal_driven_pump (14 Dec): a dozen copies of one solid each spent 52-64 s failing on the same 0.19 mm round
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    import meshpipeline.cad.simplify.simplify as S
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import recognise
+
+    def plate(y0, r):
+        p = BRepPrimAPI_MakeBox(gp_Pnt(0, y0, 0), gp_Pnt(100, y0 + 40, 10)).Shape()
+        return BRepAlgoAPI_Cut(p, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, y0 + 20, -1), gp_Dir(0, 0, 1)), r,
+                                                            12.0).Shape()).Shape()
+    shape = _read_shape(_write_compound(tmp_path / "asm.step", plate(0, 4.0), plate(100, 4.0), plate(200, 3.0)))
+    cands, diag = recognise(shape)
+    sigs = V.face_sigs(shape)
+    holes = [(c.id, tuple(sigs[i - 1][0] for i in c.faces)) for c in cands if c.kind is FeatureKind.hole]
+    assert len(holes) == 3
+    calls: list = []
+
+    def fails(sh, feats, tol, deadline=None, bounds=None):
+        calls.append(V.bbox_of(sh)[1])
+        return sh, [], {fid: "defeaturing left the shape unchanged" for fid, _ in feats}
+    monkeypatch.setattr(S, "_remove_together", fails)
+    _, removed, failed = S.remove_features(shape, holes, 1e-5 * diag, memo={})
+    assert removed == [] and len(calls) == 2                     # the first plate and the plate of another hole
+    assert sorted(set(failed.values())) == ["defeaturing left the shape unchanged",
+                                            "the kernel could not remove it from a copy of this solid"]
+
+
 def _holes_count(shape) -> int:
     from meshpipeline.cad.simplify.recognise import recognise
     return sum(1 for c in recognise(shape)[0] if c.kind is FeatureKind.hole)

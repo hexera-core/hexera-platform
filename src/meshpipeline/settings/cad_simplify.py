@@ -70,6 +70,17 @@ CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARK
 #: feature not tried stays in the part.
 CAD_SIMPLIFY_REMOVE_S: float = float(optional_env("CAD_SIMPLIFY_REMOVE_S", "60"))
 
+#: THE CFD PACKAGE (cad/simplify/cfd_package): how long its removal may start kernel calls - a CFD mesh at a customer's
+#: scale takes hours, so minutes of removal are cheap beside it, where the FEA attempt's 60 s cannot remove an
+#: assembly's hundreds (pedal_driven_pump: 899 candidates, none removed in 60 s) - and the most features it removes,
+#: the smallest first (snappy's feature level follows the smallest feature).
+CAD_SIMPLIFY_CFD_REMOVE_S: float = float(optional_env("CAD_SIMPLIFY_CFD_REMOVE_S", "300"))
+CAD_SIMPLIFY_CFD_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_CFD_MAX_FEATURES", "200"))
+#: ...and the most seconds one of its removal kernel calls may take, plus a quarter second for each face it removes
+#: (simplify.CALL_CAP_PER_FACE_S): a good removal takes milliseconds (a chamfer 0.03 s), and pedal_driven_pump's slow ones
+#: failed after a minute (its 0.19 mm rounds, 52-64 s each); a joint call of many features needs its share of time
+CAD_SIMPLIFY_CFD_CALL_S: float = float(optional_env("CAD_SIMPLIFY_CFD_CALL_S", "3"))
+
 #: The most features one attempt removes and verifies, the costliest first (the inspection's
 #: estimated surface cells). Each costs two small local solves.
 CAD_SIMPLIFY_MAX_FEATURES: int = int(optional_env("CAD_SIMPLIFY_MAX_FEATURES", "24"))

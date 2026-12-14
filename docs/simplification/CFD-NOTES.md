@@ -500,3 +500,67 @@ edges at level 6, all converged (213-256 iterations).
   together - mesh the package (keep it only if it saves cells), then compare the flow on the original and the package
   (keep it only if every quantity moves less than the budget) - would have kept ftc09's and refused sk08's.
 - Solve time for each 500k-700k-cell pair: 12-18 min per solve on one core, beside the meshing (6-15 min).
+
+## 2026-12-14 - into the product: the plan, and the first measurement
+
+The FEA simplification saves no CFD cells (DEVLOG 14 Dec: 156 bench parts, wall cells at 350M -0.04% / +0.01%) - it
+removes what stiffness allows and keeps the smallest feature, the one snappy's refinement follows. CFD runs are kept
+out of it at the run's start (`application/pipeline_run.py`: any purpose but `structural` drops the tick); snappy runs
+remotely (Cloud Run mesh job or a GCE VM - the worker has no OpenFOAM), its levels from `recommend_refinement` under the
+run's budget (`CELL_HARD_LIMIT`, 8M by default), the feature level up to surface + 2.
+
+**The slices** (owner, 12 Dec: a cost gate, then a flow check; 0.5% on every flow quantity):
+
+1. *Does a small gate mesh predict the run's?* (below, running). If a package's relative cell change at a small
+   budget, rendered by the product's own `render_snappy_case`, matches the change at the run's budget, the gate is two
+   small meshes; if not, the package is meshed at the run's own settings.
+2. *Shadow in the product*: on a CFD run (`CAD_SIMPLIFY_CFD=shadow`, personal environments only), the package is built
+   (recognise, the eligibility rules less the FEA load case's, fastener seats kept), meshed with the run's dictionaries
+   AFTER the run's own mesh - nobody waits - and the cells it would save recorded beside the run. Nothing is promoted.
+3. *The flow check* on the bench: the original/package pair solved on a coarser check mesh, shown to agree with the
+   pair at the delivery mesh (owner, 12 Dec) before it may decide anything.
+4. *Live*: the gate and the flow check before the run's mesh; the package's mesh delivered only when it saves cells
+   and every flow quantity moves less than 0.5%.
+
+**Slice 1, the measurement** (`devtools/simplify/cfd_gate.py`: the product's analysis, refinement, surface preparation
+and `render_snappy_case` for an STL at a chosen budget, external box 2 L / 5 L / 2 L; run as the product's mesh runner
+runs it - blockMesh, surfaceFeatureExtract, snappyHexMesh in parallel, checkMesh - in `hexera-mesh:cfd` on
+`dev-raymond-cfd`). Seven of the 12 Dec cost-gate pairs (`__orig` and `__all`), at 0.5M, 2M and 8M.
+
+First results: a part planned at the cells that seal it is meshed the SAME at 0.5M and 2M - holeplate_r2 1,077,088 ->
+814,525 (-24.4%) and holeplate_r4 1,191,815 -> 814,525 (-31.7%) at both; SK08 grows with the budget (its package
+665,104 at 0.5M, 1,366,956 at 2M), its 0.5M pair 1,065,122 -> 665,104 (-37.6%). The rendered plans show how a package
+saves: its smallest feature is larger, so its feature level is lower (SK08 6 -> 4, the hole plates 6 -> 5).
+
+**The package in the product** (`cad/simplify/cfd_package.build_package`): every candidate the rules let through - slot
+ends, occupied holes, fastener seats, reviewer keeps and features across solids stay; the FEA check's test-load zones,
+inside-corner rule and 5% volume cap do not apply (the volume change is recorded for the flow check) - removed
+together, the smallest first (snappy's feature level follows the smallest feature), up to
+`CAD_SIMPLIFY_CFD_MAX_FEATURES` (200), on `CAD_SIMPLIFY_CFD_REMOVE_S` (300 s), each kernel call in a child stopped after
+`CAD_SIMPLIFY_CFD_CALL_S` (3 s) plus 0.25 s per face it removes, a stopped call counted as a failed removal. nist_ftc_06:
+22 removed in 6 s, its 20 fastener seats kept.
+
+**What the kernel cannot do.** pedal_driven_pump (an assembly, 899 candidates): nothing comes off. Its smallest features
+are 0.19 mm rounds on a dozen small solids; OpenCASCADE's defeaturing takes 52-64 s to FAIL on one (measured
+in-process), and on its other small solids 3-10 s a call, mostly failing. The cap stops a call early, a solid whose
+removal failed is not tried again on its copies moved without turning (`simplify._copy_key` - pedal's are turned, so
+it does not help there), and the clock still runs out. On real assemblies the CFD package is bounded by what
+BRepAlgoAPI_Defeaturing can remove, not by the gate.
+
+**Slice 1, phase 1 (0.5M and 2M, every pair meshed; 14 Dec).** Cells by checkMesh, the product's dictionaries:
+
+| part | orig 0.5M | package 0.5M | saved | orig 2M | package 2M | saved |
+|---|---|---|---|---|---|---|
+| SK08 | 1,065,122 | 665,104 | 37.6% | 2,452,002 | 1,366,956 | 44.3% |
+| lbracket_b | 992,617 | 685,934 | 30.9% | 2,071,046 | 1,314,403 | 36.5% |
+| holeplate_r4 | 1,191,815 | 814,525 | 31.7% | 1,191,815 | 814,525 | 31.7% |
+| holeplate_r2 | 1,077,088 | 814,525 | 24.4% | 1,077,088 | 814,525 | 24.4% |
+| nist_ctc_04 | 980,009 | 764,143 | 22.0% | 2,199,601 | 1,831,446 | 16.7% |
+| nist_ftc_07 | 1,222,022 | 1,070,071 | 12.4% | 3,169,929 | 2,910,765 | 8.2% |
+| nist_ctc_05 | 1,321,789 | 1,244,898 | 5.8% | 1,326,339 | 1,249,385 | 5.8% |
+
+The small mesh gives the sign every time, the same ranking but for one swap, and the size within 7 points (SK08 and
+the L bracket save more at 2M, the NIST parts less). For a gate - does the package save cells, and about how many - the
+0.5M pair agrees with the 2M pair on all seven. A part planned at the cells that seal it meshes the same at either.
+Each 0.5M mesh took 18-55 min on two cores; the 8M phase is running (SK08's package already the same at 8M as at 2M,
+1,366,970 against 1,366,956: a package saturates at its own size).

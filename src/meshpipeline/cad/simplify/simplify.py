@@ -178,6 +178,14 @@ class _KernelChildren:
 #: the children of the simplify_step_file running in this thread (asyncio.to_thread runs it in a copy of the context);
 #: None - a direct call of remove_features, as the tests make - makes each kernel call in this process
 _KERNEL: contextvars.ContextVar[_KernelChildren | None] = contextvars.ContextVar("simplify_kernel", default=None)
+#: the most seconds one removal kernel call may take before its child is stopped and the feature counted as one the kernel
+#: could not remove - not late (None: the removal's clock alone bounds it, as in the FEA attempt). The CFD package sets
+#: it (cad/simplify/cfd_package): a good removal takes milliseconds, and pedal_driven_pump's slow ones took 52-64 s to
+#: fail, spending the clock its other features needed
+CALL_CAP: contextvars.ContextVar[float | None] = contextvars.ContextVar("simplify_call_cap", default=None)
+#: ...plus this many seconds per face the call removes: a joint call does more work than one round alone (NIST ftc_06's
+#: 23 features in one call needed more than 3 s; killed, the one-at-a-time fallback kept 15 where it kept 22)
+CALL_CAP_PER_FACE_S = 0.25
 
 
 def _fastener_context(shape, candidates: Sequence[FeatureCandidate], diag: float) -> tuple[dict[str, int],
@@ -299,7 +307,13 @@ def _defeature_one(shape, faces, sigs, tol: float, deadline: float | None):
     if kids is None:
         return defeature(shape, faces)
     left = (deadline - time.monotonic()) if deadline is not None else float(scfg.CAD_SIMPLIFY_REMOVE_S)
-    out, why, stopped = kids.call(shape, sigs, tol, max(left, 0.0) + REMOVE_GRACE_S)
+    budget = max(left, 0.0) + REMOVE_GRACE_S
+    base = CALL_CAP.get()
+    cap = None if base is None else base + CALL_CAP_PER_FACE_S * len(faces)
+    capped = cap is not None and cap < budget
+    out, why, stopped = kids.call(shape, sigs, tol, min(budget, cap) if capped and cap is not None else budget)
+    if stopped and capped:
+        return None, f"the kernel did not finish removing it within {cap:.0f} s"
     if stopped:
         logger.info("simplify: a defeaturing call ran past the removal's clock and was stopped")
         return None, REMOVE_LATE_WHY
@@ -353,6 +367,26 @@ def _features_by_solid(shape, features: Sequence[tuple[str, Sequence]], tol: flo
     return [(k, solids.FindKey(k), feats) for k, feats in groups.items()]
 
 
+def _copy_key(solid, feats: Sequence[tuple[str, Sequence]], tol: float) -> tuple | None:
+    """What a solid and the features asked of it ARE, wherever it sits: its face count, volume and extents, and its
+    features' faces by kind, area and place in its own box - the same for a copy moved without turning
+    (verify._moved_copy's notion), so a removal that failed on one is not tried again on its copies. None when the solid
+    cannot be measured."""
+    from meshpipeline.cad.simplify import verify as V
+    try:
+        b = V.bbox_of(solid)
+        q = max(float(tol), 1e-9) * 10.0
+
+        def r(x: float) -> int:
+            return int(round(float(x) / q))
+        faces = sorted(tuple(sorted((g.kind, r(g.area / max(q, 1e-12)), *(r(c - b[i]) for i, c in enumerate(g.centroid)))
+                                    for g in sigs)) for _, sigs in feats)
+        return (V._face_count(solid), r(V.volume(solid) / max(q * q, 1e-12)),
+                *(r(b[i + 3] - b[i]) for i in range(3)), tuple(faces))
+    except Exception:  # noqa: BLE001 - a solid it cannot measure is tried on its own
+        return None
+
+
 def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
                     deadline: float | None = None,
                     bounds: Mapping[str, tuple[bool | None, float | None]] | None = None,
@@ -383,12 +417,20 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
     removed: list[str] = []
     failed: dict[str, str] = {}
     waiting = sum(len(feats) for _, _, feats in split)
+    copies = memo.setdefault("copies", {}) if memo is not None else {}
     for k, solid, feats in split:
         key = (k, frozenset(fid for fid, _ in feats))
         now = time.monotonic()
+        twin = _copy_key(solid, feats, tol)
         if memo is not None and key in memo:
             out, done, why = memo[key]
             waiting -= len(feats)
+        elif twin is not None and twin in copies:
+            # A COPY OF A SOLID WHOSE REMOVAL FAILED OR RAN OUT OF TIME: the same kernel call on the same geometry -
+            # pedal_driven_pump's dozen copies of one solid each spent 52-64 s failing on the same 0.19 mm round
+            failed.update(dict.fromkeys((fid for fid, _ in feats), copies[twin]))
+            waiting -= len(feats)
+            continue
         elif deadline is not None and now >= deadline:
             failed.update(dict.fromkeys((fid for fid, _ in feats), REMOVE_LATE_WHY))
             waiting -= len(feats)
@@ -399,6 +441,9 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
             out, done, why = _remove_together(solid, feats, tol, deadline=share, bounds=bounds)
             if memo is not None and REMOVE_LATE_WHY not in why.values():
                 memo[key] = (out, done, why)
+            if not done and twin is not None:
+                copies[twin] = (REMOVE_LATE_WHY if REMOVE_LATE_WHY in why.values()
+                                else "the kernel could not remove it from a copy of this solid")
         failed.update(why)
         if not done:
             continue
@@ -1226,15 +1271,17 @@ def _cut(a, b):
 def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, sigs: Mapping, tol: float,
                          failed: dict, deadline: float | None = None,
                          bounds: Mapping | None = None,
-                         assembly: Assembly | None = None, memo: dict | None = None) -> tuple[object, list[str]]:
+                         assembly: Assembly | None = None, memo: dict | None = None,
+                         corners: bool = True) -> tuple[object, list[str]]:
     """NO NEW INSIDE CORNER, and in an `assembly` NO SOLID PUSHED INTO ANOTHER (overlap_making): the features whose
     removal does either are put back and the rest removed again from the original, until no removal does (a smaller
     set extends its faces differently, so each round is checked again). Each round puts back at least one feature, so
     it ends. Each removal again keeps to `deadline`: a feature not tried by then stays in the part as late.
-    (shape, removed ids); `failed` gains why."""
+    (shape, removed ids); `failed` gains why. `corners=False` keeps only the overlap rule: a sharp inside corner is a
+    stress singularity, nothing to a flow mesh, whose cells the CFD gate counts instead (cad/simplify/cfd_package)."""
     seen: dict = {}                 # each solid's overlap answer, by the features that came off it (overlap_making)
     while removed:
-        making = corner_making(shape, simplified, [by_id[fid] for fid in removed])
+        making = corner_making(shape, simplified, [by_id[fid] for fid in removed]) if corners else []
         why = CORNER_WHY
         late: list[str] = []        # the features of solids the clock left unjudged for overlap: back, as late
         if not making and assembly is not None:
