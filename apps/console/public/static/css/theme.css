@@ -2032,3 +2032,6 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 /* ---------------------------------------------------------------- light ---- */
 /* LIGHT (Settings > Appearance, tokens.css html[data-theme="light"]): the few rules a token cannot carry */
 html[data-theme="light"] .rpv-why{text-shadow:none}
+
+/* PIC-look1: a user's copy of a review picture comes see-through; the viewport's own background goes behind it */
+.e-shot img.e-look,#lb img.e-look{background:linear-gradient(180deg,var(--viewer-canvas-top),var(--viewer-canvas))}

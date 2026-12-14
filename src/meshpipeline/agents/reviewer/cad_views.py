@@ -59,6 +59,8 @@ class CadView:
     view_id: str
     caption: str
     image_b64: str
+    #: PIC-look1: the user's copy, in the viewport's look - what the page shows; "" when none was drawn
+    user_b64: str = ""
 
 
 def _mm(m: float) -> str:
@@ -199,13 +201,20 @@ def _bar_words(bar: float) -> str:
     return f"{mm:g} mm" if mm >= 1 else f"{mm * 1e3:g} µm"
 
 
-def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False) -> Path | None:
+#: the two panels' titles
+TITLES = ("CAD (your file)", "mesh wall")
+
+
+def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False, user: bool = False) -> Path | None:
     """One composite picture: the CAD left, the mesh wall (faces with their edges) right, one camera, parallel
     projection, a red scale bar in each panel. `fixed`: the camera from the CAD alone, so every mesh of one part is
-    seen from exactly the same place (the lab's before/after pairs)."""
+    seen from exactly the same place (the lab's before/after pairs). `user` (PIC-look1): the user's copy - the same
+    picture in the viewport's look (render/user_look): the part in copper with dark lines, the words on dark plates,
+    see-through round them (the page puts the user's own background behind it)."""
     import pyvista as pv
 
     from meshpipeline.engines.cad_fidelity import _polydata
+    from meshpipeline.render import user_look as UL
     whole = spot.view_id == VIEW_BODY
     # BOTH SURFACES WHOLE, ONE WINDOW: a close-up is framed on the spot by the camera alone, so the two panels show
     # the same piece of space (cutting each surface round the spot cut them differently - a large CAD facet reaches
@@ -233,9 +242,16 @@ def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False) -> Path | 
     bar_line = np.array([b0, b0 + right * bar])
     p = pv.Plotter(shape=(1, 2), off_screen=True, window_size=WINDOW, border=False)
     try:
-        for col, (surf, title, edges) in enumerate(((cad, "CAD (your file)", False),
-                                                     (wall, "mesh wall", not whole))):
+        for col, (surf, title, edges) in enumerate(((cad, TITLES[0], False), (wall, TITLES[1], not whole))):
             p.subplot(0, col)
+            if user:
+                UL.clear_background(p.renderer)
+                UL.use_headlight(p.renderer)
+                actor =p.add_mesh(_polydata(surf), color=UL.unit(UL.PART_COLOURS[0]), show_edges=edges,
+                                   smooth_shading=not edges)
+                UL.style(actor.GetProperty(), UL.PART_COLOURS[0], edges=edges)
+                p.add_lines(bar_line, color=UL.unit(UL.BAR), width=6)
+                continue
             p.set_background("white")  # type: ignore[arg-type]
             p.add_mesh(_polydata(surf), color="#c9ccd1", show_edges=edges, edge_color="#30343b", line_width=0.7,
                        smooth_shading=not edges)
@@ -249,10 +265,36 @@ def render(cad, wall, spot: Spot, path: Path, *, fixed: bool = False) -> Path | 
         p.camera.parallel_scale = 0.5 * width
         p.reset_camera_clipping_range()
         path.parent.mkdir(parents=True, exist_ok=True)
-        p.screenshot(str(path))
+        if not user:
+            p.screenshot(str(path))
+            return path
+        from PIL import Image
+        img = Image.fromarray(UL.see_through(p))      # RGBA: the page puts the user's background behind it
+        half = WINDOW[0] // 2
+        for col, title in enumerate(TITLES):
+            UL.label(img, title, (col * half + 12, 12), size=20)
+            UL.label(img, f"red bar = {_bar_words(bar)}", (col * half + 12, WINDOW[1] - 12), size=17,
+                     anchor_bottom=True)
+        img.save(str(path), format="PNG")
         return path
     finally:
         p.close()
+
+
+def _user_copy(cad, wall, spot: Spot, png: Path) -> str:
+    """PIC-look1: the user's copy of a comparison picture, kept beside it, as base64; "" when it is off or cannot be
+    drawn (the page then shows the reviewer's own picture)."""
+    from meshpipeline.render import user_look
+    if not user_look.ENABLED:
+        return ""
+    target = user_look.user_path(png)
+    try:
+        target.unlink(missing_ok=True)
+        got = render(cad, wall, spot, target, user=True)
+        return base64.b64encode(got.read_bytes()).decode() if got is not None and got.exists() else ""
+    except Exception:  # noqa: BLE001 - the reviewer's picture stands in for it
+        logger.warning("cad views: the user's copy of %s was not drawn", spot.view_id, exc_info=True)
+        return ""
 
 
 def build(workspace, manifest: Mapping | None, save_dir) -> tuple[CadView, ...]:
@@ -284,7 +326,8 @@ def build(workspace, manifest: Mapping | None, save_dir) -> tuple[CadView, ...]:
             if png is not None and png.exists():
                 w = window_m(cad, s)
                 caption = f"{s.caption}; the view is about {_mm(w)} across, the red bar {_bar_words(scale_bar_m(w))}"
-                out.append(CadView(s.view_id, caption, base64.b64encode(png.read_bytes()).decode()))
+                out.append(CadView(s.view_id, caption, base64.b64encode(png.read_bytes()).decode(),
+                                   _user_copy(cad, wall, s, png)))
         return tuple(out)
     except Exception:  # noqa: BLE001 - the comparison is evidence added, never a reason a review cannot run
         logger.warning("cad views: not built", exc_info=True)

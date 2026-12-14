@@ -33,10 +33,12 @@ export function shortWords(text) {
   return s.replace(/[.;,]+$/, "");
 }
 
-/** The picture's source: the reviewer's pictures come as JPEGs now, an older run's as PNGs. */
+/** The picture's source: the reviewer's pictures come as JPEGs now, an older run's as PNGs, a user's copy as a
+ *  see-through WebP (PIC-look1). */
 export function pictureSrc(b64) {
   const s = String(b64 || "");
-  return `data:image/${s.startsWith("/9j/") ? "jpeg" : "png"};base64,${s}`;
+  const kind = s.startsWith("/9j/") ? "jpeg" : s.startsWith("UklGR") ? "webp" : "png";
+  return `data:image/${kind};base64,${s}`;
 }
 
 /** The title a note carries when the reviewer's point has no criterion (application/final_result). */

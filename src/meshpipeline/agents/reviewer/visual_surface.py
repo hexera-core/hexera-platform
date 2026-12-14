@@ -26,6 +26,8 @@ class OpeningContext:
     # after its first picture; and whether that first picture is itself the body-scale comparison
     cad_views: tuple = ()
     cad_opening: bool = False
+    # PIC-look1: the user's copy of the opening picture (render/user_look), for the page only; "" when none was drawn
+    initial_user_b64: str = ""
 
 
 @runtime_checkable

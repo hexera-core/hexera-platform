@@ -209,3 +209,47 @@ def test_a_replayed_picture_with_no_bytes_draws_nothing(live):
       return pictures();
     })()""", timeout=60)
     assert out["count"] == 0 and not out["grid"]
+
+
+def _see_through_webp() -> str:
+    """A small see-through picture, as the reviewer sends a user's copy (PIC-look1): a copper square, nothing round it."""
+    import base64
+    import io
+
+    from PIL import Image
+    im = Image.new("RGBA", (8, 6), (0, 0, 0, 0))
+    im.paste((176, 101, 58, 255), (2, 1, 6, 5))
+    buf = io.BytesIO()
+    im.save(buf, "WEBP", quality=80, alpha_quality=100)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def test_a_users_copy_gets_the_viewports_gradient_behind_it_and_an_older_picture_none(live):
+    # PIC-look1, 14 Dec: the user's copies come see-through, so the user's own viewport background shows behind them;
+    # an older run's white pictures carry no mark and get nothing behind them
+    copy = _see_through_webp()
+    out = live.evaluate("(async () => {" + SETUP + f"""
+      Stage.ensureProc();
+      ev({{type:'stage', stage:'reviewer'}});
+      ev({{type:'screenshot', stage:'reviewer', image:'{copy}', caption:'Wall, front', look:'viewport'}});
+      ev({{type:'screenshot', stage:'reviewer', image:'{RED}', caption:'Mesh, top'}});
+      const imgs = [...document.querySelectorAll('.proc .e-shot img')];
+      const shot = imgs.map(i => ({{look: i.classList.contains('e-look'), src: i.src.slice(0, 16),
+        bg: getComputedStyle(i).backgroundImage, ok: i.complete && i.naturalWidth > 0}}));
+      const box = document.getElementById('lb-img');
+      document.querySelectorAll('.proc .e-shot')[0].click();
+      await new Promise(r => setTimeout(r, 50));
+      const big = {{look: box.classList.contains('e-look'), bg: getComputedStyle(box).backgroundImage}};
+      document.querySelectorAll('.proc .e-shot')[1].click();
+      await new Promise(r => setTimeout(r, 50));
+      const old = {{look: box.classList.contains('e-look'), bg: getComputedStyle(box).backgroundImage}};
+      return {{shot, big, old}};
+    }})()""", timeout=60)
+    copy_img, old_img = out["shot"]
+    assert copy_img["look"] and copy_img["src"] == "data:image/webp", out
+    assert "linear-gradient" in copy_img["bg"], out
+    assert not old_img["look"] and old_img["bg"] == "none", out
+    # enlarged, the same: the copy on the gradient, the older picture on nothing
+    assert out["big"]["look"] and "linear-gradient" in out["big"]["bg"], out
+    assert not out["old"]["look"] and out["old"]["bg"] == "none", out
+    assert_clean(live, "a user's copy and an older picture")

@@ -37,8 +37,9 @@ class RecordingExecutionPublisher:
     async def asearch(self, query: str) -> None:
         self._record("asearch", query=query)
 
-    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
-        self._record("ascreenshot", op_id=op_id, **({"caption": caption} if caption else {}))
+    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "", look: str = "") -> None:
+        self._record("ascreenshot", op_id=op_id, **({"caption": caption} if caption else {}),
+                     **({"look": look} if look else {}))
 
     async def afile(self, display_path: str, byte_count: int,
                     operation: str = "created") -> None:

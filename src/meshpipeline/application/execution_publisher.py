@@ -125,10 +125,13 @@ class OwnershipCheckedPublisher:
             self._inner.search(query)
 
     @_healing
-    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "") -> None:
+    async def ascreenshot(self, image_b64: str, op_id: str = "", caption: str = "", look: str = "") -> None:
         _own = await self._authorized("screenshot")
         with self._fenced(_own):
-            self._inner.screenshot(image_b64, op_id=op_id, caption=caption)
+            if look:
+                self._inner.screenshot(image_b64, op_id=op_id, caption=caption, look=look)
+            else:
+                self._inner.screenshot(image_b64, op_id=op_id, caption=caption)
 
     @_healing
     async def afile(self, display_path: str, byte_count: int,
