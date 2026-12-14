@@ -172,7 +172,12 @@ def hold_applies(session_id: str) -> str | None:
     requested = naming_requested(session_id)
     progress = gp.read_progress(session_id) or {}
     now = _time.time()
-    working = any(gp.beating(progress.get(phase), now) is True for phase in ("scout", "naming"))
+    # A NAMING ON THE QUEUE IS ON ITS WAY TOO. It holds no worker between looks, so it has no
+    # heartbeat to read (geometry_check._hand_the_naming_back); what it leaves is when its next look
+    # is due, and a look still to come is a stage the chat should keep holding for - which is what
+    # it did when the naming waited in place and beat through the whole wait.
+    working = (any(gp.beating(progress.get(phase), now) is True for phase in ("scout", "naming"))
+               or gp.looking(progress.get("naming"), now) is True)
     return hold_decision(time_boxed(read_check(session_id), requested, progress=progress), requested, confirmed,
                          working=working)
 

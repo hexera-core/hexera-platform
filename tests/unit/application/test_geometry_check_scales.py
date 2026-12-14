@@ -514,6 +514,9 @@ def test_the_naming_beats_while_it_works(store, monkeypatch):
     real = gp.Tracker.start_heartbeat
     monkeypatch.setattr(gp.Tracker, "start_heartbeat", lambda self, *a, **k: started.append(self.phase) or real(self, *a, **k))
     monkeypatch.setattr(gc, "_name", lambda **k: {"status": "ready"})
+    # a MEASURED part: the naming looks for the scout before it begins to beat, and one that is
+    # still being measured hands its slot back instead of beating over a wait
+    gc.write_status("m-3", "scouted", facts={})
     gc.run_geometry_naming(session_id="m-3", owner_id="o1", purpose_text="FEA")
     assert started == ["naming"]
 

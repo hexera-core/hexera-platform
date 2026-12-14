@@ -231,6 +231,29 @@ def test_a_naming_record_keeps_the_scouts_steps_beside_it(monkeypatch):
     assert set(rec) == {"scout", "naming"}
 
 
+def test_a_queued_attempt_leaves_the_scouts_steps_and_never_a_live_workers_record(monkeypatch):
+    """What `queued_until` may and may not write over. A naming on the queue keeps the scout's part
+    beside its own, as `begin` does - and it leaves a BEATING worker's naming record alone: two
+    chains over one measurement are allowed, and a queued marker over a running one would show a
+    step waiting to start while it was running."""
+    store = _Store()
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: store)
+    gp.Tracker("s1", "scout").begin(marker=1.0)
+    gp.Tracker("s1", "naming").queued_until(2.0)
+    rec = json.loads(store.objects[gp.progress_key("s1")])
+    assert set(rec) == {"scout", "naming"} and set(rec["naming"]) == {"looked_at", "due_at"}
+    assert gp.looking(rec["naming"], rec["naming"]["due_at"]) is True
+    assert gp.beating(rec["naming"], rec["naming"]["due_at"]) is None
+
+    live = gp.Tracker("s1", "naming")
+    live.begin()
+    live.beat()
+    was = json.loads(store.objects[gp.progress_key("s1")])["naming"]
+    gp.Tracker("s1", "naming").queued_until(2.0, stored=was)
+    assert json.loads(store.objects[gp.progress_key("s1")])["naming"] == was, (
+        "a look wrote its queued marker over a worker that is naming the part")
+
+
 def test_a_store_that_refuses_the_record_never_fails_the_task_and_is_soon_left_alone(monkeypatch):
     store = _Store(fail=True)
     monkeypatch.setattr(object_storage, "get_object_store", lambda: store)

@@ -39,7 +39,7 @@ SCOUT_SOFT_LIMIT_S, SCOUT_HARD_LIMIT_S = 900, 1200
 SCOUT_S_PER_MB = 60.0
 #: THE NAMING'S OWN WORK, for a small file and per megabyte: the pictures fetched, the vision model
 #: asked, an FEA part's walls and hot spots measured. NOT what the naming step is allowed in all -
-#: its first act is to WAIT for the scout (`_wait_for_scout`), and a step that waits for another
+#: its first act is to WAIT for the scout (`_scout_for_naming`), and a step that waits for another
 #: has to be allowed to outlive it. `step_limits` adds the two together.
 NAMING_WORK_S, NAMING_WORK_PER_MB = 600, 30.0
 #: How far past its soft limit a step runs before the worker kills it outright.
@@ -73,6 +73,38 @@ def step_limits(step: str, size_bytes: float | int | None) -> tuple[int, int]:
     the part's kind. Worse, winning that race by a second would not have helped: the wait took all
     but 60 s of the naming's own limit, so the vision call had a minute before the worker killed
     it. Both halves come from the same mistake - sizing the waiter's clock without the waited-on.
+
+    WHERE THE DERIVATION STOPS HOLDING, and what the ask-to-upload lag has to be for it to hold
+    there. The naming may wait until `requested_at + naming_soft - NAMING_LANDING_S` and the scout
+    may land until `queued_at + scout_hard + STALE_MARGIN_S`, so with `d = requested_at - queued_at`
+    (the user answers the purpose question some time after the upload) the naming outlives the scout
+    exactly while `d >= Q`, where Q is the two offsets' difference:
+
+        file     scout hard  naming soft  Q = the ask lag the naming needs
+        0 MB          1,200        1,920  -540       the scout's clock binds, as intended
+        15.9 MB       2,153        3,349  -1,016     the customer's file, with 17 min to spare
+        215.3 MB     14,120       21,300  -7,000     the naming's limit hits LIMIT_CEILING_S here
+        300 MB       19,200       21,300  -1,920     capped, and the margin shrinking with size
+        332 MB       21,120       21,300  0          the two deadlines meet
+        340 MB+      21,600       21,300  +480       the scout's limit caps too; Q stops growing
+
+    Past 332 MB the naming's capped limit is the binder again and the 2026-10-30 defect above comes
+    back: a user who answers in under Q seconds gets the PREVIEW named, with `openings: []` and
+    `confidence {"input_kind": 0.0}`. Nothing in the product refuses a 332 MB upload, so this is a
+    known hole and not a theoretical one - but it is the CEILING's hole, not this derivation's.
+
+    AND THE ATTEMPT CHAIN MEASURES Q FROM THE ASK, which is `d` seconds stricter than measuring it
+    from the attempt. A naming that hands its worker slot back and asks for itself again
+    (`_hand_the_naming_back`) holds the scout to one absolute deadline off `requested_at`
+    (`naming_origin`), where the single in-place wait it replaced started its clock when the task
+    was PICKED UP - after its queue time, 165.771 s of it on the contended run of 2026-12-14. So the
+    chain gives up on the scout up to that much earlier, and needs `d >= Q` where the old wait
+    needed `d >= Q - 165.771`. On every file under 332 MB both are met with hours to spare; from
+    332 MB up it is the difference between naming the part and naming the preview. The alternative
+    is worse and is the reason this stands: a per-attempt origin would push the deadline out by one
+    poll on every attempt, so a chain would outlive the wait it replaced without bound, and the
+    `time_boxed` box - which measures the naming from this same `requested_at` - would be the only
+    thing left holding it.
     """
     try:
         mb = max(0.0, float(size_bytes or 0) / 1e6)
@@ -130,10 +162,52 @@ def scout_deadline(stored: dict | None) -> float:
     except (TypeError, ValueError):
         return 0.0
 #: How long the naming keeps back, once it stops waiting, to name what is stored and land it. The
-#: wait never eats into it: `_wait_for_scout` gives the scout every second its OWN limits allow and
+#: wait never eats into it: `_scout_for_naming` gives the scout every second its OWN limits allow and
 #: stops this much short of the naming's own limit whatever the scout's say. For every file under
 #: LIMIT_CEILING_S the scout's deadline is the one that binds, which is the point (`step_limits`).
 NAMING_LANDING_S = 60.0
+#: HOW LONG A NAMING THAT FOUND THE SCOUT STILL WORKING WAITS BEFORE IT LOOKS AGAIN - and it holds
+#: NO worker slot over that interval: the task returns and is published again with this much
+#: countdown (`_hand_the_naming_back`), which Celery hands to the consumer's ETA timer rather than
+#: to the pool (celery 5.4.0, celery/worker/strategy.py: an ETA message takes
+#: `qos.increment_eventually()` and `call_at`, and never reaches `task_reserved`).
+#:
+#: SHORT ON PURPOSE, AND NOT FOR THE LOSS WINDOW - an earlier note here priced that backwards and
+#: it is worth saying why, because the correction is what the queued marker exists for. The message
+#: IS acked on receipt (adapters/pipeline_execution/celery_app.py sets `task_acks_late=False` for
+#: every task but the pipeline's), so a worker that restarts loses whatever sits in its ETA timer
+#: and nothing redelivers it. But this interval is NOT the width of that window: the chain
+#: republishes at once, so the message is in somebody's timer for ~99.8% of the wait (3 ms of work
+#: per 2,000 ms), and a worker rolled at any moment of the wait loses it whatever this number is. A
+#: shorter interval buys no safety at all - it buys only republishes. Nor is the loss new: at HEAD
+#: the naming sat in a worker for the whole wait and a worker killed under it lost the task just the
+#: same. What this interval really is, is the delay the naming adds to its own start, measured at
+#: 1.997 s on the contended run of 2026-12-14 (session 718c42dc - the scout's record written
+#: 10:14:22.652, the poll that saw it 10:14:24.649). THAT is what keeps it short.
+#:
+#: WHAT BOUNDS THE LOSS IS THE RECORD, NOT THE INTERVAL. Every attempt leaves a queued marker
+#: (`geometry_progress.Tracker.queued_until`, written by `_hand_the_naming_back`), so a chain that
+#: stops is read as NAMING_STOPPED - the plain sentence and a Try again - once the look it promised
+#: is BEAT_STALE_S past due, which is the same 300 s a worker that stopped beating gets. Without
+#: that marker the identical loss read as "no record" and waited out
+#: `limits_of(requested, naming)[1] + STALE_MARGIN_S` = 3,769 s = 62.8 min on the measured 15.9 MB
+#: file, with no way on at all.
+#:
+#: ...AND ON THE HOSTED FLEET THE WAIT IS ALSO A WINDOW A VM CAN RETIRE IN. `celery_worker.
+#: neighbour_holding` asks the geometry worker beside a simulation worker for `inspect().active()`,
+#: and a message in the ETA timer is not active - so a naming whose scout is running on ANOTHER
+#: VM's worker no longer keeps its own VM alive (runtime/idle_retire), which it did while it waited
+#: in place. One lost that way is read exactly as above, and the stage stands open on the scout's
+#: part with the openings for the user to name by hand, which is the way on a naming that never
+#: answered has always left.
+NAMING_POLL_S = 2.0
+#: What a naming attempt returns when it gave its slot back and will look again, and when the words
+#: it carries are no longer the ones owed. Neither is a check status: nothing reads a geometry
+#: task's result (there is no AsyncResult in src at all), and the console reads the STORE.
+NAMING_WAITING, NAMING_WITHDRAWN = "waiting", "withdrawn"
+#: What one look at the scout tells the naming (`_scout_for_naming`): name what is stored, come
+#: back for it, or it is never coming and what is stored is all there will be.
+_SCOUT_READY, _SCOUT_LATER, _SCOUT_OVER = "ready", "later", "over"
 #: The plain reasons a time-boxed check reports, and the step a retry runs again.
 SCOUT_TOO_LONG = "the drawing took too long"
 NAMING_TOO_LONG = "the naming step did not answer"
@@ -256,7 +330,9 @@ def time_boxed(stored: dict | None, requested: dict | None, now: float | None = 
     beating (geometry_progress: the worker's heartbeat) was killed, or lost its VM: nothing will
     ever write its result, so it is reported `failed` with a plain reason and the step a retry
     runs. A `scouted` check whose naming's worker stopped the same way is reported failed too,
-    with the scout's proposal and skin still on it so the user can fill the names in by hand.
+    with the scout's proposal and skin still on it so the user can fill the names in by hand - and
+    so is one whose naming is on the QUEUE with its next look long past due, which is the same loss
+    with no worker to stop (`geometry_progress.looking`).
 
     PROGRESS, NOT A CLOCK: while the worker's heartbeat is fresh the check is working, however
     long a big file takes - its own limits (written on its marker, sized to the file) end it if a
@@ -292,19 +368,50 @@ def time_boxed(stored: dict | None, requested: dict | None, now: float | None = 
         # drawing's own minutes are the scout's, and were being handed back to it (scout_deadline)
         if beating is None and at > scout_deadline(stored):
             return kept_preview(stored, SCOUT_TOO_LONG)
+        # AND THE NAMING IS TESTED HERE TOO, because this was an `elif` chain and a preview took
+        # the branch. MEASURED: one roll of the geometry worker kills the scout mid-step AND the
+        # queued naming together, so `scout.json` keeps `preview: "running"` for good; this branch
+        # then found a scout that is neither beating nor past its deadline (there is no record to
+        # read either way), fell to `return stored`, and the naming test below was never reached.
+        # `progress_view` read the overdue marker as still queued on the strength of this
+        # function having failed the check first, and told the customer "Your part is measured -
+        # naming is on the queue" with no Try again until the scout's own deadline, which for a
+        # file big enough to get a preview is the whole story the contention fix is about.
+        lost = _naming_loss(stored, requested, rec, at)
+        if lost is not None:
+            return lost
     elif status == STATUS_SCOUTED and naming_pending(requested):
-        asked = float((requested or {}).get("requested_at") or 0.0)
-        naming = rec.get("naming") if isinstance(rec.get("naming"), dict) else None
-        if naming is not None and float(naming.get("picked_at") or 0.0) < asked - 30.0:
-            naming = None                                 # an earlier naming's record
-        beating = gp.beating(naming, at) if naming is not None else None
-        if beating is False:
-            return {**stored, "status": STATUS_FAILED, "reason": NAMING_STOPPED, "named": False,
-                    "step": RETRY_NAMING, "retry": RETRY_NAMING}
-        if beating is None and at - asked > limits_of(requested, RETRY_NAMING)[1] + STALE_MARGIN_S:
-            return {**stored, "status": STATUS_FAILED, "reason": NAMING_TOO_LONG, "named": False,
-                    "step": RETRY_NAMING, "retry": RETRY_NAMING, "timed_out": True}
+        lost = _naming_loss(stored, requested, rec, at)
+        if lost is not None:
+            return lost
     return stored
+
+
+def _naming_loss(stored: dict, requested: dict | None, rec: dict, at: float) -> dict | None:
+    """The naming as a LOSS, or None while it is still working. Called from both of `time_boxed`'s
+    scouted branches, because a kept preview is still a check whose naming can be lost.
+
+    A WORKER THAT STOPPED AND A LOOK THAT NEVER CAME ARE THE SAME LOSS. The naming holds no worker
+    while it waits for the scout - it hands the slot back and asks for itself again every
+    NAMING_POLL_S - so the record that stands for its life is the promise of the next look
+    (`geometry_progress.looking`) and not a heartbeat. A worker rolled or preempted in that window
+    loses the message for good (acked on receipt, nothing redelivers it), and this is what tells
+    the user so instead of leaving the console spinning to the naming's whole hard limit. Exactly
+    one of `beating` and `looking` speaks for any record."""
+    from meshpipeline.application import geometry_progress as gp
+
+    if not naming_pending(requested):
+        return None
+    asked = float((requested or {}).get("requested_at") or 0.0)
+    naming = gp.naming_attempt(rec.get("naming"), requested)
+    beating = gp.beating(naming, at) if naming is not None else None
+    if beating is False or gp.looking(naming, at) is False:
+        return {**stored, "status": STATUS_FAILED, "reason": NAMING_STOPPED, "named": False,
+                "step": RETRY_NAMING, "retry": RETRY_NAMING}
+    if beating is None and at - asked > limits_of(requested, RETRY_NAMING)[1] + STALE_MARGIN_S:
+        return {**stored, "status": STATUS_FAILED, "reason": NAMING_TOO_LONG, "named": False,
+                "step": RETRY_NAMING, "retry": RETRY_NAMING, "timed_out": True}
+    return None
 
 
 def retry_step(reported: dict | None) -> str | None:
@@ -1920,13 +2027,59 @@ def _shot_of(record: dict, path: Path) -> _Shot:
 
 
 def run_geometry_naming(*, session_id: str, owner_id: str, purpose_text: str,
-                        interpretation: dict | None = None) -> dict:
-    """The naming task body, run once the user has said what the part is. Waits for the scout
-    when it is still measuring, brings the pictures back, asks the model with the user's words,
-    and stores the proposal as `ready`. A scout that failed stays failed; the naming never
-    invents a check that was not made. A naming that breaks is stored as `failed` where it can
-    be, so the conversation stops waiting for a stage that will not come."""
+                        interpretation: dict | None = None, asked_at: float | None = None) -> dict:
+    """The naming task body, run once the user has said what the part is. Brings the pictures back,
+    asks the model with the user's words, and stores the proposal as `ready`. A scout that failed
+    stays failed; the naming never invents a check that was not made. A naming that breaks is stored
+    as `failed` where it can be, so the conversation stops waiting for a stage that will not come.
+
+    WAITING FOR THE SCOUT COSTS NO WORKER SLOT. The naming's first act is still to need the scout's
+    full reading, but it takes ONE look (`_scout_for_naming`) before it claims anything, and while
+    the reading may still land it hands the slot back and asks for itself again in NAMING_POLL_S
+    (`_hand_the_naming_back` - the whole measurement of why is there). `asked_at` is what those
+    attempts carry: the moment the user asked (`naming_origin`), so the deadline the chain holds the
+    scout to is one absolute time rather than one per attempt.
+
+    AND THE CONSOLE MUST NOT CALL A QUEUED NAMING A DEAD ONE - NOR A LOST ONE A LIVE ONE. The
+    heartbeat begins BELOW this, with the work, because a record that BEGAN and ENDED between
+    attempts reads as `beating is False`, which `time_boxed` turns into NAMING_STOPPED - "The worker
+    naming your part stopped" with a Try again beside it - for a naming that is merely queued. What
+    the hand-back leaves instead is a QUEUED marker (`Tracker.queued_until`: when this attempt
+    looked, and when the next look is due), which is neither a worker's record nor an ended one:
+    the read path reports it as waiting ("Waiting to start naming...") while the look is due, and as
+    NAMING_STOPPED with its Try again once the look is BEAT_STALE_S past due, which is the only sign
+    there is that a worker rolled while the message sat in its ETA timer and took it with it. NO
+    record at all is the third shape, and still the right one: nothing has taken the naming up yet.
+
+    THE THREE SHAPES, as the readers tell them apart - `geometry_progress.beating` speaks for a
+    record with `picked_at`, `geometry_progress.looking` for one with `due_at`, and neither for none:
+
+        no record                   nothing has taken it up yet          waiting
+        looked_at + due_at          queued, no worker holds it          waiting, then NAMING_STOPPED
+        picked_at + beat_at         a worker is naming it               running, then NAMING_STOPPED
+    """
     from meshpipeline.application import geometry_progress as gp
+
+    asked, stored, deadline, whose, naming = time.time(), None, 0.0, "", None
+    verdict, broke = _SCOUT_READY, None
+    try:
+        requested = naming_requested(session_id)
+        asked = naming_origin(requested, asked_at)
+        # the naming's own limit for this file, less the time it needs to name what is stored and
+        # land it - from the moment the user asked, so every attempt reads the same absolute bound
+        own = asked + float(naming_limits_for(session_id)[0]) - NAMING_LANDING_S
+        verdict, stored, deadline, whose, naming = _scout_for_naming(session_id, own=own)
+    except Exception as exc:  # noqa: BLE001 - the store is what broke; recorded below as it always was
+        broke = exc
+    else:
+        if asked_at is not None and _superseded(stored, requested, asked_at=asked):
+            logger.info("geometry naming: the part is being measured again or the words were "
+                        "withdrawn - this attempt stands down, session=%s", session_id)
+            return {"status": NAMING_WITHDRAWN, "named": False}
+        if verdict == _SCOUT_LATER and _hand_the_naming_back(
+                session_id=session_id, owner_id=owner_id, purpose_text=purpose_text,
+                interpretation=interpretation, asked_at=asked, naming=naming):
+            return {"status": NAMING_WAITING, "named": False, "look_again_in_s": NAMING_POLL_S}
 
     tracker = gp.Tracker(session_id, "naming")
     tracker.begin()
@@ -1935,8 +2088,15 @@ def run_geometry_naming(*, session_id: str, owner_id: str, purpose_text: str,
     tracker.start_heartbeat()
     token = gp.track(tracker)
     try:
+        if broke is not None:
+            raise broke
+        if verdict == _SCOUT_LATER:
+            # nothing took the wait back: held in place, as it was before (`_wait_for_scout`)
+            stored = _wait_for_scout(session_id, asked_at=asked)
+        elif verdict == _SCOUT_OVER:
+            _note_giving_up(stored, began=asked, deadline=deadline, whose=whose)
         landed = _name(session_id=session_id, owner_id=owner_id, purpose_text=purpose_text,
-                       interpretation=interpretation)
+                       interpretation=interpretation, stored=stored)
         tracker.finish(ok=landed.get("status") == STATUS_READY)
         return landed
     except Exception as exc:  # noqa: BLE001 - the user is told, in one sentence, and the intake carries on
@@ -1963,13 +2123,16 @@ def run_geometry_naming(*, session_id: str, owner_id: str, purpose_text: str,
         gp.untrack(token)
 
 
-def _name(*, session_id: str, owner_id: str, purpose_text: str, interpretation: dict | None) -> dict:
+def _name(*, session_id: str, owner_id: str, purpose_text: str, interpretation: dict | None,
+          stored: dict | None) -> dict:
+    """The naming's own work over `stored`, the scout's record as its caller found it
+    (`run_geometry_naming`, which looks for it before it claims a worker slot). `started` measures
+    this work alone: the wait, when there was one, is the queue's and is reported as the queue's."""
     from meshpipeline.application import geometry_progress as gp
     from meshpipeline.contracts.geometry_source import GeometryInterpretationRef
     from meshpipeline.contracts.object_storage import get_object_store
 
     started = time.time()
-    stored = _wait_for_scout(session_id)
     if stored is None or stored.get("status") not in (STATUS_SCOUTED, STATUS_READY):
         status = (stored or {}).get("status") or "missing"
         if status in (STATUS_PENDING, "missing"):
@@ -2177,9 +2340,141 @@ def fea_measurements(stored: dict, facts: dict, interpretation: dict | None) -> 
     return record
 
 
-def _wait_for_scout(session_id: str) -> dict | None:
-    """The stored scout, once it is no longer pending. The user's first answer can land while the
-    worker is still drawing; the naming waits rather than answering from nothing.
+def naming_origin(requested: dict | None, fallback: float | None = None) -> float:
+    """WHEN THE USER ASKED, as the marker records it (`mark_naming_requested`): the one origin every
+    attempt of one request shares. A naming that gives its slot back and is published again must
+    measure its wait from here and not from the attempt it happens to be on - measured from the
+    attempt, the deadline it holds the scout to would be pushed further out by every attempt, and
+    the read path's box (`time_boxed`, which measures the naming from this same `requested_at`)
+    would be the only thing left bounding it. Falls back to `fallback`, else now, for the 29 ms in
+    which the task can be picked up before the marker lands (geometry_hold.queue_naming publishes
+    first and marks second; measured at 29 ms on session 718c42dc, 2026-12-14)."""
+    try:
+        asked = float((requested or {}).get("requested_at") or 0.0)
+    except (TypeError, ValueError):
+        asked = 0.0
+    return asked or float(fallback if fallback is not None else time.time())
+
+
+def _superseded(stored: dict | None, requested: dict | None, *, asked_at: float) -> bool:
+    """Whether the words an attempt carries are no longer the ones owed: the request was withdrawn,
+    or THE PART IS BEING MEASURED AGAIN since it was asked.
+
+    The retry route clears the marker and queues a fresh scout in one breath (api/v1/geometry:
+    `clear_naming_request`, then `start_scout`, which stamps a new `queued_at`). Clearing the marker
+    stops the read path reporting the naming, but it cannot cancel an attempt already published, so
+    a chain belonging to the OLD measurement would wait out the new scout and land a `ready` record
+    over a check somebody deliberately restarted. The fresh `queued_at` is the durable sign of that,
+    and it needs no marker to read. A naming RETRY (`restart_naming`) re-stamps the marker and
+    leaves `queued_at` alone, and two chains over one measurement are harmless - both write the
+    same `ready`, as geometry_hold.withdraw_naming already says.
+
+    ONLY A REPUBLISHED ATTEMPT ASKS THIS, and the gate at the call site is load-bearing, not
+    caution: an attempt carries `asked_at` only when a previous one handed the slot back, and that
+    carried value is the ONLY thing that survives a cleared marker. The first attempt has none, so
+    `naming_origin` falls back to NOW - and against "now" both tests here are blind by
+    construction: a `queued_at` stamped before this instant never looks fresher than it, and a
+    marker that was cleared reads as "not asked" rather than as withdrawn. The window this guards
+    is the one a CHAIN opens and a single attempt cannot: the minutes between the ask and some
+    later attempt, with the original ask still in hand to measure them from."""
+    if requested is not None and requested.get("withdrawn"):
+        return True
+    try:
+        return float((stored or {}).get("queued_at") or 0.0) > float(asked_at) + 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def _hand_the_naming_back(*, session_id: str, owner_id: str, purpose_text: str,
+                          interpretation: dict | None, asked_at: float,
+                          naming: dict | None = None) -> bool:
+    """GIVE THE WORKER SLOT BACK and ask for this naming again in NAMING_POLL_S. True when the queue
+    took it; False when nothing is composed to run the naming, or the broker refused - and then the
+    caller waits in place instead, because holding a slot is a smaller harm than losing the naming.
+
+    IT LEAVES THE RECORD THAT SAYS SO, BEFORE IT PUBLISHES (`Tracker.queued_until`, written over
+    `naming` - the naming's part of the worker's record as this attempt's own look already read it,
+    so no second read is needed). Before the marker there was NOTHING in progress.json for the
+    naming between attempts, and ~99.8% of the wait is between attempts (3 ms of work per 2,000 ms),
+    so a worker rolled in that window - a deploy, a `docker compose up`, a preemption, a hard kill -
+    left the identical loss reading as "no record": the slow branch of `time_boxed`, which is
+    `naming_hard_limit_s` + STALE_MARGIN_S = 3,769 s = 62.8 min on the measured 15.9 MB file, with
+    no Try again, for a message that is never coming back. The same loss at HEAD was a worker that
+    stopped beating: NAMING_STOPPED and a Try again in 300 s. The marker puts that back.
+
+    THE MARKER FIRST, THE MESSAGE SECOND, for the same reason `start_scout` marks before it
+    publishes: the republished attempt can be picked up while this one is still returning, and a
+    marker written after that would put a queued record over a live worker's.
+
+    WHY THE SLOT MATTERS. The geometry queue runs at concurrency 2 (.env
+    GEOMETRY_CHECK_WORKER_CONCURRENCY, docker-compose.yml `worker-geometry`, and
+    deploy/gcp/worker/startup.sh, which runs `--concurrency 2` on the fleet too), and BOTH geometry
+    tasks are routed to it (adapters/pipeline_execution/celery_app.py `task_routes`). A naming that
+    waited in place held one of those two slots for every second of the wait while doing a fraction
+    of a second of its own work, so ONE customer's session could fill both - its scout in one slot
+    and its naming spinning in the other - and the next customer's scout could not start.
+
+    MEASURED on the real product, 2026-12-14, three sessions of one 15,883,539-byte STEP, read from
+    each session's own geometry_check/progress.json:
+
+        bcbee941  uncontended   queued   0.016 s   scout body 210.20 s
+        0774cb50  uncontended   queued   0.048 s   scout body 220.25 s
+        718c42dc  CONTENDED     queued 165.771 s   scout body 215.41 s
+
+    718c42dc's scout started 0.007 s after 0774cb50's scout returned and its naming 0.001 s after
+    0774cb50's naming returned; its 165.771 s of queue was 43% of that customer's 386 s from upload
+    to ready, on a file that takes 210-220 s uncontended. The naming it waited behind held its slot
+    for 216.8 s (picked_at 1797243047.904 to ended_at 1797243264.700) to do a naming step that
+    measured 0.0505 s - 5.294 s on a cold cache.
+
+    WHY THIS AND NOT THE OTHER THREE WAYS.
+    - THE SCOUT PUBLISHING THE NAMING WHEN IT FINISHES would need no wait at all, and it loses on
+      two things it cannot get. The naming's `interpretation` is read from the database at the
+      moment the user answered (geometry_hold.interpretation_payload, which needs db, session,
+      owner_id AND organization_id); the scout task carries none of those, and the interpretation it
+      was handed at upload is the one from BEFORE the unit question - which is the whole
+      `unit_assumed` correction in `_name`. And the scout publishes only on paths it reaches: a
+      scout that is killed or loses its VM reaches none, so the preview the naming names when the
+      scout runs out of time (`_note_giving_up`, and the 2026-10-30 customer run in `step_limits`)
+      would never be named at all.
+    - A QUEUE OF ITS OWN FOR THE WAITER moves the contention instead of removing it: a waiter that
+      still holds its slot blocks the next customer's NAMING, and the first customer's own naming
+      is what the second customer's naming then waits behind. It also costs celery_app.py,
+      docker-compose.yml, deploy/gcp/worker/startup.sh, the queue-depth publisher and
+      tests/unit/deploy/test_geometry_check_queue.py, which pins the routed-queue set exactly.
+    - `self.retry(countdown=)` IS THIS MECHANIC with more to go wrong: `name_geometry` is declared
+      `bind=False, max_retries=0` (adapters/pipeline_execution/celery.py), Celery's `Retry` derives
+      from `Exception` so the body's own `except Exception` would store it as a failed check, and
+      `application/` would have to know what a Celery task is. It knows only this seam."""
+    from meshpipeline.application import geometry_progress as gp
+    from meshpipeline.contracts.geometry_check import enqueue_naming
+
+    if NAMING_POLL_S <= 0:
+        # A HAND-BACK WITH NO COUNTDOWN IS THE DEFECT AMPLIFIED, not a faster poll: the republish
+        # is immediate, so the chain holds a slot continuously AND floods the broker. Wait in
+        # place instead - one slot held once is what this route exists to avoid, but it is bounded.
+        logger.warning("geometry naming: NAMING_POLL_S is %s - the wait is held in place instead of "
+                       "republished without a countdown, session=%s", NAMING_POLL_S, session_id)
+        return False
+    gp.Tracker(session_id, "naming").queued_until(NAMING_POLL_S, stored=naming)
+    try:
+        return bool(enqueue_naming(session_id=session_id, owner_id=owner_id, purpose_text=purpose_text,
+                                   interpretation=interpretation, asked_at=asked_at,
+                                   after_s=NAMING_POLL_S))
+    except Exception as exc:  # noqa: BLE001 - the broker's weather; the slot is held instead
+        logger.warning("geometry naming: the queue would not take the wait back (%s: %s) - session=%s",
+                       type(exc).__name__, exc, session_id)
+        return False
+
+
+def _scout_for_naming(session_id: str, *, own: float) -> tuple[str, dict | None, float, str, dict | None]:
+    """ONE LOOK AT THE SCOUT, for the naming that needs its full reading: the verdict (_SCOUT_READY:
+    name what is stored; _SCOUT_LATER: it may still land a reading; _SCOUT_OVER: it never will), the
+    record as stored, the deadline the verdict was read against, whose clock that was, and the
+    NAMING's own part of the worker's record as this same read found it - which is what the
+    hand-back leaves its queued marker over (`Tracker.queued_until`), so the look and the marker
+    cost one read between them and not two. None when this look did not have to read that record at
+    all, which is the _SCOUT_READY case, where nothing is handed back.
 
     IT WAITS ON THE SCOUT, NOT ON A CLOCK OF ITS OWN. What ends the wait is what ends the scout:
     its heartbeat stopping (`geometry_progress.beating` - killed, or its VM went away), or its own
@@ -2190,68 +2485,106 @@ def _wait_for_scout(session_id: str) -> dict | None:
     THE CLOCK IT USED INSTEAD WAS ITS OWN SOFT LIMIT, which has nothing to do with how long the
     scout takes, and lost to it by arithmetic on every file big enough to matter - see
     `step_limits` for the numbers and the measured customer run. The naming's own limit is now
-    derived from the scout's, so the only wait it cuts short is one past LIMIT_CEILING_S."""
+    derived from the scout's, so the only wait it cuts short is one past LIMIT_CEILING_S.
+
+    `own` IS AN ABSOLUTE TIME, computed once from `naming_origin` and therefore the same on every
+    attempt of one request: the verdict a chain of attempts reaches is the verdict one unbroken wait
+    would have reached, which is how `step_limits`' derivation stays true across the WHOLE sequence
+    of attempts rather than only inside each one."""
     from meshpipeline.application import geometry_progress as gp
 
-    began = time.time()
+    stored = read_check(session_id)
+    # A PREVIEW is not the measured part: the scout is still at work on it, so the naming waits
+    # for the full reading - and names the preview only if that does not come in time
+    if stored is not None and stored.get("status") != STATUS_PENDING and not is_preview(stored):
+        return _SCOUT_READY, stored, own, "", None
+    at = time.time()
+    record = gp.read_progress(session_id) or {}
+    naming = record.get("naming") if isinstance(record.get("naming"), dict) else None
+    scout = record.get("scout")
+    scout = scout if isinstance(scout, dict) else None
+    # the same two reads `time_boxed` makes: a still-queued scout's record has to name the
+    # marker it started from, or it is an earlier attempt's and says nothing about this one
+    beating = (gp.beating(scout, at, marker=float(stored.get("written_at") or 0.0))
+               if stored is not None and stored.get("status") == STATUS_PENDING
+               else gp.beating(scout, at))
+    deadline = min(scout_deadline(stored), own) if stored is not None else own
+    if beating is False or at >= deadline:
+        # WHOSE CLOCK ENDED IT, said in the record: the scout stopping is no clock at all, and
+        # the naming's own limit binding means the file is past LIMIT_CEILING_S
+        whose = ("the scout stopped beating" if beating is False
+                 else "the naming's own limit" if deadline >= own else "the scout's own limit")
+        return _SCOUT_OVER, stored, deadline, whose, naming
+    return _SCOUT_LATER, stored, deadline, "", naming
+
+
+def _note_giving_up(stored: dict | None, *, began: float, deadline: float, whose: str) -> None:
+    """The determinism record for a naming that stopped waiting for the scout. `began` is
+    `naming_origin`, so `waited_s` is the wait the USER saw - across every attempt of the request -
+    and not the length of whichever attempt happened to be the one that gave up."""
+    from meshpipeline.engines.determinism import note_time_limit
+
+    at = time.time()
+    if stored is None or stored.get("status") == STATUS_PENDING:
+        note_time_limit("geometry_check.naming", "the naming stopped waiting for the scout",
+                        budget_s=max(0.0, deadline - began), waited_s=round(at - began, 1),
+                        ended_by=whose)
+    else:
+        # GIVING UP ON A PREVIEW WAS THE ONE CASE THAT SAID NOTHING, and it is the case
+        # that reaches a customer. `determinism` exists to record "every time a wall clock
+        # changed a decision"; this clock changes which facts the whole naming is built
+        # from, and the record went out with no sign of it.
+        #
+        # MEASURED on the first customer assembly, 2026-10-30 (ColdPlateAssembly_CLEAN.step,
+        # 15,883,539 bytes, 6 solids, 9,226 faces), session fb5e5589:
+        #
+        #     naming waited      1,016 s (its own soft limit 1,076 less a minute)
+        #     the scout needed   1,303.9 s (reading 34.6, measuring 711.1, then openings)
+        #     so the naming      named the PREVIEW and stored it as ready at 1,022.2 s
+        #     the customer saw   a finished check, 0 openings, no reason, for 5 min 16 s
+        #
+        # The preview's facts carry `confidence: {"input_kind": 0.0}` and `openings: []` by
+        # construction (preview_facts), so the proposal that went out said solid-body with
+        # no mouths, and `_kinds_on_offer` could not offer solid-assembly. The scout's full
+        # reading - 3 openings, 52,144.56 mm3 of coolant - landed afterwards and
+        # `merged_onto_full` put it under the naming, which is why the record is right now
+        # and was wrong then. None of that was recoverable from the stored record: the only
+        # trace was the stale note preview_facts leaves behind.
+        note_time_limit(
+            "geometry_check.naming",
+            "the naming stopped waiting and named the preview: the proposal is built from "
+            "the quick drawing, with no openings and no confidence in its kind",
+            budget_s=max(0.0, deadline - began), waited_s=round(at - began, 1),
+            ended_by=whose)
+
+
+def _wait_for_scout(session_id: str, *, asked_at: float | None = None) -> dict | None:
+    """The stored scout, once it is no longer pending, WAITED FOR IN PLACE - holding the worker slot
+    for every second of it.
+
+    THE ORDINARY PATH NO LONGER COMES THROUGH HERE. `run_geometry_naming` takes ONE look
+    (`_scout_for_naming`) and, while the scout may still land a reading, hands its slot back and
+    asks for itself again (`_hand_the_naming_back`, which carries the measurement that forced it).
+    This is the fallback for when the queue will not take the wait back - nothing composed to run
+    the naming, or a broker that refused - where holding the slot is a smaller harm than losing the
+    naming altogether.
+
+    `asked_at` is `naming_origin`: the moment the user asked, which every attempt of one request
+    shares. None measures from now, for a single call that will not be published again."""
+    began = naming_origin(None, asked_at)
     # the naming's own limit for this file, less the time it needs to name what is stored and land
     # it. The derivation in `step_limits` puts this beyond the scout's deadline for every file
     # under the ceiling, so this bound exists for the one case that is past it.
     own = began + float(naming_limits_for(session_id)[0]) - NAMING_LANDING_S
     while True:
-        stored = read_check(session_id)
-        # A PREVIEW is not the measured part: the scout is still at work on it, so the naming waits
-        # for the full reading - and names the preview only if that does not come in time
-        if stored is not None and stored.get("status") != STATUS_PENDING and not is_preview(stored):
+        verdict, stored, deadline, whose, _naming = _scout_for_naming(session_id, own=own)
+        if verdict == _SCOUT_OVER:
+            _note_giving_up(stored, began=began, deadline=deadline, whose=whose)
+        if verdict != _SCOUT_LATER:
             return stored
-        at = time.time()
-        scout = (gp.read_progress(session_id) or {}).get("scout")
-        scout = scout if isinstance(scout, dict) else None
-        # the same two reads `time_boxed` makes: a still-queued scout's record has to name the
-        # marker it started from, or it is an earlier attempt's and says nothing about this one
-        beating = (gp.beating(scout, at, marker=float(stored.get("written_at") or 0.0))
-                   if stored is not None and stored.get("status") == STATUS_PENDING
-                   else gp.beating(scout, at))
-        deadline = min(scout_deadline(stored), own) if stored is not None else own
-        if beating is False or at >= deadline:
-            from meshpipeline.engines.determinism import note_time_limit
-            # WHOSE CLOCK ENDED IT, said in the record: the scout stopping is no clock at all, and
-            # the naming's own limit binding means the file is past LIMIT_CEILING_S
-            whose = ("the scout stopped beating" if beating is False
-                     else "the naming's own limit" if deadline >= own else "the scout's own limit")
-            if stored is None or stored.get("status") == STATUS_PENDING:
-                note_time_limit("geometry_check.naming", "the naming stopped waiting for the scout",
-                                budget_s=max(0.0, deadline - began), waited_s=round(at - began, 1),
-                                ended_by=whose)
-            else:
-                # GIVING UP ON A PREVIEW WAS THE ONE CASE THAT SAID NOTHING, and it is the case
-                # that reaches a customer. `determinism` exists to record "every time a wall clock
-                # changed a decision"; this clock changes which facts the whole naming is built
-                # from, and the record went out with no sign of it.
-                #
-                # MEASURED on the first customer assembly, 2026-10-30 (ColdPlateAssembly_CLEAN.step,
-                # 15,883,539 bytes, 6 solids, 9,226 faces), session fb5e5589:
-                #
-                #     naming waited      1,016 s (its own soft limit 1,076 less a minute)
-                #     the scout needed   1,303.9 s (reading 34.6, measuring 711.1, then openings)
-                #     so the naming      named the PREVIEW and stored it as ready at 1,022.2 s
-                #     the customer saw   a finished check, 0 openings, no reason, for 5 min 16 s
-                #
-                # The preview's facts carry `confidence: {"input_kind": 0.0}` and `openings: []` by
-                # construction (preview_facts), so the proposal that went out said solid-body with
-                # no mouths, and `_kinds_on_offer` could not offer solid-assembly. The scout's full
-                # reading - 3 openings, 52,144.56 mm3 of coolant - landed afterwards and
-                # `merged_onto_full` put it under the naming, which is why the record is right now
-                # and was wrong then. None of that was recoverable from the stored record: the only
-                # trace was the stale note preview_facts leaves behind.
-                note_time_limit(
-                    "geometry_check.naming",
-                    "the naming stopped waiting and named the preview: the proposal is built from "
-                    "the quick drawing, with no openings and no confidence in its kind",
-                    budget_s=max(0.0, deadline - began), waited_s=round(at - began, 1),
-                    ended_by=whose)
-            return stored
-        time.sleep(2.0)
+        # the floor is for a NAMING_POLL_S of zero, which `_hand_the_naming_back` refuses to
+        # republish on: this loop is where such a setting lands, and it must not spin the store
+        time.sleep(max(0.25, NAMING_POLL_S))
 
 
 def rescaled_lengths(value, k: float):

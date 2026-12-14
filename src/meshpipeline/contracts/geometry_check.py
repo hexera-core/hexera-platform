@@ -12,7 +12,13 @@ logger = logging.getLogger(__name__)
 ScoutEnqueuer = Callable[..., Any]
 """Starts one geometry scout: enqueue_scout(session_id=..., owner_id=..., source=..., interpretation=...)."""
 NamingEnqueuer = Callable[..., Any]
-"""Starts one naming: enqueue_naming(session_id=..., owner_id=..., purpose_text=..., interpretation=...)."""
+"""Starts one naming: enqueue_naming(session_id=..., owner_id=..., purpose_text=..., interpretation=...).
+
+`after_s` is how long the queue holds it before a worker may take it, and it is NOT part of the
+naming's own arguments: a naming that found the scout still measuring hands its worker slot back and
+asks for itself again a moment later (application/geometry_check._hand_the_naming_back), rather than
+occupying one of the two geometry slots while it waits. Every other keyword is handed to the naming
+as it stands."""
 
 _enqueuer: ScoutEnqueuer | None = None
 _naming_enqueuer: NamingEnqueuer | None = None

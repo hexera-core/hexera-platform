@@ -58,11 +58,23 @@ def _enqueue_geometry_scout(**kwargs) -> None:
                                soft_time_limit=soft, time_limit=hard)
 
 
-def _enqueue_geometry_naming(**kwargs) -> None:
+def _enqueue_geometry_naming(*, after_s: float = 0.0, **kwargs) -> None:
     from meshpipeline.adapters.pipeline_execution.celery import name_geometry
     from meshpipeline.application.geometry_check import naming_limits_for
     soft, hard = naming_limits_for(str(kwargs.get("session_id") or ""))
+    # `after_s` IS THE QUEUE'S WAIT, NOT THE TASK'S: a countdown message is handed to the consumer's
+    # ETA timer with `qos.increment_eventually()` and never to the pool (celery 5.4.0,
+    # celery/worker/strategy.py), so a naming waiting for the scout occupies neither of the two
+    # geometry slots nor the worker's one reservation. It is popped off the kwargs because what is
+    # left is the naming's own arguments, splatted into `run_geometry_naming` by the task.
+    #
+    # A NON-POSITIVE WAIT IS NO WAIT: `countdown=0` and `countdown=None` are the same message to
+    # celery, so this expression cannot throttle anything and must not be read as if it did. The
+    # throttle that matters is the application's - `_hand_the_naming_back` refuses to republish at
+    # all when NAMING_POLL_S is not positive, because an uncounted republish loop would hold a slot
+    # continuously, which is the defect the hand-back exists to end, amplified.
     name_geometry.apply_async(kwargs=kwargs, task_id=f"geometry-naming-{kwargs.get('session_id', '')}",
+                              countdown=(float(after_s) if float(after_s) > 0 else None),
                               soft_time_limit=soft, time_limit=hard)
 
 

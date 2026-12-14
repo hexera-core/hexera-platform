@@ -1,6 +1,7 @@
 # Responsibility: Verify the naming records giving up on a preview, the one give-up that reaches a
-# customer and the one that said nothing.
-# Boundaries: application/geometry_check._wait_for_scout and the determinism record it writes.
+# customer and the one that said nothing - on the path the worker takes AND on the in-place fallback.
+# Boundaries: application/geometry_check.run_geometry_naming and _wait_for_scout, and the
+# determinism record they write; the store and the naming's own work stood in for.
 """GIVING UP ON A PREVIEW WAS THE ONE CASE THAT SAID NOTHING.
 
 `_wait_for_scout` waits for the scout's full reading and, when its own limit runs out, names
@@ -23,6 +24,8 @@ wrong then. Nothing in the record said a clock had decided that, and `determinis
 whose stated job is to record "every time a wall clock changed a decision".
 """
 from __future__ import annotations
+
+import time
 
 import pytest
 
@@ -87,6 +90,34 @@ def test_a_missing_or_pending_record_is_still_recorded(monkeypatch, notes):
     monkeypatch.setattr(GC, "read_check", lambda _sid: {"status": GC.STATUS_PENDING})
     GC._wait_for_scout("s3")
     assert notes, "a pending record stopped being recorded"
+
+
+def test_the_give_up_is_recorded_on_the_path_the_worker_takes_and_not_only_in_place(monkeypatch, notes):
+    """THE LIVE PATH IS `run_geometry_naming`. The naming no longer waits inside `_wait_for_scout`
+    unless the queue refuses to take the wait back: it takes one look and, when that look says the
+    scout is never coming, gives up THERE - a second give-up branch, which the tests above do not
+    reach. It must record the same thing, and `waited_s` must be the wait the USER saw across the
+    whole chain of attempts and not the 3 ms this attempt spent."""
+    _no_wait(monkeypatch)
+    asked = time.time() - 215.4                   # the measured scout; the user asked that long ago
+    monkeypatch.setattr(GC, "read_check", lambda _sid: _preview_record())
+    monkeypatch.setattr(GC, "naming_requested", lambda _sid: {"requested_at": asked, "purpose_text": "a pipe"})
+    handed_back: list[dict] = []
+    monkeypatch.setattr(GC, "_hand_the_naming_back", lambda **kw: handed_back.append(kw) or True)
+    named: list[dict] = []
+    monkeypatch.setattr(GC, "_name", lambda **kw: named.append(kw) or {"status": GC.STATUS_READY, "named": True})
+
+    out = GC.run_geometry_naming(session_id="s5", owner_id="o", purpose_text="a pipe", asked_at=asked)
+
+    assert out == {"status": GC.STATUS_READY, "named": True}
+    assert not handed_back, "it asked for itself again over a scout that is never coming back"
+    assert GC.is_preview(named[0]["stored"]), "the preview is what it named, as the in-place wait did"
+    assert notes, "the live path gave up on a preview and recorded nothing"
+    where, decision, facts = notes[-1]
+    assert where == "geometry_check.naming" and "preview" in decision.lower(), decision
+    assert facts["waited_s"] == pytest.approx(215.4, abs=1.0), (
+        f"the record says this attempt's own length, not the user's wait: {facts}")
+    assert facts["ended_by"] == "the scout's own limit"
 
 
 def test_the_full_reading_is_not_a_give_up(monkeypatch, notes):
