@@ -62,7 +62,31 @@ def case_digest(workspace: Path, required_files) -> str:
         root = ws / d
         if root.is_dir():
             for p in sorted(root.rglob("*")):
-                if p.is_file():
+                # SURFACES ONLY, THE SAME TEST THE WORKSPACE ROOT ALREADY APPLIES ABOVE. This walk
+                # took every file it found, and that is what defeated this whole guard: the coolant
+                # read leaves `fluid_fluid_volume/fluid_volume_task.json` and `..._answer.json`
+                # inside `constant/triSurface`, and those records carry the ABSOLUTE PATHS of the
+                # files they describe - so `.../generation_1/attempt_1/constant/triSurface/fluid.stl`
+                # against `.../attempt_2/...`. The attempt's own directory name was therefore part of
+                # the digest, and two attempts of one case could never match, whatever they meshed.
+                #
+                # MEASURED on job be3689c1 (the real Corintis plate, 2026-12-14), from the two
+                # attempt workspaces the run left behind: `bodyfit_plan.json` md5-identical
+                # (3a667ae98fbf68e36b6145ebe706b12e, 3,535 B), and `domain.stl`, `fluid.stl`,
+                # `fluid_fine.stl`, `geometry.step` and `input.stl` all sha256-identical - every
+                # file that IS the case. The only two that differed were those sidecars, on their
+                # paths plus one wall-clock field ("seconds": 99.8 against 159.0, how long the
+                # coolant read took). The guard never logged, attempt 2 launched a second
+                # n2-highmem-32 on a byte-identical plan, and only my cancel stopped attempts 3 to
+                # 5. That is the same loss the comment under `before_launch` records as already
+                # measured on 2026-11-12 ("80 minutes and two n2-highmem-32 hours of work that
+                # could not have come out differently") - it was never fixed, because the guard
+                # that was written to stop it could not fire.
+                #
+                # A SIDECAR IS NOT THE CASE. What the mesher reads out of this directory is
+                # surfaces; an engine's own inputs are covered by `required_files` and `_FACT_FILES`
+                # above, which is why narrowing this walk cannot drop anything the case is made of.
+                if p.is_file() and p.suffix.lower() in _SURFACE_SUFFIXES:
                     files.setdefault(p.relative_to(ws).as_posix(), p)
     if not files:
         return ""

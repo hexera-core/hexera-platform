@@ -119,26 +119,44 @@ RETURN_BUDGET_ENV = "HEXERA_RETURN_CELL_BUDGET"  # noqa: S105 - an env var name,
 LAYER_FEATURE_ANGLE_ENV = "HEXERA_LAYER_FEATURE_ANGLE"  # noqa: S105 - an env var name
 LAYER_ITER_ENV = "HEXERA_LAYER_ITER"  # noqa: S105 - an env var name
 
-#: THE PINNED SNAPPY RANK COUNT RIDES THE SAME SEAM, and it had to be added because it did not.
-#: `engines/determinism.MESH_SNAPPY_RANKS` is read inside the mesh container, and NOTHING PUT IT
-#: THERE: `adapters/mesh_execution/gce_vm.instance_body` wrote no such metadata key, the startup
-#: script's `docker run` passed no such `-e`, and no Dockerfile or deploy script sets it - so on
-#: the GCE VM route, the only route a plate-sized mesh takes, the pin could only ever be empty and
-#: the rank count could only ever be the job's CPU quota capped at `SNAPPY_HARD_MAX_RANKS`. The
-#: comment under that constant named an experiment "runnable today with no code change because a
-#: pinned MESH_SNAPPY_RANKS is not capped"; the pin is uncapped, but it did not reach the mesher.
+#: THE PINNED SNAPPY RANK COUNT RIDES THE SAME SEAM, and THIS BRANCH is what had to be fixed.
+#: `engines/determinism.MESH_SNAPPY_RANKS` is read inside the mesh container, and until the commit
+#: named under SNAPPY_HARD_MAX_RANKS nothing ON THIS BRANCH put it there: `gce_vm.instance_body`
+#: wrote no such metadata key and the startup script's `docker run` passed no such `-e`.
 #:
-#: THE NAME IS THE SAME ON BOTH SIDES, unlike the three above, and that is deliberate rather than
-#: careless: the mesher-side reader is `determinism`'s own module-level `optional_env`, which
-#: spells `MESH_SNAPPY_RANKS` and is a declared entry of `settings/inventory.py`. A HEXERA_-
-#: prefixed carrier would be a second spelling of one variable, which is the defect this seam
-#: exists to prevent.
+#: THAT WAS A FORK GAP, NOT A PRODUCT GAP, and the earlier wording here said otherwise. `origin/main`
+#: has carried the knob on the GCE VM route since df21f8c15 (2026-11-05, PR #409), which wrote the
+#: `mesh-snappy-ranks` metadata key and the matching `-e`; 28a8f34c1 (2026-11-19, PR #487) repacked
+#: it into main's single `mesh-run` attribute and it has shipped that way since. This branch forked
+#: on 2026-10-26, before either, and never picked the carrier up - so the comment under
+#: SNAPPY_HARD_MAX_RANKS calling its own experiment "runnable today with no code change because a
+#: pinned MESH_SNAPPY_RANKS is not capped" was TRUE of main all along, and false only here.
+#:
+#: ONE SPELLING, SO THE MERGE RESOLVES TO ONE KEY. The branch first called the attribute
+#: `snappy-ranks`; it is `mesh-snappy-ranks` now, which is main's name. Two spellings of one
+#: variable - two metadata keys and two `-e` flags for one knob - is the exact defect this seam
+#: exists to prevent, and the merge is where it would have landed. `gce_vm` writes the key only
+#: when a pin exists while main writes it unconditionally (empty string when nothing is pinned);
+#: both shapes work - main has written the empty-value one since 2026-11-05 - and either way the
+#: merge is one key.
+#:
+#: THE VARIABLE IS SPELLED THE SAME ON BOTH SIDES OF THE WIRE, unlike the three above, and that is
+#: deliberate: the mesher-side reader is `determinism`'s own module-level `optional_env`, which
+#: spells `MESH_SNAPPY_RANKS` and is a declared entry of `settings/inventory.py`. A HEXERA_-prefixed
+#: carrier would be a second spelling of one variable. This constant is the seam's written record of
+#: that one name, and the only thing that reads it is the test which asserts it equal to BOTH
+#: determinism's own module-level literal and the `-e` in the startup script
+#: (tests/unit/platform/test_a_pinned_snappy_rank_count_reaches_the_vm) - a three-way agreement that
+#: no production reader of its own could give it, because each side must spell the name literally
+#: for `devtools/quality/config_inventory.py` to resolve it from the syntax tree.
 #:
 #: NO PARSE HERE, for the reason the two layer knobs give: the bound is engine knowledge
 #: (`determinism._int_or_none` takes a whole number at or above 1 and raises ConfigurationError
 #: otherwise) and `contracts/` must not import an engine to hold it. A value this side cannot
 #: parse is therefore one the container refuses at import - the same refusal an operator would
-#: have got setting it locally, and never a quiet fallback to an unpinned run.
+#: have got setting it locally, and never a quiet fallback to an unpinned run. Main carries a
+#: malformed pin to the VM verbatim as well, so refusing one at submit would be a divergence
+#: across the merge for the sake of one wasted VM boot; it is not worth that.
 SNAPPY_RANKS_ENV = "MESH_SNAPPY_RANKS"  # noqa: S105 - an env var name
 
 
@@ -213,19 +231,32 @@ def submitting_snappy_ranks() -> str:
     declared entry `MESH_SNAPPY_RANKS` of `settings/inventory.py`, which is also what the mesher
     side reads, so the two sides cannot drift apart.
 
-    READ AT SUBMIT TIME, not at import, which is the one place it differs in effect from the
+    MAIN DOES NOT GO THROUGH A HELPER: `origin/main`'s `gce_vm.run_metadata` reads
+    `determinism.MESH_SNAPPY_RANKS` directly, inside a try/except, and that works. This function
+    is kept anyway, and the difference is not style. An attribute read of an engine's
+    already-resolved value is invisible to `config_inventory`, which only counts reads it can
+    resolve through an APPROVED_READERS call (`optional_env`, `bool_env`) with a literal name, and
+    to `tests/unit/settings/test_product_mode_authority`, which polices where settings may be read
+    at all; a declared catalogue entry whose only submit-side consumer is an attribute read has no
+    visible reader on that side. Going through the loader here keeps the submitting read on the
+    certified path, in the module that already owns the other three carried names.
+
+    READ AT SUBMIT TIME, not at import, which is the second difference from main and from the
     mesher's own reader: `determinism` resolves `MESH_SNAPPY_RANKS` once at import, so an operator
     who sets it after the worker started gets it carried to the next VM while the worker's own
     local meshes stay unpinned. That is the right way round - the pin is for the machine the mesh
     is built on - and it is what lets ONE worker process dispatch a rank sweep at several values.
     It is not a claim that the sweep needs no restart: a containerised worker takes its
-    environment at container start (docker-compose.yml forwards `.env` into this service), so
-    changing the value there is still that worker's restart.
+    environment at container start (docker-compose.yml forwards `.env` into this service and
+    interpolates `MESH_SNAPPY_RANKS` on top of it), so changing the value there is still that
+    worker's restart.
 
-    STRIPPED AND OTHERWISE RAW. "" means carry nothing, and a metadata key present with an empty
-    value is the one shape the mesher must not be sent: `get` of an absent attribute yields
-    nothing, the container sees an empty variable, and `determinism._int_or_none` reads that as
-    no pin.
+    STRIPPED AND OTHERWISE RAW. "" means carry nothing. An absent metadata key and a key present
+    with an empty value both end as an empty variable in the container, which
+    `determinism._int_or_none` reads as no pin - main ships the empty-value shape on every
+    unpinned dispatch - so this is a choice about which bytes an unpinned run submits, not a
+    correctness bound: `gce_vm` omits the key, which leaves an unpinned body byte-identical to
+    what this branch submitted before the pin existed.
     """
     from meshpipeline.settings.env import optional_env
     return optional_env("MESH_SNAPPY_RANKS", "").strip()

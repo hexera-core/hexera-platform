@@ -227,7 +227,7 @@ docker run --rm --name mesh --shm-size=32g --cap-add=SYS_PTRACE ${CPUS:+--cpus="
   -e HEXERA_MESH_CONTRACT="$(get instance/attributes/mesh-contract)" \
   -e HEXERA_RETURN_CELL_BUDGET="$(get instance/attributes/return-cell-budget)" \
   -e HEXERA_LAYER_FEATURE_ANGLE="$(get instance/attributes/layer-feature-angle)" \
-  -e MESH_SNAPPY_RANKS="$(get instance/attributes/snappy-ranks)" \
+  -e MESH_SNAPPY_RANKS="$(get instance/attributes/mesh-snappy-ranks)" \
   -e TMPDIR=/work -v /mnt/stateful_partition/work:/work \
   "$IMG" python -m meshpipeline.runtime.mesh_runner 2>&1 | tee "$CONSOLE"
 # ${PIPESTATUS[0]} AND NOT $?: $? is tee's, and tee succeeds whatever the mesher did.
@@ -473,24 +473,38 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     _budget = submitting_cell_budget()
     if _budget is not None:
         meta["return-cell-budget"] = str(_budget)
-    # A PINNED SNAPPY RANK COUNT, and before this key existed there was no way to send one. The
-    # mesher reads `MESH_SNAPPY_RANKS` (engines/determinism) and takes a pin ahead of everything
-    # else, UNCAPPED by SNAPPY_HARD_MAX_RANKS - which is the whole point of it - but nothing on
-    # this route ever put the variable in the container: no metadata key, no `-e`, and no
-    # Dockerfile or deploy script sets it. So the comment under SNAPPY_HARD_MAX_RANKS was wrong
-    # to call its own experiment "runnable today with no code change"; this key is that change.
+    # A PINNED SNAPPY RANK COUNT, which THIS BRANCH had no way to send. The mesher reads
+    # `MESH_SNAPPY_RANKS` (engines/determinism) and takes a pin ahead of everything else, UNCAPPED
+    # by SNAPPY_HARD_MAX_RANKS - which is the whole point of it - and until this key existed
+    # nothing on this branch's route put the variable in the container. THAT WAS A FORK GAP, NOT A
+    # PRODUCT GAP: `origin/main` has written this same key and passed the same `-e` since
+    # df21f8c15 (2026-11-05, PR #409), repacked into main's single `mesh-run` attribute by
+    # 28a8f34c1 (2026-11-19, PR #487). This branch forked on 2026-10-26 and never picked it up, so
+    # the comment under SNAPPY_HARD_MAX_RANKS was right about main and wrong only here.
     #
-    # THE ONLY ROUTE THAT MATTERS FOR IT. A plate-sized mesh is dispatched here and nowhere else,
-    # and the rank count the ceiling governs is a plate-scale question (the delivered plate ran
-    # 12 ranks on a box with 32 cores).
+    # THE KEY IS SPELLED MAIN'S WAY, `mesh-snappy-ranks` and not the `snappy-ranks` this branch
+    # first used, because two spellings of one variable would merge into two metadata keys and two
+    # `-e` flags for one knob - the defect contracts/mesh_execution's own comment says that seam
+    # exists to prevent.
     #
-    # Only when a pin exists, the shape the two attributes above use: a key present with an empty
-    # value is the one thing the mesher must not be sent, and absent means `get` yields nothing,
-    # the container sees an empty variable and `determinism._int_or_none` reads it as no pin - so
-    # an unpinned run dispatches with exactly the keys it dispatched with before.
+    # THE ONLY ROUTE THAT MATTERS FOR IT ON THIS BRANCH. A plate-sized mesh is dispatched here and
+    # nowhere else, and the rank count the ceiling governs is a plate-scale question: since
+    # 0a9bfcd60 gave the container the plan's `--cpus`, a plate on an n2-highmem-32 is sized at 12
+    # ranks by the quota arm (job 743e489f, 2026-12-14, stamped `{'ranks': 12, 'why': "the job's
+    # CPU quota (32), at most 12"}`), and the plate delivered before that fix ran 8 ranks on the
+    # same 32 cores - see the `mesh-cpus` block below, which measured it.
+    #
+    # WRITTEN ONLY WHEN A PIN EXISTS, the shape the two attributes above use. Main writes it
+    # unconditionally instead and sends an empty string on every unpinned dispatch, which is
+    # harmless - `get` of an absent attribute and an attribute set to "" both leave the container
+    # with an empty variable, and `determinism._int_or_none` reads either as no pin, which is how
+    # main has dispatched since 2026-11-05. The conditional write buys one narrower thing: an
+    # unpinned body on
+    # this branch keeps exactly the keys it had before the pin existed, which is what
+    # tests/unit/engines/test_the_machine_outlives_the_whole_chain compares against HEAD.
     _ranks = submitting_snappy_ranks()
     if _ranks:
-        meta["snappy-ranks"] = _ranks
+        meta["mesh-snappy-ranks"] = _ranks
     # HOW MANY CPUS THE CONTAINER MAY USE, so the mesher sizes its MPI ranks from the box the
     # PLAN chose. Without it the container has no cgroup CPU quota at all, `determinism
     # .job_cpu_quota` finds none, and `snappy_ranks` falls through to MESH_THREADS: measured

@@ -48,6 +48,26 @@ from meshpipeline.engines.registry import get_spec
 #: clone that does not carry it makes these rows SKIP, which the loaders below already handle.
 PRE_FIX = "42d8a731"
 
+
+@pytest.fixture(autouse=True)
+def _no_inherited_per_run_knobs(monkeypatch):
+    """THE AMBIENT ENVIRONMENT IS NOT PART OF THE COMPARISON. `settings/env.py` loads the
+    repository's own .env into this process, and `instance_body` reads the per-run knobs from it at
+    submit time, so a developer who has exported one of them is comparing their own deployment
+    against PRE_FIX rather than this branch against PRE_FIX. With MESH_SNAPPY_RANKS=16 set,
+    `test_the_whole_instance_body_is_identical_to_this_branchs_head` and
+    `test_nothing_about_the_fea_mesh_itself_moves` both failed on an extra metadata key - the rank
+    pin working exactly as designed, reported as a regression.
+
+    DELETED AND NOT RELAXED: every row below is a WHOLE-BODY comparison, which is the only thing
+    that catches a key appearing where none was expected. Widening any of them to tolerate an extra
+    key would retire the guard to silence a configuration. The layer angle goes with it because it
+    is carried by the same mechanism and would do the same thing; the cell budget does not, because
+    it comes from `settings/policy` rather than from the environment."""
+    monkeypatch.delenv("MESH_SNAPPY_RANKS", raising=False)
+    monkeypatch.delenv("HEXERA_LAYER_FEATURE_ANGLE", raising=False)
+
+
 # #
 # the budget is the whole run's, not one command's
 # #
@@ -496,16 +516,21 @@ LAYER_ANGLE_META_KEY = "layer-feature-angle"
 
 #: ...AND WHAT THE PINNED-RANK CHANGE ADDED, named here for the same reason. `MESH_SNAPPY_RANKS` is
 #: read inside the mesh container (engines/determinism) and takes precedence over everything else,
-#: UNCAPPED, but nothing on this route ever put the variable there - so the experiment the comment
-#: under SNAPPY_HARD_MAX_RANKS calls "runnable today with no code change" could not be run as
-#: written, and every run of it would have come home stamped `the job's CPU quota (32), at most
-#: 12`. One `-e` on the docker run and a metadata key written ONLY when a pin exists, so an
-#: unpinned body carries no new key at all - which is why only the startup line is subtracted here
-#: and the key is not. tests/unit/platform/test_a_pinned_snappy_rank_count_reaches_the_vm holds
-#: what the key then does.
+#: UNCAPPED, and nothing on THIS BRANCH's route put the variable there - so the experiment the
+#: comment under SNAPPY_HARD_MAX_RANKS calls "runnable today with no code change" could not be run
+#: from this branch as written, and every run of it would have come home stamped `the job's CPU
+#: quota (32), at most 12`. That was a fork gap: `origin/main` has written the same
+#: `mesh-snappy-ranks` key and passed the same `-e` since df21f8c15 (2026-11-05), and this branch
+#: forked on 2026-10-26. The key is spelled main's way here so the merge resolves to one key.
+#:
+#: One `-e` on the docker run and a metadata key written ONLY when a pin exists, so an unpinned
+#: body carries no new key at all - which is why only the startup line is subtracted here and the
+#: key is not. (Main writes its key unconditionally, which is also fine; the conditional write is
+#: what keeps THIS comparison exact.) tests/unit/platform/
+#: test_a_pinned_snappy_rank_count_reaches_the_vm holds what the key then does.
 SNAPPY_RANKS_STARTUP_LINE = (
-    '  -e MESH_SNAPPY_RANKS="$(get instance/attributes/snappy-ranks)" \\')
-SNAPPY_RANKS_META_KEY = "snappy-ranks"
+    '  -e MESH_SNAPPY_RANKS="$(get instance/attributes/mesh-snappy-ranks)" \\')
+SNAPPY_RANKS_META_KEY = "mesh-snappy-ranks"
 
 #: ...AND WHAT THE FAILED-RUN DIAGNOSTICS ADDED, named here for the same reason the two above are.
 #: The box deletes itself pass or fail, so a run that did not finish had one chance to speak and

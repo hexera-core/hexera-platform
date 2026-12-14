@@ -60,11 +60,13 @@ MESH_CFMESH_THREADS: str = optional_env("MESH_CFMESH_THREADS", "")
 #: bounds it below at 1 and not above), which is what makes the experiment named under
 #: SNAPPY_HARD_MAX_RANKS a question of what to set rather than what to edit.
 #:
-#: IT HAS ONLY BEEN REACHABLE ON THE MESH ROUTE SINCE THE COMMIT NAMED UNDER SNAPPY_HARD_MAX_RANKS.
-#: This is a module-level read of the CONTAINER's environment, and until then nothing on either
-#: dispatch route put the variable there, so on a plate the pin could not be set from outside at
-#: all. `contracts/mesh_execution.submitting_snappy_ranks` now reads it on the submitting side and
-#: `adapters/mesh_execution/gce_vm` carries it as the `snappy-ranks` instance-metadata key.
+#: ON THIS BRANCH IT HAS ONLY BEEN REACHABLE SINCE THE COMMIT NAMED UNDER SNAPPY_HARD_MAX_RANKS.
+#: This is a module-level read of the CONTAINER's environment, and this branch's GCE VM route put
+#: nothing there, so a plate's pin could not be set from outside. On `origin/main` it has been
+#: reachable since df21f8c15 (2026-11-05); this branch forked on 2026-10-26 and never picked that
+#: carrier up. `contracts/mesh_execution.submitting_snappy_ranks` reads it on the submitting side
+#: and `adapters/mesh_execution/gce_vm` carries it as the `mesh-snappy-ranks` instance-metadata
+#: key, which is main's name for the same attribute.
 MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 
 #: THE RANK CEILING IS AN UNMEASURED GUESS. Written down because an unexplained multiplier is one
@@ -125,35 +127,41 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 #: whose quality does not move, and put that table here. Until it exists the number stays at 12,
 #: because 12 is what the delivered meshes were built on and not because 12 is right.
 #:
-#: IT SAID "RUNNABLE TODAY WITH NO CODE CHANGE BECAUSE A PINNED MESH_SNAPPY_RANKS IS NOT CAPPED",
-#: AND THAT WAS FALSE ON THE ROUTE A PLATE TAKES. The pin is genuinely uncapped and `snappy_ranks`
-#: genuinely prefers it, but MESH_SNAPPY_RANKS is read from the MESH CONTAINER's environment and
-#: nothing put it there: `adapters/mesh_execution/gce_vm.instance_body` wrote six values and the
-#: startup script, plus three conditional keys (the layer angle, the return budget and the CPU
-#: count) and no rank key, its STARTUP_SCRIPT's `docker run` passed eight `-e`
-#: flags and none of them this, and no Dockerfile or deploy/ script sets it either. A plate-sized
-#: mesh goes down that route and no other, so the experiment above could not be run as written:
-#: every run of it would have been stamped `the job's CPU quota (32), at most 12`, which is what
-#: the run in flight on 2026-12-14 was stamped.
+#: "RUNNABLE TODAY WITH NO CODE CHANGE BECAUSE A PINNED MESH_SNAPPY_RANKS IS NOT CAPPED" WAS TRUE
+#: OF MAIN AND FALSE OF THIS BRANCH, and an earlier version of this comment claimed the opposite -
+#: that no dispatch route anywhere had ever carried the variable. It had. `origin/main` carries
+#: MESH_SNAPPY_RANKS on BOTH routes: `gce_vm` since df21f8c15 (2026-11-05, PR #409), which wrote
+#: the `mesh-snappy-ranks` metadata key and the matching `-e`, repacked into main's `mesh-run`
+#: attribute by 28a8f34c1 (2026-11-19, PR #487), and `cloud_run_client._trigger_job` as a named
+#: container override through its own `_snappy_ranks_pin()`. What was true is narrower and purely
+#: local: THIS BRANCH forked on 2026-10-26, before either commit, so it never had the carrier, and
+#: a plate dispatched from this branch could only ever be stamped `the job's CPU quota (32), at
+#: most 12` - which is what the 2026-12-14 plate run 743e489f was stamped, `{'ranks': 12, 'why':
+#: "the job's CPU quota (32), at most 12"}` in its bodyfit_report.json.
 #:
-#: WHAT CARRIES THE PIN NOW, added in fbaf047c9: the submitting side reads MESH_SNAPPY_RANKS
-#: through `contracts/mesh_execution.submitting_snappy_ranks` and `gce_vm.instance_body` writes it
-#: onto the instance as the `snappy-ranks` metadata key ONLY when one is pinned, the startup
-#: script reads that attribute back and passes it to the container as MESH_SNAPPY_RANKS, and this
-#: module's read above is the other end of it. Unpinned dispatches the keys it always dispatched:
-#: no key, an empty variable, no pin
+#: WHAT CARRIES THE PIN ON THIS BRANCH, added in fbaf047c9: the submitting side reads
+#: MESH_SNAPPY_RANKS through `contracts/mesh_execution.submitting_snappy_ranks` and
+#: `gce_vm.instance_body` writes it onto the instance as the `mesh-snappy-ranks` metadata key -
+#: main's name for it - ONLY when one is pinned, the startup script reads that attribute back and
+#: passes it to the container as MESH_SNAPPY_RANKS, and this module's read above is the other end
+#: of it. Main writes that key unconditionally, empty string and all, and has done since
+#: 2026-11-05; the conditional write here only keeps an unpinned body byte-identical to what this
+#: branch submitted before, and the merge resolves to one key either way
 #: (tests/unit/platform/test_a_pinned_snappy_rank_count_reaches_the_vm, and the whole-body
 #: comparison in tests/unit/engines/test_the_machine_outlives_the_whole_chain). The experiment is
-#: now a matter of putting MESH_SNAPPY_RANKS in the DISPATCHING WORKER's environment and sending
-#: one plate run per value: the submitting read happens per dispatch rather than at import, so one
-#: worker process serves successive values - though giving a containerised worker a new
-#: environment is still that worker's restart, which is not free while a job is in flight.
+#: a matter of putting MESH_SNAPPY_RANKS in the DISPATCHING WORKER's environment - docker-compose
+#: .yml forwards it into the worker service beside the layer angle - and sending one plate run per
+#: value: the submitting read happens per dispatch rather than at import, so one worker process
+#: serves successive values once it has been started with the value set. Giving a containerised
+#: worker a new environment is that worker's restart, which is not free while a job is in flight.
 #: Nothing here needs editing until the table exists.
 #:
-#: THE CLOUD RUN ROUTE STILL DOES NOT CARRY IT (adapters/mesh_execution/cloud_run_client
-#: ._trigger_job passes five named overrides plus the return budget), so the two routes differ -
-#: as they already did for the layer angle, which that route does not carry either. That job is
-#: 8 vCPU, so its quota arm gives 8 whatever this says, and no plate-sized mesh goes down it.
+#: THE CLOUD RUN ROUTE DOES NOT CARRY IT ON THIS BRANCH (adapters/mesh_execution/cloud_run_client
+#: ._trigger_job passes five named overrides plus the return budget) although main's does, so this
+#: branch's two routes differ - as they already did for the layer angle, which that route does not
+#: carry here either. That job is 8 vCPU, so its quota arm gives 8 whatever this says, and no
+#: plate-sized mesh goes down it, which is why the gap was not worth closing twice before a merge
+#: that closes it anyway.
 #:
 #: NOR DOES EITHER ROUTE CARRY MESH_THREADS OR MESH_CFMESH_THREADS, which is the same gap one
 #: step further on and is NOT fixed here: no metadata key, no `-e`, no Dockerfile or deploy/ line,

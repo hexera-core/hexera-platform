@@ -28,10 +28,20 @@ def test_the_docker_run_passes_it_and_survives_its_absence():
     assert '${CPUS:+--cpus="$CPUS"}' in line, f"needs the omit-when-empty guard: {line!r}"
 
 
-def test_a_quota_is_what_turns_eight_ranks_into_twelve():
+def test_a_quota_is_what_turns_eight_ranks_into_twelve(monkeypatch):
     """THE POINT OF THE CHANGE. With no quota the rank count is MESH_THREADS; with the plan's 32
     it is the hard_max. Both arms go through the real function, so this fails if `snappy_ranks`
-    ever stops preferring the quota."""
+    ever stops preferring the quota.
+
+    UNPINNED ON PURPOSE. `snappy_ranks` prefers a pin to the quota, by design and uncapped, and
+    `_SNAPPY_RANKS` is resolved from the environment when `determinism` is imported - so a
+    developer with MESH_SNAPPY_RANKS exported (16, say) made this row read 16 against a cap of 12
+    and report the pin working as a broken quota arm. `monkeypatch.delenv` cannot reach it after
+    import, so the module-level value is what has to be cleared, exactly as
+    `test_an_unpinned_count_still_comes_from_the_job_s_quota` does beside it. Clearing it is not a
+    loosened assertion: what this row is about is the QUOTA arm, and the pin arm has its own rows
+    in tests/unit/platform/test_a_pinned_snappy_rank_count_reaches_the_vm."""
+    monkeypatch.setattr(det, "_SNAPPY_RANKS", None)
     without, why_without = det.snappy_ranks(None, 0)
     with_quota, why_with = det.snappy_ranks(32, 256 * (1 << 30))
     assert with_quota == det.SNAPPY_HARD_MAX_RANKS, (
