@@ -846,11 +846,17 @@ export const Stage = {
       <span class="proc-title">Generating mesh</span>
       <span class="proc-sub" id="proc-sub"></span>
       <span class="proc-clock" id="proc-clock">0:00</span>
+      <span class="proc-chev" hidden aria-hidden="true"></span>
       <button class="proc-cancel" id="proc-cancel" type="button" hidden>Cancel run</button></div>
       <div class="tl rr-box" id="tl"></div>`;
     this.col().appendChild(p);this.proc=p;this.tl=p.querySelector('#tl');
     this.rows={};ROWS.forEach(d=>{this.rows[d.key]=this._row(d);});this.nodes=this.rows;
     p.querySelector('#proc-cancel').onclick=()=>onCancel();
+    // A FINISHED, DELIVERED RUN FOLDS TO ITS HEADER (final): the header opens and closes its steps, by click or key
+    const head=p.querySelector('.proc-head'),flip=()=>{if(!p.classList.contains('proc-fold'))return;
+      head.setAttribute('aria-expanded',String(p.classList.toggle('proc-open')));};
+    head.addEventListener('click',e=>{if(!e.target.closest('button'))flip();});
+    head.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===head){e.preventDefault();flip();}});
     this.t0=this.serverNow();
     // one ticker drives every live time - the run's total and the running row's
     clearInterval(this._tick);
@@ -1095,12 +1101,24 @@ export const Stage = {
     const title=row.key==='repair'?'':rowDef(row.key).title;
     if(t===title||[...row.lines.values()].includes(t)||(row.key==='build'&&/^Mesh built\b/.test(t)))return;
     this._step(row,`<div class="e-info${cls}">${esc(t)}</div>`);},
+  /* THE FINISHED BOX, FOLDED: its header (the verdict and the time) is the whole box until opened; the reviewer's
+     pictures move to one row of small thumbnails under it, the same buttons (a click enlarges one) */
+  _foldBox(){const p=this.proc;if(!p||p.classList.contains('proc-fold'))return;
+    p.classList.add('proc-fold');p.classList.remove('proc-open');
+    const head=p.querySelector('.proc-head'),chev=p.querySelector('.proc-chev');
+    head.setAttribute('role','button');head.tabIndex=0;head.setAttribute('aria-expanded','false');
+    head.title='Show the steps';if(chev)chev.hidden=false;
+    const rv=this.rows&&this.rows.review;
+    if(rv&&rv.gallery){rv.picsOut=true;
+      const strip=document.createElement('div');strip.className='proc-pics';
+      strip.appendChild(rv.gallery.el);p.appendChild(strip);this._drawReview(rv);}},
   _drawReview(row){
     const r=reviewHtml(row);
     row.saidEl.innerHTML=r.html;
     if(r.more){row.hasMore=true;row.chev.hidden=false;}
     const slot=row.saidEl.querySelector('.rr-pics-slot');
-    if(slot){if(row.gallery)slot.replaceWith(row.gallery.el);else slot.remove();}},
+    // a folded finished box holds the pictures in its own row under the header (final): never twice
+    if(slot){if(row.gallery&&!row.picsOut)slot.replaceWith(row.gallery.el);else slot.remove();}},
   /* THE FACTS OF A FINISHED SECTION: at most four lines, always the same kinds in the same order; anything else opens
      with the row under "and N more" (core/run_format.js decides which is which). */
   _factsHtml(row,facts,more){
@@ -1641,7 +1659,12 @@ export const Stage = {
       this.proc.dataset.attempts=att;
       // a cancelled change is said in its one line: nothing ran, so no step rows each saying "Not reached."
       if(this._changeRun&&cancelled&&this.tl){this.tl.style.display='none';this.proc.classList.add('proc-oneline');}
-      const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.hidden=true;}
+      const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.hidden=true;
+      // A DELIVERED MESH'S BOX FOLDS TO ITS ONE HEADER LINE (owner, 14 Dec: "so much text ... cut it down immensely"):
+      // the verdict and the time; the steps and their figures open from the header, the reviewer's pictures stay in
+      // view as one row of thumbnails. A failed or cancelled run, and a repair, keep their steps open: where it stopped
+      // is the point.
+      if(data.pass&&!this._repairOnly&&!cancelled)this._foldBox();}
     this.drawLive();
     if(opened)data={...data,attempts:this._built.size};    // the viewer says the same number
 
@@ -1651,7 +1674,7 @@ export const Stage = {
     // it, and no second persona announces it.
     // A message of several lines is the backend's structured account (final_result.render_message):
     // drawn as a summary with its detail folded away. A one-line ending stays a plain chat line.
-    if(data.text&&String(data.text).includes('\n'))this.outcome(data.text,{concerns,notes,asks});
+    if(data.text&&String(data.text).includes('\n'))this.outcome(data.text,{concerns,notes,asks,change:this._changeRun});
     else if(data.text)this.chat('assistant',data.text);
 
     const anchor=document.createElement('div');this.col().appendChild(anchor);

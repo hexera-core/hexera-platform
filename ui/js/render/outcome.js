@@ -45,6 +45,9 @@ const FACT_LABELS = {
 export function parseOutcome(text) {
   const out = { kind: "", blocks: [], facts: [] };
   let list = null, item = null;
+  // `early`: a block said before the outcome line and before any list - the message's own lead (what was asked and
+  // not made, SHSTAGE-7b), never the standing words that close a list
+  const early = () => !out.kind && !out.blocks.some((b) => b.type === "list");
   for (const raw of String(text == null ? "" : text).replace(/\r/g, "").split("\n")) {
     const t = raw.trim();
     if (!t) { list = null; item = null; continue; }
@@ -74,7 +77,7 @@ export function parseOutcome(text) {
       out.facts.push([FACT_LABELS[fact[1]] || fact[1], fact[2].replace(/\.$/, "")]);
       continue;
     }
-    out.blocks.push({ type: "para", text: t });
+    out.blocks.push({ type: "para", text: t, early: early() });
   }
   return out;
 }
@@ -161,9 +164,217 @@ export function asksWords(asks) {
 }
 
 /** The closing message as HTML. `opts.concerns` marks a delivered mesh with points to weigh; `opts.asks` one with a
- *  typed ask not met (never "with notes" over it). */
+ *  typed ask not met (never "with notes" over it); `opts.change` a change to a delivered mesh (its places are on the
+ *  result panel's "Your change"). A delivered mesh reads lean (leanOutcome); every other ending as it always has. */
 export function outcomeHtml(text, opts = {}) {
   const o = parseOutcome(text);
+  return o.kind === "done" ? leanHtml(leanOutcome(text, opts, o)) : fullHtml(o, opts);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * A DELIVERED MESH, LEAN (owner, 14 Dec: "so much text ... cut it down immensely, sleek and lean and easy to
+ * interpret"). In view, at most about six short lines:
+ *   the verdict with the count         "Mesh ready, with notes: 295,325 quadratic tets."
+ *   what the user's model was built as ("From your model: ..." - said whole, NOTE-spec32)
+ *   Needs a look                        each limit missed / concern / doubt, ONE line each, with its next step
+ *   what was asked                      the tally, one line for every picked place, then the other asks
+ * and ONE "Details" toggle under it with everything else, each thing said once. Nothing is dropped but the outcome
+ * line itself ("Mesh generation completed successfully.") and a hint said again ("Give a size if ...").
+ * ------------------------------------------------------------------------------------------------------------- */
+
+/** The most lines the summary shows (the headline included); what does not fit is under Details. */
+export const LEAN_LINES = 6;
+/** The most "Needs a look" rows in view; past it the rest lead the Details. */
+const LOOK_SHOWN = 4;
+const NOTES_PREFIX = /^From your notes:\s*/i;
+const CHECKED = /^Checked before meshing:/;
+const TALLY = /^Of the \d+ things? you asked for:/;
+const HINT = /\s*Give a size if you want it (finer|coarser) still\.?/;
+const MARK = /^You asked for (finer|coarser) elements (.+?): (.+)$/;
+const NEXT_STEP = /(?:^|\s)((?:Say "[^"]+"|To get a better mesh:)[^.]*\.)/;
+/* the reviewer's list: its notes are in the panel beside the mesh, so here they are detail */
+const REVIEWER_LIST = /^Reviewer notes\b/;
+/* a verdict fact the headline already says in its own words: "Verdict: passed, with notes" under "Mesh ready, with
+ *  notes" - said once, by the headline */
+const saidByHead = (v, opts) => { const t = String(v).trim().toLowerCase();
+  return t === "passed" ? !opts.concerns && !opts.asks : t === "passed, with notes" ? !!opts.notes
+    : t === "delivered with concerns" ? !!opts.concerns : false; };
+
+const cap = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+const dot = (s) => { const t = String(s).trim(); return !t || /[.!?)"]$/.test(t) ? t : t + "."; };
+/** What a line says, for telling two lines apart: case, spacing, where it came from and its last stop ignored. */
+export function sayKey(s) {
+  return String(s).replace(NOTES_PREFIX, "").replace(/\s+/g, " ").trim().replace(/[.;,:]+$/, "").toLowerCase();
+}
+
+/** The elements of the count in the headline: an engine that builds tets says which ("quadratic tets"); any other keeps
+ *  the message's own word (elements, cells) - never a kind the engine line does not say. */
+function countNoun(engine, noun) {
+  const e = String(engine || "");
+  if (noun === "elements") {
+    if (/\b(10-node|quadratic|second[- ]order) tet/i.test(e)) return "quadratic tets";
+    if (/\b(4-node|linear|first[- ]order) tet/i.test(e)) return "linear tets";
+  }
+  return noun;
+}
+
+/** One picked place, from the notes' own sentence (engines/mark_measure.change_words, engines/fea_part_sizes): its
+ *  place, how it ended - made / unconfirmed / unchanged / already finer / other - and a short "where: what" line. */
+export function markOf(line) {
+  const m = String(line).replace(HINT, "").trim().match(MARK);
+  if (!m) return null;
+  const dir = m[1], where = m[2].replace(/^(at|on|over) /, ""), said = m[3];
+  let k;
+  if ((k = said.match(/^the last mesh had about ([\d.]+) mm there; this one has about ([\d.]+) mm(.*?)\.?$/)))
+    return { dir, where, how: "made", short: `${where}: ${k[1]} → ${k[2]} mm${k[3]}` };
+  if ((k = said.match(/^the mesh there is now about ([\d.]+) mm, (.+?); what was already finer there keeps its size\.?$/)))
+    return { dir, where, how: "made", short: `${where}: about ${k[1]} mm now (${k[2]})` };
+  if ((k = said.match(/^(?:elements there are about ([\d.]+) mm|it was not measured on the built mesh); the size the last mesh had there could not be measured, so the change is not confirmed\.?$/)))
+    return { dir, where, how: "unconfirmed", short: `${where}: ${k[1] ? `about ${k[1]} mm now` : "not measured"}` };
+  if ((k = said.match(/^the mesh there is already about ([\d.\-–]+) mm, finer than (.+?), so it keeps that size\.?$/)))
+    return { dir, where, how: "already", short: `${where}: already about ${k[1]} mm (finer than ${k[2]})` };
+  if ((k = said.match(/^(not changed|it moved the other way) - about ([\d.]+) mm now, about ([\d.]+) mm in the last mesh(.*?)\.?$/)))
+    return { dir, where, how: "unchanged", short: `${where}: ${k[1] === "not changed" ? "not changed" : "moved the other way"}, ${k[3]} → ${k[2]} mm${k[4]}` };
+  return { dir, where, how: "other", short: cap(String(line).replace(HINT, "").trim().replace(/\.$/, "")) };
+}
+
+/* how each ending of a picked place is said, in the summary and as the Details' heading over its places */
+const MARK_WORDS = {
+  made: ["made", "Made"],
+  unconfirmed: ["not confirmed", "Not confirmed (the last mesh's size there could not be measured)"],
+  unchanged: ["not changed", "Not changed"],
+  already: ["already finer", "Already finer than asked, so kept"],
+  other: ["see Details", "Other"],
+};
+
+/** The closing message of a delivered mesh as the lean summary's model:
+ *  {head, model:[...], look:[...], asks:[...], details:[...], facts:[[k, v]]}. Pure; `o` is parseOutcome(text). */
+export function leanOutcome(text, opts = {}, o = parseOutcome(text)) {
+  const seen = new Set();
+  const once = (s) => { const k = sayKey(s); if (!k || seen.has(k)) return false; seen.add(k); return true; };
+  const facts = new Map(o.facts.map(([k, v]) => [k, factValue(v)]));
+  const model = [], look = [], asks = [], details = [], lookMore = [];
+  const marks = [], places = new Map();
+  let tally = "", hint = "", size = null;
+
+  // THE COUNT, for the headline: "Size: 295,325 elements, built on the standard machine. <need>"
+  const paras = o.blocks.filter((b) => b.type === "para");
+  for (const b of paras) {
+    const m = b.text.match(/^Size: ([\d,]+) ([a-z][a-z -]*?)(?:, built on ([^.]+))?\.\s*(.*)$/);
+    if (m && !size) { size = { n: m[1], noun: m[2], machine: m[3] || "", rest: m[4] || "", text: b.text }; }
+  }
+
+  // NEEDS A LOOK: a row that fell short, said on one line, with the next step the message gave it
+  const lookRow = (text, more) => {
+    let line = lead(text), restOf = [rest(text, line), ...more].filter(Boolean);
+    const step = !NEXT_STEP.test(line) && restOf.map((r) => r.match(NEXT_STEP)).find(Boolean);
+    if (step) {
+      line = `${dot(line.replace(/…$/, ""))} ${step[1]}`;
+      restOf = restOf.map((r) => r.replace(step[1], "").trim()).filter(Boolean);
+    }
+    if (once(line)) look.push(line);
+    restOf.forEach((r) => { if (once(r)) details.push(r); });
+  };
+  for (const b of o.blocks) {
+    if (b.type !== "list" || REVIEWER_LIST.test(b.title)) continue;
+    b.items.forEach((it) => lookRow(it.text, it.more));
+  }
+  for (const b of paras) {
+    if (b.early || CHECKED.test(b.text)) lookRow(b.text, []);
+  }
+
+  // WHAT WAS ASKED: the user's notes, each said once - the tally, every picked place in one line, the other asks
+  const askLines = [];
+  for (const b of paras) {
+    if (b.early || CHECKED.test(b.text)) continue;
+    if (WHOLE_PARA.test(b.text)) { if (once(b.text)) model.push(b.text); continue; }
+    if (!NOTES_PREFIX.test(b.text)) continue;
+    let t = cap(b.text.replace(NOTES_PREFIX, "").trim());
+    const h = t.match(HINT);
+    if (h) { hint = hint || h[0].trim(); t = t.replace(HINT, "").trim(); }
+    if (TALLY.test(t)) { if (!tally && once(t)) tally = t; continue; }
+    const mk = markOf(t);
+    if (mk) {
+      // one line per place: the same place said again (word for word, or in other words) is the same place
+      const key = mk.where.toLowerCase();
+      if (!places.has(key)) { places.set(key, mk); marks.push(mk); }
+      continue;
+    }
+    if (once(t)) askLines.push(t);
+  }
+  if (marks.length) {
+    const n = marks.length, dirs = new Set(marks.map((m) => m.dir));
+    const counts = Object.keys(MARK_WORDS).map((k) => [k, marks.filter((m) => m.how === k).length]).filter(([, c]) => c);
+    const what = counts.map(([k, c]) => `${c} ${MARK_WORDS[k][0]}`).join(", ");
+    const lead_ = opts.change ? `Your ${n} change${n === 1 ? "" : "s"}`
+      : `${dirs.size === 1 ? cap([...dirs][0]) : "Size changes"} at ${n} place${n === 1 ? "" : "s"}`;
+    asks.push(`${lead_}: ${what}${opts.change ? " - see Your change on the right" : ""}.`
+      + (hint && marks.some((m) => m.how === "already") ? ` ${hint}` : ""));
+    if (hint && !marks.some((m) => m.how === "already")) askLines.push(hint);
+    // the places themselves, under Details: one line per ending, each place once
+    for (const [k] of counts) {
+      details.push(`${MARK_WORDS[k][1]}: ${marks.filter((m) => m.how === k).map((m) => m.short).join("; ")}.`);
+    }
+  } else if (hint) askLines.push(hint);
+  if (tally) asks.push(tally);
+
+  // THE HEADLINE: the verdict in the run box's words, with the count
+  const noun = size ? countNoun(facts.get("Engine"), size.noun) : "";
+  const count = size ? `${size.n} ${noun}` : "";
+  const missed = asksWords(opts.asks);
+  const word = opts.concerns ? ", with concerns" : opts.notes && !missed ? ", with notes" : "";
+  const head = missed ? `Mesh ready${count ? `: ${count},` : ","} but ${missed}.`
+    : `Mesh ready${word}${count ? `: ${count}` : ""}.`;
+
+  // IN VIEW, AT MOST LEAN_LINES: the headline, the rows to look at, the asks - what does not fit leads the Details
+  let room = LEAN_LINES - 1 - model.length;
+  const lookShown = look.slice(0, Math.min(LOOK_SHOWN, Math.max(1, room)));
+  lookMore.push(...look.slice(lookShown.length));
+  room -= lookShown.length;
+  const asksShown = [];
+  for (const a of [...asks, ...askLines]) { if (room > 0) { asksShown.push(a); room--; } else lookMore.push(a); }
+
+  // EVERYTHING ELSE, under Details, once: the standing words, the size and the machine, the part against the mesh
+  const tail = [];
+  for (const b of paras) {
+    if (b.early || CHECKED.test(b.text) || WHOLE_PARA.test(b.text) || NOTES_PREFIX.test(b.text)) continue;
+    let t = b.text;
+    if (size && t === size.text) {
+      t = [size.machine ? `Built on ${size.machine}.` : "", size.rest].filter(Boolean).join(" ");
+      if (!t) continue;
+    }
+    const part = t.match(/^Your part: (.+?); the mesh: (.+?)\.?$/);
+    if (part && part[1] === part[2]) t = `Part and mesh: ${part[1]}, the same.`;
+    if (once(t)) tail.push(t);
+  }
+  // the reviewer's notes (in the panel beside the mesh too), each once
+  for (const b of o.blocks) {
+    if (b.type !== "list" || !REVIEWER_LIST.test(b.title)) continue;
+    if (once(b.title)) tail.push(`${b.title}.`);
+    b.items.forEach((it) => [it.text, ...it.more].forEach((t) => { if (once(t)) tail.push(t); }));
+  }
+  const factRows = [...facts.entries()].filter(([k, v]) => !(/^(Verdict|Review)$/.test(k) && saidByHead(v, opts)));
+  return { head, model, look: lookShown, asks: asksShown,
+           details: [...lookMore, ...details, ...tail], facts: factRows };
+}
+
+function leanHtml(m) {
+  let html = `<p class="oc-head">${esc(m.head)}</p>`;
+  html += m.model.map((t) => `<p class="oc-p">${fmtShort(t)}</p>`).join("");
+  if (m.look.length) {
+    html += '<p class="oc-h">Needs a look</p>'
+      + `<ul class="oc-list oc-look">${m.look.map((t) => `<li class="oc-row"><span class="oc-txt">${fmtShort(t)}</span></li>`).join("")}</ul>`;
+  }
+  html += m.asks.map((t) => `<p class="oc-p oc-ask">${fmtShort(t)}</p>`).join("");
+  const body = m.details.map((p) => `<p>${fmt(p)}</p>`).join("")
+    + (m.facts.length ? `<dl class="oc-facts">${m.facts.map(([k, v]) =>
+      `<div class="oc-fact"><dt>${fmt(k)}</dt><dd>${fmt(v)}</dd></div>`).join("")}</dl>` : "");
+  if (body) html += `<details class="oc-more"><summary>Details</summary>${body}</details>`;
+  return `<div class="oc oc-done oc-lean">${html}</div>`;
+}
+
+/* every other ending - a failed run, a one-off closing - as it always read: a failure's reason and way forward whole */
+function fullHtml(o, opts) {
   const later = [];          // what every paragraph the summary cut short says past its lead - said once
   let html = "";
   const missed = asksWords(opts.asks);

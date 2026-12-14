@@ -78,35 +78,40 @@ def _words(text: str) -> set[str]:
 def test_no_word_of_the_message_is_lost(live, text, concerns):
     out = _render(live, text, concerns)
     # the outcome line itself becomes the headline; "(see above)" points at what is now beside it;
-    # two fact labels and the "Reviewer note" prefix are said in plain words / by their heading
+    # two fact labels and the "Reviewer note" prefix are said in plain words / by their heading; a verdict the
+    # headline says ("Review: delivered with concerns") is said once, by the headline
     dropped = {"generation", "completed", "successfully", "complete", "above",
-               "preference", "required", "deliverable", "note"}
+               "preference", "required", "deliverable", "note", "review", "delivered", "concerns",
+               "passed", "important"}
     missing = _words(text) - _words(out["all"]) - dropped
     assert not missing, f"words the summary dropped: {sorted(missing)}"
 
 
-def test_a_delivered_mesh_with_concerns_reads_as_a_headline_rows_and_facts(live):
+def test_a_delivered_mesh_with_concerns_reads_as_a_headline_a_row_and_one_details(live):
     out = _render(live, CONCERNS, concerns=True)
-    assert out["head"] == ["Your mesh is ready, with concerns."]
+    assert out["head"] == ["Mesh ready, with concerns."]
+    # the concern on one line under "Needs a look"; no badge, no per-row fold
+    assert out["titles"] == ["Needs a look"]
     assert out["rows"] == ["Cells degrade where the mesh steps from coarse to fine"]
-    assert out["tags"] == ["Important"]
-    assert out["facts"] == ["Engine", "Detail level", "Download", "Review"]
-    # the reviewer's long finding is folded away, not on the summary
+    assert out["tags"] == []
+    # the facts, the reviewer's long finding and the standing closing are under the one Details
+    for fact in ("Engine", "Detail level", "Download"):
+        assert fact in out["all"] and fact not in out["shown"], fact
     assert "Nevertheless" not in out["shown"] and "Nevertheless" in out["all"]
     assert "71.1" not in out["shown"] and "71.0953" in out["all"]
     assert "  - " not in out["all"] and "IMPORTANT -" not in out["all"]
-    # a paragraph cut to its lead says the rest under Details, never the lead again (C-13: every long paragraph
-    # was printed twice)
-    lead = "Every automatic check on the mesh passed - it is sound"
-    assert out["all"].count(lead) == 1 and lead in out["shown"], out["all"]
+    # every paragraph is said once, whole, under Details - never its lead in view and again below (C-13)
+    lead = "Every validity check on the mesh passed - it is sound"
+    assert out["all"].count(lead) == 1 and lead not in out["shown"], out["all"]
     assert "The reviewer's points above are listed for you to weigh" in out["all"]
 
 
-def test_a_passed_mesh_lists_its_notes_with_numbers_an_engineer_would_print(live):
+def test_a_passed_mesh_is_its_headline_with_the_reviewers_notes_under_details(live):
     out = _render(live, PASSED)
-    assert out["head"] == ["Your mesh is ready."]
-    assert out["titles"] == ["Reviewer notes"]
-    assert out["rows"] == ["Wall layers: 4.71 of 5 layers on average over 97.3% of the wall."]
+    assert out["head"] == ["Mesh ready."]
+    assert out["titles"] == [] and out["rows"] == []
+    assert "Wall layers: 4.71 of 5 layers on average over 97.3412% of the wall." in out["all"]
+    assert "Wall layers" not in out["shown"]
 
 
 def test_a_failed_run_keeps_its_reason_and_its_way_forward_on_the_summary(live):

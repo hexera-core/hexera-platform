@@ -49,7 +49,10 @@ def test_the_reviewers_pictures_are_in_view_without_opening_the_row(live):
         # the row's steps stay folded, and the pictures are seen anyway - the grid sits outside the fold
         assert p["folded"], when
         assert p["count"] == 2 and p["inView"] == 2 and p["grid"], (when, p)
-        assert p["inReviewRow"], when
+    # while it runs they are in the review row; once delivered the box folds to its header and they stay in view as
+    # its one row of thumbnails (owner, 14 Dec: the finished box lean)
+    assert out["running"]["inReviewRow"]
+    assert not out["ended"]["inReviewRow"]
     assert_clean(live, "a review with pictures")
 
 
@@ -124,7 +127,10 @@ def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
       Stage.ensureProc();
       for (const e of [{_review_events(twice=True, rebuild=True)}]) ev(e);
       Stage.final({FINAL});
-      return readRow();
+      const noted = [...row().querySelectorAll('.rr-sub')].find(e => /reviewer noted/.test(e.textContent));
+      const pic = document.querySelector('.proc .e-shot[title="CAD vs mesh, whole body"]');
+      return {{...readRow(), notedBeforePics: !!noted && !!pic
+               && !!(noted.compareDocumentPosition(pic) & Node.DOCUMENT_POSITION_FOLLOWING)}};
     }})()""", timeout=60)
     said = out["said"]
     # the run's verdict in a word or three leads (core/run_format.verdictWords), then what was checked
@@ -138,7 +144,8 @@ def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
     assert "are missing" not in out["all"] and "evidence" not in out["all"] and "v-003" not in out["all"]
     assert "It asked for one more pass; none was run, so this mesh was delivered." in said
     # what was noted comes before the pictures (owner, 6 Dec)
-    assert out["all"].index("The reviewer noted:") < out["all"].index("CAD vs mesh, whole body"), out["all"]
+    # (once delivered the pictures sit in the folded box's thumbnail row, after the steps - owner, 14 Dec)
+    assert out["notedBeforePics"], out["all"]
     assert out["mark"] == "warn", out["mark"]
     # nothing internal, nothing twice
     for word in ("layer_stack", "rubric", "Finalized review findings", "tool call", "the builder", "I need to"):

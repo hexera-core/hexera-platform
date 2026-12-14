@@ -39,4 +39,4 @@ def test_a_typed_ask_missed_reads_the_same_everywhere_and_never_as_a_pass(live):
     assert out["notes"]["head"] == "Passed with notes.", "our own limits past their mark stay a pass with notes"
     assert out["review"] == f"Delivered, but {said}." and out["mark"] == "warn"
     assert out["box"] == f"Mesh ready in 9 min, but {said}", out["box"]
-    assert out["chat"] == f"Your mesh is ready, but {said}."
+    assert out["chat"] == f"Mesh ready, but {said}."
