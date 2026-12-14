@@ -435,6 +435,88 @@ _CELLS_IN = re.compile(r"Initial mesh\s*:\s*cells:(\d+)")
 _FINISHED = re.compile(r"Finished meshing (without any errors|with (\d+) illegal faces)")
 _ZONE = re.compile(r"([A-Za-z_]\w*)\s*\{[^}]*?cellLabels\s+List<label>\s*(\d+)", re.S)
 _REGIONS = re.compile(r"Number of regions:(\d+)")
+#: checkMesh's OWN region count, which is a different question and a different spelling from the
+#: one above: `   *Number of regions: 3`, flagged with an asterisk and separated by a space, which
+#: `_REGIONS` (log.split's `Number of regions:2`) cannot match. See `mesh_pieces`.
+_CHECK_REGIONS = re.compile(r"^\s*\*?Number of regions:\s*(\d+)", re.M)
+#: The size of each of those pieces, written by checkMesh directly under the count whenever there
+#: is more than one: `  <<Writing region 0 with 35244229 cells to cellSet region0`.
+_PIECE_ROW = re.compile(r"^\s*<<Writing region (\d+) with (\d+) cells", re.M)
+#: The region's own cell total out of checkMesh's `Mesh stats` block, which the per-piece counts
+#: have to sum to for this reader to have seen all of them.
+_CHECK_CELLS = re.compile(r"^\s*cells:\s*(\d+)", re.M)
+#: The count snappy prints for the mesh it was HANDED, before a single point moves. Measured on
+#: job 743e489f: `Detected 4381369 illegal faces` at line 148, the same figure the final line
+#: carries at line 1307, so on that run the snap neither created nor removed one of them.
+_DETECTED = re.compile(r"Detected (\d+) illegal faces")
+#: The head of snappy's own per-check breakdown, printed for the initial mesh, after every mesh
+#: move, and for the final mesh - 20 times on job 743e489f. The LAST one describes the mesh that
+#: was written, which is why every reader here takes the last and not the first.
+_ERROR_HEAD = "Checking faces in error :"
+#: One row of that block: an indented label, a colon, a count. The block ends at the first line
+#: that does not match, which is `Finished meshing ...`, `Detected ...` or `Successfully moved
+#: mesh` depending on which of the 20 blocks it is.
+_ERROR_ROW = re.compile(r"^[ \t]+(\S.*?)\s*:\s*(\d+)\s*$")
+
+#: snappy's prose for each check, and the key this module reports it under. The printed label
+#: carries the THRESHOLD, which varies with the mesh (`face pyramid volume < 1.06e-17` on job
+#: 743e489f, `< 1e-15` on bf2), so the match is on the part of the label that does not move.
+#:
+#: NAMES, NOT A CAPTION. `Finished meshing with N illegal faces (concave, zero area or negative
+#: cell pyramid volume)` is hard-coded text that names three of these nine checks whatever fired:
+#: on job 743e489f those three account for 0 of 4,381,369 faces. The block above it is the
+#: diagnosis and this table is how it is read.
+FACES_IN_ERROR_CHECKS: tuple[tuple[str, str], ...] = (
+    ("non-orthogonality", "non_orthogonality"),
+    ("face pyramid volume", "face_pyramid_volume"),
+    ("face-decomposition tet quality", "tet_quality"),
+    ("concavity", "concavity"),
+    ("skewness", "skewness"),
+    ("interpolation weights", "interpolation_weights"),
+    ("volume ratio of neighbour cells", "volume_ratio"),
+    ("face twist", "face_twist"),
+    ("determinant", "determinant"),
+)
+
+
+def faces_in_error(log: str) -> dict:
+    """snappyHexMesh's own per-check breakdown of its illegal-face total, off the LAST block.
+
+    THE BLOCK IS PRINTED MORE THAN ONCE AND THE FIRST ONE IS A DIFFERENT MESH. Job 743e489f prints
+    it 20 times: once for the initial mesh (line 138), once after each mesh move, and once for the
+    final mesh (line 1296). Taking the first would describe the mesh handed TO snappy - which on
+    that run is the same arithmetic, and on a run where the snap broke something would be the one
+    block that cannot see it.
+
+    Returns `counts` keyed by `FACES_IN_ERROR_CHECKS`, `unnamed` for any row whose label this
+    table does not know, and `total` as the SUM of every row of the block, named and unnamed. The
+    caller compares that sum against the caption's own total: a block parsed wrong is worse than a
+    block not parsed, so the sum is evidence that this reader saw what snappy printed and not a
+    subset of it. `counts` is None when the log has no such block at all, with `why` saying so.
+    """
+    cut = log.rfind(_ERROR_HEAD)
+    if cut < 0:
+        return {"counts": None, "unnamed": {}, "total": None,
+                "why": "the log carries no 'Checking faces in error :' block, so snappy printed "
+                       "no per-check breakdown to read"}
+    counts: dict[str, int] = {}
+    unnamed: dict[str, int] = {}
+    for line in log[cut:].splitlines()[1:]:
+        m = _ERROR_ROW.match(line)
+        if not m:
+            break
+        label, n = m.group(1), int(m.group(2))
+        key = next((k for needle, k in FACES_IN_ERROR_CHECKS if needle in label), None)
+        if key is None:
+            unnamed[label] = unnamed.get(label, 0) + n
+        else:
+            counts[key] = counts.get(key, 0) + n
+    if not counts and not unnamed:
+        return {"counts": None, "unnamed": {}, "total": None,
+                "why": "the log's 'Checking faces in error :' block carries no readable row, so "
+                       "there is no breakdown to judge the caption's total against"}
+    return {"counts": counts, "unnamed": unnamed,
+            "total": sum(counts.values()) + sum(unnamed.values()), "why": ""}
 
 
 def snappy_verdict(log: str) -> dict:
@@ -442,12 +524,31 @@ def snappy_verdict(log: str) -> dict:
 
     `illegal` is None when the log carries no final line at all, which is a stage that died rather
     than one that passed. That distinction is the point: a missing verdict is not a clean verdict.
+
+    `illegal` IS UNCHANGED AND STAYS UNCHANGED - it is the caption's total, read exactly as it was
+    before, because `sandbox/result_limits`, `finalize` and three devtools engines read this dict.
+    What is new beside it is the per-check breakdown the caption is a lossy summary OF
+    (`faces_in_error`, `faces_in_error_unnamed`, `faces_in_error_sum`, `faces_in_error_why`) and
+    the count snappy reported for the mesh it was HANDED (`illegal_before_snap`). `gates.gate_snap`
+    is what judges them; nothing here decides anything.
     """
     finals = _FINISHED.findall(log)
     snapped = _SNAPPED.findall(log)
     layered = _LAYERED.findall(log)
+    block = faces_in_error(log)
+    detected = _DETECTED.search(log)
+    breakdown = {
+        "faces_in_error": block["counts"],
+        "faces_in_error_unnamed": block["unnamed"],
+        "faces_in_error_sum": block["total"],
+        "faces_in_error_why": block["why"],
+        # THE FIRST ONE, deliberately: `Detected N illegal faces` is printed for the initial mesh,
+        # so this is the count that was already there before the snap moved anything.
+        "illegal_before_snap": int(detected.group(1)) if detected else None,
+    }
     if not finals:
         return {"finished": False, "illegal": None, "snapped_cells": None, "layer_cells": None,
+                **breakdown,
                 "why": "the log carries no final 'Finished meshing ...' line, so this stage did "
                        "not reach a verdict. A missing verdict is not a clean one."}
     kind, count = finals[-1]
@@ -456,6 +557,7 @@ def snappy_verdict(log: str) -> dict:
         "illegal": 0 if kind == "without any errors" else int(count),
         "snapped_cells": int(snapped[-1]) if snapped else None,
         "layer_cells": int(layered[-1]) if layered else None,
+        **breakdown,
         "why": "",
     }
 
@@ -522,6 +624,52 @@ def cell_zones(text: str) -> dict[str, int]:
     is present and correct while both zones are empty, and that cost one wrong read.
     """
     return {m.group(1): int(m.group(2)) for m in _ZONE.finditer(text)}
+
+
+def mesh_pieces(log: str) -> dict:
+    """How many SEPARATE, face-disconnected pieces one delivered region came out in, off its own
+    `checkMesh -region <name>` log, with each piece's cell count.
+
+    NOT THE SAME COUNT AS `split_verdict`'S, and that is the whole reason this reader exists.
+    `splitMeshRegions` counts cellZONES (`Number of regions:2` on job 743e489f, which is what the
+    deliverable asked for and what `gate_split` judges); checkMesh counts FACE CONNECTIVITY inside
+    one of those regions and prints a different number for the same mesh. On job 743e489f:
+
+        log.checkMesh.fluid:62   *Number of regions: 3
+        log.checkMesh.solid:68   *Number of regions: 2
+        log.split:44              Number of regions:2
+
+    AND THE REGEX IS A DIFFERENT ONE TOO. `_REGIONS` above requires a digit immediately after the
+    colon, which is log.split's spelling (`Number of regions:2`); checkMesh writes
+    `   *Number of regions: 3` with a leading asterisk and a space, which that pattern does not
+    match at all. One reader for both would have returned None here and been read as "no count".
+
+    THE PER-PIECE CELL COUNTS ARE THE EVIDENCE, not the count on its own: checkMesh writes them
+    immediately underneath, and on job 743e489f they are what say WHICH pieces these are -
+    35,244,229 + 9,159 + 1 for the fluid, where the 9,159 are coarse background cells of
+    1.6356e-10 m3 each (= 1,498.0 mm3, the CAD's own 1,496.8 mm3 outlet bore to 0.08%) and the
+    third piece is a SINGLE cell. `cells_sum` against `region_cells` is the parse check, exactly as
+    `faces_in_error`'s sum is against the caption: both regions of that job sum to their own
+    `cells:` line exactly (35,253,389 and 34,060,243).
+
+    Everything here is None/empty with a `why` when the log does not carry it; a count that cannot
+    be read is evidence that is missing, never a verdict.
+    """
+    m = _CHECK_REGIONS.search(log)
+    rows = [(int(a), int(b)) for a, b in _PIECE_ROW.findall(log)]
+    tot = _CHECK_CELLS.search(log)
+    cells = [n for _i, n in sorted(rows)]
+    pieces = int(m.group(1)) if m else None
+    why = ""
+    if pieces is None:
+        why = ("the checkMesh log carries no 'Number of regions:' line, so how many separate "
+               "pieces this region came out in was not reported")
+    elif pieces > 1 and not cells:
+        why = ("checkMesh reported the piece count but none of its '<<Writing region N with M "
+               "cells' lines, so how big each piece is was not reported")
+    return {"pieces": pieces, "cells": cells, "why": why,
+            "cells_sum": sum(cells) if cells else None,
+            "region_cells": int(tot.group(1)) if tot else None}
 
 
 def split_verdict(log: str) -> dict:

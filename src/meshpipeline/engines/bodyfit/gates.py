@@ -647,13 +647,346 @@ def gate_regions(found, expected) -> Verdict:
                    f"all of {want} present" + (f", and also {extra}" if extra else ""))
 
 
+#: WHY A PIECE COUNT OVER ONE IS REPORTED AND NOT REFUSED, per material, and both halves of it are
+#: measured. A gate that refused either of these would be wrong about a part we have already read.
+#:
+#:   fluid  THIS CUSTOMER'S COOLANT IS LEGITIMATELY IN TWO PIECES. Measured on our own watertight
+#:          extraction, within 0.046% of the CAD's declared volume: the plate channels 52,140.3
+#:          mm3 and an 8 mm outlet bore 1,496.8 mm3, separated by a flat 0.500 mm of metal that
+#:          belongs to the ASSEMBLY and not to us; `Inlet` opens on the first, `Outlet` on the
+#:          second. AND IT IS ALSO WHAT A REAL DEFECT LOOKS LIKE: a 283M-cell run was refused on 6
+#:          fluid pieces of which 4 were 247.998 mm3 of METAL mislabelled as fluid - ordinary
+#:          background cells 3.3 to 3.9 mm deep in the metal, winding number 0.0000 against both
+#:          shells. The count alone cannot tell those two apart.
+#:   solid  A FACE-DISCONNECTED SOLID IS A PINCH, NOT A GAP. Measured on this part: each island
+#:          shares exactly 36 POINTS and ZERO faces with the main body, 59 pieces at 8-across and 5
+#:          at 2-across. checkMesh counts regions by FACE connectivity, so it calls a pinch a
+#:          separate region; the metal is one body and refusing it would refuse the part.
+#:
+#: AND THE RUN'S OWN REVIEWER BRIEF ASKS FOR THIS, which is how little of it is a new idea: job
+#: 743e489f's `review_brief.txt` opens by asking to "Verify that the channel walls follow the CAD
+#: geometry and that the internal passages remain open and connected as represented by the part".
+#: Connected as represented by the part is a piece count, and no gate on this route produced one.
+#:
+#: AND WHAT WOULD MOVE THIS TO A VERDICT, stated so the run that earns it can be recognised: the
+#: geometry scout ALREADY read this part before meshing - "6 parts, 58 candidate caps, 70 regions,
+#: 2 passages, 52,144.5599 + 1,517.227 mm3", the scout's own reading as the record carries it,
+#: which nothing here re-measured - so the number the fluid's count should be compared against
+#: EXISTS. It is not reachable from here: `manifest["flow_topology"]` is `""` on
+#: job 743e489f, `quality` carries no passage count, `GateCtx` carries workspace, engine, domain,
+#: intake patches, engine params and the manifest and nothing else, and
+#: `cad/fluid_passages.staged_passage_count` reads a `passages_read.json` that this route never
+#: writes because it never stages passages (the job's workspace holds no such file). Put the
+#: scout's passage count in the manifest and the fluid arm becomes `pieces > passages` - a
+#: comparison, still not a threshold. Until then this gate reports and says it is not judging.
+#: EVERY SENTENCE HERE IS ABOUT A PART THIS GATE IS NOT LOOKING AT. These are keyed on a region's
+#: MATERIAL, so a job reaches its row by having a region typed `fluid` or `solid` and nothing
+#: else - not by being the part the measurement was taken on. The first version of this table read
+#: "this customer's coolant is in two pieces in the CAD" and "measured on this part, each island
+#: shares exactly 36 points", which told any future job those were facts about ITS part; and the
+#: solid row ended "so the metal is one body and this count is not a defect", publishing the very
+#: verdict the surrounding gate says it is not reaching. Both are now attributed to the run they
+#: came from, and the solid row's verdict is struck. The 36-points/59-pieces reading is also not
+#: this route's: `cfmesh_conjugate/conjugate.py:2091,2095` measured it on the STAIRCASE route at
+#: 8-across and 2-across, and nothing has measured a body-fitted run's islands at all.
+PIECE_COUNT_UNJUDGED: dict[str, str] = {
+    "fluid": ("nothing on this route carries the number this should be compared against: the "
+              "geometry scout reads a passage count off the part before meshing, but its reading "
+              "is not in the mesher's workspace and this route stages no passages, so there is no "
+              "passage count here to compare a piece count with. More than one piece is not a "
+              "defect on its face and it is also the shape of a real one, and both readings are "
+              "off OTHER runs, not this part: one customer assembly's coolant is genuinely in two "
+              "CAD pieces (channels 52,140.3 mm3 and an 8 mm outlet bore 1,496.8 mm3, separated "
+              "by 0.500 mm of the assembly's own metal), while a 283M-cell run was refused on 6 "
+              "fluid pieces of which 4 were 247.998 mm3 of metal mislabelled as fluid. Which of "
+              "those this count is has not been established here"),
+    "solid": ("a solid in face-disconnected pieces can be a PINCH rather than a gap, and on the "
+              "one part where that was measured - the staircase route at 8-across and 2-across, "
+              "not this one - each island shared exactly 36 points and ZERO faces with the main "
+              "body across 59 and 5 pieces. Nothing has measured whether these pieces are pinches, "
+              "so the count is reported and not judged"),
+}
+
+#: The answer for a region whose material this gate has no reading for, which is neither of the two
+#: above. It says the same thing without borrowing either measurement.
+PIECE_COUNT_UNJUDGED_ANY = (
+    "nothing on this route carries the number this should be compared against, and this gate has "
+    "no measurement of its own for this material, so the count is reported and not judged"
+)
+
+
+def gate_mesh_pieces(region: str, v: dict, *, region_type: str = "") -> Verdict:
+    """How many separate pieces a delivered region came out in - EVIDENCE first, verdict second.
+
+    MEASURED, job 743e489f, and the reason this exists: `log.checkMesh.fluid:62` says
+    `*Number of regions: 3` and `:105` says `Mesh OK.`, `log.checkMesh.solid:68` says 2 and `:110`
+    says `Mesh OK.` - one asterisk, no `Failed N mesh checks`, so `gate_check_mesh` PASSES both
+    and `gate_regions` passes because both NAMED regions exist. The count did reach the manifest,
+    inside the prose of `checkmesh_why`, where nothing parses it and where it survives only
+    because `gate_check_mesh` keeps five evidence lines and this is one of them. A delivered
+    coolant in pieces is what this product has been refused on before, and no gate said a word.
+
+    THE RULE, and `PIECE_COUNT_UNJUDGED` above carries the measurements behind it:
+      - no count in the log: N/A, saying so. A count that was not reported is not a clean one, but
+        it is also not this gate's to invent, and the log need not have come home.
+      - exactly one piece: PASS. One connected body is the only answer this gate can call clean on
+        its own, and checkMesh prints it without an asterisk.
+      - more than one: the count and every piece's cell count are reported, and the verdict is
+        N/A - UNJUDGED, naming why. Both materials have a recorded reading that says a count over
+        one is not by itself a defect, and nothing reachable from a gate says what the right count
+        is. An invented threshold here would refuse this customer's own CAD.
+
+    N/A AND NOT A FAIL IS DELIBERATE, and so is N/A rather than a PASS. `judge` scores a roster of
+    nothing but N/A as a FAIL, so this verdict must not be the only thing a roster carries for a
+    region; `gate_chain._gate_checkmesh` keeps each region's own checkMesh verdict beside it.
+    THAT IS NOT THE ARRANGEMENT THIS FIRST CLAIMED: it said "exactly the arrangement `gate_angle`
+    has beside `gate_position`", and `gate_angle` genuinely goes through `_verdicts` -> `judge`
+    (`gate_chain.py:190-192`) while this verdict is only stringified into `logger.info` and into
+    the refusal join (`gate_chain.py:153-159`). So `None` against `True` changes the `N/A` against
+    `PASS` prefix of a logged line and nothing a roster scores today. It is still the honest
+    prefix - nothing here reached a verdict - but it buys no safety, and what the choice is really
+    for is the change that DOES score this verdict. A FAIL would send the pipeline into
+    another attempt of a chain that is deterministic in this: job 743e489f's 8,311.8 s would be
+    spent again to produce the same three pieces, which is the error the snap gate was just
+    corrected for.
+    """
+    name = f"pieces {region}" if region else "pieces"
+    n = v.get("pieces")
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        return Verdict(name, None, str(v.get("why") or "no piece count was read for this region"))
+    cells = [int(c) for c in (v.get("cells") or []) if isinstance(c, int)]
+    if n == 1:
+        return Verdict(name, True, "one connected body: checkMesh found no part of this region "
+                                   "that is disconnected from the rest by face")
+    said = f"{region or 'this region'} came out in {n} separate pieces that share no face"
+    if cells:
+        said += (" (" + ", ".join(f"{c:,} cell" + ("" if c == 1 else "s")
+                                  for c in sorted(cells, reverse=True)) + ")")
+        total = v.get("region_cells")
+        if isinstance(total, int) and total > 0:
+            said += (f"; they sum to this region's own {total:,} cells exactly"
+                     if sum(cells) == total else
+                     f"; they sum to {sum(cells):,} against this region's own {total:,} cells, so "
+                     f"this reading is not the whole of what checkMesh printed")
+        # THE SMALLEST PIECE IS THE FACT A READER MOST NEEDS, so it is not nested under whether
+        # the region's own `cells:` line was readable. It used to sit inside the `region_cells`
+        # branch above, which made the one fact that distinguishes "a second passage" from "a
+        # single stray cell" disappear whenever that line could not be read.
+        said += (f", and the smallest of them is {min(cells):,} cell"
+                 + ("" if min(cells) == 1 else "s"))
+    elif v.get("why"):
+        said += f", and {v['why']}"
+    return Verdict(name, None, said + ". UNJUDGED: "
+                   + PIECE_COUNT_UNJUDGED.get(str(region_type or ""), PIECE_COUNT_UNJUDGED_ANY))
+
+
+#: WHAT THE CAPTION'S TOTAL IS MADE OF, which is the whole reason this gate reads a breakdown
+#: instead of a number. `Finished meshing with N illegal faces (concave, zero area or negative cell
+#: pyramid volume)` is hard-coded text: it names three of the nine checks snappy prints
+#: IMMEDIATELY ABOVE IT and is printed whatever actually fired. Two runs of this route, each
+#: summing to its caption exactly:
+#:
+#:     job 743e489f, 2026-12-14, the real Corintis plate, N = 4,381,369
+#:         volume ratio of neighbour cells < 0.01      4,373,065     99.81%
+#:         interpolation weights (0..1) < 0.02             8,304
+#:         the other seven, face pyramid volume included       0
+#:
+#:     bf2, 2026-12-06, the same part, N = 47,341
+#:         non-orthogonality > 75 degrees                 47,192     99.69%
+#:         face-decomposition tet quality < 1e-15            113
+#:         concavity > 80 degrees                             28
+#:         determinant < 0.001                                 6
+#:         face twist < 0.02                                   2
+#:         face pyramid volume                                 0
+#:
+#: In BOTH the caption's three named conditions account for 0 and 28 faces, and in both the
+#: pyramid-volume test - the INVERTED-CELL one, the only class in that caption no solver can
+#: integrate over - is zero. Read literally, the caption made a neighbour-volume-ratio count look
+#: like negative-volume cells.
+#:
+#: THE CHECKS A NON-ZERO COUNT OF WHICH THIS GATE DEFERS, AND WHO - IF ANYONE - JUDGES EACH ONE ON
+#: THIS ROUTE. Two of the four are judged here and two are judged by nobody, and the difference is
+#: stated because the sentence this gate prints says it to a customer. A check this module's table
+#: cannot name is not deferred at all:
+#:
+#:     non_orthogonality      JUDGED, by `gate_check_mesh`: it reads the `Mesh non-orthogonality
+#:                            Max:` line of the SAME mesh's own checkMesh and fails on its
+#:                            `Failed N mesh checks`. On job 743e489f that line is `Max: 50.26
+#:                            Non-orthogonality check OK` beside snappy's 0.
+#:                            (`openfoam_criteria.MAX_NON_ORTHO` states the 65-degree bar with
+#:                            `gating=False`, so it is the number, not the judge.)
+#:     skewness               JUDGED, by `gate_check_mesh`, the same way: `Max skewness = 3  OK`
+#:                            on job 743e489f, on the same mesh snappy was counting, and that
+#:                            gate keeps the line in its evidence.
+#:     interpolation_weights  NOT JUDGED ON THIS ROUTE, and this gate says so rather than naming a
+#:     volume_ratio           judge. All three reasons were checked, not assumed:
+#:                              - `openfoam_criteria.MIN_FACE_WEIGHT` (0.02) and `MIN_VOL_RATIO`
+#:                                (0.01) are both declared `gating=False`, so neither is a bar
+#:                                anything refuses on;
+#:                              - `engines/bodyfit/criteria.py` publishes NEITHER row, so this
+#:                                route has no per-region minimum to draw a bar on;
+#:                              - this route's checkMesh runs WITHOUT `-allGeometry`
+#:                                (`native.stages`: `checkMesh -constant -region <name>`), and
+#:                                without it checkMesh never prints either class at all - job
+#:                                743e489f's `log.checkMesh.fluid` goes from `Max skewness = 3`
+#:                                straight to `Coupled point location match`.
+#:                            These two were 100% of job 743e489f's count, so on that run the
+#:                            whole of what was deferred was deferred to nobody. The gate reports
+#:                            the count and names the gap; it does not invent a judge for it.
+#:
+#: WHY THOSE TWO BARS ARE NOT THIS GATE'S VERDICT, in measurements:
+#:
+#:   - THE SNAP DID NOT DO IT. On job 743e489f the identical block, every sub-count equal, is
+#:     printed at line 148 for the mesh handed TO snappy (`Detected 4381369 illegal faces`,
+#:     `Checked initial mesh in = 22.48 s`) and at line 1296 for the mesh written out. A gate on
+#:     the SNAP that refuses these refuses the PLAN's lattice, and the pipeline's answer to this
+#:     gate is to run the identical chain again: that run went to attempt 2 of 5 on a mesh of
+#:     69,313,632 cells that took 8,311.8 s to build.
+#:   - THE LATTICE IS ANISOTROPIC BY DESIGN, because Corintis require body-fitted walls. The
+#:     plan's cell is (7.5571, 845.4286, 99.9997) um, an aspect of 111.8, which the same mesh's
+#:     checkMesh reports as `Max aspect ratio = 106.813554849  OK`. Its own `Min volume
+#:     3.77853682502e-13` over `Max volume 1.63557501397e-10` is 0.00231, under the 0.01 bar
+#:     before a single face is examined, so the coarse-to-fine grading cannot clear minVolRatio
+#:     on this lattice at all.
+#:   - A DELIVERED MESH CARRIES BOTH MISSES. Job f55ef23e, the conjugate route, published weight
+#:     minima 0.0166905 and 0.0197908 against the 0.02 bar and volume ratios 0.00551243 and
+#:     0.0018164 against the 0.01 bar - both regions under both bars - and was delivered and
+#:     solved (`engines/cfmesh_conjugate/criteria.py`, which carries those six numbers).
+#:   - UNMEASURED: what 4,373,065 faces under 0.01 (2.06% of this mesh's 212,270,708 faces) costs
+#:     the solve on THIS route. `MIN_VOL_RATIO`'s own rationale says first-order accuracy locally
+#:     rather than a refusal, and this route publishes no per-region minimum to draw a bar on -
+#:     `engines/bodyfit/criteria.py` declares neither of these two rows. This gate does not claim
+#:     the cost is zero. It claims the count is not a verdict on the snap and not a reason to
+#:     rebuild a byte-identical mesh.
+SNAP_DEFERRED_CHECKS: tuple[str, ...] = (
+    "non_orthogonality", "skewness", "interpolation_weights", "volume_ratio",
+)
+
+#: THE CLASS NO LIST MAY DEFER, subtracted from the deferred set rather than merely absent from
+#: it, so that adding `face_pyramid_volume` to the tuple above cannot turn this gate into "ignore
+#: illegal faces". `face pyramid volume` is the inverted/zero-volume-cell test and it is
+#: `openfoam_criteria.FATAL_TOPOLOGY` in the shared table - gating=True, "No solver or scheme can
+#: integrate over them". `tet_quality` is beside it because checkMesh calls that one an Error in
+#: its own words: `***Error in face tets: 22 faces with low quality or negative volume
+#: decomposition tets` is, per `cfmesh_conjugate/foam_exec.py`, the only line in either of the
+#: plate's two checkMesh reports that checkMesh itself labels an Error.
+SNAP_FATAL_CHECKS: tuple[str, ...] = ("face_pyramid_volume", "tet_quality")
+
+#: EVERY OTHER CHECK BLOCKS BY DEFAULT - concavity, face twist, determinant, and any row the
+#: breakdown carries that `native.FACES_IN_ERROR_CHECKS` cannot name. This is the conservative
+#: direction and it is NOT a measured harm threshold:
+#:
+#:   - `determinant`: `render/mesh_facts.py:127` records that a count under the 0.001 floor is not
+#:     by itself a folded cell ("a POSITIVE minimum means nothing is folded however many sit under
+#:     the advisory floor"), and this gate has only the count. (`cfmesh_conjugate/foam_exec.py:78`
+#:     and `:84-86` carry the determinant MEASUREMENT, not that sentence - this block cited them
+#:     for it.)
+#:   - `concavity`: a DELIVERED conjugate mesh carried 3,676,061 concave cells by checkMesh's own
+#:     extended check (same file), so a non-zero count here is not known to be fatal.
+#:
+#: They block anyway because nothing on THIS route has measured snappy's own counts for them
+#: against anything, and the two errors are not symmetric: being wrong in this direction costs one
+#: rebuild of a mesh that exists, and being wrong in the other ships a mesh that cannot be solved.
+#: A run refused on one of these three alone is the measurement that would move it, and the
+#: refusal names the check and the count so that run can be found.
+#:
+#: How each key is spelled in a sentence a customer or a reviewer reads. No threshold is restated
+#: here: the one that varies with the mesh is the pyramid-volume floor (`< 1.06e-17` on job
+#: 743e489f, `< 1e-15` on bf2) and the rest are the case's own `meshQualityControls`, echoed at the
+#: top of every snappy log.
+SNAP_CHECK_LABELS: dict[str, str] = {
+    "non_orthogonality": "non-orthogonality over the relaxed bar",
+    "face_pyramid_volume": "face pyramid volume under the floor (the inverted-cell test)",
+    "tet_quality": "face-decomposition tet quality",
+    "concavity": "concavity over the bar",
+    "skewness": "skewness over the bar",
+    "interpolation_weights": "interpolation weights under the bar",
+    "volume_ratio": "volume ratio of neighbour cells under the bar",
+    "face_twist": "face twist under the bar",
+    "determinant": "cell determinant under the floor",
+}
+
+#: WHO JUDGES A DEFERRED CHECK ON THIS ROUTE, and `None` where the honest answer is nobody. The
+#: table above carries the evidence for each entry; this is the half of it the gate says out loud,
+#: because the alternative - one sentence reading "every one of them is in a check this gate defers
+#: to another judge" - was FALSE for 100% of job 743e489f's 4,381,369 faces. A key absent from this
+#: map is not deferred at all (`_snap_blockers` blocks it), so the gate cannot defer to a judge
+#: this map does not name.
+SNAP_DEFERRED_JUDGES: dict[str, str | None] = {
+    "non_orthogonality": "this mesh's own checkMesh, read by gate_check_mesh",
+    "skewness": "this mesh's own checkMesh, read by gate_check_mesh",
+    "interpolation_weights": None,
+    "volume_ratio": None,
+}
+
+#: WHY THE TWO UNJUDGED ONES ARE UNJUDGED, in one sentence a customer reads, every clause of it
+#: checked against the tree rather than assumed. See the block above SNAP_DEFERRED_CHECKS.
+SNAP_UNJUDGED_WHY = (
+    "NO gate on this route judges these: openfoam_criteria declares both advisory "
+    "(MIN_FACE_WEIGHT 0.02 and MIN_VOL_RATIO 0.01, gating=False), bodyfit/criteria.py publishes "
+    "neither row, and this route's checkMesh runs without -allGeometry so it never prints either "
+    "class at all"
+)
+
+
+def _snap_blockers(rows: dict[str, int], unnamed: dict[str, int]) -> list[tuple[str, int]]:
+    """The (label, count) pairs this gate refuses a mesh on, largest first.
+
+    DEFERRAL IS SUBTRACTED FROM, NOT CHECKED BEFORE: `SNAP_FATAL_CHECKS` is removed from the
+    deferred set here, so a later edit that adds `face_pyramid_volume` to `SNAP_DEFERRED_CHECKS`
+    still refuses an inverted cell. An `unnamed` row is never deferred - a check this reader
+    cannot name is a check nobody has decided about.
+    """
+    deferred = set(SNAP_DEFERRED_CHECKS) - set(SNAP_FATAL_CHECKS)
+    named = [(SNAP_CHECK_LABELS.get(k, k), n) for k, n in rows.items()
+             if n > 0 and k not in deferred]
+    return sorted(named + [(k, n) for k, n in unnamed.items() if n > 0], key=lambda r: -r[1])
+
+
 def gate_snap(v: dict) -> Verdict:
-    """snappyHexMesh's own illegal-face count, put into the roster.
+    """What snappyHexMesh ACTUALLY REPORTED about the mesh it wrote, put into the roster.
 
     MEASURED: `snap finished=True illegal=7431` scored ROSTER PASS and exit 0, and so did
     `finished=False illegal=None`, which is a stage that DIED rather than one that passed.
     `native.snappy_verdict` already draws that distinction in words - "A missing verdict is not a
-    clean one" - and the roster threw it away.
+    clean one" - and the roster threw it away. Both still fail here, and the second of them fails
+    on the same line it always did.
+
+    AND THEN IT OVERSHOT. Tightened from "ignore the count" to "any non-zero count is a refusal",
+    this gate refused job 743e489f on 2026-12-14: a two-region 69,313,632-cell body-fitted plate,
+    8,311.8 s of chain, `rc 0`, `mesh_ok True`, `Mesh OK.` from checkMesh on BOTH regions - and
+    `[MESH] FAIL  snap`, then attempt 2 of 5 on an identical mesh. 99.81% of that count is one
+    check, the neighbour volume ratio, which the same mesh's checkMesh passes and which was
+    already there in the mesh handed to the snap. See `SNAP_DEFERRED_CHECKS` above for the
+    breakdown of both measured runs and for who judges each check.
+
+    THE RULE, AND IT IS NOT "IGNORE ILLEGAL FACES":
+      - no verdict, or no count: FAIL, unchanged.
+      - a count with no breakdown, or a breakdown that does not SUM to the caption: FAIL. A block
+        parsed wrong is worse than one not parsed, so an unattributed count gets the strict answer
+        this gate had before, with the caption named as the caption rather than as a diagnosis.
+      - any face in `SNAP_FATAL_CHECKS`, or in any check that is not deferred, or in a row this
+        reader cannot name: FAIL, naming the check and its count.
+      - every flagged face in a deferred check: PASS, naming the counts and, per check,
+        `SNAP_DEFERRED_JUDGES`' answer to who judges it on this route - including when that answer
+        is NOBODY, which it was for 100% of job 743e489f's faces.
+
+    AND THE PASS SENTENCE NAMED A JUDGE THAT DOES NOT EXIST, which is the second correction here.
+    It read "every one of them is in a check this gate defers to another judge", and on job
+    743e489f both checks that fired - interpolation weights and volume ratio, 4,381,369 faces
+    between them - are judged by nothing on this route: both bars are `gating=False`,
+    `bodyfit/criteria.py` publishes neither row, and this route's checkMesh runs without
+    `-allGeometry` so it never prints either class. This file's own UNMEASURED note said as much
+    four paragraphs above the sentence that contradicted it. The count is still not a refusal, for
+    the three measurements above; what changes is that the gate now says the count is UNJUDGED and
+    by whom it is not judged, instead of borrowing a judge's authority.
+
+    WHERE THAT PUTS THE TWO RUNS ON THE RECORD. bf2's 47,341 still FAILS - on its 113
+    tet-quality faces, 28 concave and 8 more, not on the 47,192 non-orthogonal ones that are
+    99.69% of its caption. The docstring's own `illegal=7431` still FAILS too: no breakdown was
+    ever recorded for it, so it is refused for want of attribution. Neither verdict moves; what
+    moves is the sentence, and the one shape that is now a PASS is a mesh whose every flagged face
+    is in a bar `openfoam_criteria` declares advisory and checkMesh passes on the same mesh.
     """
     if not v.get("finished"):
         return Verdict("snap", False, v.get("why") or "the snap did not reach a verdict")
@@ -661,14 +994,86 @@ def gate_snap(v: dict) -> Verdict:
     if illegal is None:
         return Verdict("snap", False,
                        "the snap reports no illegal-face count, so it did not reach a verdict")
-    if illegal > 0:
-        return Verdict("snap", False,
-                       f"the snap finished with {illegal:,} illegal face(s), which it reports "
-                       f"itself and which no later stage removes")
     cells = v.get("snapped_cells")
+    tail = f", {cells:,} cells" if isinstance(cells, int) else ""
+    if illegal == 0:
+        return Verdict("snap", True, "finished with no illegal faces" + tail)
+
+    rows_in, unnamed_in = v.get("faces_in_error"), v.get("faces_in_error_unnamed") or {}
+    try:
+        rows = {str(k): int(n) for k, n in dict(rows_in or {}).items()}
+        unnamed = {str(k): int(n) for k, n in dict(unnamed_in).items()}
+    except (TypeError, ValueError):
+        rows, unnamed = {}, {}
+    # THE READER'S OWN SUM AND NOT ONE RECOMPUTED HERE. The point of the comparison is that the
+    # figures this gate is about to judge are the whole of what snappy printed, so the sum has to
+    # come from the reader that parsed the block; adding these rows up again would agree with
+    # itself whatever it missed. A sum that is absent or not a number is therefore the same answer
+    # as a sum that disagrees - judged below, where the mismatch is reported - rather than a
+    # `{None:,}` on the way out.
+    total_in = v.get("faces_in_error_sum")
+    total = total_in if isinstance(total_in, int) and not isinstance(total_in, bool) else None
+    # THE CAPTION IS NOT A DIAGNOSIS AND AN UNREAD BLOCK IS NOT AN ABSENT ONE. Either way the
+    # answer is the strict one, because what fired is unknown - and the sentence says that rather
+    # than repeating the caption's three names as if they were the finding.
+    if not rows and not unnamed:
+        return Verdict("snap", False,
+                       f"the snap's caption totals {illegal:,} face(s) in error and no per-check "
+                       f"breakdown could be read, so which of its nine checks fired is unknown: "
+                       f"{v.get('faces_in_error_why') or 'no breakdown on this verdict'}. The "
+                       f"caption names three checks whatever fired, so it cannot stand in for "
+                       f"one. Refused for want of attribution" + tail)
+    if total != illegal:
+        return Verdict("snap", False,
+                       f"the snap's per-check breakdown sums to "
+                       f"{f'{total:,}' if total is not None else 'no readable figure'} and its "
+                       f"caption says {illegal:,}, so this gate did not read what snappy printed: "
+                       f"{dict(sorted(rows.items()))}"
+                       + (f" plus unnamed {dict(sorted(unnamed.items()))}" if unnamed else "")
+                       + ". A breakdown parsed wrong is worse than one not parsed, so the count "
+                         "is refused unattributed rather than judged per check" + tail)
+
+    blocking = _snap_blockers(rows, unnamed)
+    # THE KEY TRAVELS WITH THE LABEL, because the sentence below has to look each check's judge up
+    # in `SNAP_DEFERRED_JUDGES` - and the honest answer for two of the four is that there is none.
+    deferred_hit = [(k, SNAP_CHECK_LABELS.get(k, k), n) for k, n in sorted(rows.items())
+                    if n > 0 and k in set(SNAP_DEFERRED_CHECKS) - set(SNAP_FATAL_CHECKS)]
+    said = ", ".join(f"{lab} {n:,}" for lab, n in blocking)
+    aside = (f", and the {sum(n for *_x, n in deferred_hit):,} face(s) in deferred checks ("
+             + ", ".join(f"{lab} {n:,}" for _k, lab, n in deferred_hit)
+             + ") are not what this refuses") if deferred_hit else ""
+    # THE HANDOVER COUNT, said only when it is equal, because that is the measurement: the same
+    # faces were already in the mesh snappy was given, so "the snap finished with N" was not just
+    # unattributed, it credited the wrong stage.
+    before = v.get("illegal_before_snap")
+    handover = (f". The same {illegal:,} was reported for the mesh handed TO the snap, so the snap "
+                f"neither created nor removed any of them" if before == illegal else "")
+    if blocking:
+        return Verdict("snap", False,
+                       f"the snap flagged {sum(n for _l, n in blocking):,} face(s) in check(s) "
+                       f"this gate does not defer: {said}{aside}. Its caption's total of "
+                       f"{illegal:,} names three checks whatever fired, so these counts are the "
+                       f"finding and the caption is not{handover}" + tail)
+    # WHO JUDGES WHAT, CHECK BY CHECK, and `None` said as nobody. Grouped by judge so a run whose
+    # faces are split between a judged check and an unjudged one reads as two statements and not as
+    # one averaged claim.
+    judged: dict[str, list[str]] = {}
+    unjudged: list[str] = []
+    for k, lab, n in deferred_hit:
+        who = SNAP_DEFERRED_JUDGES.get(k)
+        if who:
+            judged.setdefault(who, []).append(f"{lab} {n:,}")
+        else:
+            unjudged.append(f"{lab} {n:,}")
+    parts = [", ".join(hits) + f" - judged by {who}" for who, hits in judged.items()]
+    if unjudged:
+        parts.append(", ".join(unjudged) + f" - {SNAP_UNJUDGED_WHY}")
     return Verdict("snap", True,
-                   "finished with no illegal faces"
-                   + (f", {cells:,} cells" if isinstance(cells, int) else ""))
+                   f"finished with {illegal:,} face(s) in error, none of them in a check this "
+                   f"gate blocks on: " + "; ".join(parts)
+                   + f". The inverted-cell test (face pyramid volume) is "
+                     f"{rows.get('face_pyramid_volume', 0):,}, and the breakdown sums to the "
+                     f"caption exactly{handover}" + tail)
 
 
 def gate_block_mesh(text: str | None) -> Verdict:

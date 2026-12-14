@@ -22,6 +22,7 @@ import logging
 
 from meshpipeline.contracts.failure_cause import FailureCause
 from meshpipeline.engines.bodyfit import gates as G
+from meshpipeline.engines.bodyfit import native as N
 from meshpipeline.engines.gates import GateCtx, GateSpec, refuse
 from meshpipeline.pipeline.enums import FailureSection
 
@@ -95,6 +96,37 @@ def _gate_regions(ctx: GateCtx) -> tuple[bool, str]:
     return ok, ("" if ok else refuse(f"[MESH] {why}", FailureCause.REGION_SPLIT))
 
 
+def _piece_lines(ctx: GateCtx, rows: list) -> list[str]:
+    """Each delivered region's piece count, as evidence, on every run and whatever the verdict.
+
+    WHY THE LOG AND NOT THE MANIFEST ROW. The count IS in the row already - inside the prose of
+    `checkmesh_why`, where `gate_check_mesh` put it as one of five evidence lines ("Mesh OK:
+    cells: 35253389 | *Number of regions: 3 | Max aspect ratio ... "). Parsing a sentence back out
+    of a sentence is the fragile half of that: the line survives only while the piece count is one
+    of the first five lines that gate keeps, and the per-piece cell counts - which are what say
+    which pieces these ARE - never reach the row at all. So this reads `log.checkMesh.<name>`,
+    which is beside `log.blockMesh` that `_block_log` already reads from the same workspace.
+
+    A LOG THAT DID NOT COME HOME IS N/A AND NOT A FAIL, for the reason `_gate_checkmesh` gives
+    below: the judgement was made on the mesher, and a region that was checked must not be made to
+    look unchecked by a file that was not carried back.
+    """
+    out = []
+    for r in rows:
+        nm = str(r.get("name") or "")
+        try:
+            text = (ctx.workspace / f"log.checkMesh.{nm}").read_text(errors="replace")
+        except OSError as exc:
+            out.append(G.Verdict(f"pieces {nm}", None,
+                                 f"log.checkMesh.{nm} is not in the workspace "
+                                 f"({exc.strerror or exc}), so how many separate pieces this "
+                                 f"region came out in was not read here").line())
+            continue
+        out.append(G.gate_mesh_pieces(nm, N.mesh_pieces(text),
+                                      region_type=str(r.get("type") or "")).line())
+    return out
+
+
 def _gate_checkmesh(ctx: GateCtx) -> tuple[bool, str]:
     """Every delivered region's own checkMesh verdict, read off the manifest rows.
 
@@ -102,16 +134,29 @@ def _gate_checkmesh(ctx: GateCtx) -> tuple[bool, str]:
     region's log on the mesher, where the log is, and `finalize` carried its answer and its reason
     into the row. Re-running the judgement here against a log that may not have come home would
     make a region that was checked look unchecked.
+
+    AND THE PIECE COUNT RIDES WITH IT, because this is the gate that speaks for each region's own
+    checkMesh and the piece count is a line of that same report. `gates.gate_mesh_pieces` can only
+    PASS (one connected body) or decline to judge, never refuse - see its docstring for why - so it
+    cannot change this gate's answer. What it changes is that the count is on the record for every
+    run instead of for none: it is logged whatever the verdict, and it is carried into the refusal
+    when this gate refuses. WHAT IT STILL DOES NOT REACH is the customer on a sound mesh:
+    `pipeline/executor.py` publishes only `GateSpec.proves` for a gate that passed and discards the
+    feedback, so a number cannot be published from here at all. Carrying it to the delivered
+    manifest is `finalize`'s to do.
     """
     rows = _q(ctx).get("regions") or []
     if not rows:
         return False, refuse(
             "[MESH] the manifest carries no region rows, so no region of this mesh has been "
             "checked. An unchecked region is not a clean one", FailureCause.ENGINE_CRASHED)
+    pieces = _piece_lines(ctx, rows)
+    for line in pieces:
+        logger.info("bodyfit checkmesh evidence: %s", line)
     bad = [f"{r.get('name')}: {r.get('checkmesh_why') or 'no verdict recorded'}"
            for r in rows if r.get("checkmesh_verdict") != "passed"]
     if bad:
-        return False, refuse("[MESH] " + "; ".join(bad), FailureCause.MESH_QUALITY)
+        return False, refuse("[MESH] " + "; ".join(bad + pieces), FailureCause.MESH_QUALITY)
     return True, ""
 
 
@@ -302,15 +347,47 @@ BODYFIT_GATES: tuple[GateSpec, ...] = (
              proves="Every stage of the build ran to completion - nothing was skipped and nothing "
                     "exited on an error",
              cause=FailureCause.ENGINE_CRASHED),
+    # THIS SENTENCE IS PUBLISHED AS A PASSED CHECK, which is why it may not say "no illegal
+    # faces". `pipeline/executor.py` publishes `proves` with `acheck(..., ok=True)` for every gate
+    # that passes and throws the gate's own feedback away, so this string is the WHOLE of what a
+    # customer is told about the snap on a sound mesh. It used to read "The snap finished and left
+    # no illegal faces behind it" and was published, ticked, on job 743e489f - a mesh snappy's own
+    # final block says carries 4,381,369 faces in error. What `gates.gate_snap` actually proves is
+    # the attribution: every flagged face accounted for to the check that flagged it, and none in
+    # the inverted-cell test or in any other check this gate blocks on.
+    #
+    # AND IT MAY NOT NAME WHO JUDGES THE REST, because that differs per check and this string is
+    # fixed. The first correction of it said the remainder sits "only in a conditioning bar
+    # OpenFOAM itself declares advisory", and that was untrue twice over on the branches it
+    # covers. `gate_snap` also passes on `skewness` and `non_orthogonality`, which are JUDGED by
+    # this mesh's own checkMesh and which the verdict line says so of - the opposite of advisory;
+    # `grep -rn skew src/meshpipeline/engines/openfoam_criteria.py` has no match at all, so
+    # nothing on this route declares skewness advisory. And "OpenFOAM itself declares" attributed
+    # this repo's own call to OpenFOAM: `MIN_FACE_WEIGHT.rationale` ends "Advisory - the FV
+    # solvability gate is the hard check", which is Hexera's judgement, not the solver's.
+    # Which judge applies to which remaining check is in `gate_snap`'s own verdict line, where it
+    # is computed per check (`SNAP_DEFERRED_JUDGES`); this string says only what is true of every
+    # pass, and points at that line for the rest.
     GateSpec(key="snapped", check=_gate_snap, section=FailureSection.MESH,
-             proves="The snap finished and left no illegal faces behind it",
+             proves="Every face snappyHexMesh flagged on the finished mesh is accounted for to "
+                    "the check that flagged it, and none of them are in the inverted-cell test or "
+                    "in any other check this gate refuses a mesh for. Its verdict line names each "
+                    "remaining check, its count and who judges it - which is not a claim that it "
+                    "flagged none",
              cause=FailureCause.ENGINE_CRASHED),
     GateSpec(key="regions_split", check=_gate_regions, section=FailureSection.MESH,
              proves="Every region your case is made of has its own mesh, and there is no extra one",
              cause=FailureCause.REGION_SPLIT),
     GateSpec(key="checkmesh", check=_gate_checkmesh, section=FailureSection.MESH,
+             # WHAT THAT CHECK DOES AND DOES NOT SETTLE. checkMesh counts the separate,
+             # face-disconnected pieces a region came out in and flags the count with an asterisk,
+             # but it does not fail on it and says nothing about how many there should be - so
+             # `Mesh OK.` is printed over a coolant in three pieces (job 743e489f). The count is
+             # read here (`_piece_lines`) and reported; the clause below is so that passing this
+             # gate is not read as a claim that each region is one connected body.
              proves="OpenFOAM's own mesh checker passed every delivered region, checked by name "
-                    "rather than as one merged block",
+                    "rather than as one merged block - which is its verdict on each region's "
+                    "validity, not a count of how many separate pieces that region is in",
              cause=FailureCause.MESH_QUALITY),
     GateSpec(key="wall_position", check=_gate_position, section=FailureSection.GEOMETRY,
              proves="Your channel walls sit on the CAD surface, measured as the exact distance "
