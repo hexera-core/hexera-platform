@@ -105,6 +105,42 @@ def _elements(gmsh, controls: list[dict[str, Any]], applied: list[dict[str, Any]
     return order
 
 
+#: a linear mesh with an element under this shape (minSICN) gets Netgen's optimiser - only then, since it also
+#: moves sizes away from the ones asked for (the product's own FEA floor: engines/gmsh/driver.SICN_FLOOR)
+SLIVER_FLOOR = 0.1
+
+
+def _worst_tet4(gmsh) -> float | None:
+    tags, _n = gmsh.model.mesh.getElementsByType(4)
+    if not len(tags):
+        return None
+    return float(min(gmsh.model.mesh.getElementQualities(list(tags), "minSICN")))
+
+
+def _mend_slivers(gmsh, result: dict[str, Any]) -> None:
+    """Badly shaped tetrahedra (under SLIVER_FLOOR) get Netgen's optimiser; kept only when the worst one is better."""
+    worst = _worst_tet4(gmsh)
+    if worst is None or worst >= SLIVER_FLOOR:
+        return
+    try:
+        gmsh.model.mesh.optimize("Netgen")
+    except Exception as exc:      # noqa: BLE001 - the mesh as it was
+        result["notes"].append(f"the shape pass did not run: {exc}")
+        return
+    after = _worst_tet4(gmsh)
+    result["notes"].append(f"worst element shape {worst:.3g} was improved by gmsh's Netgen pass to {after:.3g}"
+                           if after is not None and after > worst else
+                           f"worst element shape {worst:.3g}; gmsh's Netgen pass could not improve it")
+
+
+def _worst_tet10(gmsh) -> float | None:
+    """The worst minSICN over the 10-node tetrahedra (None when there are none)."""
+    tags, _n = gmsh.model.mesh.getElementsByType(11)
+    if not len(tags):
+        return None
+    return float(min(gmsh.model.mesh.getElementQualities(list(tags), "minSICN")))
+
+
 def _build(job: dict[str, Any]) -> None:
     import gmsh
     import numpy as np
@@ -130,6 +166,9 @@ def _build(job: dict[str, Any]) -> None:
         gmsh.option.setNumber("Mesh.Algorithm", 6)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1)
         gmsh.option.setNumber("Mesh.Optimize", 1)
+        # curved (second order) elements: the elastic + optimisation pass that untangles midside nodes moved
+        # onto the CAD
+        gmsh.option.setNumber("Mesh.HighOrderOptimize", 2)
         order = _elements(gmsh, controls, result["applied"])
         for c in controls:
             if c.get("op") in ("layers", "flow"):
@@ -159,8 +198,18 @@ def _build(job: dict[str, Any]) -> None:
                                       "note": f"every size scaled by {best_f:.3g} to reach {best_n:,} elements "
                                               f"(asked {target:,}; counts are never exact)"})
             result["size_factor"] = round(best_f, 4)
+        _mend_slivers(gmsh, result)
         if order >= 2:
             gmsh.model.mesh.setOrder(2)
+            worst = _worst_tet10(gmsh)
+            if worst is not None and worst <= 0.0:
+                # curving onto the CAD folded some elements even after the untangling pass: the midside nodes stay
+                # straight (a valid quadratic mesh, a little less true to the curved faces), said so
+                gmsh.model.mesh.setOrder(1)
+                gmsh.option.setNumber("Mesh.SecondOrderLinear", 1)
+                gmsh.model.mesh.setOrder(2)
+                result["notes"].append("curving the quadratic elements onto the CAD folded some of them, so their "
+                                       "midside nodes were kept straight")
         facts, arrays = GF.mesh_facts(gmsh)
         facts["order"] = order
         result["elements"] = int(facts["elements"])

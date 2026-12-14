@@ -13,7 +13,7 @@ import pytest
 pytest.importorskip("gmsh")
 
 from tests.unit.engineer import synthetic_parts as SP  # noqa: E402
-from tests.unit.engineer.recorded import QUALITY, checker_passes, decide, user  # noqa: E402
+from tests.unit.engineer.recorded import QUALITY, checker_passes, decide, result, user  # noqa: E402
 
 from meshpipeline.engineer.ports import Recorded, reply  # noqa: E402
 
@@ -58,7 +58,11 @@ def _replies(size, quote, plan, *, seen=None):
             seen.append(list(messages))
         return reply(("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": user(quote)}}),
                      ("state_plan", {"message": plan, "acceptance": lines}), ("build", {}))
-    return [first, reply(decide("deliver")), reply(("report", {"message": f"Done: {size:g} mm everywhere."}))]
+    def report(messages):
+        if seen is not None:
+            seen.append({"decide": result(messages, "decide")})
+        return reply(("report", {"message": f"Done: {size:g} mm everywhere."}))
+    return [first, reply(decide("deliver")), report]
 
 
 @pytest.fixture
@@ -90,17 +94,31 @@ def _nodes(path):
         gmsh.finalize()
 
 
-def test_the_switch_chooses_the_engineer_for_a_solid(monkeypatch):
+def test_every_fea_solid_goes_to_the_engineer():
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines import fea_engineer as FE
     st = {"purpose": "structural"}
-    monkeypatch.setattr(FE, "FEA_ENGINEER", False)
-    assert FD.driver_for(st) is FD.drive
-    monkeypatch.setattr(FE, "FEA_ENGINEER", True)
     assert FD.driver_for(st) is FE.drive
-    # a shell asked for keeps its own route; a CFD job is not this driver's
+    # a shell asked for keeps the shell route; a CFD job is not this driver's
     assert FD.driver_for({**st, "fea_mesh_as": "shell"}) is FD.drive
     assert FD.driver_for({"purpose": "flow"}) is None
+
+
+def test_a_part_that_cannot_be_meshed_ends_with_the_reason_never_the_old_pipeline(tmp_path, wired, monkeypatch):
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_engineer as FE
+    _box, said = wired
+
+    async def old(*_a, **_k):
+        raise AssertionError("the old FEA pipeline must never run")
+    monkeypatch.setattr(FD, "drive", old)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "geometry.step").write_text("not a STEP file")
+    ok, marker, _outcome = asyncio.run(FE.drive(ws, {"purpose": "structural", "user_notes": []}, job_id="j0",
+                                                publish=None, run=_Run()))
+    assert not ok and marker == FD.BUILD_FAILED
+    assert said and said[-1][0] == FE.OP_STOPPED and "could not read this part" in said[-1][1]
 
 
 def test_notes_become_the_turn():
@@ -120,7 +138,8 @@ def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired):
     box, said = wired
     ws = tmp_path / "ws"
     _stage(SP.bracket_with_holes(tmp_path), ws)
-    box["eng"] = Recorded(_replies(4.0, "4 mm", "4 mm everywhere. Engine: gmsh."))
+    seen: list = []
+    box["eng"] = Recorded(_replies(4.0, "4 mm", "4 mm everywhere. Engine: gmsh.", seen=seen))
     state = {"purpose": "structural", "user_notes": [{"text": FIRST, "source": "chat", "turn": 1}]}
     ok, _marker, _outcome = asyncio.run(FE.drive(ws, state, job_id="j1", publish=None, run=_Run()))
     assert ok
@@ -131,6 +150,11 @@ def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired):
         assert (ws / name).is_file(), name
     q = json.loads((ws / "quality.json").read_text())
     assert q["cells"] > 0 and q["fatal"] == [] and q["engineer"]["report"] == "Done: 4 mm everywhere."
+    # judged by the FEA route's own bar: only an invalid element fails it
+    assert q["fea"]["plan"] is True
+    # the engineer was told, before writing its report, exactly which mesh the user gets and its numbers
+    told = seen[-1]["decide"]["delivering"]
+    assert told["elements"] == q["cells"] and told["element_order"] == 1
     xyz = _nodes(ws / "mesh.msh")
     assert (xyz.max(0) - xyz.min(0)) == pytest.approx([0.08, 0.04, 0.01], rel=1e-3)
     spec = json.loads((ws / "gmsh_spec.json").read_text())
@@ -178,6 +202,12 @@ def test_a_change_carries_the_engineers_thread(tmp_path, wired, monkeypatch):
     for b in s["builds"].values():
         assert not b.get("mesh_path") or b["mesh_path"].startswith(str(change_ws))
     assert json.loads((change_ws / "quality.json").read_text())["cells"] > 3 * cells_before
+    # the result's row for the change's words says what the engineer did, measured before and after - never
+    # "nothing in this run acted on these words" (dev trial, 14 Dec)
+    from meshpipeline.application import mark_results
+    rows = mark_results.rows({**state, "openfoam_workspace": str(change_ws)}, remarks=[])
+    assert len(rows) == 1 and rows[0]["status"] == "done", rows
+    assert "about 2 mm" in rows[0]["said"] and "->" in rows[0]["said"]
 
 
 def test_a_change_on_another_worker_restores_the_thread_from_the_seed(tmp_path, monkeypatch):

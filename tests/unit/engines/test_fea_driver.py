@@ -157,10 +157,12 @@ def test_two_bodies_are_meshed_as_an_assembly_never_stopped(tmp_path, monkeypatc
     ({"purpose": "external_cfd"}, False),
 ])
 def test_only_a_3d_structural_solid_takes_the_fea_driver(state, takes):
+    from meshpipeline.engines import fea_engineer as FE
     from meshpipeline.engines.registry import get_spec
 
     driver = get_spec("gmsh").build_driver_for(state)
-    assert (driver is FD.drive) is takes
+    # a 3D structural solid is meshed by the AI mesh engineer (engines/fea_engineer)
+    assert (driver is FE.drive) is takes
     if not takes:
         assert driver is None            # the builder loop, as before
 

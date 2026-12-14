@@ -63,15 +63,17 @@ How to read the table:
 
 ## Out of reach today, and why
 
-- **Wired into the live job for FEA solids only, behind a switch that is off.** With `FEA_ENGINEER=on`, a 3D FEA
-  solid job on gmsh goes to the engineer (engines/fea_engineer.py) instead of the planner chain:
+- **Wired into the live job for FEA solids: the engineer is the only FEA solid mesher.** No switch and no old
+  pipeline behind it. Every 3D FEA solid job on gmsh goes to the engineer (engines/fea_engineer.py):
   - The run's notes become its turn: the words, picked faces and marks.
   - Its plan line goes to the live chat before the build, and its report after.
   - The best mesh is written as the gmsh route's own files in metres. gmsh's finalize step and all gmsh gates
     accept them (test_engineer_live).
   - A change job carries the engineer's thread on from the job it was asked on. The thread lives in the attempt
     workspace, so the review seed carries it to another worker.
-  - Anything it cannot finish goes back to the planner chain unchanged: the part not read, no mesh, or a shell.
+  - When nothing can be made (the part cannot be read, or gmsh cannot mesh it even at one plain size), the run
+    ends with the reason in plain words and what would fix it.
+  - Only a shell read in the user's words goes on, to the shell route, words unchanged.
 
   Not wired yet:
   - CFD (hex core, gmsh only).

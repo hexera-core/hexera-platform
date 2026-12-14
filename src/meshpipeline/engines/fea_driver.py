@@ -4715,13 +4715,12 @@ def applies(state) -> bool:
 
 
 def driver_for(state):
-    """engines/gmsh/spec's run driver (EngineSpec.build_driver_for): this driver, or None. With FEA_ENGINEER on, a
-    solid (not a shell or shell + solid) is meshed by the AI mesh engineer (engines/fea_engineer), which hands back
-    to this driver whenever it cannot finish."""
+    """engines/gmsh/spec's run driver (EngineSpec.build_driver_for), or None. A solid (not a shell or shell + solid)
+    is meshed by the AI mesh engineer (engines/fea_engineer); this driver keeps the shell and shell + solid routes."""
     if not applies(state):
         return None
     from meshpipeline.engines import fea_engineer as FE
-    return FE.drive if FE.on(state) and mesh_as_of(state) == "solid" else drive
+    return FE.drive if mesh_as_of(state) == "solid" else drive
 
 
 __all__ = ["rate_on", "FILL_RATE_CPUS", "WHOLE_RUN_SPEEDUP", "speedup_on", "shell_run_limits", "shell_env", "FEA_USUAL_FILL_RATES", "kept_plans", "memory_measured", "size_choice", "MIXED_GATE", "SHELL_RUN_LIMIT_S", "mesh_as_of", "tell_mesh_as", "shell_pass", "connection_of", "element_target", "target_plan", "prepare_assembly", "restage_tied", "BYTES_PER_ELEMENT", "MESH_JOB_MEMORY_GIB", "limit_facts", "memory_elements", "FILL_RATES", "FLOOR_STEPS", "WORKSPACE_BYTES_PER_ELEMENT", "memory_need", "MESH_JOB_LIMIT_S", "VM_CEILING_S", "attempt_left_s", "ceiling_for", "planned_seconds", "choose_plan",
