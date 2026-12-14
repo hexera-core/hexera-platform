@@ -1683,8 +1683,10 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # removed by a shape that was defeatured with it
         # ...on a removal slice of its own inside the attempt's deadline: the check may have spent its whole clock
         rebuild_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
+        # an assembly's solids whose accepted features are those that came off them are not removed from again: the
+        # memo holds that very removal, from the same original (remove_features)
         simplified, rebuilt, refailed = remove_features(shape, [(fid, sigs[fid]) for fid in accepted], tol,
-                                                        deadline=rebuild_deadline, bounds=bounds)
+                                                        deadline=rebuild_deadline, bounds=bounds, memo=memo)
         if set(rebuilt) != set(accepted):
             measurements["rebuild_failed"] = dict(refailed)
             late = sum(1 for w in refailed.values() if w == REMOVE_LATE_WHY)
