@@ -801,3 +801,32 @@ def test_the_simplifier_keeps_what_the_reviewer_keeps_before_anything_else_is_tr
                                load_of=lambda c: (LoadCase(axis=0, lo=-1e6, hi=1e6, band=1.0, bend_dir=1), 1.0),
                                keep={"hole0"})
     assert [c.id for c in chosen] == ["hole1"] and skipped == [{"feature": "hole0", "reason": "reviewer_kept"}]
+
+
+def test_the_worker_log_says_why_an_attempt_kept_what_it_kept(caplog):
+    # pedal_driven_pump (13 Dec): live kept 2 where the bench kept 11, and the log said only how many
+    import logging
+
+    from meshpipeline.pipeline import simplify_attempt as A
+    payload = {"outcome": "simplified",
+               "operations": [{"feature": "b1", "status": "kept", "reason": "accepted"},
+                              {"feature": "b2", "status": "rejected", "reason": "not_verified"},
+                              {"feature": "b3", "status": "rejected", "reason": "not_verified"},
+                              {"feature": "h1", "status": "skipped", "reason": "fastener_seat"}],
+               "measurements": {"seconds": {"remove": 12.6, "check": 290.1}, "check_out_of_time": 2,
+                                "verification": {"driver": {"solids": [
+                                    {"solid": 1, "features": ["b2", "b3"], "accepted": [],
+                                     "abstained": "the driver solve failed: out of time"},
+                                    {"solid": 17, "features": ["b1"], "accepted": ["b1"], "abstained": ""},
+                                    {"solid": 53, "features": ["c1"], "accepted": ["c1"], "driver": {"copy_of": 17}}]}}}}
+    s = A.summary(payload)
+    assert s["tried"] == {"kept: accepted": 1, "rejected: not_verified": 2}
+    assert s["skipped"] == {"fastener_seat": 1} and s["check_out_of_time"] == 2
+    assert s["seconds"] == {"remove": 12.6, "check": 290.1}
+    assert s["solids"][0] == {"solid": 1, "features": 2, "accepted": 0,
+                              "abstained": "the driver solve failed: out of time"}
+    assert s["solids"][2]["copy_of"] == 17
+    with caplog.at_level(logging.INFO, logger=A.__name__):
+        A._log("job-1", payload)
+    assert any("record simplified - job_id=job-1" in r.getMessage() and "check_out_of_time" in r.getMessage()
+               for r in caplog.records)

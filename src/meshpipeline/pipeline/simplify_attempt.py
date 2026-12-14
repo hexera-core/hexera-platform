@@ -10,7 +10,9 @@
 #                    pipeline/simplify_promote.py (the staging proof and the lineage).
 from __future__ import annotations
 
+import json as _json
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -120,10 +122,43 @@ def _simplify_into(out: Path, abandoned, simplify, source: Path, **kw):
 
 def _log(job_id: str, payload: dict) -> None:
     try:
+        logger.info("node_simplify_attempt: record %s - job_id=%s %s", payload.get("outcome"), job_id,
+                    _json.dumps(summary(payload), default=str)[:6000])
+    except Exception:  # noqa: BLE001 - a log line is never load-bearing for a run
+        pass
+    try:
         from meshpipeline.capture.logger import TrainingLogger
         TrainingLogger(job_id).log("simplify_attempt", op_id="simplify:attempt", payload=payload)
     except Exception:  # noqa: BLE001 - the corpus is never load-bearing for a run
         pass
+
+
+def summary(payload: Mapping) -> dict:
+    """WHY AN ATTEMPT KEPT WHAT IT KEPT, in the worker's log: where its time went, what ran out of it, each feature's
+    outcome counted, and an assembly's verdict solid by solid. The full record goes to the capture store; this is what
+    an operator reads without it (pedal_driven_pump, 13 Dec: live kept 2 where the bench kept 11, and the log said
+    only how many)."""
+    from collections import Counter
+    measured = dict(payload.get("measurements") or {})
+    ops = [dict(op) for op in payload.get("operations") or []]
+    verification = dict(measured.get("verification") or {})
+    solids = [{"solid": s.get("solid"), "features": len(s.get("features") or []),
+               "accepted": len(s.get("accepted") or []), "abstained": str(s.get("abstained") or "")[:60],
+               **({"copy_of": (s.get("driver") or {}).get("copy_of")} if (s.get("driver") or {}).get("copy_of")
+                  is not None else {})}
+              for s in (verification.get("driver") or {}).get("solids") or []]
+    out = {"outcome": payload.get("outcome"), "why": str(payload.get("refused_because") or "")[:200],
+           "seconds": measured.get("seconds"),
+           "tried": dict(Counter(f"{op.get('status')}: {str(op.get('reason') or '')[:60]}" for op in ops
+                                 if op.get("status") != "skipped")),
+           "skipped": dict(Counter(str(op.get("reason")) for op in ops
+                                   if op.get("status") == "skipped").most_common(8))}
+    for k in ("check_out_of_time", "check_stopped", "remove_out_of_time", "refusal", "rebuild_failed"):
+        if measured.get(k):
+            out[k] = measured[k]
+    if solids:
+        out["solids"] = solids
+    return out
 
 
 def _log_unproved(job_id: str, report, measured: dict, why: str) -> None:
