@@ -37,7 +37,7 @@ RULE = "PIC-look1"
 ENABLED = True
 
 #: the viewport's gradient (the charcoal theme, 14 Dec): near-black charcoal at the top, warm charcoal at the foot
-BACKGROUND_TOP: tuple[int, int, int] = (0x0D, 0x0C, 0x0B)
+BACKGROUND_TOP: tuple[int, int, int] = (0x14, 0x13, 0x11)
 BACKGROUND_FOOT: tuple[int, int, int] = (0x38, 0x33, 0x2E)
 #: one part copper (--part-body); an assembly one muted colour per part (--part-tint-1..7), in this order
 PART_COLOURS: tuple[tuple[int, int, int], ...] = (

@@ -29,7 +29,7 @@ def _png(arr) -> str:
 # the palette: the viewport's numbers and its part rule
 
 def test_the_look_is_the_viewports():
-    assert UL.BACKGROUND_TOP == (0x0D, 0x0C, 0x0B) and UL.BACKGROUND_FOOT == (0x38, 0x33, 0x2E)
+    assert UL.BACKGROUND_TOP == (0x14, 0x13, 0x11) and UL.BACKGROUND_FOOT == (0x38, 0x33, 0x2E)
     assert UL.LABEL_PLATE[:3] == (14, 13, 12) and 0.65 <= UL.LABEL_PLATE[3] / 255 <= 0.75
     assert UL.PART_COLOURS[0] == (0xB0, 0x65, 0x3A)
     assert [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in UL.PART_COLOURS[1:]] == [
