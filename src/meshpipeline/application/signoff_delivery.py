@@ -40,12 +40,16 @@ def _part_name(geometry_name: str) -> str:
 
 
 def _pictures(workspace: Path) -> list[dict]:
-    """The reviewer's pictures (application/chat_views.pick), each as a data URL so the page stands alone."""
+    """The reviewer's pictures (application/chat_views.pick), each as a data URL so the page stands alone - PIC-look1:
+    each in its user's copy (the viewport's look, render/user_look) when the review drew one, else as the reviewer saw
+    it."""
     try:
         from meshpipeline.application.chat_views import pick
+        from meshpipeline.render.user_look import user_path
         out = []
         for path, caption in pick(workspace):
-            data = Path(path).read_bytes()
+            copy = user_path(path)
+            data = (copy if copy.is_file() and copy.stat().st_size else Path(path)).read_bytes()
             if len(data) > MAX_PICTURE_BYTES:
                 continue
             cap = str(caption or "")

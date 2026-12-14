@@ -68,8 +68,9 @@ RERUNNABLE_MARKERS = frozenset({MARKER_STALLED, MARKER_EXHAUSTED, MARKER_RENDER_
 
 # Told about each view the viewer actually drew, with the tool result the model receives. The node
 # owns what that means (visual._LivePictures puts it on the live page); the policy only reports it.
-#: (a viewer tool's result, the picture's caption in plain words - agents/reviewer/picture_words)
-PictureSink = Callable[[Any, str], Awaitable[None]]
+#: (a viewer tool's result, the picture's caption in plain words - agents/reviewer/picture_words, and PIC-look1's
+#: user's copy of the picture for the page, "" when there is none)
+PictureSink = Callable[[Any, str, str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -248,7 +249,8 @@ class ReviewLoopPolicy:
             if _is_refusal(invocation.tool, typed):
                 self._refused_view(typed.content)
             elif self.on_picture is not None:
-                await self.on_picture(typed.content, self.captions(invocation.tool, args))
+                await self.on_picture(typed.content, self.captions(invocation.tool, args),
+                                      str(getattr(typed, "user_image_b64", "") or ""))
             return ToolOutcome(content=_append_evidence_id(typed.content, eid))
         return ToolOutcome(content=f"Unknown tool: {invocation.tool}", accepted=False)
 

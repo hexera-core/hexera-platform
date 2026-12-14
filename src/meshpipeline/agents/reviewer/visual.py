@@ -296,7 +296,8 @@ async def node_reviewer(state: PipelineState) -> dict:
             pictures = _LivePictures(_publish, _scope, evidence_key=_evidence)
             from meshpipeline.agents.reviewer.picture_words import opening_caption
             await pictures.opening(opening.initial_screenshot_b64,
-                                   opening_caption(bool(getattr(opening, "cad_opening", False))))
+                                   opening_caption(bool(getattr(opening, "cad_opening", False))),
+                                   str(getattr(opening, "initial_user_b64", "") or ""))
             await pictures.cad(getattr(opening, "cad_views", ()))
 
             # EXPECTED-TARGET-MISSING pre-check: an engine-RESOLVED obligation that discovery cannot
@@ -816,8 +817,8 @@ class _LivePictures:
             while len(_KEPT_PICTURES) > KEPT_REVIEWS_MAX:
                 _KEPT_PICTURES.popitem(last=False)
 
-    async def opening(self, image_b64: str | None, caption: str = "") -> None:
-        await self._send(image_b64 or "", f"opening-render:{self._scope}", caption)
+    async def opening(self, image_b64: str | None, caption: str = "", user_b64: str = "") -> None:
+        await self._send(image_b64 or "", f"opening-render:{self._scope}", caption, user_b64)
 
     async def cad(self, views: Any) -> None:
         """VER-21's CAD-beside-the-mesh close-ups: the reviewer is shown them with its opening view, so the page is
@@ -826,12 +827,15 @@ class _LivePictures:
         for v in tuple(views or ()):
             await self._send(str(getattr(v, "image_b64", "") or ""),
                              f"cad-render:{self._scope}:{getattr(v, 'view_id', '')}",
-                             cad_caption(getattr(v, "view_id", "")))
+                             cad_caption(getattr(v, "view_id", "")), str(getattr(v, "user_b64", "") or ""))
 
-    async def __call__(self, content: Any, caption: str = "") -> None:
-        await self._send(_image_b64(content), "", caption)
+    async def __call__(self, content: Any, caption: str = "", user_b64: str = "") -> None:
+        await self._send(_image_b64(content), "", caption, user_b64)
 
-    async def _send(self, image_b64: str, op_id: str, caption: str = "") -> None:
+    async def _send(self, image_b64: str, op_id: str, caption: str = "", user_b64: str = "") -> None:
+        """`image_b64` is the picture the reviewer was shown: it decides whether anything is sent (a blank one is not,
+        one already sent is not). PIC-look1: the page is sent `user_b64`, its copy in the viewport's look, when there
+        is one - else the picture itself, as an older run's page shows."""
         try:
             if not image_b64 or is_blank_picture(image_b64):
                 return
@@ -845,9 +849,10 @@ class _LivePictures:
                 self.sent += 1
                 op_id = f"review-render:{self._scope}:{self.sent}"
             self._seen.add(key)
+            page = user_b64 or image_b64
             if self._kept is not None:
-                self._kept.append((compact_picture(image_b64), caption))
-            await _publish_inspection_image(self._publish, image_b64, op_id=op_id, caption=caption)
+                self._kept.append((compact_picture(page), caption))
+            await _publish_inspection_image(self._publish, page, op_id=op_id, caption=caption)
         except StaleExecutionPublish:
             raise
         except Exception:  # noqa: BLE001 - a picture for the page never costs the review

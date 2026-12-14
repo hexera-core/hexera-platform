@@ -18,6 +18,7 @@ _os.environ.pop("DISPLAY", None)                    # no X server
 import io
 import logging
 import math
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -26,7 +27,7 @@ import numpy as np
 import pyvista as pv
 from PIL import Image
 
-from meshpipeline.render import review_palette
+from meshpipeline.render import review_palette, user_look
 from meshpipeline.sandbox.camera_math import (
     bounds_center_span,
     camera_right,
@@ -137,6 +138,11 @@ class MeshRenderBackend:
             list(self._patch_meshes.keys()), self._meta.patch_roles)
         self._actors: dict[str, pv.Actor] = {}
         self._detail_actors: dict[str, pv.Actor | None] = {}
+        # PIC-look1: the colours of the user's copy - one per part, as the viewport draws them (never the reviewer's)
+        self._user_rgb = user_look.assign(self._patch_meshes.keys(), self._meta.patch_roles)
+        #: how many user's copies were drawn, and the seconds they cost (logged when the session closes)
+        self.user_copies = 0
+        self.user_seconds = 0.0
         for name, mesh in self._patch_meshes.items():
             rgb = self._patch_rgb.get(name, review_palette.REVIEW_CONTEXT_COLOR)
             color_f = tuple(c / 255.0 for c in rgb)
@@ -236,7 +242,27 @@ class MeshRenderBackend:
         return self._capture.last_shot_path
 
     def take_screenshot(self) -> str:
-        return self._capture.screenshot(self._plotter)
+        image = self._capture.screenshot(self._plotter)
+        self._user_copy(lambda: screenshot_array(self._plotter))
+        return image
+
+    # PIC-look1: THE USER'S COPY of each picture, in the viewport's look (render/user_look), from the same camera in
+    # the same scene - drawn AFTER the reviewer's picture, with the scene put back exactly as it was, so the reviewer's
+    # pictures are the same bytes with or without it. Never costs the review: a copy that fails is left out.
+    def _user_copy(self, draw: Callable[[], np.ndarray]) -> None:
+        if not user_look.ENABLED or self._capture.last_shot_path is None:
+            return
+        t0 = time.perf_counter()
+        try:
+            actors = {a: self._user_rgb.get(n, user_look.PART_COLOURS[0]) for n, a in self._actors.items()}
+            with user_look.dressed([self._plotter.renderer], actors):
+                img = draw()
+            self._capture.save_user_copy(user_look.png_bytes(img))
+            self.user_copies += 1
+        except Exception as exc:  # noqa: BLE001 - the page then shows the reviewer's own picture
+            logger.warning("render backend: the user's copy of a picture was not drawn: %s", exc)
+        finally:
+            self.user_seconds += time.perf_counter() - t0
 
     # internal inspection: slice the VOLUME mesh  #
     def _load_volume(self):
@@ -273,23 +299,37 @@ class MeshRenderBackend:
             logger.warning("render backend: slice failed for %s: %s",
                            region.region_id, exc)
             return self.take_screenshot()
-        p = pv.Plotter(off_screen=True, window_size=[self._limits.screenshot_w, self._limits.screenshot_h])
-        _bound(p.set_background)([c / 255.0 for c in _BG_COLOR])
-        if sl.n_cells:
-            p.add_mesh(sl, show_edges=True, color=(0.80, 0.85, 0.92),
-                       edge_color="black", line_width=1.0, lighting=False)
         ax = int(np.argmax(np.abs(normal)))
-        _bound({0: p.view_yz, 1: p.view_xz, 2: p.view_xy}[ax])()
+        img = self._slice_picture(sl, ax, user=False)
+        buf = io.BytesIO()
+        Image.fromarray(img.astype(np.uint8)).save(buf, format="PNG")
+        image = self._capture.save_and_encode(buf.getvalue())
+        self._user_copy(lambda: self._slice_picture(sl, ax, user=True))
+        return image
+
+    def _slice_picture(self, sl: Any, ax: int, *, user: bool) -> np.ndarray:
+        """One picture of a section, looking along its axis: the reviewer's (pale fill, black lines, white) or, with
+        `user`, the user's copy (PIC-look1: the part's colour and dark lines on the viewport's gradient)."""
+        p = pv.Plotter(off_screen=True, window_size=[self._limits.screenshot_w, self._limits.screenshot_h])
         try:
-            img = screenshot_array(p)
+            if user:
+                user_look.set_background(p.renderer)
+                if sl.n_cells:
+                    p.add_mesh(sl, show_edges=True, color=user_look.unit(user_look.SLICE_COLOUR),
+                               edge_color=user_look.unit(user_look.EDGE), line_width=user_look.LINE_WIDTH,
+                               lighting=False)
+            else:
+                _bound(p.set_background)([c / 255.0 for c in _BG_COLOR])
+                if sl.n_cells:
+                    p.add_mesh(sl, show_edges=True, color=(0.80, 0.85, 0.92),
+                               edge_color="black", line_width=1.0, lighting=False)
+            _bound({0: p.view_yz, 1: p.view_xz, 2: p.view_xy}[ax])()
+            return screenshot_array(p)
         finally:
             try:
                 p.close()
             except Exception:
                 pass
-        buf = io.BytesIO()
-        Image.fromarray(img.astype(np.uint8)).save(buf, format="PNG")
-        return self._capture.save_and_encode(buf.getvalue())
 
 
     def scene_facts(self) -> dict:
@@ -503,11 +543,23 @@ class MeshRenderBackend:
         right  = min(hi_w, left + w)
         bottom = min(hi_h, top  + h)
 
-        img = img.crop((left, top, right, bottom))
+        box = (left, top, right, bottom)
+        img = img.crop(box)
 
         buf = io.BytesIO()
         img.save(buf, format="PNG")
-        return self._capture.save_and_encode(buf.getvalue())
+        image = self._capture.save_and_encode(buf.getvalue())
+
+        def _user_crop() -> np.ndarray:
+            # the same magnified frame and the same crop, in the viewport's look
+            self._plotter.camera_set = True
+            try:
+                big = screenshot_array(self._plotter, scale=f)
+            finally:
+                self._plotter.image_scale = 1
+            return np.asarray(Image.fromarray(big.astype(np.uint8)).crop(box))
+        self._user_copy(_user_crop)
+        return image
 
     def toggle_patch(self, patch_name: str, visible: bool) -> None:
         if patch_name not in self._actors:
@@ -524,6 +576,9 @@ class MeshRenderBackend:
         self._apply_preset_and_fit("iso")
 
     def close(self) -> None:
+        if self.user_copies:
+            logger.info("render backend: %d user's copies drawn in %.2f s (PIC-look1)",
+                        self.user_copies, self.user_seconds)
         self._capture.assemble_video()
         try:
             self._plotter.close()

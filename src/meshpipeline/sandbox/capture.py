@@ -13,6 +13,8 @@ import numpy as np
 import pyvista as pv
 from PIL import Image
 
+from meshpipeline.render import user_look
+
 logger = logging.getLogger(__name__)
 
 #: ffmpeg is invoked with an explicit argument vector, never a shell string.
@@ -72,9 +74,20 @@ class SessionCapture:
             try:
                 shot_path.write_bytes(data)
                 self._last_shot_path = shot_path
+                # a user's copy left from an earlier session under this number is never this picture's
+                user_look.user_path(shot_path).unlink(missing_ok=True)
             except Exception as exc:  # noqa: BLE001 - saving is a convenience, never the review
                 logger.warning("render backend: could not save screenshot: %s", exc)
         return base64.b64encode(data).decode()
+
+    def save_user_copy(self, data: bytes) -> Path | None:
+        """PIC-look1: the user's copy of the picture just saved, kept beside it (render/user_look.user_path). None when
+        the picture itself was not saved - a copy is never kept for a picture that is not there."""
+        if self._last_shot_path is None:
+            return None
+        path = user_look.user_path(self._last_shot_path)
+        path.write_bytes(data)
+        return path
 
     def screenshot(self, plotter: Any) -> str:
         return self.save_and_encode(self.png_bytes(plotter))

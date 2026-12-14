@@ -68,7 +68,9 @@ async def test_initial_context_supplies_patch_names(monkeypatch, tmp_path):
         "nav_context", "patch_colour_legend", "initial_screenshot_b64",
         "has_geometry", "patch_names", "inspection_targets", "patch_views",
         # VER-21: the CAD beside the mesh - drawn by the renderer from the workspace the CAD check measured
-        "cad_views", "cad_opening"}
+        "cad_views", "cad_opening",
+        # PIC-look1: the user's copy of the opening picture, for the page only (render/user_look)
+        "initial_user_b64"}
     assert c.patch_names == PATCHES, "the opening facts cannot supply the coverage floor"
 
 

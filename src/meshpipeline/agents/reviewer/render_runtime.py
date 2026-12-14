@@ -91,6 +91,9 @@ class TypedToolResult:
     content: Any
     evidence: EvidenceItem | None
     is_viewer_tool: bool
+    #: PIC-look1: the user's copy of the view's picture (render/user_look), for the page only - the model is given
+    #: `content`, never this. "" when the renderer drew none.
+    user_image_b64: str = ""
 
 VIEWER_RENDERING_TOOLS = frozenset({
     "set_camera_preset", "move_camera", "rotate_camera", "zoom", "go_to_coordinates",
@@ -122,6 +125,26 @@ def _image_part(image_ref: str) -> dict:
             "image_url": {"url": f"data:image/png;base64,{base64.b64encode(data).decode()}"}}
 
 
+#: the biggest user's copy read back for the page (the session's own limit on a picture)
+USER_COPY_MAX_BYTES = 12 * 1024 * 1024
+
+
+def user_copy_b64(image_ref: str) -> str:
+    """PIC-look1: the user's copy kept beside a validated picture (render/user_look.user_path), as base64; "" when
+    there is none - an older renderer, a copy that failed - and the page shows the picture itself."""
+    if not image_ref:
+        return ""
+    try:
+        from meshpipeline.render.user_look import user_path
+        p = user_path(image_ref)
+        size = p.stat().st_size if p.is_file() else 0
+        if not 0 < size <= USER_COPY_MAX_BYTES:
+            return ""
+        return base64.b64encode(p.read_bytes()).decode()
+    except Exception:  # noqa: BLE001 - the page has the picture itself
+        return ""
+
+
 class ReviewerRenderRuntime:
 
     def __init__(self, session: Any, mesh_units: str, lane: RendererExecutionLane,
@@ -136,6 +159,8 @@ class ReviewerRenderRuntime:
         # reads it so the unified review records the SESSION's authoritative target identity, not the
         # model's requested arguments. None until a render occurs; reset per `execute_typed` call.
         self._last_evidence: EvidenceItem | None = None
+        # PIC-look1: the user's copy of the most recent view's picture ("" for none), read beside its picture
+        self._last_user_b64 = ""
 
  # scene facts
     @_renderer_call("reading the scene")
@@ -168,7 +193,11 @@ class ReviewerRenderRuntime:
         cad = await self._cad_views()
         shot = (cad[0].image_b64 if cad and cad[0].view_id == VIEW_BODY else
                 base64.b64encode(Path(image).read_bytes()).decode() if image else None)
+        # PIC-look1: the page's copy of that same opening picture
+        user = (str(getattr(cad[0], "user_b64", "") or "") if cad and cad[0].view_id == VIEW_BODY else
+                user_copy_b64(image))
         return OpeningContext(
+            initial_user_b64=user,
             nav_context=navigation_context(scene),
             patch_views=tuple(scene.patch_views),
             patch_colour_legend=patch_colour_legend(scene),
@@ -389,14 +418,17 @@ class ReviewerRenderRuntime:
     @_renderer_call("running a viewer tool")
     async def execute_typed(self, fn: str, args: dict) -> TypedToolResult:
         self._last_evidence = None
+        self._last_user_b64 = ""
         content = await self.execute_viewer_tool(fn, args)
         if content is NOT_VIEWER_TOOL:
             return TypedToolResult(content=content, evidence=None, is_viewer_tool=False)
-        return TypedToolResult(content=content, evidence=self._last_evidence, is_viewer_tool=True)
+        return TypedToolResult(content=content, evidence=self._last_evidence, is_viewer_tool=True,
+                               user_image_b64=self._last_user_b64 if isinstance(content, list) else "")
 
     async def _parts(self, ev: EvidenceItem, text: str) -> Any:
         if not ev.image_ref:
             return self._refusal(ev)
+        self._last_user_b64 = user_copy_b64(ev.image_ref)
         return [{"type": "text", "text": text}, _image_part(ev.image_ref)]
 
     def _refusal(self, ev: EvidenceItem) -> str:
