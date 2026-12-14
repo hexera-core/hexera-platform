@@ -41,6 +41,16 @@ _TOOLS: dict[str, tuple[str, str]] = {
     "splitMeshRegions": ("regions", "separating the metal from the coolant"),
     "redistributePar": ("balancing", "spreading the mesh across the processors"),
     "foamToVTK": ("exporting", "exporting the mesh for the viewer"),
+    # AND THE PASS AFTER IT, which used to be read as the one before. `engines/bodyfit/review_aids`
+    # cuts the review slab in a CHILD process now (SLAB_CLIP_LOG) precisely so this file is written
+    # while it works; before that the clip wrote nothing, so `read_stage` kept answering
+    # "exporting the mesh for the viewer" off a foamToVTK log that had already finished - job
+    # 743e489f, 2026-12-14, 2,273.7 s of it (37.9 min) under a label that was both stale and
+    # wrong, on an upload-to-viewer target of about an hour. A clip is not an export and says so.
+    # THIS DOES NOT MAKE THE CLIP SHORTER - those 2,273.7 s are still spent, and a name on them is
+    # all this line buys. What removes them is the cellSet route (`review_aids._slab_direct`),
+    # after which this stage simply does not appear.
+    "reviewSlabClip": ("slab", "cutting a slab of the coolant for the viewer"),
     # ...and the post-mesh work, which is the last thing between a finished mesh and the viewer.
     # Named off `<tool>.log` rather than `log.<stage>`, so the tool is the stem's first field.
     "bodyfit": ("measuring", "measuring the mesh"),

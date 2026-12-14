@@ -182,6 +182,47 @@ def _zones_here(ws: Path) -> dict:
     return {"why": "the zones stage wrote no constant/polyMesh/cellZones, on one core or any rank"}
 
 
+def _fluid_cells_for_review(report: dict, logs: dict) -> int:
+    """How many cells the COOLANT was DELIVERED with, for the review's slab. 0 when unknown.
+
+    A SECOND NUMBER AND NOT THE SAME ONE as the chain's `cells`. The review's slab is sized from
+    how many cells the FLUID has, and on a cold plate the metal is 49-51% of the mesh by four
+    independent bases from the delivered run's own logs - so handing the sum over would size the
+    slab for twice the cells it is cut from and halve its thickness for nothing.
+
+    AND `report["zones"]` ALONE IS A FLOOR ON ANY PLAN WITH LAYERS, which is the half this exists
+    for. That key is read at runner.py:542, in the stage loop at `st.name == ZONES_STAGE`
+    (runner.py:522), and it HAS to be read there - `splitMeshRegions -overwrite` takes `constant/polyMesh/cellZones` with
+    it. But `native.stages` emits `Stage("zones")` (native.py:225) BEFORE
+    `Stage("splitMeshRegions")` (native.py:233) and every `addLayers.<zone>` stage AFTER the split
+    (native.py:251), and a layer pass EXTRUDES INTO THE FLUID: measured on this chain's own
+    geometry, 211,328 -> 255,104 cells. So on a plan that asks for layers that reading is the
+    coolant's count before the cells the customer asked for were added.
+
+    THE LAYER PASS STATES THE DELIVERED ONE, in a log this run is already holding.
+    `Layer mesh : cells:<n>` is that region's mesh after the extrusion, which is the mesh the
+    review exports. `native.snappy_verdict` already reads the line (`layer_cells`) and the layers
+    gate already reads this same log, so this is a second reader of a parsed line and not a second
+    parser. A pass that never reached its `Finished meshing` line has no verdict and no count, and
+    then the zones floor is what there is.
+
+    A FLOOR IS SURVIVABLE AND IS NOT PRETENDED AWAY. For what this does not cover - a layer pass
+    on a differently-named zone, a lost log - `review_aids._slab_direct` says which of its branches
+    an under-count can reach and what it costs there: the box it sizes is a probe that `topoSet`
+    then measures, and an under-count low enough to read as "the whole interior fits" exports the
+    whole interior, which `_slab` then sizes off the disk and clips. That is the old route's cost,
+    never a wrong publication. 0 - a zones read that failed leaves `{"why": ...}` - stands the
+    slab route down altogether.
+    """
+    from meshpipeline.engines.bodyfit import native as N
+
+    layered = N.snappy_verdict(logs.get(f"addLayers.{FLUID_REGION}", "")).get("layer_cells")
+    if isinstance(layered, int) and layered > 0:
+        return int(layered)
+    zoned = (report.get("zones") or {}).get(FLUID_REGION)
+    return int(zoned) if isinstance(zoned, int) else 0
+
+
 def _argv_for(st) -> tuple[str, ...]:
     """The command a stage actually runs: itself, or itself under mpirun.
 
@@ -799,6 +840,9 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     delivered_ok = all(r.get("checkmesh_ok") for r in report["regions"].values()) and \
         sorted(found) == expected
     cells = sum(v for v in (report.get("zones") or {}).values() if isinstance(v, int))
+    # ...AND THE COOLANT'S OWN COUNT BESIDE IT, which is a second number and not the same one.
+    _fluid_cells = _fluid_cells_for_review(report, logs)
+
     # THE STREAMWISE AXIS IS WHICHEVER ONE across_axis AND depth_axis LEAVE, and the review slab
     # has to be thin along it: thin across the flow, the cut shows the channel array in
     # cross-section - every channel's width and the fin between them, which is what `cells_across`
@@ -808,6 +852,7 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     _t = time.monotonic()
     report["review"] = review_aids(ws, found, bashrc=bashrc, refused=not delivered_ok,
                                    cells=cells, budget_left_s=left,
+                                   fluid_cells=_fluid_cells,
                                    thin_axis=(_left_over.pop() if len(_left_over) == 1 else None))
     report["seconds"]["review_aids"] = round(time.monotonic() - _t, 1)
 
