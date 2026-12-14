@@ -4944,3 +4944,16 @@ named, its features go back as late, and the next round removes the rest again f
 memo): a partial answer, never a stall. minisb: 302 s -> 19 s (one Boolean already running), the part still refused
 for its 48 s kernel call. Tried and dropped: one Boolean per neighbour with every piece that reaches it - the same
 verdicts on six assemblies, no faster (the time is the neighbours' size, not the number of calls).
+
+## 2026-12-14 - the session, measured whole; and what it does for CFD
+
+Bench, 69387d6d4 (before 13 Dec) against 53d743dee, the same boot, 156 parts: simplified 60 -> 64, features 306 ->
+333 (20 parts more, 9 fewer - the fastener seats). The 42 real assemblies: 4 -> 7 simplified, 7 -> 23 features, none
+fewer. Live (dev-raymond) keeps what the bench keeps on the six parts run; the customer is told the seats it kept
+(87fcc03d0, NIST ftc_06: "20 other features are where the part is fastened ... left alone").
+
+**For CFD it saves nothing.** The screen's snappy estimate at the 350M budget: wall cells 91,915,891 over the 156,
+-0.04% before and +0.01% after; 3 and 4 parts drop a feature refinement level. The check removes what the FEA
+stiffness allows, by FEA surface cost, and keeps the part's smallest feature - the one CFD refinement follows. The CFD
+customer (~350M cells, snappyHexMesh) needs the cost gate and the flow check (CFD-NOTES.md, owner 12 Dec): that track
+starts now.
