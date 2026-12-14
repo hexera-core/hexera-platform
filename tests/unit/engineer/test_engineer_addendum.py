@@ -216,7 +216,8 @@ def test_an_fea_solid_message_goes_to_the_engineer_never_the_old_replies(monkeyp
     assert got.engineer_reply == "key1" and got.reply_later and got.awaiting_confirmation
     assert asked == [{"owner_id": "u1", "text": "make the holes finer", "faces": []}]
     # the plan stays offered, answerable by the user's next message
-    assert held.intake_gate["approval"]["status"] == "awaiting"
+    from meshpipeline.agents.intake import approval as ap
+    assert ap.is_live(held.intake_gate["approval"])
 
 
 def test_the_old_intake_reply_on_the_plan_turn_is_taken_back():
@@ -283,10 +284,8 @@ def test_the_same_complaint_twice_with_no_gain_gets_no_third_try(tmp_path):
         reply(decide("deliver")),                                                   # the review fails A1
         reply(decide("rebuild", "A1 failed"), size(6.0), ("build", {})),            # the same fix again: refused
         reply(size(6.5), ("build", {})),                                            # no gain: once
-        reply(decide("deliver")),
-        reply(decide("rebuild", "A1 failed again"), size(7.0), ("build", {})),     # no gain: twice
-        reply(decide("deliver")),
-        reply(decide("rebuild", "try once more"), size(7.5), ("build", {})),        # no third try
+        reply(decide("rebuild", "A1 still off"), size(7.0), ("build", {})),        # no gain: twice
+        reply(decide("rebuild", "try once more")),                                  # no third try: refused
         reply(decide("deliver")),
     ], when_empty=reply(("report", {"message": "Delivered the best mesh; A1 is not met: see the note."})))
     s = session(tmp_path, cad, eng, checker_always_fails(), rebuilds=6, checker_sendbacks=6)

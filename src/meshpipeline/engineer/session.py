@@ -85,6 +85,20 @@ def _plain_yes(words: str) -> bool | None:
         return None
 
 
+def _check_miss(misses: list[dict[str, Any]]) -> float:
+    """How far a build is from passing the product's final check: 0 when it passes; else the summed shortfall
+    of each miss against its floor (at least 0.01 a miss, 1 when a miss has no number)."""
+    total = 0.0
+    for m in misses or []:
+        try:
+            got, floor = float(m.get("measured")), float(m.get("floor"))
+            gap = (floor - got) / abs(floor) if floor else 1.0
+        except (TypeError, ValueError):
+            gap = 1.0
+        total += max(0.01, min(1.0, gap))
+    return round(total, 4)
+
+
 class EngineerSession:
     def __init__(self, run_dir: str | Path, *, purpose: str, routes: dict[str, Any], engineer, checker,
                  caps: Caps | None = None, clock: Callable[[], float] = time.monotonic,
@@ -734,6 +748,8 @@ class EngineerSession:
             rec.update(measured=measured, before=before, scores=scores, numbers=self._numbers(mesh))
             final = self._final_misses(rec, mesh)
             rec["final_check"] = final
+            # the product's own check is a line too: a build it catches is never the best over one it passes
+            scores["product_check"] = _check_miss(final)
             if self.t["best"] is None or ACC.better(scores, self.t["best_scores"]):
                 self.t["best"], self.t["best_scores"] = bid, scores
         self.s["builds"][bid] = rec
@@ -914,7 +930,8 @@ class EngineerSession:
         self.t["checks"].append(verdict)
         b["review"] = {k: verdict.get(k) for k in ("verdicts", "notes", "broken", "summary", "by")}
         b["verdicts"] = verdict["verdicts"]
-        b["scores"] = ACC.scores(self.t["lines"], b.get("measured") or {}, verdict["verdicts"])
+        b["scores"] = {**ACC.scores(self.t["lines"], b.get("measured") or {}, verdict["verdicts"]),
+                       "product_check": _check_miss(b.get("final_check") or [])}
         if bid == self.t["best"]:
             self.t["best_scores"] = b["scores"]
         # a reopened run picks the best afresh now the checker has spoken on this build
