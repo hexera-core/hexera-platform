@@ -57,7 +57,10 @@ class Route(Protocol):
 
 
 def _child_env() -> dict[str, str]:
-    env = dict(os.environ)
+    """The build child's environment: this process's, forwarded whole by the one place that does so for a mesh run
+    (fea_driver.shell_env, hash order pinned while determinism is on), plus this checkout's package root."""
+    from meshpipeline.engines.fea_driver import shell_env
+    env = shell_env()
     here = Path(__file__).resolve().parents[3]          # .../src
     env["PYTHONPATH"] = os.pathsep.join([str(here), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     return env

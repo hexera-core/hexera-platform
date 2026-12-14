@@ -113,9 +113,11 @@ def test_no_engineer_code_reads_the_users_words_with_word_lists_or_patterns():
     """The model reads meaning; code only checks that a quoted number is in the user's words (quote_found) and asks
     the platform's own yes reader whether a reply is a plain yes. Nothing else may match the user's words."""
     found = []
-    for path in sorted(ENGINEER.rglob("*.py")):
+    # the engineer package, plus the code that carries the user's words to it on the FEA solid route (addendum 1)
+    beside = [ENGINEER.parent / "application" / "engineer_chat.py", ENGINEER.parent / "engines" / "fea_engineer.py"]
+    for path in [*sorted(ENGINEER.rglob("*.py")), *beside]:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(ENGINEER).as_posix()
+        rel = path.relative_to(ENGINEER).as_posix() if ENGINEER in path.parents else path.name
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 names = [a.name for a in node.names] + ([node.module] if isinstance(node, ast.ImportFrom) else [])
