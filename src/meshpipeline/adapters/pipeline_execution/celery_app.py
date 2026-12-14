@@ -111,6 +111,8 @@ celery_app.conf.update(
         "worker.tasks.name_geometry": {"queue": "geometry_checks"},
         # the parts checklist's reading of the notes (application/part_matches): the user waits on it too
         "worker.tasks.read_part_words": {"queue": "geometry_checks"},
+        # the AI mesh engineer's answer to one message of an FEA solid conversation (application/engineer_chat)
+        "worker.tasks.engineer_talk": {"queue": "geometry_checks"},
         # SHSTAGE-2: an FEA part's shell check for the stage's "Mesh as" - minutes, not seconds, in a child
         # process of its own; it holds one of the queue's slots while it runs
         "worker.tasks.shell_check_geometry": {"queue": "geometry_checks"},

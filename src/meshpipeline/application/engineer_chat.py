@@ -1,0 +1,204 @@
+# Responsibility: The AI mesh engineer owns an FEA solid conversation (addendum 1, sections 2 and 4): every message at
+#   the plan step and after a run is answered by the engineer itself, from the job record, in a talk turn on the
+#   geometry worker - the plan as targets, questions from the record, a change's before -> target numbers. The
+#   plan stays offered after each answer, so Proceed (or a plain yes) builds what the engineer told them.
+# Owns: which sessions the engineer answers (applies), the reply owed to one message (owed.json under the session),
+#   and the talk turn itself (run_talk, the worker's step).
+# Boundaries: no word reading here - the words go to the engineer verbatim; the record is engineer/record.py's. The
+#   API only queues the turn and hands the reply back (api/v1/chat.py); the worker never touches the database.
+# Collaborates with: engineer/session.py (talk), engineer/record.py, engines/fea_engineer.py (the run's side),
+#   agents/intake/approval.py (the plan offered again), runtime/composition.py (the queue).
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+OWED = "owed.json"
+#: how long the console waits for a talk turn before it says so (the engineer looks and plans with tools)
+TALK_LIMIT_S = 600
+#: said when a talk turn could not be answered (the plan still stands; the user may send again or Proceed)
+NO_ANSWER = "I couldn't answer that just now. Please send it again, or press Proceed to build the plan as it stands."
+#: the engineer's first turn at the plan step, when the conversation has no talk yet (its words are the user's own)
+FIRST_ASK = "[The user just set up this job. Their words so far are above. Reply with your plan, as targets.]"
+
+
+# --------------------------------------------------------------------------------------------------- which session
+def applies(session) -> bool:
+    """An FEA solid session at the plan step or after a run: structural, a 3D solid (the stage's settled choice, not a
+    shell or shell + solid), no face named with a role - the sessions engines/fea_engineer meshes."""
+    if session is None or not getattr(session, "id", None):
+        return False
+    from meshpipeline.engines import fea_driver as FD
+    state = {"purpose": getattr(session, "purpose", None) or "",
+             "dimensionality": getattr(session, "dimensionality", None) or "",
+             "intake_patches": list(getattr(session, "intake_patches", None) or [])}
+    if not FD.applies(state):
+        return False
+    gate = getattr(session, "intake_gate", None) or {}
+    if not (gate.get("approval") or {}).get("payload"):
+        return False                       # no plan yet: the route is still being set up (the intake's questions)
+    try:
+        from meshpipeline.application import shell_check
+        mesh_as, _ = shell_check.confirmed_choice(str(session.id), notes=list(getattr(session, "user_notes", None)
+                                                                              or []))
+    except Exception:  # noqa: BLE001 - unknown is the solid path, as the run reads it
+        mesh_as = "solid"
+    return mesh_as not in ("shell", "mixed")
+
+
+# ------------------------------------------------------------------------------------------------------- the owed
+def _key(session_id: str) -> str:
+    from meshpipeline.artifact_keys import engineer_chat_key
+    return engineer_chat_key(str(session_id), OWED)
+
+
+def owed(session_id: str) -> dict | None:
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        got = json.loads(get_object_store().get_bytes(object_key=_key(session_id)))
+    except Exception:  # noqa: BLE001 - nothing owed
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _write_owed(session_id: str, row: dict) -> None:
+    from meshpipeline.contracts.object_storage import get_object_store
+    store = get_object_store()
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / OWED
+        p.write_text(json.dumps(row), encoding="utf-8")
+        store.upload_file(local_path=p, object_key=_key(session_id), content_type="application/json")
+
+
+def plan_of(session_id: str) -> str:
+    """The engineer's own plan for the card (its last reply's plan), '' when it has given none."""
+    got = owed(session_id) or {}
+    return str(got.get("plan") or "")
+
+
+# --------------------------------------------------------------------------------------------------- the API side
+def ask(session, *, owner_id: str, text: str, faces: list | tuple = ()) -> str:
+    """Queue one talk turn for this message; the key the console polls. '' when it could not be queued."""
+    from meshpipeline.contracts.geometry_check import enqueue_engineer_talk
+    from meshpipeline.contracts.geometry_source import GeometrySourceRef
+
+    row = getattr(session, "geometry_source", None)
+    source = GeometrySourceRef.from_row(row).to_payload() if row is not None else None
+    key = uuid.uuid4().hex
+    before = owed(str(session.id)) or {}
+    try:
+        _write_owed(str(session.id), {"key": key, "status": "thinking", "since": time.time(),
+                                      "plan": before.get("plan") or ""})
+        ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
+                                   faces=[dict(f) for f in faces or ()], source=source)
+    except Exception:  # noqa: BLE001 - not queued: the caller answers plainly
+        logger.warning("engineer chat: the talk turn was not queued - session=%s", session.id, exc_info=True)
+        return ""
+    return key if ok else ""
+
+
+async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
+    """THE PLAN STAYS OFFERED after the engineer answers (the message authority's own transition)."""
+    from meshpipeline.agents.intake import message as msg
+    return await msg.offer_plan_again(session_id, session_repo=session_repo, db_factory=db_factory)
+
+
+async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
+    """The reply owed to message `key`: {"status": "thinking"} while the engineer works; once done, the reply is kept
+    in the conversation (once) and handed back with the plan."""
+    got = await asyncio.to_thread(owed, str(session_id)) or {}
+    if got.get("key") != key:
+        return {"status": "gone"}
+    status = str(got.get("status") or "")
+    if status == "thinking":
+        if time.time() - float(got.get("since") or 0.0) > TALK_LIMIT_S + 120:
+            status, got = "failed", {**got, "reply": NO_ANSWER}
+        else:
+            return {"status": "thinking"}
+    reply = str(got.get("reply") or "") or NO_ANSWER
+    from meshpipeline.agents.intake import message as msg
+    await msg.keep_reply_once(session_id, reply, key=key, by="mesh_engineer", session_repo=session_repo,
+                              db_factory=db_factory)
+    return {"status": "done" if status == "done" else "failed", "reply": reply, "plan": str(got.get("plan") or "")}
+
+
+# ------------------------------------------------------------------------------------------------ the worker side
+def _picks(faces: list, text: str) -> list[dict]:
+    from meshpipeline.engines.fea_engineer import _face_id
+    return [{"face": _face_id(f.get("id")), "label": str(f.get("label") or ""), "said_with": text}
+            for f in faces or [] if isinstance(f, dict) and str(f.get("id") or "")]
+
+
+def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
+             source: dict | None = None) -> dict:
+    """THE WORKER'S STEP: the record brought back, the part read (once per conversation), one talk turn, the record
+    stored again and the reply owed written. Never raises: a turn that fails owes the plain NO_ANSWER line."""
+    import meshpipeline.settings.runtime as rtcfg
+    from meshpipeline.engineer import record as REC
+
+    root = Path(rtcfg.JOBS_DIR) / str(session_id)
+    root.mkdir(parents=True, exist_ok=True)
+    here = Path(tempfile.mkdtemp(prefix="engineer-talk-", dir=root))
+    row = {"key": key, "status": "failed", "reply": NO_ANSWER, "since": time.time()}
+    try:
+        REC.restore(str(session_id), here)
+        reply, plan = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
+                                        faces=list(faces or []), source=source))
+        if reply:
+            row.update(status="done", reply=reply, plan=plan)
+        REC.save(here, str(session_id))
+    except Exception:  # noqa: BLE001 - said plainly; the plan stands
+        logger.warning("engineer chat: the talk turn failed - session=%s", session_id, exc_info=True)
+    finally:
+        shutil.rmtree(here, ignore_errors=True)
+    current = owed(str(session_id)) or {}
+    if current.get("key") in (None, key):
+        # (a newer message's turn owns the slot: this answer is dropped, as the user has moved on)
+        row.setdefault("plan", current.get("plan") or "")
+        _write_owed(str(session_id), row)
+    return {"status": row["status"]}
+
+
+async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
+                source: dict | None) -> tuple[str, str]:
+    from meshpipeline.application.geometry_materializer import session_upload_path
+    from meshpipeline.contracts.geometry_source import GeometrySourceRef
+    from meshpipeline.engineer.ports import router_checker, router_engineer
+    from meshpipeline.engineer.routes.gmsh_fea import GmshFea
+    from meshpipeline.engineer.session import EngineerSession
+    from meshpipeline.engines import fea_engineer as FE
+
+    step = ""
+    if source:
+        step = await asyncio.to_thread(session_upload_path, session_id, GeometrySourceRef.from_payload(source))
+    scene = here / "scene" / "scene.json"
+    if not step and not scene.exists():
+        return "", ""
+    unit = 1.0
+    if scene.exists():
+        unit = float((json.loads(scene.read_text(encoding="utf-8")).get("loaded") or {}).get("unit_to_mm") or 1.0)
+    route = GmshFea(step, unit)
+    if not scene.exists():
+        await asyncio.to_thread(route.scene, here)
+    session = EngineerSession(here, purpose="fea", routes={"gmsh": route},
+                              engineer=router_engineer(session_id, owner_id),
+                              checker=router_checker(session_id, owner_id), final_check=FE.final_check)
+    if not session.s.get("scene_from") and step:
+        session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
+    words = text.strip() or FIRST_ASK
+    out = await session.talk(words, picks=_picks(faces, text))
+    session.save()
+    reply = "\n\n".join(m for m in out.messages if m.strip())
+    return reply, str(session.s.get("card_plan") or "")
+
+
+__all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "offer_plan_again",
+           "owed", "plan_of", "run_talk"]

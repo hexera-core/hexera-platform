@@ -150,8 +150,11 @@ def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired):
         assert (ws / name).is_file(), name
     q = json.loads((ws / "quality.json").read_text())
     assert q["cells"] > 0 and q["fatal"] == [] and q["engineer"]["report"] == "Done: 4 mm everywhere."
-    # judged by the FEA route's own bar: only an invalid element fails it
-    assert q["fea"]["plan"] is True
+    # held to the product's strict bar, which the engineer ran inside its loop (no relaxation: addendum 1, section 7)
+    assert "plan" not in q["fea"] and q["fea"]["made_by"] == "engineer"
+    assert q["fea"]["floor"]["checked_in_loop"] and q["fea"]["floor"]["met"]
+    # the right panel's numbers, from the record
+    assert q["engineer"]["panel"]["elements"] == q["cells"] and q["engineer"]["panel"]["under_floor"] == 0
     # the engineer was told, before writing its report, exactly which mesh the user gets and its numbers
     told = seen[-1]["decide"]["delivering"]
     assert told["elements"] == q["cells"] and told["element_order"] == 1

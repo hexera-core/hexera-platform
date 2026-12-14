@@ -58,6 +58,19 @@ LOOK = [
           {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
            "where": _PLACES,
            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, []),
+    _tool("look_bad_elements", "The worst-shaped elements of a built mesh and every one under the product's "
+          "quality floor: each one's shape value (gmsh minSICN, 1 is ideal), kind, size, shortest edge, the part, "
+          "the CAD faces / edges it touches (or the nearest face and how deep when it is inside), coordinates and "
+          "the size of the elements round it; with close-up pictures of the worst spots, faces and edges labelled.",
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+           "count": {"type": "integer", "description": "how many to list (20 unless set)"},
+           "closeups": {"type": "integer", "description": "close-up pictures of the worst spots (3 unless set)"}},
+          []),
+    _tool("look_record", "The job record: every message said in this conversation (both sides, in order), every "
+          "mesh built with its settings and measured numbers, which one was delivered at each turn, the locked "
+          "checklists, every decision and review verdict. Read it for 'last time', 'the one before', 'what was the "
+          "plan'.", {"builds": {"type": "array", "items": {"type": "string"},
+                                "description": "only these builds' full numbers (all, in short, unless set)"}}, []),
     _tool("look_plan", "The commands set now, the locked acceptance list, every build so far with its numbers, "
           "the engine, the delivered mesh, the time used.", {}, []),
     _tool("look_engines", "Every engine for this job, described by its cells, layers, speed, what it is good at "
@@ -113,6 +126,15 @@ ACT = [
           "what in their words or the part called for it; as_asked: true when the user's words chose it.",
           {"engine": {"type": "string"}, "meaning": {"type": "string"}, "as_asked": {"type": "boolean"}},
           ["engine", "meaning"]),
+    _tool("set_optimise", "A shape pass on the mesh after it is made: 'netgen' (Netgen's optimiser), 'relocate' "
+          "(gmsh node relocation), 'untangle' (frees folded elements), 'gmsh' (gmsh's own), or "
+          "'straight_midsides' (quadratic elements keep their linear shape: no curving onto the CAD). Passes run "
+          "in the order set; each is reported with the worst shape before and after.",
+          {"method": {"type": "string", "enum": ["netgen", "relocate", "untangle", "gmsh", "straight_midsides"]},
+           "passes": {"type": "integer"}}, ["method"]),
+    _tool("set_mesh_faces_as_one", "Mesh two or more touching faces as one surface (the CAD is unchanged): a "
+          "sliver face between them then no longer forces tiny, badly shaped elements along its edges.",
+          {"faces": {"type": "array", "items": {"type": "string"}}}, ["faces"]),
     _tool("remove_commands", "Take commands out of the plan by their ids (look_plan lists them).",
           {"ids": {"type": "array", "items": {"type": "string"}}}, ["ids"]),
 ]
@@ -148,11 +170,23 @@ FLOW = [
 ALL = LOOK + ACT + FLOW
 REPORT_ONLY = [t for t in FLOW if t["function"]["name"] == "report"]
 
-CHECKER = [_tool("verdict", "Your verdict on each acceptance line: pass or fail with the measured number you "
-                 "judged by. Only the locked lines; no new wishes.",
+#: before Proceed (and between runs): the conversation about the plan - look, set commands, answer, ask; no build
+REPLY = _tool("reply", "Answer the user now, in ONE short chat message: what you will do with the numbers as "
+              "targets, or the answer to their question with real numbers from the record. Ends this turn. "
+              "`plan`: the plan in one line of targets for the plan card (leave it out when nothing changed).",
+              {"message": {"type": "string"}, "plan": {"type": "string"}}, ["message"])
+TALK = LOOK + ACT + [REPLY] + [t for t in FLOW if t["function"]["name"] == "ask_user"]
+
+CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
+                 "by; and anything clearly broken the list missed, each with where it is and a number. No wishes.",
                  {"lines": {"type": "array", "items": {"type": "object", "properties": {
                      "id": {"type": "string"}, "pass": {"type": "boolean"}, "measured": {},
                      "note": {"type": "string"}}, "required": ["id", "pass"]}},
+                  "broken": {"type": "array", "items": {"type": "object", "properties": {
+                      "what": {"type": "string", "description": "what is broken, in one plain sentence"},
+                      "where": {"type": "string", "description": "the face / edge / part ids or coordinates"},
+                      "number": {"type": "number", "description": "the measured number that shows it"},
+                      "unit": {"type": "string"}}, "required": ["what", "where", "number"]}},
                   "summary": {"type": "string"}}, ["lines"])]
 
 

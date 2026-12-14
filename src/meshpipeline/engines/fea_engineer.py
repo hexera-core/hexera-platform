@@ -13,6 +13,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from meshpipeline.engineer import record as REC
+
 logger = logging.getLogger(__name__)
 
 #: the engineer's folder in the attempt workspace: its thread (session.json), the part's scene, every build
@@ -126,6 +128,31 @@ def carry_over(parent: Path, here: Path) -> bool:
         return False
 
 
+def _sha256(path: str | Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _record_field(folder: Path, key: str):
+    try:
+        return json.loads((folder / "session.json").read_text(encoding="utf-8")).get(key)
+    except Exception:  # noqa: BLE001 - no record yet
+        return None
+
+
+def _rename_commands(folder: Path, ids: dict[str, str]) -> None:
+    """The record's commands with the part's ids renamed (the part was read again from the staged solid)."""
+    path = folder / "session.json"
+    s = json.loads(path.read_text(encoding="utf-8"))
+    s["controls"] = REC.rename(s.get("controls") or [], ids)
+    s.setdefault("renamed", []).append(ids)
+    path.write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
+
+
 # ------------------------------------------------------------------------------------------------------- units
 def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
     """Millimetres per unit of the engineer's reading so its frame is the product's metres x 1000 (snapped to a power
@@ -137,7 +164,36 @@ def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
 
 
 # ----------------------------------------------------------------------------------------------------- delivery
-def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str) -> dict:
+def final_check(rec: Mapping, facts: Mapping) -> list[dict]:
+    """The product's final code check on a built mesh, run inside the engineer's loop: the same function and the
+    same floor the delivery gate holds the delivered mesh to (gmsh_runner.quality_shortfalls). [] when it passes."""
+    from meshpipeline.engines.gmsh.gmsh_runner import quality_shortfalls
+
+    q = dict(facts.get("quality") or {})
+    misses = [{"what": m["label"], "measured": m["measured"], "floor": m["threshold"], "op": m["op"]}
+              for m in quality_shortfalls({"min_sicn": q.get("min"), "quality_bar": "fea"})]
+    if int(q.get("inverted") or 0):
+        misses.append({"what": "inverted elements", "measured": int(q["inverted"]), "floor": 0, "op": "=="})
+    return misses
+
+
+def panel_numbers(build: Mapping) -> dict:
+    """The right panel's numbers for the delivered mesh, read from the record (the same numbers the chat quotes):
+    count, kind and order, the worst element and how many are under the floor, the size range, the growth."""
+    n = dict(build.get("numbers") or {})
+    size = dict(n.get("size_mm") or {})
+    q = dict(n.get("quality") or {})
+    worst = (n.get("worst_elements") or [None])[0] or {}
+    return {"build": build.get("build_id"), "elements": n.get("elements") or build.get("elements"),
+            "kinds": n.get("kinds"), "order": n.get("order"),
+            "worst_shape": q.get("min"), "under_floor": n.get("under_floor"), "floor": n.get("floor"),
+            "worst_where": {k: worst.get(k) for k in ("at_mm", "touches", "part") if worst.get(k)},
+            "size_min_mm": size.get("min"), "size_median_mm": size.get("median"), "size_max_mm": size.get("max"),
+            "growth_max": (n.get("growth") or {}).get("max")}
+
+
+def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str, floor_check: Mapping | None = None,
+                   panel: Mapping | None = None) -> dict:
     """The delivered engineer mesh (millimetres) as the gmsh route's files in the workspace, in metres: mesh.msh on
     the CAD's face tags, the decks (mesh.inp, .bdf, .cdb), quality.json with the figures the gates and the result read,
     and gmsh_spec.json. Returns quality.json's figures."""
@@ -202,10 +258,11 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "deck": deck, **({"fea_size_jump": jump} if jump else {}),
         **{k: shape.get(k) for k in ("fea_min_scaled_jacobian", "fea_max_jacobian_ratio", "fea_max_aspect_ratio",
                                      "fea_min_dihedral_deg", "fea_max_dihedral_deg", "fea_inverted") if k in shape},
-        # the FEA route's own bar (gmsh_runner.quality_shortfalls): an FEA solid fails only on an invalid element;
-        # a worst shape under the 0.1 floor is a note on the delivery, never a refusal
-        "fea": {"plan": True, "made_by": "engineer", "quality": shape, "exports": exports},
-        "engineer": {"controls": controls, "report": report},
+        # the product's strict FEA bar (gmsh_runner.quality_shortfalls: minSICN at least the floor). The engineer
+        # ran the same check inside its loop; `floor` says what it found - only a floor it could not reach within
+        # its caps, told to the user in the report, lets a valid mesh out under it ("one bad spot never ends a run")
+        "fea": {"made_by": "engineer", "quality": shape, "exports": exports, "floor": dict(floor_check or {})},
+        "engineer": {"controls": controls, "report": report, "panel": dict(panel or {})},
     }
     (ws / "quality.json").write_text(json.dumps(figures, indent=1, default=float))
     median = float(np.median(edges)) if len(edges) else 0.0
@@ -213,6 +270,63 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "element_order": order, "size": {"mode": "absolute", "value": round(median, 9)}, "optimize": True,
         "made_by": "the AI mesh engineer", "controls": controls}, indent=1, default=str))
     return figures
+
+
+def is_engineer_workspace(ws: str | Path) -> bool:
+    """A run the engineer delivered (its quality.json says so)."""
+    try:
+        q = json.loads((Path(ws) / "quality.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return False
+    return (q.get("fea") or {}).get("made_by") == "engineer"
+
+
+def engineer_results(ws: str | Path) -> dict | None:
+    """The result block of a mesh the engineer delivered (the viewer's `fea`): the panel's numbers from the record
+    (count, kind and order, worst element and how many under the floor, size range, growth), the check's rows and
+    the solver files. None when this is not the engineer's run."""
+    try:
+        q = json.loads((Path(ws) / "quality.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    fea = q.get("fea") or {}
+    if fea.get("made_by") != "engineer":
+        return None
+    from meshpipeline.contracts.decision_record import limit_met
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words
+    from meshpipeline.engines.verdict_limits import words
+
+    panel = dict((q.get("engineer") or {}).get("panel") or {})
+    cells = int(panel.get("elements") or q.get("cells") or 0)
+    order = int(panel.get("order") or q.get("element_order") or 1)
+    kinds = dict(panel.get("kinds") or {})
+    noun = "tets" if not kinds or set(kinds) == {"tetrahedra"} else "elements"
+    element_words = f"{'quadratic' if order > 1 else 'linear'} {noun}"
+    floor = float(panel.get("floor") or q.get("sicn_floor") or 0.1)
+    worst = panel.get("worst_shape") if panel.get("worst_shape") is not None else q.get("min_sicn")
+    rows = []
+    for r in ({"key": "min_sicn", "label": "Worst element shape (gmsh minSICN, 1 is perfect)", "op": ">=",
+               "limit": floor, "measured": worst},
+              {"key": "fea_inverted", "label": "Inverted elements", "op": "==", "limit": 0,
+               "measured": q.get("fea_inverted")},
+              {"key": "fea_min_scaled_jacobian", "label": "Worst scaled Jacobian", "op": ">=",
+               "limit": q.get("sicn_floor"), "measured": q.get("fea_min_scaled_jacobian")}):
+        ok = limit_met(r.get("measured"), str(r["op"]), r.get("limit")) if r.get("limit") is not None else None
+        rows.append({**r, "ok": ok, "gating": r["key"] in ("min_sicn", "fea_inverted"), "words": words(r)})
+    met = (fea.get("floor") or {}).get("met", True)
+    return {
+        "title": "FEA mesh", "made_by": "engineer", "elements": cells, "element_words": element_words,
+        "summary": f"{cells:,} {element_words}, a solid mesh.",
+        "typical_size_mm": panel.get("size_median_mm"),
+        "panel": {"elements": cells, "element_words": element_words, "worst_shape": worst, "floor": floor,
+                  "under_floor": panel.get("under_floor"), "worst_where": panel.get("worst_where") or {},
+                  "size_min_mm": panel.get("size_min_mm"), "size_median_mm": panel.get("size_median_mm"),
+                  "size_max_mm": panel.get("size_max_mm"), "growth_max": panel.get("growth_max")},
+        "check": {"outcome": "pass" if met and not q.get("fatal") else "note", "rows": rows,
+                  "words": "" if met else (fea.get("floor") or {}).get("note") or ""},
+        "exports": fea.get("exports") or {},
+        "units": {"mesh": COMPLETED_MESH_UNIT.value, "words": export_units_words()},
+    }
 
 
 # ---------------------------------------------------------------------------------------------------------- run
@@ -252,6 +366,10 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
                            "again.", "no staged solid")
     here = ws / ENGINEER_DIR
     parent = change_job_of(state)
+    sid = str((state or {}).get("session_id") or "")
+    if sid and not (here / "session.json").exists():
+        # THE CONVERSATION'S RECORD: the talk before Proceed and every run and change before this one
+        await asyncio.to_thread(REC.restore, sid, here)
     if parent and not (here / "session.json").exists():
         got = await asyncio.to_thread(_parent_folder, parent)
         if got is not None:
@@ -264,28 +382,50 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     s = state or {}
     user = str(s.get("user_id") or "")
     carried = (here / "scene" / "scene.json").exists()
+    sha = await asyncio.to_thread(_sha256, step)
+    read_again: dict | None = None
+    renamed: dict[str, str] = {}
     try:
-        if carried:
-            # the change's thread already has the part's scene (and its millimetres): its ids stay the same
+        sfrom = (_record_field(here, "scene_from") or {}) if carried else {}
+        if carried and (not sfrom.get("sha256") or sfrom.get("sha256") == sha):
+            # the record already has this solid's scene (and its millimetres): its ids stay the same
             loaded = json.loads((here / "scene" / "scene.json").read_text()).get("loaded") or {}
             route = GmshFea(step, float(loaded.get("unit_to_mm") or 1.0))
         else:
+            # read here: a new part, or the record's scene was read from another copy of it (the upload, before
+            # Proceed) - then every id the record's commands use is matched to the same face or edge of this one
+            old = json.loads((here / "scene" / "scene.json").read_text()) if carried else None
+            if carried:
+                shutil.rmtree(here / "scene_before", ignore_errors=True)
+                shutil.move(str(here / "scene"), str(here / "scene_before"))
             route = GmshFea(step, 1.0)
             scene = json.loads((await asyncio.to_thread(route.scene, here)).read_text())
             k = mm_factor(float(scene.get("diag_mm") or 0.0), metre_diag)
             if abs(k - 1.0) > 1e-9:
                 route = GmshFea(step, k)
                 shutil.rmtree(here / "scene", ignore_errors=True)
-                await asyncio.to_thread(route.scene, here)
+                scene = json.loads((await asyncio.to_thread(route.scene, here)).read_text())
+            if old is not None:
+                renamed = {a: b for a, b in REC.match_ids(old, scene).items() if a != b}
+                if renamed:
+                    _rename_commands(here, renamed)
+            read_again = {"file": "staged", "sha256": sha}
     except Exception as exc:  # noqa: BLE001
         return await _stop("gmsh could not read this part, so no mesh was made. Re-exporting it from your CAD tool "
                            "as STEP usually fixes this.", f"the part was not read: {exc}")
 
     session = EngineerSession(here, purpose="fea", routes={"gmsh": route},
-                              engineer=router_engineer(job_id, user), checker=router_checker(job_id, user))
+                              engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),
+                              final_check=final_check)
+    if read_again:
+        session.s["scene_from"] = read_again
     words, picks = turn_input(state, list(session.s.get("said") or []))
     if not words:
-        words = "Mesh this part for FEA."
+        words = ("[The user pressed Proceed: build the plan you told them.]" if session.s.get("chat")
+                 else "Mesh this part for FEA.")
+    if renamed:
+        words += ("\n[The part was read again for the run; these face / edge numbers changed and your commands "
+                  "were renamed to match: " + ", ".join(f"{a} -> {b}" for a, b in renamed.items()) + "]")
     quoted = [w for w in words.splitlines() if w]
     first = [True]
 
@@ -311,9 +451,14 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
                            "re-exporting it should fix it.", "the engineer delivered no mesh")
     build = session.s["builds"].get(str(out.delivered), {})
     report = "\n".join(out.messages[1:]) if len(out.messages) > 1 else (out.messages[0] if out.messages else "")
+    misses = list(build.get("final_check") or [])
+    floor = {"checked_in_loop": True, "met": not misses, "misses": misses,
+             # a floor the engineer could not reach is let out only with its tries spent and the note said
+             "note": report if misses else "",
+             "tries": len(session.t.get("builds") or []), "review_sendbacks": session.t.get("sendbacks", 0)}
     try:
         await asyncio.to_thread(write_delivery, ws, Path(out.mesh_path), controls=list(build.get("controls") or []),
-                                report=report)
+                                report=report, floor_check=floor, panel={**panel_numbers(build), "build": out.delivered})
     except Exception as exc:  # noqa: BLE001
         logger.warning("fea engineer: the delivered mesh could not be written", exc_info=True)
         return await _stop("The mesh was made but could not be saved, so nothing was delivered. Please send it "
@@ -327,6 +472,9 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
             logger.warning("fea engineer: the change's rows were not written", exc_info=True)
     (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
                                                     "build": out.delivered}, indent=1))
+    if sid:
+        # the record goes back under the conversation: the chat after the run, and the next run, read it
+        await asyncio.to_thread(REC.save, here, sid)
     await run.fence("deliver builder outcome")
     outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
     return outcome.produced_deliverable, (outcome.terminal_value or FD.BUILD_FAILED), outcome
@@ -407,5 +555,5 @@ def tell_change(ws: Path, state: Mapping | None, turn: Mapping, build: Mapping) 
         (ws / MARKS_FILE).write_text(json.dumps(by_mark, indent=1, default=str))
 
 
-__all__ = ["ENGINEER_DIR", "WORDS_FILE", "carry_over", "drive", "mm_factor", "tell_change", "turn_input",
-           "write_delivery"]
+__all__ = ["ENGINEER_DIR", "WORDS_FILE", "carry_over", "drive", "engineer_results", "final_check",
+           "is_engineer_workspace", "mm_factor", "panel_numbers", "tell_change", "turn_input", "write_delivery"]

@@ -125,6 +125,7 @@ const WORST_ELEMENT = { fea_min_scaled_jacobian: "Worst scaled Jacobian", shell_
 export function keyNumbers(surf = {}, opts = {}) {
   const out = [];
   const fea = surf.fea || null, q = surf.quality || {};
+  if (fea && fea.panel) return engineerNumbers(fea.panel, opts);
   const cells = Number((fea && fea.elements) || surf.cell_count || q.cells || 0);
   // WORD-tmp7: a built count in full digits ("1,553,935", never "1.55M"), as the chat and the run box say it
   // (`count`: the figure the viewport's own count line already shows - a screen that has that line leaves it out)
@@ -157,6 +158,30 @@ export function keyNumbers(surf = {}, opts = {}) {
   const r = Number(opts.restarts) || 0;
   if (took) out.push({ k: "Time", v: took, sub: r ? (r === 1 ? "restarted once" : `restarted ${r} times`) : "" });
   return out.slice(0, 4);
+}
+
+/* THE AI MESH ENGINEER'S MESH (addendum 1, section 9): the panel's numbers in the main view, read from the job record
+   for the delivered mesh - the same numbers the chat quotes: the count with what the elements are, the worst element
+   and how many are under the floor, the size range, the largest size step between neighbours, and the time */
+function engineerNumbers(p = {}, opts = {}) {
+  const out = [];
+  const n = Number(p.elements || 0);
+  if (n > 0) out.push({ k: "Elements", v: n.toLocaleString("en-US"), sub: p.element_words || "", title: n.toLocaleString("en-US") });
+  if (typeof p.worst_shape === "number") {
+    const under = Number(p.under_floor || 0), floor = three(p.floor || 0.1);
+    out.push({ k: "Worst element", v: three(p.worst_shape), title: "gmsh minSICN: 1 is a perfect element",
+               sub: `1 is perfect · ${under ? under.toLocaleString("en-US") : "none"} under ${floor}`,
+               bad: under > 0 });
+  }
+  if (typeof p.size_min_mm === "number" && typeof p.size_max_mm === "number")
+    out.push({ k: "Element sizes", v: `${three(p.size_min_mm)} – ${three(p.size_max_mm)} mm`,
+               sub: typeof p.size_median_mm === "number" ? `median ${three(p.size_median_mm)} mm` : "" });
+  if (typeof p.growth_max === "number")
+    out.push({ k: "Growth", v: `${three(p.growth_max)}×`, sub: "largest size step between neighbours" });
+  const took = tookWords(opts.createdAt, opts.endedAt);
+  const r = Number(opts.restarts) || 0;
+  if (took) out.push({ k: "Time", v: took, sub: r ? (r === 1 ? "restarted once" : `restarted ${r} times`) : "" });
+  return out;
 }
 
 /* THE SKEWNESS AND ITS LIMIT (face_quality.attach_quality_fields: {limit, boundary_limit, max, n_over}): the limit

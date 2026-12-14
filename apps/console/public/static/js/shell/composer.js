@@ -10,7 +10,7 @@
  * Every listener is registered by `mountComposer`, called once by the entrypoint. Before, they
  * were registered at import time, so importing this file attached handlers.
  */
-import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getChatHistory, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
+import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getChatHistory, getEngineerReply, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
   from "../api/endpoints.js";
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
@@ -194,6 +194,28 @@ async function upload(file, many) {
    as its worker beats (the server's time box ends a dead one), and an idle check stops after
    forty-five minutes */
 const CHECK_POLL_MS = 3000, CHECK_POLL_MAX = 900;
+/* THE AI MESH ENGINEER'S ANSWER (an FEA solid, addendum 1): the send answered at once with a key; the waiting mark
+   stays, and the answer is asked for every few seconds until it comes - said where the conversation is then, and the
+   plan card drawn again with the engineer's plan. A newer message's answer takes the slot: this mark simply goes. */
+const ENGINEER_POLL_MS = 3000, ENGINEER_WAIT_MS = 12 * 60e3;
+function engineerLater(sessionId, key, waiting) {
+  const t0 = Date.now();
+  const drop = () => { if (waiting && waiting.remove) waiting.remove(); };
+  const ask = async () => {
+    if (getState.sessionId() !== sessionId) { drop(); return; }
+    let got = null;
+    try { got = await getEngineerReply(sessionId, key); } catch { /* asked again */ }
+    if (got && (got.status === "done" || got.status === "failed")) {
+      drop();
+      if (got.reply) deps.chat("assistant", got.reply);
+      if (got.brief) deps.brief(got.brief);
+      return;
+    }
+    if ((got && got.status === "gone") || Date.now() - t0 > ENGINEER_WAIT_MS) { drop(); return; }
+    setTimeout(ask, ENGINEER_POLL_MS);
+  };
+  setTimeout(ask, ENGINEER_POLL_MS);
+}
 /* polls in a row with no answer before the live line says it cannot reach the server - and stops
    counting up: a line whose server is quiet must not look as if work were still going on */
 const CHECK_OFFLINE_AFTER = 5;
@@ -402,7 +424,8 @@ export async function watchGeometryCheck(sessionId) {
       if (next.then && next.then.reply) {
         deps.chat("assistant", next.then.reply); deps.choices(next.then.choices || [], sendText); }
       // NOTE-19: the reply comes later, with the card's poll of the reading - the mark waits where it will be
-      if (next.reply_later && !next.reply) deps.replyLater(deps.pending());
+      if (next.engineer_reply) engineerLater(sessionId, next.engineer_reply, deps.pending());
+      else if (next.reply_later && !next.reply) deps.replyLater(deps.pending());
       if (next.done && next.job_id) { disableInput(); deps.onJobStarted(next.job_id); }
     }
     return reply;
@@ -662,14 +685,19 @@ async function sendText(txt, { again = false, extra = null } = {}) {
     // the chips go only once the message is in: a refused send keeps the pictures, files and faces - and a face
     // picked while "Reading…" stood stays under the box for the next message
     if (carries) { chips.clear("chat", { keys: carried }); sayUnder("chat", ""); }
-    if (!startsRun(d) && !d.reply_later) deps.chat("assistant", d.reply);
+    if (!startsRun(d) && (!d.reply_later || (d.engineer_reply && d.reply))) deps.chat("assistant", d.reply);
     deps.choices(d.choices || [], sendText);
     deps.brief(d.brief);
     // NOTE-spec1: the words go into "Your model" on the part; its one question, when it has one, is asked here once
     if (!d.done) modelAfterWords(sessionId).then((ask) => { if (ask && getState.sessionId() === sessionId) deps.chat("assistant", ask); });
     // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
     if (d.then && d.then.reply) { deps.chat("assistant", d.then.reply); deps.choices(d.then.choices || [], sendText); }
-    if (d.reply_later) deps.replyLater(waiting);
+    if (d.engineer_reply) {
+      // (a reply said now - the plan step's first line - goes above the mark: the engineer's answer comes under it)
+      let w = waiting;
+      if (d.reply && !startsRun(d)) { if (w && w.remove) w.remove(); w = deps.pending(); }
+      engineerLater(sessionId, d.engineer_reply, w);
+    } else if (d.reply_later) deps.replyLater(waiting);
     // THE FLOW THE USER SAID (the flow-kind question's buttons): the open stage's form takes it before Proceed
     if (d.stage_flow && _stage && _stage.preset) _stage.preset(d.stage_flow);
     if (d.yes_after_reading && !again) {

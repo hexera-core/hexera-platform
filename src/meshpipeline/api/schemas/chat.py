@@ -112,6 +112,9 @@ class ChatResponse(BaseModel):
     # ringed on the new one, the one progress box); `change_faces`: the faces it was sent on, in mark order
     change_of: uuid.UUID | None = None
     change_faces: list[str] = []
+    # THE AI MESH ENGINEER'S ANSWER ON ITS WAY (an FEA solid, addendum 1): the key the console polls
+    # (GET /api/v1/chat/engineer/{session_id}/{key}) until the engineer's reply comes; it takes the place of "Reading…"
+    engineer_reply: str | None = None
 
     @model_validator(mode="after")
     def _no_tool_names(self) -> ChatResponse:

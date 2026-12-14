@@ -32,6 +32,8 @@ const TET_ORDER = { 1: "Tetrahedra, 4-node (first order)", 2: "Tetrahedra, 10-no
 export function planRows(b = {}) {
   const p = (b && b.mesh_plan) || {};
   const out = [];
+  // THE AI MESH ENGINEER'S PLAN (an FEA solid, addendum 1): its own words, as targets - no estimate of ours beside it
+  if (p.engineer) return p.plan ? [["Plan", String(p.plan)]] : [];
   const order = Number((b.engine_params || {}).element_order);
   const solidFea = b.purpose === "structural" && !b.mesh_as;
   const elements = p.elements || (solidFea && TET_ORDER[order]) || "";

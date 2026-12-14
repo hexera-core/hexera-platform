@@ -1471,6 +1471,39 @@ _REQUIREMENT_WRITES: tuple[tuple[str, str], ...] = (
 _EVENT_KEYS = ("_intake_training_event", "_intake_agent_run_event")
 
 
+async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
+    """ADDENDUM 1 (an FEA solid, application/engineer_chat): the AI mesh engineer answered a message about the plan, so
+    the plan stays offered - a fresh awaiting snapshot of the same approved submission, answerable by the user's next
+    message (a plain yes or Proceed builds what the engineer told them). False when there is no plan to offer."""
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None:
+            return False
+        gate = dict(getattr(locked, "intake_gate", None) or {})
+        approval = gate.get("approval")
+        if not approval or not approval.get("payload"):
+            return False
+        users = sum(1 for m in getattr(locked, "messages", None) or [] if isinstance(m, dict)
+                    and m.get("role") == "user")
+        gate["approval"] = ap.rearm(approval, user_msg_count=users)
+        await session_repo.set_intake_gate(db, session_id, gate)
+        await db.commit()
+    return True
+
+
+async def keep_reply_once(session_id, reply: str, *, key: str, by: str, session_repo, db_factory) -> bool:
+    """A reply that came later (the AI mesh engineer's, application/engineer_chat) kept in the conversation exactly once,
+    under the session's lock - however many times the console asks for it. True when it was kept now."""
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None or any(isinstance(m, dict) and m.get("reply_key") == key
+                                 for m in getattr(locked, "messages", None) or []):
+            return False
+        await session_repo.append_message(db, session_id, "assistant", reply, extra={"reply_key": key, "by": by})
+        await db.commit()
+    return True
+
+
 async def offer_again_after_failed_start(session_id, owner_id: str, *, session_repo, db_factory=None) -> str:
     """A RUN REFUSED AT DISPATCH is told at that moment, in our words, and its plan offered again - never an HTTP
     error the console shows as "Could not send that: ..." (a fingerprint mismatch, m483 round 10). Returns the line;
@@ -1784,4 +1817,5 @@ def _reply_of(result: dict) -> str:
 
 __all__ = ["STILL_RUNNING_REPLY", "GateChange", "GateTransition", "InboundMessage", "NoteStatus",
            "add_console_note", "ask_flow_kind", "keep_one_place_ask",
-           "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "persist_turn"]
+           "MessageOutcome", "MessageStatus", "PreviousRun", "accept", "keep_reply_once", "offer_plan_again",
+           "persist_turn"]

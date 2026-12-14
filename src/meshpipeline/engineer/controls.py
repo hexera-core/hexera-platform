@@ -20,6 +20,9 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+#: the shape passes the engineer can run (engineer/routes/gmsh_fea.OPTIMISERS, plus straight midside nodes on a
+#: quadratic mesh)
+OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides")
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)
 CELLS_NEED_OK = 20_000_000
@@ -200,6 +203,17 @@ class Checker:
                 if n > CELLS_NEED_OK and (c.get("sources") or {}).get("elements", {}).get("from") != "user":
                     add(f"{int(n):,} elements is above about {CELLS_NEED_OK:,}: that needs the user's OK - ask them")
                 w.append("counts are approximate: the mesher scales every size together to get near it")
+        elif op == "optimise":
+            if str(c.get("method") or "") not in OPTIMISE_METHODS:
+                add("method: one of " + ", ".join(OPTIMISE_METHODS))
+            if c.get("passes") is not None and (_num(c.get("passes")) or 0) < 1:
+                add("passes: 1 or more")
+        elif op == "mesh_faces_as_one":
+            faces = c.get("faces")
+            if not isinstance(faces, list) or len(faces) < 2 or not all(str(f).startswith("F") for f in faces):
+                add("faces: two or more faces (F12, F13...) that touch")
+            else:
+                add(self.places(faces, "faces"))
         elif op == "engine":
             name = str(c.get("name") or "")
             if name not in self.engines:

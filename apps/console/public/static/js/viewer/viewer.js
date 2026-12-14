@@ -202,7 +202,8 @@ export async function openViewer(job,anchorEl,opts){
     // CLEAN SCREEN (14 Dec): one table - each figure a row. The count is the viewport's own count line, never said twice;
     // what the mesh is made of is a row of the same table, named for what it says ("Element type  10-node tets · ≈ 0.14 mm",
     // "Cell type" for CFD) - it carries no count, so it never wears the count's name
-    const made=meshLine(surf||{}).replace(/^[\d,]+\s+/,'').replace(/\babout (?=\d)/g,'≈ ');
+    // (the engineer's mesh says what its elements are on its count row: no second row for it)
+    const made=surf&&surf.fea&&surf.fea.panel?'':meshLine(surf||{}).replace(/^[\d,]+\s+/,'').replace(/\babout (?=\d)/g,'≈ ');
     const kl=keyNumbers(surf||{},opts).filter(x=>!x.count);
     if(keys)keys.innerHTML=keyNumbersHtml(kl).replace(/<\/dl>$/,'')
       +(made?`${kl.length?'':'<dl class="rp-keys">'}<div class="rp-made"><dt>${surf&&surf.fea?'Element type':'Cell type'}</dt><dd>${esc(made.charAt(0).toUpperCase()+made.slice(1))}</dd></div>`:'')

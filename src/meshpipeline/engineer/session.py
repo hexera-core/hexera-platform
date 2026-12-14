@@ -1,9 +1,10 @@
-# Responsibility: One meshing job's engineer: the continuous conversation (first words to delivery, and every change sent back), its tools carried out, the bar locked before each first build, the best mesh kept, the checker run before delivery, and the safety caps.
-# Owns: session.json (the thread, the commands, the builds, every decision with its reasoning) under the run folder.
+# Responsibility: One conversation's engineer and its JOB RECORD: the talk before Proceed, every build turn and every change after it; its tools carried out, the checklist locked before each first build (with the product's quality floor always on it), the best mesh kept, the review pass and the product's final code check run inside the loop before delivery, every number said checked against the record, and the safety caps.
+# Owns: session.json - the job record: every message said (both sides), the part's scene, every mesh built with its settings and measured numbers, which mesh was delivered at each turn, the locked checklists, every decision and review verdict.
 # Boundaries: the model decides what was meant and what to do; this code measures, carries commands out, refuses only
-#             what no mesher can take or what breaks the order (say the plan before building; the bar is locked), and
-#             makes sure the user always gets a mesh. It never reads the user's words for meaning.
-# Collaborates with: engineer/tools.py, engineer/controls.py, engineer/acceptance.py, engineer/checker.py, engineer/routes/*.
+#             what no mesher can take or what breaks the order (say the plan before building; the checklist is locked;
+#             a number said must be in the record), and makes sure the user always gets a mesh. It never reads the
+#             user's words for meaning.
+# Collaborates with: engineer/tools.py, engineer/controls.py, engineer/acceptance.py, engineer/checker.py, engineer/numbers.py, engineer/routes/*.
 from __future__ import annotations
 
 import asyncio
@@ -19,6 +20,7 @@ from meshpipeline.contracts.model_inference import ModelRoundResult, assistant_t
 from meshpipeline.engineer import acceptance as ACC
 from meshpipeline.engineer import catalog as CAT
 from meshpipeline.engineer import checker as CHK
+from meshpipeline.engineer import numbers as NUM
 from meshpipeline.engineer import pictures as PIC
 from meshpipeline.engineer import prompts as PR
 from meshpipeline.engineer import tools as TL
@@ -29,8 +31,13 @@ from meshpipeline.engineer.scene import Scene, named_camera, view_basis
 
 logger = logging.getLogger(__name__)
 
-#: pictures kept in the live thread (older ones are replaced by a line saying LOOK again)
+#: pictures kept in the live thread (older ones are replaced by a line saying LOOK again; the record keeps them all)
 LIVE_PICTURES = 2
+#: a message whose numbers are not in the record goes back to the engineer this many times; then the record's own
+#: numbers are said instead (a report) or the message is kept with the numbers marked unchecked in the record
+NUMBER_REFUSALS = 2
+#: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
+STUCK_STOP = 2
 
 
 @dataclass
@@ -55,6 +62,17 @@ class TurnOutcome:
     record: dict[str, Any] = field(default_factory=dict)
 
 
+def _effective(controls: list[dict[str, Any]]) -> set[str]:
+    """What a list of commands builds: a later command of the same kind on the same places wins, and a command's id,
+    sources and note do not change the mesh."""
+    seen: dict[str, str] = {}
+    for c in reversed(controls or []):
+        what = {k: v for k, v in c.items() if k not in ("id", "sources", "note", "warnings")}
+        key = json.dumps([what.get("op"), what.get("where")], sort_keys=True, default=str)
+        seen.setdefault(key, json.dumps(what, sort_keys=True, default=str))
+    return set(seen.values())
+
+
 def _plain_yes(words: str) -> bool | None:
     """The intake's one consent reader (kept guard: a plain yes binds to what was proposed). None when unavailable."""
     try:
@@ -69,7 +87,8 @@ def _plain_yes(words: str) -> bool | None:
 
 class EngineerSession:
     def __init__(self, run_dir: str | Path, *, purpose: str, routes: dict[str, Any], engineer, checker,
-                 caps: Caps | None = None, clock: Callable[[], float] = time.monotonic):
+                 caps: Caps | None = None, clock: Callable[[], float] = time.monotonic,
+                 final_check: Callable[[dict[str, Any], dict[str, Any]], list[dict[str, Any]]] | None = None):
         self.dir = Path(run_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.purpose = purpose
@@ -78,6 +97,9 @@ class EngineerSession:
         self.checker = checker
         self.caps = caps or Caps()
         self.clock = clock
+        #: the product's own final code check on a built mesh (the same floor as the delivery gate): (the build's
+        #: record, its mesh facts) -> the misses, each {what, measured, floor}. None: the floor lines' numbers stand in
+        self.final_check = final_check
         self.path = self.dir / "session.json"
         if self.path.exists():
             self.s: dict[str, Any] = json.loads(self.path.read_text(encoding="utf-8"))
@@ -85,6 +107,8 @@ class EngineerSession:
             self.s = {"purpose": purpose, "engine": CAT.default_engine(purpose), "engine_as_asked": False,
                       "messages": [], "said": [], "looks": {}, "controls": [], "next_control": 1, "builds": {},
                       "next_build": 1, "turns": [], "delivered": None, "proposed_engine": None}
+        self.s.setdefault("chat", [])
+        self.s.setdefault("card_plan", "")
         self.scene: Scene | None = None
         self.t: dict[str, Any] = {}
         self.live: list[dict[str, Any]] = []
@@ -167,17 +191,47 @@ class EngineerSession:
     # ------------------------------------------------------------------------------------------------------- turn
     async def turn(self, words: str, *, picks: list[dict[str, Any]] | None = None,
                    camera: dict[str, Any] | None = None) -> TurnOutcome:
+        """A build turn (Proceed, or a change sent straight to a run): plan, build, check, fix, review, deliver."""
+        return await self._turn(words, picks, camera, mode="build")
+
+    async def talk(self, words: str, *, picks: list[dict[str, Any]] | None = None,
+                   camera: dict[str, Any] | None = None) -> TurnOutcome:
+        """A chat turn before Proceed (or between runs): the engineer looks, sets the commands it would build with,
+        and answers in one reply from the record - never a build."""
+        return await self._turn(words, picks, camera, mode="talk")
+
+    def _last_delivered(self) -> dict[str, Any] | None:
+        """The delivered mesh as the record holds it: its settings and its measured numbers."""
+        bid = self.s.get("delivered")
+        if not bid:
+            return None
+        b = self.s["builds"].get(bid, {})
+        return {"build": bid, "elements": b.get("elements"), "engine": b.get("engine"),
+                "settings": b.get("controls") or [], "measured": b.get("numbers") or {},
+                "delivered_at_turn": b.get("turn")}
+
+    def _chat(self, role: str, text: str, **extra: Any) -> None:
+        """The record's conversation: every message said, both sides, verbatim, with its time."""
+        self.s["chat"].append({"role": role, "text": text, "time": round(time.time(), 3),
+                               "turn": len(self.s["turns"]), **{k: v for k, v in extra.items() if v}})
+
+    def _say(self, out: TurnOutcome, message: str) -> None:
+        self.t["messages"].append(message)
+        out.messages.append(message)
+        self._chat("assistant", message, mode=self.t.get("mode"))
+
+    async def _turn(self, words: str, picks: list[dict[str, Any]] | None, camera: dict[str, Any] | None, *,
+                    mode: str) -> TurnOutcome:
         sc = self._ensure_scene()
         self.s["said"].append(words)
-        before = None
-        if self.s.get("delivered"):
-            b = self.s["builds"].get(self.s["delivered"], {})
-            before = {"build": self.s["delivered"], "elements": b.get("elements"), "engine": b.get("engine")}
+        before = self._last_delivered()
         self.t = {"words": words, "picks": [sc.describe_pick(p) for p in picks or []], "camera": camera,
                   "started": self.clock(), "echo": "", "lines": [], "locked": "", "builds": [], "rebuilds": 0,
                   "sendbacks": 0, "decisions": [], "checks": [], "best": None, "best_scores": None,
-                  "phase": "working", "report": "", "question": "", "proposed_engine": self.s.get("proposed_engine"),
-                  "messages": [], "nudges": 0, "rounds": 0, "warnings": []}
+                  "phase": "talk" if mode == "talk" else "working", "mode": mode, "report": "", "question": "",
+                  "proposed_engine": self.s.get("proposed_engine"), "messages": [], "nudges": 0, "rounds": 0,
+                  "warnings": [], "stuck": {}, "number_refusals": 0, "unmet": []}
+        self._chat("user", words, picks=self.t["picks"], mode=mode)
         if not self.s["messages"]:
             header = (f"Job: {self.purpose.upper()} mesh. The part: {json.dumps(sc.summary())}. "
                       f"Engine now: {self.s['engine']} (the default for {self.purpose.upper()}; "
@@ -185,8 +239,11 @@ class EngineerSession:
             self.live = [{"role": "system", "content": PR.ENGINEER}, {"role": "user", "content": header}]
         else:
             self.live = list(self.s["messages"])
-        self.live.append({"role": "user", "content": PR.turn_text(words, self.t["picks"], camera is not None,
-                                                                   before)})
+        text = PR.turn_text(words, self.t["picks"], camera is not None, before)
+        if mode == "talk":
+            text += ("\nThis is the conversation about the plan (no build now): look, set the commands you would "
+                     "build with, and answer with reply.")
+        self.live.append({"role": "user", "content": text})
         out = TurnOutcome()
         self._said_upto = 0
         try:
@@ -205,9 +262,13 @@ class EngineerSession:
             self.t["rounds"] += 1
             over_time = self._elapsed() > self.caps.time_budget_s
             if (over_time or self.t["rounds"] > self.caps.rounds) and self.t["phase"] != "must_report":
+                if self.t["mode"] == "talk":
+                    await self._fallback_end(out, "time" if over_time else "rounds")
+                    break
                 await self._force_report(out, "time" if over_time else "rounds")
                 continue
-            tools = TL.REPORT_ONLY if self.t["phase"] == "must_report" else TL.ALL
+            tools = TL.REPORT_ONLY if self.t["phase"] == "must_report" else \
+                TL.TALK if self.t["mode"] == "talk" else TL.ALL
             reply = await self._ask_engineer(tools)
             if reply is None:
                 await self._fallback_end(out, "the engineer could not be reached")
@@ -221,8 +282,9 @@ class EngineerSession:
                     else:
                         await self._fallback_end(out, "the engineer stopped using its tools")
                     break
-                self.live.append({"role": "user", "content": "Use your tools: carry on, ask_user to ask, or report "
-                                                             "to deliver."})
+                self.live.append({"role": "user", "content": (
+                    "Use your tools: answer with reply, or ask_user to ask." if self.t["mode"] == "talk" else
+                    "Use your tools: carry on, ask_user to ask, or report to deliver.")})
                 continue
             pictures: list[tuple[str, str]] = []
             ended = False
@@ -282,6 +344,9 @@ class EngineerSession:
             return {"refused": f"no tool {name}"}, [], False
         if self.t["phase"] == "must_report" and name != "report":
             return {"refused": "write the report now (report)"}, [], False
+        if self.t["mode"] == "talk" and name in ("state_plan", "build", "decide", "report"):
+            return {"refused": "before Proceed you talk: answer with reply (the user presses Proceed to build)"}, \
+                [], False
         try:
             got = handler(a, out)
             if asyncio.iscoroutine(got):
@@ -349,6 +414,80 @@ class EngineerSession:
                 "engines": [{**e, "connected": e["engine"] in self.routes or e["engine"] == "shell"}
                             for e in CAT.describe(self.purpose)]}
 
+    def _t_look_bad_elements(self, a, out):
+        bid, mesh = self._mesh(a.get("build"))
+        if mesh is None:
+            return {"refused": "no built mesh to look at yet"}
+        bad = mesh.facts.get("bad_elements") or {}
+        rows = list(bad.get("worst") or [])[:max(1, int(a.get("count") or 20))]
+        lid = self._look_id("look_bad_elements", a)
+        spots = self._spots(rows)
+        pics: list[str] = []
+        shown = []
+        (self.dir / "pictures").mkdir(exist_ok=True)
+        for k, spot in enumerate(spots[:max(0, int(a.get("closeups") if a.get("closeups") is not None else 3))]):
+            png, info = PIC.closeup(self._ensure_scene(), mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
+                                    label=[t for t in spot["touches"] if t[:1] in ("F", "E")])
+            (self.dir / "pictures" / f"{lid}_{k + 1}.png").write_bytes(png)
+            pics.append(PIC.data_url(png))
+            shown.append({"picture": k + 1, "spot": k + 1, **info})
+        return {"look": lid, "build": bid, "floor": bad.get("floor"), "under_floor": bad.get("under_floor"),
+                "elements": rows, "spots": spots, "closeups": shown}, pics, False
+
+    @staticmethod
+    def _spots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The bad elements in clusters (elements within about three of their sizes of each other), worst first."""
+        spots: list[dict[str, Any]] = []
+        for r in rows:
+            at = r.get("at_mm") or [0, 0, 0]
+            size = float(r.get("size_mm") or 0) or 1.0
+            home = next((s for s in spots if sum((x - y) ** 2 for x, y in zip(s["at_mm"], at, strict=True)) ** 0.5
+                         <= 3.0 * max(size, s["size_mm"])), None)
+            if home is None:
+                spots.append({"spot": len(spots) + 1, "at_mm": list(at), "size_mm": size, "count": 1,
+                              "worst_shape": r.get("shape"), "touches": list(r.get("touches") or []),
+                              "radius_mm": round(max(4.0 * size, 1e-3), 4),
+                              **({"inside": r["inside"]} if r.get("inside") else {})})
+            else:
+                home["count"] += 1
+                home["touches"] = sorted(set(home["touches"]) | set(r.get("touches") or []))
+        return spots
+
+    def _numbers(self, mesh: MeshFacts) -> dict[str, Any]:
+        """A built mesh's measured numbers as the record keeps them: count, kinds, order, sizes, quality, the worst
+        elements with where they are, growth."""
+        f = mesh.facts
+        bad = f.get("bad_elements") or {}
+        return {"elements": f.get("elements"), "nodes": f.get("nodes"), "kinds": f.get("kinds"),
+                "order": f.get("order"), "size_mm": dict(mesh.summary().get("size_everywhere_mm") or {}),
+                "parts": {k: {x: v.get(x) for x in ("median", "min", "max", "count")} for k, v in
+                          (f.get("parts") or {}).items()},
+                "quality": f.get("quality"), "growth": f.get("growth"),
+                "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
+                "worst_elements": list(bad.get("worst") or [])[:5]}
+
+    def _t_look_record(self, a, out):
+        want = set(a.get("builds") or [])
+        builds = []
+        for bid, b in self.s["builds"].items():
+            row = {"build": bid, "turn": b.get("turn"), "ok": b.get("ok"), "elements": b.get("elements"),
+                   "engine": b.get("engine"), "settings": b.get("controls"), "note": b.get("note"),
+                   "delivered": any(t.get("delivered") == bid for t in self.s["turns"])}
+            n = b.get("numbers") or {}
+            row.update({"size_mm": n.get("size_mm"), "worst_shape": (n.get("quality") or {}).get("min"),
+                        "under_floor": n.get("under_floor"), "growth_max": (n.get("growth") or {}).get("max")}
+                       if bid not in want else {"numbers": n, "measured": b.get("measured"), "review": b.get("review")})
+            builds.append(row)
+        turns = [{"turn": i, "mode": t.get("mode", "build"), "words": t.get("words"), "plan_said": t.get("echo"),
+                  "checklist": t.get("lines"), "builds": t.get("builds"), "best": t.get("best"),
+                  "delivered": t.get("delivered"), "decisions": t.get("decisions"),
+                  "reviews": [{k: c.get(k) for k in ("build", "verdicts", "broken", "summary", "final_check")}
+                              for c in t.get("checks") or []], "unmet": t.get("unmet")}
+                 for i, t in enumerate(self.s["turns"])]
+        return {"look": self._look_id("look_record", a), "chat": self.s["chat"], "builds": builds, "turns": turns,
+                "delivered_now": self.s.get("delivered"), "commands_now": self.s["controls"],
+                "engine_now": self.s["engine"]}
+
     # ACT --------------------------------------------------------------------------------------------------------
     def _checker(self) -> Checker:
         sc = self._ensure_scene()
@@ -408,6 +547,15 @@ class EngineerSession:
     def _t_set_flow(self, a, out):
         return self._add({"op": "flow", "direction": a.get("direction"), "sources": a.get("sources")})
 
+    def _t_set_optimise(self, a, out):
+        c = {"op": "optimise", "method": a.get("method")}
+        if a.get("passes") is not None:
+            c["passes"] = a["passes"]
+        return self._add(c)
+
+    def _t_set_mesh_faces_as_one(self, a, out):
+        return self._add({"op": "mesh_faces_as_one", "faces": a.get("faces")})
+
     def _t_set_count_target(self, a, out):
         return self._add({"op": "count_target", "elements": a.get("elements"), "sources": a.get("sources")})
 
@@ -453,11 +601,86 @@ class EngineerSession:
         message = str(a.get("message") or "").strip()
         if not message:
             return {"refused": "write the one short message the user reads"}
+        refused = self._numbers_refused(message, "plan", extra=lines)
+        if refused:
+            return refused
+        # THE PRODUCT'S QUALITY FLOOR IS ON EVERY CHECKLIST: the same floor the final code check holds the mesh to
+        floor = self._floor_lines()
+        lines = [ln for ln in lines if ln.get("id") not in {f["id"] for f in floor}] + floor
         self.t["echo"] = message
         self.t["lines"] = lines
-        self.t["messages"].append(message)
-        out.messages.append(message)
-        return {"said": True, "next": "set any commands still missing, then build"}
+        self._say(out, message)
+        return {"said": True, "checklist": [{"id": ln["id"], "says": ln.get("says")} for ln in lines],
+                "next": "set any commands still missing, then build"}
+
+    def _floor_lines(self) -> list[dict[str, Any]]:
+        route = self._route()
+        got = getattr(route, "floor_lines", None) if route is not None else None
+        return [dict(ln, kind="quality", product_floor=True) for ln in (got() if callable(got) else [])]
+
+    # NUMBERS ARE TRUE ---------------------------------------------------------------------------------------------
+    def _allowed_numbers(self, kind: str, extra: Any = None) -> list[float]:
+        """The numbers a message may say: the user's words, the part's measured facts, the settings and checklists,
+        and measured meshes - for a report only the delivered mesh and the one before it (another build's numbers
+        are never the delivered mesh's)."""
+        vals: list[float] = []
+        for words in self.s["said"]:
+            vals += list(NUM.values(words))
+        sc = self._ensure_scene()
+        vals += list(NUM.values({k: v for k, v in sc.facts.items() if k in ("parts", "faces", "edges", "box_mm",
+                                                                             "diag_mm", "loaded")}))
+        vals += list(NUM.values(self.s["controls"]))
+        vals += list(NUM.values(self.t.get("lines") or []))
+        vals += list(NUM.values(extra))
+        builds = self.s["builds"]
+        if kind == "report":
+            keep = [self.t.get("best") or self.s.get("delivered")]
+            before = self._last_delivered()
+            if before:
+                keep.append(before["build"])
+            for t in self.t.get("builds") or []:
+                vals += list(NUM.values(builds.get(t, {}).get("controls")))
+        else:
+            keep = list(builds)
+        pairs: list[tuple[float, float]] = []
+        for bid in [k for k in keep if k]:
+            b = builds.get(bid, {})
+            vals += list(NUM.values({k: b.get(k) for k in ("elements", "numbers", "measured", "before", "controls",
+                                                           "applied", "notes", "size_factor")}))
+        if kind == "report":
+            now = builds.get(str(self.t.get("best") or ""), {})
+            before = self._last_delivered()
+            if before:
+                was = builds.get(before["build"], {})
+                pairs.append((float(was.get("elements") or 0), float(now.get("elements") or 0)))
+                for lid, v in (now.get("before") or {}).items():
+                    after = (now.get("measured") or {}).get(lid)
+                    if isinstance(v, int | float) and isinstance(after, int | float):
+                        pairs.append((float(v), float(after)))
+        else:
+            counts = [float(b.get("elements") or 0) for b in builds.values() if b.get("elements")]
+            pairs += [(x, y) for x in counts for y in counts]
+            for b in builds.values():
+                for lid, v in (b.get("before") or {}).items():
+                    after = (b.get("measured") or {}).get(lid)
+                    if isinstance(v, int | float) and isinstance(after, int | float):
+                        pairs.append((float(v), float(after)))
+        return vals + NUM.derived(pairs)
+
+    def _numbers_refused(self, message: str, kind: str, extra: Any = None) -> dict[str, Any] | None:
+        missing = NUM.unknown(message, self._allowed_numbers(kind, extra))
+        if not missing:
+            return None
+        self.t["number_refusals"] += 1
+        if self.t["number_refusals"] > NUMBER_REFUSALS:
+            self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing})
+            return None
+        where = ("the delivered mesh (or the one before it, for before -> after)" if kind == "report"
+                 else "the record (a measured mesh, the part's facts, a setting, the checklist or the user's words)")
+        return {"refused": f"these numbers are not in {where}: {', '.join(missing)}. Quote the measured numbers "
+                           "(look_record / look_mesh_sizes), say a planned number as a target that is in your "
+                           "checklist or commands, or say it in words.",
+                "numbers_not_found": missing}
 
     async def _t_build(self, a, out):
         if not self.t["echo"]:
@@ -473,9 +696,17 @@ class EngineerSession:
         if self.t["builds"]:
             if self.t["rebuilds"] >= self.caps.rebuilds:
                 return {"refused": f"no rebuilds left (at most {self.caps.rebuilds} per turn): decide deliver"}
-            last = self.s["builds"][self.t["builds"][-1]]
-            if last.get("controls") == self.s["controls"] and last.get("engine") == self.s["engine"]:
-                return {"refused": f"nothing changed since {self.t['builds'][-1]}: change a command, or deliver"}
+            stuck = self._stuck()
+            if stuck:
+                return {"refused": f"the same complaint came back with no gain {STUCK_STOP} times in a row on "
+                                   f"{', '.join(stuck)}: deliver the best mesh with a plain note"}
+            now = _effective(self.s["controls"])
+            same = next((b for b in reversed(self.t["builds"])
+                         if _effective(self.s["builds"][b].get("controls") or []) == now
+                         and self.s["builds"][b].get("engine") == self.s["engine"]), None)
+            if same is not None:
+                # (the same commands give the same mesh: a fix already tried is never tried again)
+                return {"refused": f"these commands were already built as {same}: change a command, or deliver"}
             if not self.t.get("rebuild_decided"):
                 return {"refused": "decide first (decide action=rebuild, with your reasoning)"}
             self.t["rebuilds"] += 1
@@ -488,9 +719,10 @@ class EngineerSession:
         res: BuildResult = await asyncio.to_thread(route.build, self.dir, bid, [dict(c) for c in self.s["controls"]],
                                                    budget_s=min(self.caps.build_budget_s, left))
         rec = {**res.to_dict(), "engine": self.s["engine"], "controls": [dict(c) for c in self.s["controls"]],
-               "note": str(a.get("note") or ""), "turn": len(self.s["turns"])}
+               "note": str(a.get("note") or ""), "turn": len(self.s["turns"]), "time": round(time.time(), 3)}
         measured: dict[str, Any] = {}
         before: dict[str, Any] = {}
+        final: list[dict[str, Any]] = []
         if res.ok and res.facts_path:
             mesh = MeshFacts(res.facts_path, res.arrays_path)
             measured = {ln["id"]: ACC.measure(ln, mesh, self.s["engine"]) for ln in self.t["lines"]}
@@ -499,20 +731,80 @@ class EngineerSession:
                 prev_engine = self.s["builds"].get(self.s["delivered"], {}).get("engine", "")
                 before = {ln["id"]: ACC.measure(ln, prev, prev_engine) for ln in self.t["lines"]}
             scores = ACC.scores(self.t["lines"], measured, None)
-            rec.update(measured=measured, before=before, scores=scores)
+            rec.update(measured=measured, before=before, scores=scores, numbers=self._numbers(mesh))
+            final = self._final_misses(rec, mesh)
+            rec["final_check"] = final
             if self.t["best"] is None or ACC.better(scores, self.t["best_scores"]):
                 self.t["best"], self.t["best_scores"] = bid, scores
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
+        self._track_complaints(bid)
         lines = [{"id": ln["id"], "says": ln.get("says"), "measured": measured.get(ln["id"]),
                   "inside_its_bar": ACC.within(ln, measured.get(ln["id"])),
                   **({"before": before.get(ln["id"])} if ln["id"] in before else {})} for ln in self.t["lines"]]
+        numbers = rec.get("numbers") or {}
+        worst = (numbers.get("worst_elements") or [None])[0]
+        stuck = [k for k, v in self.t["stuck"].items() if v]
         return {"build": bid, "ok": res.ok, "error": res.error, "engine": self.s["engine"], "seconds": res.seconds,
                 "elements": res.elements, "not_carried_out": [x for x in res.applied if not x.get("done")],
-                "carried_out": [x.get("note") for x in res.applied if x.get("done")], "lines": lines,
+                "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
+                "lines": lines, "under_floor": numbers.get("under_floor"), "worst_element": worst,
+                "growth": numbers.get("growth"), "product_check": final or "passes",
+                **({"same_complaint_no_gain": stuck,
+                    "about_that": "the same line failed again with no gain: stop trying that fix - try something "
+                                  "different once, or deliver with a note"} if stuck else {}),
                 "best_so_far": self.t["best"], "seconds_this_turn": round(self._elapsed(), 1),
                 "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"],
-                "next": "check your own work (look_mesh_sizes, look_picture show=mesh), then decide"}
+                "next": "check your own work (look_mesh_sizes, look_picture show=mesh, look_bad_elements), "
+                        "then decide"}
+
+    def _final_misses(self, rec: dict[str, Any], mesh: MeshFacts) -> list[dict[str, Any]]:
+        """The product's final code check on this build, with where the worst element is: [] when it passes."""
+        if self.final_check is not None:
+            try:
+                misses = list(self.final_check(rec, mesh.facts))
+            except Exception as exc:      # noqa: BLE001 - the floor lines' own numbers stand in
+                logger.warning("engineer: the final check could not run (%s)", type(exc).__name__)
+                misses = []
+        else:
+            misses = [{"what": ln.get("says"), "measured": rec.get("measured", {}).get(ln["id"]),
+                       "line": ln["id"]} for ln in self._floor_lines()
+                      if ACC.within(ln, rec.get("measured", {}).get(ln["id"])) is False]
+        bad = mesh.facts.get("bad_elements") or {}
+        if misses and bad.get("worst"):
+            w = bad["worst"][0]
+            for m in misses:
+                m.setdefault("where", {k: w.get(k) for k in ("at_mm", "touches", "part", "inside") if w.get(k)})
+                m.setdefault("under_floor", bad.get("under_floor"))
+        return misses
+
+    def _track_complaints(self, bid: str) -> None:
+        """The same complaint on the same line with no gain: a locked line that failed on the build before and fails
+        again no nearer its bar (or a product check miss no better) counts one more; a gain clears it."""
+        builds = self.t["builds"]
+        b = self.s["builds"][bid]
+        if len(builds) < 2 or not b.get("ok"):
+            return
+        prev = self.s["builds"][builds[-2]]
+        if not prev.get("ok"):
+            return
+        for ln in self.t["lines"]:
+            lid = ln["id"]
+            now, was = (b.get("scores") or {}).get(lid, 0.0), (prev.get("scores") or {}).get(lid, 0.0)
+            if now > 0 and was > 0 and now >= was - 1e-9:
+                self.t["stuck"][lid] = self.t["stuck"].get(lid, 0) + 1
+            elif now == 0 or now < was - 1e-9:
+                self.t["stuck"][lid] = 0
+        if b.get("final_check") and prev.get("final_check"):
+            now_q = ((b.get("numbers") or {}).get("quality") or {}).get("min")
+            was_q = ((prev.get("numbers") or {}).get("quality") or {}).get("min")
+            gained = isinstance(now_q, int | float) and isinstance(was_q, int | float) and now_q > was_q + 1e-6
+            self.t["stuck"]["product_check"] = 0 if gained else self.t["stuck"].get("product_check", 0) + 1
+        elif not b.get("final_check"):
+            self.t["stuck"]["product_check"] = 0
+
+    def _stuck(self) -> list[str]:
+        return [k for k, v in self.t["stuck"].items() if v >= STUCK_STOP]
 
     async def _t_decide(self, a, out):
         if not self.t["builds"]:
@@ -524,6 +816,9 @@ class EngineerSession:
         if a.get("action") == "rebuild":
             if self.t["rebuilds"] >= self.caps.rebuilds:
                 return {"refused": f"no rebuilds left (at most {self.caps.rebuilds}): decide deliver"}
+            if self._stuck():
+                return {"refused": f"the same complaint came back with no gain {STUCK_STOP} times in a row on "
+                                   f"{', '.join(self._stuck())}: decide deliver, with a plain note"}
             self.t["rebuild_decided"] = True
             return {"ok": True, "next": "change the commands, then build"}
         if a.get("action") != "deliver":
@@ -544,19 +839,28 @@ class EngineerSession:
         failed = [lid for lid, ok in verdict["verdicts"].items() if not ok]
         rows = [{"id": lid, "measured": verdict["measured"].get(lid), "note": verdict["notes"].get(lid, "")}
                 for lid in failed]
-        if not failed:
+        rows += [{"id": f"broken{k + 1}", "broken": item} for k, item in enumerate(verdict.get("broken") or [])]
+        # THE PRODUCT'S FINAL CODE CHECK, here inside the loop: a catch is a fail like any other, never a dead job
+        final = self.s["builds"][best].get("final_check") or []
+        rows += [{"id": "product_check", **m} for m in final]
+        if not rows:
             self.t["phase"] = "must_report"
-            return {"checker": "passed every line", "build": best, "summary": verdict.get("summary"),
-                    "delivering": self._delivering(best), "next": "write the report (report)"}
+            return {"review": "passed every line", "product_check": "passes", "build": best,
+                    "summary": verdict.get("summary"), "delivering": self._delivering(best),
+                    "next": "write the report (report)"}
+        stuck = self._stuck()
         if self.t["sendbacks"] < self.caps.checker_sendbacks and self.t["rebuilds"] < self.caps.rebuilds \
-                and not self.t.get("delivering_anyway"):
+                and not self.t.get("delivering_anyway") and not stuck:
             self.t["sendbacks"] += 1
             self.t["delivering_anyway"] = True
-            return {"checker": "failed", "build": best, "failed": rows, "summary": verdict.get("summary"),
-                    "next": "decide again: rebuild to fix it, or deliver and tell them what is not met"}
+            return {"review": "failed", "build": best, "failed": rows, "summary": verdict.get("summary"),
+                    "same_complaint_no_gain": [k for k, v in self.t["stuck"].items() if v] or None,
+                    "next": "decide again: fix it where it is and rebuild, or deliver and say what is not met"}
         self.t["phase"] = "must_report"
-        return {"checker": "failed", "build": best, "failed": rows, "delivering": self._delivering(best),
-                "next": "deliver this mesh: write the report, saying what is not met and the closest thing done"}
+        self.t["unmet"] = rows
+        return {"review": "failed", "build": best, "failed": rows, "delivering": self._delivering(best),
+                "next": "deliver this mesh: write the report with ONE plain note on what is not met - what is off, "
+                        "where, by how much, and what you tried - and the closest thing done"}
 
     def _delivering(self, bid: str) -> dict[str, Any]:
         """What the user gets - the one build the report must describe (its numbers, not another build's)."""
@@ -565,8 +869,23 @@ class EngineerSession:
                       if c.get("op") == "elements"), 1)
         return {"build": bid, "elements": b.get("elements"), "element_order": order, "engine": b.get("engine"),
                 "measured": b.get("measured") or {}, "verdicts": b.get("verdicts") or {}, "notes": b.get("notes") or [],
+                "numbers": b.get("numbers") or {}, "product_check": b.get("final_check") or "passes",
                 "rule": "the report describes THIS mesh only - it is the one the user gets; numbers from other "
                         "builds are history and may be mentioned only as what was tried"}
+
+    def _review_input(self, bid: str) -> dict[str, Any]:
+        """What the review reads, straight from the record (never the engineer's thread): the user's words, the plan
+        said, the build's settings and measured numbers with its worst elements, the mesh delivered before."""
+        b = self.s["builds"][bid]
+        before = self._last_delivered()
+        return {"user_words_this_turn": self.t["words"], "picks": self.t.get("picks"),
+                "conversation": [{k: m.get(k) for k in ("role", "text")} for m in self.s["chat"][-16:]],
+                "plan_said": self.t["echo"], "build": bid, "settings": b.get("controls"),
+                "mesh": b.get("numbers"), "product_check": b.get("final_check") or "passes",
+                "carried_out": [x.get("note") for x in b.get("applied") or [] if x.get("done")],
+                "not_carried_out": [x for x in b.get("applied") or [] if not x.get("done")],
+                "mesh_delivered_before": before and {"build": before["build"], "elements": before["elements"],
+                                                     "measured": before["measured"]}}
 
     async def _run_checker(self, bid: str) -> dict[str, Any]:
         b = self.s["builds"][bid]
@@ -580,11 +899,20 @@ class EngineerSession:
                     [view_basis(None, sc.box)]:
                 png, _info = PIC.render(sc, basis, mesh=mesh, highlight=places, label=["parts", *places])
                 pictures.append(PIC.data_url(png))
-        verdict = await CHK.judge(self.checker, said=list(self.s["said"]), plan_message=self.t["echo"],
-                                  lines=self.t["lines"], measured=b.get("measured") or {}, before=b.get("before"),
-                                  pictures=pictures)
+            # close-ups of the worst spots
+            for spot in self._spots(list((mesh.facts.get("bad_elements") or {}).get("worst") or [])[:20])[:2]:
+                try:
+                    png, _info = PIC.closeup(sc, mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
+                                             label=[t for t in spot["touches"] if t[:1] in ("F", "E")])
+                    pictures.append(PIC.data_url(png))
+                except Exception:      # noqa: BLE001 - a picture less, never a review less
+                    logger.info("engineer: a close-up for the review was not drawn", exc_info=True)
+        verdict = await CHK.judge(self.checker, review=self._review_input(bid), lines=self.t["lines"],
+                                  measured=b.get("measured") or {}, pictures=pictures)
         verdict["build"] = bid
+        verdict["final_check"] = b.get("final_check") or []
         self.t["checks"].append(verdict)
+        b["review"] = {k: verdict.get(k) for k in ("verdicts", "notes", "broken", "summary", "by")}
         b["verdicts"] = verdict["verdicts"]
         b["scores"] = ACC.scores(self.t["lines"], b.get("measured") or {}, verdict["verdicts"])
         if bid == self.t["best"]:
@@ -595,19 +923,53 @@ class EngineerSession:
 
     async def _t_report(self, a, out):
         if self.t["phase"] != "must_report":
-            return {"refused": "decide deliver first: the checker double-checks the mesh before it goes out"}
-        await self._deliver(out, str(a.get("message") or "").strip() or self._fallback_words("report"))
+            return {"refused": "decide deliver first: the review and the product's check go over the mesh first"}
+        if not self.t.get("best"):
+            await self._safety_build()
+        message = str(a.get("message") or "").strip()
+        if message:
+            missing = NUM.unknown(message, self._allowed_numbers("report"))
+            if missing:
+                self.t["number_refusals"] += 1
+                if self.t["number_refusals"] <= NUMBER_REFUSALS:
+                    return {"refused": f"these numbers are not the delivered mesh's ({self.t.get('best')}) or the "
+                                       f"one before it: {', '.join(missing)}. The report describes the delivered "
+                                       "mesh only: quote its numbers (look_record).",
+                            "delivering": self._delivering(self.t.get("best") or "")}
+                self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing})
+                message = ""
+        await self._deliver(out, message or self._fallback_words("report"))
         return {"delivered": self.t.get("best")}, [], True
+
+    def _t_reply(self, a, out):
+        if self.t["mode"] != "talk":
+            return {"refused": "reply is for the conversation before Proceed; after a build, report"}
+        message = str(a.get("message") or "").strip()
+        if not message:
+            return {"refused": "write the reply"}
+        plan = str(a.get("plan") or "").strip()
+        refused = self._numbers_refused(message + ("\n" + plan if plan else ""), "reply")
+        if refused:
+            return refused
+        if plan:
+            self.s["card_plan"] = plan
+        self.t["reply"] = message
+        self._say(out, message)
+        self.t["phase"] = "done"
+        return {"said": True}, [], True
 
     def _t_ask_user(self, a, out):
         q = str(a.get("question") or "").strip()
         if not q:
             return {"refused": "write the question"}
+        refused = self._numbers_refused(q, "reply")
+        if refused:
+            return refused
         self.t["question"] = q
         self.t["readings"] = a.get("readings") or []
         if a.get("proposed_engine"):
             self.s["proposed_engine"] = str(a["proposed_engine"])
-        out.messages.append(q)
+        self._say(out, q)
         out.asked = True
         if self.t["best"]:
             self._mark_delivered(out)
@@ -619,6 +981,7 @@ class EngineerSession:
         best = self.t.get("best")
         if best:
             self.s["delivered"] = best
+            self.t["delivered"] = best
             out.delivered = best
             out.mesh_path = self.s["builds"][best].get("mesh_path", "")
 
@@ -627,8 +990,7 @@ class EngineerSession:
             await self._safety_build()
         self._mark_delivered(out)
         self.t["report"] = message
-        self.t["messages"].append(message)
-        out.messages.append(message)
+        self._say(out, message)
         self.t["phase"] = "done"
 
     async def _safety_build(self) -> None:
@@ -649,6 +1011,8 @@ class EngineerSession:
         if res.ok and res.facts_path:
             mesh = MeshFacts(res.facts_path, res.arrays_path)
             rec["measured"] = {ln["id"]: ACC.measure(ln, mesh, route.name) for ln in self.t.get("lines") or []}
+            rec["numbers"] = self._numbers(mesh)
+            rec["final_check"] = self._final_misses(rec, mesh)
             self.t["best"] = bid
             self.t["safety_build"] = bid
         self.s["builds"][bid] = rec
@@ -685,15 +1049,23 @@ class EngineerSession:
             words.append("Met: " + "; ".join(met) + ".")
         if missed:
             words.append("Not met: " + "; ".join(missed) + ".")
+        for m in b.get("final_check") or []:
+            where = m.get("where") or {}
+            place = ", ".join(where.get("touches") or []) or (where.get("inside") or {}).get("nearest_face") or ""
+            words.append(f"Still under the quality floor: {m.get('under_floor') or 'some'} element(s), worst "
+                         f"{m.get('measured')}" + (f" at {place}" if place else "") + ".")
         return " ".join(words)
 
     async def _fallback_end(self, out: TurnOutcome, why: str) -> None:
         self.t["stopped_by"] = why
+        if self.t.get("mode") == "talk":
+            self._say(out, "I couldn't answer just now. Please send that again.")
+            self.t["phase"] = "done"
+            return
         if not self.t.get("echo") and not self.t.get("builds"):
             if self.s.get("delivered"):
-                msg = "I couldn't work on this change just now; the mesh you have is unchanged. Please send it again."
-                self.t["messages"].append(msg)
-                out.messages.append(msg)
+                self._say(out, "I couldn't work on this change just now; the mesh you have is unchanged. Please send "
+                               "it again.")
                 self.t["phase"] = "done"
                 return
         await self._deliver(out, self._fallback_words(why))

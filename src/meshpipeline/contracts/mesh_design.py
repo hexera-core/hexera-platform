@@ -141,6 +141,10 @@ def _notes_rows(workspace: Any) -> list[dict]:
     if not workspace:
         return []
     rows = []
+    raw = read_remarks(workspace, raw=True)
+    if any(r.get("by") == "mesh_engineer" for r in raw):
+        # ADDENDUM 1: the AI mesh engineer's FEA solid - its own report is the closing; no notes rows beside it
+        return []
     for r in read_remarks(workspace):
         # said as the result says it ("From your notes: ..."), so the row reads alone; a remark that already says
         # whose it is ("From your settings: ...", "Not for this mesh: ...") is said once, as it stands

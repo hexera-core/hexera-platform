@@ -29,6 +29,16 @@ class GmshFea:
         self.k = float(unit_to_mm)
         self.threads = int(threads)
 
+    @staticmethod
+    def floor_lines() -> list[dict[str, Any]]:
+        """The product's quality floor for an FEA solid, as checklist lines: the same floor the final code check
+        holds the delivered mesh to (engines/gmsh/gmsh_runner.quality_shortfalls)."""
+        from meshpipeline.engineer.gmsh_facts import SHAPE_FLOOR
+        return [{"id": "floor", "says": f"every element's shape at least {SHAPE_FLOOR:g} (gmsh minSICN, 1 is ideal: "
+                                        "the product's quality floor)",
+                 "measure": {"what": "min_quality"}, "at_least": SHAPE_FLOOR},
+                {"id": "valid", "says": "no inverted elements", "measure": {"what": "inverted"}, "at_most": 0}]
+
     def scene(self, run_dir: Path) -> Path:
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(run_dir / "scene")}
         write_json(run_dir / "scene" / "job.json", job)
@@ -133,6 +143,61 @@ def _mend_slivers(gmsh, result: dict[str, Any]) -> None:
                            f"worst element shape {worst:.3g}; gmsh's Netgen pass could not improve it")
 
 
+#: the engineer's shape passes (op "optimise"), by the name it gives them -> gmsh's own optimiser and what it does
+OPTIMISERS = {
+    "netgen": ("Netgen", "Netgen's optimiser: moves nodes and swaps edges to lift the worst shapes"),
+    "relocate": ("Relocate3D", "gmsh's node relocation: moves inside nodes to better shapes"),
+    "untangle": ("UntangleMeshGeometry", "gmsh's untangler: frees folded elements"),
+    "gmsh": ("", "gmsh's own tetrahedron optimiser"),
+}
+
+
+def _worst_linear(gmsh) -> float | None:
+    vals = []
+    for etype in (4, 5, 6, 7):
+        tags, _n = gmsh.model.mesh.getElementsByType(etype)
+        if len(tags):
+            vals.append(float(min(gmsh.model.mesh.getElementQualities(list(tags), "minSICN"))))
+    return min(vals) if vals else None
+
+
+def _optimise(gmsh, controls: list[dict[str, Any]], result: dict[str, Any]) -> None:
+    """The shape passes the engineer asked for on the linear mesh, in order, each one said with the worst shape
+    before and after it (a pass that makes the worst shape worse is still said, never hidden)."""
+    for c in controls:
+        if c.get("op") != "optimise" or str(c.get("method") or "") not in OPTIMISERS:
+            continue
+        name, words = OPTIMISERS[str(c["method"])]
+        passes = max(1, min(int(c.get("passes") or 1), 5))
+        before = _worst_linear(gmsh)
+        try:
+            gmsh.model.mesh.optimize(name, niter=passes)
+        except Exception as exc:      # noqa: BLE001 - the mesh as it was, said
+            result["applied"].append({"id": c.get("id"), "op": "optimise", "done": False,
+                                      "note": f"{words} did not run: {exc}"})
+            continue
+        after = _worst_linear(gmsh)
+        result["applied"].append({"id": c.get("id"), "op": "optimise", "done": True,
+                                  "note": f"{words}, {passes} pass(es): worst shape {before:.3g} -> {after:.3g}"
+                                  if before is not None and after is not None else words})
+
+
+def _compounds(gmsh, controls: list[dict[str, Any]], result: dict[str, Any]) -> None:
+    """Faces meshed as one (op "mesh_faces_as_one"): the mesher lays one surface mesh over them, so a sliver face
+    between them no longer forces tiny elements along its edges. The CAD is unchanged."""
+    for c in controls:
+        if c.get("op") != "mesh_faces_as_one":
+            continue
+        tags = [int(str(f)[1:]) for f in c.get("faces") or [] if str(f).startswith("F") and str(f)[1:].isdigit()]
+        try:
+            gmsh.model.mesh.setCompound(2, tags)
+            result["applied"].append({"id": c.get("id"), "op": "mesh_faces_as_one", "done": True,
+                                      "note": "faces " + ", ".join(f"F{t}" for t in tags) + " meshed as one"})
+        except Exception as exc:      # noqa: BLE001
+            result["applied"].append({"id": c.get("id"), "op": "mesh_faces_as_one", "done": False,
+                                      "note": f"gmsh could not mesh them as one: {exc}"})
+
+
 def _worst_tet10(gmsh) -> float | None:
     """The worst minSICN over the 10-node tetrahedra (None when there are none)."""
     tags, _n = gmsh.model.mesh.getElementsByType(11)
@@ -170,6 +235,8 @@ def _build(job: dict[str, Any]) -> None:
         # onto the CAD
         gmsh.option.setNumber("Mesh.HighOrderOptimize", 2)
         order = _elements(gmsh, controls, result["applied"])
+        _compounds(gmsh, controls, result)
+        straight = any(c.get("op") == "optimise" and c.get("method") == "straight_midsides" for c in controls)
         for c in controls:
             if c.get("op") in ("layers", "flow"):
                 result["applied"].append({"id": c.get("id"), "op": c["op"], "done": False,
@@ -199,7 +266,16 @@ def _build(job: dict[str, Any]) -> None:
                                               f"(asked {target:,}; counts are never exact)"})
             result["size_factor"] = round(best_f, 4)
         _mend_slivers(gmsh, result)
-        if order >= 2:
+        _optimise(gmsh, controls, result)
+        if order >= 2 and straight:
+            # the engineer chose straight midside nodes: every quadratic element keeps its linear shape
+            gmsh.option.setNumber("Mesh.SecondOrderLinear", 1)
+            gmsh.model.mesh.setOrder(2)
+            c = next(c for c in controls if c.get("op") == "optimise" and c.get("method") == "straight_midsides")
+            result["applied"].append({"id": c.get("id"), "op": "optimise", "done": True,
+                                      "note": "quadratic elements with straight midside nodes (each keeps its "
+                                              "linear shape; curved faces are a little less true)"})
+        elif order >= 2:
             gmsh.model.mesh.setOrder(2)
             worst = _worst_tet10(gmsh)
             if worst is not None and worst <= 0.0:
@@ -210,6 +286,13 @@ def _build(job: dict[str, Any]) -> None:
                 gmsh.model.mesh.setOrder(2)
                 result["notes"].append("curving the quadratic elements onto the CAD folded some of them, so their "
                                        "midside nodes were kept straight")
+            elif worst is not None and worst < SLIVER_FLOOR:
+                lin = _worst_linear(gmsh)
+                result["notes"].append(f"curving the quadratic elements onto the CAD left the worst shape at "
+                                       f"{worst:.3g} (under the {SLIVER_FLOOR:g} floor); look_bad_elements shows "
+                                       "where. Straight midside nodes (optimise straight_midsides) would keep each "
+                                       "element's linear shape" + (f" ({lin:.3g} at worst)" if lin is not None
+                                                                   else ""))
         facts, arrays = GF.mesh_facts(gmsh)
         facts["order"] = order
         result["elements"] = int(facts["elements"])

@@ -49,7 +49,17 @@ async def _brief(session, owner_id: str):
         shell = await asyncio.to_thread(PC.shell_planned, str(session.id))
         if shell:
             stage_plan = {**stage_plan, "shell": shell}
+    from meshpipeline.application import engineer_chat as EC
+    engineer = await asyncio.to_thread(EC.applies, session)
+    if engineer:
+        # AN FEA SOLID IS THE AI MESH ENGINEER'S (addendum 1): no planner estimate on its card - the engineer's own
+        # plan, as targets, once it has told one
+        stage_plan = None
     brief = build_brief(session, part_matches=pm, stage_plan=stage_plan)
+    if brief is not None and engineer:
+        plan = await asyncio.to_thread(EC.plan_of, str(session.id))
+        brief["mesh_plan"] = {"engineer": True, "plan": plan}
+        brief.pop("part_matches", None)
     # the approval question the console says again once the notes are finalized and their parts shown
     if brief is not None and getattr(session, "job_id", None) is None \
             and ap.is_live((getattr(session, "intake_gate", None) or {}).get("approval")):
@@ -275,6 +285,62 @@ async def _question_reply(session_repo, owner_id: str, session_id, organization_
                         brief=await _brief(held, owner_id))
 
 
+async def _engineer_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str, faces=(),
+                          session=None, first: bool = False) -> ChatResponse | None:
+    """ADDENDUM 1: an FEA solid's message at the plan step or after a run goes to the AI mesh engineer, who answers
+    from the job record on the geometry worker; the send answers at once with the key the console polls. The plan
+    stays offered, so Proceed builds what the engineer told them. None when this is not the engineer's session (or,
+    with `first`, when the engineer has already spoken in it)."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    if session is None:
+        async with get_db() as db:
+            session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if session is None or not await asyncio.to_thread(EC.applies, session):
+        return None
+    if first:
+        if await asyncio.to_thread(EC.owed, str(session_id)) is not None:
+            return None
+        # the engineer's first turn reads every word the user said while the job was set up, verbatim
+        text = "\n".join(str(m.get("content") or "") for m in getattr(session, "messages", None) or []
+                          if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content") or "").strip())
+    await EC.offer_plan_again(session_id, session_repo=session_repo, db_factory=get_db)
+    key = await asyncio.to_thread(EC.ask, session, owner_id=owner_id, text=text, faces=list(faces or ()))
+    async with get_db() as db:
+        if not key:
+            await session_repo.append_message(db, session_id, "assistant", EC.NO_ANSWER)
+            await db.commit()
+        held = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if not key:
+        return ChatResponse(session_id=session_id, reply=EC.NO_ANSWER, awaiting_confirmation=True,
+                            brief=await _brief(held, owner_id))
+    return ChatResponse(session_id=session_id, reply="", reply_later=True, engineer_reply=key,
+                        awaiting_confirmation=True, brief=await _brief(held, owner_id))
+
+
+@router.get("/engineer/{session_id}/{key}")
+async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depends(owner_dep),
+                         organization_id: str = Depends(org_dep)) -> dict:
+    """The AI mesh engineer's answer to one message: {"status": "thinking"} while it works; then the reply (kept in
+    the conversation once), the plan card as it now stands and whether the plan awaits Proceed."""
+    from meshpipeline.application import engineer_chat as EC
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+    repo = SessionRepository()
+    async with get_db() as db:
+        owned = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+    if owned is None:
+        raise HTTPException(404, "Session not found")
+    got = await EC.collect(session_id, str(key), session_repo=repo, db_factory=get_db)
+    if got.get("status") in ("done", "failed"):
+        async with get_db() as db:
+            held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
+        from meshpipeline.contracts.engine_text import without_tool_names
+        got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": await _brief(held, owner_id),
+               "awaiting_confirmation": bool(held is not None and held.job_id is None)}
+    return got
+
+
 async def _while_running_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str,
                                fallback: str, job_id=None) -> str:
     """CHAT-llm5: a message sent while the run is going is answered by the reply writer - what they said first, then
@@ -390,10 +456,10 @@ async def _send_back(change: dict, faces: list, *, session_id, owner_id: str, or
     kept conversation as the Changes box's Send (api/v1/simulation.send_change), one mark per face the message carries.
     The console then runs it as a change (`change_of`). Never fatal: a change that could not be sent is said in the
     model's words, from what stopped it, and kept; nothing starts."""
+    import meshpipeline.settings.policy as polcfg
     from meshpipeline.api.schemas.job import DisputeFlag, DisputeIn
     from meshpipeline.api.v1 import simulation as SIM
     from meshpipeline.application import change_request as CR
-    import meshpipeline.settings.policy as polcfg
 
     of_job = str(change.get("of_job") or "")
     flags = CR.flags_of_picked(faces or change.get("faces") or (), span_factor=polcfg.VIEWER_FLAG_SPAN_FACTOR,
@@ -463,10 +529,21 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     if outcome.status is msg.MessageStatus.not_found:
         raise HTTPException(404, "Session not found")
     if outcome.status is msg.MessageStatus.approve:
-        await _model_read_before_run(outcome.session, owner_id)
+        import asyncio
+
+        from meshpipeline.application import engineer_chat as EC
+        if not await asyncio.to_thread(EC.applies, outcome.session):
+            # (an FEA solid's words are the engineer's: it read every one of them in the conversation)
+            await _model_read_before_run(outcome.session, owner_id)
         return await _confirm_pending_approval(outcome.session, session_repo, owner_id,
                                                session_id,
                                                organization_id=organization_id)
+    if outcome.status in (msg.MessageStatus.requirement, msg.MessageStatus.plan_question):
+        # ADDENDUM 1: an FEA solid's words at the plan step are the AI mesh engineer's to answer
+        mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content,
+                                     faces=faces, session=outcome.session)
+        if mine is not None:
+            return mine
     if outcome.status is msg.MessageStatus.requirement:
         return await _requirement_reply(outcome, session_repo, owner_id, session_id, organization_id)
     if outcome.status is msg.MessageStatus.plan_question:
@@ -503,6 +580,12 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
                             restage=outcome.restage, stage_flow=outcome.stage_flow)
 
     session = _require_session(outcome.session, session_id)
+    # ADDENDUM 1: after a run (or at the plan step), an FEA solid's words go to the AI mesh engineer - never the old
+    # intake's change replies
+    mine = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text=body.content, faces=faces,
+                                 session=session)
+    if mine is not None:
+        return mine
     previous_run = outcome.previous_run
     if previous_run is not None and previous_run.status == "succeeded":
         # what the run delivered, measured: the chat answers "how big is it?" from this
@@ -547,6 +630,14 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     from meshpipeline.application.purpose_map import choices_for
     _reply = _extract_reply(result)
     _then = str(result.get("then_ask") or "") if _reply.strip() else ""
+    if _sess is not None and _sess.job_id is None:
+        # ADDENDUM 1: THE TURN THAT MADE AN FEA SOLID'S PLAN: the engineer's own plan, as targets, follows the reply
+        first = await _engineer_reply(session_repo, owner_id, session_id, organization_id, text="", session=_sess,
+                                      first=True)
+        if first is not None:
+            return ChatResponse(session_id=session_id, reply=_reply, reply_later=True,
+                                engineer_reply=first.engineer_reply, awaiting_confirmation=True, brief=first.brief,
+                                trace=project_all(result.get("_public_trace", [])))
     return ChatResponse(
         session_id=session_id,
         reply=_reply,

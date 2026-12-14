@@ -314,8 +314,10 @@ def fea_export_plan(job_id: uuid.UUID, workspace: Path) -> list[_Planned]:
     """AN FEA MESH'S SOLVER FILES, one download each (FEA build step 6: mesh once, export many - the
     user picks the solver at download). Each is an optional `mesh` row under its own logical key;
     the bundle still carries them all. Nothing for any other run."""
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
     from meshpipeline.engines.fea_writers import EXPORT_ARTIFACTS
-    if not (workspace / "fea_plan.json").exists():
+    if not (workspace / "fea_plan.json").exists() and not is_engineer_workspace(workspace):
+        # (the AI mesh engineer's FEA solid writes no fea_plan.json: its solver files are offered all the same)
         return []
     from meshpipeline.artifact_keys import export_key
     from meshpipeline.engines.bucket_files import kept
@@ -350,7 +352,8 @@ def cfd_export_plan(job_id: uuid.UUID, workspace: Path) -> list[_Planned]:
     zip, the Fluent mesh, the EnSight case - written on the mesher). Only the files that belong to
     the mesh delivered (cfd_exports.offered); nothing for any other run."""
     from meshpipeline.engines.cfd_exports import offered
-    if (workspace / "fea_plan.json").exists():
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
+    if (workspace / "fea_plan.json").exists() or is_engineer_workspace(workspace):
         return []
     from meshpipeline.artifact_keys import export_key
     from meshpipeline.engines.bucket_files import kept

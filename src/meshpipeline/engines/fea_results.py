@@ -226,6 +226,10 @@ def results(workspace) -> dict | None:
     ws = Path(workspace)
     plan = _read(ws / "fea_plan.json")
     q = _read(ws / "quality.json")
+    if (q.get("fea") or {}).get("made_by") == "engineer":
+        # THE ENGINEER'S MESH: its block from the record's numbers (the same numbers the chat quotes)
+        from meshpipeline.engines.fea_engineer import engineer_results
+        return engineer_results(ws)
     if not plan or not (q.get("fea") or {}).get("plan"):
         return None
     if (q.get("fea") or {}).get("shell"):

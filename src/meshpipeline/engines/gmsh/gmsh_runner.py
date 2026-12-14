@@ -35,6 +35,16 @@ def quality_shortfalls(q: dict) -> list[dict]:
         bad = int(q.get("fea_inverted") or 0)
         return [{"key": "fea_inverted", "label": "folded or flat shell elements", "measured": bad, "op": "==",
                  "threshold": 0}] if bad else []
+    eng = (q.get("fea") or {}).get("floor") if (q.get("fea") or {}).get("made_by") == "engineer" else None
+    if isinstance(eng, dict) and eng.get("checked_in_loop") and not eng.get("met") and str(eng.get("note") or "") \
+            and sicn is not None:
+        # A MESH THE ENGINEER DELIVERED UNDER THE FLOOR: it ran this same strict check inside its loop, fixed what it
+        # could within its caps, and told the user what is left, where and by how much (one bad spot never ends a
+        # run). It still fails when it is not valid. Every other engineer mesh is held to the strict floor below
+        if float(sicn) <= 0.0:
+            out.append({"key": "min_sicn", "label": "element quality (SICN)", "measured": float(sicn),
+                        "op": ">", "threshold": 0.0})
+        return out
     if (q.get("fea") or {}).get("plan") and sicn is not None:
         # AN FEA PLAN'S MESH fails only when it is not valid (a degenerate element); under the 0.1
         # floor is a note on the delivery (Areen, 21 Oct)

@@ -577,7 +577,21 @@ def _mark_results(final_state) -> list:
         return []
 
 
+def _engineer_said(final_state) -> list:
+    """ADDENDUM 1: an FEA solid the AI mesh engineer delivered closes with the engineer's own report (from its job
+    record: the delivered mesh's measured numbers) - never the notes lines of the steps it replaced. [] for any other
+    run. Never raises."""
+    try:
+        from meshpipeline.contracts.user_notes import read_remarks
+        rows = read_remarks(final_state.get("openfoam_workspace") or "", raw=True)
+    except Exception:  # noqa: BLE001 - best effort (NOTE-3)
+        return []
+    return [str(r["text"]) for r in rows if r.get("by") == "mesh_engineer"]
+
+
 def _remarks_of_notes(final_state) -> list:
+    if _engineer_said(final_state):
+        return []           # (the engineer's report is the closing's lead: no "From your notes" lines beside it)
     if not final_state.get("user_notes") and not final_state.get("meshing_standard"):
         return []
     try:
@@ -1749,7 +1763,8 @@ async def _run_async(req: JobRequest) -> dict:
                 mark_results=_mark_results(final_state),
                 check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
                 # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
-                lead=_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
+                lead=[*_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
+                      *_engineer_said(final_state)],
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip())
         # RESULT-5: THE SIGN-OFF REPORT of a delivered mesh, written from the very result the terminal commit below
         # renders (the same assembly) and bound to the job before it - a page that cannot be written never touches the
