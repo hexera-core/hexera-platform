@@ -1899,6 +1899,52 @@ def test_an_assemblys_inside_corners_are_classified_only_on_the_solids_a_feature
     assert len(S.concave_edges(shape, near=[(-10.0, -10.0, -10.0, 300.0, 300.0, 300.0)])) == len(every)
 
 
+def test_the_overlap_check_keeps_to_the_removal_clock_and_names_what_it_did_not_judge(tmp_path):
+    # voron0_minisb_bowden (14 Dec): 302 s of overlap Booleans in four calls, with no clock at all
+    import time
+
+    import meshpipeline.cad.simplify.simplify as S
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import recognise
+    shape = _read_shape(_write_assembly(tmp_path / "asm.step"))
+    cands, _ = recognise(shape)
+    holes = [c for c in cands if c.kind is FeatureKind.hole]
+    sigs = V.face_sigs(shape)
+    parts = V.solid_parts(shape)
+    assembly = S.Assembly(parts, V.face_solids(shape, [p.solid for p in parts]), [g for g, _ in sigs])
+    simplified, removed, _ = S.remove_features(shape, [(c.id, tuple(sigs[i - 1][0] for i in c.faces)) for c in holes],
+                                               1e-4)
+    assert len(removed) == len(holes)
+    late: list = []
+    assert S.overlap_making(assembly, simplified, holes, 1e-4, deadline=time.monotonic() - 1.0, late=late) == []
+    assert sorted(late) == sorted(c.id for c in holes)                  # none judged, every one named late
+    late = []
+    assert S.overlap_making(assembly, simplified, holes, 1e-4, deadline=time.monotonic() + 600, late=late) == []
+    assert late == []                                                   # judged in time: the plates are apart
+
+
+def test_features_whose_overlap_the_clock_left_unjudged_go_back_as_late_and_the_rounds_end(monkeypatch):
+    import meshpipeline.cad.simplify.simplify as S
+    by_id = {f: _candidate(f, FeatureKind.hole, 10) for f in ("a", "b", "c")}
+    monkeypatch.setattr(S, "corner_making", lambda original, shape, feats: [])
+    rounds: list = []
+
+    def overlap(assembly, simplified, feats, tol, seen=None, deadline=None, late=None):
+        rounds.append(sorted(f.id for f in feats))
+        if len(rounds) == 1:
+            late.append("c")                                            # c's solid was not reached in time
+            return ["a"]
+        return []
+    monkeypatch.setattr(S, "overlap_making", overlap)
+    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol, deadline=None, bounds=None, memo=None:
+                        ("rebuilt", [f for f, _ in feats], {}))
+    failed: dict = {}
+    out, kept = S._without_new_corners("shape", "simplified", ["a", "b", "c"], by_id, dict.fromkeys("abc", ()), 1e-4,
+                                       failed, deadline=0.0, assembly=object())
+    assert kept == ["b"] and rounds == [["a", "b", "c"], ["b"]]
+    assert failed == {"a": S.OVERLAP_WHY, "c": S.REMOVE_LATE_WHY}
+
+
 def _holes_count(shape) -> int:
     from meshpipeline.cad.simplify.recognise import recognise
     return sum(1 for c in recognise(shape)[0] if c.kind is FeatureKind.hole)

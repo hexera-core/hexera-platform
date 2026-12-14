@@ -4932,3 +4932,15 @@ at its pace): humblebee unsolved 10 -> 1 (it keeps 1: the rest refused on their 
 **The check's clock to 450 s** (owner, 14 Dec): CAD_SIMPLIFY_CHECK_S 300 -> 450, CAD_SIMPLIFY_CHECK_MARKED_S 360 ->
 510 (kept 60 s above), CAD_SIMPLIFY_TIMEOUT_S 600 -> 750 (the same room beside the check for the removal, the trims and
 the proof). The most a run waits for its simplification is 12.5 minutes.
+
+**Live on 508689446** (450 s, the clock by mesh or features): low_cost_robot_follower 3 (was 1), humblebee_3in_drone
+1 (was 0), nist_ftc_06 3 (was 2), none left unsolved (checks 180, 285, 246 s). With pedal_driven_pump 11,
+voron_tap_r8 2 and framework13_hinge_r 6, the six parts run live keep what the bench keeps.
+
+**The overlap check on the removal's clock.** It ran in this process with no clock: voron0_minisb_bowden spent 302 s
+in four calls of it, and past the attempt's own deadline an abandoned check goes on running Booleans beside the mesh
+on the worker's four cores. Now no Boolean of it starts past the removal's clock; a solid not judged by then is not
+named, its features go back as late, and the next round removes the rest again from what it already has (the
+memo): a partial answer, never a stall. minisb: 302 s -> 19 s (one Boolean already running), the part still refused
+for its 48 s kernel call. Tried and dropped: one Boolean per neighbour with every piece that reaches it - the same
+verdicts on six assemblies, no faster (the time is the neighbours' size, not the number of calls).

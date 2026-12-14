@@ -1106,7 +1106,8 @@ class Assembly:
 
 
 def overlap_making(assembly: Assembly, simplified, features, tol: float,
-                   seen: dict | None = None) -> list[str]:
+                   seen: dict | None = None, deadline: float | None = None,
+                   late: list | None = None) -> list[str]:
     """The removed `features` (FeatureCandidates) of an assembly that push material into ANOTHER of its solids - a hole
     filled round the pin that sat in it. Each solid a feature came off is found again in `simplified`
     (verify.match_solids); what it gained (it, less the original solid) is met with every other original solid, and
@@ -1117,7 +1118,11 @@ def overlap_making(assembly: Assembly, simplified, features, tol: float,
 
     `seen` carries each solid's answer between the rounds of _without_new_corners, by the solid and the features that
     came off it: a solid whose removal a round did not change answers as it did (each solid is removed from on its
-    own: remove_features), and only the solids whose features changed are met with their neighbours again."""
+    own: remove_features), and only the solids whose features changed are met with their neighbours again.
+
+    ON THE REMOVAL'S CLOCK: no Boolean starts past `deadline`, and a solid not judged by then is not named but its
+    features go to `late` - they stay in the part, as a feature whose kernel call the clock stopped does
+    (voron0_minisb_bowden, 14 Dec: 302 s of Booleans in four calls, with no clock at all)."""
     from meshpipeline.cad.simplify import verify as V
 
     on = assembly.on_solid
@@ -1142,19 +1147,26 @@ def overlap_making(assembly: Assembly, simplified, features, tol: float,
         if seen is not None and key in seen:
             making += [fid for fid in seen[key] if fid not in making]
             continue
-        found = _overlap_of(p, mine, after[p.index], assembly, tol, copies)
+        found = (None if deadline is not None and time.monotonic() >= deadline
+                 else _overlap_of(p, mine, after[p.index], assembly, tol, copies, deadline=deadline))
+        if found is None:
+            if late is not None:
+                late += [c.id for c in mine if c.id not in late]
+            continue
         if seen is not None:
             seen[key] = found
         making += [fid for fid in found if fid not in making]
     return making
 
 
-def _overlap_of(p, mine: Sequence, after_solid, assembly: Assembly, tol: float, copies: dict) -> list[str]:
+def _overlap_of(p, mine: Sequence, after_solid, assembly: Assembly, tol: float, copies: dict,
+                deadline: float | None = None) -> list[str] | None:
     """The features of solid `p` (`mine`) whose removal, `after_solid`, pushes material into another of the assembly's
     solids (overlap_making). ITS BOOLEANS ON COPIES: an OpenCASCADE Boolean may widen its arguments' tolerances
     (verify.prepare), and these solids are the ones the check meshes next - the removed solid itself, and the original
     solids an assembly's untouched ones share (fclib_pneumatic_cylinder, 13 Dec: one original solid read 897.64 and
-    896.27 on two runs that differed only in which Booleans met it)."""
+    896.27 on two runs that differed only in which Booleans met it). None when `deadline` passed before every
+    neighbour was met: not judged."""
     from meshpipeline.cad.simplify import verify as V
 
     def copy_of(q):
@@ -1174,6 +1186,8 @@ def _overlap_of(p, mine: Sequence, after_solid, assembly: Assembly, tol: float, 
         for q in assembly.parts:
             if q.index == p.index or not V._boxes_touch(pb, V.bbox_of(q.solid), tol):
                 continue
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             shared = V.common(piece, copy_of(q))
             if shared is None or V.volume(shared) <= OVERLAP_SHARE * min(V.volume(p.solid), V.volume(q.solid)):
                 continue
@@ -1222,13 +1236,16 @@ def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, 
     while removed:
         making = corner_making(shape, simplified, [by_id[fid] for fid in removed])
         why = CORNER_WHY
+        late: list[str] = []        # the features of solids the clock left unjudged for overlap: back, as late
         if not making and assembly is not None:
-            making, why = (overlap_making(assembly, simplified, [by_id[fid] for fid in removed], tol, seen=seen),
+            making, why = (overlap_making(assembly, simplified, [by_id[fid] for fid in removed], tol, seen=seen,
+                                          deadline=deadline, late=late),
                            OVERLAP_WHY)
-        if not making:
+        if not making and not late:
             break
         failed.update(dict.fromkeys(making, why))
-        rest = [fid for fid in removed if fid not in making]
+        failed.update(dict.fromkeys(late, REMOVE_LATE_WHY))
+        rest = [fid for fid in removed if fid not in making and fid not in late]
         simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol,
                                                          deadline=deadline, bounds=bounds, memo=memo)
                                          if rest else (shape, [], {}))
@@ -1687,8 +1704,15 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             measurements["refusal"] = "inside_corner"
             raise SimplifyRefused("removing only the accepted features would leave a sharp inside corner",
                                   measurements=measurements)
-        pushing = (overlap_making(assembly, simplified, [by_cid[fid] for fid in accepted], tol)
+        unjudged: list[str] = []
+        pushing = (overlap_making(assembly, simplified, [by_cid[fid] for fid in accepted], tol,
+                                  deadline=rebuild_deadline, late=unjudged)
                    if assembly is not None else [])
+        if unjudged and not pushing:
+            measurements.update(refusal="late", remove_out_of_time=len(unjudged),
+                                remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
+            raise SimplifyRefused(f"the accepted features could not be checked against the other solids within the "
+                                  f"{scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit", measurements=measurements)
         if pushing:
             measurements["rebuild_overlaps"] = pushing
             measurements["refusal"] = "overlap"
