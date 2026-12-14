@@ -154,7 +154,13 @@ async def test_the_reaper_re_runs_a_lost_job_once_and_tells_the_user(monkeypatch
     assert released_at in confirm.whereclause.compile().params.values()
     assert launcher.launched == [("job-lost", _lost().dispatch_payload)]
     notes = [e for e in events if e[0] == "note"]
-    assert notes and "again on another machine" in notes[0][2]
+    # IT SAYS IT IS BEING RUN AGAIN AND NAMES NO MACHINE. The reaper sees a lapsed lease, which
+    # says the thing holding this job stopped answering - as true of a worker process that died
+    # on this box as of a VM that went away. See the second-loss test below for what the old
+    # wording cost on job 93e92d71.
+    assert notes and "running it again" in notes[0][2], notes
+    assert "machine" not in notes[0][2], (
+        "the reaper named a machine it cannot see")
     assert "run it again" not in notes[0][2], "the user was still asked to retry by hand"
     assert not [e for e in events if e[0] == "closing"], "a re-run job was closed as failed"
 
@@ -173,9 +179,9 @@ async def test_a_job_lost_a_second_time_is_failed_as_before(monkeypatch):
 
 # A SECOND LOSS IS NOT A FIRST ONE, and until this it was told as one.
 #
-# MEASURED on job db32e461 (2026-11-25): its machine died, the reaper re-ran it once and said "We
-# are running it again on another machine - nothing is needed from you", the replacement machine
-# died too, and the reaper failed it with failure_detail "". That makes `_render_outcome` fall back
+# MEASURED on job db32e461 (2026-11-25): its worker was lost, the reaper re-ran it once and said
+# so, the replacement was lost too, and the reaper failed it with failure_detail "". That makes
+# `_render_outcome` fall back
 # to the worker-lost class sentence, which ends "please try again: say \"run it again\" in this
 # chat to start a new run" - inviting exactly the third machine `rerun_eligible` has just refused,
 # for the reason RERUN_MARK states: a job that loses two machines may be what is stopping them.
@@ -199,8 +205,15 @@ async def test_a_second_loss_is_not_told_as_a_first_loss(monkeypatch):
     message = _rendered(values)
     assert "run it again" not in message, (
         "the reaper declined to send it to a third machine and then asked for one")
-    assert "so did the machine we moved it to" in message, message
-    assert "not your geometry or request" in message, message
+    # IT MUST SAY A SECOND ATTEMPT WENT THE SAME WAY, AND MUST NOT NAME A MACHINE. The reaper
+    # has the job row and nothing else: a lapsed lease is as true of a worker process that died
+    # on this box as of a VM that went away. Job 93e92d71 (2026-12-13) was reported as two
+    # machines stopping when both n2-highmem-32s had meshed to completion and uploaded 5.05 GiB
+    # with rc 0; what died was the local celery child, twice, on a SIGSEGV while collecting.
+    assert "the attempt we moved it to stopped the same way" in message, message
+    assert "not your geometry or your request" in message, message
+    assert "machine" not in message, (
+        "the reaper named a machine it cannot see; a lapsed lease does not say what stopped")
     # the closing line a live socket receives is the same sentence the record renders
     closing = [e for e in events if e[0] == "closing"]
     assert closing and "run it again" not in str(closing[0]), closing

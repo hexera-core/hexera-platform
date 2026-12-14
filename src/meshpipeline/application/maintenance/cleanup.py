@@ -212,22 +212,33 @@ RERUN_MARK = "rerun_worker_lost"
 #: before it meshed anything. Failing now tells the user sooner and truthfully.
 RERUN_MIN_REMAINING_SECONDS = 1800
 
-#: Said to the user when the reaper has ALREADY re-run their job once and the second machine
+#: Said to the user when the reaper has ALREADY re-run their job once and the second attempt
 #: went the same way. Said instead of the worker-lost class sentence, which is written for a
 #: first loss and ends by asking them to say "run it again" - the one thing the reaper has
-#: just decided against, for the reason RERUN_MARK states. It does not pretend to know which
-#: part of the run is at fault, because the reaper has only the job row.
+#: just decided against, for the reason RERUN_MARK states.
+#:
+#: IT NO LONGER NAMES A MACHINE, because the reaper cannot see one. It has the job row and
+#: nothing else: a lapsed lease says the thing holding this job stopped answering, which is as
+#: true of a worker process that died on this box as of a VM that went away. Job 93e92d71
+#: (2026-12-13) is what the old wording cost. It read "The machine running this job stopped
+#: before it finished, and so did the machine we moved it to" - and no machine had. Both
+#: n2-highmem-32s meshed the customer's plate to completion and uploaded 5.05 GiB with rc 0;
+#: what died each time was the local celery child, on a SIGSEGV, while collecting the finished
+#: result. The sentence sent the reader looking at infrastructure that was working, and the
+#: comment above it already said the reaper does not know which part of the run is at fault.
+#: Say that, rather than a cause.
 SECOND_LOSS_NOTE = (
-    "The machine running this job stopped before it finished, and so did the machine we "
-    "moved it to. This is on our side, not your geometry or request. We have not sent it to "
-    "a third machine: a run that loses two machines may be what is stopping them, so the "
-    "next attempt should change something rather than repeat the same work. Tell me in this "
-    "chat what you would like to try and I will set up a new run.")
+    "This run stopped on our side before it finished, and the attempt we moved it to stopped "
+    "the same way. This is not your geometry or your request. We have not started a third "
+    "attempt: a run lost twice is likely to be lost again for the same reason, so the next one "
+    "should change something rather than repeat the same work. Tell me in this chat what you "
+    "would like to try and I will set it up.")
 
 #: Said to the user when the reaper re-runs their job. Plain words: what happened, that it is
-#: handled, and that nothing is needed from them.
-RERUN_NOTE = ("The machine running this job stopped before the job finished. We are running it "
-              "again on another machine - nothing is needed from you.")
+#: handled, and that nothing is needed from them. It names no machine either, and for the same
+#: reason - see SECOND_LOSS_NOTE.
+RERUN_NOTE = ("This run stopped on our side before it finished. We are running it again, and "
+              "nothing is needed from you.")
 
 
 def rerun_eligible(job, now: datetime) -> bool:
