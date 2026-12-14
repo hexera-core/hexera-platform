@@ -18,7 +18,7 @@ from meshpipeline.settings.env import optional_env
 logger = logging.getLogger(__name__)
 
 #: FEA_ENGINEER=on: a 3D FEA solid job is meshed by the AI mesh engineer; off (the default) = the planner chain.
-FEA_ENGINEER: bool = (optional_env("FEA_ENGINEER", "off") or "off").strip().lower() in ("on", "true", "1", "yes")
+FEA_ENGINEER: bool = (optional_env("FEA_ENGINEER", "on") or "on").strip().lower() in ("on", "true", "1", "yes")
 #: the engineer's folder in the attempt workspace: its thread (session.json), the part's scene, every build
 ENGINEER_DIR = "engineer"
 #: the engineer's lines in the live chat
