@@ -1671,7 +1671,8 @@ function initViewer(job,surf,uiCfg){
            words:spec.words||'',colors:L?L.colors:null,ring:ringR,own:m&&spec.spread?m:null};
       paintFaces(activeMetric,curRp);
       // fewer ringed than counted (no face of theirs outlined): the hint says the rings are only the worst
-      const fewer=!ringR&&rp.length&&rp.length<pts.length?`the ${rp.length} worst ringed`:'';
+      // (no number: elements stacked one behind another share a ring on screen - dev 14 Dec, "24" said, 12 seen)
+      const fewer=!ringR&&rp.length&&rp.length<pts.length?'the worst ringed':'';
       // (each part whole on its line: a long hint wraps between the parts, never inside one)
       if(!pointing()&&!measuring)hintEl.replaceChildren(...[spec.words||'',fewer,'Esc to go back'].filter(Boolean)
         .flatMap((t,i)=>{const e=document.createElement('span');e.className='v-hp';e.textContent=t;return i?[' · ',e]:[e];}));

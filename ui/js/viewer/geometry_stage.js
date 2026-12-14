@@ -24,7 +24,7 @@ import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
   followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
-import { bindFeaPanel, bindMeasure, bindOffers, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
+import { bindFeaPanel, bindMeasure, bindOffers, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followOffers, followPlan, offerHtml, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
@@ -1759,6 +1759,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
       <div class="iv-shell-note" role="status" hidden></div>
+      <div class="iv-offers" hidden></div>
       ${d.go ? "" : card}
     </div>`;
   let scene = null, closed = false;
@@ -1795,9 +1796,24 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     fetching = false;
     if (overlay && scene && box.isConnected) { scene.setShell(overlay, s.scale); meshAsChanged(); }
   }
+  /* PLAN-fea-47: ANSWERED BEFORE THE OFFERS LANDED, THEY ARE STILL SHOWN UNTIL THE RUN STARTS - under the settled size
+     line where the panel stays (opened by the user's words), else in one small card on the part, the panel gone.
+     The stage goes when the run starts, and the offers with it. */
+  const offersBox = box.querySelector(".iv-offers");
+  function drawOffers() {
+    if (!closed) return false;
+    let moved = followOffers(panel, f.plan, p);
+    const own = !box.classList.contains("info-tab") && !!offerHtml(f.plan, p);
+    if (own && !offersBox.firstChild) {
+      offersBox.innerHTML = `<div class="fea-plan" data-sig="settled"><div class="iv-offers-h">Before the run starts</div></div>`;
+    }
+    if (own) moved = followOffers(offersBox, f.plan, p) || moved;
+    if (offersBox.hidden === own) { offersBox.hidden = !own; moved = true; }
+    return moved;
+  }
   bindFeaPanel(panel, f, p, {
     confirm: (body, edits) => confirm(body, edits),
-    done: () => { closed = true; settleIntake(box); drawNote(); refreshModel(sessionId, { read: true }); },
+    done: () => { closed = true; settleIntake(box); drawNote(); drawOffers(); refreshModel(sessionId, { read: true }); },
   });
   // PLAN-fea-46: AN OFFER PRESSED IS THE USER'S OWN ASK - its words with its faces picked, kept as a note through the
   // notes box (the card, its cost line and the run take it from there); Undo takes that note back. The card is
@@ -1806,7 +1822,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     if (r && r.brief) window.dispatchEvent(new CustomEvent("hexera:brief", { detail: r.brief }));
     refreshModel(sessionId, { read: true });
   };
-  bindOffers(panel, () => f.plan, p, {
+  const offerHooks = {
     take: async (o) => {
       const r = await addNote(sessionId, o.ask, { faces: (o.faces || []).map((id) => ({ id, label: "" })) });
       notesMoved(r);
@@ -1815,7 +1831,9 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     },
     undo: async (o) => { notesMoved(await removeNote(sessionId, o.taken)); },
     light: (faces) => { if (scene && scene.lightFaces) scene.lightFaces(faces); },
-  });
+  };
+  bindOffers(panel, () => f.plan, p, offerHooks);
+  bindOffers(offersBox, () => f.plan, p, offerHooks);
   try {
     await loadVtk();
     const surf = await getGeometrySkin(sessionId);
@@ -1873,7 +1891,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       if (scene && !scene.hasThickness() && m && m.measured) scene.loadThickness();
       // WORD-tmp2: answered while the mesh was still being sized (here, on a reload or in the chat): the "Sizing..."
       // line says what the run does now, never "Sizing" for good
-      if (closed) follow(() => settlePlan(panel));
+      if (closed) { follow(() => settlePlan(panel)); follow(drawOffers); }
       // SHSTAGE-2: the shell check lands minutes after the stage opened (or a shell is asked for later) - the
       // shell row and its marks follow
       const movedS = !!(d2 && d2.fea && d2.fea.shell) && follow(() => followMeshAs(panel, d2.fea.shell, meshAsChanged));

@@ -48,6 +48,10 @@ def test_the_offers_are_of_the_plan_the_card_counts(monkeypatch, part):  # noqa:
     assert card != int(facts[FC.PLAN_FACT_KEY]["full"]["elements"])      # the stand is not the check's own sizing
     offers = PC.stand_offers("s1", facts)
     assert offers is not None, "the stand keeps the offers of its own plan (none found: an empty list)"
+    # VIEW-2: and its sizes face by face, for the Sizes view; none for another sizing
+    sizes = PC.stand_plan("s1", facts)
+    assert sizes and sizes.get("zones") and "offers" not in sizes, sizes
+    assert PC.stand_plan("s1", {}) is None
     assert offers.get("offers"), "this part has holes and a fillet worth offering"
     for o in offers.get("offers") or ():
         # "with" is the count on the card: the saving is of the mesh the run will make

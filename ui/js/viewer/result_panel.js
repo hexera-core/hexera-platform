@@ -379,9 +379,11 @@ function noteItemHtml(it) {
   const row = it && typeof it === "object" ? it : { text: it };
   const p = noteParts(row.text, { asTyped: !!row.asTyped, withLimit: !!row.withLimit });
   const cnt = row.countText || (row.count != null ? pastWords(row.count, row.noun, !!row.yours) : "");
+  // the count said once (dev 14 Dec: "12 elements past your limit" over "0.0135% of elements (12) are over 2.7")
+  const why = String(p.why || "").replace(/ \((\d[\d,]*)\)/, (m, n) => (cnt && cnt.startsWith(n + " ") ? "" : m));
   const inner = `<b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
     + (cnt ? `<span class="rp-cnt">${esc(cnt)}</span>` : "")
-    + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + (row.keyHtml || "");
+    + (why ? `<span class="rp-why">${esc(why)}</span>` : "") + (row.keyHtml || "");
   return row.go && row.key
     ? `<button type="button" class="rp-kind rp-past${row.met ? " rp-met" : ""}" data-row="${attr(row.key)}" aria-pressed="false" title="Show them on the mesh">${inner}</button>`
     : `<div class="rp-kind">${inner}</div>`;

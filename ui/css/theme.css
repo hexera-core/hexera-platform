@@ -1549,10 +1549,10 @@ th,td{border-color:var(--border)}
 .rp-c{font:var(--fs-sm)/1 var(--sans);color:var(--text-faint);font-variant-numeric:tabular-nums}
 .rp-why{grid-column:1/3;font-size:var(--fs-sm);color:var(--text-faint)}
 .rp-cnt{grid-column:1/3;font-size:var(--fs-sm);color:var(--warn);font-variant-numeric:tabular-nums}
-button.rp-past[aria-pressed="true"]{background:var(--hover)}
-button.rp-past[aria-pressed="true"] b{color:var(--accent-text)}
-/* a row that is met (every wall layer built) stays quiet when shown: never the colour of a fault */
-button.rp-past.rp-met[aria-pressed="true"] b{color:var(--text)}
+/* the row shown on the mesh: a quiet band and a slim bar, its title as it was (dev 14 Dec: a red title read as a new
+   fault, and the panel as cluttered) - a met row the same, never the colour of a fault */
+button.rp-past{width:calc(100% + 16px);margin:0 -8px;padding-left:8px;padding-right:8px;border-radius:var(--r-sm)}
+button.rp-past[aria-pressed="true"]{background:var(--hover);box-shadow:inset 2px 0 0 var(--text-muted)}
 .rp-met .rp-cnt{color:var(--text-muted)}
 /* RESULT-9: the wall layers' colours, said while the walls show them */
 .rp-lkey{display:none;grid-column:1/3;align-items:center;gap:4px 6px;flex-wrap:wrap;font-size:var(--fs-sm);color:var(--text-muted)}

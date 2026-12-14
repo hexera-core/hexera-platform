@@ -353,6 +353,17 @@ def with_check(html: str, key: str, name: str) -> str:
             .replace(f"<dd>{_e(AGAINST_OWN)}</dd>", f"<dd>{_e(AGAINST_OWN)}, and {_e(name)}'s own limits (below)</dd>", 1))
 
 
+def none_past_words(asks: Sequence[Mapping]) -> str:
+    """"Limits past" with none of the table's limits past. An ask that was not met is said there, never as "no limit
+    was past" under it (dev 14 Dec, bracket: "Aspect ratio under 2.7: not met" above, "No limit was past." here)."""
+    n = sum(1 for a in asks if _m(a).get("status") == "not_met")
+    if not n:
+        return "No limit was past."
+    return ("None of the limits in the table was past. "
+            + ("The thing you asked for that was not met is listed above." if n == 1
+               else f"The {n} things you asked for that were not met are listed above."))
+
+
 def signoff_html(facts: Mapping) -> str:
     """The sign-off report page from facts_of. Plain black on white, the product's name once, prints to PDF. Pure."""
     f = _m(facts)
@@ -369,7 +380,7 @@ def signoff_html(facts: Mapping) -> str:
         size += f"<p>{_e(str(f['kinds'])[:1].upper() + str(f['kinds'])[1:])}.</p>".replace("..", ".")
     past = _l(f.get("past"))
     past_html = ("<ul>" + "".join(f"<li>{_e(p['words'])}" + (f" ({_e(p['count'])})" if p.get("count") else "") + "</li>"
-                                  for p in past) + "</ul>") if past else "<p>No limit was past.</p>"
+                                  for p in past) + "</ul>") if past else f"<p>{_e(none_past_words(_l(f.get('asks'))))}</p>"
     pics = "".join(f'<figure><img src="{_e(p["src"])}" alt="{_e(p.get("caption") or "")}">'
                    f"<figcaption>{_e(p.get('caption') or '')}</figcaption></figure>" for p in _l(f.get("pictures")))
     build = " · ".join(x for x in (str(f.get("engine") or ""), f"Build {f['build']}" if f.get("build") else "") if x)
@@ -389,4 +400,4 @@ def signoff_html(facts: Mapping) -> str:
 
 
 __all__ = ["AGAINST_OWN", "REPORT_FILE", "RULE", "STATUS_WORDS", "VIEW_FILE", "asks_of", "facts_of", "no_empty_leads",
-           "past_words", "signoff_html", "view_facts", "with_check"]
+           "none_past_words", "past_words", "signoff_html", "view_facts", "with_check"]

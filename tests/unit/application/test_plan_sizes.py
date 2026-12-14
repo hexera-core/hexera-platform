@@ -68,10 +68,10 @@ def test_every_faces_size_is_planned_at_for_that_face():
 def test_the_line_says_the_size_and_why_in_plain_words():
     plan = _plan()
     built = {f["id"]: f["line"] for f in PS.build(plan, _face_map(NAMES))["faces"]}
-    assert built["Face_2"] == "{mm:1.18} - finest zone here, from the {mm:4.5} hole"
-    assert built["Face_1"] == "{mm:1.5} - finest zone here, from the {mm:3} wall"
-    assert built["Face_12"] == "{mm:0.9} - finest zone here, from a {mm:1.8} thin spot"
-    assert built["Part_2_Face_4"] == "{mm:2} - finest zone here, from the {mm:5} fillet"
+    assert built["Face_2"] == "{mm:1.18} - set by the {mm:4.5} hole"
+    assert built["Face_1"] == "{mm:1.5} - set by the {mm:3} wall"
+    assert built["Face_12"] == "{mm:0.9} - set by a {mm:1.8} thin spot"
+    assert built["Part_2_Face_4"] == "{mm:2} - set by the {mm:5} fillet"
     assert built["Face_40"] == "{mm:4} - the part's overall size"
     assert built["Face_3"] == "{mm:4} - the part's overall size"
     for text in built.values():
@@ -176,7 +176,7 @@ def test_a_typed_size_is_said_as_the_users_and_a_finer_valid_size_says_why():
     lines = {f["id"]: f["line"] for f in PS.build(plan, _face_map(NAMES))["faces"]}
     assert lines["Face_1"] == "{mm:2} - the size you typed for the whole part"
     assert lines["Face_2"] == "{mm:1.18} - finer than your {mm:2}: the {mm:4.5} hole needs it to mesh validly"
-    assert lines["Face_3"] == "{mm:2} - finest zone here, from the {mm:5} fillet"
+    assert lines["Face_3"] == "{mm:2} - set by the {mm:5} fillet"
     assert lines["Face_40"] == "{mm:2} - the size you typed for the whole part"
     # a size asked on one place only (no size for the whole part): said as asked there
     spot = {"base_size_m": 0.004, "zones": [{"kind": "wall", "faces": ["Face_1"], "size_m": 0.0005,
@@ -190,6 +190,29 @@ def test_a_plan_still_worked_out_with_the_notes_is_pending_never_the_earlier_pla
     got, _ = _served(monkeypatch, {"pending": "pending"})
     # CHAT-N8: `pending` is what the stage reads; why, and the words it shows meanwhile, beside it
     assert got == {"pending": True, "pending_why": "pending", "words": PS.PENDING_WORKING}
+
+
+def test_nothing_typed_paints_the_plan_the_card_counts_not_the_checks_own(monkeypatch):
+    # dev 14 Dec (bracket, nothing typed): the legend said up to 13 mm from the check's own sizing; the run planned
+    # "Base size 11.2 mm" with the team's standard and the AI step (plan_cost.stand) - the view paints the run's
+    from meshpipeline.application import geometry_check as GC
+    from meshpipeline.application import plan_cost as PC
+    stand = {"base_size_m": 0.0112, "zones": [{"id": "Z2", "kind": "hole", "faces": ["Face_2"], "size_m": 0.00105,
+                                               "radius_m": 0.00225}]}
+    monkeypatch.setattr(GC, "read_check", lambda sid: {"facts": {"sized": "yes"}})
+    seen = []
+    monkeypatch.setattr(PC, "stand_plan", lambda sid, facts: seen.append((sid, facts)) or stand)
+    got, _ = _served(monkeypatch, {**_plan(), "no_notes": True})
+    assert seen == [("S1", {"sized": "yes"})]
+    assert got["min_mm"] == 1.05 and got["max_mm"] == 11.2 and "before_your_notes" not in got
+    # none kept for this sizing: the check's own, as before
+    monkeypatch.setattr(PC, "stand_plan", lambda sid, facts: None)
+    got, _ = _served(monkeypatch, {**_plan(), "no_notes": True})
+    assert got["min_mm"] == 0.9
+    # notes typed: never the stand (their own plan)
+    monkeypatch.setattr(PC, "stand_plan", lambda sid, facts: stand)
+    got, _ = _served(monkeypatch, {**_plan(), "with_your_notes": True})
+    assert got["min_mm"] == 0.9
 
 
 def test_the_checks_plan_is_marked_only_when_notes_are_not_in_it(monkeypatch):

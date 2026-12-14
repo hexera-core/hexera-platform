@@ -126,7 +126,7 @@ def test_a_part_in_inches_is_said_in_inches_everywhere_on_the_stage(live):
     legend = _h(live, "sizes()")["legend"]
     assert "0.0465 in – 0.157 in" in legend and " mm" not in legend, legend
     x, y = _h(live, "screenOf([0.06, 0.03, 0.1])")
-    assert _h(live, f"sizesLineAt({x}, {y})") == "0.0465 in - finest zone here, from the 0.177 in hole"
+    assert _h(live, f"sizesLineAt({x}, {y})") == "0.0465 in - set by the 0.177 in hole"
 
     _press(live, "thickness")
     live.wait_for(f"window._vdbg['gstage:{SESSION}'].thickness().on", timeout=20, what="Thickness on")

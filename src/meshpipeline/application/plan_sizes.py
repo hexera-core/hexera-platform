@@ -123,7 +123,7 @@ def _in_typed(zone: Mapping, plan: Mapping) -> bool:
 
 
 def why_words(zone: Mapping | None, plan: Mapping) -> str:
-    """Why a face has its size, in plain words: "finest zone here, from the 4.5 mm hole", "the size you typed for the
+    """Why a face has its size, in plain words: "set by the 4.5 mm hole", "the size you typed for the
     whole part", "finer than your 2 mm: the 4.5 mm hole needs it to mesh validly", "the part's overall size" (lengths
     as `length` tokens). Never a zone id or a rule. Pure."""
     typed = _typed(plan)
@@ -151,11 +151,12 @@ def why_words(zone: Mapping | None, plan: Mapping) -> str:
         # the user's size holds everywhere but where the elements would not build valid: said as theirs, and why not
         needs = f"{where} needs it to mesh validly" if where else "needed here to mesh validly"
         return f"finer than your {typed}: {needs}" if typed else needs
-    return f"finest zone here, from {where}" if where else "finest zone here"
+    # dev 14 Dec: "5 mm - finest zone here, from the 10 mm wall" read as the part's finest size (its holes were 1.05 mm)
+    return f"set by {where}" if where else "a finer zone here"
 
 
 def line(size_mm: float, zone: Mapping | None, plan: Mapping, *, tokens: bool = False) -> str:
-    """The one line for a face: its size and why, "1.18 mm - finest zone here, from the 4.5 mm hole". In plain mm for
+    """The one line for a face: its size and why, "1.18 mm - set by the 4.5 mm hole". In plain mm for
     every reader with no stage unit (the chat: application/mesh_lookup's size_and_why); with `tokens` the lengths are
     `length` tokens the stage says in the panel's unit ("{mm:1.18} - ... the {mm:4.5} hole"). Pure."""
     said = f"{length(size_mm)} - {why_words(zone, plan)}"
@@ -300,6 +301,8 @@ async def next_payload(session_id: str, session=None) -> dict | None:
             return None
         if plan.get("pending"):
             return pending_payload(str(plan.get("pending")))
+        if plan.get("no_notes"):
+            plan = await asyncio.to_thread(_stand_or, sid, plan)
         fm, scale = await asyncio.to_thread(face_pick.current, sid)
         got = await asyncio.to_thread(build, plan, fm, scale)
         if got and not plan.get("with_your_notes") and not plan.get("no_notes"):
@@ -307,6 +310,19 @@ async def next_payload(session_id: str, session=None) -> dict | None:
         return got
     except Exception:  # noqa: BLE001 - no Sizes view for this part
         return None
+
+
+def _stand_or(session_id: str, plan: dict) -> dict:
+    """Nothing typed: the plan the card counts and the run meshes (plan_cost.stand_plan), when one is kept for this
+    sizing - else the check's own, as given. Never raises."""
+    try:
+        from meshpipeline.application import geometry_check as GC
+        from meshpipeline.application import plan_cost
+        facts = (GC.read_check(session_id) or {}).get("facts")
+        stand = plan_cost.stand_plan(session_id, facts if isinstance(facts, Mapping) else None)
+        return {**stand, "no_notes": True} if stand else plan
+    except Exception:  # noqa: BLE001 - the check's own
+        return plan
 
 
 def payload(session_id: str) -> dict | None:

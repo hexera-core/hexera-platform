@@ -50,7 +50,8 @@ const css = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(",")})`;
  *  one clean line. Pure. */
 export function healthLegendHtml(counts, colours = healthColours()) {
   const rows = healthRows(counts);
-  if (!rows.length) return `<p class="gs-lg-clean">${esc(CLEAN_WORDS)}</p>`;
+  // a clean part: the view is on and says so with a calm tick (dev 14 Dec: with nothing drawn, nothing showed it on)
+  if (!rows.length) return `<p class="gs-lg-clean"><i class="gs-ok" aria-hidden="true"></i>${esc(CLEAN_WORDS)}</p>`;
   return rows.map((r) => `<button type="button" class="gs-lg-row" data-k="${r.key}" title="Show where">`
     + `<i class="gs-sw gs-sw-${r.key === "loose" ? "fill" : r.key === "spots" ? "dot" : "line"}" style="background:${css(colours[r.key])}"></i>`
     + `<span>${esc(r.words)}</span></button>`).join("");
