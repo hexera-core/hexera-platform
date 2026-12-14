@@ -1343,12 +1343,23 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
                 r["asked"] = _local_words(where, str(e.get("what") or "size"), e.get("mm"), cells=cells)
 
     req.setdefault("local", [])
+    # RULE_MARK_BY_NUMBER: a mark's entry takes the faces on that mark's own note - never the first note whose words
+    # hold its quote (two marks with the same words each keep their own faces)
+    mark_notes = {int(m.get("ordinal") or 0): n for _t, n, m in _marked(notes)}
     for e in req["local"]:
-        faces = faces_of(e.get("quote"), str(e.get("where") or ""))
+        k = int(e.get("mark") or 0)
+        if k in mark_notes:
+            n = mark_notes[k]
+            where = str(e.get("where") or "")
+            whole = says_whole_mesh(where) if where.strip() else says_whole_mesh(e.get("quote"))
+            faces = None if whole else (list(n.get("faces") or ()) or None)
+            job = str(n.get("change_of") or "") if faces else ""
+        else:
+            faces = faces_of(e.get("quote"), str(e.get("where") or ""))
+            job = change_of(e.get("quote"), notes) if faces else ""
         if faces:
             bind(e, faces)
             # VER-9: words asked on a delivered mesh ("Request a change") carry the run they were asked on
-            job = change_of(e.get("quote"), notes)
             if job:
                 e["change_of"] = job
     sizes = req.get("sizes") or {}
@@ -1516,6 +1527,12 @@ def _picked_floor(req: dict, notes, bind, *, cells: bool) -> None:
 #: carries is always a place entry on the mark's faces, read or not by the model (the reading is a model; the mark's
 #: typed ask is the floor under it)
 RULE_MARK_SCOPE = "VER-mark3"
+#: VER-mark36: A MARK'S ASK IS TIED BY ITS NUMBER, NEVER BY ITS WORDS. Each mark holds one place entry - from its own ask,
+#: on the faces of its own note; what a reader read from a mark's words is folded into that entry. Two marks with the
+#: same words ("coarser, about twice the size it had here" on two flat faces) each keep their own faces (dev, 14 Dec: a
+#: 14-part assembly, four marks - the words matched mark 1 first, so marks 3 and 4's asks landed on marks 1 and 2's
+#: faces, each three times, and marks 3 and 4 were never changed)
+RULE_MARK_BY_NUMBER = "VER-mark36"
 #: where a mark-scoped requirement goes: kept off the whole-mesh fields, for the mark's own step
 MARK_LOCAL = "mark_local"
 _LAYER_KEYS = {"count": "count", "first_height": "first_mm", "total_thickness": "total_mm", "growth": "growth",
@@ -1569,26 +1586,55 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
     marked = _marked(notes)
     if not marked:
         return req
+    by_ordinal = {int(m.get("ordinal") or 0): (n, m) for _t, n, m in marked}
 
-    def owner(quote) -> tuple[dict, dict] | None:
+    def owners(quote) -> list[tuple[dict, dict]]:
+        # every mark whose words hold the quote, in mark order (two marks may carry the very same words)
         q = _squash(str(quote or ""))
         if len(q) < 2:
-            return None
-        return next(((n, m) for text, n, m in marked if q in text), None)
+            return []
+        return [(n, m) for text, n, m in marked if q in text]
+
+    def owner(x) -> tuple[dict, dict] | None:
+        # RULE_MARK_BY_NUMBER: an entry that already carries its mark is that mark's; else the first mark whose words
+        # hold the quote
+        if isinstance(x, Mapping):
+            k = int(x.get("mark") or 0)
+            if k in by_ordinal:
+                return by_ordinal[k]
+            x = x.get("quote")
+        got = owners(x)
+        return got[0] if got else None
+
+    def ordinal(m: Mapping) -> int:
+        return int(m.get("ordinal") or 0)
+
+    def choose(cands: list[tuple[dict, dict]], taken: set[int], e: Mapping | None = None) -> tuple[dict, dict]:
+        # RULE_MARK_BY_NUMBER: of the marks whose words hold the quote, the first that has none of it yet - the one
+        # whose own ask is the entry's direction first ("coarser" read from words two marks share goes to a mark asked
+        # coarser) - else the first
+        free = [(n, m) for n, m in cands if ordinal(m) not in taken]
+        if e is not None and str(e.get("what") or "") in ("finer", "coarser"):
+            same = [(n, m) for n, m in free if str((m.get("ask") or {}).get("kind") or "") == str(e.get("what"))]
+            free = same or free
+        return free[0] if free else cands[0]
 
     req.setdefault("local", [])
     scoped = req.setdefault(MARK_LOCAL, [])
     rows = req.get("rows") or []
+    taken_rows: dict[str, set[int]] = {}
     for r in rows:
         field = str(r.get("field") or "")
         # a solid or shell mesh's quality pass (fea_mmg) works only around the elements past a limit, so a limit typed
         # at a mark stays one it aims at; only the flow route's step after the mesher (mark_rework) reads mark_local
         if not (field.startswith("layers:") or (cells and field.startswith("limit:"))):
             continue
-        got = owner(r.get("quote"))
-        if got is None:
+        cands = owners(r.get("quote"))
+        if not cands:
             continue
-        n, m = got
+        took = taken_rows.setdefault(field, set())
+        n, m = choose(cands, took)
+        took.add(ordinal(m))
         e = {"id": r.get("id"), "field": field, "quote": r.get("quote"), "mark": int(m.get("ordinal") or 0),
              "faces": [str(f.get("id")) for f in n.get("faces") or ()], "rule": RULE_MARK_SCOPE}
         if field.startswith("layers:"):
@@ -1607,16 +1653,33 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
         r["mark"] = e["mark"]
         scoped.append(e)
     unsized: list[dict] = []
+    # RULE_MARK_BY_NUMBER: each mark holds ONE place entry - the first read from its own words; another read from the
+    # same words with the same ask is that entry again (folded away with its row), never a second ask on the mark
+    held: dict[int, dict] = {}
+    folded: list[dict] = []
     for e in req["local"]:
-        got = owner(e.get("quote"))
-        if got is not None:
-            _n, m = got
+        k0 = int(e.get("mark") or 0)
+        cands = [by_ordinal[k0]] if k0 in by_ordinal else owners(e.get("quote"))
+        if cands:
+            # a place its own words put on the whole mesh ("5 mm on the rest") claims no mark's one entry
+            rest = bool(str(e.get("where") or "").strip()) and says_whole_mesh(str(e.get("where") or ""))
+            _n, m = cands[0] if rest else choose(cands, set(held), e)
             if not mark_sizes(m):
                 # VER-mark19: the mark's own typed ask (better shapes, layers, a look) wins over a reading of its words
                 # as a size: no size from it, and said
                 unsized.append(e)
                 continue
-            e["mark"] = int(m.get("ordinal") or 0)
+            k = ordinal(m)
+            if not rest:
+                first = held.get(k)
+                if first is not None and first is not e:
+                    if (str(first.get("what") or "size"), first.get("mm")) == (str(e.get("what") or "size"),
+                                                                                 e.get("mm")):
+                        folded.append(e)
+                        continue
+                else:
+                    held[k] = e
+            e["mark"] = k
             e.update(_spot_of(m, str(_n.get("text") or "")))
             ask = m.get("ask") or {}
             if ask.get("kind") in ("finer", "coarser") and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
@@ -1625,6 +1688,11 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
             f = ask.get("factor")
             if f and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
                 e["factor"] = float(f)
+    if folded:
+        gone = {str(e.get("id")) for e in folded if e.get("id") is not None}
+        req["local"] = [e for e in req["local"] if not any(e is x for x in folded)]
+        kept_ids = {str(e.get("id")) for e in req["local"]}
+        rows[:] = [r for r in rows if not (str(r.get("id")) in gone and str(r.get("id")) not in kept_ids)]
     if unsized:
         _drop_unsized(req, rows, unsized, owner)
     # VER-mark19: nor does a size, an edge length or a count read from such a mark's words change the whole mesh
@@ -1633,7 +1701,8 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
         if got is not None and not mark_sizes(got[1]) and _whole_size_field(str(r.get("field") or "")):
             _drop_unsized(req, rows, [{"id": r.get("id"), "quote": r.get("quote")}], owner)
     _tag_rows(rows, req["local"])
-    have = {int(e.get("mark") or 0) for e in req["local"] if e.get("mark")}
+    # RULE_MARK_BY_NUMBER: a mark holds its one entry only when one was read for it (a "the rest" entry is not its own)
+    have = {k for k, e in held.items() if any(e is x for x in req["local"])}
     for _text, n, m in marked:
         ask, k = m.get("ask") or {}, int(m.get("ordinal") or 0)
         kind = ask.get("kind")
@@ -1709,7 +1778,7 @@ def _drop_unsized(req: dict, rows: list, entries: list[dict], owner) -> None:
         rows.remove(r)
     kept = req.setdefault(MARK_UNSIZED, [])
     for e in entries:
-        got = owner(e.get("quote"))
+        got = owner(e)
         m = got[1] if got else {}
         from meshpipeline.application.mark_asks import asks_of
         kinds = [str(a.get("kind") or "") for a in asks_of(m.get("ask"))] if m.get("ask") else []
@@ -3171,7 +3240,8 @@ def finish_report(rows: list[dict], n: int, definitions: str) -> dict:
     seen: set[tuple] = set()
     once = []
     for r in rows:
-        key = (str(r.get("asked") or ""), str(r.get("delivered") or ""), r.get("met"), bool(r.get("mark")))
+        # VER-mark36: the mark's NUMBER is in the key - two marks asking the same thing in the same words are two rows
+        key = (str(r.get("asked") or ""), str(r.get("delivered") or ""), r.get("met"), int(r.get("mark") or 0))
         if key[0] and key in seen:
             continue
         seen.add(key)

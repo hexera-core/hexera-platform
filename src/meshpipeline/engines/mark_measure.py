@@ -173,13 +173,145 @@ def by_origin(faces: dict, origin: list[int]) -> dict:
     return out
 
 
+#: VER-mark36: AN ASSEMBLY'S FACES ARE MEASURED BY THEIR OWN NAMES. A face picked on an assembly is Part_k_Face_j (the
+#: viewer's name, cad/fea_assembly's sidecar); the mesh's surfaces are gmsh's tags. The name -> tags map is, in order:
+#: the mesh's own (its run's quality.json fea.assembly.face_tags, written by engines/gmsh/fea_adapter), else the
+#: sidecar's faces tied to this mesh's own surfaces by area and centre (the same tie the adapter makes on the CAD - so a
+#: delivered mesh fetched for a change, which has no quality.json beside it, is read too), else the workspace's map.
+#: dev, 14 Dec: every mark on a 14-part assembly measured nothing before or after ("Face_<tag>" only), so a factor was
+#: applied to the rules' plan size instead of the size the mesh had there
+RULE_NAMES = "VER-mark36"
+QUALITY = "quality.json"
+SIDECAR = "assembly.json"
+#: the most a meshed face may differ from its sidecar row and still be that face: area share + centre gap / diagonal
+#: (a coarse mesh of a small round face has ~5-10 % less area than the CAD face; faces of one part lie apart)
+NAME_TIE_GAP = 0.15
+
+
+def _read_json(p: Path) -> dict:
+    import json
+    try:
+        got = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _own_face_tags(d: Path | None) -> dict[str, list[int]]:
+    """An assembly's face names -> mesh surface tags, as its run wrote them in quality.json; {} when none."""
+    if d is None:
+        return {}
+    tags = ((_read_json(d / QUALITY).get("fea") or {}).get("assembly") or {}).get("face_tags") or {}
+    out: dict[str, list[int]] = {}
+    if isinstance(tags, Mapping):
+        for name, ts in tags.items():
+            try:
+                out[str(name)] = [int(t) for t in ts or []]
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _workspace_of(d: Path) -> Path | None:
+    """The run's workspace a previous job's mesh was fetched into (<ws>/PREV_DIR/<job>), else None."""
+    return d.parent.parent if d.parent.name == PREV_DIR else None
+
+
+def tie_names(rows: list, faces: Mapping, xyz) -> dict[str, list[int]]:
+    """VER-mark36: the sidecar's faces (`rows`: {names, area_m2, centroid_m}) tied to a mesh's surfaces (`faces`:
+    Face_<tag> -> triangle rows on `xyz`, metres) - name -> [tag]. gmsh numbers a B-rep's faces in the sidecar's order
+    (row k is tag k+1, engines/gmsh/fea_adapter.staged_tags), checked by area and centre; should the order not hold,
+    each row is tied to the closest surface by both, one to one. A row no surface is close to is left out (never
+    guessed). Pure; never raises."""
+    import numpy as np
+    try:
+        P = np.asarray(xyz, dtype=float)
+        if not len(P) or not rows:
+            return {}
+        diag = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))) or 1.0
+        have: dict[int, tuple[float, np.ndarray]] = {}
+        for name, tri in faces.items():
+            s = str(name)
+            if not (s.startswith("Face_") and s[5:].isdigit()) or not len(tri):
+                continue
+            T = P[np.asarray(tri, dtype=np.int64)]
+            a = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+            area = float(a.sum())
+            if area <= 0:
+                continue
+            have[int(s[5:])] = (area, (T.mean(axis=1) * a[:, None]).sum(axis=0) / area)
+
+        def gap(t: int, row: Mapping) -> float:
+            area, c = have[t]
+            want = float(row.get("area_m2") or 0.0)
+            cen = np.asarray(row.get("centroid_m") or [0.0, 0.0, 0.0], dtype=float).reshape(3)
+            return abs(area - want) / max(abs(want), 1e-300) + float(np.linalg.norm(c - cen)) / diag
+
+        rows = [r for r in rows if isinstance(r, Mapping)]
+        tied: dict[int, int] = {}
+        in_order = [(k, k + 1) for k in range(len(rows)) if k + 1 in have]
+        if in_order and len(in_order) * 2 >= len(have) and all(gap(t, rows[k]) <= NAME_TIE_GAP for k, t in in_order):
+            tied = dict(in_order)
+        else:
+            cands = sorted((gap(t, r), k, t) for k, r in enumerate(rows) for t in have)
+            used: set[int] = set()
+            for g, k, t in cands:
+                if g > NAME_TIE_GAP:
+                    break
+                if k not in tied and t not in used:
+                    tied[k] = t
+                    used.add(t)
+        out: dict[str, list[int]] = {}
+        for k, t in tied.items():
+            for nm in rows[k].get("names") or []:
+                out.setdefault(str(nm), []).append(int(t))
+        return out
+    except Exception as exc:  # noqa: BLE001 - not tied: the faces are not measured, said as such
+        logger.info("mark measure: the assembly's faces were not tied (%s)", type(exc).__name__)
+        return {}
+
+
+def face_names(d: Path, faces: Mapping, xyz) -> dict[str, list[str]]:
+    """VER-mark36: an assembly's face names (Part_k_Face_j) -> this mesh's surface keys (Face_<tag>), by RULE_NAMES's
+    order; {} for a single part (its faces are named by their tags already). Never raises."""
+    tags = _own_face_tags(d)
+    if not tags:
+        ws = _workspace_of(d)
+        side = _read_json(d / SIDECAR) or (_read_json(ws / SIDECAR) if ws is not None else {})
+        if side.get("surfaces"):
+            tags = tie_names(list(side.get("surfaces") or []), faces, xyz)
+        if not tags and ws is not None:
+            tags = _own_face_tags(ws)
+    out: dict[str, list[str]] = {}
+    for name, ts in tags.items():
+        keys = [f"Face_{int(t)}" for t in ts if f"Face_{int(t)}" in faces]
+        if keys:
+            out[str(name)] = list(dict.fromkeys(keys))
+    return out
+
+
+def keys_of(s: Mapping | None, faces: Iterable[str]) -> list[str]:
+    """The surface keys of `s` (surface()) that the face names `faces` stand for: a key as it is, an assembly's
+    Part_k_Face_j through the mesh's name map (VER-mark36). Unknown names are left out."""
+    own, names = (s or {}).get("faces") or {}, (s or {}).get("names") or {}
+    out: list[str] = []
+    for f in faces or ():
+        for k in ([str(f)] if str(f) in own else names.get(str(f)) or []):
+            if k not in out:
+                out.append(k)
+    return out
+
+
 def surface(mesh_dir: Path | str | None) -> dict | None:
-    """{"xyz": (P,3) metres, "faces": {Face_k: (T,3) corner node rows}} of a gmsh mesh's surface triangles (a quad is two),
-    one entry per surface entity named as the FEA deck names a single part's faces. None when it cannot be read."""
+    """{"xyz": (P,3) metres, "faces": {Face_k: (T,3) corner node rows}, "names": {Part_k_Face_j: [Face_k]}} of a gmsh
+    mesh's surface triangles (a quad is two), one entry per surface entity named as the FEA deck names a single part's
+    faces; an assembly's face names map onto them (VER-mark36, face_names). None when it cannot be read."""
     if mesh_dir is None:
         return None
     path = Path(mesh_dir) / MESH
-    key = f"{path}:{path.stat().st_mtime_ns if path.exists() else 0}"
+    q = path.parent / QUALITY
+    key = (f"{path}:{path.stat().st_mtime_ns if path.exists() else 0}"
+           f":{q.stat().st_mtime_ns if q.exists() else 0}")
     if key in _CACHE:
         return _CACHE[key]
     if not path.exists():
@@ -213,6 +345,9 @@ def surface(mesh_dir: Path | str | None) -> dict | None:
                     rows += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
             if rows:
                 faces[f"Face_{int(ent)}"] = np.concatenate(rows)
+        xyz = np.asarray(coords, dtype=float).reshape(-1, 3)
+        # VER-mark36: an assembly's face names (Part_k_Face_j) onto the mesh's own surfaces
+        names = face_names(path.parent, faces, xyz)
         # MESH-8: an opened single part's entity k is CAD face origin[k-1] (as engines/gmsh/fea_adapter names it)
         faces = by_origin(faces, skin_origin(path.parent))
         # VER-mark23: the element count of the mesh (its volume elements; a shell mesh's surface elements)
@@ -222,7 +357,7 @@ def surface(mesh_dir: Path | str | None) -> dict | None:
             cells = int(sum(len(t) for t in etags))
             if cells:
                 break
-        out = {"xyz": np.asarray(coords, dtype=float).reshape(-1, 3), "faces": faces, "cells": cells}
+        out = {"xyz": xyz, "faces": faces, "cells": cells, "names": names}
         gmsh.model.remove()
     except Exception as exc:  # noqa: BLE001 - not measured is said as not measured
         logger.warning("mark measure: %s not read (%s)", path, type(exc).__name__)
@@ -251,7 +386,7 @@ def size_at(mesh_dir: Path | str | None, faces: Iterable[str], spot=None) -> flo
     s = surface(mesh_dir)
     if not s:
         return None
-    tris = [s["faces"][f] for f in faces or () if f in s["faces"]]
+    tris = [s["faces"][f] for f in keys_of(s, faces)]
     if not tris:
         return None
     rows = np.concatenate(tris)
@@ -282,6 +417,32 @@ def judge(before: float | None, after: float | None, direction: str) -> str:
 
 def _g(mm: float) -> str:
     return f"{float(mm):.2g}" if float(mm) < 10 else f"{float(mm):.0f}"
+
+
+#: VER-mark36: a step asked with a factor ("about twice the size") is short when the measured step is under this power
+#: of it - log(1.3) / log(2): twice asked, under 1.3 times got (and half asked, finer by under 1.3 times)
+SHORT_POWER = 0.3785
+
+
+def short_of(before: float | None, after: float | None, direction: str, factor) -> str:
+    """VER-mark36: the words that say a measured change fell well short of the step asked ("; that is about 1.2 times
+    larger, short of the 2 times you asked for"), or "" when it did not, or nothing can be said (no factor, a size not
+    measured). `factor`: the mark's own (2 for coarser, 0.5 for finer)."""
+    import math
+    try:
+        f = float(factor or 0.0)
+        b, a = float(before or 0.0), float(after or 0.0)
+    except (TypeError, ValueError):
+        return ""
+    if f <= 0 or f == 1.0 or b <= 0 or a <= 0:
+        return ""
+    asked = max(f, 1.0 / f)
+    coarser = direction == "coarser"
+    got = a / b if coarser else b / a
+    if got <= 0 or math.log(got) >= SHORT_POWER * math.log(asked):
+        return ""
+    return (f"; that is about {got:.2g} times {'larger' if coarser else 'smaller'}, short of the {asked:g} times you "
+            "asked for")
 
 
 def change_words(where: str, direction: str, before: float | None, after: float | None, *, why: str = "") -> str:
@@ -394,7 +555,12 @@ def mark_rows(ws: Path, rows: list[dict], plan: Mapping, prev: Path | None) -> l
             m[0]["after"] = float(f"{after:.4g}")
         row["measured"] = m
         where = "The spot you marked" if spot else "The face you picked" if len(e["faces"]) == 1 else "The faces you picked"
-        if verdict == "changed" and e.get("what") in ("finer", "coarser"):
+        short = short_of(before, after, direction, e.get("factor")) if verdict == "changed" else ""
+        if verdict == "changed" and e.get("what") in ("finer", "coarser") and short:
+            # VER-mark36: it moved the way asked, but well short of the step asked - said plainly, never "done"
+            row.update(status="partly", said=f"{where} went from about {_g(before)} mm to about {_g(after)} mm{short}.",
+                       rule=RULE)
+        elif verdict == "changed" and e.get("what") in ("finer", "coarser"):
             row.update(status="done", said=f"{where} went from about {_g(before)} mm to about {_g(after)} mm.",
                        rule=RULE)
         elif verdict in ("not_changed", "other_way"):
@@ -447,7 +613,9 @@ def elsewhere(ws: Path | str | None, plan: Mapping | None, prev: Path | str | No
     for z in (plan or {}).get("zones") or []:
         if not isinstance(z, Mapping) or z.get("user") or str(z.get("kind")) not in _FEATURES:
             continue
-        faces = {str(f) for f in z.get("faces") or []} - near
+        # VER-mark36: a zone's face named Part_k_Face_j is near when the surfaces it stands for are
+        faces = {str(f) for f in z.get("faces") or []
+                 if str(f) not in near and not set(keys_of(s0, [f]) + keys_of(s1, [f])) & near}
         if faces:
             by_kind.setdefault(_FEATURES[str(z["kind"])], set()).update(faces)
     feats = []
@@ -523,7 +691,10 @@ def _near(s0: Mapping | None, s1: Mapping | None, mine: set[str]) -> set[str] | 
     try:
         for s in (s0, s1):
             faces = (s or {}).get("faces") or {}
-            held = [np.asarray(faces[f]).ravel() for f in mine if f in faces]
+            # VER-mark36: an assembly's marked faces by their own names, as this mesh holds them
+            own = keys_of(s, sorted(mine))
+            near |= set(own)
+            held = [np.asarray(faces[f]).ravel() for f in own]
             if not held:
                 continue
             nodes = np.unique(np.concatenate(held))
@@ -587,4 +758,5 @@ def whole_line(ws: Path, plan: Mapping, prev: Path | None) -> str:
 __all__ = ["CHANGED_SHARE", "ELSEWHERE_FILE", "ELSEWHERE_SHARE", "PREV_DIR", "RULE", "RULE_REST", "change_job",
            "change_words", "rest_kept", "rest_sizes", "away_faces", "RULE_AWAY",
            "elsewhere", "finer_lines", "held_by", "judge", "mark_rows", "previous_mesh", "read_elsewhere", "size_at",
-           "surface", "whole_line", "whole_size", "write_elsewhere"]
+           "surface", "whole_line", "whole_size", "write_elsewhere", "RULE_NAMES", "face_names", "keys_of",
+           "short_of", "tie_names"]

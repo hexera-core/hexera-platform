@@ -337,7 +337,8 @@ def size_around_mm(prev: Path | str | None, mark: Mapping, faces: Sequence[str] 
         return None, None
     P = s["xyz"][tri]
     cen = P.mean(axis=1)
-    picked = [f for f in faces if f in s["faces"]] if mark.get("picked") else []
+    # VER-mark36: an assembly's picked faces (Part_k_Face_j) by the mesh's own name map
+    picked = MM.keys_of(s, faces) if mark.get("picked") else []
     if picked:
         mine = np.concatenate([s["faces"][f] for f in picked])
         Q = s["xyz"][mine]

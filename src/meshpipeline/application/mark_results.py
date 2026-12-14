@@ -18,6 +18,7 @@ run's). A change sent with words and no mark ("make the mesh a bit finer overall
 "measured": []} - the screen said nothing of such a change (10 Dec)."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -103,6 +104,62 @@ def _asked(m: Mapping, n: Mapping) -> dict:
     return out
 
 
+def _labels(n: Mapping) -> list[str]:
+    return [str(f.get("label") or f.get("id") or "") for f in n.get("faces") or () if isinstance(f, Mapping)]
+
+
+#: VER-mark36: the honest sentence of a mark asked finer or coarser whose change was not measured on both meshes
+UNMEASURED = ("The size the last mesh had there could not be measured against this one, so the change is not "
+              "confirmed.")
+
+
+def _unconfirmed(row: dict, *, local: bool = False) -> None:
+    """VER-mark36: a mark asked finer or coarser is "done" only with a measured change the way it asked - its size
+    measured before and after, moved by mark_measure.CHANGED_SHARE or more that way. Done without one is "partly",
+    with the honest sentence. A change made on the delivered mesh itself (`local`, engines/fea_local_rework) is judged
+    by its own measures there. In place."""
+    kind = str((row.get("asked") or {}).get("kind") or "")
+    if local or row.get("status") != "done" or kind not in ("finer", "coarser"):
+        return
+    from meshpipeline.engines.mark_measure import judge
+    for x in row.get("measured") or ():
+        if not isinstance(x, Mapping):
+            continue
+        what = str(x.get("what") or "").lower()
+        sized = str(x.get("unit") or "") == "mm" or any(w in what for w in ("size", "cell", "edge"))
+        try:
+            if sized and x.get("before") and x.get("after") and \
+                    judge(float(x["before"]), float(x["after"]), kind) == "changed":
+                return
+        except (TypeError, ValueError):
+            continue
+    row["status"] = "partly"
+    row["why_not"] = UNMEASURED
+
+
+_CHANGED_LINE = re.compile(r"the last mesh had about ([\d.]+) mm there; this one has about ([\d.]+) mm", re.I)
+_KEPT_LINE = re.compile(r":\s*(?:not changed|it moved the other way)\b", re.I)
+
+
+def _line_status(line: str, kind: str) -> dict:
+    """VER-mark36: the status a measured change line gives a mark (engines/mark_measure.change_words): done with its two
+    numbers when they moved the way asked; not done when it says the size did not change or went the other way;
+    otherwise (not measured, not confirmed, or no measure in it) partly, with the honest sentence."""
+    from meshpipeline.engines.mark_measure import judge
+    got = _CHANGED_LINE.search(line)
+    if got:
+        try:
+            before, after = float(got.group(1).rstrip(".")), float(got.group(2).rstrip("."))
+        except ValueError:
+            before = after = 0.0
+        if before and after and kind in ("finer", "coarser") and judge(before, after, kind) == "changed":
+            return {"status": "done", "measured": [{"what": "element size at the mark", "before": before,
+                                                    "after": after, "unit": "mm"}]}
+    if _KEPT_LINE.search(line):
+        return {"status": "not_done", "measured": []}
+    return {"status": "partly", "measured": [], "why_not": UNMEASURED}
+
+
 def _fea_line(lines: list[str], labels: list[str], kind: str) -> str:
     from meshpipeline.cad.part_words import face_said
     # the line names a face by its label, or (cad/part_words.face_said) as the face picker says it to the user
@@ -129,7 +186,7 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
         out = []
         for n, m in marks:
             k = int(m.get("ordinal") or 0)
-            labels = [str(f.get("label") or f.get("id") or "") for f in n.get("faces") or ()]
+            labels = _labels(n)
             from meshpipeline.cad.face_map import plain_label
             # VER-mark12: where the change was made, for the screen to ring - the mark's centre and radius, and the
             # faces it lies on (in plain words, and their ids)
@@ -155,13 +212,18 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
                 tip = next((str(r["try"]) for r in mine if r.get("local") and r.get("try")), "")
                 if tip:
                     row["try"] = tip
+                _unconfirmed(row, local=any(r.get("local") for r in mine))
             elif row["asked"]["kind"] == "words" and _told(state or {}, str(n.get("text") or "")):
                 # VER-any4: a mark whose words were read into the model: what each thing they set became
                 row.update(_from_told(_told(state or {}, str(n.get("text") or "")), []), measured=[])
             else:
-                said = _fea_line(lines, labels, row["asked"]["kind"])
+                # VER-mark36: a line is this mark's only when its faces are this mark's alone (two marks on faces of
+                # the same name cannot be told apart by a line), and it is "done" only when it says a measured change
+                # the way asked (mark_measure.change_words) - never a line that says it was not measured
+                others = {lb for n2, _m2 in marks if n2 is not n for lb in _labels(n2)}
+                said = _fea_line(lines, labels, row["asked"]["kind"]) if not set(labels) & others else ""
                 if said:
-                    row.update(status="done", said=_sentence(said), measured=[])
+                    row.update(_line_status(said, str(row["asked"]["kind"])), said=_sentence(said))
                 else:
                     row.update(status="not_done", said="", measured=[], why_not=NOT_ACTED)
             # VER-any6: what the model understood at the mark said first; words it could map to nothing said so
