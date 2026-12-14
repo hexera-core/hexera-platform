@@ -338,12 +338,46 @@ def test_a_pair_the_mesher_failed_is_meshed_again_both_pieces_in_the_next_mode()
     runner = _DelaunayFails({fid})
     pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
-    # both pieces in each mode, until one meshes them: one mode per pair, never the original one way and its
-    # defeatured twin another
-    assert _piece_modes(runner, fid) == [(1, 1), (1, 1), (0, 1), (0, 1), (1, 4), (1, 4)]
+    # both pieces in one mode, never the original one way and its defeatured twin another; a Delaunay failure goes
+    # straight to the other algorithm, not to straight-sided Delaunay first
+    assert _piece_modes(runner, fid) == [(1, 1), (1, 1), (1, 4), (1, 4)]
     assert _piece_modes(runner, other) == [(1, 1), (1, 1)]                       # a pair that meshed: once
     assert sorted(pv.accepted) == sorted(f.id for f in feats)
     assert pv.driver["piece_modes"] == {fid: [1, 4]}
+
+
+def test_a_pair_whose_elements_folded_tries_straight_sided_elements_first():
+    plate, simplified, feats = _package()
+    fid = feats[0].id
+
+    class _Folds(_Runner):
+        def __call__(self, spec, budget_s):
+            if spec["kind"] == V.PIECE and Path(spec["brep"]).parent.name == fid and spec["ho"] == 1:
+                self.specs.append(dict(spec))
+                return {"ok": False, "why": "ccx failed: nonpositive jacobian determinant in element 14607"}
+            return super().__call__(spec, budget_s)
+    runner = _Folds()
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+    assert _piece_modes(runner, fid) == [(1, 1), (1, 1), (0, 1), (0, 1)] and fid in pv.accepted
+    assert pv.driver["piece_modes"] == {fid: [0, 1]}
+
+
+def test_a_pair_no_mode_meshes_is_tried_in_each_once_and_not_measured():
+    plate, simplified, feats = _package()
+    fid = feats[0].id
+
+    class _Never(_Runner):
+        def __call__(self, spec, budget_s):
+            if spec["kind"] == V.PIECE and Path(spec["brep"]).parent.name == fid:
+                self.specs.append(dict(spec))
+                return {"ok": False, "why": "Exception: Invalid boundary mesh (overlapping facets) on surface 67"}
+            return super().__call__(spec, budget_s)
+    runner = _Never()
+    pv = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5,
+                          deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
+    assert sorted(set(_piece_modes(runner, fid))) == sorted(V.MESH_MODES) and len(_piece_modes(runner, fid)) == 6
+    assert fid not in pv.accepted
 
 
 def test_a_piece_too_large_or_out_of_time_is_not_meshed_again():

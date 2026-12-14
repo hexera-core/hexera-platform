@@ -2191,24 +2191,31 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
 
             answers = _run_all([x for _, so, ss in pending for x in (so, ss)])
             got = {f.id: (answers[2 * n], answers[2 * n + 1]) for n, (f, _, _) in enumerate(pending)}
-            # A PAIR THE MESHER FAILED is meshed again, BOTH pieces, in the next mode: the two are compared with each
+            # A PAIR THE MESHER FAILED is meshed again, BOTH pieces, in another mode: the two are compared with each
             # other only, so one mode per pair keeps the mesher out of the reading (nist_ftc_06 live, 13 Dec: three
-            # rounds' pieces "PLC Error" in Delaunay, each meshed by the frontal algorithm and accepted)
-            for k, (ho_k, alg_k) in enumerate(MESH_MODES):
-                again = [(f, so, ss) for f, so, ss in pending
-                         if (ho_k, alg_k) != (ho, alg3d) and any(_remeshable(a) for a in got[f.id])
-                         and not any(out_of_time(a) for a in got[f.id])]
+            # rounds' pieces "PLC Error" in Delaunay, each meshed by the frontal algorithm and accepted). The mode
+            # most likely to mesh it first (_remesh_order), each round all the failed pairs at once
+            tried = {f.id: [(ho, alg3d)] for f, _, _ in pending}
+            for rnd in range(1, len(MESH_MODES)):
+                again = []
+                for f, so, ss in pending:
+                    if (not any(_remeshable(a) for a in got[f.id]) or any(out_of_time(a) for a in got[f.id])):
+                        continue
+                    left_modes = [m for m in _remesh_order(got[f.id], tried[f.id][-1]) if m not in tried[f.id]]
+                    if left_modes:
+                        again.append((f, so, ss, left_modes[0]))
                 if not again or left() <= 0:
-                    continue
+                    break
                 specs = []
-                for f, so, ss in again:
-                    so_k = {**so, "ho": ho_k, "alg3d": alg_k, "work": f"{so['work']}{k}"}
-                    ss_k = {**ss, "ho": ho_k, "alg3d": alg_k, "work": f"{ss['work']}{k}"}
+                for f, so, ss, (ho_k, alg_k) in again:
+                    tried[f.id].append((ho_k, alg_k))
+                    so_k = {**so, "ho": ho_k, "alg3d": alg_k, "work": f"{so['work']}{rnd}"}
+                    ss_k = {**ss, "ho": ho_k, "alg3d": alg_k, "work": f"{ss['work']}{rnd}"}
                     with answers_lock:
                         pairs[f.id] = (so_k["work"], ss_k["work"])
                     specs += [so_k, ss_k]
                 answers = _run_all(specs)
-                for n, (f, _, _) in enumerate(again):
+                for n, (f, _, _, (ho_k, alg_k)) in enumerate(again):
                     got[f.id] = (answers[2 * n], answers[2 * n + 1])
                     if all(a.get("ok") for a in got[f.id]):
                         driver_info.setdefault("piece_modes", {})[f.id] = [ho_k, alg_k]
@@ -3147,6 +3154,20 @@ def _remeshable(answer: Mapping) -> bool:
     position, a mesh short of the part's volume) or a solver refusing its elements (a nonpositive jacobian)."""
     why = str(answer.get("why") or "")
     return not answer.get("ok") and not out_of_time(answer) and not any(w in why for w in _NOT_THE_MESHER)
+
+
+#: what a 3D algorithm's failure says (gmsh): the surface mesh it was handed is not one it can fill - another
+#: algorithm may; the high-order optimiser's failures (folded or lost nodes) want straight-sided elements first
+_ALGORITHM_FAILED = ("PLC Error", "overlapping facets", "no tetrahedra")
+
+
+def _remesh_order(answers: Sequence[Mapping], meshed_in: tuple[int, int]) -> list[tuple[int, int]]:
+    """MESH_MODES in the order to try for a pair whose pieces, meshed in mode `meshed_in`, answered `answers`: a 3D
+    algorithm's failure tries the modes with another algorithm first (nist_ftc_06: a Delaunay "PLC Error" again in
+    straight-sided Delaunay, a round of the check's clock for nothing), any other failure the modes in their order."""
+    if any(w in str(a.get("why") or "") for a in answers for w in _ALGORITHM_FAILED):
+        return sorted(MESH_MODES, key=lambda m: m[1] == meshed_in[1])
+    return list(MESH_MODES)
 
 
 def _estimate(fid: str, po: Mapping, ps: Mapping, w_global: float) -> FeatureEstimate:

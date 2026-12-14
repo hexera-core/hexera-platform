@@ -4859,3 +4859,13 @@ in every mode, refused. Integrated exactly (a 5-point rule, the Jacobian of a 10
 holds the CAD volume to 0.001%; a straight-sided mesh still reads by its facets, as it is. The holes now mesh and are
 refused for what they are: their region too small to judge them (the cut's resultant moved 100%). The framework13
 mainboard's blend239 ("piece mesh volume -0.96%", 13 Dec A/B) is the same gate.
+
+**The same two on five real assemblies** (workstation, old 0c5a23670 against new, one at a time; the ones whose bench
+rows were full of the volume gate): framework13_hinge_r 2 -> 6 removed, abc_00012119_026 1 -> 3, pedal_driven_pump
+refused -> 2 (its whole-solid mesh had read +0.6% by corners), framework13_mainboard_case 3 -> 3 (blend239 now meshes and
+is refused for its region), voron_tap_r8 refused both (the removal's 60 s); six NIST parts the same but stc_06 refused ->
+1. A retry now tries the mode most likely to mesh first (another 3D algorithm after "PLC Error", "overlapping facets" or
+"no tetrahedra"; straight-sided elements after anything else) - correct, though it saved little: a Delaunay failure is
+fast. The hinge's 12 features on its body stay unmeasured: that solid arrives with two coincident faces back to back
+(0.9 mm^2 at y = -4, a zero-width slit), valid to OpenCASCADE and unmeshable in every mode - a repair's defect, not the
+check's.
