@@ -483,9 +483,155 @@ def cad_reference(workspace, flow: str, intake_patches=None, cell: float = 0.0) 
             return staged, "staged part surface and lids", False
         if named:
             return join([read_stl(q) for q in named.values()]), "staged part surface and lids", False
+    if flow != "external":
+        # VER-new7: a solid part is held to its CAD solid, drawn finely - never to the staging's picture of it
+        got = brep_reference(ws, cell)
+        if got is not None:
+            return got[0], BREP_SOURCE, True
     if (ws / "input.stl").exists():
         return read_stl(ws / "input.stl"), "the uploaded geometry (metres)", True
     return _empty(), "", False
+
+
+# #
+# the CAD solid itself (a solid part: an FEA mesh)
+# #
+
+#: VER-new7 (placeholder id): A SOLID PART IS HELD TO ITS CAD SOLID, NEVER TO THE STAGING'S PICTURE OF IT. The staged
+#: input.stl is "a picture of that B-rep for the report and review" (gmsh_runner._stage_here): drawn by curvature
+#: alone, a thin propeller blade came out at 4,030 triangles whose flat chords cut 12.1% of its volume away
+#: (8,254.8 mm3 against the B-rep's exact 9,256.8). Held to that picture, a mesh lying on the CAD to 0.0003 mm read
+#: "12.1% larger than your CAD" and "5.6% of the surface more than one element away" (Areen's live run 2, 15 Dec).
+#: Now the CAD solid the mesher meshed (geometry.brep, else geometry.step - metres) is drawn again, its chords within
+#: BREP_DEFLECTION_OF_CELL of the mesh's own boundary face, and its volume is the B-rep's exact one.
+BREP_RULE = "VER-new7"
+BREP_SOURCE = "the CAD solid (B-rep, drawn finely)"
+#: the drawn CAD's chords lie within this share of the mesh's median boundary face of the true surface: far under the
+#: one-element bar, so no distance read against it is the drawing's own (and a thin blade's volume is held to 0.1%: at 2%
+#: of a 0.47 mm face the propeller's 0.12 mm tips drew 0.3% short)
+BREP_DEFLECTION_OF_CELL = 0.005
+#: ...and each chord turns at most this much (radians) along a curved surface
+BREP_ANGLE = 0.1
+#: past this many triangles the drawing is redone coarser (each step doubles the chord tolerance)
+BREP_MAX_TRIANGLES = 3_000_000
+#: VER-new7's cross-check: a CAD surface whose enclosed volume is off the B-rep's exact volume by more than this share
+#: is not a faithful drawing of the CAD, and nothing is judged against it
+REFERENCE_VOLUME_AGREE = 0.005
+
+
+#: ...and two readings of the mesh's volume against the CAD further apart than this (percentage points) are not told
+VOLUME_READINGS_AGREE_PCT = 1.0
+
+
+def engineer_volume_off(ws: Path) -> float | None:
+    """The AI engineer's own reading of the delivered mesh's volume against the CAD's, % (+ more, - less), from the
+    delivery's quality.json (engines/fea_engineer.write_delivery); None for any other run."""
+    try:
+        q = json.loads((Path(ws) / "quality.json").read_text(encoding="utf-8"))
+        off = (((q.get("engineer") or {}).get("panel") or {}).get("volume") or {}).get("off_pct")
+        return float(off) if off is not None else None
+    except Exception:  # noqa: BLE001 - not an engineer's run, or no reading
+        return None
+
+
+def staged_solid(ws: Path) -> Path | None:
+    """The CAD solid the FEA mesher meshed, in metres (gmsh_runner._stage_here): gmsh's B-rep, else the staged STEP."""
+    for name in ("geometry.brep", "geometry.step"):
+        if (Path(ws) / name).exists():
+            return Path(ws) / name
+    return None
+
+
+def _read_shape(path: Path):
+    if path.suffix.lower() == ".brep":
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepTools import BRepTools
+        from OCP.TopoDS import TopoDS_Shape
+        shape = TopoDS_Shape()
+        if not BRepTools.Read_s(shape, str(path), BRep_Builder()):
+            raise RuntimeError(f"{path.name} could not be read")
+        return shape
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+    reader = STEPControl_Reader()
+    if reader.ReadFile(str(path)) != IFSelect_RetDone:
+        raise RuntimeError(f"{path.name} could not be read")
+    reader.TransferRoots()
+    return reader.OneShape()
+
+
+def brep_volume(path: Path) -> float | None:
+    """The exact volume of the staged CAD solid (m3, OCC's mass properties); None when it has no solid."""
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    g = GProp_GProps()
+    BRepGProp.VolumeProperties_s(_read_shape(path), g)
+    v = abs(float(g.Mass()))
+    return v if v > 0 else None
+
+
+def _brep_drawn(shape, deflection: float) -> Surface:
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+    BRepTools.Clean_s(shape)              # a triangulation stored in the file is never taken for this one
+    BRepMesh_IncrementalMesh(shape, float(deflection), False, BREP_ANGLE, True)
+    pts, tris, off = [], [], 0
+    ex = TopExp_Explorer(shape, TopAbs_FACE)
+    while ex.More():
+        face = TopoDS.Face_s(ex.Current())
+        ex.Next()
+        loc = TopLoc_Location()
+        t = BRep_Tool.Triangulation_s(face, loc)
+        if t is None or t.NbTriangles() == 0:
+            continue
+        tr = loc.Transformation()
+        p = np.array([[q.X(), q.Y(), q.Z()] for q in (t.Node(i).Transformed(tr) for i in range(1, t.NbNodes() + 1))])
+        k = np.array([t.Triangle(i).Get() for i in range(1, t.NbTriangles() + 1)], dtype=np.int64) - 1
+        if face.Orientation() == TopAbs_REVERSED:
+            k = k[:, ::-1]
+        pts.append(p)
+        tris.append(k + off)
+        off += len(p)
+    if not tris:
+        return _empty()
+    s = Surface(np.vstack(pts), np.vstack(tris))
+    s.cell_size = np.sqrt(s.areas())
+    return s
+
+
+def brep_reference(ws: Path, cell: float) -> tuple[Surface, float] | None:
+    """VER-new7: the staged CAD solid drawn finely (chords within BREP_DEFLECTION_OF_CELL of the mesh's boundary face,
+    `cell`, metres) and its exact volume. None when there is no staged solid or it cannot be drawn (the caller then
+    reads the staging's picture, cross-checked against the solid's volume where that can be read)."""
+    path = staged_solid(ws)
+    if path is None:
+        return None
+    try:
+        shape = _read_shape(path)
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+        box = Bnd_Box()
+        BRepBndLib.Add_s(shape, box)
+        x0, y0, z0, x1, y1, z1 = box.Get()
+        diag = float(np.linalg.norm([x1 - x0, y1 - y0, z1 - z0])) or 1.0
+        deflection = max(float(cell) * BREP_DEFLECTION_OF_CELL if cell > 0 else diag * 1e-4, diag * 1e-6)
+        for _ in range(6):
+            s = _brep_drawn(shape, deflection)
+            if s.n <= BREP_MAX_TRIANGLES:
+                break
+            deflection *= 2.0
+        vol = brep_volume(path)
+    except Exception:  # noqa: BLE001 - the next reading's turn
+        logger.warning("fidelity: %s the CAD solid could not be drawn", BREP_RULE, exc_info=True)
+        return None
+    if not s.n or not vol:
+        return None
+    return s, vol
 
 
 # #
@@ -1447,6 +1593,21 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
         return {**rec, "verdict": UNMEASURED,
                 "why": "no mesh boundary on disk" if not patches else "no CAD surface on disk"}
     rec["cad_source"] = source
+    # VER-new7's cross-check: a CAD surface is judged against only when it encloses the CAD solid's own volume - a
+    # drawing whose chords cut the part (a thin blade's flat facets) would make every mesh on the CAD read as off it
+    exact_v = None
+    if flow != "external" and staged_solid(ws) is not None:
+        try:
+            exact_v = brep_volume(staged_solid(ws))
+        except Exception:  # noqa: BLE001 - no exact volume: the surface stands as read
+            logger.warning("fidelity: the CAD solid's volume could not be read", exc_info=True)
+        drawn_v = enclosed_volume(cad) if exact_v else None
+        if exact_v and (drawn_v is None or abs(drawn_v - exact_v) > REFERENCE_VOLUME_AGREE * exact_v):
+            logger.warning("fidelity: %s the CAD surface read (%s) encloses %s m3, the CAD solid %.6g m3 - nothing is "
+                           "judged against it", BREP_RULE, source, drawn_v, exact_v)
+            return {**rec, "verdict": UNMEASURED, "rule": BREP_RULE,
+                    "why": "the CAD surface on disk does not hold the CAD solid's volume, so the mesh is not judged "
+                           "against it"}
     allb = join(list(patches.values()))
     lo, hi = allb.points.min(axis=0), allb.points.max(axis=0)
     if flow == "external":
@@ -1540,6 +1701,8 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
         # VER-15: the fluid's side of the staged surface keeps a thin wall's outer face too: not a closed surface
         wet = source == WETTED_SIDE_SOURCE
         cad_v = enclosed_volume(cad) if fluid_side and not joined and not wet else None
+        if exact_v and source == BREP_SOURCE:
+            cad_v = exact_v                                   # VER-new7: the B-rep's exact volume
         if flow == "external":
             mesh_v = outward_volume(wall)
             mesh_v = -mesh_v if mesh_v is not None else None   # wall faces point into the body
@@ -1560,6 +1723,16 @@ def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
             concern = VOLUME_CONCERN_EXTERNAL if what == "body" else VOLUME_CONCERN_INTERNAL
             verdicts["volume"] = (REBUILD if abs(err) > VOLUME_REBUILD else
                                   CONCERN if abs(err) > concern else PASS)
+            other = engineer_volume_off(ws)
+            if other is not None and abs(err * 100.0 - other) > VOLUME_READINGS_AGREE_PCT:
+                # VER-new7: two readings of the same mesh's volume against the same CAD that disagree are not told -
+                # one of them is wrong, and the user is never handed both (live run 2: "within 0.05%" and "12.1%
+                # larger" in one message)
+                logger.warning("fidelity: %s the volume reads %+.2f%% here and %+.2f%% by the engineer - not told",
+                               BREP_RULE, err * 100.0, other)
+                verdicts.pop("volume", None)
+                vol.update(why="two readings of the volume disagree, so it is not judged here",
+                           engineer_off_pct=other)
         else:
             vol["why"] = ("the staged CAD surface is not the fluid's own boundary"
                           if not fluid_side else

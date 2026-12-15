@@ -1035,6 +1035,12 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
                  "rays": int(thick["rays"])}
     if m is not None:
         thickness.update(min_mm=_r(m[0]), face=s.names[m[1]], at_mm=_pt(m[2]))
+    tapered = [(v, k, at) for k, (v, at) in (thick.get("tapered") or {}).items() if k not in in_relief]
+    if tapered:
+        # the thinnest face the taper rule left unread (a blade, a knife edge's faces), its median wall: what the part
+        # shows as its thinnest wall when it is under the read one (fea_check.measure_view)
+        v, k, at = min(tapered, key=lambda t: t[0])
+        thickness["tapered"] = {"min_mm": _r(v), "face": s.names[k], "at_mm": _pt(at)}
     if basis == "triangles":
         notes.append("A triangle file has no CAD faces: its smooth regions (Region_k) are measured, "
                      "and its radii are fitted to the triangles.")

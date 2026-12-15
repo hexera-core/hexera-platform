@@ -28,7 +28,7 @@ import { changedAnswers, editsLine, noteDrawn, servedProposal } from "./geometry
 // a thermal model (an ECXML upload) has its own panel, card or stage alike
 import { bindThermalPanel, thermalPanelHtml } from "./thermal_form.js";
 // an FEA part has its own panel too: its size, unit, bodies and clean check, and no flow form
-import { bindFeaPanel, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan } from "./fea_form.js";
+import { bindFeaPanel, dropPlan, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan } from "./fea_form.js";
 // the run box's live line: what the running row is doing now, in plain words
 import { createRunProgress } from "./run_progress.js";
 // THE ONE FORMAT: the five build steps, the one caption under the one bar, each section's fixed facts
@@ -334,7 +334,8 @@ export const Stage = {
      it stood when Proceed was pressed - no plan bar, no Proceed. A card for another run of the conversation is not drawn
      (the history keeps the last run's only). */
   approvedCard(b,runId){
-    if(!b||!b.plan_line||(b.job_id&&runId&&String(b.job_id)!==String(runId)))return;
+    // (never the old card on the AI mesh engineer's session: its plan is its own chat message - live run 2, 15 Dec)
+    if(!b||(b.mesh_plan&&b.mesh_plan.engineer)||!b.plan_line||(b.job_id&&runId&&String(b.job_id)!==String(runId)))return;
     this._briefEl=null;this._briefSig='';
     const{proceed_ask:_a,...card}=b;
     this.brief(card,null,null,null);
@@ -843,6 +844,7 @@ export const Stage = {
     if(d&&d.fea&&d.fea.measure)fol(()=>followMeasure(g,d.fea.measure,p,null));
     // SHSTAGE-2: the shell check lands minutes later; "Mesh as" follows in place, the pick kept
     if(d&&d.fea&&d.fea.plan)fol(()=>followPlan(g,d.fea.plan));
+    else if(d&&d.fea&&d.fea.plan===null)fol(()=>dropPlan(g));
     if(d&&d.fea&&d.fea.shell)fol(()=>followMeshAs(g,d.fea.shell));},
 
   /* THE RUN BOX: a header (what the run is doing, its one total time, Cancel) and FOUR ROWS - choosing the

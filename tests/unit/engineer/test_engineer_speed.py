@@ -167,6 +167,26 @@ def test_every_model_call_logs_its_tokens_and_seconds_without_prompt_text(tmp_pa
     assert set(rows[0]) == {"role", "effort", "round", "seconds", "input_tokens", "cache_read_tokens",
                             "cache_write_tokens", "output_tokens", "ok", "job_id"}
     assert "SECRET" not in caplog.text
+    # live run 2: the worker's log never reaches Cloud Logging - the same lines are kept in the engineer's folder
+    kept = [json.loads(ln) for ln in (s.dir / "timings.jsonl").read_text().splitlines()]
+    assert [r["round"] for r in kept] == [1, 2] and kept[0]["input_tokens"] == 12001 and kept[0]["at"] > 0
+    assert "SECRET" not in (s.dir / "timings.jsonl").read_text()
+
+
+def test_the_timing_lines_are_stored_beside_the_record(tmp_path):
+    from meshpipeline.artifact_keys import engineer_timings_key
+    from meshpipeline.engineer import record as REC
+    from meshpipeline.engineer.ports import keep_row
+    from tests.unit.engineer.test_engineer_review_2 import _Store
+    folder = tmp_path / "eng"
+    folder.mkdir()
+    (folder / "session.json").write_text("{}")
+    keep_row({"role": "build", "build": "b1", "seconds": 4.2, "ok": False, "error": "the mesher stopped"},
+             folder / "timings.jsonl")
+    store = _Store()
+    assert REC.save(folder, "sess-1", store=store)
+    row = json.loads(store.objects[engineer_timings_key("sess-1")].decode().splitlines()[0])
+    assert row["role"] == "build" and row["error"] == "the mesher stopped"
 
 
 def test_the_checker_logs_each_call_at_its_routes_own_effort(caplog):

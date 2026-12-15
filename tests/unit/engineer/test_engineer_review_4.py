@@ -321,4 +321,6 @@ def test_a_message_the_store_refuses_is_said_at_once(tmp_path, monkeypatch):
         return "Noted: it goes into the next version.", "", _note("one more thing", "m9"), False
     monkeypatch.setattr(EC, "_talk", talk)
     EC.run_talk(session_id=SID, owner_id="u1", key="k1", text="one more thing", running=True, job_id="jobA")
-    assert written[-1]["reply"].endswith(EC.NOT_KEPT) and "note" not in written[-1]
+    # said ALONE: never the engineer's promise and its refusal in one reply (live run 2, 15 Dec); the reason is kept
+    assert written[-1]["reply"] == EC.NOT_KEPT and "note" not in written[-1]
+    assert written[-1]["not_kept_why"]

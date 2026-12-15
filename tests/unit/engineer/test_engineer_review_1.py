@@ -244,7 +244,7 @@ def test_a_message_while_the_run_is_going_is_the_engineers_and_writes_no_record(
     saved, seen, kept = [], {}, []
     monkeypatch.setattr(REC, "restore", lambda sid, here: None)
     monkeypatch.setattr(REC, "save", lambda here, sid: saved.append(sid))
-    monkeypatch.setattr(REC, "add_midrun", lambda here, sid, note: kept.append(note))
+    monkeypatch.setattr(REC, "add_midrun", lambda here, sid, note, **k: kept.append(note))
 
     async def _talk(here, **k):
         seen.update(k)

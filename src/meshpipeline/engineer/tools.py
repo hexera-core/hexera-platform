@@ -184,7 +184,8 @@ REPORT_ONLY = [t for t in FLOW if t["function"]["name"] == "report"]
 #: before Proceed (and between runs): the conversation about the plan - look, set commands, answer, ask; no build
 REPLY = _tool("reply", "Answer the user now, in ONE short chat message: what you will do with the numbers as "
               "targets, or the answer to their question with real numbers from the record. Ends this turn. "
-              "`plan`: the plan in one line of targets for the plan card (leave it out when nothing changed).",
+              "`plan`: the plan in one line of targets - give it whenever you set or changed commands, so the user "
+              "gets Proceed (leave it out only when nothing changed).",
               {"message": {"type": "string"}, "plan": {"type": "string"},
                "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":
                 "your own estimate of the element count, [low, high], kept in the record as an estimate: say it as an "

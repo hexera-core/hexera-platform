@@ -27,7 +27,7 @@ def _members(folder: Path) -> list[Path]:
             continue
         rel = p.relative_to(folder)
         top = rel.parts[0]
-        if rel.as_posix() in ("session.json", "card.json"):
+        if rel.as_posix() in ("session.json", "card.json", "timings.jsonl"):
             keep.append(p)
         elif top == "scene" and p.suffix in (".json", ".npz"):
             keep.append(p)
@@ -157,11 +157,15 @@ def _slots(store: Any, session_id: str, start: int):
         yield n, _get_json(store, key)
 
 
-def add_midrun(folder: Path, session_id: str, note: dict[str, Any], *, store: Any = None) -> bool:
+def add_midrun(folder: Path, session_id: str, note: dict[str, Any], *, store: Any = None,
+               why: list[str] | None = None) -> bool:
     """A message sent while a run was going (engineer.session.midrun_note: the user's words, picks and pictures and
     the engineer's answer) kept in its own slot beside the record: the run owns the record while it goes, so the run
-    (read_midrun) or the record's next save or restore takes it in. False (logged) when it could not be kept."""
+    (read_midrun) or the record's next save or restore takes it in. False (logged) when it could not be kept; `why`,
+    when given, gets the reason in plain words (kept beside the reply: engineer_chat.run_talk)."""
+    why = why if why is not None else []
     if not session_id or not note.get("id"):
+        why.append("no session or no message id")
         return False
     try:
         store, sid, nid = _store(store), str(session_id), str(note["id"])
@@ -177,10 +181,12 @@ def add_midrun(folder: Path, session_id: str, note: dict[str, Any], *, store: An
                 # (read back: a store that let a second writer in would show the other note here - then the next slot)
                 if _create(store, body, key) and str((_get_json(store, key) or {}).get("id")) == nid:
                     return True
+        why.append(f"no free slot from {_hint(folder)}")
         return False
-    except Exception:  # noqa: BLE001 - the answer was given; only its keeping failed, said in the log
+    except Exception as exc:  # noqa: BLE001 - the answer was given; only its keeping failed, said in the log
         logger.warning("engineer record: a message sent during the run was not kept for session %s", session_id,
                        exc_info=True)
+        why.append(f"{type(exc).__name__}: {exc}"[:500])
         return False
 
 
@@ -340,6 +346,15 @@ def save(folder: Path, session_id: str, *, store: Any = None) -> bool:
             tgz = pack(Path(folder), Path(tmp) / "record.tar.gz")
             store.upload_file(local_path=tgz, object_key=engineer_record_key(str(session_id)),
                               content_type="application/gzip")
+        timings = Path(folder) / "timings.jsonl"
+        if timings.exists():
+            # (beside the record, as plain lines: where the time went, read with no shell on the worker)
+            from meshpipeline.artifact_keys import engineer_timings_key
+            try:
+                store.upload_file(local_path=timings, object_key=engineer_timings_key(str(session_id)),
+                                  content_type="application/x-ndjson")
+            except Exception:  # noqa: BLE001 - the record holds them too
+                logger.info("engineer record: the timing lines were not stored beside it", exc_info=True)
         if taken:
             try:
                 _drop_midrun(str(session_id), taken, store)

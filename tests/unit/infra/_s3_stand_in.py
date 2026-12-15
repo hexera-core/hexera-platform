@@ -1,0 +1,105 @@
+# Responsibility: A small S3 / GCS-XML stand-in server for the object store adapter's tests: the real MinioStore talks
+# to it over HTTP.
+# Boundaries: test helper only; loopback, no signature check.
+"""A tiny S3/GCS-XML stand-in for tests: PUT (with If-None-Match: * and x-goog-if-generation-match: 0 honoured
+atomically), GET, HEAD, DELETE on objects; HEAD/PUT on the bucket. Anyone may call it (no signature check)."""
+from __future__ import annotations
+
+import threading
+from email.utils import formatdate
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+_ERR = ('<?xml version="1.0" encoding="UTF-8"?><Error><Code>{code}</Code><Message>{msg}</Message>'
+        '<Key>{key}</Key><BucketName>{bucket}</BucketName><Resource>/{bucket}/{key}</Resource>'
+        '<RequestId>1</RequestId><HostId>1</HostId></Error>')
+
+
+class S3Stub:
+    def __init__(self, *, gcs: bool = False, ignore_s3_header: bool = False, deny: bool = False):
+        self.objects: dict[str, bytes] = {}
+        self.buckets: set[str] = set()
+        self.lock = threading.Lock()
+        self.requests: list[tuple[str, str, dict]] = []
+        self.gcs = gcs                   # refuses a PUT carrying If-None-Match outright (writes nothing)
+        self.ignore_s3_header = ignore_s3_header   # takes If-None-Match on a PUT and ignores it (writes over)
+        self.deny = deny                 # refuses every object write (a key without the right to write)
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _split(self):
+                path = urlparse(self.path).path.lstrip("/")
+                bucket, _, key = path.partition("/")
+                return bucket, key
+
+            def _send(self, code, body=b"", ctype="application/xml"):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("ETag", '"0"')
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _err(self, code, s3code, bucket, key):
+                self._send(code, _ERR.format(code=s3code, msg=s3code, key=key, bucket=bucket).encode())
+
+            def do_PUT(self):
+                bucket, key = self._split()
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n)
+                stub.requests.append(("PUT", key, dict(self.headers)))
+                if not key:
+                    stub.buckets.add(bucket)
+                    return self._send(200)
+                if stub.deny:
+                    return self._err(403, "AccessDenied", bucket, key)
+                if stub.gcs and self.headers.get("If-None-Match"):
+                    return self._err(501, "NotImplemented", bucket, key)
+                with stub.lock:
+                    cond = (self.headers.get("If-None-Match") == "*" and not stub.ignore_s3_header) or \
+                        self.headers.get("x-goog-if-generation-match") == "0"
+                    if cond and key in stub.objects:
+                        return self._err(412, "PreconditionFailed", bucket, key)
+                    stub.objects[key] = body
+                self._send(200)
+
+            def do_GET(self):
+                bucket, key = self._split()
+                if key in stub.objects:
+                    return self._send(200, stub.objects[key], "application/octet-stream")
+                if not key:
+                    return self._send(200, b'<?xml version="1.0"?><LocationConstraint>us-east-1</LocationConstraint>')
+                self._err(404, "NoSuchKey", bucket, key)
+
+            def do_HEAD(self):
+                bucket, key = self._split()
+                if not key:
+                    return self._send(200)
+                if key in stub.objects:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(stub.objects[key])))
+                    self.send_header("ETag", '"0"')
+                    self.send_header("Last-Modified", formatdate(usegmt=True))
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    return
+                self._err(404, "NoSuchKey", bucket, key)
+
+            def do_DELETE(self):
+                bucket, key = self._split()
+                stub.objects.pop(key, None)
+                self._send(204)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.endpoint = f"127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        if self.server is not None:        # (twice is fine: a second shutdown would wait for ever)
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None

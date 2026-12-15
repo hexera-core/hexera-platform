@@ -1104,7 +1104,12 @@ def measure_view(facts: dict | None) -> dict | None:
     if not rec.get("measured"):
         return {"measured": False, "reason": str(rec.get("reason") or "the part was not measured")}
     spots = [{k: h[k] for k in _SHOWN_KEYS if k in h} for h in rec.get("hot_spots") or []]
-    thick = rec.get("thickness") or {}
+    thick = dict(rec.get("thickness") or {})
+    tap = thick.get("tapered") or {}
+    if tap.get("min_mm") is not None and (thick.get("min_mm") is None or tap["min_mm"] < thick["min_mm"]):
+        # THE PART'S THINNEST WALL, a blade's included (live run 2, 15 Dec: a propeller's panel said the hub's 3.17 mm
+        # beside blade tips 0.12-0.27 mm thick): a face the taper rule leaves unread, by its median wall
+        thick.update(min_mm=tap["min_mm"], face=tap.get("face"), at_mm=tap.get("at_mm"))
     counts = {str(k): int(v) for k, v in (rec.get("counts") or {}).items()}
     shown = spots if SHOWN_HOT_SPOTS is None else spots[:SHOWN_HOT_SPOTS]
     return {"measured": True, "basis": rec.get("basis"), "thickness_min_mm": thick.get("min_mm"),

@@ -55,7 +55,10 @@ of the whole mesh, its growth (the size ratio of two neighbouring elements: max 
 CAD part's (volume.off_pct). A good mesh reads as \
 even rows with smooth grading; long thin elements mixed with small ones, or a jump from fine to coarse, is a messy \
 transition - fix it before delivering (a gentler growth with set_growth, a longer grading distance, or a size in \
-between), and look closer at a transition (look_picture with a camera on it) when unsure. Bad elements are fixed THERE: a local size at that spot or edge \
+between), and look closer at a transition (look_picture with a camera on it) when unsure. A SIZE BAND is that \
+fault too: a line where small elements meet much bigger ones across a row or two (often where a fine size set on \
+one face stops at its edge, like a blade's tip), even when the growth number looks close to its bar - grade it out \
+from that face over a distance (set_graded_size) so the size steps down over several rows. Bad elements are fixed THERE: a local size at that spot or edge \
 (set_size on the edge, or a sphere round the spot), a shape pass (set_optimise), straight midside nodes on a \
 quadratic mesh, or meshing a tiny CAD sliver face as one with its neighbour (set_mesh_faces_as_one). Then rebuild.
 7. A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED: when a line misses its bar and you can name the fix \
@@ -145,7 +148,9 @@ number outside fails - say by how much. A by_eye line is judged by the pictures.
 contradicts the user's words in a way a line covers, fail that line and say why in one sentence.
 2. Anything CLEARLY BROKEN that the checklist missed, each with where it is (face / edge / part ids or \
 coordinates) AND a number: "4 elements under 0.1 on the top-left hole edge E12, worst 0.02"; "hole F7 is an \
-octagon: 8 segments round a 5.5 mm hole". An item without a place and a number is ignored.
+octagon: 8 segments round a 5.5 mm hole". A SIZE BAND counts as broken: a line in the pictures where small \
+elements meet much bigger ones across a row or two ("fine 0.15 mm elements meet 0.8 mm ones in one row along the tip \
+edge of F27"). An item without a place and a number is ignored.
 
 You may NOT add wishes. "Could be smoother", "could be finer", "could be nicer" are not fails and not broken."""
 

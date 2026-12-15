@@ -468,7 +468,34 @@ def wall_thickness(s: Surface, *, rays: int = THICKNESS_RAYS, seed: int = 0, pai
                                edges=face_edges(s, pairs, int(lab)))
             if found is not None:
                 spots[int(lab)] = found
-    return {"per_label": per, "min": best, "rays": int(len(O)), "thin": spots, "lying": sorted(set(lying))}
+    # FACES THE TAPER RULE LEFT UNREAD (live run 2, 15 Dec: every blade face of a propeller meets the other at its sharp
+    # edge, so none read a wall and "Thinnest wall" said the hub's 3.17 mm beside blade tips 0.12-0.27 mm thick): their
+    # rays read again with tapers allowed, each face's MEDIAN reading - the wedge right at the sharp edge does not set
+    # it. For what the part shows (`tapered`); the per-face walls the plans size from are unchanged.
+    unread = [int(lab) for lab in np.unique(L) if int(lab) not in per]
+    tapered = taper_walls(s, O, D, L, unread, eps=eps) if unread else {}
+    return {"per_label": per, "min": best, "rays": int(len(O)), "thin": spots, "lying": sorted(set(lying)),
+            "tapered": tapered}
+
+
+def taper_walls(s: Surface, origins: np.ndarray, dirs: np.ndarray, labels: np.ndarray, faces: list[int], *,
+                eps: float) -> dict[int, tuple[float, np.ndarray]]:
+    """The faces' walls read with the taper rule off: {label: (median reading, the point nearest it)} for each face
+    with at least AGREEING_RAYS readings."""
+    sel = np.isin(labels, np.asarray(faces, dtype=labels.dtype))
+    if not sel.any():
+        return {}
+    O, D, L = origins[sel], dirs[sel], labels[sel]
+    out, _ = _walk(s, _Rays(s, 0.0), O, D, L, eps=eps, wedges=np.zeros(0, dtype=np.int64), m=len(s.names))
+    got: dict[int, tuple[float, np.ndarray]] = {}
+    for lab in faces:
+        k = np.flatnonzero((L == lab) & np.isfinite(out))
+        if len(k) < AGREEING_RAYS:
+            continue
+        med = float(np.median(out[k]))
+        j = k[int(np.argmin(np.abs(out[k] - med)))]
+        got[int(lab)] = (med, O[j] - D[j] * eps)
+    return got
 
 
 def face_edges(s: Surface, pairs: EdgePairs, lab: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

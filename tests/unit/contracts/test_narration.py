@@ -298,3 +298,13 @@ def test_the_wall_layer_figure_is_named_as_what_it_is_in_the_run_box():
     assert "of the walls" not in facts(layer_coverage_pct=61.0, layer_coverage_source="per_patch_min", layers=5)
     assert facts(layer_coverage_pct=93.0, layers=5) == "5 wall layers on 93% of the walls"      # a share of the walls
     assert layer_cover_words({}) is None
+
+
+def test_the_engineers_run_box_quotes_the_delivered_minsicn_not_the_scaled_jacobian():
+    # live run 2, 15 Dec: the run box said 0.13 and 0.057 (scaled Jacobian) beside a panel and chat saying 0.274 / 0.143
+    q = {"cells": 5072, "min_sicn": 0.274, "fea_min_scaled_jacobian": 0.13,
+         "fea": {"made_by": "engineer"}, "engineer": {"panel": {"worst_shape": 0.274, "floor": 0.1}}}
+    why = {r["label"]: r["why"] for r in N.quality_facts(q, worst_limit=0.2)}["Worst element"]
+    assert "0.27" in why and "0.13" not in why and "limit 0.1" in why
+    other = {r["label"]: r["why"] for r in N.quality_facts({**q, "fea": {}}, worst_limit=0.2)}["Worst element"]
+    assert "0.13" in other                              # another route keeps its own figure

@@ -189,7 +189,9 @@ def panel_numbers(build: Mapping) -> dict:
             "worst_shape": q.get("min"), "under_floor": n.get("under_floor"), "floor": n.get("floor"),
             "worst_where": {k: worst.get(k) for k in ("at_mm", "touches", "part") if worst.get(k)},
             "size_min_mm": size.get("min"), "size_median_mm": size.get("median"), "size_max_mm": size.get("max"),
-            "growth_max": (n.get("growth") or {}).get("max")}
+            "growth_max": (n.get("growth") or {}).get("max"),
+            # the engineer's own reading of the volume against the CAD's: the CAD check holds its own to it
+            "volume": {k: v for k, v in (n.get("volume") or {}).items() if k in ("mesh_mm3", "cad_mm3", "off_pct")}}
 
 
 def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str, floor_check: Mapping | None = None,
@@ -434,6 +436,19 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
         first[0] = False
 
     session.on_say = on_say
+    # THE RUN BOX SAYS WHAT THE ENGINEER IS DOING (live run 2, 15 Dec: a propeller showed "Still designing the mesh ·
+    # N min" for 26 of its 29 minutes): each tool it runs, in the chat's status words - building, measuring, looking,
+    # rebuilding and why
+    steps = [0]
+
+    async def on_tool(words: str) -> None:
+        from meshpipeline.contracts import narration as N
+        line = str(words or "").strip().rstrip("…. ")
+        if line:
+            steps[0] += 1
+            await N.astep(publish, "plan", line, op_id=f"fea:engineer:step:{steps[0]}")
+
+    session.on_tool = on_tool
     # MESSAGES SENT WHILE THIS RUN GOES ("like any LLM chat: nothing is thrown away"): before the first build they go
     # into this mesh (session._take_inbox); after it, this mesh is handed over first and the job's end starts a change
     # run with them (application/engineer_followup). THIS RUN IS THAT CHANGE RUN only when the messages were claimed

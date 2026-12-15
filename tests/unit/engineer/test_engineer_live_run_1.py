@@ -21,7 +21,7 @@ def _session(**kw):
     from meshpipeline.agents.intake import approval as ap
     gate = {"approval": {"payload": {"x": 1}, "status": ap.AWAITING, "expires_at": time.time() + 600}}
     base = {"id": SID, "purpose": "structural", "dimensionality": "3D", "intake_patches": [], "intake_gate": gate,
-            "user_notes": [], "job_id": "job-1", "messages": [], "request_txt": "mesh it", "geometry_source": None}
+            "user_notes": [], "job_id": "job-1", "messages": [], "request_txt": "", "geometry_source": None}
     return SimpleNamespace(**{**base, **kw})
 
 
@@ -32,7 +32,8 @@ def _brief_of(monkeypatch, session, *, offered: bool):
     monkeypatch.setattr(part_matches, "view", lambda s, owner_id="": None)
     monkeypatch.setattr(fea_check, "planned_sizes", lambda sid: {})
     monkeypatch.setattr(plan_cost, "shell_planned", lambda sid: None)
-    monkeypatch.setattr(chat, "build_brief", lambda s, **k: {"purpose": "structural"})
+    # (as the real one: no card once a dispatch cleared the request text)
+    monkeypatch.setattr(chat, "build_brief", lambda s, **k: {"purpose": "structural"} if s.request_txt else None)
     monkeypatch.setattr(EC, "applies", lambda s: True)
     monkeypatch.setattr(EC, "plan_of", lambda sid: "Holes 0.6 -> 1.2 mm, plate 2 -> 4 mm")
     monkeypatch.setattr(EC, "proceed_offered", lambda sid: offered)
@@ -43,6 +44,26 @@ def _brief_of(monkeypatch, session, *, offered: bool):
 def test_a_change_plan_on_a_delivered_mesh_offers_proceed(monkeypatch):
     got = _brief_of(monkeypatch, _session(), offered=True)
     assert got["proceed_ask"] and got["mesh_plan"] == {"engineer": True, "plan": "Holes 0.6 -> 1.2 mm, plate 2 -> 4 mm"}
+
+
+def test_a_change_plan_offers_proceed_once_the_run_cleared_the_request(monkeypatch):
+    # live run 2: after the first run request_txt is "" and build_brief has no card - Proceed never came back
+    got = _brief_of(monkeypatch, _session(job_id=None), offered=True)
+    assert got["proceed_ask"] and got["mesh_plan"]["engineer"]
+    first = _brief_of(monkeypatch, _session(job_id=None, request_txt="mesh it"), offered=False)
+    assert first["proceed_ask"]                                       # the first plan, before any run
+
+
+def test_the_history_never_serves_the_old_card_on_the_engineers_session(monkeypatch):
+    from meshpipeline.agents.intake import approval as ap
+    from meshpipeline.api.v1 import chat
+    from meshpipeline.application import engineer_chat as EC
+    card = {"engine": "tetrahedral or shell mesh", "label": "UNIDENTIFIED_PRODUCT", "plan_line": "Plan"}
+    gate = {"approval": {"payload": {"x": 1}, "status": ap.DISPATCHED, "card": card, "job_id": "job-1"}}
+    monkeypatch.setattr(EC, "applies", lambda s: True)
+    assert asyncio.run(chat._history_brief(_session(intake_gate=gate), "u1")) is None
+    monkeypatch.setattr(EC, "applies", lambda s: False)
+    assert asyncio.run(chat._history_brief(_session(intake_gate=gate), "u1"))["label"] == "UNIDENTIFIED_PRODUCT"
 
 
 def test_an_answer_with_no_plan_to_build_offers_no_proceed_after_a_run(monkeypatch):
@@ -77,6 +98,27 @@ def test_the_record_holds_a_plan_to_build_until_a_mesh_is_delivered(tmp_path):
     s.s["builds"]["b1"] = {"controls": [], "mesh_path": ""}
     s.t["best"] = "b1"
     s._mark_delivered(out)
+    assert s.s["plan_to_build"] is False
+
+
+def test_a_change_set_after_a_run_offers_proceed_without_the_plan_field(tmp_path):
+    # live run 2: five change plans after a run said "Press Proceed to build", the model left `plan` out, no Proceed
+    from meshpipeline.engineer import session as S
+    s = S.EngineerSession(tmp_path / "run", purpose="fea", routes={}, engineer=None, checker=None)
+    size = {"id": "c1", "op": "size", "where": {"all": True}, "max": 2.0}
+    s.s["controls"] = [dict(size)]
+    s.s["builds"]["b1"] = {"controls": [dict(size)], "mesh_path": "", "engine": s.s["engine"]}
+    s.t = {"mode": "talk", "words": "", "phase": "talk", "messages": [], "best": "b1"}
+    s._allowed_numbers = lambda *a, **k: set()
+    out = S.TurnOutcome()
+    s._mark_delivered(out)
+    s._t_reply({"message": "It is the same size everywhere."}, out)       # a question answered: nothing to build
+    assert s.s["plan_to_build"] is False
+    s.s["controls"] = [dict(size, id="c2", max=4.0)]                         # the engineer set the change
+    s._t_reply({"message": "I'll make it twice as coarse. Press Proceed to build."}, out)
+    assert s.s["plan_to_build"] is True
+    s.s["controls"] = [dict(size, id="c3")]                                  # taken back to what was delivered
+    s._t_reply({"message": "Back to the delivered sizes."}, out)
     assert s.s["plan_to_build"] is False
 
 
@@ -370,3 +412,21 @@ def test_another_routes_running_job_still_cannot_take_a_file(monkeypatch):
     with pytest.raises(ca.Refused) as e:
         _attach(monkeypatch, job_id="11111111-1111-4111-8111-111111111111", status="running")
     assert e.value.line == ca.RUN_STARTED and e.value.status == 409
+
+
+def test_the_run_box_hears_each_step_and_why_a_mesh_is_built_again(tmp_path):
+    # live run 2: a propeller showed "Still designing the mesh" for 26 of its 29 minutes
+    from meshpipeline.engineer import session as S
+    s = S.EngineerSession(tmp_path / "run", purpose="fea", routes={}, engineer=None, checker=None)
+    heard: list[str] = []
+
+    async def on_tool(words):
+        heard.append(words)
+    s.on_tool = on_tool
+    s.t = {"mode": "turn", "phase": "build", "messages": [], "builds": [], "running": False, "effort": "",
+           "rebuilds": 0, "best": None}
+    asyncio.run(s._call("look_parts", {}, S.TurnOutcome()))
+    assert heard == [S.DOING["look_parts"]]
+    s.t.update(builds=["b1"], rebuild_why=S._short_why("The grading is 1.82 at the tip of b1, against 1.7. Then more."))
+    n = s.s.get("next_build", 1)
+    assert s.doing_words("build") == f"Building mesh {n} again: the grading is 1.82 at the tip of mesh 1, against 1.7"

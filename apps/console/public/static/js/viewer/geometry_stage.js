@@ -24,7 +24,7 @@ import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
   followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
-import { bindFeaPanel, bindMeasure, bindOffers, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followOffers, followPlan, offerHtml, settlePlan, interfaceMarks,
+import { bindFeaPanel, bindMeasure, bindOffers, dropPlan, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followOffers, followPlan, offerHtml, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
@@ -1889,6 +1889,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       const movedA = !!a && follow(() => followAssembly(panel, a));
       // PLAN-fea-22: the size choice, once the check has sized the mesh
       if (d2 && d2.fea && d2.fea.plan) follow(() => followPlan(panel, d2.fea.plan, p));
+      else if (d2 && d2.fea && d2.fea.plan === null) follow(() => dropPlan(panel));
       // VIEW-2: the plan is ready - its sizes can be shown on the part, answered or not (the stage goes on by itself
       // while the plan is still sizing: the plan lands after Proceed, and the part stays on this viewer till the run)
       if (scene && !scene.hasSizes() && d2 && d2.fea && d2.fea.plan && d2.fea.plan.state !== "sizing") scene.loadSizes();

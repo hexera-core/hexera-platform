@@ -559,6 +559,14 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
             row("Count", f"{cells:,} {str(model.get('count_noun') or '') or count_noun(q)}")
         worst = _num(q.get("fea_min_scaled_jacobian"))
         worst = worst if worst is not None else _num(q.get("min_sicn"))
+        if fea.get("made_by") == "engineer":
+            # ONE WORST NUMBER ON THE ENGINEER'S RUN (live run 2, 15 Dec: the run box said 0.13 and 0.057 - the scaled
+            # Jacobian - beside a panel and a chat saying 0.27-0.38 and 0.143): the delivered mesh's measured minSICN,
+            # against the engineer's own floor, the number the panel and the chat quote
+            panel = (q.get("engineer") or {}).get("panel") or {}
+            got = _num(panel.get("worst_shape"))
+            worst = got if got is not None else _num(q.get("min_sicn"))
+            worst_limit = _num(panel.get("floor"))
         if worst is not None:
             row("Worst element", f"Worst element {worst:.2g}" + (f" (limit {worst_limit:.2g}; 1 is perfect)"
                                                                   if worst_limit else " (1 is perfect)"))
