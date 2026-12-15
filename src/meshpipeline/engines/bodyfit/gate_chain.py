@@ -197,7 +197,35 @@ def _gate_position(ctx: GateCtx) -> tuple[bool, str]:
         _no = off.get("why") or "no reason recorded"
         why += ("; the angled wall was not measured here (" + str(_no) + "), so nothing "
                 "judged whether a real angle was flattened")
-    return ok, ("" if ok else refuse(f"[GEOMETRY] {why}", FailureCause.MESH_QUALITY))
+    if ok:
+        return True, ""
+    # THE CAUSE TRAVELS, AND IT TRAVELS TWICE: to the customer, as facts, and to the operator, as a
+    # log line. Neither read it before.
+    #
+    # The customer got `_quality`'s generic branch - "its cells are too badly shaped to trust: its
+    # cells failed a quality bar this engine requires" - and was then offered "a finer mesh near
+    # sharp edges, or fewer boundary layers". Both wrong for a staircase: a staircase is a wall in
+    # the wrong PLACE, every cell of it a perfect hexahedron, and no amount of refinement moves a
+    # wall onto a surface it is not snapped to. `refuse` took **facts and this call passed none, so
+    # `failure_cause` had nothing to render from even though the measurement had already read
+    # `offaxis.mesh_pct` 0.0 against `cad_pct` 17.7987.
+    #
+    # The operator got nothing either: `pipeline/executor` logs `_gate_feedback.splitlines()[0]`
+    # truncated to 200 characters, and the angled-wall arm is appended AFTER the wall-position arm
+    # in one single line, so "A staircase keeps 0%" fell off the end of every log it was ever in.
+    # It is logged here in full, where the verdict is made.
+    _facts: dict = {}
+    if off.get("mesh_pct") is not None and off.get("cad_pct") is not None:
+        _mesh, _cad = float(off["mesh_pct"]), float(off["cad_pct"])
+        _facts = {"offaxis_mesh_pct": _mesh, "offaxis_cad_pct": _cad,
+                  "axis_tol_deg": float(off.get("axis_tol_deg") or G.ANGLE_AXIS_TOL_DEG)}
+        # A STAIRCASE AND A BADLY SHAPED CELL ARE DIFFERENT DEFECTS. The flag is set only when the
+        # CAD here has a real angle to flatten (`gate_angle`'s own N/A bar) and the mesh kept less
+        # of it than the retention floor allows - i.e. exactly the arm that refused.
+        _facts["staircase"] = bool(_cad >= G.ANGLE_MEANINGFUL_PCT
+                                   and _mesh < G.ANGLE_RETENTION * _cad)
+    logger.warning("bodyfit: wall_position REJECTED the mesh - %s", why)
+    return False, refuse(f"[GEOMETRY] {why}", FailureCause.MESH_QUALITY, **_facts)
 
 
 def _gate_across(ctx: GateCtx) -> tuple[bool, str]:

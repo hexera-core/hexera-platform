@@ -284,6 +284,36 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
     and the background cell is chosen by the axes, so the domain cannot be made commensurate until
     the axes exist and the axes cannot be reported until the domain is final. The first plan is
     therefore a sizing pass whose only output is `plan.axes`; the second is the plan.
+
+    `surface_levels > 0` BUILDS A CASTELLATED PLAN AND IT USED TO RAISE. Handing a level to
+    `plan_for_passages` asks for snappy's castellation AND a `refineMesh` ladder on the same mesh,
+    which `Plan.__post_init__` refuses outright ("castellation and the ladder cannot both run"), so
+    the one argument that was supposed to reach the body-fitted recipe could not be used at all:
+    every value above 0 was a ValueError and 0 was a staircase. The levels now route to
+    `plan.plan_castellated` instead, whose background is the WALL CELL times `2 ** levels` so that
+    hexRef8's isotropic level lands on this part's anisotropic target - measured on the real
+    customer surface at 13.0000 cells across the 98.2422 um passage with no ladder at all.
+
+    THE WALL CELL IS THE LADDER'S OWN ASKED CELL, per axis, not a new number. `plan_for_passages`
+    reads it off the part (passage / cells_across, depth / depth_cells, the fitted along pitch) and
+    it does not depend on the domain, so the castellated plan targets exactly the resolution the
+    shipped recipe targets and differs only in HOW it gets there. The sizing pass is therefore run
+    on the recipe that will be built, because the commensurate domain has to land on the background
+    that will be used: the ladder's background is `wall * 2 ** halvings` and a castellated one is
+    `wall * 2 ** levels`, and on the plate's depth axis those differ by 16x.
+
+    AND IT IS PRICED BY WETTED AREA. `Plan.castellated_cells` needs
+    `measure.wetted_area_by_band`'s rows or it prices a castellated plan at its background alone -
+    on the real plate at level 4, its 515,328-cell background against the 346,142,764 the area
+    gives. THAT FIGURE IS ARITHMETIC, not a measurement: a wetted area measured off the customer's
+    surface times a shell factor measured on four window meshes, with nothing at plate scale ever
+    built (the "measured 205 million" that stood here is not reachable from this code at any level -
+    `native.stages` carries the table). The area is read here, off the same surface the axes were
+    read off, because this is the only pass that has the CAD.
+
+    AND THE DEPTH AXIS IS WHY `castellated_cells` HAD TO BE FIXED PER AXIS. `choose_axes` above
+    takes `depth_axis` from the fine field's thinnest extent, so it is the CAD's choice; the pricer
+    used to assume it was y.
     """
     fluid_stl = Path(fluid_stl)
     fine, across_passage_m, facts = fine_field(rec, fluid_stl)
@@ -295,14 +325,27 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
     pitch, pitch_facts = along_pitch(fluid_stl, along_axis, fine=fine, depth_axis=depth_axis,
                                      domain=raw_domain)
     facts.update(pitch_facts)
+    levels = int(surface_levels or 0)
 
-    def _plan(domain: PL.Box, planes: tuple[float, ...]) -> PL.Plan:
+    def _ladder(domain: PL.Box, planes: tuple[float, ...]) -> PL.Plan:
         return PL.plan_for_passages(
             domain, fine, across_passage_m, depth_m,
             across_axis=across_axis, depth_axis=depth_axis,
             cells_across=cells_across, depth_cells=depth_cells,
-            along_pitch_m=pitch, surface_levels=surface_levels, extra=tuple(extra),
+            along_pitch_m=pitch, extra=tuple(extra),
             depth_planes=planes)
+
+    #: The cell the ladder ASKS FOR, per axis - domain-independent, read off the part.
+    wall_cell_m = _ladder(raw_domain, ()).target_m
+
+    def _plan(domain: PL.Box, planes: tuple[float, ...],
+              area: tuple = ()) -> PL.Plan:
+        if levels <= 0:
+            return _ladder(domain, planes)
+        return PL.plan_castellated(
+            domain, wall_cell_m=wall_cell_m, levels=levels,
+            across_axis=across_axis, depth_axis=depth_axis,
+            wetted_area_by_band_m2=area, depth_planes=planes)
 
     sizing = _plan(raw_domain, ())
     domain = PL.commensurate_domain(raw_domain, sizing.axes)
@@ -312,6 +355,25 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
     facts["domain_lo_m"] = [round(v, 12) for v in domain.lo]
     facts["domain_hi_m"] = [round(v, 12) for v in domain.hi]
     plan = _plan(domain, planes)
+    if levels > 0:
+        # THE PRICE, which no box in `plan` can see - see `Plan.castellated_cells`. The bands come
+        # off the plan that was just built, so the area is resolved onto the depth cell each band
+        # actually gets (62.5 to 792.6 um at level 4 on the real plate) and not onto one average.
+        from meshpipeline.engines.bodyfit.measure import _stl_triangles, wetted_area_by_band
+
+        area = wetted_area_by_band(_stl_triangles(fluid_stl), domain_lo=domain.lo,
+                                   domain_hi=domain.hi, bands=plan.bands(),
+                                   depth_axis=depth_axis)
+        plan = _plan(domain, planes, area)
+        facts["surface_levels"] = levels
+        facts["wall_cell_m"] = [round(v, 12) for v in plan.wall_cell_m]
+        facts["castellated_cells"] = plan.castellated_cells()
+        facts["wetted_area_rows"] = len(area)
+    # WHERE THE DOMAIN SITS RELATIVE TO WHAT IT IS MESHING, read on every run - see
+    # `Plan.coverage` and `plan.window_inside`. A reading and not a refusal:
+    # `plan.refuse_for_surface_coverage`'s 0.50 floor is the operator window harness's, and the
+    # delivered plate's own domain scores 18.80% against it and was shipped.
+    facts["coverage"] = plan.coverage()
     facts["cells"] = plan.total_cells()
     facts["delivered_cell_m"] = [round(v, 12) for v in plan.delivered_m]
     facts["background_cell_m"] = [round(v, 12) for v in plan.background_m]

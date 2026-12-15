@@ -407,9 +407,44 @@ def _fea_quality(f: Mapping) -> tuple[str, str]:
     return what, nxt
 
 
+def _staircase(f: Mapping) -> tuple[str, str]:
+    """A wall in the wrong PLACE, told as that - not as a badly shaped cell.
+
+    THE SENTENCE THIS REPLACES WAS WRONG IN BOTH HALVES, and a real customer read it on
+    14 December 2026. The mesh was refused because its channel walls came out flat against the
+    lattice instead of following the angled surface - every cell of it a perfect hexahedron - and
+    the generic quality branch below told them "its cells are too badly shaped to trust" and then
+    offered "a finer mesh near sharp edges". Refinement cannot fix this: halving a cell that is
+    not snapped to the surface gives two cells that are not snapped to the surface, and the
+    delivered mesh had already proved it - 0.0% of the angled wall kept at 8x the cell count.
+
+    So the advice is the only lever that exists: a mesher that snaps, or a resolution the snap can
+    reach. Offering a rerun of the same engine is offering the same mesh, because this plan is
+    deterministic.
+    """
+    mesh, cad = _as_number(f.get("offaxis_mesh_pct")), _as_number(f.get("offaxis_cad_pct"))
+    tol = _as_number(f.get("axis_tol_deg"))
+    kept = ""
+    if mesh is not None and cad is not None and cad > 0:
+        kept = (f": your part's channel walls are {cad:.1f}% angled away from the mesh's own axes"
+                + (f" (measured {tol:g} degrees off axis)" if tol is not None else "")
+                + f", and the mesh kept {mesh / cad * 100:.0f}% of that - "
+                + ("none of it" if mesh <= 0.0 else f"{mesh:.1f}%")
+                + ". The walls came out as flat steps along the grid instead of following the "
+                  "surface")
+    return ("The mesh was built, and its cells are sound, but its walls are in the wrong place"
+            + kept + ".",
+            "This is not something a finer mesh fixes - smaller steps are still steps, and the "
+            "cells here are already well formed. It needs a mesher that snaps the cells onto your "
+            "surface. Tell me to use a body-fitted mesh for this part and I will plan one, and I "
+            "will tell you what it costs before it runs.")
+
+
 def _quality(f: Mapping) -> tuple[str, str]:
     if f.get("fea"):
         return _fea_quality(f)
+    if f.get("staircase"):
+        return _staircase(f)
     unmeasured = [str(u) for u in (f.get("unmeasured") or [])]
     if unmeasured:
         return (f"We could not measure {_names(unmeasured)} on the mesh, so we could not accept "

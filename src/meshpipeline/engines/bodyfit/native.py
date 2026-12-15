@@ -106,7 +106,7 @@ def stages(plan: Plan, *, solid_zone: str,
            surface: str = "", fluid_zone: str = "",
            zoned: tuple[tuple[str, str], ...] = (),
            depth_planes: tuple[float, ...] | None = None,
-           castellate: bool = False,
+           castellate: bool | None = None,
            layers: int = 0,
            layer_zones: tuple[str, ...] = (),
            layer_final_fraction: float | None = None,
@@ -129,8 +129,24 @@ def stages(plan: Plan, *, solid_zone: str,
     TO THE PLAN'S OWN `depth_planes`, because a stack is a different mesh from a uniform
     background - 28.1% more cells on the real plate - and a plan has to price the mesh it becomes.
 
-    `castellate` DEFAULTS TO FALSE, AND THE NOTE THAT USED TO STAND HERE WAS WRONG. It said the
-    default was "a measured necessity" because snappy aborts in hexRef8 via `danglingCellRefine` on
+    `castellate` DEFAULTS TO THE PLAN'S OWN ANSWER (`Plan.castellated`), AND THE STAIRCASE
+    DIRECTION IS A ValueError. It used to default to a literal False beside a
+    `plan.surface_levels` that could say the opposite, and nothing downstream could reconcile the
+    two: `dicts.snappy` would then write `refinementSurfaces { level (n n); }` into a dict whose
+    `castellatedMesh` is false, which is the exact dictionary that delivered a staircase and called
+    it body-fitted. A plan with a level on its surfaces IS the castellated recipe, so
+    `castellate=False` against one is refused here and again in `dicts.snappy`, where the text is
+    written.
+
+    THE OTHER DIRECTION IS STILL RENDERABLE, DELIBERATELY. `castellate=True` on a plan that carries
+    a `refineMesh` ladder is the measured hexRef8 abort, and it is also the only way to exercise
+    the branch that decides WHERE THE CELLZONES COME FROM - castellation marks them as it cuts,
+    and without it `dicts.surface_to_cell_zones` has to ask the surfaces. Refusing it here would
+    take that branch out of reach of any test. Nothing on the product path can reach it either way:
+    `runner` passes `plan.castellated` and refuses a payload that says otherwise.
+
+    THE NOTE THAT USED TO STAND HERE WAS WRONG. It said the default was
+    "a measured necessity" because snappy aborts in hexRef8 via `danglingCellRefine` on
     a mesh `refineMesh` has left transition cells in. The abort is real and so is its trigger, but
     the reasoning was CIRCULAR: `refineMesh` is the only local refiner on this route only BECAUSE
     castellation is off, and castellation is off only BECAUSE `refineMesh` leaves the cells it
@@ -223,6 +239,15 @@ def stages(plan: Plan, *, solid_zone: str,
     pairs = tuple(zoned) if zoned else ((surface, fluid_zone),)
     if not all(s and z for s, z in pairs):
         raise ValueError("stages needs at least one (surface, zone) pair")
+    if castellate is None:
+        castellate = plan.castellated
+    elif int(plan.surface_levels) > 0 and not castellate:
+        raise ValueError(
+            f"castellate=False contradicts this plan, which asks for surface level "
+            f"{plan.surface_levels} with halvings {tuple(a.halvings for a in plan.axes)}. The dict "
+            f"would carry `refinementSurfaces {{ level (n n); }}` under `castellatedMesh false` "
+            f"and refine nothing - the shape that delivered a staircase and called it "
+            f"body-fitted. Leave it unset and the plan decides")
     # WHICH REGIONS GET LAYERS HAS TO BE SAID, because not every zoned region wants them. The
     # three-region deliverable zones the coolant AND the chip, and the chip is a die: a conduction
     # problem through silicon, with no boundary layer to resolve and nothing gained by extruding

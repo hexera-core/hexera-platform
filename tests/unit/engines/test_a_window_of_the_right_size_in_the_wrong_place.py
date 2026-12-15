@@ -11,13 +11,20 @@ meshed for five hours and fifty minutes on a 32-core box and produced a correct 
 59,058,510 cell mesh: three regions, every checkMesh OK, 100% hexahedra in the fluid, both
 interfaces conformal. Correct, and of 20.81% of the part.
 
-AND THE DIRECTION OF THE TEST MATTERS. My first version refused a domain that held too little OF
-THE SURFACE. That catches the plate window, and it also refuses the 0.8 mm reference probe this
+AND THE DIRECTION OF THE READING MATTERS. The first version of it measured how much OF THE SURFACE
+a domain held. That catches the plate window, and it also condemns the 0.8 mm reference probe this
 whole route was developed on, which holds 0.02% of the fin field and is a perfectly good window
 wholly inside it. The failure was never that too little of the part was in the window; it was that
-too much of the window was outside the part. So what decides is the fraction of the WINDOW inside
-each surface, and every surface has to clear the floor rather than the best one, because a surface
-that is not in the domain produces no region at all.
+too much of the window was outside the part. So the number that says something is the fraction of
+the WINDOW inside each surface.
+
+AND THE REFUSAL BELONGS TO THE OPERATOR'S HARNESS AND NOT TO THE PRODUCT, which is what this file
+now also pins. `refuse_for_surface_coverage` has a caller:
+`devtools/semiconductor/bodyfit_engine_three.py`, whose `--window` / `--plate` box is the typed one
+this whole file is about. It has no caller in `src/` and it cannot be given one - measured against
+the DELIVERED Corintis plate's own plan, the product's domain (the part's own bounding box) scores
+18.80% against that 0.50 floor, so wiring it into the pre-flight would refuse the mesh the customer
+was shipped. The product reads the same two numbers through `Plan.coverage` and only REPORTS them.
 
 Every number in here is measured off the real files, not invented.
 """
@@ -70,24 +77,34 @@ def test_the_measured_window_is_accepted():
     assert P.refuse_for_surface_coverage(MEASURED, {"coolant": FIN, "chip": CHIP}) == ""
 
 
-def test_the_small_probe_the_route_was_built_on_is_accepted():
-    # It holds 0.02% of the fin field and it is wholly inside it. A refusal measured the other way
-    # round would reject every probe this route has ever used.
+def test_the_typed_window_reads_as_mostly_outside_the_part():
+    # The reading under the refusal. The two windows are the same SIZE, so every size-based check
+    # agrees about them; only this one separates them.
+    typed = P.window_inside(TYPED, {"coolant": FIN, "chip": CHIP})
+    meas = P.window_inside(MEASURED, {"coolant": FIN, "chip": CHIP})
+    assert typed["coolant"] == pytest.approx(0.2081, abs=5e-4)
+    assert meas["coolant"] == pytest.approx(1.0, abs=1e-6)
+    assert min(typed.values()) < min(meas.values())
+
+
+def test_the_small_probe_the_route_was_built_on_reads_as_wholly_inside():
+    # It holds 0.02% of the fin field and it is wholly inside it. A reading taken the other way
+    # round would condemn every probe this route has ever used.
     assert P.surface_held(PROBE, {"coolant": FIN})["coolant"] < 0.001
     assert P.window_inside(PROBE, {"coolant": FIN})["coolant"] == pytest.approx(1.0)
     assert P.refuse_for_surface_coverage(PROBE, {"coolant": FIN, "chip": CHIP}) == ""
 
 
-def test_a_window_inside_one_surface_and_nowhere_near_another_is_refused():
+def test_a_window_inside_one_surface_and_nowhere_near_another_reads_as_zero_on_that_one():
     # Measured: this one meshed 20,400 cells into ONE region, fluid 0 and chip 0, because there is
-    # no coolant within 8 mm of it - even though it sits inside the chip STL's bounds. Gating on
-    # the BEST surface accepts it; every surface has to clear the floor.
+    # no coolant within 8 mm of it - even though it sits inside the chip STL's bounds. The WORST
+    # surface is what says so; the best one says nothing.
     inside = P.window_inside(EMPTY, {"coolant": FIN, "chip": CHIP})
     assert inside["coolant"] == 0.0
     assert inside["chip"] == pytest.approx(1.0)
+    assert min(inside.values()) == 0.0
     why = P.refuse_for_surface_coverage(EMPTY, {"coolant": FIN, "chip": CHIP})
-    assert why
-    assert "coolant" in why
+    assert why and "coolant" in why
 
 
 def test_how_much_of_each_thing_each_window_holds():
@@ -111,7 +128,7 @@ def test_coverage_ignores_depth_on_purpose():
         assert f(tall, {"coolant": FIN})["coolant"] == f(flat, {"coolant": FIN})["coolant"]
 
 
-def test_a_window_that_misses_entirely_is_refused_rather_than_dividing_by_zero():
+def test_a_window_that_misses_entirely_reads_zero_rather_than_dividing_by_zero():
     away = P.Box("window", (0.2, 19.6817e-3, 0.2), (0.3, 23.11e-3, 0.3))
     assert P.surface_held(away, {"coolant": FIN})["coolant"] == 0.0
     assert P.window_inside(away, {"coolant": FIN})["coolant"] == 0.0
@@ -143,6 +160,53 @@ def test_a_window_is_allowed_a_margin_and_the_floor_is_half():
         assert ins["coolant"] == pytest.approx(frac, abs=1e-6), frac
         why = P.refuse_for_surface_coverage(w, {"coolant": FIN})
         assert bool(why) is refused, (frac, ins["coolant"], why[:80])
+
+
+# #
+# the 0.50 floor that used to refuse on this number, and the delivered mesh that refutes it
+# #
+#: The DELIVERED Corintis plate's own plan, from its `bodyfit_plan.json` of 10 Dec 2026 - the
+#: domain the product builds (the part's own commensurate bounding box) and the fine box the
+#: route refines inside.
+DELIVERED_DOMAIN = P.Box("domain", (-0.05958134681, 0.021610178053, -0.006591216661),
+                         (0.11066485295861539, 0.05880903452642857, 0.09060851477051443))
+DELIVERED_FINE = P.Box("fine", (-0.007076315116, 0.021610178053, 0.015974188223),
+                       (0.05291871354, 0.03344617784, 0.067824631929))
+
+
+def test_the_half_floor_would_refuse_the_mesh_the_customer_was_shipped():
+    """Why this refusal stays in the operator's harness and does NOT move into `preflight`.
+
+    The product never chooses a window: `geometry.part_box` makes the domain the part's own
+    bounding box. Measured on the plate that WAS delivered, that domain holds all of the fin field
+    and is 18.80% inside it - under the 0.50 floor. Wiring the floor into the pre-flight would
+    refuse the deliverable, so the product reads the number and reports it instead.
+    """
+    bounds = {"coolant": (DELIVERED_FINE.lo, DELIVERED_FINE.hi)}
+    inside = P.window_inside(DELIVERED_DOMAIN, bounds)
+    held = P.surface_held(DELIVERED_DOMAIN, bounds)
+    assert inside["coolant"] == pytest.approx(0.1880, abs=5e-4)
+    assert held["coolant"] == pytest.approx(1.0, abs=1e-6)
+    assert P.refuse_for_surface_coverage(DELIVERED_DOMAIN, bounds), (
+        "the floor passes the delivered plate's own domain, so this file's reason for keeping the "
+        "refusal out of the pre-flight no longer holds and should be re-measured")
+
+
+def test_the_reading_is_taken_on_every_run_off_the_plan_s_own_boxes():
+    """`Plan.coverage` is the live caller these two functions never had.
+
+    It takes no argument, so there is no way for a driver to forget it, and the boxes are the
+    plan's own - the fine box and every extra box, which is where this route's local refinement
+    goes.
+    """
+    plan = P.Plan(domain=DELIVERED_DOMAIN,
+                  axes=(P.Axis("x", 7.5570933846153844e-06, 6),
+                        P.Axis("y", 0.0008454285562142857, 0),
+                        P.Axis("z", 9.99997236949737e-05, 2)),
+                  fine=DELIVERED_FINE)
+    cov = plan.coverage()
+    assert cov["window_inside"]["fine"] == pytest.approx(0.1880, abs=5e-4)
+    assert cov["surface_held"]["fine"] == pytest.approx(1.0, abs=1e-6)
 
 
 # #

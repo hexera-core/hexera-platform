@@ -646,6 +646,38 @@ class Plan:
         coarse = math.prod(fine_span)
         return background - coarse + coarse * gain + self.extra_cells()
 
+    def coverage(self) -> dict:
+        """Where this plan's domain sits relative to the surfaces it is meant to zone.
+
+        TWO NUMBERS PER BOX, both read on every run and neither gating anything - see
+        `window_inside` for why `refuse_for_surface_coverage`'s 0.50 floor on the first of them
+        belongs to the operator's window harness and not here: the product's domain is the part's
+        own bounding box, and the DELIVERED Corintis plate scores 18.80% against that floor.
+
+        `window_inside` is the share of the domain's x-z footprint inside the box; `surface_held` is
+        the share of the box the domain contains. The pair is what tells a domain on the part from a
+        domain next to it, and it is what nothing in the PRODUCT was reading - only the devtools
+        window harness was: a domain with the fin field's exact SIZE at an origin 42.03 mm along x
+        from where the fin field starts passes the resolution check, the grid fit, the zone rule,
+        the depth-plane check and the memory check, and then meshes blank metal for five hours and
+        fifty minutes.
+
+        The boxes are the plan's OWN: `fine` and each `extra` box, which is where this route's local
+        refinement goes. Nothing is passed in, so there is no way for a caller to forget it.
+
+        A BOX THAT IS THE DOMAIN IS LEFT OUT RATHER THAN SCORED 100%. `plan_castellated` sets
+        `fine = domain`, because castellation IS its local refinement and it has no refined box; a
+        domain compared against itself reads 1.0, and 1.0 here reads as "the domain is on the part"
+        when it says nothing at all. An empty answer is the honest one.
+        """
+        boxes = {self.fine.name: self.fine, **{r.box.name: r.box for r in self.extra}}
+        bounds = {n: (b.lo, b.hi) for n, b in boxes.items()
+                  if (b.lo, b.hi) != (self.domain.lo, self.domain.hi)}
+        return {"window_inside": {k: round(v, 6)
+                                  for k, v in window_inside(self.domain, bounds).items()},
+                "surface_held": {k: round(v, 6)
+                                 for k, v in surface_held(self.domain, bounds).items()}}
+
     def castellated_cells(self) -> int:
         """What snappy's own castellation adds, which no box arithmetic in this module can see.
 
@@ -1213,6 +1245,19 @@ def zones_are_separable(boxes: dict[str, Box], *, tol: float = 0.0) -> str:
 #: 0.50 rather than something near 1: a domain is allowed a margin of metal around the coolant, and
 #: the solid is a region of the mesh in its own right. Half is the line between a window on the
 #: part and a window mostly next to it.
+#:
+#: ITS CALLER IS THE OPERATOR'S WINDOW HARNESS AND NOT THE PRODUCT, which is worth writing down
+#: because the absence of a caller in `src/` reads as dead code and is not.
+#: `devtools/semiconductor/bodyfit_engine_three.py` calls `window_inside` and
+#: `refuse_for_surface_coverage` on every run, against the `--window` / `--plate` box an operator
+#: typed - which is the only place a chosen window exists. `src/` has nothing to call it with:
+#: `geometry.part_box` makes the domain the PART'S OWN bounding box, which is not a choice anybody
+#: made and not a thing a floor can correct. Measured against the DELIVERED Corintis plate's own
+#: plan, that domain scores 18.80% on this number (17.43% against the measured fin field bounds), so
+#: wiring this floor into `preflight.check_plan` would refuse the mesh the customer was shipped.
+#: The product reads the same two numbers and REPORTS them instead - `Plan.coverage`, carried in
+#: `geometry.compose`'s facts and logged by `driver` - because a domain that is mostly off the part
+#: is worth seeing even where it cannot be refused.
 MIN_WINDOW_INSIDE = 0.50
 
 
@@ -1236,10 +1281,22 @@ def _plan_overlap(domain: Box, lo, hi) -> float:
 def window_inside(domain: Box, bounds: dict) -> dict:
     """Per surface, the fraction of the DOMAIN that lies inside that surface's bounds.
 
-    This is what decides. `bounds` maps a surface name to ((xlo, ylo, zlo), (xhi, yhi, zhi)) in
-    metres, and for the coolant it must be the bounds IN THE FIN BAND: the coolant is a manifold
-    running y 21.61 to 58.68 mm whose whole bounding box spans x -59.58 to 110.63, where the fin
-    field spans -5.93 to 51.77. Checked against the first of those, nothing is checked.
+    `bounds` maps a surface name to ((xlo, ylo, zlo), (xhi, yhi, zhi)) in metres, and for the
+    coolant it must be the bounds IN THE FIN BAND: the coolant is a manifold running y 21.61 to
+    58.68 mm whose whole bounding box spans x -59.58 to 110.63, where the fin field spans -5.93 to
+    51.77. Read against the first of those, nothing is read.
+
+    REFUSED FOR AN OPERATOR'S WINDOW, REPORTED FOR THE PRODUCT'S DOMAIN, and the two are different
+    jobs. `refuse_for_surface_coverage` puts a 0.50 floor on this number for
+    `devtools/semiconductor/bodyfit_engine_three.py`, whose `--window` / `--plate` box is typed - and
+    one typed 42 mm away from the fin field meshed blank metal for five hours and fifty minutes.
+    That floor cannot move into `preflight.check_plan`: `geometry.part_box` makes the product's
+    domain the PART'S own bounding box, and measured 14 Dec 2026 against the DELIVERED Corintis
+    plate's own plan that domain scores **18.80%** here (17.43% against the measured fin field
+    bounds), so the floor would refuse the mesh the customer was shipped. `Plan.coverage` is the
+    product's caller and it only reads: `geometry.compose` carries both numbers in its facts and
+    `driver` logs them on every run, because a domain mostly off the part is worth seeing even
+    where it cannot be refused.
     """
     return {name: _plan_overlap(domain, lo, hi) for name, (lo, hi) in bounds.items()}
 
@@ -1248,7 +1305,9 @@ def surface_held(domain: Box, bounds: dict) -> dict:
     """Per surface, the fraction of that SURFACE the domain contains.
 
     Reported, not gated on. It is how a person sees what a window is: 20.81% of the fin field says
-    more about the plate run than 19.81% wetted does. But gating on it refuses every probe.
+    more about the plate run than 19.81% wetted does. But gating on it refuses every probe - the
+    0.8 mm reference window this route was developed on holds 0.02% of the fin field and is a
+    perfectly good window, wholly inside it.
     """
     out = {}
     for name, (lo, hi) in bounds.items():

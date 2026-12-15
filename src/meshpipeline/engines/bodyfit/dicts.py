@@ -583,6 +583,21 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     if len({z for _, z in pairs}) != len(pairs):
         raise ValueError(f"two surfaces claim the same zone: {pairs}")
     lv = int(plan.surface_levels)
+    # THE STAIRCASE SHAPE IS NOT RENDERABLE. `refinementSurfaces { level (n n); }` inside a dict
+    # whose `castellatedMesh` is false is the exact dictionary that delivered a mesh called
+    # body-fitted whose wall was 100.0000% axis-aligned: snappy reads the level, does not
+    # castellate, and the level is a line of text. The refusal used to live in
+    # `runner._run_bodyfit_local` and only against a payload key, so every caller that rendered the
+    # dict directly - `native.stages` included, which passes its own `castellate` kwarg - could
+    # still write it. A contradiction between the plan and the dict is refused HERE, where the text
+    # is written, rather than hours later or not at all.
+    if lv > 0 and not castellate:
+        raise ValueError(
+            f"this plan asks for surface level {lv} and `castellate` is False. snappy would write "
+            f"`refinementSurfaces {{ level ({lv} {lv}); }}` into a dict with `castellatedMesh "
+            f"false` and then refine nothing - the shape that delivered a staircase and called it "
+            f"body-fitted. A plan with a level on its surfaces IS the castellated recipe "
+            f"(`Plan.castellated`); pass `castellate=True`, or plan with no level")
     mv = min_vol_for(plan)
     names = [s.rsplit(".", 1)[0] for s, _ in pairs]
     layer_block = layer_block_for(layer_patch, layers)

@@ -67,6 +67,68 @@ FIDELITY_ACROSS: dict[str, int] = {"draft": int(PLAN.FLOOR_CELLS_ACROSS),
 FIDELITY_ORDER: tuple[str, ...] = ("draft", "standard", "max")
 DEFAULT_FIDELITY = "standard"
 
+#: THE DEFAULT PATH ASKS FOR NO SURFACE LEVEL, AND THAT IS A DECISION WITH A PRICE BEHIND IT.
+#:
+#: It was an accident until now. `geometry.compose` has taken `surface_levels` since the route was
+#: written, this driver never passed it, so `plan.castellated` was False on every job the product
+#: could run and `payload["castellate"]` was a constant False with a comment above it saying the
+#: value "comes from the plan". It did; the plan could not say anything else.
+#:
+#: Zero is still the answer, for a COST reason and not a block. Measured 14 Dec 2026 on the real
+#: customer surface: castellation with no ladder runs, snaps and splits, and it is the only recipe
+#: on this route that has ever moved this part's wall off an axis (16.3004% off-axis against the
+#: CAD's 18.4205%, wall 0.227195 um against the shipped recipe's 10.903432 um). What it costs is
+#: read here, through `geometry.compose` on the customer's own coolant surface over the delivered
+#: plate's domain - the ladder's plan reproduces that run's own 69,704,256 cells, which is what
+#: says the domain is the right one:
+#:
+#:     levels   total cells   vs the ladder   peak at PEAK_BYTES_PER_CELL
+#:       0       69,704,256       1.00x            112.2 GB
+#:       2      292,222,205       4.19x            470.5 GB
+#:       3      289,315,189       4.15x            465.8 GB
+#:       4      345,840,910       4.96x            556.8 GB
+#:       5      462,301,514       6.63x            744.3 GB
+#:
+#: Every level is over the one-hour mesh budget, and what `preflight.check_plan` then says about
+#: each, against every machine `contracts/mesh_machine` can give this route (usable GiB, so already
+#: net of the 10% the OS and the runner keep) and MEMORY_MARGIN on top:
+#:
+#:     levels    Cloud Run  hm-8  hm-16  hm-32  hm-64  m1-ultramem-40 (928.7 GB)
+#:       0         refused   ref    ref   RUNS   RUNS   RUNS
+#:       2         refused   ref    ref    ref    ref   RUNS
+#:       3         refused   ref    ref    ref    ref   RUNS
+#:       4         refused   ref    ref    ref    ref   RUNS
+#:       5         refused   ref    ref    ref    ref   refused (930.4 needed)
+#:
+#: so the castellated recipe runs on exactly ONE of the six, and only below level 5. On top of that
+#: `native.stages` carries the measured checkMesh verdicts, which only two of the six built arms
+#: pass. So it is a route that can be ASKED FOR and is priced honestly when it is -
+#: `Plan.castellated_cells` prices it by wetted area and `preflight` refuses it against the machine
+#: the job actually got, before a mesher starts - and it is not a route this driver picks on its
+#: own.
+#:
+#: HOW TO ASK: say so in the brief. `engine_fallback.wall_fit_request` reads a required wall fit out
+#: of the customer's own words, the same reader `fitness.recommend` uses to choose this engine for
+#: a brief that requires one. A brief that required a body-fitted wall and then got the ladder is
+#: what 14 December was.
+DEFAULT_SURFACE_LEVELS = 0
+
+#: The levels a brief that REQUIRES a body-fitted wall earns.
+#:
+#: 3 BECAUSE IT IS THE CHEAPEST AND NOT BECAUSE IT IS THE FINEST - the level is a COST knob and the
+#: wall cell is the same at every one of them: `compose` reads a 7.5571 x 845.4286 x 99.9997 um
+#: wall cell and 13.0000 cells across the 98.2422 um passage at levels 2, 3, 4 and 5 alike. What
+#: moves is the price, and it is not monotonic - the table above has 3 at 289,315,189 cells against
+#: 2's 292,222,205 and 4's 345,840,910, because more levels buys a coarser background (cheaper) and
+#: pays for a thicker buffer shell at a finer cell (dearer), and the two cross between 3 and 4.
+#: Arms D3 and D4 also build the SAME WINDOW MESH cell for cell - 108,312 cells, 363,692 faces and
+#: 148,065 points in both logs - so trading a level against the background size costs nothing at
+#: window scale and 56.5 million cells at plate scale.
+#:
+#: `plan_castellated` states the upper bound: `wall_cell * 2 ** levels` has to fit inside the
+#: domain on every axis, and on this part the depth axis binds.
+BODY_FITTED_SURFACE_LEVELS = 3
+
 
 def _finer(fidelity: str) -> str:
     """The next fidelity up, or "" when there is none left to climb to."""
@@ -93,6 +155,56 @@ def _coarser(fidelity: str) -> str:
 
 def cells_across_for(fidelity: str) -> int:
     return FIDELITY_ACROSS.get(fidelity or DEFAULT_FIDELITY, FIDELITY_ACROSS[DEFAULT_FIDELITY])
+
+
+def surface_levels_for(state, workspace=None) -> tuple[int, str]:
+    """How many snappy surface levels this attempt asks for, and WHY, in one sentence.
+
+    Returns `DEFAULT_SURFACE_LEVELS` and the reason for it unless the brief REQUIRES a body-fitted
+    wall, in which case the route castellates - because that is the only recipe measured to deliver
+    one, and because `spec.delivered_mesh.walls` says this engine delivers one. An engine whose
+    declaration says "body-fitted" and whose default recipe delivers a wall 100.0000% axis-aligned
+    is telling the customer the wrong thing in the one field `fitness.recommend` reads, and
+    14 December is what that costs: the recommendation flipped to this engine on the turn the
+    customer wrote the words, and four 2.4 h attempts later they were told their cells were badly
+    shaped.
+
+    The reason travels with the number because both go in the log and in the plan's facts: a run
+    that castellated and a run that did not must be distinguishable afterwards without re-deriving
+    anything.
+
+    THE STATE IS AUTHORITATIVE AND THE WORKSPACE IS THE FALLBACK, in that order, which is the order
+    `attempt._context_files` sets up: it regenerates `request.txt` and `review_brief.txt` from state
+    on every attempt precisely because a carried-forward workspace can speak for another one. The
+    files are read only when state carries nothing, so a driver called with a bare state still sees
+    what the customer wrote.
+    """
+    from meshpipeline.pipeline.engine_fallback import wall_fit_request
+
+    def _say(key: str, fname: str) -> str:
+        v = ""
+        try:
+            v = str((state or {}).get(key) or "")
+        except AttributeError:          # a state that is not a mapping says nothing
+            v = ""
+        if v.strip() or workspace is None:
+            return v
+        try:
+            return (Path(workspace) / fname).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    want = wall_fit_request(_say("request_txt", "request.txt"),
+                            _say("review_brief_txt", "review_brief.txt"))
+    if want == "body-fitted":
+        return BODY_FITTED_SURFACE_LEVELS, (
+            f"the brief requires a {want} wall, so the local refinement is snappy's own "
+            f"castellation at level {BODY_FITTED_SURFACE_LEVELS} and there is no refineMesh "
+            f"ladder - the only recipe measured to put this part's wall off an axis")
+    return DEFAULT_SURFACE_LEVELS, (
+        "no body-fitted wall was required in the brief, so this plan takes the shipped refineMesh "
+        "ladder and no surface level. That wall is axis-aligned: the ladder subdivides the "
+        "lattice and nothing snaps off it")
 
 
 def available_bytes(workspace) -> float:
@@ -187,10 +299,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             return False, STOP_REVIEWED_CASE_REPEATS, run.outcome(
                 produced_deliverable=False, failure_marker=STOP_REVIEWED_CASE_REPEATS)
 
+    levels, levels_why = surface_levels_for(state, ws)
+    logger.info("bodyfit: surface_levels=%d - %s - job_id=%s", levels, levels_why, job_id)
     try:
         composed = await asyncio.to_thread(
             GEO.compose, rec, fluid_stl,
             cells_across=cells_across_for(fidelity),
+            surface_levels=levels,
             skin_bounds=skin_bounds(ws))
     except GEO.GeometryUnreadable as exc:
         # THE PART'S OWN GEOMETRY DID NOT SAY WHICH WAY ITS PASSAGES RUN. Refused here, before any
@@ -237,13 +352,16 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # one a member of both, and OpenFOAM floods `already marked as being in zone` once per cell.
     payload["zoned"] = [[FLUID_STL, R.FLUID_REGION]]
     payload["solid_zone"] = R.SOLID_REGION
-    # NOT A LITERAL FALSE ANY MORE. It was one, under a note in `native.stages` calling the value
-    # "a measured necessity", and that note was wrong: the hexRef8 abort it cited happens because
-    # `refineMesh` left transition cells, and `refineMesh` only runs because castellation is off.
-    # Measured on the real customer surface 14 Dec 2026 - castellation with no ladder does not
-    # abort, and it is the only recipe on this route that has ever moved a wall point off an axis.
-    # The value now comes from the plan, which is the only thing that knows whether it has a ladder.
+    # NOT A LITERAL FALSE ANY MORE, AND NO LONGER A CONSTANT ONE EITHER. It was a literal, under a
+    # note in `native.stages` calling the value "a measured necessity", and that note was wrong:
+    # the hexRef8 abort it cited happens because `refineMesh` left transition cells, and
+    # `refineMesh` only runs because castellation is off. Measured on the real customer surface
+    # 14 Dec 2026 - castellation with no ladder does not abort, and it is the only recipe on this
+    # route that has ever moved a wall point off an axis. The value comes from the plan, which is
+    # the only thing that knows whether it has a ladder - and until `surface_levels_for` above the
+    # plan could only ever say False, because nothing passed a level to `compose`.
     payload["castellate"] = composed.plan.castellated
+    payload["surface_levels_why"] = levels_why
     payload["fidelity"] = fidelity
     # NO LAYER PASS IS ASKED FOR, AND THAT IS A DECISION WITH A MEASUREMENT BEHIND IT rather than
     # a key nobody set. `runner` reads `layers` off this payload and the layers gate answers N/A
@@ -263,6 +381,16 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     note_native_pass(ws, 1)
     note_native_payload(ws, [R.PLAN_NAME, f"{SURFACE_DIR}/{FLUID_STL}"])
 
+    # WHERE THIS DOMAIN SITS RELATIVE TO WHAT IT IS MESHING, on every run. `plan.window_inside` and
+    # `plan.surface_held` had no caller in src/ at all - only the devtools window harness - so
+    # nothing the PRODUCT ran ever read them: a domain with the fin field's exact SIZE at an origin
+    # 42.03 mm away from it passed every other check here and meshed blank metal for 5 h 50 m.
+    # Reported and not refused, because `plan.refuse_for_surface_coverage`'s 0.50 floor is about an
+    # operator's typed window and the delivered plate's own domain scores 18.80% against it.
+    _cov = composed.plan.coverage()
+    logger.info("bodyfit: domain coverage - inside %s, holds %s - job_id=%s",
+                {k: f"{v * 100:.2f}%" for k, v in _cov["window_inside"].items()},
+                {k: f"{v * 100:.2f}%" for k, v in _cov["surface_held"].items()}, job_id)
     logger.info("bodyfit: %s cells planned, %.2f cells across a %.4f um passage, cell "
                 "(%.4f, %.4f, %.4f) um, axes across=%s depth=%s along=%s - job_id=%s",
                 format(composed.plan.total_cells(), ","),
@@ -297,6 +425,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
 
 
-__all__ = ["BUILD_FAILED", "DEFAULT_FIDELITY", "FIDELITY_ACROSS", "FIDELITY_ORDER",
+__all__ = ["BODY_FITTED_SURFACE_LEVELS", "BUILD_FAILED", "DEFAULT_FIDELITY",
+           "DEFAULT_SURFACE_LEVELS", "FIDELITY_ACROSS", "FIDELITY_ORDER",
            "GEOMETRY_UNREADABLE", "NO_COOLANT", "NO_SOURCE", "PLAN_REFUSED",
-           "available_bytes", "cells_across_for", "drive"]
+           "available_bytes", "cells_across_for", "drive", "surface_levels_for"]
