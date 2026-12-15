@@ -747,6 +747,28 @@ on buys nothing. So:
 - **The original is solved first** (`cfd_check_job`, the manifest's `reference`). If what its tail still moves is past
   the budget on its own (`flow_check.settled`), no candidate could be kept, so they are meshed for their cells and not
   solved, and their verdict is `undecided` - not a refusal, which would read as the candidate's fault.
-- A slower test flow for such a part is written (`flow_check.RE_LADDER`: the original tried at each Reynolds number
-  until it settles, its candidates solved at that one) and holds only the standard 500 until the bench says whether the
-  verdicts of parts that settle at both agree.
+- **No slower test flow for such a part.** Tried on the bench (below) and taken out: it would keep what the standard
+  one refuses.
+
+**A slower flow settles, and flatters the candidate** (bench, 15 Dec, 0.5M plan, the same meshes at Re 100 and 200).
+All eighteen solves converged, lbracket_b's included, in 282 to 526 iterations. The worst change of drag, lift/drag and
+side/drag against the original at the same speed:
+
+| part | case | Re 100 | Re 200 | Re 500 | verdict at 200 / 500 |
+|---|---|---|---|---|---|
+| SK08 | relax1 | drag +0.16% | drag +0.23% | drag +0.63% | **keep / refuse** |
+| SK08 | relax2 | drag +0.53% | drag +1.02% | drag +2.36% | refuse / refuse |
+| ctc04 | relax1 | lift -0.09% | drag +0.12% | lift +0.38% | keep / keep (refused at 2M) |
+| ctc04 | relax2 | drag +0.61% | drag +0.79% | drag +1.37% | refuse / refuse |
+| lbracket_b | relax1 | drag +0.18% | drag +0.33% | does not settle | keep / - |
+| lbracket_b | relax2 | drag +0.60% | drag +1.19% | does not settle | refuse / - |
+
+Every worst change grows with the speed, by 1.7 to 3.3 times from 200 to 500 and by a different factor for each part, so a
+budget scaled to the slower flow would be a guess. A keep at 200 is not a keep at 500; the bracket stays `undecided`.
+
+**The same bracket on the new check** (cf7453df3): its result was back 17 minutes after the run's mesh, where it had
+taken 68. (Its verdict was not read: the worker holding the log had gone by then.)
+
+**The check sent its meshes back** (found in the exchange bucket, 15 Dec): each case's `VTK/` export, the one a run's
+reviewer slices, came home for nobody - 26 to 114 MB a case, 395 MB for ctc04's five - and stayed until the bucket's
+two-day rule. It is now trimmed with the mesh.

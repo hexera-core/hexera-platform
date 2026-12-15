@@ -215,7 +215,6 @@ def start(facts: Mapping) -> str:
     from meshpipeline.contracts import cfd_check_remote as seam
     from meshpipeline.contracts import cfd_simplify_shadow as queue
     from meshpipeline.engines.snappy.cfd_check_job import pack
-    from meshpipeline.engines.snappy.flow_check import RE_LADDER
     job_id = str(facts.get("job_id") or "")
     remote = seam.cfd_check_remote()
     if remote is None:
@@ -228,8 +227,7 @@ def start(facts: Mapping) -> str:
             if not plan["candidates"]:
                 _record(job_id, {"outcome": "no_candidate", "skipped": plan["skipped"]})
                 return "no candidate"
-            pack(ws, plan["cases"], reference={"name": ORIGINAL, "budget": float(scfg.CAD_SIMPLIFY_CFD_BUDGET),
-                                               "re": RE_LADDER})
+            pack(ws, plan["cases"], reference={"name": ORIGINAL, "budget": float(scfg.CAD_SIMPLIFY_CFD_BUDGET)})
             for d in ("geometry", "staged"):
                 import shutil
                 shutil.rmtree(ws / d, ignore_errors=True)

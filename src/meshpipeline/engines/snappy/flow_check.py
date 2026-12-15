@@ -20,14 +20,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-#: Reynolds number of the standard test flow, on the part's length (the bench's; laminar, steady)
+#: Reynolds number of the standard test flow, on the part's length (the bench's; laminar, steady). Never a slower one for
+#: a part that does not settle at it: the bracket settles at 200, but a removal's change shrinks with the speed, so what
+#: is refused at 500 would be kept there (SK08 relax1: +0.59% live against +0.23%; CFD-NOTES.md)
 STANDARD_RE = 500.0
 #: the inflow speed (m/s); the viscosity follows from it and the Reynolds number
 STANDARD_U = 1.0
-#: the Reynolds numbers the original is tried at, in turn, until its flow settles (settled()), its candidates solved at
-#: the one it settled at. Only the standard one: a slower step goes here once the bench shows that a part that settles at
-#: both keeps its verdicts there
-RE_LADDER = (STANDARD_RE,)
 #: SIMPLE's iteration cap and residual targets: every solve that converged did so within 542 iterations (15 Dec), and one
 #: that had not was no nearer at 3,000 - its tail's mean and range were what they had been at 1,000
 ITERATIONS = 1000
@@ -146,7 +144,7 @@ def solve_commands(tf: TestFlow, *, nproc: int = 1) -> tuple[str, ...]:
     """The commands a meshed case runs for the check, in the mesh image's shell: the fields in place, the solve (on
     `nproc` ranks: decomposed, solved in parallel and put back together - a 2M-cell check on one core took hours on the
     bench), the forces at every time kept."""
-    # a case solved before (the original, one step up RE_LADDER) leaves its times and forces: none may be read as this one's
+    # a case solved before leaves its times and forces: none may be read as this one's
     fields = "rm -rf 0 [1-9]* processor* postProcessing && cp -r 0.orig 0"
     if nproc <= 1:
         return (fields, "simpleFoam", force_command(tf))
@@ -246,5 +244,5 @@ def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, flo
             "within_noise": noise is not None and worst <= float(noise)}
 
 
-__all__ = ["ITERATIONS", "RE_LADDER", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "force_command", "read_flow",
+__all__ = ["ITERATIONS", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "force_command", "read_flow",
            "settled", "solve_commands", "uncertainty", "verdict", "write_flow_setup"]

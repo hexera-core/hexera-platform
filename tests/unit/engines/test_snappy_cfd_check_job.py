@@ -32,6 +32,8 @@ def fakes(monkeypatch):
         seen["meshed"].append(cd.name)
         (cd / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
         (cd / "constant" / "polyMesh" / "points").write_text("big")
+        (cd / "VTK" / f"{cd.name}_0").mkdir(parents=True, exist_ok=True)
+        (cd / "VTK" / f"{cd.name}_0" / "internal.vtu").write_text("big")
         (cd / "log.snappyHexMesh").write_text("ok")
         cells = seen.get("cells", {}).get(cd.name, 1000)
         return {"rc": 0 if cells else 1, "quality": {"cells": cells, "mesh_ok": bool(cells)}}
@@ -79,6 +81,7 @@ def test_each_case_is_meshed_by_the_products_runner_solved_when_asked_and_sent_b
     for name in ("orig", "pkg"):
         cd = tmp_path / J.CASES / name
         assert not (cd / "constant" / "polyMesh").exists() and (cd / "log.snappyHexMesh").exists()   # numbers home
+        assert not (cd / "VTK").exists(), "the volume export, up to 114 MB a case, was sent back for nobody"
     assert not (tmp_path / J.CASES / "orig" / "230").exists()
 
 
@@ -86,45 +89,36 @@ def _pair(ws: Path) -> None:
     for name in ("relax1", "orig"):
         _case(ws, name, flow=True)
     J.pack(ws, [{"name": n, "solve": True, "flow": (1, 0, 0), "length_m": 0.05} for n in ("relax1", "orig")],
-           reference={"name": "orig", "budget": 0.005, "re": (500.0, 100.0)})
+           reference={"name": "orig", "budget": 0.005})
 
 
-def _flows(monkeypatch, by_re: dict) -> list:
-    """Each solve's flow by the Reynolds number the case was written at; what was solved, in order."""
+def _flows(monkeypatch, drag_spread: float) -> list:
+    """Every solve's flow, its drag still moving by `drag_spread`; what was solved, in order."""
     solved: list = []
 
     def solve(cd, tf, *, bashrc, until, nproc=1):
         assert f"nu {tf.nu:.9g};" in (cd / "constant" / "transportProperties").read_text()
-        solved.append((cd.name, tf.re))
-        spread = {"drag": by_re[tf.re], "lift": 0.0, "side": 0.0}
-        return {"ok": True, "converged": not by_re[tf.re], "drag": 0.02, "lift": 0.0, "side": 0.0, "spread": spread}
+        solved.append(cd.name)
+        spread = {"drag": drag_spread, "lift": 0.0, "side": 0.0}
+        return {"ok": True, "converged": not drag_spread, "drag": 0.02, "lift": 0.0, "side": 0.0, "spread": spread}
     monkeypatch.setattr(J, "_solve", solve)
     return solved
 
 
 def test_the_reference_is_solved_first_and_a_settled_one_once(tmp_path, fakes, monkeypatch):
     _pair(tmp_path)
-    solved = _flows(monkeypatch, {500.0: 0.0})
+    solved = _flows(monkeypatch, 0.0)
     r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
-    assert solved == [("orig", 500.0), ("relax1", 500.0)]
+    assert solved == ["orig", "relax1"]
     assert r["cases"]["orig"]["flow"]["settled"] and r["cases"]["relax1"]["flow"]["re"] == 500.0
 
 
-def test_a_reference_that_never_settles_is_tried_slower_and_its_candidates_solved_at_that_speed(tmp_path, fakes,
-                                                                                               monkeypatch):
-    _pair(tmp_path)
-    solved = _flows(monkeypatch, {500.0: 0.002, 100.0: 0.0})
-    r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
-    assert solved == [("orig", 500.0), ("orig", 100.0), ("relax1", 100.0)]
-    assert r["cases"]["orig"]["flow"]["re"] == 100.0 and r["cases"]["relax1"]["flow"]["re"] == 100.0
-
-
-def test_candidates_of_a_reference_that_settles_nowhere_are_meshed_for_their_cells_and_not_solved(tmp_path, fakes,
+def test_candidates_of_a_reference_that_never_settles_are_meshed_for_their_cells_and_not_solved(tmp_path, fakes,
                                                                                                   monkeypatch):
     _pair(tmp_path)
-    solved = _flows(monkeypatch, {500.0: 0.002, 100.0: 0.002})
+    solved = _flows(monkeypatch, 0.002)
     r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
-    assert solved == [("orig", 500.0), ("orig", 100.0)] and fakes["meshed"] == ["orig", "relax1"]
+    assert solved == ["orig"] and fakes["meshed"] == ["orig", "relax1"]
     orig, relaxed = r["cases"]["orig"], r["cases"]["relax1"]
     assert orig["ok"] and not orig["flow"]["settled"] and orig["flow"]["re"] == 500.0
     assert not relaxed["ok"] and relaxed["cells"] == 1000 and relaxed["why"].endswith("did not settle")
