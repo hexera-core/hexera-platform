@@ -93,15 +93,19 @@ async def start_change(db, parent, notes: list[dict[str, Any]]) -> str:
 
 
 async def keep_in_chat(db, session_id: str, owner_id: str, text: str, extra: dict[str, Any] | None = None) -> None:
-    """One line said to the user in the session's chat (under its row lock, as every turn is kept), with the new
-    run's id and the run it changes when one started, so the console draws its box after it."""
+    """One line said to the user in the session's chat, kept by the one place that keeps a change's reply
+    (agents/intake/message.keep_change_request: the session's row lock, and the session pointed at the new run),
+    with the new run's id and the run it follows, so the console draws its box after it."""
+    from meshpipeline.agents.intake import message as msg
     from meshpipeline.persistence.repositories.session_repository import SessionRepository
-    repo = SessionRepository()
-    locked = await repo.get_for_update(db, uuid.UUID(str(session_id)))
-    if locked is None or str(locked.owner_id) != str(owner_id):
-        return
-    await repo.append_message(db, uuid.UUID(str(session_id)), "assistant", text, extra=extra or None)
-    await db.commit()
+    marks = dict(extra or {})
+    job = str(marks.pop("job_id", "") or "")
+
+    @asynccontextmanager
+    async def this_db():
+        yield db
+    await msg.keep_change_request(uuid.UUID(str(session_id)), str(owner_id), said="", reply=text, job_id=job,
+                                  also=marks or None, session_repo=SessionRepository(), db_factory=this_db)
 
 
 async def after_run(job_id: str, *, db_factory: Callable[[], Any] | None = None, store: Any = None,

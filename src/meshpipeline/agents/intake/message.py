@@ -1629,7 +1629,7 @@ async def persist_turn(inbound: InboundMessage, result: dict, *, session_repo,
 
 
 async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str, reply: str, job_id: str = "",
-                              session_repo, db_factory) -> bool:
+                              session_repo, db_factory, also: dict | None = None) -> bool:
     """A change request sent from the result view, kept in the conversation like any turn, so a reload draws it:
     the person's words with their marks as the user's turn, carrying the new run's id when one started (the same
     mark the plan step's "go" turn gets when its run is linked, so the run's box attaches after it), then the
@@ -1639,8 +1639,10 @@ async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str
     ONE TRANSACTION UNDER THE SESSION'S ROW LOCK, the lock a message and a confirmation take: two requests sent
     close together each append their pair whole, one after the other, never interleaved and never one lost to
     the other's read-modify-write of the message list. A repeat of a request already kept (the same new run)
-    adds nothing. Returns whether the pair was written."""
+    adds nothing. Returns whether the pair was written. `also`: more marks the reply carries (a change run the engineer
+    started for messages sent during a run: the run it follows, application/engineer_followup)."""
     reply = (reply or "").strip()
+    marks = {**({"job_id": job_id} if job_id else {}), **dict(also or {})}
     if not reply:
         return False
     async with db_factory() as db:
@@ -1653,12 +1655,12 @@ async def keep_change_request(session_id: uuid.UUID, owner_id: str, *, said: str
         if said:
             await session_repo.append_message(db, session_id, "user", said,
                                               extra={"job_id": job_id} if job_id else None)
-            await session_repo.append_message(db, session_id, "assistant", reply)
+            await session_repo.append_message(db, session_id, "assistant", reply,
+                                              extra={k: v for k, v in marks.items() if k != "job_id"} or None)
         else:
             # CHAT-llm13: asked in the chat, whose message is kept already - the reply alone, carrying the run's id so a
             # reload draws the run's box after it, where it was drawn live
-            await session_repo.append_message(db, session_id, "assistant", reply,
-                                              extra={"job_id": job_id} if job_id else None)
+            await session_repo.append_message(db, session_id, "assistant", reply, extra=marks or None)
         if job_id:
             # CHAT-F1: THE CHANGE RUN IS THE SESSION'S RUN NOW, as an approved run is: the session points at it (GET
             # session's job moves to it; it stayed on the first run), and the chat reads its mesh once it has delivered
