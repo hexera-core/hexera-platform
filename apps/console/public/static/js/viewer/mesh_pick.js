@@ -1,11 +1,12 @@
 // Responsibility: Picking faces on a delivered mesh for the chat: a plain click on a face lights it and puts it in the
-//   chat box as a chip ("Face 8 on Board:1"); a second click, or the chip's ✕, drops it. The chat's Send carries it.
+//   chat box as a chip ("Face 8 on Board:1"); a second click, or the chip's ✕, drops it. The chat's Send carries it:
+//   the chip leaves the box with the message, and the face keeps a quiet mark on this mesh until the next one comes.
 // Boundaries: the scene (renderer, picking, camera) is viewer.js's, handed in as `ctx`; which CAD face is under a click
 //   is the server's (endpoints.faceOnMesh); the chip row is shell/chips.js. Nothing here draws in the result panel.
 
 import { faceOnMesh } from "../api/endpoints.js";
 import * as chips from "../shell/chips.js";
-import { bindDelivered, lightOn } from "./face_pick.js";
+import { KEPT_TOKEN, bindDelivered, lightOn } from "./face_pick.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
 import { themeRgb } from "./toolbar.js";
 
@@ -15,6 +16,8 @@ import { themeRgb } from "./toolbar.js";
  * (their ids and a picture with them highlighted) and answers in the chat. */
 
 const accentRgb = () => themeRgb("--mesh-selection", [0xe2 / 255, 0x2c / 255, 0x2c / 255]);
+/* a face already sent: the quiet mark (--pick-kept), as at the plan step (face_pick.js KEPT_TOKEN) */
+const keptRgb = () => themeRgb(KEPT_TOKEN[0], KEPT_TOKEN[1]);
 export const OFF_FACE = "That click wasn't on a face of the part. Try again.";
 export const FACE_FAILED = "I couldn't read that face just now. Try again.";
 
@@ -41,6 +44,7 @@ export function bindMeshPick(ctx) {
   const { job, host, ren, rw } = ctx;
   const toM = /^mm$/i.test(ctx.units || "") ? 1e-3 : 1;       // the mesh's own unit -> metres, for the server
   const items = [];
+  const sent = new Map();          // face id -> its actors: a face already sent, marked quietly on this mesh
   let faces = !ctx.noFaces;
   const say = (text) => { if (ctx.hint) ctx.hint(text || null); };
 
@@ -58,9 +62,11 @@ export function bindMeshPick(ctx) {
     const actors = lightOn(ctx.entries.map((e) => e.pd), light.pts, light.tris, accentRgb(), { opacity: 0.3, outline: true });
     actors.forEach((a) => ren.addActor(a));
     const it = { id: String(f.id), actors, chip: null };
+    // a face sent before and picked again: lit, its mark hidden under the light until it goes again or is dropped
+    (sent.get(it.id) || []).forEach((a) => a.setVisibility(false));
     const label = String(f.label || f.id).slice(0, 120);
-    // STICKY: a message carries the picked faces and leaves them picked; the chip goes only when the face does
-    it.chip = chips.add("chat", { kind: "face", label: pickWords(label), title: label, sticky: true,
+    // like Claude's chat: the chip goes with the message (the user's bubble shows it); its ✕ drops the face
+    it.chip = chips.add("chat", { kind: "face", label: pickWords(label), title: label,
       value: { id: f.id, label }, onRemove: () => { it.chip = null; drop(it); } });
     items.push(it);
     rw.render();
@@ -72,8 +78,28 @@ export function bindMeshPick(ctx) {
     items.splice(i, 1);
     if (it.chip) { const k = it.chip; it.chip = null; chips.clear("chat", { keys: [k] }); }
     it.actors.forEach((a) => ren.removeActor(a));
+    (sent.get(it.id) || []).forEach((a) => a.setVisibility(true));
     rw.render();
   }
+  /* SENT: the chip left the box with a message (a send takes it off the row without a word to it). The face keeps its
+   * light in the quiet colour - the same triangles - until the next mesh comes (this viewer goes with this mesh). A
+   * face sent again keeps one mark. */
+  function keep(it) {
+    const i = items.indexOf(it);
+    if (i < 0) return;
+    items.splice(i, 1);
+    it.chip = null;
+    (sent.get(it.id) || []).forEach((a) => ren.removeActor(a));
+    const c = keptRgb();
+    it.actors.forEach((a) => a.getProperty().setColor(c[0], c[1], c[2]));
+    sent.set(it.id, it.actors);
+    rw.render();
+  }
+  const unlisten = chips.listen((box, now) => {
+    if (!host.isConnected) { unlisten(); return; }
+    if (box !== "chat") return;
+    for (const it of [...items]) if (it.chip && !now.some((c) => c.key === it.chip)) keep(it);
+  });
   const pickedOf = (id) => items.find((it) => it.id === String(id)) || null;
 
   /** A face under a click: picked, or dropped when it already was. */
@@ -115,13 +141,13 @@ export function bindMeshPick(ctx) {
   window._vdbg = window._vdbg || {};
   window._vdbg[job + ":pick"] = {
     faceAt: (entry, cid) => pickCellFace(ctx.entries[entry], cid),
-    picked: () => items.map((it) => it.id), faces: () => faces,
+    picked: () => items.map((it) => it.id), marked: () => [...sent.keys()], faces: () => faces,
   };
 
   return {
     count: () => items.length,
     picksFaces: () => faces && (!ctx.clickFree || ctx.clickFree()),
-    owns: (a) => items.some((it) => it.actors.includes(a)),
+    owns: (a) => items.some((it) => it.actors.includes(a)) || [...sent.values()].some((as) => as.includes(a)),
     /** Escape drops nothing: the chips are the user's to remove. */
     escape: () => false,
   };

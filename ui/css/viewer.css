@@ -56,10 +56,6 @@
 /* a pin whose surface faces away from the camera is on the FAR side of the mesh */
 .v-pin.back{opacity:.42;transform:translate(-50%,-50%) scale(.78);border-color:rgba(255,255,255,.5)}
 .v-pin.back:hover{opacity:.85}
-/* notes are edited in place - no browser prompt() */
-.f-edit{width:100%;margin-top:5px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;
-  background:var(--canvas);color:var(--text);font:inherit;font-size:12.5px;line-height:1.5;resize:vertical}
-.f-edit:focus{outline:none;border-color:var(--focus-edge)}
 
 /* QUALITY HEATMAP - the figures are the controls; the legend and the probe live on the canvas.
    The interface stays grey: the only colour on screen is the data on the mesh. The figure rows,

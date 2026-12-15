@@ -663,10 +663,7 @@ th,td{border-color:var(--border)}
 .v-bnd-op input{flex:1;min-width:0;accent-color:var(--stone)}
 .v-bnd-op span{width:36px;color:var(--text);font-size:var(--fs-sm);font-variant-numeric:tabular-nums;text-align:right}
 
-/* the picked faces and marked spots: rows beside Send, in the Changes box */
-
-.f-edit{border-color:var(--border);border-radius:var(--r-md);background:var(--canvas);color:var(--text)}
-.f-edit:focus{border-color:var(--focus-edge)}
+/* a pin on the part (the repair view's marks) */
 .v-pin{border-color:rgba(226,224,212,.9)}
 
 /* ON THE CANVAS: view tools top left, the probe top right, the scale bottom right, the hint and

@@ -1809,11 +1809,8 @@ function initViewer(job,surf,uiCfg){
       if(cf===5)return at+'a thin wall-layer cell squeezed where the surface bends';
       if(cf===6)return at+'a cell bent while it was fitted to the curved surface here';
       return at+'an oddly shaped cell';}
-    function probeActs(onMark){
-      probeEl.innerHTML+=`<div class="acts">`
-        +(onMark?`<button class="v-btn" data-a="mark">Mark this spot</button>`:'')
-        +`<button class="v-btn" data-a="close">Close</button></div>`;
-      if(onMark)probeEl.querySelector('[data-a=mark]').onclick=()=>{onMark();hideProbe();};
+    function probeActs(){
+      probeEl.innerHTML+=`<div class="acts"><button class="v-btn" data-a="close">Close</button></div>`;
       probeEl.querySelector('[data-a=close]').onclick=hideProbe;
       shield(probeEl);                 // a press on the card is not the start of an orbit
       host.appendChild(probeEl);}
@@ -1830,7 +1827,7 @@ function initViewer(job,surf,uiCfg){
       probeEl.innerHTML=`<div class="pk">On ${esc(placeWords(en.patch))}</div>`
         +`<div class="pr-rows">${rows}</div>`
         +(over.length&&cf!=null?`<div class="why">likely: ${esc(why(cf,role))}</div>`:'');
-      probeActs(null);}
+      probeActs();}
     // one reading: what it is, its value, and where it sits against the gate's bar
     function probeRow(m,v){const md=M[m],bad=v>md.limit;
       return `<div class="pr"><span class="pr-k">${esc(md.label)}</span><span class="pr-v">${esc(fmt(m,v))}</span>`
