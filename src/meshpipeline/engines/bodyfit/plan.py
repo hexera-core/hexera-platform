@@ -182,6 +182,49 @@ WRITTEN_BYTES_PER_CELL = 1818.0
 #: and a plate-scale build is what would narrow it. See `Plan.castellated_cells`.
 SHELL_CELLS_PER_CUT = 9.695
 
+#: WHAT THE CASTELLATED RECIPE COSTS ON THE REAL PLATE, PER LEVEL: {levels: total cells}.
+#:
+#: ONE TABLE, AND IT IS THIS ONE. Two different tables stood in this tree and NEITHER was
+#: reproducible from the code that quoted it, which is the defect this constant exists to close -
+#: every other place that quotes a plate price now quotes this mapping by name, and
+#: `tests/unit/engines/test_the_castellated_plate_price_is_one_table.py` re-derives every row
+#: through `plan_castellated`, `commensurate_domain` and `Plan.total_cells` with the CAD
+#: measurement frozen as data, so a drift is a failing test and not a stale comment.
+#:
+#: THE DERIVATION, NAMED. `geometry.compose(rec, fluid.stl, surface_levels=N)` where `rec` is the
+#: DELIVERED Corintis plate's own extraction record, read back from the `bodyfit_plan.json` of
+#: 10 Dec 2026 at `/home/rehaan/ptest/src`, and `fluid.stl` is the customer's own coolant surface
+#: (md5 6eeda216...). The validation is level 0 through the SAME call: it comes back at exactly
+#: 69,704,256 cells, the count that run delivered, so the domain, the axes, the fine box, the along
+#: pitch and the four depth planes are all the delivered plate's and not a reconstruction of them.
+#:
+#: WHERE THE TWO OLD TABLES CAME FROM, because "which one is right" was not answerable from either:
+#:
+#:   `native.stages`, `dicts.snappy` and `Plan.castellated_cells` carried 292,222,205 / 287,774,502
+#:   / 346,142,764 / 458,555,879 at 438 / 431 / 519 / 688 GiB, and priced them "vs delivered
+#:   69,313,632" - a baseline that is not this plate, whose delivered plan is 69,704,256. That table
+#:   IS reproducible, on the LEVEL-0 commensurate domain held fixed across every level, and that is
+#:   a domain no castellated plan is ever built on: `geometry.compose` commensurates the domain PER
+#:   LEVEL, because the background is `wall * 2 ** levels` and differs by 16x between levels 2 and
+#:   5. Priced on the fixed domain, `refuse_for_grid_fit` REFUSES levels 3, 4 and 5 outright - at
+#:   level 3 the plan asks for a 6763.4284 um depth cell and gets 6199.8094, at level 5 it asks
+#:   27053.7138 and gets 37198.8565 - so that table prices three meshes this code would not build.
+#:   Level 2 is the one row where the level-0 domain happens to be commensurate with the level's own
+#:   background, and it is exactly the row the two old tables agreed on. Against the product's own
+#:   path, its levels 3, 4 and 5 are 1,540,691 low, 301,850 high and 3,745,639 low.
+#:
+#:   `driver` carried 292,222,205 / 289,315,189 / 345,840,910 / 462,301,514 at 470.5 / 465.8 /
+#:   556.8 / 744.3 GB against the right baseline. Levels 3, 4 and 5 are each exactly 4 cells under
+#:   a re-derivation at HEAD and level 2 is 3,398 OVER - because that row was carried across from
+#:   the older table unchanged rather than re-derived, which is why it is the only row the two
+#:   tables agreed on.
+#:
+#: So one table was off by a domain and the other by a copied row, and both agreed on the figure
+#: that was wrong. The peaks are quoted in GB (1e9 B) throughout, because `refuse_for_memory` and
+#: the preflight facts both divide by 1e9 and a GB figure read against a GiB limit is its own bug.
+CASTELLATED_PLATE_PRICE: dict[int, int] = {0: 69_704_256, 2: 292_218_807, 3: 289_315_193,
+                                           4: 345_840_914, 5: 462_301_518}
+
 #: HOW WIDE A FLOAT MAY MISS A BAND FACE AND STILL BE ON IT, in metres. 1 pm: the depth planes
 #: this route lands on are measured off a CAD surface in millimetres and carried through a JSON
 #: round trip, so a coordinate that is the same plane can differ in the last bit, while the planes
@@ -207,6 +250,41 @@ def band_index(bands: list[dict], depth_m: float) -> int | None:
       and took the FIRST match, so every row after the first was priced at the PREVIOUS band's
       depth cell. On the plate at level 4 that charged the 1.000 mm band at 93.75 um instead of
       62.5 um and the 25.363 mm band at 331.25 um instead of 792.59 um.
+
+    WHAT EACH ONE WAS WORTH, SEPARATED, and the first report of this got the reader's share wrong.
+    Measured on the plate's level-4 cut with the two readers coexisting under private names, so
+    each bug could be turned on alone:
+
+        both bugs                   62,244,697.8   1.7460x
+        READER double-count alone   56,822,825.4   1.5939x
+        PRICER off-by-one alone     41,071,943.2   1.1521x
+        both fixed                  35,650,070.8   1.0000x
+
+    The reader was reported as worth "a further 1.2525x". It is 1.5939x, read directly off the
+    level-4 cut with only that bug on. 1.2525 is not the ratio of any two of the four figures above,
+    so there is no pairing to point at; it was simply published wrong.
+
+    THE TWO DO NOT MULTIPLY: 1.5939 x 1.1521 = 1.8363 against a measured 1.7460, 1.0517x apart. They
+    are EXACTLY ADDITIVE instead, and the reason is that they act on DISJOINT terms of the same sum:
+
+      the double-count only ever inflated `area_y` (1.906618x over the plate domain), because a
+      triangle whose centroid lands on a depth plane is a triangle on one of this part's floors or
+      ceilings - normal to y, which is WHY the plane is there - and its x and z projections are
+      zero, so doubling it adds nothing to `area_x` or `area_z`;
+
+      the off-by-one only ever moved the depth cell, and the `area_y` term is `area_y / (dx * dz)`,
+      which has no depth cell in it. So the band shift cannot reach the term the double-count
+      inflated, and the double-count cannot reach the terms the band shift re-priced.
+
+    Measured, which is how that was established rather than argued: the reader adds 21,172,754.7
+    cells of cut and the pricer adds 5,421,872.4, and the pricer's figure is 5,421,872.4 under the
+    one-pass reader AND under the double-counting one - the same number to the last decimal.
+    35,650,070.8 + 21,172,754.7 + 5,421,872.4 = 62,244,697.9, the both-bugs figure. Multiplying the
+    two ratios invents the cross term: (1 + 0.5939)(1 + 0.1521) = 1.7460 + 0.0903, and the 0.0903 is
+    the product of two offsets against one baseline, which is nothing that happened. (The first
+    report of this said the two "partly cancel"; they do not cancel at all, they do not interact.)
+    Either way nothing lets them be composed as a product: both are measured against the fixed code
+    or not at all.
 
     Both are fixed by this function, and a test asserts the two callers agree with it.
     """
@@ -649,15 +727,15 @@ class Plan:
     def coverage(self) -> dict:
         """Where this plan's domain sits relative to the surfaces it is meant to zone.
 
-        TWO NUMBERS PER BOX, both read on every run and neither gating anything - see
-        `window_inside` for why `refuse_for_surface_coverage`'s 0.50 floor on the first of them
-        belongs to the operator's window harness and not here: the product's domain is the part's
-        own bounding box, and the DELIVERED Corintis plate scores 18.80% against that floor.
+        TWO NUMBERS PER BOX, read on every run. The REFUSAL is `refuse_for_domain_placement`, in
+        `preflight.check_plan`, and it is taken against the measured surface bounds rather than
+        against these boxes - because `plan_castellated` sets `fine = domain` and this reading then
+        has nothing to compare, which is the blind spot the paragraph below names. This is the
+        reading that is LOGGED, on both kinds of plan, beside the refusal.
 
         `window_inside` is the share of the domain's x-z footprint inside the box; `surface_held` is
         the share of the box the domain contains. The pair is what tells a domain on the part from a
-        domain next to it, and it is what nothing in the PRODUCT was reading - only the devtools
-        window harness was: a domain with the fin field's exact SIZE at an origin 42.03 mm along x
+        domain next to it: a domain with the fin field's exact SIZE at an origin 42.03 mm along x
         from where the fin field starts passes the resolution check, the grid fit, the zone rule,
         the depth-plane check and the memory check, and then meshes blank metal for five hours and
         fifty minutes.
@@ -686,14 +764,17 @@ class Plan:
         cuts and a buffer around them, so its cost is an area divided by a cell's cross-section.
         With `surface_levels` ignored, every one of `uniform_cells`, `stack_cells`, `total_cells`,
         `peak_bytes` and therefore `refuse_for_memory` priced a castellated plan as if the levels
-        were free - on the real plate at level 4, its 515,328-cell background against the
-        346,142,764 this arithmetic gives.
+        were free - on the real plate at level 4, the 601,216-cell block stack this plan is without
+        the area against the 345,840,914 the area gives (`CASTELLATED_PLATE_PRICE`).
 
-        THAT 346,142,764 IS ARITHMETIC AND NOT A MEASUREMENT, and the note here used to call the
-        figure it carried "measured". Nothing at plate scale has ever been built on this route at
-        this recipe. The largest castellated mesh that exists on this part is arm B6's 6,836,109
-        cells on an 3.869 x 11.836 x 3.200 mm window; everything at plate scale is a measured area
-        times a measured shell factor. `native.stages` carries the whole level table.
+        THAT FIGURE IS ARITHMETIC AND NOT A MEASUREMENT, and the note here used to call the figure
+        it carried "measured". Nothing at plate scale has ever been built on this route at this
+        recipe. The largest castellated mesh that exists on this part is arm B6's 6,836,109 cells on
+        a 3.869 x 11.836 x 3.200 mm window; everything at plate scale is a measured area times a
+        measured shell factor. `CASTELLATED_PLATE_PRICE` is the whole level table and the only one
+        this tree quotes; the "515,328-cell background" that stood here belongs to no level of
+        either pass - the sizing pass on the raw domain prices level 4 at 257,664 cells and the plan
+        that gets built carries a 601,216-cell stack.
 
         THE ARITHMETIC, and every term is a reading. A triangle of area `a` and unit normal `u`
         cuts about `a * (|u.x|/(dy*dz) + |u.y|/(dx*dz) + |u.z|/(dx*dy))` cells of the wall cell
@@ -703,9 +784,11 @@ class Plan:
         are not meant to. The BUFFER around it is `nCellsBetweenLevels` cells deep at every level, so the built
         shell is a multiple of the cut count, and that multiple is measured rather than derived:
 
-        `SHELL_CELLS_PER_CUT` carries that multiple and the five arms it was read off, and it is
+        `SHELL_CELLS_PER_CUT` carries that multiple and the FOUR arms it was read off (this said
+        five, which the constant's own note had already corrected: D3 and D4 are one mesh), and it is
         the TOP of their range because this figure gates a run against a machine and under-counting
-        is the unsafe direction.
+        is the unsafe direction. Every plate figure derived from it is in `CASTELLATED_PLATE_PRICE`,
+        which is also where the two unreproducible tables this tree used to carry are accounted for.
 
         AND IT IS BAND BY BAND, because a block STACK has a different depth cell in every band and
         the wetted area is not spread evenly down the depth axis. On the real plate at level 4 the
@@ -732,6 +815,24 @@ class Plan:
             # IS y: on `depth_axis` 0 or 2 two of the three cross-sections below divided by the
             # wrong pair. `geometry.choose_axes` picks the depth axis from the part's thinnest
             # extent, so which axis it is is the CAD's choice and not this module's.
+            #
+            # HOW BIG IT WAS DEPENDS ON WHAT THE AREA IS ON, and the note that stood here quoted
+            # one condition beside the other one's numbers. On a 10 mm cube with wall cell
+            # (10.0000, 416.6667, 80.6452) um, both read off the committed code at level 4:
+            #
+            #     area on x ALONE (the row the per-axis test builds, commented there as
+            #     "x-normal area and nothing else"):
+            #         depth_axis 1  9,927    2  79,421 (8.0005x)    0  615,516 (62.0042x)
+            #     area on ALL THREE axes (5e-5, 3e-5, 2e-5 m2):
+            #         depth_axis 1  410,013  2  694,937 (1.6949x)   0  2,892,925 (7.0557x)
+            #
+            # The old note said "x-normal area only" and printed the all-three row, which
+            # understates the defect 4.7x at `depth_axis` 2 and 8.8x at `depth_axis` 0 on the very
+            # case it names. The all-three row is the SMALLER spread because the `area_y` and
+            # `area_z` terms are priced off cross-sections the positional unpack happened to get
+            # right, so they dilute the one it got wrong. This line prices every area off the
+            # cross-section perpendicular to its own axis, so all three columns are now one number
+            # (9,927 and 410,013) whatever the plan calls its depth.
             cell = list(self.wall_cell_m)
             k = band_index(bands, 0.5 * (float(lo) + float(hi)))
             if k is not None:
@@ -1246,18 +1347,20 @@ def zones_are_separable(boxes: dict[str, Box], *, tol: float = 0.0) -> str:
 #: the solid is a region of the mesh in its own right. Half is the line between a window on the
 #: part and a window mostly next to it.
 #:
-#: ITS CALLER IS THE OPERATOR'S WINDOW HARNESS AND NOT THE PRODUCT, which is worth writing down
-#: because the absence of a caller in `src/` reads as dead code and is not.
+#: ONE-SIDED, AND THAT IS WHY IT BELONGS TO THE OPERATOR'S HARNESS AND NOT TO THE PRODUCT.
 #: `devtools/semiconductor/bodyfit_engine_three.py` calls `window_inside` and
-#: `refuse_for_surface_coverage` on every run, against the `--window` / `--plate` box an operator
-#: typed - which is the only place a chosen window exists. `src/` has nothing to call it with:
-#: `geometry.part_box` makes the domain the PART'S OWN bounding box, which is not a choice anybody
-#: made and not a thing a floor can correct. Measured against the DELIVERED Corintis plate's own
-#: plan, that domain scores 18.80% on this number (17.43% against the measured fin field bounds), so
-#: wiring this floor into `preflight.check_plan` would refuse the mesh the customer was shipped.
-#: The product reads the same two numbers and REPORTS them instead - `Plan.coverage`, carried in
-#: `geometry.compose`'s facts and logged by `driver` - because a domain that is mostly off the part
-#: is worth seeing even where it cannot be refused.
+#: `refuse_for_surface_coverage` on every run against the `--window` / `--plate` box an operator
+#: typed, and a typed window that is mostly off the part is simply a typo. The product never types
+#: one: `geometry.part_box` makes the domain the PART'S OWN bounding box, which is allowed to be
+#: much bigger than the coolant inside it - and measured against the DELIVERED Corintis plate's own
+#: `bodyfit_plan.json` of 10 Dec 2026 that domain scores 18.7986% here, so THIS floor on its own
+#: would refuse the mesh the customer was shipped.
+#:
+#: WHAT THE PRODUCT REFUSES ON IS THE PAIR - see `refuse_for_domain_placement`, which is wired into
+#: `preflight.check_plan` and runs on every job. The delivered domain is 18.80% inside the fin field
+#: and HOLDS 100.00% of it; the 5 h 50 m window is 20.81% inside and holds 20.81%. One number cannot
+#: tell those apart and two can, which is the correction to the note that used to stand here: it
+#: concluded from the 18.80% that no refusal could be wired in at all.
 MIN_WINDOW_INSIDE = 0.50
 
 
@@ -1286,17 +1389,15 @@ def window_inside(domain: Box, bounds: dict) -> dict:
     58.68 mm whose whole bounding box spans x -59.58 to 110.63, where the fin field spans -5.93 to
     51.77. Read against the first of those, nothing is read.
 
-    REFUSED FOR AN OPERATOR'S WINDOW, REPORTED FOR THE PRODUCT'S DOMAIN, and the two are different
-    jobs. `refuse_for_surface_coverage` puts a 0.50 floor on this number for
-    `devtools/semiconductor/bodyfit_engine_three.py`, whose `--window` / `--plate` box is typed - and
-    one typed 42 mm away from the fin field meshed blank metal for five hours and fifty minutes.
-    That floor cannot move into `preflight.check_plan`: `geometry.part_box` makes the product's
-    domain the PART'S own bounding box, and measured 14 Dec 2026 against the DELIVERED Corintis
-    plate's own plan that domain scores **18.80%** here (17.43% against the measured fin field
-    bounds), so the floor would refuse the mesh the customer was shipped. `Plan.coverage` is the
-    product's caller and it only reads: `geometry.compose` carries both numbers in its facts and
-    `driver` logs them on every run, because a domain mostly off the part is worth seeing even
-    where it cannot be refused.
+    ONE SIDE OF A TWO-SIDED READING. `refuse_for_surface_coverage` puts a 0.50 floor on this number
+    alone for `devtools/semiconductor/bodyfit_engine_three.py`, whose `--window` / `--plate` box is
+    typed - and one typed 42 mm away from the fin field meshed blank metal for five hours and fifty
+    minutes. That floor alone cannot move into `preflight.check_plan`: `geometry.part_box` makes the
+    product's domain the PART'S own bounding box, and measured against the DELIVERED Corintis
+    plate's own `bodyfit_plan.json` that domain scores **18.7986%** here, so it would refuse the
+    mesh the customer was shipped. `refuse_for_domain_placement` is what preflight runs instead,
+    and it needs `surface_held` beside this: the delivered domain holds 100.00% of the fin field
+    and the 5 h 50 m window holds 20.81% of it.
     """
     return {name: _plan_overlap(domain, lo, hi) for name, (lo, hi) in bounds.items()}
 
@@ -1304,10 +1405,11 @@ def window_inside(domain: Box, bounds: dict) -> dict:
 def surface_held(domain: Box, bounds: dict) -> dict:
     """Per surface, the fraction of that SURFACE the domain contains.
 
-    Reported, not gated on. It is how a person sees what a window is: 20.81% of the fin field says
-    more about the plate run than 19.81% wetted does. But gating on it refuses every probe - the
-    0.8 mm reference window this route was developed on holds 0.02% of the fin field and is a
-    perfectly good window, wholly inside it.
+    THE OTHER HALF OF THE PLACEMENT READING, and it cannot be gated on ALONE either: the 0.8 mm
+    reference window this route was developed on holds 0.02% of the fin field and is a perfectly
+    good window, wholly inside it. What each number is blind to the other sees - see
+    `refuse_for_domain_placement` for the conjunction preflight runs and the three measured cases
+    that fix it.
     """
     out = {}
     for name, (lo, hi) in bounds.items():
@@ -1357,6 +1459,69 @@ def refuse_for_surface_coverage(domain: Box, bounds: dict,
             f"{domain.lo[2] * 1e3:.4f} to {domain.hi[2] * 1e3:.4f} mm, and {where}. A window of "
             "the right SIZE in the wrong PLACE passes every other check here and meshes blank "
             "metal for hours.")
+
+
+def refuse_for_domain_placement(domain: Box, bounds: dict,
+                                *, floor: float = MIN_WINDOW_INSIDE) -> str:
+    """Why this domain is not on the geometry it is meant to mesh, or "" when it is.
+
+    THE REFUSAL THE PRODUCT RUNS, where `refuse_for_surface_coverage` above is the operator
+    harness's. Both read the same two numbers; the difference is that this one refuses a surface
+    only when BOTH readings are under the floor, and that is the whole of why it can be wired in.
+
+    WHAT ONE NUMBER CANNOT TELL APART, measured on the real files:
+
+        case                                          inside   holds   verdict
+        the DELIVERED plate, 10 Dec (plan json)       18.80%  100.00%  accepted
+        the 5 h 50 m `--plate` window                 20.81%   20.81%  REFUSED
+        the 0.8 mm reference probe                   100.00%    0.02%  accepted
+        a 1 mm window inside the die, no coolant       0.00%    0.00%  REFUSED
+
+    The delivered domain is the PART'S OWN bounding box, so it is mostly metal by construction and
+    it holds every bit of the coolant - a margin of solid around the fins is a region of the mesh
+    in its own right and is wanted. The 5 h 50 m window is the same SIZE as the fin field at an
+    origin 42.03 mm along x from it, so it is neither on the part nor holding it, and it passed the
+    resolution check, the grid fit, the zone rule, the depth-plane check and the memory check
+    before meshing blank metal. The probe is wholly inside the fins and holds almost none of them,
+    which is what every probe this route was developed on looks like.
+    A ONE-SIDED FLOOR ON `window_inside` ACCEPTS THE SECOND CASE AND REFUSES THE FIRST, at 20.81%
+    against 18.80%: it refuses the mesh that was shipped and admits the one that wasted the day.
+    That is the measurement the note on `MIN_WINDOW_INSIDE` used to read the other way round.
+
+    `bounds` maps a surface name to ((xlo, ylo, zlo), (xhi, yhi, zhi)) in metres and must be the
+    bounds the plan was SIZED from - `geometry.Composed.fine_field`, which is the fine scale's own
+    box for a part with two scales and the whole coolant for a part with one. The coolant's whole
+    bounding box is the wrong comparand on a manifold: the real plate's spans x -59.58 to 110.63 mm
+    where its fin field spans -5.93 to 51.77, and against the first of those nothing is read.
+
+    PLAIN, BECAUSE THE CUSTOMER READS IT. The text says the measured percentage, which geometry it
+    is a percentage of, and what the two numbers mean together, in the same voice as the resolution
+    and memory refusals beside it.
+    """
+    inside = window_inside(domain, bounds)
+    if not inside:
+        return ""
+    held = surface_held(domain, bounds)
+    # The epsilon is float slack, not a loosening: a domain cut to exactly half computes as
+    # 0.49999999999999994 and a bare comparison refuses it for a reason that is not about the mesh.
+    bad = sorted(k for k, v in inside.items()
+                 if v < floor - 1e-9 and held.get(k, 0.0) < floor - 1e-9)
+    if not bad:
+        return ""
+    says = "; ".join(
+        f"{k}: only {inside[k] * 100:.2f}% of the box to be meshed is inside your {k}, and it "
+        f"covers only {held[k] * 100:.2f}% of that {k}" for k in bad)
+    where = "; ".join(
+        f"your {k} spans x {bounds[k][0][0] * 1e3:.4f} to {bounds[k][1][0] * 1e3:.4f}, z "
+        f"{bounds[k][0][2] * 1e3:.4f} to {bounds[k][1][2] * 1e3:.4f} mm" for k in bad)
+    return (f"the box we would mesh is not on the geometry it is meant to mesh. {says}, against a "
+            f"floor of {floor * 100:.0f}% on both. The box is x {domain.lo[0] * 1e3:.4f} to "
+            f"{domain.hi[0] * 1e3:.4f}, z {domain.lo[2] * 1e3:.4f} to {domain.hi[2] * 1e3:.4f} mm; "
+            f"{where}. A box of the right SIZE in the wrong PLACE passes every other check before "
+            f"the mesher and then meshes blank metal for hours, so it is refused here instead. "
+            f"A box that is mostly metal is fine on its own - the solid around the passages is a "
+            f"region of the mesh - and so is a small box wholly inside them; it is failing both at "
+            f"once that says the two are not in the same place.")
 
 
 def refuse_for_memory(plan: Plan, available_bytes: float, *,

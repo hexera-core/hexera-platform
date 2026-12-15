@@ -59,8 +59,13 @@ wall, ~13 across, 14 layers through the channel depth.
 > the fin field starts. That window is 19.81% wetted and holds 20.81% of the fin field, and it
 > meshed for five hours and fifty minutes on 2026-12-01 before anyone counted the cells. The
 > coolant has to be measured IN THE BAND: it is a manifold running y 21.61 to 58.68 mm whose whole
-> bounding box spans x −59.58 to 110.63 mm. `plan.refuse_for_surface_coverage` now refuses a
-> domain that lies mostly outside something it is meant to zone.
+> bounding box spans x −59.58 to 110.63 mm. `plan.refuse_for_surface_coverage` refuses a domain
+> that lies mostly outside something it is meant to zone, in the operator harness; the PRODUCT
+> refuses on the pair through `plan.refuse_for_domain_placement` in `preflight.check_plan`, because
+> the one-sided floor has it backwards on the real plate - this window scores 20.81% on
+> `window_inside` and the DELIVERED plate's own domain scores 18.80%, so a floor on that number
+> alone refuses the mesh that shipped and admits the one that wasted the day. What tells them apart
+> is that the delivered domain HOLDS 100.00% of the fin field and this window holds 20.81%.
 
 The fin field measures 57.71 × 50.01 mm =
 2,886 mm².

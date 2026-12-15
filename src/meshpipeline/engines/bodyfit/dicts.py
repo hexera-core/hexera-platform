@@ -568,11 +568,12 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     off is still the DEFAULT, for a cost reason rather than a block: hexRef8 halves all three axes
     per level, so a castellated plan sizes its background at `delivered_cell * 2 ** levels`
     (`plan.plan_castellated`) and the real plate then prices, at its cheapest level, at
-    287,774,502 cells against the delivered 69,313,632 - 4.15x. THAT IS ARITHMETIC: a wetted area
+    289,315,193 cells against the delivered 69,704,256 - 4.151x (`plan.CASTELLATED_PLATE_PRICE`,
+    which is the one table this tree quotes). THAT IS ARITHMETIC: a wetted area
     measured off the customer's surface times a shell factor measured on four window meshes, with
     nothing at plate scale ever built. The 205,076,034 and the "2.96x" this note used to carry are
     not reachable from this code at any level; `native.stages` has the table. What castellation
-    buys for the 4.15x is the only thing the customer asked for - 95.0% of the angled wall kept at
+    buys for the 4.151x is the only thing the customer asked for - 95.0% of the angled wall kept at
     10 degrees against the staircase's 0.0%, and a wall 0.227 um from the CAD area-weighted against
     10.903 um - and it costs mesh quality the staircase does not: only two of the six measured arms
     read `Mesh OK` on both regions, again `native.stages`.

@@ -48,6 +48,7 @@ from meshpipeline.engines.bodyfit import dicts, native
 from meshpipeline.engines.bodyfit import driver as D
 from meshpipeline.engines.bodyfit import gate_chain as GC
 from meshpipeline.engines.bodyfit import geometry as GEO
+from meshpipeline.engines.bodyfit import measure as M
 from meshpipeline.engines.bodyfit import plan as P
 from meshpipeline.engines.gates import GateCtx, cause_of, facts_of
 
@@ -257,14 +258,32 @@ def test_the_stage_list_refuses_a_castellate_that_would_render_the_staircase():
     assert "staircase" in str(e.value)
 
 
-def test_castellation_can_still_be_asked_for_on_a_ladder_plan():
-    """The other direction stays renderable on purpose: it is the only way to exercise the branch
-    that decides where the cellZones come from, and nothing on the product path can reach it -
-    `runner` passes `plan.castellated` and refuses a payload that disagrees."""
-    st = native.stages(_ladder_plan(), solid_zone="solid", inside_solid=(0.0, 0.0, 0.0),
-                       surface="fluid.stl", fluid_zone="fluid", castellate=True)
-    snap = next(s for s in st if s.name == "snappyHexMesh")
-    assert "castellatedMesh true;" in snap.dict_text
+def test_castellation_cannot_be_asked_for_on_a_ladder_plan_either():
+    """THE GUARD IS TWO-SIDED NOW, and the reason it was one-sided was false.
+
+    It used to let `castellate=True` over a `refineMesh` ladder through, on the stated reason that
+    refusing it "would take [the zone-source] branch out of reach of any test". It would not: a
+    CASTELLATED plan reaches the castellated side of that branch with no kwarg at all, because
+    `native.stages` defaults the flag to `Plan.castellated` - which is what the product does and
+    what `test_the_stage_list_takes_the_castellate_decision_from_the_plan` below exercises. The
+    shape that was being let through is snappy's own refiner over a mesh with transition cells in
+    it, which is the measured hexRef8 abort: a dictionary that cannot run, exactly like the
+    staircase one above.
+    """
+    with pytest.raises(ValueError) as e:
+        native.stages(_ladder_plan(), solid_zone="solid", inside_solid=(0.0, 0.0, 0.0),
+                      surface="fluid.stl", fluid_zone="fluid", castellate=True)
+    assert "danglingCellRefine" in str(e.value)
+    # ...and the branch it was supposedly protecting is reached with no kwarg at all
+    st = native.stages(_cast_plan(), solid_zone="solid", inside_solid=(0.0, 0.0, 0.0),
+                       surface="fluid.stl", fluid_zone="fluid")
+    assert "castellatedMesh true;" in next(
+        s for s in st if s.name == "snappyHexMesh").dict_text
+    zones = next(s for s in st if s.name == "zones").dict_text
+    assert "zoneToCell" in zones and "surfaceToCell" not in zones
+    ladder = native.stages(_ladder_plan(), solid_zone="solid", inside_solid=(0.0, 0.0, 0.0),
+                           surface="fluid.stl", fluid_zone="fluid")
+    assert "surfaceToCell" in next(s for s in ladder if s.name == "zones").dict_text
 
 
 # ------------------------------------------------------------- 3. the refusal says the cause
@@ -352,11 +371,11 @@ def test_a_badly_shaped_cell_is_still_told_as_one():
 
 # ---------------------------------------------- 4. the coverage reading has a caller at last
 def test_the_domain_coverage_is_read_on_every_run(channels):
-    """`plan.window_inside` and `plan.surface_held` had no caller in `src/` at all - only the
-    devtools window harness - so nothing the product ran ever read them. `Plan.coverage` is the
-    product's caller, and `compose` puts it in the facts that ride in `bodyfit_plan.json` on every
-    run. It reads and does not refuse: `plan.refuse_for_surface_coverage`'s 0.50 floor is about an
-    operator's typed window, and the delivered plate's own domain scores 18.80% against it."""
+    """`plan.window_inside` and `plan.surface_held` had one reading caller in `src/`, and the
+    refusal built on them had none at all. `Plan.coverage` is the reading, and `compose` puts it in
+    the facts that ride in `bodyfit_plan.json` on every run; the REFUSAL is
+    `plan.refuse_for_domain_placement` in `preflight.check_plan` - see
+    `test_a_window_of_the_right_size_in_the_wrong_place` for the pair that made it wirable."""
     facts = GEO.compose(REC, channels, cells_across=8).facts
     assert "coverage" in facts
     assert facts["coverage"]["window_inside"]["fine"] == pytest.approx(0.5, abs=1e-6)
@@ -369,3 +388,146 @@ def test_a_castellated_plan_reports_no_coverage_rather_than_a_tautology(channels
     it says nothing."""
     facts = GEO.compose(REC, channels, cells_across=8, surface_levels=3).facts
     assert facts["coverage"] == {"window_inside": {}, "surface_held": {}}
+
+
+def test_the_measured_fine_field_is_carried_so_a_castellated_plan_can_still_be_placed(channels):
+    """AND THAT BLIND SPOT IS WHY `Composed.fine_field` EXISTS. The reading above goes empty on a
+    castellated plan, so the refusal cannot be taken against the plan's own boxes - it is taken
+    against the box the plan was SIZED from, which survives the choice of recipe."""
+    for levels in (0, 3):
+        c = GEO.compose(REC, channels, cells_across=8, surface_levels=levels)
+        assert c.fine_field.lo == (0.0, Y0, Z0) and c.fine_field.hi == (X1, Y1, Z1), levels
+        cov = c.facts["coverage_fine_field"]
+        # a real reading on BOTH recipes, and not the 1.0 a domain scored against itself gives.
+        # The share moves with the level because the commensurate domain does - 0.5 at level 0,
+        # 0.588235 at level 3, where the coarser background grows the box - and that is the point:
+        # the comparand is the part, not the plan.
+        assert 0.0 < cov["window_inside"]["fine"] < 1.0, (levels, cov)
+        assert cov["surface_held"]["fine"] == pytest.approx(1.0, abs=1e-6), levels
+    assert GEO.compose(REC, channels, cells_across=8).facts[
+        "coverage_fine_field"]["window_inside"]["fine"] == pytest.approx(0.5, abs=1e-6)
+
+
+# ------------------------------- 5. the words are not enough: the part has to have an angle
+@pytest.fixture
+def slanted(tmp_path) -> Path:
+    """The same channels with every sidewall leaning 150 um over its 300 um height - 26.6 degrees,
+    which is the range the real customer's own angled segments sit in (22 to 26)."""
+    lean = 150e-6
+    tris: list = []
+    for k in range(N_WALLS + 1):
+        x = k * PITCH
+        tris += _quad((x, Y0, Z0), (x + lean, Y1, Z0), (x + lean, Y1, Z1), (x, Y0, Z1))
+    for y in (Y0, Y1):
+        off = lean if y == Y1 else 0.0
+        tris += _quad((off, y, Z0), (X1 + off, y, Z0), (X1 + off, y, Z1), (off, y, Z1))
+    p = tmp_path / "slanted.stl"
+    p.write_bytes(_binary_stl(tris))
+    return p
+
+
+def test_a_part_with_no_angled_wall_gets_the_staircase_even_when_the_brief_asks(channels):
+    """NOBODY PRICED THE BLAST RADIUS of making the words alone select castellation.
+
+    `plan_castellated` prices by wetted area and a shell factor and has NO TERM for the wall's
+    angle, so the multiple is paid whether or not there is an angle to fit. Measured through
+    `geometry.compose` on 289 straight axis-aligned channels at the plate's own scale: 60,498,724
+    cells at level 0 against 82,861,174 at level 3, 1.370x and 36.0 GB more peak, for the same
+    13.0000 cells across the passage and the same 0.0000% off-axis wall.
+
+    And under `gates.ANGLE_MEANINGFUL_PCT` the product's own angle gate answers N/A, so nothing
+    could even confirm the castellation had delivered anything. The customer asking for a
+    body-fitted wall on a part that has no angled wall gets the staircase and is told why.
+    """
+    assert M.surface_offaxis_share(channels) == pytest.approx(0.0, abs=1e-9)
+    levels, why = D.surface_levels_for(
+        {"request_txt": "the channel walls must be body-fitted, not staircased"}, None, channels)
+    assert levels == D.DEFAULT_SURFACE_LEVELS == 0, (
+        "an axis-aligned part would pay the castellated price for a wall it already has")
+    assert "0.0000%" in why and "does not have one to fit" in why
+    assert "already on the lattice" in why
+
+
+def test_a_part_that_does_have_an_angled_wall_still_gets_castellation(slanted):
+    """The other side of the line, so the check cannot be satisfied by refusing everything."""
+    share = M.surface_offaxis_share(slanted)
+    assert share > D.OFFAXIS_FLOOR_PCT, share
+    levels, why = D.surface_levels_for(
+        {"request_txt": "the channel walls must be body-fitted, not staircased"}, None, slanted)
+    assert levels == D.BODY_FITTED_SURFACE_LEVELS == 3
+    assert "has one to fit" in why and "castellation" in why
+    assert f"{share:.4f}%" in why, "the reason has to carry the measurement it was taken on"
+
+
+def test_the_floor_is_the_angle_gate_s_own_and_not_a_new_number():
+    """The selection and the gate have to agree, or the route buys something nothing can judge."""
+    from meshpipeline.engines.bodyfit import gates as G
+    assert D.OFFAXIS_FLOOR_PCT == G.ANGLE_MEANINGFUL_PCT
+    na = G.gate_angle(0.0, D.OFFAXIS_FLOOR_PCT / 2)
+    assert na.passed is None and "no angled wall to flatten" in na.why
+
+
+def test_an_unreadable_surface_does_not_silently_staircase_a_brief_that_asked(tmp_path):
+    """A missing or unreadable surface leaves the brief deciding alone, which is the behaviour
+    before this check existed. Refusing on an unreadable surface is `compose`'s job and it is next
+    in the driver, so a silent downgrade here would hide a refusal that belongs elsewhere."""
+    ask = {"request_txt": "the walls must be body-fitted"}
+    assert D.surface_levels_for(ask, None, None)[0] == D.BODY_FITTED_SURFACE_LEVELS
+    empty = tmp_path / "missing.stl"
+    assert D.surface_levels_for(ask, None, empty)[0] == D.BODY_FITTED_SURFACE_LEVELS
+
+
+def test_the_share_comes_from_the_winding_and_not_from_the_file(channels, slanted):
+    """Every facet of these fixtures stores (0, 0, 0) as its normal, exactly as the customer's own
+    fluid.stl does for all 52,334 of its facets.
+
+    AND A READER THAT TRUSTS THE FILE READS 100% OFF-AXIS, NOT 0%, which is the opposite of what
+    `offaxis_pair`'s note has said since it was written. A null normal normalises to (0, 0, 0), no
+    component of which exceeds cos(10 degrees), so every facet fails the on-axis test and the whole
+    area is counted as angled. The consequence is the opposite too: trusting the file would
+    castellate EVERY part, including one with no angled wall at all - which is exactly the blast
+    radius `OFFAXIS_FLOOR_PCT` exists to stop.
+    """
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit.measure import _stl_triangles, offaxis_share
+
+    tri = _stl_triangles(slanted)
+    stored = np.zeros((len(tri), 3))
+    assert offaxis_share(stored, np.ones(len(tri))) == 100.0
+    # and the winding gives the two parts their real and different answers
+    assert M.surface_offaxis_share(slanted) > 60.0
+    assert M.surface_offaxis_share(channels) == 0.0
+
+
+def test_the_driver_hands_the_surface_to_the_level_choice():
+    """Read off the source: the choice is only two-condition if the surface actually reaches it."""
+    import ast
+    import inspect
+
+    call = next((n for n in ast.walk(ast.parse(inspect.getsource(D)))
+                 if isinstance(n, ast.Call)
+                 and ast.unparse(n.func).endswith("surface_levels_for")), None)
+    assert call is not None, "driver no longer chooses its levels"
+    assert len(call.args) >= 3, (
+        f"the coolant surface is not passed, so the brief decides alone on every job: "
+        f"{ast.unparse(call)}")
+
+
+def test_the_attempt_budget_is_quoted_as_the_setting_and_not_as_a_number():
+    """`driver.surface_levels_for` used to say 14 December cost "four 2.4 h attempts".
+
+    It is `1 + MAX_BUILDER_RETRIES` at the value the containers carry (3), which is neither the
+    setting nor the product's own declared ceiling: that is `BUILDER_MAX_TOTAL_ATTEMPTS`, which is
+    `MAX_BUILDER_RETRIES + 2` - 3 at the shipped default of 1, and 5 on the deployed stack. A
+    literal in prose reads as a fact about the route when it is a fact about one environment's
+    configuration, so the docstring names the setting and this pins that it does.
+    """
+    from meshpipeline.agents.builder import settings as bcfg
+
+    assert bcfg.BUILDER_MAX_TOTAL_ATTEMPTS == bcfg.MAX_BUILDER_RETRIES + 2
+    doc = D.surface_levels_for.__doc__ or ""
+    assert "BUILDER_MAX_TOTAL_ATTEMPTS" in doc, "the ceiling has to be named, not counted"
+    assert "every attempt the budget allowed" in doc, (
+        "the cost of 14 December is however many attempts the configured budget allowed, and the "
+        "number is a fact about one environment")

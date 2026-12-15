@@ -34,7 +34,12 @@ import re
 import pytest
 
 from meshpipeline.engines.bodyfit import dicts, native
-from meshpipeline.engines.bodyfit.plan import Box, plan_for_passages, zones_are_separable
+from meshpipeline.engines.bodyfit.plan import (
+    Box,
+    plan_castellated,
+    plan_for_passages,
+    zones_are_separable,
+)
 
 MM = 1e-3
 UM = 1e-6
@@ -62,6 +67,20 @@ def _stack_plan():
                              depth_planes=(CHIP_TOP, BAND_LO))
 
 
+def _castellated_plan(levels: int = 3):
+    """The castellated recipe on the same plate, which is how the product reaches castellation.
+
+    NO `castellate` KWARG ANYWHERE NEAR IT, on purpose. `native.stages` defaults the flag to
+    `Plan.castellated`, so a plan with a level on its surfaces reaches the castellated side of
+    every branch below with nothing passed at all - which is exactly what `driver` does. The three
+    tests here that used to pass `castellate=True` over a `refineMesh` LADDER plan were reaching
+    those branches through a dictionary that cannot run: snappy's own refiner over transition cells
+    is the measured hexRef8 abort, and `native.stages` now refuses that direction too.
+    """
+    return plan_castellated(PLATE, wall_cell_m=(7.5571 * UM, 845.4286 * UM, 99.9997 * UM),
+                            levels=levels, depth_planes=(CHIP_TOP, BAND_LO))
+
+
 # ------------------------------------------------------------------- the castellate flag ---
 def test_castellation_is_off_by_default_in_the_chain():
     """Because snappy's refine driver cannot survive refineMesh, and refineMesh is the only local
@@ -71,11 +90,32 @@ def test_castellation_is_off_by_default_in_the_chain():
     assert "castellatedMesh false;" in snap.dict_text
 
 
-def test_castellation_can_be_asked_for_explicitly():
-    st = native.stages(_plan(), zoned=TWO, solid_zone="solid", inside_solid=(1e-3, 2e-3, 3e-3),
-                       castellate=True)
+def test_castellation_comes_from_the_plan_and_needs_no_kwarg():
+    """A plan with a level on its surfaces IS the castellated recipe, and that is all it takes."""
+    st = native.stages(_castellated_plan(), zoned=TWO, solid_zone="solid",
+                       inside_solid=(1e-3, 2e-3, 3e-3))
     snap = next(s for s in st if s.name == "snappyHexMesh")
     assert "castellatedMesh true;" in snap.dict_text
+
+
+def test_neither_flag_can_contradict_the_plan():
+    """BOTH directions are dictionaries that cannot run, and both are refused here.
+
+    `castellate=False` over a level is the staircase dict - `refinementSurfaces { level (n n); }`
+    under `castellatedMesh false`. `castellate=True` over a `refineMesh` ladder is snappy's own
+    refiner over transition cells, the measured hexRef8 abort through `danglingCellRefine`. The
+    guard used to let the second through, on the reason that refusing it would put the zone-source
+    branch below out of reach of any test. It does not:
+    `test_the_zones_come_from_castellation_when_it_is_on` reaches that branch with no kwarg.
+    """
+    with pytest.raises(ValueError) as ladder:
+        native.stages(_plan(), zoned=TWO, solid_zone="solid", inside_solid=(1e-3, 2e-3, 3e-3),
+                      castellate=True)
+    assert "danglingCellRefine" in str(ladder.value)
+    with pytest.raises(ValueError) as staircase:
+        native.stages(_castellated_plan(), zoned=TWO, solid_zone="solid",
+                      inside_solid=(1e-3, 2e-3, 3e-3), castellate=False)
+    assert "called it body-fitted" in str(staircase.value)
 
 
 def test_the_zones_come_from_the_surfaces_when_castellation_is_off():
@@ -91,20 +131,21 @@ def test_the_zones_come_from_the_surfaces_when_castellation_is_off():
 
 
 def test_the_zones_come_from_castellation_when_it_is_on():
-    st = native.stages(_plan(), zoned=TWO, solid_zone="solid", inside_solid=(1e-3, 2e-3, 3e-3),
-                       castellate=True)
+    """Reached with NO kwarg, off a castellated plan - which is how the product reaches it."""
+    st = native.stages(_castellated_plan(), zoned=TWO, solid_zone="solid",
+                       inside_solid=(1e-3, 2e-3, 3e-3))
     z = next(s for s in st if s.name == "zones")
     assert "surfaceToCell" not in z.dict_text
     assert "zoneToCell" in z.dict_text and "zones (fluid chip)" in z.dict_text
 
 
 def test_the_containing_material_is_the_complement_either_way():
-    for cast in (True, False):
-        st = native.stages(_plan(), zoned=TWO, solid_zone="solid",
-                           inside_solid=(1e-3, 2e-3, 3e-3), castellate=cast)
+    """Both recipes, each reached through its own plan rather than through a contradicting kwarg."""
+    for tag, p in (("castellated", _castellated_plan()), ("ladder", _plan())):
+        st = native.stages(p, zoned=TWO, solid_zone="solid", inside_solid=(1e-3, 2e-3, 3e-3))
         z = next(s for s in st if s.name == "zones")
-        assert "action invert" in z.dict_text, f"castellate={cast}"
-        assert "name solid; type cellZoneSet" in z.dict_text, f"castellate={cast}"
+        assert "action invert" in z.dict_text, tag
+        assert "name solid; type cellZoneSet" in z.dict_text, tag
         snap = next(s for s in st if s.name == "snappyHexMesh")
         assert "cellZone solid" not in snap.dict_text, (
             "the containing material must never be a zoned surface")

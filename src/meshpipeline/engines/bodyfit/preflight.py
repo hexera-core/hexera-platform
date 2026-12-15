@@ -1,10 +1,20 @@
 # Responsibility: Refuse a body-fitted run before the mesher starts, through the shared refusal record, when the plan already decides it will fail.
-# Owns: turning plan.py's two refusals into a PreflightRefusal with the right failure cause.
+# Owns: turning plan.py's three refusals into a PreflightRefusal with the right failure cause.
 # Boundaries: it refuses; it never changes a plan to make one fit. Deciding the plan is plan.py's, reporting it is pipeline/executor.py's.
-"""The two things about a body-fitted plan that are known before any mesher runs.
+"""The three things about a body-fitted plan that are known before any mesher runs.
 
 Job ac1daa3e meshed a car for 26 minutes, twice, then failed on something readable from the case
-before snappyHexMesh started. Both refusals here are that shape: arithmetic that settles the run.
+before snappyHexMesh started. All three refusals here are that shape: arithmetic that settles the
+run.
+
+  PLACEMENT. Is the box we would mesh on the geometry we are meant to mesh. Asked FIRST, because
+  the other two are about the mesh and both of them pass on a box of the right size in the wrong
+  place: a domain with the fin field's exact size at an origin 42.03 mm along x from it cleared
+  the resolution check, the grid fit, the zone rule, the depth-plane check and the memory check,
+  then meshed blank metal for five hours and fifty minutes and delivered a correct 59,058,510-cell
+  mesh of 20.81% of the part. `plan.refuse_for_domain_placement` had no caller anywhere in `src/`
+  until this was wired in; `plan.window_inside` and `plan.surface_held` had one reading caller,
+  `Plan.coverage`, and nothing that could stop a run.
 
   RESOLUTION. Below about 6.5 cells across a passage the snap stops working, measured on the real
   coolant surface: at 3.23 across the run reported `Finished meshing with 25 illegal faces` AND
@@ -32,25 +42,58 @@ from __future__ import annotations
 
 from meshpipeline.engines.bodyfit.plan import (
     FLOOR_CELLS_ACROSS,
+    MIN_WINDOW_INSIDE,
     PEAK_BYTES_PER_CELL,
     Plan,
+    refuse_for_domain_placement,
     refuse_for_memory,
     refuse_for_resolution,
+    surface_held,
+    window_inside,
 )
 
 #: The gate these stand in for, so the classifier and the planner read one key for both.
 REFUSAL_GATE = "bodyfit_plan"
 
 
-def check_plan(plan: Plan, *, passage_m: float, available_bytes: float,
+def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_bounds: dict,
                workspace=None, fidelity: str = "", coarser_fidelity: str = ""):
     """The refusal this plan earns, or None.
 
     Writes the record into `workspace` when one is given, which is the only thing that crosses
     from the builder to the executor.
+
+    `surface_bounds` IS REQUIRED AND NOT DEFAULTED, deliberately. It maps a surface name to its
+    measured bounds - `geometry.Composed.fine_field` is what the driver passes - and it is the only
+    thing here that can say whether the domain is in the right PLACE. A default of `{}` would make
+    the placement refusal skippable by omission, which is exactly how
+    `plan.refuse_for_surface_coverage` came to have no caller in `src/` at all. A caller with
+    nothing to measure has to pass `{}` and say so.
     """
     from meshpipeline.contracts.failure_cause import FailureCause
     from meshpipeline.engines.preflight import PreflightRefusal
+
+    # PLACEMENT FIRST. Both refusals below are about the MESH, and a box of the right size in the
+    # wrong place passes both - see this module's header for the five hours and fifty minutes that
+    # cost. The cause is GEOMETRY_REJECTED and not CELL_BUDGET: nothing here is a limit of ours,
+    # and `_NOT_RETRYABLE` already holds that cause because the same file gives the same box again.
+    why = refuse_for_domain_placement(plan.domain, surface_bounds)
+    if why:
+        refusal = PreflightRefusal(
+            gate=REFUSAL_GATE, cause=FailureCause.GEOMETRY_REJECTED.value,
+            builder_text=f"[{REFUSAL_GATE.upper()}] {why}",
+            facts={"reason": why, "deterministic": True, "ladder_exhausted": True,
+                   "window_inside": {k: round(v, 6)
+                                     for k, v in window_inside(plan.domain, surface_bounds).items()},
+                   "surface_held": {k: round(v, 6)
+                                    for k, v in surface_held(plan.domain, surface_bounds).items()},
+                   "floor": MIN_WINDOW_INSIDE,
+                   # A placement refusal is a statement about the FILE and the box read off it,
+                   # never about a machine we did not provision.
+                   "ours_not_theirs": False})
+        if workspace is not None:
+            refusal.write(workspace)
+        return refusal
 
     # THE KEYS THE PRODUCT'S OWN READER READS, and that is the whole reason they are named here.
     # `contracts/failure_cause.py` builds the customer's two sentences from `cells_across` AND

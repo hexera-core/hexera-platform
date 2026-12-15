@@ -138,12 +138,23 @@ def stages(plan: Plan, *, solid_zone: str,
     `castellate=False` against one is refused here and again in `dicts.snappy`, where the text is
     written.
 
-    THE OTHER DIRECTION IS STILL RENDERABLE, DELIBERATELY. `castellate=True` on a plan that carries
-    a `refineMesh` ladder is the measured hexRef8 abort, and it is also the only way to exercise
-    the branch that decides WHERE THE CELLZONES COME FROM - castellation marks them as it cuts,
-    and without it `dicts.surface_to_cell_zones` has to ask the surfaces. Refusing it here would
-    take that branch out of reach of any test. Nothing on the product path can reach it either way:
-    `runner` passes `plan.castellated` and refuses a payload that says otherwise.
+    AND SO IS THE OTHER DIRECTION, NOW. `castellate=True` on a plan that carries a `refineMesh`
+    ladder is the measured hexRef8 abort through `danglingCellRefine` - transition cells in front of
+    snappy's own refiner - so it is the same kind of dictionary as the staircase: one that cannot
+    run. Both are refused here.
+
+    THE REASON THIS GUARD USED TO GIVE FOR STAYING ONE-SIDED WAS FALSE. It said refusing
+    `castellate=True` on a ladder plan "would take that branch out of reach of any test", the branch
+    being the one below that takes the zones from `dicts.complement_zone` when castellation ran and
+    from `dicts.surface_to_cell_zones` when it did not. It would not: a CASTELLATED plan reaches the
+    castellated side with no kwarg at all, because `castellate` then defaults to `Plan.castellated`
+    and that is True - a level-3 render on the default path emits `zoneToCell` with `zones (fluid)`
+    and `action invert`, where a level-0 one emits the `surfaceToCell` dict. The three tests that
+    passed `castellate=True` on a ladder plan were reaching the branch the long way round, and they
+    now pass a castellated plan and no kwarg, which is also what the product does.
+
+    Nothing on the product path could reach either refused shape anyway: `runner` passes
+    `plan.castellated` and refuses a payload that says otherwise.
 
     THE NOTE THAT USED TO STAND HERE WAS WRONG. It said the default was
     "a measured necessity" because snappy aborts in hexRef8 via `danglingCellRefine` on
@@ -211,23 +222,66 @@ def stages(plan: Plan, *, solid_zone: str,
     They said 205,076,034 cells, 2.96x the delivered 69,313,632 and "4.9x CHEAPER" than the
     1,000,276,353 - and no level and no factor in this code produces 205,076,034 (it is reachable
     only from an un-banded cut at an earlier shell factor of 7.6113, i.e. from a version of the
-    estimator that no longer exists). What `plan.plan_castellated` and `Plan.total_cells` give on
-    the real plate, from `measure.wetted_area_by_band` over the customer's own surface and the
-    measured `plan.SHELL_CELLS_PER_CUT`:
+    estimator that no longer exists). THE TABLE THAT REPLACED THEM WAS NOT REPRODUCIBLE EITHER: it
+    priced every row "vs delivered 69,313,632", which is not this plate - the delivered plan is
+    69,704,256 - so it came off a domain this code no longer builds, and its levels 3, 4 and 5 miss
+    the product's own path by 1,540,691, 301,850 and 3,745,639 cells.
 
-        level   total cells    vs delivered 69,313,632   vs the 1,000,276,353   peak at 1,610 B
-          2     292,222,205            4.22x                    0.292x            438 GiB
-          3     287,774,502            4.15x                    0.288x            431 GiB
-          4     346,142,764            4.99x                    0.346x            519 GiB
-          5     458,555,879            6.62x                    0.459x            688 GiB
+    `plan.CASTELLATED_PLATE_PRICE` is now the one table this tree quotes, with its derivation named
+    on the constant and re-derived row by row in
+    `tests/unit/engines/test_the_castellated_plate_price_is_one_table.py`:
 
-    Level 3 is the cheapest this recipe gets on this part: 4.15x the delivered staircase, and
-    0.288x - 3.5x cheaper than - the fine lattice the shipped ladder would need to put the same wall
+        level   total cells    vs the delivered 69,704,256   vs the 1,000,276,353   peak at 1,610 B
+          2     292,218,807            4.192x                       0.292x            470.5 GB
+          3     289,315,193            4.151x                       0.289x            465.8 GB
+          4     345,840,914            4.961x                       0.346x            556.8 GB
+          5     462,301,518            6.632x                       0.462x            744.3 GB
+
+    Level 3 is the cheapest this recipe gets on this part: 4.151x the delivered staircase, and
+    0.289x - 3.5x cheaper than - the fine lattice the shipped ladder would need to put the same wall
     on. Both comparisons still point the way the old note said; it was the absolute figure that was
-    wrong, and wrong in the UNDER-pricing direction by 1.40x to 1.69x. 4.15x the delivered cell
-    count is over the one-hour mesh budget on every measured snap rate and every level is refused
-    for memory on any machine this route can get, so this is a plan the route can now BUILD and
-    price and not yet one it should pick by default: see `driver` and `plan.refuse_for_memory`.
+    wrong, and wrong in the UNDER-pricing direction against EVERY row and not against some of it:
+    1.4249x at level 2, 1.4108x at level 3, 1.6864x at level 4 and 2.2543x at level 5, so the range
+    is 1.4108x to 2.2543x. The "1.40x to 1.69x" this note used to give covers the first three rows
+    and stops a row short of the one where the retired figure was furthest off.
+    GB and not GiB, because `refuse_for_memory` and the preflight facts both divide by 1e9.
+
+    WHICH MACHINES REFUSE WHICH LEVELS, exercised through `plan.refuse_for_memory` itself against
+    `contracts/mesh_machine.MACHINES` rather than asserted. The need is `total_cells * 1,610 B` with
+    `plan.MEMORY_MARGIN` 1.25 on top, and a machine's share is `mesh_machine.USABLE_SHARE` 0.9 of
+    its memory:
+
+        machine             usable          level 2     level 3     level 4     level 5
+                                            588.1 GB    582.2 GB    696.0 GB    930.4 GB
+        Cloud Run job        30.9 GB        refused     refused     refused     refused
+        n2-highmem-8         61.8 GB        refused     refused     refused     refused
+        n2-highmem-16       123.7 GB        refused     refused     refused     refused
+        n2-highmem-32       247.4 GB        refused     refused     refused     refused
+        n2-highmem-64       494.8 GB        refused     refused     refused     refused
+        m1-ultramem-40      928.7 GB        ALLOWED     ALLOWED     ALLOWED     refused
+
+    AND LEVEL 5 IS REFUSED EVEN THERE, at 930.4 GB against 928.7 - which this table used to put at
+    922.8 GB and call ALLOWED, off the old unreproducible cell count. `driver`'s own machine table
+    already said "refused (930.4 needed)" for that row, so the two tables in this tree disagreed
+    about whether the largest machine can build level 5. It cannot, by 1.7 GB.
+
+    So "every level is refused for memory on any machine this route can get", which stood here, is
+    FALSE. Every level is refused on the Cloud Run mesh job and on all four n2-highmem machines, and
+    levels 2, 3 and 4 are ALLOWED on m1-ultramem-40 - which is not an exotic choice but the ceiling
+    `mesh_machine.choose` falls through to, and the machine it returns for those three levels with
+    `over_ceiling` False. Level 5 is the one that does not fit anywhere.
+
+    AND THE GATE COMPARES LIKE WITH LIKE, which is worth saying because the margin between the two
+    units is bigger than the margin between the plan and the machine. `refuse_for_memory` compares
+    `Plan.peak_bytes() * margin` in BYTES against `driver.available_bytes`, which is
+    `mesh_machine.usable_gib(machine) * 1024 ** 3` - also bytes. The refusal text and the preflight
+    facts both divide by 1e9, so they quote GB consistently and a GB figure is never read against a
+    GiB limit.
+
+    4.151x the delivered cell count is over the one-hour mesh budget on every measured snap rate, and
+    the cheapest level needs the largest machine in the table, so this is a plan the route can now
+    BUILD and price and not yet one it should pick by default: see `driver` and
+    `plan.refuse_for_memory`.
 
     The refinements are emitted one axis at a time and in DESCENDING halving count, so the axis
     that needs the most work is done first. The cellSet is recreated before every refinement
@@ -241,13 +295,19 @@ def stages(plan: Plan, *, solid_zone: str,
         raise ValueError("stages needs at least one (surface, zone) pair")
     if castellate is None:
         castellate = plan.castellated
-    elif int(plan.surface_levels) > 0 and not castellate:
+    elif bool(castellate) != bool(plan.castellated):
+        # BOTH DIRECTIONS, because both are dictionaries that cannot run - see this function's
+        # docstring for the false reason the True direction used to be let through on.
         raise ValueError(
-            f"castellate=False contradicts this plan, which asks for surface level "
-            f"{plan.surface_levels} with halvings {tuple(a.halvings for a in plan.axes)}. The dict "
-            f"would carry `refinementSurfaces {{ level (n n); }}` under `castellatedMesh false` "
-            f"and refine nothing - the shape that delivered a staircase and called it "
-            f"body-fitted. Leave it unset and the plan decides")
+            f"castellate={bool(castellate)} contradicts this plan, which asks for surface level "
+            f"{plan.surface_levels} with halvings {tuple(a.halvings for a in plan.axes)}. "
+            + ("The dict would carry `refinementSurfaces { level (n n); }` under `castellatedMesh "
+               "false` and refine nothing - the shape that delivered a staircase and called it "
+               "body-fitted" if plan.castellated else
+               "snappy would run its own refiner over a mesh a `refineMesh` ladder has left "
+               "transition cells in, which is the measured abort in hexRef8 via "
+               "`danglingCellRefine`")
+            + ". Leave it unset and the plan decides")
     # WHICH REGIONS GET LAYERS HAS TO BE SAID, because not every zoned region wants them. The
     # three-region deliverable zones the coolant AND the chip, and the chip is a die: a conduction
     # problem through silicon, with no boundary layer to resolve and nothing gained by extruding

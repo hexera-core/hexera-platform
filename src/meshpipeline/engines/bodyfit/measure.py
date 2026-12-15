@@ -1516,6 +1516,46 @@ def offaxis_share(normals, areas, *, axis_tol_deg: float = AXIS_TOL_DEG) -> floa
     return float(100.0 * a[~on_axis].sum() / a.sum())
 
 
+def surface_offaxis_share(stl, *, band: tuple[float, float] | None = None,
+                          depth_axis: int = 1, axis_tol_deg: float = AXIS_TOL_DEG) -> float:
+    """The off-axis area share of a CAD SURFACE, as a percentage, before any mesh exists.
+
+    `offaxis_pair` answers this for a delivered mesh and its CAD together, which is the comparison
+    `gates.gate_angle` judges. This answers it for the CAD ALONE, which is a question that has to be
+    asked BEFORE a plan is composed: `driver.surface_levels_for` reads it to decide whether a part
+    has an angled wall worth the castellated price at all. A part with none pays 1.370x the cells
+    for a wall it already has, and under `gates.ANGLE_MEANINGFUL_PCT` the angle gate then answers
+    N/A, so nothing could confirm the castellation delivered anything.
+
+    THE NORMALS COME FROM THE WINDING AND NOT FROM THE FILE, which is not an optimisation: every one
+    of the 52,334 facets of the first customer STL stores (0, 0, 0) as its normal. Reading them
+    reports 100.0000% off-axis for ANY part - a null normal normalises to (0, 0, 0), no component of
+    which exceeds `cos(axis_tol_deg)`, so every facet fails the on-axis test and the whole area is
+    counted as angled - and 100% is exactly the answer that would castellate a part with no angled
+    wall in it. The cross product of two edges gives the direction and twice the area, which is the
+    only source either number should come from. Same rule as `offaxis_pair`'s CAD side, same
+    `offaxis_share` underneath, so the decision and the gate cannot drift.
+
+    Measured on the real customer coolant (md5 6eeda216...): 16.7026% whole, 17.1442% in the fine
+    band, 7.7783% in the fine box. On 289 straight axis-aligned channels: 0.0000%.
+
+    `band` restricts to triangles whose CENTROID falls in that span of `depth_axis`, the same rule
+    `wetted_area_by_band` assigns by. Omitted, the whole surface is read - which is what the driver
+    does, because the band is not known until `geometry.compose` has run.
+    """
+    import numpy as np
+
+    t = _stl_triangles(stl)
+    if not len(t):
+        return 0.0
+    if band is not None:
+        t = t[in_band(t.mean(axis=1), band, depth_axis)]
+        if not len(t):
+            return 0.0
+    cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    return float(offaxis_share(cr, 0.5 * np.linalg.norm(cr, axis=1), axis_tol_deg=axis_tol_deg))
+
+
 def internal_faces(polymesh: Path):
     """Centroid, unit normal and area of every INTERNAL face, by Newell's method.
 
@@ -2110,10 +2150,14 @@ def offaxis_pair(p: Patch, tri, *, band: tuple[float, float] | None = None,
     centroid falls inside it are measured.
 
     THE CAD NORMALS COME FROM THE WINDING, NOT FROM THE FILE. Every one of the 52,334 facets of
-    the first customer STL stores (0, 0, 0) as its normal, so reading them would have reported
-    0.0000% off-axis for any part - a CAD with no angled wall, which `gate_angle` answers N/A. The
-    cross product of two edges gives both the direction and twice the area, which is the only
-    source either number should come from.
+    the first customer STL stores (0, 0, 0) as its normal, and reading them reports 100.0000%
+    off-axis for any part - NOT 0.0000%, which is what this note said until it was measured: a null
+    normal normalises to (0, 0, 0), no component of which exceeds `cos(axis_tol_deg)`, so every
+    facet fails the on-axis test and the whole area is counted as angled. So the failure mode is a
+    CAD that appears to be ALL angled wall, against which a correct mesh reads as having flattened
+    almost everything - not a CAD with none, which `gate_angle` would have answered N/A. The cross
+    product of two edges gives both the direction and twice the area, which is the only source
+    either number should come from.
 
     `axis_tol_deg` is RETURNED so the gate compares at the tolerance the measurement used. Both
     constants read 10.0 today; carrying it means they cannot drift apart silently.

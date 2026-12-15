@@ -33,17 +33,24 @@ CHANNEL = 100.63 * UM
 DEPTH = 1.4998 * MM
 HUGE = 1e15          # a box with all the memory in the world
 
+#: The PLACEMENT reading every call here passes, and it is the real one rather than an empty dict.
+#: `check_plan` asks three things now and the first is whether the box is on the part at all; the
+#: plate holds the whole fin field, so it clears that and the two refusals below are what is being
+#: tested. `surface_bounds` is a REQUIRED keyword on purpose - a default would make the placement
+#: refusal skippable by omission, which is how its predecessor came to have no caller in src/.
+ON_THE_PART: dict = {"coolant": (FIN.lo, FIN.hi)}
+
 
 def _plan():
     return plan_for_passages(PLATE, FIN, CHANNEL, DEPTH)
 
 
 def test_a_plan_that_fits_and_resolves_is_not_refused():
-    assert check_plan(_plan(), passage_m=CHANNEL, available_bytes=HUGE) is None
+    assert check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=HUGE) is None
 
 
 def test_a_plan_that_cannot_fit_is_refused_as_OUR_limit_and_not_their_file():
-    r = check_plan(_plan(), passage_m=CHANNEL, available_bytes=13e9)
+    r = check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=13e9)
     assert r is not None
     assert r.cause == FailureCause.CELL_BUDGET.value, (
         f"a size refusal must be CELL_BUDGET, not {r.cause}: it prices the mesh against a box we "
@@ -56,7 +63,7 @@ def test_a_plan_that_cannot_fit_is_refused_as_OUR_limit_and_not_their_file():
 
 def test_a_plan_that_does_not_resolve_its_passage_is_refused_as_under_resolved():
     """The passage is half what the plan was built for, so the plan gives half the cells across."""
-    r = check_plan(_plan(), passage_m=CHANNEL / 2, available_bytes=HUGE)
+    r = check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL / 2, available_bytes=HUGE)
     assert r is not None
     assert r.cause == FailureCause.UNDER_RESOLVED.value
     assert r.facts["cells_across"] < 12
@@ -66,7 +73,7 @@ def test_a_plan_that_does_not_resolve_its_passage_is_refused_as_under_resolved()
 def test_resolution_is_checked_before_memory():
     """A plan that fails both should say the one the customer can act on. An under-resolved plan is
     a resolution problem whatever box it would have run on."""
-    r = check_plan(_plan(), passage_m=CHANNEL / 2, available_bytes=13e9)
+    r = check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL / 2, available_bytes=13e9)
     assert r.cause == FailureCause.UNDER_RESOLVED.value
 
 
@@ -74,7 +81,7 @@ def test_the_refusal_reaches_the_executor_through_the_shared_record(tmp_path):
     """The record is the only thing that crosses from the builder to the executor."""
     ws = tmp_path / "ws"
     ws.mkdir()
-    r = check_plan(_plan(), passage_m=CHANNEL, available_bytes=13e9, workspace=ws)
+    r = check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=13e9, workspace=ws)
     assert r is not None
     assert (ws / PREFLIGHT_RECORD).exists()
     back = read_refusal(ws)
@@ -91,13 +98,13 @@ def test_the_refusal_reaches_the_executor_through_the_shared_record(tmp_path):
 def test_nothing_is_written_when_the_plan_is_fine(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
-    assert check_plan(_plan(), passage_m=CHANNEL, available_bytes=HUGE, workspace=ws) is None
+    assert check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=HUGE, workspace=ws) is None
     assert not (ws / PREFLIGHT_RECORD).exists(), (
         "a plan that passes must leave no refusal behind for the executor to find")
 
 
 def test_the_refusal_text_carries_the_numbers_and_not_an_adjective():
-    r = check_plan(_plan(), passage_m=CHANNEL, available_bytes=13e9)
+    r = check_plan(_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=13e9)
     text = r.builder_text
     assert "GB" in text and "cells" in text
     assert "1610 B/cell" in text or "1610" in text

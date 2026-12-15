@@ -49,6 +49,11 @@ FIN = Box("fin_field", (0.0, 21.610162 * M, 0.0), (57.71 * M, 23.11 * M, 50.01 *
 CHANNEL = 100.63 * UM
 DEPTH = 1.4998 * M
 
+#: The placement reading `check_plan` requires, real rather than empty: the plate holds the whole
+#: fin field, so the first of its three questions passes and the size refusal below is what is
+#: being tested. See the preflight test file for why the keyword has no default.
+ON_THE_PART: dict = {"coolant": (FIN.lo, FIN.hi)}
+
 
 def _plate_plan():
     return plan_for_passages(PLATE, FIN, CHANNEL, DEPTH)
@@ -275,13 +280,13 @@ def test_the_refusal_carries_the_rungs_the_advice_needs():
     advice above has nothing to read."""
     from meshpipeline.engines.bodyfit.preflight import check_plan
     cloud = MM.usable_gib(None) * (1024.0 ** 3)
-    r = check_plan(_plate_plan(), passage_m=CHANNEL, available_bytes=cloud,
+    r = check_plan(_plate_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=cloud,
                    fidelity="standard", coarser_fidelity="draft")
     assert r is not None, "the plate on Cloud Run's share must still be refused"
     assert r.facts["fidelity"] == "standard"
     assert r.facts["coarser_fidelity"] == "draft"
     # ...and a caller that says nothing leaves them empty rather than guessing
-    r2 = check_plan(_plate_plan(), passage_m=CHANNEL, available_bytes=cloud)
+    r2 = check_plan(_plate_plan(), surface_bounds=ON_THE_PART, passage_m=CHANNEL, available_bytes=cloud)
     assert r2 is not None and r2.facts["fidelity"] == "" and r2.facts["coarser_fidelity"] == ""
 
 

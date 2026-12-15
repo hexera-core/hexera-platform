@@ -30,6 +30,7 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from meshpipeline.engines.bodyfit import gates as GATES
 from meshpipeline.engines.bodyfit import plan as PLAN
 
 if TYPE_CHECKING:
@@ -77,17 +78,25 @@ DEFAULT_FIDELITY = "standard"
 #: Zero is still the answer, for a COST reason and not a block. Measured 14 Dec 2026 on the real
 #: customer surface: castellation with no ladder runs, snaps and splits, and it is the only recipe
 #: on this route that has ever moved this part's wall off an axis (16.3004% off-axis against the
-#: CAD's 18.4205%, wall 0.227195 um against the shipped recipe's 10.903432 um). What it costs is
-#: read here, through `geometry.compose` on the customer's own coolant surface over the delivered
-#: plate's domain - the ladder's plan reproduces that run's own 69,704,256 cells, which is what
-#: says the domain is the right one:
+#: CAD's 18.4205%, wall 0.227195 um against the shipped recipe's 10.903432 um).
+#:
+#: THE PRICE, AND THIS IS THE ONE TABLE - `plan.CASTELLATED_PLATE_PRICE` carries it, this module,
+#: `native.stages`, `dicts` and `plan.castellated_cells` all quote THAT, and
+#: `test_the_castellated_plate_price_is_one_table` re-derives every row through the product's own
+#: arithmetic. Two tables used to stand in this tree and neither was reproducible: see that
+#: constant for which was which and how each was derived.
+#:
+#: The derivation: `geometry.compose(rec, corintis_fitted/fluid.stl, surface_levels=N)` with the
+#: DELIVERED plate's own extraction record, read back from its `bodyfit_plan.json` of 10 Dec 2026.
+#: Level 0 through the same call reproduces that run's own 69,704,256 cells exactly, which is what
+#: says the domain is the right one.
 #:
 #:     levels   total cells   vs the ladder   peak at PEAK_BYTES_PER_CELL
 #:       0       69,704,256       1.00x            112.2 GB
-#:       2      292,222,205       4.19x            470.5 GB
-#:       3      289,315,189       4.15x            465.8 GB
-#:       4      345,840,910       4.96x            556.8 GB
-#:       5      462,301,514       6.63x            744.3 GB
+#:       2      292,218,807       4.19x            470.5 GB
+#:       3      289,315,193       4.15x            465.8 GB
+#:       4      345,840,914       4.96x            556.8 GB
+#:       5      462,301,518       6.63x            744.3 GB
 #:
 #: Every level is over the one-hour mesh budget, and what `preflight.check_plan` then says about
 #: each, against every machine `contracts/mesh_machine` can give this route (usable GiB, so already
@@ -107,10 +116,12 @@ DEFAULT_FIDELITY = "standard"
 #: the job actually got, before a mesher starts - and it is not a route this driver picks on its
 #: own.
 #:
-#: HOW TO ASK: say so in the brief. `engine_fallback.wall_fit_request` reads a required wall fit out
-#: of the customer's own words, the same reader `fitness.recommend` uses to choose this engine for
-#: a brief that requires one. A brief that required a body-fitted wall and then got the ladder is
-#: what 14 December was.
+#: HOW TO ASK: say so in the brief AND have a wall that needs it. `engine_fallback.wall_fit_request`
+#: reads a required wall fit out of the customer's own words, the same reader `fitness.recommend`
+#: uses to choose this engine for a brief that requires one. A brief that required a body-fitted
+#: wall and then got the ladder is what 14 December was. But the WORDS are not sufficient on their
+#: own - see `surface_levels_for` and `OFFAXIS_FLOOR_PCT`: a part with no angled wall pays the
+#: castellated price for a wall it does not have.
 DEFAULT_SURFACE_LEVELS = 0
 
 #: The levels a brief that REQUIRES a body-fitted wall earns.
@@ -118,8 +129,8 @@ DEFAULT_SURFACE_LEVELS = 0
 #: 3 BECAUSE IT IS THE CHEAPEST AND NOT BECAUSE IT IS THE FINEST - the level is a COST knob and the
 #: wall cell is the same at every one of them: `compose` reads a 7.5571 x 845.4286 x 99.9997 um
 #: wall cell and 13.0000 cells across the 98.2422 um passage at levels 2, 3, 4 and 5 alike. What
-#: moves is the price, and it is not monotonic - the table above has 3 at 289,315,189 cells against
-#: 2's 292,222,205 and 4's 345,840,910, because more levels buys a coarser background (cheaper) and
+#: moves is the price, and it is not monotonic - the table above has 3 at 289,315,193 cells against
+#: 2's 292,218,807 and 4's 345,840,914, because more levels buys a coarser background (cheaper) and
 #: pays for a thicker buffer shell at a finer cell (dearer), and the two cross between 3 and 4.
 #: Arms D3 and D4 also build the SAME WINDOW MESH cell for cell - 108,312 cells, 363,692 faces and
 #: 148,065 points in both logs - so trading a level against the background size costs nothing at
@@ -128,6 +139,38 @@ DEFAULT_SURFACE_LEVELS = 0
 #: `plan_castellated` states the upper bound: `wall_cell * 2 ** levels` has to fit inside the
 #: domain on every axis, and on this part the depth axis binds.
 BODY_FITTED_SURFACE_LEVELS = 3
+
+#: HOW MUCH ANGLED WALL A PART HAS TO HAVE BEFORE BODY-FITTING IT IS WORTH ANYTHING, as a share of
+#: wetted area more than `measure.AXIS_TOL_DEG` off every axis.
+#:
+#: IT IS `gates.ANGLE_MEANINGFUL_PCT` AND NOT A NEW NUMBER, deliberately, because the two decisions
+#: have to agree. Below that share `gates.gate_angle` answers N/A - "there is no angled wall to
+#: flatten and this window cannot judge it" - so a route that castellated under this floor would
+#: pay the castellated price to produce a wall its own gate then declines to judge. The engine
+#: would be buying something the product cannot tell it got.
+#:
+#: WHAT THE WORDS ALONE COST, measured through `geometry.compose` at levels 0 and 3 on a simple
+#: axis-aligned part - 289 straight rectangular channels, 100 um wide on a 200 um pitch, 1.5 mm
+#: deep and 50 mm long in a 57.7 x 1.5 x 50 mm field, so the plate's own scale with every face on
+#: an axis:
+#:
+#:     levels   total cells   peak        cells across the 100 um passage   off-axis share
+#:       0       60,498,724    97.40 GB              13.0000                   0.0000%
+#:       3       82,861,174   133.41 GB              13.0000                   0.0000%
+#:
+#: 1.370x the cells and 36.0 GB more peak for the same resolution and the same wall, because
+#: `plan_castellated` prices by wetted area and a shell factor and has NO TERM for how much of the
+#: wall is angled - the multiple is paid whether or not there is an angle to fit. The real plate
+#: pays 4.151x for 18.4205% of CAD it genuinely cannot staircase; this part pays 1.370x for
+#: 0.0000%. (The refuter's figure for this was "4.15x the cells for nothing": 4.151x is the plate's
+#: own ratio and the penalty on an axis-aligned part at plate scale measures 1.370x. Real, smaller.)
+#:
+#: Measured on the real customer coolant with the same instrument, for the other side of the line:
+#: 16.7026% off-axis over the whole surface, 17.1442% inside the fine band, 7.7783% inside the fine
+#: box. Every window of it is more than sixteen times this floor, so the plate's verdict does not
+#: depend on which window the share is read over - which is why `surface_levels_for` reads the
+#: whole surface and does not need the band, which is not known until `compose` has run.
+OFFAXIS_FLOOR_PCT = GATES.ANGLE_MEANINGFUL_PCT
 
 
 def _finer(fidelity: str) -> str:
@@ -157,17 +200,43 @@ def cells_across_for(fidelity: str) -> int:
     return FIDELITY_ACROSS.get(fidelity or DEFAULT_FIDELITY, FIDELITY_ACROSS[DEFAULT_FIDELITY])
 
 
-def surface_levels_for(state, workspace=None) -> tuple[int, str]:
+def surface_levels_for(state, workspace=None, fluid_stl=None) -> tuple[int, str]:
     """How many snappy surface levels this attempt asks for, and WHY, in one sentence.
 
-    Returns `DEFAULT_SURFACE_LEVELS` and the reason for it unless the brief REQUIRES a body-fitted
-    wall, in which case the route castellates - because that is the only recipe measured to deliver
-    one, and because `spec.delivered_mesh.walls` says this engine delivers one. An engine whose
-    declaration says "body-fitted" and whose default recipe delivers a wall 100.0000% axis-aligned
-    is telling the customer the wrong thing in the one field `fitness.recommend` reads, and
-    14 December is what that costs: the recommendation flipped to this engine on the turn the
-    customer wrote the words, and four 2.4 h attempts later they were told their cells were badly
-    shaped.
+    TWO CONDITIONS, NOT ONE: the brief has to REQUIRE a body-fitted wall AND the part has to HAVE
+    an angled wall. Either alone is the wrong answer.
+
+    THE BRIEF, because castellation is the only recipe measured to deliver a body-fitted wall and
+    `spec.delivered_mesh.walls` says this engine delivers one. An engine whose declaration says
+    "body-fitted" and whose default recipe delivers a wall 100.0000% axis-aligned is telling the
+    customer the wrong thing in the one field `fitness.recommend` reads, and 14 December is what
+    that costs: the recommendation flipped to this engine on the turn the customer wrote the words,
+    and every attempt the budget allowed later they were told their cells were badly shaped. How
+    many that is, is `builder.settings.BUILDER_MAX_TOTAL_ATTEMPTS` and nothing here should restate
+    it - 3 at the shipped default (`MAX_BUILDER_RETRIES` 1) and 5 on the stack this was measured on,
+    where the containers carry `MAX_BUILDER_RETRIES=3`. The "four 2.4 h attempts" this note used to
+    quote is `1 + MAX_BUILDER_RETRIES` at the deployed value, which is neither the setting nor the
+    product's own ceiling, and it read as a fact about the route when it is a fact about one
+    environment's configuration.
+
+    AND THE PART, because the price is paid whether or not there is an angle to fit.
+    `plan_castellated` prices by wetted area and a shell factor and has no term for the wall's
+    angle, so an axis-aligned part asking for a body-fitted wall pays 1.370x the cells and 36.0 GB
+    more peak for a wall it already had - measured, see `OFFAXIS_FLOOR_PCT`. Worse than wasteful:
+    under `gates.ANGLE_MEANINGFUL_PCT` the product's own angle gate answers N/A, so nothing would
+    even be able to say the castellation delivered anything. A part a staircase already fits gets
+    the staircase, and the reason says so in the words the customer used.
+
+    THE SHARE IS THE PRODUCT'S OWN INSTRUMENT, `measure.surface_offaxis_share`, over the whole
+    coolant surface - the same `offaxis_share` the angle gate judges a delivered mesh with, so the
+    two cannot drift. Whole surface and not a band, because the band is not known until `compose`
+    has run and this choice has to be made before it; on the real plate the whole surface reads
+    16.7026% against the fine band's 17.1442% and the fine box's 7.7783%, all three more than
+    sixteen times the floor, so the window does not change the verdict.
+
+    `fluid_stl` UNREADABLE OR ABSENT DOES NOT SILENTLY STAIRCASE A BRIEF THAT ASKED: with no
+    surface to measure the brief decides alone, which is the behaviour before this check existed.
+    Refusing on an unreadable surface is `geometry.compose`'s job and it runs next.
 
     The reason travels with the number because both go in the log and in the plan's facts: a run
     that castellated and a run that did not must be distinguishable afterwards without re-deriving
@@ -196,15 +265,36 @@ def surface_levels_for(state, workspace=None) -> tuple[int, str]:
 
     want = wall_fit_request(_say("request_txt", "request.txt"),
                             _say("review_brief_txt", "review_brief.txt"))
-    if want == "body-fitted":
-        return BODY_FITTED_SURFACE_LEVELS, (
-            f"the brief requires a {want} wall, so the local refinement is snappy's own "
-            f"castellation at level {BODY_FITTED_SURFACE_LEVELS} and there is no refineMesh "
-            f"ladder - the only recipe measured to put this part's wall off an axis")
-    return DEFAULT_SURFACE_LEVELS, (
-        "no body-fitted wall was required in the brief, so this plan takes the shipped refineMesh "
-        "ladder and no surface level. That wall is axis-aligned: the ladder subdivides the "
-        "lattice and nothing snaps off it")
+    if want != "body-fitted":
+        return DEFAULT_SURFACE_LEVELS, (
+            "no body-fitted wall was required in the brief, so this plan takes the shipped "
+            "refineMesh ladder and no surface level. That wall is axis-aligned: the ladder "
+            "subdivides the lattice and nothing snaps off it")
+    share = None
+    if fluid_stl is not None:
+        from meshpipeline.engines.bodyfit.measure import surface_offaxis_share
+
+        try:
+            share = surface_offaxis_share(fluid_stl)
+        except (OSError, ValueError) as exc:
+            logger.info("bodyfit: the coolant surface's angle could not be read (%s), so the "
+                        "brief decides the recipe alone", exc)
+    if share is not None and share < OFFAXIS_FLOOR_PCT:
+        return DEFAULT_SURFACE_LEVELS, (
+            f"the brief requires a {want} wall and this part does not have one to fit: "
+            f"{share:.4f}% of its wetted area points more than {GATES.ANGLE_AXIS_TOL_DEG:g} "
+            f"degrees off every axis, against a floor of {OFFAXIS_FLOOR_PCT:g}%. Its walls are "
+            f"already on the lattice, so the shipped refineMesh ladder puts the mesh ON them and "
+            f"castellating would cost about 1.4x the cells for a wall that is already fitted - "
+            f"and under that floor the angle gate itself answers N/A, so nothing could even "
+            f"confirm it had been delivered")
+    said = (f"{share:.4f}% of its wetted area is off-axis" if share is not None
+            else "its angle was not readable here")
+    return BODY_FITTED_SURFACE_LEVELS, (
+        f"the brief requires a {want} wall and this part has one to fit ({said}, against a floor "
+        f"of {OFFAXIS_FLOOR_PCT:g}%), so the local refinement is snappy's own castellation at "
+        f"level {BODY_FITTED_SURFACE_LEVELS} and there is no refineMesh ladder - the only recipe "
+        f"measured to put this part's wall off an axis")
 
 
 def available_bytes(workspace) -> float:
@@ -299,7 +389,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             return False, STOP_REVIEWED_CASE_REPEATS, run.outcome(
                 produced_deliverable=False, failure_marker=STOP_REVIEWED_CASE_REPEATS)
 
-    levels, levels_why = surface_levels_for(state, ws)
+    levels, levels_why = surface_levels_for(state, ws, fluid_stl)
     logger.info("bodyfit: surface_levels=%d - %s - job_id=%s", levels, levels_why, job_id)
     try:
         composed = await asyncio.to_thread(
@@ -334,8 +424,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if machine.get("where") == "gce":
         logger.info("bodyfit: %s - job_id=%s", machine.get("words"), job_id)
 
+    # `surface_bounds` IS WHAT MAKES THE PLACEMENT REFUSAL REACHABLE, and it is named here rather
+    # than defaulted in `check_plan` so it cannot be skipped by omission. The name travels into the
+    # customer's refusal text ("only 18.80% of the box to be meshed is inside your coolant"), so it
+    # is the word the brief uses and not an internal one.
     refusal = PF.check_plan(composed.plan, passage_m=composed.across_passage_m,
                             available_bytes=available_bytes(ws), workspace=ws,
+                            surface_bounds={
+                                "coolant": (composed.fine_field.lo, composed.fine_field.hi)},
                             fidelity=fidelity, coarser_fidelity=_coarser(fidelity))
     if refusal is not None:
         logger.warning("bodyfit: the plan was refused before meshing - %s - job_id=%s",
@@ -381,13 +477,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     note_native_pass(ws, 1)
     note_native_payload(ws, [R.PLAN_NAME, f"{SURFACE_DIR}/{FLUID_STL}"])
 
-    # WHERE THIS DOMAIN SITS RELATIVE TO WHAT IT IS MESHING, on every run. `plan.window_inside` and
-    # `plan.surface_held` had no caller in src/ at all - only the devtools window harness - so
-    # nothing the PRODUCT ran ever read them: a domain with the fin field's exact SIZE at an origin
-    # 42.03 mm away from it passed every other check here and meshed blank metal for 5 h 50 m.
-    # Reported and not refused, because `plan.refuse_for_surface_coverage`'s 0.50 floor is about an
-    # operator's typed window and the delivered plate's own domain scores 18.80% against it.
-    _cov = composed.plan.coverage()
+    # WHERE THIS DOMAIN SITS RELATIVE TO WHAT IT IS MESHING, on every run. This is the READING; the
+    # REFUSAL is `plan.refuse_for_domain_placement` in `preflight.check_plan` above, which runs
+    # before this point and before any mesher. Logged against the measured fine field, which is the
+    # box the refusal is taken against and the only one a castellated plan can be read on at all.
+    _cov = composed.facts.get("coverage_fine_field") or composed.plan.coverage()
     logger.info("bodyfit: domain coverage - inside %s, holds %s - job_id=%s",
                 {k: f"{v * 100:.2f}%" for k, v in _cov["window_inside"].items()},
                 {k: f"{v * 100:.2f}%" for k, v in _cov["surface_held"].items()}, job_id)

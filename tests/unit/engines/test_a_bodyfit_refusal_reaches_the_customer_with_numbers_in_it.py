@@ -29,6 +29,13 @@ from meshpipeline.engines.bodyfit.preflight import check_plan
 CHANNEL = 100.63e-6
 BAND = 1.500e-3
 
+#: THE BOUNDS THE PLACEMENT REFUSAL MEASURES AGAINST, which `check_plan` now asks for and does not
+#: default, so that it cannot be skipped by omission. This is the plate's own fin field, the box
+#: `_plate` sizes its plan from, so the domain holds 100.00% of it and the placement refusal is
+#: silent - which is the point here: this file is about the two refusals that come AFTER it, and
+#: they have to be reachable with a domain that is in the right place.
+ON_THE_PART: dict = {"coolant": ((0.0361, 0.0216102, 0.0286), (0.0938, 0.0231102, 0.0786))}
+
 
 def _plate():
     """The plate domain with NO depth planes, so 52,950,580 is the right answer here and is the
@@ -46,7 +53,8 @@ def _coarse():
 
 
 def test_a_size_refusal_tells_the_customer_the_cell_count_and_the_limit():
-    r = check_plan(_plate(), passage_m=CHANNEL, available_bytes=13e9)
+    r = check_plan(_plate(), passage_m=CHANNEL, available_bytes=13e9,
+                   surface_bounds=ON_THE_PART)
     assert r is not None and r.cause == FailureCause.CELL_BUDGET.value
     assert r.facts["cells"] == 52_950_580
     assert r.facts["limit"] > 0
@@ -58,7 +66,8 @@ def test_a_size_refusal_tells_the_customer_the_cell_count_and_the_limit():
 
 
 def test_a_resolution_refusal_tells_the_customer_what_it_got_and_what_it_needs():
-    r = check_plan(_coarse(), passage_m=20e-6, available_bytes=1e15)
+    r = check_plan(_coarse(), passage_m=20e-6, available_bytes=1e15,
+                   surface_bounds=ON_THE_PART)
     assert r is not None and r.cause == FailureCause.UNDER_RESOLVED.value
     assert r.facts["needed"] == 12
     what, _ = describe(r.cause, r.facts)
@@ -71,7 +80,7 @@ def test_the_across_cell_in_the_facts_is_the_delivered_cell_on_the_across_axis()
     """It used to be `min(target_m)`, which is the cell the plan ASKED for on whichever axis
     happened to be smallest - so the number in the refusal was not the number in the count."""
     p = _plate()
-    r = check_plan(p, passage_m=20e-6, available_bytes=1e15)
+    r = check_plan(p, passage_m=20e-6, available_bytes=1e15, surface_bounds=ON_THE_PART)
     assert r is not None
     want = round(p.delivered_m[p.across_axis] * 1e6, 4)
     assert r.facts["across_cell_um"] == want
@@ -80,7 +89,8 @@ def test_the_across_cell_in_the_facts_is_the_delivered_cell_on_the_across_axis()
 
 def test_an_arithmetic_refusal_is_not_retryable_because_a_retry_builds_the_same_plan():
     for passage, avail in ((20e-6, 1e15), (CHANNEL, 13e9)):
-        r = check_plan(_plate(), passage_m=passage, available_bytes=avail)
+        r = check_plan(_plate(), passage_m=passage, available_bytes=avail,
+                       surface_bounds=ON_THE_PART)
         assert r is not None
         assert r.facts["deterministic"] is True
         assert r.facts["ladder_exhausted"] is True, (
@@ -90,4 +100,5 @@ def test_an_arithmetic_refusal_is_not_retryable_because_a_retry_builds_the_same_
 
 
 def test_a_plan_that_fits_and_resolves_earns_no_refusal():
-    assert check_plan(_plate(), passage_m=CHANNEL, available_bytes=1e15) is None
+    assert check_plan(_plate(), passage_m=CHANNEL, available_bytes=1e15,
+                      surface_bounds=ON_THE_PART) is None

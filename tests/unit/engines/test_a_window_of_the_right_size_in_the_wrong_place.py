@@ -18,13 +18,30 @@ wholly inside it. The failure was never that too little of the part was in the w
 too much of the window was outside the part. So the number that says something is the fraction of
 the WINDOW inside each surface.
 
-AND THE REFUSAL BELONGS TO THE OPERATOR'S HARNESS AND NOT TO THE PRODUCT, which is what this file
-now also pins. `refuse_for_surface_coverage` has a caller:
-`devtools/semiconductor/bodyfit_engine_three.py`, whose `--window` / `--plate` box is the typed one
-this whole file is about. It has no caller in `src/` and it cannot be given one - measured against
-the DELIVERED Corintis plate's own plan, the product's domain (the part's own bounding box) scores
-18.80% against that 0.50 floor, so wiring it into the pre-flight would refuse the mesh the customer
-was shipped. The product reads the same two numbers through `Plan.coverage` and only REPORTS them.
+AND THE PRODUCT REFUSES ON THE PAIR, which is what this file now pins and what it used to deny.
+`refuse_for_surface_coverage`, the ONE-SIDED floor, stays in the operator's harness
+(`devtools/semiconductor/bodyfit_engine_three.py`), whose `--window` / `--plate` box is the typed
+one this whole file is about. This file used to conclude from one measurement that NO refusal could
+be wired into the product: the delivered plate's own domain scores 18.80% on `window_inside`, under
+the 0.50 floor, so that floor alone would refuse the deliverable. The measurement is right and the
+conclusion is wrong - at 20.81% against 18.80% the one-sided floor REFUSES THE MESH THAT WAS SHIPPED
+AND ADMITS THE ONE THAT WASTED THE DAY. What separates them is the second number:
+
+    case                                          inside   holds   placement verdict
+    the DELIVERED plate, 10 Dec (its plan json)   18.80%  100.00%  accepted
+    the 5 h 50 m `--plate` window                 20.81%   20.81%  REFUSED
+    the 0.8 mm reference probe                   100.00%    0.02%  accepted
+    a 1 mm window inside the die, no coolant       0.00%    0.00%  REFUSED
+
+So `plan.refuse_for_domain_placement` refuses a surface only when BOTH readings are under the floor,
+and `preflight.check_plan` asks it FIRST on every job - ahead of the resolution check, the memory
+check and any mesher.
+
+AND IT IS NOT 14 DECEMBER THAT THIS CATCHES. There is no separate 14 December plan: the only two
+`bodyfit_plan.json` files on the machine are both the delivered 10 December one, and 14 December's
+defect was a brief that required a body-fitted wall and got the staircase - which is
+`driver.surface_levels_for`'s business and not this reading's. The job this catches is the 5 h 50 m
+window, whose plan is the one below.
 
 Every number in here is measured off the real files, not invented.
 """
@@ -163,7 +180,7 @@ def test_a_window_is_allowed_a_margin_and_the_floor_is_half():
 
 
 # #
-# the 0.50 floor that used to refuse on this number, and the delivered mesh that refutes it
+# the one-sided floor, the delivered mesh, and the pair that tells them apart
 # #
 #: The DELIVERED Corintis plate's own plan, from its `bodyfit_plan.json` of 10 Dec 2026 - the
 #: domain the product builds (the part's own commensurate bounding box) and the fine box the
@@ -174,22 +191,147 @@ DELIVERED_FINE = P.Box("fine", (-0.007076315116, 0.021610178053, 0.015974188223)
                        (0.05291871354, 0.03344617784, 0.067824631929))
 
 
-def test_the_half_floor_would_refuse_the_mesh_the_customer_was_shipped():
-    """Why this refusal stays in the operator's harness and does NOT move into `preflight`.
+def test_the_one_sided_floor_refuses_the_mesh_the_customer_was_shipped():
+    """Why the ONE-SIDED floor stays in the operator's harness and does not move into `preflight`.
 
-    The product never chooses a window: `geometry.part_box` makes the domain the part's own
-    bounding box. Measured on the plate that WAS delivered, that domain holds all of the fin field
-    and is 18.80% inside it - under the 0.50 floor. Wiring the floor into the pre-flight would
-    refuse the deliverable, so the product reads the number and reports it instead.
+    The product never chooses a window: `geometry.part_box` makes the domain the part's own bounding
+    box, so it is mostly metal by construction. Measured on the plate that WAS delivered, that
+    domain holds all of the fin field and is 18.7986% inside it - under the 0.50 floor. This is the
+    measurement the module docstring used to draw the wrong conclusion from.
     """
     bounds = {"coolant": (DELIVERED_FINE.lo, DELIVERED_FINE.hi)}
     inside = P.window_inside(DELIVERED_DOMAIN, bounds)
     held = P.surface_held(DELIVERED_DOMAIN, bounds)
-    assert inside["coolant"] == pytest.approx(0.1880, abs=5e-4)
+    assert inside["coolant"] == pytest.approx(0.187986, abs=1e-6)
     assert held["coolant"] == pytest.approx(1.0, abs=1e-6)
-    assert P.refuse_for_surface_coverage(DELIVERED_DOMAIN, bounds), (
-        "the floor passes the delivered plate's own domain, so this file's reason for keeping the "
-        "refusal out of the pre-flight no longer holds and should be re-measured")
+    assert P.refuse_for_surface_coverage(DELIVERED_DOMAIN, bounds)
+
+
+def test_the_one_sided_floor_has_it_exactly_backwards():
+    """The whole case for reading two numbers, in one comparison.
+
+    The typed window that wasted five hours and fifty minutes scores HIGHER on `window_inside` than
+    the plate that was delivered - 20.81% against 18.80%. Any floor on that number alone either
+    admits both or refuses both, and the ordering means the one that refuses the delivered mesh
+    admits the wasted one.
+    """
+    delivered = P.window_inside(DELIVERED_DOMAIN,
+                                {"coolant": (DELIVERED_FINE.lo, DELIVERED_FINE.hi)})["coolant"]
+    wasted = P.window_inside(TYPED, {"coolant": FIN})["coolant"]
+    assert wasted > delivered, (wasted, delivered)
+    assert delivered == pytest.approx(0.187986, abs=1e-6)
+    assert wasted == pytest.approx(0.2081, abs=5e-4)
+
+
+def test_the_delivered_plate_passes_the_placement_refusal():
+    """THE DELIVERED 10 DECEMBER PLAN IS NOT REFUSED, which is the whole constraint on this check.
+
+    Its domain is 18.80% inside the fin field and holds 100.00% of it, and a margin of metal around
+    the passages is a region of the mesh in its own right. One reading under the floor is not a
+    misplaced domain.
+    """
+    bounds = {"coolant": (DELIVERED_FINE.lo, DELIVERED_FINE.hi)}
+    assert P.refuse_for_domain_placement(DELIVERED_DOMAIN, bounds) == ""
+
+
+def test_the_five_hour_fifty_window_is_refused_by_the_placement_refusal():
+    """AND THE JOB THAT MESHED BLANK METAL IS, which is the other half.
+
+    Same size as the fin field, origin 42.03 mm along x from it: neither on the part nor holding
+    it. The refusal has to say the measured percentage and what it means, because it is what the
+    customer reads.
+    """
+    why = P.refuse_for_domain_placement(TYPED, {"coolant": FIN, "chip": CHIP})
+    assert why
+    assert "20.81%" in why
+    assert "floor of 50%" in why
+    assert "coolant" in why
+    # where both things are, or it cannot be acted on
+    assert "36.1000" in why and "93.8000" in why
+    assert "-5.9275" in why or "5.9275" in why
+    # ...and it says what the pair means, not just that a number was low
+    assert "mostly metal is fine" in why
+
+
+def test_the_probe_and_the_measured_window_both_pass_the_placement_refusal():
+    """The two shapes a one-sided floor in either direction would have refused."""
+    assert P.refuse_for_domain_placement(PROBE, {"coolant": FIN, "chip": CHIP}) == "", (
+        "a small probe wholly inside the fins is a good window and holds almost none of them")
+    assert P.refuse_for_domain_placement(MEASURED, {"coolant": FIN, "chip": CHIP}) == ""
+
+
+def test_a_window_with_no_coolant_near_it_is_refused_on_the_coolant_alone():
+    """Measured: 20,400 cells in ONE region, fluid 0 and chip 0. It is inside the die's bounds, so
+    the chip reads 1.0 and only the worst surface says anything."""
+    why = P.refuse_for_domain_placement(EMPTY, {"coolant": FIN, "chip": CHIP})
+    assert why and "coolant" in why
+    assert "chip" not in why, "the die is fully inside this box, so it is not what is wrong"
+
+
+def test_the_placement_refusal_is_what_the_preflight_asks_first():
+    """Wired in, and asked BEFORE the two refusals that pass on a box of the right size.
+
+    The resolution check and the memory check are both about the mesh and both passed on the 5 h
+    50 m window. A plan that is misplaced AND too coarse has to be told about the placement, because
+    making it finer cannot move it onto the part.
+    """
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.bodyfit.preflight import check_plan
+
+    plan = P.Plan(domain=TYPED,
+                  axes=(P.Axis("x", 7.5570933846153844e-06, 6),
+                        P.Axis("y", 0.0008454285562142857, 0),
+                        P.Axis("z", 9.99997236949737e-05, 2)),
+                  fine=P.Box("fine", TYPED.lo, TYPED.hi))
+    bounds = {"coolant": FIN}
+    r = check_plan(plan, passage_m=98.242214e-6, available_bytes=1e15, surface_bounds=bounds)
+    assert r is not None, "a domain 42 mm off the part must not reach a mesher"
+    assert r.cause == FailureCause.GEOMETRY_REJECTED.value, (
+        f"a misplaced box is a statement about the file and the box read off it, not about a "
+        f"machine we did not provision: {r.cause}")
+    assert r.facts["ladder_exhausted"] is True, "the same file gives the same box again"
+    assert r.facts["window_inside"]["coolant"] == pytest.approx(0.2081, abs=5e-4)
+    assert r.facts["surface_held"]["coolant"] == pytest.approx(0.2081, abs=5e-4)
+    # and the same plan, too coarse as well, is still told about the PLACEMENT first
+    coarse = check_plan(plan, passage_m=98.242214e-6 / 20, available_bytes=1e15,
+                        surface_bounds=bounds)
+    assert coarse is not None and coarse.cause == FailureCause.GEOMETRY_REJECTED.value
+
+
+def test_the_delivered_plan_reaches_no_refusal_at_all_through_the_preflight():
+    """The 10 December plan, through the same door, on a machine that can hold it."""
+    from meshpipeline.engines.bodyfit.preflight import check_plan
+
+    plan = P.Plan(domain=DELIVERED_DOMAIN,
+                  axes=(P.Axis("x", 7.5570933846153844e-06, 6),
+                        P.Axis("y", 0.0008454285562142857, 0),
+                        P.Axis("z", 9.99997236949737e-05, 2)),
+                  fine=DELIVERED_FINE)
+    r = check_plan(plan, passage_m=98.242214e-6, available_bytes=1e15,
+                   surface_bounds={"coolant": (DELIVERED_FINE.lo, DELIVERED_FINE.hi)})
+    assert r is None, f"the delivered plate must still be buildable: {r and r.builder_text}"
+
+
+def test_the_driver_passes_the_bounds_the_placement_refusal_needs():
+    """Read off the source, because the whole finding was a check with no caller.
+
+    `surface_bounds` has no default in `check_plan`, so a caller cannot omit it by accident - but it
+    could still be handed an empty dict, which reads the same as no check. This pins the driver's
+    own call to the measured fine field.
+    """
+    import ast
+    import inspect
+
+    from meshpipeline.engines.bodyfit import driver as DRV
+
+    call = next((n for n in ast.walk(ast.parse(inspect.getsource(DRV)))
+                 if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("check_plan")), None)
+    assert call is not None, "driver no longer calls check_plan"
+    kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    assert "surface_bounds" in kw, "the placement refusal would never fire"
+    assert "fine_field" in kw["surface_bounds"], (
+        f"the bounds must be the MEASURED fine field - a castellated plan's own `fine` box IS its "
+        f"domain and reads 100% against itself: {kw['surface_bounds']}")
 
 
 def test_the_reading_is_taken_on_every_run_off_the_plan_s_own_boxes():

@@ -102,6 +102,13 @@ class Composed:
     along_pitch_m: float | None
     depth_planes: tuple[float, ...]
     facts: dict
+    #: THE BOX THE PLAN WAS SIZED FROM, as measured off the CAD by `fine_field` - the fine scale's
+    #: own box on a part with two scales, the whole coolant on a part with one. Carried separately
+    #: from `plan.fine` because the two are not the same thing on a castellated plan, where
+    #: `plan_castellated` sets `fine = domain` and a coverage reading off it compares the domain
+    #: with itself. `preflight.check_plan` refuses a domain that is not on THIS box, so it has to
+    #: survive the choice of recipe.
+    fine_field: PL.Box = None  # type: ignore[assignment]
 
     @property
     def axis_names(self) -> tuple[str, str, str]:
@@ -304,12 +311,19 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
 
     AND IT IS PRICED BY WETTED AREA. `Plan.castellated_cells` needs
     `measure.wetted_area_by_band`'s rows or it prices a castellated plan at its background alone -
-    on the real plate at level 4, its 515,328-cell background against the 346,142,764 the area
-    gives. THAT FIGURE IS ARITHMETIC, not a measurement: a wetted area measured off the customer's
-    surface times a shell factor measured on four window meshes, with nothing at plate scale ever
-    built (the "measured 205 million" that stood here is not reachable from this code at any level -
-    `native.stages` carries the table). The area is read here, off the same surface the axes were
-    read off, because this is the only pass that has the CAD.
+    on the real plate at level 4, the 601,216-cell block stack it is without the area against the
+    345,840,914 the area gives (`plan.CASTELLATED_PLATE_PRICE`, which is the one table this tree
+    quotes and which is derived through THIS function). THAT FIGURE IS ARITHMETIC, not a
+    measurement: a wetted area measured off
+    the customer's surface times a shell factor measured on four window meshes, with nothing at
+    plate scale ever built (the "measured 205 million" that stood here is not reachable from this
+    code at any level). The area is read here, off the same surface the axes were read off, because
+    this is the only pass that has the CAD.
+
+    THE FIGURES THAT USED TO STAND HERE CAME OFF THE SIZING PASS, which is the wrong domain: the
+    "515,328-cell background" matches no level of either pass, and the sizing pass on the raw
+    non-commensurate domain prices level 4 at 257,664 cells where the plan that gets built is
+    345,840,914. Everything quoted anywhere now comes from `CASTELLATED_PLATE_PRICE`.
 
     AND THE DEPTH AXIS IS WHY `castellated_cells` HAD TO BE FIXED PER AXIS. `choose_axes` above
     takes `depth_axis` from the fine field's thinnest extent, so it is the CAD's choice; the pricer
@@ -369,11 +383,16 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
         facts["wall_cell_m"] = [round(v, 12) for v in plan.wall_cell_m]
         facts["castellated_cells"] = plan.castellated_cells()
         facts["wetted_area_rows"] = len(area)
-    # WHERE THE DOMAIN SITS RELATIVE TO WHAT IT IS MESHING, read on every run - see
-    # `Plan.coverage` and `plan.window_inside`. A reading and not a refusal:
-    # `plan.refuse_for_surface_coverage`'s 0.50 floor is the operator window harness's, and the
-    # delivered plate's own domain scores 18.80% against it and was shipped.
+    # WHERE THE DOMAIN SITS RELATIVE TO WHAT IT IS MESHING, read on every run - see `Plan.coverage`
+    # and `plan.window_inside`. Read against the MEASURED fine field as well as the plan's own
+    # boxes, because those two differ on a castellated plan and only the first can be refused on:
+    # `preflight.check_plan` takes `fine_field` below and `plan.refuse_for_domain_placement`.
     facts["coverage"] = plan.coverage()
+    facts["coverage_fine_field"] = {
+        "window_inside": {k: round(v, 6) for k, v in PL.window_inside(
+            plan.domain, {FINE_NAME: (fine.lo, fine.hi)}).items()},
+        "surface_held": {k: round(v, 6) for k, v in PL.surface_held(
+            plan.domain, {FINE_NAME: (fine.lo, fine.hi)}).items()}}
     facts["cells"] = plan.total_cells()
     facts["delivered_cell_m"] = [round(v, 12) for v in plan.delivered_m]
     facts["background_cell_m"] = [round(v, 12) for v in plan.background_m]
@@ -381,7 +400,7 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
     facts["cells_across"] = round(plan.cells_across(across_passage_m), 4)
     return Composed(plan=plan, across_axis=across_axis, depth_axis=depth_axis,
                     along_axis=along_axis, across_passage_m=across_passage_m, depth_m=depth_m,
-                    along_pitch_m=pitch, depth_planes=planes, facts=facts)
+                    along_pitch_m=pitch, depth_planes=planes, facts=facts, fine_field=fine)
 
 
 __all__ = ["Composed", "GeometryUnreadable", "choose_axes", "compose", "depth_planes",
