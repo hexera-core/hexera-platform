@@ -128,6 +128,10 @@ async def cancel_job(job_id: uuid.UUID, *, owner_id: str, organization_id: str =
     await _revoke_launch(row_id)
     from meshpipeline.application import outbox_publisher
     await outbox_publisher.deliver_own_terminal_event(session_factory, row_id)
+    # MESSAGES SENT DURING THE RUN THAT NO BUILD TOOK UP (review 4): the user is told they were not built, are kept,
+    # and go into the next run - the same step every other ending takes (the stopped worker is fenced and says nothing)
+    from meshpipeline.application.engineer_followup import after_run
+    await after_run(str(row_id), db_factory=session_factory)
     return CancelOutcome(CancelResult.cancelled, JobStatus.cancelled, reason or None)
 
 

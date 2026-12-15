@@ -100,7 +100,8 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
     before = owed(str(session.id)) or {}
     try:
         _write_owed(str(session.id), {"key": key, "status": "thinking", "since": time.time(),
-                                      "plan": before.get("plan") or ""})
+                                      "plan": before.get("plan") or "",
+                                      **({"job_id": str(job_id)} if running and job_id else {})})
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
                                    faces=[dict(f) for f in faces or ()], source=source,
                                    images=[{k: r.get(k) for k in ("id", "kind", "mime", "name")}
@@ -116,6 +117,49 @@ async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
     """THE PLAN STAYS OFFERED after the engineer answers (the message authority's own transition)."""
     from meshpipeline.agents.intake import message as msg
     return await msg.offer_plan_again(session_id, session_repo=session_repo, db_factory=db_factory)
+
+
+#: a message sent during a run that could not be kept beside it (the store refused it)
+NOT_KEPT = ("Your message could not be kept for this run, so it will not be built. Please send it again once the run "
+            "has ended.")
+#: how long after its run ended a message's follow-up is waited for when the run's end never said it was dealt with
+#: (a worker killed outright): the console then stops asking; the message stays for the next run
+FOLLOWUP_GIVE_UP_S = 15 * 60
+
+
+async def followup(session_id, key: str, *, messages, db_factory) -> dict | str | None:
+    """What became of the run a message was sent during (review 4: the console asks on the reply's own poll until it
+    is settled, never a separate timer): "waiting" while the run goes, is parked on a question, or its end has not
+    dealt with the message yet; the line the end said about it ({"line", "job_id", "change_of"}) once it has; None
+    when there is nothing to wait for (not a mid-run message, nothing kept, or the message went into the run's own
+    mesh)."""
+    got = await asyncio.to_thread(owed, str(session_id)) or {}
+    if got.get("key") != key or not got.get("job_id"):
+        return None
+    if str(got.get("status") or "") == "thinking":
+        return "waiting"
+    note, job = str(got.get("note") or ""), str(got.get("job_id"))
+    if not note:
+        return None
+    for m in reversed(list(messages or [])):
+        if (isinstance(m, dict) and m.get("role") == "assistant" and str(m.get("followup_of") or "") == job
+                and note in [str(i) for i in m.get("followup") or []]):
+            return {"line": str(m.get("content") or ""), "job_id": m.get("job_id") or None,
+                    "change_of": m.get("change_of") or None}
+    from meshpipeline.engineer import record as REC
+    if await asyncio.to_thread(REC.settled, str(session_id), job):
+        return None
+    from meshpipeline.persistence.job_state import TERMINAL_STATES
+    from meshpipeline.persistence.models import SimulationJob
+    async with db_factory() as db:
+        row = await db.get(SimulationJob, uuid.UUID(job))
+    if row is None:
+        return None
+    ended = getattr(row.status, "value", row.status) in {s.value for s in TERMINAL_STATES}
+    at = getattr(row, "updated_at", None)
+    if ended and at is not None and time.time() - at.timestamp() > FOLLOWUP_GIVE_UP_S:
+        return None
+    return "waiting"
 
 
 async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
@@ -185,7 +229,8 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     root = Path(rtcfg.JOBS_DIR) / str(session_id)
     root.mkdir(parents=True, exist_ok=True)
     here = Path(tempfile.mkdtemp(prefix="engineer-talk-", dir=root))
-    row = {"key": key, "status": "failed", "reply": NO_ANSWER, "since": time.time()}
+    row = {"key": key, "status": "failed", "reply": NO_ANSWER, "since": time.time(),
+           **({"job_id": str(job_id)} if running and job_id else {})}
     try:
         REC.restore(str(session_id), here)
         reply, plan, note = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
@@ -197,8 +242,13 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         if running:
             # while a run is going the run owns the record: this message (words, pictures, the answer) is kept beside
             # it, and the record takes it in when the run ends - the next change takes it up
+            if note and not REC.add_midrun(here, str(session_id), note):
+                # NOT KEPT (the store refused it): said now, never a promise the run cannot keep
+                row.update(status="done", reply=(row["reply"] + "\n\n" + NOT_KEPT) if reply else NOT_KEPT)
+                note = None
             if note:
-                REC.add_midrun(here, str(session_id), note)
+                # (the console waits on this message's run: engineer_chat.followup)
+                row["note"] = str(note.get("id") or "")
             # the run's engineer was already done when this was kept (the job was saving or uploading): its end has
             # looked for messages already, so this message's run is started here (claimed once: never twice)
             if note and job_id and REC.run_over(str(session_id), str(job_id)):

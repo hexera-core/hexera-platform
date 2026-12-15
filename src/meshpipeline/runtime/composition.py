@@ -161,6 +161,10 @@ def install_adapters() -> None:
     event_stream.set_publisher_factory(JobPublisher)
     event_stream.set_subscription_factory(RedisEventSubscription)
     object_storage.set_object_store(build_object_store())
+    # a store that cannot write "only if nothing is there" is said loudly now (the engineer's mid-run messages refuse
+    # it rather than fall back to a check then a write); the health check says it too
+    import logging as _logging
+    object_storage.say_if_no_atomic_create(_logging.getLogger("meshpipeline.runtime.composition"))
     # THE CRS REPAIR STORES' gs:// PORT (contracts/gcs_buckets.py): the verdict cache when
     # CRS_V4_VERDICT_CACHE_URI names a bucket. Binding opens nothing; a store asks for a bucket only when used.
     from meshpipeline.adapters.mesh_execution.gcs_exchange import bind_gcs_buckets

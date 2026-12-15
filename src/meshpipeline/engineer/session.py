@@ -42,6 +42,15 @@ MAX_USER_PICTURES = 4
 NUMBER_REFUSALS = 2
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
 STUCK_STOP = 2
+#: where a change run started for messages sent during the last run begins (review 4: never a mesh that was not made)
+FOLLOWUP_FROM = {
+    "delivered": "That run's mesh was handed over as its own version: start from it.",
+    "earlier": ("That run delivered no mesh. Start from the last mesh delivered before it, and say so in your first "
+                "line: that you start from that earlier mesh, because the last run made none."),
+    "scratch": ("That run delivered no mesh, and none was delivered before it. Build this part from the start with "
+                "their words, and say so in your first line: that you start from scratch, because no mesh was made "
+                "yet."),
+}
 
 
 @dataclass
@@ -151,6 +160,8 @@ class EngineerSession:
         self.on_say: Callable[[str], Awaitable[None]] | None = None
         #: the messages the user sent while this run goes (engineer/record.read_midrun), new ones only; the run sets it
         self.inbox: Callable[[], list[dict[str, Any]]] | None = None
+        #: a change run started for messages sent during the last run: where it begins (FOLLOWUP_FROM's keys)
+        self.followup_from = "delivered"
         self._said_upto = 0
 
     # ------------------------------------------------------------------------------------------------ persistence
@@ -434,10 +445,10 @@ class EngineerSession:
         elif notes:
             said, more = self._notes_said(notes)
             urls = more + urls
-            text += ("\nTHE USER WROTE THESE DURING THE LAST RUN, after its first build had started. That run's "
-                     "mesh was handed over as its own version, and this run is the change they asked for (it started "
-                     "by itself; they were told so): " + said + ". Start from the mesh delivered: plan, build, check "
-                     "and report as always.")
+            text += ("\nTHE USER WROTE THESE DURING THE LAST RUN, after its first build had started. This run is the "
+                     "change they asked for (it started by itself; they were told so): " + said + ". "
+                     + FOLLOWUP_FROM.get(self.followup_from, FOLLOWUP_FROM["delivered"])
+                     + " Then plan, build, check and report as always.")
         elif mode == "talk":
             # (a build turn runs the plan the user approved; a message from the last run that no run took up is taken
             # up by the conversation before the next build)

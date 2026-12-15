@@ -106,3 +106,27 @@ def get_object_store() -> ObjectStore:
         raise StorageError(
             "no object store configured - runtime composition must call set_object_store()")
     return _store
+
+
+#: what a process says, at start and on its health check, when its store has no atomic create
+NO_ATOMIC_CREATE = ("the object store has no atomic create (create_object_if_absent): messages sent during a run "
+                    "cannot be kept, and are refused rather than risk losing one or building one twice")
+
+
+def can_create_atomically(store: object | None = None) -> bool:
+    """Whether the store offers a write that happens only if nothing is at the key, decided by the store itself (the
+    MinIO adapter's precondition PUT). The engineer's mid-run slots and claims need it and never fall back to a check
+    then a write. Proven on a real bucket by tools/probe_create_once.py, not here."""
+    try:
+        store = store if store is not None else get_object_store()
+    except StorageError:
+        return False
+    return callable(getattr(store, "create_object_if_absent", None))
+
+
+def say_if_no_atomic_create(log, store: object | None = None) -> bool:
+    """At a process's start: an ERROR in its log when the store cannot create atomically. Returns whether it can."""
+    ok = can_create_atomically(store)
+    if not ok:
+        log.error("object store: %s", NO_ATOMIC_CREATE)
+    return ok

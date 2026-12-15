@@ -21,13 +21,20 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24          # bytes only: kept and handed
 
 
 class _Store:
-    """The object store, in memory: the four calls the record makes."""
+    """The object store, in memory: the calls the record makes, with the real store's atomic create (review 4: the
+    record refuses a store without one)."""
 
     def __init__(self):
         self.objects: dict[str, bytes] = {}
 
     def upload_file(self, *, local_path, object_key, content_type=None, metadata=None):
         self.objects[object_key] = Path(local_path).read_bytes()
+
+    def create_object_if_absent(self, *, local_path, object_key, content_type=None):
+        if object_key in self.objects:
+            return False
+        self.objects[object_key] = Path(local_path).read_bytes()
+        return True
 
     def download_file(self, *, object_key, destination):
         Path(destination).write_bytes(self.objects[object_key])

@@ -114,14 +114,13 @@ def _picture_key(session_id: str, note_id: str, name: str) -> str:
 
 
 def _create(store: Any, local: Path, key: str) -> bool:
-    """Write `local` as `key` only if nothing is there: True if this call wrote it."""
-    make = getattr(store, "create_object_if_absent", None)
-    if callable(make):
-        return bool(make(local_path=local, object_key=key, content_type="application/json"))
-    if store.exists(object_key=key):
-        return False
-    store.upload_file(local_path=local, object_key=key, content_type="application/json")
-    return True
+    """Write `local` as `key` only if nothing is there: True if this call wrote it. Only by the store's own atomic
+    create: never a check then a write, which lets two writers both win (a message lost, or built twice) - a store
+    without one is refused, and said at the process's start (contracts/object_storage.say_if_no_atomic_create)."""
+    from meshpipeline.contracts.object_storage import NO_ATOMIC_CREATE, StorageError, can_create_atomically
+    if not can_create_atomically(store):
+        raise StorageError(NO_ATOMIC_CREATE)
+    return bool(store.create_object_if_absent(local_path=local, object_key=key, content_type="application/json"))
 
 
 def _get_json(store: Any, key: str) -> Any:
@@ -255,16 +254,44 @@ def _drop_midrun(session_id: str, taken: list[tuple[int, str]], store: Any) -> N
         _put_json(store, key, {"id": nid, "taken": True})
 
 
-def claim_midrun(session_id: str, note_id: str, by: str, *, store: Any = None) -> bool:
+def claim_midrun(session_id: str, note_id: str, by: str, *, delivered: bool = False, store: Any = None) -> bool:
     """True for the one caller that may build this message (the run's end, or a talk that found the run over):
-    the claim is written only if nothing is there, so the same message is never built twice."""
+    the claim is written only if nothing is there, so the same message is never built twice. `delivered`: whether
+    the run `by` delivered a mesh (the change run started for the message starts from it, or says it cannot)."""
     from meshpipeline.artifact_keys import engineer_midrun_key
     store = _store(store)
     with tempfile.TemporaryDirectory() as tmp:
         body = Path(tmp) / "claim.json"
-        body.write_text(json.dumps({"id": note_id, "by": by}), encoding="utf-8")
+        body.write_text(json.dumps({"id": note_id, "by": by, "delivered": bool(delivered)}), encoding="utf-8")
         key = engineer_midrun_key(str(session_id), f"claim/{note_id}.json")
         return _create(store, body, key) and str((_get_json(store, key) or {}).get("by")) == by
+
+
+def claimer(session_id: str, note_id: str, *, store: Any = None) -> dict[str, Any] | None:
+    """Who claimed this message ({"by": job, "delivered": bool}), None when nobody has."""
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    store = _store(store)
+    key = engineer_midrun_key(str(session_id), f"claim/{note_id}.json")
+    try:
+        if not store.exists(object_key=key):
+            return None
+        got = _get_json(store, key)
+    except Exception:  # noqa: BLE001 - unread: treated as unclaimed (the message then goes into the next build)
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def mark_settled(session_id: str, job_id: str, *, store: Any = None) -> None:
+    """The job's end has dealt with what was sent during it (a change run started, or the user told why not): the
+    console stops waiting for its line."""
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    _put_json(_store(store), engineer_midrun_key(str(session_id), f"settled/{job_id}.json"), {"job": job_id})
+
+
+def settled(session_id: str, job_id: str, *, store: Any = None) -> bool:
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    return bool(job_id) and _store(store).exists(object_key=engineer_midrun_key(str(session_id),
+                                                                                f"settled/{job_id}.json"))
 
 
 def mark_run_over(session_id: str, job_id: str, *, store: Any = None) -> None:
