@@ -618,6 +618,37 @@ async def get_surface_vtk(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                              f'attachment; filename="mesh_quality_{str(job_id)[:8]}.vtk"'})
 
 
+@router.get("/{job_id}/section.bin")
+async def get_section_volume(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                             organization_id: str = Depends(org_dep)):
+    """THE INSIDE OF AN FEA SOLID for the viewer's Section (engines/fea_section): the tetrahedra, their neighbours and
+    each element's quality, packed small and read the first time Section is turned on. Served gzipped as stored (the
+    browser unpacks it). 404 when the job stored none - the view then clips the surface."""
+    from fastapi.responses import Response
+
+    from meshpipeline.contracts.object_storage import get_object_store
+    from meshpipeline.engines.fea_section import SECTION_LOGICAL_KEY
+    from meshpipeline.persistence.repositories.artifact_repository import ArtifactRepository
+
+    async with get_db() as db:
+        job = await svc.get_job(db, job_id, owner_id, organization_id=organization_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if _is_cancelled(job):
+            raise HTTPException(404, "This run was cancelled; it has no delivered mesh")
+        row = await ArtifactRepository().get_by_logical_key(db, job_id, SECTION_LOGICAL_KEY)
+    if row is None:
+        raise HTTPException(404, "No section view was stored for this job")
+    try:
+        raw = await asyncio.to_thread(lambda: get_object_store().get_bytes(object_key=row.storage_key))
+    except Exception as exc:  # noqa: BLE001 - the object store is a dependency, not the caller
+        logger.warning("section view unreadable for job %s: %s", job_id, type(exc).__name__)
+        raise HTTPException(503, "The section view is temporarily unavailable") from exc
+    return Response(content=raw, media_type="application/octet-stream",
+                    headers={"Content-Encoding": "gzip", "Cache-Control": "private, max-age=3600",
+                             "X-Content-Type-Options": "nosniff"})
+
+
 @router.get("/{job_id}/report.html")
 async def get_mesh_report(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
                           organization_id: str = Depends(org_dep)):

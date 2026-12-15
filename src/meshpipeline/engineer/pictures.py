@@ -326,3 +326,108 @@ def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | No
                 break
     info["labels_shown"] = shown
     return png(cv.img), info
+
+
+# ------------------------------------------------------------------------------------------------- the section cut
+#: a cell's faces by corner count (render/volume_quality's table: tetrahedron, pyramid, wedge, hexahedron)
+_CELL_FACES: dict[int, tuple[tuple[int, ...], ...]] = {
+    4: ((0, 2, 1), (0, 1, 3), (1, 2, 3), (0, 3, 2)),
+    5: ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)),
+    6: ((0, 2, 1), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)),
+    8: ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)),
+}
+AXES = {"x": 0, "y": 1, "z": 2}
+
+
+def section_faces(points: np.ndarray, cells: list[np.ndarray], axis: int, at: float, *,
+                  keep_above: bool = False) -> dict[str, np.ndarray]:
+    """THE CUT THE USER SEES IN THE VIEWER (ui/js/viewer/section_volume.js), for any cell kinds: every cell whose centre
+    is on the kept side of the plane stays whole; drawn are the faces of kept cells not shared with another kept cell -
+    the part's skin, and the plane's own faces made of real element faces (`cut`). Faces come as triangles (a quad as
+    two), each with its cell (an index into the cells in block order) and whether it is on the cut."""
+    P = np.asarray(points, dtype=np.float64)
+    rows, first = [], 0
+    sizes = []
+    for block in cells:
+        B = np.asarray(block, dtype=np.int64)
+        if not len(B) or B.shape[1] not in _CELL_FACES:
+            continue
+        X = P[B]
+        c = X.mean(axis=1)[:, axis]
+        keep = c > at if keep_above else c <= at
+        e = [np.linalg.norm(X[:, i] - X[:, j], axis=1) for i in range(B.shape[1]) for j in range(i + 1, B.shape[1])]
+        sizes.append(np.mean(np.stack(e), axis=0))
+        for f in _CELL_FACES[B.shape[1]]:
+            face = B[:, list(f)]
+            pad = np.full((len(B), 4), -1, dtype=np.int64)
+            pad[:, :len(f)] = face
+            rows.append((pad, keep, first + np.arange(len(B))))
+        first += len(B)
+    if not rows:
+        return {"tris": np.zeros((0, 3), np.int64), "cell": np.zeros(0, np.int64), "cut": np.zeros(0, bool),
+                "size": np.zeros(0), "cells": 0, "faces": np.zeros((0, 4), np.int64)}
+    F = np.concatenate([r[0] for r in rows])
+    K = np.concatenate([r[1] for r in rows])
+    O = np.concatenate([r[2] for r in rows])
+    key = np.sort(np.where(F < 0, np.iinfo(np.int64).max, F), axis=1)
+    _u, inv, count_all = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.reshape(-1)
+    kept_count = np.bincount(inv[K], minlength=len(count_all))
+    draw = K & (kept_count[inv] == 1)                 # a kept cell's face no other kept cell shares
+    cut = draw & (count_all[inv] == 2)                # ... shared with a cell cut away: the plane's own face
+    Fd, Od, Cd = F[draw], O[draw], cut[draw]
+    tri = Fd[:, [0, 1, 2]]
+    quad = Fd[:, 3] >= 0
+    tris = np.concatenate([tri, Fd[quad][:, [0, 2, 3]]])
+    cell = np.concatenate([Od, Od[quad]])
+    on_cut = np.concatenate([Cd, Cd[quad]])
+    return {"tris": tris, "cell": cell, "cut": on_cut, "size": np.concatenate(sizes), "cells": int(first), "faces": Fd}
+
+
+def section(scene, points, cells: list[np.ndarray], *, axis: str = "x", at_mm: float | None = None,
+            keep: str = "below", basis: dict[str, Any] | None = None, width: int = 960,
+            height: int = 720) -> tuple[bytes, dict[str, Any]]:
+    """A picture of the mesh cut by a plane across X, Y or Z, as the user's Section shows it: whole elements on the kept
+    side, the faces on the plane drawn with their edges and every face coloured by its element's size - so the elements
+    across a wall can be counted. Without a camera it looks at the cut face straight on, a little from the side."""
+    k = AXES.get(str(axis).lower(), 0)
+    P = np.asarray(points, dtype=np.float64)
+    lo_b, hi_b = float(P[:, k].min()), float(P[:, k].max())
+    at = (lo_b + hi_b) / 2 if at_mm is None else float(at_mm)
+    above = str(keep).lower() == "above"
+    got = section_faces(P, cells, k, at, keep_above=above)
+    info: dict[str, Any] = {"section": {"axis": "xyz"[k], "at_mm": round(at, 4), "kept": "above" if above else "below",
+                                        "elements": got["cells"], "faces_on_cut": int(got["cut"].sum())}}
+    if not len(got["tris"]):
+        return png(np.tile(BG, (height, width, 1))), {**info, "note": "nothing on the kept side of the plane"}
+    if basis is None:
+        from meshpipeline.engineer.scene import view_basis
+        mid = (np.asarray(scene.box[:3], float) + np.asarray(scene.box[3:], float)) / 2
+        mid[k] = at
+        d = np.zeros(3)
+        d[k] = -1.0 if above else 1.0                    # from the side that was cut away
+        side = np.array([0.35, -0.35, 0.3])
+        side[k] = 0.0
+        view = d + side
+        view /= np.linalg.norm(view)
+        eye = mid + view * float(scene.diag) * 1.5
+        basis = view_basis({"eye": list(eye), "target": list(mid), "up": [0, 0, 1] if k != 2 else [0, 1, 0]},
+                           scene.box)
+        basis["source"] = f"looking at the cut face across {'xyz'[k].upper()} at {at:.4g} mm"
+    size = got["size"][got["cell"]]
+    lo, hi = float(np.percentile(got["size"], 1)), float(np.percentile(got["size"], 99))
+    hi = max(hi, lo * 1.01)
+    colours = _size_colour(size, lo, hi)
+    T = got["tris"]
+    cv = Canvas(basis, P[np.unique(T)], width, height)
+    cv.triangles(P, T, colours, np.full(len(T), -1, dtype=np.int64))
+    # the element edges (a quad's diagonal left out: it is not an element edge)
+    Fd = got["faces"]
+    q = Fd[:, 3] >= 0
+    e = np.vstack([Fd[:, [0, 1]], Fd[:, [1, 2]], Fd[~q][:, [2, 0]], Fd[q][:, [2, 3]], Fd[q][:, [3, 0]]])
+    e = np.unique(np.sort(e, axis=1), axis=0)
+    cv.lines(P[e[:, 0]], P[e[:, 1]], LINE, 1, basis["diag"] * 2e-3)
+    info.update(view=basis["source"],
+                colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)",
+                how="whole elements on the kept side; the faces on the plane are the elements cut through")
+    return png(cv.img), info

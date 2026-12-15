@@ -164,10 +164,12 @@ def _solid_specs(quality: Mapping, order: int) -> list[dict]:
 
 
 def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Sequence[tuple[str, Sequence]],
-                 quality: Mapping | None, patch_names: Sequence[str] | None = None) -> dict | None:
+                 quality: Mapping | None, patch_names: Sequence[str] | None = None,
+                 keep: dict | None = None) -> dict | None:
     """`quality_fields` for an FEA solid: `points` (P, 3), `tets` the tetrahedra (E, 4|10) in solver order
     (or a list of such blocks), `patches` the drawn surface [(name, triangles as point indices)] in drawn
-    order. None when there is nothing to colour."""
+    order. None when there is nothing to colour. `keep`: given, it gets every element's figure of each measure
+    ("values", in the order of `tets`) - the section view colours the inside with them (engines/fea_section)."""
     from meshpipeline.engines.fea_quality import element_measures
 
     blocks = [np.asarray(b, dtype=np.int64) for b in (tets if isinstance(tets, (list, tuple)) else [tets]) if len(b)]
@@ -245,6 +247,8 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
             whole = np.concatenate([whole, np.asarray([h["value"] for h in hot if h["metric"] == s["key"]])])
         metrics[s["key"]] = _metric(s["label"], s["unit"], s["limit"], whole, n_over, len(T), low=s["low"],
                                     best=s.get("best"), floor=s.get("floor"), source=s["source"])
+    if keep is not None and whole_vals:
+        keep["values"] = whole_vals
     _spreads_of_solid(metrics, specs, whole_vals, per_face, P, T, tris)
     typed = _asks_of_solid(asks, ask_vals, specs, P, T)
     out_patches: dict[str, dict] = {}
@@ -686,7 +690,8 @@ def _solver_checks_of_model(ms: Mapping, xv: np.ndarray, P: np.ndarray, plate_pa
 
 # ------------------------------------------------------------------------------- the hook ----
 
-def fields_for(mesh: Mapping | None, workspace, *, shell: bool, names: Sequence[str] | None = None) -> dict | None:
+def fields_for(mesh: Mapping | None, workspace, *, shell: bool, names: Sequence[str] | None = None,
+               keep: dict | None = None) -> dict | None:
     """The fields of a mesh in read_msh's by-face form (a solid needs its `tets`), against the workspace's
     quality.json; None when there is nothing to colour."""
     if not mesh or not mesh.get("patches"):
@@ -708,7 +713,7 @@ def fields_for(mesh: Mapping | None, workspace, *, shell: bool, names: Sequence[
                             skin=any(len(c) for c in mesh.get("cells") or ()))
     if not mesh.get("tets"):
         return None
-    return solid_fields(mesh["points"], mesh["tets"], mesh["patches"], quality, names)
+    return solid_fields(mesh["points"], mesh["tets"], mesh["patches"], quality, names, keep=keep)
 
 
 def _centres(points: np.ndarray, polys: Sequence) -> np.ndarray:
@@ -745,7 +750,7 @@ def remap(fields: Mapping, full: Mapping, shown: Mapping) -> dict:
     return {**fields, "patches": out_patches, "thinned": True}
 
 
-def attach(resp: dict, mesh: Mapping | None, workspace, *, shell: bool) -> None:
+def attach(resp: dict, mesh: Mapping | None, workspace, *, shell: bool, keep: dict | None = None) -> None:
     """Add `quality_fields` to an FEA viewer response, or leave it untouched (a heatmap is never worth the
     mesh: every failure is logged and swallowed). A mesh kept in the bucket brings the fields its stand-in was
     written with (engines/bucket_files.write_stand_ins)."""
@@ -755,7 +760,7 @@ def attach(resp: dict, mesh: Mapping | None, workspace, *, shell: bool) -> None:
         fields = mesh.get("quality_fields")
         if not fields:
             names = [str(p["name"]) for p in (resp.get("patches") or []) if isinstance(p, dict) and p.get("name")]
-            fields = fields_for(mesh, workspace, shell=shell, names=names)
+            fields = fields_for(mesh, workspace, shell=shell, names=names, keep=keep)
         if fields:
             # RESULT-7: the elements counted against each solver's own default limits, for "Check against"
             if "solver_checks" not in fields:

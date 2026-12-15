@@ -319,6 +319,24 @@ class EngineerSession:
             return bid, None
         return str(bid), MeshFacts(b["facts_path"], b.get("arrays_path"))
 
+    def _volume(self, bid: str | None) -> dict[str, Any] | None:
+        """A build's elements by their corners (points in mm, cells by kind), read once per build for a section."""
+        cache = self.__dict__.setdefault("_volumes", {})
+        if bid in cache:
+            return cache[bid]
+        b = self.s["builds"].get(str(bid)) if bid else None
+        path = Path(str((b or {}).get("mesh_path") or ""))
+        got = None
+        if path.name == "mesh.msh" and path.exists():
+            try:
+                from meshpipeline.engines.gmsh.viewer_surface import read_msh
+                got = read_msh(path.parent) or None
+            except Exception:      # noqa: BLE001 - a section picture is a look; it never stops the turn
+                logger.warning("engineer: the build's elements could not be read for a section", exc_info=True)
+        cache.clear()              # one build's elements held at a time
+        cache[bid] = got
+        return got
+
     # ------------------------------------------------------------------------------------------------------- turn
     async def turn(self, words: str, *, picks: list[dict[str, Any]] | None = None,
                    camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None,
@@ -726,6 +744,20 @@ class EngineerSession:
             bid, mesh = self._mesh(a.get("build"))
             if mesh is None:
                 return {"refused": "no built mesh to show yet"}
+        cut = a.get("section") if isinstance(a.get("section"), dict) else None
+        if cut is not None:
+            if mesh is None:
+                return {"refused": "a section cuts a built mesh: ask with show 'mesh'"}
+            vol = self._volume(bid)
+            if not vol or not vol.get("cells"):
+                return {"refused": "this build's elements could not be read for a section"}
+            png, info = PIC.section(self._ensure_scene(), vol["points"], vol["cells"], axis=cut.get("axis") or "x",
+                                    at_mm=cut.get("at_mm"), keep=cut.get("keep") or "below",
+                                    basis=basis if a.get("camera") else None)
+            lid = self._look_id("look_picture", a)
+            (self.dir / "pictures").mkdir(exist_ok=True)
+            (self.dir / "pictures" / f"{lid}.png").write_bytes(png)
+            return {"look": lid, "build": bid, **info}, [PIC.data_url(png)], False
         png, info = PIC.render(self._ensure_scene(), basis, mesh=mesh, highlight=a.get("highlight"),
                                label=a.get("label") or "parts")
         lid = self._look_id("look_picture", a)

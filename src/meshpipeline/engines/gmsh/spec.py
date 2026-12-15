@@ -158,8 +158,9 @@ def _viewer_surface():
                 shown = mesh if shell else thinned_for_view(mesh)
                 resp = (polygon_response(mesh, roles, units, skip_names) if shell
                         else stl_response(surface_patches_of(shown), roles, units, skip_names))
+                kept: dict = {}
                 if shown is mesh:
-                    attach_fea_quality(resp, mesh, workspace, shell=shell)
+                    attach_fea_quality(resp, mesh, workspace, shell=shell, keep=kept)
                     # CHAT-llm13: the mesh place by place, for the chat - built here, where the mesh is (a shell or
                     # bricks by smooth region, engines/place_index_polys: stage 3)
                     _place_index(resp, mesh, workspace, units=units)
@@ -168,13 +169,19 @@ def _viewer_surface():
                     # the thinned one (every drawn triangle the worst near it), as a bucket mesh's stand-in is
                     from meshpipeline.engines.fea_view_quality import remap
                     full = {"patches": [{"name": str(n)} for n, _p in mesh.get("patches") or []]}
-                    attach_fea_quality(full, mesh, workspace, shell=False)
+                    attach_fea_quality(full, mesh, workspace, shell=False, keep=kept)
                     if resp is not None and full.get("quality_fields"):
                         resp["quality_fields"] = remap(full["quality_fields"], mesh, shown)
                     # CHAT-llm13: indexed on the full mesh (the view is thinned, the numbers are not)
                     _place_index(resp, mesh, workspace, units=units, quality_fields=full.get("quality_fields"))
                     if resp is not None:
                         resp["downsampled"] = dict(shown.get("downsampled") or {})
+                # THE INSIDE FOR SECTION (Areen, 15 Dec): a solid's tetrahedra packed beside the payload, so the view's
+                # cut shows whole elements; the payload says it is there (engines/fea_section)
+                if resp is not None and not shell and mesh and mesh.get("tets"):
+                    from meshpipeline.engines import fea_section
+                    if fea_section.write(workspace, mesh, kept.get("values")):
+                        resp["section"] = {"volume": True, "tets": int(sum(len(b) for b in mesh["tets"]))}
             except Exception as exc:  # noqa: BLE001 - a valid FEA mesh is delivered without its view
                 import logging
 

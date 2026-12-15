@@ -16,6 +16,7 @@ import { getSurface } from "../api/endpoints.js";
 import { headers } from "../api/client.js";
 import { acceptMesh } from "./dispute.js";
 import { bindMeshPick } from "./mesh_pick.js";
+import { crinkle, polysOf, readSection } from "./section_volume.js";
 
 /** Where a boundary is, in plain words, from its name - never the name itself. */
 function placeWords(patch) {
@@ -410,6 +411,10 @@ function initViewer(job,surf,uiCfg){
   // the parts panel's own repaint: the heatmap hands edges back through the panel, so a selected
   // part keeps its selection edge - and a listener on it, so the problem areas follow what is shown
   let repaintParts=null,onPartsPainted=null;
+  // SECTION THROUGH A SOLID (section_volume.js): while it draws whole elements the surface actors step aside (volCut);
+  // the parts panel says which parts are shown (patchShown), the heatmap how an element is coloured (heatTet), and
+  // either repaints the cut when it changes (sectionRepaint)
+  let volCut=false,patchShown=null,sectionRepaint=null,heatTet=null;
   const cam=canvas.cam;
   // CAD is z-up, and the geometry check already draws parts that way: start from a front-quarter
   // view looking slightly down with +z up. vtk's default camera is +y-up, which laid cars and
@@ -674,7 +679,7 @@ function initViewer(job,surf,uiCfg){
         const p=parts.find(x=>x.renderable&&x.entity===en.patch);
         const s=p?st[p.id]:null;if(!s)return;
         const pr=en.actor.getProperty(),isSel=!!(selPart&&selPart.entity===en.patch);
-        en.actor.setVisibility(!sliceOn&&!s.hidden&&(!isolated||isSel));
+        en.actor.setVisibility(!sliceOn&&!volCut&&!s.hidden&&(!isolated||isSel));
         pr.setOpacity(s.opacity);
         // Solid, Solid + edges, or Wire (Parts > Show > Surface)
         pr.setEdgeVisibility(surfaceMode!=='solid');
@@ -684,6 +689,7 @@ function initViewer(job,surf,uiCfg){
         else{pr.setColor(s.base[0],s.base[1],s.base[2]);
              pr.setEdgeColor(edgeCol[0],edgeCol[1],edgeCol[2]);pr.setAmbient(_AMB);}
       });
+      if(sectionRepaint)sectionRepaint();
       rw.render();
       rowsEl.querySelectorAll('.vo-row').forEach(r=>{
         const s=st[r.dataset.p],off=!!(s&&s.hidden);
@@ -697,6 +703,10 @@ function initViewer(job,surf,uiCfg){
       if(onPartsPainted)onPartsPainted();
     }
     repaintParts=paint;
+    // a part hidden (or left out of an isolated view) keeps its faces out of the section too
+    patchShown=name=>{const p=parts.find(x=>x.renderable&&x.entity===name),s=p?st[p.id]:null;if(!s)return true;
+      const selPart=sel?parts.find(x=>x.id===sel):null;
+      return !s.hidden&&(!isolated||!!(selPart&&selPart.entity===name));};
 
     // THE PICKED PART is a small chip along the bottom: what it is, its size, and the two things
     // to do with it. Everything else the case says about it is in the chip's tooltip.
@@ -1754,6 +1764,7 @@ function initViewer(job,surf,uiCfg){
       activeMetric=m;onlyBad=false;selArea=-1;
       const rp=m?ramp(m):null;curRp=rp;
       paintFaces(m,rp);
+      if(sectionRepaint)sectionRepaint();
       if(legend){legend.remove();legend=null;}
       hideProbe();
       areaSet=m?buildAreas(m):{list:[],total:0,offScreen:false};
@@ -1859,6 +1870,9 @@ function initViewer(job,surf,uiCfg){
        drag, wheel, Fit or another area took it first); only(b) sets "Only bad cells". */
     const areaOut=a=>({index:a.index,patch:a.patch,hint:a.hint,over:a.over,near:a.near,worst:a.worst,
                        centre:a.centre.slice(),radius:a.radius,cellSize:a.size});
+    // the section's elements in the same colours: an element's own figure on the same ramp (turned over as the skin's)
+    heatTet=()=>{if(!activeMetric||!curRp)return null;const m=activeMetric,md=M[m],rp=curRp;
+      return {key:m,color:(v,out,o)=>rp.color(md.low?md.best-v:v,out,o)};};
     window._vdbg[job+':heat']={metrics:avail,set:setMetric,active:()=>activeMetric,
       areas:()=>areaSet.list.map(areaOut),totalAreas:()=>areaSet.total,goArea:i=>goArea(i),
       selected:()=>selArea,only:b=>setOnlyBad(b===undefined?!onlyBad:b),onlyBad:()=>onlyBad,
@@ -1928,16 +1942,70 @@ function initViewer(job,surf,uiCfg){
     document.addEventListener('keydown',onKey);
 
     /* SECTION: a plane across X, Y or Z cuts the part away on one side, so the inside reads;
-       the line where it cuts is drawn on the part. The mesh itself is never changed. */
+       the line where it cuts is drawn on the part. The mesh itself is never changed.
+       AN FEA SOLID (Areen, 15 Dec) is cut through its ELEMENTS, as ANSA and Abaqus do: every element whose centre is
+       on the kept side stays whole, and the faces where kept elements meet cut-away ones fill the plane with real
+       element shapes (edges drawn), so the elements across a wall can be counted; "Colour by" colours them. The
+       elements are read once, the first time Section is turned on; until they are here, and for a surface-only
+       mesh (a shell, a surface), the surface is clipped as before. */
     const cut={on:false,axis:'x',at:0.5,flip:false,lines:[]};
     const cutOn=document.getElementById('v-cut-on-'+job),cutAt=document.getElementById('v-cut-at-'+job);
     const CUT_LINE=themeRgb('--part-cut',[0.886,0.878,0.831]);
     let cutQueued=false;
+    const VOL=!!(surf.section&&surf.section.volume);
+    const vs={state:VOL?'idle':'none',vol:null,buf:null,skin:null,inner:null,polysS:null,polysC:null,nSkin:0,nCut:0,ms:0};
+    function loadVol(){if(vs.state!=='idle')return;vs.state='loading';
+      fetch(`/api/v1/simulation/${job}/section.bin`,{headers:headers()})
+        .then(r=>{if(!r.ok)throw new Error('section '+r.status);return r.arrayBuffer();})
+        .then(b=>{vs.vol=readSection(b);vs.state='ready';applyCut();})
+        .catch(err=>{console.warn('section view: the elements could not be read',err);vs.state='none';applyCut();});}
+    function volActor(edges){const pd=vtk.Common.DataModel.vtkPolyData.newInstance();
+      pd.getPoints().setData(vs.vol.pts,3);
+      const mp=vtk.Rendering.Core.vtkMapper.newInstance();mp.setInputData(pd);
+      const ac=vtk.Rendering.Core.vtkActor.newInstance();ac.setMapper(mp);ac.setPickable(false);
+      const pr=ac.getProperty();pr.setEdgeVisibility(edges);pr.setEdgeColor(edgeCol[0],edgeCol[1],edgeCol[2]);
+      pr.setLineWidth(1);pr.setAmbient(_AMB);pr.setDiffuse(_DIF);pr.setSpecular(_SPEC);pr.setSpecularPower(28);
+      if(pr.setBackfaceCulling)pr.setBackfaceCulling(false);
+      return {ac,pd};}
+    function colourVol(a,n,tetOf,patchOf,ht,vals,cutRgb){const rgb=new Uint8Array(Math.max(3,n*3));
+      const byName={};entries.forEach(en=>{byName[en.patch]=en;});
+      const pc=vs.vol.patches.map(nm=>{const en=byName[nm];const c=en?en.actor.getProperty().getColor():cutRgb;
+        return [c[0]*255,c[1]*255,c[2]*255];});
+      for(let i=0;i<n;i++){
+        if(vals){ht.color(vals[tetOf[i]],rgb,i*3);continue;}
+        const c=patchOf&&patchOf[i]>=0&&pc[patchOf[i]]?pc[patchOf[i]]:[cutRgb[0]*255,cutRgb[1]*255,cutRgb[2]*255];
+        rgb[i*3]=c[0];rgb[i*3+1]=c[1];rgb[i*3+2]=c[2];}
+      a.pd.getCellData().setScalars(vtk.Common.Core.vtkDataArray.newInstance({name:'section',values:rgb,numberOfComponents:3}));
+      const mp=a.ac.getMapper();mp.setScalarModeToUseCellData();mp.setColorModeToDirectScalars();mp.setScalarVisibility(true);}
+    function drawVol(){
+      const t0=performance.now(),v=vs.vol,k={x:0,y:1,z:2}[cut.axis],lo=_bs[2*k],hi=_bs[2*k+1],at=lo+(hi-lo)*cut.at;
+      const shownArr=v.patches.map(nm=>patchShown?patchShown(nm):true);
+      const out=crinkle(v,k,at,cut.flip,p=>p<0||shownArr[p]!==false,vs.buf);vs.buf=out;
+      vs.polysS=polysOf(out.skinTri,out.nSkin,vs.polysS);vs.polysC=polysOf(out.cutTri,out.nCut,vs.polysC);
+      vs.skin.pd.getPolys().setData(vs.polysS.subarray(0,out.nSkin*4));
+      vs.inner.pd.getPolys().setData(vs.polysC.subarray(0,out.nCut*4));
+      const ht=heatTet?heatTet():null,vals=ht?v.values[ht.key]||null:null;
+      // the plane's own faces a step lighter than the part, so the cut reads as a cut
+      const base=entries.length?entries[0].actor.getProperty().getColor():[0.6,0.6,0.6];
+      const cutRgb=base.map(c=>c*0.72+0.28);
+      colourVol(vs.skin,out.nSkin,out.skinTet,out.skinPatch,ht,vals,cutRgb);
+      colourVol(vs.inner,out.nCut,out.cutTet,null,ht,vals,cutRgb);
+      vs.skin.ac.getProperty().setEdgeVisibility(surfaceMode!=='solid');
+      [vs.skin,vs.inner].forEach(a=>{a.ac.getProperty().setEdgeColor(edgeCol[0],edgeCol[1],edgeCol[2]);a.pd.modified();});
+      vs.nSkin=out.nSkin;vs.nCut=out.nCut;vs.ms=performance.now()-t0;}
+    sectionRepaint=()=>{if(volCut&&vs.vol)drawVol();};
     function applyCut(){
       cutQueued=false;
+      if(cut.on&&vs.state==='idle'&&window.vtk)loadVol();
+      const vol=cut.on&&vs.state==='ready';
+      if(vol&&!vs.skin){vs.skin=volActor(true);vs.inner=volActor(true);}
+      if(vs.skin){[vs.skin.ac,vs.inner.ac].forEach(a=>{if(vol)ren.addActor(a);else ren.removeActor(a);});}
+      if(vol!==volCut){volCut=vol;
+        if(repaintParts)repaintParts();else entries.forEach(en=>en.actor.setVisibility(!vol));}
       entries.forEach(en=>en.actor.getMapper().removeAllClippingPlanes());
       cut.lines.forEach(a=>ren.removeActor(a));cut.lines=[];
-      if(cut.on){
+      if(vol)drawVol();
+      else if(cut.on){
         const k={x:0,y:1,z:2}[cut.axis],lo=_bs[2*k],hi=_bs[2*k+1];
         const o=[(_bs[0]+_bs[1])/2,(_bs[2]+_bs[3])/2,(_bs[4]+_bs[5])/2];o[k]=lo+(hi-lo)*cut.at;
         // the part on the low side stays; Flip keeps the other side
@@ -2081,7 +2149,10 @@ function initViewer(job,surf,uiCfg){
     window._vdbg[job+':tools']={open:k=>tb.open(k),close:()=>tb.close(),current:()=>tb.current(),
       measureAt,measured:()=>measuredNow(),measuring:()=>measuring,clearMeasure,
       cut:()=>({on:cut.on,axis:cut.axis,at:cut.at,flip:cut.flip,lines:cut.lines.length,
-        planes:entries.map(en=>en.actor.getMapper().getClippingPlanes().length)}),
+        planes:entries.map(en=>en.actor.getMapper().getClippingPlanes().length),
+        // an FEA solid's section: whole elements (mode volume), the faces drawn at the plane and on the skin
+        mode:volCut?'volume':'clip',elements:vs.state,cutFaces:volCut?vs.nCut:0,skinFaces:volCut?vs.nSkin:0,
+        ms:vs.ms,surfaceShown:entries.filter(en=>en.actor.getVisibility()).length}),
       surface:()=>{const pp=entries[0].actor.getProperty();
         return {mode:surfaceMode,edges:!!pp.getEdgeVisibility(),rep:pp.getRepresentation()};},
       parallel:()=>!!cam.getParallelProjection(),axes:()=>axesOn&&!!axesEl&&axesEl.style.display!=='none',
@@ -2100,7 +2171,10 @@ function initViewer(job,surf,uiCfg){
         angle:cam.getViewAngle(),scale:cam.getParallelScale(),parallel:!!cam.getParallelProjection()}),
       snapshot:async o=>{const r=await takeSnapshot(o);const g=r.canvas.getContext('2d');
         const px=(x,y)=>Array.from(g.getImageData(x,y,1,1).data);
-        return {width:r.width,height:r.height,bytes:r.blob.size,corner:px(1,1),
+        // o.points: the colour the picture has where each point of the part is drawn
+        const sz=apiRW.getSize(),at=(o&&o.points||[]).map(pt=>{const nd=ren.worldToNormalizedDisplay(pt[0],pt[1],pt[2],sz[0]/sz[1]);
+          return px(Math.round(nd[0]*(r.width-1)),Math.round((1-nd[1])*(r.height-1)));});
+        return {width:r.width,height:r.height,bytes:r.blob.size,corner:px(1,1),at,
                 canvas:apiRW.getSize().slice(),png:o&&o.png?r.canvas.toDataURL():undefined};}};
   })();
 }
