@@ -107,21 +107,35 @@ def _flows(monkeypatch, drag_spread: float) -> list:
 
 def test_the_reference_is_solved_first_and_a_settled_one_once(tmp_path, fakes, monkeypatch):
     _pair(tmp_path)
+    fakes["cells"] = {"relax1": 700}
     solved = _flows(monkeypatch, 0.0)
     r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
     assert solved == ["orig", "relax1"]
     assert r["cases"]["orig"]["flow"]["settled"] and r["cases"]["relax1"]["flow"]["re"] == 500.0
 
 
+@pytest.mark.parametrize("cells", [1000, 1160])
+def test_a_case_that_saves_no_cells_over_the_reference_is_not_solved(tmp_path, fakes, monkeypatch, cells):
+    # ctc04's package, live: 16% more cells than the original, and its flow solved all the same
+    _pair(tmp_path)
+    fakes["cells"] = {"relax1": cells}
+    solved = _flows(monkeypatch, 0.0)
+    r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
+    assert solved == ["orig"] and fakes["meshed"] == ["orig", "relax1"]
+    row = r["cases"]["relax1"]
+    assert not row["ok"] and row["cells"] == cells and row["why"] == "not solved: it saves no cells"
+
+
 def test_candidates_of_a_reference_that_never_settles_are_meshed_for_their_cells_and_not_solved(tmp_path, fakes,
                                                                                                   monkeypatch):
     _pair(tmp_path)
+    fakes["cells"] = {"relax1": 700}
     solved = _flows(monkeypatch, 0.002)
     r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
     assert solved == ["orig"] and fakes["meshed"] == ["orig", "relax1"]
     orig, relaxed = r["cases"]["orig"], r["cases"]["relax1"]
     assert orig["ok"] and not orig["flow"]["settled"] and orig["flow"]["re"] == 500.0
-    assert not relaxed["ok"] and relaxed["cells"] == 1000 and relaxed["why"].endswith("did not settle")
+    assert not relaxed["ok"] and relaxed["cells"] == 700 and relaxed["why"].endswith("did not settle")
 
 
 def test_a_case_the_guard_refuses_is_never_meshed(tmp_path, fakes):

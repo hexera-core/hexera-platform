@@ -92,6 +92,17 @@ def test_a_candidate_that_saves_no_cells_is_never_kept_however_little_it_moves_t
     assert S.judge(result, plan)["candidates"]["package"]["verdict"] == "refuse"
 
 
+@pytest.mark.parametrize("settled", [True, False])
+def test_a_candidate_not_solved_for_saving_no_cells_is_refused_on_its_cost_alone(shadow, settled):
+    # whether the original's flow settled does not matter: there is nothing to gain either way
+    plan = {"candidates": {"package": {"kind": "brep"}}, "skipped": {}}
+    result = {"cases": {"original": {"ok": True, "cells": 1_000_000, "flow": {**_flow(0.02), "settled": settled}},
+                        "package": {"ok": False, "why": "not solved: it saves no cells", "cells": 1_160_000}}}
+    row = S.judge(result, plan)["candidates"]["package"]
+    assert row["verdict"] == "refuse" and row["cells_saved"] == pytest.approx(-0.16)
+    assert row["why"] == "not solved: it saves no cells" and "changes" not in row
+
+
 class _Remote:
     def __init__(self, state="running"):
         self.state, self.started, self.released = state, [], []

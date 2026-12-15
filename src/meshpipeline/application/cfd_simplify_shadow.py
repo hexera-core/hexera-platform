@@ -11,8 +11,8 @@ candidate would save cells inside the flow budget before any run is ever simplif
 2. the candidates: the B-rep package (cad/simplify/cfd_package - every feature a flow mesh may lose, fastener seats
    kept) and the original relaxed one and two feature levels (mesh-level: no geometry touched);
 3. one check on a machine of its own: every case meshed by the product's snappy runner at the check's budget and
-   solved in the standard test flow - the original first, at the fastest of the check's Reynolds numbers its flow
-   settles at, and the candidates at that one (engines/snappy/cfd_check_job);
+   solved in the standard test flow - the original first, and the candidates only when its flow settled and they save
+   cells (engines/snappy/cfd_check_job);
 4. each candidate judged against the original: the cells it saves, and each flow quantity's change against the
    budget (0.5%, owner 12 Dec).
 
@@ -171,7 +171,10 @@ def judge(result: Mapping, plan: Mapping) -> dict:
         if ref.get("cells") and got.get("cells"):
             row["cells_saved"] = 1.0 - float(got["cells"]) / float(ref["cells"])
             flow_ref, flow = ref.get("flow") or {}, got.get("flow") or {}
-            if flow_ref.get("settled") is False:
+            if row["cells_saved"] <= 0 and not flow.get("ok"):
+                # nothing to gain, so its flow was never solved: refused on its cost alone
+                row["verdict"] = "refuse"
+            elif flow_ref.get("settled") is False:
                 # the original's own flow never held still: no verdict either way, and its candidates were not solved
                 row["verdict"] = "undecided"
             elif flow_ref.get("ok") and flow.get("ok"):

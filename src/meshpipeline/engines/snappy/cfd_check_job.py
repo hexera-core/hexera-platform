@@ -10,7 +10,8 @@ travel together: one machine, one exchange, one wall clock shared case by case, 
 THE REFERENCE FIRST: when the manifest names the case the others are judged against, it is solved first. If its flow
 never settles (flow_check.settled) - or it did not mesh or solve at all - the others are meshed for their cells and not
 solved: nothing could be said of their flow, and an unsettled solve is the slowest there is (lbracket_b: 68 minutes to
-refuse two candidates).
+refuse two candidates). A case that meshes to no fewer cells than the reference is not solved either: it can never be
+kept, whatever its flow does (ctc04's package: 16% more cells).
 
 The manifest (MANIFEST) names each case,
 whether it is solved, and its test flow; the result names each case's cells, mesh quality and flow. The meshes stay
@@ -109,6 +110,7 @@ def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = N
     out: dict = {"rc": 0, "timed_out": False, "cases": {}}
     reference = plan.get("reference") or {}
     unjudged = ""                       # why no other case's flow could be judged, once the reference is done
+    ref_cells = 0                       # the reference's cells, once it is meshed: what a candidate has to come under
     for case in plan.get("cases") or []:
         name = str(case.get("name") or "")
         cd = ws / CASES / name
@@ -128,6 +130,8 @@ def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = N
         rec.update(cells=quality.get("cells"), mesh_ok=quality.get("mesh_ok"), mesh_rc=meshed.get("rc"))
         if meshed.get("rc") != 0 or not quality.get("cells"):
             rec["why"] = "the case did not mesh"
+        elif case.get("solve") and ref_cells and int(quality["cells"]) >= ref_cells:
+            rec["why"] = "not solved: it saves no cells"
         elif case.get("solve"):
             tf = TestFlow(flow=tuple(case["flow"]), length_m=float(case["length_m"]), body=str(case.get("body") or "body"))
             # on as many ranks as the machine affords, as the mesh was (native._rank_count: memory, not just cores)
@@ -139,8 +143,10 @@ def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = N
             rec["why"] = "" if rec["ok"] else str(rec["flow"].get("why") or "the flow was not solved")
         else:
             rec["ok"] = True
-        if name == reference.get("name") and not (rec.get("flow") or {}).get("settled"):
-            unjudged = "not solved: the original's flow " + ("did not settle" if rec["ok"] else "was not solved")
+        if name == reference.get("name"):
+            ref_cells = int(rec.get("cells") or 0)
+            if not (rec.get("flow") or {}).get("settled"):
+                unjudged = "not solved: the original's flow " + ("did not settle" if rec["ok"] else "was not solved")
         rec["seconds"] = round(time.monotonic() - t0, 1)
         _trim(cd)
     return out

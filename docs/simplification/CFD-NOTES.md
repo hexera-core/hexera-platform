@@ -766,9 +766,25 @@ side/drag against the original at the same speed:
 Every worst change grows with the speed, by 1.7 to 3.3 times from 200 to 500 and by a different factor for each part, so a
 budget scaled to the slower flow would be a guess. A keep at 200 is not a keep at 500; the bracket stays `undecided`.
 
-**The same bracket on the new check** (cf7453df3): its result was back 17 minutes after the run's mesh, where it had
-taken 68. (Its verdict was not read: the worker holding the log had gone by then.)
+**The same bracket on the new check** (b0c6725e2, live): judged in 18 minutes, where it had taken 68. The original
+(2,107,112 cells) stopped at the 1,000 cap with its drag still moving by +-3.7% and its lift by +-8.2% of the drag, so
+relax1 (30.4% saved) and relax2 (42.6%) were meshed, not solved, and are `undecided`.
 
 **The check sent its meshes back** (found in the exchange bucket, 15 Dec): each case's `VTK/` export, the one a run's
 reviewer slices, came home for nobody - 26 to 114 MB a case, 395 MB for ctc04's five - and stayed until the bucket's
-two-day rule. It is now trimmed with the mesh.
+two-day rule. It is now trimmed with the mesh: the next live check (5739e3ff8, ctc04) left nothing behind.
+
+**ctc04 live, every candidate judged** (5739e3ff8, 1M plan; original 2,211,527 cells, settled in 408 iterations):
+
+| case | cells saved | drag | lift/drag | side/drag | verdict |
+|---|---|---|---|---|---|
+| package (57 removed) | **-15.9%** | +0.55% | -0.46% | -0.01% | refuse |
+| holes (22 removed) | 3.7% | +0.01% | +0.06% | -0.01% | **keep** |
+| relax1 | 39.0% | +0.34% | +0.60% | -0.06% | refuse |
+| relax2 | 52.1% | +0.55% | +0.72% | -0.10% | refuse |
+
+- **The check's plan stays at 1M** (`CAD_SIMPLIFY_CFD_CHECK_CELLS`): relax1 reads +0.60% on lift here as at the bench's
+  2M, and both refuse it; at 0.5M it read +0.38% and was kept.
+- **The package costs cells**: taking the rounds off leaves sharp edges the mesher refines along. Its flow was solved all
+  the same, for a candidate that could not be kept. A case that meshes to no fewer cells than the original is now not
+  solved (`cfd_check_job`), and is refused on its cost.

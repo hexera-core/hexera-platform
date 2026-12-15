@@ -76,7 +76,8 @@ CAD_SIMPLIFY_REMOVE_S: float = float(optional_env("CAD_SIMPLIFY_REMOVE_S", "60")
 #: customer (owner, 14 Dec: shadow first, the gate and the flow check, built general). Off unless a deployment asks.
 CAD_SIMPLIFY_CFD: str = optional_env("CAD_SIMPLIFY_CFD", "off")
 #: the cells each case of the check is planned at (the product's own refinement at this budget): a 2M pair read the
-#: 8M saving to within a point on seven parts, a 0.5M pair its sign and ranking (CFD-NOTES, 14 Dec)
+#: 8M saving to within a point on seven parts, a 0.5M pair its sign and ranking (CFD-NOTES, 14 Dec). Not below 1M: ctc04's
+#: one-level relaxation was kept at 0.5M and refused at 1M as at 2M (15 Dec)
 CAD_SIMPLIFY_CFD_CHECK_CELLS: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_CELLS", "1000000"))
 #: the most a flow quantity may move for a candidate to be kept (owner, 12 Dec: 0.5% on every flow quantity)
 CAD_SIMPLIFY_CFD_BUDGET: float = float(optional_env("CAD_SIMPLIFY_CFD_BUDGET", "0.005"))
