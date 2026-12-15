@@ -302,8 +302,9 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
       return { cls: "warn", head: "CAD partly repaired.", sub: sentence(`${fixed} of ${total} problems fixed`) };
     case "unchanged":
       return { cls: total ? "warn" : "info", head: total ? "CAD left as it was." : "No problems found.",
+        // true of every run: one cancelled or failed built no mesh, and a simplified part was not meshed as it came
         sub: total ? "We found problems but changed nothing. The reasons are listed below."
-          : only ? "Your CAD needed no repair." : "Your CAD was meshed as it is." };
+          : "Your CAD needed no repair." };
     case "unrepairable":
       return { cls: "fail", head: "We couldn't repair this CAD.", sub: "The reasons are listed below. Your original file is unchanged." };
     default:

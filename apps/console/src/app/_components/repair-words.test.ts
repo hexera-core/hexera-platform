@@ -54,6 +54,10 @@ test("only a part repaired outright, that meshes with Hexera, earns the tick", a
   assert.equal(W.headlineOf({ ...clean, problems: [problem(1, "fixed"), problem(2, "left_as_is")] }).cls, "warn");
   assert.equal(W.headlineOf({ outcome: "unchanged", problems: [] }).cls, "info");
   assert.equal(W.headlineOf({ outcome: "unchanged", problems: [problem(1, "left_as_is")] }).cls, "warn");
+  // a cancelled or failed run built no mesh: the card never says the CAD was meshed
+  for (const meshed of [true, false, null]) {
+    assert.equal(W.headlineOf({ outcome: "unchanged", problems: [] }, { meshed }).sub, "Your CAD needed no repair.");
+  }
   assert.equal(W.headlineOf({ outcome: "unrepairable", problems: [problem(1, "not_fixed")] }).cls, "fail");
   // a mesh was in fact built: it meshes with Hexera, never "didn't mesh" under a mesh that is ready
   const meshing = { ...prodRun, choice: "meshing" };
