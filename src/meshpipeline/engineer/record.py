@@ -1,5 +1,5 @@
 # Responsibility: The job record kept for a whole conversation: the engineer's folder (session.json with every message, build, checklist, decision and verdict; the part's scene; every mesh's measured numbers; the pictures) packed into the object store under the chat session, and brought back on any worker - before Proceed, in the run, and for every change after it.
-# Owns: the record's object key (artifact_keys.engineer_record_key) and what goes into it (small files only: the meshes themselves stay with their jobs); the messages sent during a run, kept beside it (engineer_midrun_key) until a save or restore takes them in.
+# Owns: the record's object key (artifact_keys.engineer_record_key) and what goes into it (small files only: the meshes themselves stay with their jobs); the messages sent during a run, one slot each beside it (engineer_midrun_key), until the run, a save or a restore takes them in; the claim that gives one message its own build once.
 # Boundaries: storage and paths only; it reads nothing for meaning. A record that cannot be saved or brought back never ends a turn (the caller carries on, and says so in its log).
 # Collaborates with: engineer/session.py (the folder it writes), engines/fea_engineer.py (the run), application/engineer_chat.py (the talk before Proceed).
 from __future__ import annotations
@@ -93,39 +93,102 @@ def _fetch(store: Any, key: str, dest: Path) -> bool:
 
 
 # ------------------------------------------------------------------------------- messages sent during a run
+# ONE SLOT PER MESSAGE (review 3): a message is never read, changed and written back with another, so two sent close
+# together, or one sent while the record is saved, are both kept. Slot n is written only if nothing is there (the
+# store's create-if-absent, read back to be sure); slots are never removed, so the first empty slot is always the
+# end; a slot the stored record holds is overwritten by a short "taken" stub and its pictures removed. A message
+# that gets its own build is claimed once (claim_midrun), so two workers never build it twice.
+
+#: the most slots one conversation ever holds (a backstop for a store that answers wrongly, never reached)
+MAX_SLOTS = 100_000
+
+
+def _slot_key(session_id: str, n: int) -> str:
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    return engineer_midrun_key(str(session_id), f"slot/{n:06d}.json")
+
+
+def _picture_key(session_id: str, note_id: str, name: str) -> str:
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    return engineer_midrun_key(str(session_id), f"pictures/{note_id}/{Path(str(name)).name}")
+
+
+def _create(store: Any, local: Path, key: str) -> bool:
+    """Write `local` as `key` only if nothing is there: True if this call wrote it."""
+    make = getattr(store, "create_object_if_absent", None)
+    if callable(make):
+        return bool(make(local_path=local, object_key=key, content_type="application/json"))
+    if store.exists(object_key=key):
+        return False
+    store.upload_file(local_path=local, object_key=key, content_type="application/json")
+    return True
+
+
+def _get_json(store: Any, key: str) -> Any:
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "o.json"
+        store.download_file(object_key=key, destination=p)
+        return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _put_json(store: Any, key: str, data: Any) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "o.json"
+        p.write_text(json.dumps(data, default=str), encoding="utf-8")
+        store.upload_file(local_path=p, object_key=key, content_type="application/json")
+
+
+def _hint(folder: Path | None) -> int:
+    """The first slot the record in `folder` has not read (every slot below it exists)."""
+    try:
+        s = json.loads((Path(folder) / "session.json").read_text(encoding="utf-8")) if folder else {}
+        return max(0, int(s.get("midrun_slot_next") or 0))
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def _slots(store: Any, session_id: str, start: int):
+    """(n, the slot's note) for every slot from `start` up to the first empty one."""
+    for n in range(start, MAX_SLOTS):
+        key = _slot_key(session_id, n)
+        if not store.exists(object_key=key):
+            return
+        yield n, _get_json(store, key)
+
+
 def add_midrun(folder: Path, session_id: str, note: dict[str, Any], *, store: Any = None) -> bool:
     """A message sent while a run was going (engineer.session.midrun_note: the user's words, picks and pictures and
-    the engineer's answer) kept beside the record: the run owns the record while it goes, so the record takes these
-    in at its next save or restore. False (logged) when it could not be kept."""
-    if not session_id:
+    the engineer's answer) kept in its own slot beside the record: the run owns the record while it goes, so the run
+    (read_midrun) or the record's next save or restore takes it in. False (logged) when it could not be kept."""
+    if not session_id or not note.get("id"):
         return False
     try:
-        from meshpipeline.artifact_keys import engineer_midrun_key
-        store, key = _store(store), engineer_midrun_key(str(session_id))
+        store, sid, nid = _store(store), str(session_id), str(note["id"])
+        for name in note.get("pictures") or []:
+            src = Path(folder) / "pictures" / str(name)
+            if src.is_file():
+                store.upload_file(local_path=src, object_key=_picture_key(sid, nid, src.name))
         with tempfile.TemporaryDirectory() as tmp:
-            side = Path(tmp) / "side"
-            _fetch(store, key, side)
-            side.mkdir(parents=True, exist_ok=True)
-            path = side / "notes.json"
-            notes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-            notes.append(note)
-            path.write_text(json.dumps(notes, indent=1, default=str), encoding="utf-8")
-            for name in note.get("pictures") or []:
-                src = Path(folder) / "pictures" / str(name)
-                if src.is_file():
-                    (side / "pictures").mkdir(exist_ok=True)
-                    shutil.copy2(src, side / "pictures" / src.name)
-            tgz = Path(tmp) / "midrun.tar.gz"
-            with tarfile.open(tgz, "w:gz") as tar:
-                for p in sorted(side.rglob("*")):
-                    if p.is_file():
-                        tar.add(p, arcname=p.relative_to(side).as_posix())
-            store.upload_file(local_path=tgz, object_key=key, content_type="application/gzip")
-        return True
+            body = Path(tmp) / "note.json"
+            body.write_text(json.dumps(note, default=str), encoding="utf-8")
+            for n in range(_hint(folder), MAX_SLOTS):
+                key = _slot_key(sid, n)
+                # (read back: a store that let a second writer in would show the other note here - then the next slot)
+                if _create(store, body, key) and str((_get_json(store, key) or {}).get("id")) == nid:
+                    return True
+        return False
     except Exception:  # noqa: BLE001 - the answer was given; only its keeping failed, said in the log
         logger.warning("engineer record: a message sent during the run was not kept for session %s", session_id,
                        exc_info=True)
         return False
+
+
+def _pictures_in(store: Any, session_id: str, note: dict[str, Any], folder: Path) -> None:
+    for name in note.get("pictures") or []:
+        key = _picture_key(session_id, str(note.get("id")), str(name))
+        if store.exists(object_key=key):
+            (Path(folder) / "pictures").mkdir(parents=True, exist_ok=True)
+            store.download_file(object_key=key, destination=Path(folder) / "pictures" / Path(str(name)).name)
 
 
 def read_midrun(session_id: str, folder: Path, skip: Any = (), *, store: Any = None) -> list[dict[str, Any]]:
@@ -133,69 +196,102 @@ def read_midrun(session_id: str, folder: Path, skip: Any = (), *, store: Any = N
     take_in); their pictures are copied into folder/pictures. [] when there are none or they cannot be read."""
     if not session_id:
         return []
-    from meshpipeline.artifact_keys import engineer_midrun_key
-    store = _store(store)
-    with tempfile.TemporaryDirectory() as tmp:
-        side = Path(tmp) / "side"
-        if not _fetch(store, engineer_midrun_key(str(session_id)), side) or not (side / "notes.json").exists():
-            return []
-        seen = set(skip or ())
-        notes = [n for n in json.loads((side / "notes.json").read_text(encoding="utf-8")) if n.get("id") not in seen]
-        for n in notes:
-            for name in n.get("pictures") or []:
-                src = side / "pictures" / str(name)
-                if src.is_file():
-                    (Path(folder) / "pictures").mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, Path(folder) / "pictures" / src.name)
-        return notes
+    store, seen, out = _store(store), set(skip or ()), []
+    for _n, note in _slots(store, str(session_id), _hint(folder)):
+        if note.get("taken") or note.get("id") in seen:
+            continue
+        _pictures_in(store, str(session_id), note, folder)
+        out.append(note)
+    return out
 
 
-def _take_midrun(folder: Path, session_id: str, store: Any) -> list[str]:
-    """The messages kept beside the record taken into it, each once (by its id): its chat entries in time order,
-    the user's words, the note itself (for the next turn to take up) and its pictures. Returns every id the side
-    object holds (all of them now in the record)."""
-    from meshpipeline.artifact_keys import engineer_midrun_key
+def _take_midrun(folder: Path, session_id: str, store: Any) -> list[tuple[int, str]]:
+    """The messages in the slots taken into the record, each once (by its id): its chat entries in time order, the
+    user's words, the note itself (for the next turn to take up) and its pictures. Returns (slot, id) of every slot
+    read - all of them now in the record."""
     path = Path(folder) / "session.json"
     if not path.exists():
         return []
-    with tempfile.TemporaryDirectory() as tmp:
-        side = Path(tmp) / "side"
-        if not _fetch(store, engineer_midrun_key(str(session_id)), side):
-            return []
-        notes = json.loads((side / "notes.json").read_text(encoding="utf-8")) if (side / "notes.json").exists() else []
-        s = json.loads(path.read_text(encoding="utf-8"))
-        done = set(s.get("midrun_merged") or [])
-        for n in notes:
-            if n.get("id") in done:
-                continue
-            s.setdefault("chat", []).extend(n.get("chat") or [])
-            s.setdefault("said", []).append(str(n.get("words") or ""))
-            s.setdefault("midrun", []).append({k: n.get(k) for k in ("id", "time", "words", "picks", "pictures",
-                                                                      "answer")})
-            for name in n.get("pictures") or []:
-                src = side / "pictures" / str(name)
-                if src.is_file():
-                    (Path(folder) / "pictures").mkdir(exist_ok=True)
-                    shutil.copy2(src, Path(folder) / "pictures" / src.name)
-            done.add(n.get("id"))
-        s["chat"] = sorted(s.get("chat") or [], key=lambda e: float(e.get("time") or 0))
-        s["midrun_merged"] = sorted(str(i) for i in done if i)
-        path.write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
-        return [str(n.get("id")) for n in notes if n.get("id")]
+    s = json.loads(path.read_text(encoding="utf-8"))
+    done = set(s.get("midrun_merged") or [])
+    read: list[tuple[int, str]] = []
+    # from the first slot not yet emptied (a slot this record read may still hold its note: emptied at this save)
+    nxt = int(s.get("midrun_slot_clean") or 0)
+    clean = None
+    for n, note in _slots(store, str(session_id), nxt):
+        nxt = n + 1
+        if note.get("taken"):
+            continue
+        clean = n if clean is None else clean
+        read.append((n, str(note.get("id"))))
+        if note.get("id") in done:
+            continue
+        s.setdefault("chat", []).extend(note.get("chat") or [])
+        s.setdefault("said", []).append(str(note.get("words") or ""))
+        s.setdefault("midrun", []).append({k: note.get(k) for k in ("id", "time", "words", "picks", "pictures",
+                                                                     "answer")})
+        _pictures_in(store, str(session_id), note, Path(folder))
+        done.add(note.get("id"))
+    s["chat"] = sorted(s.get("chat") or [], key=lambda e: float(e.get("time") or 0))
+    s["midrun_merged"] = sorted(str(i) for i in done if i)
+    s["midrun_slot_next"] = max(nxt, int(s.get("midrun_slot_next") or 0))
+    s["midrun_slot_clean"] = nxt if clean is None else clean
+    path.write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
+    return read
 
 
-def _drop_midrun(session_id: str, taken: list[str], store: Any) -> None:
-    """The side object removed once the stored record holds every message in it (one sent since stays)."""
+def _drop_midrun(session_id: str, taken: list[tuple[int, str]], store: Any) -> None:
+    """The slots the stored record now holds, emptied to a "taken" stub (the slot stays: the end stays findable)
+    and their pictures removed. Only those: a message sent since sits in a later slot, untouched."""
+    for n, nid in taken:
+        key = _slot_key(session_id, n)
+        note = _get_json(store, key) if store.exists(object_key=key) else None
+        if not note or str(note.get("id")) != nid or note.get("taken"):
+            continue
+        for name in note.get("pictures") or []:
+            pkey = _picture_key(session_id, nid, str(name))
+            if store.exists(object_key=pkey):
+                store.delete_object(object_key=pkey)
+        _put_json(store, key, {"id": nid, "taken": True})
+
+
+def claim_midrun(session_id: str, note_id: str, by: str, *, store: Any = None) -> bool:
+    """True for the one caller that may build this message (the run's end, or a talk that found the run over):
+    the claim is written only if nothing is there, so the same message is never built twice."""
     from meshpipeline.artifact_keys import engineer_midrun_key
-    key = engineer_midrun_key(str(session_id))
+    store = _store(store)
     with tempfile.TemporaryDirectory() as tmp:
-        side = Path(tmp) / "side"
-        if not _fetch(store, key, side):
-            return
-        path = side / "notes.json"
-        now = [str(n.get("id")) for n in json.loads(path.read_text(encoding="utf-8"))] if path.exists() else []
-        if set(now) <= set(taken):
-            store.delete_object(object_key=key)
+        body = Path(tmp) / "claim.json"
+        body.write_text(json.dumps({"id": note_id, "by": by}), encoding="utf-8")
+        key = engineer_midrun_key(str(session_id), f"claim/{note_id}.json")
+        return _create(store, body, key) and str((_get_json(store, key) or {}).get("by")) == by
+
+
+def mark_run_over(session_id: str, job_id: str, *, store: Any = None) -> None:
+    """This run's engineer is done with it: a message sent from now on is not read by it (the talk that keeps one
+    looks here, and starts its build itself)."""
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    _put_json(_store(store), engineer_midrun_key(str(session_id), f"over/{job_id}.json"), {"job": job_id})
+
+
+def run_over(session_id: str, job_id: str, *, store: Any = None) -> bool:
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    return bool(job_id) and _store(store).exists(object_key=engineer_midrun_key(str(session_id),
+                                                                                f"over/{job_id}.json"))
+
+
+def leftovers(session_id: str, *, store: Any = None) -> list[dict[str, Any]]:
+    """The messages of this conversation no run or turn has taken up yet: the stored record's untaken notes and
+    every slot it has not read. Read-only (the record is not stored again)."""
+    if not session_id:
+        return []
+    store = _store(store)
+    with tempfile.TemporaryDirectory() as tmp:
+        here = Path(tmp) / "rec"
+        if restore(str(session_id), here, store=store):
+            s = json.loads((here / "session.json").read_text(encoding="utf-8"))
+            return [n for n in s.get("midrun") or [] if not n.get("taken")]
+        return [n for _n, n in _slots(store, str(session_id), 0) if not n.get("taken")]
 
 
 def save(folder: Path, session_id: str, *, store: Any = None) -> bool:
@@ -206,7 +302,7 @@ def save(folder: Path, session_id: str, *, store: Any = None) -> bool:
     try:
         from meshpipeline.artifact_keys import engineer_record_key
         store = _store(store)
-        taken: list[str] = []
+        taken: list[tuple[int, str]] = []
         try:
             taken = _take_midrun(Path(folder), str(session_id), store)
         except Exception:  # noqa: BLE001 - they stay beside the record for the next save or restore
@@ -219,7 +315,7 @@ def save(folder: Path, session_id: str, *, store: Any = None) -> bool:
             try:
                 _drop_midrun(str(session_id), taken, store)
             except Exception:  # noqa: BLE001 - taken in again next time is harmless (by id)
-                logger.info("engineer record: the side object was not removed", exc_info=True)
+                logger.info("engineer record: the slots taken in were not emptied", exc_info=True)
         return True
     except Exception:  # noqa: BLE001 - the turn stands; the next one starts from what this worker has
         logger.warning("engineer record: not saved for session %s", session_id, exc_info=True)
@@ -237,7 +333,7 @@ def restore(session_id: str, dest: Path, *, store: Any = None) -> bool:
             return False
         repoint(Path(dest))
         try:
-            # messages sent during a run that has not saved the record since: taken in now (removed at the next save)
+            # messages sent during a run that has not saved the record since: taken in now (emptied at the next save)
             _take_midrun(Path(dest), str(session_id), store)
         except Exception:  # noqa: BLE001
             logger.warning("engineer record: the messages sent during the run were not taken in", exc_info=True)

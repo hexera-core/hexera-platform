@@ -28,7 +28,7 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer,
   REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, planAfterModel, promptForRun, resumeSession, say,
-  setPlaceholder, showRunFile }
+  sentDuringRun, setPlaceholder, showRunFile }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
@@ -67,6 +67,26 @@ const STEPS_MISSING = "The step-by-step log could not be loaded on this page, so
   + "are incomplete. The result below is the server's own. Reload the page to see the full log.";
 let streamDown = false;
 
+/* A MESSAGE SENT WHILE THE RUN WAS GOING THAT IT DID NOT BUILD (review 3): once the run is over the server hands this
+   mesh over and starts a change run with it (application/engineer_followup), or says why not. Its line is said here
+   and the new run's box follows, as for a change typed on the result. The server writes it just after the run ends,
+   so it is looked for a little while; a reload draws it from the conversation either way. */
+const FOLLOW_UP_TRIES = 30, FOLLOW_UP_EVERY_MS = 2000;
+async function followUpOf(jobId, sessionId) {
+  for (let i = 0; i < FOLLOW_UP_TRIES; i++) {
+    let h = null;
+    try { h = await getChatHistory(sessionId); } catch (e) { h = null; }
+    if (getState.sessionId() !== sessionId) return;
+    const m = ((h && h.messages) || []).find((x) => x && x.role === "assistant" && x.followup_of === jobId);
+    if (m) {
+      Stage.chat("assistant", m.content);
+      if (m.job_id && m.change_of) adoptChange(m.change_of, m.job_id, { sessionId });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, FOLLOW_UP_EVERY_MS));
+  }
+}
+
 async function finishRun(job, { streamDown: missedSteps = false } = {}) {
   if (missedSteps) {
     // CATCH UP BEFORE THE RESULT: the log is complete once a job has ended, so one replay from the
@@ -103,6 +123,8 @@ configureStream({
     // THE RUN IS OVER, THE CONVERSATION IS NOT: the same session takes the next run on this
     // geometry - the same requirements again, or a change - and the composer says so.
     openForNext();
+    const ended = String((job && (job.job_id || job.id)) || getState.jobId() || "");
+    if (ended && sentDuringRun(ended)) followUpOf(ended, session);
   },
   // WHILE THE JOB WAITS FOR A WORKER the header says so, with the backend's estimate; once a
   // worker has it the line empties and the live line and the timeline take over.

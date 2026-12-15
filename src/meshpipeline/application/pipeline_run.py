@@ -1818,6 +1818,11 @@ async def _run_async(req: JobRequest) -> dict:
         # once their hold is stale, and the VM sweep deletes one whose job has ended.
         from meshpipeline.contracts.mesh_execution import release_job_machines
         await asyncio.to_thread(release_job_machines, job_id)
+        # MESSAGES SENT DURING THE RUN THAT NO BUILD TOOK UP (review 3): the mesh is handed over now, so a change run
+        # starts with them (or, for a stopped run, the user is told). After the job is final; never touches it.
+        if req.session_id:
+            from meshpipeline.application.engineer_followup import after_run as _engineer_followup
+            await _engineer_followup(job_id, db_factory=AsyncSessionLocal)
         # Non-fenced publication always carries the rendered verdict (the fenced branch returned
         # above); binding it explicitly keeps that guarantee visible rather than implied.
         assert _publication.result is not None
@@ -1908,6 +1913,10 @@ async def _run_async(req: JobRequest) -> dict:
             ownership=locals().get("ownership"), lease_repo=locals().get("lease_repo"),
             job_repo=job_repo, jlog=jlog, publish=_direct_closing,
             used_durable_checkpointer=_checkpointer_ok)
+        if req.session_id:
+            # (a crashed run delivered nothing: its messages are tried again in a change run, the user told so)
+            from meshpipeline.application.engineer_followup import after_run as _engineer_followup
+            await _engineer_followup(job_id, db_factory=AsyncSessionLocal)
         # The crash must still reach Celery and monitoring.
         raise
     finally:

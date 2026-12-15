@@ -609,6 +609,11 @@ export function clearNewRunOffer() {
    are not kept in the conversation, so a reload could never draw them again: live and reloaded read the same. */
 function startsRun(d) { return !!(d && d.done && d.job_id); }
 
+/* the runs this page sent a message to while they were going: when one ends, the server hands its mesh over and
+   starts a change run with a message it did not build (main.js followUpOf) */
+const _sentDuringRun = new Set();
+export function sentDuringRun(jobId) { return _sentDuringRun.has(String(jobId || "")); }
+
 async function send() {
   const inp = $("chat-input");
   // a file still uploading: the send waits for it (its chip shows it going)
@@ -659,6 +664,7 @@ async function sendText(txt, { again = false, extra = null } = {}) {
     if (!d.done) modelAfterWords(sessionId).then((ask) => { if (ask && getState.sessionId() === sessionId) deps.chat("assistant", ask); });
     // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
     if (d.then && d.then.reply) { deps.chat("assistant", d.then.reply); deps.choices(d.then.choices || [], sendText); }
+    if (d.engineer_reply && d.done && d.job_id) _sentDuringRun.add(String(d.job_id));
     if (d.engineer_reply) {
       // (a reply said now - the plan step's first line - goes above the mark: the engineer's answer comes under it)
       let w = waiting;
