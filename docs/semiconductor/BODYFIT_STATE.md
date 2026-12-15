@@ -92,3 +92,125 @@ cut-cell conjugate route already does. That run is in flight against
 **H1 is still open.** No solve has run, because the check gated it, which is the behaviour I want:
 a non-conformal pair makes every closure number downstream meaningless, and no solver time was
 spent on a mesh that could not have closed.
+
+
+## The rank count changes the delivered point file, 14 Dec
+
+I had told the user the rank count does not change the delivered mesh. It changes the POINTS.
+Measured on arm A of the 24-arm sweep (`/home/rehaan/cust/clk2`, fluid 55,132 cells + solid 68,636)
+by running the real post-snap tail - `decomposePar`, parallel `snappyHexMesh`, parallel `topoSet`
+zones, parallel `splitMeshRegions -cellZonesOnly`, then `reconstructParMesh -constant -region <r>`
+per region, which is exactly `native.stages` - at six rank counts:
+
+| ranks | fluid points | duplicate pairs | solid points | duplicate pairs | fluid cells / faces / internal |
+|---|---|---|---|---|---|
+| 1 | 71,519 | 0 | 87,647 | 0 | 55,132 / 180,325 / 158,945 |
+| 8 | 71,528 | 9 | 87,651 | 4 | identical |
+| **12** | **71,526** | **7** | **87,650** | **3** | identical |
+| 16 | 71,531 | 12 | 87,653 | 6 | identical |
+| 24 | 71,541 | 22 | 87,659 | 12 | identical |
+| 32 | 71,537 | 18 | 87,657 | 10 | identical |
+
+`nCells`, `nFaces`, `nInternalFaces` and the patch list are invariant at every rank count. The
+excess points EQUAL the duplicate pairs at every rank count, so nothing is lost - points are added.
+
+**And it is deterministic, not noise.** Two independent sweeps of this tail agree to the point: the
+32-rank fluid mesh reads 71,537 points in both, with an identical md5 of its own
+`points`+`faces`+`owner` (`8bac96848e8933...`), and the per-rank-count signatures all differ from
+each other. So the point file is bit-reproducible for a GIVEN rank count and changes when the rank
+count does, which is what makes this a property of where the decomposition cut fell.
+
+**They are bit-identical, not near-coincident.** The duplicate test is on the coordinate text in
+`constant/<region>/polyMesh/points` itself, so the two copies of each pair are the same characters;
+there is no tolerance at which they are distinct. **So a merge tolerance cannot be the cause, and
+is not.** `reconstructParMesh` does carry one - `-mergeTol <scalar>`, "the merge distance relative
+to the bounding box size (default 1e-7)" - and it does nothing here. Taking the 1-rank fluid mesh,
+decomposing it and merging it straight back, with nothing meshed in parallel at all:
+
+| ranks | flags | points | duplicate pairs |
+|---|---|---|---|
+| 12 | (defaults) | 71,613 | 94 |
+| 24 | (defaults) | 71,613 | 94 |
+| 12 | `-fullMatch` | 71,613 | 94 |
+| 12 | `-mergeTol 1e-4` | 71,613 | 94 |
+| 12 | `-mergeTol 1e-2` | 71,613 | 94 |
+
+Five orders of magnitude of tolerance and the slower geometric match on every boundary face, and
+the answer never moves. **The merge itself is what duplicates them**, on a mesh the parallel snap
+never touched, and the count is a property of where the cut fell rather than of how many ranks cut
+it. In every pair the two copies are used by DISJOINT sets of faces - a seam, not a doubled face -
+which is why no face or cell count moves.
+
+**A delivered mesh at 12 ranks carries duplicate points today.** 12 is the binding cap
+(`determinism.SNAPPY_HARD_MAX_RANKS`, whose value is the user's and is untouched here), the chain
+merges per region after the split, and at 12 ranks this arm's fluid carries 7 coincident pairs and
+its solid 3. At arm A's scale the faces touching them are 3 internal, 2 on `domain_box` and 26 on
+`fluid_to_solid` - the conjugate interface - so the patch a reviewer looks at has a slit in it
+where two faces that meet geometrically share no point label.
+
+**checkMesh does not see it.** Run on the 12-rank merged fluid region it reads `points: 71526` and
+`Point usage OK.`, and its verdict on that mesh is about skewness. So the quality gate cannot
+refuse this and has never mentioned it. Nothing downstream of the solver cares - finite volume
+reads faces, and every face's geometry is computed from its own point list - but the delivered
+artifact is not reproducible across rank counts, and anything that rebuilds a surface from point
+indices (`render/exact_surface`, the boundary index) sees the seam.
+
+Not fixed here, and the cheapest fix is not obvious: `-mergeTol` is refuted, so it would be a
+point-merge pass of our own (`mergeOrSplitBaffles`/`stitchMesh` do faces, not stray points) or
+delivering decomposed, which is already on the lever list for other reasons.
+
+## Two plate figures that were projections, corrected
+
+Neither was ever written into this repository; both were said. Recorded here with the factor so
+they are not repeated.
+
+- **"92.7 GB peak at plate scale" for the concurrent merge.** That is one small-mesh measurement
+  multiplied straight through the origin. MEASURED HERE, by sampling `/proc/<pid>/status` VmHWM
+  every 20 ms around a 12-rank `reconstructParMesh` rebuilt from arm A's own merged meshes:
+
+  | region | cells | peak RSS | through the origin |
+  |---|---|---|---|
+  | fluid | 55,132 | 75,236 kB | 1,397.4 B a cell |
+  | solid | 68,636 | 85,888 kB | 1,281.4 B a cell |
+
+  A line through those two points is **807.7 B a cell marginal plus 32.5 MB fixed**, and the two
+  through-origin rates are not even equal to each other, which is what tells you the origin is the
+  wrong anchor. At the plate's 67,845,128 cells the through-origin form off the fluid point gives
+  **94.8 GB** - that is where 92.7 GB came from - and the two-point fit gives **54.8 GB**, 1.7x
+  less. Both are PROJECTIONS, and the factor is **1,231x in cells** (67,845,128 / 55,132) from the
+  larger measured point, over a range where nothing was measured at all. Quote one only with that
+  factor attached, or measure a real plate merge: `report["seconds"]` already carries the
+  per-region keys to hang a peak-RSS reading on.
+- **"the snap collapses at 32 ranks".** It reproduces and its size does not: three runs of the same
+  arrangement on this 32-logical-core box give **13.15 s, 18.15 s and 19.66 s** for the 32-rank
+  snap against **3.16-3.36 s** at 24 ranks. So the collapse is real (4-6x) and the magnitude varies
+  **1.5x** between runs; and 32 ranks on a 32-core box leaves the OS nothing, so this is an
+  oversubscription measurement on a laptop and not a property of the chain on the mesh VM.
+
+## The serial tail did not fall from 43.8% to 16.4%
+
+Also not in this repository, also said: "the serial tail fell from 43.8% to 16.4%". The two ends
+are different numerators over different denominators.
+
+| | stages counted | seconds | denominator | share |
+|---|---|---|---|---|
+| the 43.8% | merge + split + zones + checkMesh | 3,337.2 | the delivered run's 26-stage sum, 7,625.5 s | 43.8% |
+| like for like | merge + checkMesh, the two that are STILL serial | 1,835.4 | the same 7,625.5 s | **24.1%** |
+| the 16.4% | reconstructParMesh + checkMesh, both regions | 1,363.6 | job 743e489f's priced engine, 8,311.8 s | 16.4% |
+
+`splitMeshRegions` and `zones` went under mpirun, so counting them in the BEFORE and not in the
+AFTER prices the parallelisation twice. Against the same stage sum the two that stayed serial were
+24.1%, so the fall is **24.1% to 16.4%** and not 43.8% to 16.4%.
+
+Every second in the 43.8% row is read straight out of the delivered run's own `result.json` -
+`report.seconds` has 26 keys summing to 7,625.5 s, with `reconstructParMesh` 1,028.3,
+`splitMeshRegions` 903.6, `zones` 598.2 and `checkMesh.fluid` 401.9 + `checkMesh.solid` 405.2 -
+so 3,337.2/7,625.5 = 43.76% and 1,835.4/7,625.5 = 24.07% are arithmetic on recorded numbers.
+
+**The 16.4% end I did not re-derive here**, and it should be checked before it is quoted again:
+743e489f's priced breakdown is not on this laptop, and `native` records that `checkMesh` now runs
+decomposed too (51 s -> 10 s at 8 ranks on the shrunken chain), which would leave the merge alone
+as the serial stage rather than merge + checkMesh. So the composition of the AFTER number is
+open - what is settled is that the BEFORE number was 43.8% of a denominator that the AFTER number
+does not share, and that like for like the BEFORE is 24.1%. Every absolute second above
+reproduces; only the ratios were wrong.

@@ -190,6 +190,61 @@ def _zones_here(ws: Path) -> dict:
     return {"why": "the zones stage wrote no constant/polyMesh/cellZones, on one core or any rank"}
 
 
+def _write_interface_skew(report: dict, found) -> None:
+    """Put each region's skewness split, and every far side's reading of it, on its report row.
+
+    On a two-region mesh the number `gate_check_mesh` refuses on is usually the INTERFACE, and then
+    both regions refuse the same surface with two different numbers - 4.09397225225 and
+    4.12261148536 on the same four faces of arm q10, which read 0.0559 as internal faces of the
+    identical unsplit mesh. Each row keeps its own split and EVERY other region's beside it, so the
+    refusal can say that instead of reporting whichever side came out worse as if it were the mesh.
+    `gates.INTERFACE_SKEW_BAR` carries the kernel-level reason and the bar it is still waiting on a
+    solve to move.
+
+    EVERY OTHER REGION IS HANDED OVER AND THE GATE PICKS THE FAR SIDE BY PATCH NAME. This used to
+    hand the gate ONE other region, chosen HERE by whose maximum was higher, which the gate then
+    called "the other side of the same surface". That is true of two regions and false of three: on
+    the real three-region wincht run the solid's 3.144681238 is on its interface with the FLUID and
+    this chose the CHIP, whose 1.86e-09 beat the fluid's 5.25e-13, so a refusal would have named a
+    48-face surface for a number off a 1,168-face one and subtracted the two.
+    `gates.interface_partners` reads the far side off the `<mine>_to_<theirs>` patch names instead.
+
+    AND `interface_skew_ok` IS UNSET UNLESS THE SKEWNESS CHECK IS WHAT CHECKMESH REPORTED, because
+    `true` beside a `checkmesh_verdict: failed` reads as absolution for a refusal this gate knows
+    nothing about - misleading in exactly the direction that matters. checkMesh prints
+    `***Max skewness = ..., N highly skew faces detected` ONLY when the skewness check fired; with
+    no such line there is no skewness verdict to publish and the key is None. MEASURED on a real
+    two-region mesh built for it (/home/rehaan/cust/aspect: an orthogonal lattice of 8 mm x 8 mm x
+    2 um cells, `***High aspect ratio cells found, Max aspect ratio: 4000` and
+    `Failed 1 mesh checks.` on BOTH regions, with no `***Max skewness` line at all - the fluid
+    reads `Max skewness = 1.08420217249e-15 OK.` and the solid 2.23514003834e-15 - and no
+    `sets/skewFaces` written anywhere) this key read `true` on a refused mesh. `interface_skew_why` is
+    written either way - it is the measurement, and a measurement with no verdict is worth reading.
+
+    THE CASE IS ASPECT RATIO AND NOT NON-ORTHOGONALITY, because a mesh that fails checkMesh on
+    non-orthogonality ALONE does not exist below a 90-degree error. A two-region block sheared to
+    80 degrees (/home/rehaan/cust/nonortho) prints
+    `Mesh non-orthogonality Max: 80.0000000003 average: 63.3141223714` and
+    `*Number of severely non-orthogonal (> 70 degrees) faces: 896.` - a warning with a single star -
+    and then `Mesh OK.` on both regions. checkMesh's `>70` branch does not count as a failed check;
+    only the `>90` branch does. Any mesh of this family that fails is also geometrically invalid,
+    so the high-aspect-ratio case is the clean one-check failure, and the property under test is
+    the same: checkMesh refused, and not for skewness.
+    """
+    from meshpipeline.engines.bodyfit import gates as G
+
+    for region in found:
+        row = report.setdefault("regions", {}).setdefault(region, {})
+        mine = row.get("skew_split") or {}
+        sv = G.gate_interface_skew(
+            region, mine,
+            others=[(r, (report["regions"].get(r) or {}).get("skew_split") or {})
+                    for r in found if r != region])
+        decided = bool(mine.get("n_reported") or 0)
+        row["interface_skew_ok"] = bool(sv.passed) if decided else None
+        row["interface_skew_why"] = sv.why
+
+
 def _skew_face_set(ws: Path, region: str) -> list[int]:
     """The face indices checkMesh itself wrote for this region, or an empty list.
 
@@ -745,23 +800,8 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             "skew_split": G.skew_face_split(text, _skew_face_set(ws, region)),
             "log": f"log.{name}"})
 
-    # WHICH SKEWNESS THIS IS, read while the mesh is still here. On a two-region mesh the number
-    # `gate_check_mesh` refuses on is usually the INTERFACE, and then both regions refuse the same
-    # surface with two different numbers - 4.09397225225 and 4.12261148536 on the same four faces
-    # of arm q10, which read 0.0559 as internal faces of the identical unsplit mesh. Each row keeps
-    # its own split and the OTHER region's beside it, so the refusal can say that instead of
-    # reporting whichever side came out worse as if it were the mesh. `gates.INTERFACE_SKEW_BAR`
-    # carries the kernel-level reason and the bar it is still waiting on a solve to move.
-    for region in found:
-        row = report["regions"].get(region) or {}
-        mine = row.get("skew_split") or {}
-        others = [(r, (report["regions"].get(r) or {}).get("skew_split") or {})
-                  for r in found if r != region]
-        worst = max(others, key=lambda p: (p[1].get("max_skew") or -1.0), default=None)
-        sv = G.gate_interface_skew(region, mine,
-                                   other=worst if worst and worst[1] else None)
-        row["interface_skew_ok"] = bool(sv.passed)
-        row["interface_skew_why"] = sv.why
+    # WHICH SKEWNESS THIS IS, read while the mesh is still here.
+    _write_interface_skew(report, found)
 
     # WATCHED, BECAUSE NOTHING IN HERE PRINTS. Everything from here to the end of the index
     # loop below runs in this process and writes no stage log: the interface measurement over
@@ -774,9 +814,18 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # AND TIMED AS ONE BLOCK, because being watched is not the same as being measured. The 26
     # OpenFOAM stages each land in `report["seconds"]` from `_run_stage`, and for a long time
     # NOTHING ELSE DID: on the 69,313,632-cell delivery (job's own result.json) the stages summed
-    # to 7,625.5 s of an `engine_and_scope` of 13,946.9 s, so **44.7% of the engine's wall clock
-    # had no stage name anywhere in the report**. That is larger than the snap, which is 30.5%,
-    # and it was invisible while the mesh time was the customer's binding requirement.
+    # to 7,625.5 s, and the unnamed remainder is **45.0% of the engine's wall clock** - 6,234.9 s
+    # of `reproducibility.seconds` 13,860.4.
+    #
+    # THE DENOMINATOR IS NAMED BECAUSE THIS LINE USED TO MIX TWO. It said 44.7%, which is that same
+    # 6,234.9 over `vm_seconds.engine_and_scope` 13,946.9 - a numerator with `return_seconds.scope`
+    # (86.2 s) TAKEN OUT over a denominator with it left IN. Like for like it is either 6,234.9 /
+    # 13,860.4 = 45.0% (both scope-net, the figure above and what the engine itself recorded) or
+    # 6,321.1 / 13,946.9 = 45.3% (both scope-inclusive, which is the 6,321 s the note at the top of
+    # this function quotes). Every second reproduces; only the ratio was wrong. And it was compared
+    # against "the snap, which is 30.5%" - 2,328.5 s over the 7,625.5 s STAGE SUM, a third
+    # denominator. Against the engine the snap is 16.8%, so the unnamed block is 2.7x the snap and
+    # not 1.5x it, and it was invisible while mesh time was the customer's binding requirement.
     #
     # It is not dispatch's return path, which is already timed and is genuinely cheap - that run
     # recorded `bundle` 0.0 (bodyfit is not `packed_only`, so `worth_building` skips it), `measure`

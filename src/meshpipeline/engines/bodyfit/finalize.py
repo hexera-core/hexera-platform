@@ -136,10 +136,17 @@ def quality_of(ws: Path, report: dict) -> dict:
             "checkmesh_verdict": ("passed" if r.get("checkmesh_ok") else
                                   ("failed" if r.get("checkmesh_ok") is False else "")),
             "checkmesh_why": r.get("checkmesh_why") or "",
-            # WHICH SKEWNESS checkMesh's one number WAS, split internal from interface with the
-            # other region's reading of the same faces beside it. Carried per region because the
-            # gate chain reads these rows and not the mesher's report, so a split measured on the
-            # mesher and left there is a split nothing can say (gates.gate_interface_skew).
+            # WHICH SKEWNESS checkMesh's one number WAS, split internal from interface with each
+            # far side's reading of its own matching patch beside it. Carried per region because
+            # the gate chain reads these rows and not the mesher's report, so a split measured on
+            # the mesher and left there is a split nothing can say (gates.gate_interface_skew).
+            #
+            # `interface_skew_ok` IS None WHENEVER THE SKEWNESS CHECK IS NOT WHAT CHECKMESH
+            # REPORTED, and that absence is the point: `true` next to `checkmesh_verdict: failed`
+            # read as "the interface is fine, so the refusal is somebody else's", about a region
+            # this gate had formed no verdict on. A region refused on non-orthogonality alone now
+            # publishes `null` here and its measurement in `interface_skew_why` (runner writes
+            # both). `mesh_ok` and `checkmesh_verdict` above are the verdict keys; this is not one.
             "interface_skew_ok": r.get("interface_skew_ok"),
             "interface_skew_why": r.get("interface_skew_why") or "",
             "skew_split": dict(r.get("skew_split") or {}),

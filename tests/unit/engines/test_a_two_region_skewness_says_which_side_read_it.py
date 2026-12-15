@@ -21,6 +21,7 @@ exactly that reason, and an INTERNAL skew face still refuses.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -167,7 +168,7 @@ def test_both_regions_readings_of_one_surface_are_reported_side_by_side():
     the worse of those reports which side `splitMeshRegions` made the owner, not the mesh."""
     fl = gates.skew_face_split(Q10_FLUID, Q10_FLUID_SKEW)
     so = gates.skew_face_split(Q10_SOLID, Q10_SOLID_SKEW)
-    v = gates.gate_interface_skew("fluid", fl, other=("solid", so))
+    v = gates.gate_interface_skew("fluid", fl, others=[("solid", so)])
     assert v.passed is False
     assert "4.093972" in v.why and "4.122611" in v.why, v.why
     assert "0.028639" in v.why, f"the disagreement itself is the point:\n{v.why}"
@@ -191,17 +192,17 @@ def test_a_refusal_says_which_skewness_it_refused_on(tmp_path):
     so = gates.skew_face_split(Q10_SOLID, Q10_SOLID_SKEW)
     rows = [{"name": "fluid", "type": "fluid", "checkmesh_verdict": "failed",
              "checkmesh_why": "Failed 1 mesh checks. ***Max skewness = 4.09397225225",
-             "interface_skew_why": gates.gate_interface_skew("fluid", fl, other=("solid", so)).why},
+             "interface_skew_why": gates.gate_interface_skew("fluid", fl, others=[("solid", so)]).why},
             {"name": "solid", "type": "solid", "checkmesh_verdict": "failed",
              "checkmesh_why": "Failed 1 mesh checks. ***Max skewness = 4.12261148536",
-             "interface_skew_why": gates.gate_interface_skew("solid", so, other=("fluid", fl)).why}]
+             "interface_skew_why": gates.gate_interface_skew("solid", so, others=[("fluid", fl)]).why}]
     (tmp_path / "mesh_manifest.json").write_text(
         json.dumps({"quality": {"regions": rows}}), encoding="utf-8")
     ok, feedback = gate_chain._gate_checkmesh(GateCtx(workspace=tmp_path, engine="bodyfit"))
     assert ok is False
     assert "0 INTERNAL" in feedback, feedback
     assert "0.0113% of the 35,541 interface faces" in feedback, feedback
-    assert "the other side of the same surface" in feedback, feedback
+    assert "the far side of fluid_to_solid" in feedback, feedback
 
 def test_the_split_reaches_the_rows_the_gate_chain_actually_reads(tmp_path):
     """The one link that nothing else covers. `_gate_checkmesh` reads the MANIFEST rows, never the
@@ -244,9 +245,9 @@ def test_the_named_interface_bar_actually_decides_the_answer(monkeypatch):
     stated once here so it cannot be done quietly."""
     fl = gates.skew_face_split(Q10_FLUID, Q10_FLUID_SKEW)
     so = gates.skew_face_split(Q10_SOLID, Q10_SOLID_SKEW)
-    assert gates.gate_interface_skew("fluid", fl, other=("solid", so)).passed is False
+    assert gates.gate_interface_skew("fluid", fl, others=[("solid", so)]).passed is False
     monkeypatch.setattr(gates, "INTERFACE_SKEW_BAR", 20.0)
-    v = gates.gate_interface_skew("fluid", fl, other=("solid", so))
+    v = gates.gate_interface_skew("fluid", fl, others=[("solid", so)])
     assert v.passed is True, v.why
     # and it is the WORSE of the two sides that is compared, never this region's own number alone
     assert "4.122611 against the 20 interface bar" in v.why, v.why
@@ -259,5 +260,241 @@ def test_the_worse_side_is_what_the_bar_is_applied_to_not_this_regions_own_numbe
     fl = gates.skew_face_split(Q10_FLUID, Q10_FLUID_SKEW)
     so = gates.skew_face_split(Q10_SOLID, Q10_SOLID_SKEW)
     monkeypatch.setattr(gates, "INTERFACE_SKEW_BAR", 4.1)
-    assert gates.gate_interface_skew("fluid", fl, other=("solid", so)).passed is False
-    assert gates.gate_interface_skew("solid", so, other=("fluid", fl)).passed is False
+    assert gates.gate_interface_skew("fluid", fl, others=[("solid", so)]).passed is False
+    assert gates.gate_interface_skew("solid", so, others=[("fluid", fl)]).passed is False
+
+
+# ------------------------------------------------- THREE regions, where the first version lied --
+#: The real wincht run's three checkMesh logs, cut to the lines the split is read from. Every
+#: number is that run's own (/home/rehaan/bodyfit_dx/arc/ev/wincht, a 12,240-cell conjugate control
+#: that converged in 500 iterations and closes interface heat to 0.00%). THE FACEZONE AND CELLZONE
+#: TABLES ARE KEPT ON PURPOSE: they are rows of name-then-two-numbers exactly like a patch row, and
+#: reading them as patches is what the first version of this parse did.
+WIN_SOLID = """Mesh stats solid
+    points:           8370
+    faces:            20386
+    internal faces:   16910
+    cells:            6096
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points  Surface topology
+              domain_box     2260     2539  ok (non-closed singly connected)
+           solid_to_chip       48       63  ok (non-closed singly connected)
+          solid_to_fluid     1168     1350  ok (non-closed singly connected)
+                    ".*"     3476     3568      ok (closed singly connected)
+
+
+Checking faceZone topology for multiply connected surfaces...
+                FaceZone    Faces   Points                  Surface topology
+                   fluid        0        0                        ok (empty)
+                    chip        0        0                        ok (empty)
+
+Checking basic cellZone addressing...
+                CellZone        Cells       Points       VolumeBoundingBox
+                  fluid            0            0            0 (1e+150 1e+150 1e+150)
+                   chip            0            0            0 (1e+150 1e+150 1e+150)
+                  solid         6096         8370 1.45813574964e-09 (0.01995333 0.0201101787)
+
+Checking geometry...
+    Mesh non-orthogonality Max: 31.2697200792 average: 2.96986148835
+    Max skewness = 3.14468123783 OK.
+
+Mesh OK.
+"""
+
+WIN_FLUID = """Mesh stats fluid
+    internal faces:   14624
+
+Checking patch topology for multiply connected surfaces...
+    Patch               Faces    Points     Surface topology
+    domain_box          1840     2022     ok (non-closed singly connected)
+    fluid_to_solid      1168     1350     ok (non-closed singly connected)
+    ".*"                3008     3016     ok (closed singly connected)
+
+Checking faceZone topology for multiply connected surfaces...
+    FaceZone            Faces    Points   Surface topology
+    fluid               0        0        ok (empty)
+    chip                0        0        ok (empty)
+
+Checking basic cellZone addressing...
+    CellZone            Cells        Points       Volume       BoundingBox
+    fluid               5376         7020         4.86006956413e-10 (0.01995333 0.021610178)
+    chip                0            0            0            (1e+150 1e+150 1e+150)
+    solid               0            0            0            (1e+150 1e+150 1e+150)
+
+    Max skewness = 5.24531016663e-13 OK.
+
+Mesh OK.
+"""
+
+WIN_CHIP = """Mesh stats chip
+    internal faces:   2032
+
+Checking patch topology for multiply connected surfaces...
+    Patch               Faces    Points     Surface topology
+    domain_box          496      511      ok (non-closed singly connected)
+    chip_to_solid       48       63       ok (non-closed singly connected)
+    ".*"                544      546      ok (closed singly connected)
+
+Checking basic cellZone addressing...
+    CellZone            Cells        Points       Volume       BoundingBox
+    fluid               0            0            0            (1e+150 1e+150 1e+150)
+    chip                768          1023         1.7e-11      (0.0199 0.0216 0.0404)
+    solid               0            0            0            (1e+150 1e+150 1e+150)
+
+    Max skewness = 1.86345760324e-09 OK.
+
+Mesh OK.
+"""
+
+
+def test_only_the_patch_table_is_read_as_patches_and_not_the_zone_tables():
+    """MEASURED on wincht: scanning the whole log built SEVEN patches for a fluid region whose
+    patch table has two - `fluid 0` and `chip 0` off the faceZone table, `fluid 5376`, `chip 0`
+    and `solid 0` off the cellZone table - and a phantom `chip 768` patch on the chip log, 768
+    faces on a mesh with 2,576. Nothing was misattributed, because every phantom lands past
+    `nFaces`; the docstring that said this read the patch table was what was wrong."""
+    for text, want in ((WIN_FLUID, {"fluid_to_solid": 1168}),
+                       (WIN_SOLID, {"solid_to_chip": 48, "solid_to_fluid": 1168}),
+                       (WIN_CHIP, {"chip_to_solid": 48})):
+        s = gates.skew_face_split(text, [])
+        assert s["interface_patch_faces"] == want, s["interface_patch_faces"]
+    # the chip's cellZone row is 768 cells and must not become a 768-face patch
+    chip = gates.skew_face_split(WIN_CHIP, [])
+    assert chip["interface_faces"] == 48, chip
+    # an index one past the last REAL patch is unplaced, which is what the bound buys
+    s = gates.skew_face_split(WIN_CHIP, [2576])
+    assert s["unplaced"] == 1, s
+
+
+def test_the_far_side_of_a_three_region_mesh_is_the_region_that_shares_the_patch():
+    """THE SENTENCE THIS FIXES. wincht's solid reads 3.14468123783 on its 1,168-face interface with
+    the FLUID. Picking the other region by whose maximum is higher picks the CHIP - 1.86e-09 beats
+    the fluid's 5.25e-13 - and the refusal then read `the other side of the same surface, chip`
+    about a 48-face surface, and subtracted the two numbers as `a disagreement ... on one
+    surface`."""
+    sp = {r: gates.skew_face_split(t, []) for r, t in
+          (("fluid", WIN_FLUID), ("solid", WIN_SOLID), ("chip", WIN_CHIP))}
+    assert gates.interface_partners("solid", sp["solid"]) == {"chip": 48, "fluid": 1168}
+    assert gates.interface_partners("fluid", sp["fluid"]) == {"solid": 1168}
+    v = gates.gate_interface_skew(
+        "solid", sp["solid"], others=[("fluid", sp["fluid"]), ("chip", sp["chip"])])
+    # BOTH far sides, each against its own matching patch, and neither called "the same surface"
+    assert "the far side of solid_to_chip (48 faces) is chip's chip_to_solid" in v.why, v.why
+    assert "the far side of solid_to_fluid (1,168 faces) is fluid's fluid_to_solid" in v.why, v.why
+    assert "the other side of the same surface" not in v.why, v.why
+    # and the share says which interfaces its denominator is the sum of
+    assert "1,216 interface faces across 2 interfaces" in v.why, v.why
+
+
+def test_no_disagreement_is_subtracted_between_two_different_surfaces():
+    """`a disagreement of X on one surface` is arithmetic between two maxima, so it is only said
+    when there IS one surface. With two partners the two numbers can be off two different ones -
+    which is the subtraction that reached the customer on the three-region path."""
+    sp = {r: gates.skew_face_split(t, []) for r, t in
+          (("fluid", WIN_FLUID), ("solid", WIN_SOLID), ("chip", WIN_CHIP))}
+    v = gates.gate_interface_skew(
+        "solid", sp["solid"], others=[("fluid", sp["fluid"]), ("chip", sp["chip"])])
+    assert "disagreement" not in v.why, v.why
+
+
+def test_a_region_that_shares_no_patch_with_this_one_is_not_quoted_as_its_far_side():
+    """The chip and the fluid are both regions of wincht and share no interface. Neither may be
+    named as the other's far side, and neither's maximum may be compared against this one's bar."""
+    sp = {r: gates.skew_face_split(t, []) for r, t in
+          (("fluid", WIN_FLUID), ("solid", WIN_SOLID), ("chip", WIN_CHIP))}
+    v = gates.gate_interface_skew("fluid", sp["fluid"], others=[("chip", sp["chip"])])
+    assert "chip" not in v.why, v.why
+
+
+def test_a_skewness_of_5e13_is_not_printed_as_zero():
+    """wincht's fluid log says `Max skewness = 5.24531016663e-13 OK.` and `{:.6f}` of that is
+    `0.000000`, which is a number the log does not carry."""
+    v = gates.gate_interface_skew("fluid", gates.skew_face_split(WIN_FLUID, []))
+    assert "5.245e-13" in v.why, v.why
+
+
+# ----------------------------------- a verdict key that could absolve a refusal it never judged --
+#: A REAL two-region mesh that fails checkMesh on a NON-SKEWNESS check with zero skew faces, built
+#: for this (/home/rehaan/cust/aspect, an orthogonal lattice of 8 mm x 8 mm x 2 um cells).
+#: `checkClosedCells` fails a mesh whose aspect ratio passes `aspectThreshold_` of 1000
+#: (primitiveMeshCheck.C:173, 207; counted at :1797) while skewness stays at 1e-15.
+ASPECT_FLUID = """Mesh stats fluid
+    points:           8004
+    faces:            10001
+    internal faces:   1999
+    cells:            2000
+
+Checking patch topology for multiply connected surfaces...
+    Patch               Faces    Points     Surface topology
+    domain_box          8001     8004     ok (non-closed singly connected)
+    fluid_to_solid      1        4        ok (non-closed singly connected)
+    ".*"                8002     8004     ok (closed singly connected)
+
+Checking geometry...
+ ***High aspect ratio cells found, Max aspect ratio: 4000, number of cells 2000
+  <<Writing 2000 cells with high aspect ratio to set highAspectRatioCells
+    Mesh non-orthogonality Max: 0 average: 0
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 1.08420217249e-15 OK.
+
+Failed 1 mesh checks.
+"""
+
+
+def test_the_skew_key_is_unset_on_a_mesh_refused_for_something_that_is_not_skewness():
+    """`interface_skew_ok: true` beside `checkmesh_verdict: failed` reads as absolution for a
+    refusal this gate formed no verdict on, which is misleading in exactly the direction that
+    matters. On the real high-aspect-ratio mesh checkMesh says `Failed 1 mesh checks.` and
+    `Max skewness = 1.08420217249e-15 OK.`, writes no `skewFaces`, and this key is now None."""
+    report = {"regions": {"fluid": {"skew_split": gates.skew_face_split(ASPECT_FLUID, [])}}}
+    runner._write_interface_skew(report, ["fluid"])
+    row = report["regions"]["fluid"]
+    assert row["interface_skew_ok"] is None, row["interface_skew_ok"]
+    assert row["interface_skew_why"], "the measurement is still written"
+    assert "1.084e-15" in row["interface_skew_why"], row["interface_skew_why"]
+
+
+def test_the_skew_key_is_still_set_when_the_skewness_check_is_the_one_that_fired():
+    """The unset must not swallow the case the key exists for: q10 reports four highly skew faces,
+    so the skewness check IS what checkMesh decided on and the verdict is published."""
+    report = {"regions": {
+        "fluid": {"skew_split": gates.skew_face_split(Q10_FLUID, Q10_FLUID_SKEW)},
+        "solid": {"skew_split": gates.skew_face_split(Q10_SOLID, Q10_SOLID_SKEW)}}}
+    runner._write_interface_skew(report, ["fluid", "solid"])
+    assert report["regions"]["fluid"]["interface_skew_ok"] is False
+    assert "4.122611" in report["regions"]["fluid"]["interface_skew_why"]
+
+
+def test_the_runner_hands_the_gate_every_other_region_and_picks_no_far_side_itself():
+    """The by-maximum pick lived in the runner, so a test on the gate alone cannot catch it coming
+    back. Three regions of wincht through the runner's own writer: the solid names both of its far
+    sides and the fluid names only the solid."""
+    report = {"regions": {r: {"skew_split": gates.skew_face_split(t, [])} for r, t in
+                          (("fluid", WIN_FLUID), ("solid", WIN_SOLID), ("chip", WIN_CHIP))}}
+    runner._write_interface_skew(report, ["fluid", "solid", "chip"])
+    solid = report["regions"]["solid"]["interface_skew_why"]
+    assert "chip's chip_to_solid" in solid and "fluid's fluid_to_solid" in solid, solid
+    fluid = report["regions"]["fluid"]["interface_skew_why"]
+    assert "solid's solid_to_fluid" in fluid and "chip" not in fluid, fluid
+
+
+def test_at_its_shipped_value_the_interface_bar_cannot_pass_anything():
+    """checkMesh lists a face in `skewFaces` only for EXCEEDING `skewThreshold_`
+    (`skewness[facei] > skewThreshold_`, primitiveMeshCheck.C:597), so at 4.0 every located face
+    is already over the bar and the PASS arm is unreachable. Said here because the constant is
+    easy to read as a live gate; it shapes the message and decides nothing until it is raised."""
+    assert gates.INTERFACE_SKEW_BAR == gates.CHECKMESH_SKEW_BAR
+    fl = gates.skew_face_split(Q10_FLUID, Q10_FLUID_SKEW)
+    so = gates.skew_face_split(Q10_SOLID, Q10_SOLID_SKEW)
+    for mx in (4.0 + 1e-9, 4.09397225225, 20.0):
+        fl2 = dict(fl, max_skew=mx)
+        assert gates.gate_interface_skew("fluid", fl2, others=[("solid", so)]).passed is False
+    # AND THE CONSTANT ITSELF HAS TO SAY SO, which is the part a reader meets first. The `#:`
+    # block above `INTERFACE_SKEW_BAR` is a comment and not reachable at runtime, so this reads the
+    # source: everything between `CHECKMESH_SKEW_BAR = 4.0` and `INTERFACE_SKEW_BAR = 4.0`.
+    src = Path(gates.__file__).read_text()
+    doc = src[src.index("CHECKMESH_SKEW_BAR = 4.0"):src.index("INTERFACE_SKEW_BAR = 4.0")]
+    assert "UNREACHABLE" in doc
+    assert "primitiveMeshCheck.C:597" in doc

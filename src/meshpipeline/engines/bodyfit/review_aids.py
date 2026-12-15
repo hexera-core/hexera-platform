@@ -170,15 +170,30 @@ out of foamToVTK and 21,869 B out of pyvista, and the delivered run says the sam
 over the 902,089,932 B this publishes under - and the slab is therefore sized in CELLS against the
 export's own measured bytes a cell, not in bytes against a file that no longer exists.
 
-WHAT THAT TRADE COSTS, said as a number rather than as "fewer cells": at the 77.7 B a cell
-`SLAB_BYTES_PER_CELL` measures, the same 902,089,932 B AIM buys about 11.6 M cells where the clip
-route's compressed save fitted 23,766,801 into it - and the 1,288,699,904 B a review worker can
-actually open, which is what both of this route's gates are read against, buys about 16.6 M. So
-between half and seven tenths of the cells, against 2,290 s of a customer's wait and none of the
-2.56 GB peak. The slab is still a cross-section of the WHOLE channel array - the two axes it is
-not thin along span the part, and only the streamwise thickness comes down - which is the one
-thing this route exists to show: whether the channel wall was snapped onto the CAD or left on
-the cell lattice.
+WHAT THAT TRADE COSTS, said as a number rather than as "fewer cells", AND IT IS A PROJECTION AND
+NOT A MEASUREMENT: nothing has been exported at 23.8 M cells, so every cell count below is a
+budget divided by a bytes-a-cell figure measured somewhere else. AGAINST ONE BUDGET AT A TIME, and
+the one that decides anything is the 1,288,699,904 B a review worker can actually open (what both
+of this route's gates are read against):
+
+                                  at 72.75 B/cell   at 77.7 B/cell   at 81.57 B/cell
+    1,288,699,904 B, the ceiling     17.714 M          16.586 M          15.799 M
+       as a share of 23,766,801       74.5%             69.8%             66.5%
+      902,089,932 B, the AIM          12.400 M          11.610 M          11.059 M
+       as a share of 23,766,801       52.2%             48.8%             46.5%
+
+so AT THE CEILING the slab carries two thirds to three quarters of the 23,766,801 the clip route's
+compressed save fitted, and at the AIM about half - against 2,290 s of a customer's wait and none
+of the 2.56 GB peak. THIS CORRECTS "between half and seven tenths of the cells", which read as one
+bracket and was two: the "half" is the AIM's 48.8% and the "seven tenths" is the CEILING's 69.8%,
+at one bytes-a-cell figure across two budgets, which is not a range of anything. The bracket above
+is one budget across the measured bytes-a-cell figures instead - 72.75 off the plate's own
+`internal.vtu` (`EXPORT_BYTES_PER_CELL`) and 81.57 off arm A's cellSet, the two real exports this
+module has - with the shipped 77.7 estimate in the middle of them.
+
+The slab is still a cross-section of the WHOLE channel array - the two axes it is not thin along
+span the part, and only the streamwise thickness comes down - which is the one thing this route
+exists to show: whether the channel wall was snapped onto the CAD or left on the cell lattice.
 
 THE CUTS ARE STILL EMPTY, and that is a stated absence rather than an oversight. The frames the
 cut-cell route draws on the mesher (`native._render_cuts`) are how a 10.4 GB interior is reviewed

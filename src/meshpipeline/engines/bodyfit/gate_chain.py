@@ -156,10 +156,13 @@ def _gate_checkmesh(ctx: GateCtx) -> tuple[bool, str]:
     # WHICH SKEWNESS, CARRIED INTO THE REFUSAL. `checkmesh_why` quotes checkMesh's one
     # `***Max skewness = ...` line, which on a two-region mesh is usually the interface and reads
     # as if it were the region. `interface_skew_why` is the same number split into internal and
-    # interface with the OTHER region's reading of the same faces beside it, measured on the mesher
-    # by `runner` (gates.gate_interface_skew). It is evidence and never a second verdict: it cannot
-    # refuse a mesh this gate would have passed, because `INTERFACE_SKEW_BAR` equals the threshold
-    # checkMesh already applied.
+    # interface, with the reading of each FAR SIDE this region names a `<mine>_to_<theirs>` patch
+    # for beside it, measured on the mesher by `runner` (gates.gate_interface_skew). On a
+    # three-region mesh that is one clause per shared surface and not one "other region": the far
+    # side is read off the patch names, because picking it by whose maximum is higher named the
+    # wrong region on the real wincht run (gates.interface_partners). It is evidence and never a
+    # second verdict: it cannot refuse a mesh this gate would have passed, because
+    # `INTERFACE_SKEW_BAR` equals the threshold checkMesh already applied.
     skew = [f"{r.get('name')}: {r.get('interface_skew_why')}"
             for r in rows if r.get("interface_skew_why")]
     for line in skew:
