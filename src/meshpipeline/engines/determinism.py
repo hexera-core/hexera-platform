@@ -119,6 +119,18 @@ MESH_SNAPPY_RANKS: str = optional_env("MESH_SNAPPY_RANKS", "")
 #: 29,813/29,261 parallel, because topoSet classifies a cell on a processor boundary differently.
 #: Raising this therefore re-meshes every part that was delivered at 12.
 #:
+#: AND IT CHANGES THE MERGED POINT FILE, which is a second measured instance of the same thing and
+#: is bounded - say both halves or do not say it. `reconstructParMesh` adds bit-identical duplicate
+#: points to a merged region, deterministically per rank count: arm A of the body-fitted sweep
+#: reads 0 duplicate pairs at 1 rank, 9 at 8, 7 at 12, 12 at 16, 22 at 24 and 18 at 32, with
+#: `nCells`, `nFaces`, `nInternalFaces` and the patch list invariant throughout, and `-mergeTol`
+#: over five orders of magnitude refuted as the cause. THE DELIVERED PLATE DOES NOT HAVE THEM: its
+#: run was stamped 8 ranks and its two merged point files carry ZERO duplicate coordinate strings
+#: in 81,709,812 points. So the rank count alone does not predict it and no delivered artifact is
+#: affected; the experiment below should record the duplicate-pair count per run alongside the
+#: other columns rather than treat it as a known defect. docs/semiconductor/BODYFIT_STATE.md
+#: carries both tables.
+#:
 #: THE EXPERIMENT THAT WOULD SETTLE IT: one body-fitted plate case, unchanged but for
 #: MESH_SNAPPY_RANKS at 8, 12, 16, 24 and 32, on one n2-highmem-32. Record per run the snap and
 #: layer wall clock, the container's own /sys/fs/cgroup/memory.peak (the whole container, so it

@@ -209,21 +209,32 @@ def _write_interface_skew(report: dict, found) -> None:
     48-face surface for a number off a 1,168-face one and subtracted the two.
     `gates.interface_partners` reads the far side off the `<mine>_to_<theirs>` patch names instead.
 
-    AND `interface_skew_ok` IS UNSET UNLESS THE SKEWNESS CHECK IS WHAT CHECKMESH REPORTED, because
-    `true` beside a `checkmesh_verdict: failed` reads as absolution for a refusal this gate knows
-    nothing about - misleading in exactly the direction that matters. checkMesh prints
-    `***Max skewness = ..., N highly skew faces detected` ONLY when the skewness check fired; with
-    no such line there is no skewness verdict to publish and the key is None. MEASURED on a real
-    two-region mesh built for it (/home/rehaan/cust/aspect: an orthogonal lattice of 8 mm x 8 mm x
-    2 um cells, `***High aspect ratio cells found, Max aspect ratio: 4000` and
-    `Failed 1 mesh checks.` on BOTH regions, with no `***Max skewness` line at all - the fluid
-    reads `Max skewness = 1.08420217249e-15 OK.` and the solid 2.23514003834e-15 - and no
-    `sets/skewFaces` written anywhere) this key read `true` on a refused mesh. `interface_skew_why` is
-    written either way - it is the measurement, and a measurement with no verdict is worth reading.
+    AND `interface_skew_ok` IS NULL FOR EXACTLY ONE CASE: checkMesh REFUSED this region and the
+    skewness check is not what it refused on. `true` beside a `checkmesh_verdict: failed` reads as
+    absolution for a refusal this gate formed no verdict on - misleading in exactly the direction
+    that matters. MEASURED on a real two-region mesh built for it (/home/rehaan/cust/aspect: an
+    orthogonal lattice of 8 mm x 8 mm x 2 um cells, `***High aspect ratio cells found, Max aspect
+    ratio: 4000` and `Failed 1 mesh checks.` on BOTH regions, with no `***Max skewness` line at
+    all - the fluid reads `Max skewness = 1.08420217249e-15 OK.` and the solid 2.23514003834e-15 -
+    and no `sets/skewFaces` written anywhere) this key read `true` on a refused mesh.
+    `interface_skew_why` is written either way - it is the measurement, and a measurement with no
+    verdict is worth reading.
 
-    THE CASE IS ASPECT RATIO AND NOT NON-ORTHOGONALITY, because a mesh that fails checkMesh on
-    non-orthogonality ALONE does not exist below a 90-degree error. A two-region block sheared to
-    80 degrees (/home/rehaan/cust/nonortho) prints
+    A MESH THAT PASSED READS `true`, AND THE FIRST VERSION OF THIS NULLED IT. The condition shipped
+    as `n_reported > 0` alone, and checkMesh prints `***Max skewness = ..., N highly skew faces
+    detected` ONLY when the skewness check FIRED - which it does not on a mesh it is about to call
+    `Mesh OK`. So every clean region lost the key too, the DELIVERED plate among them: both its
+    regions read `Max skewness = 3 OK.` and `Mesh OK.` (harvest/logs/log.checkMesh.fluid:102,105
+    and .solid:107,110), wrote no `skewFaces` set, and would have published `null` for a surface
+    this gate had in fact judged and passed. That is an undisclosed side effect on passing meshes
+    and it is corrected here: `checkmesh_ok` is the second way to be decided, so the null is
+    confined to the refusal it was built for. `gate_interface_skew` DOES form a verdict with no
+    skew faces - its `not n_bnd` arm returns `True, "...; nothing over the threshold"` - so this is
+    publishing a verdict that already exists rather than inventing one.
+
+    THE REFUSAL THAT NULLS IT IS ASPECT RATIO AND NOT NON-ORTHOGONALITY, because a mesh that fails
+    checkMesh on non-orthogonality ALONE does not exist below a 90-degree error. A two-region block
+    sheared to 80 degrees (/home/rehaan/cust/nonortho) prints
     `Mesh non-orthogonality Max: 80.0000000003 average: 63.3141223714` and
     `*Number of severely non-orthogonal (> 70 degrees) faces: 896.` - a warning with a single star -
     and then `Mesh OK.` on both regions. checkMesh's `>70` branch does not count as a failed check;
@@ -240,7 +251,11 @@ def _write_interface_skew(report: dict, found) -> None:
             region, mine,
             others=[(r, (report["regions"].get(r) or {}).get("skew_split") or {})
                     for r in found if r != region])
-        decided = bool(mine.get("n_reported") or 0)
+        # DECIDED EITHER WAY ROUND: the skewness check fired and has a verdict of its own, or
+        # checkMesh passed the region and there is no other refusal for a `true` to absolve. Only
+        # "refused, and not for skewness" is left unpublished. `checkmesh_ok` is written on this
+        # same row by the checkMesh loop above, before this runs.
+        decided = bool(mine.get("n_reported") or 0) or bool(row.get("checkmesh_ok"))
         row["interface_skew_ok"] = bool(sv.passed) if decided else None
         row["interface_skew_why"] = sv.why
 

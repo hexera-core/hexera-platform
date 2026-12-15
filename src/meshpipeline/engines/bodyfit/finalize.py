@@ -141,12 +141,24 @@ def quality_of(ws: Path, report: dict) -> dict:
             # the gate chain reads these rows and not the mesher's report, so a split measured on
             # the mesher and left there is a split nothing can say (gates.gate_interface_skew).
             #
-            # `interface_skew_ok` IS None WHENEVER THE SKEWNESS CHECK IS NOT WHAT CHECKMESH
-            # REPORTED, and that absence is the point: `true` next to `checkmesh_verdict: failed`
-            # read as "the interface is fine, so the refusal is somebody else's", about a region
-            # this gate had formed no verdict on. A region refused on non-orthogonality alone now
-            # publishes `null` here and its measurement in `interface_skew_why` (runner writes
-            # both). `mesh_ok` and `checkmesh_verdict` above are the verdict keys; this is not one.
+            # `interface_skew_ok` IS None FOR ONE CASE AND ONE ONLY: checkMesh REFUSED this region
+            # and the skewness check is not what it refused on. That absence is the point: `true`
+            # next to `checkmesh_verdict: failed` read as "the interface is fine, so the refusal is
+            # somebody else's", about a region this gate had formed no verdict on.
+            #
+            # THE REFUSAL THAT CASE IS, MEASURED, IS A HIGH ASPECT RATIO AND NOT NON-ORTHOGONALITY.
+            # This comment used to name non-orthogonality alone, which cannot happen as stated:
+            # checkMesh's `>70 degrees` branch prints a one-star WARNING and still says `Mesh OK.`
+            # (/home/rehaan/cust/nonortho, a block sheared to 80 degrees: `Max: 80.0000000003` and
+            # `*Number of severely non-orthogonal (> 70 degrees) faces: 896.`, then `Mesh OK.` on
+            # both regions), so only the `>90` branch fails and a mesh in that state is
+            # geometrically invalid anyway. The clean one-check refusal with skewness at 1e-15 is
+            # the high-aspect-ratio substitute in `runner._write_interface_skew`.
+            #
+            # AND A REGION THAT PASSED PUBLISHES `true`, not `null`. The gate judges a clean
+            # interface too - no skew faces is a verdict, not a silence - so nulling every region
+            # with no `***Max skewness` line took the key off the delivered plate, which passed.
+            # `mesh_ok` and `checkmesh_verdict` above are the verdict keys; this is not one.
             "interface_skew_ok": r.get("interface_skew_ok"),
             "interface_skew_why": r.get("interface_skew_why") or "",
             "skew_split": dict(r.get("skew_split") or {}),

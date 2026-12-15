@@ -94,9 +94,15 @@ a non-conformal pair makes every closure number downstream meaningless, and no s
 spent on a mesh that could not have closed.
 
 
-## The rank count changes the delivered point file, 14 Dec
+## A merged point file carries rank-dependent duplicate points. The delivered mesh does not. 14 Dec, blast radius corrected 15 Dec
 
-I had told the user the rank count does not change the delivered mesh. It changes the POINTS.
+**Read the last block of this section before quoting any of it.** The mechanism below is real,
+reproduced twice, and bounded; the headline it shipped under - "a delivered mesh carries duplicate
+points today" - is REFUTED on the delivered artifact, which has zero.
+
+I had told the user the rank count does not change the delivered mesh. On the ARM MEASURED HERE it
+changes the points. On the delivered plate it does not, which is the correction at the end.
+
 Measured on arm A of the 24-arm sweep (`/home/rehaan/cust/clk2`, fluid 55,132 cells + solid 68,636)
 by running the real post-snap tail - `decomposePar`, parallel `snappyHexMesh`, parallel `topoSet`
 zones, parallel `splitMeshRegions -cellZonesOnly`, then `reconstructParMesh -constant -region <r>`
@@ -141,23 +147,57 @@ never touched, and the count is a property of where the cut fell rather than of 
 it. In every pair the two copies are used by DISJOINT sets of faces - a seam, not a doubled face -
 which is why no face or cell count moves.
 
-**A delivered mesh at 12 ranks carries duplicate points today.** 12 is the binding cap
-(`determinism.SNAPPY_HARD_MAX_RANKS`, whose value is the user's and is untouched here), the chain
-merges per region after the split, and at 12 ranks this arm's fluid carries 7 coincident pairs and
-its solid 3. At arm A's scale the faces touching them are 3 internal, 2 on `domain_box` and 26 on
-`fluid_to_solid` - the conjugate interface - so the patch a reviewer looks at has a slit in it
-where two faces that meet geometrically share no point label.
+**Where it bites on arm A.** At 12 ranks - the binding cap
+(`determinism.SNAPPY_HARD_MAX_RANKS`, whose value is the user's and is untouched here) - this arm's
+fluid carries 7 coincident pairs and its solid 3. The faces touching them are 3 internal, 2 on
+`domain_box` and 26 on `fluid_to_solid`, the conjugate interface, so the patch a reviewer looks at
+has a slit in it where two faces that meet geometrically share no point label.
 
 **checkMesh does not see it.** Run on the 12-rank merged fluid region it reads `points: 71526` and
 `Point usage OK.`, and its verdict on that mesh is about skewness. So the quality gate cannot
 refuse this and has never mentioned it. Nothing downstream of the solver cares - finite volume
-reads faces, and every face's geometry is computed from its own point list - but the delivered
-artifact is not reproducible across rank counts, and anything that rebuilds a surface from point
-indices (`render/exact_surface`, the boundary index) sees the seam.
+reads faces, and every face's geometry is computed from its own point list - but the point file is
+not reproducible across rank counts, and anything that rebuilds a surface from point indices
+(`render/exact_surface`, the boundary index) sees the seam.
 
-Not fixed here, and the cheapest fix is not obvious: `-mergeTol` is refuted, so it would be a
-point-merge pass of our own (`mergeOrSplitBaffles`/`stitchMesh` do faces, not stray points) or
-delivering decomposed, which is already on the lever list for other reasons.
+### THE DELIVERED MESH IS CLEAN, and I told the user it probably was not
+
+The blast radius was wrong in two ways at once and both are measured here, 15 Dec.
+
+**The delivered run was 8 ranks, not 12.** `result.json` of the delivered job says so in its own
+words: `report.ranks = {"ranks": 8, "why": "MESH_THREADS (8): no CPU quota"}`. The 12 above is arm
+A's binding cap on a box with a CPU quota, and it was carried into a sentence about the delivery.
+
+**And at those 8 ranks the delivered plate has ZERO duplicate points.** Both point files extracted
+out of the delivered `output.tar.gz` (`/home/rehaan/harvest/output.tar.gz`,
+`constant/<region>/polyMesh/points`, ASCII, `label=32`) and tested on the coordinate text itself,
+the same test as the table above:
+
+| region | rows in `points` | `points:` in the delivered log.checkMesh | duplicate coordinate strings |
+|---|---|---|---|
+| fluid | 39,825,848 | 39,825,848 | **0** |
+| solid | 41,883,964 | 41,883,964 | **0** |
+
+81,709,812 points, not one of them repeated, and the row counts agree with that run's own
+`log.checkMesh.fluid:32` and `.solid:32` exactly. Both regions also read `Max skewness = 3 OK.` and
+`Mesh OK.`
+
+So: the mechanism is confirmed and reproduces on arm A at every rank count above 1 that was tried -
+8, 12, 16, 24 and 32 - and it is NOT in the delivered artifact at the rank count the delivery ran
+at. The rank count alone therefore does not predict it: arm A at 8 ranks carries 9 pairs in the
+fluid and 4 in the solid, and the plate at 8 ranks carries none, so where the cut falls relative to
+the mesh is the variable and the rank count is only half of it. Nothing here is known about where
+the boundary between the two cases lies.
+
+Not fixed, and nothing has to be: there is no defect in a delivered mesh to fix. If it is ever
+worth closing, `-mergeTol` is refuted, so it would be a point-merge pass of our own
+(`mergeOrSplitBaffles`/`stitchMesh` do faces, not stray points) or delivering decomposed, which is
+already on the lever list for other reasons.
+
+**Why this correction is worth its own heading.** An alarm that overstates its blast radius gets
+ignored the next time it fires. "A delivered mesh carries duplicate points today" is a sentence
+about the artifact a customer holds; what was measured was a sentence about a 55,132-cell test arm.
+Those are not the same claim and the second does not license the first.
 
 ## Two plate figures that were projections, corrected
 
@@ -187,30 +227,81 @@ they are not repeated.
   **1.5x** between runs; and 32 ranks on a 32-core box leaves the OS nothing, so this is an
   oversubscription measurement on a laptop and not a property of the chain on the mesh VM.
 
-## The serial tail did not fall from 43.8% to 16.4%
+## The serial tail ROSE from 24.1% to 31.6%. Three denominators, named. 15 Dec
 
-Also not in this repository, also said: "the serial tail fell from 43.8% to 16.4%". The two ends
-are different numerators over different denominators.
+**I have now published this ratio wrong three times.** 43.8% to 16.4%, then "24.1% to 16.4%", and
+both of those mixed denominators. The numerators were never wrong; every second below is read
+straight out of a recorded run. Only the thing each was divided by was.
 
-| | stages counted | seconds | denominator | share |
+**Both runs are the same mesh**, which is what makes a before and an after possible at all: fluid
+35,253,389 + solid 34,060,243 = 69,313,632 cells in each. The delivered run built it at **8 ranks**
+(`/home/rehaan/harvest/result.json`, `report.ranks.ranks` = 8) and job **743e489f** rebuilt it at
+**12** (`/home/rehaan/cust/743/bodyfit_report.json`, `ranks.ranks` = 12).
+
+| | stages counted | seconds | DENOMINATOR, spelled out | share |
 |---|---|---|---|---|
-| the 43.8% | merge + split + zones + checkMesh | 3,337.2 | the delivered run's 26-stage sum, 7,625.5 s | 43.8% |
-| like for like | merge + checkMesh, the two that are STILL serial | 1,835.4 | the same 7,625.5 s | **24.1%** |
-| the 16.4% | reconstructParMesh + checkMesh, both regions | 1,363.6 | job 743e489f's priced engine, 8,311.8 s | 16.4% |
+| the 43.8%, wrong | merge + split + zones + checkMesh | 3,337.2 | the delivered run's 26 mesh stages, 7,625.5 s | 43.76% |
+| **BEFORE, like for like** | merge + checkMesh, the two that are still serial | 1,835.4 | the same 26 mesh stages, 7,625.5 s | **24.07%** |
+| the 16.4%, wrong | reconstructParMesh + checkMesh, both regions | 1,363.6 | **all 32 keys** of 743e489f, 8,311.8 s | 16.41% |
+| **AFTER, like for like** | the same four stages | 1,363.6 | 743e489f's **27 mesh stages**, 4,316.0 s | **31.59%** |
 
-`splitMeshRegions` and `zones` went under mpirun, so counting them in the BEFORE and not in the
-AFTER prices the parallelisation twice. Against the same stage sum the two that stayed serial were
-24.1%, so the fall is **24.1% to 16.4%** and not 43.8% to 16.4%.
+**So the serial tail RISES, 24.1% to 31.6%.** It does not fall. That is the direction a reader has
+to take away: parallelising the mesh stages made the whole mesh 1.77x faster (7,625.5 -> 4,316.0 s)
+and left the merge and the per-region checkMesh almost untouched, so what is left of the clock is
+MORE serial than before, not less. Which is the ordinary arithmetic of Amdahl and is the reason the
+merge is still on the lever list.
 
-Every second in the 43.8% row is read straight out of the delivered run's own `result.json` -
-`report.seconds` has 26 keys summing to 7,625.5 s, with `reconstructParMesh` 1,028.3,
-`splitMeshRegions` 903.6, `zones` 598.2 and `checkMesh.fluid` 401.9 + `checkMesh.solid` 405.2 -
-so 3,337.2/7,625.5 = 43.76% and 1,835.4/7,625.5 = 24.07% are arithmetic on recorded numbers.
+### Why the 16.4% was a third mixed denominator
 
-**The 16.4% end I did not re-derive here**, and it should be checked before it is quoted again:
-743e489f's priced breakdown is not on this laptop, and `native` records that `checkMesh` now runs
-decomposed too (51 s -> 10 s at 8 ranks on the shrunken chain), which would leave the merge alone
-as the serial stage rather than merge + checkMesh. So the composition of the AFTER number is
-open - what is settled is that the BEFORE number was 43.8% of a denominator that the AFTER number
-does not share, and that like for like the BEFORE is 24.1%. Every absolute second above
-reproduces; only the ratios were wrong.
+8,311.8 s is not a mesh time. It is every key the engine recorded, and **3,995.8 s of it are stages
+the 7,625.5 s denominator does not contain at all**:
+
+| key in 743e489f and not in the delivered 26 | seconds |
+|---|---|
+| `review_aids` | 2,574.7 |
+| `bodyfit_measure` | 1,360.2 |
+| `boundary_index.solid` | 32.0 |
+| `boundary_index.fluid` | 28.9 |
+| `coupled_case` | 0.0 |
+| | **3,995.8** |
+
+Those are the post-mesh passes - the review surface, the wall and width measurement, the boundary
+index, the solver case - and the delivered run's `report.seconds` has no key for any of them. So
+1,363.6 / 8,311.8 divides a MESH numerator by a mesh-plus-review denominator, which is the same
+shape of error as the two it was written to correct. Mesh over mesh it is 1,363.6 / 4,316.0.
+
+### And it should never have been marked UNMEASURED
+
+The previous version of this section said "the 16.4% end I did not re-derive here" and
+"743e489f's priced breakdown is not on this laptop". It is on this laptop, at
+`/home/rehaan/cust/743/bodyfit_report.json`, and it was one line away:
+
+```python
+sec = json.load(open("/home/rehaan/cust/743/bodyfit_report.json"))["seconds"]
+# 32 keys, sum 8311.8; reconstructParMesh.{fluid,solid} + checkMesh.{fluid,solid} = 1363.6
+# mesh-only denominator = 8311.8 - (review_aids + bodyfit_measure + boundary_index.* + coupled_case)
+```
+
+Calling a figure unmeasured when the file that settles it is on disk is its own defect: it leaves a
+wrong number standing with a label that says nobody has to act on it. The composition question the
+old text raised is also answered by that file - `checkMesh` is still SERIAL per region in 743e489f
+(284.4 s fluid + 289.9 s solid) and `reconstructParMesh` is split per region (393.7 + 395.6), so
+the AFTER is four stages and not one.
+
+### The arithmetic, so the next reader can check it without the files
+
+Delivered run, 26 keys summing to 7,625.5 s: `reconstructParMesh` 1,028.3, `splitMeshRegions`
+903.6, `zones` 598.2, `checkMesh.fluid` 401.9, `checkMesh.solid` 405.2. So 3,337.2 / 7,625.5 =
+43.76% and 1,835.4 / 7,625.5 = 24.07%. `splitMeshRegions` and `zones` went under mpirun, so
+counting them in the BEFORE and not in the AFTER prices the parallelisation twice, which is what
+made 43.8% the wrong end.
+
+743e489f, 32 keys summing to 8,311.8 s, of which the 27 mesh stages sum to 4,316.0 s:
+`snappyHexMesh` 1,227.5, `refine8` 540.9, `reconstructParMesh.solid` 395.6,
+`reconstructParMesh.fluid` 393.7, `redistributePar` 389.0, `checkMesh.solid` 289.9,
+`checkMesh.fluid` 284.4, `splitMeshRegions` 69.3, `zones` 43.0, and eighteen smaller keys. So
+1,363.6 / 4,316.0 = 31.59% and 1,363.6 / 8,311.8 = 16.41%.
+
+**The rule this section is here to enforce: write the denominator next to the ratio, every time.**
+Three of the four shares above are arithmetically correct and only two of them answer the question
+"how much of the mesh is still serial".

@@ -21,6 +21,7 @@ exactly that reason, and an INTERNAL skew face still refuses.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -498,3 +499,157 @@ def test_at_its_shipped_value_the_interface_bar_cannot_pass_anything():
     doc = src[src.index("CHECKMESH_SKEW_BAR = 4.0"):src.index("INTERFACE_SKEW_BAR = 4.0")]
     assert "UNREACHABLE" in doc
     assert "primitiveMeshCheck.C:597" in doc
+
+
+# ------------------------------- the same key, on the mesh that was actually delivered ------------
+# THE DELIVERED COLD PLATE'S OWN checkMesh LOGS, cut to the lines `skew_face_split` reads
+# (/home/rehaan/harvest/logs/log.checkMesh.fluid and .solid, out of the delivered
+# output.tar.gz). Both regions PASS: `Max skewness = 3 OK.` and `Mesh OK.`, no
+# `***Max skewness` line, no `skewFaces` set written. This is the arm the first version of the
+# unset got wrong.
+DELIVERED_FLUID = """Mesh stats fluid
+    points:           39825848
+    faces:            110204682
+    internal faces:   101321315
+    cells:            35253389
+    boundary patches: 2
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points  Surface topology
+              domain_box   954508  1082901  ok (non-closed singly connected)
+          fluid_to_solid  7928859  8057556  multiply connected (shared edge)
+                    ".*"  8883367  8882259  multiply connected (shared edge)
+
+Checking geometry...
+    Max aspect ratio = 106.813554849 OK.
+    Mesh non-orthogonality Max: 50.2638432344 average: 0.228312454213
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 3 OK.
+    Coupled point location match (average 0) OK.
+
+Mesh OK.
+"""
+
+DELIVERED_SOLID = """Mesh stats solid
+    points:           41883964
+    faces:            109994885
+    internal faces:   98708536
+    cells:            34060243
+    boundary patches: 2
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points  Surface topology
+              domain_box  3357490  3495467  ok (non-closed singly connected)
+          solid_to_fluid  7928859  8057556  multiply connected (shared edge)
+                    ".*" 11286349 11294825  multiply connected (shared edge)
+
+Checking geometry...
+    Max aspect ratio = 106.813554849 OK.
+    Mesh non-orthogonality Max: 50.2638432355 average: 1.79414689924
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 3 OK.
+    Coupled point location match (average 0) OK.
+
+Mesh OK.
+"""
+
+#: The two region rows as the delivered run's own `bodyfit_report.json` recorded them
+#: (/home/rehaan/harvest/ex/bodyfit_report.json), `checkmesh_why` quoted verbatim. That report
+#: predates `skew_split`, so the split below is parsed from that same run's checkMesh logs - the
+#: logs and the rows are one run.
+DELIVERED_ROWS = {
+    "fluid": {
+        "type": "fluid", "checkmesh_ok": True, "checkmesh_rc": 0,
+        "checkmesh_why": "Mesh OK: cells:            35253389 | *Number of regions: 3 | "
+                         "Max aspect ratio = 106.813554849 OK. | Mesh non-orthogonality Max: "
+                         "50.2638432344 average: 0.228312454213 | Max skewness = 3 OK.",
+    },
+    "solid": {
+        "type": "solid", "checkmesh_ok": True, "checkmesh_rc": 0,
+        "checkmesh_why": "Mesh OK: cells:            34060243 | *Number of regions: 2 | "
+                         "Max aspect ratio = 106.813554849 OK. | Mesh non-orthogonality Max: "
+                         "50.2638432355 average: 1.79414689924 | Max skewness = 3 OK.",
+    },
+}
+
+
+def _delivered_report() -> dict:
+    """The delivered run's report, with its own logs parsed onto its own rows."""
+    text = {"fluid": DELIVERED_FLUID, "solid": DELIVERED_SOLID}
+    regions = {n: dict(r, skew_split=gates.skew_face_split(text[n], []))
+               for n, r in DELIVERED_ROWS.items()}
+    return {"regions": regions, "mesh_ok": True,
+            "zones": {"fluid": 35253389, "solid": 34060243}}
+
+
+def test_a_mesh_that_passed_checkmesh_publishes_true_and_not_a_null():
+    """THE UNDISCLOSED SIDE EFFECT, as a guard. The unset shipped keyed on `n_reported` ALONE, and
+    checkMesh prints `***Max skewness = ..., N highly skew faces detected` only when the skewness
+    check FIRED - which it does not on a mesh it is about to call `Mesh OK`. So the key went null
+    on every clean region, the delivered plate's two among them, about a surface this gate had in
+    fact judged and PASSED. Null is for one case only: checkMesh refused, and not for skewness."""
+    report = _delivered_report()
+    runner._write_interface_skew(report, ["fluid", "solid"])
+    for name in ("fluid", "solid"):
+        row = report["regions"][name]
+        assert row["interface_skew_ok"] is True, (name, row["interface_skew_ok"])
+        assert "nothing over the threshold" in row["interface_skew_why"], row["interface_skew_why"]
+        # AND THE VERDICT IS THE GATE'S OWN, not a shortcut around it: re-run with the same far
+        # side the runner hands it and the answer is the same object, string for string.
+        other = "solid" if name == "fluid" else "fluid"
+        sv = gates.gate_interface_skew(
+            name, row["skew_split"],
+            others=[(other, report["regions"][other]["skew_split"])])
+        assert sv.passed is True and sv.why == row["interface_skew_why"]
+
+
+def test_the_delivered_runs_manifest_carries_that_verdict_on_both_regions():
+    """The key the reviewer and the customer read is the MANIFEST's, not the report's.
+    `finalize.quality_of` over the delivered run's own rows has to publish the verdict on both
+    regions beside `checkmesh_verdict: passed`, because a `null` there reads as "no verdict was
+    formed" about a mesh that passed every check including this one."""
+    report = _delivered_report()
+    runner._write_interface_skew(report, ["fluid", "solid"])
+    q = finalize.quality_of(Path("/nonexistent"), report)
+    rows = {r["name"]: r for r in q["regions"]}
+    assert set(rows) == {"fluid", "solid"}
+    for name, row in rows.items():
+        assert row["checkmesh_verdict"] == "passed", (name, row)
+        assert row["interface_skew_ok"] is True, (name, row["interface_skew_ok"])
+    assert q["checkmesh_regions_judged"] == 2 and q["checkmesh_regions_failed"] == 0
+    assert q["fatal"] == []
+
+
+def test_the_null_is_still_there_for_the_refusal_it_was_built_for():
+    """The correction must not take the key back to `true` on a refused mesh, which is the defect
+    the unset exists for. The high-aspect-ratio mesh refuses with `Failed 1 mesh checks.` and
+    `Max skewness = 1.08420217249e-15 OK.`, so it is decided by neither route and stays None."""
+    report = {"regions": {"fluid": {"checkmesh_ok": False,
+                                    "skew_split": gates.skew_face_split(ASPECT_FLUID, [])}}}
+    runner._write_interface_skew(report, ["fluid"])
+    assert report["regions"]["fluid"]["interface_skew_ok"] is None
+
+
+def test_the_comment_in_finalize_does_not_name_a_refusal_checkmesh_cannot_produce():
+    """`finalize` named NON-ORTHOGONALITY ALONE as the case the null covers, and that case cannot
+    arise: checkMesh's `>70 degrees` branch prints a one-star warning and still says `Mesh OK.`
+    (/home/rehaan/cust/nonortho, sheared to 80 degrees, `Mesh OK.` on both regions), so only the
+    `>90` branch fails and a mesh in that state is geometrically invalid anyway. The measured
+    one-check refusal with skewness at 1e-15 is the high-aspect-ratio substitute above."""
+    src = Path(finalize.__file__).read_text()
+    i = src.index("`interface_skew_ok` IS None")
+    block = src[i:src.index('"interface_skew_ok": r.get("interface_skew_ok")')]
+    # PER SENTENCE, and not as a bare substring: a retired claim quoted in order to retire it has
+    # to keep passing, or the only way to pass is to delete the correction. Every sentence that
+    # mentions non-orthogonality at all must also say it does not refuse a mesh.
+    assert "aspect ratio" in block.lower(), block
+    assert "`true`" in block, "the passing case has to be written down where the key is published"
+    for sentence in re.split(r"(?<=[.:])\s", block.replace("#", " ")):
+        if "non-orthogonality" not in sentence.lower():
+            continue
+        assert any(w in sentence.lower() for w in
+                   ("warning", "mesh ok", "used to", "cannot", "not non-orthogonality")), (
+            "this sentence names non-orthogonality as the case the null covers without either "
+            "denying it or saying checkMesh's >70 branch is a warning: " + sentence)
