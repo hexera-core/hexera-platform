@@ -719,6 +719,13 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     _t_measure = time.monotonic()
     with watching_progress(ws, phase=MEASURE_PHASE):
         # the delivered measurements, on the fluid region only: it is the one with a wetted wall
+        #
+        # THESE BOUNDS ARE ROUNDED AND THE MESH IS NOT. `plan.fine` came through
+        # `cad.scales.scales_of_field`, which writes every bound as `round(float(v), 12)`, while
+        # `dicts.block_mesh` builds the stack from `plan.depth_planes` at full double precision. So
+        # the channel ceiling is a cell face a hair ABOVE `band[1]`, and every consumer of this band
+        # has to compare through `measure.in_band` - a bare `<=` dropped 2,762,009 of the delivered
+        # plate's 7,928,859 wall faces. See `measure.BAND_TOL_M`.
         band = None
         if plan.fine is not None:
             band = (plan.fine.lo[plan.depth_axis], plan.fine.hi[plan.depth_axis])
