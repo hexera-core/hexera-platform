@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -324,7 +325,8 @@ class EngineerSession:
     async def _take_inbox(self) -> None:
         """MESSAGES SENT DURING THIS RUN, before its first build: they go into this mesh - the engineer gets them now,
         while the plan can still change (the checklist locks at the first build), and the user is told so. One that
-        comes later waits for the next build (fea_engineer starts it when this mesh is done)."""
+        comes later waits: this mesh is handed over, then the job's end starts a change run with it
+        (application/engineer_followup)."""
         if self.t["mode"] == "talk" or self.t["locked"] or self.t["phase"] != "working":
             return
         # (a message the record took in as this run began - sent after Proceed - is this run's too)
@@ -366,7 +368,8 @@ class EngineerSession:
         entries = self.s["chat"][getattr(self, "_chat_from", 0):]
         user = next((e for e in entries if e.get("role") == "user"), {})
         answer = " ".join(e.get("text") or "" for e in entries if e.get("role") == "assistant").strip()
-        return {"id": f"m{int(time.time() * 1000)}", "time": user.get("time"), "words": user.get("text") or "",
+        # (two workers may keep a message in the same millisecond: the id is unique anyway)
+        return {"id": f"m{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}", "time": user.get("time"), "words": user.get("text") or "",
                 "picks": user.get("picks") or [], "pictures": user.get("pictures") or [], "answer": answer,
                 "chat": entries}
 
@@ -425,14 +428,16 @@ class EngineerSession:
         if self.t["running"]:
             text += ("\nA RUN IS GOING NOW. You can set nothing from here: answer with reply from the record as it "
                      "stands, and say plainly that the run is still going. Nothing they ask is lost: a change goes "
-                     "into this mesh if its first build has not started yet, otherwise a new build starts with it as "
-                     "soon as this mesh is done - the run tells them which. Say that; never that anything is done.")
+                     "into this mesh if its first build has not started yet; otherwise this mesh is handed over first "
+                     "and a new run with their change starts right after it - the run tells them which. Say that; "
+                     "never that anything is done.")
         elif notes:
             said, more = self._notes_said(notes)
             urls = more + urls
-            text += ("\nTHE USER WROTE THESE DURING THE LAST RUN, after its first build had started; that mesh is "
-                     "delivered, and this build is for them (started straight away; they have been told): " + said
-                     + ". Start from the mesh delivered: plan, build, check and report as always.")
+            text += ("\nTHE USER WROTE THESE DURING THE LAST RUN, after its first build had started. That run's "
+                     "mesh was handed over as its own version, and this run is the change they asked for (it started "
+                     "by itself; they were told so): " + said + ". Start from the mesh delivered: plan, build, check "
+                     "and report as always.")
         elif mode == "talk":
             # (a build turn runs the plan the user approved; a message from the last run that no run took up is taken
             # up by the conversation before the next build)

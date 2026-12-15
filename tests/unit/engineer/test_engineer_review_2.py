@@ -114,13 +114,14 @@ def test_a_message_sent_during_a_run_reaches_the_record_and_the_next_turn_takes_
     note = m.midrun_note()
     assert note["words"] == "also make the holes finer" and note["answer"] == answer and note["pictures"]
     assert REC.add_midrun(m.dir, SID, note, store=store)
-    assert store.exists(object_key=engineer_midrun_key(SID))
+    slot = engineer_midrun_key(SID, "slot/000000.json")
+    assert json.loads(store.objects[slot])["id"] == note["id"]
     shutil.rmtree(mid)
 
-    # THE RUN ENDS: its save takes the message in, and the side object goes
+    # THE RUN ENDS: its save takes the message in, and its slot is emptied to a "taken" stub
     run.save()
     assert REC.save(run.dir, SID, store=store)
-    assert not store.exists(object_key=engineer_midrun_key(SID))
+    assert json.loads(store.objects[slot]) == {"id": note["id"], "taken": True}
 
     # THE NEXT TURN, on any worker: the chat, the words, the picture and the answer are in the record, in time order
     nxt = tmp_path / "w_next"
@@ -171,9 +172,10 @@ def test_a_message_sent_after_the_runs_save_stays_beside_the_record_until_the_ne
         assert REC.restore(SID, tmp_path / folder, store=store)
         rec = json.loads((tmp_path / folder / "session.json").read_text(encoding="utf-8"))
         assert [n["id"] for n in rec["midrun"]] == ["m1"] and rec["said"].count("one more thing") == 1
-    assert store.exists(object_key=engineer_midrun_key(SID))
+    slot = engineer_midrun_key(SID, "slot/000000.json")
+    assert json.loads(store.objects[slot])["id"] == "m1"
     assert REC.save(tmp_path / "b", SID, store=store)
-    assert not store.exists(object_key=engineer_midrun_key(SID))
+    assert json.loads(store.objects[slot]) == {"id": "m1", "taken": True}
     assert REC.restore(SID, tmp_path / "c", store=store)
     rec = json.loads((tmp_path / "c" / "session.json").read_text(encoding="utf-8"))
     assert [n["id"] for n in rec["midrun"]] == ["m1"]
@@ -230,53 +232,3 @@ def test_a_message_sent_before_the_first_build_goes_into_this_mesh(tmp_path):
     # read only while the plan could still change: not once the first build locked it
     assert len(calls) == 1
 
-
-@gmsh_needed
-def test_a_message_that_comes_after_the_build_started_gets_its_own_build_straight_away(tmp_path, monkeypatch):
-    from tests.unit.engineer import synthetic_parts as SP
-    from tests.unit.engineer.recorded import checker_passes
-    from tests.unit.engineer.test_engineer_live import _Run, _stage
-
-    from meshpipeline.contracts import narration
-    from meshpipeline.engineer import ports
-    from meshpipeline.engineer import record as REC
-    from meshpipeline.engines import fea_engineer as FE
-    said = []
-
-    async def asay(publish, text, *, op_id="", quoted=()):
-        said.append(text)
-        return True
-    monkeypatch.setattr(narration, "asay", asay)
-    eng = Recorded(_plan_build_report(4.0, "4 mm", "4 mm everywhere. Engine: gmsh.")
-                   + _plan_build_report(2.0, "2 mm", "Now 2 mm everywhere. Engine: gmsh."))
-    monkeypatch.setattr(ports, "router_engineer", lambda job_id="", user_id="": eng)
-    monkeypatch.setattr(ports, "router_checker", lambda job_id="", user_id="": checker_passes())
-    monkeypatch.setattr(REC, "restore", lambda *a, **k: False)
-    saved = []
-    monkeypatch.setattr(REC, "save", lambda folder, sid, **k: saved.append(sid) or True)
-    late = [_note("make it 2 mm instead", "m7")]
-
-    def read_midrun(sid, folder, skip=(), **k):
-        # it comes once the first build is under way (the plan already locked)
-        if (Path(folder) / "builds" / "b1").exists() and late and late[0]["id"] not in set(skip):
-            return [late.pop()]
-        return []
-    monkeypatch.setattr(REC, "read_midrun", read_midrun)
-    ws = tmp_path / "ws"
-    _stage(SP.bracket_with_holes(tmp_path), ws)
-    state = {"purpose": "structural", "session_id": SID,
-             "user_notes": [{"text": "Mesh it at 4 mm everywhere.", "source": "chat", "turn": 1}]}
-    ok, _marker, _outcome = asyncio.run(FE.drive(ws, state, job_id="j7", publish=None, run=_Run()))
-    assert ok and saved == [SID]
-    # told, in order: the first mesh's report, then that a new build starts with their message, then its report
-    i = said.index("Your message came after this mesh's build had started, so a new build starts with it now: "
-                   "“make it 2 mm instead”.")
-    assert "Done: 4 mm everywhere." in said[:i] and said[-1] == "Done: 2 mm everywhere."
-    # the second build used their words, and it is the mesh delivered
-    s = json.loads((ws / FE.ENGINEER_DIR / "session.json").read_text())
-    assert len(s["turns"]) == 2 and s["delivered"] == "b2"
-    assert [c["size_mm"] for c in s["builds"]["b2"]["controls"] if c["op"] == "size"][-1] == 2.0
-    second = eng.requests[3][0]
-    assert any("THE USER WROTE THESE DURING THE LAST RUN" in json.dumps(m) for m in second)
-    assert s["midrun"][0]["applied"] == "next build" and "make it 2 mm instead" in s["said"]
-    assert json.loads((ws / "fea_passes.json").read_text())["build"] == s["delivered"]

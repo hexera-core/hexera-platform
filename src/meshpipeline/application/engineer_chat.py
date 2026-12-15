@@ -86,7 +86,7 @@ def plan_of(session_id: str) -> str:
 
 # --------------------------------------------------------------------------------------------------- the API side
 def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: list | tuple = (),
-        running: bool = False) -> str:
+        running: bool = False, job_id: str = "") -> str:
     """Queue one talk turn for this message; the key the console polls. '' when it could not be queued. `faces`:
     the faces picked with it (the face map's id, label and signature); `images`: the pictures pasted or attached
     with it (the session's attachment rows - the worker reads their bytes); `running`: a run is going - the engineer
@@ -105,7 +105,7 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
                                    faces=[dict(f) for f in faces or ()], source=source,
                                    images=[{k: r.get(k) for k in ("id", "kind", "mime", "name")}
                                            for r in images or () if isinstance(r, dict) and r.get("kind") == "image"],
-                                   **({"running": True} if running else {}))
+                                   **({"running": True, "job_id": str(job_id or "")} if running else {}))
     except Exception:  # noqa: BLE001 - not queued: the caller answers plainly
         logger.warning("engineer chat: the talk turn was not queued - session=%s", session.id, exc_info=True)
         return ""
@@ -175,7 +175,8 @@ def _pictures(session_id: str, images: list) -> list[dict]:
 
 
 def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
-             source: dict | None = None, images: list | None = None, running: bool = False) -> dict:
+             source: dict | None = None, images: list | None = None, running: bool = False,
+             job_id: str = "") -> dict:
     """THE WORKER'S STEP: the record brought back, the part read (once per conversation), one talk turn, the record
     stored again and the reply owed written. Never raises: a turn that fails owes the plain NO_ANSWER line."""
     import meshpipeline.settings.runtime as rtcfg
@@ -198,6 +199,11 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
             # it, and the record takes it in when the run ends - the next change takes it up
             if note:
                 REC.add_midrun(here, str(session_id), note)
+            # the run's engineer was already done when this was kept (the job was saving or uploading): its end has
+            # looked for messages already, so this message's run is started here (claimed once: never twice)
+            if note and job_id and REC.run_over(str(session_id), str(job_id)):
+                from meshpipeline.application.engineer_followup import after_run
+                asyncio.run(after_run(str(job_id)))
         else:
             REC.save(here, str(session_id))
     except Exception:  # noqa: BLE001 - said plainly; the plan stands
