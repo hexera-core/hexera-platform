@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -187,6 +188,30 @@ def _zones_here(ws: Path) -> dict:
     if zf.exists():
         return N.cell_zones(zf.read_text(errors="replace"))
     return {"why": "the zones stage wrote no constant/polyMesh/cellZones, on one core or any rank"}
+
+
+def _skew_face_set(ws: Path, region: str) -> list[int]:
+    """The face indices checkMesh itself wrote for this region, or an empty list.
+
+    AN ABSENT SET IS NOT AN ERROR HERE: checkMesh writes `sets/skewFaces` only when it found faces
+    over the threshold, so on a clean region there is nothing to read and the empty list is the
+    honest answer. `gates.skew_face_split` is what turns "no indices" into a measurement and
+    `gate_interface_skew` is what refuses a log it could not locate at all - a missing SET and a
+    missing LOG are different, and only the second is a silence.
+    """
+    p = ws / "constant" / region / "polyMesh" / "sets" / "skewFaces"
+    try:
+        text = p.read_text(errors="replace")
+    except OSError:
+        return []
+    body = text[text.index("}", text.index("FoamFile")):] if "FoamFile" in text else text
+    m = re.search(r"(\d+)\s*\(([^)]*)\)", body)
+    if not m:
+        return []
+    try:
+        return [int(x) for x in m.group(2).split()]
+    except ValueError:
+        return []
 
 
 def _fluid_cells_for_review(report: dict, logs: dict) -> int:
@@ -717,7 +742,26 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             "type": REGION_TYPE.get(region, "solid"),
             "checkmesh_rc": report["exits"].get(name),
             "checkmesh_ok": bool(v.passed), "checkmesh_why": v.why,
+            "skew_split": G.skew_face_split(text, _skew_face_set(ws, region)),
             "log": f"log.{name}"})
+
+    # WHICH SKEWNESS THIS IS, read while the mesh is still here. On a two-region mesh the number
+    # `gate_check_mesh` refuses on is usually the INTERFACE, and then both regions refuse the same
+    # surface with two different numbers - 4.09397225225 and 4.12261148536 on the same four faces
+    # of arm q10, which read 0.0559 as internal faces of the identical unsplit mesh. Each row keeps
+    # its own split and the OTHER region's beside it, so the refusal can say that instead of
+    # reporting whichever side came out worse as if it were the mesh. `gates.INTERFACE_SKEW_BAR`
+    # carries the kernel-level reason and the bar it is still waiting on a solve to move.
+    for region in found:
+        row = report["regions"].get(region) or {}
+        mine = row.get("skew_split") or {}
+        others = [(r, (report["regions"].get(r) or {}).get("skew_split") or {})
+                  for r in found if r != region]
+        worst = max(others, key=lambda p: (p[1].get("max_skew") or -1.0), default=None)
+        sv = G.gate_interface_skew(region, mine,
+                                   other=worst if worst and worst[1] else None)
+        row["interface_skew_ok"] = bool(sv.passed)
+        row["interface_skew_why"] = sv.why
 
     # WATCHED, BECAUSE NOTHING IN HERE PRINTS. Everything from here to the end of the index
     # loop below runs in this process and writes no stage log: the interface measurement over

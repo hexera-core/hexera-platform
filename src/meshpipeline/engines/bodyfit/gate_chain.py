@@ -153,10 +153,22 @@ def _gate_checkmesh(ctx: GateCtx) -> tuple[bool, str]:
     pieces = _piece_lines(ctx, rows)
     for line in pieces:
         logger.info("bodyfit checkmesh evidence: %s", line)
+    # WHICH SKEWNESS, CARRIED INTO THE REFUSAL. `checkmesh_why` quotes checkMesh's one
+    # `***Max skewness = ...` line, which on a two-region mesh is usually the interface and reads
+    # as if it were the region. `interface_skew_why` is the same number split into internal and
+    # interface with the OTHER region's reading of the same faces beside it, measured on the mesher
+    # by `runner` (gates.gate_interface_skew). It is evidence and never a second verdict: it cannot
+    # refuse a mesh this gate would have passed, because `INTERFACE_SKEW_BAR` equals the threshold
+    # checkMesh already applied.
+    skew = [f"{r.get('name')}: {r.get('interface_skew_why')}"
+            for r in rows if r.get("interface_skew_why")]
+    for line in skew:
+        logger.info("bodyfit skewness evidence: %s", line)
     bad = [f"{r.get('name')}: {r.get('checkmesh_why') or 'no verdict recorded'}"
            for r in rows if r.get("checkmesh_verdict") != "passed"]
     if bad:
-        return False, refuse("[MESH] " + "; ".join(bad + pieces), FailureCause.MESH_QUALITY)
+        return False, refuse("[MESH] " + "; ".join(bad + skew + pieces),
+                             FailureCause.MESH_QUALITY)
     return True, ""
 
 

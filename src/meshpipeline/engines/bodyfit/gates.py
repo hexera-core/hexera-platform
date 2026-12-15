@@ -104,6 +104,7 @@ THE FIVE WAYS A GATE HERE LIED, all measured, all now closed:
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 #: THE WALL'S POSITION IS A FRACTION OF THE CELL IT WAS QUANTISED ONTO, PER AXIS. This replaces a
@@ -203,6 +204,100 @@ ANGLE_AXIS_TOL_DEG = 10.0
 #: Interface areas must agree to this, relative. Measured surviving a layer pass at 2.5e-9, and a
 #: real two-region split agrees to 1.2e-15.
 AREA_REL_BAR = 2.5e-9
+
+#: checkMesh's own skewness threshold, read out of the shipped library rather than a doc page:
+#: `Foam::primitiveMesh::skewThreshold_` is a writable `.data` symbol in
+#: `platforms/linux64GccDPInt32Opt/lib/libOpenFOAM.so` (openfoam-2412 patch=260127) holding
+#: 0x4010000000000000 = 4.0, beside `setSkewThreshold(double)`. It is a DEFAULT, not a constant.
+CHECKMESH_SKEW_BAR = 4.0
+
+#: THE SAME 4.0, APPLIED TO A DIFFERENT MEASUREMENT, which is the whole reason this constant has
+#: its own name instead of reusing the one above. checkMesh has ONE threshold and TWO kernels, and
+#: that is read off the shipped library, not off a comment:
+#:
+#:     Foam::primitiveMeshTools::faceSkewness(..., int facei, const vector& ownCc,
+#:                                                            const vector& neiCc)
+#:     Foam::primitiveMeshTools::boundaryFaceSkewness(..., int facei, const vector& ownCc)
+#:
+#: The whole-mesh `faceSkewness(const primitiveMesh&, ...)` that checkMesh calls dispatches to the
+#: first for internal faces and the second for boundary faces (one `call` to each, at 0x565a47 and
+#: 0x565aa7), then checkMesh tests the single resulting field against the single `skewThreshold_`.
+#: Disassembled, the two kernels are:
+#:
+#:     internal  sv = Cf - (ownCc + lambda*(neiCc - ownCc))      lambda from the face plane
+#:               skew = |sv| / max(0.2*|neiCc - ownCc|, face half-extent along sv)
+#:     boundary  sv = (Cf - ownCc) - normal*((Cf - ownCc) & normal)      tangential part only
+#:               skew = |sv| / max(0.4*|normal part|, face half-extent along sv)
+#:
+#: The internal kernel asks "does the owner-to-neighbour line cross the face near its centre"; the
+#: boundary kernel asks "is the owner cell centre square to this face". On an INTERFACE those are
+#: not the same question about the same mesh, because splitMeshRegions turns one internal face into
+#: two boundary faces with two different owners.
+#:
+#: AND OPENFOAM SAYS SO ITSELF, in the two comments that sit on those exact branches. Confirmed
+#: line for line against an OpenFOAM-2412 source copy (`primitiveMeshTools.C:417-452, 529-577`,
+#: `primitiveMeshCheck.C:42, 580-620`; that copy reads api=2412 patch=0 against the installed
+#: patch=260127, so the disassembly above is what actually ran and the source only agrees with it):
+#:
+#:     // Boundary faces: consider them to have only skewness error.
+#:     // (i.e. treat as if mirror cell on other side)
+#:
+#: A MIRROR CELL IS A FICTION THAT AN INTERFACE DOES NOT NEED. On an external wall there is nothing
+#: on the far side and assuming a mirror is the best available guess. On a conjugate interface the
+#: real cell on the far side EXISTS, it is the other region's, and it is not the owner's mirror -
+#: so the boundary kernel is applying that fiction to the one class of face where the truth is on
+#: disk. And on the threshold itself:
+#:
+#:     // Check if the skewness vector is greater than the PN vector.
+#:     // This does not cause trouble but is a good indication of a poor mesh.
+#:
+#: "does not cause trouble", and `checkFaceSkewness` returning true still does `++nFailedChecks`
+#: (`primitiveMeshCheck.C:1802`), which is how `Failed 1 mesh checks.` comes to be printed for it.
+#: That is an argument for saying what the number is, NOT for ignoring it: the same file gates
+#: negative pyramid volumes, which no scheme can integrate over, through the identical counter.
+#:
+#: MEASURED ON arm q10 (/home/rehaan/cust/q10, 246,624 cells, the delivered lattice), the same four
+#: geometric faces, matched by face centre to 1.04e-17 m, read:
+#:
+#:     base face   fluid side   solid side   INTERNAL, before the split
+#:       383730     4.088853     4.117409          0.055829
+#:       650198     4.093968     4.122608          0.055877
+#:       176860     4.072575     4.100940          0.055729
+#:       683103     4.093972     4.122611          0.055877
+#:
+#: a factor of 73.8. checkMesh on the unsplit post-snap mesh says `Max skewness = 2.77743719868 OK`
+#: and `Mesh OK.`; checkMesh on the two regions of that identical mesh says
+#: `***Max skewness = 4.09397225225` / `4.12261148536` and `Failed 1 mesh checks.` twice. Nothing
+#: else moved: over the 730,475 faces that are NOT on the interface, region and unsplit agree to
+#: 4.0e-12. The entire verdict change is the interface, and on the interface the two regions
+#: disagree about one face by up to 2.97 skewness units - which side reads higher is only which
+#: side splitMeshRegions made the owner.
+#:
+#: AND IT IS NOT PECULIAR TO q10. The 12,240-cell conjugate control that converges in 500
+#: iterations and closes heat to 0.00% on both interfaces
+#: (/home/rehaan/bodyfit_dx/arc/ev/wincht) reads, on the 1,168 faces of its own fluid/solid
+#: interface paired one-to-one by face centre to 7.2e-10 m: fluid side max 0.000000000, solid side
+#: max 3.144681238, worst per-face disagreement 3.144681238. Its unsplit mesh reads 1.342339286.
+#: So the split alone took that case from 34% of the bar to 79% of it, on a mesh whose fluid region
+#: is exactly orthogonal, and the solve did not care.
+#:
+#: WHY THE BAR IS STILL 4.0 ANYWAY. Two authorities say the boundary measurement deserves a looser
+#: one and this repo is already one of them: OpenFOAM ships
+#: `etc/caseDicts/mesh/generation/meshQualityDict.cfg` with `maxInternalSkewness 4;` beside
+#: `maxBoundarySkewness 20;`, and `render/face_quality.py` already declares
+#: `INTERNAL_SKEW_LIMIT = 4.0` and `BOUNDARY_SKEW_LIMIT = 20.0`, so the viewer already colours an
+#: interface face against 20 while this gate refuses the mesh for it at 4. THAT IS STILL NOT A
+#: REASON TO MOVE IT, because what the bar is for is predicting a conjugate solve and nothing here
+#: measured that. The 20 is snappy's snap-time tolerance, not a solver finding, and at
+#: `maxBoundarySkewness 20` this route's own frontier produced 13.502 / 15.717 - a mesh I would not
+#: ship. UNMEASURED, and named so the run that measures it can move this number: whether four faces
+#: of 35,541 at 4.09 on a mappedWall cost a conjugate solve anything. It was not run here - the
+#: archived control carries mesh, system and logs but no field directories, so it cannot be
+#: re-solved without inventing its boundary conditions, and q10 has no inlet or outlet to solve
+#: through. Until that run exists this bar equals `CHECKMESH_SKEW_BAR`, so no mesh refused before
+#: this constant existed is accepted after it. What changed is that the refusal now says WHICH
+#: faces, from WHICH side, and what the other side read.
+INTERFACE_SKEW_BAR = 4.0
 
 
 @dataclass(frozen=True)
@@ -624,6 +719,175 @@ def gate_check_mesh(region: str, text: str | None) -> Verdict:
             if any(w in ln for w in ("cells:", "Number of regions", "Max aspect",
                                      "non-orthogonality", "Max skewness"))][:5]
     return Verdict(name, True, "Mesh OK: " + " | ".join(keep))
+
+
+#: `Max skewness = 4.09397225225, 4 highly skew faces detected ...` / `Max skewness = 3 OK.`
+_SKEW_MAX = re.compile(r"Max skewness\s*=\s*([0-9.eE+\-]+)")
+#: How many checkMesh said it found, which is the cross-check on how many indices were handed over.
+_SKEW_COUNT = re.compile(r",\s*(\d+)\s+highly skew faces detected")
+_INTERNAL_FACES = re.compile(r"^\s*internal faces:\s*(\d+)\s*$", re.M)
+#: checkMesh's own patch table, which is where the patch extents come from rather than a second
+#: read of `constant/<region>/polyMesh/boundary`: `              domain_box     2445     3139  ok`
+_PATCH_ROW = re.compile(r"^\s{2,}(\w[\w.\-:]*)\s+(\d+)\s+(\d+)\s+\S", re.M)
+
+
+def skew_face_split(text: str | None, skew_faces, *, interface_suffix: str = "_to_") -> dict:
+    """Which faces checkMesh's ONE skewness number is actually about, bucketed by patch.
+
+    THE PARSE IS HERE AND NOT IN `measure.py` ON PURPOSE AND NOT BY PREFERENCE: `gate_check_mesh`
+    already reads this same log text line by line for its verdict, so a second reader of the same
+    string in another module would be the thing to justify. The region's own checkMesh log carries
+    every number this needs except the face indices - `internal faces:` and the `Patch Faces
+    Points Surface topology` table, whose rows are in `boundary`-file order, so each patch's
+    `startFace` is the running total from `internal faces:`. The indices come from the set checkMesh
+    writes itself (`<<Writing N skew faces to set skewFaces`).
+
+    RETURNS A MEASUREMENT AND NO VERDICT. `None` for `max_skew` and an empty `by_patch` are what an
+    unreadable or absent log look like, and `gate_interface_skew` fails on them rather than
+    treating a silence as a clean interface.
+    """
+    out: dict = {"max_skew": None, "internal": 0, "boundary": 0, "interface": 0,
+                 "by_patch": {}, "n_skew": 0, "n_internal_faces": None, "unplaced": 0,
+                 "interface_faces": 0, "n_reported": 0}
+    if not text:
+        return out
+    mc = _SKEW_COUNT.search(text)
+    if mc:
+        out["n_reported"] = int(mc.group(1))
+    m = _SKEW_MAX.search(text)
+    if m:
+        try:
+            out["max_skew"] = float(m.group(1))
+        except ValueError:
+            out["max_skew"] = None
+    mi = _INTERNAL_FACES.search(text)
+    if mi is None:
+        return out
+    n_int = int(mi.group(1))
+    out["n_internal_faces"] = n_int
+    patches: list[tuple[str, int, int]] = []
+    start = n_int
+    for row in _PATCH_ROW.finditer(text):
+        nm, nf = row.group(1), int(row.group(2))
+        if nm in ("Patch",):
+            continue
+        patches.append((nm, nf, start))
+        start += nf
+        if interface_suffix in nm:
+            out["interface_faces"] += nf
+    idx = sorted(int(i) for i in (skew_faces or []))
+    out["n_skew"] = len(idx)
+    for i in idx:
+        if i < n_int:
+            out["internal"] += 1
+            continue
+        out["boundary"] += 1
+        for nm, nf, sf in patches:
+            if sf <= i < sf + nf:
+                out["by_patch"][nm] = out["by_patch"].get(nm, 0) + 1
+                if interface_suffix in nm:
+                    out["interface"] += 1
+                break
+        else:
+            out["unplaced"] += 1
+    return out
+
+
+def gate_interface_skew(region: str, split: dict, *, other: tuple[str, dict] | None = None,
+                        n_interface_faces: int | None = None) -> Verdict:
+    """Say which skewness number this is, and what the other side of the same surface read.
+
+    THE DEFECT THIS GATE EXISTS FOR IS A SENTENCE, not a bar. `gate_check_mesh` refuses a region on
+    `Failed 1 mesh checks` and quotes `***Max skewness = 4.09397225225`, and that reads as a
+    property of this region's mesh. On a two-region deliverable it is usually a property of the
+    INTERFACE and of which side `splitMeshRegions` made the owner - see `INTERFACE_SKEW_BAR` for
+    the kernel-level reason and the q10 numbers. Two regions then refuse the same surface twice,
+    with two different numbers, and the run reports whichever is worse as if it were the mesh.
+
+    THIS GATE DOES NOT MOVE THE BAR. `INTERFACE_SKEW_BAR == CHECKMESH_SKEW_BAR`, so every mesh
+    `gate_check_mesh` refuses is still refused. What it adds is the split (internal against the
+    hard threshold, interface against its own named one), the share of the interface involved, and
+    the other region's reading of the same faces printed BESIDE this one instead of in place of it.
+
+    AND A SKEW FACE THAT IS NOT ON THE INTERFACE IS NOT EXCUSED. `by_patch` is reported in full, so
+    a count on `domain_box` or on an unplaced index reads as what it is.
+    """
+    name = f"interface skewness {region}"
+    if split.get("n_internal_faces") is None:
+        return Verdict(name, False,
+                       "this region's checkMesh log does not carry an `internal faces:` count, so "
+                       "where its skewness number sits was not established. A skewness that was "
+                       "not located is not an interface artifact and not a clean interior")
+    mx = split.get("max_skew")
+    n_int, n_bnd, n_if = split["internal"], split["boundary"], split["interface"]
+    unplaced = split.get("unplaced", 0)
+    # THE SET IS THE ONLY THING NOT READ FROM THE LOG, so it is the only thing that can go missing
+    # without the log saying so, and a missing set reads as "no skew faces" - which is this gate
+    # passing a region checkMesh refused. checkMesh prints its own count beside the maximum, so the
+    # two are cross-checked: a binary `sets/skewFaces`, a truncated read, or a set that did not
+    # come home all land here rather than on the PASS branch.
+    reported = split.get("n_reported", 0)
+    if reported and split.get("n_skew", 0) != reported:
+        return Verdict(name, False,
+                       f"checkMesh reported {reported:,} highly skew faces and this run located "
+                       f"{split.get('n_skew', 0):,} of them, so where that number sits was not "
+                       f"established. The maximum it printed is "
+                       + (f"{mx:.6f}" if isinstance(mx, float) else "not readable")
+                       + "; an unread `sets/skewFaces` is not an empty one")
+    total_if = n_interface_faces or split.get("interface_faces") or 0
+    share = ""
+    if total_if:
+        share = f", {100.0 * n_if / total_if:.4f}% of the {total_if:,} interface faces"
+    where = ", ".join(f"{k} {v:,}" for k, v in sorted(split["by_patch"].items())) or "none"
+    said = f"max skewness {mx:.6f}" if isinstance(mx, float) else "max skewness not printed"
+    both = ""
+    if other is not None:
+        onm, osp = other
+        omx = osp.get("max_skew")
+        both = (f"; the other side of the same surface, {onm}, reads "
+                + (f"{omx:.6f}" if isinstance(omx, float) else "no printed maximum")
+                + f" on {osp.get('interface', 0):,} of the same faces"
+                + (f", a disagreement of {abs(omx - mx):.6f} on one surface"
+                   if isinstance(omx, float) and isinstance(mx, float) else ""))
+    why = (f"{said} over {split['n_skew']:,} skew faces: {n_int:,} INTERNAL, {n_bnd:,} boundary "
+           f"of which {n_if:,} on the interface{share} ({where})" + both)
+    if n_int:
+        return Verdict(name, False,
+                       f"{why}; {n_int:,} of them are INTERNAL faces, judged by the same kernel "
+                       f"that set the {CHECKMESH_SKEW_BAR:g} threshold, so this is interior "
+                       f"skewness and not a split artifact")
+    if unplaced:
+        return Verdict(name, False,
+                       f"{why}; {unplaced:,} skew face indices fall in no patch this log names, so "
+                       f"they were not located and cannot be attributed to the interface")
+    if n_bnd and not n_if:
+        return Verdict(name, False,
+                       f"{why}; every skew face is on a boundary that is not the interface, so "
+                       f"nothing here is explained by the split")
+    if not n_bnd:
+        return Verdict(name, True, f"{why}; nothing over the threshold")
+    # THE ONLY ARM WHERE THE NAMED BAR ACTUALLY BINDS, and it has to bind or naming it is theatre:
+    # raising `INTERFACE_SKEW_BAR` has to change this answer, or the constant is a comment and the
+    # real bar is still checkMesh's 4 deciding set membership. It does bind here and it changes
+    # nothing today, because the two numbers are equal: checkMesh only put these faces in the set
+    # for being over 4, so `mx > 4` is already true of every one of them.
+    both_read = [mx] + ([other[1].get("max_skew")] if other is not None else [])
+    worst = max((v for v in both_read if isinstance(v, float)), default=None)
+    if worst is None:
+        return Verdict(name, False,
+                       f"{why}; every skew face is on the interface but neither side printed a "
+                       f"maximum, so there is no number to compare against the "
+                       f"{INTERFACE_SKEW_BAR:g} bar")
+    if worst <= INTERFACE_SKEW_BAR:
+        return Verdict(name, True,
+                       f"{why}; all of it is interface and the worse of the two sides reads "
+                       f"{worst:.6f} against the {INTERFACE_SKEW_BAR:g} interface bar")
+    return Verdict(name, False,
+                   f"{why}; all of it is interface, measured by checkMesh's owner-cell-only "
+                   f"boundary kernel, and the worse of the two sides reads {worst:.6f} against the "
+                   f"{INTERFACE_SKEW_BAR:g} interface bar - which is still the interior number. "
+                   f"See gates.INTERFACE_SKEW_BAR for the 73.8x the two kernels differ by on these "
+                   f"faces and for the solve this bar is waiting on")
 
 
 def gate_regions(found, expected) -> Verdict:
