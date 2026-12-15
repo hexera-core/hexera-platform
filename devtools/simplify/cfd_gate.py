@@ -14,16 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 from pathlib import Path
-
-
-def box(analysis: dict) -> tuple[list[float], list[float]]:
-    lo, hi = list(analysis["bbox_min"]), list(analysis["bbox_max"])
-    L = float(analysis["L"])
-    dmin = [lo[0] - 2 * L, lo[1] - 2 * L, lo[2] - 2 * L]
-    dmax = [hi[0] + 5 * L, hi[1] + 2 * L, hi[2] + 2 * L]
-    return dmin, dmax
 
 
 def metres(path: Path):
@@ -48,31 +39,14 @@ def metres(path: Path):
 
 
 def render(stl: Path, out: Path, budget: int, *, feature_offset: int = 0) -> dict:
-    """The product's case for `stl` at `budget`. `feature_offset` > 0 is the MESH-LEVEL simplification: the run's
-    strategy asks for a feature level that many below the one the product recommends (render_snappy_case honours a
-    strategy's feature_level downwards, never under the surface level) - the geometry untouched."""
-    from meshpipeline.cad.analysis import analyze_surface, recommend_refinement
-    from meshpipeline.engines.snappy import snappy_runner as R
+    """The product's case for `stl` at `budget`, rendered as the CFD simplification check renders every case
+    (engines/snappy/cfd_check_case: the standard box along +x, two lengths up and across, five down). `feature_offset`
+    > 0 is the mesh-level simplification. No flow is written: the gate counts cells."""
+    from meshpipeline.engines.snappy.cfd_check_case import render_check_case
     ws = Path(f"{out}__{budget}" + (f"__f{feature_offset}" if feature_offset else ""))
-    if ws.exists():
-        shutil.rmtree(ws)
-    ws.mkdir(parents=True)
-    shutil.copy(stl, ws / "input.stl")
-    analysis = analyze_surface(metres(ws / "input.stl"))
-    rec = recommend_refinement(analysis, max_cells=budget)
-    dmin, dmax = box(analysis)
-    prep = R.prepare_surface(ws, geometry_file="input.stl", domain_min=dmin, domain_max=dmax, wall_patch="body",
-                             farfield_patch="farfield", feature_angle=150)
-    strategy: dict = {"max_cells": budget}
-    if feature_offset:
-        strategy["feature_level"] = max(0, int(rec["feature_level"]) - int(feature_offset))
-    summary = R.render_snappy_case(ws, surface_name=prep["surface_name"], feature_file=prep["feature_file"],
-                                   analysis=analysis, recommendation=rec, domain_min=dmin, domain_max=dmax,
-                                   strategy=strategy)
-    keep = ("diag", "L", "surface_area", "min_feature", "bbox_min", "bbox_max")
-    record = {"stl": str(stl), "budget": budget, "feature_offset": feature_offset,
-              "analysis": {k: analysis.get(k) for k in keep},
-              "recommendation": rec, "summary": {k: v for k, v in summary.items() if isinstance(v, (int, float, str))}}
+    rendered = render_check_case(metres(stl), ws, budget=budget, flow=(1.0, 0.0, 0.0),
+                                 feature_offset=feature_offset, solve=False)
+    record = {"stl": str(stl), "budget": budget, **rendered}
     (ws / "gate.json").write_text(json.dumps(record, indent=1, default=str))
     return record
 
@@ -86,10 +60,8 @@ def main() -> None:
     a = ap.parse_args()
     for b in (int(x) for x in a.budgets.split(",")):
         r = render(a.stl, a.out, b, feature_offset=a.feature_offset)
-        rec = r["recommendation"]
-        print(json.dumps({"case": f"{a.out}__{b}", "surface_level": rec.get("surface_level"),
-                          "feature_level": rec.get("feature_level"), "base_cell": rec.get("base_cell"),
-                          "est": r["summary"].get("final_estimate") or r["summary"].get("castellated_estimate")}))
+        print(json.dumps({"case": f"{a.out}__{b}", "surface_level": r.get("surface_level"),
+                          "feature_level": r.get("feature_level"), "planned_cells": r.get("planned_cells")}))
 
 
 if __name__ == "__main__":

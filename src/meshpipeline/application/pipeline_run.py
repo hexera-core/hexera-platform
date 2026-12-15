@@ -1779,6 +1779,8 @@ async def _run_async(req: JobRequest) -> dict:
         _pt.copy_viewer_preview(job_id, final_state.get("openfoam_workspace", ""), jlog=jlog)
         _pt.enqueue_conversation_export(job_id, final_state, created_at=_job_created_at,
                                         ended_at=_job_ended_at, jlog=jlog)
+        _pt.enqueue_cfd_simplify_shadow(job_id, final_state, delivered=final_status == JobStatus.succeeded,
+                                        jlog=jlog)
 
         # NOTE: the terminal closing is NOT published directly here any more. It was enqueued into the
         # transactional outbox inside the atomic terminal transaction and delivered by the outbox

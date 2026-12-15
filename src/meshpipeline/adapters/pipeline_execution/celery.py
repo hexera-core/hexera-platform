@@ -210,6 +210,37 @@ def watch_fea_sizing(**kwargs) -> dict:
                                 dict(kwargs.get("handle") or {}), kwargs.get("interpretation"))}
 
 
+@celery_app.task(
+    name="worker.tasks.cfd_simplify_start",
+    bind=False,
+    max_retries=0,
+    acks_late=True,
+    # the part fetched and staged, the B-rep package removed (CAD_SIMPLIFY_CFD_REMOVE_S) and every case rendered
+    soft_time_limit=3600,
+    time_limit=3660,
+)
+def cfd_simplify_start(**kwargs) -> dict:
+    # THE CFD SIMPLIFICATION IN SHADOW, STARTED (application/cfd_simplify_shadow.start): after an external CFD run, its
+    # candidates built and sent to a machine of their own; the watch is queued from there
+    from meshpipeline.application.cfd_simplify_shadow import start
+    return {"status": start(dict(kwargs.get("facts") or {}))}
+
+
+@celery_app.task(
+    name="worker.tasks.cfd_simplify_watch",
+    bind=False,
+    max_retries=0,
+    acks_late=True,
+    soft_time_limit=600,
+    time_limit=660,
+)
+def cfd_simplify_watch(**kwargs) -> dict:
+    # ONE LOOK at the shadow's check (application/cfd_simplify_shadow.watch): queued again, or judged and recorded
+    from meshpipeline.application.cfd_simplify_shadow import watch
+    return {"status": watch(str(kwargs.get("job_id") or ""), dict(kwargs.get("handle") or {}),
+                            dict(kwargs.get("plan") or {}))}
+
+
 #: the naming's yields so far (a task argument the naming body never sees), and how many it may make: each
 #: one lets a waiting task run first, so a busy queue can never keep a naming from its turn for long
 NAMING_YIELDED = "naming_yielded"

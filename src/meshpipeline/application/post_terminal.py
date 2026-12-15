@@ -78,6 +78,20 @@ def copy_viewer_preview(job_id: str, workspace: str, *, jlog) -> None:
         jlog.warning("preview copy failed: %s", exc)
 
 
+def enqueue_cfd_simplify_shadow(job_id: str, state, *, delivered: bool, jlog) -> None:
+    """The CFD simplification in shadow (application/cfd_simplify_shadow), queued after an external CFD run that
+    delivered its mesh, when the deployment asks for it (CAD_SIMPLIFY_CFD=shadow). Never affects the run."""
+    try:
+        from meshpipeline.application import cfd_simplify_shadow as shadow
+        if shadow.unwanted(state or {}) or not delivered:
+            return
+        from meshpipeline.contracts.cfd_simplify_shadow import enqueue_start
+        if enqueue_start(facts=shadow.facts_of(job_id, state)):
+            jlog.info("cfd simplify shadow: queued")
+    except Exception as exc:                       # noqa: BLE001 - a shadow never touches a run's outcome
+        jlog.warning("cfd simplify shadow: not queued (%s)", type(exc).__name__)
+
+
 def enqueue_conversation_export(job_id: str, state, *, created_at, ended_at, jlog) -> None:
     if not polcfg.MODES.data_collection_enabled:
         return

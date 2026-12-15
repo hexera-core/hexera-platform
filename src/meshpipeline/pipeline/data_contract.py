@@ -444,6 +444,9 @@ EVENT_TYPES: dict[str, str] = {
     "simplify_inspect":   "training+qa: what CAD simplification inspection found removable in "
                           "the geometry before admission judged it - the candidates a "
                           "simplification decision is later learned from; deterministic, no model",
+    "cfd_simplify_shadow": "training+qa: the CFD simplification checked in shadow after an external CFD run - each "
+                           "candidate (B-rep package, mesh relaxed by feature levels) against the original: cells "
+                           "saved, flow changes in the standard test flow, the verdict (application/cfd_simplify_shadow)",
     "simplify_review":    "training+qa: what the simplification reviewer (an external vision model) said "
                           "each candidate is - its role, keep or try, its confidence and why - beside the "
                           "posture it ran in; the labels a later recogniser is fitted on",

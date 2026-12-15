@@ -90,6 +90,17 @@ def _enqueue_sizing_watch(**kwargs) -> None:
     watch_fea_sizing.apply_async(kwargs=kwargs, countdown=countdown)
 
 
+def _enqueue_cfd_simplify_start(**kwargs) -> None:
+    from meshpipeline.adapters.pipeline_execution.celery import cfd_simplify_start
+    cfd_simplify_start.apply_async(kwargs=kwargs)
+
+
+def _enqueue_cfd_simplify_watch(**kwargs) -> None:
+    from meshpipeline.adapters.pipeline_execution.celery import cfd_simplify_watch
+    countdown = int(kwargs.pop("countdown", 0) or 0)
+    cfd_simplify_watch.apply_async(kwargs=kwargs, countdown=countdown)
+
+
 def _route_model(step: str) -> str:
     """The model a step's route asks (the decision cache keys by it: a new model is a new key)."""
     if step == "builder":
@@ -172,6 +183,11 @@ def install_adapters() -> None:
     from meshpipeline.contracts import fea_sizing_remote
     fea_sizing_remote.set_sizing_remote(VmSizing())
     fea_sizing_remote.set_watch_enqueuer(_enqueue_sizing_watch)
+    # the CFD simplification in shadow: its check on a VM of its own (the same route), its start and its watch queued
+    from meshpipeline.adapters.mesh_execution.cfd_check_vm import VmCfdCheck
+    from meshpipeline.contracts import cfd_check_remote, cfd_simplify_shadow
+    cfd_check_remote.set_cfd_check_remote(VmCfdCheck())
+    cfd_simplify_shadow.set_enqueuers(start=_enqueue_cfd_simplify_start, watch=_enqueue_cfd_simplify_watch)
     # where a waiting check stands in its queue, for the console's line ("queued behind 2 other checks")
     from meshpipeline.adapters.pipeline_execution.geometry_running import queue_state as _geometry_queue_state
     geometry_check.set_queue_reader(_geometry_queue_state)

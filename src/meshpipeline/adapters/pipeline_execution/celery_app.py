@@ -117,6 +117,10 @@ celery_app.conf.update(
         # TIME-21: a look at an FEA sizing on a VM of its own - a moment of a slot each, the sizing itself when the
         # VM failed it
         "worker.tasks.watch_fea_sizing": {"queue": "geometry_checks"},
+        # the CFD simplification in shadow (application/cfd_simplify_shadow): after a run, minutes of a slot to build
+        # its check, then a moment of one for each look - personal environments only (CAD_SIMPLIFY_CFD=shadow)
+        "worker.tasks.cfd_simplify_start": {"queue": "geometry_checks"},
+        "worker.tasks.cfd_simplify_watch": {"queue": "geometry_checks"},
         "tasks.cleanup.purge_expired_workspaces":  {"queue": "cleanup_tasks"},
         "tasks.cleanup.reap_stalled_jobs":         {"queue": "cleanup_tasks"},
         "tasks.cleanup.reconcile_orphan_artifacts": {"queue": "cleanup_tasks"},

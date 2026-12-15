@@ -70,6 +70,22 @@ CAD_SIMPLIFY_CHECK_MARKED_S: float = float(optional_env("CAD_SIMPLIFY_CHECK_MARK
 #: feature not tried stays in the part.
 CAD_SIMPLIFY_REMOVE_S: float = float(optional_env("CAD_SIMPLIFY_REMOVE_S", "60"))
 
+#: THE CFD SIMPLIFICATION (application/cfd_simplify_shadow): `off`, or `shadow` - after an external CFD run ends, its
+#: part and its candidates (the B-rep package, the mesh relaxed one and two feature levels) are checked on a machine of
+#: their own, the cells each saves and its flow change recorded beside the run, nothing of it reaching the run or its
+#: customer (owner, 14 Dec: shadow first, the gate and the flow check, built general). Off unless a deployment asks.
+CAD_SIMPLIFY_CFD: str = optional_env("CAD_SIMPLIFY_CFD", "off")
+#: the cells each case of the check is planned at (the product's own refinement at this budget): a 2M pair read the
+#: 8M saving to within a point on seven parts, a 0.5M pair its sign and ranking (CFD-NOTES, 14 Dec)
+CAD_SIMPLIFY_CFD_CHECK_CELLS: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_CELLS", "1000000"))
+#: the most a flow quantity may move for a candidate to be kept (owner, 12 Dec: 0.5% on every flow quantity)
+CAD_SIMPLIFY_CFD_BUDGET: float = float(optional_env("CAD_SIMPLIFY_CFD_BUDGET", "0.005"))
+#: the mesh-level candidates: how many feature levels below the recommended one (one level halved the cells inside the
+#: budget on three parts; two saved three quarters and moved one part's drag 1.06% - CFD-NOTES, 14 Dec)
+CAD_SIMPLIFY_CFD_RELAX: str = optional_env("CAD_SIMPLIFY_CFD_RELAX", "1,2")
+#: the wall of the check's machine, every case meshed and solved inside it
+CAD_SIMPLIFY_CFD_CHECK_S: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_S", "7200"))
+
 #: THE CFD PACKAGE (cad/simplify/cfd_package): how long its removal may start kernel calls - a CFD mesh at a customer's
 #: scale takes hours, so minutes of removal are cheap beside it, where the FEA attempt's 60 s cannot remove an
 #: assembly's hundreds (pedal_driven_pump: 899 candidates, none removed in 60 s) - and the most features it removes,
