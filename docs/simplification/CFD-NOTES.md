@@ -663,7 +663,7 @@ part's flow, not a rule about feature levels.
 Deployed 007d47ec1 (`CAD_SIMPLIFY_CFD=shadow` on the raymond slug by the cad_simplify tick). Two external CFD runs
 through the console (a solid body, flow around it along +x), each delivered its mesh; the run's end queued the shadow
 on the geometry queue; it rendered the original and each candidate at 1M planned cells in one box (2.7 s and 7 s), one
-c2d-standard-32 VM meshed and solved every case in parallel, the watch looked every two minutes (0.1 s each), and the
+c2d-standard-32 VM meshed and solved the cases one after another, each on all its ranks, the watch looked every two minutes (0.1 s each), and the
 verdict was recorded and the VM deleted ten to twelve minutes after the run delivered.
 
 | part | case | cells | saved | drag | verdict |
@@ -690,7 +690,32 @@ Lift and side force moved under 0.01% of drag everywhere. What these say:
 
 So a second B-rep candidate, `holes`: the package with the rounds and chamfers kept (`cfd_package.SHAPING`,
 `build_package(kinds=)`), made unless the whole package removed none of those, when it would be the same part. The check
-judges each on its own; nothing assumes a hole is harmless. Not yet run live.
+judges each on its own; nothing assumes a hole is harmless.
+
+**The holes candidate, live** (83567e140, holeplate_r4): 1,185,604 -> 811,578 cells, 31.5% saved, drag +0.031%: **keep**,
+beside the whole package's +0.79%, refused, in the same check. The relaxed cases and SK08's two repeated their first
+run's cells and verdicts exactly. SK08's `holes` is skipped as its package is: every hole is a seat.
+
+**The mesh-level candidates on the bench** (the product's meshes at a 0.5M and a 2M plan, one core, the same flow check;
+the worst of drag, lift/drag, side/drag against the original at the same plan; budget 0.5%):
+
+| part | case | cells saved, 0.5M / 2M | worst change, 0.5M | worst change, 2M | same verdict |
+|---|---|---|---|---|---|
+| SK08 | relax1 | 33.0% / 31.1% | drag +0.63% | drag +1.05% | refuse, both |
+| SK08 | relax2 | 43.8% / 41.7% | drag +2.36% | drag +1.55% | refuse, both |
+| ctc04 | relax1 | 36.8% / 39.3% | lift +0.38% | lift +0.60% | **no: keep, then refuse** |
+| ctc04 | relax2 | 50.0% / 51.8% | drag +1.37% | lift +0.68% | refuse, both |
+| ctc05 | relax1 | 37.7% / 37.9% | drag +0.41% | drag +0.36% | keep, both |
+| ctc05 | relax2 | 48.8% / 49.0% | lift -0.78% | lift -0.65% | refuse, both |
+| ftc07 | relax1 | 26.9% / 25.6% | side +0.56% | not solved | - |
+| ftc07 | relax2 | 37.3% / 35.1% | side +1.34% | not solved | - |
+| holeplate_r4 | relax1 | 25.8% | drag +0.06% | the same mesh | - |
+| holeplate_r4 | relax2 | 40.7% | drag +0.26% | the same mesh | - |
+
+The bench at 0.5M and the live check at 1M agree to 0.15 points on SK08 and holeplate_r4, all four verdicts the same.
+But ctc05's relaxed meshes and all of holeplate_r4's are the same at both plans, so only SK08 and ctc04 test the plan's
+size: a change there moved by 0.2 to 0.8 points between the two, and one verdict of four turned. **A keep near the
+budget belongs to the mesh size it was checked at**; live mode must not carry it to another size as settled.
 
 **A solve that never converges** (found on the bench, 15 Dec): lbracket_b's product meshes ran to SIMPLE's 3,000-iteration
 cap with the residuals flat (p ~1e-4, U ~1e-3 from iteration 250 on) - a bluff part's laminar wake at Re 500 settling
@@ -698,3 +723,30 @@ into an oscillation, not a steady state. Its last iteration's force is one insta
 keeps the last ten of every hundredth iteration (`flow_check.TAIL_EVERY`/`TAIL_KEEP`), reads an unconverged solve's
 force as their mean and half their range as how far it may be off, and widens each change by both cases' spread before
 the budget judges it (`flow_check.uncertainty`). A converged solve is read at its last time, as before.
+
+**lbracket_b live, and what an unsettled flow costs** (83567e140): original 2,107,112 cells, relax1 1,467,217 (30.4%
+saved), relax2 1,209,047 (42.6%), every solve at the 3,000 cap unconverged. Drag changes +3.3% and +2.9%, but uncertain
+by 5.8 and 7.7 points, lift by 14 and 20: refused, though nothing could have been kept against that original. The
+verdict took 68 minutes, 30 of them the original's, where a settled part takes 10 to 12 - and five such cases would not
+fit the check's two hours.
+
+The bracket's force every 50 iterations (bench, 0.5M plan, the original to 1,950 and both relaxed cases to 3,000), drag
+and half its range over a window:
+
+| case | 550-1000 | 1050-1500 | 1500-1950 | 2050-2500 | 2550-3000 |
+|---|---|---|---|---|---|
+| original | 0.002558 +-6.5% | 0.002542 +-4.4% | 0.002528 +-3.1% | - | - |
+| relax1 | 0.002558 +-3.8% | 0.002562 +-4.2% | 0.002545 +-1.6% | 0.002574 +-2.6% | 0.002591 +-5.2% |
+| relax2 | 0.002616 +-1.9% | 0.002608 +-3.9% | 0.002596 +-2.6% | 0.002593 +-3.1% | 0.002614 +-2.9% |
+
+Lift swings by 4% to 13% of the drag in every window. No window, early or late, comes near the 0.5% budget: iterating
+on buys nothing. So:
+
+- **The cap is 1,000** (`flow_check.ITERATIONS`), every solve that converged having done so within 542; the tail is the
+  last ten of every fiftieth iteration (550 to 1,000).
+- **The original is solved first** (`cfd_check_job`, the manifest's `reference`). If what its tail still moves is past
+  the budget on its own (`flow_check.settled`), no candidate could be kept, so they are meshed for their cells and not
+  solved, and their verdict is `undecided` - not a refusal, which would read as the candidate's fault.
+- A slower test flow for such a part is written (`flow_check.RE_LADDER`: the original tried at each Reynolds number
+  until it settles, its candidates solved at that one) and holds only the standard 500 until the bench says whether the
+  verdicts of parts that settle at both agree.

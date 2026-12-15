@@ -133,3 +133,16 @@ def test_a_change_inside_the_budget_is_refused_when_an_unsettled_solve_could_put
     assert F.verdict(c, 0.005)["accept"]                    # the change alone fits
     v = F.verdict(c, 0.005, uncertain=u)                    # ...but it may be off by twice itself
     assert not v["accept"] and v["worst"] == pytest.approx(0.006) and v["quantity"] == "drag"
+
+
+def test_an_original_is_settled_when_it_converged_or_its_tail_moves_less_than_the_budget():
+    ref = {"ok": True, "drag": 0.02, "lift": 0.0, "side": 0.0}
+    assert F.settled({**ref, "spread": {"drag": 0.0, "lift": 0.0, "side": 0.0}}, 0.005)
+    assert F.settled({**ref, "spread": {"drag": 0.00009, "lift": 0.0, "side": 0.0}}, 0.005)
+    assert not F.settled({**ref, "spread": {"drag": 0.0, "lift": 0.0002, "side": 0.0}}, 0.005)   # 1% of the drag
+    assert not F.settled({"ok": False, "why": "the solver failed"}, 0.005)
+
+
+def test_a_case_solved_again_reads_nothing_of_its_last_solve():
+    fields = F.solve_commands(F.TestFlow(flow=(1, 0, 0), length_m=0.05))[0]
+    assert fields.startswith("rm -rf 0 [1-9]* processor* postProcessing && ")

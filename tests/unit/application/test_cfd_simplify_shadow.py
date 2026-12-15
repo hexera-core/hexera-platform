@@ -71,6 +71,20 @@ def test_an_unsettled_solve_widens_the_change_and_its_record_says_which_solves_c
     assert j["original"]["drag"] == pytest.approx(0.020) and row["drag"] == pytest.approx(0.02005)
 
 
+def test_an_original_whose_flow_never_settles_leaves_its_candidates_undecided_their_cells_still_counted(shadow):
+    # lbracket_b: lift moved by a fifth of the drag for good, so nothing could be refused or kept against it
+    plan = {"candidates": {"relax1": {"kind": "mesh"}}, "skipped": {}}
+    wild = {**_flow(0.020), "converged": False, "iterations": 1000, "re": 500.0, "settled": False,
+            "spread": {"drag": 0.001, "lift": 0.004, "side": 0.0}}
+    result = {"cases": {"original": {"ok": True, "cells": 1_000_000, "flow": wild},
+                        "relax1": {"ok": False, "why": "not solved: the original's flow did not settle",
+                                   "cells": 700_000, "flow": {"ok": False}}}}
+    j = S.judge(result, plan)
+    row = j["candidates"]["relax1"]
+    assert row["verdict"] == "undecided" and row["cells_saved"] == pytest.approx(0.3) and "changes" not in row
+    assert j["original"]["settled"] is False and j["original"]["re"] == 500.0
+
+
 def test_a_candidate_that_saves_no_cells_is_never_kept_however_little_it_moves_the_flow(shadow):
     plan = {"candidates": {"package": {"kind": "brep"}}, "skipped": {}}
     result = {"cases": {"original": {"ok": True, "cells": 1_000_000, "flow": _flow(0.02)},

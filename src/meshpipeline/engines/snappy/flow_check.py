@@ -24,15 +24,20 @@ from pathlib import Path
 STANDARD_RE = 500.0
 #: the inflow speed (m/s); the viscosity follows from it and the Reynolds number
 STANDARD_U = 1.0
-#: SIMPLE's iteration cap and residual targets (the bench converged in 200-260 iterations)
-ITERATIONS = 3000
+#: the Reynolds numbers the original is tried at, in turn, until its flow settles (settled()), its candidates solved at
+#: the one it settled at. Only the standard one: a slower step goes here once the bench shows that a part that settles at
+#: both keeps its verdicts there
+RE_LADDER = (STANDARD_RE,)
+#: SIMPLE's iteration cap and residual targets: every solve that converged did so within 542 iterations (15 Dec), and one
+#: that had not was no nearer at 3,000 - its tail's mean and range were what they had been at 1,000
+ITERATIONS = 1000
 TOL_P = 1e-5
 TOL_U = 1e-6
 #: THE TAIL a solve that never converges is read over: every TAIL_EVERY iterations written, the last TAIL_KEEP kept. A
 #: bluff part's laminar wake at Re 500 can settle into an oscillation SIMPLE never leaves (lbracket_b, 15 Dec: residuals
-#: flat at 1e-4 past 2,700 iterations), and its last iteration is one instant of it - so its force is the tail's mean and
+#: flat at 1e-4 from iteration 250 to 3,000), and its last iteration is one instant of it - so its force is the tail's mean and
 #: half the tail's range is how far that mean may be off (read_flow "spread"; uncertainty()).
-TAIL_EVERY = 100
+TAIL_EVERY = 50
 TAIL_KEEP = 10
 
 _HEADER = ("FoamFile {{ version 2.0; format ascii; class {cls}; object {obj}; }}\n")
@@ -141,7 +146,8 @@ def solve_commands(tf: TestFlow, *, nproc: int = 1) -> tuple[str, ...]:
     """The commands a meshed case runs for the check, in the mesh image's shell: the fields in place, the solve (on
     `nproc` ranks: decomposed, solved in parallel and put back together - a 2M-cell check on one core took hours on the
     bench), the forces at every time kept."""
-    fields = "rm -rf 0 processor* && cp -r 0.orig 0"
+    # a case solved before (the original, one step up RE_LADDER) leaves its times and forces: none may be read as this one's
+    fields = "rm -rf 0 [1-9]* processor* postProcessing && cp -r 0.orig 0"
     if nproc <= 1:
         return (fields, "simpleFoam", force_command(tf))
     decompose = (f"printf 'FoamFile {{ version 2.0; format ascii; class dictionary; object decomposeParDict; }}\\n"
@@ -219,6 +225,12 @@ def uncertainty(candidate: Mapping, reference: Mapping) -> dict:
             for k in ("drag", "lift", "side")}
 
 
+def settled(flow: Mapping, budget: float) -> bool:
+    """Whether a solved original can be judged against: it converged, or what its tail still moves is within the budget
+    on its own. Past that no candidate could ever be kept, however little it changed."""
+    return bool(flow.get("ok")) and all(v / 2.0 <= budget for v in uncertainty(flow, flow).values())
+
+
 def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, float] | None = None,
             uncertain: Mapping[str, float] | None = None) -> dict:
     """Whether a candidate's flow changes fit the budget: {"accept", "worst", "quantity", "within_noise"} - accept when
@@ -234,5 +246,5 @@ def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, flo
             "within_noise": noise is not None and worst <= float(noise)}
 
 
-__all__ = ["ITERATIONS", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "force_command", "read_flow",
-           "solve_commands", "uncertainty", "verdict", "write_flow_setup"]
+__all__ = ["ITERATIONS", "RE_LADDER", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "force_command", "read_flow",
+           "settled", "solve_commands", "uncertainty", "verdict", "write_flow_setup"]

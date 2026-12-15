@@ -5,7 +5,13 @@
 
 A check is the original and its candidates - a B-rep package, a relaxed refinement - each a case the product rendered,
 meshed the way a run meshes (the cost gate's cells) and, for the flow check, solved in the standard test flow. They
-travel together: one machine, one exchange, one wall clock shared case by case. The manifest (MANIFEST) names each case,
+travel together: one machine, one exchange, one wall clock shared case by case, one case at a time.
+
+THE REFERENCE FIRST: when the manifest names the case the others are judged against, it is solved at each Reynolds
+number in turn until its flow settles (flow_check.settled), and every other case is solved at that one. If it settles at
+none - or did not mesh or solve at all - the others are meshed for their cells and not solved: nothing could be said of
+their flow, and an unsettled solve is the slowest there is (lbracket_b: 68 minutes to refuse two candidates).
+ The manifest (MANIFEST) names each case,
 whether it is solved, and its test flow; the result names each case's cells, mesh quality and flow. The meshes stay
 behind: only numbers and logs are sent back."""
 from __future__ import annotations
@@ -15,11 +21,13 @@ import shutil
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
-from meshpipeline.engines.snappy.flow_check import TestFlow, read_flow, solve_commands
+from meshpipeline.engines.snappy.flow_check import TestFlow, read_flow, settled, solve_commands, write_flow_setup
 
-#: the check's manifest, at the workspace's root: {"cases": [{"name", "solve", "flow", "length_m", "body"}]}
+#: the check's manifest, at the workspace's root: {"cases": [{"name", "solve", "flow", "length_m", "body"}],
+#: "reference"?: {"name", "budget", "re": [...]}}
 MANIFEST = "cfd_check.json"
 #: where the cases are, under the workspace
 CASES = "cases"
@@ -29,9 +37,11 @@ _HEAVY = ("constant/polyMesh", "processor*", "0", "[1-9]*", "constant/extendedFe
 MIN_START_S = 60.0
 
 
-def pack(workspace: Path | str, cases: Sequence[Mapping]) -> Path:
+def pack(workspace: Path | str, cases: Sequence[Mapping], *, reference: Mapping | None = None) -> Path:
     """Write the manifest for the rendered cases already in `workspace/cases/<name>`: each {"name", "solve"} and, when
-    solved, its test flow ("flow" direction, "length_m", "body" patch). Returns the manifest's path."""
+    solved, its test flow ("flow" direction, "length_m", "body" patch). `reference` names the case the
+    others are judged against, the budget they are judged by and the Reynolds numbers to try it at ({"name", "budget",
+    "re"}); it is packed first. Returns the manifest's path."""
     ws = Path(workspace)
     rows = []
     for c in cases:
@@ -43,7 +53,13 @@ def pack(workspace: Path | str, cases: Sequence[Mapping]) -> Path:
             row.update(flow=[float(v) for v in c["flow"]], length_m=float(c["length_m"]),
                        body=str(c.get("body") or "body"))
         rows.append(row)
-    (ws / MANIFEST).write_text(json.dumps({"cases": rows}, indent=1))
+    packed: dict = {"cases": rows}
+    if reference is not None:
+        name = str(reference["name"])
+        rows.sort(key=lambda r: r["name"] != name)
+        packed["reference"] = {"name": name, "budget": float(reference["budget"]),
+                               "re": [float(v) for v in reference["re"]]}
+    (ws / MANIFEST).write_text(json.dumps(packed, indent=1))
     return ws / MANIFEST
 
 
@@ -77,6 +93,24 @@ def _solve(cd: Path, tf: TestFlow, *, bashrc: str, until: float, nproc: int = 1)
     return read_flow(cd, tf)
 
 
+def _solve_reference(cd: Path, tf: TestFlow, ladder: Sequence[float], budget: float, *, bashrc: str, until: float,
+                     nproc: int) -> dict:
+    """The reference's flow at the first Reynolds number it settles at, or - settling at none - at the first one tried,
+    said so: a flow with its "re" and whether it "settled"."""
+    first: dict | None = None
+    for re_ in ladder:
+        at = replace(tf, re=float(re_))
+        write_flow_setup(cd, at)
+        flow = _solve(cd, at, bashrc=bashrc, until=until, nproc=nproc)
+        flow.update(re=at.re, settled=settled(flow, budget))
+        if flow["settled"]:
+            return flow
+        first = first or flow
+        if not flow.get("ok"):
+            break
+    return first or {"ok": False, "why": "no Reynolds number to try", "settled": False}
+
+
 def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = None) -> dict:
     """The remote side: every case of the manifest meshed by the product's snappy runner (its guard, its stall watch,
     its quality record) and solved when asked, on one wall of `timeout` seconds. {"rc", "timed_out", "cases": {name:
@@ -92,6 +126,9 @@ def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = N
     except (OSError, ValueError) as exc:
         return {"rc": 1, "timed_out": False, "cases": {}, "log_tail": f"no readable check manifest: {exc}"}
     out: dict = {"rc": 0, "timed_out": False, "cases": {}}
+    reference = plan.get("reference") or {}
+    at_re: float | None = None          # the Reynolds number the reference settled at
+    unjudged = ""                       # why no other case's flow could be judged, once the reference is done
     for case in plan.get("cases") or []:
         name = str(case.get("name") or "")
         cd = ws / CASES / name
@@ -114,11 +151,24 @@ def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = N
         elif case.get("solve"):
             tf = TestFlow(flow=tuple(case["flow"]), length_m=float(case["length_m"]), body=str(case.get("body") or "body"))
             # on as many ranks as the machine affords, as the mesh was (native._rank_count: memory, not just cores)
-            rec["flow"] = _solve(cd, tf, bashrc=shell, until=until, nproc=_rank_count())
+            if name == reference.get("name"):
+                rec["flow"] = _solve_reference(cd, tf, reference.get("re") or (tf.re,), float(reference["budget"]),
+                                               bashrc=shell, until=until, nproc=_rank_count())
+                at_re = rec["flow"].get("re") if rec["flow"].get("settled") else None
+            elif unjudged:
+                rec["flow"] = {"ok": False, "why": unjudged}
+            else:
+                if at_re is not None:
+                    tf = replace(tf, re=at_re)
+                    write_flow_setup(cd, tf)
+                rec["flow"] = _solve(cd, tf, bashrc=shell, until=until, nproc=_rank_count())
+                rec["flow"]["re"] = tf.re
             rec["ok"] = bool(rec["flow"].get("ok"))
             rec["why"] = "" if rec["ok"] else str(rec["flow"].get("why") or "the flow was not solved")
         else:
             rec["ok"] = True
+        if name == reference.get("name") and at_re is None:
+            unjudged = "not solved: the original's flow " + ("did not settle" if rec["ok"] else "was not solved")
         rec["seconds"] = round(time.monotonic() - t0, 1)
         _trim(cd)
     return out
