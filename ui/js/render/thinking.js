@@ -48,7 +48,18 @@ export function runThinking(host, every = EVERY_MS) {
     const [text, kind] = STEPS[i];
     const old = host.querySelector(".tk-mark");
     if (old) old.outerHTML = mark(kind);
-    word.textContent = text;
+    // once the work says what it is doing, its own words stay (sayDoing); only the drawing keeps moving
+    if (!host.dataset.doing) word.textContent = text;
   }, every);
   return timer;
+}
+
+/* WHAT THE ENGINEER IS DOING NOW (Areen, 15 Dec): the plain words of the tool it is running ("Building mesh 2..."),
+   in place of the mesher's word, until its checked reply takes the bubble's place */
+export function sayDoing(host, words) {
+  const word = host && host.querySelector ? host.querySelector(".tk-w") : null;
+  if (!word || !words) return;
+  host.dataset.doing = String(words);
+  word.textContent = String(words);
+  word.classList.add("tk-doing");
 }

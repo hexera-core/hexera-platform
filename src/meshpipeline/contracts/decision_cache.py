@@ -365,11 +365,14 @@ class CachingModelRouter:
             messages=messages, tools=tools, tool_choice=tool_choice, job_id=job_id, user_id=user_id)
 
     async def call_planner_model(self, messages, tools=None, tool_choice="auto", job_id="",
-                                 user_id="", parallel_tool_calls=None, on_reasoning=None):
+                                 user_id="", parallel_tool_calls=None, on_reasoning=None, effort=""):
+        # (a round asked at another effort is another decision: kept apart by its key)
+        extra = {"effort": effort} if effort else {}
         return await self._round("planner", lambda: self._inner.call_planner_model(
             messages=messages, tools=tools, tool_choice=tool_choice, job_id=job_id, user_id=user_id,
-            parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning),
-            messages=messages, tools=tools, tool_choice=tool_choice, job_id=job_id, user_id=user_id)
+            parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning, **extra),
+            messages=messages, tools=tools, tool_choice=f"{tool_choice}@{effort}" if effort else tool_choice,
+            job_id=job_id, user_id=user_id)
 
     async def call_intake_model(self, messages, job_id="", user_id="", name="Intake", tools=None,
                                 max_tokens=None):

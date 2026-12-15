@@ -233,6 +233,7 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/geometry/{session_id}/check/thickness"),    # VIEW-3: each face's measured wall
         ("POST", "/api/v1/geometry/{session_id}/check/retry"),    # run the scout or the naming again
         ("POST", "/api/v1/ws/ticket"),
+        ("POST", "/api/v1/ws/chat-ticket"),   # the chat push: the engineer's status lines and reply ready
         # THE DATA-SUBJECT ROUTES (docs/compliance/dsar-runbook.md). Console session only - an API
         # key is refused both - because a leaked key must not export a tenant wholesale or erase it.
         ("GET", "/api/v1/account/export"),       # everything held about the caller, one JSON file

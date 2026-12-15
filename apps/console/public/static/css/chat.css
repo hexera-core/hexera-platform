@@ -6,6 +6,16 @@
 .im.assistant{align-items:flex-start}.im.user{align-items:flex-end}
 .im .who{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px}
 .im.assistant .txt{font-size:14px;line-height:1.75;color:var(--text-bright);max-width:100%}
+/* a reply as formatted text (core/format.mdChat): calm spacing, the theme's own lines and type */
+.im .txt.md>p{margin:0 0 10px}.im .txt.md>:last-child{margin-bottom:0}
+.im .txt.md .md-h{margin:12px 0 6px}
+.im .txt.md .md-list{margin:4px 0 10px;padding-left:20px}.im .txt.md .md-list li{margin:3px 0}
+.im .txt.md code{font-family:var(--mono);font-size:.92em;padding:1px 5px;border-radius:4px;background:var(--surface-2)}
+.im .txt.md .md-table{border-collapse:collapse;margin:6px 0 12px;font-size:13px;font-variant-numeric:tabular-nums}
+.im .txt.md .md-table th,.im .txt.md .md-table td{padding:5px 12px 5px 0;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+.im .txt.md .md-table th{font-weight:600;color:var(--text);border-bottom-color:var(--border-strong)}
+/* the typed reveal (render/reveal.js): each word fades in as it is reached */
+.im .txt.typing .rw{opacity:0;transition:opacity .12s ease-out}.im .txt.typing .rw.on{opacity:1}
 .im.user .bub{background:var(--surface-2);color:var(--text);border-radius:16px 16px 4px 16px;padding:10px 15px;font-size:13.5px;line-height:1.6;max-width:78%}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 

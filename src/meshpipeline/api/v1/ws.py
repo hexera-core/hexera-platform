@@ -129,6 +129,90 @@ async def _authenticate_ws(websocket: WebSocket, job_id: str) -> str | None:
         return None
 
 
+class _ChatTicketIn(BaseModel):
+    session_id: str
+
+
+#: what a chat ticket is scoped to: one conversation, never a job
+def _chat_scope(session_id: str) -> str:
+    return f"chat:{session_id}"
+
+
+@router.post("/chat-ticket", response_model=_TicketOut)
+async def issue_chat_ticket(body: _ChatTicketIn, owner_id: str = Depends(owner_dep),
+                            organization_id: str = Depends(org_dep)):
+    """A ticket for one conversation's chat pushes (contracts/chat_push), for its owner only."""
+    if not _UUID_RE.match(body.session_id):
+        raise HTTPException(status_code=422, detail="Invalid session_id format")
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+    from meshpipeline.persistence.session import get_db
+    async with get_db() as db:
+        session = await SessionRepository().get_for_owner(db, uuid.UUID(body.session_id), owner_id,
+                                                          organization_id=organization_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found or access denied")
+    from meshpipeline.contracts import chat_push
+    if chat_push.listener(body.session_id) is None:
+        raise HTTPException(status_code=503, detail="Live updates are not available here.")
+    from meshpipeline.contracts.ws_ticket import WS_TICKET_TTL_SECONDS, issue_ticket
+    try:
+        ticket = await issue_ticket(owner_id, _chat_scope(body.session_id))
+    except Exception as exc:  # noqa: BLE001 - the ticket store is down: the page polls
+        logger.warning("chat ticket issuance failed - ticket store unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Live updates are temporarily unavailable.") from exc
+    return _TicketOut(ticket=ticket, expires_in_seconds=WS_TICKET_TTL_SECONDS)
+
+
+@router.websocket("/chat/{session_id}/stream")
+async def chat_stream(websocket: WebSocket, session_id: str):
+    """ONE CONVERSATION'S CHAT PUSHES, live (contracts/chat_push): {key, status, doing}. Ticket only; nothing is
+    replayed (the page's poll catches up whatever it missed) and no reply text is sent."""
+    if not _UUID_RE.match(session_id):
+        await websocket.close(code=1008, reason="Invalid session_id format")
+        return
+    ticket = websocket.query_params.get("ticket", "")
+    from meshpipeline.contracts.ws_ticket import consume_ticket
+    try:
+        redeemed = await consume_ticket(ticket) if ticket else None
+    except Exception as exc:  # noqa: BLE001 - the ticket store is down
+        logger.warning("chat ticket redemption failed - ticket store unavailable: %s", type(exc).__name__)
+        await websocket.close(code=1013, reason="live updates temporarily unavailable")
+        return
+    if redeemed is None or redeemed[1] != _chat_scope(session_id):
+        await websocket.close(code=1008, reason="Invalid or expired ticket")
+        return
+    from meshpipeline.contracts import chat_push
+    listen = chat_push.listener(session_id)
+    if listen is None:
+        await websocket.close(code=1013, reason="live updates not available")
+        return
+    await websocket.accept()
+    deadline = time.monotonic() + rtcfg.WS_MAX_SESSION_SECONDS
+    try:
+        await listen.open()
+        while time.monotonic() < deadline:
+            got = await listen.next(timeout=5.0)
+            if got is None:
+                continue
+            try:
+                data = json.loads(got)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(data, dict) and set(data) <= {"key", "status", "doing"}:
+                await websocket.send_text(json.dumps(data))
+        await websocket.close(code=1012, reason="resume")
+    except WebSocketDisconnect:
+        pass
+    except Exception:  # noqa: BLE001 - the page falls back to its poll
+        logger.info("chat socket ended - session=%s", session_id, exc_info=True)
+    finally:
+        await listen.close()
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @router.websocket("/{job_id}/stream")
 async def stream_logs(websocket: WebSocket, job_id: str):
     if not _UUID_RE.match(job_id):

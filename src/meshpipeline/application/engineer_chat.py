@@ -76,6 +76,35 @@ def owed(session_id: str) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
+#: what the engineer is doing now, beside the reply slot (never in it: a status line can never overwrite a newer
+#: message's slot)
+DOING = "doing.json"
+
+
+def _doing_key(session_id: str) -> str:
+    from meshpipeline.artifact_keys import engineer_chat_key
+    return engineer_chat_key(str(session_id), DOING)
+
+
+def doing_now(session_id: str, key: str) -> str:
+    """The status line of message `key`'s turn ('' when none, or it is another message's)."""
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        got = json.loads(get_object_store().get_bytes(object_key=_doing_key(session_id)))
+    except Exception:  # noqa: BLE001 - nothing said yet
+        return ""
+    return str(got.get("doing") or "") if isinstance(got, dict) and got.get("key") == key else ""
+
+
+def _write_doing(session_id: str, key: str, words: str) -> None:
+    from meshpipeline.contracts.object_storage import get_object_store
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / DOING
+        p.write_text(json.dumps({"key": key, "doing": words}), encoding="utf-8")
+        get_object_store().upload_file(local_path=p, object_key=_doing_key(session_id),
+                                       content_type="application/json")
+
+
 def _write_owed(session_id: str, row: dict) -> None:
     from meshpipeline.contracts.object_storage import get_object_store
     store = get_object_store()
@@ -187,7 +216,9 @@ async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
         if time.time() - float(got.get("since") or 0.0) > TALK_LIMIT_S + 120:
             status, got = "failed", {**got, "reply": NO_ANSWER}
         else:
-            return {"status": "thinking"}
+            # (with what it is doing now, in the tool's own plain words: the page's status line)
+            words = await asyncio.to_thread(doing_now, str(session_id), key)
+            return {"status": "thinking", **({"doing": words} if words else {})}
     reply = str(got.get("reply") or "") or NO_ANSWER
     from meshpipeline.agents.intake import message as msg
     await msg.keep_reply_once(session_id, reply, key=key, by="mesh_engineer", session_repo=session_repo,
@@ -245,12 +276,30 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     here = Path(tempfile.mkdtemp(prefix="engineer-talk-", dir=root))
     row = {"key": key, "status": "failed", "reply": NO_ANSWER, "since": time.time(),
            **({"job_id": str(job_id)} if running and job_id else {})}
+    from meshpipeline.contracts import chat_push
+    said = {"doing": "", "at": 0.0}
+
+    def doing(words: str) -> None:
+        # THE STATUS LINE while it works (Areen, 15 Dec): the tool's own plain words, pushed at once and kept beside
+        # the reply slot (never in it) for a page that polls - at most one write a second
+        if not words or words == said["doing"]:
+            return
+        said["doing"] = words
+        chat_push.publish(str(session_id), key, chat_push.THINKING, words)
+        if time.time() - said["at"] < 1.0:
+            return
+        said["at"] = time.time()
+        try:
+            _write_doing(str(session_id), key, words)
+        except Exception:  # noqa: BLE001 - a status line never stops the turn
+            logger.info("engineer chat: a status line was not kept - session=%s", session_id, exc_info=True)
+
     try:
         REC.restore(str(session_id), here)
         reply, plan, note, proceed = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
                                               faces=list(faces or []), source=source,
                                               images=_pictures(str(session_id), list(images or [])),
-                                              running=running))
+                                              running=running, on_tool=doing))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "",
                        proceed=bool(proceed) and not running)
@@ -280,12 +329,14 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         # (a newer message's turn owns the slot: this answer is dropped, as the user has moved on)
         row.setdefault("plan", current.get("plan") or "")
         _write_owed(str(session_id), row)
+        # the checked reply is ready: the page fetches it now rather than at its next poll
+        chat_push.publish(str(session_id), key, row["status"])
     return {"status": row["status"]}
 
 
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
-                running: bool = False) -> tuple[str, str, dict | None, bool]:
+                running: bool = False, on_tool=None) -> tuple[str, str, dict | None, bool]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -308,6 +359,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     session = EngineerSession(here, purpose="fea", routes={"gmsh": route},
                               engineer=router_engineer(session_id, owner_id),
                               checker=router_checker(session_id, owner_id), final_check=FE.final_check)
+    session.on_tool = on_tool
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK

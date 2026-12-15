@@ -199,7 +199,7 @@ class ModelRouter(Protocol):
         self, messages: Conversation, tools: list[ToolDefinition] | None = None,
         tool_choice: ToolChoice = "auto", job_id: str = "", user_id: str = "",
         parallel_tool_calls: ParallelToolCalls = None,
-        on_reasoning: ReasoningSink = None,
+        on_reasoning: ReasoningSink = None, effort: str = "",
     ) -> ModelRoundResult: ...
 
     async def call_intake_model(
@@ -303,10 +303,21 @@ async def call_planner_model(
     messages: Conversation, tools: list[ToolDefinition] | None = None,
     tool_choice: ToolChoice = "auto", job_id: str = "", user_id: str = "",
     parallel_tool_calls: ParallelToolCalls = None, on_reasoning: ReasoningSink = None,
+    effort: str = "",
 ) -> ModelRoundResult:
-    return await _r().call_planner_model(
+    """`effort`: this call's thinking depth in place of the route's own ("" = the route's; only a provider that takes
+    an effort level reads it). A router that takes none is asked the way it always was."""
+    router = _r()
+    extra: dict[str, Any] = {}
+    if effort:
+        try:
+            if "effort" in inspect.signature(router.call_planner_model).parameters:
+                extra["effort"] = str(effort)
+        except (TypeError, ValueError):
+            pass
+    return await router.call_planner_model(
         messages=messages, tools=tools, tool_choice=tool_choice, job_id=job_id,
-        user_id=user_id, parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning)
+        user_id=user_id, parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning, **extra)
 
 
 async def call_intake_model(

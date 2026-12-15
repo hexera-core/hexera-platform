@@ -142,8 +142,12 @@ async def _run_glm_stream(route, label, messages: Conversation,
                           tools: list[ToolDefinition] | None, tool_choice: ToolChoice,
                           job_id: str, user_id: str,
                           parallel_tool_calls: ParallelToolCalls = None,
-                          *, on_reasoning: ReasoningSink = None) -> ModelRoundResult:
+                          *, on_reasoning: ReasoningSink = None, effort: str = "") -> ModelRoundResult:
+    from dataclasses import replace
+
     from meshpipeline.adapters.model_inference.tracing import langfuse_kwargs
+    # a caller's own effort for this call (the engineer's talk effort); "" = the role's
+    spec = replace(spec_for(route.role), effort=effort) if effort else spec_for(route.role)
 
     async def _invoke(target: RouteTarget):
         # Per ATTEMPT TARGET, not per route: failover can land the next attempt on a provider
@@ -151,7 +155,7 @@ async def _run_glm_stream(route, label, messages: Conversation,
         # the primary's request shape to a standby that cannot read it.
         return await protocol_for(target.provider).invoke(
             target, messages, tools=tools, tool_choice=tool_choice,
-            spec=spec_for(route.role), parallel_tool_calls=parallel_tool_calls,
+            spec=spec, parallel_tool_calls=parallel_tool_calls,
             on_reasoning=on_reasoning, label=f"{label}:{job_id[:8]}",
             trace=langfuse_kwargs(session_id=job_id, user_id=user_id, name=label))
 
@@ -172,11 +176,12 @@ async def call_builder_model(messages: Conversation, tools: list[ToolDefinition]
 async def call_planner_model(messages: Conversation, tools: list[ToolDefinition] | None = None,
                              tool_choice: ToolChoice = "auto", job_id: str = "",
                              user_id: str = "",
-                             parallel_tool_calls: ParallelToolCalls = None, on_reasoning: ReasoningSink = None) -> ModelRoundResult:
+                             parallel_tool_calls: ParallelToolCalls = None, on_reasoning: ReasoningSink = None,
+                             effort: str = "") -> ModelRoundResult:
     import meshpipeline.engines.snappy.settings as pcfg
     return await _run_glm_stream(pcfg.PLANNER_ROUTE, "Planner",
                                  messages, tools, tool_choice, job_id, user_id,
-                                 parallel_tool_calls, on_reasoning=on_reasoning)
+                                 parallel_tool_calls, on_reasoning=on_reasoning, effort=effort)
 
 
 # reviewers (streaming, tools)

@@ -303,6 +303,53 @@ def _get_async_redis():
     return _async_redis
 
 
+def chat_channel(session_id: str) -> str:
+    """The pub/sub channel of one conversation's chat pushes (contracts/chat_push): live only, nothing kept."""
+    return f"chat:{session_id}:live"
+
+
+_chat_redis = None
+
+
+def publish_chat(session_id: str, body: str) -> None:
+    """contracts/chat_push's publish, bound by the runtime: one message on the conversation's channel."""
+    global _chat_redis
+    if _chat_redis is None:
+        _chat_redis = sync_client()
+    _chat_redis.publish(chat_channel(session_id), body)
+
+
+class RedisChatListener:
+    """contracts/chat_push's listener: one conversation's pushes, live, for the page's socket (api/v1/ws)."""
+
+    def __init__(self, session_id: str) -> None:
+        self._channel = chat_channel(session_id)
+        self._pubsub: Any = None
+
+    async def open(self) -> None:
+        self._pubsub = _get_async_redis().pubsub()
+        await self._pubsub.subscribe(self._channel)
+
+    async def next(self, timeout: float) -> str | None:
+        if self._pubsub is None:
+            return None
+        message = await self._pubsub.get_message(ignore_subscribe_messages=True, timeout=timeout)
+        if message is None or message.get("type") != "message":
+            return None
+        return message["data"]
+
+    async def close(self) -> None:
+        if self._pubsub is None:
+            return
+        try:
+            await self._pubsub.unsubscribe(self._channel)
+            await self._pubsub.aclose()
+        except Exception:        # noqa: BLE001 - teardown must never raise at the socket
+            pass
+        finally:
+            self._pubsub = None
+
+
 class RedisEventSubscription:
 
     def __init__(self, job_id: str) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import time
@@ -28,6 +29,7 @@ from meshpipeline.engineer import prompts as PR
 from meshpipeline.engineer import tools as TL
 from meshpipeline.engineer.controls import Checker
 from meshpipeline.engineer.mesh_facts import MeshFacts
+from meshpipeline.engineer.ports import timed_checker
 from meshpipeline.engineer.routes.base import STALL_S, BuildResult, write_json
 from meshpipeline.engineer.scene import Scene, named_camera, view_basis
 
@@ -35,6 +37,18 @@ logger = logging.getLogger(__name__)
 
 #: pictures kept in the live thread (older ones are replaced by a line saying LOOK again; the record keeps them all)
 LIVE_PICTURES = 2
+#: THE PROMPT CACHE NEEDS AN APPEND-ONLY CONVERSATION (Areen, 15 Dec: replies took 1-3 min): the pictures already sent
+#: stay as they were sent - until a turn holds this many, when all but the newest LIVE_PICTURES are put away at once
+#: (one cache rebuild, then append-only again)
+PICTURE_REBASE = 16
+#: where the pictures of the kept conversation live, one file per picture (the record packs them; session.json names
+#: them), so a conversation brought back is byte-for-byte the one the model last saw
+SAID_PICTURES = "said_pictures"
+PICTURE_REF = "said:"
+#: THE EFFORT SPLIT: the tools that plan, build or judge. A turn starts at the talk effort (ENGINEER_TALK_EFFORT); the
+#: first of these that runs raises the rest of the turn to the route's own effort. Read-only looks and replies stay
+#: at the talk effort. (Every set_* tool counts too; report counts when it delivers a mesh.)
+HEAVY_TOOLS = frozenset({"state_plan", "build", "decide", "look_bad_elements", "remove_commands"})
 #: the most pictures the user's one message hands the model (addendum 2; the newest kept, as user_pictures does)
 MAX_USER_PICTURES = 4
 #: a message whose numbers are not in the record goes back to the engineer this many times; then the record's own
@@ -42,6 +56,14 @@ MAX_USER_PICTURES = 4
 NUMBER_REFUSALS = 2
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
 STUCK_STOP = 2
+#: THE CHAT'S STATUS LINE per tool (Areen, 15 Dec: "show what it is doing while it works"): plain words from the tool
+#: being run, never a number it has not measured. A tool not named here says nothing new.
+DOING = {"look_parts": "Looking at the part…", "look_faces_edges": "Looking at the faces and edges…",
+         "look_picture": "Looking at the picture…", "look_record": "Reading what was built so far…",
+         "look_plan": "Reading the plan…", "look_engines": "Weighing the engines…",
+         "look_mesh_sizes": "Measuring the element sizes…", "look_bad_elements": "Looking at the worst elements…",
+         "state_plan": "Writing the plan…", "decide": "Checking the mesh against your request…",
+         "ask_user": "Writing a question…", "reply": "Checking the answer…", "report": "Checking the report…"}
 #: where a change run started for messages sent during the last run begins (review 4: never a mesh that was not made)
 FOLLOWUP_FROM = {
     "delivered": "That run's mesh was handed over as its own version: start from it.",
@@ -98,6 +120,15 @@ def _plain_yes(words: str) -> bool | None:
         return None
 
 
+def _talk_effort() -> str:
+    """The effort every engineer turn starts at (settings: ENGINEER_TALK_EFFORT)."""
+    try:
+        import meshpipeline.settings.providers as provcfg
+        return str(provcfg.ENGINEER_TALK_EFFORT or "")
+    except Exception:      # noqa: BLE001 - no setting readable: the route's own effort throughout
+        return ""
+
+
 def _users_own(m: dict[str, Any]) -> bool:
     """A user message this session wrote from the user's turn (PR.turn_text starts it), pictures and all."""
     c = m.get("content")
@@ -138,7 +169,8 @@ class EngineerSession:
         self.purpose = purpose
         self.routes = routes
         self.engineer = engineer
-        self.checker = checker
+        # (the checker's calls each say their tokens and seconds in one log line: engineer/ports.log_call)
+        self.checker = timed_checker(checker, effort="route") if checker is not None else None
         self.caps = caps or Caps()
         self.clock = clock
         #: the product's own final code check on a built mesh (the same floor as the delivery gate): (the build's
@@ -161,6 +193,8 @@ class EngineerSession:
         self.live: list[dict[str, Any]] = []
         #: called with each line the user reads, as soon as it is written (the live chat); None = read at the end
         self.on_say: Callable[[str], Awaitable[None]] | None = None
+        #: the chat's status line (application/engineer_chat): what the tool about to run is doing, in plain words
+        self.on_tool: Callable[[str], None] | None = None
         #: the messages the user sent while this run goes (engineer/record.read_midrun), new ones only; the run sets it
         self.inbox: Callable[[], list[dict[str, Any]]] | None = None
         #: a change run started for messages sent during the last run: where it begins (FOLLOWUP_FROM's keys)
@@ -169,8 +203,47 @@ class EngineerSession:
 
     # ------------------------------------------------------------------------------------------------ persistence
     def save(self) -> None:
-        self.s["messages"] = [self._without_pictures(m) for m in self.live] if self.live else self.s["messages"]
+        # kept as sent: the model's own replies with their provider record, the pictures as files beside the record -
+        # so the next turn sends the same bytes and the prompt cache reads them
+        self.s["messages"] = [self._stored(m) for m in self.live] if self.live else self.s["messages"]
         write_json(self.path, self.s)
+
+    def _stored(self, m: dict[str, Any]) -> dict[str, Any]:
+        c = m.get("content")
+        if not isinstance(c, list):
+            return m
+        parts = []
+        for p in c:
+            url = str((p.get("image_url") or {}).get("url") or "") if isinstance(p, dict) and \
+                p.get("type") == "image_url" else ""
+            if url.startswith("data:"):
+                name = hashlib.sha256(url.encode("ascii", "ignore")).hexdigest()[:24] + ".url"
+                path = self.dir / SAID_PICTURES / name
+                if not path.exists():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(url, encoding="ascii", errors="ignore")
+                parts.append({**p, "image_url": {**p["image_url"], "url": PICTURE_REF + name}})
+            else:
+                parts.append(p)
+        return {**m, "content": parts}
+
+    def _loaded(self, m: dict[str, Any]) -> dict[str, Any]:
+        c = m.get("content")
+        if not isinstance(c, list):
+            return m
+        parts = []
+        for p in c:
+            url = str((p.get("image_url") or {}).get("url") or "") if isinstance(p, dict) and \
+                p.get("type") == "image_url" else ""
+            if url.startswith(PICTURE_REF):
+                path = self.dir / SAID_PICTURES / url[len(PICTURE_REF):]
+                if path.exists():
+                    parts.append({**p, "image_url": {**p["image_url"], "url": path.read_text(encoding="ascii")}})
+                else:      # (a record cut short of its pictures: said so, as when a picture is put away)
+                    parts.append({"type": "text", "text": "[a picture was here; LOOK again to see it]"})
+            else:
+                parts.append(p)
+        return {**m, "content": parts}
 
     @staticmethod
     def _without_pictures(m: dict[str, Any]) -> dict[str, Any]:
@@ -185,6 +258,11 @@ class EngineerSession:
         return {k: v for k, v in m.items() if k != "provider_replay"}
 
     def _trim_pictures(self) -> None:
+        # append-only until the pictures pile up (PICTURE_REBASE): then put away at once, down to the newest few
+        held = sum(1 for m in self.live if not _users_own(m) and isinstance(m.get("content"), list)
+                   and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"]))
+        if held <= PICTURE_REBASE:
+            return
         seen = 0
         for i in range(len(self.live) - 1, -1, -1):
             m = self.live[i]
@@ -418,7 +496,10 @@ class EngineerSession:
                   "sendbacks": 0, "decisions": [], "checks": [], "best": None, "best_scores": None,
                   "phase": "talk" if mode == "talk" else "working", "mode": mode, "report": "", "question": "",
                   "proposed_engine": self.s.get("proposed_engine"), "messages": [], "nudges": 0, "rounds": 0,
-                  "warnings": [], "stuck": {}, "number_refusals": 0, "unmet": []}
+                  "warnings": [], "stuck": {}, "number_refusals": 0, "unmet": [],
+                  # THE EFFORT SPLIT: the talk effort until a planning, building or judging tool runs ("" = the
+                  # route's own effort from then on)
+                  "effort": _talk_effort(), "effort_raised_by": ""}
         running = bool(running and mode == "talk")
         self._chat_from = len(self.s["chat"])
         if notes:
@@ -435,7 +516,7 @@ class EngineerSession:
                       "change it with set_engine when the user's meaning calls for another).")
             self.live = [{"role": "system", "content": PR.ENGINEER}, {"role": "user", "content": header}]
         else:
-            self.live = list(self.s["messages"])
+            self.live = [self._loaded(m) for m in self.s["messages"]]
         text = PR.turn_text(words, self.t["picks"], camera is not None, before)
         self.t["running"] = running
         more: list[str] = []
@@ -494,8 +575,11 @@ class EngineerSession:
                     break
                 await self._force_report(out, "rounds")
                 continue
-            tools = TL.REPORT_ONLY if self.t["phase"] == "must_report" else \
-                TL.TALK_RUNNING if self.t.get("running") else TL.TALK if self.t["mode"] == "talk" else TL.ALL
+            # ONE TOOL LIST FOR THE WHOLE TURN: the tools are the front of the prompt the cache keeps, so a list that
+            # changed mid-turn would rebuild everything (a must-report turn is held to report by _call's refusal)
+            if "tools" not in self.t:
+                self.t["tools"] = "running" if self.t.get("running") else "talk" if self.t["mode"] == "talk" else "all"
+            tools = {"running": TL.TALK_RUNNING, "talk": TL.TALK}.get(self.t["tools"], TL.ALL)
             reply = await self._ask_engineer(tools)
             if reply is None:
                 await self._fallback_end(out, "the engineer could not be reached")
@@ -554,17 +638,44 @@ class EngineerSession:
                 logger.warning("engineer: a line was not shown live", exc_info=True)
 
     async def _ask_engineer(self, tools: list[dict[str, Any]]) -> ModelRoundResult | None:
+        from meshpipeline.engineer.ports import log_call, takes_effort
+        effort = str(self.t.get("effort") or "")
+        extra = {"effort": effort} if effort and takes_effort(self.engineer) else {}
         for _attempt in range(2):
+            t0 = time.monotonic()
+            reply = None
             try:
-                reply = await self.engineer(self.live, tools)
+                reply = await self.engineer(self.live, tools, **extra)
             except Exception:      # noqa: BLE001 - retried once, then the run ends with the best mesh
                 logger.warning("engineer: the model call failed", exc_info=True)
                 continue
+            finally:
+                log_call("engineer", effort=effort or "route", rounds=self.t.get("rounds", 0), reply=reply,
+                         seconds=time.monotonic() - t0, job_id=str(getattr(self, "job_id", "") or ""))
             if reply.ok:
                 return reply
         return None
 
+    def _raise_effort(self, name: str) -> None:
+        """THE EFFORT SPLIT, decided by the engineer's own tool choice (no word rules): the first planning, building
+        or judging tool that runs raises the rest of the turn to the route's own effort."""
+        if not self.t.get("effort") or self.t.get("running"):
+            return      # (a message during a run is answered read-only from the record: it stays at the talk effort)
+        heavy = name in HEAVY_TOOLS or name.startswith("set_") or (name == "report" and self.t.get("mode") != "talk")
+        if heavy:
+            self.t["effort"] = ""
+            self.t["effort_raised_by"] = name
+
     # ------------------------------------------------------------------------------------------------------ tools
+    def doing_words(self, name: str) -> str:
+        """What the tool about to run is doing, in plain words for the chat's status line: from the tool's name only,
+        never a number it has not measured (the build's own number is the build's name)."""
+        if name == "build":
+            return f"Building mesh {self.s.get('next_build', 1)}…"
+        if name.startswith("set_") or name == "remove_commands":
+            return "Setting up the mesh…"
+        return DOING.get(name, "")
+
     async def _call(self, name: str, a: dict[str, Any], out: TurnOutcome) -> tuple[dict[str, Any], list[str], bool]:
         handler = getattr(self, f"_t_{name}", None)
         if handler is None:
@@ -578,6 +689,13 @@ class EngineerSession:
         if self.t["mode"] == "talk" and name in ("state_plan", "build", "decide", "report"):
             return {"refused": "before Proceed you talk: answer with reply (the user presses Proceed to build)"}, \
                 [], False
+        self._raise_effort(name)
+        if self.on_tool is not None:
+            # (said only for a tool that runs: a refused build never shows "Building mesh 2...")
+            try:
+                self.on_tool(self.doing_words(name))
+            except Exception:      # noqa: BLE001 - a status line never stops the work
+                logger.info("engineer: a status line was not said", exc_info=True)
         try:
             got = handler(a, out)
             if asyncio.iscoroutine(got):

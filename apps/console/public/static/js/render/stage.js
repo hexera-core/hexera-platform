@@ -14,7 +14,8 @@
  * result through `onResult`; it does not open the viewer itself, which is what removed the old
  * stage <-> viewer cycle.
  */
-import { esc, fmtDur, mdBlock, plainName } from "../core/format.js";
+import { esc, fmtDur, mdBlock, mdChat, plainName } from "../core/format.js";
+import { typeOut } from "./reveal.js";
 import * as chips from "../shell/chips.js";
 import { prettyText } from "../core/engineering_text.js";
 import { attemptsLabel, reasoningHeader } from "../core/events.js";
@@ -215,8 +216,12 @@ export const Stage = {
   chat(role,text,who,extra){this.clearEmpty();const g=document.createElement('div');g.className='im '+(role==='user'?'user':'assistant');
     if(role==='user'){const att=extra?attHtml(extra.attachments,extra.faces,extra.sid):'';
       g.innerHTML=`<div class="who">${esc(who||'You')}</div>${att}${String(text||'').trim()||!att?`<div class="bub">${mdBlock(text)}</div>`:''}`;}
-    else g.innerHTML=`<div class="who">${esc(who||'Hexera')}</div><div class="txt">${mdBlock(prettyText(displayText(text)))}</div>`;
-    this.col().appendChild(g);this.scrollBottom(role==='user');return g;},
+    // A REPLY AS FORMATTED TEXT (core/format.mdChat): paragraphs, lists, bold and tables, never raw HTML
+    else g.innerHTML=`<div class="who">${esc(who||'Hexera')}</div><div class="txt md">${mdChat(prettyText(displayText(text)))}</div>`;
+    this.col().appendChild(g);this.scrollBottom(role==='user');
+    // a reply that just arrived, whole and checked, is typed out quickly (render/reveal.js); a reopened one shows whole
+    if(role!=='user'&&extra&&extra.typed)typeOut(g.querySelector('.txt'));
+    return g;},
   // A REPLY ON ITS WAY (NOTE-18): the working mark where it will be (render/thinking.js); the composer removes it
   // when the reply comes
   pending(){this.clearEmpty();const g=document.createElement('div');g.className='im assistant im-pending';

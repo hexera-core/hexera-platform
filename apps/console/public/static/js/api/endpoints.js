@@ -280,6 +280,27 @@ export async function wsTicket(jobId) {
   }
 }
 
+/** A ticket for one conversation's chat pushes (api/v1/ws chat_stream): the engineer's status lines and "reply
+ *  ready" the moment they happen. null when live pushes are not offered here: the page polls instead. */
+export async function chatTicket(sessionId) {
+  try {
+    const r = await apiFetch("/api/v1/ws/chat-ticket",
+      { method: "POST", headers: headers(), body: JSON.stringify({ session_id: sessionId }) });
+    if (!r || !r.ok) return null;
+    const d = await r.json();
+    return (d && d.ticket) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function chatStreamUrl(sessionId, ticket) {
+  const apiBase = globalThis.__HEXERA_API_WS_BASE_URL__;
+  const urlBase = apiBase ? new URL(apiBase) : location;
+  const proto = urlBase.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${urlBase.host}/api/v1/ws/chat/${sessionId}/stream?${new URLSearchParams({ ticket })}`;
+}
+
 /** The CAD face under a click on a FINISHED run's mesh: {id, label, sig, highlight} as the intake's face finder
  *  answers, null when the click is on no face, or {unavailable: true} when the part has no face map (404: an ECXML
  *  model, say) - there only a round mark can say where. `point` and `normal` are the hit in metres. */

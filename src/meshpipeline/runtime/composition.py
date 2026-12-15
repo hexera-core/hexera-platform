@@ -160,6 +160,10 @@ def install_adapters() -> None:
     model_inference.set_model_router(CachingModelRouter(router, model_of=_route_model))
     event_stream.set_publisher_factory(JobPublisher)
     event_stream.set_subscription_factory(RedisEventSubscription)
+    # THE CHAT'S PUSH (contracts/chat_push): the engineer's status lines and "reply ready", live to the page
+    from meshpipeline.adapters.event_stream.redis import RedisChatListener, publish_chat
+    from meshpipeline.contracts import chat_push
+    chat_push.set_chat_push(publish_chat, RedisChatListener)
     object_storage.set_object_store(build_object_store())
     # a store that cannot write "only if nothing is there" is said loudly now (the engineer's mid-run messages refuse
     # it rather than fall back to a check then a write); the health check says it too

@@ -77,6 +77,10 @@ VISUAL_REVIEWER_EFFORT: str = _effort(
 SEARCH_SUMMARIZER_EFFORT: str = _effort(
     "SEARCH_SUMMARIZER_EFFORT", optional_env("SEARCH_SUMMARIZER_EFFORT", "low"))
 PLANNER_EFFORT: str = _effort("PLANNER_EFFORT", optional_env("PLANNER_EFFORT", "high"))
+#: THE ENGINEER'S TALK EFFORT (Areen, 15 Dec: replies took 1-3 min): every engineer turn starts here; the moment the
+#: engineer calls a planning, building or judging tool (engineer/session.HEAVY_TOOLS) the rest of the turn runs at its
+#: route's own effort (PLANNER_EFFORT). Read only when the route is served by anthropic.
+ENGINEER_TALK_EFFORT: str = _effort("ENGINEER_TALK_EFFORT", optional_env("ENGINEER_TALK_EFFORT", "medium"))
 SHELL_FIXER_EFFORT: str = _effort("SHELL_FIXER_EFFORT", optional_env("SHELL_FIXER_EFFORT", "medium"))
 
 DEEPINFRA_CALL_TIMEOUT: int      = int(optional_env("DEEPINFRA_CALL_TIMEOUT",      "1800"))

@@ -10,7 +10,7 @@
  * Every listener is registered by `mountComposer`, called once by the entrypoint. Before, they
  * were registered at import time, so importing this file attached handlers.
  */
-import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getChatHistory, getEngineerReply, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
+import { ASSEMBLY_UPLOAD_MAX_BYTES, chatStreamUrl, chatTicket, confirmGeometryCheck, getChatHistory, getEngineerReply, getGeometryCheck, retryGeometryCheck, sendMessage, uploadAssembly, uploadGeometry }
   from "../api/endpoints.js";
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
@@ -18,6 +18,7 @@ import { get as getState, isTerminal, set as setState } from "../core/state.js";
 import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
+import { sayDoing } from "../render/thinking.js";
 
 
 const MAX_INPUT_HEIGHT = 140;
@@ -269,35 +270,81 @@ const ENGINEER_WAIT_MS = 12 * 60e3;
 let FOLLOW_UP_POLL_MS = 10000;
 /* support hook for the ui tier: a quicker pace for the engineer's reply poll and its follow-up wait */
 export function setEngineerPoll(ms) { ENGINEER_POLL_MS = ms || 3000; FOLLOW_UP_POLL_MS = ms || 10000; }
+/* THE CHAT'S PUSH (Areen, 15 Dec): one socket per conversation while a reply is owed - the engineer's status line
+   and "reply ready" the moment they happen. No reply text comes this way: the checked reply is always fetched from
+   its route. Without a socket (none offered, or it dropped) the poll below carries the same states. */
+let _push = null;   // {sessionId, ws, keys: Map(key -> handler)}
+async function pushFor(sessionId, key, handler) {
+  if (typeof WebSocket === "undefined") return false;
+  if (_push && _push.sessionId !== sessionId) { try { _push.ws.close(); } catch { /* gone */ } _push = null; }
+  if (_push) { _push.keys.set(key, handler); return _push.open; }
+  const keys = new Map([[key, handler]]);
+  _push = { sessionId, ws: null, keys, open: false };
+  const mine = _push;
+  const ticket = await chatTicket(sessionId);
+  if (!ticket || _push !== mine) { if (_push === mine) _push = null; return false; }
+  return await new Promise((resolve) => {
+    let ws;
+    try { ws = new WebSocket(chatStreamUrl(sessionId, ticket)); } catch { _push = null; resolve(false); return; }
+    mine.ws = ws;
+    ws.onopen = () => { mine.open = true; resolve(true); };
+    ws.onmessage = (ev) => {
+      let d = null;
+      try { d = JSON.parse(ev.data); } catch { return; }
+      const h = d && mine.keys.get(d.key);
+      if (h) h(d);
+    };
+    ws.onclose = () => { mine.open = false; if (_push === mine) _push = null; resolve(false); };
+    ws.onerror = () => { /* onclose follows */ };
+  });
+}
+function pushDone(sessionId, key) {
+  if (!_push || _push.sessionId !== sessionId) return;
+  _push.keys.delete(key);
+  if (!_push.keys.size) { try { _push.ws && _push.ws.close(); } catch { /* gone */ } _push = null; }
+}
 function engineerLater(sessionId, key, waiting) {
   const t0 = Date.now();
-  let said = false;
+  let said = false, timer = null, live = false, asking = false;
   const drop = () => { if (waiting && waiting.remove) waiting.remove(); };
+  const end = () => { clearTimeout(timer); pushDone(sessionId, key); };
+  // with the push open the poll is only the fallback (10 s); without it, the quick poll carries the reply
+  const again = (ms) => { clearTimeout(timer); timer = setTimeout(ask, ms ?? (live ? FOLLOW_UP_POLL_MS : ENGINEER_POLL_MS)); };
   const ask = async () => {
-    if (getState.sessionId() !== sessionId) { drop(); return; }
+    if (asking) return;
+    if (getState.sessionId() !== sessionId) { drop(); end(); return; }
+    asking = true;
     let got = null;
     try { got = await getEngineerReply(sessionId, key); } catch { /* asked again */ }
+    asking = false;
     if (got && (got.status === "done" || got.status === "failed")) {
       if (!said) {
         said = true;
         drop();
-        if (got.reply) deps.chat("assistant", got.reply);
+        // the whole reply, checked on the server, typed out quickly now it is here
+        if (got.reply) deps.chat("assistant", got.reply, { typed: true });
         if (got.brief) deps.brief(got.brief);
       }
       const f = got.followup;
-      if (f === "waiting") { setTimeout(ask, FOLLOW_UP_POLL_MS); return; }
+      if (f === "waiting") { again(FOLLOW_UP_POLL_MS); return; }
       if (f && typeof f === "object") {
         if (f.line) deps.chat("assistant", f.line);
         if (f.job_id && f.change_of) deps.onChangeStarted(f.change_of, f.job_id, { sessionId });
       }
+      end();
       return;
     }
-    if (got && got.status === "gone") { drop(); return; }
-    if (said) { setTimeout(ask, FOLLOW_UP_POLL_MS); return; }
-    if (Date.now() - t0 > ENGINEER_WAIT_MS) { drop(); return; }
-    setTimeout(ask, ENGINEER_POLL_MS);
+    if (got && got.status === "gone") { drop(); end(); return; }
+    if (said) { again(FOLLOW_UP_POLL_MS); return; }
+    if (got && got.doing && waiting) sayDoing(waiting, got.doing);
+    if (Date.now() - t0 > ENGINEER_WAIT_MS) { drop(); end(); return; }
+    again();
   };
-  setTimeout(ask, ENGINEER_POLL_MS);
+  again();
+  pushFor(sessionId, key, (d) => {
+    if (d.status === "thinking") { if (!said && d.doing && waiting) sayDoing(waiting, d.doing); return; }
+    if (d.status === "done" || d.status === "failed") again(0);   // ready: fetch it now
+  }).then((open) => { live = open; });
 }
 /* polls in a row with no answer before the live line says it cannot reach the server - and stops
    counting up: a line whose server is quiet must not look as if work were still going on */

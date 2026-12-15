@@ -35,6 +35,8 @@ def _members(folder: Path) -> list[Path]:
             keep.append(p)
         elif top == "pictures" and p.suffix in (".png", ".jpg", ".webp"):
             keep.append(p)
+        elif top == "said_pictures" and p.suffix == ".url":
+            keep.append(p)        # the pictures of the kept conversation (session.SAID_PICTURES)
     return keep
 
 
