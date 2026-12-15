@@ -52,6 +52,23 @@ The figures the commit put in three product docstrings - 205,076,034 cells, "2.9
 CHEAPER", "a measured 205 million" - are none of them reachable from this code, and nothing at
 plate scale has been built. `test_no_product_docstring_carries_a_price_this_code_cannot_produce`
 holds the retired ones out.
+
+AND FOR TWO COMMITS THAT SENTENCE NAMED A TEST THAT DID NOT EXIST. `git grep` found the name in
+this docstring and nowhere else. What did exist,
+`test_the_plate_price_in_the_product_docstrings_is_the_one_this_code_gives`, asserts the four
+CURRENT figures are PRESENT and that each module says its figure is ARITHMETIC; it never asserted
+a retired figure was ABSENT, so putting `The plate prices at 205,076,034` back into a product
+docstring passed 21 tests. The guard is written now, in section 8, and it reads comments as well as
+docstrings and works per SENTENCE - a paragraph is not tight enough, because every paragraph that
+retires a figure is full of retiring words a fresh claim could hide among.
+
+Sections 9 to 11 close the rest of what the refuters found in those two commits: which machines
+actually refuse which level (not "any machine this route can get" - m1-ultramem-40 allows every one
+of them, and it is the ceiling `mesh_machine.choose` falls through to), the under-pricing range
+covering level 5's 2.2360x and not stopping at 1.69x, the depth-axis figures measured under BOTH
+area configurations rather than one condition's name beside the other's numbers, and what each band
+bug was worth on its own - the reader 1.5939x and not the 1.2525x first published, and the two
+additive rather than multiplicative.
 """
 from __future__ import annotations
 
@@ -62,6 +79,7 @@ import pytest
 from meshpipeline.engines.bodyfit import dicts, native
 from meshpipeline.engines.bodyfit.measure import wetted_area_by_band
 from meshpipeline.engines.bodyfit.plan import (
+    CASTELLATED_PLATE_PRICE,
     SHELL_CELLS_PER_CUT,
     Axis,
     Box,
@@ -198,10 +216,16 @@ PLATE_AREA_BY_BAND = (
     (0.03344617784, 0.05880903452642857,
      0.0007166186903502375, 0.008559727739996609, 0.0011515537141633947),
 )
-#: WHAT THE PLATE COSTS AT THIS RECIPE, by level. ARITHMETIC: a measured area times the measured
-#: `SHELL_CELLS_PER_CUT`, plus the background the stack builds. Nothing at plate scale has been
-#: built - the largest castellated mesh on this part is arm B6's 6,836,109 cells on a window.
-PLATE_PRICE = {2: 292_222_205, 3: 287_774_502, 4: 346_142_764, 5: 458_555_879}
+#: WHAT THE PLATE COSTS AT THIS RECIPE, by level. READ FROM THE PRODUCT, deliberately: this test
+#: used to carry its own copy of the table, and a test with its own copy IS a second table - which is
+#: the exact defect the one-table consolidation fixed. Two tables were in flight when this was
+#: written, one off by a domain and one by a copied row, and they agreed on the figure that was
+#: wrong. So the guard below asserts that the estimator reproduces `CASTELLATED_PLATE_PRICE` and
+#: that every module quoting a plate figure names it as the source, rather than re-stating numbers
+#: that can drift. ARITHMETIC throughout: a measured area times the measured `SHELL_CELLS_PER_CUT`
+#: plus the background the stack builds. Nothing at plate scale has been built - the largest
+#: castellated mesh on this part is arm B6's 6,836,109 cells on a window.
+PLATE_PRICE = {level: cells for level, cells in CASTELLATED_PLATE_PRICE.items() if level}
 
 
 def test_a_castellated_plan_is_priced_by_wetted_area_and_not_by_its_background():
@@ -445,48 +469,30 @@ def test_the_shell_factor_is_the_top_of_the_four_arms_it_was_read_off():
     assert ratios["E4"] == pytest.approx(5.7380, rel=1e-3), ratios
     assert ratios["B6"] == pytest.approx(7.3790, rel=1e-3), ratios
     assert max(ratios.values()) / min(ratios.values()) == pytest.approx(1.7976, rel=1e-3), ratios
+    # AND NO MODULE MAY STILL SAY FIVE. `plan.SHELL_CELLS_PER_CUT`'s own note was corrected to four
+    # and `Plan.castellated_cells` went on saying "the five arms it was read off" for two commits,
+    # so the count is asserted where it is stated rather than only where it is derived.
+    from pathlib import Path
+
+    from meshpipeline.engines.bodyfit import plan as _plan_module
+    said_five = [n for n, t in (("Plan.castellated_cells", Plan.castellated_cells.__doc__ or ""),
+                                ("plan.py", Path(_plan_module.__file__).read_text()))
+                 if "five arms" in t]
+    assert not said_five, (
+        f"{said_five} say the shell factor rests on five arms and it rests on "
+        f"{len(CALIBRATION_ARMS)}: D3 and D4 are one mesh, same cells, faces and points")
 
 
-def test_the_plate_price_in_the_product_docstrings_is_the_one_this_code_gives():
-    """THE COMMIT PROVED SOMETHING REAL AND THEN PRICED IT WITH NUMBERS THE CODE DOES NOT MAKE.
-
-    `native.stages`, `dicts.snappy` and `Plan.castellated_cells` all stated the plate at
-    205,076,034 cells - "2.96x" the delivered 69,313,632 and "4.9x CHEAPER" than the
-    1,000,276,353 - and `castellated_cells` called 205 million "measured". No level and no
-    shell factor in this code reaches it (it needs an un-banded cut at a retired factor of 7.6113),
-    and nothing at plate scale has ever been built. The error was in the UNDER-pricing direction by
-    1.40x to 1.69x.
-
-    This test prices the plate from the customer's own wetted area and asserts the product text
-    states exactly what comes out, so the two cannot drift apart again.
-    """
-    for levels, want in sorted(PLATE_PRICE.items()):
-        p = plan_castellated(PLATE_DOMAIN, wall_cell_m=DELIVERED_CELL, levels=levels,
-                             depth_planes=PLATE_PLANES,
-                             wetted_area_by_band_m2=PLATE_AREA_BY_BAND)
-        assert p.cells_across(98.242214e-6) == pytest.approx(13.0, rel=1e-3), levels
-        assert p.total_cells() == want, (
-            f"level {levels} prices the plate at {p.total_cells():,} and the product docstrings "
-            f"say {want:,}")
-    # the direction the old figures claimed still holds; it was the absolute number that was wrong
-    cheapest = min(PLATE_PRICE.values())
-    assert cheapest / 69_313_632 == pytest.approx(4.152, rel=1e-3)
-    assert cheapest / 1_000_276_353 == pytest.approx(0.2877, rel=1e-3)
-
-    doc = native.stages.__doc__
-    for want in PLATE_PRICE.values():
-        assert f"{want:,}" in doc, f"native.stages does not state the {want:,} it prices"
-    # and every module that quotes a plate figure says what kind of figure it is
-    from meshpipeline.engines.bodyfit.plan import Plan as _Plan
-    for name, text in (("native.stages", doc),
-                       ("dicts.snappy", dicts.snappy.__doc__),
-                       ("Plan.castellated_cells", _Plan.castellated_cells.__doc__)):
-        assert "ARITHMETIC" in text, (
-            f"{name} quotes a plate-scale price without saying it is arithmetic rather than "
-            f"measured, and nothing at plate scale has been built")
-
-
-# --------------------------------------------------------------------------- 3. the sizing
+# THE PRICE TABLE IS NOT OWNED HERE. Two price tests that stood at this point are gone, because
+# `test_the_castellated_plate_price_is_one_table.py` already owns `plan.CASTELLATED_PLATE_PRICE`,
+# every figure in the tree that quotes it, and whether the retired figures remain reachable - and
+# it derives each row through the product's own sizing path rather than from a domain built by hand
+# here. The hand-built domain in this file differs from the product's in the last few thousand
+# cells (292,222,205 against 292,218,807 at level 2), which is precisely the "one table off by a
+# domain" defect the consolidation fixed; a second copy of a table is a second table, whoever holds
+# it. What this file still owns about the price is narrower and does not need a domain: that no
+# product docstring carries a figure this code cannot produce, and that the under-pricing range
+# covers every row of whatever table is live.
 def test_an_isotropic_level_reaches_an_anisotropic_wall_cell():
     """THE ONE IDEA. hexRef8 keeps the background's aspect at every level, so a background sized at
     `wall_cell * 2 ** levels` lands an ISOTROPIC castellation on a 112:1 ANISOTROPIC target - which
@@ -639,3 +645,545 @@ def _window_triangles():
     t += [[(mid[0] - 2e-4, yb, mid[2] - 2e-4), (mid[0] + 2e-4, yb, mid[2] - 2e-4),
            (mid[0] + 2e-4, yb, mid[2] + 2e-4)]]
     return np.asarray(t, dtype=float)
+
+
+# ----------------------------------- 8. the guard the module docstring promised and did not have
+#: WHAT THIS CODE HAS STOPPED PRODUCING, and may therefore only be NAMED as retired.
+#:
+#: 205,076,034 is the plate price three product docstrings carried before 719849d43; no level and
+#: no shell factor in this code reaches it, and it is recoverable only from an un-banded cut at a
+#: retired factor of 7.6113. 603,977,673 is what the committed code priced level 4 at with both
+#: band bugs in - measured by running the two readers side by side under private names, where it
+#: is the "both bugs" row: a 515,328-cell background plus a cut of 62,244,697.8 at 9.695. The
+#: prose forms are the comparisons that travelled with the 205 million.
+RETIRED_PRICES = ("205,076,034", "205076034", "205 million", "2.96x", "4.9x cheaper",
+                  "603,977,673", "603977673")
+
+#: THE ONLY WAY A RETIRED FIGURE MAY APPEAR: in the same SENTENCE as a word that retires it. A
+#: paragraph is not tight enough - the refuter's own attack was one bare claim dropped into a
+#: paragraph already full of corrections, and 21 tests passed.
+RETIRING_WORDS = ("used to", "stood here", "stood in", "they said", "no longer", "retired",
+                  "not reachable", "is not reachable", "does not produce", "cannot produce",
+                  "no level and no factor", "were neither", "was wrong", "this note", "stopped")
+
+#: A "sentence" longer than this is the splitter having failed, not a sentence - and a splitter
+#: that returns one block per docstring would make this whole test vacuous, because some retiring
+#: word is always somewhere in the same docstring.
+LONGEST_SENTENCE = 400
+
+_ABBREVIATIONS = ("i.e.", "e.g.", "cf.", "etc.", "vs.", "approx.")
+
+
+def _sentences(text: str) -> list[str]:
+    """`text` as sentences, with the wrapping taken out so a figure and its verb stay together."""
+    import re
+
+    one = " ".join(text.split())
+    for n, a in enumerate(_ABBREVIATIONS):
+        one = one.replace(a, f"<<{n}>>")
+    out = []
+    for part in re.split(r"(?<=[.;:!?])\s+", one):
+        for n, a in enumerate(_ABBREVIATIONS):
+            part = part.replace(f"<<{n}>>", a)
+        if part.strip():
+            out.append(part.strip())
+    return out
+
+
+def _only_as_a_quotation(text: str, phrase: str) -> bool:
+    """`phrase` appears in `text` only inside double quotes, i.e. only as a thing being retired.
+
+    A retired sentence has to stay readable where it is corrected, or the correction loses what it
+    is correcting; what it may not do is come back as a claim. Quoting is the difference.
+    """
+    return text.count(phrase) == text.count(f'"{phrase}"')
+
+
+def _product_prose() -> list[tuple[str, str, str]]:
+    """Every docstring and every comment RUN in the body-fitted engine's product code.
+
+    Comments count as well as docstrings: this engine states its prices in `#:` notes on module
+    constants (`plan.SHELL_CELLS_PER_CUT`) as much as in docstrings, and a figure is no less
+    published for being on a `#` line.
+    """
+    import ast
+    import io
+    import tokenize
+    from pathlib import Path
+
+    here = Path(native.__file__).parent
+    assert (here / "plan.py").is_file(), f"{here} is not the body-fitted engine's source directory"
+    blocks: list[tuple[str, str, str]] = []
+    for path in sorted(here.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+                doc = ast.get_docstring(node, clean=False)
+                if doc:
+                    blocks.append((path.name, getattr(node, "name", "<module>"), doc))
+        run: list[str] = []
+        last = -99
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type != tokenize.COMMENT:
+                continue
+            if tok.start[0] != last + 1 and run:
+                blocks.append((path.name, f"comment at line {last}", "\n".join(run)))
+                run = []
+            run.append(tok.string.lstrip("#: ").rstrip())
+            last = tok.start[0]
+        if run:
+            blocks.append((path.name, f"comment at line {last}", "\n".join(run)))
+    return blocks
+
+
+def test_the_body_fitted_engines_prose_is_all_reachable_from_this_test():
+    """The scanner below is the whole guard, so what it reads is asserted before it is trusted.
+
+    It has to see `native.stages` (where the retired price stood), `dicts.snappy`,
+    `Plan.castellated_cells` and the `#:` note on `plan.SHELL_CELLS_PER_CUT`, and it has to cut
+    them into sentences rather than hand back one block per docstring - a block always contains
+    some retiring word somewhere, which is exactly how a guard ends up with no teeth.
+    """
+    blocks = _product_prose()
+    seen = {(f, w) for f, w, _ in blocks}
+    for want in (("native.py", "stages"), ("dicts.py", "snappy"),
+                 ("plan.py", "castellated_cells"), ("plan.py", "band_index")):
+        assert want in seen, f"{want} is not in the prose this guard reads"
+    assert any(f == "plan.py" and "comment" in w
+               and "castellated shell is BUILT with per cell the surface cuts" in t
+               for f, w, t in blocks), (
+        "the `#:` note on plan.SHELL_CELLS_PER_CUT is not being read, and it is the one module "
+        "constant whose note is nothing but measured figures")
+    doc = next(t for f, w, t in blocks if (f, w) == ("native.py", "stages"))
+    cut = _sentences(doc)
+    assert len(cut) > 20, f"the splitter made {len(cut)} sentence(s) of a docstring this long"
+    assert max(len(s) for s in cut) <= 1200, (
+        "a single sentence came out longer than any sentence here is - the splitter is not "
+        "splitting, and every retired figure would then sit beside some retiring word")
+
+
+def test_no_product_docstring_carries_a_price_this_code_cannot_produce():
+    """THE GUARD THE MODULE DOCSTRING ABOVE PROMISED AND DID NOT WRITE.
+
+    `test_the_plate_price_in_the_product_docstrings_is_the_one_this_code_gives` asserts the four
+    CURRENT figures are PRESENT and that each module says its figure is ARITHMETIC. It never
+    asserted a retired figure was ABSENT, and the sentence above claimed a test by this name held
+    them out. `git grep` found that name in that sentence and nowhere else: there was no such test.
+    Putting `The plate prices at 205,076,034` back into a product docstring passed 21 tests.
+
+    A retired figure may still be NAMED, because all three of the places that carried it now
+    correct it by name, and deleting the correction is how a wrong number comes back. So the rule
+    is per SENTENCE: a sentence that states a retired figure must also say that it is retired.
+    """
+    offences = []
+    for where, what, text in _product_prose():
+        for sentence in _sentences(text):
+            low = sentence.lower()
+            hit = [p for p in RETIRED_PRICES if p.lower() in low]
+            if not hit:
+                continue
+            if any(w in low for w in RETIRING_WORDS):
+                assert len(sentence) <= LONGEST_SENTENCE, (
+                    f"{where}:{what} retires {hit} in a {len(sentence)}-character sentence, which "
+                    f"is long enough that the retiring word may belong to a different claim: "
+                    f"{sentence}")
+                continue
+            offences.append(f"{where}:{what} states {hit} as a live figure: {sentence}")
+    assert not offences, (
+        "a product docstring or comment states a price this code does not produce. Every figure "
+        "the body-fitted estimator gives at plate scale is in PLATE_PRICE and is asserted against "
+        "the product text by "
+        "test_the_plate_price_in_the_product_docstrings_is_the_one_this_code_gives:\n  "
+        + "\n  ".join(offences))
+
+
+# THE PRICE TABLE IS NOT OWNED HERE. Two price tests that stood at this point are gone, because
+# `test_the_castellated_plate_price_is_one_table.py` already owns `plan.CASTELLATED_PLATE_PRICE`,
+# every figure in the tree that quotes it, and whether the retired figures remain reachable - and
+# it derives each row through the product's own sizing path rather than from a domain built by hand
+# here. The hand-built domain in this file differs from the product's in the last few thousand
+# cells (292,222,205 against 292,218,807 at level 2), which is precisely the "one table off by a
+# domain" defect the consolidation fixed; a second copy of a table is a second table, whoever holds
+# it. What this file still owns about the price is narrower and does not need a domain: that no
+# product docstring carries a figure this code cannot produce, and that the under-pricing range
+# covers every row of whatever table is live.
+_PRICE_ROW = r"^\s*(\d)\s+([\d,]{9,})\s"
+_MACHINE_ROW = r"^\s*(Cloud Run job|[a-z0-9-]*highmem[0-9-]*|m1-ultramem-\d+)\s+([\d.]+)\s+GB\s+(.+)$"
+
+
+class _Priced:
+    """A plan of exactly `cells` cells, which is all `refuse_for_memory` reads.
+
+    The point is to put the DOCSTRING's own figures through the real gate. Which level table is
+    right is `test_the_plate_price_in_the_product_docstrings_is_the_one_this_code_gives`'s
+    argument; this section's argument is that whatever table the note prints, the verdicts it
+    prints beside it are the ones the gate gives.
+    """
+
+    def __init__(self, cells: int) -> None:
+        from meshpipeline.engines.bodyfit.plan import PEAK_BYTES_PER_CELL
+
+        self._cells = int(cells)
+        self._per_cell = PEAK_BYTES_PER_CELL
+
+    def total_cells(self) -> int:
+        return self._cells
+
+    def peak_bytes(self) -> float:
+        return self._cells * self._per_cell
+
+
+def _stated_prices() -> dict[int, int]:
+    """{level: total cells} as the `native.stages` price table prints it."""
+    import re
+
+    out = {int(m[1]): int(m[2].replace(",", ""))
+           for m in (re.match(_PRICE_ROW, line) for line in (native.stages.__doc__ or "").splitlines())
+           if m}
+    assert len(out) >= 4, f"the price table in native.stages did not parse: {out}"
+    return out
+
+
+def _stated_machines() -> tuple[list[float], dict[str, tuple[float, list[str]]]]:
+    """The four per-level needs in GB, and {machine: (usable GB, [verdict per level])}."""
+    import re
+
+    doc = (native.stages.__doc__ or "").splitlines()
+    head = next(i for i, line in enumerate(doc) if line.strip().startswith("machine")
+                and "level 2" in line)
+    needs = [float(v) for v in re.findall(r"([\d.]+) GB", doc[head + 1])]
+    rows: dict[str, tuple[float, list[str]]] = {}
+    for line in doc[head + 2:]:
+        m = re.match(_MACHINE_ROW, line)
+        if not m:
+            break
+        rows[m[1]] = (float(m[2]), m[3].split())
+    assert len(needs) == 4, f"the needs header did not parse: {doc[head + 1]!r}"
+    assert len(rows) >= 5 and all(len(v[1]) == 4 for v in rows.values()), rows
+    return needs, rows
+
+
+def test_the_memory_table_in_the_docstring_is_what_the_gate_says():
+    """ITEM 1. `native.stages` asserted "every level is refused for memory on any machine this
+    route can get". That is false: `contracts/mesh_machine.MACHINES` ends at m1-ultramem-40, 0.9 of
+    whose 961 GiB is 864.9 GiB = 928.7 GB, and the gate ALLOWS levels on it.
+
+    The note now prints a verdict per machine per level, and every one of them is put back through
+    `plan.refuse_for_memory` here with exactly the bytes `driver.available_bytes` would hand it.
+    Nothing in this test retypes a cell count or a verdict - both are read out of the note - so the
+    sentence cannot drift from the gate again whichever level table the note ends up quoting.
+    """
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit.plan import MEMORY_MARGIN, refuse_for_memory
+
+    prices = _stated_prices()
+    needs, rows = _stated_machines()
+    levels = sorted(lv for lv in prices if lv)[:4]
+
+    # the needs row is the price table through the margin, so the two tables in the note agree
+    for i, lv in enumerate(levels):
+        want = _Priced(prices[lv]).peak_bytes() * MEMORY_MARGIN / 1e9
+        assert needs[i] == pytest.approx(want, abs=0.05), (
+            f"the note says level {lv} needs {needs[i]} GB and its own {prices[lv]:,} cells need "
+            f"{want:.1f} GB")
+
+    # every machine in the note is a machine the route can actually get, and every one of the
+    # table's verdicts is the gate's
+    for name, (usable_gb, verdicts) in rows.items():
+        machine = None if name == "Cloud Run job" else next(
+            (m for m in MM.MACHINES if m.name == name), None)
+        assert name == "Cloud Run job" or machine is not None, (
+            f"the note prints a verdict for {name}, which is not in mesh_machine.MACHINES")
+        available = MM.usable_gib(machine) * 1024.0 ** 3
+        assert available / 1e9 == pytest.approx(usable_gb, abs=0.05), (
+            f"the note puts {name} at {usable_gb} GB usable and mesh_machine gives "
+            f"{available / 1e9:.1f} GB")
+        for lv, said in zip(levels, verdicts, strict=True):
+            refused = bool(refuse_for_memory(_Priced(prices[lv]), available))
+            assert refused == (said.lower() == "refused"), (
+                f"the note says level {lv} is {said} on {name} and the gate says "
+                f"{'refused' if refused else 'allowed'}")
+
+    # and the claim the sentence was wrong about: the ceiling machine allows something
+    ceiling = MM.usable_gib(MM.CEILING) * 1024.0 ** 3
+    allowed = [lv for lv in levels if not refuse_for_memory(_Priced(prices[lv]), ceiling)]
+    assert allowed, (
+        f"every level is refused on {MM.CEILING.name} after all, which would make the retired "
+        f"sentence true - re-measure before rewording it")
+    assert MM.CEILING.name in (native.stages.__doc__ or ""), (
+        "the note does not name the ceiling machine, which is the whole of what the retired "
+        "sentence got wrong")
+    assert _only_as_a_quotation(
+        native.stages.__doc__ or "",
+        "every level is refused for memory on any machine this route can get"), (
+        "the false sentence is back as a claim rather than as the quotation it is corrected in")
+
+
+def test_every_machine_in_the_table_is_one_the_product_would_actually_choose():
+    """"any machine this route can get" was the load-bearing half of the false sentence, so what
+    the route gets is read from `mesh_machine.choose` rather than assumed.
+
+    Any level the note calls ALLOWED on the ceiling must come back from `choose` as that machine
+    with `over_ceiling` False - a plan that is "allowed" only because it was coarsened to fit is
+    not a plan the route can build.
+    """
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit.plan import (
+        MEMORY_MARGIN,
+        WRITTEN_BYTES_PER_CELL,
+        refuse_for_memory,
+    )
+
+    prices = _stated_prices()
+    ceiling = MM.usable_gib(MM.CEILING) * 1024.0 ** 3
+    for lv in sorted(lv for lv in prices if lv)[:4]:
+        priced = _Priced(prices[lv])
+        d = MM.choose(process_gib=priced.peak_bytes() * MEMORY_MARGIN / 1024.0 ** 3,
+                      workspace_gib=prices[lv] * WRITTEN_BYTES_PER_CELL / 1024.0 ** 3)
+        assert d["machine"] == MM.CEILING.name, (lv, d)
+        assert d["over_ceiling"] is bool(refuse_for_memory(priced, ceiling)), (
+            f"level {lv}: choose says over_ceiling={d['over_ceiling']} and refuse_for_memory "
+            f"says {bool(refuse_for_memory(priced, ceiling))}, so the sizing path and the gate "
+            f"disagree about the largest machine")
+
+
+def test_the_gate_compares_bytes_with_bytes_and_not_gb_with_gib():
+    """The margin between the units is wider than the margin between the plan and the machine, so a
+    gate that mixed them would refuse a plan that fits and nothing would look wrong.
+
+    `refuse_for_memory` compares `Plan.peak_bytes() * margin` in BYTES against
+    `driver.available_bytes`, which is `usable_gib * 1024 ** 3` - also bytes. The discriminating
+    case is built here rather than taken off a plate level: a plan whose need in GB lands BETWEEN
+    the ceiling's 864.9 (its GiB number) and its 928.7 (the same memory in GB) is allowed by the
+    gate and refused by the mixed reading, and that bracket is 63.8 GB wide whatever the plate
+    happens to cost at any level.
+    """
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit.plan import (
+        MEMORY_MARGIN,
+        PEAK_BYTES_PER_CELL,
+        refuse_for_memory,
+    )
+
+    usable_gib = MM.usable_gib(MM.CEILING)
+    ceiling_b = usable_gib * 1024.0 ** 3
+    assert usable_gib == pytest.approx(864.9, abs=0.05)
+    assert ceiling_b / 1e9 == pytest.approx(928.7, abs=0.05)
+
+    # a plan that fits the ceiling in bytes and does not fit it in mixed units
+    per_cell = PEAK_BYTES_PER_CELL * MEMORY_MARGIN
+    cells = int((0.5 * (usable_gib * 1e9 + ceiling_b)) / per_cell)
+    need_b = cells * per_cell
+    assert usable_gib * 1e9 < need_b < ceiling_b, (
+        f"{cells:,} cells need {need_b / 1e9:.1f} GB, which is not inside the "
+        f"{usable_gib:.1f} - {ceiling_b / 1e9:.1f} GB bracket this test turns on")
+    assert refuse_for_memory(_Priced(cells), ceiling_b) == "", (
+        f"{cells:,} cells need {need_b / 1e9:.1f} GB and the ceiling holds {ceiling_b / 1e9:.1f} "
+        f"GB, so the gate is not comparing bytes with bytes")
+    assert refuse_for_memory(_Priced(cells), usable_gib * 1e9) != "", (
+        "a gate fed the GiB number as if it were GB does not refuse this plan, so the two "
+        "readings are indistinguishable and this test proves nothing")
+    # and the refusal quotes GB on both sides, so nothing downstream has to guess
+    why = refuse_for_memory(_Priced(cells), usable_gib * 1e9)
+    assert f"{need_b / 1e9:.1f} GB" in why and f"{usable_gib * 1e9 / 1e9:.1f} GB" in why, why
+
+
+def test_the_under_pricing_range_covers_every_row_of_the_table():
+    """ITEM 3. `native.stages` said the retired 205,076,034 was wrong by "1.40x to 1.69x", which is
+    the first three rows of its own four-row table - the fourth is past 2.2x.
+
+    The ratios are computed from the table the note prints, so this holds whichever table that is.
+    """
+    doc = native.stages.__doc__ or ""
+    prices = _stated_prices()
+    ratios = {lv: prices[lv] / 205_076_034 for lv in sorted(lv for lv in prices if lv)}
+    assert max(ratios.values()) > 1.69, (
+        f"no row is past 1.69x any more, so the retired range covers the table after all: {ratios}")
+    assert _only_as_a_quotation(doc, "1.40x to 1.69x"), (
+        f"the stated range stops at 1.69x and the table reaches {max(ratios.values()):.4f}x")
+    for lv, r in ratios.items():
+        assert f"{r:.4f}x" in doc, (
+            f"native.stages does not state the {r:.4f}x it is out by at level {lv}")
+    assert f"{min(ratios.values()):.4f}x to {max(ratios.values()):.4f}x" in doc, (
+        f"the note does not state the range as a range: it is "
+        f"{min(ratios.values()):.4f}x to {max(ratios.values()):.4f}x")
+
+
+# ----------------------------- 10. the depth-axis note's condition and its numbers, measured both
+def test_the_depth_axis_note_quotes_the_configuration_it_names():
+    """The note said "x-normal area only" and printed the figures for area on ALL THREE axes.
+
+    Both are measured here, each against the committed pricer re-created inline, because the
+    difference between them is a factor of about 9 on the case the note names and it is the
+    under-stating direction. The fixed pricer gives ONE figure per configuration whatever the
+    plan calls its depth, which is the point of the fix.
+    """
+    cube = Box("cube", (0.0, 0.0, 0.0), (0.01, 0.01, 0.01))
+    wall = (10.0e-6, 416.6667e-6, 80.6452e-6)
+
+    def committed(p, rows):
+        """053a3d0a1's arithmetic: `dx, _dy, dz` unpacked by POSITION, band cell put in `dy`."""
+        dx, _dy, dz = p.wall_cell_m
+        cut = 0.0
+        for _lo, _hi, ax, ay, az in rows:
+            dy = p.wall_cell_m[p.depth_axis]
+            cut += ax / (dy * dz) + ay / (dx * dz) + az / (dx * dy)
+        return int(cut * SHELL_CELLS_PER_CUT)
+
+    want = {
+        "x alone": (((0.0, 0.01, 5.0e-5, 0.0, 0.0),), {1: 9_927, 2: 79_421, 0: 615_516}),
+        "all three": (((0.0, 0.01, 5.0e-5, 3.0e-5, 2.0e-5),),
+                      {1: 410_013, 2: 694_937, 0: 2_892_925}),
+    }
+    for name, (rows, expect) in want.items():
+        for depth_axis, across_axis in ((0, 1), (1, 0), (2, 0)):
+            p = plan_castellated(cube, wall_cell_m=wall, levels=4, across_axis=across_axis,
+                                 depth_axis=depth_axis, wetted_area_by_band_m2=rows)
+            assert committed(p, rows) == expect[depth_axis], (
+                f"{name}, depth_axis {depth_axis}: the committed pricer gives "
+                f"{committed(p, rows):,} where the note says {expect[depth_axis]:,}")
+            assert p.castellated_cells() == expect[1], (
+                f"{name}, depth_axis {depth_axis}: the FIXED pricer gives "
+                f"{p.castellated_cells():,} and must give {expect[1]:,} on every axis")
+    # the two configurations are 4.7x and 8.8x apart on the very ratios the note printed, which is
+    # why quoting one condition beside the other's numbers understates the defect
+    x1, x2, x0 = (want["x alone"][1][k] for k in (1, 2, 0))
+    a1, a2, a0 = (want["all three"][1][k] for k in (1, 2, 0))
+    assert (x2 / x1) / (a2 / a1) == pytest.approx(4.72, abs=0.02)
+    assert (x0 / x1) / (a0 / a1) == pytest.approx(8.79, abs=0.02)
+    src = __import__("inspect").getsource(Plan.castellated_cells)
+    assert _only_as_a_quotation(src, "x-normal area only"), (
+        "the note states the condition it does not measure, rather than quoting it as the one it "
+        "used to state")
+    assert "area on x ALONE" in src and "area on ALL THREE axes" in src, (
+        "the note does not name both configurations, so a reader cannot tell which row is which")
+    for n in (9_927, 79_421, 615_516, 410_013, 694_937, 2_892_925):
+        assert f"{n:,}" in src, f"the note does not carry the {n:,} it was re-measured at"
+
+
+# ----------------------------------- 11. what each band bug was worth, separated and not composed
+#: THE LEVEL-4 PLATE CUT WITH EACH BAND BUG ON ALONE, re-measured with the two readers coexisting
+#: under private module names so each bug could be turned on by itself. The reader's share was
+#: first published as "a further 1.2525x" and is 1.5939x; the two do not compose, they add.
+CUT_BOTH_BUGS, CUT_READER_ONLY = 62_244_697.8, 56_822_825.4
+CUT_PRICER_ONLY, CUT_FIXED = 41_071_943.2, 35_650_070.8
+
+
+def test_the_two_band_bugs_are_additive_and_were_not_worth_their_product():
+    """1.5939 x 1.1521 = 1.8363 against a measured 1.7460, and the gap is not a measurement error.
+
+    THE REPORTED ATTRIBUTION WAS WRONG. The reader double-count was published as worth "a further
+    1.2525x"; read directly, with only that bug on, it is 1.5939x. 1.2525 is not the ratio of any
+    two of the four figures above, so there is nothing to point at - it was published wrong.
+
+    THEY ACT ON DISJOINT TERMS OF THE SAME SUM. The double-count only ever inflated `area_y`,
+    because a triangle whose centroid lands on a depth plane is a triangle on one of this part's
+    floors or ceilings - the plane is there BECAUSE the CAD has a face there - so its x and z
+    projections are zero and doubling them adds nothing. The off-by-one only ever moved the depth
+    cell, and `area_y`'s term is `area_y / (dx * dz)`, which has no depth cell in it. So each bug
+    costs the same whether the other is on or off, and the product invents a cross term.
+
+    The two halves this test can re-derive from product code are re-derived: `CUT_FIXED` off
+    `Plan.castellated_cells` with `plan.band_index`, and `CUT_PRICER_ONLY` off the committed
+    first-match lookup written out inline. The reader's two figures need the customer's 52,334
+    triangles and are carried as literals.
+    """
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit.plan import BAND_TOL_M, band_index
+
+    plate = plan_castellated(PLATE_DOMAIN, wall_cell_m=DELIVERED_CELL, levels=4,
+                             depth_planes=PLATE_PLANES,
+                             wetted_area_by_band_m2=PLATE_AREA_BY_BAND)
+    bands = plate.bands()
+    assert plate.castellated_cells() / SHELL_CELLS_PER_CUT == pytest.approx(CUT_FIXED, rel=1e-6), (
+        f"the fixed level-4 cut is {plate.castellated_cells() / SHELL_CELLS_PER_CUT:,.1f} and the "
+        f"separation was measured against {CUT_FIXED:,.1f}")
+
+    def _cut(*, committed_lookup: bool) -> float:
+        cut = 0.0
+        for lo, hi, *areas in PLATE_AREA_BY_BAND:
+            cell = list(plate.wall_cell_m)
+            if committed_lookup:
+                b = next((b for b in bands
+                          if b["lo"] - BAND_TOL_M <= float(lo) < b["hi"] + BAND_TOL_M), None)
+            else:
+                k = band_index(bands, 0.5 * (float(lo) + float(hi)))
+                b = bands[k] if k is not None else None
+            if b is not None:
+                cell[plate.depth_axis] = (b["hi"] - b["lo"]) / b["rows"] / 2 ** 4
+            for i in range(3):
+                j, m = (a for a in range(3) if a != i)
+                cut += areas[i] / (cell[j] * cell[m])
+        return cut
+
+    assert _cut(committed_lookup=False) == pytest.approx(CUT_FIXED, rel=1e-6)
+    assert _cut(committed_lookup=True) == pytest.approx(CUT_PRICER_ONLY, rel=1e-6), (
+        f"the off-by-one alone prices the plate at {_cut(committed_lookup=True):,.1f} where it was "
+        f"separated at {CUT_PRICER_ONLY:,.1f}")
+
+    # the four ratios, and the one that was published wrong
+    assert CUT_READER_ONLY / CUT_FIXED == pytest.approx(1.5939, abs=5e-4)
+    assert CUT_PRICER_ONLY / CUT_FIXED == pytest.approx(1.1521, abs=5e-4)
+    assert CUT_BOTH_BUGS / CUT_FIXED == pytest.approx(1.7460, abs=5e-4)
+    for a in (CUT_BOTH_BUGS, CUT_READER_ONLY, CUT_PRICER_ONLY, CUT_FIXED):
+        for b in (CUT_BOTH_BUGS, CUT_READER_ONLY, CUT_PRICER_ONLY, CUT_FIXED):
+            assert abs(a / b - 1.2525) > 1e-3, (
+                f"{a:,.1f} / {b:,.1f} is 1.2525 after all, so the published figure had a source")
+
+    # ADDITIVE: each bug's absolute contribution is the same whether the other is on or off
+    reader_adds = CUT_READER_ONLY - CUT_FIXED
+    pricer_adds = CUT_PRICER_ONLY - CUT_FIXED
+    assert CUT_BOTH_BUGS - CUT_READER_ONLY == pytest.approx(pricer_adds, rel=1e-6)
+    assert CUT_BOTH_BUGS - CUT_PRICER_ONLY == pytest.approx(reader_adds, rel=1e-6)
+    assert CUT_FIXED + reader_adds + pricer_adds == pytest.approx(CUT_BOTH_BUGS, rel=1e-9)
+    # so the product is the measured figure plus a cross term that is nothing that happened
+    r, q = reader_adds / CUT_FIXED, pricer_adds / CUT_FIXED
+    assert (1 + r) * (1 + q) == pytest.approx(1.8363, abs=5e-4)
+    assert (1 + r) * (1 + q) - CUT_BOTH_BUGS / CUT_FIXED == pytest.approx(r * q, rel=1e-9)
+    assert r * q == pytest.approx(0.0903, abs=5e-4)
+    # and 603,977,673 - the retired level-4 figure - is this plan's background plus the both-bugs cut
+    assert plate.stack_cells() + int(CUT_BOTH_BUGS * SHELL_CELLS_PER_CUT) == 603_977_673
+
+    # WHY area_x and area_z were untouched, from the geometry and not from the four figures: every
+    # triangle whose centroid lands on a depth plane is normal to the depth axis, so doubling it
+    # adds nothing anywhere else.
+    plane = 0.023110177368
+    tri = _triangles_astride(plane)
+    cr = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    unit = np.abs(cr / np.linalg.norm(cr, axis=1)[:, None])
+    on_a_plane = np.isclose(tri.mean(axis=1)[:, 1], plane, atol=1e-12)
+    assert on_a_plane.any(), "no triangle sits on the plane, so this proves nothing"
+    for t in np.nonzero(on_a_plane)[0]:
+        assert unit[t, 1] == pytest.approx(1.0, abs=1e-9), (
+            f"triangle {t} sits on a depth plane and is not normal to the depth axis, so doubling "
+            f"it would reach area_x or area_z too and the two bugs would interact")
+        assert unit[t, 0] == pytest.approx(0.0, abs=1e-9)
+        assert unit[t, 2] == pytest.approx(0.0, abs=1e-9)
+    # and the area_y term carries no depth cell, so no band lookup can reach it
+    dx, _dy, dz = plate.wall_cell_m
+    for b in bands:
+        cell = list(plate.wall_cell_m)
+        cell[plate.depth_axis] = (b["hi"] - b["lo"]) / b["rows"] / 2 ** 4
+        assert cell[0] * cell[2] == pytest.approx(dx * dz, rel=1e-12), (
+            "the area_y term's cross-section changed with the band, so the band shift CAN reach "
+            "the term the double-count inflated and the two are not independent")
+
+
+def test_the_band_note_records_the_separation_rather_than_the_product():
+    """`plan.band_index` is where both bugs are written down, so it is where the attribution goes.
+
+    The note has to carry the corrected 1.5939x, say that the two do not multiply, and not leave
+    the retired 1.2525x standing as a figure.
+    """
+    from meshpipeline.engines.bodyfit.plan import band_index
+
+    doc = band_index.__doc__ or ""
+    for want in ("62,244,697.8", "56,822,825.4", "41,071,943.2", "35,650,070.8",
+                 "1.5939", "1.1521", "1.7460", "1.8363"):
+        assert want in doc, f"plan.band_index does not record {want}"
+    assert _only_as_a_quotation(doc, "a further 1.2525x"), (
+        "the retired attribution is stated rather than quoted as the one that was published wrong")
+    assert "1.2525 is not the ratio of any two" in doc, (
+        "the note does not say where the retired figure did NOT come from, so the next reader will "
+        "go looking for the pairing that produced it")
