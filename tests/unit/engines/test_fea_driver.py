@@ -50,6 +50,12 @@ def _plan(ws: Path, **kw) -> dict:
 
 @pytest.fixture(scope="module")
 def plate(tmp_path_factory):
+    # ITS OWN EMPTY STORE: a module fixture is built before the per-test store is, so it would read the measurement the
+    # last test kept of this same plate - the healing test's, whose first reading is made to fail (a random order did)
+    from tests.object_store_double import InMemoryObjectStore
+
+    from meshpipeline.contracts import object_storage
+    object_storage.set_object_store(InMemoryObjectStore())
     ws = _stage(fx.plate_with_hole(), tmp_path_factory.mktemp("fea_plate"))
     plan = _plan(ws)
     assert fea_adapter.mesh(ws) == 0

@@ -4957,3 +4957,17 @@ fewer. Live (dev-raymond) keeps what the bench keeps on the six parts run; the c
 stiffness allows, by FEA surface cost, and keeps the part's smallest feature - the one CFD refinement follows. The CFD
 customer (~350M cells, snappyHexMesh) needs the cost gate and the flow check (CFD-NOTES.md, owner 12 Dec): that track
 starts now.
+
+## 2026-12-15 - a cancelled run says what its repair and simplification had done
+
+The gap seen live on 14 Dec: a cancel wrote the terminal record from the job's row alone, so a run cancelled hours after
+its simplification finished carried no `simplification` (nor a full `repair`) section. The cancel now reads the last
+state that execution checkpointed (application/run_sections: its own thread, 3 s at most, after the worker is evicted)
+and says the two sections as a run that ended without a mesh does. A state that cannot be read is no section and never a
+failed cancel; a repair that waited for a review no longer says it does (the cancel closes the park). The section views
+and the thread's name moved there from pipeline_run, which uses the same ones. Tried on a real Postgres: a run cut off
+after its simplification read in 8 ms; no tables, or another generation, is no state.
+
+Beside it, a test leak a random order exposed: test_fea_driver's module `plate` is built before the per-test object
+store, so it read back the record the healing test had kept of the same plate (its first reading made to fail) and the
+two plans differed by that note. The fixture now starts from a store of its own. The product's cache was right.

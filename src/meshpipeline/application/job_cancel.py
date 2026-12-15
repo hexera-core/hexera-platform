@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass
 
 from meshpipeline.application import final_result as _fr
+from meshpipeline.application import run_sections as _sections
 from meshpipeline.persistence.job_state import TERMINAL_STATES, TransitionResult
 from meshpipeline.persistence.lease import LeaseRepository
 from meshpipeline.persistence.models import JobStatus
@@ -104,6 +105,11 @@ async def cancel_job(job_id: uuid.UUID, *, owner_id: str, organization_id: str =
             job_id=str(row_id), owner_id=str(row.owner_id), engine=facts["engine"],
             purpose=facts["purpose"], dimensionality=facts["dimensionality"],
             approved_snapshot_id=facts["approved_snapshot_id"], attempts=facts["attempts"])
+        # ...and what the run had done to the part by its last checkpoint: its repair and its simplification, as a run
+        # that ended on its own says them. Read after the eviction, so nothing of the worker's lands after it.
+        repair, simplification = _sections.cancelled_sections(
+            await _sections.last_state(str(row_id), int(row.execution_generation or 0)))
+        result = _fr.with_simplification(_fr.with_repair(result, repair), simplification)
         result_dict = result.to_dict()
         await job_repo.set_final_result(db, row_id, result_dict)
 

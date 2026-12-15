@@ -89,7 +89,14 @@ def wired(monkeypatch):
         delivered.append(str(job_id))
         return obp.PublishStats(published=1)
     monkeypatch.setattr(obp, "deliver_own_terminal_event", _deliver)
-    return {"log": log, "revoked": revoked, "delivered": delivered}
+    states: list = [{}]
+    reads: list = []
+
+    async def _last_state(job_id, generation):
+        reads.append((job_id, generation))
+        return states[-1]
+    monkeypatch.setattr(job_cancel._sections, "last_state", _last_state)
+    return {"log": log, "revoked": revoked, "delivered": delivered, "states": states, "reads": reads}
 
 
 async def _cancel(row, wired, *, reason="", owner=OWNER):
@@ -162,6 +169,25 @@ async def test_a_foreign_or_missing_job_reads_as_not_found(wired):
     out, *_ = await _cancel(None, wired)
     assert out.result is job_cancel.CancelResult.not_found
     assert wired["revoked"] == [] and wired["delivered"] == []
+
+
+# what the run had done to the part by its last checkpoint
+
+async def test_a_cancelled_run_says_what_its_simplification_had_done(wired):
+    # live, 14 Dec: a run cancelled hours after its simplification finished carried no section at all
+    wired["states"].append({"simplify_requested": True, "simplify_attempt": {"outcome": "no_candidates"}})
+    _out, jobs, outbox = await _cancel(_row(), wired)
+    assert wired["reads"] == [(str(JOB), 2)], "the state read is not this execution's"
+    said = jobs.final["simplification"]
+    assert said["asked"] is True and said["outcome"] == "no_candidates"
+    assert said["said"].endswith("so the part was not simplified."), "a cancelled run was never meshed as uploaded"
+    assert outbox.rows[0]["event_payload"]["final_result"]["simplification"] == said
+
+
+async def test_a_run_with_no_readable_state_is_cancelled_with_nothing_said_of_it(wired):
+    out, jobs, _outbox = await _cancel(_row(), wired)
+    assert out.result is job_cancel.CancelResult.cancelled
+    assert jobs.final["simplification"] == {} and jobs.final["repair"] == {}
 
 
 # the reason

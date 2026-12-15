@@ -19,6 +19,12 @@ import meshpipeline.agents.reviewer.settings as rcfg
 import meshpipeline.settings.policy as polcfg
 import meshpipeline.settings.providers as provcfg
 import meshpipeline.settings.runtime as rtcfg
+from meshpipeline.application.run_sections import (
+    SIMPLIFIED_BEFORE_REPAIR,  # noqa: F401 - read here by the repair card's tests
+    checkpoint_thread,
+)
+from meshpipeline.application.run_sections import repair_section as _repair_section
+from meshpipeline.application.run_sections import simplification_section as _simplification_section
 from meshpipeline.application.worker_handoff import WorkerDraining
 
 logger = logging.getLogger(__name__)
@@ -382,43 +388,12 @@ class _JobAdapter(logging.LoggerAdapter):
         return f"{msg} [job_id={job_id}]", kwargs
 
 
-def _repair_section(final_state) -> dict:
-    """The job API's `repair` section for this run (pipeline/repair_result.section). Never raises."""
-    try:
-        from meshpipeline.pipeline.repair_goal import choice_of
-        from meshpipeline.pipeline.repair_result import section
-        from meshpipeline.pipeline.simplify_promote import handback_repair_in_use
-        out = section(final_state or {}, choice=choice_of(final_state or {}))
-        if out and handback_repair_in_use(final_state or {}):
-            # A HANDBACK REPAIRED THE SIMPLIFIED PART: the repaired STEP handed back is that part, so it is missing
-            # the features simplification removed - said on the card that offers it, never left to look like the
-            # customer's own part repaired
-            out["flags"] = [*(out.get("flags") or []), SIMPLIFIED_BEFORE_REPAIR]
-        return out
-    except Exception:  # noqa: BLE001 - a view of the repair never costs the run its ending
-        return {}
-
-
-#: the repair card's line when the part it repaired was the simplified one
-SIMPLIFIED_BEFORE_REPAIR = ("This repaired STEP is your part after simplification: the small features it removed "
-                            "before meshing are not in it.")
-
-
 def _simplify_lineage_record(final_state, *, delivered: bool = True) -> dict:
     """The terminal record's simplify_lineage (pipeline/simplify_promote.simplify_lineage_record). Never raises."""
     try:
         from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
         return simplify_lineage_record(final_state, delivered=delivered)
     except Exception:  # noqa: BLE001 - a record of the simplification never costs the run its ending
-        return {}
-
-
-def _simplification_section(final_state, *, delivered: bool = True) -> dict:
-    """The job API's `simplification` section (pipeline/simplify_result.section). Never raises."""
-    try:
-        from meshpipeline.pipeline.simplify_result import section
-        return section(final_state or {}, delivered=delivered)
-    except Exception:  # noqa: BLE001 - a view of the simplification never costs the run its ending
         return {}
 
 
@@ -827,7 +802,7 @@ async def _run_async(req: JobRequest) -> dict:
         # mean a completed computation becomes unrecoverable the moment its input is deleted.
         # A checkpoint we cannot read is likewise no reason to pull bytes we will never use.
         _ckpt_generation = ownership.execution_generation if ownership is not None else 0
-        _ckpt_thread = f"{job_id}:s{STATE_SCHEMA_VERSION}:g{_ckpt_generation}"
+        _ckpt_thread = checkpoint_thread(job_id, _ckpt_generation)
         # EXECUTION PREPARATION: resolve the checkpoint disposition and materialize the geometry.
         # Both failures - an unreadable checkpoint and unmaterializable geometry - are terminal
         # BEFORE execution and share one classified shape, so geometry_materializer owns them.
@@ -1096,7 +1071,7 @@ async def _run_async(req: JobRequest) -> dict:
         # checkpoint. A SAME-execution restart keeps its generation, so it resumes its own thread
         # exactly (no duplicated native/model work).
         _generation = ownership.execution_generation if ownership is not None else 0
-        _thread_id = f"{job_id}:s{STATE_SCHEMA_VERSION}:g{_generation}"
+        _thread_id = checkpoint_thread(job_id, _generation)
         graph_config = {"configurable": {"thread_id": _thread_id}}
         _using_memory_saver = False
         _checkpointer_ok = False
