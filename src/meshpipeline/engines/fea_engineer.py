@@ -274,6 +274,10 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     return figures
 
 
+#: the run box's engine row on the engineer's run (the row is "Choosing the engine")
+ENGINE_LINE = "Mesh engine: chosen by the AI mesh engineer - it reads your part, then picks the mesher and its settings"
+
+
 def is_engineer_workspace(ws: str | Path) -> bool:
     """A run the engineer delivered (its quality.json says so)."""
     try:

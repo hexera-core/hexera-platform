@@ -55,6 +55,8 @@ MAX_USER_PICTURES = 4
 #: a message whose numbers are not in the record goes back to the engineer this many times; then the record's own
 #: numbers are said instead (a report) or the message is kept with the numbers marked unchecked in the record
 NUMBER_REFUSALS = 2
+#: the whole mesh's median moving by more than this share from the mesh the user has is said in the report
+MEDIAN_MOVED = 0.25
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
 STUCK_STOP = 2
 #: THE CHAT'S STATUS LINE per tool (Areen, 15 Dec: "show what it is doing while it works"): plain words from the tool
@@ -491,6 +493,20 @@ class EngineerSession:
                 "picks": user.get("picks") or [], "pictures": user.get("pictures") or [], "answer": answer,
                 "chat": entries}
 
+    def _user_meshes(self, also: str | None = None) -> dict[str, int]:
+        """Each delivered build's number as the USER knows it: the 1st, 2nd... mesh they were given in this chat
+        (live run 3, 15 Dec: "mesh 8" for what the user saw as their 4th mesh). `also`: a build about to be delivered."""
+        order: list[str] = []
+        for t in self.s["turns"]:
+            d = t.get("delivered")
+            if d and d not in order:
+                order.append(str(d))
+        if self.s.get("delivered") and self.s["delivered"] not in order:
+            order.append(str(self.s["delivered"]))
+        if also and also not in order:
+            order.append(str(also))
+        return {bid: i for i, bid in enumerate(order, start=1)}
+
     def _last_delivered(self) -> dict[str, Any] | None:
         """The delivered mesh as the record holds it: its settings and its measured numbers."""
         bid = self.s.get("delivered")
@@ -525,7 +541,10 @@ class EngineerSession:
                   "warnings": [], "stuck": {}, "number_refusals": 0, "unmet": [],
                   # THE EFFORT SPLIT: the talk effort until a planning, building or judging tool runs ("" = the
                   # route's own effort from then on)
-                  "effort": _talk_effort(), "effort_raised_by": ""}
+                  # ...and once a session has been raised it STAYS raised (live run 3, 15 Dec): the model's prompt cache
+                  # is kept per effort, so every flip read only the system prompt and tools back (12k of 62k tokens,
+                  # 15-27 s a reply); the first reply stays quick, and from the first build on the cache is kept warm
+                  "effort": "" if self.s.get("effort_raised") else _talk_effort(), "effort_raised_by": ""}
         running = bool(running and mode == "talk")
         self._chat_from = len(self.s["chat"])
         if notes:
@@ -685,13 +704,15 @@ class EngineerSession:
 
     def _raise_effort(self, name: str) -> None:
         """THE EFFORT SPLIT, decided by the engineer's own tool choice (no word rules): the first planning, building
-        or judging tool that runs raises the rest of the turn to the route's own effort."""
+        or judging tool that runs raises the rest of the session to the route's own effort (never lowered again: an
+        effort change empties the model's prompt cache)."""
         if not self.t.get("effort") or self.t.get("running"):
             return      # (a message during a run is answered read-only from the record: it stays at the talk effort)
         heavy = name in HEAVY_TOOLS or name.startswith("set_") or (name == "report" and self.t.get("mode") != "talk")
         if heavy:
             self.t["effort"] = ""
             self.t["effort_raised_by"] = name
+            self.s["effort_raised"] = True
 
     # ------------------------------------------------------------------------------------------------------ tools
     def doing_words(self, name: str) -> str:
@@ -699,10 +720,13 @@ class EngineerSession:
         never a number it has not measured (the build's own number is the build's name)."""
         if name == "build":
             why = self.t.get("rebuild_why") if self.t.get("builds") else ""
+            # (the mesh's number as the user will know it: the next one they are given - every try of this turn is
+            # that mesh built again)
+            n = len(self._user_meshes()) + 1
             if why:
                 # WHY IT BUILDS AGAIN, in the run box (live run 2, 15 Dec: 26 min of "Still designing the mesh")
-                return f"Building mesh {self.s.get('next_build', 1)} again: {why}"
-            return f"Building mesh {self.s.get('next_build', 1)}…"
+                return f"Building mesh {n} again: {why}"
+            return f"Building mesh {n}…"
         if name.startswith("set_") or name == "remove_commands":
             return "Setting up the mesh…"
         return DOING.get(name, "")
@@ -894,10 +918,13 @@ class EngineerSession:
     def _t_look_record(self, a, out):
         want = set(a.get("builds") or [])
         builds = []
+        users = self._user_meshes()
         for bid, b in self.s["builds"].items():
             row = {"build": bid, "turn": b.get("turn"), "ok": b.get("ok"), "elements": b.get("elements"),
                    "engine": b.get("engine"), "settings": b.get("controls"), "note": b.get("note"),
-                   "delivered": any(t.get("delivered") == bid for t in self.s["turns"])}
+                   "delivered": bid in users,
+                   # what the user calls it: the n-th mesh they were given (a try never delivered they never saw)
+                   "user_mesh": users.get(bid)}
             n = b.get("numbers") or {}
             row.update({"size_mm": n.get("size_mm"), "worst_shape": (n.get("quality") or {}).get("min"),
                         "under_floor": n.get("under_floor"), "growth_max": (n.get("growth") or {}).get("max")}
@@ -979,7 +1006,35 @@ class EngineerSession:
         return self._add(c)
 
     def _t_set_mesh_faces_as_one(self, a, out):
+        folded = self._folded(list(a.get("faces") or []))
+        if folded:
+            return {"refused": folded}
         return self._add({"op": "mesh_faces_as_one", "faces": a.get("faces")})
+
+    #: two faces whose outward directions differ by more than this face opposite ways (a blade's two sides)
+    FOLD_DEG = 120.0
+
+    def _folded(self, faces: list[str]) -> str:
+        """Why a group cannot be meshed as one, or "". gmsh meshes the group by flattening it onto one plane: a
+        group whose faces face opposite ways (a blade's top and bottom with its tip end) does not flatten, and on
+        the live propeller (15 Dec) that made gmsh's fallback crash the build (exit -11) after 293 s; the same
+        commands crash it in the lab. Checked here, before any build."""
+        import math
+        try:
+            rows = {f["id"]: f for f in (self._ensure_scene().facts.get("faces") or [])}
+        except Exception:      # noqa: BLE001 - no scene yet: the build says what gmsh does
+            return ""
+        normals = [(f, rows[f].get("outward_normal")) for f in faces if f in rows and rows[f].get("outward_normal")]
+        for i, (fa, na) in enumerate(normals):
+            for fb, nb in normals[i + 1:]:
+                dot = max(-1.0, min(1.0, sum(float(x) * float(y) for x, y in zip(na, nb, strict=False))))
+                deg = math.degrees(math.acos(dot))
+                if deg > self.FOLD_DEG:
+                    return (f"{fa} and {fb} face opposite ways ({deg:.0f} degrees apart), so the group folds over "
+                            "and gmsh cannot flatten it to mesh it as one - on a blade tip that crashes the mesher. "
+                            "Group a sliver face with ONE neighbour on the same side, or size the sliver instead "
+                            "(set_size on it)")
+        return ""
 
     def _t_set_count_target(self, a, out):
         return self._add({"op": "count_target", "elements": a.get("elements"), "sources": a.get("sources")})
@@ -1168,21 +1223,28 @@ class EngineerSession:
         """A whole-mesh size bound the measured mesh `bid` breaks, or an internal build id, sent back to the engineer
         (live run 2, 15 Dec: "less than 1.5 mm everywhere" with a 2.32 mm largest element; "b6" in a reply). Out of
         refusals: the ids are said as meshes and the message goes as it is - its numbers are each in the record."""
-        wrong = BND.misses(message, **self._size_range(bid)) if bid else []
+        wrong = (BND.misses(message, **self._size_range(bid)) + BND.extreme_misses(message, **self._size_range(bid))) \
+            if bid else []
         ids = BND.build_ids(message)
-        if not wrong and not ids:
+        users = self._user_meshes(also=self.t.get("best") if self.t.get("mode") != "talk" else None)
+        past = [n for n in BND.mesh_numbers(message) if n > len(users)]
+        if not wrong and not ids and not past:
             return None, message
         self.t["number_refusals"] = self.t.get("number_refusals", 0) + 1
         if self.t["number_refusals"] > NUMBER_REFUSALS:
             self.t.setdefault("unchecked_numbers", []).append({"message": message, "bounds": wrong, "ids": ids})
-            return None, BND.without_build_ids(message)
+            return None, BND.without_build_ids(message, {b: f"mesh {n}" for b, n in users.items()})
         why = []
+        if past:
+            why.append(f"the user has been given {len(users)} mesh(es) in this chat, so there is no mesh "
+                       f"{', '.join(str(n) for n in past)} to them: a mesh is said by the number they know it by "
+                       "(look_record: user_mesh), never its build number")
         if wrong:
             why.append("these bounds are not true of the measured mesh: " + "; ".join(wrong)
                        + ". Say the measured largest (or smallest) element, or say which part of the mesh you mean")
         if ids:
-            why.append(f"the user never sees build ids ({', '.join(ids)}): say the mesh as they know it (the mesh "
-                       "you delivered, the one before it, its element count)")
+            why.append(f"the user never sees build ids ({', '.join(ids)}): say the mesh as they know it (its user_mesh "
+                       "number in look_record, the one before it, its element count)")
         return {"refused": ". ".join(why) + "."}, ""
 
     def _numbers_refused(self, missing: list[str], kind: str) -> dict[str, Any] | None:
@@ -1253,7 +1315,8 @@ class EngineerSession:
             rec["final_check"] = final
             # the product's own check is a line too: a build it catches is never the best over one it passes
             scores["product_check"] = _check_miss(final)
-            if self.t["best"] is None or ACC.better(scores, self.t["best_scores"]):
+            if self.t["best"] is None or ACC.better(scores, self.t["best_scores"]) or self._nearer_plan(scores,
+                                                                                                         measured):
                 self.t["best"], self.t["best_scores"] = bid, scores
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
@@ -1279,6 +1342,15 @@ class EngineerSession:
                                "no long thin elements beside small ones"} if pics else {}),
                 "next": "check your own work (look_mesh_sizes, look_picture show=mesh, look_bad_elements), "
                         "then decide"}, pics, False
+
+    def _nearer_plan(self, scores: dict[str, float], measured: dict[str, Any]) -> bool:
+        """A rebuild that meets every line the best one meets (no worse anywhere) and comes nearer the user's asked
+        targets replaces it: the approved plan is what gets delivered (ACC.nearer_the_ask)."""
+        best = self.t["best_scores"] or {}
+        if any(v > 0 for v in scores.values()) or any(v > 0 for v in best.values()):
+            return False
+        prev = self.s["builds"].get(self.t["best"] or "", {}).get("measured") or {}
+        return ACC.nearer_the_ask(self.t["lines"], measured, prev)
 
     def _mesh_picture(self, bid: str) -> list[str]:
         """The whole of one built mesh as a picture, from the user's camera (else the default view); [] when it cannot
@@ -1398,7 +1470,8 @@ class EngineerSession:
                 return {"refused": f"the same complaint came back with no gain {STUCK_STOP} times in a row on "
                                    f"{', '.join(self._stuck())}: decide deliver, with a plain note"}
             self.t["rebuild_decided"] = True
-            self.t["rebuild_why"] = _short_why(a.get("how_far_off") or a.get("why"))
+            self.t["rebuild_why"] = _short_why(BND.ids_as_words(str(a.get("how_far_off") or a.get("why") or ""),
+                                                                 self.t.get("lines") or []))
             return {"ok": True, "next": "change the commands, then build"}
         if a.get("action") != "deliver":
             return {"refused": "action is rebuild or deliver"}
@@ -1473,11 +1546,34 @@ class EngineerSession:
         b = self.s["builds"].get(str(bid)) or {}
         order = next((int(c.get("order") or 1) for c in reversed(b.get("controls") or [])
                       if c.get("op") == "elements"), 1)
-        return {"build": bid, "elements": b.get("elements"), "element_order": order, "engine": b.get("engine"),
+        extra: dict[str, Any] = {"user_mesh": self._user_meshes(also=str(bid)).get(str(bid))}
+        moved = self._median_moved(str(bid))
+        if moved:
+            extra["say_this_too"] = moved
+        return {"build": bid, **extra, "elements": b.get("elements"), "element_order": order, "engine": b.get("engine"),
                 "measured": b.get("measured") or {}, "verdicts": b.get("verdicts") or {}, "notes": b.get("notes") or [],
                 "numbers": b.get("numbers") or {}, "product_check": b.get("final_check") or "passes",
                 "rule": "the report describes THIS mesh only - it is the one the user gets; numbers from other "
                         "builds are history and may be mentioned only as what was tried"}
+
+    def _median_moved(self, bid: str) -> str:
+        """A plain line when the whole mesh's median size moved by more than MEDIAN_MOVED from the mesh the user has,
+        for the report to say (live run 3, 15 Dec: the median fell from 2.35 to 1.43 mm and nobody said so); "" else."""
+        before = self.s.get("delivered")
+        if not before or before == bid:
+            return ""
+
+        def median(b: str) -> float | None:
+            v = (((self.s["builds"].get(b) or {}).get("numbers") or {}).get("size_mm") or {}).get("median")
+            try:
+                return float(v) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+        m0, m1 = median(before), median(bid)
+        if not m0 or not m1 or abs(m1 - m0) / m0 <= MEDIAN_MOVED:
+            return ""
+        return (f"the whole mesh's median element size went from {m0:g} mm to {m1:g} mm "
+                f"({'finer' if m1 < m0 else 'coarser'} overall): say it, and why, in the report")
 
     def _review_input(self, bid: str) -> dict[str, Any]:
         """What the review reads, straight from the record (never the engineer's thread): the user's words, the plan

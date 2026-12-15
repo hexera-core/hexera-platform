@@ -1104,7 +1104,9 @@ export const Stage = {
       if(row.key==='build')html+=this._buildHtml(row);
       html+=lines.map(t=>`<p class="rr-line">${esc(t)}</p>`).join('');}
     if(!html&&row.state==='done'&&(this._ended||row.skipped||row.key==='design')){
-      const d=row.key==='repair'?{none:''}:rowDef(row.key),none=row.worked&&d.quiet?d.quiet:d.none;
+      // a row with steps folded under it did its work there: never "Nothing to design here" over the AI mesh
+      // engineer's own plan and builds (live run 3, 15 Dec)
+      const d=row.key==='repair'?{none:''}:rowDef(row.key),none=(row.worked||row.count)&&d.quiet?d.quiet:d.none;
       if(none)html=`<p class="rr-line none">${esc(none)}</p>`;}
     row.saidEl.innerHTML=html;},
   /* A LINE FOLDED UNDER THE ROW, said once: never one the row already shows in view, nor the row's own name

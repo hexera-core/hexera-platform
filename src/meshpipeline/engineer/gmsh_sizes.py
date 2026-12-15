@@ -271,6 +271,12 @@ class Sizer:
             self._done(c, False, "the grading starts from nothing in this model")
             return
         near, far, over = float(c["near_mm"]), float(c["far_mm"]), float(c["over_mm"])
+        # ONE SMOOTH RAMP, NEVER STEEPER THAN THE GROWTH LIMIT (live run 3, 15 Dec: 0.51 -> 0.30 -> 0.15 mm in bands
+        # 1-2 elements wide at a propeller tip): a size that changes by (far - near) needs (far - near) / (growth - 1)
+        # of distance at the growth rate; a shorter over_mm is stretched to that and said
+        need = abs(far - near) / max(self.growth - 1.0, 1e-6)
+        stretched = need > over * 1.0001
+        over = max(over, need)
         self.f.setNumber(d, "Sampling", self._sampling(2 if faces else 1, faces or curves, min(near, far)))
         within = [v for r in c.get("within") or [] for kind, v in [_ref_kind(r)] if kind == "part" and v in self.vols]
         th = self._threshold(d, near, far, float(c.get("start_mm") or 0.0), over, stop=not within)
@@ -283,7 +289,8 @@ class Sizer:
         else:
             self.finer.append(th)
             self._done(c, True, f"{near:g} mm at {', '.join(map(str, c.get('from') or []))} growing to {far:g} mm "
-                                f"{over:g} mm away")
+                                f"{over:g} mm away" + (f" (over_mm stretched to {over:.3g} mm: the growth rate "
+                                                       f"{self.growth:g} allows no steeper change)" if stretched else ""))
 
     def _expression(self, c: dict) -> None:
         m = self.f.add("MathEval")
@@ -325,6 +332,17 @@ class Sizer:
             self.f.setNumber(d, "Sampling", self._sampling(2, [s], size))
             fields.append(self._threshold(d, size, under, 0.0, self._grow(size, under), True))
             self.auto_rows.append({"face": f"F{s}", "size_mm": round(size, 4)})
+        if self.auto_rows:
+            # SAID, so the engineer knows what else sizes its faces (live run 3: a propeller blade's faces each took
+            # one size from their own median wall - steps at every face seam the engineer's gradings could not
+            # smooth, because the finest size wins)
+            rows = sorted(self.auto_rows, key=lambda r: r["size_mm"])
+            shown = ", ".join(f"{r['face']} {r['size_mm']:g} mm" for r in rows[:12])
+            self.applied.append({"id": "automatic", "op": "auto_refinement", "done": True, "note": (
+                f"automatic refinement sized {len(rows)} face(s) on its own, one size per face (curvature or half "
+                f"its median wall): {shown}{' …' if len(rows) > 12 else ''}. The finest size wins, so on a part "
+                "whose wall tapers across several faces these sizes step at each face seam: switch it off there "
+                "(set_automatic_refinement) and grade from the thin end (set_graded_size) for one smooth ramp")})
         return fields
 
     def _combine(self, auto_fields: list[int]) -> int | None:

@@ -41,6 +41,10 @@ class SamplingSpec:
     #: how hard a provider that takes an effort level should think ("low" .. "max"). Only the
     #: anthropic protocol reads it (output_config.effort); "" = the protocol's own choice.
     effort: str = ""
+    #: how long a provider with a prompt cache keeps this role's prefix ("1h"; "" = the provider's own, 5 minutes on
+    #: anthropic). The mesh engineer's user reads a mesh for minutes between replies (live run 3, 15 Dec: a reply after
+    #: 640 s read nothing back and wrote 120,661 tokens again); only the anthropic protocol reads it.
+    cache_ttl: str = ""
     #: max_tokens is a HARD ceiling the caller has reserved spend against (the repair proposer), so
     #: no protocol may add headroom to it. False = the ceiling sizes the reply, and a protocol whose
     #: thinking counts against it (anthropic) may add room for that thinking.
@@ -65,7 +69,7 @@ def spec_for(role: str) -> SamplingSpec:
         return SamplingSpec(max_tokens=pcfg.PLANNER_MAX_TOKENS,
                             temperature=pcfg.PLANNER_TEMPERATURE,
                             top_p=pcfg.PLANNER_TOP_P, min_p=pcfg.PLANNER_MIN_P, stream=True,
-                            effort=provcfg.PLANNER_EFFORT)
+                            effort=provcfg.PLANNER_EFFORT, cache_ttl=provcfg.PLANNER_CACHE_TTL)
     if role == "visual_reviewer":
         # temperature 0.7 / top_p 0.8 / top_k 20 are Qwen's OWN recommended parameters for the
         # Thinking variant, not tuning this project arrived at. Changing them needs a source.

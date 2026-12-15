@@ -551,6 +551,9 @@ async def node_executor(state: PipelineState) -> dict:
         )
         _spec = get_spec(state.get("engine", ""))
         _proves = {g.key: (g.proves or g.key) for g in _spec.gates}
+        # (a flow-only check is never listed on a structural run: GateSpec.flow_only)
+        _unlisted = {g.key for g in _spec.gates if getattr(g, "flow_only", False)} \
+            if str(state.get("purpose") or "").strip() == "structural" else set()
 
         _gate_results: list[tuple[str, bool]] = []
         # THE NOTE GATES that said no (engines/resolution_policy.NOTE_GATES, declared
@@ -592,6 +595,8 @@ async def node_executor(state: PipelineState) -> dict:
             if not _ok and _rp.is_note_gate(_key):
                 # A NOTE, NOT A FAILED CHECK (LAD-cfd-3/4): never shown as a failed check - the
                 # run's result says it in full, and the router reads it
+                continue
+            if _ok and _key in _unlisted:
                 continue
             if not _ok and not _gates_ok and _key == _gate_key:
                 # THE REFUSING GATE IS SAID ONCE, below, with what it measured: it was said here AND there,

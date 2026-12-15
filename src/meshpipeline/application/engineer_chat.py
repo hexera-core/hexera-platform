@@ -294,8 +294,21 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         except Exception:  # noqa: BLE001 - a status line never stops the turn
             logger.info("engineer chat: a status line was not kept - session=%s", session_id, exc_info=True)
 
+    # HOW LONG THE MESSAGE WAITED before this worker took it (live run 3, 15 Dec: the engineer's first call came 38.9 s
+    # after Send - the intake's own turn and the queue, none of it in the record): kept as a timing line with the
+    # record's restore, beside the model calls
+    started = time.time()
+    queued = owed(str(session_id)) or {}
+    waited = started - float(queued["since"]) if queued.get("key") == key and queued.get("since") else None
     try:
         REC.restore(str(session_id), here)
+        try:
+            from meshpipeline.engineer.ports import TIMINGS, keep_row
+            keep_row({"role": "before_engineer", "key": key,
+                      "queue_wait_s": round(waited, 2) if waited is not None else None,
+                      "restore_s": round(time.time() - started, 2)}, here / TIMINGS)
+        except Exception:  # noqa: BLE001 - a timing line never stops the turn
+            logger.info("engineer chat: the wait was not kept - session=%s", session_id, exc_info=True)
         reply, plan, note, proceed = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
                                               faces=list(faces or []), source=source,
                                               images=_pictures(str(session_id), list(images or [])),

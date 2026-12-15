@@ -416,6 +416,19 @@ NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
 SKEWNESS_LIMIT = _QL.SKEWNESS_LIMIT
 
 
+def three_figures(v: float) -> str:
+    """A measured figure as the result panel says it (ui/js/viewer/result_panel.js `three`): three significant
+    figures, half up from the record's digits (live run 3, 15 Dec: the run box said 0.24 beside a panel saying 0.245)."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    x = float(v)
+    if x == 0 or x != x or abs(x) == float("inf"):
+        return f"{x:g}"
+    d = Decimal(repr(float(f"{x:.4g}")))
+    q = Decimal(1).scaleb(d.adjusted() - 2)
+    return f"{float(d.quantize(q, rounding=ROUND_HALF_UP)):g}"
+
+
 def _num(v) -> float | None:
     try:
         return float(v) if v is not None else None
@@ -568,8 +581,8 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
             worst = got if got is not None else _num(q.get("min_sicn"))
             worst_limit = _num(panel.get("floor"))
         if worst is not None:
-            row("Worst element", f"Worst element {worst:.2g}" + (f" (limit {worst_limit:.2g}; 1 is perfect)"
-                                                                  if worst_limit else " (1 is perfect)"))
+            row("Worst element", f"Worst element {three_figures(worst)}"
+                + (f" (limit {three_figures(worst_limit)}; 1 is perfect)" if worst_limit else " (1 is perfect)"))
         tw = _num(fea.get("through_wall_min"))
         if tw is not None:
             row("Thinnest wall", f"Thinnest wall {wall_across(tw)}")

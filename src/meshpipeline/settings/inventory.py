@@ -286,7 +286,8 @@ INVENTORY: list[Group] = [
         EnvVar("VISUAL_REVIEWER_EFFORT", "medium", help="the same for the visual reviewer"),
         EnvVar("SEARCH_SUMMARIZER_EFFORT", "low", help="the same for the search summarizer"),
         EnvVar("PLANNER_EFFORT", "high", help="the same for the planner"),
-        EnvVar("ENGINEER_TALK_EFFORT", "medium", help="the AI mesh engineer's effort at the start of every turn; the first planning, building or judging tool it calls raises the rest of the turn to PLANNER_EFFORT"),
+        EnvVar("ENGINEER_TALK_EFFORT", "medium", help="the AI mesh engineer's effort at the start of a session; the first planning, building or judging tool it calls raises the rest of the session to PLANNER_EFFORT (never lowered again: an effort change empties the prompt cache)"),
+        EnvVar("PLANNER_CACHE_TTL", "1h", help="how long the planner route's prompt cache is kept: 1h, 5m, or empty for the provider's own (the AI mesh engineer runs on this route; its user reads a mesh for minutes between replies)"),
         EnvVar("SHELL_FIXER_EFFORT", "medium", help="the same for the shell AI fix loop (SHELL_FIXER_PROVIDER=anthropic, SHELL_FIXER_MODEL=claude-opus-5-5)"),
     ]),
     Group("LLM: DeepSeek (supported, unused by the shipped routes)", note="Selectable, not selected: point a role's *_PROVIDER at deepseek and this key becomes required. Leave it blank if none is.", vars=[

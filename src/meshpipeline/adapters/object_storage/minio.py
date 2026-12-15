@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 
 import meshpipeline.settings.providers as provcfg
@@ -103,9 +103,62 @@ class MinioStore:
     #: a server that does not take a precondition header says so with one of these (nothing was written)
     _HEADER_REFUSED = ("NotImplemented", "InvalidArgument", "InvalidRequest")
 
+    @staticmethod
+    def _google() -> bool:
+        return str(provcfg.MINIO_ENDPOINT or "").split(":")[0].lower().endswith("googleapis.com")
+
     def _create_headers(self) -> list[dict[str, str]]:
-        google = str(provcfg.MINIO_ENDPOINT or "").split(":")[0].lower().endswith("googleapis.com")
-        return [self._GCS_CREATE, self._S3_CREATE] if google else [self._S3_CREATE, self._GCS_CREATE]
+        return [self._GCS_CREATE] if self._google() else [self._S3_CREATE, self._GCS_CREATE]
+
+    def _goog4_create(self, key: str, body: bytes, content_type: str) -> bool:
+        """THE CREATE-ONLY WRITE ON GOOGLE CLOUD STORAGE (live run 3, 15 Dec: every message sent during a run was
+        refused with 400 ExcessHeaderValues). With an HMAC key GCS refuses a request that mixes x-amz-* and x-goog-*
+        headers, and minio's S3 signer always adds x-amz-date and x-amz-content-sha256 - so its only create-only
+        precondition, x-goog-if-generation-match: 0 (If-None-Match is ignored on a PUT: a second write overwrites),
+        can never go through minio there. This request is signed with the same key in GCS's own V4 scheme
+        (adapters/object_storage/goog4), which carries x-goog-* headers only. True if written, False on 412."""
+        from datetime import datetime
+        from urllib.parse import quote
+
+        import urllib3
+
+        path = f"/{self._bucket}/{key}"
+        headers = self._goog4_headers(path, body, content_type, datetime.now(UTC))
+        scheme = "https" if provcfg.MINIO_SECURE else "http"
+        resp = urllib3.PoolManager().request("PUT", f"{scheme}://{provcfg.MINIO_ENDPOINT}{quote(path, safe='/~')}",
+                                             body=body, headers=headers, timeout=urllib3.Timeout(connect=10, read=60),
+                                             retries=urllib3.Retry(total=2, status_forcelist=(500, 502, 503, 504),
+                                                                   allowed_methods=None))
+        if resp.status in (200, 201):
+            return True
+        if resp.status in (409, 412):
+            return False
+        # A REFUSAL SAYS EXACTLY WHAT HAPPENED (it reaches the reply slot's not_kept_why and the log): the status, GCS's
+        # error code and message, and the NAMES of the headers sent - never a value (the signature, the key id)
+        text = resp.data.decode("utf-8", "replace")
+
+        def tag(name: str) -> str:
+            return text.split(f"<{name}>")[1].split(f"</{name}>")[0][:200] if f"<{name}>" in text else ""
+        said = (f"GCS {resp.status} {tag('Code') or resp.status}"
+                + (f" ({tag('Message')})" if tag("Message") else "")
+                + f"; headers sent: {', '.join(sorted(h.lower() for h in headers))}")
+        logger.warning("object store: the create-only write was refused - %s - key=%s", said, key)
+        raise StorageError(f"minio conditional create failed for {key}: {said}")
+
+    def _goog4_headers(self, path: str, body: bytes, content_type: str, now) -> dict[str, str]:
+        """The create-only write's headers on GCS, signed GCS's own way: Content-Type, Content-Length, Content-MD5,
+        x-goog-if-generation-match: 0, and the GOOG4 date, payload hash and Authorization - no x-amz-* header."""
+        import base64
+        import hashlib
+
+        from meshpipeline.adapters.object_storage.goog4 import sign
+        return sign(method="PUT", host=str(provcfg.MINIO_ENDPOINT), path=path,
+                    region=str(provcfg.MINIO_REGION or "auto"), access_key=str(provcfg.MINIO_ACCESS_KEY),
+                    secret_key=str(provcfg.MINIO_SECRET_KEY),
+                    headers={"Content-Type": content_type, "Content-Length": str(len(body)),
+                             "Content-MD5": base64.b64encode(hashlib.md5(body).digest()).decode(),  # noqa: S324
+                             **self._GCS_CREATE},
+                    now=now)
 
     def create_object_if_absent(self, *, local_path: Path, object_key: str,
                                 content_type: str | None = None) -> bool:
@@ -116,6 +169,8 @@ class MinioStore:
         Proven on the live bucket by tools/probe_create_once.py; on a stand-in server by the unit tests."""
         key = normalize_key(object_key)
         body = Path(local_path).read_bytes()
+        if self._google():
+            return self._goog4_create(key, body, content_type or "application/octet-stream")
         client = None
         last: Exception | None = None
         for cond in self._create_headers():

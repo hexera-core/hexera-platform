@@ -177,6 +177,27 @@ def scores(lines: list[dict[str, Any]], measured: dict[str, Any], verdicts: dict
     return out
 
 
+def nearer_the_ask(lines: list[dict[str, Any]], new: dict[str, Any], best: dict[str, Any],
+                   margin: float = 0.02) -> bool:
+    """Between two builds that both meet every line: is the new one nearer what the user ASKED (the summed share
+    each asked line with a target is off its target, by more than `margin`)? Live run 3, 15 Dec: the approved plan
+    was 2x coarser; the first build came out 1.5x, inside a wide bar; the rebuild made for the plan came out 2x - and
+    the first stayed "best" because neither failed a line, so the user got the mesh that broke the plan."""
+    def off(measured: dict[str, Any]) -> float | None:
+        total, n = 0.0, 0
+        for ln in lines:
+            if ln.get("kind") != "asked" or ln.get("target") is None:
+                continue
+            v = measured.get(ln["id"])
+            if not isinstance(v, (int, float)):
+                return None
+            total += abs(float(v) - float(ln["target"])) / max(abs(float(ln["target"])), 1e-12)
+            n += 1
+        return total if n else None
+    a, b = off(new), off(best)
+    return a is not None and b is not None and a < b - margin
+
+
 def better(new: dict[str, float], best: dict[str, float], eps: float = 0.02) -> bool:
     """The rebuild replaces the best mesh only if it is better on a line the best one failed and no worse anywhere."""
     failed = [k for k, v in best.items() if v > 0]

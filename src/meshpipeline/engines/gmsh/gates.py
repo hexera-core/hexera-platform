@@ -205,7 +205,7 @@ GMSH_GATES: tuple[GateSpec, ...] = (
     # A NOTE ON A SOUND MESH, NOT A FAILURE (engines/resolution_policy, LAD-cfd-1/3)
     GateSpec(key="resolution_floor", check=_gate_resolution_floor, blocking=False, section="MESH",
              proves="The narrowest dimension of the part is resolved in enough cells to carry the flow",
-             cause=FailureCause.UNDER_RESOLVED),
+             cause=FailureCause.UNDER_RESOLVED, flow_only=True),
     GateSpec(key="patch_contract", check=_gate_gmsh_region_contract, section="GROUPS",
              proves="Every named group you asked for exists in the deck",
              cause=FailureCause.CONTRACT_MISMATCH),
@@ -214,7 +214,7 @@ GMSH_GATES: tuple[GateSpec, ...] = (
     # region, is refused here though every other gate passes
     GateSpec(key="port_areas", check=gate_port_areas, section="GROUPS",
              proves="Every inlet and outlet is the opening you declared, at its size",
-             cause=FailureCause.PATCH_NOT_CAPTURED),
+             cause=FailureCause.PATCH_NOT_CAPTURED, flow_only=True),
     # SHARED with every flow engine (engines/cad_fidelity.py), and LAST: a sound, correctly named mesh
     # is held to the CAD it was built from - its boundary on the surface, none of the surface
     # missing, the fluid volume the CAD's. The numbers are recorded either way; only a mesh that is

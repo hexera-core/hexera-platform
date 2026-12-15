@@ -77,6 +77,8 @@ _OCC_CONFUSION = 1e-7
 #: Names a CAD exporter gives a body when nobody named it: no better than Part_k.
 _GENERIC_BODY = re.compile(
     r"^\s*(\d+|solid|body|part|compound|component|shape|assembly|product|unnamed|noname|default|"
+    # (a STEP writer's placeholder product: "Confirmed: UNIDENTIFIED_PRODUCT" on a propeller, 15 Dec)
+    r"unidentified[_\s]*product|unknown|none|"
     r"open cascade.*|solidworks.*|feature|brep|mesh|item|object|"
     # (an exporter's file-level label, not a part: "Document" named a 3-body part's every body, 10 Dec)
     r"document|untitled|new\s+part|new\s+body)\s*[#<(\[_\-\s]*\d*\s*[>)\]]?\s*$",

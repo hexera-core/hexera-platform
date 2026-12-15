@@ -345,6 +345,13 @@ def _tool_choice(tool_choice: ToolChoice, tools: list[ToolDefinition] | None,
     return choice
 
 
+def _cache_control(spec: SamplingSpec) -> dict[str, Any]:
+    """A breakpoint, kept as long as the role asks (SamplingSpec.cache_ttl): both breakpoints carry the same life, so a
+    longer-lived entry never follows a shorter one in the prefix."""
+    ttl = str(getattr(spec, "cache_ttl", "") or "")
+    return {"type": "ephemeral", **({"ttl": ttl} if ttl else {})}
+
+
 # ---------------------------------------------------------------------------------- request -----
 def build_request(target: RouteTarget, conversation: Conversation, *,
                   tools: list[ToolDefinition] | None, tool_choice: ToolChoice,
@@ -373,13 +380,13 @@ def build_request(target: RouteTarget, conversation: Conversation, *,
         "output_config": {"effort": effort_for(spec)},
         # Automatic caching: one moving breakpoint on the conversation tail, so each agent turn
         # reads everything the previous turn wrote.
-        "cache_control": {"type": "ephemeral"},
+        "cache_control": _cache_control(spec),
         "betas": [BINDING_BETA],
     }
     if system:
         # An explicit breakpoint on the static prefix (tools render before system, so this one
         # caches both): the shared part keeps a read point whatever happens in `messages`.
-        system[-1] = {**system[-1], "cache_control": {"type": "ephemeral"}}
+        system[-1] = {**system[-1], "cache_control": _cache_control(spec)}
         request["system"] = system
     claude_tools = build_tools(tools, stream=spec.stream)
     if claude_tools:

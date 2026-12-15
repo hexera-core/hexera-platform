@@ -1158,8 +1158,19 @@ function initViewer(job,surf,uiCfg){
     /* SIZE (S03-11 / S05-11: no way to check the sizes asked for): each drawn face's mean edge length, measured
        here from the polygons already on screen, in mm. It has no limit - the colours span the mesh's own range,
        smallest to largest - so it names no problem areas and greys nothing out. */
+    /* ...and on an FEA solid whose result measured each ELEMENT's size (its mean corner edge, the panel's own figure:
+       engines/fea_view_quality), every face takes the size of the element behind it, and the range is the elements' -
+       the same numbers as the panel and the section's cut (live run 3: the faces' own edges read 0.18-2.34 mm beside a
+       panel saying 0.243-3.71). */
     (function sizeField(){
       const k=units==='m'?1000:1;let lo=Infinity,hi=0,got=false;
+      const el=qf.element_size;
+      if(el&&isFinite(el.min)&&isFinite(el.max)&&el.max>el.min){
+        entries.forEach(en=>{const p=qf.patches[en.patch];if(!p||!p.size_b64)return;const a=b64f32(p.size_b64);
+          if(a.length!==en.nCells)return;for(let i=0;i<a.length;i++)a[i]*=k;en.q.size=a;got=true;});
+        if(got){lo=el.min*k;hi=el.max*k;
+          M.size={label:'size',unit:' mm',sizeOnly:true,limit:Infinity,floor:lo,scale_to:hi,max:hi};
+          avail.push('size');return;}}
       entries.forEach(en=>{if(!en.nCells||!en.polys)return;const a=new Float32Array(en.nCells),off=cellOffsets(en),P=en.pts;
         for(let c=0;c<en.nCells;c++){const o=off[c],n=en.polys[o];let s=0;
           for(let j=1;j<=n;j++){const p=en.polys[o+j]*3,q=en.polys[o+(j%n)+1]*3;s+=Math.hypot(P[p]-P[q],P[p+1]-P[q+1],P[p+2]-P[q+2]);}
@@ -1790,7 +1801,8 @@ function initViewer(job,surf,uiCfg){
           +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`
           +`<span class="mxv">${md.low?'worst':'max'} ${esc(fmt(m,md.max||0))}</span>`
           // RESULT-4: the count is the spread's when the measure stores one - the Notes row's number and words
-          +(spreadOf(m)&&spreadOf(m).past
+          // (size has no limit: nothing is past it or near it - S03-11)
+          +(md.sizeOnly?'':spreadOf(m)&&spreadOf(m).past
              ?`<span class="over">${esc(pastWords(spreadOf(m).past,spreadOf(m).noun||NOUN,yoursOf(m)))}</span>`
            :spreadOf(m)?(rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`:`<span class="ok">none over</span>`)
            :md.n_over
@@ -1957,7 +1969,10 @@ function initViewer(job,surf,uiCfg){
     function loadVol(){if(vs.state!=='idle')return;vs.state='loading';
       fetch(`/api/v1/simulation/${job}/section.bin`,{headers:headers()})
         .then(r=>{if(!r.ok)throw new Error('section '+r.status);return r.arrayBuffer();})
-        .then(b=>{vs.vol=readSection(b);vs.state='ready';applyCut();})
+        .then(b=>{vs.vol=readSection(b);
+          // the elements' sizes come in the mesh's own unit: the colours and the legend are in mm
+          const sz=vs.vol.values.size;if(sz&&units==='m')for(let i=0;i<sz.length;i++)sz[i]*=1000;
+          vs.state='ready';applyCut();})
         .catch(err=>{console.warn('section view: the elements could not be read',err);vs.state='none';applyCut();});}
     function volActor(edges){const pd=vtk.Common.DataModel.vtkPolyData.newInstance();
       pd.getPoints().setData(vs.vol.pts,3);
