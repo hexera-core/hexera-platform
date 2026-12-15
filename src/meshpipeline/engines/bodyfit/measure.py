@@ -446,6 +446,59 @@ def _stl_triangles(path: str | Path):
     return rec[:, 12:48].copy().view("<f4").reshape(n, 3, 3).astype(float)
 
 
+def wetted_area_by_band(tri, *, domain_lo, domain_hi, bands=(), depth_axis: int = 1):
+    """The CAD's wetted area resolved onto the three axes, one row per depth band.
+
+    `Plan.castellated_cells` prices a castellated plan off an AREA, because castellation refines the
+    cells the surface cuts and no box in `plan` describes that. The area has to be resolved two
+    ways to be priced: onto the axis each triangle FACES, because a face normal to y costs
+    `area / (dx*dz)` cells and one normal to x costs `area / (dy*dz)`; and onto the depth BAND it
+    sits in, because a block stack's depth cell differs band by band - 62.5 to 792.6 um on the real
+    plate at level 4.
+
+    Returns `((lo, hi, area_x, area_y, area_z), ...)`, which is exactly the shape
+    `Plan.wetted_area_by_band_m2` takes. `bands` is `Plan.bands()`; with none given there is one row
+    spanning the domain, which is the right answer for a uniform background.
+
+    A triangle is assigned to a band by its CENTROID, which is the same rule `offaxis_share`'s
+    callers use to clip the CAD to a mesh's own bounding box.
+
+    THE PER-AXIS FIGURE IS A PROJECTION AND NOT A BUCKET, so the three do NOT sum to the surface
+    area. `area_x` is `sum(a * |u.x|)`, the area projected onto the x normal direction, because a
+    plane of normal `u` crosses `a * (|u.x|/(dy*dz) + |u.y|/(dx*dz) + |u.z|/(dx*dy))` cells of an
+    axis-aligned lattice and an oblique face crosses cells on more than one axis at once. Bucketing
+    each triangle onto the largest component of its normal instead - which was the first thing tried
+    here - charges every oblique face wholly to one axis, and on the real plate that over-counted
+    the same surface 1.68x against the projection, because the cheap axis and the dominant axis are
+    not the same axis when the cell is 100:1.
+
+    THE NORMAL IS RECOMPUTED AND THE STORED ONE IS NEVER READ. The customer's own
+    `corintis_fitted/fluid.stl` stores all 52,334 facet normals as exactly (0, 0, 0), so a reader
+    that trusts the file gets no orientation at all - see `reference_stl_null_normals`.
+    """
+    import numpy as np
+
+    t = np.asarray(tri, dtype=float)
+    if t.ndim != 3 or t.shape[1:] != (3, 3):
+        raise ValueError(f"wetted_area_by_band wants an (n, 3, 3) triangle array, got {t.shape}")
+    cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    mag = np.linalg.norm(cr, axis=1)
+    area = 0.5 * mag
+    unit = np.abs(cr / np.where(mag[:, None] > 0, mag[:, None], 1.0))
+    cent = t.mean(axis=1)
+    lo = np.asarray(domain_lo, dtype=float)
+    hi = np.asarray(domain_hi, dtype=float)
+    inside = np.all((cent >= lo) & (cent <= hi), axis=1) & (mag > 0)
+    rows = [(float(b["lo"]), float(b["hi"])) for b in bands] or [
+        (float(lo[depth_axis]), float(hi[depth_axis]))]
+    out = []
+    for blo, bhi in rows:
+        d = cent[:, depth_axis]
+        m = inside & (d >= blo - 1e-12) & (d < bhi + 1e-12)
+        out.append((blo, bhi, *(float((area[m] * unit[m, i]).sum()) for i in range(3))))
+    return tuple(out)
+
+
 def _plane_clusters(v, w, tol: float):
     """Sorted coordinates `v` with weights `w` grouped into planes no wider than `tol`.
 

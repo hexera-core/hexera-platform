@@ -319,9 +319,19 @@ def min_vol_for(plan: Plan) -> float:
 
     Built from `delivered_m` and not `target_m`: the floor has to sit under the cell the mesh
     actually has, and on a domain that does not divide onto the background those differ.
+
+    AND FROM `wall_cell_m`, NOT `delivered_m`, because this floor is compared against the pyramids
+    of the cells the SNAP is moving and those sit at the surface. On a castellated plan the two
+    differ by `2 ** surface_levels` PER AXIS, so the floor was out by `2 ** (3 * levels)`.
+    Measured, window arm D on the real Corintis surface - background 120.9135 x 11836.0 x 1599.9956
+    um, `level (4 4)`, wall cell 7.5571 x 739.75 x 99.9997 um: `delivered_m` gave minVol 3.82e-14
+    where the wall cell's own face pyramid is 9.32e-14, a floor at 41% of a healthy cell against
+    the 0.01% `MIN_VOL_SAFETY` asks for, and the run finished with 1,908 illegal faces, max
+    non-orthogonality 88.26 and max skewness 9.99. `wall_cell_m` gives 9.32e-18. The two properties
+    are identical on every plan with no surface level, which is every plan shipped before this.
     """
     import math
-    cell = math.prod(plan.delivered_m)
+    cell = math.prod(plan.wall_cell_m)
     return max(1e-30, cell / 6.0 * MIN_VOL_SAFETY)
 
 
@@ -540,25 +550,27 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     wide enough not to need anisotropy: the broad serpentine measures 2.112 mm and two levels
     carry it from 4.26 to 17.1 cells across, paid for only near the surface.
 
-    `castellate=False` IS NOT AN OPTIMISATION, IT IS A WAY PAST A HARD BLOCK. snappy aborts in
+    `castellate=False` WAS SOLD AS A WAY PAST A HARD BLOCK AND IT IS NOT ONE. snappy does abort in
     hexRef8 on a mesh `refineMesh` has left transition cells in - `cell 355 of level 0 uses more
-    than 8 points of equal or lower level` - and the trigger, `danglingCellRefine`, has no dict
-    control anywhere in the shipped dicts or in libsnappyHexMesh.so. Since `refineMesh` is the only
-    source of LOCAL refinement on this route, and every structured alternative costs the tensor
-    product (about 557M cells on this plate against 67.8M), turning castellation off is what makes
-    the cell count reachable.
+    than 8 points of equal or lower level` - and the trigger, `danglingCellRefine`, really has no
+    dict control anywhere in the shipped dicts or in libsnappyHexMesh.so. Every word of that is
+    still true. What does not follow is the conclusion: `refineMesh` is the only local refiner here
+    ONLY BECAUSE castellation is off. Take the ladder away and let castellation do the local
+    refinement and there are no transition cells to abort on. Measured on the real customer surface,
+    14 Dec 2026 - `castellatedMesh true` with NO `refineMesh` pass finishes, snaps, splits and reads
+    `Mesh OK`. The full table and the arms are in `native.stages`.
 
-    With it off, the cellZones cannot come from castellation: `surface_to_cell_zones` makes them.
-    Measured on a window with 48 transition cells present - castellate True ABORTS; castellate
-    False finishes with 0 illegal faces, 10,944 cells, max non-orthogonality 30.42 against 74.99,
-    and a wall at 0.427 um area-weighted with a p99 of 0.958 that PASSES where the castellated
-    mesh's 3.109 fails.
+    The earlier "castellate True ABORTS" line was measured on a window that had 48 transition cells
+    in it, i.e. after a `refineMesh` ladder. It is a true statement about that mesh and it was being
+    read as a statement about castellation.
 
-    It is a trade and not a free win. castellate False is grid-quantised - every channel is a whole
-    number of cells, which is why its width CV is exactly zero - and its 0.427 um wall is no better
-    than the 0.323 um the delivered cfMesh mesh already achieves. castellate True puts the wall at
-    0.119 um and follows the CAD's own 0.89% width variation, and cannot be used with a localised
-    fine box at all.
+    With castellation off the cellZones cannot come from it: `surface_to_cell_zones` makes them. And
+    off is still the DEFAULT, for a cost reason rather than a block: hexRef8 halves all three axes
+    per level, so a castellated plan sizes its background at `delivered_cell * 2 ** levels`
+    (`plan.plan_castellated`) and the real plate then prices at 205,076,034 cells against the
+    delivered 69,313,632. What castellation buys for that 2.96x is the only thing the customer asked
+    for - 95.0% of the angled wall kept at 10 degrees against the staircase's 0.0%, and a wall
+    0.227 um from the CAD area-weighted against 10.903 um.
     """
     pairs = tuple(zoned) if zoned else ((surface, zone),)
     if not all(s and z for s, z in pairs):

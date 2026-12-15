@@ -152,6 +152,26 @@ MEMORY_MARGIN = 1.25
 #: the polyMesh format rather than of either engine.
 WRITTEN_BYTES_PER_CELL = 1818.0
 
+#: How many cells a castellated shell is BUILT with per cell the surface cuts. MEASURED, five
+#: window arms on the real Corintis coolant surface, 14 Dec 2026, every one built by the shipped
+#: chain in the delivered mesh image at `nCellsBetweenLevels 3`, and the `cut` of each read back
+#: through `Plan.castellated_cells` itself so the ratio and the estimator cannot drift apart:
+#:
+#:     arm  levels  wall cell um                  cut      shell built   shell/cut
+#:     B4      4     30.2284 x  52.8393 x 24.9999   57,894      312,235     5.3932
+#:     B6      6      7.5571 x  13.2098 x  6.2500  926,312    6,832,315     7.3758
+#:     D4      4      7.5571 x 739.7500 x 99.9997   11,165      108,248     9.6949
+#:     D3      3      7.5571 x 739.7500 x 99.9997   11,165      107,800     9.6548
+#:     E4      4      7.5571 x  banded  x 99.9997   43,640      208,362     4.7745
+#:
+#: The TOP of that range, because this figure gates a run against a machine through
+#: `refuse_for_memory` and under-counting is the direction that kills a finished mesh. It therefore
+#: over-prices arm E4 by 2.03x. The spread is the buffer stack: D3 and D4 build the same mesh from
+#: a different number of levels and agree to 0.4%, while E4's banded background puts most of the
+#: wetted area in a band whose cell is 93.75 um and the buffer there is thinner. See
+#: `Plan.castellated_cells`.
+SHELL_CELLS_PER_CUT = 9.695
+
 #: `gmshToFoam`'s own figure, measured at 970 B/cell on an 8,028,776-cell mesh in 52.22 s, serial.
 #: It does NOT apply to this route, which writes polyMesh directly. It is here so nobody reaches
 #: for the wrong constant when the Gmsh route comes back as v2.
@@ -262,6 +282,16 @@ class Plan:
     #: priced, 28.1% more, and `refuse_for_memory` was reading the uniform figure. A plan that
     #: does not know how it will be built cannot price what it will cost.
     depth_planes: tuple[float, ...] = field(default_factory=tuple)
+    #: The CAD's wetted area, clipped to this domain, as `(lo, hi, area_x, area_y, area_z)` ONE
+    #: ROW PER DEPTH BAND - `measure.wetted_area_by_band` builds it and a plan with no depth planes
+    #: gets a single row over the whole domain. ONLY a castellated plan needs it, and it needs it
+    #: because castellation's cost is an area and not a box, and because a BANDED background has a
+    #: different depth cell in every band: on the real plate those run 62.5 to 792.6 um at level 4,
+    #: and pricing the lot at the uniform figure under-counted a measured window by 2.1x while
+    #: pricing it at the finest band over-counted the plate by 2.9x. See `castellated_cells`.
+    #: Empty on every plan the ladder refines, which is every plan shipped before 14 Dec 2026.
+    wetted_area_by_band_m2: tuple[tuple[float, float, float, float, float], ...] = field(
+        default_factory=tuple)
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -279,6 +309,24 @@ class Plan:
                     f"{self.axes[self.depth_axis].name} "
                     f"range {lo} .. {hi}. blockMesh cannot put a block face outside the block, so "
                     f"this plan would price a mesh the run cannot build")
+        for row in self.wetted_area_by_band_m2:
+            if len(row) != 5:
+                raise ValueError(
+                    f"wetted_area_by_band_m2 rows are (lo, hi, area_x, area_y, area_z), got "
+                    f"{len(row)} values. `castellated_cells` reads them positionally and a short "
+                    f"row would price the mesh off the wrong axis")
+            if not (row[1] > row[0]):
+                raise ValueError(
+                    f"wetted_area_by_band_m2 row runs {row[0]} to {row[1]}, which is empty or "
+                    f"inverted, so no band of this plan would ever match it and its area would be "
+                    f"priced at nothing")
+        if int(self.surface_levels) > 0 and any(a.halvings for a in self.axes):
+            raise ValueError(
+                f"surface_levels is {self.surface_levels} and the ladder asks for halvings "
+                f"{tuple(a.halvings for a in self.axes)}. snappy aborts in hexRef8 - "
+                f"`danglingCellRefine`, no dict control - on a mesh `refineMesh` has left "
+                f"transition cells in, so castellation and the ladder cannot both run. Pick one: "
+                f"`plan_castellated` for the levels, `plan_for_passages` for the ladder")
         for b in (self.fine, *(r.box for r in self.extra)):
             if not b.inside(self.domain):
                 raise ValueError(
@@ -319,6 +367,47 @@ class Plan:
         bg = self.delivered_background_m
         return tuple(bg[i] / (2 ** self.axes[i].halvings)
                      for i in range(3))                             # type: ignore[return-value]
+
+    @property
+    def wall_cell_m(self) -> tuple[float, float, float]:
+        """The cell AT THE SNAPPED SURFACE, which is `delivered_m` only when nothing is castellated.
+
+        `surface_levels` is an ISOTROPIC snappy level on every zoned surface, and hexRef8 halves
+        all three axes at every level. So a castellated plan's cell at the wall is
+        `delivered_m / 2 ** surface_levels` per axis, and `delivered_m` is the cell the mesh keeps
+        AWAY from the surface. Nothing in this module read the difference, which made two separate
+        numbers wrong on any plan with a level on it:
+
+          `dicts.min_vol_for` built `minVol` out of `delivered_m`, so on the measured window arm D
+          (background 120.91 x 11836.0 x 1600.0 um, level 4, wall cell 7.5571 x 739.75 x 99.9997
+          um) the dict carried minVol 3.82e-14 against a face-pyramid volume of 9.32e-14 - a floor
+          at 41% of a HEALTHY cell, where MIN_VOL_SAFETY asks for 0.01%. 4096x too strict, and the
+          run it was measured on finished with 1,908 illegal faces, max non-orthogonality 88.26 and
+          max skewness 9.99;
+
+          `cells_across` divided the passage by `delivered_m`, so the same plan reported 0.81 cells
+          across a 98.2422 um passage when the mesh delivers 13.00.
+
+        The aspect ratio is what makes this route work at all: hexRef8 preserves the background's
+        own aspect at every level, so a background sized at `delivered * 2 ** levels` reaches an
+        ANISOTROPIC target with snappy's own isotropic castellation and no `refineMesh` pass -
+        measured on the real Corintis surface at 13.0000 cells across the passage. See
+        `plan_castellated`.
+        """
+        lv = 2 ** int(self.surface_levels)
+        d = self.delivered_m
+        return tuple(d[i] / lv for i in range(3))                   # type: ignore[return-value]
+
+    @property
+    def castellated(self) -> bool:
+        """Does this plan get its LOCAL refinement from snappy instead of from `refineMesh`.
+
+        The two are mutually exclusive on this route and that is the whole of why the body-fitted
+        wall was unreachable - see `native.stages`. A plan with a level on its surfaces and no
+        halvings on any axis emits no `refineMesh` stage at all, so there are no transition cells
+        for `hexRef8`'s `danglingCellRefine` to abort on.
+        """
+        return int(self.surface_levels) > 0 and not any(a.halvings for a in self.axes)
 
     def bands(self, depth_planes: tuple[float, ...] | None = None) -> list[dict]:
         """What a BLOCK STACK actually builds, band by band, which is not what `delivered_m` says.
@@ -508,6 +597,54 @@ class Plan:
         coarse = math.prod(fine_span)
         return background - coarse + coarse * gain + self.extra_cells()
 
+    def castellated_cells(self) -> int:
+        """What snappy's own castellation adds, which no box arithmetic in this module can see.
+
+        A CASTELLATED PLAN IS PRICED BY WETTED AREA AND NOT BY A BOX. `fine_cells` multiplies a
+        box's background cells by `2 ** sum(halvings)`; castellation refines the cells the SURFACE
+        cuts and a buffer around them, so its cost is an area divided by a cell's cross-section.
+        With `surface_levels` ignored, every one of `uniform_cells`, `stack_cells`, `total_cells`,
+        `peak_bytes` and therefore `refuse_for_memory` priced a castellated plan as if the levels
+        were free - on the real plate, 515,328 cells against a measured 205 million.
+
+        THE ARITHMETIC, and every term is a reading. A triangle of area `a` and unit normal `u`
+        cuts about `a * (|u.x|/(dy*dz) + |u.y|/(dx*dz) + |u.z|/(dx*dy))` cells of the wall cell
+        `(dx, dy, dz)` - one term per axis, because an oblique face crosses cells on more than one
+        at once. `measure.wetted_area_by_band` has already done the `a * |u.i|` projection, so the
+        three areas in a row are divided here and summed; they do not add up to the surface area and
+        are not meant to. The BUFFER around it is `nCellsBetweenLevels` cells deep at every level, so the built
+        shell is a multiple of the cut count, and that multiple is measured rather than derived:
+
+        `SHELL_CELLS_PER_CUT` carries that multiple and the five arms it was read off, and it is
+        the TOP of their range because this figure gates a run against a machine and under-counting
+        is the unsafe direction.
+
+        AND IT IS BAND BY BAND, because a block STACK has a different depth cell in every band and
+        the wetted area is not spread evenly down the depth axis. On the real plate at level 4 the
+        bands' wall cells run 62.5, 93.75, 252.25, 331.25 and 792.59 um: pricing every triangle at
+        the uniform `wall_cell_m` figure under-counted the measured window 2.1x (99,310 against
+        208,490 built) and pricing them all at the finest band over-counted the plate 2.9x. Each
+        row of `wetted_area_by_band_m2` is matched to the band its `lo` falls in, so each area is
+        divided by the cell that band actually gets.
+
+        With `wetted_area_by_band_m2` unset this returns 0 and the plan prices as it always did -
+        correct for every plan with no level on it. `measure.wetted_area_by_band` fills it.
+        """
+        if not self.castellated or not self.wetted_area_by_band_m2:
+            return 0
+        lv = 2 ** int(self.surface_levels)
+        dx, _dy, dz = self.wall_cell_m
+        bands = self.bands() if self.depth_planes else []
+        cut = 0.0
+        for lo, _hi, ax, ay, az in self.wetted_area_by_band_m2:
+            dy = self.wall_cell_m[self.depth_axis]
+            for b in bands:
+                if b["lo"] - 1e-12 <= lo < b["hi"] + 1e-12:
+                    dy = (b["hi"] - b["lo"]) / b["rows"] / lv
+                    break
+            cut += ax / (dy * dz) + ay / (dx * dz) + az / (dx * dy)
+        return int(cut * SHELL_CELLS_PER_CUT)
+
     def total_cells(self) -> int:
         """What this plan costs: the stack's count when it has depth planes, else the uniform one.
 
@@ -515,8 +652,12 @@ class Plan:
         every case. Everything that prices a plan - `peak_bytes`, `refuse_for_memory`, `describe`,
         the preflight facts - reads THIS, so a plan carrying depth planes is priced as the mesh it
         will become.
+
+        AND `castellated_cells` ON TOP, for the same reason: a plan whose local refinement comes
+        from snappy instead of from `refineMesh` has a cost no box in this module describes.
         """
-        return self.stack_cells() if self.depth_planes else self.uniform_cells()
+        base = self.stack_cells() if self.depth_planes else self.uniform_cells()
+        return base + self.castellated_cells()
 
     def uniform_cells(self) -> int:
         """The background, with each refined box's coarse cells replaced by its refined ones.
@@ -543,8 +684,14 @@ class Plan:
         This is an arithmetic prediction. What the mesh DELIVERS is measured by a chord scan over
         the mesh's own point pitch - `measure.cells_across` with `measure.cell_pitch` - and never
         by dividing a width by a cell this module chose.
+
+        AND IT READS `wall_cell_m`, NOT `delivered_m`. A passage is resolved by the cell at its
+        WALL, and on a castellated plan those differ by `2 ** surface_levels`: the measured window
+        arm D reported 0.81 cells across a 98.2422 um passage off `delivered_m` and the mesh came
+        back with 13.00. The two properties are the same thing when no surface carries a level,
+        which is every plan this route has shipped so far.
         """
-        return passage_m / self.delivered_m[self.across_axis]
+        return passage_m / self.wall_cell_m[self.across_axis]
 
     def width_quantisation(self, passage_m: float) -> list[tuple[int, float, float]]:
         """The whole-cell widths this mesh can give a passage, as (cells, width, relative bias).
@@ -583,7 +730,7 @@ class Plan:
         are BOTH right, about different halves of the measurement, and neither alone accounts for
         it. See `commensurate_domain`.
         """
-        cell = self.delivered_m[self.across_axis]
+        cell = self.wall_cell_m[self.across_axis]
         n = passage_m / cell
         return [(k, k * cell, k * cell / passage_m - 1.0)
                 for k in range(max(1, int(n) - 1), int(n) + 3)]
@@ -866,6 +1013,89 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
                 surface_levels=surface_levels, across_axis=across_axis, depth_axis=depth_axis,
                 extra=tuple(extra), notes=notes)
 
+
+
+def plan_castellated(domain: Box, *, wall_cell_m: tuple[float, float, float],
+                     levels: int, across_axis: int = 0, depth_axis: int = 1,
+                     wetted_area_by_band_m2: tuple[tuple[
+                         float, float, float, float, float], ...] = (),
+                     depth_planes: tuple[float, ...] = ()) -> Plan:
+    """A plan whose LOCAL refinement is snappy's own castellation, with no `refineMesh` ladder.
+
+    THE ONE IDEA, and it is the whole reason a body-fitted wall is reachable at all. hexRef8 halves
+    all three axes at every level, so a cell's ASPECT RATIO is the background's own aspect ratio at
+    every level. Size the background at `wall_cell_m * 2 ** levels` and snappy's ISOTROPIC
+    castellation lands on an ANISOTROPIC target - which is exactly what the ladder was there to
+    reach, and the ladder is what put the transition cells in front of `danglingCellRefine`. With no
+    ladder there is nothing to abort on.
+
+    Measured on a 3.869 x 11.836 x 3.200 mm window of the real customer surface, 14 Dec 2026, asking
+    for the delivered plate's own cell (7.5571 x 845.4286 x 99.9997 um) at `levels=4`: the built
+    background came to 120.9135 x 11836.0 x 1599.9956 um, the wall cell to 7.5571 x 739.75 x 99.9997
+    um, and `cells_across(98.2422 um)` to 13.0000 - the delivered resolution, from a 64-cell
+    background. The chain ran blockMesh -> surfaceFeatureExtract -> snappyHexMesh -> topoSet ->
+    splitMeshRegions with no refinement stage in it, 23,575 master points were attracted where the
+    shipped recipe attracts 0, and the wall came back 17.5014% off-axis against the CAD's own
+    18.4205% in the same box.
+
+    `wall_cell_m` IS THE CELL AT THE WALL AND NOT A BACKGROUND, deliberately, because that is the
+    quantity the customer's resolution is quoted in and the one `Plan.wall_cell_m` reads back. The
+    background is derived; naming the background and letting the wall cell fall out is how a mesh
+    comes to have a cell nobody asked for (`plan_for_passages` says the same about its own target).
+
+    `levels` is a cost knob and not a resolution knob - the wall cell is the same at every level.
+    More levels means a coarser background and a thicker buffer stack; fewer means a background that
+    can outweigh the shell. It is bounded above by the domain: `wall_cell * 2 ** levels` has to fit
+    inside it on every axis, and on this part the depth axis is what binds - 845.4286 um at level 6
+    asks for a 54.1 mm background cell in a plate 37.07 mm deep.
+    """
+    lv = int(levels)
+    if lv < 1:
+        raise ValueError(f"a castellated plan needs at least one surface level, got {levels}")
+    if lv > 12:
+        raise ValueError(f"{levels} levels is outside 1..12; hexRef8's own cap is 2**levels on "
+                         f"each axis and this plan would ask for a background cell "
+                         f"{2 ** lv}x the wall cell")
+    names = ("x", "y", "z")
+    ext = domain.extent()
+    clamped = []
+    for i in range(3):
+        if not math.isfinite(wall_cell_m[i]) or wall_cell_m[i] <= 0:
+            raise ValueError(f"{names[i]}: the wall cell must be a positive finite length, got "
+                             f"{wall_cell_m[i]}")
+        if wall_cell_m[i] * 2 ** lv > ext[i]:
+            clamped.append(i)
+    axes = tuple(Axis(names[i], wall_cell_m[i] * 2 ** lv, 0) for i in range(3))
+    notes = ()
+    # WHERE THE DOMAIN IS SMALLER THAN THE BACKGROUND THE ASKED CELL IS NOT WHAT THIS PLAN GETS,
+    # and it has to SAY so rather than let `divisions`' own `max(1, round(...))` clamp it quietly.
+    # The clamp is always in the safe direction for resolution - one background row over the whole
+    # axis, halved `lv` times, is FINER than the cell that was asked for, never coarser - but it is
+    # never free, and `castellated_cells` prices the finer cell it actually produces. Measured on
+    # the 11.836 mm window: a 845.4286 um depth cell at 4 levels asks for a 13.5269 mm background,
+    # the domain gives one 11.836 mm row, and the wall cell comes out at 739.75 um.
+    if clamped:
+        notes += tuple(
+            f"{names[i]}: a {wall_cell_m[i] * 1e6:.4f} um wall cell at {lv} levels asks for a "
+            f"{wall_cell_m[i] * 2 ** lv * 1e6:.1f} um background and the domain is "
+            f"{ext[i] * 1e6:.1f} um across, so blockMesh takes ONE row and the wall cell comes out "
+            f"at {ext[i] / 2 ** lv * 1e6:.4f} um, finer than asked and priced as such"
+            for i in clamped)
+    wall_um = ", ".join(f"{v * 1e6:.4f}" for v in wall_cell_m)
+    bg_um = ", ".join(f"{a.background_m * 1e6:.4f}" for a in axes)
+    notes += (
+        f"the local refinement is snappy's own castellation at level {lv}, so this plan emits NO "
+        f"refineMesh stage and there are no transition cells for danglingCellRefine to abort on",
+        f"the background is the wall cell times 2**{lv} on every axis, because hexRef8 halves all "
+        f"three at every level and a cell's aspect ratio is therefore the background's: wall "
+        f"({wall_um}) um from background ({bg_um}) um",
+    )
+    return Plan(domain=domain, axes=axes, fine=domain, depth_planes=tuple(
+                    float(v) for v in depth_planes),
+                surface_levels=lv, across_axis=across_axis, depth_axis=depth_axis,
+                wetted_area_by_band_m2=tuple(
+                    tuple(float(v) for v in row) for row in wetted_area_by_band_m2),
+                notes=notes)
 
 
 def zones_are_separable(boxes: dict[str, Box], *, tol: float = 0.0) -> str:

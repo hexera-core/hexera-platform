@@ -64,6 +64,11 @@ def plan_to_dict(composed) -> dict:
         "extra": [{"box": {"name": r.box.name, "lo": list(r.box.lo), "hi": list(r.box.hi)},
                    "halvings": list(r.halvings)} for r in p.extra],
         "surface_levels": int(p.surface_levels),
+        # THE WETTED AREA TRAVELS WITH THE PLAN. A castellated plan is priced off an area and not
+        # off a box (`plan.castellated_cells`), the area comes from a CAD pass that cannot run on
+        # the mesher's image, and `plan_from_dict` rebuilds the Plan on the far side - so a plan
+        # that crossed without it would arrive priced at its background alone.
+        "wetted_area_by_band_m2": [[float(v) for v in row] for row in p.wetted_area_by_band_m2],
         "across_axis": int(p.across_axis), "depth_axis": int(p.depth_axis),
         "depth_planes": [float(x) for x in p.depth_planes],
         "notes": list(p.notes),
@@ -85,6 +90,8 @@ def plan_from_dict(d: dict):
                    for a in d["axes"]),
         fine=Box(fine.get("name") or "fine", tuple(fine["lo"]), tuple(fine["hi"])),
         surface_levels=int(d.get("surface_levels") or 0),
+        wetted_area_by_band_m2=tuple(
+            tuple(float(v) for v in row) for row in (d.get("wetted_area_by_band_m2") or ())),
         across_axis=int(d.get("across_axis") or 0),
         depth_axis=int(d.get("depth_axis") or 1),
         extra=tuple(Refined(Box(r["box"].get("name") or "extra", tuple(r["box"]["lo"]),
@@ -491,10 +498,26 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     report["ranks"] = {"ranks": _ranks, "why": _ranks_why}
     logger.info("bodyfit: the refinement and the snap run on %d rank(s) - %s",
                 _ranks, _ranks_why)
+    # WHETHER CASTELLATION RUNS IS THE PLAN'S OWN ANSWER AND NOT A SECOND KEY BESIDE IT.
+    # `castellate` used to be read straight off the payload while `surface_levels` sat in the same
+    # payload saying the opposite, and the two could not be made to agree by anything: a plan with
+    # levels on its surfaces and `castellate` false emits `refinementSurfaces fluid { level (n n); }`
+    # into a dict whose `castellatedMesh` is false, which is the shape that delivered a staircase
+    # and called it body-fitted. `Plan.castellated` is the one answer - levels on, ladder empty -
+    # and a payload that disagrees is a refusal rather than a silent winner.
+    want = bool(staged.get("castellate")) if "castellate" in staged else plan.castellated
+    if want != plan.castellated:
+        return {"rc": -3, "timed_out": False,
+                "log_tail": f"[BODYFIT] the plan says castellate={plan.castellated} "
+                            f"(surface_levels {plan.surface_levels}, halvings "
+                            f"{tuple(a.halvings for a in plan.axes)}) and the payload says "
+                            f"castellate={want}. snappy cannot castellate a mesh refineMesh has "
+                            f"left transition cells in, and it cannot tag a cellZone without "
+                            f"castellating, so these two have to agree"}
     chain = N.stages(plan, solid_zone=solid_zone, inside_solid=point, zoned=zoned,
                      ranks=_ranks,
                      depth_planes=plan.depth_planes or None,
-                     castellate=bool(staged.get("castellate") or False),
+                     castellate=plan.castellated,
                      layers=layers, layer_zones=layer_zones)
     # THE ZONE DICT THE CHAIN NEEDS WHEN CASTELLATION IS OFF, written with the measured point.
     # `native.stages` renders it from `dicts.surface_to_cell_zones`, so nothing is authored here.

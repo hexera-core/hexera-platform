@@ -237,7 +237,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # one a member of both, and OpenFOAM floods `already marked as being in zone` once per cell.
     payload["zoned"] = [[FLUID_STL, R.FLUID_REGION]]
     payload["solid_zone"] = R.SOLID_REGION
-    payload["castellate"] = False
+    # NOT A LITERAL FALSE ANY MORE. It was one, under a note in `native.stages` calling the value
+    # "a measured necessity", and that note was wrong: the hexRef8 abort it cited happens because
+    # `refineMesh` left transition cells, and `refineMesh` only runs because castellation is off.
+    # Measured on the real customer surface 14 Dec 2026 - castellation with no ladder does not
+    # abort, and it is the only recipe on this route that has ever moved a wall point off an axis.
+    # The value now comes from the plan, which is the only thing that knows whether it has a ladder.
+    payload["castellate"] = composed.plan.castellated
     payload["fidelity"] = fidelity
     # NO LAYER PASS IS ASKED FOR, AND THAT IS A DECISION WITH A MEASUREMENT BEHIND IT rather than
     # a key nobody set. `runner` reads `layers` off this payload and the layers gate answers N/A

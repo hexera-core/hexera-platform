@@ -129,15 +129,44 @@ def stages(plan: Plan, *, solid_zone: str,
     TO THE PLAN'S OWN `depth_planes`, because a stack is a different mesh from a uniform
     background - 28.1% more cells on the real plate - and a plan has to price the mesh it becomes.
 
-    `castellate` DEFAULTS TO FALSE, and that is a measured necessity rather than a preference.
-    snappy aborts in hexRef8 on a mesh `refineMesh` has left transition cells in, and the trigger -
-    `danglingCellRefine` - has no dict control. `refineMesh` is the only source of LOCAL refinement
-    here, and every structured alternative costs the tensor product (about 557M cells on this plate
-    against 67.8M), so castellation has to go. With it off the zones come from
-    `dicts.surface_to_cell_zones` instead of from castellation, and the measured mesh is better in
-    every way except one: max non-orthogonality 30.42 against 74.99, average 3.00 against 10.35, a
-    wall p99 of 0.958 um that PASSES where the castellated 3.109 fails - and a width CV of exactly
-    zero, because it is grid-quantised, where the castellated mesh follows the CAD's own 0.89%.
+    `castellate` DEFAULTS TO FALSE, AND THE NOTE THAT USED TO STAND HERE WAS WRONG. It said the
+    default was "a measured necessity" because snappy aborts in hexRef8 via `danglingCellRefine` on
+    a mesh `refineMesh` has left transition cells in. The abort is real and so is its trigger, but
+    the reasoning was CIRCULAR: `refineMesh` is the only local refiner on this route only BECAUSE
+    castellation is off, and castellation is off only BECAUSE `refineMesh` leaves the cells it
+    aborts on. Switch the local refinement to snappy's OWN castellation and there is no `refineMesh`
+    pass at all, hence no transition cells, hence nothing to abort on. Nobody had run that
+    combination on this part, and the cost of not running it was a delivered "body-fitted" plate
+    whose wall is 100.0000% axis-aligned - a staircase.
+
+    MEASURED, 14 Dec 2026, on a 3.869 x 11.836 x 3.200 mm window of the REAL customer coolant
+    surface (`corintis_fitted/fluid.stl`, md5 6eeda216...), eight background cells of the delivered
+    run's own lattice, every dictionary rendered by this module and `dicts`, OpenFOAM 2412 in the
+    delivered mesh image (sha 1:bd444ec2fa19):
+
+        arm   recipe                                     cells    snap     wall off-axis   wall vs CAD
+        A     SHIPPED: refineMesh (6,0,2) + level (0 0)  229,376   19.8 s    0.0000%        10.903 um
+        B4    castellation level (4 4), NO refineMesh    313,131  127.9 s   16.3004%         0.227 um
+        D4    as B4, background at the DELIVERED aspect  108,312  110.2 s   17.5014%        36.118 um
+
+    Arm A reproduces the delivered plate exactly - `total master points :0 of which attracted to`
+    on all 15 morph iterations, `Repatched 0 faces`, 229,376 cells in and 229,376 out, and
+    `measure.cell_from_patch_areas` reads its wall at 7.5571 x 845.4286 x 99.9997 um, the plan's
+    own figures to five digits. Arms B4 and D4 DID NOT ABORT. They attracted 71,456 and 23,575
+    master points, `splitMeshRegions` gave the two regions, and both read `Mesh OK`. The off-axis
+    share is the product's own instrument (`measure.offaxis_share`) against the same CAD clipped to
+    the same box, which reads 18.4205% at 10 degrees: arm A keeps 0.0% of the angled wall and arm
+    D4 keeps 95.0%.
+
+    SO THE DEFAULT STAYS FALSE FOR A DIFFERENT AND SMALLER REASON: what castellation costs, not
+    whether it runs. hexRef8 halves ALL THREE axes at every level, so the cell at the wall is the
+    background's own aspect ratio - which is why arm D sizes the background at
+    `delivered_cell * 2 ** levels` and lands on 13.0000 cells across the 98.2422 um passage with no
+    ladder at all (`plan.plan_castellated`). Priced on the real plate at level 4 that is
+    205,076,034 cells against the delivered 69,313,632 - 2.96x - and it is still 4.9x CHEAPER than
+    the 1,000,276,353 the shipped recipe costs to put the same wall on its fine lattice. 2.96x the
+    cells is over the one-hour mesh budget, so this is a plan the route can now BUILD and price and
+    not yet one it should pick by default: see `driver` and `plan.refuse_for_memory`.
 
     The refinements are emitted one axis at a time and in DESCENDING halving count, so the axis
     that needs the most work is done first. The cellSet is recreated before every refinement
