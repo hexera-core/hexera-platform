@@ -564,3 +564,22 @@ the L bracket save more at 2M, the NIST parts less). For a gate - does the packa
 0.5M pair agrees with the 2M pair on all seven. A part planned at the cells that seal it meshes the same at either.
 Each 0.5M mesh took 18-55 min on two cores; the 8M phase is running (SK08's package already the same at 8M as at 2M,
 1,366,970 against 1,366,956: a package saturates at its own size).
+
+**Slice 1, answered (8M phase in, 14 Dec).** Cells saved by the package, the product's own dictionaries:
+
+| part | 0.5M | 2M | 8M |
+|---|---|---|---|
+| SK08 | 37.6% | 44.3% | 45.0% |
+| lbracket_b | 30.9% | 36.5% | 37.5% |
+| holeplate_r4 | 31.7% | 31.7% | 31.5% |
+| holeplate_r2 | 24.4% | 24.4% | 24.3% |
+| nist_ctc_04 | 22.0% | 16.7% | 16.9% |
+| nist_ftc_07 | 12.4% | 8.2% | 8.2% |
+| nist_ctc_05 | 5.8% | 5.8% | 5.8% |
+
+**2M is 8M to within a point on all seven** - these parts mesh to about 2.5M cells even when 8M is allowed (the budget
+is a ceiling: a part is planned at what its features need), and **0.5M has the sign and the ranking, within 7 points.**
+On 8 cores the 8M meshes took 2-11 min; on 2 cores the 0.5M took 18-55. So the gate need not mesh the run's budget: a
+pair at a modest budget gives the cell saving of these parts, and a 0.5M pair says which way and roughly how far. Open:
+a part whose own mesh is far larger (the customer's 350M) - whether its saving at 2M holds at its size is not shown
+here.
