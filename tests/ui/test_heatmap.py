@@ -152,17 +152,12 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
     assert probe["inl"]["values"]["non_ortho"] == pytest.approx(0.0, abs=1e-5)
     assert probe["inl"]["over"] == []
 
-    # "Mark this spot" hands the face to the existing dispute path: one marker, ready to send
-    marked = live.evaluate(f"""(() => {{
+    # the reading card only reads (addendum 2): a change is asked in the chat, so its one button is Close
+    acts = live.evaluate(f"""(() => {{
       window._vdbg['{JOB}:heat'].probe('outlet', 0);
-      document.querySelector('#viewer-{JOB} .v-probe [data-a=mark]').click();
-      return {{markers: window._vdbg['{JOB}'].markers(),
-               probeGone: !document.querySelector('#viewer-{JOB} .v-probe'),
-               submit: document.getElementById('v-submit-{JOB}').textContent,
-               sendOff: document.getElementById('v-submit-{JOB}').disabled}};
+      return [...document.querySelectorAll('#viewer-{JOB} .v-probe .acts button')].map(b => b.textContent);
     }})()""")
-    assert marked["markers"] == 1 and marked["probeGone"]
-    assert marked["submit"] == "Send change" and not marked["sendOff"], marked
+    assert acts == ["Close"], acts
 
     # aspect ratio: cell 0 is a unit cube and reads 1.00; checkMesh's bar (1000) is far above
     # the mesh's range, so the scale spans the mesh's own values and no limit tick is drawn

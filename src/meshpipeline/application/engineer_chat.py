@@ -187,13 +187,18 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     row = {"key": key, "status": "failed", "reply": NO_ANSWER, "since": time.time()}
     try:
         REC.restore(str(session_id), here)
-        reply, plan = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
-                                        faces=list(faces or []), source=source,
-                                        images=_pictures(str(session_id), list(images or [])), running=running))
+        reply, plan, note = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
+                                              faces=list(faces or []), source=source,
+                                              images=_pictures(str(session_id), list(images or [])),
+                                              running=running))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "")
-        if not running:
-            # (while a run is going the run owns the record: an answer read from it never writes it back)
+        if running:
+            # while a run is going the run owns the record: this message (words, pictures, the answer) is kept beside
+            # it, and the record takes it in when the run ends - the next change takes it up
+            if note:
+                REC.add_midrun(here, str(session_id), note)
+        else:
             REC.save(here, str(session_id))
     except Exception:  # noqa: BLE001 - said plainly; the plan stands
         logger.warning("engineer chat: the talk turn failed - session=%s", session_id, exc_info=True)
@@ -208,7 +213,8 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 
 
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
-                source: dict | None, images: list | None = None, running: bool = False) -> tuple[str, str]:
+                source: dict | None, images: list | None = None,
+                running: bool = False) -> tuple[str, str, dict | None]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -221,7 +227,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
         step = await asyncio.to_thread(session_upload_path, session_id, GeometrySourceRef.from_payload(source))
     scene = here / "scene" / "scene.json"
     if not step and not scene.exists():
-        return "", ""
+        return "", "", None
     unit = 1.0
     if scene.exists():
         unit = float((json.loads(scene.read_text(encoding="utf-8")).get("loaded") or {}).get("unit_to_mm") or 1.0)
@@ -237,7 +243,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
-    return reply, str(session.s.get("card_plan") or "")
+    return reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None)
 
 
 __all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "offer_plan_again",

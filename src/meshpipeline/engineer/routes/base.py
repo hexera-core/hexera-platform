@@ -52,7 +52,8 @@ class Route(Protocol):
         ...
 
     def build(self, run_dir: Path, build_id: str, controls: list[dict[str, Any]], *,
-              budget_s: float) -> BuildResult:
+              stall_s: float = ...) -> BuildResult:
+        """Build until done; stopped only on a stall (run_child)."""
         ...
 
 
@@ -66,20 +67,61 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def run_child(module: str, args: list[str], *, budget_s: float, log: Path) -> tuple[int, float, str]:
-    """Run `python -m module args...` with a hard time limit; returns (exit code, seconds, last lines of its log).
-    Exit code -9 means it was stopped at the limit."""
+#: NO CLOCK ON A BUILD THAT MOVES (Areen, 14 Dec: big meshes can take hours): a build is stopped only when it shows no
+#: progress - no new line in its log, no new or growing file in its folder - for this long. Then it is a failed build:
+#: the engineer is told and tries something else, and the best mesh so far stands.
+STALL_S = 20 * 60.0
+#: the exit code of a build stopped on a stall
+STALLED = -9
+
+
+def _progress(log: Path, watch: Path | None) -> tuple:
+    """What a running build has written so far: each file's size and time (its log, and its folder's files)."""
+    files = [log, *(sorted(p for p in watch.rglob("*") if p.is_file()) if watch is not None and watch.exists() else [])]
+    sig = []
+    for p in files:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        sig.append((str(p), st.st_size, st.st_mtime_ns))
+    return tuple(sig)
+
+
+def run_child(module: str, args: list[str], *, log: Path, stall_s: float = STALL_S, watch: Path | None = None,
+              poll_s: float = 2.0) -> tuple[int, float, str]:
+    """Run `python -m module args...` until it ends - however long that is, while it makes progress (its log or its
+    `watch` folder changing). Returns (exit code, seconds, last lines of its log); exit code STALLED means it showed
+    no progress for `stall_s` and was stopped."""
+    return run_watched([sys.executable, "-m", module, *args], log=log, env=_child_env(), stall_s=stall_s,
+                       watch=watch, poll_s=poll_s)
+
+
+def run_watched(argv: list[str], *, log: Path, cwd: Path | None = None, env: dict[str, str] | None = None,
+                stall_s: float = STALL_S, watch: Path | None = None,
+                poll_s: float = 2.0) -> tuple[int, float, str]:
+    """Run a program until it ends, its output in `log`: stopped only when neither its log nor its `watch` folder
+    has changed for `stall_s` (exit code STALLED). Returns (exit code, seconds, last lines of its log)."""
     t0 = time.monotonic()
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as fh:
-        proc = subprocess.Popen([sys.executable, "-m", module, *args], stdout=fh, stderr=subprocess.STDOUT,
-                                env=_child_env(), start_new_session=(os.name != "nt"))
-        try:
-            code = proc.wait(timeout=max(1.0, float(budget_s)))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            code = -9
+        proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd, env=env,
+                                start_new_session=(os.name != "nt"))
+        last, moved = _progress(log, watch), time.monotonic()
+        while True:
+            try:
+                code = proc.wait(timeout=max(0.01, float(poll_s)))
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = _progress(log, watch)
+            if now != last:
+                last, moved = now, time.monotonic()
+            elif time.monotonic() - moved > float(stall_s):
+                proc.kill()
+                proc.wait()
+                code = STALLED
+                break
     tail = ""
     try:
         tail = "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:])

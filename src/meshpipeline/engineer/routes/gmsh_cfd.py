@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from meshpipeline.engineer.routes.base import BuildResult, run_child, write_json
+from meshpipeline.engineer.routes.base import STALL_S, STALLED, BuildResult, run_child, run_watched, write_json
 from meshpipeline.engineer.routes.gmsh_fea import GmshFea
 
 MODULE = "meshpipeline.engineer.routes.gmsh_cfd"
@@ -50,13 +49,13 @@ class GmshCfd(GmshFea):
         return [{"id": "valid", "says": "no inverted elements", "measure": {"what": "inverted"}, "at_most": 0}]
 
     def build(self, run_dir: Path, build_id: str, controls: list[dict[str, Any]], *,
-              budget_s: float) -> BuildResult:
+              stall_s: float = STALL_S) -> BuildResult:
         out = run_dir / "builds" / build_id
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(out), "controls": controls,
-               "scene": str(run_dir / "scene" / "scene.json"), "threads": self.threads, "budget_s": budget_s}
+               "scene": str(run_dir / "scene" / "scene.json"), "threads": self.threads}
         write_json(out / "job.json", job)
-        code, seconds, tail = run_child(self.module, ["build", str(out / "job.json")], budget_s=budget_s,
-                                        log=out / "build.log")
+        code, seconds, tail = run_child(self.module, ["build", str(out / "job.json")], stall_s=stall_s,
+                                        log=out / "build.log", watch=out)
         res_path = out / "result.json"
         if res_path.exists():
             res = json.loads(res_path.read_text(encoding="utf-8"))
@@ -64,7 +63,8 @@ class GmshCfd(GmshFea):
             if code != 0 and r.ok:
                 r.ok, r.error = False, f"the mesher stopped (exit {code}): {tail}"
             return r
-        why = "it ran out of its time" if code == -9 else f"the mesher stopped (exit {code})"
+        why = ("it made no progress for a long stretch (nothing new in its log or folder), so it was stopped"
+               if code == STALLED else f"the mesher stopped (exit {code})")
         return BuildResult(build_id=build_id, ok=False, seconds=round(seconds, 1), engine=self.name,
                            error=f"{why}: {tail}")
 
@@ -407,13 +407,15 @@ def _openfoam(out: Path) -> dict[str, Any]:
     words = []
     ok = True
     for cmd, log in (("gmshToFoam ../mesh_m.msh -case .", "gmshToFoam.log"), ("checkMesh -case .", "checkMesh.log")):
-        try:
-            p = subprocess.run(["bash", "-lc", prefix + cmd], cwd=case, capture_output=True, text=True, timeout=1800)
-            (case / log).write_text(p.stdout + p.stderr, encoding="utf-8")
-            if p.returncode != 0:
+        try:      # (no clock: stopped only on a stall, like the build itself - routes/base.run_watched)
+            code, _s, _tail = run_watched(["bash", "-lc", prefix + cmd], log=case / log, cwd=case, watch=case)
+            if code == STALLED:
+                ok = False
+                words.append(f"{cmd.split()[0]} made no progress for a long stretch and was stopped")
+            elif code != 0:
                 ok = False
                 words.append(f"{cmd.split()[0]} failed")
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except OSError as exc:
             ok = False
             words.append(f"{cmd.split()[0]} did not run: {exc}")
         if log == "gmshToFoam.log" and ok:

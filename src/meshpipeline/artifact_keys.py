@@ -37,6 +37,12 @@ def engineer_record_key(session: str) -> str:
     return f"sessions/{session}/engineer/record.tar.gz"
 
 
+def engineer_midrun_key(session: str) -> str:
+    """The messages sent while a run was going (the user's words and pictures, the engineer's answer), kept beside
+    the record until the record takes them in: the run owns the record while it goes (engineer/record.py)."""
+    return f"sessions/{session}/engineer/midrun.tar.gz"
+
+
 def engineer_chat_key(session: str, name: str) -> str:
     """The engineer's chat state for one conversation (application/engineer_chat.py): the reply owed, the plan."""
     return f"sessions/{session}/engineer/{name}"

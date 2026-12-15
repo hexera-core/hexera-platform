@@ -1,8 +1,10 @@
 # Responsibility: Verify in a real browser that face picking stays on for the whole plan step (NOTE-17, NOTE-18): pick
-#   two faces, send a requirement, and the next click on the model still picks a face - after a reply that came in the
+#   two faces, send a requirement (the chips leave the box with it, as in Claude's chat), and the next click on the
+#   model still picks a face - after a reply that came in the
 #   send's own answer and after one that came later with the poll, with the plan bar's list opened and closed, after
 #   the window is resized, and while "Reading…" still stands (that pick stays for the next message). The sent faces
-#   stay marked on the model in the quiet colour (--pick-kept), the faces picked for the next message in the accent;
+#   stay marked on the model in the quiet colour (--pick-kept), the faces picked for the next message in the accent,
+#   the rest in the part's own colour (--part-body);
 #   a mark goes with its requirement and with the run. One plan card, where it was. A reload at the plan step draws
 #   the part again, settled, so its faces can be picked.
 # Boundaries: the page's own wiring (ui/js/main.js); the server is stood in for in the page, like the real one: the
@@ -241,26 +243,32 @@ def _shot(live, name: str) -> None:
         fh.write(base64.b64decode(data))
 
 
-def _colours(live) -> tuple:
+def _colours(live) -> dict:
+    """The theme's three colours on the model: the pick (--accent), a sent face's mark (--pick-kept), the part."""
     rgb = live.evaluate("""(async () => { const { themeRgb } = await import('/static/js/viewer/toolbar.js');
-      return [themeRgb('--accent', [0, 0, 0]), themeRgb('--pick-kept', [0, 0, 0])]; })()""")
-    return tuple(tuple(int(round(255 * v)) for v in c) for c in rgb)
+      return [themeRgb('--accent', [0, 0, 0]), themeRgb('--pick-kept', [0, 0, 0]), themeRgb('--part-body', [0, 0, 0])];
+    })()""")
+    return dict(zip(("bright", "quiet", "body"), (tuple(int(round(255 * v)) for v in c) for c in rgb), strict=True))
 
 
-def _kind(px, accent) -> str:
-    """'bright' (the accent: red >= 70% of it, the rest within 35 of its own), 'quiet' (red leads clearly, but the
-    other two well above the accent's), or 'grey' (no lead: the part)."""
-    r, g, b = px
-    lead = r - max(g, b)
-    if r >= 0.7 * accent[0] and max(g, b) <= max(accent[1], accent[2]) + 35:
-        return "bright"
-    if lead >= 25 and min(g, b) > max(accent[1], accent[2]) + 35:
-        return "quiet"
-    return "grey" if abs(lead) < 18 else "other"
+def _hue(px) -> tuple:
+    s = float(sum(px)) or 1.0
+    return tuple(v / s for v in px)
+
+
+def _kind(px, refs) -> str:
+    """Which of the theme's colours a lit pixel is: the nearest by hue (its share of red, green and blue - the same
+    for a face in light and in shade), or 'other' when it is near none of them."""
+    if sum(px) < 60:
+        return "other"
+    h = _hue(px)
+    gap = {k: math.dist(h, _hue(c)) for k, c in refs.items()}
+    best = min(gap, key=gap.get)
+    return best if gap[best] < 0.06 else "other"
 
 
 def _look(live, view: str | None) -> dict:
-    """The parts model from `view` (None: as it is): per face, how many of its samples are bright, quiet, grey."""
+    """The parts model from `view` (None: as it is): per face, how many of its samples are bright, quiet, body."""
     if view:
         # the parts model is drawn in its own millimetres
         pos, foc = {"front": ([OX + LENGTH / 2, OY - 0.55, OZ + 0.35], [OX + LENGTH / 2, OY, OZ]),
@@ -279,13 +287,13 @@ def _look(live, view: str | None) -> dict:
     from PIL import Image
     img = Image.open(io.BytesIO(base64.b64decode(live._send("Page.captureScreenshot", {"format": "png"})["data"]))).convert("RGB")
     dpr = float(live.evaluate("window.devicePixelRatio || 1"))
-    accent, _ = _colours(live)
+    refs = _colours(live)
     out: dict = {}
     for x, y, f in pts:
         px = img.getpixel((int(x * dpr), int(y * dpr)))
-        k = _kind(px, accent)
-        out.setdefault(f, {"bright": 0, "quiet": 0, "grey": 0, "other": 0})[k] += 1
-        if k in ("grey", "other"):
+        k = _kind(px, refs)
+        out.setdefault(f, {"bright": 0, "quiet": 0, "body": 0, "other": 0})[k] += 1
+        if k in ("body", "other"):
             ODD.append((f, k, x, y, px))
     return out
 
@@ -312,6 +320,9 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     _wait_view(live)
     s = live.evaluate("window.__t.state()")
     assert s["chips"] == [] and s["ready"] and s["cards"] == 1, s
+    # the chips went with the message: the user's bubble shows them
+    sent = live.evaluate("[...document.querySelectorAll('#cc .att-face')].map(e => e.textContent.trim())")
+    assert sent[-2:] == ["Face 1", "Face 2"], sent
     # no checklist above the box (Areen, 14 Dec): no count of requirements to open
     assert live.evaluate("document.querySelectorAll('#plan-bar .pb-count').length") == 0
     # THE NEXT CLICK ON THE MODEL PICKS A FACE (the live fault: it only turned the model), and a second click drops it
@@ -321,11 +332,11 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     live.click(xy[0], xy[1])
     live.wait_for("window.__t.state().chips.length === 0", timeout=10, what="the face dropped by a second click")
     assert sorted(live.evaluate("window.__t.state().marked")) == ["Face_1", "Face_2"]
-    # THE SENT FACES STAY MARKED, quiet, from two angles; the rest is grey
+    # THE SENT FACES STAY MARKED, quiet, from two angles; the rest is the part's own colour
     for view in ("front", "end"):
         seen = _look(live, view)
         _all(seen, ["Face_1", "Face_2"] if view == "front" else ["Face_2"], "quiet")
-        _all(seen, [f for f in ("Face_3", "Face_7") if f in seen], "grey")
+        _all(seen, [f for f in ("Face_3", "Face_7") if f in seen], "body")
     _look(live, "front")
     _shot(live, "01_after_first_send_marks.png")
     # 2) THE NEXT CLICK STILL PICKS
@@ -367,7 +378,7 @@ def test_picking_stays_on_after_each_requirement_and_sent_faces_stay_marked(live
     s = live.evaluate("window.__t.state()")
     assert sorted(s["marked"]) == ["Face_3", "Face_6", "Face_7"], s
     seen = _look(live, "front")
-    _all(seen, ["Face_1", "Face_2"], "grey")
+    _all(seen, ["Face_1", "Face_2"], "body")
     _all(seen, ["Face_3"], "quiet")
     # 6) THE RUN STARTS (the intake's viewer goes, main.js attachJob): no mark, no light is left
     live.evaluate("window.__t.IV.endIntake()")

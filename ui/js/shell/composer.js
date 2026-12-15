@@ -633,8 +633,7 @@ async function sendText(txt, { again = false, extra = null } = {}) {
   const carries = !!(extra && (extra.attachments.length || extra.faces.length));
   if ((!txt && !carries) || !sessionId) return;
   // the chips this message carries (chips.payload's own rule): only they go once it is in
-  // a STICKY chip (a face picked on a delivered mesh) is the selection itself: it rides along and stays
-  const carried = carries ? chips.items("chat").filter((i) => !i.pending && i.value != null && !i.sticky).map((i) => i.key) : [];
+  const carried = carries ? chips.items("chat").filter((i) => !i.pending && i.value != null).map((i) => i.key) : [];
   clearNewRunOffer();
   inp.value = ""; autoResize(inp);
   // the user's bubble shows what they attached, as the conversation will show it after a reload
@@ -681,8 +680,8 @@ async function sendText(txt, { again = false, extra = null } = {}) {
       return;
     }
     if (d.done && d.job_id) deps.onJobStarted(d.job_id);
-    // A CHANGE ASKED HERE ON THE DELIVERED MESH (CHAT-llm13): its reply is said above; the run is a change, as one sent
-    // from the Changes box - that mesh held as "being changed", its faces ringed on the new one
+    // A CHANGE ASKED HERE ON THE DELIVERED MESH (CHAT-llm13): its reply is said above; the run is a change - that mesh
+    // held as "being changed", its faces ringed on the new one
     else if (d.change_of && d.job_id) deps.onChangeStarted(d.change_of, d.job_id, { faces: d.change_faces || [], sessionId });
     else if (_stageOpen || String(d.reply || "").startsWith(DRAWING_PREFIX)) holdForDrawing();
     else enableInput();

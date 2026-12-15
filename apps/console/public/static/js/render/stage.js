@@ -1041,7 +1041,7 @@ export const Stage = {
     this._repairRow();
     ROW_KEYS.forEach(k=>{this.rows[k].el.hidden=true;});
     const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent='Repairing your CAD';},
-  /* A CHANGE TO A DELIVERED MESH (Send change on the result): the same one progress box, under a header that says it is
+  /* A CHANGE TO A DELIVERED MESH (asked in the chat on the result): the same one progress box, under a header that says it is
      the user's change being applied - never a bare "Generating mesh" that reads as starting over. */
   isChangeRun(){return !!this._changeRun;},
   changeRun(){this.ensureProc();this._changeRun=true;

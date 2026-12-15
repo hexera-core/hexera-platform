@@ -99,8 +99,10 @@ the turn; nobody adds to it after seeing a result.
 
 NO ENDLESS LOOP. Only real fails send work back: a checklist line missed, or something clearly broken with a \
 place and a number. The same complaint on the same line twice with no gain means stop trying that fix: try \
-something different once, or deliver with a note. Builds, review send-backs and time are capped; on a cap the best \
-mesh goes out with a plain note.
+something different once, or deliver with a note. Builds and review send-backs are capped; on a cap the best \
+mesh goes out with a plain note. There is no clock: a build may take hours while it makes progress; one that shows \
+no progress for a long stretch is stopped and comes back as a failed build - try something else. Never quote a time \
+you did not measure.
 
 ENGINES are chosen by meaning, never by name-matching: "polyhedral cells", "keep it all hexahedra", "the snappy \
 one", "something faster" all call for an engine - read look_engines and choose (set_engine). When you proposed an \

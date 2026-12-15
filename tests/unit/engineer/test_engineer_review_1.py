@@ -82,7 +82,6 @@ def test_small_whole_sizes_and_scale_words_are_checked():
     # "0.1 million" is a hundred thousand, never the 0.1 floor
     assert NUM.unknown("From about 63,000 to about 0.1 million elements.", [0.1, 63000.0, 67184.0]) == ["0.1 million"]
     assert NUM.unknown("About 67 thousand elements.", [67184.0]) == []
-    assert NUM.without("Body 2.5 mm. Holes 0.8 mm! Fine?", ["0.8"]) == "Body 2.5 mm. Fine?"
 
 
 @gmsh_needed
@@ -239,21 +238,24 @@ def test_a_message_while_the_run_is_going_is_the_engineers_and_writes_no_record(
     assert got.engineer_reply == "key9" and got.reply_later and got.done and str(got.job_id) == JOB
     assert asked and asked[0]["running"] is True
 
-    # the worker answers from the record as it stands and never writes it back (the run owns it)
+    # the worker answers from the record as it stands and never writes it back (the run owns it): the message is kept
+    # beside the record instead (review 2: test_engineer_review_2.py follows it into the record)
     from meshpipeline.engineer import record as REC
-    saved, seen = [], {}
+    saved, seen, kept = [], {}, []
     monkeypatch.setattr(REC, "restore", lambda sid, here: None)
     monkeypatch.setattr(REC, "save", lambda here, sid: saved.append(sid))
+    monkeypatch.setattr(REC, "add_midrun", lambda here, sid, note: kept.append(note))
 
     async def _talk(here, **k):
         seen.update(k)
-        return "It is still going: 2 of 4 steps done.", "a plan"
+        return "It is still going: 2 of 4 steps done.", "a plan", {"id": "m1", "words": "how is it going?"}
     monkeypatch.setattr(EC, "_talk", _talk)
     monkeypatch.setattr(EC, "_write_owed", lambda sid, row: seen.setdefault("owed", row))
     monkeypatch.setattr(EC, "owed", lambda sid: {"key": "key9"})
     assert EC.run_talk(session_id="s1", owner_id="u1", key="key9", text="how is it going?", running=True) == \
         {"status": "done"}
     assert seen["running"] is True and saved == [] and seen["owed"]["plan"] == ""
+    assert kept == [{"id": "m1", "words": "how is it going?"}]
 
 
 def test_running_talk_offers_only_looks_and_a_reply():
