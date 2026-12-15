@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from meshpipeline.contracts.model_inference import ModelRoundResult, ToolCallRequest
@@ -39,11 +40,29 @@ def takes_effort(port: Any) -> bool:
         return False
 
 
+#: THE TIMING LINES IN THE RECORD (live run 2, 15 Dec: the worker's log never reaches Cloud Logging): one JSON line per
+#: model call and per build in the engineer's folder, kept in the record and beside it in the store
+#: (engineer/record.save: sessions/<session>/engineer/timings.jsonl) - read without a shell on the worker
+TIMINGS = "timings.jsonl"
+
+
+def keep_row(row: dict[str, Any], log_to: Path | None) -> None:
+    """One timing line added to the folder's timings file (`log_to`); never a reason to fail the work."""
+    if log_to is None:
+        return
+    try:
+        log_to.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_to, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": round(time.time(), 3), **row}, sort_keys=True, default=str) + "\n")
+    except OSError:
+        logger.info("engineer: a timing line was not kept", exc_info=True)
+
+
 def log_call(role: str, *, effort: str, rounds: int, reply: ModelRoundResult | None, seconds: float,
-             job_id: str = "") -> dict[str, Any]:
+             job_id: str = "", log_to: Path | None = None) -> dict[str, Any]:
     """WHERE THE TIME GOES (Areen, 15 Dec): one structured line per model call - who asked, how hard it thought,
     which round of the turn, the tokens in (and how many were read from or written to the prompt cache), the tokens
-    out and the seconds. No prompt text. Returns the fields (tests read them)."""
+    out and the seconds. No prompt text. Logged, and kept in `log_to` (TIMINGS). Returns the fields."""
     row = {"role": role, "effort": effort, "round": int(rounds), "seconds": round(float(seconds), 2),
            "input_tokens": int(getattr(reply, "input_tokens", 0) or 0),
            "cache_read_tokens": int(getattr(reply, "cached_input_tokens", 0) or 0),
@@ -51,10 +70,11 @@ def log_call(role: str, *, effort: str, rounds: int, reply: ModelRoundResult | N
            "output_tokens": int(getattr(reply, "output_tokens", 0) or 0),
            "ok": bool(reply is not None and getattr(reply, "ok", False)), "job_id": str(job_id or "")}
     logger.info("engineer_model_call %s", json.dumps(row, sort_keys=True))
+    keep_row(row, log_to)
     return row
 
 
-def timed_checker(port: ModelPort, *, effort: str = "", job_id: str = "") -> ModelPort:
+def timed_checker(port: ModelPort, *, effort: str = "", job_id: str = "", log_to: Path | None = None) -> ModelPort:
     """The checker's port with its one log line per call (it always runs at its route's own effort)."""
     rounds = {"n": 0}
 
@@ -67,7 +87,7 @@ def timed_checker(port: ModelPort, *, effort: str = "", job_id: str = "") -> Mod
             return reply
         finally:
             log_call("checker", effort=effort, rounds=rounds["n"], reply=reply, seconds=time.monotonic() - t0,
-                     job_id=job_id)
+                     job_id=job_id, log_to=log_to)
 
     return call
 

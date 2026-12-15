@@ -37,6 +37,12 @@ def engineer_record_key(session: str) -> str:
     return f"sessions/{session}/engineer/record.tar.gz"
 
 
+def engineer_timings_key(session: str) -> str:
+    """The engineer's timing lines for one conversation, beside its record (engineer/ports.TIMINGS): one JSON line
+    per model call (role, effort, round, tokens, seconds) and per build (seconds, ok, error)."""
+    return f"sessions/{session}/engineer/timings.jsonl"
+
+
 def engineer_midrun_key(session: str, name: str) -> str:
     """The messages sent while a run was going (the user's words and pictures, the engineer's answer), each in its own
     slot beside the record until a run or the record takes it in; the claims that build one once, the runs whose

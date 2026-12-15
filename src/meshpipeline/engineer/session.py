@@ -32,6 +32,7 @@ from meshpipeline.engineer.mesh_facts import MeshFacts
 from meshpipeline.engineer.ports import timed_checker
 from meshpipeline.engineer.routes.base import STALL_S, BuildResult, write_json
 from meshpipeline.engineer.scene import Scene, named_camera, view_basis
+from meshpipeline.engines import size_claims as BND
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,11 @@ def _effective(controls: list[dict[str, Any]]) -> set[str]:
     return set(seen.values())
 
 
+def _short_why(text: Any) -> str:
+    """The engineer's reason for a rebuild as one short status line (engines/size_claims.short_reason)."""
+    return BND.short_reason(str(text or ""))
+
+
 def _plain_yes(words: str) -> bool | None:
     """The intake's one consent reader (kept guard: a plain yes binds to what was proposed). None when unavailable."""
     try:
@@ -170,7 +176,9 @@ class EngineerSession:
         self.routes = routes
         self.engineer = engineer
         # (the checker's calls each say their tokens and seconds in one log line: engineer/ports.log_call)
-        self.checker = timed_checker(checker, effort="route") if checker is not None else None
+        from meshpipeline.engineer.ports import TIMINGS
+        self.timings = self.dir / TIMINGS
+        self.checker = timed_checker(checker, effort="route", log_to=self.timings) if checker is not None else None
         self.caps = caps or Caps()
         self.clock = clock
         #: the product's own final code check on a built mesh (the same floor as the delivery gate): (the build's
@@ -669,7 +677,8 @@ class EngineerSession:
                 continue
             finally:
                 log_call("engineer", effort=effort or "route", rounds=self.t.get("rounds", 0), reply=reply,
-                         seconds=time.monotonic() - t0, job_id=str(getattr(self, "job_id", "") or ""))
+                         seconds=time.monotonic() - t0, job_id=str(getattr(self, "job_id", "") or ""),
+                         log_to=self.timings)
             if reply.ok:
                 return reply
         return None
@@ -689,6 +698,10 @@ class EngineerSession:
         """What the tool about to run is doing, in plain words for the chat's status line: from the tool's name only,
         never a number it has not measured (the build's own number is the build's name)."""
         if name == "build":
+            why = self.t.get("rebuild_why") if self.t.get("builds") else ""
+            if why:
+                # WHY IT BUILDS AGAIN, in the run box (live run 2, 15 Dec: 26 min of "Still designing the mesh")
+                return f"Building mesh {self.s.get('next_build', 1)} again: {why}"
             return f"Building mesh {self.s.get('next_build', 1)}…"
         if name.startswith("set_") or name == "remove_commands":
             return "Setting up the mesh…"
@@ -711,7 +724,9 @@ class EngineerSession:
         if self.on_tool is not None:
             # (said only for a tool that runs: a refused build never shows "Building mesh 2...")
             try:
-                self.on_tool(self.doing_words(name))
+                said = self.on_tool(self.doing_words(name))
+                if asyncio.iscoroutine(said):
+                    await said         # (the run's own status line: the run box - application side is plain)
             except Exception:      # noqa: BLE001 - a status line never stops the work
                 logger.info("engineer: a status line was not said", exc_info=True)
         try:
@@ -1138,6 +1153,38 @@ class EngineerSession:
         self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing, "sent": sent})
         return None, sent
 
+    def _size_range(self, bid: str | None) -> dict[str, float | None]:
+        """A built mesh's measured smallest and largest element (mm), for the bound check (engines/size_claims)."""
+        size = ((self.s["builds"].get(bid or "") or {}).get("numbers") or {}).get("size_mm") or {}
+        got = {}
+        for k in ("min", "max"):
+            try:
+                got[f"size_{k}"] = float(size[k]) if size.get(k) is not None else None
+            except (TypeError, ValueError):
+                got[f"size_{k}"] = None
+        return got
+
+    def _claims(self, message: str, bid: str | None) -> tuple[dict[str, Any] | None, str]:
+        """A whole-mesh size bound the measured mesh `bid` breaks, or an internal build id, sent back to the engineer
+        (live run 2, 15 Dec: "less than 1.5 mm everywhere" with a 2.32 mm largest element; "b6" in a reply). Out of
+        refusals: the ids are said as meshes and the message goes as it is - its numbers are each in the record."""
+        wrong = BND.misses(message, **self._size_range(bid)) if bid else []
+        ids = BND.build_ids(message)
+        if not wrong and not ids:
+            return None, message
+        self.t["number_refusals"] = self.t.get("number_refusals", 0) + 1
+        if self.t["number_refusals"] > NUMBER_REFUSALS:
+            self.t.setdefault("unchecked_numbers", []).append({"message": message, "bounds": wrong, "ids": ids})
+            return None, BND.without_build_ids(message)
+        why = []
+        if wrong:
+            why.append("these bounds are not true of the measured mesh: " + "; ".join(wrong)
+                       + ". Say the measured largest (or smallest) element, or say which part of the mesh you mean")
+        if ids:
+            why.append(f"the user never sees build ids ({', '.join(ids)}): say the mesh as they know it (the mesh "
+                       "you delivered, the one before it, its element count)")
+        return {"refused": ". ".join(why) + "."}, ""
+
     def _numbers_refused(self, missing: list[str], kind: str) -> dict[str, Any] | None:
         self.t["number_refusals"] += 1
         if self.t["number_refusals"] > NUMBER_REFUSALS:
@@ -1186,6 +1233,9 @@ class EngineerSession:
                                                    stall_s=self.caps.stall_s)
         rec = {**res.to_dict(), "engine": self.s["engine"], "controls": [dict(c) for c in self.s["controls"]],
                "note": str(a.get("note") or ""), "turn": len(self.s["turns"]), "time": round(time.time(), 3)}
+        from meshpipeline.engineer.ports import keep_row
+        keep_row({"role": "build", "build": bid, "seconds": res.seconds, "ok": bool(res.ok),
+                  "elements": getattr(res, "elements", None), "error": str(res.error or "")[:600]}, self.timings)
         measured: dict[str, Any] = {}
         before: dict[str, Any] = {}
         final: list[dict[str, Any]] = []
@@ -1348,6 +1398,7 @@ class EngineerSession:
                 return {"refused": f"the same complaint came back with no gain {STUCK_STOP} times in a row on "
                                    f"{', '.join(self._stuck())}: decide deliver, with a plain note"}
             self.t["rebuild_decided"] = True
+            self.t["rebuild_why"] = _short_why(a.get("how_far_off") or a.get("why"))
             return {"ok": True, "next": "change the commands, then build"}
         if a.get("action") != "deliver":
             return {"refused": "action is rebuild or deliver"}
@@ -1494,6 +1545,10 @@ class EngineerSession:
                             "delivering": self._delivering(self.t.get("best") or "")}
                 self.t.setdefault("unchecked_numbers", []).append({"message": message, "numbers": missing})
                 message = ""
+        if message:
+            refused, message = self._claims(message, self.t.get("best"))
+            if refused:
+                return {**refused, "delivering": self._delivering(self.t.get("best") or "")}
         await self._deliver(out, message or self._fallback_words("report"))
         return {"delivered": self.t.get("best")}, [], True
 
@@ -1517,14 +1572,30 @@ class EngineerSession:
             plan = ""
             expect = None
             self.t.setdefault("unchecked_numbers", []).append({"message": said, "numbers": missing, "sent": message})
+        refused, message = self._claims(message, self.s.get("delivered"))
+        if refused:
+            return refused
         self._keep_expect(expect)
         if plan:
             self.s["card_plan"] = plan
             self.s["plan_to_build"] = True
+        elif self.s.get("delivered"):
+            # PROCEED FOLLOWS WHAT IS SET, not whether the reply filled `plan` (live run 2, 15 Dec: five change plans
+            # after a run said "Press Proceed to build" and none had a Proceed - the model left `plan` out): commands
+            # that differ from the delivered mesh's are a change waiting to be built
+            self.s["plan_to_build"] = self._change_waits()
         self.t["reply"] = message
         self._say(out, message)
         self.t["phase"] = "done"
         return {"said": True}, [], True
+
+    def _change_waits(self) -> bool:
+        """Whether the commands (or the engine) now set differ from the delivered mesh's: a change to build."""
+        b = self.s["builds"].get(self.s.get("delivered") or "") or {}
+        if not b:
+            return bool(self.s["controls"])
+        return _effective(self.s["controls"]) != _effective(b.get("controls") or []) \
+            or self.s["engine"] != (b.get("engine") or self.s["engine"])
 
     def _t_ask_user(self, a, out):
         q = str(a.get("question") or "").strip()

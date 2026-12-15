@@ -18,7 +18,12 @@ def _store(execute):
     return store
 
 
-def test_the_write_carries_both_preconditions_and_reports_success(tmp_path):
+@pytest.mark.parametrize("endpoint,header,value", [("storage.googleapis.com", "x-goog-if-generation-match", "0"),
+                                                   ("minio:9000", "If-None-Match", "*")])
+def test_the_write_carries_its_backends_own_precondition_alone(tmp_path, monkeypatch, endpoint, header, value):
+    # live run 2: both headers on every write left GCS to read an S3 header it documents for reads only
+    import meshpipeline.settings.providers as provcfg
+    monkeypatch.setattr(provcfg, "MINIO_ENDPOINT", endpoint)
     seen = {}
 
     def execute(method, bucket, key, body=None, headers=None):
@@ -27,7 +32,8 @@ def test_the_write_carries_both_preconditions_and_reports_success(tmp_path):
     f.write_bytes(b"v")
     assert _store(execute).create_object_if_absent(local_path=f, object_key="w/shard-0") is True
     assert seen["method"] == "PUT" and seen["key"] == "w/shard-0" and seen["body"] == b"v"
-    assert seen["headers"]["If-None-Match"] == "*" and seen["headers"]["x-goog-if-generation-match"] == "0"
+    assert seen["headers"][header] == value
+    assert not {"If-None-Match", "x-goog-if-generation-match"} - {header} & set(seen["headers"])
 
 
 @pytest.mark.parametrize("code", ["PreconditionFailed", "ConditionalRequestConflict"])

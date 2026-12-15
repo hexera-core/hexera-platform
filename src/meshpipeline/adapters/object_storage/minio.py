@@ -94,28 +94,49 @@ class MinioStore:
         except Exception as exc:  # noqa: BLE001
             raise StorageError(f"minio upload failed for {key}: {exc}") from exc
 
+    #: THE CREATE-ONLY PRECONDITION EACH BACKEND DOCUMENTS (live run 2, 15 Dec: a message sent during a run was "not
+    #: kept"): Google Cloud Storage's is `x-goog-if-generation-match: 0` - its `If-None-Match` is documented for reads
+    #: only - and S3's and MinIO's is `If-None-Match: *`. Both were sent on every write, leaving GCS to make what it
+    #: would of a header it does not document on a PUT. Now the backend's own header goes first, alone.
+    _GCS_CREATE = {"x-goog-if-generation-match": "0"}
+    _S3_CREATE = {"If-None-Match": "*"}
+    #: a server that does not take a precondition header says so with one of these (nothing was written)
+    _HEADER_REFUSED = ("NotImplemented", "InvalidArgument", "InvalidRequest")
+
+    def _create_headers(self) -> list[dict[str, str]]:
+        google = str(provcfg.MINIO_ENDPOINT or "").split(":")[0].lower().endswith("googleapis.com")
+        return [self._GCS_CREATE, self._S3_CREATE] if google else [self._S3_CREATE, self._GCS_CREATE]
+
     def create_object_if_absent(self, *, local_path: Path, object_key: str,
                                 content_type: str | None = None) -> bool:
         """Write the file as `object_key` only if nothing is there; True if this call wrote it, False if it
-        already existed. A PRECONDITION write, atomic on the server: `If-None-Match: *` (S3 and MinIO) and
-        `x-goog-if-generation-match: 0` (Google Cloud Storage's own header on its S3-interoperability endpoint)
-        are both sent, each backend honouring the one it knows. The low-level request is used because
-        fput_object offers no way to add a precondition. NOT verified against a live bucket here; the first
-        wave must be preceded by a two-writer probe (see the model ledger's MarkerStore)."""
+        already existed. A PRECONDITION write, atomic on the server, with the backend's own create-only header
+        (_create_headers); a server that refuses that header outright (it writes nothing) is asked once more with
+        the other one. The low-level request is used because fput_object offers no way to add a precondition.
+        Proven on the live bucket by tools/probe_create_once.py; on a stand-in server by the unit tests."""
         key = normalize_key(object_key)
-        try:
-            client = self._client()
-            self._ensure_bucket(client)
-            client._execute(
-                "PUT", self._bucket, key, body=Path(local_path).read_bytes(),
-                headers={"Content-Type": content_type or "application/octet-stream",
-                         "If-None-Match": "*", "x-goog-if-generation-match": "0"})
-            return True
-        except Exception as exc:  # noqa: BLE001
-            if getattr(exc, "code", "") in ("PreconditionFailed", "ConditionalRequestConflict") \
-                    or getattr(exc, "status", None) in (409, 412):
-                return False
-            raise StorageError(f"minio conditional create failed for {key}: {exc}") from exc
+        body = Path(local_path).read_bytes()
+        client = None
+        last: Exception | None = None
+        for cond in self._create_headers():
+            try:
+                if client is None:
+                    client = self._client()
+                    self._ensure_bucket(client)
+                client._execute("PUT", self._bucket, key, body=body,
+                                headers={"Content-Type": content_type or "application/octet-stream", **cond})
+                return True
+            except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "code", "") in ("PreconditionFailed", "ConditionalRequestConflict") \
+                        or getattr(exc, "status", None) in (409, 412):
+                    return False
+                last = exc
+                if getattr(exc, "code", "") in self._HEADER_REFUSED:
+                    logger.warning("MinioStore: the store refused the %s precondition (%s) - asking with the other",
+                                   next(iter(cond)), getattr(exc, "code", ""))
+                    continue
+                break
+        raise StorageError(f"minio conditional create failed for {key}: {last}") from last
 
     #: The part a streamed upload is sent in: the memory one stream holds, and at the store's limit
     #: of 10,000 parts a ceiling of 640 GB on one object.

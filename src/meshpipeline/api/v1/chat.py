@@ -35,8 +35,12 @@ async def _brief(session, owner_id: str):
     starts a reading - Finalize notes does)."""
     import asyncio
 
+    from meshpipeline.application import engineer_chat as EC
     from meshpipeline.application import part_matches as PM
-    if session is None or not getattr(session, "request_txt", None):
+    if session is None:
+        return None
+    engineer = await asyncio.to_thread(EC.applies, session)
+    if not getattr(session, "request_txt", None) and not engineer:
         return build_brief(session)
     pm = await asyncio.to_thread(lambda: PM.view(session, owner_id=owner_id))
     stage_plan = None
@@ -49,22 +53,26 @@ async def _brief(session, owner_id: str):
         shell = await asyncio.to_thread(PC.shell_planned, str(session.id))
         if shell:
             stage_plan = {**stage_plan, "shell": shell}
-    from meshpipeline.application import engineer_chat as EC
-    engineer = await asyncio.to_thread(EC.applies, session)
     if engineer:
         # AN FEA SOLID IS THE AI MESH ENGINEER'S (addendum 1): no planner estimate on its card - the engineer's own
         # plan, as targets, once it has told one
         stage_plan = None
     brief = build_brief(session, part_matches=pm, stage_plan=stage_plan)
-    if brief is not None and engineer:
+    if engineer:
+        # THE ENGINEER'S CARD NEEDS NO REQUEST TEXT (live run 2, 15 Dec: no Proceed after any change plan): a dispatch
+        # clears request_txt, so build_brief has nothing after the first run - the engineer's plan and its Proceed
+        # stand on their own
         plan = await asyncio.to_thread(EC.plan_of, str(session.id))
-        brief["mesh_plan"] = {"engineer": True, "plan": plan}
+        brief = {**(brief or {}), "mesh_plan": {"engineer": True, "plan": plan}}
         brief.pop("part_matches", None)
     # the approval question the console says again once the notes are finalized and their parts shown - and, on the AI
-    # mesh engineer's session after a run, once its reply left a change plan to build (live run 1, 15 Dec: "Press
-    # Proceed to build" with no Proceed on screen)
-    offered = getattr(session, "job_id", None) is None or (
-        engineer and await asyncio.to_thread(EC.proceed_offered, str(session.id)))
+    # mesh engineer's session, while its plan is the request not yet run, or once its reply left a change plan to build
+    # (live runs 1 and 2, 15 Dec: "Press Proceed to build" with no Proceed on screen)
+    if engineer:
+        offered = bool(str(getattr(session, "request_txt", None) or "").strip()) or (
+            await asyncio.to_thread(EC.proceed_offered, str(session.id)))
+    else:
+        offered = getattr(session, "job_id", None) is None
     if brief is not None and offered \
             and ap.is_live((getattr(session, "intake_gate", None) or {}).get("approval")):
         # (the line the chat said: a "Repair CAD only" plan's asks for no mesh requirements - flow.plan_line)
@@ -133,8 +141,7 @@ async def get_chat_history(session_id: uuid.UUID, owner_id: str = Depends(owner_
         "choices": _last_choices(session.messages),
         # THE PLAN CARD and the file, so a reload in the middle of the questionnaire draws what the page showed; once a
         # run started, the card it was approved with (naming that run), so a reopened run keeps it in the conversation
-        "brief": ((await _brief(session, owner_id) if session.job_id is None else None)
-                  or ap.dispatched_card(getattr(session, "intake_gate", None))),
+        "brief": await _history_brief(session, owner_id),
         "geometry_filename": str(getattr(getattr(session, "geometry_source", None), "original_filename", "") or ""),
         # Awaiting confirmation only when intake is complete AND no job has
         # been dispatched yet (request_txt is cleared on dispatch, but be explicit).
@@ -287,6 +294,19 @@ async def _question_reply(session_repo, owner_id: str, session_id, organization_
                                      chat=chat)
     return ChatResponse(session_id=session_id, reply=reply, awaiting_confirmation=True,
                         brief=await _brief(held, owner_id))
+
+
+async def _history_brief(session, owner_id: str) -> dict | None:
+    """The plan card a reload draws: the live one before a run, else the card the last run was approved with - never
+    on the AI mesh engineer's session, whose plan is its own chat message (live run 2, 15 Dec: the old "Mesh plan" card,
+    "Engine: tetrahedral or shell mesh", "Case UNIDENTIFIED_PRODUCT", drew on every reopened run)."""
+    import asyncio
+
+    from meshpipeline.application import engineer_chat as EC
+    brief = await _brief(session, owner_id) if session.job_id is None else None
+    if brief is not None or await asyncio.to_thread(EC.applies, session):
+        return brief
+    return ap.dispatched_card(getattr(session, "intake_gate", None))
 
 
 async def _engineer_reply(session_repo, owner_id: str, session_id, organization_id, *, text: str, faces=(),

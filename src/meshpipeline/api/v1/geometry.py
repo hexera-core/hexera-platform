@@ -439,7 +439,9 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         # engineer says its own plan, as targets, in the chat (live run 1, 15 Dec)
         from meshpipeline.application import engineer_chat as _EC
         if isinstance(payload["fea"], dict) and await asyncio.to_thread(_EC.solid_path, session):
-            payload["fea"].pop("plan", None)
+            # null, not left out (live run 2, 15 Dec: the line drawn before the part was known to be an FEA solid stood
+            # on - a poll without the key changes nothing): null takes the drawn line away (fea_form.dropPlan)
+            payload["fea"]["plan"] = None
         # SHSTAGE-2: A SHELL ONLY WHEN THE USER'S WORDS ASKED FOR ONE - the shell check as it stands (started now when
         # it was asked for after the naming); nothing at all for a solid, the stage from before shell existed
         from meshpipeline.application import shell_check

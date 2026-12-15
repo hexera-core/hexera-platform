@@ -306,9 +306,12 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         if running:
             # while a run is going the run owns the record: this message (words, pictures, the answer) is kept beside
             # it, and the record takes it in when the run ends - the next change takes it up
-            if note and not REC.add_midrun(here, str(session_id), note):
-                # NOT KEPT (the store refused it): said now, never a promise the run cannot keep
-                row.update(status="done", reply=(row["reply"] + "\n\n" + NOT_KEPT) if reply else NOT_KEPT)
+            why: list[str] = []
+            if note and not REC.add_midrun(here, str(session_id), note, why=why):
+                # NOT KEPT (the store refused it): said now, and ALONE - the engineer's answer promised this message a
+                # build ("it goes into this mesh or a new run starts right after"), and a promise and its refusal are
+                # never sent in one reply (live run 2, 15 Dec). The reason is kept beside the reply for whoever looks.
+                row.update(status="done", reply=NOT_KEPT, not_kept_why="; ".join(why) or "unknown")
                 note = None
             if note:
                 # (the console waits on this message's run: engineer_chat.followup)

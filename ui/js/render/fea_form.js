@@ -492,6 +492,16 @@ export function followOffers(root, pl, p = null) {
   return true;
 }
 
+/** THE SIZE LINE TAKEN AWAY: the server's `fea.plan` is null on the AI mesh engineer's FEA solid (its plan is its own
+ *  chat message, as targets) - a line drawn before the part was known to be one goes (live run 2, 15 Dec: "Mesh size:
+ *  About 61,706 elements" stood beside the engineer's plan). True when it changed. */
+export function dropPlan(root) {
+  const box = root && root.querySelector ? root.querySelector(".fea-plan") : null;
+  if (!box) return false;
+  box.remove();
+  return true;
+}
+
 /** The size choice landing after the panel was drawn (the check sizes the mesh once the part is shown):
  *  drawn in place, a pick already made kept. True when it changed. */
 export function followPlan(root, pl, p = null) {
