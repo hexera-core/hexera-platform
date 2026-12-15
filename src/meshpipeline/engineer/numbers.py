@@ -126,31 +126,6 @@ def derived(pairs: Iterable[tuple[float, float]]) -> list[float]:
     return out
 
 
-def sentences(text: str) -> list[str]:
-    """The message cut into sentences: after . ! ? followed by a space or a line end, and at line ends (a decimal
-    point is never a cut)."""
-    out: list[str] = []
-    s, start, i = str(text or ""), 0, 0
-    while i < len(s):
-        ch = s[i]
-        if ch == "\n" or (ch in ".!?" and (i + 1 >= len(s) or s[i + 1] in " \n")):
-            piece = s[start:i + 1].strip()
-            if piece:
-                out.append(piece)
-            start = i + 1
-        i += 1
-    if s[start:].strip():
-        out.append(s[start:].strip())
-    return out
-
-
-def without(text: str, refused: Iterable[str]) -> str:
-    """The message with every sentence that says a refused number left out (what the user may still read)."""
-    bad = set(refused)
-    keep = [p for p in sentences(text) if not ({raw for raw, _v, _t in numbers_in(p)} & bad)]
-    return " ".join(keep).strip()
-
-
 def unknown(message: str, allowed: Iterable[float]) -> list[str]:
     """The numbers in a message that are in none of the allowed numbers (within the precision they are written to)."""
     pool = np.unique(np.asarray([abs(v) for v in allowed], float)) if allowed is not None else np.zeros(0)

@@ -218,7 +218,8 @@ def _build(job: dict[str, Any]) -> None:
         P.write_spec(ws, plan)
         result["notes"].append(P.plan_words(plan))
         from meshpipeline.engines.bodyfit.runner import _run_bodyfit_local
-        run = _run_bodyfit_local(ws, timeout=int(float(job.get("budget_s") or 1800)))
+        # (no clock here: the hex core's own steps stop only on a stall or a crawl - engines/bodyfit/runner)
+        run = _run_bodyfit_local(ws)
         q_path = ws / "mesh_quality.json"
         if int(run.get("rc", 1)) != 0 or not q_path.exists():
             result["error"] = f"the hex core did not finish: {str(run.get('log_tail') or '')[-400:]}"

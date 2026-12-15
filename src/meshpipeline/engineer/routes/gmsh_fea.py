@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from meshpipeline.engineer.routes.base import BuildResult, run_child, write_json
+from meshpipeline.engineer.routes.base import STALL_S, STALLED, BuildResult, run_child, write_json
 
 MODULE = "meshpipeline.engineer.routes.gmsh_fea"
 #: a count target is met by scaling every size together; this many tries, keeping the closest
@@ -42,21 +42,21 @@ class GmshFea:
     def scene(self, run_dir: Path) -> Path:
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(run_dir / "scene")}
         write_json(run_dir / "scene" / "job.json", job)
-        code, _s, tail = run_child(MODULE, ["scene", str(run_dir / "scene" / "job.json")], budget_s=900,
-                                   log=run_dir / "scene" / "scene.log")
+        code, _s, tail = run_child(MODULE, ["scene", str(run_dir / "scene" / "job.json")],
+                                   log=run_dir / "scene" / "scene.log", watch=run_dir / "scene")
         out = run_dir / "scene" / "scene.json"
         if code != 0 or not out.exists():
             raise RuntimeError(f"the part could not be read: {tail}")
         return out
 
     def build(self, run_dir: Path, build_id: str, controls: list[dict[str, Any]], *,
-              budget_s: float) -> BuildResult:
+              stall_s: float = STALL_S) -> BuildResult:
         out = run_dir / "builds" / build_id
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(out), "controls": controls,
                "scene": str(run_dir / "scene" / "scene.json"), "threads": self.threads}
         write_json(out / "job.json", job)
-        code, seconds, tail = run_child(MODULE, ["build", str(out / "job.json")], budget_s=budget_s,
-                                        log=out / "build.log")
+        code, seconds, tail = run_child(MODULE, ["build", str(out / "job.json")], stall_s=stall_s,
+                                        log=out / "build.log", watch=out)
         res_path = out / "result.json"
         if res_path.exists():
             res = json.loads(res_path.read_text(encoding="utf-8"))
@@ -64,7 +64,8 @@ class GmshFea:
             if code != 0 and r.ok:
                 r.ok, r.error = False, f"the mesher stopped (exit {code}): {tail}"
             return r
-        why = "it ran out of its time" if code == -9 else f"the mesher stopped (exit {code})"
+        why = ("it made no progress for a long stretch (nothing new in its log or folder), so it was stopped"
+               if code == STALLED else f"the mesher stopped (exit {code})")
         return BuildResult(build_id=build_id, ok=False, seconds=round(seconds, 1), engine=self.name,
                            error=f"{why}: {tail}")
 

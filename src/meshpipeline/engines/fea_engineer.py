@@ -434,46 +434,85 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
         first[0] = False
 
     session.on_say = on_say
+    # MESSAGES SENT WHILE THIS RUN GOES ("like any LLM chat: nothing is thrown away"): before the first build they go
+    # into this mesh (session._take_inbox); after it, a new build starts with them once this mesh is done (below)
+    seen: set[str] = set()
+
+    def inbox() -> list[dict]:
+        notes = REC.read_midrun(sid, here, skip=seen | set(session.s.get("midrun_merged") or []))
+        seen.update(str(n.get("id")) for n in notes)
+        return notes
+    session.inbox = inbox if sid else None
+
+    async def _late(out):
+        """A new build for each batch of messages that came after this mesh's build started, until none is left
+        (each told to the user first); a new build that makes no mesh leaves the mesh before it standing."""
+        while sid and not out.handoff:
+            notes = await asyncio.to_thread(inbox)
+            if not notes:
+                return out
+            quoted = "; ".join(f"“{n.get('words') or ''}”" for n in notes)
+            await session.tell(f"Your message came after this mesh's build had started, so a new build starts with "
+                               f"it now: {quoted}.")
+            nxt = await session.turn("[Messages sent during the run: build them now.]", notes=notes)
+            if nxt.handoff or (nxt.mesh_path and Path(nxt.mesh_path).exists()):
+                out = nxt
+            else:
+                await session.tell("The new build for your message made no mesh, so the mesh before it stands.")
+        return out
+
     try:
-        out = await session.turn(words, picks=picks)
+        out = await _late(await session.turn(words, picks=picks))
     except Exception as exc:  # noqa: BLE001
         logger.warning("fea engineer: the turn failed", exc_info=True)
         return await _stop("Something went wrong on our side while meshing, and nothing was delivered. Please send "
                            "it again.", f"the engineer stopped: {type(exc).__name__}")
-    if out.handoff:
-        # the shell route (out of the engineer's scope) takes the job, with the user's words unchanged
-        logger.info("fea engineer: the user's words ask for a shell - the shell route meshes it - job_id=%s", job_id)
-        return await FD.drive(workspace, {**s, "fea_mesh_as": "shell"}, job_id=job_id, publish=publish, run=run,
-                              source_path=source_path)
-    if not out.mesh_path or not Path(out.mesh_path).exists():
-        return await _stop("gmsh could not mesh this part, not even with one plain size everywhere. That usually "
-                           "means the CAD has a defect, such as faces that overlap or do not close. Repairing or "
-                           "re-exporting it should fix it.", "the engineer delivered no mesh")
-    build = session.s["builds"].get(str(out.delivered), {})
-    report = "\n".join(out.messages[1:]) if len(out.messages) > 1 else (out.messages[0] if out.messages else "")
-    misses = list(build.get("final_check") or [])
-    floor = {"checked_in_loop": True, "met": not misses, "misses": misses,
-             # a floor the engineer could not reach is let out only with its tries spent and the note said
-             "note": report if misses else "",
-             # why it may go out under the floor ("" = it may not): a fix tried, a cap or the stop rule hit
-             "spent": session.floor_spent() if misses else "",
-             "tries": len(session.t.get("builds") or []), "review_sendbacks": session.t.get("sendbacks", 0)}
-    try:
-        await asyncio.to_thread(write_delivery, ws, Path(out.mesh_path), controls=list(build.get("controls") or []),
-                                report=report, floor_check=floor, panel={**panel_numbers(build), "build": out.delivered})
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("fea engineer: the delivered mesh could not be written", exc_info=True)
-        return await _stop("The mesh was made but could not be saved, so nothing was delivered. Please send it "
-                           "again.", f"the mesh could not be written: {type(exc).__name__}")
-    from meshpipeline.contracts.user_notes import record_remark
-    record_remark(ws, report, by="mesh_engineer", whole=True)
-    if parent:
+    while True:
+        if out.handoff:
+            # the shell route (out of the engineer's scope) takes the job, with the user's words unchanged
+            logger.info("fea engineer: the user's words ask for a shell - the shell route meshes it - job_id=%s",
+                        job_id)
+            return await FD.drive(workspace, {**s, "fea_mesh_as": "shell"}, job_id=job_id, publish=publish, run=run,
+                                  source_path=source_path)
+        if not out.mesh_path or not Path(out.mesh_path).exists():
+            return await _stop("gmsh could not mesh this part, not even with one plain size everywhere. That usually "
+                               "means the CAD has a defect, such as faces that overlap or do not close. Repairing or "
+                               "re-exporting it should fix it.", "the engineer delivered no mesh")
+        build = session.s["builds"].get(str(out.delivered), {})
+        report = "\n".join(out.messages[1:]) if len(out.messages) > 1 else (out.messages[0] if out.messages else "")
+        misses = list(build.get("final_check") or [])
+        floor = {"checked_in_loop": True, "met": not misses, "misses": misses,
+                 # a floor the engineer could not reach is let out only with its tries spent and the note said
+                 "note": report if misses else "",
+                 # why it may go out under the floor ("" = it may not): a fix tried, a cap or the stop rule hit
+                 "spent": session.floor_spent() if misses else "",
+                 "tries": len(session.t.get("builds") or []), "review_sendbacks": session.t.get("sendbacks", 0)}
         try:
-            tell_change(ws, state, session.t, build)
-        except Exception:  # noqa: BLE001 - the delivered mesh stands; the change's rows are a courtesy
-            logger.warning("fea engineer: the change's rows were not written", exc_info=True)
-    (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
-                                                    "build": out.delivered}, indent=1))
+            await asyncio.to_thread(write_delivery, ws, Path(out.mesh_path),
+                                    controls=list(build.get("controls") or []), report=report, floor_check=floor,
+                                    panel={**panel_numbers(build), "build": out.delivered})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("fea engineer: the delivered mesh could not be written", exc_info=True)
+            return await _stop("The mesh was made but could not be saved, so nothing was delivered. Please send it "
+                               "again.", f"the mesh could not be written: {type(exc).__name__}")
+        from meshpipeline.contracts.user_notes import record_remark
+        record_remark(ws, report, by="mesh_engineer", whole=True)
+        if parent:
+            try:
+                tell_change(ws, state, session.t, build)
+            except Exception:  # noqa: BLE001 - the delivered mesh stands; the change's rows are a courtesy
+                logger.warning("fea engineer: the change's rows were not written", exc_info=True)
+        (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "engineer",
+                                                        "build": out.delivered}, indent=1))
+        # a message that came while this mesh was being written: its build now, then this delivery again
+        try:
+            later = await _late(out) if sid else out
+        except Exception:  # noqa: BLE001 - the mesh written stands; the message stays in the record for the chat
+            logger.warning("fea engineer: the build for a late message failed", exc_info=True)
+            later = out
+        if later is out:
+            break
+        out = later
     if sid:
         # the record goes back under the conversation: the chat after the run, and the next run, read it
         await asyncio.to_thread(REC.save, here, sid)
