@@ -293,6 +293,7 @@ async def _reap_stalled_async() -> dict:
         render_message,
         worker_lost_result,
     )
+    from meshpipeline.application.run_sections import with_stopped_sections
     from meshpipeline.application.worker_handoff import relaunch
     from meshpipeline.contracts.pipeline_execution import launcher_runs_work
     from meshpipeline.persistence.models import FailedReason, JobStatus, SimulationJob
@@ -354,6 +355,12 @@ async def _reap_stalled_async() -> dict:
                 _record = (never_started_result if _never_started else worker_lost_result)(
                     job_id=str(job.id), owner_id=str(getattr(job, "owner_id", "") or ""),
                     attempts=int(getattr(job, "current_attempt", 0) or 0))
+                if not _never_started:
+                    # what the lost worker had already done to the part: read before the row is written, so it is
+                    # never held for the read
+                    _record = await with_stopped_sections(
+                        _record, job_id=str(job.id),
+                        generation=int(getattr(job, "execution_generation", 0) or 0))
                 # COMPARE-AND-SET on the state the row was SELECTED in: a job that raced to a
                 # terminal result between the SELECT above and here is never overwritten by the
                 # reaper, and neither is a pending job a worker claimed in that window - it is

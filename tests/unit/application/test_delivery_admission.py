@@ -77,6 +77,11 @@ async def test_a_poison_job_is_failed_and_dead_lettered(monkeypatch):
     import meshpipeline.errors as errs
     monkeypatch.setattr(errs, "record_dead_letter",
                         lambda *a, **k: recorded.append(a))
+    from meshpipeline.application import run_sections
+
+    async def _last_state(_job_id, _generation):
+        return {"simplify_requested": True, "simplify_attempt": {"outcome": "no_candidates"}}
+    monkeypatch.setattr(run_sections, "last_state", _last_state)
     repo = _Repo(_Row())
     refusal = await fence.guard_redelivery(_sessions(), repo, JOB, jlog=_Log(),
                                            max_redeliveries=3, deliveries=4)
@@ -85,6 +90,7 @@ async def test_a_poison_job_is_failed_and_dead_lettered(monkeypatch):
     assert refusal.detail["reason"] == "redelivery_cap"
     assert JobStatus.failed in repo.transitions, "the poison job was never transitioned to failed"
     assert recorded, "no dead-letter record was written"
+    assert repo.row.final_result["simplification"]["outcome"] == "no_candidates"
 
 
 @pytest.mark.parametrize("why, row", [

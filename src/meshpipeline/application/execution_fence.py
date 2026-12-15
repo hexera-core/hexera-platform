@@ -254,9 +254,13 @@ async def guard_redelivery(session_factory, job_repo, job_id: str, *, jlog, max_
                     # dev-areen 25 Oct: DEAD_LETTER after five deliveries, no final message). Every
                     # delivery's worker was lost before the run ended - which is what it says.
                     from meshpipeline.application.final_result import worker_lost_result
-                    row.final_result = worker_lost_result(
-                        job_id=job_id, owner_id=str(getattr(row, "owner_id", "") or ""),
-                        attempts=int(getattr(row, "current_attempt", 0) or 0)).to_dict()
+                    from meshpipeline.application.run_sections import with_stopped_sections
+                    row.final_result = (await with_stopped_sections(
+                        worker_lost_result(
+                            job_id=job_id, owner_id=str(getattr(row, "owner_id", "") or ""),
+                            attempts=int(getattr(row, "current_attempt", 0) or 0)),
+                        job_id=job_id,
+                        generation=int(getattr(row, "execution_generation", 0) or 0))).to_dict()
             await db.commit()
     except Exception as exc:                       # noqa: BLE001 - the dead-letter must still record
         jlog.warning("redelivery-cap: could not mark job failed: %s", exc)

@@ -4968,6 +4968,9 @@ failed cancel; a repair that waited for a review no longer says it does (the can
 and the thread's name moved there from pipeline_run, which uses the same ones. Tried on a real Postgres: a run cut off
 after its simplification read in 8 ms; no tables, or another generation, is no state.
 
+The two other endings written from outside the run had the same gap and now say the same: the reaper's for a lost worker
+(read before the row is written) and the redelivery cap's. A run that never started has no state and is not read.
+
 Beside it, a test leak a random order exposed: test_fea_driver's module `plate` is built before the per-test object
 store, so it read back the record the healing test had kept of the same plate (its first reading made to fail) and the
 two plans differed by that note. The fixture now starts from a store of its own. The product's cache was right.

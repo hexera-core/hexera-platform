@@ -33,12 +33,12 @@ async def test_a_store_that_is_down_or_slow_is_no_state_and_never_an_error(monke
 
 
 def test_no_state_says_nothing_of_the_run():
-    assert R.cancelled_sections({}) == ({}, {}) and R.cancelled_sections(None) == ({}, {})
+    assert R.stopped_sections({}) == ({}, {}) and R.stopped_sections(None) == ({}, {})
 
 
 def test_a_cancelled_repair_no_longer_waits_for_a_review():
     # the cancel closed its park: nothing is left for a person to decide
     state = {"repair_attempt": {"outcome": "x", "result": {"needs_review": True, "waiting_for_review": True}}}
     assert R.repair_section(state)["waiting_for_review"] is True
-    repair, _ = R.cancelled_sections(state)
+    repair, _ = R.stopped_sections(state)
     assert repair["ran"] is True and repair["needs_review"] is False and repair["waiting_for_review"] is False

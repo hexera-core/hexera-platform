@@ -187,8 +187,10 @@ def _reviewer_execution_publisher(monkeypatch):
     return made
 
 
-async def _reap_one(monkeypatch, job):
-    """Run the reaper over one selected row; return (update values, where params, published)."""
+async def _reap_one(monkeypatch, job, reads=None):
+    """Run the reaper over one selected row; return (update values, where params, published). `reads` collects the
+    checkpoint reads it made."""
+    reads = [] if reads is None else reads
     from types import SimpleNamespace
 
     import sqlalchemy.ext.asyncio as sa_aio
@@ -219,6 +221,12 @@ async def _reap_one(monkeypatch, job):
     monkeypatch.setattr(sa_aio, "async_sessionmaker", lambda **k: (lambda: _Session()))
     monkeypatch.setattr(cleanup, "_publish_terminal_log",
                         lambda job_id, text="": published.append((job_id, text)))
+    import meshpipeline.application.run_sections as run_sections
+
+    async def _last_state(job_id, generation):
+        reads.append((job_id, generation))
+        return {"simplify_requested": True, "simplify_attempt": {"outcome": "no_candidates"}}
+    monkeypatch.setattr(run_sections, "last_state", _last_state)
     await cleanup._reap_stalled_async()
     assert len(updates) == 1
     stmt = updates[0]
@@ -240,7 +248,8 @@ async def test_a_job_no_worker_ever_picked_up_is_not_told_its_worker_was_lost(mo
         id="job-unclaimed", status=JobStatus.pending, owner_id="owner-1", current_attempt=0,
         started_at=None, lease_expires_at=None,
         created_at=datetime.now(UTC) - timedelta(hours=9999))
-    values, _where_sql, accepted, published = await _reap_one(monkeypatch, never)
+    reads: list = []
+    values, _where_sql, accepted, published = await _reap_one(monkeypatch, never, reads)
 
     assert values["status"] == JobStatus.failed
     record = values["final_result"]
@@ -250,6 +259,7 @@ async def test_a_job_no_worker_ever_picked_up_is_not_told_its_worker_was_lost(mo
     # the compare-and-set is on the state the row was SELECTED in: a pending job a worker claims
     # in the window is running by then, and "no worker picked this run up" would be false of it
     assert accepted == [JobStatus.pending], accepted
+    assert reads == [] and record["simplification"] == {}, "a run that never started has no state to read"
 
 
 async def test_a_running_job_whose_worker_is_gone_keeps_the_lost_worker_record(monkeypatch):
@@ -259,11 +269,15 @@ async def test_a_running_job_whose_worker_is_gone_keeps_the_lost_worker_record(m
     from meshpipeline.persistence.models import JobStatus
 
     gone = SimpleNamespace(
-        id="job-gone", status=JobStatus.running, owner_id="owner-1", current_attempt=1,
+        id="job-gone", status=JobStatus.running, owner_id="owner-1", current_attempt=1, execution_generation=2,
         started_at=datetime.now(UTC) - timedelta(hours=1),
         lease_expires_at=datetime.now(UTC) - timedelta(hours=1),
         created_at=datetime.now(UTC) - timedelta(hours=1))
-    values, _where_sql, accepted, published = await _reap_one(monkeypatch, gone)
+    reads: list = []
+    values, _where_sql, accepted, published = await _reap_one(monkeypatch, gone, reads)
     assert values["final_result"]["failure_category"] == "worker_lost"
+    # ...and it says what that worker had done to the part by its last checkpoint
+    assert reads == [("job-gone", 2)]
+    assert values["final_result"]["simplification"]["outcome"] == "no_candidates"
     assert accepted == [JobStatus.running], accepted
     assert "lost" in published[0][1]

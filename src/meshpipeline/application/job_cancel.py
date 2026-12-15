@@ -107,9 +107,8 @@ async def cancel_job(job_id: uuid.UUID, *, owner_id: str, organization_id: str =
             approved_snapshot_id=facts["approved_snapshot_id"], attempts=facts["attempts"])
         # ...and what the run had done to the part by its last checkpoint: its repair and its simplification, as a run
         # that ended on its own says them. Read after the eviction, so nothing of the worker's lands after it.
-        repair, simplification = _sections.cancelled_sections(
-            await _sections.last_state(str(row_id), int(row.execution_generation or 0)))
-        result = _fr.with_simplification(_fr.with_repair(result, repair), simplification)
+        result = await _sections.with_stopped_sections(
+            result, job_id=str(row_id), generation=int(row.execution_generation or 0))
         result_dict = result.to_dict()
         await job_repo.set_final_result(db, row_id, result_dict)
 
