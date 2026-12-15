@@ -69,6 +69,56 @@ PITCH_REL_TOL = 1e-6
 #: the across-channel cell and well under the 100 um channel.
 CLUSTER_TOL_M = 2.0e-6
 
+#: Decimal places the plan's own plane coordinates are ROUNDED TO before anything downstream reads
+#: them back: `cad.scales.scales_of_field` writes the fine box as `round(float(v), 12)` and
+#: `geometry.depth_planes` writes `depth_plane_m` the same way.
+BAND_ROUND_DECIMALS = 12
+
+#: The largest error `round(v, 12)` can introduce: half of the last decimal it keeps, 5e-13 m. It
+#: is ABSOLUTE and not relative, because that is what decimal rounding is.
+BAND_ROUND_M = 0.5 * 10.0 ** -BAND_ROUND_DECIMALS
+
+#: How far OUTSIDE a depth band a face centre may sit and still be counted as inside it.
+#:
+#: THIS IS NOT A FUDGE, IT IS THE ROUNDING THE BAND ITSELF CARRIES. The band handed to these
+#: measurements is `(plan.fine.lo[d], plan.fine.hi[d])`, and `plan.fine` came through
+#: `cad.scales.scales_of_field`, which rounds every bound to `BAND_ROUND_DECIMALS`. The MESH is
+#: built from the unrounded plane - `dicts.block_mesh` writes `plan.depth_planes`, which
+#: `geometry.depth_planes` returns at full double precision - so the channel ceiling is a cell face
+#: a floating-point hair ABOVE a bound that claims to be the same plane, and a bare `centre <= hi`
+#: drops every face on it.
+#:
+#: MEASURED on the delivered 69,313,632-cell Corintis plate (job's own `ex/bodyfit_plan.json` and
+#: the fluid region's own `points`/`faces`): `plan.depth_planes[-1]` is 0.033446177840232849 and
+#: `plan.fine.hi[1]` is 0.033446177840, a gap of 2.328485e-13 m; the mesh's own ASCII-written
+#: ceiling faces sit 1.999997e-13 m above it. 2,762,009 of the wall patch's 7,928,859 faces sit on
+#: that one plane, every one of them within a degree of y, and the bare comparison excluded all of
+#: them - which is 14.691477% of the area the wall position was measured over, at a distance from
+#: the CAD of 2e-13 m. So the headline wall error was REPORTED 14.6915% HIGHER than the mesh's own.
+#:
+#: 1 pm is TWICE `BAND_ROUND_M`, which is the bound to clear from below.
+#:
+#: AND IT IS BOUNDED FROM ABOVE BY THE MESH, not by taste: on that same patch the nearest face
+#: centre above the bound that is NOT on the ceiling plane sits 4.227143e-04 m away - 4.23e8 times
+#: this tolerance - because the next thing above a band boundary is half a cell row away, and the
+#: thinnest depth row this engine has ever built is 93.750 um. A tolerance would have to be eight
+#: orders larger before it could sweep in a face that genuinely belongs elsewhere.
+BAND_TOL_M = 2.0 * BAND_ROUND_M
+
+
+def in_band(centre, band, depth_axis: int, *, tol: float = BAND_TOL_M):
+    """Which face centres lie in `band` along `depth_axis`, to the band's own rounding.
+
+    THE ONE PIECE OF THIS COMPARISON. `cells_across`, `offaxis_pair` and `wall_position_error` each
+    had their own bare `(centre >= band[0]) & (centre <= band[1])`, and all three were fed the same
+    rounded band from `runner.py`, so all three silently dropped the same 2,762,009 ceiling faces -
+    see `BAND_TOL_M`.
+    """
+    import numpy as np
+
+    c = np.asarray(centre)[:, depth_axis]
+    return (c >= band[0] - tol) & (c <= band[1] + tol)
+
 
 @dataclass(frozen=True)
 class Patch:
@@ -1258,7 +1308,7 @@ def wall_clusters(p: Patch, axis: int, *, tol: float = CLUSTER_TOL_M,
     import numpy as np
     keep = np.abs(p.normal[:, axis]) > np.cos(np.radians(1.0))
     if band is not None:
-        keep &= (p.centre[:, depth_axis] >= band[0]) & (p.centre[:, depth_axis] <= band[1])
+        keep &= in_band(p.centre, band, depth_axis)
     vals = np.sort(p.centre[keep, axis])
     out: list[tuple[float, int, float]] = []
     if not len(vals):
@@ -1495,7 +1545,7 @@ def cell_pitch(polymesh: Path, axis: int, *, passage_m: float,
                 "why": f"{polymesh} has no internal faces, so it has no cell boundaries to count"}
     keep = np.abs(unit[:, axis]) > np.cos(np.radians(angle_deg))
     if band is not None:
-        keep &= (cent[:, depth_axis] >= band[0]) & (cent[:, depth_axis] <= band[1])
+        keep &= in_band(cent, band, depth_axis)
     v = np.sort(cent[keep, axis])
     if not len(v):
         return {"pitch_m": None, "planes": 0,
@@ -2004,7 +2054,7 @@ def offaxis_pair(p: Patch, tri, *, band: tuple[float, float] | None = None,
 
     keep = np.ones(len(p), dtype=bool)
     if band is not None:
-        keep = ((p.centre[:, depth_axis] >= band[0]) & (p.centre[:, depth_axis] <= band[1]))
+        keep = in_band(p.centre, band, depth_axis)
     c, a, u = p.centre[keep], p.area[keep], p.normal[keep]
     out: dict = {"faces": int(len(c)), "axis_tol_deg": float(axis_tol_deg), "why": ""}
     if not len(c):
@@ -2056,11 +2106,20 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
     AND IT REPORTS WHETHER IT GOT THE BOX IT ASKED FOR. `parallel_fallback` is None when the pool
     ran or when none was asked for, and otherwise carries why this number was measured on one core
     - which is a 4.5 hour answer against a 17 minute one, and used to be invisible.
+
+    THE BAND IS COMPARED THROUGH `in_band`, AND THAT IS NOT COSMETIC. The band comes in rounded to
+    12 decimals and the mesh is built from the unrounded plane, so a bare `centre <= band[1]` drops
+    the whole channel CEILING: 2,762,009 of the delivered plate's 7,928,859 wall faces, 14.691477%
+    of the area this function then averaged over, all of it 2e-13 m from the CAD. The number above
+    came back 14.6915% HIGHER than the mesh's own because of it. The fix belongs HERE and not in
+    `cad.scales`, which is where the rounding happens: unrounding the plan's fine box would change
+    the fine topoSet and therefore the MESH, and the mesh was never wrong - only its measurement
+    was. See `BAND_TOL_M`.
     """
     import numpy as np
     keep = np.ones(len(p), dtype=bool)
     if band is not None:
-        keep = ((p.centre[:, depth_axis] >= band[0]) & (p.centre[:, depth_axis] <= band[1]))
+        keep = in_band(p.centre, band, depth_axis)
     c, a, u = p.centre[keep], p.area[keep], p.normal[keep]
     if not len(c):
         return {"faces": 0, "area_share": (0.0, 0.0, 0.0), "why": "no faces in the band"}
