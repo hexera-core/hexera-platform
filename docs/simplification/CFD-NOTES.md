@@ -657,3 +657,44 @@ What it is and is not: the change measured is the mesh's own (discretisation at 
 standard test flow; a customer's turbulent flow may be more sensitive to the wall's resolution near features than a
 laminar Re 500 one. The check judges the candidate against the run's own reference mesh, so its verdict is about this
 part's flow, not a rule about feature levels.
+
+## 2026-12-15 - the shadow, live on dev-raymond
+
+Deployed 007d47ec1 (`CAD_SIMPLIFY_CFD=shadow` on the raymond slug by the cad_simplify tick). Two external CFD runs
+through the console (a solid body, flow around it along +x), each delivered its mesh; the run's end queued the shadow
+on the geometry queue; it rendered the original and each candidate at 1M planned cells in one box (2.7 s and 7 s), one
+c2d-standard-32 VM meshed and solved every case in parallel, the watch looked every two minutes (0.1 s each), and the
+verdict was recorded and the VM deleted ten to twelve minutes after the run delivered.
+
+| part | case | cells | saved | drag | verdict |
+|---|---|---|---|---|---|
+| SK08 | original (feature level 5) | 1,044,427 | - | - | meshed + solved in 202 s |
+| SK08 | relax1 | 707,506 | 32.3% | +0.59% | refuse |
+| SK08 | relax2 | 599,046 | 42.6% | +2.51% | refuse |
+| SK08 | B-rep package | - | - | - | skipped: its four removable features are all screw seats |
+| holeplate_r4 | original | 1,185,604 | - | - | meshed + solved in 229 s |
+| holeplate_r4 | B-rep package (16 removed, volume +4.1%) | 815,749 | 31.2% | +0.79% | refuse |
+| holeplate_r4 | relax1 | 880,961 | 25.7% | +0.05% | **keep** |
+| holeplate_r4 | relax2 | 706,671 | 40.4% | +0.26% | **keep** |
+
+Lift and side force moved under 0.01% of drag everywhere. What these say:
+
+- **SK08's package is empty by the owner's rule**: hole0/2/3/4 are counterbored or countersunk seats (kept), slot_end1
+  is not removable. The bench gate's 37.6% was its remove-everything variant, which ignores seats.
+- **The reference is the product's own level, and the verdict depends on it**: SK08 one level down was -0.48% against
+  the harness's level-6 reference (above), +0.59% against the product's level 5 here.
+- **holeplate_r4's package is not the bench's, and the check saw the difference** (+0.79% live, +0.04% bench, meshes of
+  the same size): the live package took the plate's twelve holes AND its four outline rounds, leaving a plain box (12
+  triangles, 200 x 80 x 6 exactly); the bench's variant still had the rounds (268 triangles, 95,813 mm3). Same original
+  surface, box and levels, so the rounds are the difference between the two.
+
+So a second B-rep candidate, `holes`: the package with the rounds and chamfers kept (`cfd_package.SHAPING`,
+`build_package(kinds=)`), made unless the whole package removed none of those, when it would be the same part. The check
+judges each on its own; nothing assumes a hole is harmless. Not yet run live.
+
+**A solve that never converges** (found on the bench, 15 Dec): lbracket_b's product meshes ran to SIMPLE's 3,000-iteration
+cap with the residuals flat (p ~1e-4, U ~1e-3 from iteration 250 on) - a bluff part's laminar wake at Re 500 settling
+into an oscillation, not a steady state. Its last iteration's force is one instant of that oscillation. The check now
+keeps the last ten of every hundredth iteration (`flow_check.TAIL_EVERY`/`TAIL_KEEP`), reads an unconverged solve's
+force as their mean and half their range as how far it may be off, and widens each change by both cases' spread before
+the budget judges it (`flow_check.uncertainty`). A converged solve is read at its last time, as before.

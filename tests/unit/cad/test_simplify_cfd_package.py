@@ -116,3 +116,48 @@ def test_a_capped_removal_call_is_a_feature_the_kernel_could_not_remove_never_a_
     budgets.clear()
     out, why = S._defeature_one("shape", ["f1"], [], 1e-4, deadline=__import__("time").monotonic() + 1.0)
     assert why == S.REMOVE_LATE_WHY and budgets[0] > S.REMOVE_GRACE_S
+
+
+def _rounded_plate(path: Path) -> Path:
+    """A 200 x 60 x 10 plate, its four outline corners rounded (r 6), with two through holes."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.Interface import Interface_Static
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(200, 60, 10)).Shape()
+    fillet = BRepFilletAPI_MakeFillet(box)
+    ex = TopExp_Explorer(box, TopAbs_EDGE)
+    while ex.More():
+        e = TopoDS.Edge_s(ex.Current())
+        c = BRepAdaptor_Curve(e)
+        p0, p1 = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+        if abs(p0.X() - p1.X()) < 1e-9 and abs(p0.Y() - p1.Y()) < 1e-9:      # a vertical edge: an outline corner
+            fillet.Add(6.0, e)
+        ex.Next()
+    s = fillet.Shape()
+    for x in (60.0, 140.0):
+        s = BRepAlgoAPI_Cut(s, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 30, -1), gp_Dir(0, 0, 1)), 4.0, 12).Shape()).Shape()
+    w = STEPControl_Writer()
+    Interface_Static.SetCVal_s("write.step.unit", "MM")
+    w.Transfer(s, STEPControl_AsIs)
+    w.Write(str(path))
+    return path
+
+
+def test_a_package_of_holes_alone_keeps_the_rounds_that_shape_the_flow(tmp_path):
+    # holeplate_r4 (15 Dec): its outline rounds sharpened moved drag 0.79%, its holes filled 0.04%
+    src = _rounded_plate(tmp_path / "rounded.step")
+    whole = P.build_package(src, tmp_path / "whole.step")
+    assert set(whole.removed_kinds.values()) == {"hole", "blend"}
+    holes = P.build_package(src, tmp_path / "holes.step", kinds={FeatureKind.hole})
+    assert set(holes.removed_kinds.values()) == {"hole"} and len(holes.removed) == 2
+    assert set(holes.kept.values()) == {"out_of_scope"}
+    assert all(k in P.KEPT for k in holes.kept.values())
+    assert P.SHAPING == {FeatureKind.blend, FeatureKind.chamfer}

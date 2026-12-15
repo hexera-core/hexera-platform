@@ -82,5 +82,54 @@ def test_a_check_on_several_ranks_is_decomposed_solved_in_parallel_and_put_back_
     fields, solve, forces = F.solve_commands(tf, nproc=8)
     assert "numberOfSubdomains 8" in fields and fields.endswith("decomposePar -force")
     assert solve == "mpirun --allow-run-as-root --oversubscribe -np 8 simpleFoam -parallel"
-    assert forces.startswith("reconstructPar -latestTime && ") and forces.endswith(F.force_command(tf))
+    # every time the solve kept is put back - an unconverged solve is read over its tail
+    assert forces.startswith("reconstructPar -noZero && ") and forces.endswith(F.force_command(tf))
     assert F.solve_commands(tf, nproc=1)[1] == "simpleFoam"
+
+
+def _tail(ws, drags, *, converged):
+    """A solve's force record over the times it kept: one row per time, drag along x, a little lift along z."""
+    last = 3000 if not converged else 2300
+    log = f"Time = {last}\n" + ("SIMPLE solution converged in 2300 iterations\n" if converged else "") + "End\n"
+    (ws / "log.simpleFoam").write_text(log)
+    times = [last - F.TAIL_EVERY * (len(drags) - 1 - i) for i in range(len(drags))]
+    d = ws / "postProcessing" / "forcesIncompressible(patches=(body),rhoInf=1,CofR=(000))" / str(times[0])
+    d.mkdir(parents=True)
+    rows = [f"{tm} {fx} 0 0.001 0 0 0 {fx} 0 0.001" for tm, fx in reversed(list(zip(times, drags, strict=True)))]
+    (d / "force.dat").write_text("# Time total_x total_y total_z ...\n" + "\n".join(rows) + "\n")
+
+
+def test_a_solve_that_never_converged_is_read_over_its_tail_and_says_how_far_off_it_may_be(tmp_path):
+    # a bluff part's laminar wake can oscillate for good (lbracket_b): its last iteration is one instant of that
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05)
+    _tail(tmp_path, [0.020, 0.022, 0.018, 0.021, 0.019], converged=False)
+    r = F.read_flow(tmp_path, tf)
+    assert r["ok"] and not r["converged"] and r["samples"] == 5
+    assert r["drag"] == pytest.approx(0.020) and r["spread"]["drag"] == pytest.approx(0.002)
+    assert r["lift"] == pytest.approx(0.001) and r["spread"]["lift"] == pytest.approx(0.0)
+    # the solve keeps a tail to read: written every TAIL_EVERY iterations, the last TAIL_KEEP kept, forces at each
+    F.write_flow_setup(tmp_path, tf)
+    cd = (tmp_path / "system" / "controlDict").read_text()
+    assert f"writeInterval {F.TAIL_EVERY};" in cd and f"purgeWrite {F.TAIL_KEEP};" in cd
+    assert F.force_command(tf).endswith("-noZero")
+
+
+def test_a_converged_solve_is_read_at_its_last_time_with_nothing_to_widen(tmp_path):
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05)
+    _tail(tmp_path, [0.030, 0.021, 0.020], converged=True)
+    r = F.read_flow(tmp_path, tf)
+    assert r["converged"] and r["samples"] == 1 and r["drag"] == pytest.approx(0.020)
+    assert r["spread"] == {"drag": 0.0, "lift": 0.0, "side": 0.0}
+    assert not any(F.uncertainty(r, r).values())
+
+
+def test_a_change_inside_the_budget_is_refused_when_an_unsettled_solve_could_put_it_outside():
+    ref = {"drag": 0.02, "lift": 0.0, "side": 0.0, "spread": {"drag": 0.00004, "lift": 0.0, "side": 0.0}}
+    cand = {"drag": 0.02004, "lift": 0.0, "side": 0.0, "spread": {"drag": 0.00004, "lift": 0.0, "side": 0.0}}
+    c = F.change(cand, ref)
+    assert c["drag"] == pytest.approx(0.002)
+    u = F.uncertainty(cand, ref)
+    assert u["drag"] == pytest.approx(0.004) and u["lift/drag"] == 0.0
+    assert F.verdict(c, 0.005)["accept"]                    # the change alone fits
+    v = F.verdict(c, 0.005, uncertain=u)                    # ...but it may be off by twice itself
+    assert not v["accept"] and v["worst"] == pytest.approx(0.006) and v["quantity"] == "drag"

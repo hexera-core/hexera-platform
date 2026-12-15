@@ -36,6 +36,8 @@ GIVE_UP_S = 4 * 3600
 #: the case the candidates are judged against
 ORIGINAL = "original"
 PACKAGE = "package"
+#: the B-rep package with the part's rounds and chamfers kept: its holes alone (cfd_package.SHAPING)
+HOLES = "holes"
 
 
 def _relax_levels() -> list[int]:
@@ -87,6 +89,7 @@ def build(facts: Mapping, ws: Path) -> dict:
     "candidates": {name: what it is}, "skipped": {name: why}}. Raises when the original itself cannot be had."""
     from meshpipeline.application.geometry_materializer import materialize
     from meshpipeline.cad.simplify import cfd_package as P
+    from meshpipeline.cad.simplify.contracts import FeatureKind
     from meshpipeline.contracts.geometry_source import MaterializedGeometry
     from meshpipeline.engines.snappy.cfd_check_case import longest_axis, render_check_case, standard_box
     from meshpipeline.engines.snappy.cfd_check_job import CASES
@@ -112,20 +115,32 @@ def build(facts: Mapping, ws: Path) -> dict:
                                            length_m=length, feature_offset=feature_offset)
 
     case(ORIGINAL, original)
-    # THE B-REP CANDIDATE, when the part is a solid the kernel can read (an STL upload has no features to remove)
-    if Path(geometry.path).suffix.lower() in (".step", ".stp"):
+    # THE B-REP CANDIDATES, when the part is a solid the kernel can read (an STL upload has no features to remove):
+    # every feature the rules let go, and then its holes alone - the rounds and chamfers that shape the flow kept -
+    # unless the first removed none of those, when the second would be the same part
+    def package(name: str, kinds) -> P.CfdPackage | None:
         try:
-            pkg = P.build_package(Path(geometry.path), ws / "package.step")
-            derived = _derived_source(geometry, ws / "package.step", name="cfd_package")
-            case(PACKAGE, _stage(derived, ws / "staged" / "package.stl"))
-            candidates[PACKAGE] = {"kind": "brep", "removed": len(pkg.removed), "volume_change": pkg.volume_change,
-                                   "seconds": round(pkg.seconds, 1)}
+            pkg = P.build_package(Path(geometry.path), ws / f"{name}.step", kinds=kinds)
+            derived = _derived_source(geometry, ws / f"{name}.step", name=f"cfd_{name}")
+            case(name, _stage(derived, ws / "staged" / f"{name}.stl"))
+            candidates[name] = {"kind": "brep", "scope": "all" if kinds is None else "holes",
+                                "removed": len(pkg.removed), "volume_change": pkg.volume_change,
+                                "seconds": round(pkg.seconds, 1)}
+            return pkg
         except P.PackageRefused as exc:
-            skipped[PACKAGE] = str(exc)
+            skipped[name] = str(exc)
         except Exception as exc:  # noqa: BLE001 - one candidate that cannot be made costs only itself
-            skipped[PACKAGE] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            skipped[name] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return None
+
+    if Path(geometry.path).suffix.lower() in (".step", ".stp"):
+        whole = package(PACKAGE, None)
+        if whole is not None and not set(whole.removed_kinds.values()) & {k.value for k in P.SHAPING}:
+            skipped[HOLES] = "the package removed no round or chamfer: it is the same part"
+        else:
+            package(HOLES, {FeatureKind.hole})
     else:
-        skipped[PACKAGE] = "the part is not a solid the kernel reads"
+        skipped[PACKAGE] = skipped[HOLES] = "the part is not a solid the kernel reads"
     # THE MESH-LEVEL CANDIDATES: the original surface, its feature refinement relaxed
     for k in _relax_levels():
         name = f"relax{k}"
@@ -142,25 +157,38 @@ def build(facts: Mapping, ws: Path) -> dict:
 def judge(result: Mapping, plan: Mapping) -> dict:
     """Each candidate against the original: the cells it saves (the cost gate) and each flow quantity's change (the
     flow check), and its verdict - kept only when it saves cells and every change is inside the budget."""
-    from meshpipeline.engines.snappy.flow_check import change, verdict
+    from meshpipeline.engines.snappy.flow_check import change, uncertainty, verdict
     cases = dict(result.get("cases") or {})
     ref = cases.get(ORIGINAL) or {}
-    out: dict = {"original": {k: ref.get(k) for k in ("ok", "why", "cells", "seconds")}, "candidates": {}}
+    out: dict = {"original": {**{k: ref.get(k) for k in ("ok", "why", "cells", "seconds")}, **_solve_facts(ref)},
+                 "candidates": {}}
     budget = float(scfg.CAD_SIMPLIFY_CFD_BUDGET)
     for name, meta in (plan.get("candidates") or {}).items():
         got = cases.get(name) or {}
-        row: dict = {**meta, "ok": bool(got.get("ok")), "why": got.get("why") or "", "cells": got.get("cells")}
+        row: dict = {**meta, "ok": bool(got.get("ok")), "why": got.get("why") or "", "cells": got.get("cells"),
+                     **_solve_facts(got)}
         if ref.get("ok") and got.get("ok") and ref.get("cells") and got.get("cells"):
             row["cells_saved"] = 1.0 - float(got["cells"]) / float(ref["cells"])
             flow_ref, flow = ref.get("flow") or {}, got.get("flow") or {}
             if flow_ref.get("ok") and flow.get("ok"):
                 row["changes"] = change(flow, flow_ref)
-                v = verdict(row["changes"], budget)
+                # a solve that never converged is read over its tail, and the change widened by how far that may be off
+                widen = uncertainty(flow, flow_ref)
+                if any(widen.values()):
+                    row["uncertainty"] = widen
+                v = verdict(row["changes"], budget, uncertain=widen)
                 row["verdict"] = "keep" if v["accept"] and row["cells_saved"] > 0 else "refuse"
                 row["worst"], row["quantity"] = v["worst"], v["quantity"]
         out["candidates"][name] = row
     out["skipped"] = dict(plan.get("skipped") or {})
     return out
+
+
+def _solve_facts(case: Mapping) -> dict:
+    """What a case's flow came to: its forces (so a record can be set beside the bench's), whether it converged and in
+    how many iterations - an unconverged one is judged over its tail."""
+    flow = case.get("flow") or {}
+    return {k: flow.get(k) for k in ("drag", "lift", "side", "converged", "iterations")} if flow else {}
 
 
 def _record(job_id: str, record: dict) -> None:

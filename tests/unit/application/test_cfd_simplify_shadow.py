@@ -54,6 +54,23 @@ def test_each_candidate_is_kept_only_when_it_saves_cells_and_moves_no_flow_quant
     assert "verdict" not in j["relax2"] and j["relax2"]["why"] == "the case did not mesh"
 
 
+def test_an_unsettled_solve_widens_the_change_and_its_record_says_which_solves_converged(shadow):
+    # the original's wake never settled (read over its tail, drag spread 0.0001 = 0.5% of it): relax1's 0.25% change
+    # may be off by that much, so it no longer fits the 0.5% budget
+    plan = {"candidates": {"relax1": {"kind": "mesh"}}, "skipped": {}}
+    unsettled = {**_flow(0.020), "converged": False, "iterations": 3000,
+                 "spread": {"drag": 0.0001, "lift": 0.0, "side": 0.0}}
+    settled = {**_flow(0.02005), "converged": True, "iterations": 420, "spread": {"drag": 0.0, "lift": 0.0, "side": 0.0}}
+    result = {"cases": {"original": {"ok": True, "cells": 1_000_000, "flow": unsettled},
+                        "relax1": {"ok": True, "cells": 500_000, "flow": settled}}}
+    j = S.judge(result, plan)
+    row = j["candidates"]["relax1"]
+    assert row["verdict"] == "refuse" and row["uncertainty"]["drag"] == pytest.approx(0.005)
+    assert row["worst"] == pytest.approx(0.0075) and row["converged"] and row["iterations"] == 420
+    assert j["original"]["converged"] is False and j["original"]["iterations"] == 3000
+    assert j["original"]["drag"] == pytest.approx(0.020) and row["drag"] == pytest.approx(0.02005)
+
+
 def test_a_candidate_that_saves_no_cells_is_never_kept_however_little_it_moves_the_flow(shadow):
     plan = {"candidates": {"package": {"kind": "brep"}}, "skipped": {}}
     result = {"cases": {"original": {"ok": True, "cells": 1_000_000, "flow": _flow(0.02)},
@@ -152,3 +169,50 @@ def test_the_shadow_is_queued_after_a_run_only_when_it_delivered_and_is_wanted(m
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CFD", "off")
     pt.enqueue_cfd_simplify_shadow("j2", run, delivered=True, jlog=log)
     assert len(started) == 1
+
+
+def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None):
+    """build() over a STEP part with the kernel, the staging and the rendering faked: which packages it makes."""
+    from meshpipeline.cad.simplify import cfd_package as P
+    from meshpipeline.contracts import geometry_source as G
+    made: list = []
+    step = tmp_path / "part.step"
+    step.write_text("ISO-10303-21;")
+
+    class _Held:
+        ref, interpretation = object(), object()
+
+    monkeypatch.setattr(G.MaterializedGeometry, "from_state", staticmethod(lambda s: _Held()))
+    import meshpipeline.application.geometry_materializer as GM
+    monkeypatch.setattr(GM, "materialize", lambda *a, **k: type("G", (), {"path": str(step)})())
+    monkeypatch.setattr(S, "_stage", lambda g, dest: dest)
+    import meshpipeline.cad.analysis as A
+    monkeypatch.setattr(A, "analyze_surface", lambda s: {"bbox_min": (0, 0, 0), "bbox_max": (0.2, 0.08, 0.006), "L": 0.2})
+    import meshpipeline.engines.snappy.cfd_check_case as C
+    monkeypatch.setattr(C, "render_check_case", lambda *a, **k: {"feature_level": 5})
+    import meshpipeline.pipeline.simplify_attempt as SA
+    monkeypatch.setattr(SA, "_derived_source", lambda g, p, name="": g)
+
+    def build_package(src, dest, *, kinds=None, **k):
+        made.append(kinds)
+        got = whole_kinds if kinds is None else holes_kinds
+        if not got:
+            raise P.PackageRefused("no candidate feature may be removed for the flow mesh", P.CfdPackage())
+        return P.CfdPackage(removed=list(got), removed_kinds=dict(got))
+    monkeypatch.setattr(P, "build_package", build_package)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CFD_RELAX", "")
+    plan = S.build({"job_id": "j1", "geometry": {}, "flow_axis": "+x"}, tmp_path / "ws")
+    return plan, made
+
+
+def test_a_package_that_sharpened_a_round_is_tried_again_with_its_holes_alone(monkeypatch, tmp_path):
+    from meshpipeline.cad.simplify.contracts import FeatureKind
+    plan, made = _built(monkeypatch, tmp_path, {"hole0": "hole", "blend1": "blend"}, {"hole0": "hole"})
+    assert made == [None, {FeatureKind.hole}]
+    assert plan["candidates"]["package"]["scope"] == "all" and plan["candidates"]["holes"]["scope"] == "holes"
+
+
+def test_a_package_of_holes_alone_is_not_made_twice(monkeypatch, tmp_path):
+    plan, made = _built(monkeypatch, tmp_path, {"hole0": "hole"})
+    assert made == [None] and "holes" not in plan["candidates"]
+    assert plan["skipped"]["holes"] == "the package removed no round or chamfer: it is the same part"

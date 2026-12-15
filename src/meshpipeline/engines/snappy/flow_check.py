@@ -28,6 +28,12 @@ STANDARD_U = 1.0
 ITERATIONS = 3000
 TOL_P = 1e-5
 TOL_U = 1e-6
+#: THE TAIL a solve that never converges is read over: every TAIL_EVERY iterations written, the last TAIL_KEEP kept. A
+#: bluff part's laminar wake at Re 500 can settle into an oscillation SIMPLE never leaves (lbracket_b, 15 Dec: residuals
+#: flat at 1e-4 past 2,700 iterations), and its last iteration is one instant of it - so its force is the tail's mean and
+#: half the tail's range is how far that mean may be off (read_flow "spread"; uncertainty()).
+TAIL_EVERY = 100
+TAIL_KEEP = 10
 
 _HEADER = ("FoamFile {{ version 2.0; format ascii; class {cls}; object {obj}; }}\n")
 
@@ -102,7 +108,8 @@ def write_flow_setup(workspace: Path | str, tf: TestFlow) -> None:
     (ws / "system" / "controlDict").write_text(
         _HEADER.format(cls="dictionary", obj="controlDict")
         + f"application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime {ITERATIONS}; deltaT 1;\n"
-        f"writeControl timeStep; writeInterval {ITERATIONS}; purgeWrite 1; writeFormat binary; writePrecision 10;\n"
+        f"writeControl timeStep; writeInterval {TAIL_EVERY}; purgeWrite {TAIL_KEEP}; writeFormat binary; "
+        "writePrecision 10;\n"
         "writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;\n")
     (ws / "system" / "fvSchemes").write_text(
         _HEADER.format(cls="dictionary", obj="fvSchemes") + """ddtSchemes { default steadyState; }
@@ -124,16 +131,16 @@ relaxationFactors {{ equations {{ U 0.8; ".*" 0.8; }} fields {{ p 1; }} }}
 
 
 def force_command(tf: TestFlow) -> str:
-    """The force on the body, computed after the solve at its last time, from OpenFOAM's installed template
-    (etc/caseDicts/postProcessing/forces/forcesIncompressible: kinematic pressure, rho 1)."""
+    """The force on the body, computed after the solve at every time it kept (the tail: TAIL_KEEP), from OpenFOAM's
+    installed template (etc/caseDicts/postProcessing/forces/forcesIncompressible: kinematic pressure, rho 1)."""
     return (f'simpleFoam -postProcess -func "forcesIncompressible(patches=({tf.body}),rhoInf=1,CofR=(0 0 0))" '
-            "-latestTime")
+            "-noZero")
 
 
 def solve_commands(tf: TestFlow, *, nproc: int = 1) -> tuple[str, ...]:
     """The commands a meshed case runs for the check, in the mesh image's shell: the fields in place, the solve (on
     `nproc` ranks: decomposed, solved in parallel and put back together - a 2M-cell check on one core took hours on the
-    bench), the forces at the last time."""
+    bench), the forces at every time kept."""
     fields = "rm -rf 0 processor* && cp -r 0.orig 0"
     if nproc <= 1:
         return (fields, "simpleFoam", force_command(tf))
@@ -142,7 +149,7 @@ def solve_commands(tf: TestFlow, *, nproc: int = 1) -> tuple[str, ...]:
                  "decomposePar -force")
     return (f"{fields} && {decompose}",
             f"mpirun --allow-run-as-root --oversubscribe -np {int(nproc)} simpleFoam -parallel",
-            f"reconstructPar -latestTime && {force_command(tf)}")
+            f"reconstructPar -noZero && {force_command(tf)}")
 
 
 def _force_rows(workspace: Path) -> list[list[float]]:
@@ -156,13 +163,16 @@ def _force_rows(workspace: Path) -> list[list[float]]:
             nums = [float(x) for x in re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", line)]
             if len(nums) >= 4:
                 rows.append(nums)
-    return rows
+    # one row per time, in time order (a time read twice keeps its last row)
+    return sorted({r[0]: r for r in rows}.values(), key=lambda r: r[0])
 
 
 def read_flow(workspace: Path | str, tf: TestFlow, *, log: str = "log.simpleFoam") -> dict:
-    """What a solved case says: {"ok", "why", "converged", "iterations", "drag", "lift", "side"} - the force on the body
-    along the flow and across it (the total force: pressure and viscous). ok=False with why when the solver failed or
-    left no force record."""
+    """What a solved case says: {"ok", "why", "converged", "iterations", "drag", "lift", "side", "spread", "samples"} -
+    the force on the body along the flow and across it (the total force: pressure and viscous). A converged solve's is
+    its last time's; one that ran to the cap without converging is the mean over the tail it kept, and `spread` (half
+    the tail's range of each, 0 when converged) is how far that mean may be off. ok=False with why when the solver
+    failed or left no force record."""
     ws = Path(workspace)
     out: dict = {"ok": False, "why": "", "converged": False, "iterations": 0}
     lp = ws / log
@@ -177,12 +187,12 @@ def read_flow(workspace: Path | str, tf: TestFlow, *, log: str = "log.simpleFoam
     if not rows:
         out["why"] = "no force record"
         return out
-    total = rows[-1][1:4]
     lift_dir, side_dir = tf.across()
-    flow = _unit(tf.flow)
-    out.update(ok=True, drag=sum(a * b for a, b in zip(total, flow, strict=True)),
-               lift=sum(a * b for a, b in zip(total, lift_dir, strict=True)),
-               side=sum(a * b for a, b in zip(total, side_dir, strict=True)))
+    axes = {"drag": _unit(tf.flow), "lift": lift_dir, "side": side_dir}
+    tail = rows[-1:] if out["converged"] else rows
+    series = {k: [sum(a * b for a, b in zip(r[1:4], d, strict=True)) for r in tail] for k, d in axes.items()}
+    out.update(ok=True, samples=len(tail), **{k: sum(v) / len(v) for k, v in series.items()},
+               spread={k: (max(v) - min(v)) / 2.0 for k, v in series.items()})
     return out
 
 
@@ -198,17 +208,31 @@ def change(candidate: Mapping, reference: Mapping) -> dict:
     return out
 
 
-def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, float] | None = None) -> dict:
+def uncertainty(candidate: Mapping, reference: Mapping) -> dict:
+    """How far each change() may be off because a solve did not converge: both cases' spreads (read_flow), on the
+    change's own scale (the reference drag). All 0 when both converged."""
+    ref_drag = float(reference.get("drag") or 0.0)
+    if not ref_drag:
+        return {}
+    sc, sr = candidate.get("spread") or {}, reference.get("spread") or {}
+    return {("drag" if k == "drag" else f"{k}/drag"): (float(sc.get(k) or 0.0) + float(sr.get(k) or 0.0)) / abs(ref_drag)
+            for k in ("drag", "lift", "side")}
+
+
+def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, float] | None = None,
+            uncertain: Mapping[str, float] | None = None) -> dict:
     """Whether a candidate's flow changes fit the budget: {"accept", "worst", "quantity", "within_noise"} - accept when
-    every change is within the budget. `within_noise` when the largest is under the mesh's own floor for it (the
-    change cannot be told from the mesh's jitter: a refusal there is the noise's, and said so)."""
+    every change, widened by how far it may be off (`uncertain`: uncertainty()), is within the budget; `worst` is the
+    largest so widened. `within_noise` when the largest is under the mesh's own floor for it (the change cannot be told
+    from the mesh's jitter: a refusal there is the noise's, and said so)."""
     if not changes:
         return {"accept": False, "worst": None, "quantity": None, "within_noise": False, "why": "no flow quantity"}
-    q, worst = max(((k, abs(v)) for k, v in changes.items()), key=lambda kv: kv[1])
+    u = uncertain or {}
+    q, worst = max(((k, abs(v) + float(u.get(k) or 0.0)) for k, v in changes.items()), key=lambda kv: kv[1])
     noise = (floor or {}).get(q)
     return {"accept": worst <= budget, "worst": worst, "quantity": q,
             "within_noise": noise is not None and worst <= float(noise)}
 
 
-__all__ = ["ITERATIONS", "STANDARD_RE", "TestFlow", "change", "force_command", "read_flow", "solve_commands",
-           "verdict", "write_flow_setup"]
+__all__ = ["ITERATIONS", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "force_command", "read_flow",
+           "solve_commands", "uncertainty", "verdict", "write_flow_setup"]

@@ -27,14 +27,22 @@ import meshpipeline.settings.cad_simplify as scfg
 from meshpipeline.cad.simplify.contracts import FeatureKind
 from meshpipeline.cad.simplify.simplify import _kernel_in_children
 
-#: why a candidate is not in the package, by the rule that keeps it (or the cap, past CAD_SIMPLIFY_CFD_MAX_FEATURES)
-KEPT = {"not_removable", "occupied", "fastener_seat", "reviewer_kept", "across_solids", "over_feature_cap"}
+#: why a candidate is not in the package, by the rule that keeps it (or the cap, past CAD_SIMPLIFY_CFD_MAX_FEATURES),
+#: or because the package was asked for other kinds of feature (`kinds`: out_of_scope)
+KEPT = {"not_removable", "occupied", "fastener_seat", "reviewer_kept", "across_solids", "over_feature_cap",
+        "out_of_scope"}
+#: the features that shape the flow over a surface - its rounds and its chamfers, which set where a flow separates
+#: (holeplate_r4, 15 Dec: its four outline rounds sharpened moved drag 0.79%, its twelve holes filled 0.04%) - as
+#: against the holes the HOLES package removes alone
+SHAPING = frozenset({FeatureKind.blend, FeatureKind.chamfer})
 
 
 @dataclass
 class CfdPackage:
     """What build_package made: the features removed, every other candidate and why it stayed, and the measures."""
     removed: list[str] = field(default_factory=list)
+    #: what kind each removed feature is (FeatureKind's value)
+    removed_kinds: dict[str, str] = field(default_factory=dict)
     kept: dict[str, str] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)
     candidates: int = 0
@@ -42,7 +50,8 @@ class CfdPackage:
     seconds: float = 0.0
 
     def to_dict(self) -> dict:
-        return {"removed": list(self.removed), "removed_count": len(self.removed), "kept": dict(self.kept),
+        return {"removed": list(self.removed), "removed_count": len(self.removed),
+                "removed_kinds": dict(self.removed_kinds), "kept": dict(self.kept),
                 "failed": dict(self.failed), "candidates": self.candidates, "volume_change": self.volume_change,
                 "seconds": round(self.seconds, 1)}
 
@@ -57,9 +66,11 @@ class PackageRefused(RuntimeError):
 
 @_kernel_in_children
 def build_package(source: Path, destination: Path, *, keep: Collection[str] = (),
-                  remove_s: float | None = None, max_features: int | None = None) -> CfdPackage:
+                  remove_s: float | None = None, max_features: int | None = None,
+                  kinds: Collection[FeatureKind] | None = None) -> CfdPackage:
     """Remove the CFD package from the STEP `source` and write it to `destination`. `keep`: candidate ids that stay
-    (a reviewer's). Raises PackageRefused when there is nothing to write.
+    (a reviewer's). `kinds`: only features of these kinds are removed (the rest stay, out_of_scope); every kind when
+    None. Raises PackageRefused when there is nothing to write.
 
     SMALLEST FIRST, up to CAD_SIMPLIFY_CFD_MAX_FEATURES: snappy's feature level follows the part's smallest feature
     (cad/analysis.recommend_refinement), so only removing the smallest lowers it. Each removal kernel call runs in a
@@ -89,6 +100,7 @@ def build_package(source: Path, destination: Path, *, keep: Collection[str] = ()
                else "occupied" if c.id in occupied
                else "fastener_seat" if c.id in seats
                else "reviewer_kept" if c.id in keep
+               else "out_of_scope" if kinds is not None and c.kind not in kinds
                else "across_solids" if len(where) != 1 or -1 in where
                else "")
         if why:
@@ -124,6 +136,7 @@ def build_package(source: Path, destination: Path, *, keep: Collection[str] = ()
         S.CALL_CAP.reset(token)
     out.failed = dict(failed)
     out.removed = list(removed)
+    out.removed_kinds = {fid: by_id[fid].kind.value for fid in removed if fid in by_id}
     if not removed:
         out.seconds = time.monotonic() - t0
         raise PackageRefused("the kernel removed none of the package's features", out)
@@ -142,4 +155,4 @@ def build_package(source: Path, destination: Path, *, keep: Collection[str] = ()
     return out
 
 
-__all__ = ["KEPT", "CfdPackage", "PackageRefused", "build_package"]
+__all__ = ["KEPT", "SHAPING", "CfdPackage", "PackageRefused", "build_package"]
