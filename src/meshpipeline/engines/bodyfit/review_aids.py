@@ -141,6 +141,24 @@ patch 260127) on a two-region case built and split inside it:
     and by pyvista), every cell a whole mesh cell with the bounds snapped to the box. A cellSet is
     crinkle semantics BY CONSTRUCTION, which is why `volume_slab_cells` can still be narrated to a
     reviewer as cells - the reason `crinkle=True` was chosen for the clip in the first place.
+  - BUT IT IS NOT THE SAME SET OF CELLS, AND THE DIFFERENCE RUNS BOTH WAYS. Measured 2026-12-15 in
+    this image on a two-region 123,768-cell case (the 24-arm sweep's arm A, coolant 55,132 cells),
+    cutting one box with this module's own `_slab_box` and `dicts.box_to_cell_set` and the same box
+    with `clip_box(invert=False, crinkle=True)` over the full export: 11,676 cells from the cellSet
+    against 11,688 from the clip, 11,664 of them shared.
+      * THE CRINKLE CLIP DROPS EVERY POLYHEDRON. The full export holds 226 VTK_POLYHEDRON cells
+        among 54,906 hexahedra; the clip's slab holds ZERO of them, and the 12 polyhedra inside the
+        box are exactly the 12 cells the cellSet has and the clip has not. They are the refine
+        ladder's own hanging-node cells at the fine box's wall - the 256:1 jump a reviewer opens a
+        cut to look at. So the clip route publishes a slab with the ladder interface deleted out of
+        it, and counts what is left.
+      * The clip keeps 24 cells whose CENTRES are outside the box, 12 below its floor and 12 above
+        its ceiling and none inside, because a crinkle clip takes a cell the box touches where
+        `boxToCell` takes a cell whose centre it holds. That is a one-cell straddle on the two cut
+        planes and nothing else.
+    0.21% of the slab either way, and the direct route is the faithful one. Close, but the two
+    counts are not interchangeable: a `volume_slab_cells` from one route is not a number to compare
+    with one from the other as though the same rule had produced it.
   - The output scales with the subset: 1,200 of 4,000 cells (30.0%) gave 31.2% of the internal
     bytes.
 
@@ -388,6 +406,24 @@ EXPORT_BYTES_PER_CELL = 72.75
 #: IT IS AN ESTIMATE AND IT IS TREATED AS ONE: the premium is measured on a 1,200-cell toy and
 #: nothing has been exported at 23.8 M cells, so what the export actually weighed is read off the
 #: disk afterwards and checked against the ceiling before it is published.
+#:
+#: A THIRD MEASUREMENT, ON A REAL MESH INSTEAD OF A TOY, PUTS THE PREMIUM BELOW 1. Measured
+#: 2026-12-15 in this image on the 24-arm sweep's arm A - refined, split, two regions, and with
+#: hanging-node polyhedra in the coolant that a 20x20x20 cube has none of - with this module's own
+#: argv:
+#:
+#:     cellSet export (11,676 cells)      952,485 B   81.57 B a cell
+#:     full region export (55,132 cells) 4,603,697 B  83.50 B a cell   premium 0.977
+#:
+#: So a subset is CHEAPER a cell than the region it came out of once there is a refinement
+#: interface in the mesh, and the 1.068 above is not a property of a cellSet export but of a
+#: 1,200-cell cube. Both figures also sit 12-15% above the plate's own 72.75, which is what a
+#: different cell mix costs and is the reason the plate's number is read off the plate.
+#:
+#: THE VALUE IS LEFT AT 77.7 ON THE STRENGTH OF THAT, DELIBERATELY. One more case does not settle a
+#: constant that only SIZES the first box, and the post-export gate reads the finished file off the
+#: disk before anything is published, so what this buys is the DIRECTION of the error and not a new
+#: figure. What would settle it is the plate's own cellSet export, which no run has written yet.
 SLAB_BYTES_PER_CELL = 77.7
 
 #: How many times the box may be re-cut before the route gives up. The first box is sized as if
