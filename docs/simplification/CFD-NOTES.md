@@ -583,3 +583,47 @@ On 8 cores the 8M meshes took 2-11 min; on 2 cores the 0.5M took 18-55. So the g
 pair at a modest budget gives the cell saving of these parts, and a 0.5M pair says which way and roughly how far. Open:
 a part whose own mesh is far larger (the customer's 350M) - whether its saving at 2M holds at its size is not shown
 here.
+
+## 2026-12-14 - the flow check on a coarser mesh: the same verdict at a quarter of the time
+
+The owner's condition (12 Dec): the flow check may solve the original/package pair on a coarser check mesh only once the
+bench shows it agrees with the pair at the delivery mesh. The 12 Dec pairs (level 6: sk08 refused, ftc09 accepted)
+again one level coarser (c5: surface 2-3, feature 5) and two (c4: surface 2, feature 4), the same harness, Re 500,
+the noise runs at each:
+
+| part | check mesh | cells | solve | drag | side/drag | dp | worst | at 0.5% |
+|---|---|---|---|---|---|---|---|---|
+| sk08 | L6 | 684,607 | 1028 s | -2.191% | -1.740% | -3.715% | 3.715% | refuse |
+| sk08 | c5 | 313,497 | 283 s | -2.219% | -1.853% | -3.728% | 3.728% | refuse |
+| sk08 | c4 | 117,790 | 113 s | -2.352% | -1.779% | -3.908% | 3.908% | refuse |
+| ftc09 | L6 | 638,287 | 1085 s | -0.079% | -0.004% | -0.088% | 0.088% | accept |
+| ftc09 | c5 | 247,935 | 250 s | -0.112% | -0.002% | -0.105% | 0.112% | accept |
+| ftc09 | c4 | 100,489 | 87 s | +0.283% | -0.002% | +0.349% | 0.349% | accept |
+
+**One level coarser reads the fine change to within 0.03 percentage points**, in a quarter of the solve; two levels
+keep the verdict in a tenth, but read ftc09's change four times too large (and drag with the wrong sign, inside a 0.11%
+floor) - closer to the budget, so more refusals, never a false accept here. Two parts are not a rule: running
+ctc05 (external) and the manifold and tee (internal; the manifold's threads save 48% of cells and moved dp 0.9% on
+19 Nov) fine against one level coarser.
+
+**Three more parts, fine against one level coarser** (ctc05 external at L6 / c5; the manifold and the tee internal at
+levels 1-3 / 1-2, Re 100, their `__simplified` packages):
+
+| part | flow | fine: worst change (floor) | verdict | coarse: worst change (floor) | verdict |
+|---|---|---|---|---|---|
+| ctc05 | external | dp -0.048% (0.148%) | accept | lift/drag -0.099% (0.128%) | accept |
+| tee_dn50_4b | internal | dp +1.103% (0.655%), split 0.725 pp | refuse | dp +1.186% (0.822%), split 0.767 pp | refuse |
+| manifold_3port | internal | dp -0.903% (0.545%) | refuse | dp **+3.180%** (0.810%) | refuse |
+
+**Five of five verdicts agree**, sk08 and ftc09 included; the numbers agree closely on the external parts and the tee,
+and not on the manifold (its threads, resolved at the fine levels and not at the coarse, turn dp from -0.9% to +3.2%).
+Two consequences for the product:
+
+- **An internal flow cannot be ACCEPTED at 0.5% on these meshes**: its noise floor on dp is 0.55-0.82%, the budget's
+  size or more, so a change under 0.5% is not distinguishable from the mesh's own jitter. It can be refused. Pairing the
+  original and the package on one frozen background mesh ("Next", item 2) is what would let it accept.
+- **The coarse mesh misreads the cells saved** (the manifold: 15% coarse, 48% fine; ctc05 2.8% / 4.6%), so the gate
+  meshes with the run's own dictionaries and the coarse mesh is for the flow quantities only - which is how slice 1 set
+  it.
+
+Solve times, one core: external c5 250-361 s against 923-1085 s fine; internal 9-31 s against 19-120 s.
