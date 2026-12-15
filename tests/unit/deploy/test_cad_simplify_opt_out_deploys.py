@@ -86,3 +86,14 @@ def test_the_reviewer_runs_in_shadow_wherever_simplification_is_on_and_reaches_t
     assert "inputs.cad_simplify" in line
     assert 'WORKER_METADATA+=("cad-simplify-reviewer=${CAD_SIMPLIFY_REVIEWER}")' in FLEET.read_text(encoding="utf-8")
     assert '"cad-simplify-reviewer:CAD_SIMPLIFY_REVIEWER"' in BOOT.read_text(encoding="utf-8")
+
+
+def test_the_cfd_simplification_runs_in_shadow_wherever_simplification_is_on_and_reaches_the_worker():
+    wf = WORKFLOW.read_text(encoding="utf-8")
+    line = next(x for x in wf.splitlines() if x.strip().startswith("CAD_SIMPLIFY_CFD:"))
+    # shadow only - checked and recorded, never acted on - and only where simplification is on (never shared dev or prod)
+    assert "'shadow'" in line and "'live'" not in line
+    assert "needs.target.outputs.deployment_id != 'prod'" in line and "needs.target.outputs.deployment_id != 'dev'" in line
+    assert "inputs.cad_simplify" in line
+    assert 'WORKER_METADATA+=("cad-simplify-cfd=${CAD_SIMPLIFY_CFD}")' in FLEET.read_text(encoding="utf-8")
+    assert '"cad-simplify-cfd:CAD_SIMPLIFY_CFD"' in BOOT.read_text(encoding="utf-8")

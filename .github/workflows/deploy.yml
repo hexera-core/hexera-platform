@@ -1622,6 +1622,10 @@ jobs:
       # on the tick): it draws the candidates, asks the model what each is and records the answer beside the attempt,
       # never acting on it - the evidence it is read against before it may act. Empty (off) everywhere else.
       CAD_SIMPLIFY_REVIEWER: ${{ needs.target.outputs.deployment_id != 'prod' && needs.target.outputs.deployment_id != 'dev' && inputs.cad_simplify && 'shadow' || '' }}
+      # THE CFD SIMPLIFICATION IN SHADOW by the same rule: after an external CFD run delivers, it checks the
+      # simplified candidates on a VM of their own and records the verdict (cells saved, flow change), never
+      # touching the run - the evidence before it may be offered to a customer. Empty (off) everywhere else.
+      CAD_SIMPLIFY_CFD: ${{ needs.target.outputs.deployment_id != 'prod' && needs.target.outputs.deployment_id != 'dev' && inputs.cad_simplify && 'shadow' || '' }}
       # THE IN-PROGRESS MESH FRAME. A repository variable rather than a dispatch tick: the input
       # budget is a hard ceiling GitHub enforces by refusing the whole workflow, and this feature
       # needs TWO levers set together (MESH_SNAPPY_RANKS=1 beside it, or a frame is never read),

@@ -117,6 +117,7 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "crs-v5-force-fail:CRS_V5_FORCE_FAIL" \
             "cad-simplify-enabled:CAD_SIMPLIFY_ENABLED" \
             "cad-simplify-reviewer:CAD_SIMPLIFY_REVIEWER" \
+            "cad-simplify-cfd:CAD_SIMPLIFY_CFD" \
             "verdict-by-limits:VERDICT_BY_LIMITS" \
             "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
             "mesh-snappy-ranks:MESH_SNAPPY_RANKS"; do
