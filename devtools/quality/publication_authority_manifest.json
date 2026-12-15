@@ -8222,6 +8222,32 @@
   "roots": []
  },
  {
+  "context": "engines/snappy/flow_check.py::read_flow::search#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/snappy/flow_check.py",
+  "qualname": "read_flow",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/snappy/flow_check.py::read_flow::search#2|NotAPublisher|not-a-publisher|",
+  "path": "engines/snappy/flow_check.py",
+  "qualname": "read_flow",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 2,
+  "receiver": "re",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
   "context": "engines/snappy/foam_exec.py::check_mesh::search#1|NotAPublisher|not-a-publisher|",
   "path": "engines/snappy/foam_exec.py",
   "qualname": "check_mesh",

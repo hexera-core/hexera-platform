@@ -1,0 +1,86 @@
+# Responsibility: Verify the CFD simplification's flow check case files (engines/snappy/flow_check): the standard test flow written so the product's case guard passes it (no `libs`, no directive), a freestream far field for any flow direction, the forces read back along and across the flow, and the change and verdict a candidate is judged by.
+# Boundaries: files only; nothing is meshed or solved here (the bench solves: docs/simplification/CFD-NOTES.md).
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from meshpipeline.engines.snappy import flow_check as F
+from meshpipeline.sandbox.foam_case_guard import scan_case_dicts
+
+
+def test_the_flow_setup_passes_the_case_guard_and_names_no_library(tmp_path):
+    # the guard refuses any `libs` in system/ - the forces are computed after the solve from the installed template
+    F.write_flow_setup(tmp_path, F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05))
+    assert scan_case_dicts(tmp_path) is None
+    assert "libs" not in (tmp_path / "system" / "controlDict").read_text()
+    assert "forcesIncompressible(patches=(body)" in F.force_command(F.TestFlow(flow=(1, 0, 0), length_m=0.05))
+    assert F.solve_commands(F.TestFlow(flow=(1, 0, 0), length_m=0.05))[1] == "simpleFoam"
+
+
+def test_the_far_field_is_a_freestream_for_any_flow_direction(tmp_path):
+    tf = F.TestFlow(flow=(0.0, 1.0, 0.0), length_m=0.2)
+    F.write_flow_setup(tmp_path, tf)
+    u = (tmp_path / "0.orig" / "U").read_text()
+    assert "farfield { type freestreamVelocity; freestreamValue uniform (0 1 0)" in u and "noSlip" in u
+    assert "freestreamPressure" in (tmp_path / "0.orig" / "p").read_text()
+    # Reynolds 500 on the part's length, at 1 m/s
+    assert tf.nu == pytest.approx(0.2 / 500)
+    assert "nu 0.0004" in (tmp_path / "constant" / "transportProperties").read_text()
+
+
+def test_lift_and_side_are_across_the_flow_and_lift_as_near_vertical_as_it_can_be():
+    lift, side = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=1.0).across()
+    assert lift == pytest.approx((0.0, 0.0, 1.0)) and abs(side[1]) == pytest.approx(1.0)
+    lift, side = F.TestFlow(flow=(0.0, 0.0, 1.0), length_m=1.0).across()       # flow straight up: lift along y
+    assert abs(lift[1]) == pytest.approx(1.0) and sum(a * b for a, b in zip(lift, side, strict=True)) == pytest.approx(0)
+
+
+def _solved(ws, fx, fy, fz, *, log="Time = 230\\nSIMPLE solution converged in 230 iterations\\nEnd\\n"):
+    (ws / "log.simpleFoam").write_text(log.replace("\\n", "\n"))
+    d = ws / "postProcessing" / "forcesIncompressible(patches=(body),rhoInf=1,CofR=(000))" / "230"
+    d.mkdir(parents=True)
+    (d / "force.dat").write_text("# Time total_x total_y total_z pressure_x pressure_y pressure_z viscous_x viscous_y "
+                                 f"viscous_z\n230 {fx} {fy} {fz} 0 0 0 {fx} {fy} {fz}\n")
+
+
+def test_the_forces_are_read_along_and_across_the_flow(tmp_path):
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05)
+    _solved(tmp_path, 0.02, 0.001, -0.003)
+    r = F.read_flow(tmp_path, tf)
+    assert r["ok"] and r["converged"] and r["iterations"] == 230
+    assert r["drag"] == pytest.approx(0.02) and r["lift"] == pytest.approx(-0.003) and abs(r["side"]) == pytest.approx(0.001)
+
+
+def test_a_solve_that_failed_or_left_no_forces_is_not_read_as_a_flow(tmp_path):
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05)
+    assert F.read_flow(tmp_path, tf)["why"] == "the solver left no log"
+    (tmp_path / "log.simpleFoam").write_text("Time = 3\n--> FOAM FATAL ERROR\n")
+    assert not F.read_flow(tmp_path, tf)["ok"]
+    (tmp_path / "log.simpleFoam").write_text("Time = 3\nEnd\n")
+    assert F.read_flow(tmp_path, tf)["why"] == "no force record"
+
+
+def test_a_candidates_change_is_judged_on_every_quantity_against_the_budget_and_the_noise():
+    ref = {"drag": 0.02, "lift": 0.0, "side": 0.0}
+    c = F.change({"drag": 0.0201, "lift": 0.00005, "side": 0.0}, ref)
+    assert c["drag"] == pytest.approx(0.005) and c["lift/drag"] == pytest.approx(0.0025)
+    v = F.verdict(c, 0.005)
+    assert v["accept"] and v["quantity"] == "drag"
+    v = F.verdict({"drag": -0.022, "side/drag": -0.017}, 0.005, floor={"drag": 0.0015})
+    assert not v["accept"] and v["worst"] == pytest.approx(0.022) and not v["within_noise"]
+    # a change under the mesh's own floor is the noise's, said so
+    assert F.verdict({"drag": 0.006}, 0.005, floor={"drag": 0.008})["within_noise"]
+    assert not F.verdict({}, 0.005)["accept"]
+    assert math.isfinite(F.change({"drag": 1.0, "lift": 0, "side": 0}, {"drag": 2.0, "lift": 0, "side": 0})["drag"])
+
+
+def test_a_check_on_several_ranks_is_decomposed_solved_in_parallel_and_put_back_before_its_forces():
+    # a 2M-cell check solved on one core took hours on the bench
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05)
+    fields, solve, forces = F.solve_commands(tf, nproc=8)
+    assert "numberOfSubdomains 8" in fields and fields.endswith("decomposePar -force")
+    assert solve == "mpirun --allow-run-as-root --oversubscribe -np 8 simpleFoam -parallel"
+    assert forces.startswith("reconstructPar -latestTime && ") and forces.endswith(F.force_command(tf))
+    assert F.solve_commands(tf, nproc=1)[1] == "simpleFoam"

@@ -47,10 +47,13 @@ def metres(path: Path):
                            interpretation_id=interp.interpretation_id, consumed=from_source_file(interp))
 
 
-def render(stl: Path, out: Path, budget: int) -> dict:
+def render(stl: Path, out: Path, budget: int, *, feature_offset: int = 0) -> dict:
+    """The product's case for `stl` at `budget`. `feature_offset` > 0 is the MESH-LEVEL simplification: the run's
+    strategy asks for a feature level that many below the one the product recommends (render_snappy_case honours a
+    strategy's feature_level downwards, never under the surface level) - the geometry untouched."""
     from meshpipeline.cad.analysis import analyze_surface, recommend_refinement
     from meshpipeline.engines.snappy import snappy_runner as R
-    ws = Path(f"{out}__{budget}")
+    ws = Path(f"{out}__{budget}" + (f"__f{feature_offset}" if feature_offset else ""))
     if ws.exists():
         shutil.rmtree(ws)
     ws.mkdir(parents=True)
@@ -60,11 +63,15 @@ def render(stl: Path, out: Path, budget: int) -> dict:
     dmin, dmax = box(analysis)
     prep = R.prepare_surface(ws, geometry_file="input.stl", domain_min=dmin, domain_max=dmax, wall_patch="body",
                              farfield_patch="farfield", feature_angle=150)
+    strategy: dict = {"max_cells": budget}
+    if feature_offset:
+        strategy["feature_level"] = max(0, int(rec["feature_level"]) - int(feature_offset))
     summary = R.render_snappy_case(ws, surface_name=prep["surface_name"], feature_file=prep["feature_file"],
                                    analysis=analysis, recommendation=rec, domain_min=dmin, domain_max=dmax,
-                                   strategy={"max_cells": budget})
+                                   strategy=strategy)
     keep = ("diag", "L", "surface_area", "min_feature", "bbox_min", "bbox_max")
-    record = {"stl": str(stl), "budget": budget, "analysis": {k: analysis.get(k) for k in keep},
+    record = {"stl": str(stl), "budget": budget, "feature_offset": feature_offset,
+              "analysis": {k: analysis.get(k) for k in keep},
               "recommendation": rec, "summary": {k: v for k, v in summary.items() if isinstance(v, (int, float, str))}}
     (ws / "gate.json").write_text(json.dumps(record, indent=1, default=str))
     return record
@@ -75,9 +82,10 @@ def main() -> None:
     ap.add_argument("--stl", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--budgets", default="500000,2000000,8000000")
+    ap.add_argument("--feature-offset", type=int, default=0, help="mesh-level simplification: feature level - N")
     a = ap.parse_args()
     for b in (int(x) for x in a.budgets.split(",")):
-        r = render(a.stl, a.out, b)
+        r = render(a.stl, a.out, b, feature_offset=a.feature_offset)
         rec = r["recommendation"]
         print(json.dumps({"case": f"{a.out}__{b}", "surface_level": rec.get("surface_level"),
                           "feature_level": rec.get("feature_level"), "base_cell": rec.get("base_cell"),

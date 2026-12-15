@@ -627,3 +627,33 @@ Two consequences for the product:
   it.
 
 Solve times, one core: external c5 250-361 s against 923-1085 s fine; internal 9-31 s against 19-120 s.
+
+## 2026-12-14 - MESH-LEVEL simplification: half the cells, inside the budget
+
+The other kind (owner, 14 Dec: build both): the geometry left as it is, and snappy told not to refine down to the
+smallest features - the run's strategy asks for a feature level one or two below the one the product recommends
+(`render_snappy_case` honours a strategy's `feature_level` downwards, never under the surface level; nothing else
+changes). The same three external parts, surface levels 3-4, the original meshed at feature level 6 (the reference)
+and at 5 and 4, the standard test flow (laminar, Re 500), each part along its own flow axis:
+
+| part | feature level | cells | saved | drag | lift/drag | side/drag | at 0.5% |
+|---|---|---|---|---|---|---|---|
+| sk08 | 6 | 684,607 | - | - | - | - | - |
+| sk08 | 5 | 338,182 | 50.6% | -0.477% | +0.000% | +0.153% | accept |
+| sk08 | 4 | 177,667 | 74.0% | -0.289% | -0.000% | +0.176% | accept |
+| ftc09 | 6 | 638,287 | - | - | - | - | - |
+| ftc09 | 5 | 285,935 | 55.2% | -0.267% | +0.020% | +0.003% | accept |
+| ftc09 | 4 | 157,824 | 75.3% | **-1.056%** | +0.011% | +0.004% | refuse |
+| ctc05 | 6 | 643,123 | - | - | - | - | - |
+| ctc05 | 5 | 299,693 | 53.4% | -0.118% | +0.017% | -0.003% | accept |
+| ctc05 | 4 | 152,600 | 76.3% | -0.382% | -0.014% | -0.006% | accept |
+
+**One level down halves the mesh and keeps every flow quantity inside 0.5% on all three** - against 5-25% for the B-rep
+packages, sk08's refused at 3.7%. Two levels saves three quarters and ftc09's drag moves 1.06%: the check, not a rule,
+decides how far. It needs no kernel (it never touches the geometry), so it applies to any input - an assembly whose
+rounds OpenCASCADE cannot remove (pedal_driven_pump), threads, an STL upload.
+
+What it is and is not: the change measured is the mesh's own (discretisation at feature level 6 against 5), under the
+standard test flow; a customer's turbulent flow may be more sensitive to the wall's resolution near features than a
+laminar Re 500 one. The check judges the candidate against the run's own reference mesh, so its verdict is about this
+part's flow, not a rule about feature levels.

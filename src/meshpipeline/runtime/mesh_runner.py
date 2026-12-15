@@ -281,10 +281,16 @@ def run(input_uri: str, output_uri: str, engine: str, timeout: int, contract: st
         snapshots.start()
     try:
         try:
+            from meshpipeline.contracts.cfd_check_remote import CFD_CHECK_ENGINE
             from meshpipeline.contracts.fea_sizing_remote import SIZING_ENGINE
             if engine == SIZING_ENGINE:
                 # TIME-21: AN FEA SIZING sent here from the geometry check - the same sizing, not a mesh
                 result = run_sizing(ws)
+            elif engine == CFD_CHECK_ENGINE:
+                # A CFD SIMPLIFICATION CHECK (engines/snappy/cfd_check_job): the original and its candidates meshed as
+                # a run meshes them, solved in the standard test flow when asked - numbers back, never the meshes
+                from meshpipeline.engines.snappy.cfd_check_job import run_cfd_check
+                result = run_cfd_check(ws, timeout=int(timeout))
             else:
                 result = run_engine_local(ws, engine=engine, timeout=int(timeout))
         finally:

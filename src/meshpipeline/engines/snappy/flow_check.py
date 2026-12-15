@@ -1,0 +1,214 @@
+# Responsibility: The CFD simplification's flow check on a case the product itself rendered: the flow setup a standard test flow needs (fields, transport, simpleFoam's dictionaries, the forces on the body), and the flow quantities read back and compared - the same for a B-rep package and a mesh-level relaxation (docs/simplification/CFD-NOTES.md).
+# Boundaries: writes and reads case files only; runs nothing (the case runs in the mesh image, where OpenFOAM is) and decides nothing about a run.
+# Collaborates with: engines/snappy/snappy_runner.render_snappy_case (the case it completes), cad/simplify/cfd_package (the B-rep candidate), devtools/simplify/cfd_harness.py (the bench this ports: the same solver settings converged on all 99 counted bench solves).
+"""THE STANDARD TEST FLOW.
+
+As the FEA check holds and loads a part in a standard way, the CFD check flows past it in one: laminar, Reynolds 500 on
+the part's length, steady (simpleFoam, SIMPLEC). The product's external case has ONE far-field patch around the body
+(render_snappy_case), so the far field is a FREESTREAM - `freestreamVelocity` and `freestreamPressure`, which let the
+flow in and out wherever it goes - and the flow may come from any direction the run states. The body is a no-slip wall.
+
+What is compared is the force on the body: drag along the flow, lift and side force across it (as a change per unit of
+the reference drag, since on a symmetric part they are near zero). A candidate - a B-rep package or a relaxed
+refinement - is meshed and solved the same way as the original, and each quantity's change is judged against the
+budget (owner, 12 Dec: 0.5% on every flow quantity) and the noise of the mesh itself."""
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+#: Reynolds number of the standard test flow, on the part's length (the bench's; laminar, steady)
+STANDARD_RE = 500.0
+#: the inflow speed (m/s); the viscosity follows from it and the Reynolds number
+STANDARD_U = 1.0
+#: SIMPLE's iteration cap and residual targets (the bench converged in 200-260 iterations)
+ITERATIONS = 3000
+TOL_P = 1e-5
+TOL_U = 1e-6
+
+_HEADER = ("FoamFile {{ version 2.0; format ascii; class {cls}; object {obj}; }}\n")
+
+
+@dataclass(frozen=True)
+class TestFlow:
+    """The standard test flow past one part: its direction (a unit vector), the part's length, and the patches."""
+    flow: tuple[float, float, float]
+    length_m: float
+    body: str = "body"
+    farfield: str = "farfield"
+    re: float = STANDARD_RE
+    speed: float = STANDARD_U
+
+    @property
+    def nu(self) -> float:
+        return self.speed * self.length_m / self.re
+
+    @property
+    def velocity(self) -> tuple[float, float, float]:
+        return (self.speed * self.flow[0], self.speed * self.flow[1], self.speed * self.flow[2])
+
+    def across(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        """(lift, side): two unit directions across the flow - lift along whichever axis is most nearly vertical (z),
+        side completing the frame."""
+        f = _unit(self.flow)
+        up = (0.0, 0.0, 1.0) if abs(f[2]) < 0.9 else (0.0, 1.0, 0.0)
+        side = _unit(_cross(up, f))
+        lift = _unit(_cross(f, side))
+        return lift, side
+
+
+def _unit(v: Sequence[float]) -> tuple[float, float, float]:
+    n = math.sqrt(sum(c * c for c in v)) or 1.0
+    return (v[0] / n, v[1] / n, v[2] / n)
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _vec(v: Sequence[float]) -> str:
+    return "(" + " ".join(f"{c:.9g}" for c in v) + ")"
+
+
+def write_flow_setup(workspace: Path | str, tf: TestFlow) -> None:
+    """Complete a rendered snappy case for the standard test flow: 0.orig/{U,p}, constant/{transport,turbulence}
+    Properties, and system/{controlDict,fvSchemes,fvSolution} for simpleFoam. The mesh dictionaries render_snappy_case
+    wrote are left as they are; snappyHexMesh reads this controlDict too.
+
+    NO FUNCTION OBJECT IN THE CASE: the forces need their library, and the case guard refuses any `libs` in system/
+    (sandbox/foam_case_guard - every OpenFOAM case is scanned before it runs). The forces are computed after the solve
+    from OpenFOAM's own installed template, named on the command line (force_command), which the guard never sees."""
+    ws = Path(workspace)
+    (ws / "0.orig").mkdir(parents=True, exist_ok=True)
+    (ws / "constant").mkdir(parents=True, exist_ok=True)
+    (ws / "system").mkdir(parents=True, exist_ok=True)
+    body = f'"{re.escape(tf.body)}.*"'
+    u = _vec(tf.velocity)
+    (ws / "0.orig" / "U").write_text(
+        _HEADER.format(cls="volVectorField", obj="U") + f"dimensions [0 1 -1 0 0 0 0];\ninternalField uniform {u};\n"
+        f"boundaryField {{\n {tf.farfield} {{ type freestreamVelocity; freestreamValue uniform {u}; "
+        f"value uniform {u}; }}\n {body} {{ type noSlip; }}\n}}\n")
+    (ws / "0.orig" / "p").write_text(
+        _HEADER.format(cls="volScalarField", obj="p") + "dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\n"
+        f"boundaryField {{\n {tf.farfield} {{ type freestreamPressure; freestreamValue uniform 0; value uniform 0; }}\n"
+        f" {body} {{ type zeroGradient; }}\n}}\n")
+    (ws / "constant" / "transportProperties").write_text(
+        _HEADER.format(cls="dictionary", obj="transportProperties") + f"transportModel Newtonian;\nnu {tf.nu:.9g};\n")
+    (ws / "constant" / "turbulenceProperties").write_text(
+        _HEADER.format(cls="dictionary", obj="turbulenceProperties") + "simulationType laminar;\n")
+    (ws / "system" / "controlDict").write_text(
+        _HEADER.format(cls="dictionary", obj="controlDict")
+        + f"application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime {ITERATIONS}; deltaT 1;\n"
+        f"writeControl timeStep; writeInterval {ITERATIONS}; purgeWrite 1; writeFormat binary; writePrecision 10;\n"
+        "writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;\n")
+    (ws / "system" / "fvSchemes").write_text(
+        _HEADER.format(cls="dictionary", obj="fvSchemes") + """ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; grad(U) cellLimited Gauss linear 1; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear limited corrected 0.33; }
+interpolationSchemes { default linear; }
+snGradSchemes { default limited corrected 0.33; }
+wallDist { method meshWave; }
+""")
+    (ws / "system" / "fvSolution").write_text(
+        _HEADER.format(cls="dictionary", obj="fvSolution") + f"""solvers {{
+ p {{ solver GAMG; smoother GaussSeidel; tolerance 1e-9; relTol 0.05; }}
+ U {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-10; relTol 0.1; }}
+}}
+SIMPLE {{ nNonOrthogonalCorrectors 1; consistent yes; residualControl {{ p {TOL_P:g}; U {TOL_U:g}; }} }}
+relaxationFactors {{ equations {{ U 0.8; ".*" 0.8; }} fields {{ p 1; }} }}
+""")
+
+
+def force_command(tf: TestFlow) -> str:
+    """The force on the body, computed after the solve at its last time, from OpenFOAM's installed template
+    (etc/caseDicts/postProcessing/forces/forcesIncompressible: kinematic pressure, rho 1)."""
+    return (f'simpleFoam -postProcess -func "forcesIncompressible(patches=({tf.body}),rhoInf=1,CofR=(0 0 0))" '
+            "-latestTime")
+
+
+def solve_commands(tf: TestFlow, *, nproc: int = 1) -> tuple[str, ...]:
+    """The commands a meshed case runs for the check, in the mesh image's shell: the fields in place, the solve (on
+    `nproc` ranks: decomposed, solved in parallel and put back together - a 2M-cell check on one core took hours on the
+    bench), the forces at the last time."""
+    fields = "rm -rf 0 processor* && cp -r 0.orig 0"
+    if nproc <= 1:
+        return (fields, "simpleFoam", force_command(tf))
+    decompose = (f"printf 'FoamFile {{ version 2.0; format ascii; class dictionary; object decomposeParDict; }}\\n"
+                 f"numberOfSubdomains {int(nproc)};\\nmethod scotch;\\n' > system/decomposeParDict && "
+                 "decomposePar -force")
+    return (f"{fields} && {decompose}",
+            f"mpirun --allow-run-as-root --oversubscribe -np {int(nproc)} simpleFoam -parallel",
+            f"reconstructPar -latestTime && {force_command(tf)}")
+
+
+def _force_rows(workspace: Path) -> list[list[float]]:
+    pp = workspace / "postProcessing"
+    files = sorted(pp.glob("forces*/*/force.dat")) if pp.exists() else []
+    rows: list[list[float]] = []
+    for f in files:
+        for line in f.read_text(errors="replace").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            nums = [float(x) for x in re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", line)]
+            if len(nums) >= 4:
+                rows.append(nums)
+    return rows
+
+
+def read_flow(workspace: Path | str, tf: TestFlow, *, log: str = "log.simpleFoam") -> dict:
+    """What a solved case says: {"ok", "why", "converged", "iterations", "drag", "lift", "side"} - the force on the body
+    along the flow and across it (the total force: pressure and viscous). ok=False with why when the solver failed or
+    left no force record."""
+    ws = Path(workspace)
+    out: dict = {"ok": False, "why": "", "converged": False, "iterations": 0}
+    lp = ws / log
+    t = lp.read_text(errors="replace") if lp.exists() else ""
+    its = re.findall(r"^Time = (\d+)", t, re.M)
+    out["iterations"] = int(its[-1]) if its else 0
+    out["converged"] = "SIMPLE solution converged" in t
+    if not t or "FOAM FATAL" in t or re.search(r"residual = nan", t, re.I) or not re.search(r"^End", t, re.M):
+        out["why"] = "the solver failed or did not finish" if t else "the solver left no log"
+        return out
+    rows = _force_rows(ws)
+    if not rows:
+        out["why"] = "no force record"
+        return out
+    total = rows[-1][1:4]
+    lift_dir, side_dir = tf.across()
+    flow = _unit(tf.flow)
+    out.update(ok=True, drag=sum(a * b for a, b in zip(total, flow, strict=True)),
+               lift=sum(a * b for a, b in zip(total, lift_dir, strict=True)),
+               side=sum(a * b for a, b in zip(total, side_dir, strict=True)))
+    return out
+
+
+def change(candidate: Mapping, reference: Mapping) -> dict:
+    """Each flow quantity's change from the reference: drag relative to itself, lift and side force relative to the
+    reference drag (near zero on a symmetric part, their own change would be noise over nothing)."""
+    ref_drag = float(reference.get("drag") or 0.0)
+    out: dict = {}
+    if ref_drag:
+        out["drag"] = (float(candidate["drag"]) - ref_drag) / abs(ref_drag)
+        for k in ("lift", "side"):
+            out[f"{k}/drag"] = (float(candidate[k]) - float(reference[k])) / abs(ref_drag)
+    return out
+
+
+def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, float] | None = None) -> dict:
+    """Whether a candidate's flow changes fit the budget: {"accept", "worst", "quantity", "within_noise"} - accept when
+    every change is within the budget. `within_noise` when the largest is under the mesh's own floor for it (the
+    change cannot be told from the mesh's jitter: a refusal there is the noise's, and said so)."""
+    if not changes:
+        return {"accept": False, "worst": None, "quantity": None, "within_noise": False, "why": "no flow quantity"}
+    q, worst = max(((k, abs(v)) for k, v in changes.items()), key=lambda kv: kv[1])
+    noise = (floor or {}).get(q)
+    return {"accept": worst <= budget, "worst": worst, "quantity": q,
+            "within_noise": noise is not None and worst <= float(noise)}
+
+
+__all__ = ["ITERATIONS", "STANDARD_RE", "TestFlow", "change", "force_command", "read_flow", "solve_commands",
+           "verdict", "write_flow_setup"]
