@@ -247,6 +247,18 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
             whole = np.concatenate([whole, np.asarray([h["value"] for h in hot if h["metric"] == s["key"]])])
         metrics[s["key"]] = _metric(s["label"], s["unit"], s["limit"], whole, n_over, len(T), low=s["low"],
                                     best=s.get("best"), floor=s.get("floor"), source=s["source"])
+    # EACH ELEMENT'S SIZE, the panel's own figure (its mean corner edge, engineer/gmsh_facts._edge_lengths), in the
+    # mesh's unit: "Colour by size" colours the faces by the element behind them and the section's cut by the element
+    # itself, over the elements' range (live run 3, 15 Dec: size coloured nothing on a cut, and the faces' own edges
+    # read 0.18-2.34 mm beside a panel saying 0.243-3.71)
+    size_all = None
+    if len(T) <= MAX_ELEMENTS_MEASURED:
+        size_all = np.empty(len(T), dtype=np.float32)
+        pairs = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+        for s0 in range(0, len(T), _CHUNK):
+            X = P[T[s0:s0 + _CHUNK, :4]]
+            size_all[s0:s0 + len(X)] = sum(np.linalg.norm(X[:, a] - X[:, b], axis=1) for a, b in pairs) / 6.0
+        whole_vals["size"] = size_all
     if keep is not None and whole_vals:
         keep["values"] = whole_vals
     _spreads_of_solid(metrics, specs, whole_vals, per_face, P, T, tris)
@@ -256,11 +268,16 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
     for name, t in drawn:
         n = len(t)
         out_patches[name] = {**{f"{s['key']}_b64": _b64(per_face[s["key"]][at0:at0 + n]) for s in specs}, "count": n}
+        if size_all is not None:
+            own = np.where(first[at0:at0 + n] >= 0, first[at0:at0 + n], second[at0:at0 + n])
+            out_patches[name]["size_b64"] = _b64(np.where(own >= 0, size_all[np.maximum(own, 0)], np.nan))
         at0 += n
     logger.info("FEA viewer quality fields: %d tetrahedra, %d surface triangles, %d hot spot(s)",
                 len(T), len(tris), len(hot))
     return {"basis": "element_behind", "noun": "element", "metrics": metrics, "patches": out_patches,
-            "hotspots": hot, **({"asks": typed} if typed else {})}
+            "hotspots": hot, **({"asks": typed} if typed else {}),
+            **({"element_size": {"min": float(size_all.min()), "max": float(size_all.max())}}
+               if size_all is not None and len(size_all) else {})}
 
 
 def _asks_of_solid(asks: list, ask_vals: Mapping[str, np.ndarray], specs: list[dict], P: np.ndarray,
@@ -746,6 +763,15 @@ def remap(fields: Mapping, full: Mapping, shown: Mapping) -> dict:
             got = np.full(len(polys), np.nan)
             (np.fmin if md.get("low") else np.fmax).at(got, near, vals)
             row[f"{key}_b64"] = _b64(got)
+        if src.get("size_b64"):
+            # each element's size, carried as the mean of the full surface's elements nearest a drawn triangle (a
+            # size is no problem to keep in sight: the range stays the elements' own, fields["element_size"])
+            vals = np.frombuffer(base64.b64decode(src["size_b64"]), dtype="<f4").astype(np.float64)
+            tot, cnt = np.zeros(len(polys)), np.zeros(len(polys))
+            ok = np.isfinite(vals)
+            np.add.at(tot, near[ok], vals[ok])
+            np.add.at(cnt, near[ok], 1.0)
+            row["size_b64"] = _b64(np.where(cnt > 0, tot / np.maximum(cnt, 1.0), np.nan))
         out_patches[name] = row
     return {**fields, "patches": out_patches, "thinned": True}
 

@@ -77,9 +77,14 @@ VISUAL_REVIEWER_EFFORT: str = _effort(
 SEARCH_SUMMARIZER_EFFORT: str = _effort(
     "SEARCH_SUMMARIZER_EFFORT", optional_env("SEARCH_SUMMARIZER_EFFORT", "low"))
 PLANNER_EFFORT: str = _effort("PLANNER_EFFORT", optional_env("PLANNER_EFFORT", "high"))
-#: THE ENGINEER'S TALK EFFORT (Areen, 15 Dec: replies took 1-3 min): every engineer turn starts here; the moment the
-#: engineer calls a planning, building or judging tool (engineer/session.HEAVY_TOOLS) the rest of the turn runs at its
-#: route's own effort (PLANNER_EFFORT). Read only when the route is served by anthropic.
+#: how long the planner route's prompt cache is kept ("1h", or "" for the provider's 5 minutes): the mesh engineer runs on
+#: this route, and its user looks at a mesh for minutes between replies (live run 3, 15 Dec). Read by anthropic only.
+_PLANNER_CACHE_TTL = optional_env("PLANNER_CACHE_TTL", "1h").strip()
+PLANNER_CACHE_TTL: str = _PLANNER_CACHE_TTL if _PLANNER_CACHE_TTL in ("1h", "5m", "") else "1h"
+#: THE ENGINEER'S TALK EFFORT (Areen, 15 Dec: replies took 1-3 min): a session starts here; the moment the engineer
+#: calls a planning, building or judging tool (engineer/session.HEAVY_TOOLS) the rest of the SESSION runs at its route's
+#: own effort (PLANNER_EFFORT) - never lowered again, since an effort change empties the prompt cache (live run 3).
+#: Read only when the route is served by anthropic.
 ENGINEER_TALK_EFFORT: str = _effort("ENGINEER_TALK_EFFORT", optional_env("ENGINEER_TALK_EFFORT", "medium"))
 SHELL_FIXER_EFFORT: str = _effort("SHELL_FIXER_EFFORT", optional_env("SHELL_FIXER_EFFORT", "medium"))
 

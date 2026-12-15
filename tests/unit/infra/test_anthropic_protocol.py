@@ -140,8 +140,11 @@ def test_request_shape_per_role(role):
     assert req["output_config"] == {"effort": spec.effort}
     assert req["thinking"]["type"] == "adaptive" and "budget_tokens" not in req["thinking"]
     assert req["max_tokens"] >= spec.max_tokens
-    assert req["system"][-1]["cache_control"] == {"type": "ephemeral"}
-    assert req["cache_control"] == {"type": "ephemeral"}
+    kept = {"type": "ephemeral", **({"ttl": spec.cache_ttl} if spec.cache_ttl else {})}
+    assert req["system"][-1]["cache_control"] == kept
+    assert req["cache_control"] == kept
+    if role == "planner":                       # the mesh engineer's route keeps its cache an hour (live run 3)
+        assert kept["ttl"] == "1h"
     assert req["messages"][-1]["role"] == "user"
     assert forced is None and steer == ""
     # Every key is a real parameter of the SDK method it is passed to.

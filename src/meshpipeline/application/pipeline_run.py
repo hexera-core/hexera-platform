@@ -1075,6 +1075,16 @@ async def _run_async(req: JobRequest) -> dict:
                 from meshpipeline.application.execution_fence import execution_ownership as _own_e
                 with _own_e(ownership, session_factory=AsyncSessionLocal):
                     await execution_publisher(job_id, "engine_select").anote(_model_engine, op_id="pinned:model")
+            else:
+                # AN FEA SOLID IS THE AI MESH ENGINEER'S (engines/fea_driver.driver_for): it picks the mesher and every
+                # setting as it designs, so the engine row says that, never the old route's "Tetrahedral or shell mesh
+                # - it meshes any solid ..." (live run 3, 15 Dec: on a propeller's run box and every reopened view)
+                from meshpipeline.engines import fea_driver as _FD
+                from meshpipeline.engines import fea_engineer as _FE
+                if _FD.driver_for(initial_state) is _FE.drive:
+                    from meshpipeline.application.execution_fence import execution_ownership as _own_e
+                    with _own_e(ownership, session_factory=AsyncSessionLocal):
+                        await execution_publisher(job_id, "engine_select").anote(_FE.ENGINE_LINE, op_id="pinned:model")
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
             from meshpipeline.engines import flow_left_out as _FL

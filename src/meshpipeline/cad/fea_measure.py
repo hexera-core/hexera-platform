@@ -42,7 +42,10 @@ logger = logging.getLogger(__name__)
 #: 2 (21 Oct): a wall is read inside one body, past the model's floor, never across a taper,
 #: and only where a face's rays agree (cad/fea_features.wall_reach); 1 read the first
 #: surface any ray met.
-VERSION = 7
+VERSION = 8
+#: 8 (15 Dec, live run 3): `thickness.tapered`, the faces the taper rule leaves unread (a blade) by their median wall -
+#: the part's thinnest wall when it is under the read one. 7 did not have it, and a measurement kept under 7 was reused
+#: for the same file, so a propeller re-uploaded after the change still said the hub's 3.17 mm.
 #: 7 (10 Dec): thin spots are local pieces, every face's rays its own stream, and the junctions are listed
 #: (cad/fea_features.THIN_PIECE, SAME_FACE_SAME_RAYS, junctions: PLAN-fea-37/37).
 #: 6 (6 Dec): a ray leaving through its own face under that face's tessellation error reads no wall

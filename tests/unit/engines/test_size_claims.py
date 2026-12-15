@@ -55,7 +55,7 @@ def test_a_build_id_is_sent_back_then_said_as_a_mesh(tmp_path):
     assert "build ids (b6)" in got["refused"]
     s.t["number_refusals"] = S.NUMBER_REFUSALS
     s._t_reply({"message": "It looks like b6."}, S.TurnOutcome())
-    assert s.t["reply"] == "It looks like mesh 6."
+    assert s.t["reply"] == "It looks like mesh 1."           # the 1st mesh the user was given (live run 3)
 
 
 def test_the_report_is_held_to_the_delivered_meshs_sizes(tmp_path):

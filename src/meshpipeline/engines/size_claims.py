@@ -51,6 +51,41 @@ def misses(text: str, *, size_min: float | None, size_max: float | None) -> list
     return out
 
 
+#: "the largest elements ... are about 0.919 mm" - a figure for the mesh's own largest (or smallest) element
+_EXTREME = re.compile(r"\b(?P<w>largest|biggest|coarsest|smallest|finest)\s+(?:elements?|sizes?|cells?)"
+                      r"(?P<mid>[^.;!?]{0,80}?)\b(?:is|are|reach(?:es)?|measures?|at|of)\s+(?:about |around |roughly |~\s*)?"
+                      r"(?P<a>\d+(?:\.\d+)?)(?:\s*(?:–|-|to)\s*(?P<b>\d+(?:\.\d+)?))?\s*mm\b", re.I)
+#: ...unless it is said of one place: "the largest elements on the holes are 0.6 mm" (a place set off by commas,
+#: "the largest elements, in the hub, are ...", says where the mesh's largest are, so it is checked)
+_PLACE = re.compile(r"\b(?:on|at|near|around|in|inside|along|across|of|between)\s+(?:the\s+|its\s+|each\s+)?\w+", re.I)
+#: a mesh said by its number ("mesh 8", "Mesh 3")
+MESH_NO = re.compile(r"\bmesh\s+(\d{1,3})\b", re.I)
+
+
+def extreme_misses(text: str, *, size_min: float | None, size_max: float | None) -> list[str]:
+    """Each figure said for the mesh's largest or smallest element that is not the measured one (live run 3, 15 Dec:
+    "the largest elements ... are about 0.919 mm" - the 90th percentile - with a measured largest of 1.365 mm)."""
+    out: list[str] = []
+    for m in _EXTREME.finditer(str(text or "")):
+        if _PLACE.search(re.sub(r",[^,]*,", " ", m.group("mid") or "")):
+            continue
+        big = m.group("w").lower() in ("largest", "biggest", "coarsest")
+        real = size_max if big else size_min
+        if real is None:
+            continue
+        a = float(m.group("a"))
+        b = float(m.group("b")) if m.group("b") else a
+        if not (min(a, b) * (1 - SLACK) <= real <= max(a, b) * (1 + SLACK)):
+            out.append(f"'{m.group(0).strip()}': the {'largest' if big else 'smallest'} element measures {real:g} mm "
+                       f"({'the max' if big else 'the min'} of the sizes; p90 / p10 are not it)")
+    return out
+
+
+def mesh_numbers(text: str) -> list[int]:
+    """The mesh numbers said in `text` ("mesh 8" -> 8), in order, once each."""
+    return list(dict.fromkeys(int(m.group(1)) for m in MESH_NO.finditer(str(text or ""))))
+
+
 def build_ids(text: str) -> list[str]:
     """The internal build ids in `text` ("b6"), in order, once each."""
     return list(dict.fromkeys(m.group(0) for m in BUILD_ID.finditer(str(text or ""))))
@@ -62,10 +97,35 @@ def short_reason(text: str, limit: int = 110) -> str:
     t = without_build_ids(" ".join(str(text or "").split()))
     t = re.split(r"(?<=[.;!?])\s", t, maxsplit=1)[0].rstrip(".;!? ")
     if len(t) > limit:
-        t = t[:limit].rsplit(" ", 1)[0].rstrip(",;: ") + "…"
+        # cut where a clause ends when one does past the middle ("...only just does"), else at a word with "…"
+        # (live run 3, 15 Dec: "...against a bar of 2.35-3.91 and a target of")
+        head = t[:limit]
+        stop = max(head.rfind(": "), head.rfind("; "), head.rfind(", "), head.rfind(" - "))
+        t = head[:stop].rstrip(",;: ") if stop >= limit // 2 else head.rsplit(" ", 1)[0].rstrip(",;: ") + "…"
     return t[:1].lower() + t[1:] if t[:2] != t[:2].upper() else t
 
 
-def without_build_ids(text: str) -> str:
-    """The text with each build id said as a mesh ("b6" -> "mesh 6"): the last resort once the engineer was told."""
-    return BUILD_ID.sub(lambda m: f"mesh {m.group(1)}", str(text or ""))
+def ids_as_words(text: str, lines: list) -> str:
+    """A status line with each acceptance line's id ("A1", "N2") said as the start of that line's own words, in
+    quotes: the ids are the engineer's labels and the user never sees them (live run 3, 15 Dec: "every line passes,
+    but A1 only just does")."""
+    says = {str(ln.get("id")): str(ln.get("says") or "") for ln in lines if isinstance(ln, dict) and ln.get("id")}
+    says = {k: v for k, v in says.items() if v}
+    if not says:
+        return text
+
+    def word(m: re.Match) -> str:
+        s = says[m.group(0)].split(" (")[0].split(":")[0].strip()
+        s = s if len(s) <= 40 else s[:40].rsplit(" ", 1)[0] + "…"
+        return "“" + (s[:1].lower() + s[1:] if s[:2] != s[:2].upper() else s) + "”"
+    keys = sorted(says, key=len, reverse=True)
+    return re.sub(r"\b(?:" + "|".join(re.escape(k) for k in keys) + r")\b", word, str(text or ""))
+
+
+def without_build_ids(text: str, names: dict[str, str] | None = None) -> str:
+    """The text with each build id said as the user knows the mesh (`names`: "b8" -> "mesh 4", the 4th they were
+    given; a build they never got -> "a try that was not delivered"); with no names, "b6" -> "mesh 6". The last
+    resort once the engineer was told."""
+    if names is None:
+        return BUILD_ID.sub(lambda m: f"mesh {m.group(1)}", str(text or ""))
+    return BUILD_ID.sub(lambda m: names.get(m.group(0), "a try that was not delivered"), str(text or ""))

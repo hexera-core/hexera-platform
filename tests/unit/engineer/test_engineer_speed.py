@@ -136,8 +136,8 @@ def test_effort_rises_only_after_the_engineer_calls_a_planning_tool_that_runs(tm
     asyncio.run(s.talk("use 3 mm"))
     assert eng.efforts == ["medium", "medium", "medium", ""], eng.efforts
     assert s.s["turns"][-1]["effort_raised_by"] == "set_size"
-    asyncio.run(s.talk("how wide is it?"))                   # the next turn starts at the talk effort again
-    assert eng.efforts[-1] == "medium"
+    asyncio.run(s.talk("how wide is it?"))                   # ...and stays raised: a flip empties the prompt cache
+    assert eng.efforts[-1] == ""
 
 
 def test_a_message_during_a_run_stays_at_the_talk_effort(tmp_path):
@@ -174,10 +174,11 @@ def test_every_model_call_logs_its_tokens_and_seconds_without_prompt_text(tmp_pa
 
 
 def test_the_timing_lines_are_stored_beside_the_record(tmp_path):
+    from tests.unit.engineer.test_engineer_review_2 import _Store
+
     from meshpipeline.artifact_keys import engineer_timings_key
     from meshpipeline.engineer import record as REC
     from meshpipeline.engineer.ports import keep_row
-    from tests.unit.engineer.test_engineer_review_2 import _Store
     folder = tmp_path / "eng"
     folder.mkdir()
     (folder / "session.json").write_text("{}")

@@ -19,10 +19,13 @@ export function plainName(s, { alone = true, strip = false } = {}) {
   if (!m) return t;
   return alone ? 'Your part' : `Part ${m[1]}`;
 }
-/* The file's part name only when it is a real name; '' for an id ("Confirmed: ID_1" -> "Confirmed"). */
+/* The file's part name only when it is a real name; '' for an id ("Confirmed: ID_1" -> "Confirmed") or a name a
+   CAD exporter gives when nobody named the part ("Confirmed: UNIDENTIFIED_PRODUCT", a propeller, 15 Dec) - the same
+   list as cad/fea_assembly._GENERIC_BODY. */
+const GENERIC_NAME = /^(?:\d+|solid|body|part|compound|component|shape|assembly|product|unnamed|noname|default|unknown|none|unidentified[_\s]*product|open cascade.*|solidworks.*|feature|brep|mesh|item|object|document|untitled|new\s+part|new\s+body)\s*[#<(\[_\-\s]*\d*\s*[>)\]]?$/i;
 export function realName(s) {
   const t = String(s == null ? '' : s).trim();
-  return /^(?:id|part|body|solid|mid|volume|shell|face)[_ ]?\d+$/i.test(t) ? '' : t;
+  return /^(?:id|part|body|solid|mid|volume|shell|face)[_ ]?\d+$/i.test(t) || GENERIC_NAME.test(t) ? '' : t;
 }
 function mdInline(t){return esc(t).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/`(.+?)`/g,'<code>$1</code>');}
 export function mdBlock(raw){if(!raw)return'';const lines=String(raw).split('\n');let out='',inUl=false,inTbl=false;

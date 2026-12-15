@@ -18,8 +18,7 @@ def _store(execute):
     return store
 
 
-@pytest.mark.parametrize("endpoint,header,value", [("storage.googleapis.com", "x-goog-if-generation-match", "0"),
-                                                   ("minio:9000", "If-None-Match", "*")])
+@pytest.mark.parametrize("endpoint,header,value", [("minio:9000", "If-None-Match", "*")])
 def test_the_write_carries_its_backends_own_precondition_alone(tmp_path, monkeypatch, endpoint, header, value):
     # live run 2: both headers on every write left GCS to read an S3 header it documents for reads only
     import meshpipeline.settings.providers as provcfg

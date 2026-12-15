@@ -11,7 +11,7 @@ export const ROWS = [
     none: "The engine was set before the run started." },
   { key: "design", title: "Designing the mesh", doing: "Designing the mesh…",
     none: "Nothing to design here: the engine sets its sizes itself.",
-    quiet: "The engine set its sizes as it built; its steps are under this row." },
+    quiet: "The sizes were set as the mesh was planned and built; the steps are under this row." },
   { key: "build", title: "Creating the mesh", doing: "Creating the mesh…",
     none: "No mesh was built." },
   { key: "review", title: "Reviewing the mesh", doing: "Reviewing the mesh…",

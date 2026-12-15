@@ -375,6 +375,10 @@ def _view(record: Mapping, facts: Mapping | None, *, status: str) -> dict:
 _RULE_VERDICTS = ("next_best", "not_possible")
 
 
+#: contracts/model_spec's heading for a place named in words that no face or body was found for
+_UNPLACED = "Not found yet:"
+
+
 def without_verdicts(panel: Any) -> Any:
     """The panel with every "Next best" / "Not possible yet" verdict (and its why) taken off its rows and said-lines:
     on the AI mesh engineer's FEA solid the engineer decides what is applied and says so itself. Pure."""
@@ -382,6 +386,11 @@ def without_verdicts(panel: Any) -> Any:
         out = {k: without_verdicts(v) for k, v in panel.items()}
         if out.get("status") in _RULE_VERDICTS:
             out["status"], out["why"] = "", ""
+        # ...nor a place the word reader could not find: the engineer finds it on the part itself ("NOT FOUND YET:
+        # BLADE EDGES AND TIPS" on a propeller whose engineer then sized the blade edges and tips, live run 3)
+        name = out.get("name")
+        if isinstance(name, str) and name.startswith(_UNPLACED):
+            out["name"] = name[len(_UNPLACED):].strip()[:1].upper() + name[len(_UNPLACED):].strip()[1:]
         return out
     if isinstance(panel, list):
         return [without_verdicts(x) for x in panel]

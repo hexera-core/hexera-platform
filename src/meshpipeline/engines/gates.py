@@ -89,6 +89,10 @@ class GateSpec:
     # sentence for every gate. A check whose branches mean different things returns a
     # GateFeedback naming its own cause; this is the cause for everything else it rejects.
     cause: str = ""
+    # A FLOW-ONLY CHECK (the openings, the flow cross-section) on an engine that meshes solids for stress too: it is
+    # never listed on a structural run, where it checks nothing and its words are a fluid's (live run 3, 15 Dec: an
+    # FEA propeller's list said "...enough cells to carry the flow" and "Every inlet and outlet is the opening...")
+    flow_only: bool = False
 
 
 def rss_words() -> str:

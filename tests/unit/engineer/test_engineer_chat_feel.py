@@ -49,8 +49,9 @@ def test_a_status_line_is_the_tools_own_plain_words_and_names_no_unmeasured_numb
     assert s.doing_words("look_parts") == "Looking at the part…"
     assert s.doing_words("look_bad_elements") == "Looking at the worst elements…"
     assert s.doing_words("set_size") == s.doing_words("set_layers") == "Setting up the mesh…"
-    s.s["next_build"] = 2
-    assert s.doing_words("build") == "Building mesh 2…"            # its own number: the build's name
+    s.s["next_build"] = 7
+    s.s["turns"] = [{"delivered": "b3"}]
+    assert s.doing_words("build") == "Building mesh 2…"            # the user's number: the next mesh they get
     assert s.doing_words("no_such_tool") == ""
     for words in S.DOING.values():
         assert not re.search(r"\d", words) and words.endswith("…")

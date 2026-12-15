@@ -120,11 +120,12 @@ def test_a_gmsh_solid_ships_its_inside_with_the_heatmaps_own_figures(tmp_path):
     mesh = read_msh(tmp_path, by_face=True)
     kept: dict = {}
     fields = solid_fields(mesh["points"], mesh["tets"], mesh["patches"], {}, keep=kept)
-    assert fields and set(kept["values"]) == set(fields["metrics"])
+    # (each element's size rides along for "Colour by size", live run 3: it has no limit, so it is no metric)
+    assert fields and set(kept["values"]) == set(fields["metrics"]) | {"size"}
     assert FS.write(tmp_path, mesh, kept["values"])
     v = FS.unpack((tmp_path / FS.SECTION_FILE).read_bytes())
     n = sum(len(b) for b in mesh["tets"])
-    assert v["header"]["n_tets"] == n and set(v["values"]) == set(fields["metrics"])
+    assert v["header"]["n_tets"] == n and set(v["values"]) == set(fields["metrics"]) | {"size"}
     assert np.allclose(v["values"]["scaled_jacobian"], kept["values"]["scaled_jacobian"])
     # a box's six faces are its patches, and every skin face is on one of them
     assert len(v["patches"]) == 6 and not (v["nbr"] == -1).any()
