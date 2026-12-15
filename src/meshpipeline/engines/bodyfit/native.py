@@ -152,21 +152,66 @@ def stages(plan: Plan, *, solid_zone: str,
     Arm A reproduces the delivered plate exactly - `total master points :0 of which attracted to`
     on all 15 morph iterations, `Repatched 0 faces`, 229,376 cells in and 229,376 out, and
     `measure.cell_from_patch_areas` reads its wall at 7.5571 x 845.4286 x 99.9997 um, the plan's
-    own figures to five digits. Arms B4 and D4 DID NOT ABORT. They attracted 71,456 and 23,575
-    master points, `splitMeshRegions` gave the two regions, and both read `Mesh OK`. The off-axis
-    share is the product's own instrument (`measure.offaxis_share`) against the same CAD clipped to
-    the same box, which reads 18.4205% at 10 degrees: arm A keeps 0.0% of the angled wall and arm
-    D4 keeps 95.0%.
+    own figures to five digits. NO CASTELLATED ARM ABORTED and all six split into two regions -
+    `Number of regions:2` and `splitMeshRegions rc=0` in every one. The off-axis share is the
+    product's own instrument (`measure.offaxis_share`) against the same CAD clipped to the same
+    box, which reads 18.4205% at 10 degrees: arm A keeps 0.0% of the angled wall and D4 keeps 95.0%.
+
+    WHAT "ATTRACTED" MEANS IN THAT LOG, because this note used to read it off the wrong half of the
+    line. `Feature analysis : total master points :N of which attracted to :` makes N the total
+    CONSIDERED, and the four lines under it are how they split. B4's last morph block is 71,456
+    considered - feature point 140, feature edge 4,894, nearest surface 0, rest 66,422 - so 5,034
+    went to a feature and 66,422 are the `rest`. `nearest surface` is 0 in EVERY arm, A included.
+    "B4 attracted 71,456 master points" was wrong twice: 71,456 is what the snap looked at.
+
+    AND THE CASTELLATED MESHES ARE NOT CLEAN, which this note used to say they were.
+    `checkMesh -constant -region <r>` on each arm's own split, both regions:
+
+        arm   fluid                                                           solid
+        A     Mesh OK.    non-ortho 0,       skew 8.33e-13                    Mesh OK.
+        B4    Mesh OK.    non-ortho 56.51,   skew 3.089                       Mesh OK.
+        B6    Failed 2.   non-ortho 151.72 (an ERROR, past 90 deg),            Mesh OK.
+              skew 4.427 with 20 highly skew
+        D3    Failed 1.   non-ortho 88.26, 3,749 severe, skew 10.007          Failed 1.
+        D4    Failed 1.   non-ortho 88.26, 3,787 severe, skew  9.992          Failed 1.
+        E4    Failed 1.   non-ortho 88.05, 5,465 severe, skew  9.530          Failed 1.
+
+    ONLY A AND B4 READ `Mesh OK` ON BOTH REGIONS. B6's fluid max non-orthogonality is
+    151.717682399 degrees, which checkMesh counts as an error and not a warning; D3, D4 and E4 each
+    fail a skewness check on both regions, at 9.4 to 10.0 against the shipped bar. The staircase
+    (arm A) is perfect by both measures - non-orthogonality exactly 0 - because it never cut a cell.
+    So this route trades mesh quality for the wall, and the trade is not yet priced: the arm whose
+    wall is closest to the CAD, B4 at 0.227 um, is also the only castellated arm that passes, while
+    the arms that reach the DELIVERED aspect ratio are the ones that fail. Nothing measured here
+    says which knob buys the pass; `criteria` and the snap gate are what would judge a real run.
 
     SO THE DEFAULT STAYS FALSE FOR A DIFFERENT AND SMALLER REASON: what castellation costs, not
     whether it runs. hexRef8 halves ALL THREE axes at every level, so the cell at the wall is the
     background's own aspect ratio - which is why arm D sizes the background at
     `delivered_cell * 2 ** levels` and lands on 13.0000 cells across the 98.2422 um passage with no
-    ladder at all (`plan.plan_castellated`). Priced on the real plate at level 4 that is
-    205,076,034 cells against the delivered 69,313,632 - 2.96x - and it is still 4.9x CHEAPER than
-    the 1,000,276,353 the shipped recipe costs to put the same wall on its fine lattice. 2.96x the
-    cells is over the one-hour mesh budget, so this is a plan the route can now BUILD and price and
-    not yet one it should pick by default: see `driver` and `plan.refuse_for_memory`.
+    ladder at all (`plan.plan_castellated`).
+
+    THE PLATE PRICE IS ARITHMETIC, NOT A MEASUREMENT, AND THE FIGURES THAT STOOD HERE WERE NEITHER.
+    They said 205,076,034 cells, 2.96x the delivered 69,313,632 and "4.9x CHEAPER" than the
+    1,000,276,353 - and no level and no factor in this code produces 205,076,034 (it is reachable
+    only from an un-banded cut at an earlier shell factor of 7.6113, i.e. from a version of the
+    estimator that no longer exists). What `plan.plan_castellated` and `Plan.total_cells` give on
+    the real plate, from `measure.wetted_area_by_band` over the customer's own surface and the
+    measured `plan.SHELL_CELLS_PER_CUT`:
+
+        level   total cells    vs delivered 69,313,632   vs the 1,000,276,353   peak at 1,610 B
+          2     292,222,205            4.22x                    0.292x            438 GiB
+          3     287,774,502            4.15x                    0.288x            431 GiB
+          4     346,142,764            4.99x                    0.346x            519 GiB
+          5     458,555,879            6.62x                    0.459x            688 GiB
+
+    Level 3 is the cheapest this recipe gets on this part: 4.15x the delivered staircase, and
+    0.288x - 3.5x cheaper than - the fine lattice the shipped ladder would need to put the same wall
+    on. Both comparisons still point the way the old note said; it was the absolute figure that was
+    wrong, and wrong in the UNDER-pricing direction by 1.40x to 1.69x. 4.15x the delivered cell
+    count is over the one-hour mesh budget on every measured snap rate and every level is refused
+    for memory on any machine this route can get, so this is a plan the route can now BUILD and
+    price and not yet one it should pick by default: see `driver` and `plan.refuse_for_memory`.
 
     The refinements are emitted one axis at a time and in DESCENDING halving count, so the axis
     that needs the most work is done first. The cellSet is recreated before every refinement

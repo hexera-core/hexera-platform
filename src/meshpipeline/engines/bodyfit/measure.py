@@ -468,9 +468,15 @@ def wetted_area_by_band(tri, *, domain_lo, domain_hi, bands=(), depth_axis: int 
     plane of normal `u` crosses `a * (|u.x|/(dy*dz) + |u.y|/(dx*dz) + |u.z|/(dx*dy))` cells of an
     axis-aligned lattice and an oblique face crosses cells on more than one axis at once. Bucketing
     each triangle onto the largest component of its normal instead - which was the first thing tried
-    here - charges every oblique face wholly to one axis, and on the real plate that over-counted
-    the same surface 1.68x against the projection, because the cheap axis and the dominant axis are
-    not the same axis when the cell is 100:1.
+    here - charges every oblique face wholly to one axis and so MISSES the cells it also crosses on
+    the others.
+
+    THE NOTE THAT STOOD HERE HAD THAT BACKWARDS. It said bucketing over-counted the plate 1.68x.
+    Recomputed over the plate domain on this part's own depth bands, with the same wall cells and
+    the band rule below, bucket against projection comes out 0.9629x at level 3, 0.9453x at level 4
+    and 0.9227x at level 5: the bucket UNDER-counts, by 4 to 8%, and the gap WIDENS with the level
+    count. Under-counting is the direction that kills a finished mesh, which is the real reason the
+    projection is what ships - not a 1.68x that does not exist.
 
     THE NORMAL IS RECOMPUTED AND THE STORED ONE IS NEVER READ. The customer's own
     `corintis_fitted/fluid.stl` stores all 52,334 facet normals as exactly (0, 0, 0), so a reader
@@ -491,10 +497,19 @@ def wetted_area_by_band(tri, *, domain_lo, domain_hi, bands=(), depth_axis: int 
     inside = np.all((cent >= lo) & (cent <= hi), axis=1) & (mag > 0)
     rows = [(float(b["lo"]), float(b["hi"])) for b in bands] or [
         (float(lo[depth_axis]), float(hi[depth_axis]))]
+    # EXACTLY ONE BAND PER TRIANGLE, by `plan.band_index`'s rule: half-open `[lo, hi)` with the
+    # last band closed. The vectorised form is `searchsorted` over the bands' upper faces, which
+    # is the same rule - `plan.band_index` is the statement of it and a test asserts this agrees
+    # with it triangle by triangle. It used to be `lo - tol <= d < hi + tol` per band, which put
+    # every triangle sitting ON a depth plane in two bands at once.
+    from meshpipeline.engines.bodyfit.plan import BAND_TOL_M
+    d = cent[:, depth_axis]
+    faces = np.asarray([bhi - BAND_TOL_M for _blo, bhi in rows[:-1]], dtype=float)
+    which = np.searchsorted(faces, d, side="right") if len(faces) else np.zeros(len(d), dtype=int)
+    held = inside & (d >= rows[0][0] - BAND_TOL_M) & (d <= rows[-1][1] + BAND_TOL_M)
     out = []
-    for blo, bhi in rows:
-        d = cent[:, depth_axis]
-        m = inside & (d >= blo - 1e-12) & (d < bhi + 1e-12)
+    for n, (blo, bhi) in enumerate(rows):
+        m = held & (which == n)
         out.append((blo, bhi, *(float((area[m] * unit[m, i]).sum()) for i in range(3))))
     return tuple(out)
 

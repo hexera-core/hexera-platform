@@ -152,25 +152,74 @@ MEMORY_MARGIN = 1.25
 #: the polyMesh format rather than of either engine.
 WRITTEN_BYTES_PER_CELL = 1818.0
 
-#: How many cells a castellated shell is BUILT with per cell the surface cuts. MEASURED, five
-#: window arms on the real Corintis coolant surface, 14 Dec 2026, every one built by the shipped
-#: chain in the delivered mesh image at `nCellsBetweenLevels 3`, and the `cut` of each read back
-#: through `Plan.castellated_cells` itself so the ratio and the estimator cannot drift apart:
+#: How many cells a castellated shell is BUILT with per cell the surface cuts. MEASURED on FOUR
+#: DISTINCT window meshes on the real Corintis coolant surface, 14 Dec 2026, each built by the
+#: shipped chain in the delivered mesh image at `nCellsBetweenLevels 3`. `shell built` is that
+#: arm's own `Snapped mesh : cells:` less its `Initial mesh : cells:`, both read out of
+#: log.snappyHexMesh, and `cut` is read back through `Plan.castellated_cells` itself so the ratio
+#: and the estimator cannot drift apart:
 #:
 #:     arm  levels  wall cell um                  cut      shell built   shell/cut
 #:     B4      4     30.2284 x  52.8393 x 24.9999   57,894      312,235     5.3932
-#:     B6      6      7.5571 x  13.2098 x  6.2500  926,312    6,832,315     7.3758
+#:     B6      6      7.5571 x  13.2098 x  6.2500  926,312    6,835,213     7.3790
 #:     D4      4      7.5571 x 739.7500 x 99.9997   11,165      108,248     9.6949
-#:     D3      3      7.5571 x 739.7500 x 99.9997   11,165      107,800     9.6548
-#:     E4      4      7.5571 x  banded  x 99.9997   43,640      208,362     4.7745
+#:     E4      4      7.5571 x  banded  x 99.9997   36,312      208,362     5.7380
 #:
-#: The TOP of that range, because this figure gates a run against a machine through
+#: FOUR ARMS, NOT FIVE, AND THE CORROBORATION THIS NOTE CLAIMED DOES NOT EXIST. A fifth arm D3 ran,
+#: at 3 levels off a 512-cell background where D4 runs at 4 off 64, and the two logs are the SAME
+#: MESH: `cells:108312  faces:363692  points:148065` in both. Its ratio comes out 9.6548 against
+#: D4's 9.6949, and that 0.4% is arithmetic from subtracting a different background from one mesh -
+#: not two independent readings agreeing. D3 is still evidence, for something else: that trading a
+#: level against a background size reproduces the mesh cell for cell. It is not a point in this
+#: range, and the B6 row above also carried 6,833,211 built cells where its own log says 6,836,109.
+#:
+#: 9.695 is the TOP of the four, because this figure gates a run against a machine through
 #: `refuse_for_memory` and under-counting is the direction that kills a finished mesh. It therefore
-#: over-prices arm E4 by 2.03x. The spread is the buffer stack: D3 and D4 build the same mesh from
-#: a different number of levels and agree to 0.4%, while E4's banded background puts most of the
-#: wetted area in a band whose cell is 93.75 um and the buffer there is thinner. See
-#: `Plan.castellated_cells`.
+#: over-prices B4 by 1.80x, B6 by 1.31x and E4 by 1.69x. THE SPREAD HAS NO MEASURED EXPLANATION
+#: HERE: the four differ in level count, in background aspect and in how much surface their window
+#: holds, and none of those orders the ratios (B4 lv4 5.39, E4 lv4 5.74, B6 lv6 7.38, D4 lv4 9.69).
+#: So the constant rests on four points spanning 1.80x and on the decision to take the top of them,
+#: and a plate-scale build is what would narrow it. See `Plan.castellated_cells`.
 SHELL_CELLS_PER_CUT = 9.695
+
+#: HOW WIDE A FLOAT MAY MISS A BAND FACE AND STILL BE ON IT, in metres. 1 pm: the depth planes
+#: this route lands on are measured off a CAD surface in millimetres and carried through a JSON
+#: round trip, so a coordinate that is the same plane can differ in the last bit, while the planes
+#: themselves are never closer together than the 19.978 um thin band.
+BAND_TOL_M = 1e-12
+
+
+def band_index(bands: list[dict], depth_m: float) -> int | None:
+    """Which band of `Plan.bands()` a depth coordinate sits in, or None when it sits in none.
+
+    THE RULE IS HALF-OPEN `[lo, hi)` WITH THE LAST BAND CLOSED, and it exists in one place because
+    two callers had written it separately and both had written it wrong in the same direction - an
+    epsilon added to an upper bound that is also the NEXT band's lower bound, so a coordinate
+    exactly on a shared face satisfied both:
+
+      `measure.wetted_area_by_band` tested `lo - tol <= d < hi + tol` per band, so every triangle
+      whose centroid lands on a depth plane was added to the band below it AND the band above it.
+      On the real Corintis coolant surface over the plate domain that is 14,237 of 52,332
+      triangles, 26.3066% of the in-domain area, and it inflated `area_y` by 1.906618x - the
+      floors and ceilings of this part ARE its depth planes, which is why they were chosen.
+
+      `Plan.castellated_cells` matched a row to a band by `b["lo"] - tol <= row.lo < b["hi"] + tol`
+      and took the FIRST match, so every row after the first was priced at the PREVIOUS band's
+      depth cell. On the plate at level 4 that charged the 1.000 mm band at 93.75 um instead of
+      62.5 um and the 25.363 mm band at 331.25 um instead of 792.59 um.
+
+    Both are fixed by this function, and a test asserts the two callers agree with it.
+    """
+    if not bands:
+        return None
+    if (depth_m < float(bands[0]["lo"]) - BAND_TOL_M
+            or depth_m > float(bands[-1]["hi"]) + BAND_TOL_M):
+        return None
+    for k, b in enumerate(bands[:-1]):
+        if depth_m < float(b["hi"]) - BAND_TOL_M:
+            return k
+    return len(bands) - 1
+
 
 #: `gmshToFoam`'s own figure, measured at 970 B/cell on an 8,028,776-cell mesh in 52.22 s, serial.
 #: It does NOT apply to this route, which writes polyMesh directly. It is here so nobody reaches
@@ -605,7 +654,14 @@ class Plan:
         cuts and a buffer around them, so its cost is an area divided by a cell's cross-section.
         With `surface_levels` ignored, every one of `uniform_cells`, `stack_cells`, `total_cells`,
         `peak_bytes` and therefore `refuse_for_memory` priced a castellated plan as if the levels
-        were free - on the real plate, 515,328 cells against a measured 205 million.
+        were free - on the real plate at level 4, its 515,328-cell background against the
+        346,142,764 this arithmetic gives.
+
+        THAT 346,142,764 IS ARITHMETIC AND NOT A MEASUREMENT, and the note here used to call the
+        figure it carried "measured". Nothing at plate scale has ever been built on this route at
+        this recipe. The largest castellated mesh that exists on this part is arm B6's 6,836,109
+        cells on an 3.869 x 11.836 x 3.200 mm window; everything at plate scale is a measured area
+        times a measured shell factor. `native.stages` carries the whole level table.
 
         THE ARITHMETIC, and every term is a reading. A triangle of area `a` and unit normal `u`
         cuts about `a * (|u.x|/(dy*dz) + |u.y|/(dx*dz) + |u.z|/(dx*dy))` cells of the wall cell
@@ -622,10 +678,13 @@ class Plan:
         AND IT IS BAND BY BAND, because a block STACK has a different depth cell in every band and
         the wetted area is not spread evenly down the depth axis. On the real plate at level 4 the
         bands' wall cells run 62.5, 93.75, 252.25, 331.25 and 792.59 um: pricing every triangle at
-        the uniform `wall_cell_m` figure under-counted the measured window 2.1x (99,310 against
-        208,490 built) and pricing them all at the finest band over-counted the plate 2.9x. Each
-        row of `wetted_area_by_band_m2` is matched to the band its `lo` falls in, so each area is
-        divided by the cell that band actually gets.
+        the uniform `wall_cell_m` figure prices the measured window at 108,313 cells against the
+        208,490 it built, 1.92x UNDER, and pricing them all at the finest band takes the plate's cut
+        from 35,650,070 to 67,449,348, 1.89x over. Each row is matched to its band by `band_index`,
+        which is also where the off-by-one this used to carry is written down: a `+1e-12` on an
+        upper bound that is also the next band's lower bound charged every row after the first to
+        the band BELOW it, and on the plate at level 4 that priced the 1.000 mm band's wall at
+        93.75 um instead of 62.5 and the 25.363 mm band's at 331.25 instead of 792.59.
 
         With `wetted_area_by_band_m2` unset this returns 0 and the plan prices as it always did -
         correct for every plan with no level on it. `measure.wetted_area_by_band` fills it.
@@ -633,16 +692,22 @@ class Plan:
         if not self.castellated or not self.wetted_area_by_band_m2:
             return 0
         lv = 2 ** int(self.surface_levels)
-        dx, _dy, dz = self.wall_cell_m
         bands = self.bands() if self.depth_planes else []
         cut = 0.0
-        for lo, _hi, ax, ay, az in self.wetted_area_by_band_m2:
-            dy = self.wall_cell_m[self.depth_axis]
-            for b in bands:
-                if b["lo"] - 1e-12 <= lo < b["hi"] + 1e-12:
-                    dy = (b["hi"] - b["lo"]) / b["rows"] / lv
-                    break
-            cut += ax / (dy * dz) + ay / (dx * dz) + az / (dx * dy)
+        for lo, hi, *areas in self.wetted_area_by_band_m2:
+            # THE CELL IS BUILT BY AXIS AND NOT BY POSITION. This unpacked `dx, _dy, dz` and then
+            # substituted the band cell for `dy`, which is the right cell only when the depth axis
+            # IS y: on `depth_axis` 0 or 2 two of the three cross-sections below divided by the
+            # wrong pair. `geometry.choose_axes` picks the depth axis from the part's thinnest
+            # extent, so which axis it is is the CAD's choice and not this module's.
+            cell = list(self.wall_cell_m)
+            k = band_index(bands, 0.5 * (float(lo) + float(hi)))
+            if k is not None:
+                b = bands[k]
+                cell[self.depth_axis] = (b["hi"] - b["lo"]) / b["rows"] / lv
+            for i in range(3):
+                j, m = (a for a in range(3) if a != i)
+                cut += areas[i] / (cell[j] * cell[m])
         return int(cut * SHELL_CELLS_PER_CUT)
 
     def total_cells(self) -> int:
@@ -1034,9 +1099,12 @@ def plan_castellated(domain: Box, *, wall_cell_m: tuple[float, float, float],
     background came to 120.9135 x 11836.0 x 1599.9956 um, the wall cell to 7.5571 x 739.75 x 99.9997
     um, and `cells_across(98.2422 um)` to 13.0000 - the delivered resolution, from a 64-cell
     background. The chain ran blockMesh -> surfaceFeatureExtract -> snappyHexMesh -> topoSet ->
-    splitMeshRegions with no refinement stage in it, 23,575 master points were attracted where the
-    shipped recipe attracts 0, and the wall came back 17.5014% off-axis against the CAD's own
-    18.4205% in the same box.
+    splitMeshRegions with no refinement stage in it, the snap CONSIDERED 23,575 master points where
+    the shipped recipe considers 0, and the wall came back 17.5014% off-axis against the CAD's own
+    18.4205% in the same box. CONSIDERED, not attracted: `total master points :N of which attracted
+    to` counts what the snap looked at, and D4's split of that 23,575 is feature point 122, feature
+    edge 3,291, nearest surface 0, rest 20,162. Its mesh is not clean either - both regions
+    `Failed 1 mesh checks` on skewness, see `native.stages` for every arm's checkMesh.
 
     `wall_cell_m` IS THE CELL AT THE WALL AND NOT A BACKGROUND, deliberately, because that is the
     quantity the customer's resolution is quoted in and the one `Plan.wall_cell_m` reads back. The
