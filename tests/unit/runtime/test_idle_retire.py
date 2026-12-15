@@ -519,7 +519,7 @@ def test_the_celery_tap_asks_the_geometry_worker_on_its_own_vm(monkeypatch):
     from meshpipeline.runtime import celery_worker
     asked: list = []
 
-    def _app(replies=None, boom=False):
+    def _app(replies=None, boom=False, waiting=None, waiting_boom=False):
         def inspect(destination, timeout):
             asked.append(destination)
 
@@ -527,13 +527,25 @@ def test_the_celery_tap_asks_the_geometry_worker_on_its_own_vm(monkeypatch):
                 if boom:
                     raise ConnectionError("broker away")
                 return replies
-            return types.SimpleNamespace(active=active)
+
+            def scheduled():
+                if waiting_boom:
+                    raise ConnectionError("broker away")
+                return waiting
+            return types.SimpleNamespace(active=active, scheduled=scheduled)
         return types.SimpleNamespace(control=types.SimpleNamespace(inspect=inspect))
 
     monkeypatch.setattr(socket, "gethostname", lambda: "dev-workers-w95h")
     tap = _tap({"simulation_jobs"})
     monkeypatch.setattr(celery_worker, "celery_app", _app({"geometry@dev-workers-w95h": [{}, {}]}))
     assert tap.neighbour_holding() == 2
+    # a check taken and waiting for its time (a countdown) is held too: it goes down with the VM
+    idle_but_waiting = _app({"geometry@dev-workers-w95h": []}, waiting={"geometry@dev-workers-w95h": [{}]})
+    monkeypatch.setattr(celery_worker, "celery_app", idle_but_waiting)
+    assert tap.neighbour_holding() == 1
+    monkeypatch.setattr(celery_worker, "celery_app",
+                        _app({"geometry@dev-workers-w95h": [{}]}, waiting_boom=True))
+    assert tap.neighbour_holding() == 1
     assert asked[-1] == ["geometry@dev-workers-w95h"]
     monkeypatch.setattr(celery_worker, "celery_app", _app({}))
     assert tap.neighbour_holding() is None

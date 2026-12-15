@@ -145,7 +145,9 @@ class CeleryTap:
         self._consumer.call_soon(self._consumer.add_task_queue, self._queue)
 
     def neighbour_holding(self, timeout: float = 3.0) -> int | None:
-        """How many checks the geometry worker on this VM is running - it goes down with the VM too.
+        """How many checks the geometry worker on this VM holds - running, or taken and waiting for
+        their time (a countdown, such as the CFD simplification's watch between its looks) - since
+        both go down with the VM: a waiting one sits unacknowledged in that worker until its time.
 
         Asked of `geometry@<this hostname>` over celery's own inspect channel: deploy/gcp/worker/
         startup.sh gives both containers the VM's hostname so that name is known here. None when
@@ -154,12 +156,17 @@ class CeleryTap:
         import socket
         node = f"geometry@{socket.gethostname()}"
         try:
-            replies = celery_app.control.inspect(destination=[node], timeout=timeout).active() or {}
+            ask = celery_app.control.inspect(destination=[node], timeout=timeout)
+            replies = ask.active() or {}
         except Exception:  # noqa: BLE001 - an unanswerable question is "nobody answered"
             return None
         if node not in replies:
             return None
-        return len(replies[node] or [])
+        try:
+            waiting = len((ask.scheduled() or {}).get(node) or [])
+        except Exception:  # noqa: BLE001 - it answered once; the running count still stands
+            waiting = 0
+        return len(replies[node] or []) + waiting
 
 
 @worker_ready.connect
