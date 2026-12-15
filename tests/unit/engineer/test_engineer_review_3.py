@@ -213,7 +213,7 @@ def test_a_stopped_run_builds_nothing_and_says_so(tmp_path, monkeypatch):
     asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
     assert started == []
     assert kept[0][2] == ("The run was stopped, so the change you sent while it was building was not made: "
-                          "“finer holes”. Send it again to make it.")
+                          "“finer holes”. It's kept, and the next run you start builds it.")
 
 
 def test_a_change_run_that_cannot_start_says_why(tmp_path, monkeypatch):
@@ -223,8 +223,8 @@ def test_a_change_run_that_cannot_start_says_why(tmp_path, monkeypatch):
                                                 fails=ValueError("you have no credits left"))
     asyncio.run(EF.after_run("jobA", db_factory=db, store=store, start=start, keep=keep))
     assert kept[0][2] == ("The change you sent while it was building could not be started: “finer holes”. "
-                          "You have no credits left.")
-    assert kept[0][3] == {"followup_of": "jobA"}
+                          "You have no credits left. It's kept, and the next run you start builds it.")
+    assert kept[0][3] == {"followup_of": "jobA", "followup": ["m8"]}
 
 
 def test_a_message_kept_after_the_runs_end_starts_its_run_from_the_talk(tmp_path, monkeypatch):

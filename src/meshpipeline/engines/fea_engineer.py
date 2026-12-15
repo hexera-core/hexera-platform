@@ -436,8 +436,11 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
     session.on_say = on_say
     # MESSAGES SENT WHILE THIS RUN GOES ("like any LLM chat: nothing is thrown away"): before the first build they go
     # into this mesh (session._take_inbox); after it, this mesh is handed over first and the job's end starts a change
-    # run with them (application/engineer_followup). Messages from the last run that no build took up yet - this run
-    # is the change started for them - are this turn's input.
+    # run with them (application/engineer_followup). THIS RUN IS THAT CHANGE RUN only when the messages were claimed
+    # by the run it changes: they are then this turn's input, and the turn starts from that run's mesh - or, when it
+    # delivered none, from the last mesh delivered before it, or from scratch, and says which. Any other message no
+    # build took up (a run picked up by a new worker, a stopped run's, one whose change run could not start) goes into
+    # this mesh before its first build, as one sent now would.
     seen: set[str] = set()
 
     def inbox() -> list[dict]:
@@ -446,12 +449,19 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
         return notes
     session.inbox = inbox if sid else None
     pending = [n for n in session.s.get("midrun") or [] if not n.get("taken")]
-    if pending:
-        picks = picks + [p for n in pending for p in n.get("picks") or [] if isinstance(p, dict)]
-        if words.startswith("[The user pressed Proceed") or words == "Mesh this part for FEA.":
-            words = "[Messages sent during the last run: build them now.]"
+    followup: list[dict] = []
+    parent = change_job_of(state)
+    if pending and parent and sid:
+        claims = {str(n.get("id")): await asyncio.to_thread(REC.claimer, sid, str(n.get("id"))) for n in pending}
+        followup = [n for n in pending if str((claims.get(str(n.get("id"))) or {}).get("by") or "") == parent]
+        if followup:
+            delivered = any((claims.get(str(n.get("id"))) or {}).get("delivered") for n in followup)
+            session.followup_from = ("delivered" if delivered else
+                                     "earlier" if session.s.get("delivered") else "scratch")
+            picks = picks + [p for n in followup for p in n.get("picks") or [] if isinstance(p, dict)]
+            words = "[The change run for the messages sent during the last run: build them now.]"
     try:
-        out = await session.turn(words, picks=picks, notes=pending or None)
+        out = await session.turn(words, picks=picks, notes=followup or None)
     except Exception as exc:  # noqa: BLE001
         logger.warning("fea engineer: the turn failed", exc_info=True)
         return await _stop("Something went wrong on our side while meshing, and nothing was delivered. Please send "

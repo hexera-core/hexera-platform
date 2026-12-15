@@ -347,7 +347,9 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
             held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
         from meshpipeline.contracts.engine_text import without_tool_names
         got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": await _brief(held, owner_id),
-               "awaiting_confirmation": bool(held is not None and held.job_id is None)}
+               "awaiting_confirmation": bool(held is not None and held.job_id is None),
+               "followup": await EC.followup(session_id, str(key), db_factory=get_db,
+                                             messages=getattr(held, "messages", None) or [])}
     return got
 
 

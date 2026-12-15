@@ -58,6 +58,10 @@ async def _readiness_probe() -> tuple[bool, dict]:
     hard_ok = all(v == "ok" for v in checks.values())
     # An OPEN circuit is degraded but not "not ready" - surface it, stay up.
     body = {"status": "ready" if hard_ok else "not_ready", "checks": checks, "circuits": circuits}
+    # ...and so is a store with no atomic create: everything works but messages sent during a run, which are refused
+    from meshpipeline.contracts.object_storage import NO_ATOMIC_CREATE, can_create_atomically
+    if not can_create_atomically():
+        body["warnings"] = {"object_store_atomic_create": NO_ATOMIC_CREATE}
     return hard_ok, body
 
 

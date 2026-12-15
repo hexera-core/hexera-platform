@@ -196,21 +196,41 @@ const CHECK_POLL_MS = 3000, CHECK_POLL_MAX = 900;
 /* THE AI MESH ENGINEER'S ANSWER (an FEA solid, addendum 1): the send answered at once with a key; the waiting mark
    stays, and the answer is asked for every few seconds until it comes - said where the conversation is then, and the
    plan card drawn again with the engineer's plan. A newer message's answer takes the slot: this mark simply goes. */
-const ENGINEER_POLL_MS = 3000, ENGINEER_WAIT_MS = 12 * 60e3;
+let ENGINEER_POLL_MS = 3000;
+const ENGINEER_WAIT_MS = 12 * 60e3;
+/* A MESSAGE SENT WHILE A RUN GOES (review 4): once answered, the same poll keeps asking - more slowly - until the
+   server says what became of it at the run's end ("followup": "waiting" until then). A message the run did not build
+   then gets its line here - the mesh handed over and a change run started (its box follows, as for a change typed on
+   the result), or why it was not built - however long the run takes. A reload draws the line from the conversation. */
+let FOLLOW_UP_POLL_MS = 10000;
+/* support hook for the ui tier: a quicker pace for the engineer's reply poll and its follow-up wait */
+export function setEngineerPoll(ms) { ENGINEER_POLL_MS = ms || 3000; FOLLOW_UP_POLL_MS = ms || 10000; }
 function engineerLater(sessionId, key, waiting) {
   const t0 = Date.now();
+  let said = false;
   const drop = () => { if (waiting && waiting.remove) waiting.remove(); };
   const ask = async () => {
     if (getState.sessionId() !== sessionId) { drop(); return; }
     let got = null;
     try { got = await getEngineerReply(sessionId, key); } catch { /* asked again */ }
     if (got && (got.status === "done" || got.status === "failed")) {
-      drop();
-      if (got.reply) deps.chat("assistant", got.reply);
-      if (got.brief) deps.brief(got.brief);
+      if (!said) {
+        said = true;
+        drop();
+        if (got.reply) deps.chat("assistant", got.reply);
+        if (got.brief) deps.brief(got.brief);
+      }
+      const f = got.followup;
+      if (f === "waiting") { setTimeout(ask, FOLLOW_UP_POLL_MS); return; }
+      if (f && typeof f === "object") {
+        if (f.line) deps.chat("assistant", f.line);
+        if (f.job_id && f.change_of) deps.onChangeStarted(f.change_of, f.job_id, { sessionId });
+      }
       return;
     }
-    if ((got && got.status === "gone") || Date.now() - t0 > ENGINEER_WAIT_MS) { drop(); return; }
+    if (got && got.status === "gone") { drop(); return; }
+    if (said) { setTimeout(ask, FOLLOW_UP_POLL_MS); return; }
+    if (Date.now() - t0 > ENGINEER_WAIT_MS) { drop(); return; }
     setTimeout(ask, ENGINEER_POLL_MS);
   };
   setTimeout(ask, ENGINEER_POLL_MS);
@@ -609,11 +629,6 @@ export function clearNewRunOffer() {
    are not kept in the conversation, so a reload could never draw them again: live and reloaded read the same. */
 function startsRun(d) { return !!(d && d.done && d.job_id); }
 
-/* the runs this page sent a message to while they were going: when one ends, the server hands its mesh over and
-   starts a change run with a message it did not build (main.js followUpOf) */
-const _sentDuringRun = new Set();
-export function sentDuringRun(jobId) { return _sentDuringRun.has(String(jobId || "")); }
-
 async function send() {
   const inp = $("chat-input");
   // a file still uploading: the send waits for it (its chip shows it going)
@@ -664,7 +679,6 @@ async function sendText(txt, { again = false, extra = null } = {}) {
     if (!d.done) modelAfterWords(sessionId).then((ask) => { if (ask && getState.sessionId() === sessionId) deps.chat("assistant", ask); });
     // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
     if (d.then && d.then.reply) { deps.chat("assistant", d.then.reply); deps.choices(d.then.choices || [], sendText); }
-    if (d.engineer_reply && d.done && d.job_id) _sentDuringRun.add(String(d.job_id));
     if (d.engineer_reply) {
       // (a reply said now - the plan step's first line - goes above the mark: the engineer's answer comes under it)
       let w = waiting;
@@ -685,7 +699,9 @@ async function sendText(txt, { again = false, extra = null } = {}) {
       _checkState = null; _stageOpen = false; holdForDrawing(); watchGeometryCheck(sessionId);
       return;
     }
-    if (d.done && d.job_id) deps.onJobStarted(d.job_id);
+    // (a message answered while ITS run goes names that run: its box is drawn already - never a second one)
+    if (d.done && d.job_id && !(d.engineer_reply && String(d.job_id) === String(getState.jobId() || "")))
+      deps.onJobStarted(d.job_id);
     // A CHANGE ASKED HERE ON THE DELIVERED MESH (CHAT-llm13): its reply is said above; the run is a change - that mesh
     // held as "being changed", its faces ringed on the new one
     else if (d.change_of && d.job_id) deps.onChangeStarted(d.change_of, d.job_id, { faces: d.change_faces || [], sessionId });

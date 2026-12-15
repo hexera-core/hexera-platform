@@ -1898,7 +1898,7 @@ async def _run_async(req: JobRequest) -> dict:
         if _requeued is not None:
             return _requeued
 
-        await _finalize_crash(
+        _crash = await _finalize_crash(
             AsyncSessionLocal, exc,
             job_id=job_id, owner_id=owner_id,
             assembly_defaults=_TA(
@@ -1913,8 +1913,9 @@ async def _run_async(req: JobRequest) -> dict:
             ownership=locals().get("ownership"), lease_repo=locals().get("lease_repo"),
             job_repo=job_repo, jlog=jlog, publish=_direct_closing,
             used_durable_checkpointer=_checkpointer_ok)
-        if req.session_id:
-            # (a crashed run delivered nothing: its messages are tried again in a change run, the user told so)
+        if req.session_id and getattr(_crash, "finalized", False):
+            # (a crashed run delivered nothing: its messages are tried again in a change run, the user told so) - only
+            # when THIS worker's failure was written: a fenced one's job goes on under its new owner, whose end does it
             from meshpipeline.application.engineer_followup import after_run as _engineer_followup
             await _engineer_followup(job_id, db_factory=AsyncSessionLocal)
         # The crash must still reach Celery and monitoring.
