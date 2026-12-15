@@ -87,10 +87,20 @@ export function idle(name) {
 
 function attached(name) { return chips.items(name).filter((i) => i.kind === "image" || i.kind === "file").length; }
 
+/* A PART FILE in the chat box (a STEP, an IGES...) is not an attachment: the composer decides (shell/composer.js
+   newPartFrom - a finished conversation's next part). (files) -> true when it took them. */
+let _parts = null;
+export function onPartFiles(fn) { _parts = typeof fn === "function" ? fn : null; }
+
 /** Take `files` into the box `name`: each one checked here, then uploaded behind its own chip. */
 export function take(name, files) {
-  const list = Array.from(files || []);
+  let list = Array.from(files || []);
   if (!list.length) return;
+  if (name === "chat" && _parts) {
+    const parts = list.filter((f) => !kindOf(f));
+    if (parts.length && _parts(parts)) list = list.filter((f) => kindOf(f));
+    if (!list.length) return;
+  }
   const sessionId = getState.sessionId();
   if (!sessionId) return;
   let line = "";

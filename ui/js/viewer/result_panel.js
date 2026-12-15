@@ -1,7 +1,7 @@
 // Responsibility: The short result screen beside a delivered mesh (revamp 5/5): a one-line verdict, three or four key numbers, the downloads (Everything first, each file, then the Mesh report) and two folded lists - Notes and Hot spots - each grouped by kind.
 // Boundaries: pure text in, HTML out, plus one binder for the hot-spot rows and the report download. Everything long - every limit, every place, every hot spot, the per-solver checks, the pairs - lives in the Mesh report (render/mesh_report.py), never in a list here.
 // Collaborates with: viewer/viewer.js (mounts it), viewer/fea_results.js (the FEA block's short lines), api/v1/simulation.py (GET /report.html), render/download.js (fresh links).
-import { esc, fmtBytes } from "../core/format.js";
+import { esc, fmtBytes, sigHalfUp } from "../core/format.js";
 import { downloadAttrs } from "../render/download.js";
 import { roundNumbers, asksWords } from "../render/outcome.js";
 
@@ -67,10 +67,11 @@ export function tookWords(from, to) {
 
 /* THREE FIGURES, AS THE CHAT SAYS THEM (S05-04: the panel read 0.582, the chat 0.583 for one value): the server
    writes a measure to four figures (verdict_limits.words, ":.4g") and the chat rounds that to three, so the panel
-   rounds the same way - through four figures - and both say 0.583 */
+   rounds the same way - through four figures - and both say 0.583; half up on those digits, as the chat rounds
+   (live run 1, 15 Dec: 1.065 read 1.06 here and 1.07 in the chat - core/format.halfUp) */
 // three significant figures, in plain digits: a figure too small to matter reads 0, never "1.35e-10"
 const three = (v) => {
-  const n = Number(Number(Number(v).toPrecision(4)).toPrecision(3));
+  const n = sigHalfUp(Number(Number(v).toPrecision(4)), 3);
   if (!Number.isFinite(n)) return String(v);
   if (Math.abs(n) < 1e-4) return "0";
   return Math.abs(n) >= 1e21 ? n.toString() : n.toLocaleString("en-US", { maximumSignificantDigits: 3, useGrouping: false });

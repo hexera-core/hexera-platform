@@ -141,7 +141,7 @@ ACT = [
 
 FLOW = [
     _tool("state_plan", "Before building: the ONE short chat message the user reads now (what you will do, with "
-          "numbers; the line 'Engine: X'; about how many elements) and the acceptance list that becomes the bar. "
+          "numbers; the engine only when the user asked about it or it is not the usual one; about how many elements) and the acceptance list that becomes the bar. "
           "The list locks at the first build of this turn.",
           {"message": {"type": "string"},
            "expect_elements": {"type": "array", "items": {"type": "integer"}, "description":

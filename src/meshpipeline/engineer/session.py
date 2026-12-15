@@ -153,6 +153,9 @@ class EngineerSession:
                       "next_build": 1, "turns": [], "delivered": None, "proposed_engine": None}
         self.s.setdefault("chat", [])
         self.s.setdefault("card_plan", "")
+        # A PLAN TO BUILD STANDS (live run 1, 15 Dec): a reply gave a plan and no mesh has been delivered since - the
+        # console offers Proceed for it, after a delivered mesh as before the first one
+        self.s.setdefault("plan_to_build", False)
         self.scene: Scene | None = None
         self.t: dict[str, Any] = {}
         self.live: list[dict[str, Any]] = []
@@ -642,12 +645,26 @@ class EngineerSession:
                 "engines": [{**e, "connected": e["engine"] in self.routes or e["engine"] == "shell"}
                             for e in CAT.describe(self.purpose)]}
 
+    def _placed(self, row: dict[str, Any]) -> dict[str, Any]:
+        """A worst element with WHAT it touches (or the face nearest it, inside the part): the CAD face's or edge's kind
+        and size, from the part. Its place is said from this - "at the slot end on the base (F15, a 1.5 mm radius
+        cylinder)" - never named from a picture or a guess (live run 1, 15 Dec: "a screw hole on the base" for an
+        element at a slot end)."""
+        refs = [t for t in row.get("touches") or [] if t[:1] in ("F", "E")]
+        if not refs and (row.get("inside") or {}).get("nearest_face"):
+            refs = [row["inside"]["nearest_face"]]
+        try:
+            what = self._ensure_scene().what(refs)
+        except Exception:      # noqa: BLE001 - the row stands without it
+            what = []
+        return {**row, "touches_what": what} if what else dict(row)
+
     def _t_look_bad_elements(self, a, out):
         bid, mesh = self._mesh(a.get("build"))
         if mesh is None:
             return {"refused": "no built mesh to look at yet"}
         bad = mesh.facts.get("bad_elements") or {}
-        rows = list(bad.get("worst") or [])[:max(1, int(a.get("count") or 20))]
+        rows = [self._placed(r) for r in list(bad.get("worst") or [])[:max(1, int(a.get("count") or 20))]]
         lid = self._look_id("look_bad_elements", a)
         spots = self._spots(rows)
         pics: list[str] = []
@@ -681,6 +698,21 @@ class EngineerSession:
                 home["touches"] = sorted(set(home["touches"]) | set(r.get("touches") or []))
         return spots
 
+    def _volume_vs_cad(self, facts: dict[str, Any]) -> None:
+        """The mesh's volume against the CAD's, put on the mesh's facts (the `volume_off` line reads it): a coarse mesh
+        of a thin blade or a small radius fills more or less than the part does (Areen's propeller, 15 Dec: the
+        delivery check found 12.1% more volume, and only the run end said so, in fluid words)."""
+        v = facts.get("volume")
+        if not isinstance(v, dict) or not v.get("mesh_mm3"):
+            return
+        try:
+            cad = sum(float(p.get("volume_mm3") or 0.0) for p in self._ensure_scene().facts.get("parts") or [])
+        except Exception:  # noqa: BLE001 - no part facts: the mesh's own volume stands alone
+            return
+        if cad > 0:
+            v.update(cad_mm3=round(cad, 4), off_pct=round(100.0 * (float(v["mesh_mm3"]) - cad) / cad, 2),
+                     meaning="the mesh's volume against the CAD part's (+ more, - less)")
+
     def _numbers(self, mesh: MeshFacts) -> dict[str, Any]:
         """A built mesh's measured numbers as the record keeps them: count, kinds, order, sizes, quality, the worst
         elements with where they are, growth."""
@@ -690,9 +722,9 @@ class EngineerSession:
                 "order": f.get("order"), "size_mm": dict(mesh.summary().get("size_everywhere_mm") or {}),
                 "parts": {k: {x: v.get(x) for x in ("median", "min", "max", "count")} for k, v in
                           (f.get("parts") or {}).items()},
-                "quality": f.get("quality"), "growth": f.get("growth"),
+                "quality": f.get("quality"), "growth": f.get("growth"), "volume": f.get("volume"),
                 "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
-                "worst_elements": list(bad.get("worst") or [])[:5]}
+                "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]]}
 
     def _t_look_record(self, a, out):
         want = set(a.get("builds") or [])
@@ -1009,6 +1041,7 @@ class EngineerSession:
         final: list[dict[str, Any]] = []
         if res.ok and res.facts_path:
             mesh = MeshFacts(res.facts_path, res.arrays_path)
+            self._volume_vs_cad(mesh.facts)
             measured = {ln["id"]: ACC.measure(ln, mesh, self.s["engine"]) for ln in self.t["lines"]}
             _pid, prev = self._mesh("delivered")
             if prev is not None:
@@ -1031,18 +1064,36 @@ class EngineerSession:
         numbers = rec.get("numbers") or {}
         worst = (numbers.get("worst_elements") or [None])[0]
         stuck = [k for k, v in self.t["stuck"].items() if v]
+        pics = self._mesh_picture(bid) if res.ok else []
         return {"build": bid, "ok": res.ok, "error": res.error, "engine": self.s["engine"], "seconds": res.seconds,
                 "elements": res.elements, "not_carried_out": [x for x in res.applied if not x.get("done")],
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
                 "lines": lines, "under_floor": numbers.get("under_floor"), "worst_element": worst,
-                "growth": numbers.get("growth"), "product_check": final or "passes",
+                "growth": numbers.get("growth"), "volume": numbers.get("volume"), "product_check": final or "passes",
                 **({"same_complaint_no_gain": stuck,
                     "about_that": "the same line failed again with no gain: stop trying that fix - try something "
                                   "different once, or deliver with a note"} if stuck else {}),
                 "best_so_far": self.t["best"], "seconds_this_turn": round(self._elapsed(), 1),
                 "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"],
+                **({"picture": "the whole new mesh is in the picture: judge it by eye - even rows, smooth grading, "
+                               "no long thin elements beside small ones"} if pics else {}),
                 "next": "check your own work (look_mesh_sizes, look_picture show=mesh, look_bad_elements), "
-                        "then decide"}
+                        "then decide"}, pics, False
+
+    def _mesh_picture(self, bid: str) -> list[str]:
+        """The whole of one built mesh as a picture, from the user's camera (else the default view); [] when it cannot
+        be drawn - the build's numbers stand without it."""
+        try:
+            _b, mesh = self._mesh(bid)
+            if mesh is None:
+                return []
+            png, _info = PIC.render(self._ensure_scene(), self._basis(None), mesh=mesh, label="parts")
+            (self.dir / "pictures").mkdir(exist_ok=True)
+            (self.dir / "pictures" / f"{bid}_mesh.png").write_bytes(png)
+            return [PIC.data_url(png)]
+        except Exception:      # noqa: BLE001 - a picture is a look; the build stands without it
+            logger.info("engineer: no picture of %s", bid, exc_info=True)
+            return []
 
     def _final_misses(self, rec: dict[str, Any], mesh: MeshFacts) -> list[dict[str, Any]]:
         """The product's final code check on this build, with where the worst element is: [] when it passes."""
@@ -1179,6 +1230,24 @@ class EngineerSession:
                                  "are spent.",
                     "product_check": final, "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"]}
         rows += [{"id": "product_check", **m} for m in final]
+        # A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED (live run 1, 15 Dec: "twice as coarse" came out 1.52x,
+        # the engineer named the fix itself and delivered with rebuilds left). A miss here is a line the build's own
+        # measurement puts outside its bar (the reviewer's other points take the send-back below). It goes out with a
+        # note once the stop rule fired (the same complaint, no gain, twice: the turn is told to deliver) or no
+        # rebuild is left.
+        left = self.caps.rebuilds - self.t["rebuilds"]
+        measured = self.s["builds"][best].get("measured") or {}
+        off_bar = {ln["id"] for ln in self.t.get("lines") or []
+                   if ln.get("id") in measured and measured[ln["id"]] is not None
+                   and ACC.within(ln, measured[ln["id"]]) is False}
+        open_misses = [r for r in rows if r.get("id") in off_bar]
+        if open_misses and left > 0 and not self._stuck():
+            self.t["rebuild_decided"] = True
+            return {"refused": "a checklist line is missed and rebuilds are left: a miss is fixed, not delivered. "
+                               "Change the commands where it is off (the fix you would name in the report) and "
+                               "build. It goes out with a note only when the same fix gave no gain twice or no "
+                               "rebuild is left.",
+                    "failed": open_misses, "rebuilds_left": left, "summary": verdict.get("summary")}
         if not rows:
             self.t["phase"] = "must_report"
             return {"review": "passed every line", "product_check": "passes", "build": best,
@@ -1301,6 +1370,7 @@ class EngineerSession:
         self._keep_expect(expect)
         if plan:
             self.s["card_plan"] = plan
+            self.s["plan_to_build"] = True
         self.t["reply"] = message
         self._say(out, message)
         self.t["phase"] = "done"
@@ -1331,6 +1401,7 @@ class EngineerSession:
         if best:
             self.s["delivered"] = best
             self.t["delivered"] = best
+            self.s["plan_to_build"] = False
             out.delivered = best
             b = self.s["builds"][best]
             out.mesh_path = b.get("mesh_path", "")
@@ -1369,6 +1440,7 @@ class EngineerSession:
                "turn": len(self.s["turns"]), "safety": True}
         if res.ok and res.facts_path:
             mesh = MeshFacts(res.facts_path, res.arrays_path)
+            self._volume_vs_cad(mesh.facts)
             rec["measured"] = {ln["id"]: ACC.measure(ln, mesh, route.name) for ln in self.t.get("lines") or []}
             rec["numbers"] = self._numbers(mesh)
             rec["final_check"] = self._final_misses(rec, mesh)

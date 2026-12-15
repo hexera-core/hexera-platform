@@ -352,7 +352,7 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
         await _say(publish, words, OP_STOPPED, [])
         try:
             from meshpipeline.contracts.user_notes import record_remark
-            record_remark(workspace, words, by="mesh_engineer", whole=True)
+            record_remark(workspace, words, by="mesh_engineer", whole=True, lines=True)
         except Exception:  # noqa: BLE001
             logger.info("fea engineer: the reason was not kept as a remark", exc_info=True)
         await run.fence("deliver builder outcome")
@@ -494,7 +494,7 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
         return await _stop("The mesh was made but could not be saved, so nothing was delivered. Please send it "
                            "again.", f"the mesh could not be written: {type(exc).__name__}")
     from meshpipeline.contracts.user_notes import record_remark
-    record_remark(ws, report, by="mesh_engineer", whole=True)
+    record_remark(ws, report, by="mesh_engineer", whole=True, lines=True)
     if parent:
         try:
             tell_change(ws, state, session.t, build)

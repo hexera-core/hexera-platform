@@ -248,7 +248,7 @@ def test_a_message_while_the_run_is_going_is_the_engineers_and_writes_no_record(
 
     async def _talk(here, **k):
         seen.update(k)
-        return "It is still going: 2 of 4 steps done.", "a plan", {"id": "m1", "words": "how is it going?"}
+        return "It is still going: 2 of 4 steps done.", "a plan", {"id": "m1", "words": "how is it going?"}, False
     monkeypatch.setattr(EC, "_talk", _talk)
     monkeypatch.setattr(EC, "_write_owed", lambda sid, row: seen.setdefault("owed", row))
     monkeypatch.setattr(EC, "owed", lambda sid: {"key": "key9"})

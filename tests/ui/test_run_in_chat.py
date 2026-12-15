@@ -122,13 +122,44 @@ def test_a_run_starts_below_the_message_that_started_it_and_a_reload_draws_the_s
                              "BOX:Generating mesh"], seen["order"]
     # the box is the answer: no "Job ID" line the reload could never draw again
     assert "Job ID" not in seen["text"], seen["text"]
-    assert seen["placeholder"] == RUNNING and seen["disabled"], seen
+    # LIVE RUN 1 (15 Dec): the box says the run is going and stays open, so a message can be sent during it
+    assert seen["placeholder"] == RUNNING and not seen["disabled"], seen
 
     _reload(live, base_url, cfg, job,
             ready="document.querySelectorAll('#cc .im').length >= 4 && document.querySelector('#cc .proc')")
     again = live.evaluate(READ)
     assert again["order"] == seen["order"], again["order"]
-    assert again["placeholder"] == RUNNING and again["disabled"], again
+    assert again["placeholder"] == RUNNING and not again["disabled"], again
+
+
+def test_the_box_and_send_stay_open_during_a_run_and_a_message_goes_to_that_run(live):
+    # LIVE RUN 1 (15 Dec): the box was closed for the whole run, so nothing could be said to the run while it built
+    job, session = "rb-open", "rb-sess-open"
+    said = [{"role": "assistant", "content": INTAKE[0]}, {"role": "user", "content": "yes, proceed", "job_id": job}]
+    cfg = {"jobs": {job: _job(job, session)}, "history": {session: _history(session, said)},
+           "replies": [{"session_id": session, "done": True, "job_id": job, "reply": "queued"},
+                       {"session_id": session, "done": True, "job_id": job,
+                        "reply": "Noted: finer holes go into this mesh."}]}
+    live.evaluate(_stub(cfg))
+    _talk(live, session, INTAKE[:1])
+    _say(live, "yes, proceed")
+    live.wait_for("document.querySelector('#cc .proc')", what="the run box")
+    # typed in the box and sent with the Send button, as a person would
+    live.evaluate("""(() => {
+      const i = document.getElementById('chat-input');
+      i.value = 'make the holes 0.5 mm';
+      i.dispatchEvent(new Event('input', {bubbles: true}));
+    })()""")
+    live.wait_for("!document.getElementById('send-btn').disabled", what="Send to be ready during the run")
+    live.evaluate("document.getElementById('send-btn').click()")
+    live.wait_for("document.getElementById('cc').innerText.includes('Noted: finer holes go into this mesh.')",
+                  what="the reply to the message sent during the run")
+    live.wait_for("!document.getElementById('chat-input').disabled", what="the box to stay open")
+    seen = live.evaluate(READ)
+    # the message and its reply sit under the run's box, which is the only one; the box still says the run is going
+    assert seen["order"][-2:] == ["U:make the holes 0.5 mm", "A:Noted: finer holes go into this mesh."], seen
+    assert len([o for o in seen["order"] if o.startswith("BOX:")]) == 1, seen["order"]
+    assert seen["placeholder"] == RUNNING and not seen["disabled"], seen
 
 
 def test_a_run_reopened_without_its_mark_still_comes_after_the_conversation(live, base_url):

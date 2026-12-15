@@ -37,6 +37,22 @@ export function mdBlock(raw){if(!raw)return'';const lines=String(raw).split('\n'
     if(l.trim()===''){out+='<br>';continue;}out+=mdInline(l)+'<br>';}
   if(inTbl)out+='</table>';if(inUl)out+='</ul>';
   return out.replace(/(<br>){3,}/g,'<br><br>').replace(/<br>$/,'');}
+/** A figure rounded HALF UP on its written digits, as a person rounds the number they read: 1.065 to two places is
+ *  1.07. JS's toFixed / toPrecision round the binary value (1.065 is 1.06499... there): the panel said 1.06 beside the
+ *  chat's 1.07 for one measured median (live run 1, 15 Dec). The chat and the panel both round here. */
+export function halfUp(v, places) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) return n;
+  const a = Math.abs(n), s = String(a);
+  if (/e/i.test(s)) return Number(n.toFixed(Math.max(0, Math.min(100, places))));
+  return Math.sign(n) * Number(`${Math.round(Number(`${s}e${places}`))}e${-places}`);
+}
+/** The same, to `sig` significant figures (1.065 -> 1.07 at three). */
+export function sigHalfUp(v, sig) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) return n;
+  return halfUp(n, sig - 1 - Math.floor(Math.log10(Math.abs(n))));
+}
 export function fmtBytes(b){if(!b)return'-';if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';return(b/1048576).toFixed(1)+' MB';}
 
 

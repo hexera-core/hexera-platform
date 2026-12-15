@@ -60,8 +60,12 @@ async def _brief(session, owner_id: str):
         plan = await asyncio.to_thread(EC.plan_of, str(session.id))
         brief["mesh_plan"] = {"engineer": True, "plan": plan}
         brief.pop("part_matches", None)
-    # the approval question the console says again once the notes are finalized and their parts shown
-    if brief is not None and getattr(session, "job_id", None) is None \
+    # the approval question the console says again once the notes are finalized and their parts shown - and, on the AI
+    # mesh engineer's session after a run, once its reply left a change plan to build (live run 1, 15 Dec: "Press
+    # Proceed to build" with no Proceed on screen)
+    offered = getattr(session, "job_id", None) is None or (
+        engineer and await asyncio.to_thread(EC.proceed_offered, str(session.id)))
+    if brief is not None and offered \
             and ap.is_live((getattr(session, "intake_gate", None) or {}).get("approval")):
         # (the line the chat said: a "Repair CAD only" plan's asks for no mesh requirements - flow.plan_line)
         brief["proceed_ask"] = (ap.REPAIR_PROCEED_ASK if brief.get("repair_goal") == "standalone"
@@ -346,8 +350,10 @@ async def engineer_reply(session_id: uuid.UUID, key: str, owner_id: str = Depend
         async with get_db() as db:
             held = await repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
         from meshpipeline.contracts.engine_text import without_tool_names
-        got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": await _brief(held, owner_id),
-               "awaiting_confirmation": bool(held is not None and held.job_id is None),
+        brief = await _brief(held, owner_id)
+        got = {**got, "reply": without_tool_names(got.get("reply") or ""), "brief": brief,
+               "awaiting_confirmation": bool(held is not None and (held.job_id is None
+                                                                  or (brief or {}).get("proceed_ask"))),
                "followup": await EC.followup(session_id, str(key), db_factory=get_db,
                                              messages=getattr(held, "messages", None) or [])}
     return got

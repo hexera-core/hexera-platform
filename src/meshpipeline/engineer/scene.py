@@ -196,6 +196,13 @@ class Scene:
                 return best[1]
         return None
 
+    def what(self, refs: list[str]) -> list[dict[str, Any]]:
+        """What each named face or edge IS, from the part's facts: its kind and its own size (a 1.5 mm radius cylinder,
+        a 40 mm long line). The place a worst element is said at comes from here, never a guess (live run 1)."""
+        rows = {r["id"]: r for r in [*self.facts["faces"], *self.facts["edges"]]}
+        keep = ("id", "kind", "radius_mm", "area_mm2", "length_mm", "centre_mm", "middle_mm", "parts", "neighbours")
+        return [{k: rows[r][k] for k in keep if rows[r].get(k) not in (None, [])} for r in refs or () if r in rows]
+
     def describe_pick(self, pick: dict[str, Any]) -> dict[str, Any]:
         if pick.get("point") is not None:
             got = self.nearest(pick["point"])

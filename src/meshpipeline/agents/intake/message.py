@@ -977,7 +977,8 @@ async def _restage(inbound: InboundMessage, db, *, locked, messages: list, sessi
     if ap.is_live(gate.get("approval")):
         gate = {**gate, "approval": ap.invalidate(gate.get("approval"), why)}
         await session_repo.set_intake_gate(db, inbound.session_id, gate)
-    reply = gh.hold_reply(False, "", pm.reading_for(kept))
+    _reading = pm.reading_for(kept)
+    reply = gh.hold_reply(False, "", _reading, solid=pm.solid_fea(_reading, kept))
     await session_repo.append_message(db, inbound.session_id, "assistant", reply)
     return reply
 
@@ -1156,7 +1157,8 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
         from meshpipeline.application import purpose_map as pm
 
         # in the words the part is being checked under: the ones before this message
-        reply = gh.wait_reply(thermal, None if thermal else pm.reading_for(messages[:-1]))
+        _reading = None if thermal else pm.reading_for(messages[:-1])
+        reply = gh.wait_reply(thermal, _reading, solid=pm.solid_fea(_reading, messages))
         if note:
             reply = f"{note} {reply}"           # a note this turn owes (UNIT-6) is never swallowed by the hold
         if not note and _words_owed_an_answer(inbound.content):
@@ -1205,7 +1207,9 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
                                                      inbound.organization_id)
     if not gh.queue_naming(session_id, inbound.owner_id, gh.purpose_from(messages), interpretation):
         return None
-    reply = gh.hold_reply(thermal, headline, reading)
+    from meshpipeline.application import purpose_map as _pm
+    solid = not thermal and _pm.solid_fea(reading, messages)
+    reply = gh.hold_reply(thermal, headline, reading, solid=solid)
     if note:
         reply = f"{reply} {note}"
     if reading is not None and typed_purpose_answer(inbound.content, messages):
@@ -1221,7 +1225,10 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
             analysis=reading.analysis, analysis_label=pm.ANALYSIS_LABELS.get(reading.analysis, ""),
             the_file=await _asyncio.to_thread(_file_fact, session_id, messages)),
             session_id=session_id, user_id=inbound.owner_id)
-        reply = SA.before_stage_line(reply, said)
+        # ON THE ENGINEER'S FEA SOLID the model's sentence is the whole line (with any note owed): no stage words after it
+        plain_hold = solid and pm.fea_hold_text(reading, solid=True) == pm.FEA_SOLID_HOLD
+        reply = (f"{gh.DRAWING_MARK} {said}" + (f" {note}" if note else "")) if plain_hold and said \
+            else SA.before_stage_line(reply, said)
     try:
         await session_repo.append_message(db, inbound.session_id, "assistant", reply)
     except Exception:

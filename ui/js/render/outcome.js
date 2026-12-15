@@ -18,7 +18,7 @@
  * sentence with the rest of each under one "Details" (never the lead again). A message that does not have this shape - a
  * one-line ending - comes out as that one line, exactly as it was said.
  */
-import { esc } from "../core/format.js";
+import { esc, halfUp, sigHalfUp } from "../core/format.js";
 import { prettyText } from "../core/engineering_text.js";
 
 const SUCCESS = /^Mesh generation completed successfully\.?$/;
@@ -48,6 +48,8 @@ export function parseOutcome(text) {
   // `early`: a block said before the outcome line and before any list - the message's own lead (what was asked and
   // not made, SHSTAGE-7b), never the standing words that close a list
   const early = () => !out.kind && !out.blocks.some((b) => b.type === "list");
+  // `pre`: said before the outcome line - with `opts.engineer`, the AI mesh engineer's own report (leanOutcome)
+  const pre = () => !out.kind;
   for (const raw of String(text == null ? "" : text).replace(/\r/g, "").split("\n")) {
     const t = raw.trim();
     if (!t) { list = null; item = null; continue; }
@@ -58,7 +60,7 @@ export function parseOutcome(text) {
     // A ROW'S OWN DETAIL: anything indented deeper than the row it follows
     if (item && indent >= 4) { item.more.push(bullet ? bullet[1] : t); continue; }
     if (bullet) {
-      if (!list) { list = { type: "list", title: "", items: [] }; out.blocks.push(list); }
+      if (!list) { list = { type: "list", title: "", items: [], pre: pre() }; out.blocks.push(list); }
       const words = bullet[1].replace(NOTE_PREFIX, "");
       item = { text: words.replace(IMPORTANT, ""), important: IMPORTANT.test(words), more: [] };
       list.items.push(item);
@@ -66,7 +68,7 @@ export function parseOutcome(text) {
     }
     item = null;
     if (t.endsWith(":") && t.length <= 160) {
-      list = { type: "list", title: t.slice(0, -1), items: [] };
+      list = { type: "list", title: t.slice(0, -1), items: [], pre: pre() };
       out.blocks.push(list);
       continue;
     }
@@ -77,7 +79,7 @@ export function parseOutcome(text) {
       out.facts.push([FACT_LABELS[fact[1]] || fact[1], fact[2].replace(/\.$/, "")]);
       continue;
     }
-    out.blocks.push({ type: "para", text: t, early: early() });
+    out.blocks.push({ type: "para", text: t, early: early(), pre: pre() });
   }
   return out;
 }
@@ -91,7 +93,8 @@ export function roundNumbers(s) {
     const v = Number(`${whole}.${frac}`);
     if (!Number.isFinite(v)) return m;
     const a = Math.abs(v);
-    const r = a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : String(Number(v.toPrecision(3)));
+    // (half up on the written digits, as the panel rounds: 1.065 -> 1.07 on both - core/format.halfUp)
+    const r = a >= 10 ? halfUp(v, 1).toFixed(1) : a >= 1 ? halfUp(v, 2).toFixed(2) : String(sigHalfUp(v, 3));
     return pre + r;
   });
 }
@@ -250,6 +253,11 @@ const MARK_WORDS = {
 /** The closing message of a delivered mesh as the lean summary's model:
  *  {head, model:[...], look:[...], asks:[...], details:[...], facts:[[k, v]]}. Pure; `o` is parseOutcome(text). */
 export function leanOutcome(text, opts = {}, o = parseOutcome(text)) {
+  // THE AI MESH ENGINEER'S REPORT (opts.engineer: the result says the lead is its own): said as it wrote it - its
+  // paragraphs and its bullets - and never filed under "Needs a look" (live run 1, 15 Dec: every passed mesh read
+  // "Needs a look" over a flattened report). What follows the outcome line is read as for any other run.
+  const report = opts.engineer ? o.blocks.filter((b) => b.pre) : [];
+  if (report.length) o = { ...o, blocks: o.blocks.filter((b) => !b.pre) };
   const seen = new Set();
   const once = (s) => { const k = sayKey(s); if (!k || seen.has(k)) return false; seen.add(k); return true; };
   const facts = new Map(o.facts.map(([k, v]) => [k, factValue(v)]));
@@ -354,12 +362,21 @@ export function leanOutcome(text, opts = {}, o = parseOutcome(text)) {
     b.items.forEach((it) => [it.text, ...it.more].forEach((t) => { if (once(t)) tail.push(t); }));
   }
   const factRows = [...facts.entries()].filter(([k, v]) => !(/^(Verdict|Review)$/.test(k) && saidByHead(v, opts)));
-  return { head, model, look: lookShown, asks: asksShown,
+  return { head, report, model, look: lookShown, asks: asksShown,
            details: [...lookMore, ...details, ...tail], facts: factRows };
+}
+
+/** The engineer's report as it wrote it: each paragraph a paragraph, each list a real list (its heading over it). */
+function reportHtml(blocks) {
+  return (blocks || []).map((b) => b.type === "para" ? `<p class="oc-p oc-report">${fmtShort(b.text)}</p>`
+    : (b.title ? `<p class="oc-p oc-report">${fmt(b.title)}:</p>` : "")
+      + `<ul class="oc-list oc-report">${b.items.map((it) => `<li class="oc-row"><span class="oc-txt">${fmtShort(it.text)}`
+        + `${it.more.length ? " " + it.more.map((x) => fmtShort(x)).join(" ") : ""}</span></li>`).join("")}</ul>`).join("");
 }
 
 function leanHtml(m) {
   let html = `<p class="oc-head">${esc(m.head)}</p>`;
+  html += reportHtml(m.report);
   html += m.model.map((t) => `<p class="oc-p">${fmtShort(t)}</p>`).join("");
   if (m.look.length) {
     html += '<p class="oc-h">Needs a look</p>'

@@ -318,7 +318,7 @@ def test_a_message_the_store_refuses_is_said_at_once(tmp_path, monkeypatch):
     monkeypatch.setattr(EC, "owed", lambda *a, **k: {})
 
     async def talk(here, **k):
-        return "Noted: it goes into the next version.", "", _note("one more thing", "m9")
+        return "Noted: it goes into the next version.", "", _note("one more thing", "m9"), False
     monkeypatch.setattr(EC, "_talk", talk)
     EC.run_talk(session_id=SID, owner_id="u1", key="k1", text="one more thing", running=True, job_id="jobA")
     assert written[-1]["reply"].endswith(EC.NOT_KEPT) and "note" not in written[-1]

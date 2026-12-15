@@ -73,14 +73,18 @@ async def test_the_button_answer_checks_the_part_on_its_path(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_structural_answer_is_held_in_fea_words_with_a_coming_soon_note_when_due(monkeypatch):
+    # an FEA solid is the AI mesh engineer's: the hold is the state alone, never the stage's canned "it will show on
+    # the right" (live run 1, 15 Dec); a shell asked for keeps the stage's line
     out, _ = await _settle(monkeypatch, [{"role": "user", "content": "stress testing"}])
+    assert out.reply == f"{gh.DRAWING_MARK} {pm.FEA_SOLID_HOLD}"
+    out, _ = await _settle(monkeypatch, [{"role": "user", "content": "stress testing of a shell mesh"}])
     assert out.reply == f"{gh.DRAWING_MARK} {pm.FEA_HOLD}"
     out, _ = await _settle(monkeypatch, [{"role": "user", "content": "crash simulation"}])
     assert "Impact or crash is coming soon" in out.reply and "static stress" in out.reply
     out, _ = await _settle(monkeypatch, [{"role": "user", "content": "stress testing"},
-                                         {"role": "assistant", "content": f"{gh.DRAWING_MARK} {pm.FEA_HOLD}"},
+                                         {"role": "assistant", "content": f"{gh.DRAWING_MARK} {pm.FEA_SOLID_HOLD}"},
                                          {"role": "user", "content": "is it ready?"}], applies="wait")
-    assert out.reply == gh.FEA_WAIT_REPLY
+    assert out.reply == f"{gh.DRAWING_MARK} {pm.FEA_SOLID_HOLD}"
 
 
 @pytest.mark.asyncio

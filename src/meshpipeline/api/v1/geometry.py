@@ -435,6 +435,11 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         payload["fea"] = await asyncio.to_thread(fea_check.fea_view, _facts,
                                                  getattr(session, "messages", None), live=_live,
                                                  notes=getattr(session, "user_notes", None), offers=_offers)
+        # THE AI MESH ENGINEER'S FEA SOLID: no "Mesh size: about N elements, up to about 1 minute" from the rules - the
+        # engineer says its own plan, as targets, in the chat (live run 1, 15 Dec)
+        from meshpipeline.application import engineer_chat as _EC
+        if isinstance(payload["fea"], dict) and await asyncio.to_thread(_EC.solid_path, session):
+            payload["fea"].pop("plan", None)
         # SHSTAGE-2: A SHELL ONLY WHEN THE USER'S WORDS ASKED FOR ONE - the shell check as it stands (started now when
         # it was asked for after the naming); nothing at all for a solid, the stage from before shell existed
         from meshpipeline.application import shell_check
@@ -923,7 +928,18 @@ async def get_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_d
     {"status": "none"} off the FEA route, "waiting" until the parts are measured."""
     session = await _owned_session(session_id, owner_id, organization_id)
     from meshpipeline.application import model_spec as SPEC
-    return await asyncio.to_thread(SPEC.view, session)
+    return await _panel_for(session, await asyncio.to_thread(SPEC.view, session))
+
+
+async def _panel_for(session, got):
+    """The "Your model" panel as answered - on the AI mesh engineer's FEA solid without the word reader's "Next best" /
+    "Not possible yet" verdicts: the engineer decides what is applied and says it (live run 1, 15 Dec: "Next best: Hole
+    edge faces can't be picked from the facts" beside a mesh the engineer had given 0.8 mm hole edges)."""
+    from meshpipeline.application import engineer_chat as EC
+    if isinstance(got, dict) and await asyncio.to_thread(EC.solid_path, session):
+        from meshpipeline.application.model_spec import without_verdicts
+        return without_verdicts(got)
+    return got
 
 
 @router.post("/{session_id}/check/model/read")
@@ -935,7 +951,7 @@ async def read_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_
     session = await _owned_session(session_id, owner_id, organization_id)
     from meshpipeline.application import model_spec as SPEC
     if session.job_id is not None:
-        return await asyncio.to_thread(SPEC.view, session)
+        return await _panel_for(session, await asyncio.to_thread(SPEC.view, session))
     # CHAT-llm12: the read shared with the chat's reply (application/card_read): whichever asks first reads, the
     # other gets the stored reading - one model call per message
     from meshpipeline.application import card_read
@@ -946,7 +962,7 @@ async def read_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_
     # words when it matters; the question stays kept with the reading (application/model_spec "asked").
     if isinstance(got, dict) and got.pop("ask", None):
         logger.info("model read: the reader's question kept, not posted (CHAT-llm12) - session=%s", session_id)
-    return got
+    return await _panel_for(session, got)
 
 
 @router.post("/{session_id}/check/model")
@@ -961,7 +977,7 @@ async def edit_check_model(session_id: uuid.UUID, body: ModelEditIn, owner_id: s
     got = await asyncio.to_thread(SPEC.edit, session, [e.model_dump() for e in body.edits])
     if got is None:
         raise HTTPException(422, "That is not something the model panel can set.")
-    return got
+    return await _panel_for(session, got)
 
 
 class FaceAtIn(BaseModel):

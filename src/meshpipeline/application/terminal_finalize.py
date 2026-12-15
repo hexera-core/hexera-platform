@@ -256,6 +256,8 @@ class TerminalAssembly:
     check_said: list = field(default_factory=list)
     #: SHSTAGE-7b: what was asked and not made (a shell asked, a solid delivered), said first; [] = nothing
     lead: list = field(default_factory=list)
+    #: whose lead it is: "mesh_engineer" for the AI mesh engineer's own report, else ""
+    lead_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -313,7 +315,7 @@ def build_terminal_result(assembly: TerminalAssembly, *, delivered_types: list) 
     result = _fr.with_notes_remarks(result, assembly.notes_remarks)
     result = _fr.with_mark_results(result, assembly.mark_results)
     result = _fr.with_check_said(result, assembly.check_said)
-    result = _fr.with_lead(result, assembly.lead)
+    result = _fr.with_lead(result, assembly.lead, getattr(assembly, "lead_by", ""))
     result = _fr.with_cad_fidelity(result, assembly.cad_fidelity)
     result = _fr.with_mesh_size(result, assembly.mesh_size)
     # The ONLY pre-composed message honoured is the blameless SYSTEM-failure note; any other stale

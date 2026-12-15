@@ -681,12 +681,18 @@ REMARK_DESCRIPTION = (
     "mesher does not remove features)'. Leave it out if you did nothing with them.")
 
 
-def record_remark(workspace: Any, remark: Any, *, by: str, whole: bool = False) -> None:
+def record_remark(workspace: Any, remark: Any, *, by: str, whole: bool = False, lines: bool = False) -> None:
     """Keep a step's one-line remark in the workspace (replacing that step's earlier one). Best
     effort: a remark that cannot be kept is lost, and nothing else is affected (NOTE-3). A remark is
-    cut at MAX_REMARK_CHARS unless `whole` (the asked-against-built list: every ask is read)."""
+    cut at MAX_REMARK_CHARS unless `whole` (the asked-against-built list: every ask is read). `lines`: a report
+    written in lines (the AI mesh engineer's: paragraphs and bullets) keeps them - spaces are tidied inside each line,
+    and a run of blank lines is one (live run 1, 15 Dec: its bullets read "36,016 nodes. - Plate: ...")."""
     import json
-    text = " ".join(str(remark or "").split())
+    if lines:
+        rows = [" ".join(r.split()) for r in str(remark or "").replace("\r", "").split("\n")]
+        text = "\n".join(r for i, r in enumerate(rows) if r or (i and rows[i - 1])).strip()
+    else:
+        text = " ".join(str(remark or "").split())
     text = text if whole else text[:MAX_REMARK_CHARS]
     if not workspace or not text:
         return

@@ -240,7 +240,7 @@ def test_a_message_kept_after_the_runs_end_starts_its_run_from_the_talk(tmp_path
     monkeypatch.setattr(EC, "owed", lambda *a, **k: {})
 
     async def talk(here, **k):
-        return "The run is finishing: a new run with it starts right after.", "", _note("one more thing", "m9")
+        return "The run is finishing: a new run with it starts right after.", "", _note("one more thing", "m9"), False
     monkeypatch.setattr(EC, "_talk", talk)
     ended = []
 

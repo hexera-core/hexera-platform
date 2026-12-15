@@ -148,7 +148,9 @@ async def test_a_wrong_flow_sentence_is_refused_and_the_plain_one_said(monkeypat
 async def test_a_typed_purpose_is_said_back_before_the_stage_line(monkeypatch, said, ack):
     world = await _run(monkeypatch, [("say", said)])
     reply = world.answers[-1].reply
-    assert reply.startswith(f"{gh.DRAWING_MARK} {ack} "), reply
+    # an FEA solid is the AI mesh engineer's: the sentence is the whole line, no stage words after it (live run 1)
+    solid = "FEA" in ack and "shell" not in ack
+    assert (reply == f"{gh.DRAWING_MARK} {ack}") if solid else reply.startswith(f"{gh.DRAWING_MARK} {ack} "), reply
     assert flow.steps(world.session.messages)[-1] == flow.STAGE
 
 
@@ -158,7 +160,7 @@ async def test_a_purpose_button_stays_the_stage_line(monkeypatch):
     world = await _run(monkeypatch, [("say", "mesh this please"), ("say", pm.DOMAIN_CHOICES[1][1])])
     # the vague words got the one question (nothing taken: nothing said back); the click got the stage line alone
     assert world.answers[0].reply == pm.DOMAIN_QUESTION
-    assert world.answers[-1].reply == f"{gh.DRAWING_MARK} {pm.FEA_HOLD}"
+    assert world.answers[-1].reply == f"{gh.DRAWING_MARK} {pm.FEA_SOLID_HOLD}"      # the engineer's FEA solid
 
 
 @pytest.mark.asyncio

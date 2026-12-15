@@ -14,10 +14,10 @@ import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getChatHistory, getEng
   from "../api/endpoints.js";
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
-import { get as getState, set as setState } from "../core/state.js";
+import { get as getState, isTerminal, set as setState } from "../core/state.js";
 import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import * as chips from "./chips.js";
-import { idle, mountAttach, say as sayUnder, sentRows } from "./attach.js";
+import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
 
 
 const MAX_INPUT_HEIGHT = 140;
@@ -73,26 +73,32 @@ export function disableInput() {
 
 export function setPlaceholder(text) { $("chat-input").placeholder = text; }
 
-/** A RUN IS GOING: the box is closed until it ends, and says why. It used to keep "Type your reply…" on a box that
- *  took nothing, or - after a reload - "Upload a geometry file to begin…" beside a run that plainly had one. */
+/** A RUN IS GOING: the box says so, and STAYS OPEN (live run 1, 15 Dec: a box closed for the whole run made every
+ *  message sent during a run impossible). What is typed now goes to the run as it stands - the mesh engineer takes it
+ *  into the mesh it is building, any other route answers it - and the run's own Stop stays on its box. It used to keep
+ *  "Type your reply…" beside a run, or - after a reload - "Upload a geometry file to begin…" beside a run that
+ *  plainly had one. */
 export const RUN_GOING = "Generating the mesh…";
 /** ...and for a "Repair CAD only" run, which makes no mesh. */
 export const REPAIR_GOING = "Repairing your CAD…";
 /** ...and for a run waiting for the customer's review. */
 export const REVIEW_WAITING = "Waiting for your review…";
-/** A RUN'S STATUS SPEAKS ONLY IN A BOX CLOSED FOR A RUN: one still showing a run prompt. A box open for a reply, or one
- *  asking something else ("Finish on the panel →"), is left alone. Returns whether the prompt changed. */
+/** A RUN'S STATUS SPEAKS ONLY IN A BOX SHOWING A RUN PROMPT. A box open for a reply, or one asking something else
+ *  ("Finish on the panel →"), is left alone. Returns whether the prompt changed. */
 const RUN_PROMPTS = new Set([RUN_GOING, REPAIR_GOING, REVIEW_WAITING]);
 export function promptForRun(text) {
   const box = $("chat-input");
-  if (!box || !box.disabled || !RUN_PROMPTS.has(box.placeholder)) return false;
+  if (!box || !RUN_PROMPTS.has(box.placeholder)) return false;
   setPlaceholder(text);
   return true;
 }
+/** A RUN STARTED OR REOPENED: the box says the run is going and stays open, Send with it (see RUN_GOING). */
 export function holdForRun({ keepPrompt = false } = {}) {
   clearNewRunOffer();
-  disableInput();
+  const i = $("chat-input");
+  if (i) i.disabled = false;
   if (!keepPrompt) setPlaceholder(RUN_GOING);
+  syncSend();
 }
 
 /** THE FILE A RUN MESHES, named by the server. The label was only ever filled by this page's own
@@ -118,7 +124,65 @@ function uploadFiles(list) {
   return null;
 }
 
+/* THE NEXT PART FROM A FINISHED CONVERSATION (Areen's propeller run, 15 Dec: a file attached after the run was refused
+   with "The run has already started"). A CAD file attached, pasted or dropped once this conversation's run has ended
+   is a new part: it starts on a fresh page, exactly as New run starts one, and is uploaded there at once. The file
+   crosses the page change in this browser's own storage (IndexedDB keeps a File whole), never through a server, and
+   a handoff older than a minute is dropped unread. */
+const PART_SUFFIX = /\.(step|stp|iges|igs|brep|brp|x_t|x_b|sat|sab|stl|obj|ply|3mf|ecxml)$/i;
+const PART_DB = "hexera-next-part", PART_KEY = "next", PART_FRESH_MS = 60000;
+
+export function isPartFile(file) { return PART_SUFFIX.test(String((file && file.name) || "")); }
+
+function finishedConversation() { return !!(getState.sessionId() && getState.jobId() && isTerminal()); }
+
+function newPartPage() { return globalThis.__HEXERA_ROUTED__ ? "/runs/new" : location.pathname; }
+
+function partDb() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open(PART_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("files");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+}
+
+function partTx(mode, work) {
+  return partDb().then((db) => new Promise((ok, no) => {
+    const tx = db.transaction("files", mode);
+    const out = work(tx.objectStore("files"));
+    tx.oncomplete = () => { db.close(); ok(out && "result" in out ? out.result : undefined); };
+    tx.onerror = () => { db.close(); no(tx.error); };
+  }));
+}
+
+/** Hand `files` to a fresh page as the next part and go there (true), or false when this is not a finished
+ *  conversation or nothing in `files` is a part. */
+export function newPartFrom(files) {
+  const parts = Array.from(files || []).filter(isPartFile);
+  if (!parts.length || !finishedConversation()) return false;
+  const to = newPartPage();
+  partTx("readwrite", (st) => st.put({ files: parts, at: Date.now(), to }, PART_KEY))
+    .then(() => { location.assign(to); },
+          () => deps.notice.show("That part could not be opened here. Press New run and upload it.", "error"));
+  return true;
+}
+
+/** On a fresh page: the part a finished conversation handed over, uploaded as if picked (once, and only fresh). */
+async function takeNextPart() {
+  if (getState.sessionId() || location.search) return;
+  let got = null;
+  try {
+    got = await partTx("readwrite", (st) => { const g = st.get(PART_KEY); st.delete(PART_KEY); return g; });
+  } catch { return; }
+  if (!got || !got.files || !got.files.length || got.to !== location.pathname) return;
+  if (Date.now() - Number(got.at || 0) > PART_FRESH_MS) return;
+  uploadFiles(got.files);
+}
+
 async function upload(file, many) {
+  // A FINISHED CONVERSATION'S NEXT PART: dropped on the page, it starts as New run starts one
+  if (getState.sessionId() && newPartFrom(many || [file])) return;
   // One geometry per session, whatever the route in. The button is gone after a successful
   // upload, but a drag-and-drop reaches here directly and would otherwise replace the file
   // the intake conversation was built on.
@@ -627,7 +691,10 @@ export function clearNewRunOffer() {
 
 /* A REPLY THAT STARTS A RUN is answered by the run's box, drawn next. Its words ("accepted and queued … Job ID: …")
    are not kept in the conversation, so a reload could never draw them again: live and reloaded read the same. */
-function startsRun(d) { return !!(d && d.done && d.job_id); }
+function startsRun(d) {
+  // (a reply that names the run already going - a message sent during it - starts nothing: its words are said)
+  return !!(d && d.done && d.job_id && !(String(d.job_id) === String(getState.jobId() || "") && !isTerminal()));
+}
 
 async function send() {
   const inp = $("chat-input");
@@ -699,9 +766,11 @@ async function sendText(txt, { again = false, extra = null } = {}) {
       _checkState = null; _stageOpen = false; holdForDrawing(); watchGeometryCheck(sessionId);
       return;
     }
-    // (a message answered while ITS run goes names that run: its box is drawn already - never a second one)
-    if (d.done && d.job_id && !(d.engineer_reply && String(d.job_id) === String(getState.jobId() || "")))
-      deps.onJobStarted(d.job_id);
+    // (a message answered while ITS run goes names that run: its box is drawn already - never a second one; the box
+    // stays open and says again that the run is going)
+    const ofThisRun = !!(d.done && d.job_id && String(d.job_id) === String(getState.jobId() || ""));
+    if (ofThisRun && !isTerminal()) holdForRun();
+    else if (d.done && d.job_id && !ofThisRun) deps.onJobStarted(d.job_id);
     // A CHANGE ASKED HERE ON THE DELIVERED MESH (CHAT-llm13): its reply is said above; the run is a change - that mesh
     // held as "being changed", its faces ringed on the new one
     else if (d.change_of && d.job_id) deps.onChangeStarted(d.change_of, d.job_id, { faces: d.change_faces || [], sessionId });
@@ -796,6 +865,9 @@ export function mountComposer() {
   chips.listen((name) => { if (name === "chat") syncSend(); });
   // the paper-clip, Ctrl+V of a picture and a drop on the box (shell/attach.js), for the chat box and the notes box
   mountAttach();
+  // a part file in the chat box after the run ended is the next part (newPartFrom); and a fresh page takes one over
+  onPartFiles(newPartFrom);
+  takeNextPart();
   $("chat-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
   });

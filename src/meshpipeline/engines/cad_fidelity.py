@@ -1400,7 +1400,12 @@ def is_solid_part(ws: Path, manifest: Mapping) -> bool:
     """NOTE-51: the mesh is a solid part's own (an FEA mesh: its plan beside it or in the manifest), not a fluid's."""
     q = manifest.get("quality") if isinstance(manifest.get("quality"), Mapping) else {}
     fea = q.get("fea") if isinstance(q, Mapping) else None
-    return (isinstance(fea, Mapping) and bool(fea.get("plan"))) or (Path(ws) / "fea_plan.json").exists()
+    if (isinstance(fea, Mapping) and (fea.get("plan") or fea.get("made_by"))) or (Path(ws) / "fea_plan.json").exists():
+        return True
+    # the AI mesh engineer's delivery: its quality.json says so, with no plan file beside it (Areen's propeller, 15 Dec:
+    # read as a fluid, "The mesh's fluid volume is 12.1% larger")
+    from meshpipeline.engines.fea_engineer import is_engineer_workspace
+    return is_engineer_workspace(ws)
 
 
 def measure(workspace, *, intake_patches, manifest: Mapping | None = None,
@@ -1607,11 +1612,14 @@ def concerns(rec: Mapping) -> list[str]:
     v: Mapping = raw_v if isinstance(raw_v, Mapping) else {}
     s: Mapping = raw_s if isinstance(raw_s, Mapping) else {}
     out: list[str] = []
+    # a solid part's mesh is said as one: its surface and its elements, never a fluid's wall and cells
+    solid = str((rec.get("volume") or {}).get("what")) == "solid" if isinstance(rec.get("volume"), Mapping) else False
+    cell, cells, wall = ("element", "elements", "surface") if solid else ("cell", "cells", "wall")
     if v.get("mesh_to_cad") in (CONCERN, REBUILD):
         m = s.get("mesh_to_cad") or {}
-        out.append(f"About {float(m.get('wall_off_share', 0)) * 100:.1f}% of the mesh's wall sits "
-                   "more than one cell away from your CAD surface (the worst spot is "
-                   f"{float(m.get('max_cells', 0)):.1f} cells away). Sharp edges or small details "
+        out.append(f"About {float(m.get('wall_off_share', 0)) * 100:.1f}% of the mesh's {wall} sits "
+                   f"more than one {cell} away from your CAD surface (the worst spot is "
+                   f"{float(m.get('max_cells', 0)):.1f} {cells} away). Sharp edges or small details "
                    "there may be rounded off.")
     if v.get("cad_to_mesh") in (CONCERN, REBUILD) and s.get("cad_to_mesh_not_judged"):
         # VER-16: a check not made, said as that
@@ -1620,7 +1628,7 @@ def concerns(rec: Mapping) -> list[str]:
     elif v.get("cad_to_mesh") in (CONCERN, REBUILD):
         m = s.get("cad_to_mesh") or {}
         out.append(f"About {float(m.get('cad_missed_share', 0)) * 100:.1f}% of your CAD surface is "
-                   f"not reached by the mesh (more than {MISS_CELLS:g} cells away). Thin parts or "
+                   f"not reached by the mesh (more than {MISS_CELLS:g} {cells} away). Thin parts or "
                    "small features there may be missing from the mesh.")
     if v.get("follows_body") in (CONCERN, REBUILD):
         out.append(body_words(s.get("body") or {}))

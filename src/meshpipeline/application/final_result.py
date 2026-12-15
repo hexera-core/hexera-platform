@@ -219,6 +219,10 @@ class FinalResult:
     # instead - the reason is the message's first line, the report's and the chat's (8 Dec: an 11.6M-element solid came
     # back for a 4 mm shell with no word of why). Added without a schema bump: it defaults to [].
     lead: list = field(default_factory=list)
+    # WHOSE LEAD IT IS: "mesh_engineer" when the lead is the AI mesh engineer's own report (addendum 1) - the console
+    # shows it as written, paragraphs and bullets, never filed under "Needs a look" (live run 1, 15 Dec). "" for any
+    # other. Added without a schema bump: it defaults to "" and an older reader ignores the key.
+    lead_by: str = ""
 
     def __post_init__(self) -> None:
         # THE invariant, enforced at construction so no path can violate it.
@@ -285,7 +289,8 @@ class FinalResult:
             mark_results=[dict(r) for r in (d.get("mark_results") or []) if isinstance(r, Mapping)],
             repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}),
             check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()],
-            lead=[str(r) for r in (d.get("lead") or []) if str(r).strip()])
+            lead=[str(r) for r in (d.get("lead") or []) if str(r).strip()],
+            lead_by=str(d.get("lead_by") or ""))
 
 
 # WHAT A CRASH STILL KNOWS.
@@ -905,10 +910,12 @@ def with_mark_results(fr: FinalResult, rows: list | None) -> FinalResult:
     return dataclasses.replace(fr, mark_results=[dict(r) for r in (rows or []) if isinstance(r, Mapping)])
 
 
-def with_lead(fr: FinalResult, lines: list | None) -> FinalResult:
-    """SHSTAGE-7b: what was asked and not made (a shell, a solid delivered instead), said first."""
+def with_lead(fr: FinalResult, lines: list | None, by: str = "") -> FinalResult:
+    """SHSTAGE-7b: what was asked and not made (a shell, a solid delivered instead), said first; or the AI mesh
+    engineer's report (`by` "mesh_engineer")."""
     import dataclasses
-    return dataclasses.replace(fr, lead=[str(r).strip() for r in (lines or []) if str(r).strip()])
+    lead = [str(r).strip() for r in (lines or []) if str(r).strip()]
+    return dataclasses.replace(fr, lead=lead, lead_by=str(by or "") if lead else "")
 
 
 def with_check_said(fr: FinalResult, lines: list | None) -> FinalResult:

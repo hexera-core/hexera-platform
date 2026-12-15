@@ -15,6 +15,8 @@
     max_non_ortho  {}                                                            -> OpenFOAM checkMesh, degrees (CFD)
     max_skewness   {}                                                            -> OpenFOAM checkMesh (CFD)
     kind_share     {"kind": "hexahedra|tetrahedra|prisms|pyramids"}              -> % of the elements
+    growth         {"stat": "max|p99"}                                           -> size ratio of two neighbours
+    volume_off     {}                                                            -> % the mesh's volume is off the CAD's
     engine         {}                                                            -> the engine that built it
     by_eye         {"look_for": "..."}                                           -> no number: the checker looks
 
@@ -27,7 +29,7 @@ import json
 from typing import Any
 
 MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "min_quality",
-            "inverted", "max_non_ortho", "max_skewness", "kind_share", "engine", "by_eye")
+            "inverted", "max_non_ortho", "max_skewness", "kind_share", "engine", "growth", "volume_off", "by_eye")
 
 
 def check_line(line: dict[str, Any], exists) -> str:
@@ -118,6 +120,14 @@ def measure(line: dict[str, Any], mesh, engine: str) -> Any:
         return round(100.0 * kinds.get(str(m.get("kind")), 0) / total, 2)
     if what == "engine":
         return engine
+    if what == "growth":
+        # how fast the size changes between neighbours (elements sharing a face): a messy transition reads here
+        g = mesh.facts.get("growth") or {}
+        return g.get("p99" if m.get("stat") == "p99" else "max")
+    if what == "volume_off":
+        # how far the mesh's volume is off the CAD part's, either way: a thin section or an edge not followed
+        off = (mesh.facts.get("volume") or {}).get("off_pct")
+        return abs(float(off)) if off is not None else None
     return None
 
 

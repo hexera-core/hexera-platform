@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from meshpipeline.contracts.element_words import HEX_WORDS
@@ -556,17 +557,31 @@ def coming_soon_note(analysis: str) -> str:
     return COMING_SOON.format(label=ANALYSIS_LABELS.get(analysis, analysis))
 
 
-def fea_hold_text(reading: PurposeReading) -> str:
+#: THE HOLD LINE ON THE AI MESH ENGINEER'S FEA SOLID: only the state. The engineer talks next, so nothing "goes on by
+#: itself" and nothing "will show on the right" (live run 1, 15 Dec); a sentence the model wrote replaces it.
+FEA_SOLID_HOLD = "checking your part."
+
+
+def fea_hold_text(reading: PurposeReading, *, solid: bool = False) -> str:
     """What the chat says while an FEA part is checked, after the drawing mark: the hold line, and
-    a plain note when what the words ask for is not in V1 yet."""
+    a plain note when what the words ask for is not in V1 yet. `solid`: the engineer's FEA solid (the short line)."""
     note = HEAT_IN_SOLID_NOTE if reading.heat_in_solid else coming_soon_note(reading.analysis)
-    return FEA_HOLD + (f" {note}" if note else "")
+    return (FEA_SOLID_HOLD if solid else FEA_HOLD) + (f" {note}" if note else "")
+
+
+def solid_fea(reading: PurposeReading | None, messages: Sequence | None) -> bool:
+    """Whether the words make this the AI mesh engineer's FEA solid: the FEA route, and no shell asked for."""
+    if reading is None or reading.route != ROUTE_FEA:
+        return False
+    words = " ".join(str(m.get("content") or "") for m in messages or ()
+                     if isinstance(m, Mapping) and m.get("role") == "user")
+    return mesh_as_of(words).value not in (MESH_SHELL, MESH_MIXED)
 
 
 __all__ = ["ANALYSES", "ANALYSIS_KEYS", "ANALYSIS_LABELS", "ANALYSIS_QUESTION", "ASK_DOMAIN",
            "ASK_THERMAL", "COMING_SOON", "DOMAIN_QUESTION", "ELECTRONICS_NOTE", "FEA_HOLD",
            "HEAT_IN_SOLID_NOTE", "MESH_AS_SAID", "MESH_MIXED", "MESH_SHELL", "MESH_SOLID", "MeshAsReading",
-           "PurposeReading", "ROUTES", "ROUTE_ELECTRONICS", "ROUTE_FEA",
+           "FEA_SOLID_HOLD", "PurposeReading", "ROUTES", "ROUTE_ELECTRONICS", "ROUTE_FEA",
            "ROUTE_FLOW", "THERMAL_QUESTION", "V1_ANALYSES", "analysis_of", "choices_for",
            "coming_soon_note", "fea_hold_text", "mesh_as_answer", "mesh_as_of", "question_asked", "question_for", "read_purpose",
-           "reading_for"]
+           "reading_for", "solid_fea"]

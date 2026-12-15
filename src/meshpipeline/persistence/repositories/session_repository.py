@@ -161,14 +161,15 @@ class SessionRepository:
             s.domain = domain
 
     async def add_attachment(self, db: AsyncSession, session_id: uuid.UUID, owner_id: str, attachment_id: str,
-                             entry: dict, *, most: int) -> str:
+                             entry: dict, *, most: int, with_run: bool = False) -> str:
         """One attached file's entry added to the session's index (application/chat_attachments), under the
         session row lock: "added", or why not - "not_found" (no such session of this owner), "running" (a run is
-        linked), "full" (the index already holds `most`)."""
+        linked and the caller did not say it takes files: chat_attachments.run_takes_files), "full" (the index
+        already holds `most`)."""
         s = await self.get_for_update(db, session_id)
         if s is None or s.owner_id != owner_id:
             return "not_found"
-        if s.job_id:
+        if s.job_id and not with_run:
             return "running"
         index = dict(s.attachments or {})
         if len(index) >= most:

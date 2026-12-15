@@ -1765,6 +1765,7 @@ async def _run_async(req: JobRequest) -> dict:
                 # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
                 lead=[*_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
                       *_engineer_said(final_state)],
+                lead_by="mesh_engineer" if _engineer_said(final_state) else "",
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip())
         # RESULT-5: THE SIGN-OFF REPORT of a delivered mesh, written from the very result the terminal commit below
         # renders (the same assembly) and bound to the job before it - a page that cannot be written never touches the

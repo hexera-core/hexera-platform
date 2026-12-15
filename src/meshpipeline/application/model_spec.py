@@ -371,6 +371,23 @@ def _view(record: Mapping, facts: Mapping | None, *, status: str) -> dict:
     return out
 
 
+#: the word reader's verdicts on a row (contracts/model_spec STATUS): not said on the AI mesh engineer's FEA solid
+_RULE_VERDICTS = ("next_best", "not_possible")
+
+
+def without_verdicts(panel: Any) -> Any:
+    """The panel with every "Next best" / "Not possible yet" verdict (and its why) taken off its rows and said-lines:
+    on the AI mesh engineer's FEA solid the engineer decides what is applied and says so itself. Pure."""
+    if isinstance(panel, Mapping):
+        out = {k: without_verdicts(v) for k, v in panel.items()}
+        if out.get("status") in _RULE_VERDICTS:
+            out["status"], out["why"] = "", ""
+        return out
+    if isinstance(panel, list):
+        return [without_verdicts(x) for x in panel]
+    return panel
+
+
 def view(session: Any) -> dict:
     """The "Your model" panel as it stands (no model call): {"status": "none"} off the FEA route; "waiting" until the
     parts are measured; else "ready" with the rows. Never raises."""

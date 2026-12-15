@@ -34,6 +34,16 @@ FIRST_ASK = "[The user just set up this job. Their words so far are above. Reply
 def applies(session) -> bool:
     """An FEA solid session at the plan step or after a run: structural, a 3D solid (the stage's settled choice, not a
     shell or shell + solid), no face named with a role - the sessions engines/fea_engineer meshes."""
+    if not solid_path(session):
+        return False
+    gate = getattr(session, "intake_gate", None) or {}
+    return bool((gate.get("approval") or {}).get("payload"))     # no plan yet: the intake's questions still run
+
+
+def solid_path(session) -> bool:
+    """The AI mesh engineer's FEA solid from the part check on, the plan step not yet reached included: structural, a
+    3D solid as things stand (not a shell or shell + solid), no face named with a role. What the panel and the stage
+    say on this path is the engineer's to say - no rule estimate or rule verdict beside it (live run 1, 15 Dec)."""
     if session is None or not getattr(session, "id", None):
         return False
     from meshpipeline.engines import fea_driver as FD
@@ -42,9 +52,6 @@ def applies(session) -> bool:
              "intake_patches": list(getattr(session, "intake_patches", None) or [])}
     if not FD.applies(state):
         return False
-    gate = getattr(session, "intake_gate", None) or {}
-    if not (gate.get("approval") or {}).get("payload"):
-        return False                       # no plan yet: the route is still being set up (the intake's questions)
     try:
         from meshpipeline.application import shell_check
         mesh_as, _ = shell_check.confirmed_choice(str(session.id), notes=list(getattr(session, "user_notes", None)
@@ -82,6 +89,13 @@ def plan_of(session_id: str) -> str:
     """The engineer's own plan for the card (its last reply's plan), '' when it has given none."""
     got = owed(session_id) or {}
     return str(got.get("plan") or "")
+
+
+def proceed_offered(session_id: str) -> bool:
+    """Whether the engineer's last answered reply left a plan to build (a change plan after a delivered mesh, or the
+    first plan): the console then shows Proceed. False while it is still thinking."""
+    got = owed(session_id) or {}
+    return got.get("status") == "done" and bool(got.get("proceed"))
 
 
 # --------------------------------------------------------------------------------------------------- the API side
@@ -233,12 +247,13 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
            **({"job_id": str(job_id)} if running and job_id else {})}
     try:
         REC.restore(str(session_id), here)
-        reply, plan, note = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
+        reply, plan, note, proceed = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
                                               faces=list(faces or []), source=source,
                                               images=_pictures(str(session_id), list(images or [])),
                                               running=running))
         if reply:
-            row.update(status="done", reply=reply, plan=plan if not running else "")
+            row.update(status="done", reply=reply, plan=plan if not running else "",
+                       proceed=bool(proceed) and not running)
         if running:
             # while a run is going the run owns the record: this message (words, pictures, the answer) is kept beside
             # it, and the record takes it in when the run ends - the next change takes it up
@@ -270,7 +285,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
-                running: bool = False) -> tuple[str, str, dict | None]:
+                running: bool = False) -> tuple[str, str, dict | None, bool]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -283,7 +298,7 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
         step = await asyncio.to_thread(session_upload_path, session_id, GeometrySourceRef.from_payload(source))
     scene = here / "scene" / "scene.json"
     if not step and not scene.exists():
-        return "", "", None
+        return "", "", None, False
     unit = 1.0
     if scene.exists():
         unit = float((json.loads(scene.read_text(encoding="utf-8")).get("loaded") or {}).get("unit_to_mm") or 1.0)
@@ -299,8 +314,9 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     out = await session.talk(words, picks=_picks(faces, text), images=images, running=running)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
-    return reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None)
+    return (reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None),
+            bool(session.s.get("plan_to_build")))
 
 
 __all__ = ["FIRST_ASK", "NO_ANSWER", "OWED", "TALK_LIMIT_S", "applies", "ask", "collect", "offer_plan_again",
-           "owed", "plan_of", "run_talk"]
+           "owed", "plan_of", "proceed_offered", "run_talk", "solid_path"]

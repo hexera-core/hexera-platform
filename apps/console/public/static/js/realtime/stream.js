@@ -264,6 +264,8 @@ export function terminalResult(job, outcomeText) {
     // and the panel says why it is long ("47 min 59 s · restarted once"); 0 when the API does not say
     restarts: Number(job.restarts) || 0,
     text: outcomeText,
+    // whose words lead the closing: "mesh_engineer" for the AI mesh engineer's own report (render/outcome.js)
+    leadBy: String((job.final_result && job.final_result.lead_by) || ""),
     // `id` lets a Download click ask for a fresh link (render/download.js); `url` is the link
     // signed when this job was read, kept for a middle-click and as the fallback
     files: (job.artifacts || []).map((a) => ({

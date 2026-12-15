@@ -234,6 +234,16 @@ export const Stage = {
     const sig=JSON.stringify(b);
     if(this._briefSig===sig)return;
     this._briefSig=sig;
+    // THE AI MESH ENGINEER'S SESSION (an FEA solid, addendum 1 section 2): no old "Mesh plan" card - no engine, input or
+    // check rows the engineer did not decide (live run 1, 15 Dec: "Engine: tetrahedral or shell mesh", and on a reload
+    // the card sat under the latest result). Its plan is its own chat message; Proceed stays in the bar when a plan
+    // waits for it.
+    if(b.mesh_plan&&b.mesh_plan.engineer){
+      if(this._briefEl){this._briefEl.remove();this._briefEl=null;}
+      this._briefRepairOnly=false;
+      this._planBar(!!b.proceed_ask,b.proceed_ask&&go?go:null);
+      this.scrollBottom();
+      return;}
     // A WHOLE THERMAL MODEL reads as an engineer's job sheet: the job in one paragraph from the
     // file's own numbers, then only what the sheet does not already say
     const thermal=b.check_mode==='thermal'&&b.job_sheet;
@@ -1673,7 +1683,8 @@ export const Stage = {
     // it, and no second persona announces it.
     // A message of several lines is the backend's structured account (final_result.render_message):
     // drawn as a summary with its detail folded away. A one-line ending stays a plain chat line.
-    if(data.text&&String(data.text).includes('\n'))this.outcome(data.text,{concerns,notes,asks,change:this._changeRun});
+    if(data.text&&String(data.text).includes('\n'))this.outcome(data.text,{concerns,notes,asks,change:this._changeRun,
+      engineer:data.leadBy==='mesh_engineer'});
     else if(data.text)this.chat('assistant',data.text);
 
     const anchor=document.createElement('div');this.col().appendChild(anchor);

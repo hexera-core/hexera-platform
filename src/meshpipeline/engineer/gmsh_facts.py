@@ -426,6 +426,22 @@ def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
             "meaning": "the size ratio of two elements that share a face"}
 
 
+def mesh_volume(X: np.ndarray, blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The volume the mesh fills, mm3, from its tetrahedra's corners (a quadratic tet's curved sides are not counted:
+    the straight-sided volume is what a coarse mesh of a thin or curved section loses or gains). None when the mesh
+    has elements of another kind, whose volume this does not add up."""
+    if not blocks or any(b["kind"] != "tetrahedra" for b in blocks):
+        return None
+    total, by_part = 0.0, {}
+    for b in blocks:
+        p = X[b["conn"]]
+        v = np.abs(np.einsum("ij,ij->i", p[:, 1] - p[:, 0], np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 0]))) / 6.0
+        s = float(v.sum())
+        total += s
+        by_part[f"P{b['v']}"] = by_part.get(f"P{b['v']}", 0.0) + s
+    return {"mesh_mm3": _r(total), "by_part_mm3": {k: _r(v) for k, v in by_part.items()}}
+
+
 def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """The measured element size of the built mesh on every part, face and edge (mean edge length of each element,
     then its spread), the element kinds and counts, and gmsh's quality; plus element centroids and sizes for lookups
@@ -477,6 +493,9 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
                       "under_0.1": int((q_all < 0.1).sum()) if len(q_all) else 0,
                       "inverted": int((q_all <= 0).sum()) if len(q_all) else 0,
                       "min_by_kind": by_kind}
+    vol = mesh_volume(X, blocks)
+    if vol is not None:
+        out["volume"] = vol
     if blocks:
         try:
             out["bad_elements"] = bad_elements(gmsh, index, X, blocks)

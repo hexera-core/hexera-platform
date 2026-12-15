@@ -93,8 +93,14 @@ configureStream({
     // stays closed and says what does work here - a new upload, which opens a new session. A
     // session a later upload opened is for OTHER geometry: its composer is its own conversation's
     // and is left exactly as it is, with no offer that would send "run again" to the wrong part.
+    // A RUN'S OWN CONVERSATION ALWAYS TAKES THE NEXT WORD (Areen's propeller run, 15 Dec: a 14-minute run ended live
+    // with the box locked on "Upload a new part", and only a reopen from Runs let him type). The page holds the run's
+    // conversation whenever it knows it - the run was started here or reopened as that conversation's latest - even
+    // when the page's own session was never set again (a reload or a reopen while the run was going).
+    const own = getState.runSessionId();
+    if (own && !getState.sessionId()) continueSession(own);
     const session = getState.sessionId();
-    if (!session || session !== getState.runSessionId()) {
+    if (!session || session !== own) {
       if (!session) {
         disableInput();
         setPlaceholder(NEW_SESSION_PROMPT);
@@ -457,8 +463,14 @@ async function openRun(runId) {
   }
   // THE PLAN CARD THIS RUN WAS APPROVED WITH stays in the conversation, under its plan line, as it was live
   Stage.approvedCard(history?.brief, runId);
-  if (!isTerminalStatus(job.status) || getState.jobId() !== runId) return;
-  if (latest) { continueSession(job.session_id); openForNext(); }
+  // the conversation is the page's at once, the run still going included: a message sent while it runs goes to it,
+  // and its end opens the box for the next word exactly as live (Areen's propeller run, 15 Dec)
+  if (latest && getState.jobId() === runId) continueSession(job.session_id);
+  if (!isTerminalStatus(job.status) || getState.jobId() !== runId) {
+    if (latest && getState.jobId() === runId) holdForRun();
+    return;
+  }
+  if (latest) openForNext();
   else { disableInput(); setPlaceholder(NEW_SESSION_PROMPT); }
 }
 

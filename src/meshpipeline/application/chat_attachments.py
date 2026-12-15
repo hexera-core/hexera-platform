@@ -75,6 +75,34 @@ RUN_STARTED = ("The run has already started, so a new file cannot reach it. "
                "Attach it before you approve the next run.")
 
 
+async def run_takes_files(session: Any, db_factory) -> bool:
+    """Whether a file may be attached to a session that has a run (addendum 2: pictures go in at any time, as with
+    Claude). Yes once the run has ENDED - the file goes with the next message, to the AI mesh engineer or into the next
+    run - and yes WHILE the AI mesh engineer's run is going: a message sent then is kept for that run with its pictures
+    (engineer_chat.run_talk). Only another route's running job, which nothing sent now can reach, is refused. A
+    session with no run takes files as always. Areen's propeller run, 15 Dec: after the run every file was refused."""
+    import asyncio
+    import uuid
+
+    job = getattr(session, "job_id", None)
+    if not job:
+        return True
+    try:
+        from meshpipeline.application import engineer_chat as EC
+        if await asyncio.to_thread(EC.applies, session):
+            return True
+    except Exception:  # noqa: BLE001 - unknown is the other routes' answer: the run's state decides
+        logger.warning("attachments: the engineer's path could not be read - session=%s", getattr(session, "id", ""))
+    try:
+        from meshpipeline.persistence.job_state import TERMINAL_STATES
+        from meshpipeline.persistence.models import SimulationJob
+        async with db_factory() as db:
+            row = await db.get(SimulationJob, uuid.UUID(str(job)))
+    except Exception:  # noqa: BLE001 - a run whose state cannot be read is treated as going
+        return False
+    return row is not None and getattr(row.status, "value", row.status) in {s.value for s in TERMINAL_STATES}
+
+
 class Refused(Exception):
     """A file not kept, with the one plain line the user is shown and the HTTP status the route answers."""
 
@@ -475,7 +503,8 @@ async def accept(session_id: Any, owner_id: str, *, name: Any, data: bytes, sess
         session = await session_repo.get_for_owner(db, session_id, owner_id, organization_id=organization_id)
     if session is None:
         raise LookupError("session not found")
-    if getattr(session, "job_id", None):
+    with_run = bool(getattr(session, "job_id", None))
+    if with_run and not await run_takes_files(session, db_factory):
         raise Refused(RUN_STARTED, 409)
     if len(index_of(session)) >= MAX_PER_SESSION:
         raise Refused(TOO_MANY_HERE, 422)
@@ -491,7 +520,8 @@ async def accept(session_id: Any, owner_id: str, *, name: Any, data: bytes, sess
     # the index entry under the session row lock, in the repository: the run may have started, or another file
     # filled the session, while this one was read - then its bytes are dropped
     async with db_factory() as db:
-        status = await session_repo.add_attachment(db, session_id, owner_id, aid, entry, most=MAX_PER_SESSION)
+        status = await session_repo.add_attachment(db, session_id, owner_id, aid, entry, most=MAX_PER_SESSION,
+                                                   **({"with_run": True} if with_run else {}))
         if status == "added":
             await db.commit()
     if status != "added":
@@ -543,4 +573,4 @@ async def open_for_owner(session_id: Any, attachment_id: str, owner_id: str, *, 
 __all__ = ["IMAGE_MAX_BYTES", "KIND_IMAGE", "KIND_TEXT", "MAX_CHARS", "MAX_PER_MESSAGE", "MAX_PER_SESSION",
            "PDF_MAX_PAGES", "Read", "Refused", "TEXT_MAX_BYTES", "accept", "clean_name", "entry_for",
            "index_of", "object_key", "object_keys", "open_for_owner", "public", "read", "read_image", "read_pdf",
-           "read_text", "resolve", "served_headers", "served_type", "sniff", "stored"]
+           "read_text", "resolve", "run_takes_files", "served_headers", "served_type", "sniff", "stored"]
