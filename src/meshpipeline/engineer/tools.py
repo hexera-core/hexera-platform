@@ -52,7 +52,15 @@ LOOK = [
            "build": {"type": "string", "description": "which build's mesh: 'latest', 'best', 'delivered' or an id"},
            "camera": _CAMERA,
            "label": {"description": "'parts' | 'faces' | 'edges' | a list such as ['parts', 'E7', 'F3']"},
-           "highlight": {"type": "array", "items": {"type": "string"}}}, []),
+           "highlight": {"type": "array", "items": {"type": "string"}},
+           "section": {"type": "object", "description": "with show 'mesh': cut the mesh by a plane across x, y or z "
+                       "as the user's Section does - whole elements kept on one side, the elements cut through drawn "
+                       "on the plane with their edges - to count elements across a wall or see bad ones inside. "
+                       "at_mm: where (the middle unless set); keep: 'below' (default) or 'above'. Without a camera "
+                       "it looks at the cut face.",
+                       "properties": {"axis": {"type": "string", "enum": ["x", "y", "z"]},
+                                      "at_mm": {"type": "number"},
+                                      "keep": {"type": "string", "enum": ["below", "above"]}}}}, []),
     _tool("look_mesh_sizes", "Measured element size (mean edge length per element, mm) of a built mesh on parts, "
           "faces, edges or regions, and at points; with the count, kinds and quality.",
           {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},

@@ -457,6 +457,16 @@ def _build_plan(job_id: uuid.UUID, workspace: Path, scratch: list[Path],
                          "application/json", _vpath,
                          required=is_required_class(spec.name, VIEWER_LOGICAL_KEY,
                                                     "structural" if _fea else "")))
+    # THE INSIDE OF AN FEA SOLID FOR SECTION (engines/fea_section): read by the viewer the first time Section is turned
+    # on. Internal (the viewer_data class is never offered for download) and optional: without it the view clips the
+    # surface. Only when this payload says it is there - a file left by an earlier attempt is not this mesh's.
+    from meshpipeline.engines.fea_section import SECTION_FILE, SECTION_LOGICAL_KEY
+    _section = workspace / SECTION_FILE
+    if _section.exists():
+        scratch.append(_section)            # (never packed into the review seed)
+        if ((_payload.get("surface") or {}).get("section") or {}).get("volume"):
+            plan.append(_Planned(ArtifactType.viewer_data, SECTION_LOGICAL_KEY,
+                                 f"jobs/{job_id}/{SECTION_FILE}", "application/gzip", _section, required=False))
 
     # THE MESH REPORT (render/mesh_report.py): every limit, place, hot spot, solver check and joint the short
     # result screen leaves out, as one page in the Everything bundle - written from the same payload the
