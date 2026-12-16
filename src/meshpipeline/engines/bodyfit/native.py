@@ -467,8 +467,12 @@ RECONSTRUCT_STAGE = "reconstructParMesh"
 #: The two stages that can be the LAST one to touch the faceZones before the snap opens them: the
 #: stage that fills the zone, and the redistribution that then moves its faces between ranks. The
 #: runner reads the zone sizes after each, because what the snap was asked to baffle is whatever the
-#: later of the two left behind - measured, the redistribution changes the count (37,215 printed by
-#: topoSet against the 35,541 in the mesh, and 35,541 baffles created).
+#: later of the two left behind - and measured, THE REDISTRIBUTION IS WHAT CHANGES THE COUNT. At 8
+#: ranks on the one-zone arm the decomposed files hold 37,215 after the zone stage (the same figure
+#: topoSet prints) and 35,541 after `redistributePar`, which is what snappy baffles: the
+#: `preserveFaceZones` constraint puts owner and neighbour of every zone face on one rank, so the
+#: faces that were counted once per processor side stop being double-counted. `redistributePar`
+#: prints no zone size, so that 35,541 exists in no log - see `face_zones`.
 PRE_SNAP_STAGE = "preSnapZones"
 REDISTRIBUTE_STAGE = "redistributePar"
 
@@ -660,6 +664,14 @@ def _parallelise(chain: list[Stage], ranks: int, *,
 #: count in and out, because that is what a no-op looks like.
 _BAFFLES = re.compile(r"Created (\d+) baffles")
 
+#: `Moving mesh using displacement scaling`, printed once per MESH-WIDE MOTION PASS. The pass count
+#: is the scaling law the body-fitted price rests on - 288 passes on every baffled arm that was
+#: built against 18 on the control, invariant over two baffle counts and three rank counts
+#: (`plan.BAFFLED_SNAP_MOTION_PASSES`) - and a pass costs per-CELL time, not per-baffle time. It is
+#: counted here so `gates.gate_snap` can hold a real run against the measurement the projection
+#: used, rather than leaving that projection unfalsifiable until someone re-runs the whole pair.
+_MOTION_PASS = re.compile(r"Moving mesh using displacement scaling")
+
 #: The parallel failure this route dies on without `preserveFaceZones`, read so a refusal can name
 #: its own cause instead of a line number. From `meshRefinementBaffles.C:937`.
 _BAFFLE_SPLIT = re.compile(
@@ -790,6 +802,9 @@ def snappy_verdict(log: str) -> dict:
         # `meshRefinementBaffles.C:937`. The pair is (baffles wanted, slave faces met).
         "baffle_split": (int(split_fatal.group(1)), int(split_fatal.group(2)))
                         if split_fatal else None,
+        # HOW MANY MESH-WIDE MOTION PASSES THIS SNAP TOOK. None when the log carries no such line
+        # at all - a stage that died before the morph loop - and 0 is not a shape this snap writes.
+        "motion_passes": len(_MOTION_PASS.findall(log)) or None,
         "faces_in_error": block["counts"],
         "faces_in_error_unnamed": block["unnamed"],
         "faces_in_error_sum": block["total"],
@@ -890,11 +905,25 @@ def face_zones(text: str) -> dict[str, int]:
     `faceZones` carried `names 2 ( fluid chip )` in its header with `faceLabels List<label> 0()` in
     both, which is the no-op that was billed as a body-fitted wall.
 
-    AND IT IS THE FILE RATHER THAN `log.topoSet.pre` FOR A SECOND REASON, measured. topoSet's own
-    `faceZoneSet fluid now size N` line is a per-rank sum that counts a face on a processor boundary
-    once for each side: on the one-zone arm it printed 37,215 where the mesh holds 35,541 and the
-    snap created exactly 35,541 baffles (/home/rehaan/cust/rbz/baf, 8 ranks). Reading the log would
-    have made a healthy run look 1,674 faces short of itself.
+    AND THE SECOND REASON USED TO BE WRONG, so it is stated as measured. It said reading the log
+    instead of the file "would have made a healthy run look 1,674 faces short of itself", because
+    `log.topoSet.pre` prints 37,215 on the one-zone arm where the snap went on to create 35,541
+    baffles. THE FILE SAYS 37,215 TOO. Measured at 8 ranks on that arm's own chain, snapshotting
+    `processor*/constant/polyMesh/faceZones` on both sides of the redistribution
+    (/home/rehaan/cust/rbz/fz6):
+
+        after `topoSet -dict topoSetDict.pre`     files sum to 37,215   log prints 37,215
+        after `redistributePar` (preserveFaceZones) files sum to 35,541
+        then `snappyHexMesh`                        Created 35541 baffles
+
+    So the 1,674 is removed by the REDISTRIBUTION and not by the choice of file over log. Both
+    readings count a zone face that straddles a processor boundary once per side; `preserveFaceZones`
+    then re-decomposes so owner and neighbour of every zone face land on one rank, the double count
+    disappears, and 35,541 is what the snap is handed. Reading the file is still right - for the
+    header trap above, and because `redistributePar` prints no zone size at all, so the 35,541 the
+    snap actually gets exists in NO log. That is the honest reason: the file is the only place the
+    post-redistribution count is written, which is why `runner` reads it after the LATER of the two
+    stages (`PRE_SNAP_STAGE`, `REDISTRIBUTE_STAGE`).
     """
     return {m.group(1): int(m.group(2)) for m in _FACE_ZONE.finditer(text)}
 
@@ -929,6 +958,13 @@ def baffles_expected(verdict: dict, zone_faces: dict, asked_for=()) -> dict:
     out["baffle_zone_faces"] = rows
     out["baffles_expected"] = sum(rows.values()) if rows else None
     out["baffle_zones_missing"] = [str(z) for z in asked_for if str(z) not in rows]
+    # THE NAMES THAT WERE ASKED FOR, AND NOT ONLY THE ONES THAT WENT MISSING. Empty on a plan that
+    # is not baffled, non-empty on one that is, and that is the ONLY thing on this verdict that
+    # tells the two apart - which `gates._baffle_shortfall` needs, because the shape that cost this
+    # project a 2,103.73 s no-op snap is zones that are all PRESENT and all EMPTY. Judged on
+    # `missing` alone that shape is invisible: nothing is missing, 0 baffles were created, 0 were
+    # asked for, and 0 == 0 passed.
+    out["baffle_zones_asked"] = [str(z) for z in asked_for]
     return out
 
 

@@ -54,11 +54,23 @@ right.
 > 55% efficiency. The sentence above is wrong and a reader who believed it would discard the one
 > axis the snap does scale on. What survives is the CONCLUSION, by a different route: ranks cannot
 > rescue this route because the snap is not what breaks the budget. With the snap stage taken out
-> the delivered chain still spends 15,669.5 s, which is 2.18x the customer's 2 h ceiling on its own
+> the delivered chain still spends 11,618.4 s, which is 1.61x the customer's 2 h ceiling on its own
 > (`plan.BODYFIT_NONSNAP_SECONDS`). A bigger box is still the wrong answer; "because the snap is
 > serial" was the wrong reason. The window cannot price the PLATE's rank scaling either - at 32
-> ranks it holds 7,707 cells a rank where the plate would hold 2.17 M - so the 16- and 32-rank rows
-> in `plan.BAFFLED_WINDOW_SNAP_BY_RANKS` are the window running out of work, not a ceiling.
+> ranks it holds 7,707 cells a rank where the plate would hold 2.17 M, it is 226.14 s on one rank
+> against 51.27 at eight, 49.26 at sixteen and 140.43 at thirty-two, and those last two are the
+> window running out of work rather than a ceiling.
+
+> **16 Dec 2026, corrected again: 15,669.5 s was a CROSS-RUN SUBTRACTION.** It was job e98d484a's
+> 17,998 s VM clock minus the harvest job's 2,328.5 s snap stage, and e98d484a clocked no stage at
+> all, so 2,328.5 was never its. On the harvest run's own ledger the engine clock is 13,946.9 s and
+> the non-snap figure is 11,618.4 s - 1.61x the ceiling, not 2.18x. The conclusion that ranks cannot
+> rescue the route survives, because a free snap still misses the ceiling; the claim that it misses
+> "by more than a factor of two" does not. And the figure that DOES matter is the one that was
+> hidden under the subtraction: 6,234.9 s of that chain is the unnamed measurement and index block,
+> and with it out the rest is 7,712.0 s - 512 s over the ceiling, and inside it once the snap stage
+> goes too. The rank rows above are measurements of the window and no longer sit in product code:
+> nothing could read them, and `determinism.SNAPPY_HARD_MAX_RANKS` is the user's own decision.
 
 ## What I am not claiming
 

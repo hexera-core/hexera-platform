@@ -1412,6 +1412,31 @@ def _baffle_counts(v: dict) -> tuple[int | None, int | None]:
     return num("baffles"), num("baffles_expected")
 
 
+def _motion_pass_corroboration(v: dict) -> str:
+    """The snap's own motion-pass count, when it is a SECOND signature of the same no-op.
+
+    THE PASS COUNT IS AN INDEPENDENT WITNESS, and this is the one place it decides anything. snappy
+    prints one `Moving mesh using displacement scaling` per mesh-wide motion pass, and measured on
+    the identical pair a baffled snap takes 288 of them where an unbaffled one takes 18
+    (`plan.BAFFLED_SNAP_MOTION_PASSES`, invariant over two baffle counts and three rank counts). So
+    a run that claims to be baffled and took the CONTROL arm's pass count did control-arm work -
+    the baffle count and the pass count agree that nothing was attracted, and they agree from two
+    different lines of the log. Silent when the pass count is not the control one or was not read,
+    because then it corroborates nothing and the refusal stands on the zones alone.
+    """
+    from meshpipeline.engines.bodyfit.plan import BAFFLED_SNAP_MOTION_PASSES
+
+    n = v.get("motion_passes")
+    if not isinstance(n, int) or isinstance(n, bool):
+        return ""
+    control = BAFFLED_SNAP_MOTION_PASSES.get(0)
+    baffled = max(BAFFLED_SNAP_MOTION_PASSES.values())
+    if n != control:
+        return ""
+    return (f". Its {n} motion passes say the same thing from a second line: a baffled snap takes "
+            f"{baffled} on this pair and an unbaffled one takes {control}")
+
+
 def _baffle_shortfall(v: dict) -> str:
     """Why the baffle count is a refusal, or "" when it is not one to judge.
 
@@ -1430,12 +1455,25 @@ def _baffle_shortfall(v: dict) -> str:
     baffle, measured to the face on both built arms, so a shortfall is a zone snappy could not
     convert and a surplus is a zone this reader did not see.
 
-    FIVE SHAPES, and only two of them are silence:
+    AND THE THIRD IS BY EMPTINESS, which is the hole the first two left open and the one that cost
+    this project a 2,103.73 s snap that changed nothing. Three zones DECLARED and all three EMPTY,
+    with `Created 0 baffles`, is the delivered staircase's own shape: nothing is missing by name,
+    the counts agree with each other - 0 asked for, 0 made - and `made != want` cannot fire on it.
+    That is the exact defect this whole mechanism was shipped to make visible, and it passed. A
+    baffled plan whose every declared zone is empty baffled NO interface at all, so there is no
+    body-fitted wall anywhere in that mesh; it is refused here. `baffle_zones_asked` is what makes
+    the branch reachable and safe: it is non-empty only on a plan that ASKED to be baffled, so a
+    staircase plan - which declares no zone and asks for none - cannot reach it. A zone that is
+    empty while a SIBLING zone is filled is not this shape and is not refused: that is the
+    legitimate pair zone between two materials that do not touch, and `want` is above zero on it.
+
+    SIX SHAPES, and only two of them are silence:
       - no `Created N baffles` line at all: silence. Every run before the pre-snap faceZone
         existed, and `native._BAFFLES` returns None for them.
       - 0 created and nothing asked for: silence. That is a plan that is not baffled, and the
         number is not this gate's business on one.
       - a zone that was asked for by name and is not in the mesh: REFUSED, naming it.
+      - every zone the plan asked for present and EMPTY, with nothing baffled: REFUSED.
       - a count with no faceZone reading to check it against: REFUSED. An unfalsifiable number is
         what this whole mechanism was shipped to stop being.
       - created != the faces those zones hold: REFUSED, with both numbers and the breakdown.
@@ -1446,11 +1484,20 @@ def _baffle_shortfall(v: dict) -> str:
     rows = {str(k): int(n) for k, n in dict(v.get("baffle_zone_faces") or {}).items()
             if not isinstance(n, bool)}
     missing = [str(z) for z in (v.get("baffle_zones_missing") or ())]
+    asked = [str(z) for z in (v.get("baffle_zones_asked") or ())]
     if missing:
         return (f"the plan asked for a faceZone on every interface and the mesh the snap was "
                 f"handed carries none called {missing} - it holds {dict(sorted(rows.items()))}. "
                 f"An interface with no zone is dragged by the neighbouring snap with no surface to "
                 f"attract it, which is how a three-region mesh came back at 28.98 max skewness")
+    if asked and made == 0 and want == 0:
+        return (f"the plan asked to baffle {len(asked)} interface(s) {sorted(asked)} and the mesh "
+                f"the snap was handed carries every one of those zones EMPTY "
+                f"{dict(sorted(rows.items()))}, so the snap created 0 baffles of 0 asked for and "
+                f"no interface in this mesh was body-fitted at all. The counts agree with each "
+                f"other and agree about nothing: this is the no-op that was delivered as a "
+                f"body-fitted wall, 2,103.73 s of `Mesh snapped` that moved no point"
+                + _motion_pass_corroboration(v))
     if want is None:
         return (f"the snap created {made:,} baffles and no faceZone count was read to check it "
                 f"against, so an under-filled interface zone is indistinguishable from a healthy "

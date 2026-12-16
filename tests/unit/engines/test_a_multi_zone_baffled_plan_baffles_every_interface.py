@@ -267,17 +267,36 @@ flipMap         List<bool> 0();
 
 
 def test_the_zone_sizes_are_read_from_the_file_and_never_from_the_header_or_the_log():
-    """Two traps, both of them measured.
+    """Two traps, and the SECOND REASON CORRECTED.
 
-    The header is present and correct while a zone is empty - that is the delivered staircase's own
-    `faceZones`. And topoSet's printed size counts a face on a processor boundary once per side: on
-    the one-zone arm it printed 37,215 where the mesh holds 35,541, and 35,541 is what snappy went
-    on to baffle. A gate fed the log would have called a healthy run 1,674 faces short.
+    The header trap stands and is measured: `names 2 ( fluid chip )` is present and correct while
+    both zones are empty - that is the delivered staircase's own `faceZones`.
+
+    THE OTHER REASON WAS WRONG AND IS NOT A FILE-AGAINST-LOG ONE. It said reading the log would make
+    a healthy run look 1,674 faces short, because topoSet prints 37,215 on the one-zone arm where
+    snappy created 35,541 baffles. The decomposed FILE holds that same 37,215: measured at 8 ranks
+    on that arm's own chain, snapshotting `processor*/constant/polyMesh/faceZones` either side of
+    the redistribution (/home/rehaan/cust/rbz/fz6), the files sum to 37,215 after the zone stage and
+    35,541 after `redistributePar`. The redistribution removes the 1,674, not the choice of file.
+    The file is still the right source for a second, correct reason: `redistributePar` prints no
+    zone size, so the count the snap is actually handed is written in no log at all - which is why
+    the runner reads after the LATER of the two stages.
     """
     assert native.face_zones(FACE_ZONES_FILE) == {"fluid": 3045, "chip": 0}
     assert "names           2 ( fluid chip )" in FACE_ZONES_FILE
     # the log's own number, quoted from the executed arm, is NOT what the mesh holds
     assert 37_215 != BAF_BAFFLES
+    # and the reason is named where it is written down, in the product's own words
+    for mod in (native, R):
+        src = inspect.getsource(mod)
+        assert "redistributePar" in src
+    fz = inspect.getsource(native.face_zones).lower()
+    assert "redistribution" in fz, (
+        "face_zones' docstring must name the redistribution as what changes the count")
+    assert "no log" in fz, (
+        "and must say why the file is still read: the post-redistribution count is in no log")
+    assert "files sum to 37,215" in inspect.getsource(native.face_zones), (
+        "the measurement that refutes the old reason - the FILE holds the log's own 37,215")
 
 
 def test_the_expected_count_and_the_missing_zones_ride_on_the_verdict():
@@ -374,9 +393,142 @@ def test_the_runner_reports_the_expected_count_beside_the_actual():
 def test_the_runner_reads_the_zone_sizes_after_the_stage_that_last_touched_them():
     """Read after the fill AND after the redistribution, because the later one is what the snap got.
 
-    Measured: the redistribution changes the count (37,215 printed by topoSet against 35,541 in the
-    mesh), and a serial plan has no redistribution at all - so one stage name would be wrong on one
-    of the two arrangements.
+    Measured on both sides of it (/home/rehaan/cust/rbz/fz6, 8 ranks): the decomposed files hold
+    37,215 after the zone stage - the same figure topoSet prints - and 35,541 after
+    `redistributePar`, which is what snappy baffles. The redistribution is what changes the count,
+    and a serial plan has no redistribution at all, so one stage name would be wrong on one of the
+    two arrangements.
     """
     src = inspect.getsource(R)
     assert "N.PRE_SNAP_STAGE, N.REDISTRIBUTE_STAGE" in src
+
+
+# ---------------------------------------------------------------------------------------------
+# THE FALSIFIER'S OWN BLIND SPOT, closed. Three zones DECLARED and all three EMPTY, with
+# `Created 0 baffles`, passed `gate_snap` with `passed=True` and the words "0 baffles of 0 asked
+# for". Nothing was missing by name, and 0 == 0 so `made != want` could not fire - while the whole
+# point of the check was to make an under-filled zone visible, and an ALL-empty one is the extreme
+# case of that. It is the delivered staircase's own shape: /home/rehaan/cust/rbz/trictl is a real
+# executed arm whose `faceZones` carries `names 2 ( fluid chip )` with `faceLabels List<label> 0()`
+# in both, whose snap printed `Created 0 baffles in = 0.01 s`, and whose `Snapped mesh` line is its
+# `Initial mesh` line to the cell - 2,103.73 s of that on the plate, which changed nothing.
+TRICTL_ZONES_EMPTY = {"fluid": 0, "chip": 0}
+#: The same state with the pair zone the fixed algebra adds, which is the three-zone shape.
+THREE_ZONES_EMPTY = {"fluid": 0, "chip": 0, "fluid_chip": 0}
+#: Motion passes off the real arms' own logs: the no-op took the control arm's count, both baffled
+#: arms took 288. `grep -c "Moving mesh using displacement scaling"` on each log.snappyHexMesh.
+TRICTL_PASSES, TRI_PASSES, BAF_PASSES = 18, 288, 288
+
+
+def _snap_verdict(zone_faces, baffles, asked, *, passes=None):
+    """A snap verdict in the shape `runner` builds it, with nothing else failing."""
+    v = {"finished": True, "illegal": 0, "snapped_cells": 246_624, "baffles": baffles,
+         "motion_passes": passes, "why": ""}
+    return native.baffles_expected(v, zone_faces, asked)
+
+
+def test_a_baffled_plan_whose_zones_are_all_empty_is_refused():
+    """The exact state that passed: three zones declared, all empty, 0 baffles, on a baffled plan.
+
+    This is the defect the whole mechanism was shipped to catch, and it was the one shape it could
+    not see. The refusal has to name the zones and say that nothing was body-fitted, because "0 of
+    0" is a pair of numbers that agree with each other and about nothing.
+    """
+    asked = dicts.pre_snap_zone_names(TWO, "solid")
+    assert len(asked) == 3, asked
+    v = _snap_verdict(THREE_ZONES_EMPTY, 0, asked)
+    assert v["baffles_expected"] == 0
+    assert v["baffle_zones_missing"] == [], "nothing is missing by name, which is why it passed"
+    assert sorted(v["baffle_zones_asked"]) == sorted(str(z) for z in asked)
+    verdict = gates.gate_snap(v)
+    assert not verdict.passed, verdict.why
+    assert "EMPTY" in verdict.why, (
+        "the refusal has to say the zones are empty, not just restate 0 against 0")
+    for name in asked:
+        assert str(name) in verdict.why, (name, verdict.why)
+    assert "no interface in this mesh was body-fitted" in verdict.why
+
+
+def test_the_two_zone_no_op_that_was_actually_built_is_refused_too():
+    """trictl's own zones, read off the arm that ran: `fluid 0, chip 0` with `Created 0 baffles`."""
+    asked = dicts.pre_snap_zone_names((("fluid.stl", "fluid"),), "solid")
+    v = _snap_verdict(TRICTL_ZONES_EMPTY, 0, ("fluid", "chip"))
+    assert not gates.gate_snap(v).passed
+    # and the one-zone ask is a different shape: nothing declared it, so nothing is judged
+    assert list(asked)
+
+
+def test_the_refusal_is_the_asked_for_names_and_nothing_else():
+    """REVERT PROOF. Drop `baffle_zones_asked` and the identical mesh passes again.
+
+    `baffle_zones_asked` is the only thing on the verdict that tells a baffled plan from a staircase
+    one, and it is what makes this branch both reachable and safe. Without it the gate is back where
+    it was - `passed=True` on three empty zones - which is what this test fails on if the key, the
+    gate branch, or either one's use of the other is reverted.
+    """
+    v = _snap_verdict(THREE_ZONES_EMPTY, 0, dicts.pre_snap_zone_names(TWO, "solid"))
+    assert not gates.gate_snap(v).passed
+    reverted = {k: val for k, val in v.items() if k != "baffle_zones_asked"}
+    assert gates.gate_snap(reverted).passed, (
+        "without the asked-for names this is the verdict that shipped, so the key is the fix")
+    assert "0 baffles of 0 asked for" in gates.gate_snap(reverted).why
+
+
+def test_a_staircase_plan_with_empty_zones_is_still_not_this_gates_business():
+    """A plan that asked for no zone cannot reach the refusal, which is what keeps it safe.
+
+    The delivered plate is this: its `faceZones` carried two empty zones and its snap created 0
+    baffles, and it was NOT a baffled plan - `runner` passes `asked_for=()` on one, so
+    `baffle_zones_asked` is empty and the gate is silent. A refusal that fired here would refuse
+    every mesh this route has ever delivered.
+    """
+    v = _snap_verdict(THREE_ZONES_EMPTY, 0, ())
+    assert v["baffle_zones_asked"] == []
+    assert gates.gate_snap(v).passed
+
+
+def test_an_empty_pair_zone_beside_a_filled_one_is_not_refused():
+    """The legitimate empty zone, which is `tdis`'s real shape: two materials that do not touch.
+
+    `fluid 35,541, chip 3, fluid_chip 0` with 35,544 baffles created. The pair zone is empty because
+    there is no interface for it, and the counts still agree - so `want` is above zero and the
+    all-empty branch cannot fire. Only a mesh with NOTHING baffled anywhere is refused.
+    """
+    zones = {"fluid": 35_541, "chip": 3, "fluid_chip": 0}
+    v = _snap_verdict(zones, 35_544, dicts.pre_snap_zone_names(TWO, "solid"))
+    assert v["baffles_expected"] == 35_544
+    verdict = gates.gate_snap(v)
+    assert verdict.passed, verdict.why
+    assert "35,544 baffles of 35,544 asked for" in verdict.why
+
+
+def test_the_motion_pass_count_corroborates_the_no_op_from_a_second_line():
+    """The pass count is an independent witness and this is where it decides something.
+
+    Measured on the real arms: the no-op took 18 motion passes, both baffled arms took 288, and that
+    288 is invariant over two baffle counts and three rank counts. So a run that claims to be
+    baffled and took 18 did control-arm work, and the refusal says so from a second line of the log.
+    Silent when the count is not the control one, because then it corroborates nothing.
+    """
+    asked = dicts.pre_snap_zone_names(TWO, "solid")
+    control = gates.gate_snap(_snap_verdict(THREE_ZONES_EMPTY, 0, asked, passes=TRICTL_PASSES))
+    assert not control.passed
+    assert f"{TRICTL_PASSES} motion passes" in control.why, control.why
+    assert str(BAF_PASSES) in control.why
+    # a pass count that is not the control one adds nothing, and the refusal still stands alone
+    odd = gates.gate_snap(_snap_verdict(THREE_ZONES_EMPTY, 0, asked, passes=TRI_PASSES))
+    assert not odd.passed
+    assert "motion passes" not in odd.why, odd.why
+    unread = gates.gate_snap(_snap_verdict(THREE_ZONES_EMPTY, 0, asked, passes=None))
+    assert not unread.passed
+    assert "motion passes" not in unread.why
+
+
+def test_the_runner_reads_the_motion_passes_off_the_snap_log():
+    """The count comes from `native.snappy_verdict`, so a real run carries it without a new stage."""
+    log = ("Created 0 baffles in = 0.01 s\n"
+           + "Moving mesh using displacement scaling : min:1  max:1\n" * TRICTL_PASSES
+           + "Snapped mesh : cells:246624  faces:766016  points:273456\n"
+           + "Finished meshing without any errors\n")
+    assert native.snappy_verdict(log)["motion_passes"] == TRICTL_PASSES
+    assert native.snappy_verdict("Finished meshing without any errors")["motion_passes"] is None

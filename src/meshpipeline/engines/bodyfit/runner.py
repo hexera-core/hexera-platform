@@ -224,9 +224,12 @@ def _face_zones_here(ws: Path) -> dict:
     baffle.
 
     Same two shapes and the same file-not-log rule as `_zones_here`, for the same reasons and one
-    more that is specific to this file: topoSet's own printed size counts a face on a processor
-    boundary once per side, so on the measured one-zone arm its log says 37,215 where the mesh holds
-    35,541 - and 35,541 is the number of baffles snappy went on to create. See `native.face_zones`.
+    more that is specific to this file: the count the snap is handed exists in NO log. topoSet
+    prints 37,215 on the measured one-zone arm and the decomposed files hold that same 37,215 - both
+    count a zone face on a processor boundary once per side - and it is `redistributePar`, with
+    `preserveFaceZones`, that re-decomposes to 35,541, which is what snappy baffles. That stage
+    prints no zone size, so only the file carries the number. Measured on both sides of the
+    redistribution at /home/rehaan/cust/rbz/fz6; see `native.face_zones`.
     """
     from meshpipeline.engines.bodyfit import native as N  # local, as every peer here is
 
