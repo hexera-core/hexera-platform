@@ -226,6 +226,19 @@ ACT = [
           "component). The same name again replaces the group.",
           {"name": {"type": "string"}, "faces": {"type": "array", "items": {"type": "string"}},
            "parts": {"type": "array", "items": {"type": "string"}}}, ["name"]),
+    _tool("set_joints", "FEA, several parts: how the parts are joined in the solver files. 'bonded' (welded or "
+          "glued: where parts touch they share their nodes, one mesh; parts facing each other across a small gap are "
+          "tied), 'tie' (where parts touch each keeps its own nodes and the two are tied: Abaqus/CalculiX *TIE, "
+          "Nastran glue, Ansys bonded contact; a small gap is tied across), 'contact' (a contact pair where they "
+          "touch or face across a small gap: they can slide or separate; hard and frictionless unless the user "
+          "changes it in the solver). pairs: which pairs [['P1','P2'], ...] (default every pair that touches or faces "
+          "another across a small gap); pairs not named keep the default. gap_mm: faces this close count as meeting "
+          "(default 0.5 mm, or 2% of the smaller part); a tie closes such gaps. Without this command parts that "
+          "touch are bonded (one shared mesh) and parts apart are not joined. The build's joints facts list every "
+          "pair, each joint and any OPEN pair (a tie with no node within its reach).",
+          {"how": {"type": "string", "enum": ["bonded", "contact", "tie"]},
+           "pairs": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+           "gap_mm": {"type": "number"}, "sources": _sources("gap_mm")}, ["how"]),
     _tool("set_volume_mesher", "FEA on gmsh: the mesher that fills the volume. 'delaunay' (the default), 'hxt' "
           "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower), 'ftetwild' "
           "(fTetWild: fills parts the others fail on, such as bad or self-touching CAD; its surface follows the "

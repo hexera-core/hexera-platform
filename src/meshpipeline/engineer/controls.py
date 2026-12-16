@@ -34,6 +34,10 @@ GROWTH_USUAL = (1.05, 1.5)
 EXPORT_FORMATS = ("unv", "k", "med", "cgns")
 #: of those, the ones built today (the rest are said as not yet)
 EXPORTS_BUILT = ("unv",)
+#: how an assembly's parts may be joined (set_joints)
+JOINT_KINDS = ("bonded", "contact", "tie")
+#: a gap past this share of the part's size joins faces far apart: warned, kept (the user's number wins)
+WIDE_GAP_SHARE = 0.05
 #: the quality limits the engineer may set (set_quality_limits)
 QUALITY_LIMITS = ("max_non_ortho", "max_skewness", "max_aspect_ratio", "min_quality", "max_growth")
 DOMAIN_SIDES = ("upstream", "downstream", "sides", "top", "bottom")
@@ -269,6 +273,29 @@ class Checker:
                 add("faces (F12...) or parts (P1...), one or the other")
             else:
                 add(self.places(places, "faces" if c.get("faces") else "parts"))
+        elif op == "joints":
+            if str(c.get("how") or "") not in JOINT_KINDS:
+                add("how: one of " + ", ".join(JOINT_KINDS))
+            pairs = c.get("pairs")
+            if pairs is not None:
+                if not isinstance(pairs, list) or not pairs:
+                    add("pairs: a list of part pairs [['P1', 'P2'], ...], or leave it out for every pair that meets")
+                else:
+                    for pr in pairs:
+                        if not isinstance(pr, list) or len(pr) != 2 or not all(str(r).startswith("P") for r in pr) \
+                                or str(pr[0]) == str(pr[1]):
+                            add(f"pairs: {pr!r} is not two different parts like ['P1', 'P2']")
+                            break
+                        bad = self.places([str(r) for r in pr], "pairs")
+                        if bad:
+                            add(bad)
+                            break
+            if c.get("gap_mm") is not None:
+                add(self.length(c, "gap_mm", w))
+                g = _num(c.get("gap_mm"))
+                if g is not None and g > WIDE_GAP_SHARE * self.diag:
+                    w.append(f"gap_mm {g:g} mm is over {WIDE_GAP_SHARE:.0%} of the part's {self.diag:g} mm size: faces "
+                             "that far apart get joined; kept as set - tell the user")
         elif op == "volume_mesher":
             if str(c.get("algorithm") or "") not in VOLUME_MESHERS:
                 add("algorithm: one of " + ", ".join(VOLUME_MESHERS))

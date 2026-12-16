@@ -1026,7 +1026,9 @@ class EngineerSession:
                 "quality": f.get("quality"), "growth": f.get("growth"), "volume": f.get("volume"),
                 "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
                 "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]],
-                **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {})}
+                **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {}),
+                # an assembly: every pair of parts that meets, how it is joined, the joints and the open-joint check
+                **({"joints": f["joints"]} if f.get("joints") else {})}
 
     def _t_look_record(self, a, out):
         want = set(a.get("builds") or [])
@@ -1145,6 +1147,15 @@ class EngineerSession:
         for key in ("faces", "parts"):
             if a.get(key):
                 c[key] = list(a[key])
+        return self._add(c)
+
+    def _t_set_joints(self, a, out):
+        c: dict[str, Any] = {"op": "joints", "how": a.get("how")}
+        if a.get("pairs"):
+            c["pairs"] = [[str(r) for r in pr] if isinstance(pr, (list, tuple)) else pr for pr in a["pairs"]]
+        if a.get("gap_mm") is not None:
+            c["gap_mm"] = a.get("gap_mm")
+            c["sources"] = a.get("sources") or {}
         return self._add(c)
 
     def _t_set_volume_mesher(self, a, out):
@@ -1533,6 +1544,7 @@ class EngineerSession:
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
                 "lines": lines, "under_floor": numbers.get("under_floor"), "worst_element": worst,
                 "growth": numbers.get("growth"), "volume": numbers.get("volume"), "product_check": final or "passes",
+                **({"joints": numbers["joints"]} if numbers.get("joints") else {}),
                 **({"same_complaint_no_gain": stuck,
                     "about_that": "the same line failed again with no gain: stop trying that fix - try something "
                                   "different once, or deliver with a note"} if stuck else {}),

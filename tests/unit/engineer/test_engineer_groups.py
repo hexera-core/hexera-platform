@@ -38,7 +38,8 @@ def test_named_face_and_part_groups_reach_every_solver_file(tmp_path):
     assert all("error" not in v for v in fig["fea"]["exports"].values())
     inp = (tmp_path / "mesh.inp").read_text()
     assert re.search(r"\*SURFACE, NAME=fixed_end", inp, re.I) and re.search(r"\*NSET, NSET=fixed_end", inp, re.I)
-    assert "*ELSET, ELSET=steel\nVolume_2\n" in inp
+    # an assembly is written by fea_assembly_deck: each part is its own element set Part_k
+    assert "*ELSET, ELSET=steel\nPart_2\n" in inp
     bdf = (tmp_path / "mesh.bdf").read_text()
     assert "$ group fixed_end = " in bdf and "$ group steel: its elements (SET1" in bdf
     k = int(re.search(r"SET1 (\d+)\)", bdf).group(1))

@@ -275,6 +275,12 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
                                     units=str(COMPLETED_MESH_UNIT.value), source=source, groups=groups)
     if unv:
         exports["unv"] = unv
+    assembly = None
+    if len(np.unique(np.asarray(mesh.element_volume))) > 1:
+        # AN ASSEMBLY: every part its own set and property, every face Part_k_Face_j, the joints as set_joints says
+        # (fea_assembly_deck); the one-mesh files above stand when that cannot be written, and say why
+        assembly, deck, exports = _assembly_files(ws, mesh, controls, groups, deck, exports, source=source,
+                                                  mixed=mixed, units=str(COMPLETED_MESH_UNIT.value))
     shape = fea_quality.measure(mesh)
     if mixed:
         jump, edges = _mixed_sizes(mesh, FG)
@@ -297,7 +303,9 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         # the product's strict FEA bar (gmsh_runner.quality_shortfalls: minSICN at least the floor). The engineer
         # ran the same check inside its loop; `floor` says what it found - only a floor it could not reach within
         # its caps, told to the user in the report, lets a valid mesh out under it ("one bad spot never ends a run")
-        "fea": {"made_by": "engineer", "quality": shape, "exports": exports, "floor": dict(floor_check or {})},
+        "fea": {"made_by": "engineer", "quality": shape, "exports": exports, "floor": dict(floor_check or {}),
+                # the parts, how each pair is joined, every joint as written and the open-joint check
+                **({"assembly": assembly} if assembly is not None else {})},
         "engineer": {"controls": controls, "report": report, "panel": dict(panel or {})},
     }
     (ws / "quality.json").write_text(json.dumps(figures, indent=1, default=float))
@@ -306,6 +314,56 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "element_order": order, "size": {"mode": "absolute", "value": round(median, 9)}, "optimize": True,
         "made_by": "the AI mesh engineer", "controls": controls}, indent=1, default=str))
     return figures
+
+
+#: millimetres per unit of the delivered mesh, by its unit
+_MM_PER = {"m": 1000.0, "mm": 1.0}
+#: what the files are when an assembly's own files cannot be written
+_ONE_MESH = ("mesh.inp, .bdf and .cdb are the one-mesh files: the parts share their nodes where they touch, each "
+             "part an element set (Volume_k), no contact or tie")
+
+
+def _assembly_files(ws: Path, mesh, controls: list[dict], groups: dict, deck: dict, exports: dict, *, source: str,
+                    mixed: bool, units: str) -> tuple[dict, dict, dict]:
+    """An assembly's mesh.inp, .bdf and .cdb through fea_assembly_deck (engines/fea_engineer_joints.write), written
+    aside and moved over the one-mesh files only once written. Returns (quality.json's fea.assembly, the deck's
+    record, the exports). LOCAL FIX, NEVER FATAL: a writer that fails leaves the one-mesh file it would have
+    replaced, and the reason is said."""
+    import os
+    import tempfile
+
+    from meshpipeline.engines import fea_engineer_joints as J
+
+    if mixed:
+        return ({"written": "one mesh", "words": "the parts hold hexahedra, prisms or pyramids and the assembly files "
+                                                 "(per-part sets, contact, ties) take tetrahedra only, so " + _ONE_MESH},
+                deck, exports)
+    tmp = Path(tempfile.mkdtemp(prefix=".assembly_", dir=ws))
+    try:
+        got = J.write(tmp, mesh, controls, groups=groups, units=units, source=source,
+                      mm_per_unit=_MM_PER.get(units, 1000.0))
+        out = dict(exports)
+        said = []
+        for solver, name in (("nastran", "mesh.bdf"), ("ansys", "mesh.cdb")):
+            rec = got["exports"].get(solver) or {}
+            if "error" in rec or not (tmp / name).is_file():
+                # this solver's assembly file failed: its one-mesh file stays, said
+                out[solver] = {**dict(exports.get(solver) or {}), "assembly_error": rec.get("error") or "not written"}
+                said.append(f"the assembly's {name} could not be written ({rec.get('error') or 'not written'}); "
+                            f"{name} is the one-mesh file")
+                continue
+            os.replace(tmp / name, ws / name)
+            out[solver] = rec
+        os.replace(tmp / "mesh.inp", ws / "mesh.inp")
+        asm = {**got["assembly"], "written": "assembly", **({"notes": got["assembly"]["notes"] + said} if said else {})}
+        return asm, got["deck"], out
+    except Exception as exc:  # noqa: BLE001 - the one-mesh files written above stand; the reason is said
+        logger.warning("engineer: the assembly files were not written (%s)", type(exc).__name__)
+        return ({"written": "one mesh", "error": f"{type(exc).__name__}: {exc}"[:300],
+                 "words": f"the assembly files could not be written ({type(exc).__name__}: {str(exc)[:160]}), so "
+                          + _ONE_MESH}, deck, exports)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _unv(gmsh, ws: Path, controls: list[dict]) -> dict:

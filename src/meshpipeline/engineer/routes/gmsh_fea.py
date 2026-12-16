@@ -513,6 +513,7 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
         walls = GF.through_wall(scene, facts.get("faces") or {})
         if walls:
             facts["through_wall"] = walls
+        _joints(gmsh, controls, facts, result)
         gmsh.option.setNumber("Mesh.SaveAll", 1)
         gmsh.write(str(out / "mesh.msh"))
     finally:
@@ -538,6 +539,55 @@ def _generate(gmsh, merges: dict[str, Any]) -> None:
         gmsh.model.mesh.generate(2)
         TINY.settle_nodes(gmsh, merges)
     gmsh.model.mesh.generate(3)
+
+
+def _joints(gmsh, controls: list[dict[str, Any]], facts: dict[str, Any], result: dict[str, Any]) -> None:
+    """An assembly's joints on the built mesh (engines/fea_engineer_joints.facts): every pair of parts that meets, how
+    it is joined, the joints as the solver files will write them and the open-joint check, in the facts; each
+    set_joints command's row says what it did, and with none the default (bonded where the parts touch) is said.
+    Never fatal: joints that cannot be read are said, and the mesh stands."""
+    cmds = [c for c in controls if c.get("op") == "joints"]
+    vols = [int(t) for _d, t in gmsh.model.getEntities(3)]
+    if len(vols) < 2:
+        for c in cmds:
+            result["applied"].append({"id": c.get("id"), "op": "joints", "done": False,
+                                      "note": "this part is one solid: there is nothing to join"})
+        return
+    from meshpipeline.engines import fea_engineer_joints as J
+    from meshpipeline.engines.gmsh.abaqus_deck import from_gmsh, non_tet
+
+    done = False
+    try:
+        mesh = from_gmsh(gmsh, vols, by_tag=True)
+        if non_tet(mesh):
+            block = {"parts": len(vols), "words": "the parts hold hexahedra, prisms or pyramids: the solver files are "
+                                                  "one mesh (the parts share their nodes where they touch, each part "
+                                                  "an element set); contact and ties are written for tetrahedra only"}
+        else:
+            block = J.facts(mesh, controls, mm_per_unit=1.0)
+            done = True
+    except Exception as exc:      # noqa: BLE001 - the mesh stands; the joints unread are said
+        block = {"parts": len(vols), "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                 "words": f"the joints could not be read on this mesh ({type(exc).__name__}: {str(exc)[:160]}); the "
+                          "solver files share nodes where the parts touch"}
+    facts["joints"] = block
+    opened = list(block.get("open") or [])
+    for c in cmds:
+        mine = [str(r.get("words")) for r in block.get("pairs") or [] if r.get("by") == c.get("id")]
+        if mine:
+            note = "; ".join(mine[:6]) + (f"; and {len(mine) - 6} more pairs (look_record lists them)"
+                                          if len(mine) > 6 else "")
+        elif done:
+            note = ("none of the pairs it names touch or face each other within the gap, or a later joints command "
+                    "covers them, so it joined nothing")
+        else:
+            note = str(block.get("words"))
+        if opened:
+            note += "; " + "; ".join(opened)
+        result["applied"].append({"id": c.get("id"), "op": "joints", "done": done and bool(mine), "note": note})
+    if not cmds:
+        result["notes"].append(f"{len(vols)} parts: {block.get('words')}" + ("; " + "; ".join(opened) if opened
+                                                                              else ""))
 
 
 def _worst_tet10(gmsh) -> float | None:
@@ -684,6 +734,7 @@ def _build(job: dict[str, Any]) -> None:
         walls = GF.through_wall(scene, facts.get("faces") or {})
         if walls:
             facts["through_wall"] = walls
+        _joints(gmsh, controls, facts, result)
         result["elements"] = int(facts["elements"])
         if facts["elements"] == 0:
             raise RuntimeError("gmsh made no volume elements")
