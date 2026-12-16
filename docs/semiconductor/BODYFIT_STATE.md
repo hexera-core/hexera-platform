@@ -49,6 +49,17 @@ that. The snap is a serial pass, so a bigger machine does not shorten it either,
 RUN-5's "off the wall, try a bigger box" the wrong answer on this route even now the stall flag is
 right.
 
+> **15 Dec 2026, corrected: the snap is NOT a serial pass.** Measured on the identical baffled
+> window arm, `Finished meshing` is 226.14 s on one rank against a 51.27 s median on eight - 4.41x,
+> 55% efficiency. The sentence above is wrong and a reader who believed it would discard the one
+> axis the snap does scale on. What survives is the CONCLUSION, by a different route: ranks cannot
+> rescue this route because the snap is not what breaks the budget. With the snap stage taken out
+> the delivered chain still spends 15,669.5 s, which is 2.18x the customer's 2 h ceiling on its own
+> (`plan.BODYFIT_NONSNAP_SECONDS`). A bigger box is still the wrong answer; "because the snap is
+> serial" was the wrong reason. The window cannot price the PLATE's rank scaling either - at 32
+> ranks it holds 7,707 cells a rank where the plate would hold 2.17 M - so the 16- and 32-rank rows
+> in `plan.BAFFLED_WINDOW_SNAP_BY_RANKS` are the window running out of work, not a ceiling.
+
 ## What I am not claiming
 
 The gates now pass on a flawless report built from the real measurement key sets, read back off
