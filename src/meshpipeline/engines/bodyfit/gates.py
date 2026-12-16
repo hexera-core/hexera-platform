@@ -1404,6 +1404,77 @@ def _snap_blockers(rows: dict[str, int], unnamed: dict[str, int]) -> list[tuple[
     return sorted(named + [(k, n) for k, n in unnamed.items() if n > 0], key=lambda r: -r[1])
 
 
+def _baffle_counts(v: dict) -> tuple[int | None, int | None]:
+    """(baffles created, baffles asked for), each None when the verdict does not carry it."""
+    def num(key):
+        x = v.get(key)
+        return int(x) if isinstance(x, int) and not isinstance(x, bool) else None
+    return num("baffles"), num("baffles_expected")
+
+
+def _baffle_shortfall(v: dict) -> str:
+    """Why the baffle count is a refusal, or "" when it is not one to judge.
+
+    THE NUMBER HAD NOTHING TO COMPARE IT AGAINST, which is this project's recurring defect and not
+    a new one: the snap that attracted "0 of 0 points" reported success, and the coverage check had
+    no caller. There are TWO comparisons here because the under-baffled two-zone mesh passes the
+    obvious one - `Created 27603 baffles` against a faceZones file holding exactly 27,603, agreeing
+    with itself while 11,697 faces of the fluid's own interface were never in a zone at all.
+
+    SO THE FIRST COMPARISON IS BY NAME. `dicts.pre_snap_zone_names` enumerates one zone per
+    interface between two materials, and it is the SAME function that names the zones for
+    `preserveFaceZones`, so a plan cannot ask the decomposer to preserve a zone and this gate to
+    forget it. A name that was asked for and is not in the mesh is an interface nothing attracted.
+
+    THE SECOND IS BY FACE, and it catches the other half: every face of every faceZone becomes one
+    baffle, measured to the face on both built arms, so a shortfall is a zone snappy could not
+    convert and a surplus is a zone this reader did not see.
+
+    FIVE SHAPES, and only two of them are silence:
+      - no `Created N baffles` line at all: silence. Every run before the pre-snap faceZone
+        existed, and `native._BAFFLES` returns None for them.
+      - 0 created and nothing asked for: silence. That is a plan that is not baffled, and the
+        number is not this gate's business on one.
+      - a zone that was asked for by name and is not in the mesh: REFUSED, naming it.
+      - a count with no faceZone reading to check it against: REFUSED. An unfalsifiable number is
+        what this whole mechanism was shipped to stop being.
+      - created != the faces those zones hold: REFUSED, with both numbers and the breakdown.
+    """
+    made, want = _baffle_counts(v)
+    if made is None or (made == 0 and want is None):
+        return ""
+    rows = {str(k): int(n) for k, n in dict(v.get("baffle_zone_faces") or {}).items()
+            if not isinstance(n, bool)}
+    missing = [str(z) for z in (v.get("baffle_zones_missing") or ())]
+    if missing:
+        return (f"the plan asked for a faceZone on every interface and the mesh the snap was "
+                f"handed carries none called {missing} - it holds {dict(sorted(rows.items()))}. "
+                f"An interface with no zone is dragged by the neighbouring snap with no surface to "
+                f"attract it, which is how a three-region mesh came back at 28.98 max skewness")
+    if want is None:
+        return (f"the snap created {made:,} baffles and no faceZone count was read to check it "
+                f"against, so an under-filled interface zone is indistinguishable from a healthy "
+                f"run. Refused for want of a comparison")
+    if made != want:
+        side = "short of" if made < want else "more than"
+        return (f"the snap created {made:,} baffles, {abs(want - made):,} {side} the {want:,} faces "
+                f"the pre-snap faceZones hold {dict(sorted(rows.items()))}. Every face of every "
+                f"faceZone becomes one baffle, so this interface was not baffled as asked")
+    return ""
+
+
+def _baffle_line(v: dict) -> str:
+    """The baffle count AND the count it was asked for, on a passing verdict too.
+
+    A number nobody can check is the shape this gate exists to refuse, so the evidence rides with
+    the pass as well as with the refusal.
+    """
+    made, want = _baffle_counts(v)
+    if made is None or want is None:
+        return ""
+    return f", {made:,} baffles of {want:,} asked for"
+
+
 def gate_snap(v: dict) -> Verdict:
     """What snappyHexMesh ACTUALLY REPORTED about the mesh it wrote, put into the roster.
 
@@ -1420,6 +1491,11 @@ def gate_snap(v: dict) -> Verdict:
     check, the neighbour volume ratio, which the same mesh's checkMesh passes and which was
     already there in the mesh handed to the snap. See `SNAP_DEFERRED_CHECKS` above for the
     breakdown of both measured runs and for who judges each check.
+
+    AND THE BAFFLE COUNT IS JUDGED BEFORE ANY OF THAT, because an interface that was never baffled
+    is not a mesh whose illegal faces are worth counting. `_baffle_shortfall` above holds that rule
+    and the two comparisons it takes - by zone NAME and by face - with the measurement behind each.
+    It is silent on a plan that is not baffled, which is every plan this route has delivered.
 
     THE RULE, AND IT IS NOT "IGNORE ILLEGAL FACES":
       - no verdict, or no count: FAIL, unchanged.
@@ -1457,6 +1533,10 @@ def gate_snap(v: dict) -> Verdict:
                        "the snap reports no illegal-face count, so it did not reach a verdict")
     cells = v.get("snapped_cells")
     tail = f", {cells:,} cells" if isinstance(cells, int) else ""
+    short = _baffle_shortfall(v)
+    if short:
+        return Verdict("snap", False, short + tail)
+    tail = _baffle_line(v) + tail
     if illegal == 0:
         return Verdict("snap", True, "finished with no illegal faces" + tail)
 

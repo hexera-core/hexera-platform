@@ -383,7 +383,7 @@ def stages(plan: Plan, *, solid_zone: str,
     # build the faceZone - see `dicts.pre_snap_face_zones`.
     if plan.baffled:
         out.append(Stage(
-            "preSnapZones", ("topoSet", "-dict", f"system/{dicts.PRE_SNAP_DICT}"),
+            PRE_SNAP_STAGE, ("topoSet", "-dict", f"system/{dicts.PRE_SNAP_DICT}"),
             dicts.PRE_SNAP_DICT,
             dicts.pre_snap_face_zones(pairs, inside_solid, want=solid_zone),
             log="log.topoSet.pre"))
@@ -449,14 +449,28 @@ def stages(plan: Plan, *, solid_zone: str,
         out.append(Stage(f"checkMesh.{region}",
                          ("checkMesh", "-constant", "-region", region),
                          log=f"log.checkMesh.{region}"))
+    # EVERY ZONE THE PRE-SNAP STAGE BUILDS AND NOT ONE PER MATERIAL. A multi-zone plan also gets a
+    # faceZone per PAIR of zoned materials (`dicts.pre_snap_zone_names`), and a zone this constraint
+    # does not name FOAM-FATALs the snap at `meshRefinementBaffles.C:937` as soon as one of its
+    # faces lands on a processor boundary. The two lists came from two expressions and this is the
+    # one function that answers it.
     return _parallelise(out, ranks,
-                       face_zones=tuple(z for _, z in pairs) if plan.baffled else ())
+                       face_zones=(dicts.pre_snap_zone_names(pairs, solid_zone)
+                                   if plan.baffled else ()))
 
 
 
 #: The stage that puts the mesh back together on one core, and the name the runner watches for so
 #: it can drop the decomposed copy before the export stages need the disk.
 RECONSTRUCT_STAGE = "reconstructParMesh"
+
+#: The two stages that can be the LAST one to touch the faceZones before the snap opens them: the
+#: stage that fills the zone, and the redistribution that then moves its faces between ranks. The
+#: runner reads the zone sizes after each, because what the snap was asked to baffle is whatever the
+#: later of the two left behind - measured, the redistribution changes the count (37,215 printed by
+#: topoSet against the 35,541 in the mesh, and 35,541 baffles created).
+PRE_SNAP_STAGE = "preSnapZones"
+REDISTRIBUTE_STAGE = "redistributePar"
 
 #: The SECOND decomposition dictionary, the one `redistributePar` reads on a baffled plan. Separate
 #: from `decomposeParDict` because `decomposePar` runs before the faceZone exists and must not
@@ -586,14 +600,14 @@ def _parallelise(chain: list[Stage], ranks: int, *,
             # genuinely differ.
             if face_zones:
                 out.append(Stage(
-                    "redistributePar",
+                    REDISTRIBUTE_STAGE,
                     ("redistributePar", "-overwrite",
                      "-decomposeParDict", f"system/{PRESERVE_ZONES_DICT}"),
                     PRESERVE_ZONES_DICT,
                     dicts.decompose_par(ranks, preserve_face_zones=face_zones),
                     log="log.redistributePar", ranks=ranks))
             else:
-                out.append(Stage("redistributePar", ("redistributePar", "-overwrite"),
+                out.append(Stage(REDISTRIBUTE_STAGE, ("redistributePar", "-overwrite"),
                                  log="log.redistributePar", ranks=ranks))
             out.append(replace(st, ranks=ranks))
         elif tool in ("topoSet", "refineMesh"):
@@ -658,6 +672,8 @@ _LAYERED = re.compile(r"Layer mesh\s*:\s*cells:(\d+)")
 _CELLS_IN = re.compile(r"Initial mesh\s*:\s*cells:(\d+)")
 _FINISHED = re.compile(r"Finished meshing (without any errors|with (\d+) illegal faces)")
 _ZONE = re.compile(r"([A-Za-z_]\w*)\s*\{[^}]*?cellLabels\s+List<label>\s*(\d+)", re.S)
+#: The same shape for a `faceZones` file, which is what says how many baffles were ASKED for.
+_FACE_ZONE = re.compile(r"([A-Za-z_]\w*)\s*\{[^}]*?faceLabels\s+List<label>\s*(\d+)", re.S)
 _REGIONS = re.compile(r"Number of regions:(\d+)")
 #: checkMesh's OWN region count, which is a different question and a different spelling from the
 #: one above: `   *Number of regions: 3`, flagged with an asterisk and separated by a space, which
@@ -865,6 +881,55 @@ def cell_zones(text: str) -> dict[str, int]:
     is present and correct while both zones are empty, and that cost one wrong read.
     """
     return {m.group(1): int(m.group(2)) for m in _ZONE.finditer(text)}
+
+
+def face_zones(text: str) -> dict[str, int]:
+    """Per-zone FACE counts out of a `faceZones` file - the number the snap was ASKED to baffle.
+
+    Same file-not-log rule and same header trap as `cell_zones`: the delivered plate's own
+    `faceZones` carried `names 2 ( fluid chip )` in its header with `faceLabels List<label> 0()` in
+    both, which is the no-op that was billed as a body-fitted wall.
+
+    AND IT IS THE FILE RATHER THAN `log.topoSet.pre` FOR A SECOND REASON, measured. topoSet's own
+    `faceZoneSet fluid now size N` line is a per-rank sum that counts a face on a processor boundary
+    once for each side: on the one-zone arm it printed 37,215 where the mesh holds 35,541 and the
+    snap created exactly 35,541 baffles (/home/rehaan/cust/rbz/baf, 8 ranks). Reading the log would
+    have made a healthy run look 1,674 faces short of itself.
+    """
+    return {m.group(1): int(m.group(2)) for m in _FACE_ZONE.finditer(text)}
+
+
+def baffles_expected(verdict: dict, zone_faces: dict, asked_for=()) -> dict:
+    """`verdict` with what the snap was ASKED to baffle beside what it reported doing.
+
+    WHY THIS EXISTS. `Created 27603 baffles` was recorded with NOTHING TO COMPARE IT AGAINST, so an
+    under-filled faceZone was indistinguishable from a healthy run - the same shape as the defect
+    the baffle recipe was written to fix, where the snap reported attracting `0 of 0 points` and
+    exited 0.
+
+    TWO THINGS ARE CARRIED, because the face count alone does NOT catch the defect that prompted
+    this. On the under-baffled two-zone arm the snap created 27,603 baffles and the faceZones file
+    holds exactly 27,603: the count agreed with itself while 11,697 faces of the fluid's interface
+    were in no zone at all. So `asked_for` is the list of zone NAMES
+    (`dicts.pre_snap_zone_names`, one per interface between two materials, the same list that goes
+    to `preserveFaceZones`) and a name that is not in the mesh is reported as missing. The face
+    count then catches the other half: every face of every faceZone becomes a baffle, measured to
+    the face on both arms (35,541 zone faces and `Created 35541 baffles` on the one-zone arm,
+    27,603 and `Created 27603 baffles` on the two-zone one).
+
+    `baffles_expected` is None when no `faceZones` was read at all, which is evidence that is
+    missing rather than a verdict - `gates.gate_snap` says so in those words. Zone counts of zero
+    are NOT missing: that is the declared-and-empty zone, which is both the delivered staircase's
+    own shape and the legitimate shape of a pair zone between two materials that do not touch, so
+    it has to reach the gate as a 0 and be judged there.
+    """
+    out = dict(verdict)
+    rows = {str(k): int(n) for k, n in dict(zone_faces or {}).items()
+            if not isinstance(n, bool) and str(k) != "why"}
+    out["baffle_zone_faces"] = rows
+    out["baffles_expected"] = sum(rows.values()) if rows else None
+    out["baffle_zones_missing"] = [str(z) for z in asked_for if str(z) not in rows]
+    return out
 
 
 def mesh_pieces(log: str) -> dict:

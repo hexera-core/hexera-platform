@@ -422,14 +422,48 @@ def pre_snap_face_zones(zoned, outside_point, *, want: str,
     Every arm sums to the same 246,624 cells, and every arm is conformal. snappy baffles the
     PRE-SNAP zone, which is 35,541 faces in all three; the post-snap interface is what differs.
 
-    ONE PAIR IS WHAT WAS BUILT. The algebra is per-material and is rendered for as many pairs as
-    it is given, which is what the three-region deliverable would need - but every arm measured
-    here zoned ONE surface, so a two-zone baffled mesh is rendered and not measured.
+    AND EVERY INTERFACE BETWEEN TWO ZONED MATERIALS GETS ITS OWN ZONE, which the first version of
+    this algebra did not and which silently under-baffled the three-region deliverable. Each zone
+    was intersected against the CONTAINING material only, so on a two-zone mesh the faces between
+    the two zoned materials sat in NEITHER faceZone. Measured at 8 ranks on the window with a chip
+    box touching the coolant (/home/rehaan/cust/rbz/tri): the fluid zone came out at 23,844 faces
+    against the one-zone arm's 35,541 - 11,697 faces of the fluid's own interface left unbaffled -
+    `Created 27603 baffles`, and the chip region came back at checkMesh max skewness
+    28.9789491831 on 340 of 15,456 interface faces where the unbaffled control arm reads
+    1.66404478507 and `Mesh OK`. The chip's wall was still dragged by the neighbouring snap with
+    no surface of its own to attract it, which is the worst of both recipes.
+
+    So every pair gets a zone of its own, `<a>_<b>`, and the per-material zones keep their names
+    and their meaning - that material against the complement - so a ONE-ZONE plan renders the
+    byte-identical dictionary it rendered before. A pair zone is EMPTY when the two materials do
+    not touch, which is the real deliverable's own shape (the plate's coolant runs from y 21.610 up
+    and its chip sits from 20.130 down), and an empty zone costs a name in `preserveFaceZones` and
+    nothing else.
 
     The containing material is the COMPLEMENT and never a zoned surface, for the same reason as in
     `snappy` and `surface_to_cell_zones`: a surface that contains another cannot carry its own
     zone.
     """
+    pairs = _checked_pairs(zoned, want)
+    # the cellZones first, because the faceZone's orientation set is one of them
+    acts = [surface_to_cell_zones(pairs, outside_point, want=want, surface_dir=surface_dir)
+            .split("actions\n(\n", 1)[1].rsplit(");", 1)[0]]
+    for near, far in _interfaces(pairs, want):
+        zone = near if far == want else f"{near}_{far}"
+        iset = f"{IFACE_SET}_{zone}"
+        acts.append(
+            f"    {{ name {iset}; type faceSet; action new; source cellToFace;\n"
+            f"      set {near}Cells; option all; }}\n"
+            f"    {{ name {iset}; type faceSet; action subset; source cellToFace;\n"
+            f"      set {far}Cells; option all; }}\n"
+            f"    {{ name {zone}; type faceZoneSet; action new; source setsToFaceZone;\n"
+            f"      faceSet {iset}; cellSet {far}Cells; }}\n")
+    return (HEAD.format(cls="dictionary", loc="system", obj="topoSetDict")
+            + "actions\n(\n" + "".join(acts) + ");\n")
+
+
+def _checked_pairs(zoned, want: str) -> tuple[tuple[str, str], ...]:
+    """The (surface, zone) pairs, refused if they cannot carry a faceZone each."""
     pairs = tuple(zoned)
     if not pairs or not all(s and z for s, z in pairs):
         raise ValueError("the pre-snap faceZone needs at least one (surface, zone) pair")
@@ -438,20 +472,37 @@ def pre_snap_face_zones(zoned, outside_point, *, want: str,
             f"the containing material {want!r} is also a zoned surface here. It is made by "
             f"complement, so zoning it would leave `zoneToCell ... invert` selecting nothing and "
             f"the faceZone would be empty - the delivered staircase's own shape")
-    # the cellZones first, because the faceZone's orientation set is one of them
-    acts = [surface_to_cell_zones(pairs, outside_point, want=want, surface_dir=surface_dir)
-            .split("actions\n(\n", 1)[1].rsplit(");", 1)[0]]
-    for _surf, zone in pairs:
-        iset = f"{IFACE_SET}_{zone}"
-        acts.append(
-            f"    {{ name {iset}; type faceSet; action new; source cellToFace;\n"
-            f"      set {zone}Cells; option all; }}\n"
-            f"    {{ name {iset}; type faceSet; action subset; source cellToFace;\n"
-            f"      set {want}Cells; option all; }}\n"
-            f"    {{ name {zone}; type faceZoneSet; action new; source setsToFaceZone;\n"
-            f"      faceSet {iset}; cellSet {want}Cells; }}\n")
-    return (HEAD.format(cls="dictionary", loc="system", obj="topoSetDict")
-            + "actions\n(\n" + "".join(acts) + ");\n")
+    names = [z for _, z in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"two surfaces here carry the same zone name, so one of the faceZones "
+                         f"would be overwritten by the other: {names}")
+    return pairs
+
+
+def _interfaces(pairs, want: str) -> tuple[tuple[str, str], ...]:
+    """Every pair of materials here that can share a face, as (near, far).
+
+    `(<zone>, <want>)` first and in the order given, so a one-zone plan renders exactly the
+    dictionary it rendered before the pair zones existed; then every unordered pair of zoned
+    materials, which is the interface the first version of this algebra dropped.
+    """
+    zones = [z for _, z in pairs]
+    return tuple([(z, want) for z in zones]
+                 + [(a, b) for i, a in enumerate(zones) for b in zones[i + 1:]])
+
+
+def pre_snap_zone_names(zoned, want: str) -> tuple[str, ...]:
+    """Every faceZone `pre_snap_face_zones` builds, in the order it builds them.
+
+    THE PARALLEL CONSTRAINT HAS TO NAME ALL OF THEM. `decompose_par`'s `preserveFaceZones` keeps
+    the owner and the neighbour of every face of the zones it names on one rank, and a zone it does
+    NOT name FOAM-FATALs the snap at `meshRefinementBaffles.C:937` - so the pair zones a multi-zone
+    plan adds have to travel with the per-material ones. One function, read by `native.stages` for
+    that constraint and by `native.baffles_expected` for the count it compares the snap against, so
+    the three cannot drift apart.
+    """
+    return tuple(near if far == want else f"{near}_{far}"
+                 for near, far in _interfaces(_checked_pairs(zoned, want), want))
 
 
 def min_vol_for(plan: Plan) -> float:

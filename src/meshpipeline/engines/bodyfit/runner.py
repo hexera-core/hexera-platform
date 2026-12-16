@@ -219,6 +219,35 @@ def _zones_here(ws: Path) -> dict:
     return {"why": "the zones stage wrote no constant/polyMesh/cellZones, on one core or any rank"}
 
 
+def _face_zones_here(ws: Path) -> dict:
+    """Per-zone FACE counts for the mesh in `ws`, decomposed or not - what the snap was ASKED to
+    baffle.
+
+    Same two shapes and the same file-not-log rule as `_zones_here`, for the same reasons and one
+    more that is specific to this file: topoSet's own printed size counts a face on a processor
+    boundary once per side, so on the measured one-zone arm its log says 37,215 where the mesh holds
+    35,541 - and 35,541 is the number of baffles snappy went on to create. See `native.face_zones`.
+    """
+    from meshpipeline.engines.bodyfit import native as N  # local, as every peer here is
+
+    pzs = [p / "constant" / "polyMesh" / "faceZones" for p in sorted(ws.glob("processor*"))]
+    found = [z for z in pzs if z.exists()]
+    if found:
+        total: dict[str, int] = {}
+        for z in found:
+            for name, n in N.face_zones(z.read_text(errors="replace")).items():
+                total[name] = total.get(name, 0) + int(n)
+        if total:
+            return total
+        return {"why": f"the pre-snap stage wrote faceZones on {len(found)} rank(s) with no zone "
+                       "named in any of them"}
+    zf = ws / "constant" / "polyMesh" / "faceZones"
+    if zf.exists():
+        return N.face_zones(zf.read_text(errors="replace"))
+    return {"why": "no constant/polyMesh/faceZones was written, on one core or any rank, so how "
+                   "many baffles the snap was asked for was not read here"}
+
+
 def _write_interface_skew(report: dict, found) -> None:
     """Put each region's skewness split, and every far side's reading of it, on its report row.
 
@@ -666,6 +695,14 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         logs[st.name] = text
         if st.name == N.SPLIT_STAGE and rc == 0:
             report["region_dicts"] = _lift_region_dicts(ws)
+        if st.name in (N.PRE_SNAP_STAGE, N.REDISTRIBUTE_STAGE) and rc == 0:
+            # HOW MANY BAFFLES THE SNAP IS ABOUT TO BE ASKED FOR, read off the mesh it is handed.
+            # `Created N baffles` was recorded with nothing to compare it against, so a faceZone
+            # that came out under-filled - which is what the multi-zone algebra did - read exactly
+            # like a healthy run. Both stage names are read and the LATER one wins, because the
+            # redistribution moves zone faces between ranks after the stage that filled the zone
+            # and a serial plan has no redistribution at all.
+            report["face_zones"] = _face_zones_here(ws)
         if st.name == ZONES_STAGE:
             # READ THE FILE, NOT THE LOG, AND READ IT HERE.
             #
@@ -777,7 +814,17 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             return res
 
     # the verdicts the chain's own logs carry
-    report["snap"] = N.snappy_verdict(logs.get("snappyHexMesh", ""))
+    # THE COUNT IS REPORTED AGAINST THE COUNT THAT WAS ASKED FOR. `gate_snap` reads this dict and
+    # refuses a shortfall; `report["face_zones"]` is {} on a plan that is not baffled, which leaves
+    # `baffles_expected` None and the gate silent, exactly as it was.
+    report["snap"] = N.baffles_expected(
+        N.snappy_verdict(logs.get("snappyHexMesh", "")),
+        report.get("face_zones") or {},
+        # THE NAMES THE PLAN ASKED FOR, from the one function that enumerates them - the same list
+        # `native.stages` hands `preserveFaceZones`, so the decomposer cannot be told to preserve a
+        # zone this check has never heard of. Empty on a plan that is not baffled, which leaves
+        # `baffle_zones_missing` empty and the gate silent.
+        D.pre_snap_zone_names(zoned, solid_zone) if plan.baffled else ())
     report["split"] = N.split_verdict(logs.get("splitMeshRegions", ""))
     # `report["zones"]` is NOT set here: it is read off `constant/polyMesh/cellZones` in the stage
     # loop above, while that file still exists. This line used to parse the topoSet LOG with the
