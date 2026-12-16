@@ -588,7 +588,11 @@ def main(argv) -> int:
     why = P.refuse_for_grid_fit(plan)
     print("grid       " + (why[:140] if why else "the domain divides onto this background"))
 
-    # THE ZONE RULE, checked before anything runs.
+    # THE ZONE RULE, checked before anything runs - and THIS FILE'S OWN check, not the engine's.
+    # These two boxes are the only nesting anywhere on this route: `--window`/`--plate` is typed
+    # and `CHIP_BOX` is a constant beside it, so one typed around the other is a real typo. The
+    # product cannot reach the state at all (one zoned surface, containing material by
+    # complement), which is why the function below is here instead of in `plan.py`.
     boxes = {
         "coolant": P.Box("coolant", (x0, BAND_LO, z0), (x1, BAND_HI, z1)),
         "chip": chip_box,
