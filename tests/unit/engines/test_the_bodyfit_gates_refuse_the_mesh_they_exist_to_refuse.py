@@ -333,7 +333,15 @@ def test_a_report_with_no_per_axis_cell_cannot_clear_the_per_axis_arm():
     v = G.gate_position(SNAPPED_POSITION)
     assert v.passed is False
     assert "no per-axis cell reached this gate" in v.why
-    assert "cell_from_patch_areas" in v.why, "the verdict must name what to hand it"
+    # WHAT TO HAND IT IS NOW THE RESOLVER AND NOT THE LATTICE RULER. `cell_from_patch_areas` alone
+    # returns None on every wall this route snaps onto the CAD - measured, shares 0.6888 / 0.6949 /
+    # 0.7669 on C4h against a 0.95 floor - so naming it here told the reader to pass a field that
+    # cannot exist on a body-fitted mesh. `measure.delivered_cell` reads the cell off the octree
+    # area ladder when the lattice ruler refuses, and this arm is unjudged only when BOTH refuse.
+    assert "delivered_cell" in v.why, "the verdict must name what to hand it"
+    assert "Both of its rulers have to refuse" in v.why, (
+        "an absent cell_m now means two refusals and the verdict has to say so, or a reader "
+        "takes it for the one the lattice ruler gives on every snapped wall")
 
 
 def test_a_report_with_no_per_axis_block_cannot_clear_the_per_axis_arm():

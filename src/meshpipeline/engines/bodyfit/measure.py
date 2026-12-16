@@ -1365,6 +1365,204 @@ def cell_from_patch_areas(p: Patch, *, rel_tol: float = AREA_SAME_REL,
     return out
 
 
+#: One octree refinement level halves BOTH in-plane edges of a face, so one level is a factor of
+#: exactly 4 in face AREA. A graded patch's areas therefore sit on a 4**k ladder, and this is the
+#: base `cell_from_face_rungs` groups them by. It is the mesher's own arithmetic (hexRef8 splits a
+#: cell in all three directions) and not a fitted figure.
+RUNG_RATIO = 4.0
+
+#: How wide the dominant rung's OWN area distribution may be, as an interquartile spread over its
+#: median, before that median stops being the lattice area.
+#:
+#: THE RUNG SHARE ALONE IS NOT ENOUGH, and this is the one way the ladder can lie. Two cell sizes
+#: less than a factor of two apart in LENGTH land in the same 4**k rung, and then the rung's median
+#: sits between them - a number belonging to neither, which is exactly what `cell_from_patch_areas`
+#: refuses to return. An octree cannot produce that (its levels are a factor of 4 in area, so two
+#: sizes are always two rungs apart and the share floor catches them), but a graded block or an
+#: anisotropic base can, so the spread is measured rather than assumed.
+#:
+#: MEASURED ON TEN REAL ARMS against each arm's own blockMeshDict + snappyHexMeshDict control,
+#: 16 December (`/home/rehaan/snapexp_measure/rung_spread.py` and `rung_control.py`). Worst
+#: interquartile spread over the three axes, against the worst error in the cell it returned:
+#:
+#:     arm    worst iqr_rel    worst error vs the control
+#:     C4h       0.000835               0.0007%
+#:     B6h       0.000837               0.0007%
+#:     B6        0.000837               0.0004%
+#:     E4        0.010331               0.0000%
+#:     B4h       0.015103               0.0357%
+#:     B4        0.015195               0.0366%
+#:     D3        0.115620               1.7523%
+#:     D4        0.123910               1.2288%
+#:     H5        0.127728               1.1714%
+#:
+#: The relation is monotone in the WORST axis, and one bad axis poisons all three edges because the
+#: solve couples them: D3's z rung spreads 0.1156 over 298 faces and its x comes out -1.71% while
+#: its z comes out +1.74%, which is the signature of a single mis-read area (dx scales as sqrt(Az)
+#: and dz as 1/sqrt(Az)). So the bar is bracketed by measurement on BOTH sides - 0.0152 reads right
+#: to 0.037% and 0.1156 reads wrong by 1.75%, a 32x step with nothing between them - and 0.05 is
+#: the geometric middle of that gap. It is ten arms of one part and it says so.
+RUNG_SPREAD_BAR = 0.05
+
+
+def cell_from_face_rungs(p: Patch, *, pop_floor: float = AREA_POP_FLOOR,
+                         spread_bar: float = RUNG_SPREAD_BAR,
+                         angle_deg: float = AREA_AXIS_DEG,
+                         ratio: float = RUNG_RATIO) -> dict:
+    """The cell edges along all three axes, from the patch's face areas ON THE OCTREE LADDER.
+
+    WHY THIS EXISTS: `cell_from_patch_areas` IS A LATTICE RULER AND A BODY-FITTED WALL IS NOT A
+    LATTICE. That function needs `AREA_POP_FLOOR` of each axis's faces within `AREA_SAME_REL` of
+    one area. A snapped face is not an axis-aligned rectangle - its area is whatever the CAD is -
+    so the share collapses and the cell comes back None. Measured on the arms: 0.6888 / 0.6949 /
+    0.7669 on C4h against a 0.95 floor, 0.431 / 0.4091 / 0.3352 on B4. **So the gate that judges
+    whether a mesh is body-fitted had no bar to judge it against precisely when it WAS**, and
+    `gate_chain._gate_across` refused for a missing cell before `gate_across` ever ran.
+
+    WHAT IT DOES INSTEAD. One refinement level is a factor of `ratio` (4) in face area, so the areas
+    on one axis of a graded patch sit on rungs of a 4**k ladder anchored at that axis's smallest
+    face. Each face is put on its nearest rung, the DOMINANT rung must hold `pop_floor` of the
+    axis's faces, and that rung's MEDIAN area is the lattice area - the snap's two-sided smear moves
+    the quartiles and leaves the median where the lattice put it. Then the same arithmetic as the
+    lattice ruler: dx = sqrt(A_y * A_z / A_x).
+
+    IT IS THE SAME READING WHERE THE OLD ONE WORKS. On arm A, the pure staircase (every axis one
+    rung, share 1.0000, interquartile spread exactly 0), the two instruments return the same three
+    lengths: 7.5571 x 845.4286 x 99.9997 um, which is also the delivered plate's own plan figure.
+    On the nine arms the old one refuses it returns a cell that agrees with each arm's own
+    blockMeshDict + snappyHexMeshDict control to 0.0000%-1.7523% (see `RUNG_SPREAD_BAR`).
+
+    EVERY INPUT IS STILL A READING OFF THE MESH. No planned or requested figure enters here either;
+    the control above is used to CHECK this function and is not consulted by it.
+
+    Returns `cell_m` as a 3-tuple, or None with `why` set, plus the per-axis ladder as evidence.
+    """
+    import numpy as np
+
+    name = getattr(p, "name", "the patch")
+    out: dict = {"cell_m": None, "axes": [], "faces": int(len(p.area)), "why": ""}
+    if not len(p.area):
+        out["why"] = f"patch {name!r} has no faces, so it has no areas to read a cell from"
+        return out
+
+    cos_lim = np.cos(np.radians(angle_deg))
+    nrm = np.asarray(p.normal, dtype=float)
+    area = np.asarray(p.area, dtype=float)
+    log_ratio = float(np.log(ratio))
+    modal: list[float | None] = []
+    aligned_any = np.zeros(len(area), dtype=bool)
+    for axis in range(3):
+        keep = np.abs(nrm[:, axis]) > cos_lim
+        aligned_any |= keep
+        a = area[keep]
+        rec: dict = {"axis": axis, "faces": int(keep.sum())}
+        if not len(a):
+            rec.update({"modal_area_m2": None, "share": 0.0, "rungs": 0, "dominant_rung": None,
+                        "iqr_rel": None})
+            modal.append(None)
+            out["axes"].append(rec)
+            continue
+        # THE ANCHOR IS THE AXIS'S OWN SMALLEST FACE, which only sets where the rung boundaries
+        # fall. A rogue tiny face shifts every face by the same whole number of rungs and leaves
+        # the dominant rung's membership alone; what it can do is straddle one population across
+        # two rungs, which LOWERS the share and lands in a refusal. The unsafe direction is closed.
+        amin = float(a.min())
+        rung = np.rint(np.log(a / amin) / log_ratio).astype(np.int64)
+        ks, cnt = np.unique(rung, return_counts=True)
+        top = int(cnt.argmax())
+        k = int(ks[top])
+        share = float(cnt[top]) / float(len(a))
+        d = a[rung == k]
+        q25, q50, q75 = (float(v) for v in np.percentile(d, [25.0, 50.0, 75.0]))
+        iqr_rel = float((q75 - q25) / q50) if q50 > 0 else float("inf")
+        rec.update({"modal_area_m2": q50, "share": share, "rungs": int(len(ks)),
+                    "dominant_rung": k, "iqr_rel": iqr_rel,
+                    "spread_rel": float((a.max() - a.min()) / max(abs(q50), 1e-300))})
+        modal.append(q50 if (share >= pop_floor and iqr_rel <= spread_bar) else None)
+        out["axes"].append(rec)
+
+    out["axis_aligned_share"] = float(aligned_any.mean())
+    missing = [r["axis"] for r in out["axes"] if r["faces"] == 0]
+    if missing:
+        out["why"] = (
+            f"patch {name!r} has no faces normal to axis/axes {missing} within {angle_deg:g} "
+            f"degrees, so the area of a face on that axis is unknown and the cell cannot be "
+            f"solved. Face counts by axis: "
+            f"{[(r['axis'], r['faces']) for r in out['axes']]}")
+        return out
+    weak = [(r["axis"], round(r["share"], 6)) for r in out["axes"] if r["share"] < pop_floor]
+    wide = [(r["axis"], round(r["iqr_rel"], 6)) for r in out["axes"]
+            if r["iqr_rel"] is not None and r["iqr_rel"] > spread_bar]
+    bad = []
+    if weak:
+        bad.append(f"no single rung of the {ratio:g}**k area ladder holds {pop_floor:g} of the "
+                   f"faces on axis/share {weak}, so this patch carries more than one cell size on "
+                   f"that axis and a median over them would belong to neither")
+    if wide:
+        bad.append(f"the dominant rung's own interquartile spread is over the "
+                   f"{spread_bar:g} bar on axis/spread {wide}, so its median is not a lattice area "
+                   f"- measured, a spread this wide reads the cell 1.17% to 1.75% wrong")
+    if bad:
+        out["why"] = (f"patch {name!r}: " + "; ".join(bad) + ". Rungs by axis: "
+                      f"{[(r['axis'], r['rungs'], r['dominant_rung']) for r in out['axes']]}")
+        return out
+
+    ax, ay, az = modal
+    out["cell_m"] = (float(np.sqrt(ay * az / ax)),
+                     float(np.sqrt(ax * az / ay)),
+                     float(np.sqrt(ax * ay / az)))
+    return out
+
+
+def delivered_cell(p: Patch, **kw) -> dict:
+    """The cell the mesh HAS, from whichever of the two rulers can read this patch.
+
+    `cell_from_patch_areas` first, because on a lattice it is exact and its precondition is the
+    tighter one; `cell_from_face_rungs` when the lattice ruler refuses, which on this route is the
+    normal case and not the exception - a wall ON the CAD is not a lattice.
+
+    THIS IS THE ONLY FUNCTION THE PRODUCT SHOULD CALL for a delivered cell. Both sub-reports come
+    back whole under `lattice` and `rungs`, and `instrument` names which one answered, so a reader
+    can always see that the lattice ruler refused and why. `cell_m`, `axes` and `faces` keep the
+    shape and the meaning `cell_from_patch_areas` published, so every existing consumer of
+    `report.regions.<r>.cell` reads the same keys: `axes` stays the LATTICE evidence, because the
+    per-axis modal-area share is the figure that says whether these walls are grid-quantised.
+    """
+    lattice = cell_from_patch_areas(p, **{k: v for k, v in kw.items()
+                                         if k in ("rel_tol", "pop_floor", "angle_deg")})
+    out: dict = {
+        "cell_m": lattice.get("cell_m"),
+        "why": "",
+        "instrument": "modal_area",
+        "faces": lattice.get("faces"),
+        "axes": lattice.get("axes") or [],
+        "axis_aligned_share": lattice.get("axis_aligned_share"),
+        "lattice_why": lattice.get("why") or "",
+        "rung_why": "",
+        "lattice": lattice,
+        "rungs": None,
+    }
+    if lattice.get("cell_m") is not None:
+        return out
+    rungs = cell_from_face_rungs(p, **{k: v for k, v in kw.items()
+                                       if k in ("pop_floor", "spread_bar", "angle_deg", "ratio")})
+    out["rungs"] = rungs
+    out["rung_why"] = rungs.get("why") or ""
+    out["rung_axes"] = rungs.get("axes") or []
+    if rungs.get("cell_m") is not None:
+        out["cell_m"] = rungs["cell_m"]
+        out["instrument"] = "rung_median"
+        return out
+    # BOTH REFUSED, so there genuinely is no cell here and the gate's precondition is honest. Both
+    # reasons travel: a caller that only saw one of them could not tell a patch with no
+    # axis-aligned face from a patch carrying two cell sizes.
+    out["instrument"] = ""
+    out["why"] = (f"neither cell instrument could read this patch. The lattice ruler says: "
+                  f"{lattice.get('why') or 'no reason recorded'}. The octree-ladder ruler says: "
+                  f"{rungs.get('why') or 'no reason recorded'}")
+    return out
+
+
 def wall_clusters(p: Patch, axis: int, *, tol: float = CLUSTER_TOL_M,
                   band: tuple[float, float] | None = None,
                   depth_axis: int = 1) -> list[tuple[float, int, float]]:

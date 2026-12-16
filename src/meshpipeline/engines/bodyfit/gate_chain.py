@@ -264,6 +264,17 @@ def _gate_across(ctx: GateCtx) -> tuple[bool, str]:
     # median and the measured pitch (`n = med / across_cell_m`) and never reads `across["across"]`,
     # so requiring that field here refused every run on a figure the gate does not use - and
     # nothing in src/ ever filled it. The pitch it divides by genuinely has to be there.
+    #
+    # AND THIS BRANCH USED TO BE THE VERDICT ON EVERY BODY-FITTED MESH, which made it a refusal
+    # dressed as a measurement. The row's `cell_m` came from `measure.cell_from_patch_areas` alone,
+    # a LATTICE ruler: it reads a cell exactly when the snap moved nothing and returns None when the
+    # wall is actually on the CAD. So on C4h - 0.0027 um area-weighted from the part, Mesh OK on
+    # both regions, zero interface faces over the skew bar - this returned UNDER_RESOLVED without
+    # `gates.gate_across` ever running, and the same was true of the 10 Dec delivered plate.
+    # `measure.delivered_cell` now falls back to the octree area ladder, so the gate reaches its own
+    # logic on all ten measured arms and this branch fires only when BOTH rulers refuse, which is a
+    # patch that genuinely carries more than one cell size per axis. The reasons from both travel in
+    # `cell_why`; `cell_instrument` on the same row names whichever one answered.
     if across_cell is None:
         return False, refuse(
             "[GEOMETRY] the cells across the channel were not measured, so there is no evidence "

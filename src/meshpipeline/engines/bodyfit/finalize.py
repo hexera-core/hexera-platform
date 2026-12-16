@@ -168,6 +168,13 @@ def quality_of(ws: Path, report: dict) -> dict:
             # THE THREE THIS ROUTE EXISTS FOR, per region, because only the fluid has them
             "cell_m": cell.get("cell_m"),
             "cell_why": cell.get("why") or "",
+            # WHICH RULER READ IT, because the two answer on different preconditions and a
+            # reader comparing two deliveries has to be able to tell them apart. "modal_area"
+            # is `measure.cell_from_patch_areas`, exact on a lattice; "rung_median" is
+            # `measure.cell_from_face_rungs`, which is what a snapped wall needs; "" is both
+            # refusing, and then `cell_m` is null and `cell_why` carries both reasons.
+            "cell_instrument": cell.get("instrument") or "",
+            "cell_lattice_why": cell.get("lattice_why") or "",
             "cells_across": across.get("across"),
             "width_median_m": across.get("median_m"),
             "width_cv": across.get("cv"),

@@ -564,8 +564,15 @@ def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_
         patch_out["patch"] = p
     out["wall_patch"] = wall
     out["wall_faces"] = len(p)
-    cell = MS.cell_from_patch_areas(p)
+    # BOTH RULERS, because one of them cannot read a body-fitted wall. `delivered_cell` runs
+    # the lattice ruler first and the octree-ladder ruler when that refuses, and publishes
+    # which one answered. The lattice ruler ALONE returned None on every castellated arm and
+    # on the 10 Dec delivered plate, and a null cell here is what made `gate_position` refuse
+    # a wall 0.0027 um from the CAD for want of a bar and `gate_chain._gate_across` refuse
+    # with UNDER_RESOLVED before `gates.gate_across` ever ran.
+    cell = MS.delivered_cell(p)
     out["cell"] = cell
+    out["cell_instrument"] = cell.get("instrument") or ""
     out["across"] = MS.cells_across(p, across_axis, across_passage_m, band=band,
                                     depth_axis=depth_axis)
     # FILL THE COUNT, which `measure.cells_across` leaves as None with the comment "filled by the

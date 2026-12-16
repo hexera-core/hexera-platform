@@ -181,9 +181,46 @@ POSITION_TAIL_SHARE = 0.001
 #: tol_frac 0.02, 0.7979% over 307 and one mode at 0.03, 1.0024% at 0.05, 1.8934% at 0.10, and
 #: 9.3596% with seven modes at the shipped 0.30. A +-30% window about a 98.2422 um passage admits
 #: every gap from 68.77 to 127.71 um, which is about 130 non-channel gaps beside the ~319 real
-#: ones, so the 9.5% is the WINDOW's spread and not the part's. The CAD is unimodal near 0.89%
-#: through this very instrument once the window isolates the channel population. The bar is still
-#: not moved: what needs re-deriving is the admission window, not the number.
+#: ones, so the 9.5% is the WINDOW's spread and not the part's.
+#:
+#: AND A TIGHTER WINDOW IS NOT THE FIX, WHICH IS THE ANSWER TO THAT. Driven 16 December on the
+#: arms themselves (`/home/rehaan/snapexp_measure/tol_frac_settles.py`), at the same declared
+#: 98.2422 um passage, mesh and CAD in the same box:
+#:
+#:     tol_frac   arm A, the pure staircase          C4h, wall 0.0027 um from the CAD
+#:     0.30       3 gaps,  3.8222% CV, 2 modes FAIL  15 gaps, 11.2827% CV, 6 modes FAIL
+#:     0.10       3 gaps,  3.8222% CV, 2 modes FAIL   8 gaps,  7.3287% CV, 2 modes FAIL
+#:     0.05       1 gap,   0.0000% CV, 1 mode  PASS  every gap off the window, so FAIL
+#:     0.03       1 gap,   0.0000% CV, 1 mode  PASS  every gap off the window, so FAIL
+#:     0.02       1 gap,   0.0000% CV, 1 mode  PASS  every gap off the window, so FAIL
+#:
+#: **Tightening the window INVERTS the gate**: at 0.05 and below it PASSES the staircase and
+#: REFUSES the body-fitted mesh. It passes the staircase because a +-5% window about 98.2422 um
+#: leaves arm A exactly ONE surviving gap - 98.2422 um, 13.0000 of its own 7.5571 um cell - and one
+#: gap has a CV of zero and one population by definition. It refuses C4h because the part's
+#: channels in that window are about 105 um, so none of C4h's 19 gaps is within 5% of the DECLARED
+#: passage. The 0.7403% / one-mode reading of the whole CAD is the same artefact one scale up.
+#:
+#: TWO OF THOSE READINGS CANNOT FALSIFY ANYTHING AT ALL, by arithmetic. A gap set confined to
+#: [(1-t)P, (1+t)P] has a maximum possible CV of exactly t, with half the mass at each end, so at
+#: t <= this bar the CV arm cannot fail whatever the geometry is; and the window is 2tP wide
+#: against `measure._modes`'s bounded 5 um clustering tolerance, so at 2tP < 5 um - t < 0.0255 at a
+#: 98.2422 um passage - every admitted gap is ONE population by construction. At t = 0.02 both
+#: hold, so that reading is the window reported back and not a measurement of the part.
+#:
+#: WHAT AN INDEPENDENT INSTRUMENT SAYS. Ray-casting `fluid.stl` along x (no admission window, no
+#: cluster tolerance, 52,334 facets, `cad_width_raycast.py`): in the arms' own box the fluid runs
+#: are median 110.0050 um at 15.6160% CV, minimum 102.5468 and maximum 250.8357, with 9.86% of them
+#: in 96 to 104 um. There is no ~100 um channel population in that box at all. So the 10.9751% this
+#: instrument reads there is the PART, and the arm is not refusing a defect the mesh invented.
+#:
+#: SO THE BAR IS STILL NOT MOVED AND NEITHER IS THE WINDOW. The shipped 0.30 is the only one of the
+#: five at which both arms can fail and the staircase does fail. What separates a quantised wall
+#: from a body-fitted one AT that window is not the CV and not the mode count but the PHASE: arm A's
+#: width populations sit 0.0000 of a cell off a whole number of its own cells, while C4h's worst
+#: sits 0.4160 off and the CAD's own worst sits 0.4214. That statistic is already computed inside
+#: `_populations`, which prints every population in cells; it is not an arm of this gate, and
+#: making it one needs its own battery and its own measured bar.
 WIDTH_CV_BAR = 0.02
 
 #: WHAT THIS MODULE'S OWN INSTRUMENT READS FOR THE CUSTOMER'S CAD, so the verdict quotes a figure
@@ -192,13 +229,23 @@ WIDTH_CV_BAR = 0.02
 #: populations; `fluid.stl` reads 9.5512% over 448 gaps, and a window that isolates the channel
 #: population reads under 1% (see `WIDTH_CV_BAR`), so this is a reading of the 0.30 window.
 #: `gate_across` prints it - but only on a report that carries a `cell_m`, because
-#: `gate_chain._gate_across` refuses for a missing cell before it calls the gate, and `cell_m` is
-#: null on every body-fitted arm measured so far AND on the 10 Dec delivered plate.
+#: `gate_chain._gate_across` refuses for a missing cell before it calls the gate. THAT IS NO
+#: LONGER WHAT HAPPENS ON A BODY-FITTED ARM: `measure.delivered_cell` reads the cell off the
+#: octree area ladder when the lattice ruler refuses, so the gate now runs on all ten arms and
+#: REFUSES C4h on this arm and on the mode count - 11.2827% CV and 6 populations against the
+#: CAD's own 10.9751% and 6 in the same window, a ratio of 1.0280. The 10 Dec delivered plate's
+#: `cell_m` cannot be re-read either way: that mesh is gone.
 CAD_MEASURED_CV = 0.095248
 
 #: A width distribution with more than this many populations is quantised, whatever its CV.
 #: MEASURED AGAINST THE SAME CAD AND NOT MET BY IT: the part itself returns 7 populations whole and
 #: 6 in the snapexp window, so like `WIDTH_CV_BAR` this is an arm no mesh of this part clears.
+#:
+#: AND IT CANNOT BE RESCUED BY NARROWING `cells_across(tol_frac=...)` EITHER - see `WIDTH_CV_BAR`
+#: for the five-row table. Below tol_frac 0.0255 at a 98.2422 um passage the admission window is
+#: narrower than `measure._modes`'s own 5 um bounded clustering tolerance, so this arm reads ONE
+#: population by construction; and at 0.05 the window leaves arm A, a pure staircase, a single
+#: surviving gap and PASSES it. Both bars stay where they are.
 MAX_WIDTH_MODES = 1
 
 #: The customer's range, and the product's own `passage.PASSAGE_CELLS_ACROSS` of 13 sits inside it.
@@ -462,15 +509,24 @@ def _unreadable(name: str, **values) -> Verdict | None:
 def _axis_cells(cell) -> tuple[tuple[float, ...] | None, str]:
     """The three delivered cell edges, or None and why they are not readable.
 
-    THE SHAPE IS `measure.cell_from_patch_areas`'s `cell_m` FIELD: three lengths in metres in axis
+    THE SHAPE IS `measure.delivered_cell`'s `cell_m` FIELD: three lengths in metres in axis
     order, each solved from one patch's own face areas. Nothing planned or requested may enter
     here; the bar is a fraction of the cell the mesh HAS.
+
+    AND IT IS NO LONGER NULL ON A BODY-FITTED WALL. `cell_from_patch_areas` alone is a lattice
+    ruler - it needs one face area per axis, which a wall snapped onto the CAD does not have -
+    so this arm refused C4h, whose wall is 0.0027 um from the part, FOR BEING BODY-FITTED.
+    `measure.delivered_cell` falls back to `cell_from_face_rungs`, which reads the cell off the
+    mesher's own 4**k area ladder, and the runner now publishes that. A null `cell_m` here now
+    means BOTH rulers refused.
     """
     if cell is None:
         return None, ("no per-axis cell reached this gate, so there is no bar to judge the "
                       "per-axis wall error against and the per-axis arm cannot be cleared. Pass "
-                      "`measure.cell_from_patch_areas(p)['cell_m']` as `cell_m`, or carry it on "
-                      "the report under the same key")
+                      "`measure.delivered_cell(p)['cell_m']` as `cell_m`, or carry it on "
+                      "the report under the same key. Both of its rulers have to refuse for "
+                      "that field to be absent: the lattice one on a snapped wall, and the "
+                      "octree-ladder one on a patch with more than one cell size per axis")
     try:
         trip = tuple(float(c) for c in cell)
     except (TypeError, ValueError):
@@ -509,7 +565,7 @@ def gate_position(error: dict, cell_m=None) -> Verdict:
     """Is the wall where the CAD says it is, PER AXIS, against that axis's own cell.
 
     `error` is `measure.wall_position_error`'s report. `cell_m` is the delivered cell along each
-    axis, three lengths in metres in axis order, which is `measure.cell_from_patch_areas`'s
+    axis, three lengths in metres in axis order, which is `measure.delivered_cell`'s
     `cell_m` field; it is read off `error["cell_m"]` when the caller passes nothing.
 
     WHY PER AXIS. A wall quantised onto a lattice can only sit on a lattice plane, so its error
