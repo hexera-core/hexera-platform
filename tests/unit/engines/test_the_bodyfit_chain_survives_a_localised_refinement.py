@@ -188,9 +188,10 @@ def test_the_product_names_exactly_one_zoned_surface():
 
     `dicts.snappy` writes one `refinementSurfaces` entry with `cellZoneInside inside` per `zoned`
     pair, and NO ZONED SURFACE MAY CONTAIN ANOTHER: measured in image 1:bd444ec2fa19 on two nested
-    boxes through `snappy` and `block_mesh`, the contained zone comes out `zoneInner size:0` while
-    `zoneOuter` takes all 12,802 cells, snappy exiting 0. Two disjoint boxes on the same background
-    give `zoneLeft size:10272  zoneRight size:10272`.
+    boxes through `snappy` and `block_mesh`, the CONTAINED zone comes out empty and the containing
+    one absorbs it - `zoneOuter size:12802  zoneInner size:0`, snappy exiting 0. Two disjoint boxes
+    on the same background give `zoneLeft size:10272  zoneRight size:10272`. (Both figures are the
+    zones' own sizes off `constant/polyMesh/cellZones`, not the mesh's cell count.)
 
     `plan.zones_are_separable` used to refuse that state and had NO caller in `src/` - the third
     check on this engine found with none - while three product docstrings cited it as "the check".
