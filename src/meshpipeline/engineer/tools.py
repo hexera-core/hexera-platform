@@ -74,6 +74,13 @@ LOOK = [
            "count": {"type": "integer", "description": "how many to list (20 unless set)"},
            "closeups": {"type": "integer", "description": "close-up pictures of the worst spots (3 unless set)"}},
           []),
+    _tool("look_y_plus", "The first layer height for a y+ (CFD), worked out by the platform's own wall estimate: a "
+          "flat plate for a flow round a body (on its length), a smooth pipe for a flow through one (on its "
+          "diameter). Give the speed and the fluid (air or water) or its kinematic viscosity. The result's look "
+          "id is the source of a first_mm.",
+          {"y_plus": {"type": "number"}, "speed_m_s": {"type": "number"}, "length_mm": {"type": "number"},
+           "fluid": {"type": "string", "enum": ["air", "water"]}, "nu_m2_s": {"type": "number"},
+           "flow": {"type": "string", "enum": ["external", "internal"]}}, ["y_plus", "length_mm"]),
     _tool("look_views", "Look at a built mesh: the views you choose, drawn as one numbered sheet with a caption per "
           "view. Each build lists its bad spots (S1, S2 ...: worst shapes, inverted elements, growth jumps, layer "
           "gaps, thin walls short of elements, places where the size missed the ask). Show the ones you want to see, "
@@ -141,6 +148,21 @@ ACT = [
           "body's longest side and says so - a wing's flow is along its chord, not its span.",
           {"direction": {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
            "sources": _sources("direction")}, ["direction", "sources"]),
+    _tool("set_domain", "CFD external: the far-field box round the body - how far it reaches upstream, downstream, "
+          "to the sides, above and below the body (in mm, or in body lengths along the flow with unit 'lengths'), "
+          "the cell size far out (far_cell_mm), and split_box: true for its own inlet and outlet faces (with a "
+          "ground: inlet, outlet, sides and top) instead of one far-field face. Leave a side out to keep the "
+          "route's own.",
+          {"upstream": {"type": "number"}, "downstream": {"type": "number"}, "sides": {"type": "number"},
+           "top": {"type": "number"}, "bottom": {"type": "number"},
+           "unit": {"type": "string", "enum": ["mm", "lengths"]}, "far_cell_mm": {"type": "number"},
+           "split_box": {"type": "boolean"},
+           "sources": _sources("upstream", "downstream", "sides", "top", "bottom", "far_cell_mm")}, []),
+    _tool("set_ground", "CFD external: the body stands on the ground (a road, a floor, a runway): the box's floor is "
+          "laid under it, across the up axis, where the body meets it. `up` is which way is up in the file. "
+          "on: false takes the ground away (the body in free air).",
+          {"up": {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]}, "on": {"type": "boolean"},
+           "sources": _sources("up")}, []),
     _tool("set_engine", "Choose the engine by what the user means and the job needs (look_engines). `meaning`: "
           "what in their words or the part called for it; as_asked: true when the user's words chose it.",
           {"engine": {"type": "string"}, "meaning": {"type": "string"}, "as_asked": {"type": "boolean"}},

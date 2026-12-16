@@ -25,6 +25,9 @@ from typing import Any
 OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides")
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)
+#: the far-field box's sides a domain command can set (CFD)
+DOMAIN_SIDES = ("upstream", "downstream", "sides", "top", "bottom")
+AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
 CELLS_NEED_OK = 20_000_000
 
 
@@ -214,6 +217,26 @@ class Checker:
                 add("faces: two or more faces (F12, F13...) that touch")
             else:
                 add(self.places(faces, "faces"))
+        elif op == "domain":
+            if str(c.get("unit") or "mm") not in ("mm", "lengths"):
+                add("unit: mm, or lengths (the body's length along the flow)")
+            keys = [k for k in DOMAIN_SIDES if c.get(k) is not None]
+            for k in keys:
+                v = _num(c.get(k))
+                if v is None or v <= 0:
+                    add(f"{k} must be above 0")
+                else:
+                    add(self.source(c, k))
+            if c.get("far_cell_mm") is not None:
+                add(self.length(c, "far_cell_mm", w))
+            if not keys and c.get("far_cell_mm") is None and c.get("split_box") is None:
+                add("give at least one of " + ", ".join(DOMAIN_SIDES) + ", far_cell_mm or split_box")
+        elif op == "ground":
+            if c.get("on", True):
+                if str(c.get("up") or "") not in AXES:
+                    add("up: which way is up in the file (+z, -y ...): the ground lies under the body")
+                else:
+                    add(self.source(c, "up"))
         elif op == "engine":
             name = str(c.get("name") or "")
             if name not in self.engines:

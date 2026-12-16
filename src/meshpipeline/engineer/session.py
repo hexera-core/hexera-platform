@@ -23,6 +23,7 @@ from meshpipeline.contracts.model_inference import ModelRoundResult, assistant_t
 from meshpipeline.engineer import acceptance as ACC
 from meshpipeline.engineer import catalog as CAT
 from meshpipeline.engineer import checker as CHK
+from meshpipeline.engineer import controls as CTL
 from meshpipeline.engineer import numbers as NUM
 from meshpipeline.engineer import picture_set as PS
 from meshpipeline.engineer import pictures as PIC
@@ -1128,6 +1129,36 @@ class EngineerSession:
                             "Group a sliver face with ONE neighbour on the same side, or size the sliver instead "
                             "(set_size on it)")
         return ""
+
+    def _t_set_domain(self, a, out):
+        c = {"op": "domain", "sources": a.get("sources") or {}, "unit": a.get("unit") or "mm"}
+        for key in (*CTL.DOMAIN_SIDES, "far_cell_mm", "split_box"):
+            if a.get(key) is not None:
+                c[key] = a[key]
+        return self._add(c)
+
+    def _t_set_ground(self, a, out):
+        return self._add({"op": "ground", "up": a.get("up"), "on": a.get("on", True),
+                          "sources": a.get("sources") or {}})
+
+    def _t_look_y_plus(self, a, out):
+        from meshpipeline.engines import cfd_requirements as CR
+        physics = {"velocity_ms": a.get("speed_m_s"), "nu_m2s": a.get("nu_m2_s"), "fluid": a.get("fluid"),
+                   "flow": a.get("flow") or "external"}
+        try:
+            h, missing, how = CR.y_plus_height(float(a.get("y_plus") or 0), physics,
+                                               length_m=float(a.get("length_mm") or 0) * 1e-3,
+                                               length_from="the length you gave")
+        except (TypeError, ValueError) as exc:
+            return {"refused": f"the estimate could not be worked out: {exc}"}
+        if h is None:
+            return {"refused": "missing for the estimate: " + ", ".join(missing)}
+        return {"look": self._look_id("look_y_plus", a), "y_plus": a.get("y_plus"),
+                "first_layer_mm": round(h * 1e3, 6), "reynolds": how.get("reynolds"),
+                "friction": how.get("friction"), "laminar": how.get("laminar"),
+                "measured_at": "the first cell's centre" if how.get("at_centre") else "the first cell's full height",
+                "how": f"{'smooth pipe' if physics['flow'] == 'internal' else 'flat plate'} friction at Re "
+                       f"{how.get('reynolds'):g} on {a.get('length_mm'):g} mm"}
 
     def _t_set_count_target(self, a, out):
         return self._add({"op": "count_target", "elements": a.get("elements"), "sources": a.get("sources")})

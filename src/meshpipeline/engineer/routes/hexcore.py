@@ -275,6 +275,25 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
         elif op == "expression_size":
             done("the hex core takes no formula size: give it as a size on faces or a graded size from the wall",
                  ok=False)
+        elif op == "domain":
+            far = c.get("far_cell_mm")
+            if far:
+                plan["far_m"] = max(float(far) * m, float(plan.get("wall_m") or 0.0))
+            done(_domain_words(plan, c), ok=not (c.get("bottom") and c.get("top") is not None
+                                                  and abs(float(c["bottom"]) - float(c["top"])) > 1e-9
+                                                  and not plan.get("ground")))
+        elif op == "ground":
+            if not c.get("on", True):
+                done("no ground: the body is in free air" if not plan.get("ground") else
+                     "the run's own ground stays: it was declared with the job", ok=not plan.get("ground"))
+            elif plan.get("ground"):
+                g = plan["ground"]
+                done(f"the body stands on the ground: the box's floor across {'xyz'[int(g['axis'])]} under it, at "
+                     f"{float(g['at_m']) * 1e3:.4g} mm (where the body meets it: {g.get('contact')})"
+                     + ("; the box has its own inlet, outlet, sides and top" if plan.get("box_patches") else ""))
+            else:
+                done("no ground was laid: " + str(plan.get("_ground_note") or "the hex core could not lay it"),
+                     ok=False)
         elif op == "optimise":
             method = str(c.get("method") or "")
             if method == "straight_midsides":
@@ -314,6 +333,52 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                             "note": f"the hex core has no setting for {str(c.get('op')).replace('_', ' ')}; nothing "
                                     "changed for it"})
     return plan
+
+
+def _domain_words(plan: dict[str, Any], c: dict[str, Any]) -> str:
+    """The box the hex core planned, side by side with what the command asked (mm)."""
+    ax, sign = int(plan.get("flow_axis") or 0), int(plan.get("flow_sign") or 1)
+    bmin, bmax = plan.get("body_min") or [0, 0, 0], plan.get("body_max") or [0, 0, 0]
+    dmin, dmax = plan.get("domain_min") or [0, 0, 0], plan.get("domain_max") or [0, 0, 0]
+    up = (float(bmin[ax]) - float(dmin[ax])) if sign > 0 else (float(dmax[ax]) - float(bmax[ax]))
+    down = (float(dmax[ax]) - float(bmax[ax])) if sign > 0 else (float(bmin[ax]) - float(dmin[ax]))
+    g = plan.get("ground") or {}
+    vert = int(g["axis"]) if g else 2 if ax != 2 else 1
+    side = next(i for i in range(3) if i not in (ax, vert))
+    sides = min(float(bmin[side]) - float(dmin[side]), float(dmax[side]) - float(bmax[side]))
+    top, bottom = float(dmax[vert]) - float(bmax[vert]), float(bmin[vert]) - float(dmin[vert])
+    ruler = float(plan.get("ruler_m") or 0) * 1e3
+    words = (f"the box reaches {up * 1e3:.4g} mm upstream, {down * 1e3:.4g} mm downstream, {sides * 1e3:.4g} mm to "
+             f"the sides, {top * 1e3:.4g} mm above" + ("" if g else f" and {bottom * 1e3:.4g} mm below")
+             + f" the body (its length along the flow, {ruler:.4g} mm, is the unit the margins are kept in)")
+    if plan.get("blockage"):
+        words += "; it was widened where the body would block too much of the flow"
+    if c.get("far_cell_mm"):
+        words += f"; far cells {float(plan['far_m']) * 1e3:.4g} mm"
+    if c.get("bottom") and not g and c.get("top") is not None and abs(float(c["bottom"]) - float(c["top"])) > 1e-9:
+        words += ("; the hex core keeps the box the same distance above and below a body in free air, so "
+                  f"{float(c['top']):g} is used for both (a ground would lay the floor where the body meets it)")
+    return words
+
+
+def _with_ground(state: dict[str, Any], c: dict[str, Any] | None, dom: dict[str, Any] | None) -> dict[str, Any]:
+    """The run's state with the engineer's ground (named 'ground', under the up axis it gave) and the box split it
+    asked: the intake's own records, so the hex core lays them as it lays a declared ground (driver.ground_of)."""
+    from meshpipeline.engines.ground_plane import is_ground
+    s = dict(state)
+    rows = [dict(p) for p in s.get("intake_patches") or [] if isinstance(p, dict)]
+    if c is not None:
+        rows = [p for p in rows if not is_ground(str(p.get("name") or ""), str(p.get("type") or ""))]
+        if c.get("on", True):
+            rows.append({"name": "ground", "type": "wall"})
+            s["up_axis"] = str(c.get("up") or s.get("up_axis") or "+z")
+    if dom is not None and dom.get("split_box"):
+        names = {str(p.get("type") or "") for p in rows}
+        rows += [p for p in ({"name": "inlet", "type": "inlet"}, {"name": "outlet", "type": "outlet"},
+                             {"name": "sides", "type": "patch"}, {"name": "top", "type": "patch"})
+                 if p["type"] not in names or p["name"] in ("sides", "top")]
+    s["intake_patches"] = rows
+    return s
 
 
 def _edge_ids(scene: dict[str, Any]) -> set[str]:
@@ -497,14 +562,47 @@ def _plan(job: dict[str, Any]) -> None:
         if not (ws / CAD_RECORD).exists():
             from meshpipeline.engines.bodyfit.wrapped_run import REASON_STL
             wrap = REASON_STL
+        gnd = next((c for c in reversed(controls) if c.get("op") == "ground"), None)
+        dom = next((c for c in reversed(controls) if c.get("op") == "domain"), None)
+        if gnd is not None or (dom is not None and dom.get("split_box")):
+            state = _with_ground(state, gnd, dom)
+        ground_note = ""
         try:
             plan = plan_case(ws, state, wrap_reason=wrap)
         except GroundUnusable as exc:
-            result["error"] = str(exc)
-            return
+            if gnd is None:
+                result["error"] = str(exc)
+                return
+            # LOCAL FIX, NEVER FATAL: the engineer's ground cannot lie under this flow - planned in free air, said
+            ground_note = str(exc)
+            state = _with_ground(state, {"on": False}, dom)
+            plan = plan_case(ws, state, wrap_reason=wrap)
         if plan is None:
             result["error"] = "the hex core found no closed wall to plan on"
             return
+        sides = {k: v for k, v in (dom or {}).items() if k in ("upstream", "downstream", "sides", "top", "bottom")
+                 and v}
+        if sides:
+            # THE ENGINEER'S BOX: its margins in the planner's unit (the body's length along the flow), then planned
+            # again so the box, the wake and the estimate all follow
+            ruler = float(plan.get("ruler_m") or 0.0)
+            lengths = str(dom.get("unit") or "mm") == "lengths"
+            ext = {key: (float(sides[k]) if lengths else float(sides[k]) * 1e-3 / max(ruler, 1e-12))
+                   for k, key in (("upstream", "upstream"), ("downstream", "downstream"), ("sides", "lateral"),
+                                  ("top", "vertical")) if k in sides}
+            if "bottom" in sides and "vertical" not in ext:
+                ext["vertical"] = float(sides["bottom"]) if lengths else float(sides["bottom"]) * 1e-3 / max(ruler, 1e-12)
+            ffp = ws / "far_field_request.json"
+            try:
+                ff = json.loads(ffp.read_text()) if ffp.exists() else {}
+            except ValueError:
+                ff = {}
+            ff = ff if isinstance(ff, dict) else {}
+            ff["requested_extents"] = {**(ff.get("requested_extents") or {}), **ext}
+            ffp.write_text(json.dumps(ff))
+            plan = plan_case(ws, state, wrap_reason=wrap) or plan
+        if ground_note:
+            plan["_ground_note"] = ground_note
         plan = plan_overrides(plan, controls, scene, result["applied"])
         if plan.get("layer_groups"):
             _write_groups(ws, plan, scene, scene_path.with_suffix(".npz"))
