@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@300;400;500;600&family=Cormorant:wght@600&family=Geist:wght@300;400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <!-- SETTINGS BEFORE THE FIRST PAINT (shell/appearance.js keeps the same two keys): a light page never flashes dark -->
-<script>try{var d=document.documentElement,s=localStorage,v;d.dataset.theme=s.getItem("hexera.theme")==="light"?"light":"dark";v=s.getItem("hexera.viewport");d.dataset.viewport=/^(cae|softblue|charcoal|neutral|studio|teal|blueprint|slate)$/.test(v)?v:"cae"}catch(e){}</script>
+<script>try{var d=document.documentElement,s=localStorage,v;d.dataset.theme=s.getItem("hexera.theme")==="light"?"light":"dark";v=s.getItem("hexera.viewport");d.dataset.viewport=/^(cae|softblue|charcoal|neutral|studio|teal|blueprint|slate)$/.test(v)?v:"charcoal"}catch(e){}</script>
 <link rel="stylesheet" href="/static/css/tokens.css">
 <link rel="stylesheet" href="/static/css/shell.css">
 <link rel="stylesheet" href="/static/css/chat.css">
@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="/static/css/workbench.css">
 <link rel="stylesheet" href="/static/css/review.css">
 <link rel="stylesheet" href="/static/css/clean.css">
+<link rel="stylesheet" href="/static/css/refit.css">
 </head>
 <body>
 <div id="lb"><img id="lb-img" alt=""></div>
@@ -62,5 +63,6 @@
 
 <!-- ONE entry module. It imports what it composes; nothing depends on tag order. -->
 <script type="module" src="/static/js/main.js"></script>
+<script type="module" src="/static/js/shell/refit.js"></script>
 </body>
 </html>

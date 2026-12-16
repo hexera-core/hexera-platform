@@ -19,7 +19,7 @@ const legacyFontLinks = [
 // sheet in the same cascade order whichever route group added it first.
 // clean.css is the console's last word (14 Dec clean screen): it lays out the result panel, the top bar and the run
 // box over theme.css, so it sits in the overlay group after it.
-const OVERLAYS = new Set(["/static/css/a11y.css", "/static/css/theme.css", "/static/css/clean.css"]);
+const OVERLAYS = new Set(["/static/css/a11y.css", "/static/css/theme.css", "/static/css/clean.css", "/static/css/refit.css"]);
 
 function precedenceOf(href: string): string {
   if (TOKENS.includes(href)) return "base";
@@ -64,6 +64,8 @@ const DASHBOARD_SHEETS = [
   "/static/css/a11y.css",
   "/static/css/theme.css",
   "/static/css/clean.css",
+  // the 16 Dec refit (glass work area, folds, hexagon send, one colour per part): after clean.css, the last word
+  "/static/css/refit.css",
 ];
 
 export function AuthStyles() {

@@ -20,10 +20,11 @@ POP = "document.getElementById('settings-pop')"
 
 
 # the colour sets, in the menu's order: (value, name, viewport top, viewport foot, panel background)
+# (16 Dec refit, css/refit.css: Charcoal first and the default, its warm light brighter at the foot)
 SETS = [
+    ("charcoal", "Charcoal", "#15120f", "#4a4038", "#0c0c0c"),
     ("cae", "Classic CAE", "#1b3a5c", "#8aa5c0", "#14171b"),
     ("softblue", "Soft blue", "#121a24", "#46586c", "#0c0c0c"),
-    ("charcoal", "Charcoal", "#141311", "#38332e", "#0c0c0c"),
     ("neutral", "Neutral", "#0c182a", "#32455a", "#0c0c0c"),
     ("studio", "Studio grey", "#3a3d42", "#a3a8ae", "#0c0c0c"),
     ("teal", "Deep teal", "#0b1c20", "#355258", "#0d1213"),
@@ -71,7 +72,7 @@ def test_the_gear_opens_the_menu_and_esc_closes_it(live):
       choices: [...{POP}.querySelectorAll('button')].map(b => [b.textContent, b.getAttribute('aria-pressed')])}}))()""")
     assert menu == {"hidden": False, "expanded": "true", "labels": ["Appearance", "Colours"],
                     "choices": [["Dark", "true"], ["Light", "false"]]
-                    + [[name, str(v == "cae").lower()] for v, name, *_ in SETS]}, menu
+                    + [[name, str(v == "charcoal").lower()] for v, name, *_ in SETS]}, menu
     # each swatch is drawn by its own set's tokens: its panel colour, whatever set the page wears
     swatches = live.evaluate(f"""[...{POP}.querySelectorAll('.set-sw')].map(s => [s.dataset.viewport,
       getComputedStyle(s).backgroundColor, getComputedStyle(s).getPropertyValue('--viewer-canvas-top').trim()])""")
@@ -86,15 +87,15 @@ def test_the_gear_opens_the_menu_and_esc_closes_it(live):
 def test_light_sets_the_theme_and_changes_the_tokens(live):
     live.wait_for(GEAR, what="the Settings gear")
     assert live.evaluate("document.documentElement.dataset.theme") == "dark"
-    assert live.evaluate("document.documentElement.dataset.viewport") == "cae"   # nothing saved: Classic CAE
-    assert _token(live, "--background") == "#14171b"
+    assert live.evaluate("document.documentElement.dataset.viewport") == "charcoal"   # nothing saved: Charcoal
+    assert _token(live, "--background") == "#0c0c0c"
     _choose(live, "theme", "light")
     assert live.evaluate("document.documentElement.dataset.theme") == "light"
     assert _token(live, "--background") == "#f4f2ed"
     assert live.evaluate("getComputedStyle(document.body).backgroundColor") != "rgb(5, 5, 5)"
     assert live.evaluate("localStorage.getItem('hexera.theme')") == "light"
     pressed = live.evaluate(f"[...{POP}.querySelectorAll('button[aria-pressed=\"true\"]')].map(b => b.textContent)")
-    assert pressed == ["Light", "Classic CAE"], pressed
+    assert pressed == ["Light", "Charcoal"], pressed
     assert_clean(live, "Light")
 
 
@@ -143,8 +144,8 @@ def test_light_keeps_paper_panels_and_its_own_light_viewport(live):
     assert_clean(live, "Light across the colour sets")
 
 
-@pytest.mark.parametrize("saved,worn,top", [("charcoal", "charcoal", "#141311"), ("neutral", "neutral", "#0c182a"),
-                                            ("ember", "cae", "#1b3a5c")])
+@pytest.mark.parametrize("saved,worn,top", [("charcoal", "charcoal", "#15120f"), ("neutral", "neutral", "#0c182a"),
+                                            ("ember", "charcoal", "#15120f"), ("cae", "cae", "#1b3a5c")])
 def test_an_old_saved_value_still_applies(live, base_url, saved, worn, top):
     live.wait_for(GEAR, what="the Settings gear")
     live.evaluate(f"localStorage.setItem('hexera.viewport', '{saved}')")
@@ -210,12 +211,12 @@ def test_the_console_wears_the_same_choice_before_its_first_paint():
     line = console.split("'")[1]
     assert line in page
     assert "hexera.theme" in line and "hexera.viewport" in line
-    # it accepts every set the menu offers, and falls back to Classic CAE
+    # it accepts every set the menu offers, and falls back to Charcoal (16 Dec refit)
     js = (REPO / "ui" / "js" / "shell" / "appearance.js").read_text()
     for value, name, *_ in SETS:
         assert f"|{value}|" in line.replace("(", "|").replace(")", "|"), value
         assert f'["{value}", "{name}"]' in js, value
-    assert ':"cae"' in line
+    assert ':"charcoal"' in line
     layout = (REPO / "apps" / "console" / "src" / "app" / "(dashboard)" / "layout.tsx").read_text()
     assert "APPEARANCE_SCRIPT" in layout
 
