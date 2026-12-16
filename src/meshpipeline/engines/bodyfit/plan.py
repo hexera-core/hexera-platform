@@ -206,6 +206,116 @@ SHELL_CELLS_PER_CUT = 9.695
 CASTELLATED_PLATE_PRICE: dict[int, int] = {0: 69_704_256, 2: 292_218_807, 3: 289_315_193,
                                            4: 345_840_914, 5: 462_301_518}
 
+#: THE INTEGER CEILING A DELIVERY HAS TO FIT UNDER: 701,226,715 cells on this part.
+#:
+#: It is OpenFOAM's int32 face addressing, not a budget of ours, and it has already thrown away one
+#: FINISHED mesh on this project - a 283M-cell plate was marked FAILED after it was built. It was
+#: quoted as prose in `native.stages` and `preflight.refuse_for_wall_fit` and defined nowhere, so
+#: nothing could refuse against it; `refuse_for_integer_ceiling` below is what reads it.
+INT32_DELIVERY_CEILING_CELLS = 701_226_715
+
+#: WHAT A BODY-FITTED WALL COSTS ON THE PLATE, AND WHETHER IT LANDS ON THE CAD. Seventeen arms,
+#: `arm -> (wall cell m, share of wall area beyond gates.POSITION_TAIL_BAR_M, plate cells)`.
+#:
+#: Each arm is snappy's own castellation on an anisotropic blockMesh background, built in the same
+#: 8 x 14 x 8 window of the delivered plate's own background cell on the same corner of the
+#: customer's coolant surface, so the only thing that differs between rows is the WALL CELL. The
+#: tail share is `measure.wall_position_error` over the whole `fluid_to_solid` patch against that
+#: CAD, in the arm's own blockMeshDict depth band. The price is `plan_castellated` +
+#: `commensurate_domain` + `Plan.total_cells` on the REAL plate at that wall cell, at the cheapest
+#: level - the path `CASTELLATED_PLATE_PRICE` is re-derived down, and
+#: `test_a_body_fitted_wall_costs_more_than_the_integer_ceiling` re-derives every row of this one.
+#:
+#: WHAT THE TABLE SAYS, and it is the answer to "is a body-fitted wall deliverable at all":
+#:
+#:   arm     wall cell um (across x depth x along)   tail %    plate cells    x ceiling
+#:   D4      7.5571 x 739.7500 x 99.9997            33.2759     289,253,689    0.4125  fits
+#:   Y02     7.5571 x 369.8750 x 99.9997            10.5668     326,071,599    0.4650  fits
+#:   H5      7.5571 x 369.8750 x 99.9997             7.4051     326,071,599    0.4650  fits
+#:   Y04     7.5571 x 184.9375 x 99.9997             6.5704     413,892,286    0.5902  fits
+#:   Y07     7.5571 x 105.6786 x 99.9997             4.1727     524,176,486    0.7475  fits
+#:   A04     7.5571 x 369.8750 x 49.9999             5.3507     569,184,270    0.8117  fits
+#:   B4h    30.2284 x  52.8393 x 24.9999             0.0831     588,495,890    0.8392  fits
+#:   Y11     7.5571 x  67.2500 x 99.9997             3.6873     657,757,048    0.9380  fits
+#:   G04x04  7.5571 x 184.9375 x 49.9999             3.1194     669,447,018    0.9547  fits
+#:   G11x04  7.5571 x  67.2500 x 49.9999             1.1575     939,082,584    1.3392
+#:   Y20     7.5571 x  36.9875 x 99.9997             3.1166     979,897,826    1.3974
+#:   A08     7.5571 x 369.8750 x 24.9999            14.8288   1,055,451,851    1.5052
+#:   G20x04  7.5571 x  36.9875 x 49.9999             0.0284   1,294,123,869    1.8455
+#:   Y56     7.5571 x  13.2098 x 99.9997             2.5550   2,360,571,249    3.3663
+#:   G56x04  7.5571 x  13.2098 x 49.9999             0.0278   2,815,249,155    4.0147
+#:   B6h     7.5571 x  13.2098 x  6.2500             0.0000   9,181,056,634   13.0929
+#:   C4h     7.5571 x  13.2098 x  6.2500             0.0000   9,181,056,634   13.0929
+#:
+#: THE DEPTH CELL IS NOT THE LEVER, which is what this ladder was built to test and the answer is
+#: no. Holding the delivered across and along cells and coarsening only the depth cell, the tail
+#: falls from 33.2759% at 739.7500 um to 2.5550% at 13.2098 um and STOPS - 25x over the 0.100%
+#: `gates.POSITION_TAIL_SHARE` at a depth cell 5x finer than the ceiling can pay for - while the
+#: depth axis's own error is 0.0391 um and contributes nothing to it. Only D4's 739.7500 um cell
+#: fails in depth at all, at 278.7159 um; every finer rung reads 0.0875 um or better.
+#:
+#: THE ALONG CELL IS THE LEVER. Y56 and G56x04 hold the same across and depth cells and differ only
+#: in the along cell: 99.9997 um reads 2.5550% and 49.9999 um reads 0.0278%, and the across axis's
+#: own error collapses with it, 2.0030 um to 0.0329 um on the SAME 7.5571 um across cell. So the
+#: 1.9 um "across floor" this engine quoted was the along cell all along. Every one of the eight
+#: arms at the delivered 99.9997 um along cell misses the bar, at every depth cell from 739.7500 um
+#: to 13.2098 um.
+#:
+#: IT IS NOT MONOTONE AND THIS TABLE IS NOT A MODEL. A08 is finer on the along axis than A04 and
+#: THREE TIMES WORSE (14.8288% against 5.3507%): at a 369.8750 um depth cell the snap loses the
+#: channel floor entirely and the depth error goes to 84.1863 um. So a cell that is not a row of
+#: this table is UNMEASURED, and the two refusals below are written to read rows and an exact
+#: price, never to interpolate between them.
+#:
+#: AND B4h IS THE ROW THAT DOES BOTH, which is why it is kept. Its wall clears the bar at 0.0831%
+#: and it fits the ceiling at 0.8392x - on a 30.2284 um across cell, which is 3.25 cells across the
+#: 98.2422 um passage against the 12 `FLOOR_CELLS_ACROSS` asks for. `refuse_for_resolution` refuses
+#: it before it is built, and the test holds that. There is no other row that does both.
+WALL_POSITION_FRONTIER: dict[str, tuple[tuple[float, float, float], float, int]] = {
+    "D4": ((7.557093390624997e-06, 0.0007397499864999996, 9.999972374999996e-05),
+           0.332759, 289_253_689),
+    "Y02": ((7.557093390624997e-06, 0.0003698749932499998, 9.999972374999996e-05),
+            0.105668, 326_071_599),
+    "H5": ((7.557093390624997e-06, 0.0003698749932499998, 9.999972374999996e-05),
+           0.074051, 326_071_599),
+    "Y04": ((7.557093390624997e-06, 0.0001849374966249999, 9.999972374999996e-05),
+            0.065704, 413_892_286),
+    "Y07": ((7.557093390624997e-06, 0.00010567856949999997, 9.999972374999996e-05),
+            0.041727, 524_176_486),
+    "A04": ((7.557093390624997e-06, 0.0003698749932499998, 4.999986187499998e-05),
+            0.053507, 569_184_270),
+    "B4h": ((3.0228373562499987e-05, 5.283928474999999e-05, 2.499993093749999e-05),
+            0.000831, 588_495_890),
+    "Y11": ((7.557093390624997e-06, 6.724999877272725e-05, 9.999972374999996e-05),
+            0.036873, 657_757_048),
+    "G04x04": ((7.557093390624997e-06, 0.0001849374966249999, 4.999986187499998e-05),
+               0.031194, 669_447_018),
+    "G11x04": ((7.557093390624997e-06, 6.724999877272725e-05, 4.999986187499998e-05),
+               0.011575, 939_082_584),
+    "Y20": ((7.557093390624997e-06, 3.6987499324999984e-05, 9.999972374999996e-05),
+            0.031166, 979_897_826),
+    "A08": ((7.557093390624997e-06, 0.0003698749932499998, 2.499993093749999e-05),
+            0.148288, 1_055_451_851),
+    "G20x04": ((7.557093390624997e-06, 3.6987499324999984e-05, 4.999986187499998e-05),
+               0.000284, 1_294_123_869),
+    "Y56": ((7.557093390624997e-06, 1.3209821187499997e-05, 9.999972374999996e-05),
+            0.02555, 2_360_571_249),
+    "G56x04": ((7.557093390624997e-06, 1.3209821187499997e-05, 4.999986187499998e-05),
+               0.000278, 2_815_249_155),
+    "B6h": ((7.557093390624997e-06, 1.3209821187499997e-05, 6.249982734374997e-06),
+            0.0, 9_181_056_634),
+    "C4h": ((7.557093390624997e-06, 1.3209821187499997e-05, 6.249982734374997e-06),
+            0.0, 9_181_056_634),
+}
+
+#: THE ALONG WALL CELL EVERY ARM MISSED THE POSITION BAR AT: 99.9997 um, the cell the DELIVERED
+#: plate has on that axis. Eight arms over seven distinct depth cells - H5 and Y02 reach the same
+#: wall cell at different levels, which is its own check - the whole depth axis swept from 739.7500
+#: um to
+#: 13.2098 um, tail 2.5550% to 33.2759% - never once inside 0.100%. It is the one generalisation
+#: `WALL_POSITION_FRONTIER` supports over an axis, because it is the axis that was swept.
+ALONG_CELL_OFF_THE_CAD_M = 9.999972374999996e-05
+
 #: THE PLATE'S PRE-SNAP INTERFACE faceZone, IN FACES. 7,928,859. This is the one number that
 #: decides how a baffled plate is priced, and it is MEASURED off the delivered plate's own
 #: artifacts rather than projected from the window.
@@ -1855,3 +1965,119 @@ def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
         return (f"{got:.2f} cells across a {passage_m * 1e6:.2f} um passage is under the declared "
                 f"floor of {FLOOR_CELLS_ACROSS}")
     return ""
+
+
+def cheapest_wall_on_the_cad(*, bar: float | None = None,
+                             across_m: float | None = None) -> tuple[str, tuple, float, int] | None:
+    """The cheapest arm of `WALL_POSITION_FRONTIER` whose wall landed inside the position bar.
+
+    `(arm, wall cell m, tail share, plate cells)`, or None when no arm qualifies. `bar` defaults to
+    `gates.POSITION_TAIL_SHARE`, imported inside the call because gates reads this module.
+
+    `across_m` RESTRICTS IT TO ONE ACROSS CELL, AND THAT MATTERS. The cheapest clearing arm in the
+    whole table is B4h at 588,495,890 cells, which FITS the ceiling - on a 30.2284 um across cell
+    that puts 3.25 cells across the 98.2422 um passage, four times under `FLOOR_CELLS_ACROSS`. A
+    refusal that offered that as the alternative would be offering a mesh `refuse_for_resolution`
+    throws out one arm earlier. So a caller with an across cell to hold passes it, and gets the
+    cheapest clearing arm AT THAT CELL - on the plate's own 7.5571 um that is G20x04 at
+    1,294,123,869, 1.8455x the ceiling.
+    """
+    if bar is None:
+        from meshpipeline.engines.bodyfit.gates import POSITION_TAIL_SHARE
+        bar = POSITION_TAIL_SHARE
+    on_cad = [(n, w, t, c) for n, (w, t, c) in WALL_POSITION_FRONTIER.items()
+              if t <= bar and (across_m is None
+                               or abs(w[0] - across_m) <= 1e-6 * max(w[0], across_m))]
+    return min(on_cad, key=lambda r: r[3]) if on_cad else None
+
+
+def dearest_wall_under_the_ceiling(*, ceiling: int = INT32_DELIVERY_CEILING_CELLS
+                                   ) -> tuple[str, tuple, float, int]:
+    """The arm of `WALL_POSITION_FRONTIER` that fits the ceiling with the most cells to spare used.
+
+    `(arm, wall cell m, tail share, plate cells)` - the best a plan that FITS has ever measured on
+    position, which is what makes the refusal below a price and not an opinion.
+    """
+    fits = [(n, w, t, c) for n, (w, t, c) in WALL_POSITION_FRONTIER.items() if c <= ceiling]
+    if not fits:
+        raise ValueError(f"WALL_POSITION_FRONTIER carries no arm under {ceiling:,} cells")
+    return max(fits, key=lambda r: r[3])
+
+
+def refuse_for_integer_ceiling(plan: Plan, *, ceiling: int = INT32_DELIVERY_CEILING_CELLS) -> str:
+    """Why this plan cannot be DELIVERED however well it meshes, or "" when it can.
+
+    A mesh over OpenFOAM's int32 face addressing is not a mesh that is merely expensive: a FINISHED
+    283M-cell plate on this project was marked FAILED after it was built, and nothing in this tree
+    defined the ceiling that threw it away until `INT32_DELIVERY_CEILING_CELLS`.
+
+    WHY THE REFUSAL CARRIES THE WALL-POSITION TABLE WITH IT. A size refusal normally has an obvious
+    answer - coarsen. Here it does not, and that is the finding: `WALL_POSITION_FRONTIER` is the
+    measured map of what coarsening costs on the wall, and every cell in it that fits the ceiling
+    was measured 31x to 333x outside the position bar. So a customer told "too big, use a coarser
+    cell" would be sent to a mesh this engine's own `gate_position` refuses. The refusal says the
+    cheapest body-fitted wall that has ever landed on this CAD and what it prices at, so the gap is
+    a number and not a hope.
+    """
+    cells = plan.total_cells()
+    if cells <= ceiling:
+        return ""
+    head = (f"this plan is {cells:,} cells, {cells / ceiling:.4f}x the {ceiling:,} that OpenFOAM's "
+            f"int32 face addressing can deliver, so the mesh would be built and then refused - a "
+            f"finished 283M-cell plate on this part was marked FAILED for exactly that")
+    across = plan.wall_cell_m[plan.across_axis]
+    on_cad = cheapest_wall_on_the_cad(across_m=across)
+    if on_cad is None:
+        return (f"{head}. plan.WALL_POSITION_FRONTIER carries no measured arm at this plan's "
+                f"{across * 1e6:.4f} um across cell, so what a coarser wall would do to the wall "
+                f"position here is UNMEASURED and this refusal is the price alone")
+    arm, wall, _tail, on_cad_cells = on_cad
+    dear, _dw, dear_tail, _dc = dearest_wall_under_the_ceiling(ceiling=ceiling)
+    return (f"{head}. Coarsening is not the answer here and that is measured, not assumed: of the "
+            f"{len(WALL_POSITION_FRONTIER)} wall cells in plan.WALL_POSITION_FRONTIER, the "
+            f"cheapest whose wall landed inside the position bar at this {across * 1e6:.4f} um "
+            f"across cell is arm {arm} at {wall[0] * 1e6:.4f} x {wall[1] * 1e6:.4f} x "
+            f"{wall[2] * 1e6:.4f} um, {on_cad_cells:,} cells - {on_cad_cells / ceiling:.4f}x this "
+            f"same ceiling - while the dearest cell that FITS ({dear}) leaves "
+            f"{dear_tail * 100:.4f}% of its wall area beyond the bar. There is no body-fitted wall "
+            f"under this ceiling for this part")
+
+
+def refuse_for_along_cell(plan: Plan) -> str:
+    """Why this castellated plan's ALONG cell cannot put the wall on the CAD, or "" when it can.
+
+    THE ONE GENERALISATION THE FRONTIER SUPPORTS, and it is supported because that axis was swept.
+    Eight arms sat at the delivered 99.9997 um along cell with the depth cell taken from 739.7500 um
+    to 13.2098 um underneath it, and all seven missed the position bar - 2.5550% of the wall area
+    beyond 5.0 um at the finest, 33.2759% at the coarsest, against an allowance of 0.100%. The same
+    across and depth cells at 49.9999 um along read 0.0278%. So the along cell decides it.
+
+    A plan at or coarser than `ALONG_CELL_OFF_THE_CAD_M` on that axis is refused HERE, before a
+    mesher spends the hours, rather than by `gate_position` after them.
+
+    IT REFUSES ON THE AXIS AND NOT ON THE PRICE, which is why it is separate from
+    `refuse_for_integer_ceiling`: Y11 and G04x04 both FIT the ceiling comfortably (0.9380x and
+    0.9547x) and both miss the bar, so a price refusal alone would let them through.
+
+    A plan that is not castellated is not this recipe and is not refused here: the ladder's own
+    lattice is a staircase by construction and `refuse_for_angled_wall` answers for it.
+    """
+    if not plan.castellated:
+        return ""
+    along = next(i for i in range(3) if i not in (plan.across_axis, plan.depth_axis))
+    got = plan.wall_cell_m[along]
+    if got < ALONG_CELL_OFF_THE_CAD_M * (1 - 1e-9):
+        return ""
+    at_bar = [n for n, (w, t, _c) in WALL_POSITION_FRONTIER.items()
+              if abs(w[2] - ALONG_CELL_OFF_THE_CAD_M) <= 1e-12 * ALONG_CELL_OFF_THE_CAD_M]
+    worst = max(WALL_POSITION_FRONTIER[n][1] for n in at_bar)
+    best = min(WALL_POSITION_FRONTIER[n][1] for n in at_bar)
+    return (f"this plan's wall cell is {got * 1e6:.4f} um along the passage, at or coarser than the "
+            f"{ALONG_CELL_OFF_THE_CAD_M * 1e6:.4f} um at which {len(at_bar)} measured arms "
+            f"({', '.join(sorted(at_bar))}) all left the CAD - {best * 100:.4f}% to "
+            f"{worst * 100:.4f}% of the wall area beyond the position bar, with the depth cell "
+            f"swept from 739.7500 um to 13.2098 um underneath it and the across cell held at "
+            f"{plan.wall_cell_m[plan.across_axis] * 1e6:.4f} um. The along cell and not the depth "
+            f"cell is what puts the wall on the CAD: the same across and depth cells at 49.9999 um "
+            f"along read 0.0278% (plan.WALL_POSITION_FRONTIER, arms Y56 and G56x04). This mesh "
+            f"would be built and then refused by gates.gate_position, so it is refused here")

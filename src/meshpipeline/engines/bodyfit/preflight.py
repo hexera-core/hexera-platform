@@ -50,11 +50,16 @@ there.
 from __future__ import annotations
 
 from meshpipeline.engines.bodyfit.plan import (
+    ALONG_CELL_OFF_THE_CAD_M,
     FLOOR_CELLS_ACROSS,
+    INT32_DELIVERY_CEILING_CELLS,
     MIN_WINDOW_INSIDE,
     PEAK_BYTES_PER_CELL,
     Plan,
+    cheapest_wall_on_the_cad,
+    refuse_for_along_cell,
     refuse_for_domain_placement,
+    refuse_for_integer_ceiling,
     refuse_for_memory,
     refuse_for_resolution,
     surface_held,
@@ -238,17 +243,30 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     CAD is the near-isotropic wall cell, and on the real plate that recipe prices at 9,382,891,093
     cells through `plan_castellated` on the product's own path - 134.6100x the delivered PLAN's
     69,704,256, 135.3686x the 69,313,632 cells its snap delivered, and 13.3807x the int32 delivery
-    ceiling of 701,226,715, a figure nothing in this tree defines. Holding x and the along axis at
-    the delivered values and sweeping ONLY the depth wall cell, the ceiling falls between 63.0 um
-    (695,261,990 cells, 0.9915x, the finest depth cell measured to fit) and 62.0 um (722,794,703,
-    1.0308x) - 66.0 um reads 686,956,721 (0.9796x) and 60.0 um 738,610,564 (1.0533x), and the price
-    is NOT monotone in the depth cell because the cheapest level flips: 68.0 um costs 658,417,873
-    at levels=4 while 66.0 um costs more at levels=3. 63.0 um is 4.77x coarser than the cell C4h
-    needed. Whether a wall built at 66.0 um of depth cell lands inside the 5.0 um tail is NOT
-    measured: D4's error/cell ratio extrapolates to about 25 um there, and C4h refutes that
-    extrapolation by four orders at its own end, so only an arm can answer it. The gate is right.
-    What this engine has no recipe for is a body-fitted wall UNDER THE INTEGER CEILING, and saying
-    so before the mesher is the only honest shape left.
+    ceiling of `plan.INT32_DELIVERY_CEILING_CELLS`, 701,226,715 (13.0929x at the cheapest level,
+    which is 5 at 9,181,056,643). Holding x and the along axis at the delivered values and sweeping
+    ONLY the depth wall cell, the ceiling falls between 63.0 um (695,261,990 cells, 0.9915x, the
+    finest depth cell measured to fit) and 62.0 um (722,794,703, 1.0308x) - 66.0 um reads
+    686,956,721 (0.9796x) and 60.0 um 738,610,564 (1.0533x), and the price is NOT monotone in the
+    depth cell because the cheapest level flips: 68.0 um costs 658,417,873 at levels=4 while 66.0 um
+    costs more at levels=3. 63.0 um is 4.77x coarser than the cell C4h needed.
+
+    AND THE DEPTH CELL WAS THE WRONG AXIS, which is what measuring it settled. Eleven more arms were
+    built on 16 December (`plan.WALL_POSITION_FRONTIER`): coarsening ONLY the depth cell takes the
+    wall area beyond the 5.0 um bar from 33.2759% at 739.7500 um to 2.5550% at 13.2098 um and no
+    further - 25x over the 0.100% allowance at a depth cell five times finer than the ceiling can
+    pay for - while the depth axis's own error at the fine end is 0.0391 um and contributes nothing.
+    The 66.0 um question therefore has an answer and it is no, and so does every other depth cell at
+    the delivered along cell. What moves it is the ALONG cell: the same across and depth cells at
+    49.9999 um along read 0.0278% where 99.9997 um read 2.5550%, and the across axis's own error
+    falls from 2.0030 um to 0.0329 um on the SAME 7.5571 um cell, so the "across floor" this file
+    used to quote was the along cell. The cheapest wall that lands inside the bar is
+    7.5571 x 36.9875 x 49.9999 um at 1,294,123,869 plate cells, 1.8455x the ceiling, and it is the
+    first arm on this route to pass `gates.gate_position` outright.
+
+    So what this engine has no recipe for is a body-fitted wall UNDER THE INTEGER CEILING - measured
+    now rather than extrapolated - and saying so before the mesher is the only honest shape left.
+    `plan.refuse_for_integer_ceiling` and `plan.refuse_for_along_cell` are where it is said.
 
     A PLAN THAT IS NOT BAFFLED IS NOT THIS ASK and is not refused HERE - it is refused next door by
     `refuse_for_angled_wall`, on the part rather than on the words, because `gates.gate_angle` does
@@ -360,6 +378,49 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_
                  # all. Empty when the caller did not say, which keeps the generic wording.
                  "fidelity": str(fidelity or ""),
                  "coarser_fidelity": str(coarser_fidelity or "")}
+    # THE INTEGER CEILING, AFTER MEMORY AND BEFORE THE WALL. A plan over OpenFOAM's int32 face
+    # addressing is built and THEN thrown away - it happened on this part, to a finished 283M-cell
+    # plate - so it is the same shape of refusal as memory and carries the same CELL_BUDGET facts.
+    # It is second to memory because a box we did not provision is a smaller claim than a mesh no
+    # box could deliver, and a plan over both should hear the fixable one.
+    if not why:
+        why = refuse_for_integer_ceiling(plan)
+        cause = FailureCause.CELL_BUDGET.value
+        # THE CHEAPEST WALL THAT LANDED ON THIS CAD AT THIS PLAN'S OWN ACROSS CELL, or None when
+        # the frontier has not measured that cell. Read once; both facts below come off it.
+        _on_cad = cheapest_wall_on_the_cad(across_m=plan.wall_cell_m[plan.across_axis])
+        facts = {"cells": plan.total_cells(),
+                 # THE KEYS CELL_BUDGET's SENTENCE READS, with the ceiling as the limit rather than
+                 # a machine's RAM. Same two numbers, different limit, one renderer.
+                 "limit": INT32_DELIVERY_CEILING_CELLS,
+                 "integer_ceiling": INT32_DELIVERY_CEILING_CELLS,
+                 "x_ceiling": round(plan.total_cells() / INT32_DELIVERY_CEILING_CELLS, 4),
+                 # the cheapest wall that has ever landed on this CAD, and its own price, so the
+                 # record travels with the refusal rather than living only in the builder text
+                 "cheapest_wall_on_cad": list(_on_cad[1]) if _on_cad else [],
+                 "cheapest_wall_on_cad_cells": _on_cad[3] if _on_cad else None,
+                 "ours_not_theirs": True,
+                 "fidelity": str(fidelity or ""),
+                 "coarser_fidelity": str(coarser_fidelity or "")}
+    # AND THE ALONG CELL, which a price refusal cannot catch. Arms Y11 and G04x04 both FIT the
+    # ceiling - 0.9380x and 0.9547x - and both leave 3.1% to 3.7% of the wall area outside the
+    # position bar, so a plan can be affordable and still be built for nothing. MESH_QUALITY and
+    # not CELL_BUDGET: the mesh would be built and refused on what its walls came out as.
+    if not why:
+        why = refuse_for_along_cell(plan)
+        cause = FailureCause.MESH_QUALITY.value
+        _along = next(i for i in range(3) if i not in (plan.across_axis, plan.depth_axis))
+        facts = {"wall_fit": True,
+                 # the customer asked for this wall: a castellated plan is only composed when the
+                 # body-fitted route was chosen, so there is no "the part decided" arm here
+                 "asked": True,
+                 "along_cell_um": round(plan.wall_cell_m[_along] * 1e6, 4),
+                 "along_cell_off_cad_um": round(ALONG_CELL_OFF_THE_CAD_M * 1e6, 4),
+                 "across_cell_um": round(plan.wall_cell_m[plan.across_axis] * 1e6, 4),
+                 "depth_cell_um": round(plan.wall_cell_m[plan.depth_axis] * 1e6, 4),
+                 "staircase_refused_too": bool(angled_wall_undeliverable(offaxis_pct)),
+                 # a refusal about OUR recipe's reach, never about their file
+                 "ours_not_theirs": True}
     # WALL FIT LAST, so that every refusal that was already reachable keeps its own words. A plan
     # that is also misplaced, under-resolved or over memory is told about THAT first: those are
     # facts about this plan, and this one is a fact about the recipe, which is the same on every
