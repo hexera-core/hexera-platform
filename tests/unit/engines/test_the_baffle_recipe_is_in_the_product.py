@@ -244,8 +244,72 @@ def test_a_body_fitted_ask_now_takes_the_recipe_that_costs_no_cells():
     # a brief that asked for nothing still gets the shipped ladder and no zone
     assert D.recipe_for({}) == (D.DEFAULT_SURFACE_LEVELS, False,
                                 D.surface_levels_for({})[1])
-    # the castellated recipe stays REACHABLE - the constant and the plan function are untouched
+    # the castellated recipe stays BUILT AND PRICED - the constant and the plan function are
+    # untouched - but it is no longer REACHABLE from an ask, because the cap below is what makes
+    # the baffles the answer. See
+    # `test_the_castellated_route_says_why_it_refused_but_no_ask_reaches_it`, which pins the gap.
     assert D.BODY_FITTED_SURFACE_LEVELS == 3
+    assert D.surface_levels_for({"request_txt": "the walls must be body-fitted to the CAD"})[0] \
+        == D.BODY_FITTED_SURFACE_LEVELS > D.DEFAULT_SURFACE_LEVELS == levels
+
+
+# ------------------------------------------------- 8. the customer ASK reaches it ------------
+def test_the_ask_reaches_the_recipe_and_the_recipe_reaches_the_plan():
+    """EVERY other guard in this file passes with `drive` put back to the staircase.
+
+    MEASURED, 15 Dec 2026. Reverting the one line of `driver.drive` that calls `recipe_for` to the
+    pre-commit `levels, levels_why = surface_levels_for(...)` with `baffled = False` - so every
+    customer ask returns to the delivered staircase - left all 9 tests in this file passing and
+    1,980 passing with 0 failed across all 82 bodyfit-touching test files under `tests/unit`. The
+    dictionaries, the stage list, the redistribution, the crossing and the choice were each
+    guarded; the one line that makes the recipe REACHABLE was not. That is the third time in this
+    engine that a recipe existed in `src/` that no customer ask could get to, so the guard is on
+    the reachability and not on another piece of the mechanism.
+
+    Read off the source, because the behavioural route through `drive` is a CAD read, a fence, an
+    executor and a machine decision, and none of them is what this is about.
+    """
+    import ast
+    import inspect
+
+    fn = next((n for n in ast.walk(ast.parse(inspect.getsource(D)))
+               if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef) and n.name == "drive"),
+              None)
+    assert fn is not None, "driver.drive is gone - this file no longer knows what it is guarding"
+
+    # ONE: the customer entry point asks WHICH recipe, with the state, the workspace and the
+    # surface - the three arguments that make the choice a measurement and not a keyword search.
+    chosen = next((n for n in ast.walk(fn)
+                   if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                   and ast.unparse(n.value.func).endswith("recipe_for")), None)
+    assert chosen is not None, (
+        "drive() does not call recipe_for, so a body-fitted ask reaches the mesher with its "
+        "interface faceZone declared and EMPTY - snappy exits 0, reports the same cells in and "
+        "out, and the customer is billed for the staircase that caused all of this")
+    assert len(chosen.value.args) >= 3, (
+        f"the coolant surface is not passed to the choice: {ast.unparse(chosen.value)}")
+
+    # TWO: and the answer REACHES the plan. A choice whose value never gets to `compose` is the
+    # same defect one line further on.
+    bound = {n.id for n in ast.walk(chosen.targets[0]) if isinstance(n, ast.Name)}
+    # `compose` is dispatched to a thread, so it is an ARGUMENT of the call that carries the
+    # keyword, not the callee - the keyword is what matters either way.
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and "compose" in ast.unparse(n)
+             and any(k.arg == "baffled" for k in n.keywords)]
+    assert calls, "nothing in drive() composes a plan with a baffled= of any kind"
+    for c in calls:
+        kw = next(k for k in c.keywords if k.arg == "baffled")
+        assert isinstance(kw.value, ast.Name) and kw.value.id in bound, (
+            f"compose is given baffled={ast.unparse(kw.value)}, which recipe_for did not decide")
+
+    # THREE: and nothing in drive() pins it to a literal, which is exactly what the revert wrote.
+    pinned = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+              and isinstance(n.value, ast.Constant)
+              and any(isinstance(t, ast.Name) and t.id == "baffled" for t in n.targets)]
+    assert not pinned, (
+        "drive() assigns `baffled` a literal, so the answer from recipe_for is discarded and "
+        "every customer ask gets the pre-commit staircase")
 
 
 # ------------------------------------------------- 10. the prose names its arm ---------------

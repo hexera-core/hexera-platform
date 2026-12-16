@@ -1,7 +1,27 @@
-# Responsibility: The castellated body-fitted recipe is reachable from the product, cannot be rendered as a staircase, and a staircase refusal says the cause it already measured.
+# Responsibility: The castellated body-fitted recipe is BUILDABLE, priced and refusable from compose(), is no longer chosen by any customer ask, cannot be rendered as a staircase, and a staircase refusal says the cause it already measured.
 # Owns: geometry.compose(surface_levels>0), driver.surface_levels_for, the castellate contradiction in dicts.snappy and native.stages, Plan.coverage, and the staircase facts in gate_chain._gate_position / failure_cause._quality.
-# Boundaries: arithmetic, dictionary text and the refusal sentence. Running OpenFOAM is the experiment's job.
-"""On 14 December 2026 a customer asked for a body-fitted wall and was given a staircase, twice.
+# Boundaries: arithmetic, dictionary text and the refusal sentence. Running OpenFOAM is the experiment's job. What a customer ask DOES get is test_the_baffle_recipe_is_in_the_product.
+"""WHAT IS REACHABLE HERE, AND WHAT IS NOT - read this before the history below.
+
+This file was called `test_the_castellated_route_is_reachable_and_says_why_it_refused` and that
+title stopped being true on 15 December 2026, while every test in it kept passing: each one
+exercises `geometry.compose` and `driver.surface_levels_for` DIRECTLY and none of them goes
+through `driver.drive`. Since the baffle recipe went into the product, `driver.recipe_for` caps
+what `drive` asks for at `DEFAULT_SURFACE_LEVELS` (0) - a brief that earns a body-fitted wall gets
+the pre-snap faceZone instead - and `compose` only builds `plan.plan_castellated` when the level is
+positive. So `plan_castellated` is UNREACHABLE from the only customer entry point there is.
+
+That is a decision and not a regression: the baffles reach the same wall on the lattice the ladder
+already builds, against castellation's measured 4.151x in cells. What this file guards is that the
+castellated route stays BUILDABLE, PRICED and REFUSABLE from `compose` - so a caller that asks for
+a level still gets a real plan, priced by wetted area and refused by the same machinery - and that
+the staircase shape can never be rendered under a level. `test_no_customer_ask_reaches_the_
+castellated_plan_any_more` below pins the gap itself, so the day an ask does reach it again, the
+title of this file has to change with it.
+
+AND THE HISTORY, which is why any of it exists:
+
+On 14 December 2026 a customer asked for a body-fitted wall and was given a staircase, twice.
 
 TWO DEFECTS, both reproduced before anything here was written.
 
@@ -531,3 +551,34 @@ def test_the_attempt_budget_is_quoted_as_the_setting_and_not_as_a_number():
     assert "every attempt the budget allowed" in doc, (
         "the cost of 14 December is however many attempts the configured budget allowed, and the "
         "number is a fact about one environment")
+
+
+def test_no_customer_ask_reaches_the_castellated_plan_any_more():
+    """The gap this file's title used to deny, pinned so the title cannot go stale again.
+
+    Every test above calls `compose` or `surface_levels_for` itself. `driver.drive` calls neither:
+    it calls `recipe_for`, which caps the level at `DEFAULT_SURFACE_LEVELS` and asks for the baffle
+    recipe instead, and `geometry.compose` builds `plan.plan_castellated` only for a POSITIVE
+    level. So no brief, however it is worded, composes a castellated plan through the product.
+
+    Nothing here is a complaint about that. The baffles reach the same wall for 1.000x the cells
+    against castellation's measured 4.151x, which is `CASTELLATED_PLATE_PRICE`'s own table. This
+    exists so the two facts stay said out loud: the recipe is built and priced, and nothing picks
+    it.
+    """
+    asks = ({}, {"request_txt": "the walls must be body-fitted to the CAD"},
+            {"request_txt": "I need a body-fitted mesh, the walls have to follow the surface"},
+            {"request_txt": "body fitted, not staircased"})
+    for ask in asks:
+        levels, baffled, _ = D.recipe_for(ask)
+        assert levels <= D.DEFAULT_SURFACE_LEVELS == 0, (
+            f"recipe_for returned level {levels} for {ask!r}, so a customer ask now DOES build a "
+            f"castellated plan - which is fine, but this file's title and header say it does not")
+        assert not (levels > 0 and baffled), "a plan cannot be castellated and baffled at once"
+
+    # AND THE ONE THAT DOES EARN A BODY-FITTED WALL TAKES THE OTHER RECIPE, which is the whole
+    # reason the level is capped - not an accident of the cap.
+    assert D.recipe_for({"request_txt": "the walls must be body-fitted to the CAD"})[1] is True
+    # while `surface_levels_for`, which this file does exercise directly, still answers the level
+    assert D.surface_levels_for({"request_txt": "the walls must be body-fitted to the CAD"})[0] \
+        == D.BODY_FITTED_SURFACE_LEVELS == 3
