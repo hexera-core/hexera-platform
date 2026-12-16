@@ -1634,7 +1634,12 @@ class EngineerSession:
     def _floor_line(m: dict[str, Any]) -> str:
         where = m.get("where") or {}
         place = ", ".join(where.get("touches") or []) or (where.get("inside") or {}).get("nearest_face") or ""
-        return (f"Still under the quality floor: {m.get('under_floor') or 'some'} element(s), worst {m.get('measured')}"
+        # #1130: an inverted / invalid element is a fail; one past the shape limit (corner scaled Jacobian 0.1) is
+        # worked on first and said, never a refusal of its own
+        what = str(m.get("what") or "")
+        head = ("Invalid elements" if "invalid" in what or "inverted" in what
+                else "Past the shape limit (scaled Jacobian 0.1)")
+        return (f"{head}: {m.get('under_floor') or 'some'} element(s), worst {m.get('measured')}"
                 + (f" at {place}" if place else "") + ".")
 
     def _unnamed_floor(self, message: str, bid: str | None) -> list[str]:
@@ -1702,11 +1707,11 @@ class EngineerSession:
         if final and not self.floor_spent():
             # UNDER THE FLOOR GOES OUT ONLY ONCE A FIX WAS TRIED (or a cap or the stop rule was hit): never on the
             # first look. The place and the value are here, from the product check itself
-            return {"refused": "the product's quality check fails this mesh: "
+            return {"refused": "the product's final check caught this mesh: "
                                + " ".join(self._floor_line(m) for m in final)
                                + " Try a fix there first (look_bad_elements, then a local size or set_optimise), "
-                                 "then build. A mesh under the floor goes out only after a fix was tried or the caps "
-                                 "are spent.",
+                                 "then build. Elements past the shape limit go out only after a fix was tried or "
+                                 "the caps are spent, and are said.",
                     "product_check": final, "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"]}
         rows += [{"id": "product_check", **m} for m in final]
         # A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED (live run 1, 15 Dec: "twice as coarse" came out 1.52x,
