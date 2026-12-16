@@ -138,12 +138,16 @@ class _Run:
         return _Outcome(produced_deliverable, failure_marker, exhausted)
 
 
-def _drive_a_part(tmp_path: Path, monkeypatch, *, y1: float, rec: dict):
+def _drive_a_part(tmp_path: Path, monkeypatch, *, y1: float, rec: dict, stub_skin: bool = True):
     """The REAL `drive` over a real surface, with only the CAD staging replaced.
 
     `GEO.compose` IS NOT STUBBED - it runs, reads the STL this writes, and raises (or does not) on
     its own arithmetic. That is the whole point: a test that monkeypatched `compose` to raise would
     pass against a handler that catches a thing no part produces.
+
+    `stub_skin=False` leaves the REAL `cad_staging.skin_bounds` in place, so the caller's own
+    `input.stl` in the workspace is read by `cad.stl_io` - which is how the blast-radius row below
+    puts a staged file of ours, rather than the part, in front of the handler.
     """
     from meshpipeline.cad import fluid_volume as FV
     from meshpipeline.contracts import native_time as NT
@@ -153,9 +157,10 @@ def _drive_a_part(tmp_path: Path, monkeypatch, *, y1: float, rec: dict):
     cad.write_text("")
     monkeypatch.setattr(CS, "find_source", lambda ws, source_path="": cad)
     monkeypatch.setattr(CS, "cad_scale", lambda src: 1.0)
-    monkeypatch.setattr(CS, "skin_bounds",
-                        lambda ws: ([-200e-6, -100e-6, -200e-6],
-                                    [X1 + 200e-6, y1 + 100e-6, Z1 + 200e-6]))
+    if stub_skin:
+        monkeypatch.setattr(CS, "skin_bounds",
+                            lambda ws: ([-200e-6, -100e-6, -200e-6],
+                                        [X1 + 200e-6, y1 + 100e-6, Z1 + 200e-6]))
 
     def _bounded(src, out, **kw):
         _channels(Path(out), y1=y1)
@@ -310,6 +315,44 @@ def test_the_driver_cannot_ask_for_a_level_at_all(tmp_path):
             f"recipe_for returned level {levels} for {state!r} - geometry.py:349 and plan.py's "
             f"castellated raises are now reachable from drive() and the ValueError handler would "
             f"report a programmer error as a refusal")
+
+
+@pytest.mark.parametrize(("what", "skin"), [
+    pytest.param("a write that ran out of disk", b"", id="a-zero-byte-staged-skin"),
+    pytest.param("a write cut short", b"\0" * 40, id="a-staged-skin-cut-short"),
+])
+def test_a_staged_skin_of_ours_is_not_rendered_as_the_customers_refusal(tmp_path, monkeypatch,
+                                                                       what, skin):
+    """THE HANDLER'S BLAST RADIUS IS `compose` AND NOTHING BESIDE IT, which is why `skin_bounds`
+    and `cells_across_for` are read on the lines ABOVE the `try` rather than in the call.
+
+    `skin_bounds` measures nothing about the plan: it reads `cad_staging._SKIN`, a file OUR OWN
+    staging wrote, through `cad.stl_io` - and `StlReadError` IS A SUBCLASS OF ValueError. Evaluated
+    inside the call it sat inside this handler, and a skin of ours that came out empty or cut short
+    reached the customer through `failure_cause.describe` as "This geometry cannot be meshed as it
+    is - the problem is in the geometry file, not our systems: the STL file is empty. Fix the
+    geometry and upload it again", with `ours_not_theirs` False and `retry_can_help` no - so the
+    one retry that could have fixed it was suppressed as well. Driven here, not argued.
+    """
+    from meshpipeline.cad.stl_io import StlReadError
+    from meshpipeline.engines import cad_staging as CS
+
+    (tmp_path / CS._SKIN).write_bytes(skin)
+    raised = None
+    try:
+        _drive_a_part(tmp_path, monkeypatch, y1=300e-6, rec=_rec(y1=300e-6), stub_skin=False)
+    except StlReadError as exc:
+        raised = exc
+    # ASSERTED BEFORE THE RAISE, so a regression fails saying what it did rather than what it
+    # did not do: with `skin_bounds` back inside the `try`, `drive` returns a refusal instead.
+    back = read_refusal(tmp_path)
+    assert back is None, (
+        f"{what} in a staged skin OF OURS was written as the customer's own geometry refusal "
+        f"({back.builder_text if back else ''}) - skin_bounds has moved back inside the try "
+        f"around compose, where StlReadError is caught as a ValueError")
+    assert raised is not None, (
+        f"{what} was read without complaint, so this row exercises nothing - cad.stl_io no "
+        f"longer refuses it and the guard needs a skin it does refuse")
 
 
 def test_the_fidelity_table_stays_above_the_snap_floor(tmp_path):

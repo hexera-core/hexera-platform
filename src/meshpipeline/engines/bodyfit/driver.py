@@ -529,12 +529,26 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     levels, baffled, levels_why = recipe_for(state, ws, fluid_stl)
     logger.info("bodyfit: surface_levels=%d baffled=%s - %s - job_id=%s",
                 levels, baffled, levels_why, job_id)
+    # READ BEFORE THE `try`, AND THAT IS THE WHOLE POINT OF THE TWO LINES. An argument evaluated
+    # inside it is inside the handler's blast radius, and `skin_bounds` does not measure the part's
+    # plan at all - it reads a staged file OF OURS (`cad_staging._SKIN`) through `cad.stl_io`,
+    # whose `StlReadError` IS A SUBCLASS OF ValueError. Left in the call, an `input.stl` our own
+    # staging wrote short came back to the customer through `failure_cause.describe` as "This
+    # geometry cannot be meshed as it is - the problem is in the geometry file, NOT OUR SYSTEMS:
+    # the STL file is empty. Fix the geometry and upload it again", with `ours_not_theirs` False
+    # and `retry_can_help` no, so the one retry that would have fixed it was suppressed. Driven
+    # through this `drive` on a zero-byte and a 40-byte skin, 16 Dec 2026:
+    # `[BODYFIT_PLAN] the STL file is empty` and `[BODYFIT_PLAN] not an STL: 40 bytes ...`.
+    # `cells_across_for` comes out with it so the `try` holds exactly `compose` and nothing else,
+    # which is what the handler below documents and what makes its reachability argument true.
+    across_cells = cells_across_for(fidelity)
+    part_skin = skin_bounds(ws)
     try:
         composed = await asyncio.to_thread(
             GEO.compose, rec, fluid_stl,
-            cells_across=cells_across_for(fidelity),
+            cells_across=across_cells,
             surface_levels=levels, baffled=baffled,
-            skin_bounds=skin_bounds(ws))
+            skin_bounds=part_skin)
     except GEO.GeometryUnreadable as exc:
         # THE PART'S OWN GEOMETRY DID NOT SAY WHICH WAY ITS PASSAGES RUN. Refused here, before any
         # mesher starts, with the measurement that disagreed in the message - see geometry.py's
