@@ -646,14 +646,17 @@ def fea_limits(quality: Mapping) -> list[dict]:
     fea_rows = limits_for(int(order) if isinstance(order, (int, float)) and not isinstance(order, bool) else 1)
     fea_m: Mapping = fea if isinstance(fea, Mapping) else {}
     # ONE LIST OF NOTES (22 Oct): the rows the result screen shows are exactly the rows the job's
-    # verdict reads - the quality note floor and the elements through the thinnest wall first, as
+    # verdict reads - the elements past the shape limit and the elements through the thinnest wall first, as
     # the screen lists them (a job said "Review: passed" while its screen said "with notes")
     from meshpipeline.engines.gmsh.gates import FEA_WALL_FLOOR
     planned, wall_floor, wall_why = through_wall_planned(fea_m)
+    # THE SHAPE LIMIT (#1130, 16 Dec): the corner scaled Jacobian, one limit for 4- and 10-node tets (`shape_limit`;
+    # an older quality.json says it as `sicn_floor`)
+    shape_limit = quality.get("shape_limit") if quality.get("shape_limit") is not None else quality.get("sicn_floor")
     rows = [{"key": "elements_under_floor", "op": "==", "limit": 0,
-             "label": f"Elements under the quality note floor (SICN {float(quality.get('sicn_floor') or 0.1):g})",
+             "label": f"Elements past the shape limit (scaled Jacobian {float(shape_limit or 0.1):g})",
              "measured": _plain(quality.get("elements_under_floor")),
-             "source": "engines/gmsh/fea_adapter.py (the note floor: SICN 0.1 straight, 0.01 curved)"},
+             "source": "contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT (the corner scaled Jacobian, #1130)"},
             {"key": "through_wall_min", "op": ">=", "limit": wall_floor if wall_why else FEA_WALL_FLOOR,
              "label": f"Elements through the thinnest wall ({planned} planned{wall_why}; read to within 10%)",
              "measured": _plain(fea_m.get("through_wall_min")),

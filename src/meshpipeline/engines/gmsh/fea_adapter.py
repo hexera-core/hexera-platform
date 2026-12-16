@@ -2631,10 +2631,12 @@ def _mesh(workspace) -> int:
         # (no degenerate element) holds every element without exception
         min_sicn = float(min(held)) if len(held) else (float(min(qualities)) if len(qualities) else 0.0)
         min_all = float(min(qualities)) if len(qualities) else 0.0
-        # THE NOTE FLOOR: SICN 0.1 for straight elements, QUADRATIC_SCALED_JACOBIAN (0.01) for curved
-        # ones - a note either way; validity (above 0) is the only blocker
-        from meshpipeline.engines.fea_quality import QUADRATIC_SCALED_JACOBIAN
-        note_floor = QUADRATIC_SCALED_JACOBIAN if order > 1 else D.SICN_FLOOR
+        # THE SHAPE LIMIT (#1130, 16 Dec): the corner scaled Jacobian, one limit for 4- and 10-node tets - a note;
+        # validity (above 0) is the only blocker. The elements past it are counted on the scaled Jacobian once the
+        # solver measures run below (fea_quality.measure); gmsh minSICN under the same limit stands in until then,
+        # and if they cannot run
+        from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
+        note_floor = FEA_SCALED_JACOBIAN_LIMIT
         low = int(sum(1 for q in held if q < note_floor))
         aside_q = [q for t, q in zip(all_tags, qualities, strict=True) if int(t) in aside]
         fatal = []
@@ -2710,6 +2712,10 @@ def _mesh(workspace) -> int:
             # inverted element (VER-1); the verdict holds the rest to the production limits (VER-2),
             # the elements set aside at a cusp apart (PLAN-fea-10: reported on their own)
             shape = fea_quality.measure(solid, set_aside=sorted(aside))
+            # the elements past the shape limit, on the corner scaled Jacobian (those set aside at a cusp apart)
+            over = (shape.get("over_limit") or {}).get("fea_min_scaled_jacobian")
+            if over is not None:
+                low = int(over)
         except Exception as exc:  # noqa: BLE001 - evidence; an unmeasured row decides as unmeasured
             print(f"[GMSH-FEA] plan rules or element quality not measured: {exc}", file=sys.stderr)
         # PLAN-fea-6 MEASURED: how smoothly the size changes between neighbours (a figure, and a note past the limit)
@@ -2805,7 +2811,8 @@ def _mesh(workspace) -> int:
             **({"fea_shape_mended": shaped} if shaped else {}),
             **({"fea_size_jump": size_jump} if size_jump else {}),
             "sicn_low_fraction": round(low / n_elem, 6) if n_elem else 1.0,
-            "fatal": fatal, "size_h": base, "quality_bar": "fea", "sicn_floor": note_floor,
+            # the shape limit and the elements past it (`sicn_floor`: the same value, for old readers)
+            "fatal": fatal, "size_h": base, "quality_bar": "fea", "shape_limit": note_floor, "sicn_floor": note_floor,
             "elements_under_floor": low,
             "bounds": D._final_node_bounds(gmsh),
             "groups": {"free": "free"}, "default_group": "free", "default_group_used": True,

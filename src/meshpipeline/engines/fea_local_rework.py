@@ -538,9 +538,9 @@ def _write(ws: Path, mesh, cad, plan: Mapping, rows: list[dict]) -> None:
     import numpy as np
 
     from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
+    from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
     from meshpipeline.engines import fea_checks, fea_quality, fea_writers
     from meshpipeline.engines import fea_grading as FG
-    from meshpipeline.engines.fea_quality import QUADRATIC_SCALED_JACOBIAN
     from meshpipeline.engines.gmsh import driver as D
     from meshpipeline.engines.gmsh import fea_region_tools as RT
     source = "Hexera gmsh engine (local change, VER-mark24)"
@@ -554,10 +554,16 @@ def _write(ws: Path, mesh, cad, plan: Mapping, rows: list[dict]) -> None:
     finally:
         gmsh.model.remove()
     order = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
-    floor = QUADRATIC_SCALED_JACOBIAN if order > 1 else D.SICN_FLOOR
+    # THE SHAPE LIMIT (#1130, 16 Dec): the corner scaled Jacobian, one limit for 4- and 10-node tets - a note
+    floor = FEA_SCALED_JACOBIAN_LIMIT
     exports = fea_writers.write_all(ws, mesh, cad_names=deck.get("cad_face_names") or {},
                                     units=str(COMPLETED_MESH_UNIT.value), source=source)
-    shape = fea_quality.measure(mesh)
+    try:
+        shape = fea_quality.measure(mesh)
+    except Exception as exc:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: gmsh minSICN stands in for the count, said
+        logger.warning("fea local rework: the solver shape measures were not taken (%s)", type(exc).__name__)
+        shape = {"error": f"the solver shape measures could not be taken ({type(exc).__name__}: {exc}); the "
+                          f"counts read gmsh minSICN instead"[:300]}
     try:
         rules = fea_checks.measure(mesh, plan)
     except Exception:  # noqa: BLE001 - unmeasured, said as unmeasured
@@ -577,14 +583,19 @@ def _write(ws: Path, mesh, cad, plan: Mapping, rows: list[dict]) -> None:
                                             plan=plan)
     except Exception:  # noqa: BLE001 - told as not measured
         logger.info("fea local rework: the notes' requirements were not measured", exc_info=True)
-    n_el, low = int(len(mesh.elements)), int((q < floor).sum())
+    # elements past the shape limit: the corner scaled Jacobian under it (fea_quality.measure's count)
+    over = (shape.get("over_limit") or {}).get("fea_min_scaled_jacobian")
+    n_el, low = int(len(mesh.elements)), int(over) if over is not None else int((q < floor).sum())
     fatal = [f"{shape['fea_inverted']} inverted element(s) (Jacobian not above zero)"] if shape.get("fea_inverted") \
         else []
+    if not fatal and shape.get("error") and len(q) and float(q.min()) <= 0.0:
+        fatal = [f"{int((q <= 0.0).sum())} inverted element(s) (gmsh minSICN not above zero)"]
     (ws / "quality.json").write_text(json.dumps({
         "cells": n_el, "nodes": int(len(mesh.node_ids)), "element_order": order,
         "min_sicn": round(float(q.min()), 4) if len(q) else 0.0,
         "sicn_low_fraction": round(low / n_el, 6) if n_el else 1.0,
-        "fatal": fatal, "quality_bar": "fea", "sicn_floor": floor, "elements_under_floor": low,
+        # the shape limit and the elements past it (`sicn_floor`: the same value, for old readers)
+        "fatal": fatal, "quality_bar": "fea", "shape_limit": floor, "sicn_floor": floor, "elements_under_floor": low,
         "bounds": bounds, "groups": {"free": "free"}, "default_group": "free", "default_group_used": True,
         "deck": deck, **({"fea_size_jump": jump} if jump else {}),
         **({"requirements": asked} if asked else {}),

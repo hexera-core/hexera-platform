@@ -32,27 +32,36 @@ def test_numbers_are_read_as_written():
 
 
 # --------------------------------------------------------------------------------------------- the strict bar
-def test_the_delivery_bar_is_strict_again():
+def test_only_an_invalid_element_fails_an_engineer_mesh():
+    # #1130 (16 Dec): elements past the shape limit are counted and said, never a refusal - whatever the loop's record
+    # says; an invalid element (minSICN not above 0, or one the solver measure finds inverted) fails always
     from meshpipeline.engines.gmsh.gmsh_runner import quality_shortfalls
     low = {"min_sicn": 0.05, "quality_bar": "fea"}
-    # an engineer mesh under the floor fails, unless the engineer checked it in its loop, tried a fix or spent its caps
-    # and told the user (one bad spot never ends a run) - and an invalid element fails always
-    assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": {"checked_in_loop": True,
-                                                                                 "met": True}}})
-    assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": {"checked_in_loop": True,
-                                                                                 "met": False, "note": ""}}})
+    for floor in ({"checked_in_loop": True, "met": True}, {"checked_in_loop": True, "met": False, "note": ""},
+                  {"checked_in_loop": True, "met": False, "note": "one spot at F28: 0.05",
+                   "spent": "all 4 rebuilds used"}, {}):
+        assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": floor}}) == []
     told = {"made_by": "engineer", "floor": {"checked_in_loop": True, "met": False, "note": "one spot at F28: 0.05",
                                              "spent": "all 4 rebuilds used"}}
-    assert quality_shortfalls({**low, "fea": told}) == []
-    assert quality_shortfalls({"min_sicn": 0.0, "quality_bar": "fea", "fea": told})
+    assert [m["key"] for m in quality_shortfalls({"min_sicn": 0.0, "quality_bar": "fea", "fea": told})] == ["min_sicn"]
+    assert [m["key"] for m in quality_shortfalls({**low, "fea_inverted": 2, "fea": told})] == ["fea_inverted"]
     assert quality_shortfalls({"min_sicn": 0.2, "quality_bar": "fea", "fea": {"made_by": "engineer"}}) == []
+    # a flow mesh keeps the CFD bar
+    assert quality_shortfalls({"min_sicn": 0.001, "quality_bar": "cfd", "fea": {"made_by": "engineer"}})
 
 
-def test_the_final_check_is_the_delivery_bar():
+def test_the_final_check_reads_the_shape_limit():
+    # the build's shape figure (the corner scaled Jacobian): past the 0.1 limit is a catch for the engineer to try a
+    # fix for; not above 0 or an inverted element is invalid
     from meshpipeline.engines.fea_engineer import final_check
     assert final_check({}, {"quality": {"min": 0.3, "inverted": 0}}) == []
     misses = final_check({}, {"quality": {"min": 0.0003, "inverted": 1}})
     assert [m["measured"] for m in misses] == [0.0003, 1]
+    past = final_check({}, {"quality": {"min": 0.094, "inverted": 0}})
+    assert [(m["floor"], m["op"]) for m in past] == [(0.1, ">=")] and "shape limit" in past[0]["what"]
+    bad = final_check({}, {"quality": {"min": -0.2, "inverted": 0}})
+    assert [(m["floor"], m["op"]) for m in bad] == [(0.0, ">")]
+    assert final_check({}, {"quality": {}}) == []
 
 
 # ------------------------------------------------------------------------------------------------ the panel
@@ -74,6 +83,11 @@ def test_the_panel_numbers_come_from_the_record(tmp_path):
     assert (got["panel"]["size_min_mm"], got["panel"]["size_median_mm"], got["panel"]["size_max_mm"]) == \
         (0.31, 1.36, 3.9)
     assert got["panel"]["growth_max"] == 1.7 and got["check"]["outcome"] == "note"
+    # #1130: the scaled Jacobian at the 0.1 limit, only an inverted element gating; no minSICN row
+    rows = {r["key"]: r for r in got["check"]["rows"]}
+    assert set(rows) == {"fea_inverted", "fea_min_scaled_jacobian"} and got["panel"]["floor"] == 0.1
+    assert rows["fea_min_scaled_jacobian"]["limit"] == 0.1 and not rows["fea_min_scaled_jacobian"]["gating"]
+    assert rows["fea_inverted"]["gating"]
     from meshpipeline.engines import fea_results
     assert fea_results.results(tmp_path)["panel"] == got["panel"]
 

@@ -165,13 +165,25 @@ def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
 
 # ----------------------------------------------------------------------------------------------------- delivery
 def final_check(rec: Mapping, facts: Mapping) -> list[dict]:
-    """The product's final code check on a built mesh, run inside the engineer's loop: the same function and the
-    same floor the delivery gate holds the delivered mesh to (gmsh_runner.quality_shortfalls). [] when it passes."""
-    from meshpipeline.engines.gmsh.gmsh_runner import quality_shortfalls
+    """The product's final code check on a built mesh, run inside the engineer's loop (#1130, 16 Dec), on the build's
+    shape figure (gmsh_facts, `fea`: the corner scaled Jacobian). An invalid element - the figure not above 0, or an
+    inverted element - fails a mesh, as at the delivery gate (gmsh_runner.quality_shortfalls). Elements past the shape
+    limit (under FEA_SCALED_JACOBIAN_LIMIT) are a catch too: the engineer tries a fix for them first, then delivers
+    with them counted and said - never a refusal of the mesh. [] when it passes."""
+    from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
 
     q = dict(facts.get("quality") or {})
-    misses = [{"what": m["label"], "measured": m["measured"], "floor": m["threshold"], "op": m["op"]}
-              for m in quality_shortfalls({"min_sicn": q.get("min"), "quality_bar": "fea"})]
+    misses = []
+    try:
+        worst = None if q.get("min") is None else float(q["min"])
+    except (TypeError, ValueError):
+        worst = None
+    if worst is not None and worst <= 0.0:
+        misses.append({"what": "invalid elements (scaled Jacobian not above 0)", "measured": worst, "floor": 0.0,
+                       "op": ">"})
+    elif worst is not None and worst < FEA_SCALED_JACOBIAN_LIMIT:
+        misses.append({"what": f"elements past the shape limit (scaled Jacobian {FEA_SCALED_JACOBIAN_LIMIT:g})",
+                       "measured": worst, "floor": FEA_SCALED_JACOBIAN_LIMIT, "op": ">="})
     if int(q.get("inverted") or 0):
         misses.append({"what": "inverted elements", "measured": int(q["inverted"]), "floor": 0, "op": "=="})
     return misses
@@ -179,7 +191,8 @@ def final_check(rec: Mapping, facts: Mapping) -> list[dict]:
 
 def panel_numbers(build: Mapping) -> dict:
     """The right panel's numbers for the delivered mesh, read from the record (the same numbers the chat quotes):
-    count, kind and order, the worst element and how many are under the floor, the size range, the growth."""
+    count, kind and order, the worst element's scaled Jacobian (its corner shape, #1130) and how many are past the
+    shape limit, the size range, the growth."""
     n = dict(build.get("numbers") or {})
     size = dict(n.get("size_mm") or {})
     q = dict(n.get("quality") or {})
@@ -203,9 +216,9 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     import numpy as np
 
     from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
+    from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
     from meshpipeline.engines import fea_grading as FG
     from meshpipeline.engines import fea_quality, fea_writers
-    from meshpipeline.engines.fea_quality import QUADRATIC_SCALED_JACOBIAN
     from meshpipeline.engines.gmsh import driver as D
     from meshpipeline.engines.gmsh import fea_region_tools as RT
     from meshpipeline.engines.gmsh.abaqus_deck import KINDS, non_tet
@@ -244,7 +257,8 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
             deck = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         unv = _unv(gmsh, ws, controls)
         if mixed:
-            # gmsh's minSICN over every element kind, so quality.json's worst covers them all
+            # gmsh's minSICN over every element kind (an extra figure in quality.json; the shape limit reads the
+            # scaled Jacobian below)
             _types, tag_blocks, _n = gmsh.model.mesh.getElements(3)
             tags = np.concatenate([np.asarray(t, dtype=np.int64) for t in tag_blocks]) if len(tag_blocks) \
                 else np.zeros(0, dtype=np.int64)
@@ -265,7 +279,8 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         order = 2 if any(KINDS[n].quadratic for n in np.unique(mesh.element_nodes).tolist()) else 1
     else:
         order = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
-    floor = QUADRATIC_SCALED_JACOBIAN if order > 1 else D.SICN_FLOOR
+    # THE SHAPE LIMIT (#1130, 16 Dec): the corner scaled Jacobian, one limit for 4- and 10-node tets
+    floor = FEA_SCALED_JACOBIAN_LIMIT
     if part_sets and (ws / "mesh.inp").is_file():
         # a named group of parts: an element set of the parts' element sets (Abaqus and CalculiX take a set by name)
         with open(ws / "mesh.inp", "a", encoding="ascii", newline="\n") as fh:
@@ -281,28 +296,38 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         # (fea_assembly_deck); the one-mesh files above stand when that cannot be written, and say why
         assembly, deck, exports = _assembly_files(ws, mesh, controls, groups, deck, exports, source=source,
                                                   mixed=mixed, units=str(COMPLETED_MESH_UNIT.value))
-    shape = fea_quality.measure(mesh)
+    try:
+        shape = fea_quality.measure(mesh)
+    except Exception as exc:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: gmsh minSICN stands in for the count, said
+        logger.warning("engineer: the solver shape measures were not taken (%s)", type(exc).__name__)
+        shape = {"error": f"the solver shape measures could not be taken ({type(exc).__name__}: {exc}); the "
+                          f"counts read gmsh minSICN instead"[:300]}
     if mixed:
         jump, edges = _mixed_sizes(mesh, FG)
     else:
         ix = RT._Ix(mesh)
         jump = FG.size_jumps(ix.X, ix.C)
         edges = RT._edge_len(ix.X, ix.C)
-    n_el, low = int(len(mesh.elements)), int((q < floor).sum())
+    # elements past the shape limit: the corner scaled Jacobian under it (fea_quality.measure's count)
+    over = (shape.get("over_limit") or {}).get("fea_min_scaled_jacobian")
+    n_el, low = int(len(mesh.elements)), int(over) if over is not None else int((q < floor).sum())
     fatal = [f"{shape['fea_inverted']} inverted element(s) (Jacobian not above zero)"] if shape.get("fea_inverted") \
         else []
+    if not fatal and shape.get("error") and len(q) and float(q.min()) <= 0.0:
+        fatal = [f"{int((q <= 0.0).sum())} inverted element(s) (gmsh minSICN not above zero)"]
     figures = {
         "cells": n_el, "nodes": int(len(mesh.node_ids)), "element_order": order,
         "min_sicn": round(float(q.min()), 4) if len(q) else 0.0,
         "sicn_low_fraction": round(low / n_el, 6) if n_el else 1.0,
-        "fatal": fatal, "quality_bar": "fea", "sicn_floor": floor, "elements_under_floor": low,
+        # the shape limit and the elements past it (`sicn_floor`: the same value, for old readers)
+        "fatal": fatal, "quality_bar": "fea", "shape_limit": floor, "sicn_floor": floor, "elements_under_floor": low,
         "bounds": bounds, "groups": {"free": "free"}, "default_group": "free", "default_group_used": True,
         "deck": deck, **({"fea_size_jump": jump} if jump else {}),
         **{k: shape.get(k) for k in ("fea_min_scaled_jacobian", "fea_max_jacobian_ratio", "fea_max_aspect_ratio",
                                      "fea_min_dihedral_deg", "fea_max_dihedral_deg", "fea_inverted") if k in shape},
-        # the product's strict FEA bar (gmsh_runner.quality_shortfalls: minSICN at least the floor). The engineer
-        # ran the same check inside its loop; `floor` says what it found - only a floor it could not reach within
-        # its caps, told to the user in the report, lets a valid mesh out under it ("one bad spot never ends a run")
+        # only an invalid element fails an engineer mesh (gmsh_runner.quality_shortfalls, #1130). The engineer ran
+        # its final check inside its loop; `floor` says what it found - elements past the shape limit it tried to
+        # fix and could not, told to the user in the report ("one bad spot never ends a run")
         "fea": {"made_by": "engineer", "quality": shape, "exports": exports, "floor": dict(floor_check or {}),
                 # the parts, how each pair is joined, every joint as written and the open-joint check
                 **({"assembly": assembly} if assembly is not None else {})},
@@ -387,8 +412,6 @@ def named_groups(controls: list[dict], mesh) -> tuple[dict[str, dict], dict[str,
     """The engineer's group commands (set_group) as the writers take them: ({name: {"faces": [Face_k...]} or
     {"volumes": [tag...]}}, {name: the deck's element sets of its parts}). A later group of the same name wins; a
     name is made a deck name (letters, digits, _)."""
-    import re
-
     import numpy as np
 
     vols = sorted({int(v) for v in np.asarray(mesh.element_volume).tolist()})
@@ -397,7 +420,8 @@ def named_groups(controls: list[dict], mesh) -> tuple[dict[str, dict], dict[str,
     for c in controls:
         if c.get("op") != "group":
             continue
-        name = re.sub(r"[^A-Za-z0-9_]", "_", str(c.get("name") or "").strip())[:60] or "group"
+        name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch == "_")) else "_"
+                       for ch in str(c.get("name") or "").strip())[:60] or "group"
         if not name[0].isalpha():
             name = "G_" + name
         if c.get("faces"):
@@ -472,17 +496,19 @@ def engineer_results(ws: str | Path) -> dict | None:
     kinds = dict(panel.get("kinds") or {})
     noun = "tets" if not kinds or set(kinds) == {"tetrahedra"} else "elements"
     element_words = f"{'quadratic' if order > 1 else 'linear'} {noun}"
-    floor = float(panel.get("floor") or q.get("sicn_floor") or 0.1)
-    worst = panel.get("worst_shape") if panel.get("worst_shape") is not None else q.get("min_sicn")
+    from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
+
+    # THE SHAPE LIMIT (#1130, 16 Dec): the corner scaled Jacobian, the same figure the chat's quality line, the build's
+    # facts and the checklist read. Only an inverted element gates; elements past the limit are counted and said
+    floor = FEA_SCALED_JACOBIAN_LIMIT
+    worst = panel.get("worst_shape") if panel.get("worst_shape") is not None else q.get("fea_min_scaled_jacobian")
     rows = []
-    for r in ({"key": "min_sicn", "label": "Worst element shape (gmsh minSICN, 1 is perfect)", "op": ">=",
-               "limit": floor, "measured": worst},
-              {"key": "fea_inverted", "label": "Inverted elements", "op": "==", "limit": 0,
+    for r in ({"key": "fea_inverted", "label": "Inverted elements", "op": "==", "limit": 0,
                "measured": q.get("fea_inverted")},
-              {"key": "fea_min_scaled_jacobian", "label": "Worst scaled Jacobian", "op": ">=",
-               "limit": q.get("sicn_floor"), "measured": q.get("fea_min_scaled_jacobian")}):
+              {"key": "fea_min_scaled_jacobian", "label": "Worst scaled Jacobian (its corner shape, 1 is perfect)",
+               "op": ">=", "limit": FEA_SCALED_JACOBIAN_LIMIT, "measured": q.get("fea_min_scaled_jacobian")}):
         ok = limit_met(r.get("measured"), str(r["op"]), r.get("limit")) if r.get("limit") is not None else None
-        rows.append({**r, "ok": ok, "gating": r["key"] in ("min_sicn", "fea_inverted"), "words": words(r)})
+        rows.append({**r, "ok": ok, "gating": r["key"] == "fea_inverted", "words": words(r)})
     met = (fea.get("floor") or {}).get("met", True)
     return {
         "title": "FEA mesh", "made_by": "engineer", "elements": cells, "element_words": element_words,

@@ -8,6 +8,8 @@ from typing import Any
 
 import numpy as np
 
+from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
+
 #: a fixed, deliberately skewed direction for the inside test (a ray along an axis would graze box edges)
 _PARITY_DIR = np.array([0.5377, 0.7311, 0.4198]) / np.linalg.norm([0.5377, 0.7311, 0.4198])
 #: thickness samples per face, and per part in all (the cost guard on a big assembly)
@@ -327,9 +329,19 @@ _KIND = {4: "tetrahedra", 11: "tetrahedra", 5: "hexahedra", 12: "hexahedra", 17:
 SAMPLE_CAP = 300_000
 
 
-#: the product's FEA shape floor (gmsh minSICN): the same number the final code check holds a solid to
-#: (engines/gmsh/gmsh_runner.quality_shortfalls, SICN_FLOOR). The list names every element under it.
-SHAPE_FLOOR = 0.1
+#: THE FEA SHAPE LIMIT (#1130, 16 Dec): the scaled Jacobian of each tetrahedron's corners, the same number for 4- and
+#: 10-node tets (contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT). An element under it is "past the limit": counted,
+#: listed and worked on, never a refusal; only an invalid element fails a mesh. The list names every element under it.
+SHAPE_FLOOR = FEA_SCALED_JACOBIAN_LIMIT
+#: a flow mesh's list keeps gmsh minSICN under this (the CFD bar itself is engines/gmsh/driver.CFD_SICN_FLOOR)
+SICN_LIST_FLOOR = 0.1
+#: what the shape figure is, by mesh
+SJ_METRIC = ("scaled Jacobian of each tetrahedron's corners (1 is ideal; under 0 is inverted, or a 10-node tet that is "
+             "invalid when curved)")
+SICN_METRIC = "gmsh minSICN (1 is ideal, under 0 is inverted)"
+#: (FEA) hexahedra, prisms and pyramids: Verdict's scaled Jacobian at their corners (engines/solid_shape, the figure
+#: the delivered mesh's measure reads for them, engines/fea_quality._measure_mixed); gmsh's corner order is Nastran's
+_SOLID_CARD = {"hexahedra": "CHEXA", "prisms": "CPENTA", "pyramids": "CPYRAM"}
 #: the worst elements always listed, and the most listed in all
 WORST_LISTED = 20
 WORST_CAP = 200
@@ -355,8 +367,9 @@ def _node_places(gmsh, index: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarra
 
 
 def bad_elements(gmsh, index: np.ndarray, X: np.ndarray, blocks: list[dict[str, Any]],
-                 floor: float = SHAPE_FLOOR) -> dict[str, Any]:
-    """The worst elements and every element under the floor (at most WORST_CAP): each one's shape value, kind, size
+                 floor: float = SHAPE_FLOOR, metric: str = SJ_METRIC) -> dict[str, Any]:
+    """The worst elements and every element under the floor (at most WORST_CAP): each one's shape value (`metric`:
+    the corner scaled Jacobian on an FEA mesh, the same figure the quality block and the panel read), kind, size
     and shortest edge, where it is (coordinates, part, the CAD faces / edges / corners its nodes lie on, or the
     nearest face when it is inside), and the median size of the elements round it."""
     q = np.concatenate([b["q"] for b in blocks])
@@ -393,7 +406,7 @@ def bad_elements(gmsh, index: np.ndarray, X: np.ndarray, blocks: list[dict[str, 
             if near.any():
                 row["neighbours_size_mm"] = _r(float(np.median(H[near])))
         rows.append(row)
-    return {"floor": floor, "under_floor": under, "listed": len(rows), "worst": rows}
+    return {"floor": floor, "under_floor": under, "listed": len(rows), "worst": rows, "metric": metric}
 
 
 def growth(blocks: list[dict[str, Any]], X: np.ndarray | None = None) -> dict[str, Any] | None:
@@ -490,17 +503,34 @@ def mesh_volume(X: np.ndarray, blocks: list[dict[str, Any]]) -> dict[str, Any] |
 GMSH_TET10_TO_SOLVER = (0, 1, 2, 3, 4, 5, 6, 7, 9, 8)
 
 
-def shape_measures(blocks: list[np.ndarray]) -> dict[str, Any]:
-    """The tetrahedra's shape as the solvers judge it (engines/fea_quality.element_measures): the worst and the 99th
-    percentile of aspect ratio (1 ideal) and Jacobian ratio (1 straight), the smallest and largest dihedral angle."""
+#: the solver measures kept per tetrahedron block (engines/fea_quality.element_measures)
+_TET_KEYS = ("scaled_jacobian", "aspect", "jac_ratio", "min_dihedral", "max_dihedral")
+
+
+def tet_measures(X: np.ndarray) -> dict[str, np.ndarray]:
+    """engines/fea_quality.element_measures on one block of tetrahedra (E, 4|10, 3; midside nodes in the solver's
+    order), in chunks: the corner scaled Jacobian (#1130: one figure for 4- and 10-node tets, below 0 when invalid,
+    curved included), the aspect and Jacobian ratios, the dihedral angles."""
     from meshpipeline.engines.fea_quality import element_measures
 
+    got: dict[str, list[np.ndarray]] = {k: [] for k in _TET_KEYS}
+    for at in range(0, len(X), 200_000):
+        m = element_measures(X[at:at + 200_000])
+        for key in _TET_KEYS:
+            got[key].append(np.asarray(m[key], dtype=float))
+    return {k: np.concatenate(v) if v else np.zeros(0) for k, v in got.items()}
+
+
+def shape_measures(blocks: list[np.ndarray], measured: list[dict[str, np.ndarray]] | None = None) -> dict[str, Any]:
+    """The tetrahedra's shape as the solvers judge it (engines/fea_quality.element_measures): the worst and the 99th
+    percentile of aspect ratio (1 ideal) and Jacobian ratio (1 straight), the smallest and largest dihedral angle.
+    `measured`: tet_measures already taken on the same blocks (not measured twice)."""
     parts: dict[str, list[np.ndarray]] = {"aspect": [], "jac_ratio": [], "min_dihedral": [], "max_dihedral": []}
-    for X in blocks:
-        for at in range(0, len(X), 200_000):
-            m = element_measures(X[at:at + 200_000])
-            for key in parts:
-                parts[key].append(np.asarray(m[key], dtype=float))
+    for k, X in enumerate(blocks):
+        m = measured[k] if measured is not None and k < len(measured) and measured[k] is not None \
+            else tet_measures(X)
+        for key in parts:
+            parts[key].append(np.asarray(m[key], dtype=float))
     a, j = np.concatenate(parts["aspect"]), np.concatenate(parts["jac_ratio"])
     lo, hi = np.concatenate(parts["min_dihedral"]), np.concatenate(parts["max_dihedral"])
 
@@ -527,10 +557,13 @@ def through_wall(scene: dict[str, Any], faces: dict[str, Any]) -> dict[str, floa
     return out
 
 
-def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+def mesh_facts(gmsh, unit_to_mm: float = 1.0, *, fea: bool = False) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """The measured element size of the built mesh on every part, face and edge (mean edge length of each element,
-    then its spread), the element kinds and counts, and gmsh's quality; plus element centroids and sizes for lookups
-    anywhere."""
+    then its spread), the element kinds and counts, and the shape figure; plus element centroids and sizes for
+    lookups anywhere. The shape figure: on an FEA mesh (`fea`) the corner scaled Jacobian of every tetrahedron
+    (#1130, held to SHAPE_FLOOR; a 10-node tet invalid when curved reads below 0) and Verdict's corner scaled Jacobian
+    on its hexahedra, prisms and pyramids (engines/solid_shape); gmsh minSICN for any block that cannot be measured
+    so, said in the metric. On a flow mesh gmsh minSICN throughout."""
     k = float(unit_to_mm)
     tags, xyz, _ = gmsh.model.mesh.getNodes()
     index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
@@ -544,6 +577,10 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
     blocks: list[dict[str, Any]] = []
     tet_x: list[np.ndarray] = []
     used: list[np.ndarray] = []     # every node the volume elements hold (their mid-side nodes too)
+    tet_m: list[dict[str, np.ndarray] | None] = []
+    # (FEA) the kinds read on gmsh minSICN, and why a tetrahedron block's scaled Jacobian could not be measured
+    sicn_kinds: set[str] = set()
+    sj_missing: list[str] = []
     for _d, v in gmsh.model.getEntities(3):
         types, etags, nodes = gmsh.model.mesh.getElements(3, v)
         per = []
@@ -563,32 +600,65 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
             kind = _KIND.get(int(t), str(t))
             out["kinds"][kind] = out["kinds"].get(kind, 0) + int(len(h))
             out["elements"] += int(len(h))
-            q = np.asarray(gmsh.model.mesh.getElementQualities(list(et), "minSICN"))
-            if len(q):
-                worst.append(q)
-                by_kind[kind] = min(by_kind.get(kind, 1.0), _r(float(q.min()), 3))
-                q_here = _r(float(q.min()), 3) if q_here is None else min(q_here, _r(float(q.min()), 3))
-            blocks.append({"q": q if len(q) == len(h) else np.ones(len(h)), "c": cents[-1], "h": h, "v": v,
-                           "kind": kind, "conn": conn})
+            q = None
             if int(t) in (4, 11):
                 # C (16 Dec): the solver's shape measures on the tetrahedra, midside nodes in the solver's order
                 full = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)]
                 if nn == 10:
                     full = full[:, list(GMSH_TET10_TO_SOLVER)]
                 tet_x.append(X[full])
+                tet_m.append(None)
+                if fea:
+                    # THE FEA SHAPE FIGURE (#1130): the corner scaled Jacobian, the one the limit, the list and the
+                    # panel read. LOCAL FIX, NEVER FATAL: a block it cannot be measured on reads gmsh minSICN, said
+                    try:
+                        tet_m[-1] = tet_measures(tet_x[-1])
+                        q = tet_m[-1]["scaled_jacobian"]
+                    except Exception as exc:      # noqa: BLE001
+                        sj_missing.append(f"{kind} in P{v}: {type(exc).__name__}: {exc}"[:200])
+            elif fea and kind in _SOLID_CARD:
+                try:
+                    from meshpipeline.engines import solid_shape
+
+                    q = np.asarray(solid_shape.element_measures(X, conn, _SOLID_CARD[kind])["scaled_jacobian"], float)
+                except Exception as exc:      # noqa: BLE001 - LOCAL FIX, NEVER FATAL: minSICN for that block, said
+                    sj_missing.append(f"{kind} in P{v}: {type(exc).__name__}: {exc}"[:200])
+            if q is None:
+                q = np.asarray(gmsh.model.mesh.getElementQualities(list(et), "minSICN"))
+                if fea:
+                    sicn_kinds.add(kind)
+            if len(q):
+                worst.append(q)
+                by_kind[kind] = min(by_kind.get(kind, 1.0), _r(float(q.min()), 3))
+                q_here = _r(float(q.min()), 3) if q_here is None else min(q_here, _r(float(q.min()), 3))
+            blocks.append({"q": q if len(q) == len(h) else np.ones(len(h)), "c": cents[-1], "h": h, "v": v,
+                           "kind": kind, "conn": conn})
         allh = np.concatenate(per) if per else np.zeros(0)
         out["parts"][f"P{v}"] = _stats(allh)
         if q_here is not None:
             out["parts"][f"P{v}"]["min_quality"] = q_here
     if tet_x:
-        out["shape"] = shape_measures(tet_x)
+        try:
+            out["shape"] = shape_measures(tet_x, tet_m)
+        except Exception as exc:      # noqa: BLE001 - the solver measures are a LOOK; the mesh stands without them
+            out["shape"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
     # THE NODES OF THE SOLID MESH (16 Dec): the model's node list also holds nodes no volume element uses - the
     # mid-side nodes of a second-order surface on linear tets (the demo shaft: 48,653 listed, 21,383 in its tets) -
     # so the count is of the nodes the volume elements hold, the figure a solver deck carries
     if used:
         out["nodes"] = int(len(np.unique(np.concatenate(used))))
     q_all = np.concatenate(worst) if worst else np.zeros(0)
-    out["quality"] = {"metric": "gmsh minSICN (1 is ideal, under 0 is inverted)",
+    metric, limit = SICN_METRIC, SICN_LIST_FLOOR
+    if fea:
+        metric, limit = SJ_METRIC, SHAPE_FLOOR
+        if any(b["kind"] in _SOLID_CARD for b in blocks):
+            metric += "; hexahedra, prisms and pyramids: the scaled Jacobian at their corners"
+        if sicn_kinds:
+            metric += "; read on gmsh minSICN instead: " + ", ".join(sorted(sicn_kinds))
+        if sj_missing:
+            metric += " (the scaled Jacobian could not be measured on " + "; ".join(sj_missing[:3]) + ")"
+    out["quality"] = {"metric": metric, "limit": limit,
+                      "under_limit": int((q_all < limit).sum()) if len(q_all) else 0,
                       "min": _r(float(q_all.min()), 3) if len(q_all) else None,
                       "p1": _r(float(np.percentile(q_all, 1)), 3) if len(q_all) else None,
                       "under_0.1": int((q_all < 0.1).sum()) if len(q_all) else 0,
@@ -599,7 +669,7 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
         out["volume"] = vol
     if blocks:
         try:
-            out["bad_elements"] = bad_elements(gmsh, index, X, blocks)
+            out["bad_elements"] = bad_elements(gmsh, index, X, blocks, floor=limit, metric=metric)
         except Exception as exc:      # noqa: BLE001 - the list is a LOOK; the mesh stands without it
             out["bad_elements"] = {"error": f"{type(exc).__name__}: {exc}"}
         g = growth(blocks, X)
