@@ -557,10 +557,11 @@ def main(argv) -> int:
     # everything, not "the later dict entry". If this file ever grows a third material, or gives
     # the chip its own x/z, the rule becomes live and a refusal has to come back with it.
 
-    # DOES THE WINDOW CONTAIN THE PART? Nothing above asks. The resolution, grid, zone, depth and
-    # memory checks are all about the mesh, and all five passed on a window with the fin field's
-    # exact SIZE at an origin 42.03 mm along x and 11.69 mm along z from where the fin field
-    # starts. That window was 19.81% wetted, it meshed for five hours and fifty minutes, and it
+    # DOES THE WINDOW CONTAIN THE PART? Nothing above asks. The resolution, grid, depth and memory
+    # checks are all about the mesh, and all four passed on a window with the fin field's exact
+    # SIZE at an origin 42.03 mm along x and 11.69 mm along z from where the fin field starts. (A
+    # fifth, the zone rule, is counted out of this sentence because it never judged anything - see
+    # the note above.) That window was 19.81% wetted, it meshed for five hours and fifty minutes, and it
     # produced a correct three-region 59,058,510 cell mesh of 20.81% of the part.
     #
     # The coolant is measured IN THE FIN BAND, not whole: it is a manifold running y 21.61 to
