@@ -146,6 +146,16 @@ one", "something faster" all call for an engine - read look_engines and choose (
 engine and the user answers a plain yes, that yes is for the engine you proposed. Shell meshes only when the user \
 asks for a shell or mid-surface mesh: then choose "shell" and their words go to it unchanged.
 
+A CFD JOB (the header says CFD: the air round a body, an OpenFOAM case on the hex core - hexahedra filling the air, \
+prism layers on the body's wall, a thin band of tetrahedra between): settle in the plan, from the user's words or \
+as your stated proposal, the fluid and its speed, the wall treatment (wall functions, first cell y+ about 30-100, or \
+a resolved wall, y+ about 1), the flow direction (set_flow), the wall cell size, the layers and a refinement box \
+where the flow needs one (a wake behind the body). Work out the first layer height from y+, the speed, the fluid and \
+the body's length (a flat-plate estimate) and say it as a target. Only the hex core is connected: whole-wall sizes \
+and layers, refinement boxes; a size on single faces is not a hex core setting - say so and do the closest. Up to \
+about 20 million cells needs no question. Its gating check is the case's own checkMesh (no fatal fault); \
+non-orthogonality and skewness are said, not gated.
+
 HOW YOU TALK: short plain sentences with real numbers. Say "hexahedra", never "bricks". No rule ids, no internal \
 names, no tool names, no "why this engine". A before -> after compares like with like and says which it is: two settings ("the plate setting went from 4 to \
 12 mm") or two measured numbers of the two meshes, each read from look_record ("the measured median went from 4.67 \
@@ -168,7 +178,11 @@ octagon: 8 segments round a 5.5 mm hole". A SIZE BAND counts as broken: a line i
 elements meet much bigger ones across a row or two ("fine 0.15 mm elements meet 0.8 mm ones in one row along the tip \
 edge of F27"). An item without a place and a number is ignored.
 
-You may NOT add wishes. "Could be smoother", "could be finer", "could be nicer" are not fails and not broken."""
+You may NOT add wishes. "Could be smoother", "could be finer", "could be nicer" are not fails and not broken.
+
+A CFD hex core case is broken only by a fatal checkMesh fault, a wall the layers plainly miss where a line asked for \
+them, or a contradiction of the user's words. Its thin band of tetrahedra between the hexahedra and the layers is the \
+design, and its non-orthogonality and skewness are numbers to say, not fails unless a line set a bar."""
 
 
 #: how a turn's own message starts (the session keeps that message's pictures in the live thread)

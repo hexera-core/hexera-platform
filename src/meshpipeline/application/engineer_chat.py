@@ -33,8 +33,9 @@ FIRST_ASK = "[The user just set up this job. Their words so far are above. Reply
 # --------------------------------------------------------------------------------------------------- which session
 def applies(session) -> bool:
     """An FEA solid session at the plan step or after a run: structural, a 3D solid (the stage's settled choice, not a
-    shell or shell + solid), no face named with a role - the sessions engines/fea_engineer meshes."""
-    if not solid_path(session):
+    shell or shell + solid), no face named with a role - the sessions engines/fea_engineer meshes. And an external
+    CFD session on a CAD body at the same steps (engines/cfd_engineer)."""
+    if not (solid_path(session) or cfd_path(session)):
         return False
     gate = getattr(session, "intake_gate", None) or {}
     return bool((gate.get("approval") or {}).get("payload"))     # no plan yet: the intake's questions still run
@@ -59,6 +60,22 @@ def solid_path(session) -> bool:
     except Exception:  # noqa: BLE001 - unknown is the solid path, as the run reads it
         mesh_as = "solid"
     return mesh_as not in ("shell", "mixed")
+
+
+def cfd_path(session) -> bool:
+    """The AI mesh engineer's external CFD: flow round a body drawn as CAD (it reads the body's faces), the sessions
+    engines/cfd_engineer meshes. A triangle file keeps the platform's own route."""
+    if session is None or not getattr(session, "id", None):
+        return False
+    from meshpipeline.engines import cfd_engineer as CE
+    if not CE.applies({"purpose": getattr(session, "purpose", None) or ""}):
+        return False
+    return CE.cad_upload(getattr(session, "geometry_source", None))
+
+
+def purpose_of(session) -> str:
+    """The engineer's job on this session: "cfd" on the external CFD path, else "fea"."""
+    return "cfd" if cfd_path(session) else "fea"
 
 
 # ------------------------------------------------------------------------------------------------------- the owed
@@ -145,8 +162,10 @@ def ask(session, *, owner_id: str, text: str, faces: list | tuple = (), images: 
         _write_owed(str(session.id), {"key": key, "status": "thinking", "since": time.time(),
                                       "plan": before.get("plan") or "",
                                       **({"job_id": str(job_id)} if running and job_id else {})})
+        purpose = purpose_of(session)
         ok = enqueue_engineer_talk(session_id=str(session.id), owner_id=str(owner_id), key=key, text=str(text or ""),
                                    faces=[dict(f) for f in faces or ()], source=source,
+                                   **({"purpose": purpose} if purpose != "fea" else {}),
                                    images=[{k: r.get(k) for k in ("id", "kind", "mime", "name")}
                                            for r in images or () if isinstance(r, dict) and r.get("kind") == "image"],
                                    **({"running": True, "job_id": str(job_id or "")} if running else {}))
@@ -314,7 +333,7 @@ def _where_it_goes(session_id: str, note_id: str, job_id: str) -> str:
 
 def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
              source: dict | None = None, images: list | None = None, running: bool = False,
-             job_id: str = "") -> dict:
+             job_id: str = "", purpose: str = "fea") -> dict:
     """THE WORKER'S STEP: the record brought back, the part read (once per conversation), one talk turn, the record
     stored again and the reply owed written. Never raises: a turn that fails owes the plain NO_ANSWER line."""
     import meshpipeline.settings.runtime as rtcfg
@@ -389,7 +408,8 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
             logger.info("engineer chat: the wait was not kept - session=%s", session_id, exc_info=True)
         reply, plan, note, proceed = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
                                               faces=list(faces or []), source=source, images=pictures,
-                                              running=running, on_tool=doing, into=into, on_reply=shown))
+                                              running=running, on_tool=doing, into=into, on_reply=shown,
+                                              purpose=purpose))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "",
                        proceed=bool(proceed) and not running)
@@ -407,7 +427,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
                 asyncio.run(after_run(str(job_id)))
         elif not running:
             REC.save(here, str(session_id))
-        if not running:
+        if not running and purpose == "fea":
             # (after the reply is shown: a part checked before it was FEA gets its walls measured for the panel)
             from meshpipeline.application import geometry_check as GC
             GC.measure_if_missing(str(session_id), owner_id)
@@ -430,7 +450,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
                 running: bool = False, on_tool=None, into: str = "",
-                on_reply=None) -> tuple[str, str, dict | None, bool]:
+                on_reply=None, purpose: str = "fea") -> tuple[str, str, dict | None, bool]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -447,12 +467,18 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
     unit = 1.0
     if scene.exists():
         unit = float((json.loads(scene.read_text(encoding="utf-8")).get("loaded") or {}).get("unit_to_mm") or 1.0)
-    route = GmshFea(step, unit)
+    if purpose == "cfd":
+        # (the talk builds nothing: the run plans each hex core case from the run's staged body and state)
+        from meshpipeline.engineer.routes.hexcore import HexCore
+        from meshpipeline.engines import cfd_engineer as CE
+        route, name, check = HexCore(step, unit), "bodyfit", CE.final_check
+    else:
+        route, name, check = GmshFea(step, unit), "gmsh", FE.final_check
     if not scene.exists():
         await asyncio.to_thread(route.scene, here)
-    session = EngineerSession(here, purpose="fea", routes={"gmsh": route},
+    session = EngineerSession(here, purpose=purpose, routes={name: route},
                               engineer=router_engineer(session_id, owner_id),
-                              checker=router_checker(session_id, owner_id), final_check=FE.final_check)
+                              checker=router_checker(session_id, owner_id), final_check=check)
     session.on_tool = on_tool
     if on_reply is not None:
         # (the reply with what the plan card shows, as the turn's end would write it)
