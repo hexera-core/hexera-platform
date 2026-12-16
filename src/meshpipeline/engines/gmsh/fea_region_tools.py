@@ -418,7 +418,7 @@ def worst_cluster(mesh, layers: int = 2) -> Region:
     from meshpipeline.engines.fea_quality import element_measures
     ix = _Ix(mesh)
     X = ix.X[np.concatenate([ix.C, ix.M], axis=1)] if ix.M is not None else ix.X[ix.C]
-    sj = element_measures(X)["scaled_jacobian"]
+    sj = element_measures(X)["scaled_jacobian_curved"]
     return grow(mesh, Region(frozenset([int(np.argmin(sj))])), layers)
 
 
@@ -1063,7 +1063,7 @@ def _limits(mesh_or_X, order: int) -> dict:
     for s in range(0, len(X), 50_000):
         m = element_measures(X[s:s + 50_000])
         inv += int(np.count_nonzero(m["min_detj"] <= 0))
-        worst = min(worst, float(m["scaled_jacobian"].min()))
+        worst = min(worst, float(m["scaled_jacobian_curved"].min()))   # the hold's own figure (_sj)
         for k, (op, v) in lim.items():
             a = m[field_of[k]]
             by[k] += int(np.count_nonzero(a < v if op == ">=" else a > v))
@@ -1585,7 +1585,9 @@ def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, 
         curved = X_all[base:base + len(Mx)].copy()
         s_straight = element_measures(X_all[newC])["scaled_jacobian"]
         for blend in SETTLE_BLENDS:
-            m = element_measures(_el_X(X_all, newC, newM))["scaled_jacobian"]
+            # the CURVED figure against the straight one: "scaled_jacobian" is the corner shape for 10-node elements too
+            # since #1130, so it would only ever be compared with itself here and no midside node would be eased
+            m = element_measures(_el_X(X_all, newC, newM))["scaled_jacobian_curved"]
             bad = np.flatnonzero(m < np.minimum(SETTLE_SHARE * s_straight, SETTLE_AT))
             if not len(bad):
                 break
@@ -1784,10 +1786,15 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
         return refuse("the new elements would not meet the kept ones node to node")
     if la["inverted"] > lb["inverted"]:
         return refuse(f"{la['inverted'] - lb['inverted']} new element(s) would be inside out")
+    past_warn = ""
     if la["past"] > lb["past"]:
         worse = {k: v - lb["by_check"].get(k, 0) for k, v in la["by_check"].items() if v > lb["by_check"].get(k, 0)}
-        return refuse(f"{la['past'] - lb['past']} more element(s) would be past the route's limits ("
-                      + ", ".join(f"{k} +{v}" for k, v in worse.items()) + ")")
+        why = (f"{la['past'] - lb['past']} more element(s) past the route's limits ("
+               + ", ".join(f"{k} +{v}" for k, v in worse.items()) + ")")
+        if not typed:
+            return refuse(why.replace(" past", " would be past", 1))
+        # the user's typed size beats our minimums (#1130, 16 Dec): built as typed, and the elements past said
+        past_warn = f"; built at the size you typed, with {why}"
     gap_note = ""
     if ch["gap_m"] is not None:
         h = float(target_m or (ch["size_m"][1] or 0.0) or 1e-3)
@@ -1850,7 +1857,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             f"element as it was; size there {_mm(b)} -> {_mm(a)} mm; worst shape there "
             f"{(ws0 if ws0 is not None else float('nan')):.3g} -> {(ws1 if ws1 is not None else float('nan')):.3g}"
             f" (1 is perfect); elements past a limit {lb['past']} -> {la['past']}" + seam_note + mended + said
-            + lim_note + gap_note + (f"; {evener}" if evener else ""))
+            + lim_note + gap_note + past_warn + (f"; {evener}" if evener else ""))
     return ToolResult(status != "not_done", new if status != "not_done" else mesh, status=status,
                       touched=touched if status != "not_done" else [], frozen_ok=True, note=note, **base)
 
@@ -2085,6 +2092,12 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
     # the size asked would leave a worse worst element than the mesh had there: the nearest size that holds it
     w_asked = _new_worst(res)
     kept_w = hold - SHAPE_SLACK
+    if typed:
+        # the user's typed size beats our minimums (#1130, 16 Dec): never refused or stepped back for shape; built as
+        # typed, and the worse worst element said
+        res.note += (f"; built at the size you typed - its worst element is {w_asked:.3g}, worse than the mesh's "
+                     f"worst before, {kept_w:.3g} (1 is perfect)")
+        return res
     whose = "the mesh's worst shape"
     # VER-mark28: the smallest step first - when even it does not hold the shape no larger one will (a size further
     # from the mesh's own only strays further), so the refusal comes after two tries, not after every size
@@ -2121,7 +2134,7 @@ def _sj(mesh, rows: np.ndarray) -> np.ndarray:
     ix = _Ix(mesh)
     if not len(rows):
         return np.zeros(0)
-    return element_measures(_el_X(ix.X, ix.C[rows], ix.M[rows] if ix.M is not None else None))["scaled_jacobian"]
+    return element_measures(_el_X(ix.X, ix.C[rows], ix.M[rows] if ix.M is not None else None))["scaled_jacobian_curved"]
 
 
 def _hold_at(mesh, rows: np.ndarray, mode: str = "finer") -> float:
@@ -2982,6 +2995,11 @@ def _edge_band(mesh, cad, args) -> ToolResult:
             r = _seam_mend(cad, r, hold)                  # VER-mark34: mended there first
         if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
             r = _edge_out(mesh, rows, r, hold, run) or r
+        if r.ok and _new_worst(r) < hold - SHAPE_SLACK and typed:
+            # the user's typed size beats our minimums (#1130, 16 Dec): built as typed, the worse worst element said
+            r.note += (f"; built at the size you typed - its worst element is {_new_worst(r):.3g}, worse than the "
+                       f"mesh's worst before, {hold - SHAPE_SLACK:.3g} (1 is perfect)")
+            return r
         if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
             return ToolResult(False, mesh, note=f"bands along an edge: refused, nothing changed - {asked}, but it "
                                                 f"would leave a worse worst element ({_new_worst(r):.3g}) than the "

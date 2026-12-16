@@ -23,7 +23,7 @@ WHAT IS FIXED, AND WHY (never guessed):
   (lab, 2 Nov: 23 of 24 volumes) - so it is never trusted with more than the cavities it can improve.
 * ONLY WHERE IT IS NEEDED. A volume is handed to MMG only when one of its straight elements would be
   noted on a delivered quadratic mesh: aspect over 20, a dihedral angle under 5 or over 170 degrees,
-  or a scaled Jacobian under 0.01 (engines/fea_quality.LIMITS, limits_for(2)). A part with no such
+  or a scaled Jacobian under the shape limit (contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT, #1130). A part with no such
   element is untouched, to the byte.
 * NEVER WORSE. The volume's new elements are kept only when every one is valid, none of the worst
   figures (scaled Jacobian, aspect, smallest and largest dihedral) is worse, the count of elements
@@ -52,6 +52,7 @@ from typing import Any
 
 import numpy as np
 
+from meshpipeline.contracts.quality_limits import FEA_SCALED_JACOBIAN_LIMIT
 from meshpipeline.settings.env import optional_env
 
 RULE = "MESH-mmg-1"
@@ -59,14 +60,14 @@ BIN_NAME = "mmg3d_O3"
 BIN_PATH = "/opt/mmg/bin/mmg3d_O3"
 #: FEA_MMG=off: no post-pass (the gmsh mesh as it is filled and optimised)
 ENABLED: bool = (optional_env("FEA_MMG", "on") or "on").strip().lower() not in ("off", "false", "0", "no")
-#: the limits a delivered QUADRATIC mesh is noted on (engines/fea_quality.limits_for(2)), read on the
-#: straight element: what MMG can still change before the elements are curved
-TRIGGER_SJ = 0.01
+#: the limits a delivered mesh is noted on (engines/fea_quality.limits_for), read on the straight element: what
+#: MMG can still change before the elements are curved. The scaled Jacobian is the one FEA shape limit (#1130)
+TRIGGER_SJ = FEA_SCALED_JACOBIAN_LIMIT
 TRIGGER_ASPECT = 20.0
 TRIGGER_MIN_DIHEDRAL = 5.0
 TRIGGER_MAX_DIHEDRAL = 170.0
 #: the limits counted for "never more elements over a limit" (the straight production limits)
-_COUNT_LIMITS = (("scaled_jacobian", "<", 0.2), ("aspect", ">", 20.0), ("min_dihedral", "<", 5.0),
+_COUNT_LIMITS = (("scaled_jacobian", "<", FEA_SCALED_JACOBIAN_LIMIT), ("aspect", ">", 20.0), ("min_dihedral", "<", 5.0),
                  ("max_dihedral", ">", 170.0))
 #: mmg3d's options: frozen surface, local size kept, no gradation, quiet
 OPTIONS = ("-nosurf", "-optim", "-hgrad", "-1", "-v", "-1")
