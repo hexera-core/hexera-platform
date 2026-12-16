@@ -1,5 +1,5 @@
 # Responsibility: A measurement that sizes no buildable plan ends the bodyfit attempt as a REFUSAL the customer can read, not as a ValueError out of drive().
-# Owns: the `except ValueError` arm around `geometry.compose` in bodyfit/driver.drive, driver._refuse_plan, and which of plan.py's ValueErrors a real part can reach.
+# Owns: the `except ValueError` arm around `geometry.compose` in bodyfit/driver.drive, driver._refuse_plan and driver._refuse_our_surface, and which of plan.py's ValueErrors a real part can reach.
 # Boundaries: the handler and the reachability. What each raise site means is plan.py's; the refusal record's shape is engines/preflight's.
 """`drive()` called `GEO.compose` inside a `try` whose only handler was `GeometryUnreadable`.
 
@@ -54,7 +54,7 @@ from pathlib import Path
 
 import pytest
 
-from meshpipeline.contracts.failure_cause import FailureCause, retry_can_help
+from meshpipeline.contracts.failure_cause import FailureCause, describe, retry_can_help
 from meshpipeline.engines.bodyfit import driver as D
 from meshpipeline.engines.bodyfit import geometry as GEO
 from meshpipeline.engines.bodyfit import plan as PL
@@ -97,11 +97,12 @@ def _channels(path: Path, *, y1: float) -> None:
     path.write_bytes(_binary_stl(tris))
 
 
-def _rec(*, y1: float, part_lo=None, part_hi=None, width_m: float = PITCH) -> dict:
+def _rec(*, y1: float, part_lo=None, part_hi=None, width_m: float = PITCH,
+         fine_hi=None) -> dict:
     """The coolant extraction record `drive` hands straight to `compose`."""
     return {"narrowest_m": PITCH,
             "volume_m3": X1 * y1 * Z1, "passages": N_WALLS, "wetted_area_m2": 0.0,
-            "scales": {"fine": {"lo": [0.0, 0.0, 0.0], "hi": [X1, y1, Z1],
+            "scales": {"fine": {"lo": [0.0, 0.0, 0.0], "hi": list(fine_hi or [X1, y1, Z1]),
                                 "width_m": width_m}},
             "domain": {"bbox_min_m": list(part_lo or [-200e-6, -100e-6, -200e-6]),
                        "bbox_max_m": list(part_hi or [X1 + 200e-6, y1 + 100e-6, Z1 + 200e-6])}}
@@ -138,7 +139,15 @@ class _Run:
         return _Outcome(produced_deliverable, failure_marker, exhausted)
 
 
-def _drive_a_part(tmp_path: Path, monkeypatch, *, y1: float, rec: dict, stub_skin: bool = True):
+def _no_triangles(path: Path) -> None:
+    """A binary STL header with a facet count of ZERO - what `surface_bounded` leaves behind when
+    the extraction comes back empty, or when the write runs out of disk after the header."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytearray(b"\0" * 80) + struct.pack("<I", 0))
+
+
+def _drive_a_part(tmp_path: Path, monkeypatch, *, y1: float, rec: dict, stub_skin: bool = True,
+                  surface=None):
     """The REAL `drive` over a real surface, with only the CAD staging replaced.
 
     `GEO.compose` IS NOT STUBBED - it runs, reads the STL this writes, and raises (or does not) on
@@ -163,7 +172,10 @@ def _drive_a_part(tmp_path: Path, monkeypatch, *, y1: float, rec: dict, stub_ski
                                         [X1 + 200e-6, y1 + 100e-6, Z1 + 200e-6]))
 
     def _bounded(src, out, **kw):
-        _channels(Path(out), y1=y1)
+        # THE SURFACE IS WRITTEN BY US. `surface_bounded` cuts the coolant out of the CAD and
+        # writes `fluid.stl` into our own workspace, which is why `surface` can stand in for what
+        # that write produced.
+        (surface or (lambda path: _channels(path, y1=y1)))(Path(out))
         return rec
 
     monkeypatch.setattr(FV, "surface_bounded", _bounded)
@@ -192,6 +204,14 @@ MEASURED_ARMS = [
                  "is not inside the domain", id="a-fine-field-outside-the-part"),
     pytest.param(300e-6, _rec(y1=300e-6, width_m=float("nan")),
                  "positive finite length", id="a-non-finite-measured-width"),
+    # THE NON-FINITE BOUND, which this table did not have and which is `Box.__post_init__`'s OTHER
+    # raise (plan.py:560, beside the flat-box one at 562). Measured 16 Dec 2026 through `compose`:
+    # a NaN in the extraction record's own bbox and a NaN in `cad/scales`' fine field both reach
+    # it, so it belongs with the measurements and not with the programmer-error family below.
+    pytest.param(300e-6, _rec(y1=300e-6, part_lo=[float("nan"), -100e-6, -200e-6]),
+                 "bound is not finite", id="a-non-finite-part-bbox"),
+    pytest.param(300e-6, _rec(y1=300e-6, fine_hi=[X1, 300e-6, float("nan")]),
+                 "bound is not finite", id="a-non-finite-fine-field"),
 ]
 
 
@@ -361,3 +381,86 @@ def test_the_fidelity_table_stays_above_the_snap_floor(tmp_path):
     it. A rung added below the floor would turn a configuration mistake into a quiet refusal."""
     for rung in D.FIDELITY_ORDER:
         assert D.cells_across_for(rung) >= PL.SNAP_FLOOR_CELLS_ACROSS
+
+
+# #
+# 5. and a file WE wrote is never reported as the customer's
+# #
+
+def test_a_coolant_surface_of_ours_that_cannot_be_read_is_not_their_refusal(tmp_path, monkeypatch):
+    """`drive` writes `fluid.stl` ITSELF - `surface_bounded` cuts the coolant out of the CAD into
+    our own workspace - and then every reader downstream reads that file and not the customer's.
+
+    DRIVEN, 16 Dec 2026, on a zero-triangle extraction, BEFORE the read-back above the `try`:
+
+        marker          bodyfit_plan_refused, cause geometry_rejected
+        the customer    "This geometry cannot be meshed as it is - the problem is in the geometry
+                        file, not our systems: /tmp/<our workspace>/constant/triSurface/fluid.stl
+                        carries no triangles. Fix the geometry and upload it again."
+        ours_not_theirs False, retry_can_help False
+
+    Their file had not been read. The path in that sentence is a temp directory of ours, the fix it
+    asks for is to a file with nothing wrong with it, and the refusal was final - `compose` raised
+    `measure`'s ValueError from inside the handler that answers for the PART'S measurements.
+    """
+    (ok, marker, outcome), run, started = _drive_a_part(
+        tmp_path, monkeypatch, y1=300e-6, rec=_rec(y1=300e-6), surface=_no_triangles)
+
+    assert ok is False
+    assert marker == D.SURFACE_UNREADABLE, f"{marker} - a fault in our own file is its own stop"
+    assert marker != D.PLAN_REFUSED, "that marker answers for the part's measurements"
+    assert started == [] and run.native_runs == 0 and run.authored == 0
+
+    refusal = read_refusal(tmp_path)
+    assert refusal is not None
+    assert refusal.cause == FailureCause.NOT_BUILT.value, (
+        "no mesher was started and nothing about the geometry was judged")
+    assert refusal.facts.get("our_input") is True
+    assert refusal.facts.get("ours_not_theirs") is True
+    # the engine's own words, with OUR path reduced to the file's name
+    assert "fluid.stl carries no triangles" in str(refusal.facts.get("reason"))
+    assert str(tmp_path) not in refusal.builder_text, "our workspace path is not customer material"
+
+
+def test_the_retry_that_could_fix_our_own_file_is_not_suppressed(tmp_path, monkeypatch):
+    """The whole point of the cause, and the opposite of every other refusal on this route: the
+    extraction runs again from the CAD, so a write that came back short can come good. `deterministic`
+    is therefore absent, which is the one thing `retry_can_help` reads for NOT_BUILT."""
+    _drive_a_part(tmp_path, monkeypatch, y1=300e-6, rec=_rec(y1=300e-6), surface=_no_triangles)
+    refusal = read_refusal(tmp_path)
+    assert refusal is not None
+
+    assert retry_can_help(refusal.cause, refusal.facts) is True
+    assert not refusal.facts.get("deterministic"), (
+        "a file we write again from the CAD is not a deterministic arithmetic refusal")
+    assert not refusal.facts.get("ladder_exhausted")
+
+
+def test_the_customer_is_not_sent_to_fix_a_file_that_is_ours(tmp_path, monkeypatch):
+    """THE SENTENCE ITSELF, read through the product's own renderer rather than asserted from the
+    facts. `errors.FailureClass.DOMAIN_REJECTED` is the wording that was reaching them."""
+    _drive_a_part(tmp_path, monkeypatch, y1=300e-6, rec=_rec(y1=300e-6), surface=_no_triangles)
+    refusal = read_refusal(tmp_path)
+    what, nxt = describe(refusal.cause, refusal.facts, engine="bodyfit")
+
+    assert what.startswith("No mesh was built:"), (
+        "NOT_BUILT's account asserts that no mesh exists (ACCOUNTS_DENY_A_MESH) and must keep "
+        "saying so")
+    assert "the problem is in the geometry file" not in what
+    assert "Fix the geometry and upload it again" not in (what + nxt)
+    assert "from your file" not in what, (
+        "the default NOT_BUILT wording blames the upload, which is the defect one arm up")
+    assert "ours" in what or "our" in what
+    assert "run it again" in nxt, "a retry can help here, and the words have to say so"
+    assert str(tmp_path) not in what + nxt
+
+
+def test_the_surface_really_is_unreadable_so_this_is_not_vacuous(tmp_path):
+    """ASSERTED BEFORE THE ARMS ABOVE MEAN ANYTHING: `compose` really does raise on this file, and
+    it raises the plain ValueError the handler around it would have caught and mis-attributed."""
+    stl = tmp_path / "fluid.stl"
+    _no_triangles(stl)
+    with pytest.raises(ValueError) as caught:
+        GEO.compose(_rec(y1=300e-6), stl, cells_across=D.cells_across_for(D.DEFAULT_FIDELITY))
+    assert "carries no triangles" in str(caught.value)
+    assert not isinstance(caught.value, GEO.GeometryUnreadable)

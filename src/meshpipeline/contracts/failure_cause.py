@@ -66,7 +66,10 @@ class FailureCause(StrEnum):
     #: NO MESHER WAS STARTED in the attempt: the engine's own preparation stopped before the
     #: native run (the record of native runs says so - contracts/mesh_execution.native_runs). It
     #: used to be told as a crash (job d20ad762). Facts: engine, deterministic (the engine's
-    #: build is a deterministic driver, so the same inputs stop the same way again).
+    #: build is a deterministic driver, so the same inputs stop the same way again), and one of
+    #: setup / geometry_refusal / priced_out / our_input to say WHOSE the problem is - the last of
+    #: those being a file the engine wrote for itself out of the CAD, which is ours and is the one
+    #: arm of this cause that is not deterministic.
     NOT_BUILT = "not_built"
     #: The mesher RAN OUT OF TIME: its run did not come back within the run's time limit. Not a
     #: crash and not an outage - the mesh was too big or too slow. Facts: engine.
@@ -814,6 +817,25 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                     "No mesher was started, and your geometry was not the problem.",
                     "Running it again would stop the same way. Tell me what to change in this "
                     "chat - the boundaries or the engine.")
+        if f.get("our_input") and reason:
+            # A FILE OF OURS, NOT THEIRS. The engines cut their own input out of the customer's CAD
+            # - `bodyfit` writes `fluid.stl` into the attempt's own workspace - and when a reader
+            # cannot read THAT back, nothing about the upload has been judged. Measured on bodyfit,
+            # 16 Dec 2026: a zero-triangle extraction came back to the customer as "the problem is
+            # in the geometry file, not our systems: /tmp/<our workspace>/constant/triSurface/
+            # fluid.stl carries no triangles. Fix the geometry and upload it again", with the retry
+            # suppressed - a temp path of ours, a fix to a file that is not at fault, and no second
+            # attempt. The default wording below is wrong here for the same reason `priced_out`'s
+            # is: it says "from your file".
+            #
+            # AND THE RETRY IS THE POINT. This is the one NOT_BUILT arm that is NOT deterministic:
+            # the extraction runs again from the CAD, so a write that ran short can come good.
+            return (f"No mesh was built: {who} could not read back a file it writes for itself out "
+                    f"of your CAD ({reason}), so no mesher was started. That file is ours and your "
+                    "geometry has not been judged - nothing about it needs changing.",
+                    f"You can run it again ({_RUN_AGAIN}): a second attempt rebuilds that file from "
+                    "scratch. If it fails the same way, the fault is on our side and we will fix "
+                    "it there.")
         if f.get("geometry_refusal") and reason:
             # THE SHAPE, NOT A LIMIT. The engine read the part, found something no mesh of it
             # could fix, and stopped before any mesher started. The priced-out wording below is

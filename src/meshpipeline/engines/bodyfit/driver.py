@@ -45,6 +45,9 @@ NO_COOLANT = "bodyfit_no_coolant"
 GEOMETRY_UNREADABLE = "bodyfit_geometry_unreadable"
 PLAN_REFUSED = "bodyfit_plan_refused"
 BUILD_FAILED = "bodyfit_build_failed"
+#: OUR OWN coolant surface could not be read back, which is not any of the four above: the
+#: customer's file was never the thing that failed and a second attempt may well write a good one.
+SURFACE_UNREADABLE = "bodyfit_surface_unreadable"
 
 #: The coolant surface, under the name `dicts` and `native.stages` expect beside the case.
 FLUID_STL = "fluid.stl"
@@ -472,6 +475,47 @@ def _refuse_plan(workspace, why: str) -> None:
     ).write(workspace)
 
 
+def _refuse_our_surface(workspace, why: str) -> None:
+    """Write the refusal record for OUR OWN coolant surface coming back unreadable, so a fault in a
+    file WE wrote is reported as ours and stays retryable.
+
+    NOT `_refuse_plan` AND NOT `_refuse_geometry`, and the difference is whose file failed. Both of
+    those are GEOMETRY_REJECTED, which `errors.FailureClass.DOMAIN_REJECTED` renders as "the
+    problem is in the geometry file, NOT OUR SYSTEMS ... Fix the geometry and upload it again" -
+    true of a part whose passages do not say which way they run, and false in every clause here.
+    `fluid.stl` is written by `cad.fluid_volume.surface_bounded` into this attempt's own workspace;
+    when `measure` cannot read it back, what failed is OUR extraction, our write or our disk. The
+    customer has nothing to fix and nothing to upload again.
+
+    SO THE CAUSE IS `NOT_BUILT` AND `deterministic` IS DELIBERATELY ABSENT. NOT_BUILT is already
+    "the engine's own preparation stopped before the native run", which is exactly this, and it is
+    the one cause whose retry answer is read off the facts rather than fixed:
+    `retry_can_help(NOT_BUILT, facts)` is True unless `deterministic` is set. A plan refusal IS
+    deterministic - the same arithmetic over the same numbers - and this is not: the extraction runs
+    again from the CAD, and a write that ran out of disk or came back short can come good. Saying
+    `ladder_exhausted` here would suppress the one attempt that could fix it, which is what the
+    GEOMETRY_REJECTED arm was doing.
+
+    `our_input` IS WHAT PICKS THE SENTENCE (`contracts/failure_cause._describe`, the NOT_BUILT
+    branch). Without it the customer reads "could not prepare its input from your file", which
+    sends them hunting for a fault in a file that has none - the same defect the `priced_out` arm
+    was added for.
+    """
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.bodyfit.preflight import REFUSAL_GATE
+    from meshpipeline.engines.preflight import PreflightRefusal
+
+    PreflightRefusal(
+        gate=REFUSAL_GATE, cause=FailureCause.NOT_BUILT.value,
+        builder_text=f"[{REFUSAL_GATE.upper()}] the coolant surface this engine writes out of the "
+                     f"CAD could not be read back: {why}",
+        facts={"reason": why, "engine": "bodyfit",
+               # the file that failed is one WE wrote, so the sentence must not name their upload
+               "our_input": True,
+               "ours_not_theirs": True},
+    ).write(workspace)
+
+
 async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublisher,
                 run: BuilderDriverRun, source_path: str = ""):
     from meshpipeline.agents.builder.driver_run import (
@@ -487,6 +531,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     )
     from meshpipeline.contracts.native_time import run_off_the_wall
     from meshpipeline.engines.bodyfit import geometry as GEO
+    from meshpipeline.engines.bodyfit import measure as MEASURE
     from meshpipeline.engines.bodyfit import preflight as PF
     from meshpipeline.engines.bodyfit import runner as R
     # THE CAD STAGING IS A PEER AND IS NOT CLONED. `find_source`, `cad_scale` and `skin_bounds`
@@ -517,6 +562,33 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         await run.fence("deliver builder outcome")
         return False, NO_COOLANT, run.outcome(produced_deliverable=False, exhausted=True,
                                               failure_marker=NO_COOLANT)
+
+    # THE COOLANT SURFACE IS A FILE OF OURS, SO A FAULT IN IT IS OURS. `surface_bounded` above cuts
+    # the coolant out of the customer's CAD and writes `fluid.stl` into OUR OWN workspace; every
+    # reader after this point reads that file and not theirs. Read back HERE, before the `try`
+    # around `compose`, for exactly the reason `skin_bounds` is read before it: `measure` raises
+    # ValueError on a surface it cannot read, and inside that handler the fault in our file came
+    # out as the CUSTOMER'S refusal. Driven through this `drive` on a zero-triangle extraction,
+    # 16 Dec 2026, before this check existed:
+    #
+    #   marker          bodyfit_plan_refused, cause geometry_rejected, ours_not_theirs False
+    #   the customer    "This geometry cannot be meshed as it is - the problem is in the geometry
+    #                   file, not our systems: /tmp/<our workspace>/constant/triSurface/fluid.stl
+    #                   carries no triangles. Fix the geometry and upload it again."
+    #   retry_can_help  False - the one retry that could have fixed it was suppressed
+    #
+    # Their file was never read. The path in that sentence is a temp directory of ours, the fix it
+    # asks for is to a file that is not at fault, and the refusal was final.
+    try:
+        await asyncio.to_thread(MEASURE.surface_bounds, fluid_stl)
+    except (OSError, ValueError) as exc:
+        # `logger.exception` keeps the traceback on our side, where this belongs.
+        logger.exception("bodyfit: the coolant surface WE wrote could not be read back - "
+                         "job_id=%s", job_id)
+        _refuse_our_surface(ws, str(exc).replace(str(fluid_stl), FLUID_STL))
+        await run.fence("deliver builder outcome")
+        return False, SURFACE_UNREADABLE, run.outcome(produced_deliverable=False,
+                                                      failure_marker=SURFACE_UNREADABLE)
 
     fidelity = str(state.get("effective_mesh_fidelity", "") or "") or DEFAULT_FIDELITY
     if review_caused_retry(state):
@@ -565,29 +637,46 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         # a refusal belongs. Driven through `compose` on a surface this route reads, 16 Dec 2026:
         #
         #     what the part measured                      raises                 says
-        #     part bbox flat on y (extraction or skin)    plan.py:581 Box        "box 'domain': y
+        #     part bbox flat on y (extraction or skin)    plan.py:562 Box        "box 'domain': y
         #                                                                        runs 0.0 to 0.0"
-        #     cad/scales fine field flat on z             plan.py:581 Box        "box 'fine': z ..."
-        #     the fine field reaches past the part bbox   plan.py:744 Plan       "box 'fine' ... is
+        #     cad/scales fine field flat on z             plan.py:562 Box        "box 'fine': z ..."
+        #     part bbox NaN or inf on any axis            plan.py:560 Box        "box 'domain': x
+        #       (the extraction record's own bbox, or                             bound is not
+        #        the staged skin it falls back to)                                finite (nan, ...)"
+        #     cad/scales fine field NaN on any axis       plan.py:560 Box        "box 'fine': z
+        #                                                                        bound is not
+        #                                                                        finite (0.0, nan)"
+        #     the fine field reaches past the part bbox   plan.py:725 Plan       "box 'fine' ... is
         #                                                                        not inside"
-        #     scales.fine width_m NaN or negative         plan.py:1458           "across_passage_m
+        #     scales.fine width_m NaN or negative         plan.py:1475           "across_passage_m
         #       (the two-scale arm has no positivity                              must be a positive
         #        guard; the one-scale arm raises                                  finite length"
         #        GeometryUnreadable above)
-        #     a coolant film 1.0 um thin -> a 71.43 nm    plan.py:558 Axis       "y: 13 halvings is
+        #     a coolant film 1.0 um thin -> a 71.43 nm    plan.py:539 Axis       "y: 13 halvings is
         #       depth cell at DEPTH_CELLS                                         outside 0..12"
+        #
+        # THE TWO NON-FINITE ROWS ARE THE SAME `Box.__post_init__` AS THE FLAT ONES and belong to
+        # neither of the families below: they are MEASUREMENTS, driven here on 16 Dec 2026 (a NaN
+        # `bbox_min_m[0]`, an infinite `bbox_max_m[1]`, a NaN fine-field `hi[2]`), and this table
+        # had only the flat arm. Both read off numbers this route is HANDED - the extraction
+        # record's own bbox or `cad/scales` - so GEOMETRY_REJECTED is the right cause for them, the
+        # same as the flat arm beside them.
+        #
+        # WHAT IS NOT IN THIS TABLE ANY MORE: `measure` raising on `fluid.stl` itself. That file is
+        # OURS, and it is read back above this `try` now - see `_refuse_our_surface` for the
+        # sentence a zero-triangle extraction used to send the customer from inside here.
         #
         # AND IT DOES NOT SWALLOW A BUG, which is the thing a bare `except ValueError` usually
         # does. The rest of that family is PROGRAMMER ERROR - a caller passing a bad literal - and
         # none of it is reachable from THIS call, because every literal argument here comes from
         # this driver's own tables: `cells_across_for` returns only `FIDELITY_ACROSS`'s 12/13/15,
-        # all above `plan.SNAP_FLOOR_CELLS_ACROSS` (plan.py:1440); `depth_cells` and `metal_cell_m`
-        # are plan's own constants (1460, 1400, 1402); `choose_axes` returns a permutation of
-        # (0, 1, 2) or raises `GeometryUnreadable` (698, 701, 1446); `geometry.depth_planes` culls
-        # against the SAME domain `_plan` is handed (706); and `recipe_for` pins the level to
+        # all above `plan.SNAP_FLOOR_CELLS_ACROSS` (plan.py:1457); `depth_cells` and `metal_cell_m`
+        # are plan's own constants (1477, 1417, 1419); `choose_axes` returns a permutation of
+        # (0, 1, 2) or raises `GeometryUnreadable` (679, 682, 1463); `geometry.depth_planes` culls
+        # against the SAME domain `_plan` is handed (687); and `recipe_for` pins the level to
         # `DEFAULT_SURFACE_LEVELS` on BOTH of its returns, so nothing a customer can ask for passes
-        # `surface_levels > 0` and the whole castellated family is unreachable from here (713, 718,
-        # 723, 736, 1542, 1544, 1552, and geometry.py:349's "level AND the pre-snap faceZone").
+        # `surface_levels > 0` and the whole castellated family is unreachable from here (694, 699,
+        # 704, 717, 1559, 1561, 1569, and geometry.py:349's "level AND the pre-snap faceZone").
         # `logger.exception` keeps the traceback in our own log whatever gets here, so a bug that
         # does reach it is still visible - it is the CUSTOMER who stops getting a crash.
         logger.exception("bodyfit: the measurement does not size a plan this route can build - "
@@ -722,5 +811,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 __all__ = ["BODY_FITTED_SURFACE_LEVELS", "BUILD_FAILED", "DEFAULT_FIDELITY",
            "DEFAULT_SURFACE_LEVELS", "FIDELITY_ACROSS", "FIDELITY_ORDER",
            "GEOMETRY_UNREADABLE", "NO_COOLANT", "NO_SOURCE", "PLAN_REFUSED",
-           "available_bytes", "cells_across_for", "drive", "offaxis_pct_of", "recipe_for",
-           "surface_levels_for"]
+           "SURFACE_UNREADABLE", "available_bytes", "cells_across_for", "drive",
+           "offaxis_pct_of", "recipe_for", "surface_levels_for"]
