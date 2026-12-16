@@ -88,7 +88,9 @@ def test_the_hex_core_takes_the_engineers_wall_size_layers_flow_and_says_what_it
     assert abs(got["wake_m"] - 0.01) < 1e-12 and got["wake_min"][0] == 0.1
     assert abs(got["growth_rate"] - 0.3) < 1e-12
     done = {a["id"]: a["done"] for a in applied}
-    assert done == {"C1": True, "C2": True, "C3": False, "C4": True, "C5": True, "C6": True}
+    # a size on faces is honoured as a face mark (16 Dec: the hex core's VER-mark7 path)
+    assert done == {"C1": True, "C2": True, "C3": True, "C4": True, "C5": True, "C6": True}
+    assert got["_face_sizes"] == [{"id": "C3", "faces": ["F2"], "mm": 0.5}]
     assert plan["wall_m"] == 0.004                                   # the planner's own plan is not changed in place
 
 
