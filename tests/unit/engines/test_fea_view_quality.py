@@ -73,7 +73,7 @@ def test_the_counts_are_the_results_own_and_a_typed_limit_is_the_line():
     np.testing.assert_allclose(_f32(f["patches"]["Face_2"]["aspect_ratio_b64"]), edge[1], rtol=1e-6)
 
 
-def test_quadratic_tetrahedra_read_their_curved_figures_and_the_curved_limit():
+def test_quadratic_tetrahedra_read_their_corner_shape_and_the_one_limit():
     mids = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)]
     pts = list(POINTS)
     t10 = []
@@ -85,7 +85,7 @@ def test_quadratic_tetrahedra_read_their_curved_figures_and_the_curved_limit():
         t10.append(row)
     P, T = np.array(pts), np.array(t10)
     f = FV.solid_fields(P, T, [("Face_1", GOOD_SIDE), ("Face_2", BAD_SIDE)], {})
-    assert f["metrics"]["scaled_jacobian"]["limit"] == 0.01
+    assert f["metrics"]["scaled_jacobian"]["limit"] == 0.1      # #1130: one limit for both orders
     np.testing.assert_allclose(_f32(f["patches"]["Face_1"]["scaled_jacobian_b64"]),
                                element_measures(P[T])["scaled_jacobian"][0], rtol=1e-5)
 

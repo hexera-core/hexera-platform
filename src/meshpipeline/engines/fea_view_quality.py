@@ -245,6 +245,10 @@ def solid_fields(points, tets: Sequence[np.ndarray] | np.ndarray, patches: Seque
             whole = np.concatenate([whole, np.asarray(worst_hot, dtype=np.float64)])
         else:
             whole = np.concatenate([whole, np.asarray([h["value"] for h in hot if h["metric"] == s["key"]])])
+        # the worst is the whole mesh's, every element measured: an element inside the part that is not past the limit
+        # (so no hot spot) is still the worst one (#1130: at 0.1 the shaft's interior 0.153 read as the surface's 0.194)
+        if s["key"] in whole_vals:
+            whole = np.concatenate([whole, whole_vals[s["key"]].astype(np.float64)])
         metrics[s["key"]] = _metric(s["label"], s["unit"], s["limit"], whole, n_over, len(T), low=s["low"],
                                     best=s.get("best"), floor=s.get("floor"), source=s["source"])
     # EACH ELEMENT'S SIZE, the panel's own figure (its mean corner edge, engineer/gmsh_facts._edge_lengths), in the
