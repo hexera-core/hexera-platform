@@ -325,7 +325,8 @@ def test_each_wall_node_holds_its_groups_count_and_first_layer_and_the_rest_is_b
     rec: dict = {}
     got = BM.group_layers(tmp_path, spec, V, T, first=0.2, growth=1.2, n=5, rec=rec)
     assert got is not None
-    scale, own, bare = got
+    scale, own, bare, tri_group = got
+    assert tri_group[2:4].tolist() == [0, 0] and (tri_group[:2] == -1).all()
     H = PL.stack_heights(0.2, 1.2, 5)
     on_top = V[:, 2] > 5.0
     assert np.allclose(scale[on_top], H[3] / H[-1]) and np.allclose(scale[~on_top], 0.0)
