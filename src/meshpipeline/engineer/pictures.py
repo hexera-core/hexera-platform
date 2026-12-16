@@ -24,6 +24,21 @@ SOLID = np.array([200, 202, 198], float)
 HIGHLIGHT = np.array([214, 96, 77], float)
 LINE = np.array([70, 72, 74], np.uint8)
 EDGE_HIGHLIGHT = np.array([190, 40, 30], np.uint8)
+#: WHOLE-PART PICTURES OF A FINE MESH (the propeller record, 16 Dec: b1-b3 and L3 were solid grey - every element's
+#: edges drawn at one or two pixels hid the size colours and the highlighted faces): an element edge shorter than
+#: EDGE_MIN_PX on screen is not drawn (its colour carries the size), one of EDGE_FULL_PX or more is drawn in full, and
+#: between them it fades in
+EDGE_MIN_PX = 3.0
+EDGE_FULL_PX = 8.0
+#: a highlighted face this small on screen (pixels) gets a ring round it besides its outline, so it shows at any zoom
+SMALL_PX = 400
+#: ZOOMED VIEWS: when the finest elements are under ZOOM_PX across in the whole view, the INSETS finest places are shown
+#: beside it, each a close-up numbered on the whole view
+ZOOM_PX = 4.0
+INSETS = 2
+INSET_W, INSET_H = 400, 300
+#: triangles up to this many pixels across are drawn in one vectorised pass (a whole part's fine mesh at once)
+MID_PX = 8
 
 
 def png(img: np.ndarray) -> bytes:
@@ -90,20 +105,38 @@ class Canvas:
         ymin = np.floor(np.minimum(np.minimum(A[:, 1], B[:, 1]), C[:, 1])).astype(int)
         ymax = np.ceil(np.maximum(np.maximum(A[:, 1], B[:, 1]), C[:, 1])).astype(int)
         small = (xmax - xmin) * (ymax - ymin) <= 4
-        # tiny triangles: one pixel each, nearest drawn last
+        # tiny triangles: their centre and corners as pixels (no holes between them)
         idx = np.nonzero(small)[0]
         if len(idx):
-            cx = np.clip(((A[idx, 0] + B[idx, 0] + C[idx, 0]) / 3).astype(int), 0, self.w - 1)
-            cy = np.clip(((A[idx, 1] + B[idx, 1] + C[idx, 1]) / 3).astype(int), 0, self.h - 1)
-            cz = (A[idx, 2] + B[idx, 2] + C[idx, 2]) / 3
-            order = np.argsort(-cz)
-            for j in order:
-                x, y = cx[j], cy[j]
-                if cz[j] < self.z[y, x]:
-                    self.z[y, x] = cz[j]
-                    self.img[y, x] = shade[idx[j]]
-                    self.id[y, x] = ids[idx[j]]
-        for i in np.nonzero(~small)[0]:
+            pts = [(A[idx] + B[idx] + C[idx]) / 3, A[idx], B[idx], C[idx]]
+            P = np.concatenate(pts)
+            self._splat(P[:, 0].astype(np.int64), P[:, 1].astype(np.int64), P[:, 2],
+                        np.tile(idx, len(pts)), shade, ids)
+        # triangles up to MID_PX across (the tiny ones too: their splat alone leaves gaps): every pixel centre of
+        # their box tested at once, in chunks
+        mid = np.nonzero((xmax - xmin <= MID_PX) & (ymax - ymin <= MID_PX))[0]
+        off = np.arange(MID_PX + 1)
+        ox, oy = (v.ravel() for v in np.meshgrid(off, off, indexing="ij"))
+        for c0 in range(0, len(mid), 40000):
+            j = mid[c0:c0 + 40000]
+            gx = xmin[j][:, None] + ox[None, :]
+            gy = ymin[j][:, None] + oy[None, :]
+            a, b, c = A[j], B[j], C[j]
+            den = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+            ok = np.abs(den) > 1e-12
+            den = np.where(ok, den, 1.0)[:, None]
+            px, py = gx + 0.5, gy + 0.5
+            l1 = ((b[:, 1] - c[:, 1])[:, None] * (px - c[:, 0][:, None])
+                  + (c[:, 0] - b[:, 0])[:, None] * (py - c[:, 1][:, None])) / den
+            l2 = ((c[:, 1] - a[:, 1])[:, None] * (px - c[:, 0][:, None])
+                  + (a[:, 0] - c[:, 0])[:, None] * (py - c[:, 1][:, None])) / den
+            l3 = 1 - l1 - l2
+            hit = ok[:, None] & (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6) & (gx <= xmax[j][:, None]) \
+                & (gy <= ymax[j][:, None])
+            z = l1 * a[:, 2][:, None] + l2 * b[:, 2][:, None] + l3 * c[:, 2][:, None]
+            r, k = np.nonzero(hit)
+            self._splat(gx[r, k], gy[r, k], z[r, k], j[r], shade, ids)
+        for i in np.nonzero(~small & ~((xmax - xmin <= MID_PX) & (ymax - ymin <= MID_PX)))[0]:
             x0, x1 = max(xmin[i], 0), min(xmax[i], self.w - 1)
             y0, y1 = max(ymin[i], 0), min(ymax[i], self.h - 1)
             if x0 > x1 or y0 > y1:
@@ -126,8 +159,27 @@ class Canvas:
             self.img[y0:y1 + 1, x0:x1 + 1][win] = shade[i]
             self.id[y0:y1 + 1, x0:x1 + 1][win] = ids[i]
 
-    def lines(self, P0: np.ndarray, P1: np.ndarray, colour: np.ndarray, width: int = 1, tol: float = 0.0) -> None:
-        """Segments drawn where they are not hidden behind a surface (tol: how far in front they may sit)."""
+    def _splat(self, x: np.ndarray, y: np.ndarray, z: np.ndarray, tri: np.ndarray, shade: np.ndarray,
+               ids: np.ndarray) -> None:
+        """Pixels (x, y) at depths z of triangles `tri`: the nearest at each pixel kept where it is nearer than what
+        is there."""
+        inside = (x >= 0) & (x < self.w) & (y >= 0) & (y < self.h)
+        x, y, z, tri = x[inside], y[inside], z[inside], tri[inside]
+        if not len(x):
+            return
+        pix = y * self.w + x
+        o = np.lexsort((z, pix))
+        sel = o[np.r_[True, pix[o][1:] != pix[o][:-1]]]
+        zf, imf, idf = self.z.reshape(-1), self.img.reshape(-1, 3), self.id.reshape(-1)
+        sel = sel[z[sel] < zf[pix[sel]]]
+        zf[pix[sel]] = z[sel]
+        imf[pix[sel]] = shade[tri[sel]]
+        idf[pix[sel]] = ids[tri[sel]]
+
+    def lines(self, P0: np.ndarray, P1: np.ndarray, colour: np.ndarray, width: int = 1, tol: float = 0.0,
+              alpha: np.ndarray | None = None) -> None:
+        """Segments drawn where they are not hidden behind a surface (tol: how far in front they may sit); alpha, one
+        per segment, blends a segment into what is under it (1 = drawn in full)."""
         if not len(P0):
             return
         a, b = self.project(P0), self.project(P1)
@@ -137,29 +189,146 @@ class Canvas:
         t = np.concatenate([np.linspace(0, 1, n) for n in length]) if len(length) < 4000 else \
             (np.arange(len(seg)) - np.repeat(np.cumsum(length) - length, length)) / np.repeat(length - 1, length)
         p = a[seg] + (b[seg] - a[seg]) * t[:, None]
+        mix = None if alpha is None else np.clip(np.asarray(alpha, float)[seg], 0.0, 1.0)[:, None]
         for dx in range(width):
             for dy in range(width):
                 x = np.clip((p[:, 0] + dx - width // 2).astype(int), 0, self.w - 1)
                 y = np.clip((p[:, 1] + dy - width // 2).astype(int), 0, self.h - 1)
                 ok = p[:, 2] <= self.z[y, x] + tol
-                self.img[y[ok], x[ok]] = colour
+                if mix is None:
+                    self.img[y[ok], x[ok]] = colour
+                else:
+                    under = self.img[y[ok], x[ok]].astype(float)
+                    self.img[y[ok], x[ok]] = (under * (1.0 - mix[ok]) + np.asarray(colour, float) * mix[ok]
+                                              ).astype(np.uint8)
 
     def text(self, label: str, x: int, y: int, colour=(20, 20, 20), box=(255, 255, 255), scale: int = 2) -> None:
-        w = (6 * len(label) + 1) * scale
-        h = 9 * scale
-        x0 = int(np.clip(x - w // 2, 0, self.w - w - 1))
-        y0 = int(np.clip(y - h // 2, 0, self.h - h - 1))
-        self.img[y0:y0 + h, x0:x0 + w] = box
-        self.img[y0, x0:x0 + w] = (90, 90, 90)
-        self.img[y0 + h - 1, x0:x0 + w] = (90, 90, 90)
-        for k, ch in enumerate(label):
-            rows = _GLYPHS.get(ch, _GLYPHS[" "])
-            for r, bits in enumerate(rows):
-                for col in range(5):
-                    if bits >> (4 - col) & 1:
-                        yy = y0 + (r + 1) * scale
-                        xx = x0 + (1 + 6 * k + col) * scale
-                        self.img[yy:yy + scale, xx:xx + scale] = colour
+        _text(self.img, label, x, y, colour, box, scale)
+
+
+def _text(img: np.ndarray, label: str, x: int, y: int, colour=(20, 20, 20), box=(255, 255, 255),
+          scale: int = 2) -> None:
+    H, W = img.shape[:2]
+    w = (6 * len(label) + 1) * scale
+    h = 9 * scale
+    x0 = int(np.clip(x - w // 2, 0, W - w - 1))
+    y0 = int(np.clip(y - h // 2, 0, H - h - 1))
+    img[y0:y0 + h, x0:x0 + w] = box
+    img[y0, x0:x0 + w] = (90, 90, 90)
+    img[y0 + h - 1, x0:x0 + w] = (90, 90, 90)
+    for k, ch in enumerate(label):
+        rows = _GLYPHS.get(ch, _GLYPHS[" "])
+        for r, bits in enumerate(rows):
+            for col in range(5):
+                if bits >> (4 - col) & 1:
+                    yy = y0 + (r + 1) * scale
+                    xx = x0 + (1 + 6 * k + col) * scale
+                    img[yy:yy + scale, xx:xx + scale] = colour
+
+
+def _mesh_edges(cv: Canvas, X: np.ndarray, T: np.ndarray, tol: float) -> float:
+    """The elements' edges, each drawn as long as it shows on screen (EDGE_MIN_PX..EDGE_FULL_PX fades it in); the
+    share of edges drawn."""
+    if not len(T):
+        return 0.0
+    e = np.unique(np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1), axis=0)
+    S = cv.project(X)
+    px = np.hypot(S[e[:, 0], 0] - S[e[:, 1], 0], S[e[:, 0], 1] - S[e[:, 1], 1])
+    a = np.clip((px - EDGE_MIN_PX) / (EDGE_FULL_PX - EDGE_MIN_PX), 0.0, 1.0)
+    keep = a > 0
+    if keep.any():
+        full = bool((a[keep] >= 1.0).all())
+        cv.lines(X[e[keep, 0]], X[e[keep, 1]], LINE, 1, tol, alpha=None if full else a[keep])
+    return float(keep.mean())
+
+
+def _grow(mask: np.ndarray, n: int) -> np.ndarray:
+    m = mask.copy()
+    for _ in range(n):
+        g = m.copy()
+        g[1:] |= m[:-1]
+        g[:-1] |= m[1:]
+        g[:, 1:] |= m[:, :-1]
+        g[:, :-1] |= m[:, 1:]
+        m = g
+    return m
+
+
+def _outline(cv: Canvas, ids: set[int]) -> bool:
+    """A highlighted face's visible pixels outlined in red, with a ring round it when it is small on screen: it shows
+    at any zoom. False when no pixel of it is seen from this view."""
+    mask = np.isin(cv.id, list(ids))
+    if not mask.any():
+        return False
+    cv.img[_grow(mask, 2) & ~mask] = EDGE_HIGHLIGHT
+    n = int(mask.sum())
+    if n < SMALL_PX:
+        ys, xs = np.nonzero(mask)
+        cx, cy, r = float(xs.mean()), float(ys.mean()), max(16.0, 2.0 * float(np.sqrt(n)))
+        t = np.linspace(0.0, 2.0 * np.pi, 720)
+        for dr in (0.0, 1.0, 2.0):
+            x = np.clip((cx + (r + dr) * np.cos(t)).astype(int), 0, cv.w - 1)
+            y = np.clip((cy + (r + dr) * np.sin(t)).astype(int), 0, cv.h - 1)
+            cv.img[y, x] = EDGE_HIGHLIGHT
+    return True
+
+
+def _fine_spots(mesh, cv: Canvas, edge_len: np.ndarray, diag: float) -> list[dict[str, Any]]:
+    """The finest places of the mesh whose elements are under ZOOM_PX across in the whole view, at most INSETS of them
+    and a fifth of the part apart: {c (mm), h (their element size), radius_mm}."""
+    T = mesh.MT
+    if not len(T):
+        return []
+    px = edge_len * cv.scale
+    if float(px.min()) >= ZOOM_PX:
+        return []
+    cent = mesh.MX[T].mean(axis=1)
+    order = np.argsort(edge_len, kind="stable")
+    order = order[px[order] < ZOOM_PX][:20000]
+    spots: list[dict[str, Any]] = []
+    for i in order:
+        c = cent[i]
+        if any(float(np.linalg.norm(c - s["c"])) < 0.2 * diag for s in spots):
+            continue
+        near = np.linalg.norm(cent - c, axis=1) <= 20.0 * float(edge_len[i])
+        h = float(np.median(edge_len[near])) if near.any() else float(edge_len[i])
+        spots.append({"c": c, "h": h, "radius_mm": 8.0 * h})
+        if len(spots) >= INSETS:
+            break
+    return spots
+
+
+def _with_insets(cv: Canvas, scene, mesh, spots: list[dict[str, Any]]) -> tuple[np.ndarray, list[dict[str, Any]]]:
+    """The whole view with its zoomed views to the right, each numbered here and on the whole view."""
+    rows: list[dict[str, Any]] = []
+    tiles = []
+    for k, s in enumerate(spots, start=1):
+        icv, inf = _closeup_canvas(scene, mesh, list(s["c"]), radius_mm=s["radius_mm"], width=INSET_W - 8,
+                                   height=INSET_H - 8, mark=False)
+        if icv is None:
+            continue
+        q = cv.project(np.asarray(s["c"], float)[None, :])[0]
+        x, y = int(np.clip(q[0], 0, cv.w - 1)), int(np.clip(q[1], 0, cv.h - 1))
+        for d in range(-11, 12):
+            for w in (0, 1):
+                for xx, yy in ((x + d, y - 11 - w), (x + d, y + 11 + w), (x - 11 - w, y + d), (x + 11 + w, y + d)):
+                    if 0 <= xx < cv.w and 0 <= yy < cv.h:
+                        cv.img[yy, xx] = (20, 20, 20)
+        tiles.append((k, icv.img))
+        _text(cv.img, str(k), x + 22, y - 18, colour=(255, 255, 255), box=(20, 20, 20))
+        rows.append({"view": k, "at_mm": [round(float(v), 3) for v in s["c"]], "radius_mm": inf.get("radius_mm"),
+                     "elements_mm": round(float(s["h"]), 4), "colour_scale": inf.get("colour_scale")})
+    if not tiles:
+        return cv.img, rows
+    H = max(cv.h, INSET_H * len(tiles))
+    img = np.tile(BG, (H, cv.w + INSET_W, 1))
+    img[:cv.h, :cv.w] = cv.img
+    for j, (k, tile) in enumerate(tiles):
+        y0, x0 = j * INSET_H + 4, cv.w + 4
+        img[y0 - 2:y0 + tile.shape[0] + 2, x0 - 2:x0 + tile.shape[1] + 2] = (20, 20, 20)
+        img[y0:y0 + tile.shape[0], x0:x0 + tile.shape[1]] = tile
+        _text(img, str(k), x0 + 14, y0 + 14, colour=(255, 255, 255), box=(20, 20, 20))
+    return img, rows
 
 
 MARK = np.array([220, 30, 30], np.uint8)
@@ -170,11 +339,19 @@ def closeup(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] 
     """A close-up of the mesh round one spot (a bad element's centre): the mesh surface within radius_mm of it,
     coloured by element size with its edges drawn, seen from outside the nearest surface, the spot marked with a red
     cross and the named faces and edges labelled. A spot inside the part shows the surface nearest it."""
+    cv, info = _closeup_canvas(scene, mesh, at, radius_mm=radius_mm, label=label, width=width, height=height)
+    if cv is None:
+        return png(np.tile(BG, (height, width, 1))), info
+    return png(cv.img), info
+
+
+def _closeup_canvas(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] | None = None,
+                    width: int = 720, height: int = 540, mark: bool = True) -> tuple[Canvas | None, dict[str, Any]]:
     X, T, owner = mesh.MX, mesh.MT, mesh.MF
     p = np.asarray(at, float)
     info: dict[str, Any] = {"at_mm": [round(float(v), 4) for v in p]}
     if not len(T):
-        return png(np.tile(BG, (height, width, 1))), {**info, "note": "no surface mesh to show"}
+        return None, {**info, "note": "no surface mesh to show"}
     cent = X[T].mean(axis=1)
     d = np.linalg.norm(cent - p, axis=1)
     r = max(float(radius_mm), 1e-6)
@@ -205,9 +382,8 @@ def closeup(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] 
     hi = max(hi, lo * 1.01)
     cv = Canvas(basis, X[np.unique(Ts)], width, height)
     cv.triangles(X, Ts, _size_colour(edge_len, lo, hi), owner[sel])
-    e = np.unique(np.sort(np.vstack([Ts[:, [0, 1]], Ts[:, [1, 2]], Ts[:, [2, 0]]]), axis=1), axis=0)
     tol = r * 0.02
-    cv.lines(X[e[:, 0]], X[e[:, 1]], LINE, 1, tol)
+    _mesh_edges(cv, X, Ts, tol)
     shown: list[str] = []
     for ref in label or []:
         if ref.startswith("F") and ref[1:].isdigit():
@@ -225,18 +401,19 @@ def closeup(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] 
                     cv.text(ref, int(np.clip(s[0], 0, cv.w - 1)), int(np.clip(s[1], 0, cv.h - 1)),
                             colour=(150, 20, 20))
                     shown.append(ref)
-    s = cv.project(p[None, :])[0]
-    x, y = int(round(s[0])), int(round(s[1]))
-    for t in range(-9, 10):
-        for dx, dy in ((t, t), (t, -t)):
-            for w in (-1, 0, 1):
-                xx, yy = x + dx + w, y + dy
-                if 0 <= xx < cv.w and 0 <= yy < cv.h:
-                    cv.img[yy, xx] = MARK
+    if mark:
+        s = cv.project(p[None, :])[0]
+        x, y = int(round(s[0])), int(round(s[1]))
+        for t in range(-9, 10):
+            for dx, dy in ((t, t), (t, -t)):
+                for w in (-1, 0, 1):
+                    xx, yy = x + dx + w, y + dy
+                    if 0 <= xx < cv.w and 0 <= yy < cv.h:
+                        cv.img[yy, xx] = MARK
+        info["mark"] = "the red cross is the spot"
     info.update(view=basis["source"], labels_shown=shown,
-                colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)",
-                mark="the red cross is the spot")
-    return png(cv.img), info
+                colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)")
+    return cv, info
 
 
 def _anchor(canvas: Canvas, ids: set[int]) -> tuple[int, int] | None:
@@ -251,8 +428,12 @@ def _anchor(canvas: Canvas, ids: set[int]) -> tuple[int, int] | None:
 
 
 def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | None = None,
-           label: str | list[str] = "parts", width: int = 960, height: int = 720) -> tuple[bytes, dict[str, Any]]:
-    """A picture of the part (or of its mesh, coloured by element size) and what it shows, for the model."""
+           label: str | list[str] = "parts", width: int = 960, height: int = 720,
+           zoom: bool = True) -> tuple[bytes, dict[str, Any]]:
+    """A picture of the part (or of its mesh, coloured by element size) and what it shows, for the model. A mesh's
+    edges are drawn only where its elements are big enough on screen to show them (else its colours carry the sizes);
+    highlighted faces are outlined (ringed when small) and labelled; on a fine mesh the finest places are shown
+    zoomed beside the whole view (zoom)."""
     highlight = list(highlight or [])
     hl_faces = {int(r[1:]) for r in highlight if r.startswith("F")}
     hl_parts = {r for r in highlight if r.startswith("P")}
@@ -270,7 +451,7 @@ def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | No
         hi = max(hi, lo * 1.01)
         colours = _size_colour(edge_len, lo, hi)
         if hl_faces:
-            colours[np.isin(owner, list(hl_faces))] = colours[np.isin(owner, list(hl_faces))] * 0.5 + HIGHLIGHT * 0.5
+            colours[np.isin(owner, list(hl_faces))] = colours[np.isin(owner, list(hl_faces))] * 0.4 + HIGHLIGHT * 0.6
         info["colour_scale"] = f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)"
     else:
         X, T, owner = scene.X, scene.T, scene.F
@@ -280,10 +461,11 @@ def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | No
     cv = Canvas(basis, X, width, height)
     cv.triangles(X, T, colours, owner)
     tol = basis["diag"] * 2e-3
-    if mesh is not None and len(T):
-        e = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
-        e = np.unique(np.sort(e, axis=1), axis=0)
-        cv.lines(X[e[:, 0]], X[e[:, 1]], LINE, 1, tol)
+    if mesh is not None and len(mesh.MT):
+        drawn = _mesh_edges(cv, X, T, tol)
+        if drawn < 0.999:
+            info["edges"] = (f"element edges drawn where elements are at least {EDGE_MIN_PX:g} pixels across "
+                             f"({100.0 * drawn:.0f}% of them); elsewhere the colours show the sizes")
     # the CAD's edges as lines (the shape's outline), highlighted ones thick and red
     L, Lc = scene.L, scene.Lc
     if len(L) > 1:
@@ -294,8 +476,19 @@ def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | No
         if hl_edges:
             m = np.isin(c, list(hl_edges))
             cv.lines(a[m], b[m], EDGE_HIGHLIGHT, 3, tol * 3)
+    # highlighted faces outlined (and ringed when small) so they show at any zoom; one not seen from here is said
+    seen_hl, hidden_hl = [], []
+    for s in sorted(hl_faces):
+        (seen_hl if _outline(cv, {s}) else hidden_hl).append(f"F{s}")
+    if hl_faces:
+        info["highlights_shown"] = seen_hl
+        if hidden_hl:
+            info["highlights_hidden"] = hidden_hl
+            info["highlights_note"] = "not seen from this view: turn the camera to see them"
     shown: list[str] = []
     wanted = [label] if isinstance(label, str) else list(label)
+    named_hl = [r for r in highlight if r.startswith("F") and r in seen_hl and r not in wanted]
+    wanted = wanted + named_hl
     if "parts" in wanted:
         for p in scene.facts["parts"]:
             ids = {int(f[1:]) for f in p["faces"]}
@@ -325,7 +518,16 @@ def render(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str] | No
                 shown.append(f"E{c}")
                 break
     info["labels_shown"] = shown
-    return png(cv.img), info
+    img = cv.img
+    if mesh is not None and zoom and len(mesh.MT):
+        spots = _fine_spots(mesh, cv, edge_len, float(basis.get("diag") or scene.diag))
+        if spots:
+            img, rows = _with_insets(cv, scene, mesh, spots)
+            if rows:
+                info["zoomed_views"] = rows
+                info["zoomed_note"] = ("the finest elements are too small to see in the whole view: the numbered "
+                                       "views on the right show them up close, each at its own colour scale")
+    return png(img), info
 
 
 # ------------------------------------------------------------------------------------------------- the section cut

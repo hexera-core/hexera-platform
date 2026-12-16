@@ -111,7 +111,8 @@ ACT = [
                                                          "elements_through_thickness": _SOURCE}}},
           ["on"]),
     _tool("set_layers", "Boundary layers (CFD) on wall places: count, first layer height, growth, total height. "
-          "count 0 removes them.",
+          "count 0 removes them. On the hex core: 'all' for the whole wall, or chosen faces - one call per group, "
+          "each with its own count and first height; faces no group names get the whole-wall layers, else none.",
           {"where": _PLACES, "count": {"type": "integer"}, "first_mm": {"type": "number"},
            "growth": {"type": "number"}, "total_mm": {"type": "number"},
            "sources": {"type": "object", "properties": dict.fromkeys(("count", "first_mm", "growth", "total_mm"),

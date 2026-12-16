@@ -47,6 +47,13 @@ def _build_driver():
     return drive
 
 
+def _run_driver():
+    # EXTERNAL CFD ON A CAD BODY IS THE AI MESH ENGINEER'S (engines/cfd_engineer): it plans the hex core's case from
+    # the user's words and sends each build to the mesh machine; any other run keeps the driver above
+    from meshpipeline.engines.cfd_engineer import driver_for
+    return driver_for
+
+
 def _review_rubric():
     from meshpipeline.engines.bodyfit.criteria import REVIEW_AXES
     return REVIEW_AXES
@@ -256,6 +263,7 @@ SPEC = EngineSpec(
         ),
         _load_gates=_gates,
         _load_build_driver=_build_driver,
+        _load_run_driver=_run_driver,
         _load_review_rubric=_review_rubric,
         _load_criteria=_criteria,
         _load_workspace_scaffold=_workspace_scaffold,

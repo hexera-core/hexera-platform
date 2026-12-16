@@ -10,6 +10,7 @@
     spread         {"where": [places]}                                           -> p90 / p10 of the sizes there
     element_count  {}                                                            -> elements
     layer_count    {"where": [places]}                                           -> layers on that wall
+    layer_coverage {"where": [faces]}                                            -> % of their area with a layer (CFD)
     min_quality    {"kind": optional "tetrahedra|hexahedra|prisms|pyramids"}    -> gmsh minSICN, worst element (of that kind)
     inverted       {}                                                            -> inverted elements
     max_non_ortho  {}                                                            -> OpenFOAM checkMesh, degrees (CFD)
@@ -28,7 +29,8 @@ import hashlib
 import json
 from typing import Any
 
-MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "min_quality",
+MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "layer_coverage",
+            "min_quality",
             "inverted", "max_non_ortho", "max_skewness", "kind_share", "element_order", "engine", "growth",
             "volume_off", "by_eye")
 
@@ -138,6 +140,11 @@ def measure(line: dict[str, Any], mesh, engine: str) -> Any:
         got = [layers.get(str(r)) for r in m.get("where") or ["all"]]
         got = [g for g in got if g is not None]
         return min(got) if got else layers.get("all")
+    if what == "layer_coverage":
+        cover = mesh.facts.get("layer_cover") or {}
+        got = [cover.get(str(r)) for r in m.get("where") or []]
+        got = [g for g in got if g is not None]
+        return min(got) if got else None
     if what == "min_quality":
         quality = mesh.facts.get("quality") or {}
         if m.get("kind"):

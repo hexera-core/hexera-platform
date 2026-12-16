@@ -972,7 +972,8 @@ class EngineerSession:
                           (f.get("parts") or {}).items()},
                 "quality": f.get("quality"), "growth": f.get("growth"), "volume": f.get("volume"),
                 "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
-                "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]]}
+                "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]],
+                **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {})}
 
     def _t_look_record(self, a, out):
         want = set(a.get("builds") or [])
@@ -1723,6 +1724,8 @@ class EngineerSession:
             refused, message = self._claims(message, self.t.get("best"))
             if refused:
                 return {**refused, "delivering": self._delivering(self.t.get("best") or "")}
+        if not message and not self.t.get("best"):
+            await self._safety_build()
         await self._deliver(out, message or self._fallback_words("report"))
         return {"delivered": self.t.get("best")}, [], True
 
@@ -1905,4 +1908,8 @@ class EngineerSession:
                                "it again.")
                 self.t["phase"] = "done"
                 return
+        if not self.t.get("best"):
+            # (the plain mesh first: the words then say the mesh the user really gets, never "nothing was delivered"
+            # beside a delivered one - the CFD lab run, 16 Dec)
+            await self._safety_build()
         await self._deliver(out, self._fallback_words(why))

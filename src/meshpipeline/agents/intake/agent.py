@@ -1500,6 +1500,13 @@ def _case_from_words(state_messages) -> tuple[str, str]:
     return "", ""
 
 
+def _engineer_cfd(st) -> bool:
+    """An external CFD session on a CAD body: the AI mesh engineer's (engines/cfd_engineer, engineer_chat.cfd_path)."""
+    from meshpipeline.engines import cfd_engineer as CE
+    case = tuple(getattr(st, "declared_case", None) or ())
+    return bool(case) and CE.applies({"purpose": str(case[0] or "")}) and CE.cad_upload(getattr(st, "source_ref", None))
+
+
 def _declared_case(state_messages) -> tuple | None:
     from meshpipeline.application.geometry_confirmation import declared_case
     return declared_case(state_messages)
@@ -1853,7 +1860,9 @@ async def node_intake(state: PipelineState) -> dict:
     _then_ask = ""
     if (_exec_state.submit_args and _mode != flow.MODE_FREE and not fea_path(_exec_state)
             and flow.cfd_declared(_said) and assistant_text.rstrip().endswith(ap.PROCEED_ASK)
-            and flow.conditions_ask_after_plan(_said)):
+            and flow.conditions_ask_after_plan(_said) and not _engineer_cfd(_exec_state)):
+        # (on the AI mesh engineer's CFD session the engineer settles the fluid, the speed and the wall itself, in
+        # its plan: no second voice asks them under the card - engines/cfd_engineer)
         # CFDREQ-37 (rulebook 122): THE CONDITIONS ARE ASKED AFTER THE PLAN - the plan stands on the proposal, and one
         # more message, under the card, says what it assumed, with its two buttons; nothing waits on it
         _then_ask = flow.conditions_question(_said)

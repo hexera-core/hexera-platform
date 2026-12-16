@@ -119,9 +119,10 @@ _ENGINEER_REVIEWED = {"reviewer_result": "PASS\n(the AI mesh engineer's own revi
 async def node_reviewer(state: PipelineState) -> dict:
     job_id    = state.get("job_id", "unknown")
     workspace = Path(state.get("openfoam_workspace", ""))
+    from meshpipeline.engines.cfd_engineer import is_engineer_cfd
     from meshpipeline.engines.fea_engineer import is_engineer_workspace
     if state.get("executor_success") is True and str(workspace) not in ("", ".") \
-            and is_engineer_workspace(workspace):
+            and (is_engineer_workspace(workspace) or is_engineer_cfd(workspace)):
         logger.info("Reviewer: the AI mesh engineer reviewed this mesh itself - no second review - job_id=%s", job_id)
         return _reviewer_return(**_ENGINEER_REVIEWED, reviewer_axis_findings=[], reviewer_tool_calls=[0])
     manifest  = _recover_manifest(state.get("mesh_manifest", {}), workspace, job_id)

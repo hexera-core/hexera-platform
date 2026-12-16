@@ -360,8 +360,9 @@ def engineer_delivered(state: PipelineState) -> bool:
     ws = state.get("openfoam_workspace") or ""
     if not ws:
         return False
+    from meshpipeline.engines.cfd_engineer import is_engineer_cfd
     from meshpipeline.engines.fea_engineer import is_engineer_workspace
-    return is_engineer_workspace(ws)
+    return is_engineer_workspace(ws) or is_engineer_cfd(ws)
 
 
 def route_after_executor(
