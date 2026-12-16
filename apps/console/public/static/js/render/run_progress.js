@@ -21,6 +21,17 @@ const LANE_STEP = { engine_select: "engine", builder: "plan", executor: "quality
 const QUIET_NOTE_MS = 10 * 60 * 1000;
 /* how long a step may run before its line says so - the mesh's own is the engine's measured time */
 const SOFT_MS = { engine: 60e3, plan: 5 * 60e3, quality: 3 * 60e3, review: 5 * 60e3 };
+/* the steps the builder lane's work lands in: whichever of them is still open at the end is the
+   one that was building the mesh, because nothing after the mesher opens them */
+const BUILD_STEPS = ["plan", "mesh"];
+/* the deliverable classes that ARE a mesh (render/repair.js hands the same rows over) */
+const MESH_FILES = ["mesh", "mesh_bundle"];
+
+/** Did this run hand a mesh over? Only the record's own delivered rows say so - `meshAvailable`
+ *  says a file can be drawn, never that one was given to the customer. */
+function meshDelivered(data) {
+  return ((data || {}).files || []).some((f) => f && MESH_FILES.includes(f.type));
+}
 
 export function createRunProgress(now = () => Date.now()) {
   let steps, attempt, waitingText, ended, meshInfo, lastEventAt, meshSeen;
@@ -115,13 +126,32 @@ export function createRunProgress(now = () => Date.now()) {
       // "Checking quality" on the strength of the first attempt's mesher.
       meshInfo = null; meshSeen = false;
     },
+    /** THE RECORD, NOT THE EVENT LOG, SETTLES WHAT THE LAST STEP WAS DOING.
+     *
+     *  The builder lane covers designing the mesh AND building it, and only the engine's own
+     *  `meshing` event splits the two. Job 79e1a3e4's cfmesh_conjugate run never published one:
+     *  its whole 2 h 6 m sat in the builder lane between "Designing the mesh" and "Mesh built",
+     *  so the plan step stayed open, `final` marked it FAILED, and the card read "Stopped while
+     *  planning the mesh." over a step timed at 126 min - beside a 279.3M-cell mesh the server
+     *  was handing over on the same page. Measured in the browser gate against the live job.
+     *
+     *  NO SPLIT IS INVENTED HERE, because the page cannot know one: the step keeps the span it
+     *  measured. What changes is the CLAIM. When the terminal record carries a mesh the server
+     *  delivered, that step did not stop at planning - it ran the build - so it is ticked for
+     *  the build and the line says where the run really stopped. A run refused BEFORE any mesher
+     *  delivers no mesh row and still reads "Stopped while planning the mesh." (job 82e77c58). */
     final(data, at) {
       const failed = !data.pass && !data.cancelled;
+      const built = failed && meshDelivered(data);
       steps.forEach((s) => {
-        if (s.state === "active") { if (failed) { s.state = "failed"; s.seconds = (at - s.t0) / 1000; } else finish(s, at); }
+        if (s.state !== "active") return;
+        if (built && BUILD_STEPS.includes(s.key)) {
+          s.state = "done"; s.seconds = Math.max(0, (at - s.t0) / 1000); s.label = "Built the mesh";
+        } else if (failed) { s.state = "failed"; s.seconds = (at - s.t0) / 1000; }
+        else finish(s, at);
       });
       ended = { pass: !!data.pass, cancelled: !!data.cancelled, concerns: !!data.concerns, notes: !!data.notes,
-                total: data.totalMs != null ? data.totalMs / 1000 : null };
+                built, total: data.totalMs != null ? data.totalMs / 1000 : null };
     },
     /** The line as check_progress draws it. */
     view() {
@@ -137,8 +167,13 @@ export function createRunProgress(now = () => Date.now()) {
         if (ended.cancelled) return { state: "failed", live: false, steps: shown, current: "Run cancelled.",
           advice: "", can_retry: false };
         const at = steps.find((s) => s.state === "failed");
-        return { state: "failed", live: false, steps: shown,
-          current: at ? `Stopped while ${at.doing.replace(/…$/, "").replace(/^./, (c) => c.toLowerCase())}.` : "The run ended without a mesh.",
+        // A RUN THAT DELIVERED A MESH DID NOT END WITHOUT ONE, and it did not stop at the step
+        // that built it: both of the readings below would be false of it, so it says what the
+        // record says instead.
+        const current = ended.built ? "Stopped after the mesh was built."
+          : at ? `Stopped while ${at.doing.replace(/…$/, "").replace(/^./, (c) => c.toLowerCase())}.`
+            : "The run ended without a mesh.";
+        return { state: "failed", live: false, steps: shown, current,
           advice: "The message below says what happened. Tell me what to change, or run it again.", can_retry: false };
       }
       const active = steps.find((s) => s.state === "active");

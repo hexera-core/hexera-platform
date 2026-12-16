@@ -1,5 +1,5 @@
-# Responsibility: Verify a run that repaired a customer's CAD says so and hands the file over,
-#                 whether or not a mesh ever arrived.
+# Responsibility: Verify a run that earned no result surface still hands over every deliverable it
+#                 produced - the repaired CAD, and a mesh that was built but never passed a gate.
 from __future__ import annotations
 
 import pytest
@@ -68,17 +68,54 @@ def test_a_failed_run_that_repaired_the_geometry_still_offers_it(live):
     assert "repair" in out["text"].lower(), f"the panel never mentions the repair: {out['text']}"
 
 
-def test_a_run_with_nothing_repaired_draws_no_panel(live):
+def test_a_run_that_delivered_nothing_at_all_draws_no_panel(live):
+    """An EMPTY panel is still a defect: a run that handed over nothing says so in its message.
+
+    This row used to pass a delivered `mesh_bundle` and demand that nothing be drawn, which is the
+    same withholding as the one above with the classes swapped - and it is what job 79e1a3e4 was
+    served. A run holding only a mesh now draws the panel (the row below), so what is left to pin
+    here is the real empty case: a record with no deliverables in it.
+    """
     out = live.evaluate("""(async () => {
       const { openRepairPanel } = await import('/static/js/render/repair.js');
       const anchor = document.createElement('div');
       document.body.appendChild(anchor);
       const drawn = openRepairPanel('job-2', anchor,
-        {pass:false, files:[{type:'mesh_bundle', url:'/d/mesh'}]});
+        {pass:false, files:[{type:'video', url:'/d/clip'}]});
       const found = document.querySelectorAll('#repair-job-2').length;
       anchor.remove();
       return {drawn: !!drawn, found};
     })()""")
 
     assert out["drawn"] is False and out["found"] == 0, \
-        "a failed run that repaired nothing drew an empty repair panel"
+        "a failed run that delivered nothing drew an empty panel"
+
+
+def test_a_failed_run_that_delivered_only_a_mesh_still_hands_it_over(live):
+    """THE SECOND SHAPE OF JOB 79e1a3e4's DEFECT: no repair file, so no panel, so no mesh either.
+
+    The panel used to open only when a repair row was present, so a failed run that delivered a
+    mesh and nothing else handed the customer NOTHING while its message said the deliverables were
+    ready to download. The solver case leads, as it does in the viewer.
+    """
+    out = live.evaluate("""(async () => {
+      const { openRepairPanel, storedMeshDeliverables } = await import('/static/js/render/repair.js');
+      const anchor = document.createElement('div');
+      document.body.appendChild(anchor);
+      const drawn = openRepairPanel('job-3', anchor, {pass:false, files:[
+        {type:'mesh', label:'Surface preview (.msh)', size:135431755, url:'/d/mesh'},
+        {type:'mesh_bundle', label:'OpenFOAM case (.tar.gz)', size:23109692670, url:'/d/bundle'}]});
+      const panel = document.getElementById('repair-job-3');
+      const links = [...panel.querySelectorAll('a[download]')].map((a) => a.getAttribute('href'));
+      const text = panel.textContent;
+      anchor.remove();
+      return {drawn: !!drawn, links, text,
+              order: storedMeshDeliverables([{type:'mesh'}, {type:'mesh_bundle'}]).map((f) => f.type)};
+    })()""")
+
+    assert out["drawn"] is True, "a failed run that delivered a mesh handed over nothing"
+    assert out["links"] == ["/d/bundle", "/d/mesh"], \
+        f"the solver case did not lead the mesh downloads: {out['links']}"
+    assert out["order"] == ["mesh_bundle", "mesh"]
+    # and it must not dress the file as a result: no verdict reached it.
+    assert "no verdict" in out["text"], out["text"]
