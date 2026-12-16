@@ -96,7 +96,8 @@ def test_quality_and_solver_checks_on_four_node_tets():
 
     figs = FQ.measure(_two_tets())
     assert figs["fea_inverted"] == 0 and "fea_max_midside_offset" not in figs
-    assert next(lim for lim in figs["limits"] if lim["key"] == "fea_min_scaled_jacobian")["limit"] == 0.2
+    # one shape limit for 4- and 10-node tets alike (contracts/quality_limits.FEA_SCALED_JACOBIAN_LIMIT, #1130)
+    assert next(lim for lim in figs["limits"] if lim["key"] == "fea_min_scaled_jacobian")["limit"] == 0.1
     lines = {ln["solver"]: ln for ln in FS.judge({**figs, "element_order": 1})}
     assert {k: ln["element"] for k, ln in lines.items()} == FW.LINEAR_ELEMENTS
     # no midside check on a 4-node element: Nastran is judged on what it reads, never "not measured"

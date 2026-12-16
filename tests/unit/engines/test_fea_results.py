@@ -61,7 +61,7 @@ def test_a_flat_sliver_misses_the_shape_limits():
 
 
 def test_the_fea_limits_join_the_verdict_only_for_an_fea_mesh():
-    fea_q = {"fea": {"plan": True}, "fea_min_scaled_jacobian": 0.15, "fea_max_jacobian_ratio": 1.3,
+    fea_q = {"fea": {"plan": True}, "fea_min_scaled_jacobian": 0.05, "fea_max_jacobian_ratio": 1.3,
              "fea_max_aspect_ratio": 4.0, "fea_min_dihedral_deg": 12.0, "fea_max_dihedral_deg": 150.0,
              "fea_rules_short": 0}
     inputs = vl.inputs_for(engine="gmsh", topology="", manifest={"quality": fea_q}, valid=True)
@@ -172,22 +172,22 @@ def test_the_verdict_reads_full_precision():
 
     out = FQ.measure(Mesh())
     assert out["fea_min_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
-    q = {"fea": {"plan": True}, "fea_min_scaled_jacobian": 0.19999}
+    q = {"fea": {"plan": True}, "fea_min_scaled_jacobian": 0.09999}   # #1130: the one limit is 0.1
     row = next(r for r in vl.fea_limits(q) if r["key"] == "fea_min_scaled_jacobian")
     assert dr.limit_met(row["measured"], row["op"], row["limit"]) is False
 
 
-def test_a_curved_elements_shape_score_is_a_note_only_under_one_hundredth():
-    """Fix pack (Areen, 22 Oct): a quadratic mesh's scaled Jacobian reads its curving, so it is a note
-    only under 0.01; a straight mesh keeps Verdict's 0.2. Validity (above 0) stays the only blocker."""
-    assert {k: lim for k, _l, _o, lim, _s in FQ.limits_for(2)}["fea_min_scaled_jacobian"] == 0.01
-    assert FQ.limits_for(1) == FQ.LIMITS
-    curved = {"fea": {"plan": True}, "element_order": 2, "fea_min_scaled_jacobian": 0.05}
+def test_one_shape_limit_for_both_orders():
+    """#1130 (16 Dec): one limit, the corner scaled Jacobian at 0.1, for 4-node and 10-node tetrahedra alike (it
+    replaced Verdict's 0.2 for straight ones and the 0.01 note for curved ones). Validity stays the only blocker."""
+    assert {k: lim for k, _l, _o, lim, _s in FQ.limits_for(2)}["fea_min_scaled_jacobian"] == 0.1
+    assert FQ.limits_for(1) == FQ.limits_for(2) == FQ.LIMITS
+    curved = {"fea": {"plan": True}, "element_order": 2, "fea_min_scaled_jacobian": 0.15}
     row = next(r for r in vl.fea_limits(curved) if r["key"] == "fea_min_scaled_jacobian")
-    assert row["limit"] == 0.01 and dr.limit_met(row["measured"], row["op"], row["limit"]) is True
-    curved["fea_min_scaled_jacobian"] = 0.005
+    assert row["limit"] == 0.1 and dr.limit_met(row["measured"], row["op"], row["limit"]) is True
+    curved["fea_min_scaled_jacobian"] = 0.05
     row = next(r for r in vl.fea_limits(curved) if r["key"] == "fea_min_scaled_jacobian")
     assert dr.limit_met(row["measured"], row["op"], row["limit"]) is False
     straight = {"fea": {"plan": True}, "element_order": 1, "fea_min_scaled_jacobian": 0.05}
     row = next(r for r in vl.fea_limits(straight) if r["key"] == "fea_min_scaled_jacobian")
-    assert row["limit"] == 0.2
+    assert row["limit"] == 0.1
