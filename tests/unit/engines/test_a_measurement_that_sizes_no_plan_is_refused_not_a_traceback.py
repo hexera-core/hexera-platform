@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import struct
 from pathlib import Path
 
@@ -57,6 +58,7 @@ import pytest
 from meshpipeline.contracts.failure_cause import FailureCause, describe, retry_can_help
 from meshpipeline.engines.bodyfit import driver as D
 from meshpipeline.engines.bodyfit import geometry as GEO
+from meshpipeline.engines.bodyfit import measure as MEASURE
 from meshpipeline.engines.bodyfit import plan as PL
 from meshpipeline.engines.bodyfit import preflight as PF
 from meshpipeline.engines.bodyfit import runner as R
@@ -464,3 +466,78 @@ def test_the_surface_really_is_unreadable_so_this_is_not_vacuous(tmp_path):
         GEO.compose(_rec(y1=300e-6), stl, cells_across=D.cells_across_for(D.DEFAULT_FIDELITY))
     assert "carries no triangles" in str(caught.value)
     assert not isinstance(caught.value, GEO.GeometryUnreadable)
+
+
+# #
+# 6. and a bound of ours that reads back NaN is the same fault, which raising is not
+# #
+
+def _nan_vertex(path: Path) -> None:
+    """The same surface with ONE non-finite coordinate - a degenerate tessellation of ours, or a
+    float32 overflow in the write. `surface_bounds` takes `min`/`max` over the vertices, so this
+    does NOT raise: the NaN comes back as the bounding box."""
+    tris = []
+    for k in range(N_WALLS + 1):
+        x = k * PITCH
+        tris += _quad((x, 0.0, 0.0), (x, 300e-6, 0.0), (x, 300e-6, Z1), (x, 0.0, Z1))
+    for y in (0.0, 300e-6):
+        tris += _quad((0.0, y, 0.0), (X1, y, 0.0), (X1, y, Z1), (0.0, y, Z1))
+    tris[0] = ((float("nan"), 0.0, 0.0), tris[0][1], tris[0][2])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_binary_stl(tris))
+
+
+def _one_scale_rec() -> dict:
+    """The extraction record of a part with ONE scale of passage - no `scales.fine`, which
+    `geometry.fine_field` calls "what every other part in the corpus is". The fine box is then read
+    off `measure.surface_bounds(fluid.stl)`: OUR OWN FILE."""
+    rec = _rec(y1=300e-6)
+    rec.pop("scales")
+    return rec
+
+
+def test_a_non_finite_bound_in_our_own_surface_does_not_raise_so_this_is_not_vacuous(tmp_path):
+    """FIRST, BECAUSE THE ARM BELOW DEPENDS ON IT: a NaN vertex gets THROUGH the read-back - the
+    check above it cannot see this one - and `compose` then raises on the FINE box, which on a
+    one-scale part is read off this file of ours and not off anything the customer sent."""
+    stl = tmp_path / "fluid.stl"
+    _nan_vertex(stl)
+    lo, hi = MEASURE.surface_bounds(stl)
+    assert not all(math.isfinite(v) for v in (*lo, *hi)), (
+        "surface_bounds raised or came back finite, so the read-back above already covers this")
+
+    with pytest.raises(ValueError) as caught:
+        GEO.compose(_one_scale_rec(), stl, cells_across=D.cells_across_for(D.DEFAULT_FIDELITY))
+    assert "box 'fine'" in str(caught.value) and "not finite" in str(caught.value)
+
+
+def test_a_non_finite_bound_in_our_own_surface_is_reported_as_ours(tmp_path, monkeypatch):
+    """THE SECOND ARM OF THE SAME DEFECT. Driven through this `drive` on 16 Dec 2026 with the
+    zero-triangle read-back in place but no finiteness check, the NaN came out as
+
+        marker bodyfit_plan_refused, cause geometry_rejected, ours_not_theirs False,
+        retry_can_help False, "the problem is in the geometry file, not our systems: box 'fine':
+        x bound is not finite (nan, nan). Fix the geometry and upload it again."
+
+    Their file was never read: that bound is `measure.surface_bounds` over OUR OWN `fluid.stl`.
+    """
+    (ok, marker, outcome), run, started = _drive_a_part(
+        tmp_path, monkeypatch, y1=300e-6, rec=_one_scale_rec(), surface=_nan_vertex)
+
+    assert ok is False
+    assert marker == D.SURFACE_UNREADABLE, f"{marker} - a NaN in our own file is not their refusal"
+    assert started == [] and run.native_runs == 0 and run.authored == 0
+
+    refusal = read_refusal(tmp_path)
+    assert refusal is not None
+    assert refusal.cause == FailureCause.NOT_BUILT.value
+    assert refusal.facts.get("our_input") is True
+    assert refusal.facts.get("ours_not_theirs") is True
+    assert "non-finite bound" in str(refusal.facts.get("reason"))
+    assert "x nan to nan" in str(refusal.facts.get("reason")), refusal.facts.get("reason")
+    assert str(tmp_path) not in refusal.builder_text
+
+    what, nxt = describe(refusal.cause, refusal.facts, engine="bodyfit")
+    assert "the problem is in the geometry file" not in what
+    assert "Fix the geometry and upload it again" not in (what + nxt)
+    assert retry_can_help(refusal.cause, refusal.facts) is True

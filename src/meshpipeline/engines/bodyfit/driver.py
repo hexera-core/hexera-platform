@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -579,13 +580,37 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     #
     # Their file was never read. The path in that sentence is a temp directory of ours, the fix it
     # asks for is to a file that is not at fault, and the refusal was final.
+    # AND A BOUND IT READS BACK AS NaN IS THE SAME FAULT, which raising is not. `surface_bounds`
+    # takes `min`/`max` over the vertices, and one non-finite coordinate in a surface of ours
+    # propagates through both without an exception - so the check above passes and the NaN travels
+    # into `fine_field`, which on a ONE-SCALE part (`scales.fine` absent - "what every other part
+    # in the corpus is") reads the fine box off THIS FILE. Driven through this `drive` on a
+    # fluid.stl of ours carrying one NaN vertex, 16 Dec 2026, with the read-back above in place:
+    #
+    #   marker          bodyfit_plan_refused, cause geometry_rejected, ours_not_theirs False
+    #   the customer    "This geometry cannot be meshed as it is - the problem is in the geometry
+    #                   file, not our systems: box 'fine': x bound is not finite (nan, nan). Fix
+    #                   the geometry and upload it again."
+    #   retry_can_help  False - deterministic and ladder_exhausted, both set
+    #
+    # An inf vertex reads the same way ("(0.0, inf)"). It is our own extraction in both, so it is
+    # refused here as ours rather than reaching the handler that answers for the PART.
     try:
-        await asyncio.to_thread(MEASURE.surface_bounds, fluid_stl)
+        lo_m, hi_m = await asyncio.to_thread(MEASURE.surface_bounds, fluid_stl)
     except (OSError, ValueError) as exc:
         # `logger.exception` keeps the traceback on our side, where this belongs.
         logger.exception("bodyfit: the coolant surface WE wrote could not be read back - "
                          "job_id=%s", job_id)
         _refuse_our_surface(ws, str(exc).replace(str(fluid_stl), FLUID_STL))
+        await run.fence("deliver builder outcome")
+        return False, SURFACE_UNREADABLE, run.outcome(produced_deliverable=False,
+                                                      failure_marker=SURFACE_UNREADABLE)
+    if not all(math.isfinite(v) for v in (*lo_m, *hi_m)):
+        bad = ", ".join(f"{'xyz'[i]} {lo_m[i]} to {hi_m[i]}" for i in range(3)
+                        if not (math.isfinite(lo_m[i]) and math.isfinite(hi_m[i])))
+        logger.error("bodyfit: the coolant surface WE wrote reads back non-finite (%s) - "
+                     "job_id=%s", bad, job_id)
+        _refuse_our_surface(ws, f"{FLUID_STL} reads back with a non-finite bound ({bad})")
         await run.fence("deliver builder outcome")
         return False, SURFACE_UNREADABLE, run.outcome(produced_deliverable=False,
                                                       failure_marker=SURFACE_UNREADABLE)

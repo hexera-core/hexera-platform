@@ -828,13 +828,25 @@ class Plan:
         for and therefore fine; what is not fine is reporting 14.
 
         SO THIS IS THE ONLY DESCRIPTION OF A BANDED DEPTH CELL, and `delivered_m` is not one: on
-        the axis the planes sit on it is the uniform-background figure and no band has it. The
-        difference is always in the SAFE direction - `rows = ceil(extent / background)` leaves
-        `row_m <= background` and the halvings only divide that further, so a band's cell is never
-        coarser than `target_m[depth_axis]`. `refuse_for_depth_planes` used to state the gap as a
-        REFUSAL; it had no caller in `src/`, it fired on every banded plan this route builds
-        (the delivered plate included, on both of its arms), and every state it could reach is one
-        the stack meshes FINER than asked - so it is deleted and this is what reports the stack.
+        the axis the planes sit on it is the uniform-background figure and no band has it.
+
+        WHICH WAY A BAND MISSES DEPENDS ON WHETHER IT IS IN THE FINE BOX, and the unqualified
+        claim that stood here - "a band's cell is never coarser than `target_m[depth_axis]`" - is
+        true of `in_fine` bands only. There, `rows = ceil(extent / background)` leaves
+        `row_m <= background` and the halvings then divide that further, so the cell cannot be
+        coarser than the target. OUTSIDE the fine box nothing divides the row (`g = 1` below), so
+        the cell IS the row and it is coarser than the target by up to `2 ** halvings` - which is
+        the BACKGROUND, the cell the surrounding metal is meant to get, and not a miss. Measured on
+        the delivered plate's own planes, 16 Dec 2026, on the commensurate domain `compose` builds:
+        the four bands are 19.978, 370.000, 93.750 and 423.913 um against a 107.143 um target, and
+        TWO OF THE FOUR are 3.45x and 3.96x coarser than it - both of them outside the fine box.
+
+        `refuse_for_depth_planes` used to state the gap as a REFUSAL; it had no caller in `src/`,
+        it fired on every banded plan this route builds (the delivered plate included, on both of
+        its arms), and every state IT could reach is one the stack meshes FINER than asked -
+        because its cell arm judged `in_fine` bands only (`if not b["in_fine"]: continue`) and its
+        thin arm fires on a band given ONE row, which is finer again. So it is deleted and this is
+        what reports the stack.
 
         `ROWS ARE ROUNDED UP`, not to nearest, because the background cell is a CEILING: it is the
         coarsest the surrounding metal may be. Rounding to nearest gave the 1,480 um band three

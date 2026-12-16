@@ -234,8 +234,11 @@ def block_mesh(plan: Plan, *, patch: str = "domain_box",
     # the 1,480 um band 3 rows of 493.333 um - 23% coarser than the 400 um it was sized for -
     # while `plan.bands` said 4 of 370.000. `plan.bands` rounds UP, because the background is
     # the COARSEST the surrounding metal may be, so a band's row is never coarser than the
-    # background and its cell is never coarser than the target - `rows = ceil(extent / bg)` gives
-    # `row = extent / rows <= bg`, and the halvings only divide that further. What the stack
+    # background - `rows = ceil(extent / bg)` gives `row = extent / rows <= bg` - and INSIDE the
+    # fine box the halvings divide that further, so an `in_fine` band's cell is never coarser than
+    # the target either. OUTSIDE the fine box the cell IS the row, so it is coarser than the target
+    # by up to `2 ** halvings`: two of the four bands below are, by 3.45x and 3.96x, and that is
+    # the background the metal out there is meant to get. What the stack
     # delivers per band is `plan.bands()`, which is the row below and the only description of this
     # mesh's depth cell; `Plan.delivered_m` on a banded axis is the uniform-background figure and
     # no band has it (the plate's four bands are 19.978, 370.000, 93.750 and 423.913 um against a
