@@ -159,9 +159,31 @@ POSITION_TAIL_SHARE = 0.001
 
 #: The channel width distribution must be this tight. The CAD's own tessellation measures 0.89%, so
 #: twice that leaves room for the snap without admitting a second population.
+#:
+#: THAT 0.89% DOES NOT REPRODUCE THROUGH `measure.cells_across`, AND THE BAR IS LEFT WHERE IT IS
+#: UNTIL SOMEBODY RE-DERIVES IT. Driven 16 December over `corintis_fitted/fluid.stl` and
+#: `fluid_fine.stl` with this module's own instrument and nothing changed, the customer's coolant
+#: surface reads `CAD_MEASURED_CV` - 9.5248% over 449 gaps on the WHOLE part, 7 populations - and
+#: 10.9751% with 6 populations clipped to the 3.869 x 11.836 x 3.200 mm snapexp window. Both are
+#: over this bar, so in that window no mesh clears the CV arm, a perfect one included. What DOES
+#: reproduce is which arm matches the part: B6h and C4h, whose walls sit 0.0027 um from the CAD,
+#: return the CAD's own six populations to a median 0.1157 um and a worst 1.5291 um, CV ratio
+#: 1.0280 - while arm A, the pure staircase, collapses those six onto TWO at exactly 12.0000 and
+#: 13.0000 of its own 7.5571 um cell and reads CV 3.8222%, 0.3483 of the CAD's. So on this part a
+#: LOW CV is the quantisation and a CV near the CAD's is the fidelity, and this arm ranks the
+#: staircase above the body-fitted mesh. The 0.89% was recorded over "619 gaps in the fin field",
+#: a set no clip of either STL reproduces here; it is not refuted, it is unlocated, and a bar whose
+#: justification cannot be found is not a bar to move on a guess. See `CAD_MEASURED_CV`.
 WIDTH_CV_BAR = 0.02
 
+#: WHAT THIS MODULE'S OWN INSTRUMENT READS FOR THE CUSTOMER'S CAD, so the verdict quotes a figure
+#: that can be re-measured instead of one that cannot be found. `measure.cells_across` over the
+#: whole of `corintis_fitted/fluid.stl`, 449 gaps, 7 populations. `gate_across` prints it.
+CAD_MEASURED_CV = 0.095248
+
 #: A width distribution with more than this many populations is quantised, whatever its CV.
+#: MEASURED AGAINST THE SAME CAD AND NOT MET BY IT: the part itself returns 7 populations whole and
+#: 6 in the snapexp window, so like `WIDTH_CV_BAR` this is an arm no mesh of this part clears.
 MAX_WIDTH_MODES = 1
 
 #: The customer's range, and the product's own `passage.PASSAGE_CELLS_ACROSS` of 13 sits inside it.
@@ -664,8 +686,13 @@ def gate_across(across: dict, across_cell_m: float) -> Verdict:
                    f"(the bars are {lo:.4f} and {hi:.4f}, which carry the "
                    f"{ACROSS_TOL * 100:.2f}% the plane-count instrument is good to)")
     if cv > WIDTH_CV_BAR:
+        # THE CAD'S OWN FIGURE, RE-MEASURABLE. This used to read "(the CAD's own is 0.89%)", which
+        # no clip of either customer STL reproduces through this instrument - and a mesh whose wall
+        # is ON the CAD returns the CAD's own spread, so quoting a figure 10x tighter than the part
+        # told the reader the mesh had a defect the part has. See `WIDTH_CV_BAR`.
         bad.append(f"width CV {cv * 100:.2f}% is over {WIDTH_CV_BAR * 100:.0f}% "
-                   f"(the CAD's own is 0.89%)")
+                   f"(this instrument reads {CAD_MEASURED_CV * 100:.2f}% on the customer's own "
+                   f"CAD, which is over the bar too, so this arm may be refusing the part)")
     # A MISSING `modes` KEY USED TO BE A SILENT PASS: `len(across.get("modes") or [])` is 0, which
     # is never over the ceiling, so the quantisation arm switched itself off on any report that did
     # not carry the key - including every report built by hand or by an older measure.

@@ -198,13 +198,43 @@ def refuse_for_wall_fit(plan: Plan) -> str:
 
     AND THE 80% FLOOR IS NOT UNREACHABLE - measured, and it is what makes this a refusal of the
     recipe and not of the gate. snappy's own castellation reaches it on the same surface
-    (/home/rehaan/cust/snapexp): arm D4, castellating to the delivered plate's own wall cell, keeps
-    95.0101% of the CAD's angled wall, and arm B4 keeps 88.4903% with `Mesh OK` on both regions and
-    `Detected 0 illegal faces`. Neither is deliverable either - D4 finishes with 1,908 illegal faces
-    and max skewness 9.99236280998, and B4's 896-cell background puts 3.25 cells across the
-    98.2422 um passage where `FLOOR_CELLS_ACROSS` asks for 12 and `refuse_for_resolution`'s own
-    snap floor asks for 6.46 - but between them they refute "no mesh can pass this gate". The gate
-    is right. This engine has no recipe that reaches it on a mesh it can also deliver, and saying
+    (/home/rehaan/cust/snapexp). THE RETENTION IS QUOTED WITH THE WALL POSITION BESIDE IT, because
+    a retention alone ranked these arms backwards: the arm with the BEST retention has the WORST
+    wall. Both columns are `measure.offaxis_pair` and `measure.wall_position_error` over each arm's
+    own `fluid_to_solid` patch, in its own blockMeshDict's depth band, against the customer surface:
+
+        arm   kept      wall vs CAD   cells across   checkMesh (fluid / solid)
+        D4    95.0101%    36.1180 um     13.00        Failed 1 / Failed 1, skew 9.99236280998
+        B4    88.4903%     0.2272 um      3.25        Mesh OK / Mesh OK
+        C4h   82.8743%     0.0027 um     13.00        Mesh OK / Mesh OK
+        B6h   82.8571%     0.0027 um     13.00        Mesh OK / Failed 1, ONE face at 4.88638927077
+
+    D4 IS NOT THE ARM TO CITE FOR THIS. Its wall sits 36.1180 um from the CAD - 3.3125x arm A, the
+    STAIRCASE control in the same window, and 1.0478x the delivered plate's own 34.4706 um
+    (`/home/rehaan/harvest/result.json`, region fluid) - with 33.2759% of its wall area beyond the
+    5.0 um `POSITION_TAIL_BAR_M` and a y axis 278.7159 um off, 0.3815 of its own 730.6600 um depth
+    wall cell. It keeps the most angled wall of any arm and is further from the CAD than the
+    staircase it would replace, so `gate_angle` passes it and `gate_position` refuses it.
+
+    AND B4's COARSENESS IS FIXABLE, which is what this note used to leave as the end of the road.
+    B4's 896-cell background puts 3.25 cells across the 98.2422 um passage where
+    `FLOOR_CELLS_ACROSS` asks for 12; raising the resolution with the SAME mechanism reaches both.
+    C4h is `plan_castellated`'s own shape at `levels=4` on a near-isotropic wall cell
+    (7.5571 x 13.2098 x 6.2500 um): 6,876,457 cells in the window, 13.0 cells across, 0.0027 um
+    area-weighted from the CAD with 0.000% of the area beyond 5.0 um, 82.8743% retention, and
+    `Mesh OK` on BOTH regions with zero interface faces over `INTERFACE_SKEW_BAR`. It clears
+    `gate_position`, `gate_angle`, `gate_check_mesh` and `gate_interface_skew`.
+
+    SO THE REFUSAL IS A PRICE AND NOT A FIT, and that is the correction. What puts the wall on the
+    CAD is the near-isotropic wall cell, and on the real plate that recipe prices at 9,382,891,093
+    cells through `plan_castellated` on the product's own path - 134.6100x the delivered 69,704,256
+    and 13.3807x the int32 delivery ceiling. Holding x and the along axis at the delivered values
+    and sweeping ONLY the depth wall cell, the ceiling falls between 66.0 um (686,956,721 cells,
+    0.9796x) and 60.0 um (738,610,564, 1.0533x) - and 66.0 um is 5.0x coarser than the cell C4h
+    needed. Whether a wall built at 66.0 um of depth cell lands inside the 5.0 um tail is NOT
+    measured: D4's error/cell ratio extrapolates to about 25 um there, and C4h refutes that
+    extrapolation by four orders at its own end, so only an arm can answer it. The gate is right.
+    What this engine has no recipe for is a body-fitted wall UNDER THE INTEGER CEILING, and saying
     so before the mesher is the only honest shape left.
 
     A PLAN THAT IS NOT BAFFLED IS NOT THIS ASK and is not refused HERE - it is refused next door by

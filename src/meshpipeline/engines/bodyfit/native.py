@@ -211,10 +211,39 @@ def stages(plan: Plan, *, solid_zone: str,
     151.717682399 degrees, which checkMesh counts as an error and not a warning; D3, D4 and E4 each
     fail a skewness check on both regions, at 9.4 to 10.0 against the shipped bar. The staircase
     (arm A) is perfect by both measures - non-orthogonality exactly 0 - because it never cut a cell.
-    So this route trades mesh quality for the wall, and the trade is not yet priced: the arm whose
-    wall is closest to the CAD, B4 at 0.227 um, is also the only castellated arm that passes, while
-    the arms that reach the DELIVERED aspect ratio are the ones that fail. Nothing measured here
-    says which knob buys the pass; `criteria` and the snap gate are what would judge a real run.
+
+    AND THE KNOB THAT BUYS THE PASS IS `minVol`, WHICH THIS NOTE SAID NOTHING MEASURED. Every arm
+    above except E4 and H5 was built BEFORE `Plan.wall_cell_m` divided by `2 ** surface_levels`, so
+    its dict carries a `minVol` built from the BACKGROUND cell - B4 and B6 both 2.73e-15, which is
+    4096x and 262144x `dicts.min_vol_for`'s own figure at HEAD. Rebuilt at HEAD with that ONE line
+    different and the mesh identical cell for cell (6,836,109 in and out on B6/B6h):
+
+        arm   minVol     snap       illegal     fluid                     solid
+        B4    2.73e-15     127.9 s        0     Mesh OK, skew 3.089       Mesh OK, skew 3.956
+        B4h   6.66e-19      89.1 s      235     Failed 1, skew 4.203      Failed 1, skew 4.686
+        B6    2.73e-15   1,791.7 s 20,991,697   Failed 2, skew 4.427      Mesh OK, skew 3.886
+        B6h   1.04e-20   3,810.2 s      393     Mesh OK, skew 3.873       Failed 1, skew 4.886
+        C4h   1.04e-20   3,873.1 s      383     Mesh OK, skew 3.776       Mesh OK, skew 3.779
+
+    SO B4's `Mesh OK` WAS BOUGHT BY A BRAKE AND NOT BY THE RECIPE. A floor 4096x too high stops the
+    motion solver early: correct it and B4h's wall improves 3.68x (0.2272 to 0.0618 um) and its
+    skewness goes OVER the bar. And B6's 20,991,697 illegal faces are that artefact at the other
+    end - its floor sits 26x ABOVE its own face pyramids, which is trap 2 in `dicts` exactly, so the
+    count is the dict's and not the mesh's. Against a correct floor the same mesh reports 393.
+
+    C4h IS THE ARM THAT PASSES, and it is `plan_castellated`'s own shape - `levels=4` on a
+    near-isotropic wall cell (7.5571 x 13.2098 x 6.2500 um), background 120.9135 x 211.3571 x
+    99.9997 um, 6,876,457 cells. `Mesh OK` on both regions, 0 of 1,137,095 interface faces over
+    `gates.INTERFACE_SKEW_BAR`, 0.0027 um area-weighted from the CAD with 0.000% of the area beyond
+    5.0 um, 13.0 cells across the passage and 82.8743% of the CAD's angled wall. It clears
+    `gate_position`, `gate_angle`, `gate_check_mesh` and `gate_interface_skew`. B6h is the same
+    wall cell one level up and misses only on ONE solid interface face at 4.88638927077.
+
+    WHAT REFUSES C4h IS THE PRICE. Its wall cell is near-isotropic where the ladder's is 845.4286 um
+    deep, and on the real plate that recipe prices at 9,382,891,093 cells - 134.6100x the delivered
+    69,704,256 and 13.3807x the int32 delivery ceiling. `preflight.refuse_for_wall_fit` carries the
+    depth-cell sweep that locates the ceiling. The arms that fit under it are the D4 family, whose
+    wall is 36.1180 um off the CAD.
 
     SO THE DEFAULT STAYS FALSE FOR A DIFFERENT AND SMALLER REASON: what castellation costs, not
     whether it runs. hexRef8 halves ALL THREE axes at every level, so the cell at the wall is the
