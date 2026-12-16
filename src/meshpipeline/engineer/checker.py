@@ -39,6 +39,34 @@ def _look_key(show) -> str:
         return json.dumps(str(show))
 
 
+async def honest(port, *, report: str, delivering: dict[str, Any]) -> dict[str, Any] | None:
+    """THE REPORT READ BY THE REVIEW (Areen, 16 Dec: the AI judges, code passes data): the engineer's report against
+    the review's own verdict on the mesh it delivers. {'honest': bool, 'why': str}; None when the review could not be
+    reached or did not answer."""
+    messages = [{"role": "system", "content": PR.CHECKER_REPORT},
+                {"role": "user", "content": "YOUR VERDICT ON THE DELIVERED MESH and its measured numbers:\n"
+                 + json.dumps(delivering, indent=1, default=str) + "\n\nTHE REPORT the user is about to read:\n"
+                 + report}]
+    for _attempt in range(2):
+        try:
+            reply = await port(messages, TL.CHECKER_REPORT)
+        except Exception:      # noqa: BLE001 - an unreachable review never ends the run
+            return None
+        if not reply.ok:
+            return None
+        call = next((c for c in reply.tool_calls if c.name == "report_verdict"), None)
+        if call is not None:
+            try:
+                args = json.loads(call.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            if isinstance(args.get("honest"), bool):
+                return {"honest": args["honest"], "why": str(args.get("why") or "")}
+        messages.append({"role": "assistant", "content": reply.assistant_text or None})
+        messages.append({"role": "user", "content": "Answer with the report_verdict tool."})
+    return None
+
+
 async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], measured: dict[str, Any],
                 look=None, pictures: list[str] | None = None) -> dict[str, Any]:
     """{'verdicts': {line id: bool}, 'notes': {id: str}, 'broken': [...], 'measured': {...}, 'summary': str,

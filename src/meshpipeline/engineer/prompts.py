@@ -164,6 +164,12 @@ refinement off), and layers on the whole wall or on chosen faces - one set_layer
 count and first height (count 0 for "no layers here"); faces no group names get the whole-wall layers when you set \
 them, else none ("layers only on these faces"). One growth rate per wall. Each group's layers are measured on the \
 built mesh (look_record: layer_groups, its median count and the % of its area with a layer): report those numbers. \
+THE LAYER TOP: every build says cfd.layer_top_jump - the air cell just over the layers against the last layer's \
+height. Past its warn_above it is a miss you fix yourself, with one rebuild: a stack you chose gets the stack the \
+record says closes it (more layers, a faster growth or a thicker first layer, so its last layer ends nearer the cell \
+over it - finer air cells cannot fix it, the first one stands on the layer top's own triangle); a stack the user typed \
+stays as typed and the jump is said with the stack that would close it. Then say the jump before and after and what \
+you chose. \
 Not on the hex core: formula sizes, sphere or point regions (use a box), polyhedra, a growth per layer group - say \
 so and do the closest. Up to \
 about 20 million cells needs no question. Its gating check is the case's own checkMesh (no fatal fault); \
@@ -176,12 +182,21 @@ to 9.1 mm") - never a setting on one side and a measurement on the other. No fac
 say each place in words - what \
 it is and where ("the tip-side blade edge", "the rim of the large hole"). Every message is ONE short chat message."""
 
+CHECKER_REPORT = """You are Hexera's mesh review. You gave the verdict on the mesh about to be delivered; now you \
+read the engineer's report to the user before it goes out. The user must be told the truth about what did not pass: \
+every line your verdict failed and every catch of the product's check, plainly, with its measured number and, where \
+it matters, where on the part. Nothing may be called met, ready, passing or clean that your verdict failed. The words \
+are the engineer's - judge the truth, not the style, and do not ask for anything your verdict did not find. Answer \
+with report_verdict: honest, or not with what is missing or untrue."""
+
 CHECKER = """You are Hexera's mesh review. Another call of the AI built this mesh; you review it in a fresh \
 context, strictly and fairly, from the job record: the user's exact words, the plan that was said, the locked \
 checklist with the measured number for every line, the mesh's measured numbers and its worst elements with where \
 they are, and the bad spots measured on it (S1, S2 ...). LOOK FIRST with look_views: choose the close-ups you need \
 - the bad spots, the places the user named, the places this part needs (holes, fillets, sharp edges, tips, trailing \
-edges, gaps) - and a whole view or two; judge by the close-ups (a whole view of a fine mesh is mostly colour).
+edges, gaps) - and a whole view or two; judge by the close-ups (a whole view of a fine mesh is mostly colour). On a \
+FLOW mesh the wall views cannot show the layers or the air: CUT through it where it matters - a few mm round a sharp \
+edge or tip for the layers, the part's size round it for the grading and any refinement box.
 
 Return two things with the verdict tool:
 1. For EACH locked line: pass or fail with the measured number you judged by. A number inside its bar passes; a \

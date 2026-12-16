@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
 import time
@@ -1324,7 +1325,8 @@ def _air_cells(ws: Path, plan: dict[str, Any]):
         # edge is about twice its cube-equivalent size, so this never calls a cell coarse that is not)
         over = float((inside > asked).mean() * 100.0) if len(inside) else 0.0
         row = {"id": r.get("id"), **ref, "asked_mm": round(asked, 5), "built": got,
-               "over_asked_pct": round(over, 2), "held": bool(len(inside)) and over <= REGION_OVER_PCT}
+               "over_asked_pct": round(over, 2), "over_asked_cells": int((inside > asked).sum()),
+               "held": bool(len(inside)) and over <= REGION_OVER_PCT}
         cube = region_cube_mm(plan, asked)
         if cube is not None:
             row["cube_mm"] = round(cube, 5)
@@ -1381,15 +1383,53 @@ def _bad_cells(mesh: dict, C, Hc) -> dict[str, Any]:
             "worst_non_ortho": worst_no, "worst_skewness": rows(sk, no, "skewness", "non_ortho_deg")}
 
 
+#: THE LAYER TOP IS CLOSED BY THE STACK (16 Dec lab; the missile: 5.3x with 5 layers at 1.2, 3.9x with 5 at 1.3 at the
+#: same cells, 3.7x with 7 at 1.2 at +8% cells - on v2412 that one put 6 faces past 70 degrees at the nose): the first air cell stands on the layer top's own triangle, so
+#: finer air cells over it barely move it (the Ahmed body: 9.0 -> 9.04 mm with the band's cells on the top 2.6 times
+#: finer, at more cells) - a last layer nearer that cell does. The stack that would close a jump past the warning aims
+#: under it by this share
+LAYER_TOP_AIM = 0.8
+
+
+def layer_top_fix(plan: dict[str, Any], median: float, warn: float) -> dict[str, Any]:
+    """For a measured layer-top jump past `warn`: the stacks that would bring it to about LAYER_TOP_AIM of it - the
+    cell over the stack stays, so the last layer must grow by median / aim - as more layers at the plan's growth, or
+    the plan's count at a faster growth. {} when the jump is within the warning or the plan has no stack."""
+    n, g, first = int(plan.get("layers") or 0), float(plan.get("layer_growth") or 1.2), float(plan.get("first_m") or 0)
+    if median <= warn or n <= 0 or first <= 0:
+        return {}
+    aim = LAYER_TOP_AIM * warn
+    last = first * g ** (n - 1)
+    need = last * median / aim
+    out: dict[str, Any] = {"last_layer_mm": round(last * 1e3, 4), "last_layer_needed_mm": round(need * 1e3, 4)}
+    if g > 1.0001:
+        out["layers_needed"] = 1 + math.ceil(math.log(need / first) / math.log(g))
+    if n > 1:
+        out["growth_needed"] = round((need / first) ** (1.0 / (n - 1)), 3)
+    ways = []
+    if "growth_needed" in out:
+        ways.append(f"{n} layers growing {out['growth_needed']:g} (no more cells)")
+    if "layers_needed" in out:
+        ways.append(f"about {out['layers_needed']} layers growing {g:g} (more cells, and a taller stack at sharp "
+                    "corners and tips)")
+    out["closes_it"] = (f"a last layer of about {need * 1e3:.3g} mm (now {last * 1e3:.3g} mm): " + ", or ".join(ways)
+                        + " - the air cell over the stack stays as it is")
+    return out
+
+
 def region_built_words(reg: dict[str, Any]) -> str:
     """A region's air as built, in words for the AI and the user: the largest cell inside against the ask, where the
     coarser ones sit, and the cube the hex core could build there when its halving steps miss the ask."""
     b = reg.get("built") or {}
     asked = float(reg.get("asked_mm") or 0.0)
     big = float(b.get("max") or 0.0)
+    pct = float(reg.get("over_asked_pct") or 0.0)
+    # a few coarser cells read "<0.01%", never "0%" beside a largest cell past the ask (the Ahmed body, 16 Dec: 21.7 mm
+    # against 20 mm asked, "0% coarser")
+    share = "<0.01" if pct == 0 and (int(reg.get("over_asked_cells") or 0) > 0 or (asked and big > asked)) \
+        else f"{pct:g}"
     words = (f"built in the air: the largest cell inside is {big:.3g} mm against {asked:.3g} mm asked "
-             f"(cube-equivalent), {reg.get('over_asked_pct', 0):g}% of its {int(b.get('count') or 0):,} cells "
-             "coarser than asked")
+             f"(cube-equivalent), {share}% of its {int(b.get('count') or 0):,} cells coarser than asked")
     if reg.get("over_at_edge_pct") is not None and float(reg.get("over_asked_pct") or 0) > 0:
         e = float(reg["over_at_edge_pct"])
         words += (f"; {e:g}% of those sit at its edges (within one asked cell of its boundary, cut from the coarser "
@@ -1661,6 +1701,15 @@ def _measure(job: dict[str, Any]) -> None:
         facts["cfd"] = {"wall_cell_mm": round(float(plan["wall_m"]) * 1e3, 5),
                         "far_cell_mm": round(float(plan["far_m"]) * 1e3, 4),
                         "layer_coverage_pct": q.get("layer_coverage_pct"), "route": (q.get("bodyfit") or {}).get("route")}
+        jump = q.get("layer_to_core_jump") or {}
+        if jump.get("median") is not None:
+            # the step from the last layer to the air over it (layer_census.core_jump: the cell over each whole stack,
+            # by height), with the stack that closes it
+            facts["cfd"]["layer_top_jump"] = {
+                "median": jump.get("median"), "p95": jump.get("p95"), "warn_above": jump.get("warn_above"),
+                "measure": "the air cell just over each whole stack, its height over the last layer's (middle value "
+                           "over the wall)",
+                **layer_top_fix(plan, float(jump["median"]), float(jump.get("warn_above") or 5.0))}
         air = _air_cells(ws, plan)
         if air is not None:
             arrays["VC"], arrays["VH"], facts["air"] = air
@@ -1702,6 +1751,10 @@ def main(argv: list[str]) -> int:
     if verb == "scene":
         from meshpipeline.engineer.routes.gmsh_fea import _scene
         _scene(job)
+        return 0
+    if verb == "fine":
+        from meshpipeline.engineer.routes.gmsh_fea import _fine
+        _fine(job)
         return 0
     return 2
 

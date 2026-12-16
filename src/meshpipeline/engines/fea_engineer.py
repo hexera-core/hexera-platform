@@ -255,7 +255,7 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
                 raise
             (ws / "mesh.inp").unlink(missing_ok=True)
             deck = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-        unv = _unv(gmsh, ws, controls)
+        unv = _unv(gmsh, ws, controls, groups)
         if mixed:
             # gmsh's minSICN over every element kind (an extra figure in quality.json; the shape limit reads the
             # scaled Jacobian below)
@@ -391,14 +391,18 @@ def _assembly_files(ws: Path, mesh, controls: list[dict], groups: dict, deck: di
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _unv(gmsh, ws: Path, controls: list[dict]) -> dict:
+def _unv(gmsh, ws: Path, controls: list[dict], groups: dict[str, dict] | None = None) -> dict:
     """mesh.unv (I-DEAS universal: Salome, Code_Aster, FEMAP, NX read it) from the model as delivered, its named
-    groups as groups, when an exports command asks for it; {} otherwise. A file gmsh cannot write is said, never
-    fatal."""
+    groups as groups - faces and parts both (a part group is added as a volume group here, after the decks are
+    written, so they are unchanged) - when an exports command asks for it; {} otherwise. A file gmsh cannot write is
+    said, never fatal."""
     asked = {str(f).lower() for c in controls if c.get("op") == "exports" for f in c.get("formats") or []}
     if "unv" not in asked:
         return {}
     try:
+        for name, g in (groups or {}).items():
+            if g.get("volumes"):
+                gmsh.model.addPhysicalGroup(3, [int(v) for v in g["volumes"]], name=name)
         gmsh.option.setNumber("Mesh.SaveGroupsOfNodes", 1)
         gmsh.option.setNumber("Mesh.SaveAll", 0)
         gmsh.write(str(ws / "mesh.unv"))

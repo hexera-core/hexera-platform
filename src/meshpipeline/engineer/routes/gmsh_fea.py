@@ -758,6 +758,47 @@ def _build(job: dict[str, Any]) -> None:
         gmsh.finalize()
 
 
+#: THE CAD'S OWN LINE ON A CUT (16 Dec): a tessellation fine enough to stand beside a flow mesh's first layer - the
+#: scene's light one (diag / 30, 16 points round a circle) sat 0.08 mm off a 0.6 mm trailing edge, inside its layers
+FINE_DIVISIONS, FINE_POINTS_PER_CIRCLE = 400, 90
+
+
+def _fine(job: dict[str, Any]) -> None:
+    """The part's fine tessellation (cad_fine.npz: nodes mm, triangles), for the red CAD line on a cut."""
+    import gmsh
+    import numpy as np
+
+    from meshpipeline.engineer import gmsh_facts as GF
+
+    out = Path(job["out"])
+    gmsh.initialize(["-noenv"])
+    gmsh.option.setNumber("General.Terminal", 1)
+    try:
+        GF.load(gmsh, job["cad"], float(job.get("unit_to_mm") or 1.0))
+        b = gmsh.model.getBoundingBox(-1, -1)
+        diag = float(np.linalg.norm(np.subtract(b[3:], b[:3]))) or 1.0
+        gmsh.option.setNumber("Mesh.MeshSizeMax", diag / FINE_DIVISIONS)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", diag / 1e5)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", FINE_POINTS_PER_CIRCLE)
+        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        try:
+            gmsh.model.mesh.generate(2)
+        except Exception:  # noqa: BLE001 - a face gmsh will not size by curvature (a cone's apex): plain sizes
+            gmsh.model.mesh.clear()
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+            gmsh.option.setNumber("Mesh.MeshSizeMax", diag / (2 * FINE_DIVISIONS))
+            gmsh.option.setNumber("Mesh.Algorithm", 1)
+            gmsh.model.mesh.generate(2)
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        index = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+        index[tags.astype(np.int64)] = np.arange(len(tags))
+        _t, nodes = gmsh.model.mesh.getElementsByType(2)
+        T = index[np.asarray(nodes, dtype=np.int64).reshape(-1, 3)]
+        np.savez_compressed(out / "cad_fine.npz", X=xyz.reshape(-1, 3), T=T)
+    finally:
+        gmsh.finalize()
+
+
 def main(argv: list[str]) -> int:
     verb, job_path = argv[1], argv[2]
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
@@ -766,6 +807,8 @@ def main(argv: list[str]) -> int:
         _scene(job)
     elif verb == "build":
         _build(job)
+    elif verb == "fine":
+        _fine(job)
     else:
         return 2
     return 0

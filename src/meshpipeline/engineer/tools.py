@@ -57,10 +57,15 @@ LOOK = [
                        "as the user's Section does - whole elements kept on one side, the elements cut through drawn "
                        "on the plane with their edges - to count elements across a wall or see bad ones inside. "
                        "at_mm: where (the middle unless set); keep: 'below' (default) or 'above'. Without a camera "
-                       "it looks at the cut face.",
+                       "it looks at the cut face. On a FLOW mesh it is a straight-on cut: the cells the plane cuts, "
+                       "coloured by size, the layer top as a dark blue line, the CAD's line in red, cells past the "
+                       "non-orthogonality limit in magenta and the worst in view in orange; centre_mm [x, y, z] and "
+                       "radius_mm frame it (a few mm for the layers at an edge, the part's size for the grading).",
                        "properties": {"axis": {"type": "string", "enum": ["x", "y", "z"]},
                                       "at_mm": {"type": "number"},
-                                      "keep": {"type": "string", "enum": ["below", "above"]}}}}, []),
+                                      "keep": {"type": "string", "enum": ["below", "above"]},
+                                      "centre_mm": {"type": "array", "items": {"type": "number"}},
+                                      "radius_mm": {"type": "number"}}}}, []),
     _tool("look_mesh_sizes", "Measured element size (mean edge length per element, mm) of a built mesh on parts, "
           "faces, edges or regions, and at points; with the count, kinds and quality.",
           {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
@@ -90,7 +95,9 @@ LOOK = [
           {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
            "show": {"type": "array", "description": "in order, at most 12: a spot id ('S2'); a face or edge ('F12', "
                     "'E7'); a whole view ('user', 'opposite', 'front', 'back', 'left', 'right', 'top', 'bottom', "
-                    "'iso', 'iso_back'); or {why, where: [faces / edges] or at_mm: [x, y, z], radius_mm}",
+                    "'iso', 'iso_back'); or {why, where: [faces / edges] or at_mm: [x, y, z], radius_mm}; or, on a "
+                    "flow mesh, a cut through it: {why, cut: {axis: 'x'|'y'|'z', at_mm, centre_mm: [x, y, z], "
+                    "radius_mm}} - the layers, the grading and the cells inside, which a view of the wall cannot show",
                     "items": {}}}, ["show"]),
     _tool("look_record", "The job record: every message said in this conversation (both sides, in order), every "
           "mesh built with its settings and measured numbers, which one was delivered at each turn, the locked "
@@ -306,7 +313,9 @@ EVERY = ALL + [REPLY]
 #: the review's own look (the same views the engineer can ask for)
 CHECKER_LOOK = _tool("look_views", "Look at the mesh under review: the views you choose, as one numbered sheet - spot "
                      "ids from the record ('S2'), faces or edges ('F12'), whole views ('user', 'opposite', 'front', "
-                     "'iso', 'iso_back' ...), or {why, where: [faces / edges] or at_mm, radius_mm}; at most 12.",
+                     "'iso', 'iso_back' ...), or {why, where: [faces / edges] or at_mm, radius_mm}; on a flow mesh "
+                     "also cuts through it, {why, cut: {axis, at_mm, centre_mm: [x, y, z], radius_mm}}, to see the "
+                     "layers at an edge and the grading round the part; at most 12.",
                      {"show": {"type": "array", "items": {}}}, ["show"])
 
 CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
@@ -320,6 +329,13 @@ CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with
                       "number": {"type": "number", "description": "the measured number that shows it"},
                       "unit": {"type": "string"}}, "required": ["what", "where", "number"]}},
                   "summary": {"type": "string"}}, ["lines"])]
+
+
+CHECKER_REPORT = [_tool("report_verdict", "Whether the report tells the user the truth about the delivered mesh: "
+                        "every line your verdict failed, and every catch of the product's check, said plainly with "
+                        "its number, and nothing called met, ready or passing that is not. `why`: when it does not, "
+                        "what is missing or untrue, line by line, for the engineer to fix.",
+                        {"honest": {"type": "boolean"}, "why": {"type": "string"}}, ["honest", "why"])]
 
 
 def names(tools: list[dict[str, Any]]) -> list[str]:

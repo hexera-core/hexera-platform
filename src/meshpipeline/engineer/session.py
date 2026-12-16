@@ -61,6 +61,8 @@ MAX_USER_PICTURES = 4
 #: a message whose numbers are not in the record goes back to the engineer this many times; then the record's own
 #: numbers are said instead (a report) or the message is kept with the numbers marked unchecked in the record
 NUMBER_REFUSALS = 2
+#: how many times the review may send a report back for not telling the truth about what did not pass
+REPORT_SENDBACKS = 2
 #: the whole mesh's median moving by more than this share from the mesh the user has is said in the report
 MEDIAN_MOVED = 0.25
 #: the same complaint on the same line with no gain this many times in a row: no more rebuilds, deliver with a note
@@ -376,6 +378,25 @@ class EngineerSession:
             except Exception:      # noqa: BLE001 - a section picture is a look; it never stops the turn
                 logger.warning("engineer: the build's elements could not be read for a section", exc_info=True)
         cache.clear()              # one build's elements held at a time
+        cache[bid] = got
+        return got
+
+    def _cutter(self, bid: str | None):
+        """A flow build's cuts (cfd_cut.Cutter) when its mesh is a polyMesh, else None; one build's held at a time."""
+        cache = self.__dict__.setdefault("_cutters", {})
+        if bid in cache:
+            return cache[bid]
+        b = self.s["builds"].get(str(bid)) if bid else None
+        path = Path(str((b or {}).get("mesh_path") or ""))
+        got = None
+        if path.name == "polyMesh" and (path / "faces").exists():
+            from meshpipeline.engineer import cfd_cut
+            limit = None
+            for c in (b or {}).get("controls") or []:
+                if c.get("op") == "quality_limits" and c.get("max_non_ortho") is not None:
+                    limit = float(c["max_non_ortho"])
+            got = cfd_cut.Cutter(self._ensure_scene(), path, limit)
+        cache.clear()
         cache[bid] = got
         return got
 
@@ -866,6 +887,15 @@ class EngineerSession:
         if cut is not None:
             if mesh is None:
                 return {"refused": "a section cuts a built mesh: ask with show 'mesh'"}
+            cutter = self._cutter(bid)
+            if cutter is not None:
+                # a flow mesh: the cells cut by the plane, straight on (cfd_cut)
+                img, info = cutter(cut)
+                png = PIC.png(img)
+                lid = self._look_id("look_picture", a)
+                (self.dir / "pictures").mkdir(exist_ok=True)
+                (self.dir / "pictures" / f"{lid}.png").write_bytes(png)
+                return {"look": lid, "build": bid, **info}, [PIC.data_url(png)], False
             vol = self._volume(bid)
             if not vol or not vol.get("cells"):
                 return {"refused": "this build's elements could not be read for a section"}
@@ -979,7 +1009,7 @@ class EngineerSession:
         if not items:
             return [], {"refused": "nothing to show: give spot ids (S1 ...), faces or edges, points, or whole views",
                         **({"not_found": unknown} if unknown else {})}
-        sheet, captions, singles = PS.draw(sc, mesh, items)
+        sheet, captions, singles = PS.draw(sc, mesh, items, cut=self._cutter(bid))
         (self.dir / "pictures").mkdir(exist_ok=True)
         (self.dir / "pictures" / f"{tag}.png").write_bytes(sheet)
         for k, one in enumerate(singles, start=1):
@@ -1460,6 +1490,17 @@ class EngineerSession:
     async def _t_build(self, a, out):
         if not self.t["echo"]:
             return {"refused": "say the plan first (state_plan): the user reads it before the run"}
+        held = self.s["builds"].get(self.s.get("delivered") or "") or {}
+        if not self.t["builds"] and held.get("ok") and held.get("engine") == self.s["engine"] \
+                and _effective(held.get("controls") or []) == _effective(self.s["controls"]):
+            # NOTHING CHANGED, NOTHING BUILT (shell lab runs, 16 Dec: "how close is it to the CAD? show me" rebuilt the
+            # delivered mesh's own commands - 199 s for the same mesh): the user's mesh is looked at and reported on
+            self.t["best"] = self.s["delivered"]
+            self.t["unchanged"] = True
+            return {"refused": "these are the commands of the mesh the user has: building them again gives the same "
+                               "mesh. Look at that mesh (its build is 'delivered': look_views, look_picture, "
+                               "look_record) and answer with report - or change a command first if they asked for a "
+                               "change"}
         if self.s["engine"] == "shell":
             out.handoff = {"route": "shell", "words": list(self.s["said"]), "picks": self.t["picks"]}
             self.t["handoff"] = out.handoff
@@ -1659,6 +1700,25 @@ class EngineerSession:
                 out.append(self._floor_line(m))
         return out
 
+    def _has_misses(self, bid: str) -> bool:
+        """Whether the review failed a line, found something broken, or the product's check caught something on `bid`:
+        then the report is read by the review before it goes out."""
+        b = self.s["builds"].get(str(bid)) or {}
+        return any(v is False for v in (b.get("verdicts") or {}).values()) or bool((b.get("review") or {}).get("broken")) \
+            or bool(b.get("final_check"))
+
+    def _miss_lines(self, bid: str | None) -> list[str]:
+        """The code's own lines for every line the review failed on `bid` - only when the review could not read the
+        report or its send-backs ran out."""
+        b = self.s["builds"].get(str(bid or "")) or {}
+        out: list[str] = []
+        for ln in self.t.get("lines") or []:
+            if (b.get("verdicts") or {}).get(ln.get("id")) is False:
+                v = (b.get("measured") or {}).get(ln.get("id"))
+                got = f"{float(v):.3g}" if isinstance(v, int | float) and not isinstance(v, bool) else "not measured"
+                out.append(f"Not met: \"{ln.get('says')}\" - measured {got}.")
+        return out
+
     async def _t_decide(self, a, out):
         if not self.t["builds"]:
             return {"refused": "build first"}
@@ -1760,6 +1820,15 @@ class EngineerSession:
         moved = self._median_moved(str(bid))
         if moved:
             extra["say_this_too"] = moved
+        failed = [{"id": ln.get("id"), "says": ln.get("says"), "measured": (b.get("measured") or {}).get(ln.get("id")),
+                   **{k: ln[k] for k in ("at_most", "at_least", "target") if ln.get(k) is not None},
+                   "review_note": ((b.get("review") or {}).get("notes") or {}).get(ln.get("id"))
+                   if isinstance((b.get("review") or {}).get("notes"), dict) else None}
+                  for ln in self.t.get("lines") or [] if (b.get("verdicts") or {}).get(ln.get("id")) is False]
+        if failed:
+            extra["failed_lines"] = failed
+        if (b.get("review") or {}).get("broken"):
+            extra["review_found_broken"] = b["review"]["broken"]
         return {"build": bid, **extra, "elements": b.get("elements"), "element_order": order, "engine": b.get("engine"),
                 "measured": b.get("measured") or {}, "verdicts": b.get("verdicts") or {}, "notes": b.get("notes") or [],
                 "numbers": b.get("numbers") or {}, "product_check": b.get("final_check") or "passes",
@@ -1826,7 +1895,7 @@ class EngineerSession:
         return verdict
 
     async def _t_report(self, a, out):
-        if self.t["phase"] != "must_report":
+        if self.t["phase"] != "must_report" and not (self.t.get("unchanged") and not self.t["builds"]):
             return {"refused": "decide deliver first: the review and the product's check go over the mesh first"}
         if not self.t.get("best"):
             await self._safety_build()
@@ -1846,6 +1915,21 @@ class EngineerSession:
             refused, message = self._claims(message, self.t.get("best"))
             if refused:
                 return {**refused, "delivering": self._delivering(self.t.get("best") or "")}
+        if message and self.t.get("best") and self._has_misses(self.t["best"]):
+            # AN UNMET LINE IS NEVER SILENT, JUDGED BY THE REVIEW (shell lab runs, 16 Dec: "ready ... it passes" over
+            # two failed lines; Areen: the AI judges, code passes data and holds the cap)
+            delivering = self._delivering(self.t["best"])
+            seen = await CHK.honest(self.checker, report=message, delivering=delivering) if self.checker else None
+            self.t.setdefault("report_reviews", []).append(seen)
+            if seen is not None and not seen["honest"]:
+                if self.t.get("report_sendbacks", 0) < REPORT_SENDBACKS:
+                    self.t["report_sendbacks"] = self.t.get("report_sendbacks", 0) + 1
+                    return {"refused": "the review read your report against its verdict and sent it back: "
+                                       + (seen["why"] or "it does not tell the user what did not pass"),
+                            "delivering": delivering}
+                self.t["report_unfixed"] = True
+            elif seen is None:
+                self.t["report_unfixed"] = True
         if not message and not self.t.get("best"):
             await self._safety_build()
         await self._deliver(out, message or self._fallback_words("report"))
@@ -1942,6 +2026,9 @@ class EngineerSession:
         self._mark_delivered(out)
         # A MESH UNDER THE FLOOR IS NEVER SILENT: the report names where and how bad, else the code's own line says it
         missing = self._unnamed_floor(message, self.t.get("best"))
+        if message and self.t.get("report_unfixed"):
+            # the last resort: the review could not be reached, or its send-backs ran out - the code's own lines
+            missing += self._miss_lines(self.t.get("best"))
         if missing:
             message = (message + " " + " ".join(missing)).strip()
         self.t["report"] = message
