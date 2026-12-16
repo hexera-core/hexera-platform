@@ -457,6 +457,7 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
     by_kind: dict[str, float] = {}
     # every element's shape, place, size and corners, for the worst-element list and the growth rate
     blocks: list[dict[str, Any]] = []
+    used: list[np.ndarray] = []     # every node the volume elements hold (their mid-side nodes too)
     for _d, v in gmsh.model.getEntities(3):
         types, etags, nodes = gmsh.model.mesh.getElements(3, v)
         per = []
@@ -466,6 +467,7 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
             if c is None:
                 continue
             nn = gmsh.model.mesh.getElementProperties(int(t))[3]
+            used.append(np.unique(np.asarray(n, dtype=np.int64)))
             conn = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)[:, :c]]
             h = _edge_lengths(X, conn)
             per.append(h)
@@ -486,6 +488,11 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
         out["parts"][f"P{v}"] = _stats(allh)
         if q_here is not None:
             out["parts"][f"P{v}"]["min_quality"] = q_here
+    # THE NODES OF THE SOLID MESH (16 Dec): the model's node list also holds nodes no volume element uses - the
+    # mid-side nodes of a second-order surface on linear tets (the demo shaft: 48,653 listed, 21,383 in its tets) -
+    # so the count is of the nodes the volume elements hold, the figure a solver deck carries
+    if used:
+        out["nodes"] = int(len(np.unique(np.concatenate(used))))
     q_all = np.concatenate(worst) if worst else np.zeros(0)
     out["quality"] = {"metric": "gmsh minSICN (1 is ideal, under 0 is inverted)",
                       "min": _r(float(q_all.min()), 3) if len(q_all) else None,
