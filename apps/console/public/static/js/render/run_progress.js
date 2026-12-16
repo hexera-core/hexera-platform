@@ -167,12 +167,19 @@ export function createRunProgress(now = () => Date.now()) {
         if (ended.cancelled) return { state: "failed", live: false, steps: shown, current: "Run cancelled.",
           advice: "", can_retry: false };
         const at = steps.find((s) => s.state === "failed");
-        // A RUN THAT DELIVERED A MESH DID NOT END WITHOUT ONE, and it did not stop at the step
-        // that built it: both of the readings below would be false of it, so it says what the
-        // record says instead.
-        const current = ended.built ? "Stopped after the mesh was built."
-          : at ? `Stopped while ${at.doing.replace(/…$/, "").replace(/^./, (c) => c.toLowerCase())}.`
-            : "The run ended without a mesh.";
+        // WHERE IT STOPPED IS THE STEP'S TO SAY, and it outranks the record. A delivered mesh
+        // row means the run did not end WITHOUT a mesh - it does not mean the run stopped at the
+        // build. A run that meshed, delivered, and then stopped in the quality check or the
+        // review stopped THERE, and "Stopped after the mesh was built." over a step ticked
+        // `failed:Checking quality` tells the customer less than the page knows and contradicts
+        // the line below it. So a blamed step names itself, as it always did.
+        //
+        // The record only speaks when NO step was blamed - job 79e1a3e4's shape, where the whole
+        // build sat in the builder lane and that step was ticked for the mesh it delivered. The
+        // old fallback there read "The run ended without a mesh.", which was false of it.
+        const current = at
+          ? `Stopped while ${at.doing.replace(/…$/, "").replace(/^./, (c) => c.toLowerCase())}.`
+          : ended.built ? "Stopped after the mesh was built." : "The run ended without a mesh.";
         return { state: "failed", live: false, steps: shown, current,
           advice: "The message below says what happened. Tell me what to change, or run it again.", can_retry: false };
       }

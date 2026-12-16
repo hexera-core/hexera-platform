@@ -60,12 +60,25 @@ export function handoverGroups(data) {
   // THE MESH LEADS when there is one: it is what the customer came for, and it is the file whose
   // absence from this panel was the defect.
   if (mesh.length) {
+    // WHY THE REVIEW IS READ HERE AND NOT ASSUMED. This panel opens whenever no result surface
+    // was earned, and "no surface" does NOT mean "no review": `mesh_available` is read from the
+    // viewer payload, and api/v1/simulation.py degrades it to false when that payload is absent
+    // or the object store is briefly unreachable (`_viewer_data_or_empty`). In that window a run
+    // the reviewer DID judge lands here with its verdict sitting in the same record - and a
+    // sentence saying no review was reached would be refuted by the payload it was rendered
+    // from. A page that asserts a history its own record contradicts is the defect this panel
+    // was rewritten to stop making.
+    const judged = !!(data || {}).verdict;
     groups.push({
       kind: "mesh",
       title: "A mesh was built, and this run did not pass",
       line: "It was built and stored before the run stopped, and it is yours to download as it "
-        + "is. Nothing here says it is good: no review was reached, so it has no verdict, and "
-        + "that is why it is not shown as a result. The message above says what failed.",
+        + "is. Nothing here says it is good: "
+        + (judged
+          ? "a review looked at this mesh and the run still did not pass, so it is not shown "
+            + "as a result. The message above says what happened."
+          : "no review was reached, so it has no verdict, and that is why it is not shown as a "
+            + "result. The message above says what failed."),
       files: mesh,
     });
   }
