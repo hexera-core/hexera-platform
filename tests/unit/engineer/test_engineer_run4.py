@@ -37,7 +37,7 @@ def _build_turn(size, looks):
                   _plan(size)),
             reply(("build", {})),
             *[reply(("look_picture", {"show": "mesh", "label": f"look {i}"})) for i in range(looks)],
-            reply(decide("deliver")),
+            reply(("look_views", {"show": ["iso"]}), decide("deliver")),
             reply(("report", {"message": f"Mesh at {size:g} mm."}))]
 
 
@@ -284,7 +284,7 @@ def _build_after_a_late_message(size_first, size_then):
                   ("state_plan", {"message": f"{size_first:g} mm everywhere.", "acceptance": first}), ("build", {})),
             reply(("set_size", {"where": ["all"], "size_mm": size_then, "sources": {"size_mm": user("8 mm")}}),
                   ("state_plan", {"message": f"{size_then:g} mm everywhere.", "acceptance": lines}), ("build", {})),
-            reply(decide("deliver")), reply(("report", {"message": f"Done: {size_then:g} mm everywhere."}))]
+            reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": f"Done: {size_then:g} mm everywhere."}))]
 
 
 @pytest.mark.skipif(not __import__("importlib").util.find_spec("gmsh"), reason="gmsh")

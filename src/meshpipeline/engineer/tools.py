@@ -74,6 +74,23 @@ LOOK = [
            "count": {"type": "integer", "description": "how many to list (20 unless set)"},
            "closeups": {"type": "integer", "description": "close-up pictures of the worst spots (3 unless set)"}},
           []),
+    _tool("look_y_plus", "The first layer height for a y+ (CFD), worked out by the platform's own wall estimate: a "
+          "flat plate for a flow round a body (on its length), a smooth pipe for a flow through one (on its "
+          "diameter). Give the speed and the fluid (air or water) or its kinematic viscosity. The result's look "
+          "id is the source of a first_mm.",
+          {"y_plus": {"type": "number"}, "speed_m_s": {"type": "number"}, "length_mm": {"type": "number"},
+           "fluid": {"type": "string", "enum": ["air", "water"]}, "nu_m2_s": {"type": "number"},
+           "flow": {"type": "string", "enum": ["external", "internal"]}}, ["y_plus", "length_mm"]),
+    _tool("look_views", "Look at a built mesh: the views you choose, drawn as one numbered sheet with a caption per "
+          "view. Each build lists its bad spots (S1, S2 ...: worst shapes, inverted elements, growth jumps, layer "
+          "gaps, thin walls short of elements, places where the size missed the ask). Show the ones you want to see, "
+          "the places the user named, the places this part needs (holes, fillets, sharp edges, tips, trailing edges, "
+          "gaps) and a whole view or two (a whole view of a fine mesh is mostly colour: judge the close-ups).",
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+           "show": {"type": "array", "description": "in order, at most 12: a spot id ('S2'); a face or edge ('F12', "
+                    "'E7'); a whole view ('user', 'opposite', 'front', 'back', 'left', 'right', 'top', 'bottom', "
+                    "'iso', 'iso_back'); or {why, where: [faces / edges] or at_mm: [x, y, z], radius_mm}",
+                    "items": {}}}, ["show"]),
     _tool("look_record", "The job record: every message said in this conversation (both sides, in order), every "
           "mesh built with its settings and measured numbers, which one was delivered at each turn, the locked "
           "checklists, every decision and review verdict. Read it for 'last time', 'the one before', 'what was the "
@@ -106,6 +123,9 @@ ACT = [
           "default). On: curved faces get points_per_circle elements round a full circle (12 unless set), thin "
           "walls elements_through_thickness (2 unless set).",
           {"on": {"type": "boolean"}, "where": _PLACES, "points_per_circle": {"type": "integer"},
+           "what": {"type": "array", "description": "which refinement: curvature (curved faces), sharp_edges, "
+                    "thin (thin edges and walls); all three when left out",
+                    "items": {"type": "string", "enum": ["curvature", "sharp_edges", "thin"]}},
            "elements_through_thickness": {"type": "integer"},
            "sources": {"type": "object", "properties": {"points_per_circle": _SOURCE,
                                                          "elements_through_thickness": _SOURCE}}},
@@ -123,6 +143,13 @@ ACT = [
     _tool("set_elements", "Element shape and order. FEA on gmsh: 'tetrahedra', 'hexahedra' (block-shaped parts), "
           "'hexahedra_by_splitting'; order 1 or 2. CFD shapes come with the engine.",
           {"kind": {"type": "string"}, "order": {"type": "integer"}}, ["kind"]),
+    _tool("set_quality_limits", "Limits the finished mesh must keep (any of them): max_non_ortho (degrees), "
+          "max_skewness, max_aspect_ratio, min_quality (tetrahedra shape value, 1 ideal), max_growth (neighbour "
+          "size ratio). The route sets what its mesher can and says the nearest option for the rest; each limit is "
+          "measured on the built mesh.",
+          {"max_non_ortho": {"type": "number"}, "max_skewness": {"type": "number"},
+           "max_aspect_ratio": {"type": "number"}, "min_quality": {"type": "number"},
+           "max_growth": {"type": "number"}, "sources": _sources("max_non_ortho")}, ["sources"]),
     _tool("set_count_target", "Aim for about this many elements: every size is scaled together to get near it "
           "(never exact). Above about 20 M needs the user's own words.",
           {"elements": {"type": "integer"}, "sources": _sources("elements")}, ["elements", "sources"]),
@@ -131,16 +158,68 @@ ACT = [
           "body's longest side and says so - a wing's flow is along its chord, not its span.",
           {"direction": {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
            "sources": _sources("direction")}, ["direction", "sources"]),
+    _tool("set_domain", "CFD external: the far-field box round the body - how far it reaches upstream, downstream, "
+          "to the sides, above and below the body (in mm, or in body lengths along the flow with unit 'lengths'), "
+          "the cell size far out (far_cell_mm), and split_box: true for its own inlet and outlet faces (with a "
+          "ground: inlet, outlet, sides and top) instead of one far-field face. Leave a side out to keep the "
+          "route's own.",
+          {"upstream": {"type": "number"}, "downstream": {"type": "number"}, "sides": {"type": "number"},
+           "top": {"type": "number"}, "bottom": {"type": "number"},
+           "unit": {"type": "string", "enum": ["mm", "lengths"]}, "far_cell_mm": {"type": "number"},
+           "split_box": {"type": "boolean"},
+           "sources": _sources("upstream", "downstream", "sides", "top", "bottom", "far_cell_mm")}, []),
+    _tool("set_ground", "CFD external: the body stands on the ground (a road, a floor, a runway): the box's floor is "
+          "laid under it, across the up axis, where the body meets it. `up` is which way is up in the file. "
+          "on: false takes the ground away (the body in free air).",
+          {"up": {"type": "string", "enum": ["+x", "-x", "+y", "-y", "+z", "-z"]}, "on": {"type": "boolean"},
+           "sources": _sources("up")}, []),
     _tool("set_engine", "Choose the engine by what the user means and the job needs (look_engines). `meaning`: "
           "what in their words or the part called for it; as_asked: true when the user's words chose it.",
           {"engine": {"type": "string"}, "meaning": {"type": "string"}, "as_asked": {"type": "boolean"}},
           ["engine", "meaning"]),
     _tool("set_optimise", "A shape pass on the mesh after it is made: 'netgen' (Netgen's optimiser), 'relocate' "
           "(gmsh node relocation), 'untangle' (frees folded elements), 'gmsh' (gmsh's own), or "
-          "'straight_midsides' (quadratic elements keep their linear shape: no curving onto the CAD). Passes run "
-          "in the order set; each is reported with the worst shape before and after.",
-          {"method": {"type": "string", "enum": ["netgen", "relocate", "untangle", "gmsh", "straight_midsides"]},
+          "'straight_midsides' (quadratic elements keep their linear shape: no curving onto the CAD), 'mmg' "
+          "(MMG3D remeshes the worst regions inside each part, the surface kept), 'mend' (moves and reconnects "
+          "nodes only round the elements past the shape limits; the rest untouched). Passes run in the order set; "
+          "each is reported with the worst shape before and after.",
+          {"method": {"type": "string", "enum": ["netgen", "relocate", "untangle", "gmsh", "straight_midsides",
+                                                 "mmg", "mend"]},
            "passes": {"type": "integer"}}, ["method"]),
+    _tool("set_small_features", "FEA on gmsh: CAD features far smaller than the elements there. merge: a face far "
+          "narrower than the elements (under half a percent of them) is meshed together with a neighbour and a chain "
+          "of tiny edges is meshed through (the CAD is unchanged; its elements are named with the neighbour). size: "
+          "an edge far shorter, or a face far narrower, than the elements beside it gets elements of its own length "
+          "there, so its ends are not pinned inside slivers. Both on by default when set.",
+          {"merge": {"type": "boolean"}, "size": {"type": "boolean"}}, []),
+    _tool("set_structured", "FEA on gmsh: mesh chosen faces (F12...) as structured quadrilaterals, or chosen parts "
+          "(P1...) as structured hexahedra, where their shape allows it (a face with 3-4 corners, a part with 5-6 "
+          "sides); the row says which took it. Elsewhere the mesh stays tetrahedra.",
+          {"faces": {"type": "array", "items": {"type": "string"}},
+           "parts": {"type": "array", "items": {"type": "string"}}}, []),
+    _tool("rework_region", "FEA on gmsh: change ONE area of a built mesh and keep every element outside it exactly "
+          "as it was (the user's mark and 'fix this here'). base: the build to rework. where: faces, a box (mm) or "
+          "a point with radius_mm. tool: remesh_size (a size there: size_mm, or factor x what it has), "
+          "improve_quality (better shapes at the size it has), move_nodes (shapes, or sizes more alike with "
+          "sizes: true, nothing reconnected), smooth_sizes (sizes graded smoothly from the mesh round it), "
+          "n_through_wall (n elements through the wall there), edge_band (bands along an edge: n or size_mm at the "
+          "edge). The next build runs the reworks on the base; each is kept only when that area is better, and "
+          "its row says so. Other commands changed since the base mean the part is meshed again from the CAD.",
+          {"base": {"type": "string"}, "tool": {"type": "string", "enum": ["remesh_size", "improve_quality",
+                                                                           "move_nodes", "smooth_sizes",
+                                                                           "n_through_wall", "edge_band"]},
+           "where": {"type": "object", "properties": {
+               "faces": {"type": "array", "items": {"type": "string"}},
+               "box": {"type": "array", "items": {"type": "number"}},
+               "point": {"type": "array", "items": {"type": "number"}}, "radius_mm": {"type": "number"}}},
+           "args": {"type": "object", "description": "the tool's own settings: size_mm, factor, n, sizes, "
+                                                     "reach_mm, typed (true when size_mm is the user's own)"}},
+          ["base", "tool", "where"]),
+    _tool("set_volume_mesher", "FEA on gmsh: the mesher that fills the volume. 'delaunay' (the default), 'hxt' "
+          "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower), 'ftetwild' "
+          "(fTetWild: fills parts the others fail on, such as bad or self-touching CAD; its surface follows the "
+          "CAD within a small envelope).",
+          {"algorithm": {"type": "string", "enum": ["delaunay", "hxt", "frontal", "ftetwild"]}}, ["algorithm"]),
     _tool("set_mesh_faces_as_one", "Mesh two or more touching faces as one surface (the CAD is unchanged): a "
           "sliver face between them then no longer forces tiny, badly shaped elements along its edges.",
           {"faces": {"type": "array", "items": {"type": "string"}}}, ["faces"]),
@@ -200,6 +279,12 @@ RUNNING_NAMES = frozenset(t["function"]["name"] for t in TALK_RUNNING)
 #: call after Proceed): every tool, always in this order; what a moment does not allow is refused when called
 #: (session._call), with the reason
 EVERY = ALL + [REPLY]
+
+#: the review's own look (the same views the engineer can ask for)
+CHECKER_LOOK = _tool("look_views", "Look at the mesh under review: the views you choose, as one numbered sheet - spot "
+                     "ids from the record ('S2'), faces or edges ('F12'), whole views ('user', 'opposite', 'front', "
+                     "'iso', 'iso_back' ...), or {why, where: [faces / edges] or at_mm, radius_mm}; at most 12.",
+                     {"show": {"type": "array", "items": {}}}, ["show"])
 
 CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
                  "by; and anything clearly broken the list missed, each with where it is and a number. No wishes.",

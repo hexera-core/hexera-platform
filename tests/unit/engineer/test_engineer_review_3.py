@@ -268,7 +268,7 @@ def _plan_build_report(size, quote, plan):
               "measure": {"what": "element_size", "where": ["all"]}, "target": size, "tolerance_pct": 40}, *QUALITY]
     return [reply(("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": user(quote)}}),
                   ("state_plan", {"message": plan, "acceptance": lines}), ("build", {})),
-            reply(decide("deliver")), reply(("report", {"message": f"Done: {size:g} mm everywhere."}))]
+            reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": f"Done: {size:g} mm everywhere."}))]
 
 
 @gmsh_needed

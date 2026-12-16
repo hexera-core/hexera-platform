@@ -825,7 +825,7 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         def e_local(c: int) -> float:
             lo_, hi_ = gmsh.model.getParametrizationBounds(1, c)
             return float(e_law(*gmsh.model.getValue(1, c, [0.5 * (float(lo_[0]) + float(hi_[0]))])))
-        edge_rows = ES.sharp_curves(gmsh, {s for s, r in role.items() if r == spec["wall_name"]})
+        edge_rows = ES.switched(ES.sharp_curves(gmsh, {s for s, r in role.items() if r == spec["wall_name"]}), spec)
         e_ids, rec["edges"] = ES.edge_fields(gmsh, edge_rows, h=hmax, floor=hmin, local=e_local,
                                              rate=max(float(spec.get("size_growth") or IP.SIZE_GROWTH) - 1.0, 0.05))
         ES.set_background(gmsh, e_ids)

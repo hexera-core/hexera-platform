@@ -270,12 +270,13 @@ def test_layers_on_chosen_faces_are_groups_with_their_own_count_and_first_layer_
         [{"id": "C2", "op": "layers", "where": ["F1"], "count": 5, "first_mm": 0.1, "growth": 1.2},
          {"id": "C3", "op": "layers", "where": ["F3"], "count": 3, "first_mm": 0.2, "growth": 1.3}],
         _WING_SCENE, applied)
-    assert plan["layers"] == 5 and plan["layer_growth"] == 1.2 and plan["layers_rest"] == 0
+    # the stack grows at the steepest rate asked; each group keeps its own under it (16 Dec, growth per group)
+    assert plan["layers"] == 5 and plan["layer_growth"] == 1.3 and plan["layers_rest"] == 0
     assert abs(plan["first_m"] - 2e-4) < 1e-12                       # the tallest first layer asked
     assert [(g["id"], g["faces"], g["count"]) for g in plan["layer_groups"]] == [("C2", ["F1"], 5), ("C3", ["F3"], 3)]
     assert abs(plan["layer_groups"][0]["first_m"] - 1e-4) < 1e-12
-    # one growth on the whole wall: a group asking another is told so, never silently
-    assert any(a["id"] == "C3" and not a["done"] and "one rate" in a["note"] for a in applied), applied
+    assert [g["growth"] for g in plan["layer_groups"]] == [1.2, 1.3]
+    assert all(a["done"] for a in applied), applied
     assert "none on the rest of the wall" in plan["layer_words"]
 
 
@@ -406,4 +407,5 @@ def test_a_graded_size_from_the_wall_is_the_fills_own_grading_and_curved_refinem
                                                         {"id": "X1", "op": "expression_size", "expression": "1+x"}],
                              _WING_SCENE, off)
     assert plan["curvature_points"] == 0
-    assert "sharp edges and thin walls" in off[0]["note"] and not off[1]["done"]
+    assert "sharp edges, thin edges" in off[0]["note"]
+    assert off[1]["done"] and "sampled" in off[1]["note"], off[1]     # a formula is sampled, and said (16 Dec)

@@ -32,7 +32,8 @@ from typing import Any
 MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "layer_coverage",
             "min_quality",
             "inverted", "max_non_ortho", "max_skewness", "kind_share", "element_order", "engine", "growth",
-            "volume_off", "by_eye")
+            "volume_off", "by_eye", "max_aspect", "max_jacobian_ratio", "min_dihedral", "max_dihedral",
+            "through_wall")
 
 #: THE KIND AS ASKED, read as the mesh's own kind names (gmsh_facts._KIND) and, when the name says it, an order (live
 #: run 4, 16 Dec: a "tet10" line read 0% of a quadratic tet mesh and its miss reached the user as a checker bug)
@@ -154,6 +155,14 @@ def measure(line: dict[str, Any], mesh, engine: str) -> Any:
         return (mesh.facts.get("quality") or {}).get("inverted")
     if what in ("max_non_ortho", "max_skewness"):
         return (mesh.facts.get("quality") or {}).get(what)
+    if what in ("max_aspect", "max_jacobian_ratio", "min_dihedral", "max_dihedral"):
+        # the solvers' own shape measures on the tetrahedra (gmsh_facts.shape_measures)
+        return (mesh.facts.get("shape") or {}).get(what)
+    if what == "through_wall":
+        # about how many elements lie through each thin wall: the thinnest count over the faces named (or all)
+        walls = mesh.facts.get("through_wall") or {}
+        got = [walls[str(r)] for r in m.get("where") or walls if str(r) in walls]
+        return min(got) if got else None
     if what == "kind_share":
         kinds = mesh.facts.get("kinds") or {}
         total = sum(kinds.values()) or 1

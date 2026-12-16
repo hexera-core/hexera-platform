@@ -372,10 +372,12 @@ def plan_core(spec: Mapping) -> dict:
     if int(spec.get("layers") or 0) > 0 and float(spec.get("first_m") or 0) > 0:
         stack = P.stack_height(float(spec["first_m"]), float(spec.get("layer_growth") or 1.2), int(spec["layers"]))
     wake = wake_level(cube_max, float(spec.get("wake_m") or 0.0), n) if spec.get("wake_min") else 0
+    # the engineer's refinement regions (boxes, spheres, cylinders), each at the level whose cube fits its size
+    region_levels = [wake_level(cube_max, float(r.get("m") or 0.0), n) for r in spec.get("regions") or []]
     cut = cut_distance(stack, wall)
     return {"rule": RULE_BUILD, "levels": n, "cube_min_m": wall, "cube_max_m": cube_max, "block_counts": counts,
             "distance_levels": distance_levels(wall, float(spec.get("growth_rate") or P.GROWTH_RATE), n, cut),
-            "wake_level": wake, "stack_m": stack, "cut_m": cut, "between": BETWEEN,
+            "wake_level": wake, "region_levels": region_levels, "stack_m": stack, "cut_m": cut, "between": BETWEEN,
             "top_m": top_size(wall, last_layer(spec))}
 
 

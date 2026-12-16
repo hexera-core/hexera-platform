@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 RULE = "VER-mark7"
 #: the plan's key
 PLAN_KEY = "marks"
+#: a mark that asks its faces meshed as one surface (gmsh compound), not a size
+AS_ONE = "as_one"
 #: the most points one picked place is carried by in the plan
 MAX_POINTS = 20_000
 #: a gmsh face is the picked face when at least this share of its triangles' centres lie on the picked place
@@ -169,6 +171,9 @@ def match(marks: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray, h_mm:
             if float((_nearest(tree, pts, c) <= tol).mean()) >= COVER_SHARE:
                 hit.append(int(s))
         rec["surfaces"] = hit
+        if hit and m.get("what") == AS_ONE:
+            out.append(rec)       # faces meshed as one: the surfaces found are all it needs (compound)
+            continue
         if hit:
             T = np.vstack([per[s] for s in hit])
             before = float(np.median(_edges(X, T)))
@@ -180,6 +185,22 @@ def match(marks: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray, h_mm:
             rec["target_mm"] = target
             rec["kind"] = "finer" if target < before else "coarser"
             rec["pts_mm"] = pts
+            if m.get("line_m"):
+                # A SIZE ALONG AN EDGE: matched on the faces either side, held along the edge's own points only - a
+                # band that grows back to the faces' cells at the wall's rate (a coarser ask along an edge leaves it)
+                line = np.asarray(m["line_m"], float).reshape(-1, 3) * 1000.0
+                rec["pts_mm"] = line
+                line_T = np.vstack([per[s] for s in hit])
+                near_line = _nearest(_tree(line), line, X[line_T].mean(axis=1)) <= max(2.0 * target, tol)
+                if near_line.any():
+                    rec["before_mm"] = float(np.median(_edges(X, line_T[near_line])))
+                # the size asked along the edge is held there whatever the engine had: finer than the wall's cell it is
+                # a band (grown back at the wall's rate); coarser than the edge's own cells, the engine's sharp-edge
+                # sizing on that curve stands down (curves_on_lines) - the user's size wins
+                rec["kind"] = "finer" if target < float(h_mm) else "kept"
+                rec["replaces_edge"] = bool(target > rec["before_mm"])
+                out.append(rec)
+                continue
             spot = m.get("spot_m")
             if spot:
                 # VER-mark13: only the spot - the face's points inside its ball (its centre when none is), and the
@@ -326,7 +347,8 @@ def apply(gmsh, spec: Mapping, per: Mapping[int, np.ndarray], h_mm: float, rec: 
     from meshpipeline.engines.bodyfit import edge_sizing as ES
     try:
         X = nodes(gmsh)
-        matched = match(list(spec.get(PLAN_KEY) or []), per, X, h_mm, surfaces=surfaces)
+        matched = match([m for m in spec.get(PLAN_KEY) or [] if m.get("what") != AS_ONE], per, X, h_mm,
+                        surfaces=surfaces)
         sizer = Sizer(matched, ES.EDGE_RATE, inner=inner)
     except Exception as exc:  # noqa: BLE001 - a place not sized keeps the wall as it was, said in the record
         logger.warning("marked faces not sized", exc_info=True)
@@ -343,6 +365,77 @@ def apply(gmsh, spec: Mapping, per: Mapping[int, np.ndarray], h_mm: float, rec: 
     gmsh.model.mesh.setSizeCallback(sizer)
     ACTIVE[0] = sizer
     return matched
+
+
+def finest_mm(spec: Mapping, floor: float) -> float:
+    """The wall's smallest cell with the engineer's sizes in: the engine's floor, or a size asked finer than it (the
+    user's typed size wins over the engine's own minimum)."""
+    asked = [float(m["mm"]) for m in spec.get(PLAN_KEY) or [] if m.get("what") == "size" and m.get("mm")]
+    return float(min([float(floor), *[a for a in asked if a > 0.0]]))
+
+
+#: the surfaces whose triangles gmsh put on another member of their compound (this process's wall stage), and the
+#: surfaces the model had when the compounds were set (gmsh adds an empty helper surface per compound; never bare)
+JOINED: set[int] = set()
+BEFORE: set[int] = set()
+
+
+def compound(gmsh, spec: Mapping, per: Mapping[int, np.ndarray], h_mm: float, rec: dict, *,
+             surfaces: set[int] | None = None) -> list[dict]:
+    """FACES MESHED AS ONE on the wall (the engineer's mesh_faces_as_one): each AS_ONE mark's gmsh faces found on the
+    first wall mesh and set as one compound surface (gmsh.model.mesh.setCompound), so a sliver between them no longer
+    forces tiny cells along its curves. Returns the groups set ([] when none has two faces found: the record says so,
+    the wall stays as it was). The caller meshes the wall again."""
+    asks = [m for m in spec.get(PLAN_KEY) or [] if m.get("what") == AS_ONE]
+    if not asks:
+        return []
+    try:
+        found = match(asks, per, nodes(gmsh), h_mm, surfaces=surfaces)
+    except Exception as exc:  # noqa: BLE001 - faces not joined keep the wall as it was, said in the record
+        logger.warning("faces not set as one", exc_info=True)
+        rec["as_one_why"] = f"the faces were not found to mesh as one ({type(exc).__name__})"
+        return []
+    done = []
+    BEFORE.update(int(s) for _d, s in gmsh.model.getEntities(2))
+    for g in found:
+        tags = sorted({int(s) for s in g.get("surfaces") or []})
+        if len(tags) < 2:
+            continue
+        try:
+            gmsh.model.mesh.setCompound(2, tags)
+        except Exception:  # noqa: BLE001 - one group gmsh refuses is left as drawn
+            logger.warning("compound refused for %s", tags, exc_info=True)
+            continue
+        done.append({"id": g.get("id"), "surfaces": tags})
+        # gmsh puts a compound's triangles on its first surface: the others are covered, never "bare"
+        JOINED.update(tags[1:])
+    rec["as_one"] = done + [{"id": g.get("id"), "surfaces": list(g.get("surfaces") or []), "not_set": True}
+                            for g in found if g.get("id") not in {d["id"] for d in done}]
+    return done
+
+
+def curves_on_lines(gmsh, matched: list[dict]) -> set[int]:
+    """The model's curves lying along an edge whose asked size is coarser than its own cells (a band with
+    replaces_edge): most of a curve's mesh nodes within half the asked size of the edge's points. The engine's
+    sharp-edge size on these stands down, so the band's size holds there."""
+    out: set[int] = set()
+    lines = [(np.asarray(m["pts_mm"], float), float(m["target_mm"])) for m in matched
+             if m.get("replaces_edge") and m.get("kind") == "finer" and len(m.get("pts_mm", ()))]
+    if not lines:
+        return out
+    for _d, c in gmsh.model.getEntities(1):
+        try:
+            _tags, xyz, _p = gmsh.model.mesh.getNodes(1, c, includeBoundary=True)
+        except Exception:  # noqa: BLE001, S112 - a curve with no nodes is left as it is
+            continue
+        P = np.asarray(xyz, float).reshape(-1, 3)
+        if not len(P):
+            continue
+        for pts, target in lines:
+            if float((_nearest(_tree(pts), pts, P) <= 0.5 * target).mean()) >= COVER_SHARE:
+                out.add(int(c))
+                break
+    return out
 
 
 #: the stage's sizer once set (one stage per process): a stage that sets its own callback again (the internal wall's
@@ -369,7 +462,13 @@ def built(matched: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray) -> 
         r = {k: m.get(k) for k in ("id", "what", "surfaces", "before_mm", "target_mm", "kind")}
         hit = [s for s in m.get("surfaces") or () if s in per and len(per[s])]
         if hit:
-            r["built_mm"] = float(np.median(_edges(X, np.vstack([per[s] for s in hit]))))
+            T = np.vstack([per[s] for s in hit])
+            if m.get("line_m") and len(m.get("pts_mm", ())) and m.get("target_mm"):
+                # a band along an edge is measured along the edge: the triangles within its own size of the line
+                pts = np.asarray(m["pts_mm"], float)
+                near = _nearest(_tree(pts), pts, X[T].mean(axis=1)) <= float(m["target_mm"])
+                T = T[near] if near.any() else T
+            r["built_mm"] = float(np.median(_edges(X, T)))
         else:
             r["why"] = "the place was not found on the wall's faces"
         out.append(r)

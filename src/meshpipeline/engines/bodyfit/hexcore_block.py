@@ -836,6 +836,23 @@ def coarse_marks(spec: dict, tris_m: np.ndarray) -> list[dict]:
     return out
 
 
+def region_dict(r: dict) -> str:
+    """One refinement region as snappyHexMesh geometry (metres): a box, a sphere or a cylinder; '' for anything else."""
+    def v(xs) -> str:
+        return "(" + " ".join(f"{float(x):.9g}" for x in xs) + ")"
+    if r.get("box"):
+        b = [float(x) for x in r["box"]]
+        return (f"type searchableBox; min {v([min(b[0], b[3]), min(b[1], b[4]), min(b[2], b[5])])}; "
+                f"max {v([max(b[0], b[3]), max(b[1], b[4]), max(b[2], b[5])])};")
+    if r.get("sphere"):
+        s = [float(x) for x in r["sphere"]]
+        return f"type searchableSphere; centre {v(s[:3])}; radius {s[3]:.9g};"
+    if r.get("cylinder"):
+        c = [float(x) for x in r["cylinder"]]
+        return f"type searchableCylinder; point1 {v(c[:3])}; point2 {v(c[3:6])}; radius {c[6]:.9g};"
+    return ""
+
+
 def castellate_dict(spec: dict, core: dict) -> str:
     """snappyHexMesh, castellation only: the body's cells at the finest cube, the cube sizes by distance
     (LAD-cfd-23), the wake box at its level."""
@@ -870,6 +887,14 @@ def castellate_dict(spec: dict, core: dict) -> str:
         geo += (" hexcore_wake { type searchableBox; min (" + " ".join(f"{v:.9g}" for v in wl) + "); max ("
                 + " ".join(f"{v:.9g}" for v in wh) + "); }")
         regions += f" hexcore_wake {{ mode inside; levels ((1e15 {int(core['wake_level'])})); }}"
+    for i, (r, lv) in enumerate(zip(spec.get("regions") or [], core.get("region_levels") or [], strict=False)):
+        # the engineer's refinement regions: the cubes inside each at the level whose cube fits its size
+        if int(lv) <= 0:
+            continue
+        name, shape = f"engineer_region_{i}", region_dict(r)
+        if shape:
+            geo += f" {name} {{ {shape} }}"
+            regions += f" {name} {{ mode inside; levels ((1e15 {int(lv)})); }}"
     return _HDR.format(cls="dictionary", extra="", obj="snappyHexMeshDict") + f"""castellatedMesh true; snap false; addLayers false;
 geometry {{ {geo} }}
 castellatedMeshControls {{ maxLocalCells 200000000; maxGlobalCells 400000000; minRefinementCells 0; maxLoadUnbalance 0.1;

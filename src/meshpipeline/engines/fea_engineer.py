@@ -208,6 +208,7 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     from meshpipeline.engines.fea_quality import QUADRATIC_SCALED_JACOBIAN
     from meshpipeline.engines.gmsh import driver as D
     from meshpipeline.engines.gmsh import fea_region_tools as RT
+    from meshpipeline.engines.gmsh.abaqus_deck import KINDS, non_tet
 
     source = "Hexera gmsh engine (AI mesh engineer)"
     started = not gmsh.isInitialized()
@@ -225,11 +226,25 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         if started and gmsh.isInitialized():
             gmsh.finalize()
     mesh, cad = RT.load_run(ws)
+    # hexahedra, prisms or pyramids beside (or instead of) tetrahedra: the engineer's hex route (abaqus_deck.KINDS)
+    mixed = non_tet(mesh)
     try:
         RT.write_msh(mesh, cad, ws / "mesh.msh", keep_model=True)
-        deck = D._write_deck(gmsh, ws, discrete=False, source=source, by_tag=True)
-        etype = 11 if np.asarray(mesh.elements).shape[1] == 10 else 4
-        tags, _n = gmsh.model.mesh.getElementsByType(etype)
+        try:
+            deck = D._write_deck(gmsh, ws, discrete=False, source=source, by_tag=True)
+        except Exception as exc:  # noqa: BLE001 - a mixed mesh's deck that cannot be written is said; the other files go
+            if not mixed:
+                raise
+            (ws / "mesh.inp").unlink(missing_ok=True)
+            deck = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        if mixed:
+            # gmsh's minSICN over every element kind, so quality.json's worst covers them all
+            _types, tag_blocks, _n = gmsh.model.mesh.getElements(3)
+            tags = np.concatenate([np.asarray(t, dtype=np.int64) for t in tag_blocks]) if len(tag_blocks) \
+                else np.zeros(0, dtype=np.int64)
+        else:
+            etype = 11 if np.asarray(mesh.elements).shape[1] == 10 else 4
+            tags, _n = gmsh.model.mesh.getElementsByType(etype)
         q = np.asarray(gmsh.model.mesh.getElementQualities(list(tags), "minSICN"), float) if len(tags) \
             else np.zeros(0)
         bounds = D._final_node_bounds(gmsh)
@@ -240,14 +255,20 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
             cad.close()
         elif gmsh.isInitialized():
             gmsh.finalize()
-    order = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
+    if mixed:
+        order = 2 if any(KINDS[n].quadratic for n in np.unique(mesh.element_nodes).tolist()) else 1
+    else:
+        order = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
     floor = QUADRATIC_SCALED_JACOBIAN if order > 1 else D.SICN_FLOOR
     exports = fea_writers.write_all(ws, mesh, cad_names=deck.get("cad_face_names") or {},
                                     units=str(COMPLETED_MESH_UNIT.value), source=source)
     shape = fea_quality.measure(mesh)
-    ix = RT._Ix(mesh)
-    jump = FG.size_jumps(ix.X, ix.C)
-    edges = RT._edge_len(ix.X, ix.C)
+    if mixed:
+        jump, edges = _mixed_sizes(mesh, FG)
+    else:
+        ix = RT._Ix(mesh)
+        jump = FG.size_jumps(ix.X, ix.C)
+        edges = RT._edge_len(ix.X, ix.C)
     n_el, low = int(len(mesh.elements)), int((q < floor).sum())
     fatal = [f"{shape['fea_inverted']} inverted element(s) (Jacobian not above zero)"] if shape.get("fea_inverted") \
         else []
@@ -272,6 +293,32 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "element_order": order, "size": {"mode": "absolute", "value": round(median, 9)}, "optimize": True,
         "made_by": "the AI mesh engineer", "controls": controls}, indent=1, default=str))
     return figures
+
+
+def _mixed_sizes(mesh, FG) -> tuple[dict, Any]:
+    """(the size-jump figures over the tetrahedra, the corner edge lengths of every element) of a mesh holding
+    hexahedra, prisms or pyramids (the region tools' rows are for tetrahedra only)."""
+    import numpy as np
+
+    from meshpipeline.engines.gmsh.abaqus_deck import EDGES, KINDS
+
+    ids = np.asarray(mesh.node_ids, np.int64)
+    row = np.full(int(ids.max()) + 1, -1, np.int64)
+    row[ids] = np.arange(len(ids))
+    X = np.asarray(mesh.xyz, float)
+    el = np.asarray(mesh.elements, np.int64)
+    en = np.asarray(mesh.element_nodes, np.int64)
+    lengths = [np.zeros(0)]
+    tets = [np.zeros((0, 4), np.int64)]
+    for n, kind in KINDS.items():
+        c = row[el[en == n][:, :kind.corners]]
+        if not len(c):
+            continue
+        lengths.extend(np.linalg.norm(X[c[:, a]] - X[c[:, b]], axis=1) for a, b in EDGES[kind.family])
+        if kind.family == "tet":
+            tets.append(c)
+    t = np.concatenate(tets)
+    return (FG.size_jumps(X, t) if len(t) else {}), np.concatenate(lengths)
 
 
 #: the run box's engine row on the engineer's run (the row is "Choosing the engine")

@@ -62,7 +62,7 @@ def _replies(size, quote, plan, *, seen=None):
         if seen is not None:
             seen.append({"decide": result(messages, "decide")})
         return reply(("report", {"message": f"Done: {size:g} mm everywhere."}))
-    return [first, reply(decide("deliver")), report]
+    return [first, reply(("look_views", {"show": ["iso"]}), decide("deliver")), report]
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ def test_a_live_fea_job_is_meshed_by_the_engineer(tmp_path, wired):
     assert q["engineer"]["panel"]["elements"] == q["cells"] and q["engineer"]["panel"]["under_floor"] == 0
     # the engineer was told, before writing its report, exactly which mesh the user gets and its numbers
     told = seen[-1]["decide"]["delivering"]
-    assert told["elements"] == q["cells"] and told["element_order"] == 1
+    assert told["elements"] == q["cells"] and told["element_order"] == 2   # quadratic unless asked (16 Dec)
     xyz = _nodes(ws / "mesh.msh")
     assert (xyz.max(0) - xyz.min(0)) == pytest.approx([0.08, 0.04, 0.01], rel=1e-3)
     spec = json.loads((ws / "gmsh_spec.json").read_text())

@@ -171,7 +171,7 @@ class LayerStack:
                 out[low] = out[low] * np.clip(t[low], 0.0, 1.0)[:, None]
         if self.first_at is not None:
             a = self.first_at[np.asarray(nodes, dtype=np.int64)]
-            at = np.flatnonzero(a < 1.0 - 1e-9)
+            at = np.flatnonzero(np.abs(a - 1.0) > 1e-9)
             if len(at):
                 out = out.copy()
                 out[at] = respaced(out[at], a[at])
@@ -1144,7 +1144,9 @@ def respaced(levels: np.ndarray, a: np.ndarray, g_max: float = MARK_GROWTH_MAX) 
     that growth cannot reach the top, the first layer is still the one asked and the column ends lower (its layers at
     g_max): the asked first layer wins over the stack's height. A column's levels over its count stay at its top."""
     L = np.asarray(levels, dtype=float).copy()
-    a = np.clip(np.asarray(a, dtype=float), 1e-6, 1.0)
+    # B8 (16 Dec): a share over 1 is a thicker first layer (a group growing gentler than the stack under the same top);
+    # never so thick that the column's layers could not reach its top at growth 1
+    a = np.clip(np.asarray(a, dtype=float), 1e-6, None)
     if not len(L) or L.shape[1] < 2:
         return L
     dz = np.diff(L, axis=1)
@@ -1161,7 +1163,7 @@ def respaced(levels: np.ndarray, a: np.ndarray, g_max: float = MARK_GROWTH_MAX) 
         top, f0 = L[rows, kk], L[rows, 1]
         g_own = np.maximum(dz[rows, 1] / np.maximum(dz[rows, 0], 1e-300), 1.0)
         hi = np.maximum(g_max, g_own)
-        f = a[rows] * f0
+        f = np.minimum(a[rows] * f0, top / kk)
         lo_g, hi_g = np.ones(len(rows)), hi.copy()
         for _ in range(80):
             mid = 0.5 * (lo_g + hi_g)

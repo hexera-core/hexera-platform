@@ -423,7 +423,29 @@ def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
     a, b = O[:-1][same], O[1:][same]
     ratio = np.maximum(H[a], H[b]) / np.maximum(np.minimum(H[a], H[b]), 1e-12)
     return {"max": _r(float(ratio.max()), 3), "p99": _r(float(np.percentile(ratio, 99)), 3),
-            "meaning": "the size ratio of two elements that share a face"}
+            "meaning": "the size ratio of two elements that share a face",
+            "worst_at": _jumps(np.vstack([blk["c"] for blk in blocks]), H, a, b, ratio)}
+
+
+#: WHERE THE GROWTH JUMPS ARE (the picture set's close-ups, Areen 16 Dec): the worst JUMPS_LISTED pairs, each a few of
+#: its element sizes from any other listed
+JUMPS_LISTED = 8
+
+
+def _jumps(C: np.ndarray, H: np.ndarray, a: np.ndarray, b: np.ndarray, ratio: np.ndarray) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for k in np.argsort(-ratio, kind="stable")[:400]:
+        i, j = int(a[k]), int(b[k])
+        at = (C[i] + C[j]) / 2
+        small = float(min(H[i], H[j]))
+        if any(float(np.linalg.norm(at - np.asarray(o["at_mm"]))) <= 6.0 * max(small, o["sizes_mm"][0])
+               for o in out):
+            continue
+        out.append({"at_mm": [_r(float(x)) for x in at], "ratio": _r(float(ratio[k]), 3),
+                    "sizes_mm": [_r(small), _r(float(max(H[i], H[j])))]})
+        if len(out) >= JUMPS_LISTED:
+            break
+    return out
 
 
 def mesh_volume(X: np.ndarray, blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -442,6 +464,47 @@ def mesh_volume(X: np.ndarray, blocks: list[dict[str, Any]]) -> dict[str, Any] |
     return {"mesh_mm3": _r(total), "by_part_mm3": {k: _r(v) for k, v in by_part.items()}}
 
 
+#: gmsh's 10-node tetrahedron -> the solver's (its last two midside nodes swapped)
+GMSH_TET10_TO_SOLVER = (0, 1, 2, 3, 4, 5, 6, 7, 9, 8)
+
+
+def shape_measures(blocks: list[np.ndarray]) -> dict[str, Any]:
+    """The tetrahedra's shape as the solvers judge it (engines/fea_quality.element_measures): the worst and the 99th
+    percentile of aspect ratio (1 ideal) and Jacobian ratio (1 straight), the smallest and largest dihedral angle."""
+    from meshpipeline.engines.fea_quality import element_measures
+
+    parts: dict[str, list[np.ndarray]] = {"aspect": [], "jac_ratio": [], "min_dihedral": [], "max_dihedral": []}
+    for X in blocks:
+        for at in range(0, len(X), 200_000):
+            m = element_measures(X[at:at + 200_000])
+            for key in parts:
+                parts[key].append(np.asarray(m[key], dtype=float))
+    a, j = np.concatenate(parts["aspect"]), np.concatenate(parts["jac_ratio"])
+    lo, hi = np.concatenate(parts["min_dihedral"]), np.concatenate(parts["max_dihedral"])
+
+    def fin(v: np.ndarray) -> np.ndarray:
+        return v[np.isfinite(v)]
+    out = {"metric": "solver shape measures on the tetrahedra (aspect 1 ideal; Jacobian ratio 1 straight)",
+           "max_aspect": _r(float(fin(a).max()), 3) if len(fin(a)) else None,
+           "aspect_p99": _r(float(np.percentile(fin(a), 99)), 3) if len(fin(a)) else None,
+           "max_jacobian_ratio": _r(float(fin(j).max()), 3) if len(fin(j)) else None,
+           "min_dihedral": _r(float(lo.min()), 2), "max_dihedral": _r(float(hi.max()), 2),
+           "folded": int((~np.isfinite(a)).sum() + (~np.isfinite(j)).sum())}
+    return out
+
+
+def through_wall(scene: dict[str, Any], faces: dict[str, Any]) -> dict[str, float]:
+    """Per thin face (one whose thickness the scene measured): its thickness over the median element size built on
+    it - about how many elements lie through that wall."""
+    out: dict[str, float] = {}
+    for f in scene.get("faces") or []:
+        t = f.get("thickness_mm")
+        h = (faces.get(str(f.get("id"))) or {}).get("median")
+        if t and h:
+            out[str(f["id"])] = round(float(t) / float(h), 2)
+    return out
+
+
 def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """The measured element size of the built mesh on every part, face and edge (mean edge length of each element,
     then its spread), the element kinds and counts, and gmsh's quality; plus element centroids and sizes for lookups
@@ -457,6 +520,7 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
     by_kind: dict[str, float] = {}
     # every element's shape, place, size and corners, for the worst-element list and the growth rate
     blocks: list[dict[str, Any]] = []
+    tet_x: list[np.ndarray] = []
     for _d, v in gmsh.model.getEntities(3):
         types, etags, nodes = gmsh.model.mesh.getElements(3, v)
         per = []
@@ -482,10 +546,18 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
                 q_here = _r(float(q.min()), 3) if q_here is None else min(q_here, _r(float(q.min()), 3))
             blocks.append({"q": q if len(q) == len(h) else np.ones(len(h)), "c": cents[-1], "h": h, "v": v,
                            "kind": kind, "conn": conn})
+            if int(t) in (4, 11):
+                # C (16 Dec): the solver's shape measures on the tetrahedra, midside nodes in the solver's order
+                full = index[np.asarray(n, dtype=np.int64).reshape(-1, nn)]
+                if nn == 10:
+                    full = full[:, list(GMSH_TET10_TO_SOLVER)]
+                tet_x.append(X[full])
         allh = np.concatenate(per) if per else np.zeros(0)
         out["parts"][f"P{v}"] = _stats(allh)
         if q_here is not None:
             out["parts"][f"P{v}"]["min_quality"] = q_here
+    if tet_x:
+        out["shape"] = shape_measures(tet_x)
     q_all = np.concatenate(worst) if worst else np.zeros(0)
     out["quality"] = {"metric": "gmsh minSICN (1 is ideal, under 0 is inverted)",
                       "min": _r(float(q_all.min()), 3) if len(q_all) else None,

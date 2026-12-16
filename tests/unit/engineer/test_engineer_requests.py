@@ -36,7 +36,7 @@ def _plain_first_mesh(size: float, words: str):
                                                   "measure": {"what": "element_size", "where": ["all"]},
                                                   "target": size, "tolerance_pct": 40}, *QUALITY]}),
                   ("build", {})),
-            reply(decide("deliver")),
+            reply(("look_views", {"show": ["iso"]}), decide("deliver")),
             reply(("report", {"message": f"Done at {size:g} mm."}))]
 
 
@@ -74,7 +74,7 @@ def test_the_top_corner_edge_of_the_block_on_the_left_is_found_from_the_users_ca
 
     eng = Recorded(_plain_first_mesh(4.0, "4 mm") + [
         reply(("look_parts", {"camera": "user"})), pick_left_block, finer_on_top_edge,
-        reply(decide("deliver")), reply(("report", {"message": "That edge is finer now."}))])
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "That edge is finer now."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     asyncio.run(s.turn("4 mm everywhere"))
     out = asyncio.run(s.turn("make the top corner edge of the block on the left a little finer", camera=FRONT))
@@ -105,7 +105,7 @@ def test_three_mm_on_the_picked_face_only(tmp_path):
                                                      "target": 6.0, "tolerance_pct": 40}, *QUALITY]}),
                      ("build", {}))
 
-    eng = Recorded(_plain_first_mesh(6.0, "6 mm") + [size_on_pick, reply(decide("deliver")),
+    eng = Recorded(_plain_first_mesh(6.0, "6 mm") + [size_on_pick, reply(("look_views", {"show": ["iso"]}), decide("deliver")),
                                                       reply(("report", {"message": "3 mm on that face."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     holder["s"] = s
@@ -144,7 +144,7 @@ def test_wing_finer_from_the_middle_out_with_a_pretty_fine_trailing_edge(tmp_pat
                                 *QUALITY]}),
             ("build", {}))
 
-    eng = Recorded([reply(("look_faces_edges", {"of": ["all"]})), plan, reply(decide("deliver")),
+    eng = Recorded([reply(("look_faces_edges", {"of": ["all"]})), plan, reply(("look_views", {"show": ["iso"]}), decide("deliver")),
                     reply(("report", {"message": "Done."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     out = asyncio.run(s.turn("finer from the middle out to the edges, and make the trailing edge pretty fine"))
@@ -171,8 +171,8 @@ def test_a_removal_takes_the_command_away_and_the_mesh_follows(tmp_path):
                    ("set_size", {"where": ["P2", "P3"], "size_mm": 1.0, "sources": {"size_mm": user("boxes 1 mm")}}),
                    ("state_plan", {"message": "4 mm, the boxes 1 mm. Engine: gmsh.", "acceptance": QUALITY}),
                    ("build", {})),
-             reply(decide("deliver")), reply(("report", {"message": "Done."}))]
-    eng = Recorded(first + [remove_box_sizes, reply(decide("deliver")), reply(("report", {"message": "Removed."}))])
+             reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "Done."}))]
+    eng = Recorded(first + [remove_box_sizes, reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "Removed."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     holder["s"] = s
     asyncio.run(s.turn("4 mm, boxes 1 mm"))
@@ -192,14 +192,14 @@ def test_loose_talk_is_judged_by_eye_and_the_checker_gets_the_pictures(tmp_path)
                                               "measure": {"what": "by_eye", "look_for": "even cells, no odd spots"}},
                                              *QUALITY]}),
               ("build", {})),
-        reply(decide("deliver")), reply(("report", {"message": "Done."}))])
-    chk = checker_passes()
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "Done."}))])
+    from tests.unit.engineer.test_engineer_looks import _LookingChecker
+    chk = _LookingChecker()           # A (16 Dec): the checker chooses its own views, then judges by eye
     s = session(tmp_path, cad, eng, chk)
     asyncio.run(s.turn("something decent, nothing crazy"))
     sent = chk.requests[0][0]
-    images = [p for m in sent if isinstance(m.get("content"), list) for p in m["content"]
-              if isinstance(p, dict) and p.get("type") == "image_url"]
-    assert images, "the checker judges a by-eye line from pictures"
+    assert "look_views" in chk.requests[0][1] and "looks decent and even" in str(sent)
+    assert chk.looked, "the checker judges a by-eye line from pictures"
     assert "something decent, nothing crazy" in str(sent)            # the user's exact words
 
 
@@ -229,7 +229,7 @@ def test_seven_layers_on_the_whole_wing_wall_with_an_engine_chosen_by_meaning(tm
                                              {"id": "Q1", "says": "no inverted cells", "kind": "quality",
                                               "measure": {"what": "inverted"}, "at_most": 0}]}),
               ("build", {})),
-        reply(decide("deliver")), reply(("report", {"message": "7 layers on the whole wall."}))])
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "7 layers on the whole wall."}))])
     s = _cfd_session(tmp_path, cad, eng)
     out = asyncio.run(s.turn("tets and prisms only please, it goes into a tet solver. 7 layers on the whole wing "
                              "wall"))
@@ -281,7 +281,7 @@ def test_a_fea_part_named_by_description_and_relative_size(tmp_path):
                                                     *QUALITY]}),
                      ("build", {}))
 
-    eng = Recorded([reply(("look_parts", {})), relative, reply(decide("deliver")),
+    eng = Recorded([reply(("look_parts", {})), relative, reply(("look_views", {"show": ["iso"]}), decide("deliver")),
                     reply(("report", {"message": "Done."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     out = asyncio.run(s.turn("boxes at 4 mm and the big flat plate half that"))
@@ -324,9 +324,9 @@ def test_coarser_nominal_size_with_no_specific_refinement_switches_the_automatic
                      ("state_plan", {"message": "Nominal 4 mm everywhere, with no extra refinement on the holes. "
                                                 "Engine: gmsh.", "acceptance": lines(0.6)}),
                      ("build", {}))
-    eng = Recorded([reply(("look_faces_edges", {"of": ["all"], "want": "faces"})), first, reply(decide("deliver")),
+    eng = Recorded([reply(("look_faces_edges", {"of": ["all"], "want": "faces"})), first, reply(("look_views", {"show": ["iso"]}), decide("deliver")),
                     reply(("report", {"message": "Done."})),
-                    second, reply(decide("deliver")), reply(("report", {"message": "No refinement now."}))])
+                    second, reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "No refinement now."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     asyncio.run(s.turn("4 mm"))
     out = asyncio.run(s.turn("make the whole mesh coarser, nominal 4 mm, no specific refinement"))
@@ -358,7 +358,7 @@ def test_way_too_fine_chill_doubles_the_measured_size_and_reports_before_and_aft
 
     eng = Recorded(_plain_first_mesh(2.0, "2 mm") + [
         reply(("look_mesh_sizes", {"build": "delivered", "where": ["all"]})), coarser,
-        reply(decide("deliver")), reply(("report", {"message": "About twice as coarse now."}))])
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "About twice as coarse now."}))])
     s = session(tmp_path, cad, eng, checker_passes())
     asyncio.run(s.turn("2 mm"))
     out = asyncio.run(s.turn("this is way too fine, chill. 2x coarser than now"))
@@ -383,9 +383,9 @@ def test_drop_the_extra_layers(tmp_path):
                               "sources": {"count": user("3 layers"), "first_mm": derived("5% of the 4 mm wall cell"),
                                           "growth": derived("1.2, the usual growth")}}),
               plan(3, "3 layers on the wall."), ("build", {})),
-        reply(decide("deliver")), reply(("report", {"message": "Done."})),
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "Done."})),
         reply(("set_layers", {"where": ["all"], "count": 0}), plan(0, "No layers now."), ("build", {})),
-        reply(decide("deliver")), reply(("report", {"message": "Layers dropped."}))])
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "Layers dropped."}))])
     s = _cfd_session(tmp_path, cad, eng)
     asyncio.run(s.turn("4 mm, 3 layers"))
     out = asyncio.run(s.turn("drop the extra layers"))
@@ -415,7 +415,7 @@ def test_finer_cells_in_the_wake_behind_the_wing_with_the_flow_along_the_chord(t
                                                           "to": [{"box": [150, 50, -10, 280, 150, 10]}]},
                                               "at_least": 1.5}]}),
               ("build", {})),
-        reply(decide("deliver")), reply(("report", {"message": "Done."}))])
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")), reply(("report", {"message": "Done."}))])
     s = _cfd_session(tmp_path, cad, eng)
     out = asyncio.run(s.turn("gmsh only please. refine the wake behind the wing, 8 mm cells"))
     b = s.s["builds"][out.delivered]

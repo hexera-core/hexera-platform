@@ -22,9 +22,18 @@ from typing import Any
 
 #: the shape passes the engineer can run (engineer/routes/gmsh_fea.OPTIMISERS, plus straight midside nodes on a
 #: quadratic mesh)
-OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides")
+OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides", "mmg", "mend")
+#: the region tools a rework runs (engines/gmsh/fea_region_tools.REGION_TOOLS)
+REWORK_TOOLS = ("remesh_size", "improve_quality", "move_nodes", "smooth_sizes", "n_through_wall", "edge_band")
+#: the volume meshers the FEA route can run (gmsh's own three, and fTetWild for parts the others cannot fill)
+VOLUME_MESHERS = ("delaunay", "hxt", "frontal", "ftetwild")
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)
+#: the far-field box's sides a domain command can set (CFD)
+#: the quality limits the engineer may set (set_quality_limits)
+QUALITY_LIMITS = ("max_non_ortho", "max_skewness", "max_aspect_ratio", "min_quality", "max_growth")
+DOMAIN_SIDES = ("upstream", "downstream", "sides", "top", "bottom")
+AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
 CELLS_NEED_OK = 20_000_000
 
 
@@ -73,7 +82,11 @@ def _region_problem(r: dict[str, Any]) -> str:
     if "point" in r:
         ok = isinstance(r["point"], list) and len(r["point"]) == 3 and all(_num(v) is not None for v in r["point"])
         return "" if ok and (_num(r.get("radius_mm")) or 0) > 0 else "a point needs [x, y, z] and radius_mm"
-    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|point}"
+    if "cylinder" in r:
+        ok = isinstance(r["cylinder"], list) and len(r["cylinder"]) == 7 and all(_num(v) is not None
+                                                                                for v in r["cylinder"])
+        return "" if ok and float(r["cylinder"][6]) > 0 else "a cylinder is [x1, y1, z1, x2, y2, z2, radius] in mm"
+    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|cylinder|point}"
 
 
 class Checker:
@@ -140,6 +153,19 @@ class Checker:
                 if rate > 0.5:
                     w.append(f"growing from {near:g} to {far:g} mm over {over:g} mm is a jump of more than about "
                              "1.5x per element; the mesher will smooth it")
+        elif op == "quality_limits":
+            given = [k for k in QUALITY_LIMITS if c.get(k) is not None]
+            if not given:
+                add("quality_limits: give at least one limit (" + ", ".join(QUALITY_LIMITS) + ")")
+            for k in given:
+                try:
+                    v = float(c[k])
+                except (TypeError, ValueError):
+                    add(f"{k}: a number")
+                    continue
+                if v <= 0 or (k == "min_quality" and v > 1) or (k == "max_non_ortho" and v >= 90) or \
+                        (k == "max_growth" and v <= 1):
+                    add(f"{k}: {v:g} is not a limit a mesh can keep")
         elif op == "expression_size":
             if not str(c.get("expression") or "").strip():
                 add("expression: write the size in mm as a gmsh expression of x, y, z (mm)")
@@ -208,12 +234,54 @@ class Checker:
                 add("method: one of " + ", ".join(OPTIMISE_METHODS))
             if c.get("passes") is not None and (_num(c.get("passes")) or 0) < 1:
                 add("passes: 1 or more")
+        elif op == "rework":
+            if str(c.get("tool") or "") not in REWORK_TOOLS:
+                add("tool: one of " + ", ".join(REWORK_TOOLS))
+            if not str(c.get("base") or "").startswith("b"):
+                add("base: the build whose mesh is reworked (b3...)")
+            w_ = c.get("where") or {}
+            if not (w_.get("faces") or w_.get("box") or (w_.get("point") and w_.get("radius_mm"))):
+                add("where: faces [F12...], a box [x0,y0,z0,x1,y1,z1] mm, or a point [x,y,z] with radius_mm")
+            elif w_.get("faces"):
+                add(self.places(list(w_["faces"]), "where.faces"))
+        elif op == "small_features":
+            if not isinstance(c.get("merge", True), bool) or not isinstance(c.get("size", True), bool):
+                add("merge and size are true or false")
+        elif op == "structured":
+            places = [str(p) for p in (c.get("faces") or []) + (c.get("parts") or [])]
+            if not places:
+                add("faces (F12...) or parts (P1...) to mesh structured")
+            else:
+                add(self.places(places, "faces" if c.get("faces") else "parts"))
+        elif op == "volume_mesher":
+            if str(c.get("algorithm") or "") not in VOLUME_MESHERS:
+                add("algorithm: one of " + ", ".join(VOLUME_MESHERS))
         elif op == "mesh_faces_as_one":
             faces = c.get("faces")
             if not isinstance(faces, list) or len(faces) < 2 or not all(str(f).startswith("F") for f in faces):
                 add("faces: two or more faces (F12, F13...) that touch")
             else:
                 add(self.places(faces, "faces"))
+        elif op == "domain":
+            if str(c.get("unit") or "mm") not in ("mm", "lengths"):
+                add("unit: mm, or lengths (the body's length along the flow)")
+            keys = [k for k in DOMAIN_SIDES if c.get(k) is not None]
+            for k in keys:
+                v = _num(c.get(k))
+                if v is None or v <= 0:
+                    add(f"{k} must be above 0")
+                else:
+                    add(self.source(c, k))
+            if c.get("far_cell_mm") is not None:
+                add(self.length(c, "far_cell_mm", w))
+            if not keys and c.get("far_cell_mm") is None and c.get("split_box") is None:
+                add("give at least one of " + ", ".join(DOMAIN_SIDES) + ", far_cell_mm or split_box")
+        elif op == "ground":
+            if c.get("on", True):
+                if str(c.get("up") or "") not in AXES:
+                    add("up: which way is up in the file (+z, -y ...): the ground lies under the body")
+                else:
+                    add(self.source(c, "up"))
         elif op == "engine":
             name = str(c.get("name") or "")
             if name not in self.engines:

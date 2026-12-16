@@ -26,20 +26,26 @@ def _broken(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
+#: the most looks the review takes before its verdict
+LOOKS = 2
+
+
 async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], measured: dict[str, Any],
-                pictures: list[str]) -> dict[str, Any]:
+                look=None, pictures: list[str] | None = None) -> dict[str, Any]:
     """{'verdicts': {line id: bool}, 'notes': {id: str}, 'broken': [...], 'measured': {...}, 'summary': str,
     'by': 'checker'|'numbers'}. `review` is the record's facts for this build (the user's words, the plan said, the
-    mesh's numbers, the worst elements); `lines` the locked checklist."""
+    mesh's numbers, the worst elements, the bad spots measured on it); `lines` the locked checklist. THE REVIEW
+    CHOOSES ITS OWN PICTURES (Areen, 16 Dec): `look(show)` draws the views it asks for ([data URL], {views...}) -
+    it looks at least once before its verdict when it can."""
     rows = [{**ln, "measured": measured.get(ln["id"]), "inside_its_bar": ACC.within(ln, measured.get(ln["id"]))}
             for ln in lines]
     content: list[dict[str, Any]] = [{"type": "text", "text": (
         "THE JOB RECORD for this review (read from the record, not from the engineer's thread):\n"
         + json.dumps(review, indent=1, default=str)
         + "\n\nTHE LOCKED CHECKLIST with the measured numbers:\n" + json.dumps(rows, indent=1, default=str)
-        + "\n\nPictures follow: the whole mesh coloured by element size, then close-ups of the worst spots "
-          "(the red cross marks each spot).")}]
-    for url in pictures:
+        + ("\n\nLook at the mesh first with look_views (the spots above, the places named, the places this part "
+           "needs, a whole view or two), then give the verdict." if look is not None else ""))}]
+    for url in pictures or []:
         content.append({"type": "image_url", "image_url": {"url": url}})
     messages = [{"role": "system", "content": PR.CHECKER}, {"role": "user", "content": content}]
     ids = {ln["id"] for ln in lines}
@@ -47,15 +53,38 @@ async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], me
         "verdicts": {ln["id"]: bool(ACC.within(ln, measured.get(ln["id"])) is not False) for ln in lines},
         "notes": {}, "broken": [], "measured": measured, "by": "numbers",
         "summary": "The review could not be reached; the measured numbers against their bars stand in."}
-    for _attempt in range(2):
+    looks = 0
+    for _attempt in range(2 + LOOKS):
+        tools = TL.CHECKER + ([TL.CHECKER_LOOK] if look is not None and looks < LOOKS else [])
         try:
-            reply = await port(messages, TL.CHECKER)
+            reply = await port(messages, tools)
         except Exception as exc:      # noqa: BLE001 - an unreachable review never ends the run
             fallback["summary"] += f" ({type(exc).__name__})"
             return fallback
         if not reply.ok:
             return fallback
+        seen = next((c for c in reply.tool_calls if c.name == "look_views"), None)
+        if seen is not None and look is not None and looks < LOOKS:
+            looks += 1
+            try:
+                show = json.loads(seen.arguments or "{}").get("show") or []
+            except json.JSONDecodeError:
+                show = []
+            try:
+                urls, got = look(show)
+            except Exception as exc:      # noqa: BLE001 - a look less, never a review less
+                urls, got = [], {"refused": f"the views could not be drawn ({type(exc).__name__})"}
+            messages.append({"role": "assistant", "content": f"(looking at: {json.dumps(show, default=str)})"})
+            messages.append({"role": "user", "content": [{"type": "text", "text": json.dumps(got, default=str)},
+                                                         *[{"type": "image_url", "image_url": {"url": u}}
+                                                           for u in urls]]})
+            continue
         call = next((c for c in reply.tool_calls if c.name == "verdict"), None)
+        if call is not None and look is not None and looks == 0:
+            looks = LOOKS - 1           # one nudge, then its verdict stands
+            messages.append({"role": "assistant", "content": reply.assistant_text or "(verdict without a look)"})
+            messages.append({"role": "user", "content": "Look at the mesh first (look_views), then the verdict."})
+            continue
         if call is None:
             messages.append({"role": "assistant", "content": reply.assistant_text or None})
             messages.append({"role": "user", "content": "Answer with the verdict tool, one entry per locked line."})
