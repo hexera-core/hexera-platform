@@ -458,7 +458,10 @@ def fea_view(facts: dict | None, messages=None, *, live: bool = True, notes=None
            "clean_details": details,
            # THE PANEL'S TITLE: an assembly is named after its file - the first part's own name would read as the
            # whole (a bolt's name over an 11-part assembly); "" leaves the stage its own
-           "title": str((facts or {}).get("file_name") or "") if (body_count(facts) or 0) > 1 else ""}
+           "title": str((facts or {}).get("file_name") or "") if (body_count(facts) or 0) > 1 else "",
+           # ...and a one-part file whose part has no real name (a STEP writer's "UNIDENTIFIED_PRODUCT", live run 4)
+           # is named after its file too
+           "file_name": str((facts or {}).get("file_name") or "")}
     sewn = sewn_body_count(facts)
     if sewn is not None:
         out["bodies_sewn"] = sewn

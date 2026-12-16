@@ -263,6 +263,55 @@ def _pictures(session_id: str, images: list) -> list[dict]:
     return out
 
 
+class _Said(Exception):
+    """The turn's reply is already set (a message during a run the store refused): nothing more is run."""
+
+
+def _early_note(here: Path, text: str, faces: list, pictures: list[dict]) -> dict:
+    """A message sent during a run as the run reads it, before any answer: its words, its picks (matched to the
+    part's faces the way the talk matches them) and its pasted pictures, written into here/pictures for the slot."""
+    nid = f"m{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+    picks = _picks(faces, text)
+    try:
+        from meshpipeline.engineer.scene import Scene
+        scene = here / "scene" / "scene.json"
+        if picks and scene.exists():
+            sc = Scene(scene)
+            picks = [sc.describe_pick(p) for p in picks]
+    except Exception:  # noqa: BLE001 - the picks go as the console named them
+        logger.info("engineer chat: the picks were not matched before the answer", exc_info=True)
+    names = []
+    ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+    for i, im in enumerate(pictures or [], 1):
+        if im.get("mime") in ext and isinstance(im.get("data"), bytes | bytearray):
+            (here / "pictures").mkdir(parents=True, exist_ok=True)
+            name = f"user_{nid}_{i}.{ext[im['mime']]}"
+            (here / "pictures" / name).write_bytes(bytes(im["data"]))
+            names.append(name)
+    now = round(time.time(), 3)
+    user = {"role": "user", "text": text, "time": now, "mode": "talk",
+            **({"picks": picks} if picks else {}), **({"pictures": names} if names else {})}
+    return {"id": nid, "time": now, "words": text, "picks": picks, "pictures": names, "answer": "", "chat": [user]}
+
+
+def _where_it_goes(session_id: str, note_id: str, job_id: str) -> str:
+    """Where a message kept during run `job_id` goes, as the user is told: "this" mesh (its first build has not
+    started: the run reads it before that build) or the "next" run (the first build had started, or the run is
+    over) - settled once with the run (record.decide_midrun). "" when it cannot be told."""
+    from meshpipeline.engineer import record as REC
+    if not job_id:
+        return ""
+    try:
+        if REC.run_over(session_id, job_id):
+            return "next"
+        if REC.building(session_id, job_id):
+            return REC.decide_midrun(session_id, note_id, "next", job_id)
+        return "this"
+    except Exception:  # noqa: BLE001 - said without the promise
+        logger.info("engineer chat: where a message goes was not read", exc_info=True)
+        return ""
+
+
 def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list | None = None,
              source: dict | None = None, images: list | None = None, running: bool = False,
              job_id: str = "") -> dict:
@@ -302,6 +351,35 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
     waited = started - float(queued["since"]) if queued.get("key") == key and queued.get("since") else None
     try:
         REC.restore(str(session_id), here)
+        pictures = _pictures(str(session_id), list(images or []))
+        kept, into = None, ""
+        if running:
+            # STORED THE MOMENT IT IS SENT (live run 4, 16 Dec: kept only after the 13-20 s answer, a message sent 6 s
+            # after Proceed missed a first build that had not started): the words, picks and pasted pictures go into
+            # their slot now, where the run reads them before its first build; the answer is kept beside it after
+            kept = _early_note(here, text, list(faces or []), pictures)
+            why: list[str] = []
+            if not REC.add_midrun(here, str(session_id), kept, why=why):
+                # NOT KEPT (the store refused it): said now and alone, with no answer that would promise it a build
+                row.update(status="done", reply=NOT_KEPT, not_kept_why="; ".join(why) or "unknown")
+                raise _Said
+            into = _where_it_goes(str(session_id), str(kept["id"]), str(job_id or ""))
+            # (the console waits on this message's run: engineer_chat.followup)
+            row["note"] = str(kept["id"])
+
+        def shown(reply: str, plan: str, proceed: bool) -> None:
+            # THE CHECKED REPLY AT ONCE (live run 4, 16 Dec): written and pushed the moment the engineer's reply passed
+            # its checks - the record is stored after, and the turn's end writes the same row again
+            if not reply:
+                return
+            row.update(status="done", reply=reply, plan=plan if not running else "",
+                       proceed=bool(proceed) and not running)
+            current = owed(str(session_id)) or {}
+            if current.get("key") in (None, key):
+                _write_owed(str(session_id), {**row, "plan": row.get("plan") or current.get("plan") or ""})
+                chat_push.publish(str(session_id), key, chat_push.DONE)
+        # (pushed only: the first tool's own line is the one a polling page keeps)
+        chat_push.publish(str(session_id), key, chat_push.THINKING, "Reading your message…")
         try:
             from meshpipeline.engineer.ports import TIMINGS, keep_row
             keep_row({"role": "before_engineer", "key": key,
@@ -310,32 +388,31 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         except Exception:  # noqa: BLE001 - a timing line never stops the turn
             logger.info("engineer chat: the wait was not kept - session=%s", session_id, exc_info=True)
         reply, plan, note, proceed = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
-                                              faces=list(faces or []), source=source,
-                                              images=_pictures(str(session_id), list(images or [])),
-                                              running=running, on_tool=doing))
+                                              faces=list(faces or []), source=source, images=pictures,
+                                              running=running, on_tool=doing, into=into, on_reply=shown))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "",
                        proceed=bool(proceed) and not running)
-        if running:
-            # while a run is going the run owns the record: this message (words, pictures, the answer) is kept beside
-            # it, and the record takes it in when the run ends - the next change takes it up
-            why: list[str] = []
-            if note and not REC.add_midrun(here, str(session_id), note, why=why):
-                # NOT KEPT (the store refused it): said now, and ALONE - the engineer's answer promised this message a
-                # build ("it goes into this mesh or a new run starts right after"), and a promise and its refusal are
-                # never sent in one reply (live run 2, 15 Dec). The reason is kept beside the reply for whoever looks.
-                row.update(status="done", reply=NOT_KEPT, not_kept_why="; ".join(why) or "unknown")
-                note = None
+        if running and kept is not None:
+            # while a run is going the run owns the record: the message was kept beside it before the answer; the
+            # answer (and the picked faces' picture) now joins it, and the record takes both in when the run ends
             if note:
-                # (the console waits on this message's run: engineer_chat.followup)
-                row["note"] = str(note.get("id") or "")
+                REC.add_answer(here, str(session_id), str(kept["id"]), str(note.get("answer") or ""),
+                               list(note.get("chat") or []), list(note.get("pictures") or []))
+            note = kept
             # the run's engineer was already done when this was kept (the job was saving or uploading): its end has
             # looked for messages already, so this message's run is started here (claimed once: never twice)
             if note and job_id and REC.run_over(str(session_id), str(job_id)):
                 from meshpipeline.application.engineer_followup import after_run
                 asyncio.run(after_run(str(job_id)))
-        else:
+        elif not running:
             REC.save(here, str(session_id))
+        if not running:
+            # (after the reply is shown: a part checked before it was FEA gets its walls measured for the panel)
+            from meshpipeline.application import geometry_check as GC
+            GC.measure_if_missing(str(session_id), owner_id)
+    except _Said:
+        pass
     except Exception:  # noqa: BLE001 - said plainly; the plan stands
         logger.warning("engineer chat: the talk turn failed - session=%s", session_id, exc_info=True)
     finally:
@@ -352,7 +429,8 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
-                running: bool = False, on_tool=None) -> tuple[str, str, dict | None, bool]:
+                running: bool = False, on_tool=None, into: str = "",
+                on_reply=None) -> tuple[str, str, dict | None, bool]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -376,10 +454,14 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                               engineer=router_engineer(session_id, owner_id),
                               checker=router_checker(session_id, owner_id), final_check=FE.final_check)
     session.on_tool = on_tool
+    if on_reply is not None:
+        # (the reply with what the plan card shows, as the turn's end would write it)
+        session.on_reply = lambda text: on_reply(text, str(session.s.get("card_plan") or ""),
+                                                 bool(session.s.get("plan_to_build")))
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK
-    out = await session.talk(words, picks=_picks(faces, text), images=images, running=running)
+    out = await session.talk(words, picks=_picks(faces, text), images=images, running=running, into=into)
     session.save()
     reply = "\n\n".join(m for m in out.messages if m.strip())
     return (reply, str(session.s.get("card_plan") or ""), (session.midrun_note() if running else None),

@@ -107,7 +107,8 @@ def test_the_worker_pushes_each_status_line_and_keeps_it_beside_the_slot(tmp_pat
     EC._write_owed(SID, {"key": "k1", "status": "thinking", "since": 0})
     EC.run_talk(session_id=SID, owner_id="u1", key="k1", text="finer holes please")
     lines = [p for _, p in pushed if p["status"] == "thinking"]
-    assert [p["doing"] for p in lines] == ["Looking at the part…", "Building mesh 1…"]
+    # (a first line the moment the worker takes the message - live run 4 - then each tool's own)
+    assert [p["doing"] for p in lines] == ["Reading your message…", "Looking at the part…", "Building mesh 1…"]
     assert seen["during"][0] == "Looking at the part…"              # kept for a page that polls
     slot = EC.owed(SID)
     assert slot["key"] == "k1" and "doing" not in slot               # never written into the reply slot

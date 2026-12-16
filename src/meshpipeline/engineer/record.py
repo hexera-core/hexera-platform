@@ -148,13 +148,86 @@ def _hint(folder: Path | None) -> int:
         return 0
 
 
+def _answer_key(session_id: str, note_id: str) -> str:
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    return engineer_midrun_key(str(session_id), f"answer/{note_id}.json")
+
+
+def _with_answer(store: Any, session_id: str, note: Any) -> Any:
+    """A note kept the moment it was sent, with the answer the engineer gave it once that is kept (add_answer)."""
+    if not isinstance(note, dict) or note.get("taken") or note.get("answer") or not note.get("id"):
+        return note
+    key = _answer_key(session_id, str(note["id"]))
+    try:
+        if not store.exists(object_key=key):
+            return note
+        got = _get_json(store, key)
+    except Exception:  # noqa: BLE001 - the words are what count; the answer is the chat's
+        return note
+    if not isinstance(got, dict):
+        return note
+    pictures = list(note.get("pictures") or [])
+    pictures += [p for p in got.get("pictures") or [] if p not in pictures]
+    return {**note, "answer": str(got.get("answer") or ""), "chat": got.get("chat") or note.get("chat") or [],
+            "pictures": pictures}
+
+
 def _slots(store: Any, session_id: str, start: int):
     """(n, the slot's note) for every slot from `start` up to the first empty one."""
     for n in range(start, MAX_SLOTS):
         key = _slot_key(session_id, n)
         if not store.exists(object_key=key):
             return
-        yield n, _get_json(store, key)
+        yield n, _with_answer(store, session_id, _get_json(store, key))
+
+
+def add_answer(folder: Path, session_id: str, note_id: str, answer: str, chat: list[dict[str, Any]],
+               pictures: list[str] | None = None, *, store: Any = None) -> bool:
+    """The engineer's answer to a message kept the moment it was sent (live run 4, 16 Dec: a message kept only after
+    the 13-20 s answer missed a first build that started 6 s after Proceed): beside its slot, read with it - with
+    the pictures the answer's turn drew (the picked faces), copied from folder/pictures."""
+    try:
+        store = _store(store)
+        kept = []
+        for name in pictures or []:
+            src = Path(folder) / "pictures" / Path(str(name)).name
+            if src.is_file():
+                store.upload_file(local_path=src, object_key=_picture_key(str(session_id), str(note_id), src.name))
+                kept.append(src.name)
+        _put_json(store, _answer_key(session_id, note_id),
+                  {"id": note_id, "answer": answer, "chat": chat, "pictures": kept})
+        return True
+    except Exception:  # noqa: BLE001 - the message itself is kept; only the answer's copy is not
+        logger.warning("engineer record: the answer to a message sent during the run was not kept", exc_info=True)
+        return False
+
+
+def mark_building(session_id: str, job_id: str, *, store: Any = None) -> None:
+    """This run is about to start its first build: a message kept from now on goes into the next run, unless this
+    run's last look claims it first (decide_midrun)."""
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    _put_json(_store(store), engineer_midrun_key(str(session_id), f"building/{job_id}.json"), {"job": job_id})
+
+
+def building(session_id: str, job_id: str, *, store: Any = None) -> bool:
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    return bool(job_id) and _store(store).exists(object_key=engineer_midrun_key(str(session_id),
+                                                                                f"building/{job_id}.json"))
+
+
+def decide_midrun(session_id: str, note_id: str, into: str, job_id: str, *, store: Any = None) -> str:
+    """WHERE A MESSAGE SENT DURING A RUN GOES, decided once: "this" (the run takes it into its mesh, before its first
+    build) or "next" (the mesh is handed over first, then a change run builds it). The first to write wins - the run
+    as it takes the message in, or the talk that kept it after the run marked its first build - and both read back
+    the decision in force, so what the user is told and what the run does never differ."""
+    from meshpipeline.artifact_keys import engineer_midrun_key
+    store = _store(store)
+    key = engineer_midrun_key(str(session_id), f"into/{note_id}.json")
+    with tempfile.TemporaryDirectory() as tmp:
+        body = Path(tmp) / "into.json"
+        body.write_text(json.dumps({"id": note_id, "into": into, "job": job_id}), encoding="utf-8")
+        _create(store, body, key)
+    return str((_get_json(store, key) or {}).get("into") or into)
 
 
 def add_midrun(folder: Path, session_id: str, note: dict[str, Any], *, store: Any = None,
@@ -259,6 +332,9 @@ def _drop_midrun(session_id: str, taken: list[tuple[int, str]], store: Any) -> N
             pkey = _picture_key(session_id, nid, str(name))
             if store.exists(object_key=pkey):
                 store.delete_object(object_key=pkey)
+        akey = _answer_key(session_id, nid)
+        if store.exists(object_key=akey):
+            store.delete_object(object_key=akey)
         _put_json(store, key, {"id": nid, "taken": True})
 
 

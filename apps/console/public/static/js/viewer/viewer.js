@@ -46,7 +46,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
 // solver limit, its plan and its hot spots (FEA build step 5)
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
-import { bindDownloadMenu, bindResultPanel, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf, LAYER_RGB, whereGroups } from "./result_panel.js";
+import { bindDownloadMenu, bindResultPanel, countLabel, three, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, meshLine, namedSolver, notesHtml, pastRows, pastWords, presetRows, signoffHtml, solverChecks, checkChoiceHtml, verdictHtml, verdictOf, LAYER_RGB, whereGroups } from "./result_panel.js";
 
 /* THE MESH VIEWPORT READS LIKE A PRE-PROCESSOR (14 Dec, Areen: "like ANSA", with its pictures): a charcoal
    gradient behind the part, one solid copper body, and on an assembly each part its own muted colour the way a
@@ -1120,7 +1120,7 @@ function initViewer(job,surf,uiCfg){
       // the same stops as fractions of the bar, for the colour bar a snapshot draws
       const stops=pts.map(([v,c])=>[(v-lo)/((hi-lo)||1),c]);
       return {color,hi,lo,open,css,stops,limitPct:pc(lim),limitFrac:(lim-lo)/((hi-lo)||1)};}
-    function fmt(m,v){const u=M[m].unit||'';v=flip(m,v);return (u==='°'?v.toFixed(1):v.toFixed(2))+u;}
+    function fmt(m,v){const u=M[m].unit||'';v=flip(m,v);return (u==='°'?v.toFixed(1):three(v))+u;}
     // a measure where lower is worse is past its limit UNDER it: the words follow the measure
     const pastWord=m=>M[m].low?'under':'over',insideWord=m=>M[m].low?'over':'under';
 

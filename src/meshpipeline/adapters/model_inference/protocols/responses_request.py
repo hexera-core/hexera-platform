@@ -23,6 +23,7 @@ from meshpipeline.contracts.model_inference import (
     ParallelToolCalls,
     ToolChoice,
     ToolDefinition,
+    is_effort_mark,
 )
 from meshpipeline.contracts.model_routing import RouteTarget
 
@@ -67,7 +68,8 @@ def to_input_items(conversation: Conversation) -> tuple[str, list[dict]]:
     for turn in conversation:
         role = turn.get("role")
         if role == "system":
-            system_parts.append(turn["content"])
+            if not is_effort_mark(turn):      # (a per-message effort mark: this protocol takes none)
+                system_parts.append(turn["content"])
             continue
         if role == "assistant" and turn.get("tool_calls"):
             # An assistant turn that also carries text alongside its calls is not covered by any

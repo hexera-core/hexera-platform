@@ -467,6 +467,10 @@ async def drive(workspace, state, *, job_id: str, publish, run, source_path: str
         seen.update(str(n.get("id")) for n in notes)
         return notes
     session.inbox = inbox if sid else None
+    if sid and job_id:
+        # (just before the first build: said, then the messages read once more - each claimed for this mesh)
+        session.on_lock = lambda: REC.mark_building(sid, str(job_id))
+        session.claim_this = lambda nid: REC.decide_midrun(sid, nid, "this", str(job_id)) == "this"
     pending = [n for n in session.s.get("midrun") or [] if not n.get("taken")]
     followup: list[dict] = []
     parent = change_job_of(state)

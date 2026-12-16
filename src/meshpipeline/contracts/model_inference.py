@@ -41,6 +41,20 @@ incrementally and the capture layer serialises verbatim.
 Conversation = list[Message]
 """A full exchange, oldest turn first - what every call_* function takes."""
 
+#: A PER-MESSAGE EFFORT MARK (live run 4, 16 Dec): {"role": "system", "content": "", "effort_mark": "medium"} placed
+#: right after a user turn sets how hard the model thinks from that reply on, WITHOUT changing anything already sent -
+#: so a conversation can talk at a lower effort and build at a higher one and keep its prompt cache. A protocol whose
+#: model takes per-message effort sends it in its own form; every other protocol leaves it out.
+EFFORT_MARK = "effort_mark"
+
+
+def effort_mark(effort: str) -> Message:
+    return {"role": "system", "content": "", EFFORT_MARK: str(effort)}
+
+
+def is_effort_mark(msg: Message) -> bool:
+    return bool(msg.get(EFFORT_MARK)) and msg.get("role") == "system" and not msg.get("content")
+
 
 class ModelInferenceError(RuntimeError):
     pass

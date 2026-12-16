@@ -254,7 +254,11 @@ def test_a_message_kept_after_the_runs_end_starts_its_run_from_the_talk(tmp_path
     # the run's engineer was done (its end has looked already): this talk starts the message's run
     REC.mark_run_over(SID, "jobA")
     EC.run_talk(session_id=SID, owner_id="u1", key="k2", text="one more thing", running=True, job_id="jobA")
-    assert ended and ended[0][0] == "jobA" and "m9" in ended[0][1]
+    assert ended and ended[0][0] == "jobA" and len(ended[0][1]) == 2
+    # each kept as it was sent, its answer beside it (live run 4)
+    left = REC.leftovers(SID)
+    assert [n["words"] for n in left] == ["one more thing", "one more thing"]
+    assert all(n["answer"] == "Kept." for n in left)
 
 
 # ------------------------------------------------------------------------ 3. end to end: two versions, in order

@@ -707,6 +707,11 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
     if isinstance(_model, Mapping) and _model.get("engine"):
         # NOTE-spec18: an analysis model is named by what it is made of, never by the engine key's default words
         out["engine_words"] = str(_model["engine"])
+    elif isinstance(q.get("fea"), Mapping) and q["fea"].get("made_by") == "engineer":
+        # THE AI MESH ENGINEER'S SOLID MESH is named by the elements it is made of (live run 4, 16 Dec: "Engine:
+        # Tetrahedral or shell mesh" under every mesh, a quadratic tet mesh) - the order the mesh itself has
+        out["engine_words"] = ("Quadratic tetrahedra (10-node)" if int(q.get("element_order") or 1) > 1
+                               else "Linear tetrahedra (4-node)")
     elif out["noun"] == "elements" and isinstance(q.get("fea"), Mapping) and q["fea"].get("shell"):
         out["engine_words"] = "Shell and solid mesh"   # NOTE-spec20: a shell that kept its thick parts solid
     # CFDREQ-908: what the mesh is made of, by cell kind ({kind: {count, pct}}), on every engine's delivery

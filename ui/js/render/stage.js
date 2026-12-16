@@ -925,6 +925,10 @@ export const Stage = {
     if(t0>0)this.t0=Math.min(t0,this.serverNow());
     if(t1>0){this.finished=true;this._t1=t1;}
     const c=this.proc&&this.proc.querySelector('.proc-clock');
+    // ...AND AT THE END IT IS THE RUN'S OWN TIME (live run 4, 16 Dec: the box read 1-3 s more than the panel's "Time"
+    // and the review's "Took ... in all" - the end's way to the page counted too): once the job's end time is known
+    // the clock settles on it, the same number the panel says
+    if(c&&this.t0&&t1>0&&t1>this.t0){this._shownMax=t1-this.t0;c.textContent=fmtDur(this._shownMax);return;}
     if(c&&this.t0)c.textContent=fmtDur(this._shownMs((t1>0?t1:this.serverNow())-this.t0));},
   // THE CLOCK NEVER GOES BACK (S03-16: 4:00 live, then 3:57 once the end time arrived): the run's time is the larger
   // of what it read and what it reads now - the few seconds between are the end's own way to the page

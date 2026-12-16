@@ -31,10 +31,12 @@ from typing import Any
 import meshpipeline.settings.providers as provcfg
 from meshpipeline.adapters.model_inference.call_kwargs import SamplingSpec
 from meshpipeline.contracts.model_inference import (
+    EFFORT_MARK,
     Conversation,
     ParallelToolCalls,
     ToolChoice,
     ToolDefinition,
+    is_effort_mark,
 )
 from meshpipeline.contracts.model_routing import RouteTarget
 
@@ -50,6 +52,13 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 #: matches the history before it. Sent so an edit somewhere in the product's history handling
 #: degrades to "that block is dropped" instead of "every later call is a 400" - see THINKING below.
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
+#: PER-MESSAGE EFFORT (live run 4, 16 Dec): a `role: "system"` message with empty content and `output_config.effort`,
+#: right after a user turn, sets the effort from that reply on and keeps the prompt cache (a top-level effort change
+#: rebuilds it). The models that take it, with thinking on; any other model is sent no mark.
+PER_MESSAGE_EFFORT_BETA = "mid-conversation-output-config-2026-07-01"
+PER_MESSAGE_EFFORT_MODELS = ("claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1",
+                             "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 #: claude-opus-5-5's maximum output (thinking included). A role ceiling plus headroom is clamped here.
 MAX_OUTPUT_TOKENS = 128_000
@@ -226,16 +235,28 @@ def _add_steer(out: list[dict], steer: str) -> None:
         out.append({"role": "user", "content": [{"type": "text", "text": steer}]})
 
 
-def build_messages(conversation: Conversation) -> tuple[list[dict], list[dict]]:
+def takes_per_message_effort(model: str) -> bool:
+    m = str(model or "").lower()
+    return any(m == k or m.endswith("/" + k) or m.endswith("." + k) or m.startswith(k + "@") or m.startswith(k + "-v")
+               for k in PER_MESSAGE_EFFORT_MODELS)
+
+
+def build_messages(conversation: Conversation, *, per_message_effort: bool = False) -> tuple[list[dict], list[dict]]:
     """(system blocks, messages). Leading system turns form the top-level system prompt; a system
     turn later in the conversation stays where it is, as a mid-conversation system message, so the
-    prefix before it is never rewritten."""
+    prefix before it is never rewritten. An effort mark becomes the per-message effort message where the model
+    takes one (`per_message_effort`), and is left out otherwise."""
     system: list[dict] = []
     out: list[dict] = []
     for msg in conversation:
         role = msg.get("role")
         if role is None:
             raise ValueError(f"a conversation turn has no role: {sorted(msg)!r}")
+        if is_effort_mark(msg):
+            level = str(msg[EFFORT_MARK])
+            if per_message_effort and out and level in EFFORT_LEVELS:
+                out.append({"role": "system", "content": [], "output_config": {"effort": level}})
+            continue
         if role == "system":
             text = _text_of(msg.get("content"))
             if not text:
@@ -362,10 +383,14 @@ def build_request(target: RouteTarget, conversation: Conversation, *,
         if getattr(spec, field, None) is not None:
             _warn_dropped(target, field)
 
-    system, messages = build_messages(conversation)
+    marks = [str(m[EFFORT_MARK]) for m in conversation if is_effort_mark(m) and str(m[EFFORT_MARK]) in EFFORT_LEVELS]
+    per_message = bool(marks) and takes_per_message_effort(target.model)
+    system, messages = build_messages(conversation, per_message_effort=per_message)
     forced = forced_tool(tool_choice, tools)
     steer = steer_text(forced) if forced else ""
-    if not steer and (not messages or messages[-1]["role"] != "user"):
+    # (an effort mark right after the user's turn is part of that turn: the request still ends on it)
+    tail = [m for m in messages if not (m["role"] == "system" and m.get("output_config") and not m.get("content"))]
+    if not steer and (not tail or tail[-1]["role"] != "user"):
         # No prefill on this model: the request must end on a user turn. A conversation ending
         # on an assistant (or system) turn is a caller asking for a continuation, so say exactly
         # that - recorded like a steer, so the next turn rebuilds this request's bytes.
@@ -394,6 +419,11 @@ def build_request(target: RouteTarget, conversation: Conversation, *,
     choice = _tool_choice(tool_choice, tools, parallel_tool_calls)
     if choice is not None:
         request["tool_choice"] = choice
+    if per_message:
+        # the effort lives in the conversation: the top-level value is the first mark's and never changes, so the
+        # cached prefix holds; a per-call effort the router set is the same mark's level and is not sent twice
+        request["output_config"] = {"effort": marks[0]}
+        request["betas"].append(PER_MESSAGE_EFFORT_BETA)
     if provcfg.ANTHROPIC_FALLBACKS == "default":
         request["fallbacks"] = "default"
         request["betas"].append(FALLBACK_BETA)

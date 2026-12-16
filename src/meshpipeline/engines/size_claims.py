@@ -86,6 +86,21 @@ def mesh_numbers(text: str) -> list[int]:
     return list(dict.fromkeys(int(m.group(1)) for m in MESH_NO.finditer(str(text or ""))))
 
 
+#: a face, edge or part id of the engineer's scene ("F23", "E12", "P1"): never in what the user reads (live run 4)
+PLACE_ID = re.compile(r"\b([FEP])(\d{1,5})\b")
+_PLACE_WORD = {"F": "face", "E": "edge", "P": "part"}
+
+
+def place_ids(text: str) -> list[str]:
+    """The scene's face, edge and part ids in `text`, in order, once each."""
+    return list(dict.fromkeys(m.group(0) for m in PLACE_ID.finditer(str(text or ""))))
+
+
+def without_place_ids(text: str) -> str:
+    """The last resort once the engineer was told: "F23" said as "face 23", as the part panel names faces."""
+    return PLACE_ID.sub(lambda m: f"{_PLACE_WORD[m.group(1)]} {m.group(2)}", str(text or ""))
+
+
 def build_ids(text: str) -> list[str]:
     """The internal build ids in `text` ("b6"), in order, once each."""
     return list(dict.fromkeys(m.group(0) for m in BUILD_ID.finditer(str(text or ""))))
@@ -120,6 +135,31 @@ def ids_as_words(text: str, lines: list) -> str:
         return "“" + (s[:1].lower() + s[1:] if s[:2] != s[:2].upper() else s) + "”"
     keys = sorted(says, key=len, reverse=True)
     return re.sub(r"\b(?:" + "|".join(re.escape(k) for k in keys) + r")\b", word, str(text or ""))
+
+
+def plain_status(text: str, lines: list) -> str:
+    """A status line in the user's words (live run 4, 16 Dec: '“plate kept”: the largest element is 2.019 mm against a
+    limit of 2.0 mm'): the check lines' ids and labels left out (with the colon or brackets around them), and every
+    number said to three significant figures as the panel says it."""
+    from meshpipeline.contracts.narration import three_figures
+    ids = sorted({str(ln.get("id")) for ln in lines if isinstance(ln, dict) and ln.get("id")}, key=len, reverse=True)
+    out = str(text or "")
+    if ids:
+        alt = "|".join(re.escape(k) for k in ids)
+        out = re.sub(r"\b(?:the\s+|a\s+)?(?:checklist\s+line|check\s+line|check|line)\s+(?:" + alt + r")\b",
+                     "a check", out, flags=re.IGNORECASE)
+        out = re.sub(r"\(\s*(?:" + alt + r")(?:\s*[,/&]\s*(?:" + alt + r"))*\s*\)", "", out)
+        out = re.sub(r"\b(?:" + alt + r")(?:\s*(?:,|and|&|/)\s*(?:" + alt + r"))*\b\s*[:\-–]\s*", "", out)
+        out = re.sub(r"\b(?:" + alt + r")\b", "a check", out)
+
+    def num(m: re.Match) -> str:
+        s = m.group(0)
+        digits = len(s.replace(".", "").lstrip("0"))
+        return three_figures(float(s)) if digits > 3 and "." in s else s
+    out = re.sub(r"(?<![\w.])\d+\.\d+(?![\w.])", num, out)
+    out = without_place_ids(out)
+    out = re.sub(r"\s+([,.;)])", r"\1", re.sub(r"\s{2,}", " ", out)).strip(" ;,")
+    return out[:1].lower() + out[1:] if out[:2] != out[:2].upper() else out
 
 
 def without_build_ids(text: str, names: dict[str, str] | None = None) -> str:

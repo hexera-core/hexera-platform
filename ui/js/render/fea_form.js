@@ -10,7 +10,7 @@
 // meshed as itself. It fetches nothing and starts no run; the stage and the card both use it, and confirming
 // is the callback they were handed.
 import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
-import { esc } from "../core/format.js";
+import { esc, realName } from "../core/format.js";
 import { bindUnit, shown, unitBoxHtml, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
 
 /* LENGTHS AS PEOPLE READ THEM: a part under about a metre in a file drawn in metres is shown in
@@ -850,11 +850,14 @@ export function followMeshAs(root, s, changed) {
  * THE PANEL
  * ====================================================================================== */
 
-/** The panel's title: the part's own name; for an assembly the file's (a part's name would read as the whole). */
+/** The panel's title: the part's own name; for an assembly the file's (a part's name would read as the whole). A
+    name the CAD writer gave when nobody named the part ("UNIDENTIFIED_PRODUCT", live run 4) is never the title: the
+    file's name is, without its extension. */
 function titleOf(f, p) {
-  if (f.title) return f.title;
-  if (f.assembly || f.bodies > 1) return "Your part";
-  return p.part || "Your part";
+  const file = realName(String(f.file_name || "").replace(/\.[A-Za-z0-9]{1,5}$/, ""));
+  if (f.title) return realName(f.title) || file || "Your part";
+  if (f.assembly || f.bodies > 1) return file || "Your part";
+  return realName(p.part) || file || "Your part";
 }
 
 /** The panel's body for one check: `f` is the server's `fea` view, `p` the proposal (size, unit). */

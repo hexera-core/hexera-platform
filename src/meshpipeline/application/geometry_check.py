@@ -3286,6 +3286,53 @@ def fea_measurements(stored: dict, facts: dict, interpretation: dict | None, ear
     return record
 
 
+def measure_if_missing(session_id: str, owner_id: str = "") -> bool:
+    """THE FEA MEASUREMENT OF A CHECK NAMED BEFORE THE PART WAS FEA (live run 4, 16 Dec: a propeller uploaded before
+    any words was checked and named with no purpose, so its walls were never measured and the FEA panel had no
+    "Thinnest wall" row): measured now, in the unit the check's facts are in, and kept on the check - only while it
+    is still the same ready check that has none. True when it was stored. Never raises."""
+    from meshpipeline.cad.fea_measure import FACT_KEY
+    try:
+        stored = read_check(session_id)
+    except Exception:  # noqa: BLE001 - no check to read: nothing to add
+        return False
+    try:
+        facts = dict((stored or {}).get("facts") or {})
+        if not stored or stored.get("status") != STATUS_READY or FACT_KEY in facts or _is_thermal(facts) \
+                or not stored.get("source"):
+            return False
+        record = fea_measurements(stored, facts, _facts_interpretation(stored, facts), owner_id=owner_id)
+        current = read_check(session_id)
+        now = dict((current or {}).get("facts") or {})
+        same = (current or {}).get("source", {}).get("sha256") == stored["source"].get("sha256") \
+            and now.get("scale_to_m") == facts.get("scale_to_m")
+        if not current or current.get("status") != STATUS_READY or not same or FACT_KEY in now:
+            return False
+        now[FACT_KEY] = record
+        write_status(session_id, STATUS_READY, **{**{k: v for k, v in current.items() if k not in _STAMPED_KEYS},
+                                                  "facts": now})
+        logger.info("geometry check: FEA measurement added to a check named before the part was FEA - session=%s",
+                    session_id)
+        return True
+    except Exception:  # noqa: BLE001 - the panel keeps what it has; the run measures for itself
+        logger.warning("geometry check: the late FEA measurement failed - session=%s", session_id, exc_info=True)
+        return False
+
+
+def _facts_interpretation(stored: dict, facts: dict) -> dict | None:
+    """The unit the check's facts are in, as an interpretation the measurement reads the file under (the facts were
+    re-read in the confirmed unit at naming); None when the scale names no unit."""
+    from meshpipeline.contracts.geometry_units import SCALE_TO_METRES, ResolutionBasis
+    scale = facts.get("scale_to_m")
+    unit = next((u for u, s in SCALE_TO_METRES.items() if scale is not None and abs(float(scale) - s) < 1e-12), None)
+    if unit is None:
+        return None
+    return {"interpretation_id": "check-facts", "geometry_source_id": str((stored.get("source") or {}).get("id")
+                                                                          or stored.get("session_id") or "upload"),
+            "unit": unit.value, "scale_to_metres": SCALE_TO_METRES[unit],
+            "basis": ResolutionBasis.user_confirmed.value}
+
+
 def _lacks_surface_reading(record: dict, facts: dict) -> bool:
     """Whether a kept CAD measurement of a file the scout found no solid in was made before SURF-1: it holds no
     surface reading (application/surface_check.KEY)."""

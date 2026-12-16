@@ -244,7 +244,10 @@ def test_a_message_while_the_run_is_going_is_the_engineers_and_writes_no_record(
     saved, seen, kept = [], {}, []
     monkeypatch.setattr(REC, "restore", lambda sid, here: None)
     monkeypatch.setattr(REC, "save", lambda here, sid: saved.append(sid))
-    monkeypatch.setattr(REC, "add_midrun", lambda here, sid, note, **k: kept.append(note))
+    monkeypatch.setattr(REC, "add_midrun", lambda here, sid, note, **k: kept.append(note) or True)
+    answers = []
+    monkeypatch.setattr(REC, "add_answer", lambda here, sid, nid, answer, chat, pictures=None, **k:
+                        answers.append((nid, answer)) or True)
 
     async def _talk(here, **k):
         seen.update(k)
@@ -255,7 +258,9 @@ def test_a_message_while_the_run_is_going_is_the_engineers_and_writes_no_record(
     assert EC.run_talk(session_id="s1", owner_id="u1", key="key9", text="how is it going?", running=True) == \
         {"status": "done"}
     assert seen["running"] is True and saved == [] and seen["owed"]["plan"] == ""
-    assert kept == [{"id": "m1", "words": "how is it going?"}]
+    # kept the moment it was sent, before the answer (live run 4); the answer joins it after
+    assert len(kept) == 1 and kept[0]["words"] == "how is it going?" and kept[0]["answer"] == ""
+    assert seen["owed"]["note"] == kept[0]["id"] and answers == [(kept[0]["id"], "")]
 
 
 def test_running_talk_offers_only_looks_and_a_reply():
