@@ -6,7 +6,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from meshpipeline.engines.cfmesh_conjugate.conjugate import FLUID_REGION, SOLID_REGION
+from meshpipeline.engines.cfmesh_conjugate.conjugate import (
+    FLUID_REGION,
+    OUTER_PATCH,
+    SOLID_REGION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +355,15 @@ def quality_of(ws: Path, report: dict) -> dict:
         # mesh lacks is to untar a multi-gigabyte bundle and read its second member.
         "port_patches_planned": list(report.get("port_patches_planned") or []),
         "port_patches_dropped": list(report.get("port_patches_dropped") or []),
+        # THE NAME THE PART'S OWN OUTSIDE CARRIES, published for `gates.outer_patch_of`, which is
+        # its one reader. The patch_contract gate has to tell the engine's own boundaries from the
+        # user's, and until this key existed the only such list it had was the box path's six
+        # BLOCK_FACES - so on the shell path the plate's own skin read as a patch nobody asked for
+        # and job 79e1a3e4's 7,593.9 s mesh was refused for carrying it. Resolved HERE, once, the
+        # way every other consumer of a blank `plan.outer_patch` resolves it
+        # (`conjugate.is_domain_face`: `outer or OUTER_PATCH`), so the gate is not a second reader
+        # of the same quantity with a second opinion about what a blank means.
+        "outer_patch": str(plan.get("outer_patch") or "") or OUTER_PATCH,
         "ports": report.get("ports"),
         "patch_names": dict(report.get("patch_names") or {}),
         "native_problems": list(report.get("problems") or []),

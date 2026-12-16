@@ -24,6 +24,28 @@ def _q(ctx: GateCtx) -> dict:
     return (ctx.manifest_or_load().get("quality") or {})
 
 
+def outer_patch_of(ctx: GateCtx) -> str:
+    """What THIS RUN called the part's own outside, off the engine's own record of the name.
+
+    THE ENGINE NAMES IT, SO THE ENGINE IS ASKED. `driver._outer_patch_name` settles the name before
+    the surface is written - cfMesh takes a patch's name from the STL solid it came in as - the
+    plan carries it to the mesher (`plan.ConjugatePlan.outer_patch`), and `finalize` publishes it
+    here as `quality.outer_patch`. Nothing is read off the delivered name or the delivered
+    OpenFOAM type: a mesh that renamed a declared port to something wall-shaped must still be
+    caught, and keying on `wall_*` or on `type wall` is exactly what would forgive it.
+
+    A BLANK OR ABSENT RECORD IS `conjugate.OUTER_PATCH`, which is not a guess. It is the reading
+    `conjugate.is_domain_face` and `render_port_patch_dicts` have always taken of a blank
+    `outer_patch` (`outer or OUTER_PATCH`), and it is the only reading available for a manifest
+    written before this key existed - job 79e1a3e4's among them. The blank is also what the box
+    path records, where the outside is the six BLOCK_FACES and nothing carries this name at all:
+    harmless, because the exemption is subtractive over DELIVERED names and a name the mesh does
+    not carry can never match one.
+    """
+    from meshpipeline.engines.cfmesh_conjugate.conjugate import OUTER_PATCH
+    return str(_q(ctx).get("outer_patch") or "").strip() or OUTER_PATCH
+
+
 def region_properties_names(ws: Path) -> list[str] | None:
     p = ws / "constant" / "regionProperties"
     if not p.exists():
@@ -340,17 +362,28 @@ def _gate_flowable(ctx: GateCtx) -> tuple[bool, str]:
 def _gate_patch_contract(ctx: GateCtx) -> tuple[bool, str]:
     """The boundaries the user named, delivered under those names.
 
-    THE BLOCK'S OWN FACES ARE NOT PART OF IT, and this is the one place in the row where that had
-    to be decided. A conjugate mesh is cut out of the part's bounding box, so the metal comes back
-    with six outer faces whatever the user asked for - they are the outside of their plate, and
-    they are real boundaries that a solve will put ambient convection on. What the user names at
-    intake is the PORTS: where the coolant goes in and comes out. Measured on the manifold plate:
-    the contract was coolant_in and coolant_out, the mesh delivered those two plus xmin, xmax,
-    zmin and zmax, and the contract gate refused a mesh that had done exactly what was asked.
+    THE PART'S OWN OUTSIDE IS NOT PART OF IT, and this is the one place in the row where that had
+    to be decided. A conjugate mesh fills ONE manifold volume and cuts the regions out of it
+    afterwards, so the metal comes back wearing its own exterior whatever the user asked for - it
+    is the outside of their plate, and it is a real boundary that a solve will put ambient
+    convection on. What the user names at intake is the PORTS: where the coolant goes in and comes
+    out. Measured on the manifold plate: the contract was coolant_in and coolant_out, the mesh
+    delivered those two plus xmin, xmax, zmin and zmax, and the contract gate refused a mesh that
+    had done exactly what was asked.
 
     A face the user named carries THEIR name, because renameBoundary put it there before the
     split (cfmesh_conjugate/conjugate.render_meshdict). A face still called xmin is one the engine
     named, and it is engine-owned in the same way the fluid_to_solid interface is.
+
+    THE OUTSIDE IS ONE FACE OR SIX, AND BOTH HAVE TO BE EXEMPT. BLOCK_FACES is the box path, where
+    the engine fills the cuboid round the part and the exterior arrives as the six named solids of
+    `conjugate.block_surface_stl`. On the SHELL path (`conjugate.use_shell_domain`, taken whenever
+    the part is worth less than BOX_WORTH_KEEPING of its own box - which the customer cold plate
+    is) the mesher fills the part itself, its exterior is ONE surface, and it arrives under the one
+    name `driver._outer_patch_name` chose. This function listed only the six, and this docstring
+    claimed the subtractive filter covered the shell's one as well - it does not, and the comment
+    below has the run that proved it. `outer_patch_of` is now asked, so the exemption follows the
+    name the engine recorded instead of a list that never had it.
     """
     from meshpipeline.engines.cfmesh_conjugate.conjugate import BLOCK_FACES
     from meshpipeline.engines.contract import check_contract, contract_applicable
@@ -375,11 +408,24 @@ def _gate_patch_contract(ctx: GateCtx) -> tuple[bool, str]:
     #
     # AND NEVER A NAME THE USER ASKED FOR. The exemption is delivered-side and subtractive, so a
     # declared name could only ever be hidden BY it; keeping every declared name is what makes it
-    # unable to lengthen or shorten `missing`. It is also what lets the outer patch wear the
-    # user's own word for it (driver._outer_patch_name) without this filter eating it.
+    # unable to lengthen or shorten `missing`. That ordering is ALSO what lets the outer patch wear
+    # the user's own word for it (driver._outer_patch_name): their word is in `declared`, so it is
+    # kept and matched rather than exempted, and a mesh that LOST it is still refused.
+    #
+    # ...WHICH IS NOT THE SAME AS COVERING THE SHELL'S OWN NAME, and this comment used to claim it
+    # was. When nobody declares a wall, `_outer_patch_name` returns `conjugate.OUTER_PATCH` and the
+    # part's outside is delivered as `wall_outer` - a name that is neither a BLOCK_FACE nor a
+    # planned mouth, so nothing here removed it and the gate called the outside of the customer's
+    # own plate an EXTRA patch they did not ask for.
+    #
+    # MEASURED, job 79e1a3e4 (2026-12-16): the real Corintis cold plate, 7,593.9 s of Celery on an
+    # n2-highmem-64. Intake approved mouth_1 -> opening and mouth_2 -> opening; the mesh delivered
+    # BOTH, under exactly those names and types, plus `wall_outer -> wall`. Removing `wall_outer`
+    # alone makes `check_contract` return True. A correct mesh thrown away over the plate's own
+    # outside, for the second time (2b72862e was the first, and was read as a naming problem).
     planned = {str(n).strip() for n in (_q(ctx).get("port_patches_planned") or ())
                if str(n).strip()}
-    engine_own = set(BLOCK_FACES) | planned
+    engine_own = set(BLOCK_FACES) | planned | {outer_patch_of(ctx)}
     delivered = {k: v for k, v in delivered.items() if k in declared or k not in engine_own}
     ok, diag = check_contract(intake_patches=ctx.intake_patches,
                               manifest_patches=list(delivered.keys()),
@@ -426,4 +472,5 @@ CONJUGATE_GATES: tuple[GateSpec, ...] = (
              cause=FailureCause.CONTRACT_MISMATCH),
 )
 
-__all__ = ["CONJUGATE_GATES", "DECLARED", "meshed_regions", "region_properties_names"]
+__all__ = ["CONJUGATE_GATES", "DECLARED", "meshed_regions", "outer_patch_of",
+           "region_properties_names"]

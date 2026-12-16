@@ -2357,6 +2357,14 @@ def _as_dict(report, plan: PL.ConjugatePlan) -> dict:
                  "narrowest_m": plan.narrowest_m,
                  "expect_fluid_volume_m3": plan.expect_fluid_volume_m3,
                  "expect_fluid_pieces": plan.expect_fluid_pieces,
+                 # WHAT THE PART'S OWN OUTSIDE WAS NAMED, because the gate that judges the
+                 # delivered patch set has to know which delivered name is the engine's own and
+                 # this block was the only hop that dropped it. `finalize` republishes it as
+                 # `quality.outer_patch` and `gates.outer_patch_of` reads it there; blank means
+                 # `conjugate.OUTER_PATCH`, the same reading `is_domain_face` takes of a blank.
+                 # Job 79e1a3e4's 7,593.9 s mesh was refused because nothing downstream of the
+                 # plan could say that `wall_outer` was the plate's own skin.
+                 "outer_patch": str(getattr(plan, "outer_patch", "") or ""),
                  "ranks": int(getattr(plan, "ranks", 1) or 1),
                  # WHETHER THE REGIONS WERE MERGED, because a delivery that was not is a
                  # different artefact: no serial volume mesh, the boundary index built
