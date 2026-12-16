@@ -85,7 +85,9 @@ def test_the_hex_core_takes_the_engineers_wall_size_layers_flow_and_says_what_it
     ], scene, applied)
     assert abs(got["wall_m"] - 0.006) < 1e-12 and got["layers"] == 7 and abs(got["first_m"] - 5e-5) < 1e-12
     assert got["layers_typed"] and "7 layers" in got["layer_words"]
-    assert abs(got["wake_m"] - 0.01) < 1e-12 and got["wake_min"][0] == 0.1
+    # a box is its own refinement region now (275831399: the planner's wake box stays as it was)
+    (reg,) = got["regions"]
+    assert abs(reg["m"] - 0.01) < 1e-12 and reg["id"] == "C4" and reg["box"][0] == 0.1
     assert abs(got["growth_rate"] - 0.3) < 1e-12
     done = {a["id"]: a["done"] for a in applied}
     # a size on faces is honoured as a face mark (16 Dec: the hex core's VER-mark7 path)
