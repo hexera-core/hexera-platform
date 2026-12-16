@@ -228,8 +228,13 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     mesh, cad = RT.load_run(ws)
     # hexahedra, prisms or pyramids beside (or instead of) tetrahedra: the engineer's hex route (abaqus_deck.KINDS)
     mixed = non_tet(mesh)
+    groups, part_sets = named_groups(controls, mesh)
     try:
         RT.write_msh(mesh, cad, ws / "mesh.msh", keep_model=True)
+        for name, g in groups.items():
+            if g.get("faces"):
+                # a named face group is a physical group: the deck writes it as a *SURFACE and *NSET alias
+                gmsh.model.addPhysicalGroup(2, [int(f[5:]) for f in g["faces"]], name=name)
         try:
             deck = D._write_deck(gmsh, ws, discrete=False, source=source, by_tag=True)
         except Exception as exc:  # noqa: BLE001 - a mixed mesh's deck that cannot be written is said; the other files go
@@ -237,6 +242,7 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
                 raise
             (ws / "mesh.inp").unlink(missing_ok=True)
             deck = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        unv = _unv(gmsh, ws, controls)
         if mixed:
             # gmsh's minSICN over every element kind, so quality.json's worst covers them all
             _types, tag_blocks, _n = gmsh.model.mesh.getElements(3)
@@ -260,8 +266,15 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
     else:
         order = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
     floor = QUADRATIC_SCALED_JACOBIAN if order > 1 else D.SICN_FLOOR
+    if part_sets and (ws / "mesh.inp").is_file():
+        # a named group of parts: an element set of the parts' element sets (Abaqus and CalculiX take a set by name)
+        with open(ws / "mesh.inp", "a", encoding="ascii", newline="\n") as fh:
+            for name, sets in part_sets.items():
+                fh.write(f"*ELSET, ELSET={name}\n" + ", ".join(sets) + "\n")
     exports = fea_writers.write_all(ws, mesh, cad_names=deck.get("cad_face_names") or {},
-                                    units=str(COMPLETED_MESH_UNIT.value), source=source)
+                                    units=str(COMPLETED_MESH_UNIT.value), source=source, groups=groups)
+    if unv:
+        exports["unv"] = unv
     shape = fea_quality.measure(mesh)
     if mixed:
         jump, edges = _mixed_sizes(mesh, FG)
@@ -293,6 +306,52 @@ def write_delivery(ws: Path, mesh_mm: Path, *, controls: list[dict], report: str
         "element_order": order, "size": {"mode": "absolute", "value": round(median, 9)}, "optimize": True,
         "made_by": "the AI mesh engineer", "controls": controls}, indent=1, default=str))
     return figures
+
+
+def _unv(gmsh, ws: Path, controls: list[dict]) -> dict:
+    """mesh.unv (I-DEAS universal: Salome, Code_Aster, FEMAP, NX read it) from the model as delivered, its named
+    groups as groups, when an exports command asks for it; {} otherwise. A file gmsh cannot write is said, never
+    fatal."""
+    asked = {str(f).lower() for c in controls if c.get("op") == "exports" for f in c.get("formats") or []}
+    if "unv" not in asked:
+        return {}
+    try:
+        gmsh.option.setNumber("Mesh.SaveGroupsOfNodes", 1)
+        gmsh.option.setNumber("Mesh.SaveAll", 0)
+        gmsh.write(str(ws / "mesh.unv"))
+        return {"file": "mesh.unv", "units": "m"}
+    except Exception as exc:  # noqa: BLE001 - the other files stand
+        (ws / "mesh.unv").unlink(missing_ok=True)
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
+def named_groups(controls: list[dict], mesh) -> tuple[dict[str, dict], dict[str, list[str]]]:
+    """The engineer's group commands (set_group) as the writers take them: ({name: {"faces": [Face_k...]} or
+    {"volumes": [tag...]}}, {name: the deck's element sets of its parts}). A later group of the same name wins; a
+    name is made a deck name (letters, digits, _)."""
+    import re
+
+    import numpy as np
+
+    vols = sorted({int(v) for v in np.asarray(mesh.element_volume).tolist()})
+    groups: dict[str, dict] = {}
+    part_sets: dict[str, list[str]] = {}
+    for c in controls:
+        if c.get("op") != "group":
+            continue
+        name = re.sub(r"[^A-Za-z0-9_]", "_", str(c.get("name") or "").strip())[:60] or "group"
+        if not name[0].isalpha():
+            name = "G_" + name
+        if c.get("faces"):
+            groups[name] = {"faces": [f"Face_{int(str(f)[1:])}" for f in c["faces"]]}
+            part_sets.pop(name, None)
+        elif c.get("parts"):
+            tags = [int(str(p)[1:]) for p in c["parts"] if int(str(p)[1:]) in vols]
+            if tags:
+                groups[name] = {"volumes": tags}
+                part_sets[name] = (["solid"] if len(vols) == 1
+                                   else [f"Volume_{vols.index(t) + 1}" for t in tags])
+    return groups, part_sets
 
 
 def _mixed_sizes(mesh, FG) -> tuple[dict, Any]:

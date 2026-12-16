@@ -30,6 +30,10 @@ VOLUME_MESHERS = ("delaunay", "hxt", "frontal", "ftetwild")
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)
 #: the far-field box's sides a domain command can set (CFD)
+#: extra solver files the engineer may ask for (set_exports); .inp, .bdf, .cdb and .msh are always written
+EXPORT_FORMATS = ("unv", "k", "med", "cgns")
+#: of those, the ones built today (the rest are said as not yet)
+EXPORTS_BUILT = ("unv",)
 #: the quality limits the engineer may set (set_quality_limits)
 QUALITY_LIMITS = ("max_non_ortho", "max_skewness", "max_aspect_ratio", "min_quality", "max_growth")
 DOMAIN_SIDES = ("upstream", "downstream", "sides", "top", "bottom")
@@ -251,6 +255,18 @@ class Checker:
             places = [str(p) for p in (c.get("faces") or []) + (c.get("parts") or [])]
             if not places:
                 add("faces (F12...) or parts (P1...) to mesh structured")
+            else:
+                add(self.places(places, "faces" if c.get("faces") else "parts"))
+        elif op == "exports":
+            got = [str(f).lower() for f in c.get("formats") or []]
+            if not got or any(f not in EXPORT_FORMATS for f in got):
+                add("formats: one or more of " + ", ".join(EXPORT_FORMATS))
+        elif op == "group":
+            if not str(c.get("name") or "").strip():
+                add("name: what the group is called in the solver files (fixed, load_face, bolts...)")
+            places = [str(p) for p in (c.get("faces") or []) + (c.get("parts") or [])]
+            if not places or (c.get("faces") and c.get("parts")):
+                add("faces (F12...) or parts (P1...), one or the other")
             else:
                 add(self.places(places, "faces" if c.get("faces") else "parts"))
         elif op == "volume_mesher":

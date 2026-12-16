@@ -1134,6 +1134,16 @@ class EngineerSession:
                 c[key] = list(a[key])
         return self._add(c)
 
+    def _t_set_exports(self, a, out):
+        return self._add({"op": "exports", "formats": [str(f).lower() for f in a.get("formats") or []]})
+
+    def _t_set_group(self, a, out):
+        c = {"op": "group", "name": a.get("name")}
+        for key in ("faces", "parts"):
+            if a.get(key):
+                c[key] = list(a[key])
+        return self._add(c)
+
     def _t_set_volume_mesher(self, a, out):
         return self._add({"op": "volume_mesher", "algorithm": a.get("algorithm")})
 

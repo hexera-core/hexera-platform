@@ -3094,9 +3094,9 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
     tags = sorted((mesh.faces or {}).keys())
     for t in tags:
         gmsh.model.addDiscreteEntity(2, int(t))
+    bound = _bounding_faces(mesh, vols, tags)
     for v in vols:
-        # a single solid is bounded by every face (an assembly's faces are not split by part here)
-        gmsh.model.addDiscreteEntity(3, v, [int(t) for t in tags] if len(vols) == 1 else [])
+        gmsh.model.addDiscreteEntity(3, v, bound[v])
     ids = np.asarray(mesh.node_ids, np.int64)
     gmsh.model.mesh.addNodes(3, vols[0], ids.tolist(), np.asarray(mesh.xyz, float).ravel().tolist())
     el = np.asarray(mesh.elements, np.int64)
@@ -3134,6 +3134,25 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
         gmsh.model.remove()
 
 
+def _bounding_faces(mesh, vols: list[int], tags: list[int]) -> dict[int, list[int]]:
+    """Each solid's bounding faces: the faces whose triangles lie on its own elements' nodes (a face two solids
+    share bounds both). One solid is bounded by every face. Without this a written assembly's faces belonged to no
+    solid, so a mesh read back (from_gmsh) had no face sets at all."""
+    if len(vols) == 1:
+        return {vols[0]: [int(t) for t in tags]}
+    el = np.asarray(mesh.elements, np.int64)
+    vol = np.asarray(mesh.element_volume)
+    big = int(np.asarray(mesh.node_ids, np.int64).max()) + 1
+    out: dict[int, list[int]] = {}
+    for v in vols:
+        has = np.zeros(big, dtype=bool)
+        c = el[vol == v]
+        has[c[c > 0]] = True
+        out[v] = [int(t) for t in tags
+                  if len(mesh.faces[t]) and has[np.asarray(mesh.faces[t], np.int64)[:, :3]].all(axis=1).mean() > 0.5]
+    return out
+
+
 def _write_msh_mixed(mesh, path: str | Path, *, keep_model: bool = False) -> None:
     """write_msh for a mesh holding hexahedra, prisms or pyramids (abaqus_deck.SolidMesh.element_nodes): every kind
     as gmsh's own element type in gmsh's node order, and the boundary triangles and quadrilaterals on their CAD faces
@@ -3149,8 +3168,9 @@ def _write_msh_mixed(mesh, path: str | Path, *, keep_model: bool = False) -> Non
     tags = sorted((mesh.faces or {}).keys())
     for t in tags:
         gmsh.model.addDiscreteEntity(2, int(t))
+    bound = _bounding_faces(mesh, vols, tags)
     for v in vols:
-        gmsh.model.addDiscreteEntity(3, v, [int(t) for t in tags] if len(vols) == 1 else [])
+        gmsh.model.addDiscreteEntity(3, v, bound[v])
     ids = np.asarray(mesh.node_ids, np.int64)
     gmsh.model.mesh.addNodes(3, vols[0], ids.tolist(), np.asarray(mesh.xyz, float).ravel().tolist())
     el = np.asarray(mesh.elements, np.int64)

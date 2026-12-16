@@ -588,6 +588,24 @@ def _build(job: dict[str, Any]) -> None:
         structured = _structured(gmsh, controls, result["applied"])
         straight = any(c.get("op") == "optimise" and c.get("method") == "straight_midsides" for c in controls)
         for c in controls:
+            if c.get("op") == "exports":
+                from meshpipeline.engineer.controls import EXPORTS_BUILT
+                fm = [str(f).lower() for f in c.get("formats") or []]
+                built = [f for f in fm if f in EXPORTS_BUILT]
+                later = {"k": "LS-DYNA .k", "med": "MED", "cgns": "CGNS"}
+                not_yet = [later.get(f, f) for f in fm if f not in EXPORTS_BUILT]
+                result["applied"].append({
+                    "id": c.get("id"), "op": "exports", "done": not not_yet,
+                    "note": "; ".join(([", ".join(f"mesh.{f}" for f in built) + " written with the delivery"]
+                                       if built else [])
+                                      + ([", ".join(not_yet) + " not built yet (later); the .inp, .bdf, .cdb and "
+                                          ".msh are written"] if not_yet else []))})
+            if c.get("op") == "group":
+                what = ", ".join(map(str, c.get("faces") or c.get("parts") or []))
+                result["applied"].append({"id": c.get("id"), "op": "group", "done": True,
+                                          "note": f"{what} named {c.get('name')!r} in the solver files ("
+                                                  + ("a surface and node set" if c.get("faces") else "an element set")
+                                                  + " in each)"})
             if c.get("op") in ("layers", "flow"):
                 result["applied"].append({"id": c.get("id"), "op": c["op"], "done": False,
                                           "note": "an FEA solid mesh has no boundary layers or flow; they are for "

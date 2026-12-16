@@ -215,6 +215,17 @@ ACT = [
            "args": {"type": "object", "description": "the tool's own settings: size_mm, factor, n, sizes, "
                                                      "reach_mm, typed (true when size_mm is the user's own)"}},
           ["base", "tool", "where"]),
+    _tool("set_exports", "FEA: extra solver files beside the ones always written (Abaqus/CalculiX .inp, Nastran "
+          ".bdf, Ansys .cdb, gmsh .msh): 'unv' (I-DEAS universal: Salome, Code_Aster, FEMAP, NX). LS-DYNA .k, MED "
+          "and CGNS are not built yet; asking for them is said in the plan.",
+          {"formats": {"type": "array", "items": {"type": "string", "enum": ["unv", "k", "med", "cgns"]}}},
+          ["formats"]),
+    _tool("set_group", "FEA: name a group in the solver files - faces (F12...) a load or support goes on, or parts "
+          "(P1...) that share a material. Faces become a named surface and node set (Abaqus/CalculiX *SURFACE + "
+          "*NSET, Nastran SET3 + BSURFS, Ansys node component); parts an element set (*ELSET, SET1, element "
+          "component). The same name again replaces the group.",
+          {"name": {"type": "string"}, "faces": {"type": "array", "items": {"type": "string"}},
+           "parts": {"type": "array", "items": {"type": "string"}}}, ["name"]),
     _tool("set_volume_mesher", "FEA on gmsh: the mesher that fills the volume. 'delaunay' (the default), 'hxt' "
           "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower), 'ftetwild' "
           "(fTetWild: fills parts the others fail on, such as bad or self-touching CAD; its surface follows the "
