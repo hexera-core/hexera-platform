@@ -12,9 +12,10 @@ candidate would save cells inside the flow budget before any run is ever simplif
    kept) and the original relaxed one and two feature levels (mesh-level: no geometry touched);
 3. one check on a machine of its own: every case meshed by the product's snappy runner at the check's budget and
    solved in the standard test flow - the original first, and the candidates only when its flow settled and they save
-   cells (engines/snappy/cfd_check_job);
+   cells - and one too near the budget to tell measured again on other placements of the mesh
+   (engines/snappy/cfd_check_job);
 4. each candidate judged against the original: the cells it saves, and each flow quantity's change against the
-   budget (0.5%, owner 12 Dec).
+   budget (0.5%, owner 12 Dec), as means over the placements it took.
 
 It runs on every external CFD run of a deployment that asks for it (CAD_SIMPLIFY_CFD=shadow, personal environments):
 it changes nothing anyone sees, so it asks nobody. Simplifying a customer's CFD run (live) will be the customer's to
@@ -92,8 +93,8 @@ def build(facts: Mapping, ws: Path) -> dict:
     from meshpipeline.cad.simplify import cfd_package as P
     from meshpipeline.cad.simplify.contracts import FeatureKind
     from meshpipeline.contracts.geometry_source import MaterializedGeometry
-    from meshpipeline.engines.snappy.cfd_check_case import longest_axis, render_check_case, standard_box
-    from meshpipeline.engines.snappy.cfd_check_job import CASES
+    from meshpipeline.engines.snappy.cfd_check_case import longest_axis, placed_box, render_check_case, standard_box
+    from meshpipeline.engines.snappy.cfd_check_job import CASES, PLACEMENTS
     from meshpipeline.pipeline.simplify_attempt import _derived_source
 
     held = MaterializedGeometry.from_state(facts.get("geometry"))
@@ -107,6 +108,8 @@ def build(facts: Mapping, ws: Path) -> dict:
     flow = flow_direction(facts.get("flow_axis")) or longest_axis(a["bbox_min"], a["bbox_max"])
     length = float(a["L"])
     box = standard_box(a["bbox_min"], a["bbox_max"], length, flow)
+    most = max(1, int(scfg.CAD_SIMPLIFY_CFD_PLACEMENTS))
+    again = {n: placed_box(box, a, budget, n / most) for n in range(1, most)}
     rendered: dict = {}
     skipped: dict = {}
     candidates: dict = {}
@@ -114,6 +117,9 @@ def build(facts: Mapping, ws: Path) -> dict:
     def case(name: str, surface, *, feature_offset: int = 0) -> None:
         rendered[name] = render_check_case(surface, ws / CASES / name, budget=budget, flow=flow, box=box,
                                            length_m=length, feature_offset=feature_offset)
+        for n, placed in again.items():
+            render_check_case(surface, ws / PLACEMENTS / str(n) / name, budget=budget, flow=flow, box=placed,
+                              length_m=length, feature_offset=feature_offset)
 
     case(ORIGINAL, original)
     # THE B-REP CANDIDATES, when the part is a solid the kernel can read (an STL upload has no features to remove):
@@ -152,24 +158,32 @@ def build(facts: Mapping, ws: Path) -> dict:
             skipped[name] = f"{type(exc).__name__}: {str(exc)[:200]}"
     rows = [{"name": n, "solve": True, "flow": list(flow), "length_m": length} for n in rendered]
     return {"cases": rows, "candidates": candidates, "skipped": skipped, "rendered": rendered, "flow": list(flow),
-            "length_m": length, "budget": budget}
+            "length_m": length, "budget": budget, "placements": most}
 
 
 def judge(result: Mapping, plan: Mapping) -> dict:
     """Each candidate against the original: the cells it saves (the cost gate) and each flow quantity's change (the
-    flow check), and its verdict - kept only when it saves cells and every change is inside the budget."""
-    from meshpipeline.engines.snappy.flow_check import change, uncertainty, verdict
+    flow check), each the mean over the placements it was measured on, and its verdict - kept only when it saves cells
+    and every change is inside the budget; undecided when the check ended before it could tell."""
+    from meshpipeline.engines.snappy.flow_check import compared, verdict
     cases = dict(result.get("cases") or {})
     ref = cases.get(ORIGINAL) or {}
     out: dict = {"original": {**{k: ref.get(k) for k in ("ok", "why", "cells", "seconds")}, **_solve_facts(ref)},
                  "candidates": {}}
-    budget = float(scfg.CAD_SIMPLIFY_CFD_BUDGET)
+    budget, noise = float(scfg.CAD_SIMPLIFY_CFD_BUDGET), float(scfg.CAD_SIMPLIFY_CFD_NOISE)
+    most = int(plan.get("placements") or 1)
+    refs = [ref, *(ref.get("placements") or [])]
+    if len(refs) > 1:
+        out["original"]["placements"] = [{k: p.get(k) for k in ("cells", "seconds", "why")} for p in refs[1:]]
     for name, meta in (plan.get("candidates") or {}).items():
         got = cases.get(name) or {}
         row: dict = {**meta, "ok": bool(got.get("ok")), "why": got.get("why") or "", "cells": got.get("cells"),
                      **_solve_facts(got)}
         if ref.get("cells") and got.get("cells"):
-            row["cells_saved"] = 1.0 - float(got["cells"]) / float(ref["cells"])
+            gots = [got, *(got.get("placements") or [])]
+            saved = [1.0 - float(g["cells"]) / float(r["cells"]) for g, r in zip(gots, refs, strict=False)
+                     if g.get("cells") and r.get("cells")]
+            row["cells_saved"] = sum(saved) / len(saved)
             flow_ref, flow = ref.get("flow") or {}, got.get("flow") or {}
             if row["cells_saved"] <= 0 and not flow.get("ok"):
                 # nothing to gain, so its flow was never solved: refused on its cost alone
@@ -178,14 +192,16 @@ def judge(result: Mapping, plan: Mapping) -> dict:
                 # the original's own flow never held still: no verdict either way, and its candidates were not solved
                 row["verdict"] = "undecided"
             elif flow_ref.get("ok") and flow.get("ok"):
-                row["changes"] = change(flow, flow_ref)
                 # a solve that never converged is read over its tail, and the change widened by how far that may be off
-                widen = uncertainty(flow, flow_ref)
-                if any(widen.values()):
-                    row["uncertainty"] = widen
-                v = verdict(row["changes"], budget, uncertain=widen)
-                row["verdict"] = "keep" if v["accept"] and row["cells_saved"] > 0 else "refuse"
-                row["worst"], row["quantity"] = v["worst"], v["quantity"]
+                changes, widen = compared([g.get("flow") or {} for g in gots], [r.get("flow") or {} for r in refs])
+                v = verdict(changes, budget, noise=noise, most=most, uncertain=widen)
+                if any(any(w.values()) for w in widen):
+                    row["uncertainty"] = {q: sum(w[q] for w in widen) / len(widen) for q in widen[0]}
+                if len(changes) > 1:
+                    row["each"] = [{q: round(x, 5) for q, x in c.items()} for c in changes]
+                row["changes"], row["worst"], row["quantity"] = v["changes"], v["worst"], v["quantity"]
+                row["verdict"] = ("refuse" if row["cells_saved"] <= 0 else "undecided" if not v["decided"]
+                                  else "keep" if v["accept"] else "refuse")
         out["candidates"][name] = row
     out["skipped"] = dict(plan.get("skipped") or {})
     return out
@@ -230,11 +246,13 @@ def start(facts: Mapping) -> str:
             if not plan["candidates"]:
                 _record(job_id, {"outcome": "no_candidate", "skipped": plan["skipped"]})
                 return "no candidate"
-            pack(ws, plan["cases"], reference={"name": ORIGINAL, "budget": float(scfg.CAD_SIMPLIFY_CFD_BUDGET)})
+            pack(ws, plan["cases"], reference={"name": ORIGINAL, "budget": float(scfg.CAD_SIMPLIFY_CFD_BUDGET),
+                                                "noise": float(scfg.CAD_SIMPLIFY_CFD_NOISE)})
             for d in ("geometry", "staged"):
                 import shutil
                 shutil.rmtree(ws / d, ignore_errors=True)
-            (ws / "package.step").unlink(missing_ok=True)
+            for made in ws.glob("*.step"):
+                made.unlink()
             handle = remote.start(ws, key=job_id, timeout_s=int(scfg.CAD_SIMPLIFY_CFD_CHECK_S))
     except seam.CheckNotStarted as exc:
         _record(job_id, {"outcome": "not_started", "why": str(exc)[:300]})
@@ -245,7 +263,8 @@ def start(facts: Mapping) -> str:
         _record(job_id, {"outcome": "failed", "why": f"{type(exc).__name__}: {str(exc)[:300]}"})
         return "failed"
     meta = {"candidates": plan["candidates"], "skipped": plan["skipped"], "flow": plan["flow"],
-            "budget": plan["budget"], "rendered": plan["rendered"], "started_at": time.time()}
+            "budget": plan["budget"], "placements": plan.get("placements", 1), "rendered": plan["rendered"],
+            "started_at": time.time()}
     if not queue.enqueue_watch(job_id=job_id, handle=handle, plan=meta, countdown=WATCH_EVERY_S):
         remote.release(handle, why="its watch could not be queued")
         _record(job_id, {"outcome": "not_watched"})

@@ -788,3 +788,58 @@ two-day rule. It is now trimmed with the mesh: the next live check (5739e3ff8, c
 - **The package costs cells**: taking the rounds off leaves sharp edges the mesher refines along. Its flow was solved all
   the same, for a candidate that could not be kept. A case that meshes to no fewer cells than the original is now not
   solved (`cfd_check_job`), and is refused on its cost.
+
+**Six parts live in one batch** (625a6142b, 16 Dec; external, flow along +x, 1M plan, budget 0.5%). ctc04 repeated its
+table above to the last digit, its package refused unsolved; nothing was left in the bucket by any check.
+
+| part | original | package | holes | relax1 | relax2 | best kept |
+|---|---|---|---|---|---|---|
+| ahmed_25deg | 1,279,855 | -0.5%, not solved | none | 16.3%, lift +0.14%: keep | 22.5%, lift +0.37%: keep | 22.5% |
+| ctc05 | 1,324,731 | 0.8%, lift +0.23%: keep | the kernel removed none | 37.2%, lift -0.66%: refuse | 48.9%, drag +0.68%: refuse | 0.8% |
+| heatsink_8f_tips | 1,207,238 | -42.7%, not solved | 1.0%, +0.02%: keep | 27.5%, drag +0.28%: keep | 38.8%, drag +0.45%: keep | 38.8% |
+| nema-17-bracket | 1,329,599 | 4.5% | same as package | 36.9% | 48.7% | undecided |
+| KP08 housing | 2,047,914 | 2.1%, lift -0.28%: keep | 3.1%, lift -0.35%: keep | 41.8%, drag +0.38%: keep | 55.5%, drag +0.92%: refuse | 41.8% |
+
+With the three others before it, nine parts have been through the live check: four save 22% to 42% inside the budget
+(KP08 41.8%, holeplate_r4 40.4%, the heat sink 38.8%, the Ahmed body 22.5%), three next to nothing (ctc04, ctc05,
+SK08), two are undecided (the L bracket and the NEMA bracket: wakes that do not settle). Relaxing the mesh is what
+saves; removing features saves more than 5% on one part of the nine (holeplate_r4, whose holes set its cells) and adds
+cells on three. All on one mesh each, which the next section takes back for three of them.
+
+**The check's own noise is not small beside its budget.** ctc05's relax1 on the bench and live is the same candidate,
+its share of cells saved within a point, and its change in lift reads -0.26% on the bench at 0.5M, -0.12% at 2M and
+-0.66% live; the drag agrees (+0.41%, +0.35%, +0.43%). So a verdict near 0.5% may be where the mesh's cells fell and not
+the candidate.
+
+**Measured** (16 Dec, bench): ctc05, KP08, the heat sink and ctc04, the original and one and two levels relaxed, each on
+three placements of the background grid (the box moved by 0, 1/3 and 2/3 of a background cell along every axis), 1M plan,
+flow along +x; 36 cases, every one converged. Each candidate against the original on the same placement, the largest
+change of the three quantities, with the live check's reading as a fourth:
+
+| candidate | placement 0 | 1/3 | 2/3 | live | verdicts on one mesh | mean of the four (drag, lift) |
+|---|---|---|---|---|---|---|
+| ctc05 relax1 | 0.44 | 0.21 | 0.36 | 0.66 | 3 keep, 1 refuse | +0.36, -0.33: keep |
+| ctc05 relax2 | 0.68 | 0.56 | 0.49 | 0.68 | 1 keep, 3 refuse | +0.60, -0.39: refuse |
+| KP08 relax1 | 0.38 | 0.31 | 0.35 | 0.38 | 4 keep | +0.35, 0.00: keep |
+| KP08 relax2 | 0.92 | 1.00 | 1.00 | 0.92 | 4 refuse | +0.96, -0.07: refuse |
+| heat sink relax1 | 0.24 | 0.34 | 0.28 | 0.28 | 4 keep | +0.28, +0.17: keep |
+| heat sink relax2 | 0.45 | 0.67 | 0.93 | 0.45 | 2 keep, 2 refuse | +0.62, +0.39: refuse |
+| ctc04 relax1 | 0.52 | 0.16 | 0.16 | 0.60 | 2 keep, 2 refuse | +0.24, +0.34: keep |
+| ctc04 relax2 | 0.57 | 0.49 | 0.55 | 0.72 | 1 keep, 3 refuse | +0.53, +0.51: refuse |
+
+- **One standard deviation of a change from placement to placement is 0.13% in lift, 0.11% in drag and 0.05% in side
+  force** (pooled over the eight). Five of the eight candidates got both verdicts.
+- Setting a candidate beside the original on the SAME placement matters: on ctc05 and the heat sink, beside the original
+  on another one the lift change varies three to five times as much.
+- On the means one level is inside the budget on all four parts and two levels on none. Three live verdicts were the
+  mesh's: ctc05 and ctc04 saved 37% and 39%, not 0.8% and 3.7%; the heat sink 27.5%, not 38.8%.
+
+**So the check measures again where one mesh cannot tell** (`flow_check.verdict`, `cfd_check_job`). What is judged is the
+mean over placements. A candidate is decided once its mean stands two standard errors clear of the budget on either side,
+and otherwise measured on the next placement beside the original on the same one, three in all, when the mean alone
+decides. At 0.13% one mesh keeps what reads under 0.24% and refuses what reads over 0.76%. Replayed over the readings
+above, in every order of three out of the four, each candidate gets one verdict. These are the same readings the 0.13%
+came from; parts outside the eight have yet to test it. A check that ends before it can tell says `undecided`. A further
+placement is rendered with the first by the product's own code and travels as the two dictionaries that differ. The wall
+(7200 s) is unchanged: a round is the original and whichever candidates are still open, so ctc04, the slowest so far at
+some 20 minutes a round, should come to about an hour.

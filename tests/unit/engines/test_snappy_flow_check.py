@@ -62,17 +62,15 @@ def test_a_solve_that_failed_or_left_no_forces_is_not_read_as_a_flow(tmp_path):
     assert F.read_flow(tmp_path, tf)["why"] == "no force record"
 
 
-def test_a_candidates_change_is_judged_on_every_quantity_against_the_budget_and_the_noise():
+def test_a_candidates_change_is_judged_on_every_quantity_against_the_budget():
     ref = {"drag": 0.02, "lift": 0.0, "side": 0.0}
     c = F.change({"drag": 0.0201, "lift": 0.00005, "side": 0.0}, ref)
     assert c["drag"] == pytest.approx(0.005) and c["lift/drag"] == pytest.approx(0.0025)
-    v = F.verdict(c, 0.005)
-    assert v["accept"] and v["quantity"] == "drag"
-    v = F.verdict({"drag": -0.022, "side/drag": -0.017}, 0.005, floor={"drag": 0.0015})
-    assert not v["accept"] and v["worst"] == pytest.approx(0.022) and not v["within_noise"]
-    # a change under the mesh's own floor is the noise's, said so
-    assert F.verdict({"drag": 0.006}, 0.005, floor={"drag": 0.008})["within_noise"]
-    assert not F.verdict({}, 0.005)["accept"]
+    v = F.verdict([c], 0.005)
+    assert v["decided"] and v["accept"] and v["quantity"] == "drag"
+    v = F.verdict([{"drag": -0.022, "side/drag": -0.017}], 0.005, noise=0.0013, most=3)
+    assert v["decided"] and not v["accept"] and v["worst"] == pytest.approx(0.022)
+    assert not F.verdict([], 0.005)["accept"] and not F.verdict([{}], 0.005)["decided"]
     assert math.isfinite(F.change({"drag": 1.0, "lift": 0, "side": 0}, {"drag": 2.0, "lift": 0, "side": 0})["drag"])
 
 
@@ -130,8 +128,8 @@ def test_a_change_inside_the_budget_is_refused_when_an_unsettled_solve_could_put
     assert c["drag"] == pytest.approx(0.002)
     u = F.uncertainty(cand, ref)
     assert u["drag"] == pytest.approx(0.004) and u["lift/drag"] == 0.0
-    assert F.verdict(c, 0.005)["accept"]                    # the change alone fits
-    v = F.verdict(c, 0.005, uncertain=u)                    # ...but it may be off by twice itself
+    assert F.verdict([c], 0.005)["accept"]                  # the change alone fits
+    v = F.verdict([c], 0.005, uncertain=[u])                # ...but it may be off by twice itself
     assert not v["accept"] and v["worst"] == pytest.approx(0.006) and v["quantity"] == "drag"
 
 
@@ -146,3 +144,53 @@ def test_an_original_is_settled_when_it_converged_or_its_tail_moves_less_than_th
 def test_a_case_solved_again_reads_nothing_of_its_last_solve():
     fields = F.solve_commands(F.TestFlow(flow=(1, 0, 0), length_m=0.05))[0]
     assert fields.startswith("rm -rf 0 [1-9]* processor* postProcessing && ")
+
+
+def _rule(seen, most=3):
+    """The verdict as the check reaches it: one placement at a time until it is decided."""
+    for n in range(1, len(seen) + 1):
+        v = F.verdict(seen[:n], 0.005, noise=0.0013, most=most)
+        if v["decided"]:
+            return v["accept"], n
+    return None, len(seen)
+
+
+def test_one_mesh_decides_only_what_its_noise_could_not_turn():
+    assert _rule([{"drag": 0.0005}]) == (True, 1) and _rule([{"drag": 0.0092}]) == (False, 1)
+    assert _rule([{"drag": 0.0045}]) == (None, 1) and _rule([{"drag": 0.0066}]) == (None, 1)
+    # ...and every quantity has to be clear of the budget for a keep
+    assert _rule([{"drag": 0.0001, "lift/drag": 0.0040}]) == (None, 1)
+    # once every placement is in, their mean decides however near it is
+    assert _rule([{"drag": 0.0047}, {"drag": 0.0049}, {"drag": 0.0048}]) == (True, 3)
+    # two placements further apart than the noise asked for are themselves the noise
+    assert _rule([{"drag": 0.0060}, {"drag": -0.0030}]) == (None, 2)
+
+
+#: drag, lift and side changes (% of the drag) of four live parts one and two feature levels relaxed, on three
+#: placements of the mesh and on the live check's (16 Dec, CFD-NOTES)
+MEASURED = {
+    ("ctc05", 1, True): [(.44, -.43, .06), (.21, -.06, .02), (.36, -.19, .07), (.43, -.66, -.03)],
+    ("ctc05", 2, False): [(.68, -.43, .20), (.56, -.18, .30), (.49, -.32, .08), (.68, -.64, .09)],
+    ("kp08", 1, True): [(.38, .04, -.01), (.31, -.10, .03), (.35, -.03, .05), (.38, .09, 0)],
+    ("kp08", 2, False): [(.92, -.06, -.01), (1.0, -.06, -.01), (1.0, -.19, -.01), (.92, .04, 0)],
+    ("heatsink", 1, True): [(.24, .23, .03), (.34, .18, -.05), (.28, .07, .02), (.28, .22, .02)],
+    ("heatsink", 2, False): [(.45, .45, -.01), (.67, .35, -.10), (.93, .32, .01), (.45, .42, -.03)],
+    ("ctc04", 1, True): [(.34, .52, -.05), (.16, .08, -.03), (.12, .16, -.01), (.34, .60, -.06)],
+    ("ctc04", 2, False): [(.54, .57, -.10), (.49, .37, -.09), (.55, .39, -.11), (.55, .72, -.10)],
+}
+
+
+@pytest.mark.parametrize("part,level,kept", list(MEASURED))
+def test_a_measured_candidate_gets_one_verdict_whichever_placements_it_was_measured_on(part, level, kept):
+    import itertools
+    seen = [dict(zip(("drag", "lift/drag", "side/drag"), (x / 100 for x in c), strict=True))
+            for c in MEASURED[part, level, kept]]
+    assert {_rule(list(o))[0] for o in itertools.permutations(seen, 3)} == {kept}
+
+
+def test_a_candidate_is_set_beside_the_original_on_its_own_placement_and_one_without_either_is_left_out():
+    ok = {"ok": True, "drag": 0.02, "lift": 0.0, "side": 0.0}
+    refs = [ok, {**ok, "drag": 0.04}, {**ok, "settled": False}, ok]
+    cands = [{**ok, "drag": 0.0202}, {**ok, "drag": 0.0402}, ok, {"ok": False}]
+    changes, uncertain = F.compared(cands, refs)
+    assert [c["drag"] for c in changes] == [pytest.approx(0.01), pytest.approx(0.005)] and len(uncertain) == 2

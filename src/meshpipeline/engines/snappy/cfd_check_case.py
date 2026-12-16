@@ -39,6 +39,20 @@ def standard_box(bbox_min: Sequence[float], bbox_max: Sequence[float], length: f
     return lo, hi
 
 
+def placed_box(box: tuple[Sequence[float], Sequence[float]], analysis: dict, budget: int,
+               fraction: float) -> tuple[list[float], list[float]]:
+    """`box` moved by `fraction` of a background cell along every axis: the same case with its cells falling elsewhere
+    on the part, for what the mesh's placement does to the flow read from it (flow_check.verdict). The cell is the one
+    the ORIGINAL part's case is rendered with, so every case of a placement is moved by the same length."""
+    from meshpipeline.cad.analysis import recommend_refinement
+    from meshpipeline.engines.snappy.snappy_runner import background_grid
+    lo, hi = [float(v) for v in box[0]], [float(v) for v in box[1]]
+    ext = [hi[i] - lo[i] for i in range(3)]
+    div, _ = background_grid(ext, recommend_refinement(analysis, max_cells=int(budget))["base_cell"])
+    step = [fraction * ext[i] / div[i] for i in range(3)]
+    return [lo[i] + step[i] for i in range(3)], [hi[i] + step[i] for i in range(3)]
+
+
 def longest_axis(bbox_min: Sequence[float], bbox_max: Sequence[float]) -> tuple[float, float, float]:
     """The flow for a part whose run named none: along its longest extent."""
     ext = [float(bbox_max[i]) - float(bbox_min[i]) for i in range(3)]
@@ -80,4 +94,4 @@ def render_check_case(surface, workspace: Path | str, *, budget: int, flow: Sequ
             "feature_offset": int(feature_offset), "bbox": [list(analysis["bbox_min"]), list(analysis["bbox_max"])]}
 
 
-__all__ = ["DOWNSTREAM_L", "UPSTREAM_L", "longest_axis", "render_check_case", "standard_box"]
+__all__ = ["DOWNSTREAM_L", "UPSTREAM_L", "longest_axis", "placed_box", "render_check_case", "standard_box"]

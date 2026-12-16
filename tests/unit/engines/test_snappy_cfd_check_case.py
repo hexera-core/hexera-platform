@@ -64,3 +64,20 @@ def test_a_relaxation_never_goes_under_the_surface_level(tmp_path, offset):
     surface = prepared_surface(_box_stl(tmp_path / "block.stl"))
     r = C.render_check_case(surface, tmp_path / f"c{offset}", budget=500_000, flow=(1, 0, 0), feature_offset=offset)
     assert r["feature_level"] >= max(r["surface_level"])
+
+
+def test_a_further_placement_is_the_same_case_with_its_background_grid_moved_a_fraction_of_a_cell(tmp_path):
+    import re
+
+    from meshpipeline.cad.analysis import analyze_surface
+    surface = prepared_surface(_box_stl(tmp_path / "block.stl"))
+    box = C.standard_box((0, 0, 0), (0.04, 0.02, 0.01), 0.04, (1.0, 0.0, 0.0))
+    placed = C.placed_box(box, analyze_surface(surface), 500_000, 1 / 3)
+    C.render_check_case(surface, tmp_path / "own", budget=500_000, flow=(1, 0, 0), box=box)
+    C.render_check_case(surface, tmp_path / "again", budget=500_000, flow=(1, 0, 0), box=placed)
+    own, again = ((tmp_path / d / "system" / "blockMeshDict").read_text() for d in ("own", "again"))
+    cells = re.search(r"hex \([^)]*\)\s*\(([^)]*)\)", own)
+    assert cells and cells.group(0) in again and own != again              # as many cells, elsewhere
+    for i, div in enumerate(int(v) for v in cells.group(1).split()):
+        cell = (box[1][i] - box[0][i]) / div
+        assert placed[0][i] - box[0][i] == pytest.approx(cell / 3) == placed[1][i] - box[1][i]

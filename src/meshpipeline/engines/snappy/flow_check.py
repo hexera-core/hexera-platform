@@ -11,11 +11,12 @@ flow in and out wherever it goes - and the flow may come from any direction the 
 What is compared is the force on the body: drag along the flow, lift and side force across it (as a change per unit of
 the reference drag, since on a symmetric part they are near zero). A candidate - a B-rep package or a relaxed
 refinement - is meshed and solved the same way as the original, and each quantity's change is judged against the
-budget (owner, 12 Dec: 0.5% on every flow quantity) and the noise of the mesh itself."""
+budget (owner, 12 Dec: 0.5% on every flow quantity), over as many placements of the mesh as its noise asks (verdict)."""
 from __future__ import annotations
 
 import math
 import re
+import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,8 @@ TOL_U = 1e-6
 #: half the tail's range is how far that mean may be off (read_flow "spread"; uncertainty()).
 TAIL_EVERY = 50
 TAIL_KEEP = 10
+#: how many standard errors clear of the budget a mean change must stand for no further placement to be asked (verdict)
+NOISE_MARGIN = 2.0
 
 _HEADER = ("FoamFile {{ version 2.0; format ascii; class {cls}; object {obj}; }}\n")
 
@@ -229,20 +232,41 @@ def settled(flow: Mapping, budget: float) -> bool:
     return bool(flow.get("ok")) and all(v / 2.0 <= budget for v in uncertainty(flow, flow).values())
 
 
-def verdict(changes: Mapping[str, float], budget: float, floor: Mapping[str, float] | None = None,
-            uncertain: Mapping[str, float] | None = None) -> dict:
-    """Whether a candidate's flow changes fit the budget: {"accept", "worst", "quantity", "within_noise"} - accept when
-    every change, widened by how far it may be off (`uncertain`: uncertainty()), is within the budget; `worst` is the
-    largest so widened. `within_noise` when the largest is under the mesh's own floor for it (the change cannot be told
-    from the mesh's jitter: a refusal there is the noise's, and said so)."""
-    if not changes:
-        return {"accept": False, "worst": None, "quantity": None, "within_noise": False, "why": "no flow quantity"}
-    u = uncertain or {}
-    q, worst = max(((k, abs(v) + float(u.get(k) or 0.0)) for k, v in changes.items()), key=lambda kv: kv[1])
-    noise = (floor or {}).get(q)
-    return {"accept": worst <= budget, "worst": worst, "quantity": q,
-            "within_noise": noise is not None and worst <= float(noise)}
+def compared(candidate: Sequence[Mapping], reference: Sequence[Mapping]) -> tuple[list[dict], list[dict]]:
+    """A candidate's flows beside the reference's, one per placement of the mesh and each against the reference ON THE
+    SAME PLACEMENT: (changes, uncertainties). A placement either did not solve on, or whose reference never settled, is
+    left out."""
+    pairs = [(c, r) for c, r in zip(candidate, reference, strict=False)
+             if c.get("ok") and r.get("ok") and r.get("settled") is not False and r.get("drag")]
+    return [change(c, r) for c, r in pairs], [uncertainty(c, r) for c, r in pairs]
 
 
-__all__ = ["ITERATIONS", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "force_command", "read_flow",
-           "settled", "solve_commands", "uncertainty", "verdict", "write_flow_setup"]
+def verdict(changes: Sequence[Mapping[str, float]], budget: float, *, noise: float = 0.0, most: int = 1,
+            uncertain: Sequence[Mapping[str, float]] = ()) -> dict:
+    """Whether a candidate's flow fits the budget, from its changes on one or more placements of the mesh: {"decided",
+    "accept", "worst", "quantity", "changes"}.
+
+    WHERE THE MESH'S CELLS FALL MOVES THE ANSWER. The same candidate on another placement of the background grid reads a
+    change `noise` away (one standard deviation), so what is judged is the MEAN over the placements, and it is decided
+    only once it stands NOISE_MARGIN standard errors clear of the budget, on either side - or once `most` placements
+    are in, when the mean alone decides. The noise is taken as what the placements themselves show where that is more.
+
+    `changes` is each quantity's mean; `worst` the largest of them, widened by how far an unconverged solve may be off
+    (`uncertain`: uncertainty())."""
+    n = len(changes)
+    if not n or not changes[0]:
+        return {"decided": False, "accept": False, "worst": None, "quantity": None, "changes": {}}
+    mean, worst, off = {}, {}, {}
+    for q in changes[0]:
+        seen = [float(c[q]) for c in changes]
+        mean[q] = math.fsum(seen) / n
+        worst[q] = abs(mean[q]) + math.fsum(float(u.get(q) or 0.0) for u in uncertain) / n
+        off[q] = NOISE_MARGIN * max(noise, statistics.stdev(seen) if n > 1 else 0.0) / math.sqrt(n)
+    top = max(worst, key=lambda q: worst[q])
+    clear = all(worst[q] + off[q] <= budget for q in worst) or any(worst[q] - off[q] > budget for q in worst)
+    return {"decided": clear or n >= most, "accept": worst[top] <= budget, "worst": worst[top], "quantity": top,
+            "changes": mean}
+
+
+__all__ = ["ITERATIONS", "NOISE_MARGIN", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "compared",
+           "force_command", "read_flow", "settled", "solve_commands", "uncertainty", "verdict", "write_flow_setup"]

@@ -183,3 +183,86 @@ def test_the_mesh_runner_sends_the_cfd_check_engine_to_the_check(tmp_path, monke
                         lambda *a, **k: pytest.fail("a CFD check is not a mesh of the run"))
     out = mr.run("gs://b/jobs/x/input.tar.gz", "gs://b/jobs/x/output.tar.gz", CFD_CHECK_ENGINE, 3600)
     assert out["cases"] == {"orig": {"ok": True}} and uploaded and uploaded[0]["cases"]
+
+
+def _placed(ws: Path, names=("orig", "relax1", "relax2"), *, most: int = 3) -> None:
+    """The cases and their further placements, as the caller renders them: whole cases, one file of each its own."""
+    for name in names:
+        cd = _case(ws, name, flow=True)
+        (cd / "input.stl").write_text("the surface")
+        (cd / "system" / "blockMeshDict").write_text("placement 0")
+        for n in range(1, most):
+            import shutil
+            again = ws / J.PLACEMENTS / str(n) / name
+            shutil.copytree(cd, again)
+            (again / "system" / "blockMeshDict").write_text(f"placement {n}")
+    J.pack(ws, [{"name": n, "solve": True, "flow": (1, 0, 0), "length_m": 0.05} for n in names],
+           reference={"name": names[0], "budget": 0.005, "noise": 0.0013})
+
+
+def _drags(monkeypatch, drags: dict) -> list:
+    """Every solve's drag by case, one per placement; what was solved, on which placement, in order."""
+    solved: list = []
+
+    def solve(cd, tf, *, bashrc, until, nproc=1):
+        assert (cd / "input.stl").read_text() == "the surface", "a thinned placement was not made whole"
+        n = int((cd / "system" / "blockMeshDict").read_text().split()[-1])
+        solved.append((cd.name, n))
+        drag = drags[cd.name][n]
+        return {"ok": drag is not None, "converged": True, "drag": drag, "lift": 0.0, "side": 0.0,
+                "spread": {"drag": 0.0, "lift": 0.0, "side": 0.0}}
+    monkeypatch.setattr(J, "_solve", solve)
+    return solved
+
+
+def test_a_further_placement_travels_as_the_files_that_differ(tmp_path):
+    _placed(tmp_path)
+    sent = sorted(str(f.relative_to(tmp_path / J.PLACEMENTS)) for f in (tmp_path / J.PLACEMENTS).rglob("*") if f.is_file())
+    assert sent == sorted(f"{n}/{c}/system/blockMeshDict" for n in (1, 2) for c in ("orig", "relax1", "relax2"))
+    assert json.loads((tmp_path / J.MANIFEST).read_text())["reference"]["placements"] == 3
+
+
+def test_only_a_candidate_one_mesh_cannot_decide_is_measured_again_beside_the_original_until_it_can(
+        tmp_path, fakes, monkeypatch):
+    _placed(tmp_path)
+    fakes["cells"] = {"relax1": 700, "relax2": 500}
+    # relax1 reads +0.6%, then +0.1% twice: kept on its mean. relax2 reads +2%: refused at once
+    solved = _drags(monkeypatch, {"orig": [1.0, 1.1, 1.2], "relax1": [1.006, 1.1011, 1.2012], "relax2": [1.02, 0, 0]})
+    r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
+    assert solved == [("orig", 0), ("relax1", 0), ("relax2", 0), ("orig", 1), ("relax1", 1), ("orig", 2), ("relax1", 2)]
+    assert [p["flow"]["drag"] for p in r["cases"]["relax1"]["placements"]] == [1.1011, 1.2012]
+    assert "placements" not in r["cases"]["relax2"] and not (tmp_path / J.PLACEMENTS).exists()
+
+
+def test_a_check_every_candidate_of_which_is_clear_at_once_is_one_placement_long(tmp_path, fakes, monkeypatch):
+    _placed(tmp_path)
+    fakes["cells"] = {"relax1": 700, "relax2": 1000}                          # relax2 saves nothing: never solved
+    solved = _drags(monkeypatch, {"orig": [1.0], "relax1": [1.001]})
+    J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
+    assert solved == [("orig", 0), ("relax1", 0)]
+
+
+def test_a_placement_the_original_did_not_solve_on_measures_nobody_and_the_next_is_tried(tmp_path, fakes, monkeypatch):
+    _placed(tmp_path, ("orig", "relax1"))
+    fakes["cells"] = {"relax1": 700}
+    solved = _drags(monkeypatch, {"orig": [1.0, None, 1.0], "relax1": [1.004, 1.0, 1.001]})
+    r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
+    assert solved == [("orig", 0), ("relax1", 0), ("orig", 1), ("orig", 2), ("relax1", 2)]
+    first, second = r["cases"]["relax1"]["placements"]
+    assert "flow" not in first and second["flow"]["drag"] == 1.001            # in step with the original's own
+
+
+def test_no_placement_is_started_on_too_little_of_the_shared_wall(tmp_path, fakes, monkeypatch):
+    _placed(tmp_path, ("orig", "relax1"))
+    fakes["cells"] = {"relax1": 700}
+    solved = _drags(monkeypatch, {"orig": [1.0, 1.0, 1.0], "relax1": [1.004, 1.004, 1.004]})
+    clock = {"t": 0.0}
+    monkeypatch.setattr(J.time, "monotonic", lambda: clock["t"])
+    slow = J._solve
+
+    def solve(cd, tf, **k):
+        clock["t"] += 500.0
+        return slow(cd, tf, **k)
+    monkeypatch.setattr(J, "_solve", solve)
+    r = J.run_cfd_check(tmp_path, timeout=1030, bashrc="/bashrc")
+    assert solved == [("orig", 0), ("relax1", 0)] and "placements" not in r["cases"]["relax1"]

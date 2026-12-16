@@ -196,7 +196,7 @@ def test_the_shadow_is_queued_after_a_run_only_when_it_delivered_and_is_wanted(m
     assert len(started) == 1
 
 
-def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None):
+def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None, rendered=None):
     """build() over a STEP part with the kernel, the staging and the rendering faked: which packages it makes."""
     from meshpipeline.cad.simplify import cfd_package as P
     from meshpipeline.contracts import geometry_source as G
@@ -214,7 +214,13 @@ def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None):
     import meshpipeline.cad.analysis as A
     monkeypatch.setattr(A, "analyze_surface", lambda s: {"bbox_min": (0, 0, 0), "bbox_max": (0.2, 0.08, 0.006), "L": 0.2})
     import meshpipeline.engines.snappy.cfd_check_case as C
-    monkeypatch.setattr(C, "render_check_case", lambda *a, **k: {"feature_level": 5})
+    monkeypatch.setattr(C, "placed_box", lambda box, a, budget, f: ([v + f for v in box[0]], [v + f for v in box[1]]))
+
+    def render(surface, ws, *, box, **k):
+        if rendered is not None:
+            rendered.append((ws, box))
+        return {"feature_level": 5}
+    monkeypatch.setattr(C, "render_check_case", render)
     import meshpipeline.pipeline.simplify_attempt as SA
     monkeypatch.setattr(SA, "_derived_source", lambda g, p, name="": g)
 
@@ -241,3 +247,40 @@ def test_a_package_of_holes_alone_is_not_made_twice(monkeypatch, tmp_path):
     plan, made = _built(monkeypatch, tmp_path, {"hole0": "hole"})
     assert made == [None] and "holes" not in plan["candidates"]
     assert plan["skipped"]["holes"] == "the package removed no round or chamfer: it is the same part"
+
+
+def _measured(relaxed, *, most=3, refs=None):
+    """judge() of one candidate measured on several placements: its drag on each, the original's 0.020 unless given."""
+    refs = refs or [0.020] * len(relaxed)
+    def case(cells, drags):
+        first, *more = [{"ok": True, "cells": cells, "flow": _flow(d)} for d in drags]
+        return {**first, "placements": more} if more else first
+    plan = {"candidates": {"relax1": {"kind": "mesh"}}, "skipped": {}, "placements": most}
+    return S.judge({"cases": {"original": case(1_000_000, refs), "relax1": case(600_000, relaxed)}}, plan)
+
+
+def test_a_candidate_measured_on_several_placements_is_judged_on_their_mean_and_each_is_recorded(shadow):
+    # ctc04's relax1: +0.60% on the live check's mesh, refused; +0.08% and +0.16% on two others
+    j = _measured([0.02012, 0.020016, 0.020032])
+    row = j["candidates"]["relax1"]
+    assert row["verdict"] == "keep" and row["worst"] == pytest.approx(0.0028)
+    assert [e["drag"] for e in row["each"]] == [0.006, 0.0008, 0.0016] and row["cells_saved"] == pytest.approx(0.4)
+    assert len(j["original"]["placements"]) == 2
+
+
+def test_a_candidate_too_near_the_budget_when_the_check_ended_is_undecided_not_guessed(shadow):
+    assert _measured([0.020080])["candidates"]["relax1"]["verdict"] == "undecided"     # +0.40% on one mesh of three
+    assert _measured([0.020080], most=1)["candidates"]["relax1"]["verdict"] == "keep"  # ...the only one asked for
+    assert _measured([0.020010])["candidates"]["relax1"]["verdict"] == "keep"          # +0.05%: one was enough
+
+
+def test_every_case_is_rendered_again_for_each_further_placement(monkeypatch, tmp_path):
+    rendered: list = []
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CFD_PLACEMENTS", 3)
+    plan, _ = _built(monkeypatch, tmp_path, {"hole0": "hole"}, rendered=rendered)
+    assert plan["placements"] == 3
+    root = tmp_path / "ws"
+    assert [str(p.relative_to(root)) for p, _ in rendered] == [
+        f"{d}/{n}" for n in ("original", "package") for d in ("cases", "placements/1", "placements/2")]
+    boxes = [b for _, b in rendered]
+    assert boxes[:3] == boxes[3:] and len({str(b) for b in boxes}) == 3       # the original's placements, for every case

@@ -81,6 +81,14 @@ CAD_SIMPLIFY_CFD: str = optional_env("CAD_SIMPLIFY_CFD", "off")
 CAD_SIMPLIFY_CFD_CHECK_CELLS: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_CELLS", "1000000"))
 #: the most a flow quantity may move for a candidate to be kept (owner, 12 Dec: 0.5% on every flow quantity)
 CAD_SIMPLIFY_CFD_BUDGET: float = float(optional_env("CAD_SIMPLIFY_CFD_BUDGET", "0.005"))
+#: THE CHECK'S OWN NOISE: one standard deviation of a candidate's change from one placement of the background grid to
+#: another, as a fraction of the drag. Measured at the 1M plan on ctc05, KP08, the heat sink and ctc04, one and two
+#: levels relaxed, three placements each: lift 0.13%, drag 0.11%, side force 0.05% (CFD-NOTES, 16 Dec). On one placement
+#: five of those eight candidates were kept or refused by where the cells fell.
+CAD_SIMPLIFY_CFD_NOISE: float = float(optional_env("CAD_SIMPLIFY_CFD_NOISE", "0.0013"))
+#: ...so a candidate too near the budget to tell is measured again on another placement, beside the original on the same
+#: one, up to this many in all; their mean is judged (1: every verdict on one placement)
+CAD_SIMPLIFY_CFD_PLACEMENTS: int = int(optional_env("CAD_SIMPLIFY_CFD_PLACEMENTS", "3"))
 #: the mesh-level candidates: how many feature levels below the recommended one (one level halved the cells inside the
 #: budget on three parts; two saved three quarters and moved one part's drag 1.06% - CFD-NOTES, 14 Dec)
 CAD_SIMPLIFY_CFD_RELAX: str = optional_env("CAD_SIMPLIFY_CFD_RELAX", "1,2")
