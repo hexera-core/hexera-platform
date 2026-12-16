@@ -237,6 +237,22 @@ def test_a_plan_under_the_ceiling_is_still_refused_on_the_along_cell():
     assert refuse_for_along_cell(_window_plan(finer)) == ""
 
 
+def test_the_along_refusal_says_nothing_about_an_across_cell_it_never_measured():
+    """A coarse along cell on an UNMEASURED across cell is not refused on this part's table.
+
+    The frontier is seventeen arms on one customer surface. Another part's along pitch is its own
+    feature pitch and this measurement does not reach it; refusing on the strength of a measurement
+    of a different geometry is the error the refuted error-per-cell ratio made.
+    """
+    _w, _t, _c = WALL_POSITION_FRONTIER["Y11"]
+    stranger = (3.0e-06, _w[1], _w[2])
+    assert not any(abs(w[0] - stranger[0]) <= 1e-6 * w[0]
+                   for w, _tt, _cc in WALL_POSITION_FRONTIER.values())
+    plan = _window_plan(stranger)
+    assert plan.wall_cell_m[2] == pytest.approx(ALONG_CELL_OFF_THE_CAD_M, rel=1e-9)
+    assert refuse_for_along_cell(plan) == ""
+
+
 def test_the_along_refusal_leaves_a_plan_that_is_not_castellated_alone():
     """A ladder plan is a staircase by construction and is refused next door, not here."""
     wall, _tail, _cells = WALL_POSITION_FRONTIER["Y11"]

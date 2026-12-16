@@ -2061,12 +2061,23 @@ def refuse_for_along_cell(plan: Plan) -> str:
 
     A plan that is not castellated is not this recipe and is not refused here: the ladder's own
     lattice is a staircase by construction and `refuse_for_angled_wall` answers for it.
+
+    AND IT REFUSES NOTHING IT HAS NOT MEASURED. The frontier is seventeen arms on ONE customer
+    surface, so a plan whose across cell is not one the table carries is a shape this measurement
+    says nothing about, whatever its along cell is - the along pitch of another part is that part's
+    own feature pitch and lands wherever it lands. Refusing on the strength of a measurement of a
+    different geometry is the same error as the error-per-cell ratio this strand refuted, so an
+    unmeasured across cell returns "" and the plan goes to the gates.
     """
     if not plan.castellated:
         return ""
     along = next(i for i in range(3) if i not in (plan.across_axis, plan.depth_axis))
     got = plan.wall_cell_m[along]
     if got < ALONG_CELL_OFF_THE_CAD_M * (1 - 1e-9):
+        return ""
+    across = plan.wall_cell_m[plan.across_axis]
+    if not any(abs(w[0] - across) <= 1e-6 * max(w[0], across)
+               for w, _t, _c in WALL_POSITION_FRONTIER.values()):
         return ""
     at_bar = [n for n, (w, t, _c) in WALL_POSITION_FRONTIER.items()
               if abs(w[2] - ALONG_CELL_OFF_THE_CAD_M) <= 1e-12 * ALONG_CELL_OFF_THE_CAD_M]
