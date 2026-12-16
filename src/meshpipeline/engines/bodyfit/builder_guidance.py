@@ -20,7 +20,9 @@ BRIEFING = Briefing(
                        "split, never authored. The declared inlet and outlet name the openings "
                        "the coolant actually reaches; which ones those are is measured from the "
                        "passage, not chosen."),
-    domain_default="conjugate heat transfer with body-fitted channel walls",
+    # NOT "body-fitted channel walls": the wall this route delivers is on the cell lattice
+    # (0.0000% of the delivered plate's angled wall kept). See `spec.delivered_mesh`.
+    domain_default="conjugate heat transfer with wall-resolved channels",
 )
 
 __all__ = ["BRIEFING"]

@@ -13,7 +13,11 @@ MESH_ENGINES: Final[dict[str, str]] = {
     "snappy_multiregion": "snappyHexMesh multi-region",
     "snapgrid":           "Snap-grid multi-region (ECXML)",
     "cfmesh_conjugate":   "Conjugate (coolant + metal)",
-    "bodyfit":            "Conjugate, body-fitted walls (coolant + metal)",
+    # NOT "Conjugate, body-fitted walls": this is the name on the button a customer clicks in the
+    # engine picker, and the walls it delivers are squared onto the cell lattice - 0.0000% of the
+    # delivered plate's 17.7987% angled wall area kept. What it does deliver, and what separates it
+    # from the row above, is the cells ACROSS the passage. See `engines/bodyfit/spec.py`.
+    "bodyfit":            "Conjugate, wall-resolved channels (coolant + metal)",
     "vmtk":               "VMTK",
 }
 

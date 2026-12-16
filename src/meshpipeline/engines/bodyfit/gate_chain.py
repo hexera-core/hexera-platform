@@ -432,10 +432,15 @@ BODYFIT_GATES: tuple[GateSpec, ...] = (
                     "rather than as one merged block - which is its verdict on each region's "
                     "validity, not a count of how many separate pieces that region is in",
              cause=FailureCause.MESH_QUALITY),
+    # THIS SENTENCE IS PUBLISHED AS A PASSED CHECK, so it may not name a fit this engine does not
+    # declare. It read "which is what makes this mesh body-fitted rather than staircased", and the
+    # route delivers a wall on the cell lattice (`spec.delivered_mesh.walls`): a part this gate
+    # passes is one whose own walls LIE ON that lattice, which is a wall in the right place and is
+    # not a snap. The claim is now the measurement, which is what the gate actually made.
     GateSpec(key="wall_position", check=_gate_position, section=FailureSection.GEOMETRY,
-             proves="Your channel walls sit on the CAD surface, measured as the exact distance "
-                    "from each wall face to the part - which is what makes this mesh body-fitted "
-                    "rather than staircased",
+             proves="Your channel walls sit where your CAD surface is, measured as the exact "
+                    "distance from each wall face to the part and reported per axis - not assumed "
+                    "from the cell size, and not an average that a million tiny faces could carry",
              cause=FailureCause.MESH_QUALITY),
     GateSpec(key="cells_across", check=_gate_across, section=FailureSection.GEOMETRY,
              proves="There are enough cells across your narrowest channel to resolve the flow in "

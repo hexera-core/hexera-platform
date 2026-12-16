@@ -200,6 +200,32 @@ def cells_across_for(fidelity: str) -> int:
     return FIDELITY_ACROSS.get(fidelity or DEFAULT_FIDELITY, FIDELITY_ACROSS[DEFAULT_FIDELITY])
 
 
+def offaxis_pct_of(fluid_stl) -> float | None:
+    """How much of this part's wetted area is angled off every mesh axis, or None when unreadable.
+
+    ONE READER FOR TWO DECISIONS. `surface_levels_for` asks it to decide whether body-fitting this
+    part would buy anything, and `drive` asks it for `preflight.check_plan`, which refuses a plan
+    whose angled wall the shipped lattice cannot keep (`preflight.refuse_for_angled_wall`). Two
+    calls of `measure.surface_offaxis_share` and not one shared value, deliberately: it costs
+    0.106 s on the customer's 52,334-triangle coolant against a 3.874139 h mesh, and the price of a
+    cached share is a second answer to the same question that can go stale.
+
+    None IS UNREADABLE AND IS NOT ZERO. A surface this route could not measure is not evidence of a
+    part with no angled wall; both callers treat None as "this says nothing" rather than as a pass.
+    `geometry.compose` refuses an unreadable surface on its own next.
+    """
+    if fluid_stl is None:
+        return None
+    from meshpipeline.engines.bodyfit.measure import surface_offaxis_share
+
+    try:
+        return surface_offaxis_share(fluid_stl)
+    except (OSError, ValueError) as exc:
+        logger.info("bodyfit: the coolant surface's angle could not be read (%s), so neither the "
+                    "recipe nor the pre-flight can read it", exc)
+        return None
+
+
 def surface_levels_for(state, workspace=None, fluid_stl=None) -> tuple[int, str]:
     """How many snappy surface levels this attempt asks for, and WHY, in one sentence.
 
@@ -270,15 +296,7 @@ def surface_levels_for(state, workspace=None, fluid_stl=None) -> tuple[int, str]
             "no body-fitted wall was required in the brief, so this plan takes the shipped "
             "refineMesh ladder and no surface level. That wall is axis-aligned: the ladder "
             "subdivides the lattice and nothing snaps off it")
-    share = None
-    if fluid_stl is not None:
-        from meshpipeline.engines.bodyfit.measure import surface_offaxis_share
-
-        try:
-            share = surface_offaxis_share(fluid_stl)
-        except (OSError, ValueError) as exc:
-            logger.info("bodyfit: the coolant surface's angle could not be read (%s), so the "
-                        "brief decides the recipe alone", exc)
+    share = offaxis_pct_of(fluid_stl)
     if share is not None and share < OFFAXIS_FLOOR_PCT:
         return DEFAULT_SURFACE_LEVELS, (
             f"the brief requires a {want} wall and this part does not have one to fit: "
@@ -507,11 +525,18 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # than defaulted in `check_plan` so it cannot be skipped by omission. The name travels into the
     # customer's refusal text ("only 18.80% of the box to be meshed is inside your coolant"), so it
     # is the word the brief uses and not an internal one.
+    #
+    # `offaxis_pct` IS WHAT MAKES THE ANGLED-WALL REFUSAL REACHABLE, and it is measured here on
+    # EVERY attempt rather than only on one that asked for a body-fitted wall. `gates.gate_angle`
+    # refuses a mesh for keeping too little of the part's angled wall whatever the brief said, and
+    # the shipped lattice keeps 0.0000% of it - so a customer who said nothing used to mesh for
+    # 3.874139 h and be refused at the manifest. See `preflight.refuse_for_angled_wall`.
     refusal = PF.check_plan(composed.plan, passage_m=composed.across_passage_m,
                             available_bytes=available_bytes(ws), workspace=ws,
                             surface_bounds={
                                 "coolant": (composed.fine_field.lo, composed.fine_field.hi)},
-                            fidelity=fidelity, coarser_fidelity=_coarser(fidelity))
+                            fidelity=fidelity, coarser_fidelity=_coarser(fidelity),
+                            offaxis_pct=offaxis_pct_of(fluid_stl))
     if refusal is not None:
         logger.warning("bodyfit: the plan was refused before meshing - %s - job_id=%s",
                        refusal.facts.get("reason"), job_id)
@@ -601,5 +626,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 __all__ = ["BODY_FITTED_SURFACE_LEVELS", "BUILD_FAILED", "DEFAULT_FIDELITY",
            "DEFAULT_SURFACE_LEVELS", "FIDELITY_ACROSS", "FIDELITY_ORDER",
            "GEOMETRY_UNREADABLE", "NO_COOLANT", "NO_SOURCE", "PLAN_REFUSED",
-           "available_bytes", "cells_across_for", "drive", "recipe_for",
+           "available_bytes", "cells_across_for", "drive", "offaxis_pct_of", "recipe_for",
            "surface_levels_for"]

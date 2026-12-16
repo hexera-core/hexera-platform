@@ -291,18 +291,23 @@ SPEC = EngineSpec(
         "customer job - the mesh above was built by driving this package's own plan, dicts and "
         "stage chain directly, which is the half of the route that is measured."),
     descriptor=(
-        "Body-fitted meshing for ONE solid with coolant passages through it, when the walls have "
-        "to sit on the part rather than on the nearest cell face: a wall-resolved cold plate, a "
-        "water block whose pressure drop matters, a cooled package whose film coefficient is the "
-        "answer. The coolant is not a body in the file - it is the space inside the part - and "
-        "this engine finds it, measures it and meshes it. The background cell is ANISOTROPIC and "
-        "sized per axis from the measured passage: the channel width divided by the cells across "
-        "it, the channel height divided by the cells through it, and the part's own feature pitch "
-        "along it. One block per measured depth band, so a coarse axis lands on a real geometric "
-        "plane; one axis refined at a time; then snappyHexMesh snaps the channel walls onto the "
-        "CAD surface. The delivered wall position and the cells across the channel are MEASURED "
-        "off the mesh and gated. PRODUCES a coupled OpenFOAM case: each region its own polyMesh, "
-        "with regionProperties and a mapped interface."
+        "Wall-RESOLVED meshing for ONE solid with coolant passages through it: a cold plate whose "
+        "near-wall gradient matters, a water block whose pressure drop matters, a cooled package "
+        "whose film coefficient is the answer. The coolant is not a body in the file - it is the "
+        "space inside the part - and this engine finds it, measures it and meshes it. The "
+        "background cell is ANISOTROPIC and sized per axis from the measured passage: the channel "
+        "width divided by the cells across it, the channel height divided by the cells through "
+        "it, and the part's own feature pitch along it. One block per measured depth band, so a "
+        "coarse axis lands on a real geometric plane, and one axis refined at a time. That is "
+        "what it buys: twelve to fifteen cells across a 100 um channel at a cell count a uniform "
+        "mesh could not reach. WHAT IT DOES NOT BUY IS A BODY-FITTED WALL. The wall it delivers "
+        "sits on the cell lattice: measured on the first customer plate, 0.0000% of the CAD's "
+        "17.7987% angled wall area was kept. A part whose channel walls are already on the "
+        "lattice gets its walls exactly; a part with angled walls gets them squared onto the "
+        "grid, and that is refused before any mesher runs rather than delivered as a fit. The "
+        "delivered wall position and the cells across the channel are MEASURED off the mesh and "
+        "gated. PRODUCES a coupled OpenFOAM case: each region its own polyMesh, with "
+        "regionProperties and a mapped interface."
     ),
     _load_prompt=_prompt,
     _load_tools=_tools,
@@ -323,10 +328,21 @@ SPEC = EngineSpec(
         "is refused with both readings rather than meshed across their length."
     ),
     intake_advisories=(
-        "This route costs more than the cut-cell one and buys one thing: the channel walls sit on "
-        "the CAD instead of on the cell lattice. If the answer you need is a pressure drop, a "
-        "wall shear or a film coefficient, that is the thing you need. If you need a bulk "
-        "temperature rise, the cut-cell route delivers it for a fraction of the build.",
+        # THE ADVISORY A CUSTOMER READS AT INTAKE, and it said the opposite of what this route
+        # delivers: "buys one thing: the channel walls sit on the CAD instead of on the cell
+        # lattice". They sit on the lattice - 0.0000% of the delivered plate's 17.7987% angled
+        # wall area was kept - and a customer who reads this and then asks for a body-fitted wall
+        # is the 14 December loop, started here.
+        "This route costs more than the cut-cell one and buys ONE thing: resolution across the "
+        "passage - twelve to fifteen cells over a 100 um channel, on a cell sized per axis from "
+        "the part's own measurement. It does NOT buy a wall that follows your CAD: the wall it "
+        "delivers is squared onto the mesh's own grid, same as the cut-cell route, and how far "
+        "each wall face ends up from your surface is measured and reported with the mesh. If you "
+        "need a near-wall gradient resolved across the channel, that is the thing you need. If "
+        "you need a bulk temperature rise, the cut-cell route delivers it for a fraction of the "
+        "build. If you need the wall ON the surface, say so before anything runs - no engine here "
+        "delivers that on a part with angled channel walls, and it is better said now than after "
+        "the mesh.",
         "The coolant is found inside the part: the part must be a closed solid, and its passages "
         "must reach the outside at two places or more. A part with open-topped grooves and no lid "
         "has no enclosed coolant to find - send it with its lid on.",
@@ -432,7 +448,11 @@ SPEC = EngineSpec(
     deliverable=Deliverable(
         marker="constant/regionProperties",
         bundle="openfoam_bodyfit_case.tar.gz", prefix="openfoam_bodyfit_case",
-        label="OpenFOAM case (conjugate, body-fitted walls)",
+        # NOT "body-fitted walls" ANY MORE, and this is the label on the bundle the customer
+        # downloads - the last place the old claim survived after `delivered_mesh.walls` was
+        # corrected. The wall in this bundle is on the cell lattice (0.0000% of the plate's
+        # angled wall kept), so the label says what the route actually resolves.
+        label="OpenFOAM case (conjugate, wall-resolved channels)",
         members=(
             M("constant", kind="dir"),
             M("system", kind="dir"),
@@ -467,6 +487,45 @@ SPEC = EngineSpec(
     # is only switched to silently when it delivers at least what the approved one would, and
     # `walls` is ordered (base.WALL_FITS: staircased, then body-fitted). So a run approved on this
     # engine is never quietly moved to a cut-cell one.
+    #
+    # `walls="staircased"` ON THE ENGINE CALLED bodyfit, AND IT IS THE CORRECTION OF 15 DECEMBER.
+    # This field said "body-fitted" and nothing this engine builds is. What that one word did is
+    # the whole of the 14 December defect: `fitness._wall_fit_short` reads it to place an engine
+    # OUTSIDE when the brief requires a fit the engine cannot deliver, so declaring the stronger
+    # fit made this engine the ONLY one left standing on a sealed-coolant plate the moment the
+    # customer wrote "body-fitted walls" - and then the route had nothing to give them.
+    #
+    # DRIVEN END TO END, 15 Dec, over the real customer coolant
+    # (/home/rehaan/cust/t1/constant/triSurface/fluid.stl, 52,334 triangles) and the delivered
+    # plate's own report (/home/rehaan/harvest/result.json, 69,313,632 cells):
+    #
+    #   hop 0  `recommend` over the three able engines ranked THIS engine first and put
+    #          cfmesh_conjugate outside on "it delivers a staircased wall and this case requires a
+    #          body-fitted one" - on this field alone.
+    #   hop 1  `driver.recipe_for` answered baffled=True and `preflight.check_plan` REFUSED it.
+    #   hop 2  the squared grid the refusal offered composes the delivered plate cell for cell
+    #          (69,704,256 planned) and passed the pre-flight.
+    #   hop 3  `finalize.quality_of` + `BODYFIT_GATES` over that delivery's own report refuse it at
+    #          `wall_position`, both arms: 37.620% of the wall area beyond 5.0 um against a 0.100%
+    #          allowance, and `offaxis.mesh_pct` 0.0000% against the CAD's 17.7987% - `staircase:
+    #          true` in the facts - whereupon the customer is told "Tell me to use a body-fitted
+    #          mesh for this part", which is hop 1. The loop closed, with 3.874139 h of mesh in it.
+    #
+    # WHAT THE ENGINE HAS AND WHY NEITHER ARM IS ONE, both measured through the product's own two
+    # gates and both written up beside `preflight.BAFFLED_KEPT_BEST`: the pre-snap faceZone tops
+    # out at 36.6623% of the CAD's angled wall where `gates.ANGLE_RETENTION` asks for 80%, and
+    # buys every point of it in interface skewness (5.74 against checkMesh's own 4.0); snappy's
+    # castellation reaches 95.0101% and is refused for 1,908 illegal faces at 9.99 skewness, and
+    # the one clean castellated arm puts 3.25 cells across the 98.2422 um passage where
+    # `FLOOR_CELLS_ACROSS` asks for 12. The delivered ladder keeps 0.0000%, twice measured.
+    #
+    # SO THIS IS NOT A BAR THAT WAS MOVED TO GET A PASS - no bar moved. It is the one field that
+    # was telling the ranker something the gates refuse, said the way the gates read it. The
+    # consumers are `fitness._wall_fit_short` (ENG-1, where the engine is chosen),
+    # `fitness._weaker_wall_fit` (which now discloses the staircase UNPROMPTED to a customer who
+    # said nothing about the wall), `intake/executor`'s propose refusal, and
+    # `engine_fallback._changes`. Flipping it back needs a delivered mesh that passes
+    # `gate_position` and `gate_angle` on a part with an angled wall, not a better argument.
     # `prism_layers=False` AND IT IS NOT A TYPO. base.py defines the field as "can deliver the
     # near-wall prism layers a brief asks for, RELIABLY" - a static capability claim the fallback
     # ladder reads. The chain HAS a layers-only pass (dicts.add_layers_only, post-split by
@@ -489,7 +548,7 @@ SPEC = EngineSpec(
     # reason. 0.139 of 4 cannot be True. Note also that `gates.gate_layers` fails only a pass that
     # added NOTHING, so it reads 0.139 layers as a pass: the gate cannot be cited as evidence here.
     # Flipping this to True needs a measured layer stack on a snapped mesh, not a better argument.
-    delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="body-fitted", prism_layers=False),
+    delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="staircased", prism_layers=False),
     run_policy=RunPolicy(
         required_files=("bodyfit_plan.json", "constant/triSurface/fluid.stl"),
         # AN ESTIMATE, NOT A CAP. The run is WATCHED (`watched=True`, contracts/native_time): it is

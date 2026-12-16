@@ -253,100 +253,208 @@ CASTELLATED_PLATE_PRICE: dict[int, int] = {0: 69_704_256, 2: 292_218_807, 3: 289
 #: so the plate would create 7,928,859 baffles and the per-face model's multiplier is right.
 PLATE_PRE_SNAP_FACEZONE: int = 7_928_859
 
-#: HOW MANY MESH-WIDE MOTION PASSES THE SNAP TAKES, control against baffled: 18 against 288.
+#: HOW MANY MESH-WIDE MOTION PASSES THE SNAP TAKES, BY BAFFLE COUNT: 18 with none, 288 with either
+#: baffle count that was built. The key is the baffle count and 0 is the control arm.
 #:
 #: THIS IS THE SCALING LAW, and it is why pricing the baffles per baffled FACE is wrong. snappy
 #: prints one `Moving mesh using displacement scaling` line per motion pass and re-checks every
 #: face after each. The baffled arm takes 288 passes where the control takes 18 - 16.0x - and that
 #: count is INVARIANT over everything that was varied: all 12 of the paired draws behind
-#: `BAFFLED_PLATE_SNAP_HOURS`, three rank counts (8, 16, 32), and two different baffle counts
-#: (27,603 on the two-zone arm and 35,541 on the one-zone arm) gave 288 every time. A pass costs
-#: mesh-wide, per-CELL time; it does not cost per-baffle time.
+#: `BAFFLED_PLATE_SNAP_HOURS`, three rank counts (8, 16, 32), and BOTH baffle counts (27,603 on
+#: the two-zone arm and 35,541 on the one-zone arm). A pass costs mesh-wide, per-CELL time; it does
+#: not cost per-baffle time.
+#:
+#: KEYED BY BAFFLE COUNT SO THE INVARIANCE IS SAYABLE, which is a correction. It was
+#: `{"control", "baffled"}`, a shape that CANNOT express "two different baffle counts gave the same
+#: pass count" - the one claim the per-stage model rests on - and the test that was meant to guard
+#: that claim ended up asserting 288 == 288 against two literals in its own file with this constant
+#: never entering. `native.snappy_verdict` now counts the passes a run actually took and
+#: `gates.gate_snap` reads them against this table, so a run whose pass count has moved off the
+#: measurement says so on the run that moved it.
 #:
 #: SO THE COST LANDS WHERE THE CELLS ARE. Over the 12 draws the extra wall (baffled minus control)
-#: is 79.5% `Moved mesh` (min 77.1, max 80.7), 15.5% `Patch points smoothed` and 4.3%
-#: `Displacement smoothed` - 98.9% between them - and the `createZoneBaffles` stage itself is 0.2%.
-#: Only the patch-point term is zone-point work; the other two are mesh-wide.
-BAFFLED_SNAP_MOTION_PASSES: dict[str, int] = {"control": 18, "baffled": 288}
+#: is a median 79.50% `Moved mesh` (min 77.14, max 80.68), 15.47% `Patch points smoothed` and
+#: 4.27% `Displacement smoothed`, 98.78% of the extra between them pooled over the 12. Only the
+#: patch-point term is zone-point work; the other two are mesh-wide.
+BAFFLED_SNAP_MOTION_PASSES: dict[int, int] = {0: 18, 27_603: 288, 35_541: 288}
 
-#: WHAT A BODY-FITTED PLATE COSTS, in hours of snap: (min, median, max) over 12 paired draws.
+#: THE PLATE'S OWN CONTROL SNAP, STAGE BY STAGE, in seconds - the per-cell costs the baffled
+#: projection multiplies. Read off the delivered run's own `log.snappyHexMesh`
+#: (/home/rehaan/harvest/logs, 69,313,632 cells, 8 ranks) by summing every `<stage> in = N s` line
+#: of that log: `Moved mesh` over its 15 morph iterations, `Displacement smoothed` likewise,
+#: `Patch points smoothed` once, and `untouched` for the stages a faceZone does not enter - read
+#: mesh 46.31, surface intersections 90.23, checked initial mesh 46.17, wrote mesh 29.99, added
+#: patches 0.92, repatched 1.50, shell refinement 0.30, features 0.11, surfaces 0.04, curvature
+#: 0.03.
 #:
-#: THE SINGLE-DRAW RATIO WAS REPLACED BY A DISTRIBUTION, because the projection that shipped with
-#: the recipe (76e9fb4a4) rested on one draw. 12 fresh paired draws of the identical control and
-#: baffled arms, run strictly one container at a time on an idle 32-core box, give a baffled/control
-#: ratio of median 8.30 over min 7.02 and max 12.94; with the three historical draws of the same
-#: pair folded in (12.058, 9.558, 8.888) it is n=15, median 8.735, min 7.015, max 12.942 - a 1.84x
-#: spread. The 9.432 that was quoted is a HIGH draw, not a typical one, and the 1.098450 ms per
-#: baffled face that was quoted beside it is the MINIMUM of the 12 (median 1.2697, max 1.9085).
-#:
-#: THE PROJECTION IS PER STAGE AND THE PER-CELL COSTS ARE THE PLATE'S OWN. For each draw, that
-#: draw's own measured stage multipliers are applied to the plate control snap's own stage
-#: totals (`Moved mesh` 744.46 s, `Displacement smoothed` 1078.01 s, `Patch points smoothed`
-#: 157.27 s, 215.60 s of stages the zone does not touch), with the patch-point term rescaled by the
-#: plate's baffle density relative to the window (0.7938). Nothing per-cell is extrapolated
-#: across scale; only the dimensionless multipliers travel.
-#:
-#: WHICH REFUTES THE PER-FACE MODEL AND ACQUITS THE RATIO MODEL. Priced per baffled face the plate
-#: snap is 3.05 h. Priced per stage it is 6.13 h median - 2.0x that - and the reason is in
-#: `BAFFLED_SNAP_MOTION_PASSES`: 79.5% of the extra is a mesh-wide loop that the baffle count does
-#: not enter. The per-face model is the optimistic end of a range it does not reach, not a
-#: competing estimate.
-#:
-#: THE OTHER MODEL IS FINE AND SHOULD NOT BE "FIXED". Scaling the whole snap by the ratio gives
-#: 2,288.37 x 9.432 = 6.00 h, which is 2.3% off the per-stage median and well inside the range; at
-#: the 15-draw median ratio of 8.735 it gives 5.55 h, also inside. It survives because `Moved mesh`
-#: is a similar share of the control snap at both scales (27% on the window, 33% on the plate), so
-#: a uniform multiplier lands near a per-stage one. The 1.96x the two models disagreed by was not
-#: two defensible readings of the same evidence - it was one model right and one wrong.
-BAFFLED_PLATE_SNAP_HOURS: tuple[float, float, float] = (5.31, 6.13, 9.41)
+#: NOTHING PER-CELL TRAVELS ACROSS SCALE. The window's draws contribute dimensionless multipliers
+#: and nothing else; every second below is the plate's. The four rows sum to 2,195.34 of the
+#: 2,288.37 s `Finished meshing` that log reports - the 93.03 s outside them is `Created 0 baffles`
+#: 4.73, `Calculated surface displacement` 2.03 and 86.27 s snappy never attributes to a stage, and
+#: it is left out of the projection rather than scaled by a multiplier measured on something else.
+PLATE_CONTROL_SNAP_STAGES: dict[str, float] = {"Moved mesh": 744.46,
+                                               "Displacement smoothed": 1078.01,
+                                               "Patch points smoothed": 157.27,
+                                               "untouched": 215.60}
 
-#: WHAT THE CHAIN SPENDS WITH THE SNAP TAKEN OUT, in seconds: 15,669.5, which is 4.353 h.
+#: THE 12 PAIRED DRAWS, as (`Moved mesh`, `Displacement smoothed`, `Patch points smoothed`)
+#: baffled/control multipliers. Fresh draws of the identical control and baffled arms on the
+#: 246,624-cell window, run strictly one container at a time on an idle 32-core box, each arm's own
+#: `log.snappyHexMesh` read for the three stage totals (/home/rehaan/cust/dist/rows.txt).
 #:
-#: THIS IS THE FINDING THE BAFFLE ARITHMETIC KEPT HIDING. Corintis want the mesh in under 1 h and
-#: call 2 h the ceiling. The delivered staircase took 17,998 s of VM time, of which the snap STAGE
-#: is 2,328.5 s - so EVERYTHING ELSE is 15,669.5 s, 2.18x the ceiling ON ITS OWN. A snap that cost
-#: nothing at all would still miss the ceiling by more than a factor of two, and body-fitting is
-#: therefore not what puts this route outside the budget.
+#: THE RAW DRAWS ARE HERE BECAUSE A FROZEN TRIPLE CANNOT BE CHECKED. `BAFFLED_PLATE_SNAP_HOURS`
+#: shipped as three literals that nothing could re-derive, and they were wrong: re-derived from
+#: these draws the projection is 5.2636 / 6.0868 / 9.3612 h against the 5.31 / 6.13 / 9.41 that was
+#: published. Below, the triple is COMPUTED from this table and the plate's own stage ledger, so
+#: there is no literal left to drift.
 #:
-#: WHICH SNAP FIGURE IS NETTED OUT, because there are two and mixing them is a 40.13 s error that a
-#: test caught here. `report["seconds"]["snappyHexMesh"]` is the STAGE WALL, 2,328.5 s, and that is
-#: what this constant subtracts, because it is what the chain actually spent on the stage. snappy's
-#: own `Finished meshing in = 2288.37 s` is the INNER clock and is the right figure to scale when
-#: projecting the snap itself (`BAFFLED_PLATE_SNAP_HOURS` uses it). The 40.13 s between them is
-#: mpirun launch and teardown. Subtract the inner clock from the VM clock and this reads 15,709.63;
-#: that mixture is the same shape as the 45.0%-against-44.7% denominator bug `runner` records.
-#:
-#: WHERE IT GOES, from the delivered run's own ledger: 5,297.0 s in the 25 non-snap stages
-#: (`reconstructParMesh` 1,028.3, `splitMeshRegions` 903.6, `refine8` 637.5, `zones` 598.2,
-#: `redistributePar` 492.4, the two `checkMesh` 807.1 between them), 6,234.9 s in the unnamed
-#: measurement and index block that writes no stage log (`runner` names it), and 4,137.6 s of VM
-#: time outside the engine. Reaching 7,200 s means finding 8,469.5 s, and only the last two blocks
-#: are that big - neither of them is mesh construction.
-BODYFIT_NONSNAP_SECONDS: float = 15_669.5
+#: THE SPREAD IS THE FINDING AND NOT THE MEDIAN. Over these draws the whole-snap baffled/control
+#: ratio is median 8.2983 over min 7.0154 and max 12.9419; with the three historical draws of the
+#: same pair folded in (12.058, 9.558, 8.888) it is n=15, median 8.735, min 7.015, max 12.942 - a
+#: 1.84x spread. The 9.432 that shipped with the recipe (76e9fb4a4) is a HIGH draw of that
+#: distribution, not a typical one.
+BAFFLED_DRAW_MULTIPLIERS: tuple[tuple[float, float, float], ...] = (
+    (23.738854, 1.791506, 19.270270),
+    (21.186047, 1.571429, 22.189189),
+    (35.946667, 2.454545, 32.666667),
+    (35.921053, 2.522059, 27.500000),
+    (20.291667, 1.465278, 19.950000),
+    (25.013158, 1.957198, 17.108108),
+    (25.676329, 1.972973, 27.333333),
+    (22.326203, 1.510145, 19.428571),
+    (22.916230, 1.638554, 20.487179),
+    (19.591716, 1.419872, 20.967742),
+    (21.129032, 1.585271, 18.937500),
+    (23.698529, 1.724280, 22.344828))
 
-#: THE BAFFLED SNAP AGAINST RANK COUNT on the 246,624-cell window, in seconds of `Finished meshing`.
+#: THE WINDOW'S OWN BAFFLE DENSITY, in faces of pre-snap faceZone per cell: 35,541 of 246,624.
+#: Only the patch-point term is zone-point work, so only that term is rescaled from the window's
+#: density to the plate's - see `baffle_density_factor`.
+WINDOW_BAFFLE_DENSITY = (35_541, 246_624)
+
+#: THE DELIVERED PLATE'S OWN CELL COUNT, the denominator of its baffle density and of every share
+#: quoted against it: 69,313,632 (`report.snap.snapped_cells`, /home/rehaan/harvest/result.json).
+DELIVERED_PLATE_CELLS: int = 69_313_632
+
+
+def baffle_density_factor() -> float:
+    """The plate's pre-snap faceZone per cell over the window's - 0.793776.
+
+    THE PLATE IS LESS BAFFLE-DENSE THAN THE WINDOW, which is why a per-cell reading of the window
+    is not a per-face one: 0.1143910 interface faces per cell on the plate against 0.1441101 on the
+    window. The patch-point term is the only zone-point work in the snap, so it is the only term
+    the projection rescales by this.
+    """
+    wb, wc = WINDOW_BAFFLE_DENSITY
+    return (PLATE_PRE_SNAP_FACEZONE / DELIVERED_PLATE_CELLS) / (wb / wc)
+
+
+def projected_baffled_snap_hours() -> tuple[float, float, float]:
+    """(min, median, max) hours of snap for a body-fitted PLATE, over the 12 paired draws.
+
+    PER STAGE, with every per-cell cost the plate's own. For each draw, that draw's measured
+    multipliers are applied to `PLATE_CONTROL_SNAP_STAGES` - the plate's own control snap, stage by
+    stage - with the patch-point term rescaled by `baffle_density_factor`. Nothing per-cell is
+    extrapolated across scale; only the dimensionless multipliers travel, and the stages a faceZone
+    does not enter are carried at the plate's own cost.
+
+    WHICH REFUTES THE PER-FACE MODEL AND ACQUITS THE RATIO MODEL. Priced per baffled face the plate
+    snap is 3.05 h, under the minimum of this range. The reason is in `BAFFLED_SNAP_MOTION_PASSES`:
+    a median 79.50% of the extra is a mesh-wide motion loop the baffle count does not enter, so the
+    per-face model is the optimistic end of a range it does not reach rather than a competing
+    estimate. Scaling the whole snap by the ratio instead gives 2,288.37 x 9.432 = 6.00 h, 2.3% off
+    the median here, because `Moved mesh` is a similar share of the control snap at both scales
+    (27% on the window, 33% on the plate). The 1.96x the two models disagreed by was one model
+    right and one wrong, not two readings of the same evidence.
+    """
+    dens = baffle_density_factor()
+    hours = sorted((PLATE_CONTROL_SNAP_STAGES["Moved mesh"] * m
+                    + PLATE_CONTROL_SNAP_STAGES["Displacement smoothed"] * d
+                    + PLATE_CONTROL_SNAP_STAGES["Patch points smoothed"] * p * dens
+                    + PLATE_CONTROL_SNAP_STAGES["untouched"]) / 3600.0
+                   for m, d, p in BAFFLED_DRAW_MULTIPLIERS)
+    mid = len(hours) // 2
+    median = hours[mid] if len(hours) % 2 else (hours[mid - 1] + hours[mid]) / 2.0
+    return hours[0], median, hours[-1]
+
+
+#: WHAT A BODY-FITTED PLATE COSTS, in hours of snap: (min, median, max) = 5.2636 / 6.0868 / 9.3612.
+#: DERIVED, not frozen - see `projected_baffled_snap_hours` for the method and
+#: `BAFFLED_DRAW_MULTIPLIERS` for the draws it is derived from.
+BAFFLED_PLATE_SNAP_HOURS: tuple[float, float, float] = projected_baffled_snap_hours()
+
+#: THE DELIVERED STAIRCASE'S OWN CLOCK, in seconds: 13,946.9. ONE RUN, ONE LEDGER - every figure
+#: below comes from /home/rehaan/harvest/result.json and nothing is subtracted across runs.
 #:
-#: THE SNAP IS PARALLEL, which the engine's own state note denies ("The snap is a serial pass, so
-#: a bigger machine does not shorten it either", docs/semiconductor/BODYFIT_STATE.md). Measured on
-#: the identical baffled arm it is 226.14 s on one rank against a 51.27 s median on eight - 4.41x,
-#: 55% efficiency. That note is wrong about this route.
+#: THE PRICE USED TO BE A CROSS-RUN SUBTRACTION AND THAT IS WHAT THIS FIXES. `BODYFIT_NONSNAP_
+#: SECONDS` was 15,669.5 s: job **e98d484a**'s 17,998 s VM clock minus the **harvest** job's
+#: 2,328.5 s snap stage. Two provably distinct artifacts - e98d484a reported 23 stages with NO
+#: clock on any of them (so its snap stage has no wall to subtract and 2,328.5 cannot be its),
+#: 4,371,696 illegal faces, a serial tail, `cr_ws_zo2qkj7p_0` in the member that refused it, and
+#: its result was discarded on extraction; harvest reported 26 CLOCKED stages, 4,378,620 illegal
+#: faces, a decomposed tail and `cr_ws__ddil2zq_0`. The two differ in their returned bytes as well
+#: (44,280,598,536 against 43,718,737,739 raw). A difference of two runs' clocks is not a duration.
 #:
-#: BUT THIS WINDOW CANNOT PRICE THE PLATE'S RANKS, and the numbers above are reported as a window
-#: measurement and nothing more. At 32 ranks the window holds 7,707 cells a rank, where the plate
-#: at 69,313,632 cells would hold 2.17 M, so the window is communication-bound exactly where the
-#: plate would not be: 8 -> 16 is 51.27 -> 49.26 s, inside the draw-to-draw spread, and 32 ranks is
-#: 2.7x WORSE than 8. Read those as the window running out of work, not as the plate's ceiling.
+#: THE HARVEST LEDGER CLOSES, TO 0.2 s. `report["seconds"]` sums to 7,625.5 s over 26 clocked
+#: stages (snap 2,328.5, the other 25 stages 5,297.0); the unnamed measurement and index block that
+#: `runner` records adds 6,234.9, and 7,625.5 + 6,234.9 = 13,860.4 = `reproducibility.seconds`
+#: exactly. Add `return_seconds.scope` 86.2 and `vm_seconds.input` 0.5 and it is 13,947.1 against
+#: `vm_seconds.engine_and_scope` 13,946.9. So there is 86.5 s of time outside the engine on this
+#: run - NOT the 4,137.6 s "VM time outside the engine" that was published, which was the same
+#: cross-run subtraction's remainder and is retracted with it.
+DELIVERED_ENGINE_SECONDS: float = 13_946.9
+
+#: The snap STAGE wall on that run, `report["seconds"]["snappyHexMesh"]` - what the chain spent on
+#: the stage. snappy's own `Finished meshing in = 2288.37 s` is the INNER clock and is the figure to
+#: scale when projecting the snap itself (`PLATE_CONTROL_SNAP_STAGES` is read off that log); the
+#: 40.13 s between them is mpirun launch and teardown. Mixing the two is a 40.13 s error, the same
+#: shape as the 45.0%-against-44.7% denominator bug `runner` records.
+DELIVERED_SNAP_STAGE_SECONDS: float = 2_328.5
+
+#: The unnamed measurement and index block on that run - the interface measurement, the wall
+#: position against the CAD, the conformality check, the coupled case and the index loop, none of
+#: which writes a stage log. 44.7% of this run's engine clock and 2.7x its snap, and it is not mesh
+#: construction. `runner` carries the derivation.
+DELIVERED_MEASURE_BLOCK_SECONDS: float = 6_234.9
+
+#: WHAT THE CHAIN SPENDS WITH THE SNAP TAKEN OUT: 11,618.4 s, 3.227 h, 1.6137x the 2 h ceiling
+#: Corintis call the maximum (their target is 1 h, which it is 3.2272x). DERIVED from the two
+#: figures above, both of them the same run's.
 #:
-#: AND NO RANK SETTING CLOSES THE GAP ANYWAY, which is why this does not need settling.
-#: `BODYFIT_NONSNAP_SECONDS` is 15,669.5 s with the snap already taken out - 2.18x the 2 h ceiling
-#: on its own - so a snap reduced to ZERO by any number of ranks still misses the ceiling by more
-#: than two. Raising `determinism.SNAPPY_HARD_MAX_RANKS` (12) is the user's decision and nothing
-#: here touches it; priced against this route it buys at most the snap, and the snap is not what
-#: breaks the budget.
+#: THE FINDING SURVIVES THE CORRECTION BUT NOT AT THE OLD SIZE. The retracted 15,669.5 was quoted
+#: as "2.18x the ceiling ON ITS OWN"; the honest figure is 1.61x. A snap reduced to zero still
+#: misses the ceiling, so body-fitting is still not the whole of what puts this route outside the
+#: budget - but it misses by 1.61x and not by more than two, and the claim that "a free snap would
+#: still miss it by more than a factor of two" is withdrawn.
 #:
-#: THE INVARIANTS HELD AT EVERY RANK COUNT, which is what makes the rows comparable: 35,541 baffles
-#: and 288 motion passes at 8, 16 and 32, and 246,624 cells in AND out of all of them.
-BAFFLED_WINDOW_SNAP_BY_RANKS: dict[int, float] = {1: 226.14, 8: 51.27, 16: 49.26, 32: 140.43}
+#: WHERE IT GOES, from the same ledger: 5,297.0 s in the 25 non-snap stages (`reconstructParMesh`
+#: 1,028.3, `splitMeshRegions` 903.6, `refine8` 637.5, `zones` 598.2, `redistributePar` 492.4, the
+#: two `checkMesh` 807.1 between them) and 6,234.9 s in the unnamed measurement and index block.
+#: TAKE THAT BLOCK OUT AND THE REST IS 512.0 s OVER: 13,946.9 - 6,234.9 = 7,712.0 s, 1.0711x the
+#: ceiling, and 5,383.5 s - 0.7477x, INSIDE it - with the snap stage out as well. The block that is
+#: not mesh construction is the one that decides whether this route can be inside the budget at
+#: all, which is the opposite of where a 15,669.5 s non-snap figure pointed.
+BODYFIT_NONSNAP_SECONDS: float = DELIVERED_ENGINE_SECONDS - DELIVERED_SNAP_STAGE_SECONDS
+
+
+def projected_baffled_build_hours() -> tuple[float, float, float]:
+    """(best, median, worst) hours a BODY-FITTED plate build would take, end to end.
+
+    `BODYFIT_NONSNAP_SECONDS` is this engine's measured cost with the snap taken out, and the snap
+    is the only stage the baffles change - every other stage runs on the same lattice with the same
+    cell count, which is what `BAFFLED_SNAP_MOTION_PASSES` and the invariant 246,624 cells in and
+    out of all three rank counts establish. So the build is the one plus the other: 8.49 h at the
+    most favourable of twelve draws, 9.31 h median, 12.59 h at the worst.
+
+    WHAT READS THIS. `preflight.refuse_for_wall_fit` - the refusal that stops a baffled plan before
+    the mesher - quotes it, because the cost of the attempt is why the refusal is worth having. It
+    reports HOURS and not a verdict: the ceiling they are judged against is a customer's number
+    (Corintis say 1 h, 2 h maximum) and not this engine's, and hard-coding one customer's budget as
+    an engine constant is how a bar nobody can trace gets shipped.
+    """
+    return tuple((BODYFIT_NONSNAP_SECONDS + h * 3600.0) / 3600.0  # type: ignore[return-value]
+                 for h in BAFFLED_PLATE_SNAP_HOURS)
+
 
 #: HOW WIDE A FLOAT MAY MISS A BAND FACE AND STILL BE ON IT, in metres. 1 pm: the depth planes
 #: this route lands on are measured off a CAD surface in millimetres and carried through a JSON

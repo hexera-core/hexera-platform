@@ -453,7 +453,26 @@ def _wall_fit(f: Mapping) -> tuple[str, str]:
 
     NO MESH WAS BUILT, and that is said first: it is the difference between this and every other
     MESH_QUALITY sentence, and it is the only part of it the customer is being charged nothing for.
+
+    AND THE ALTERNATIVE IT USED TO OFFER WAS A MESH THE SAME ENGINE REFUSES, which is the 15
+    December correction. The second sentence read "I can build the mesh this engine does deliver -
+    walls squared onto its own grid, every cell well formed - and tell you exactly how far each wall
+    face sits from your surface". Driven end to end on the customer's own plate: taking that offer
+    composes the delivered 69,704,256-cell plan, which passes the pre-flight, meshes for 3.874139 h,
+    and is then refused by this engine's own `wall_position` gate - 37.620% of the wall area beyond
+    5.0 um against a 0.100% allowance and 0.0000% of the CAD's 17.7987% angled wall kept - whose
+    advice is `_staircase`'s "tell me to use a body-fitted mesh for this part", i.e. the ask that
+    was refused one hop earlier. `staircase_refused_too` is the fact that closes that loop:
+    `preflight.angled_wall_undeliverable` sets it from the part's own angled-wall share, and the
+    offer is not made when the engine would refuse it.
+
+    `asked` SAYS WHOSE SENTENCE THIS IS. True when the customer required the fit - this is the
+    answer to their ask. False when they said nothing about the wall and the PART decided: they are
+    not being told about a recipe they asked for, they are being told their part cannot be meshed
+    here at all, so the sentence may not open with "you asked for".
     """
+    if f.get("asked") is False:
+        return _angled_wall(f)
     kept = _as_number(f.get("kept_pct"))
     floor = _as_number(f.get("retention_floor_pct"))
     clean = _as_number(f.get("kept_clean_pct"))
@@ -469,15 +488,67 @@ def _wall_fit(f: Mapping) -> tuple[str, str]:
         if clean is not None:
             said += (f". Settled down until that checker passes, the same recipe reaches "
                      f"{clean:.0f}%")
-    return ("No mesh was built, and nothing was spent on one. You asked for walls that follow your "
+    what = ("No mesh was built, and nothing was spent on one. You asked for walls that follow your "
             "CAD surface, and this mesher has no setting that delivers them on a mesh it would "
-            "also accept" + said + ".",
-            "Two ways forward, and the choice is yours. I can build the mesh this engine does "
-            "deliver - walls squared onto its own grid, every cell well formed - and tell you "
-            "exactly how far each wall face sits from your surface, so you can judge whether that "
-            "matters for what you are solving. Or, if the wall has to be on the surface, say so and "
-            "I will come back with what a surface-fitted mesh of this part would take and what it "
-            "would cost, before anything runs.")
+            "also accept" + said + ".")
+    if not f.get("staircase_refused_too"):
+        return (what,
+                "Two ways forward, and the choice is yours. I can build the mesh this engine does "
+                "deliver - walls squared onto its own grid, every cell well formed - and tell you "
+                "exactly how far each wall face sits from your surface, so you can judge whether "
+                "that matters for what you are solving. Or, if the wall has to be on the surface, "
+                "say so and I will come back with what a surface-fitted mesh of this part would "
+                "take and what it would cost, before anything runs.")
+    angled = _as_number(f.get("offaxis_cad_pct"))
+    because = (f" - {angled:.1f}% of its wall area is angled, and a mesh squared onto a grid keeps "
+               f"none of that" if angled is not None else "")
+    return (what + " The squared-grid mesh it does build is not an alternative for this part "
+                   "either: this engine's own wall check refuses it" + because + ".",
+            "Nothing here will mesh your part the way you need it, and running it again would "
+            "spend hours to reach the same answer. Say so and I will come back with what a "
+            "surface-fitted mesh of this part would take and what it would cost, before anything "
+            "runs - or, if a wall squared onto a grid is in fact good enough for what you are "
+            "solving, tell me that and I will mesh it on the engine that delivers one and tell you "
+            "exactly how far each wall face ends up from your surface.")
+
+
+def _angled_wall(f: Mapping) -> tuple[str, str]:
+    """The same refusal for a customer who never asked about the wall, and whose PART decided.
+
+    `_wall_fit` above answers an ask. This answers a part: `gates.gate_angle` refuses any mesh that
+    kept less than the retention floor of the angled wall the CAD has, whatever the brief said, and
+    the shipped lattice keeps 0.0000% of it - so on an angled part every plan this route can build
+    is a mesh its own gate refuses, and the only honest place to say that is before the mesher.
+
+    IT IS THE SENTENCE 14 DECEMBER DID NOT HAVE. That customer said nothing about the wall, got no
+    refusal before the build, paid 3.874139 h for a 69,313,632-cell mesh, and then read `_staircase`
+    - which is this sentence told four hours late and with a bill attached.
+    """
+    angled = _as_number(f.get("offaxis_cad_pct"))
+    floor = _as_number(f.get("retention_floor_pct"))
+    said = ""
+    if angled is not None:
+        said = (f": {angled:.1f}% of your part's wall area is angled away from any flat grid "
+                "direction, and the mesh this engine builds squares the wall onto its grid, so it "
+                "keeps none of that")
+        if floor is not None:
+            said += f" where it has to keep {floor:.0f}%"
+    return ("No mesh was built, and nothing was spent on one. Your part's channel walls cannot be "
+            "meshed the way this engine meshes walls" + said + ".",
+            # THE CLAIM IS BOUNDED TO WHAT WAS MEASURED. Ranked over the whole registry on a
+            # sealed-coolant plate (15 Dec), every engine that can mesh a coolant cut out of the
+            # metal declares a wall squared onto a grid; the engines that declare the fit are
+            # single-region ones that cannot build the coupled case at all. So the sentence is
+            # about the meshers that can take THIS kind of part, which is the true statement, not
+            # about every mesher in the catalogue.
+            "This is not something a finer mesh fixes - smaller steps are still steps - and it is "
+            "not a fault in your file. It needs a mesher that snaps the cells onto your surface, "
+            "and for a coolant that has to be cut out of the metal every mesher I can use here "
+            "puts the wall on a grid instead. Tell me and I will come back with what a "
+            "surface-fitted mesh of this part would take and what it would cost, before anything "
+            "runs. If a wall squared onto a grid is good enough for what you are solving, say so "
+            "and I will mesh it on the engine that delivers one and tell you exactly how far each "
+            "wall face ends up from your surface.")
 
 
 def _quality(f: Mapping) -> tuple[str, str]:

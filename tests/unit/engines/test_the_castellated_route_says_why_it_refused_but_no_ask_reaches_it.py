@@ -190,10 +190,17 @@ def test_the_default_path_asks_for_no_level_and_says_why():
     "the walls must be body fitted, not staircased",
 ])
 def test_a_brief_that_requires_a_body_fitted_wall_gets_castellation(said):
-    """The engine declares `delivered_mesh.walls = "body-fitted"`, and `fitness.recommend` reads
-    that one static string to pick this route. A default recipe whose wall is 100.0000%
-    axis-aligned makes that declaration false, and 14 December is what the false declaration cost:
-    the recommendation flipped to this engine on the turn the customer wrote the words."""
+    """A brief that required the fit reaches the castellated recipe, which is the only one measured
+    to put this part's wall off an axis.
+
+    THE DECLARATION THAT ROUTED THE ASK HERE IS GONE, 15 December: `delivered_mesh.walls` said
+    "body-fitted", `fitness.recommend` reads that one static string to pick a route, and a default
+    recipe whose wall is 100.0000% axis-aligned made it false - which is what 14 December cost. It
+    now declares the staircase it builds, so the ranker no longer sends a body-fitted ask here
+    (`test_the_body_fitted_loop_costs_the_customer_nothing.py`). What this still holds is that the
+    recipe is REACHABLE when it is asked for programmatically: `surface_levels_for` is a reader of
+    the brief and is unchanged, and the castellated plan is still priced and still refused by the
+    same machinery."""
     from meshpipeline.pipeline.engine_fallback import wall_fit_request
     assert wall_fit_request(said) == "body-fitted", "the reader does not see this as a request"
     levels, why = D.surface_levels_for({"request_txt": said})

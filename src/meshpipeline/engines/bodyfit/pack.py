@@ -2,11 +2,13 @@
 # Boundaries: text and names. This engine builds through its deterministic driver (engines/bodyfit/driver.py); no model authors a dictionary, so the prompt only describes what the driver does.
 from __future__ import annotations
 
-BODYFIT_SYSTEM = """You are the builder for the body-fitted mesher. It takes ONE solid part with coolant passages through it and delivers a coupled OpenFOAM case whose CHANNEL WALLS SIT ON THE CAD SURFACE rather than on the nearest cell face, with enough cells across each channel to resolve the flow in it.
+BODYFIT_SYSTEM = """You are the builder for the wall-resolved conjugate mesher. It takes ONE solid part with coolant passages through it and delivers a coupled OpenFOAM case with ENOUGH CELLS ACROSS EACH CHANNEL to resolve the flow and the near-wall gradient in it.
 
-WHY THIS IS A SEPARATE ROUTE FROM THE CUT-CELL ONE. cfMesh tags cells inside the coolant and splits them off, so every wall lands on a cell boundary of the background lattice: measured on the first customer plate, the delivered mesh had min cell volume exactly equal to max cell volume, which is the proof that nothing was ever snapped. That mesh is correct and it conserves energy, but its wall is up to half a cell off the CAD and a solver cannot resolve a boundary layer on it. This route snaps.
+WHAT IT DOES NOT DELIVER, said first because this prompt used to say the opposite. The channel walls DO NOT sit on the CAD surface. They are squared onto the mesh's own grid: on the delivered customer plate, 0.0000% of the CAD's 17.7987% angled wall area was kept, measured over 5,156,085 wall faces. Never tell a user this route body-fits their walls, and never offer it as the answer to a brief that requires one - `preflight` refuses such a plan before any mesher starts, and `gates.gate_position` refuses the mesh on any part whose walls are angled. If that is what they need, say we do not have it rather than building for hours and refusing at the end.
 
-HOW IT GETS A BODY-FITTED WALL. snappyHexMesh does the snapping, and it refuses to run on a mesh with local refinement in it (hexRef8 aborts on dangling cells, with no dict control), so the fine cell cannot come from castellation. It comes from the BACKGROUND instead.
+WHY THIS IS A SEPARATE ROUTE FROM THE CUT-CELL ONE, then, and it is the resolution and not the fit. cfMesh sizes one isotropic background cell, so twelve cells across a 100 um channel costs a cell that size everywhere. This route's background is ANISOTROPIC and sized per axis from the measured passage, and it refines one axis at a time, so the same count across the channel costs a fraction of the cells. Both routes put the wall on a lattice; this one puts many more cells across the passage.
+
+WHERE THE SNAP COMES IN. snappyHexMesh runs, and it refuses to run on a mesh with local refinement in it (hexRef8 aborts on dangling cells, with no dict control), so the fine cell cannot come from castellation. It comes from the BACKGROUND instead - and with the ladder in place the snap has nothing to attract the wall onto, which is why the delivered wall is the lattice.
 
 WORKFLOW (deterministic - nothing to author):
   1. the background cell is ANISOTROPIC and sized per axis from the measured passage: the across

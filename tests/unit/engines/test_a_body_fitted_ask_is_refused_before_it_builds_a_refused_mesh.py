@@ -112,11 +112,20 @@ def test_the_refusal_names_both_gates_and_by_how_much():
     assert r.facts["ours_not_theirs"] is True, "the customer's file is sound; our recipe is not"
 
 
-def test_the_shipped_ladder_keeps_every_delivery_it_has():
-    """A plan that is not baffled is not this ask, and nothing here touches it."""
+def test_the_shipped_ladder_is_not_refused_by_THIS_arm():
+    """A plan that is not baffled is not this ask, so `refuse_for_wall_fit` is silent on it.
+
+    IT IS NOT UNREFUSED, and that is the 15 December correction to this test's own claim. It used
+    to say "refusing it here would refuse every delivery this engine has", which was true of THIS
+    arm and false of the engine: `gates.gate_angle` refuses the mesh the ladder builds whenever the
+    part has an angled wall, whatever the brief said. The refusal for that is
+    `preflight.refuse_for_angled_wall`, keyed on the part's own measured share and NOT on the
+    words, and it is tested in `test_the_body_fitted_loop_costs_the_customer_nothing.py`. No share
+    is passed here, which is what makes this arm the only one under test.
+    """
     assert _refusal(baffled=False) is None, (
-        "the staircase route says in the customer's own words that its wall is lattice-aligned "
-        "(driver.surface_levels_for); refusing it here would refuse every delivery this engine has")
+        "this arm answers 'the recipe you asked for cannot reach the fit', and an unbaffled plan "
+        "did not ask for it")
 
 
 def test_the_ask_and_the_refusal_are_wired_to_each_other():

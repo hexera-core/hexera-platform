@@ -87,6 +87,87 @@ REFUSAL_GATE = "bodyfit_plan"
 BAFFLED_KEPT_BEST = 0.366623
 BAFFLED_KEPT_CLEAN = 0.191074
 
+#: WHAT THE SHIPPED LADDER KEEPS OF AN ANGLED WALL, as the same share, and it is ZERO.
+#:
+#: Measured twice, on two meshes, with the product's own instrument (`measure.offaxis_pair` at the
+#: 10 degree test): the DELIVERED plate's own report carries `offaxis.mesh_pct` 0.0000% against the
+#: CAD's 17.798653623187864% over 5,156,085 wall faces
+#: (`/home/rehaan/harvest/result.json`, region fluid), and the control arm of the baffle sweep
+#: (`/home/rehaan/cust/rbz/ctl`, the shipped ladder with no baffle) reads 0.0000% against
+#: 30.432976484282715% in the window. A lattice does not hold an angled face; there is no setting
+#: of the ladder under which it could.
+LADDER_KEPT = 0.0
+
+
+def refuse_for_angled_wall(plan: Plan, offaxis_pct: float | None) -> str:
+    """Why a plan of the SHIPPED LADDER cannot be delivered for THIS part, or "" when it can.
+
+    THE REFUSAL ABOVE IS KEYED ON WHAT THE CUSTOMER SAID AND THE GATE IS KEYED ON THE PART, and
+    that gap is the whole of what this closes. `refuse_for_wall_fit` fires on `plan.baffled`, which
+    is set only when the brief REQUIRED a body-fitted wall. `gates.gate_angle` asks a different
+    question and does not care what was asked: it refuses any mesh that kept less than
+    `ANGLE_RETENTION` of the angled wall the CAD has, and `LADDER_KEPT` above is 0.0000%. So a
+    customer who said nothing about the wall, on a part with an angled one, got no refusal here at
+    all, meshed for 3.874139 h, and was refused at `wall_position` with `staircase: true` - which is
+    14 December exactly, and which is reachable again on any angled part.
+
+    DRIVEN, 15 December, through `finalize.quality_of` and the registered `BODYFIT_GATES` over the
+    delivered plate's own report: `wall_position` REFUSES on both arms - 37.620% of the wall area
+    beyond 5.0 um against the 0.100% tail allowance, and 0.0000% of the CAD's 17.7987% angled wall
+    kept against a band of 14.2389% to 26.6980% - and `cells_across` refuses beside it. 69,313,632
+    cells, every stage exit 0, both regions `Mesh OK`, a conformal interface, and nothing this
+    route may deliver.
+
+    AND THE LOOP IT BREAKS. The refusal `_wall_fit` used to offer this plan as the alternative to a
+    body-fitted ask ("I can build the mesh this engine does deliver - walls squared onto its own
+    grid"), so a customer who took that offer paid for the mesh above and was then told, by
+    `_staircase`, to "tell me to use a body-fitted mesh for this part" - the ask that was refused one
+    hop earlier. Refusing both plans here, before any mesher, is what makes the refusal happen ONCE
+    and cost nothing.
+
+    `ANGLE_MEANINGFUL_PCT` IS THE TRIGGER AND IT IS NOT A NEW BAR. It is the bar below which
+    `gate_angle` itself answers N/A - no angled wall to flatten, nothing to judge - and above which
+    a mesh that kept 0.0000% is refused. The same number already decides whether this route
+    castellates at all (`driver.OFFAXIS_FLOOR_PCT`). Nothing here moves a threshold; it reads the
+    gate's own two, on the one measurement that predicts its verdict.
+
+    A PART UNDER THAT FLOOR IS UNTOUCHED, and that is most of the corpus: its walls are already on
+    the lattice, the ladder puts the mesh on them, `gate_angle` answers N/A and `gate_position`
+    measures a wall where the part's own wall is. An UNMEASURED share is untouched too - a reading
+    this route could not take is not evidence of an angled wall, and `geometry.compose` refuses an
+    unreadable surface on the next line anyway.
+    """
+    # the baffle refusal has its own words for a baffled plan; one refusal only
+    return "" if plan.baffled else angled_wall_undeliverable(offaxis_pct)
+
+
+def angled_wall_undeliverable(offaxis_pct: float | None) -> str:
+    """`refuse_for_angled_wall`'s words, asked of the SHARE alone and not of a plan.
+
+    Both arms of `check_plan`'s wall-fit refusal need this answer: the baffled arm asks it to decide
+    whether it may still offer the squared grid, the unbaffled arm asks it as its own refusal. One
+    function so the two can never disagree about the same part.
+    """
+    if offaxis_pct is None:
+        return ""
+    from meshpipeline.engines.bodyfit.gates import ANGLE_MEANINGFUL_PCT, ANGLE_RETENTION
+
+    try:
+        share = float(offaxis_pct)
+    except (TypeError, ValueError):
+        return ""
+    if not share == share or share < ANGLE_MEANINGFUL_PCT:   # NaN, or no angled wall to flatten
+        return ""
+    return (f"{share:.4f}% of this part's wetted area is angled off every mesh axis, and the only "
+            f"recipe this route can deliver puts the wall on the cell lattice, which keeps "
+            f"{LADDER_KEPT * 100:.4f}% of that - measured on the delivered plate's own report and "
+            f"on the control arm of the baffle sweep. gates.gate_angle requires "
+            f"{ANGLE_RETENTION * 100:.0f}% of it and gates.gate_position then reads the same wall "
+            f"as out of place, so this plan would build a mesh this engine refuses, in full, every "
+            f"time. It is refused here instead of after the mesher. A part whose walls are already "
+            f"on the lattice - under {ANGLE_MEANINGFUL_PCT:g}% off-axis - is not this case and is "
+            f"meshed as before")
+
 #: The interface skewness the arm that keeps the most reads, per region, against
 #: `gates.INTERFACE_SKEW_BAR` - which is checkMesh's own 4.0, so checkMesh refuses it too
 #: (`***Max skewness = 5.74151166835, 7 highly skew faces detected` and `Failed 1 mesh checks.` on
@@ -102,8 +183,11 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     recipe, and the mesh that recipe builds is refused by TWO of this engine's own gates:
     `gates.gate_angle` on the angled wall it did not keep, and `gate_check_mesh` /
     `gates.gate_interface_skew` on the skewness the snap put in the interface. On the plate that is
-    5.00 h of meshing per attempt, every attempt the builder allows, each one deterministic and
-    identical - and then a refusal whose own advice (`contracts/failure_cause._staircase`) is "tell
+    a projected 8.49 to 12.59 h of meshing per attempt - the delivered staircase's own 3.87 h chain
+    with its snap stage replaced by the baffled projection, not the 5.00 h that used to be quoted
+    here, which was another job's VM clock - every attempt the builder allows, each one
+    deterministic and identical, and then a refusal whose own advice
+    (`contracts/failure_cause._staircase`) is "tell
     me to use a body-fitted mesh for this part", which is the request that started it.
 
     IT IS THE RECIPE THAT IS REFUSED AND NOT THE PART, which is why this reads no measurement of
@@ -123,13 +207,26 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     is right. This engine has no recipe that reaches it on a mesh it can also deliver, and saying
     so before the mesher is the only honest shape left.
 
-    A PLAN THAT IS NOT BAFFLED IS NOT THIS ASK and is untouched: the shipped ladder delivers a
-    lattice-aligned wall and `driver.surface_levels_for` says so in the words the customer used.
+    A PLAN THAT IS NOT BAFFLED IS NOT THIS ASK and is not refused HERE - it is refused next door by
+    `refuse_for_angled_wall`, on the part rather than on the words, because `gates.gate_angle` does
+    not care what was asked. This function answers "the recipe you asked for cannot reach the fit";
+    that one answers "the recipe that is left cannot be delivered for this part either".
+
+    AND WHAT THE ATTEMPT WOULD COST IS PART OF THE REFUSAL, because it is the whole reason the
+    refusal is worth having rather than a verdict after the fact. `plan.
+    projected_baffled_build_hours` prices it off the delivered plate's own ledger plus the baffled
+    snap projection - 8.49 h at the most favourable of twelve draws, 12.59 h at the worst - and
+    those hours are what a run that is not refused here spends before reaching the same answer. It
+    is HOURS and not a verdict against a budget: the ceiling is a customer's number (Corintis say
+    1 h, 2 h maximum) and not this engine's, and a bar nobody can trace back to a customer does not
+    belong in an engine constant.
     """
     if not plan.baffled:
         return ""
     from meshpipeline.engines.bodyfit.gates import ANGLE_RETENTION, INTERFACE_SKEW_BAR
+    from meshpipeline.engines.bodyfit.plan import projected_baffled_build_hours
 
+    best, _median, worst = projected_baffled_build_hours()
     return (f"a body-fitted wall was required, and the recipe this route reaches for it - the "
             f"pre-snap interface faceZone - is measured not to deliver one. The arm that keeps the "
             f"most angled wall keeps {BAFFLED_KEPT_BEST * 100:.2f}% of the CAD's, where "
@@ -139,15 +236,26 @@ def refuse_for_wall_fit(plan: Plan) -> str:
             f"checkMesh refuses it as well. The arm that passes checkMesh keeps "
             f"{BAFFLED_KEPT_CLEAN * 100:.2f}%, further under the floor, and the ladder between "
             f"them is monotone. This plan would build a mesh this engine refuses, in full, every "
-            f"time, so it is refused here instead of after the mesher")
+            f"time, and the full build is a projected {best:.2f} h at the most favourable of "
+            f"twelve measured draws and {worst:.2f} h at the worst, so it is refused here instead "
+            f"of after the mesher")
 
 
 def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_bounds: dict,
-               workspace=None, fidelity: str = "", coarser_fidelity: str = ""):
+               workspace=None, fidelity: str = "", coarser_fidelity: str = "",
+               offaxis_pct: float | None = None):
     """The refusal this plan earns, or None.
 
     Writes the record into `workspace` when one is given, which is the only thing that crosses
     from the builder to the executor.
+
+    `offaxis_pct` IS THE PART'S OWN ANGLED-WALL SHARE, `measure.surface_offaxis_share` over the
+    whole coolant surface - the same instrument and the same tolerance `gates.gate_angle` judges a
+    delivered mesh with. It is what makes `refuse_for_angled_wall` reachable. Optional and defaulted
+    to None, which means UNMEASURED and refuses nothing: a reading this route could not take is not
+    evidence of an angled wall. `driver.drive` measures it on every attempt (0.106 s on the
+    customer's 52,334-triangle coolant), so the refusal it unlocks is not skippable on the real
+    path.
 
     `surface_bounds` IS REQUIRED AND NOT DEFAULTED, deliberately. It maps a surface name to its
     measured bounds - `geometry.Composed.fine_field` is what the driver passes - and it is the only
@@ -221,10 +329,20 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_
     # to a customer who has already asked for the body-fitted mesh that branch recommends.
     if not why:
         from meshpipeline.engines.bodyfit.gates import ANGLE_RETENTION, INTERFACE_SKEW_BAR
+        from meshpipeline.engines.bodyfit.plan import projected_baffled_build_hours
 
+        # IS THE SQUARED GRID AN ALTERNATIVE FOR THIS PART. Read once and used by both arms below,
+        # because the answer is the same measurement either way: the ask decides WHICH refusal the
+        # customer reads, the part decides whether the other plan is worth offering. Without this
+        # the body-fitted refusal offered a mesh the gate chain refuses - see
+        # `refuse_for_angled_wall` for the 3.874139 h that cost.
+        _grid_refused = bool(angled_wall_undeliverable(offaxis_pct))
         why = refuse_for_wall_fit(plan)
         cause = FailureCause.MESH_QUALITY.value
         facts = {"wall_fit": True,
+                 # WHICH SENTENCE THE CUSTOMER GETS. True when they required the fit (this is the
+                 # answer to their ask); False when they said nothing and the part decided.
+                 "asked": True,
                  "kept_pct": round(BAFFLED_KEPT_BEST * 100, 4),
                  "kept_clean_pct": round(BAFFLED_KEPT_CLEAN * 100, 4),
                  "skew": list(BAFFLED_WORST_SKEW),
@@ -232,7 +350,36 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_
                  # moves the sentence the customer reads with it
                  "retention_floor_pct": round(ANGLE_RETENTION * 100, 4),
                  "skew_bar": INTERFACE_SKEW_BAR,
+                 # WHAT THE ATTEMPT THIS REFUSAL SAVES WOULD HAVE COST, in hours of build, as
+                 # (best, median, worst) over the twelve measured draws. The refusal's whole value
+                 # is that it is reached before the mesher rather than after it, and this is the
+                 # size of that difference - `plan.projected_baffled_build_hours` derives it from
+                 # the delivered plate's own ledger and the baffled snap projection.
+                 "projected_build_h": [round(h, 4) for h in projected_baffled_build_hours()],
+                 # THE OFFER THE REFUSAL MAY MAKE, and the one it may not. `_wall_fit` reads this
+                 # and drops "I can build the mesh this engine does deliver" when the engine's own
+                 # gates would refuse that mesh too.
+                 "staircase_refused_too": _grid_refused,
                  # a refusal about OUR recipe, never about their file
+                 "ours_not_theirs": True}
+        if _grid_refused and offaxis_pct is not None:
+            facts["offaxis_cad_pct"] = round(float(offaxis_pct), 4)
+    if not why:
+        # AND THE SAME REFUSAL FOR A CUSTOMER WHO NEVER ASKED, which is the arm 14 December was
+        # missing. Last, like the one above, so a plan that is misplaced, under-resolved or over
+        # memory is told about that first.
+        from meshpipeline.engines.bodyfit.gates import ANGLE_MEANINGFUL_PCT, ANGLE_RETENTION
+
+        why = refuse_for_angled_wall(plan, offaxis_pct)
+        cause = FailureCause.MESH_QUALITY.value
+        facts = {"wall_fit": True,
+                 "asked": False,
+                 "kept_pct": round(LADDER_KEPT * 100, 4),
+                 "retention_floor_pct": round(ANGLE_RETENTION * 100, 4),
+                 "meaningful_pct": ANGLE_MEANINGFUL_PCT,
+                 "offaxis_cad_pct": (round(float(offaxis_pct), 4)
+                                     if offaxis_pct is not None else None),
+                 "staircase_refused_too": True,
                  "ours_not_theirs": True}
     if not why:
         return None

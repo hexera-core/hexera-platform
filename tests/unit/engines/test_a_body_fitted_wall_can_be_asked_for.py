@@ -134,16 +134,39 @@ def test_the_requirement_is_what_moves_it_and_not_the_ranking_itself():
     asked = _plate(CUSTOMER)
     assert quiet.engine == "cfmesh_conjugate", (
         "with nothing required about the wall, the engine with the delivered meshes must still win")
-    assert asked.engine == "bodyfit"
+    assert asked.engine != "cfmesh_conjugate"
     assert next(f for f in quiet.fits if f.engine == "cfmesh_conjugate").turf != "outside"
 
 
 def test_an_engine_that_meets_the_requirement_is_not_ruled_out_by_it():
-    rec = _plate(CUSTOMER)
-    for name in ("bodyfit",):
-        fit = next(f for f in rec.fits if f.engine == name)
-        assert not any("staircased wall" in w for w in fit.turf_words), (
-            f"{name} declares a body-fitted wall, so the requirement says nothing about it")
+    """The rule only places an engine whose own declaration is short of what was required.
+
+    THE ENGINE THIS USED TO NAME WAS bodyfit, which declared a body-fitted wall and does not
+    deliver one - see `spec.delivered_mesh` and
+    `test_the_body_fitted_loop_costs_the_customer_nothing.py`. With that corrected, no REGISTERED
+    engine both declares the stronger fit and is able on a sealed-coolant plate, so the branch is
+    exercised on a real spec with its declared fit changed and nothing else, the way
+    `test_the_note_names_every_engine_the_requirement_cost` does below.
+    """
+    import dataclasses
+
+    from meshpipeline.engines import fitness as fit
+
+    real = get_spec("bodyfit")
+    fitted = dataclasses.replace(
+        real, delivered_mesh=dataclasses.replace(real.delivered_mesh, walls="body-fitted"))
+
+    def _spec(engine: str):
+        return fitted if engine == "bodyfit" else get_spec(engine)
+
+    traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
+    brief = brief_facts(request_txt=CUSTOMER, coolant_inside=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(fit, "_spec", _spec)
+        rec = fit.recommend(traits, list(ABLE), brief=brief)
+    row = next(f for f in rec.fits if f.engine == "bodyfit")
+    assert not any("staircased wall" in w for w in row.turf_words), (
+        "this spec declares a body-fitted wall, so the requirement says nothing about it")
 
 
 def test_the_rule_reads_each_engines_own_declaration():
@@ -188,7 +211,30 @@ def test_the_rule_reads_each_engines_own_declaration():
 
 
 def test_the_recommendation_says_the_requirement_is_what_ruled_the_others_out():
-    rec = _plate(CUSTOMER)
+    """The note lives on the RECOMMENDED engine's reason, so it needs a recommendation to sit on.
+
+    On the registry as it stands a body-fitted ask on this case recommends NOTHING - every able
+    engine declares a wall short of it - and that dead end is said by
+    `measured_choice.prompt_block` and by each engine's own row instead
+    (`test_the_body_fitted_loop_costs_the_customer_nothing.py`). This keeps the note's own branch
+    covered: one engine that meets the requirement, so there is a top for the note to explain.
+    """
+    import dataclasses
+
+    from meshpipeline.engines import fitness as fit
+
+    real = get_spec("bodyfit")
+    fitted = dataclasses.replace(
+        real, delivered_mesh=dataclasses.replace(real.delivered_mesh, walls="body-fitted"))
+
+    def _spec(engine: str):
+        return fitted if engine == "bodyfit" else get_spec(engine)
+
+    traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
+    brief = brief_facts(request_txt=CUSTOMER, coolant_inside=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(fit, "_spec", _spec)
+        rec = fit.recommend(traits, list(ABLE), brief=brief)
     assert rec is not None and rec.engine == "bodyfit"
     reason = (rec.reason or "").lower()
     assert "requires a body-fitted wall" in reason, rec.reason
@@ -207,19 +253,32 @@ def test_the_requirement_is_not_mentioned_when_it_decided_nothing():
     assert quiet is not None
     assert "requires a body-fitted wall" not in (quiet.reason or "")
 
+    import dataclasses
+
+    from meshpipeline.engines import fitness as fit
+
+    real = get_spec("bodyfit")
+    fitted = dataclasses.replace(
+        real, delivered_mesh=dataclasses.replace(real.delivered_mesh, walls="body-fitted"))
     traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
     brief = brief_facts(request_txt=CUSTOMER, coolant_inside=True)
-    met = recommend(traits, ["bodyfit", "snappy_multiregion"], brief=brief)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(fit, "_spec",
+                   lambda e: fitted if e == "bodyfit" else get_spec(e))
+        met = fit.recommend(traits, ["bodyfit", "snappy_multiregion"], brief=brief)
     assert met is not None, "both of these declare a body-fitted wall"
     assert "requires a body-fitted wall" not in (met.reason or ""), met.reason
+
 
 def test_the_note_names_every_engine_the_requirement_cost():
     """With more than one engine short of the requirement the note names them all: a customer
     reading one name would take the others to have been passed over for some other reason.
 
-    Today exactly one registered engine declares a staircased wall, so the case cannot be built
-    from the registry as it stands. The second one here IS a real engine with its declared wall
-    fit changed and nothing else, so the ranking it goes through is the shipped one."""
+    TWO registered engines declare a staircased wall now that bodyfit's declaration matches the
+    wall it builds, so the case is nearly buildable from the registry - what it still needs is a
+    TOP for the note to sit on, which is bodyfit with the fit it used to claim. Both substitutions
+    are real specs with their declared wall fit changed and nothing else, so the ranking they go
+    through is the shipped one."""
     import dataclasses
 
     from meshpipeline.engines import fitness as fit
@@ -228,9 +287,14 @@ def test_the_note_names_every_engine_the_requirement_cost():
     staircased = dataclasses.replace(
         real, delivered_mesh=dataclasses.replace(real.delivered_mesh, walls="staircased"))
     assert staircased.delivered_mesh.walls == "staircased"
+    bf = get_spec("bodyfit")
+    fitted = dataclasses.replace(
+        bf, delivered_mesh=dataclasses.replace(bf.delivered_mesh, walls="body-fitted"))
 
     def _spec(engine: str):
-        return staircased if engine == "snappy_multiregion" else get_spec(engine)
+        if engine == "snappy_multiregion":
+            return staircased
+        return fitted if engine == "bodyfit" else get_spec(engine)
 
     traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
     brief = brief_facts(request_txt=CUSTOMER, coolant_inside=True)
@@ -268,12 +332,26 @@ def test_a_quiet_brief_is_told_the_walls_will_be_staircased():
 
 
 def test_the_disclosure_is_not_made_when_the_engine_meets_the_better_fit():
-    """bodyfit declares the best fit any engine declares, so there is nothing to disclose. A note
-    on every recommendation would be noise and would train customers to skip the reason."""
+    """An engine that declares the best fit any engine declares has nothing to disclose. A note on
+    every recommendation would be noise and would train customers to skip the reason.
+
+    bodyfit used to be that engine and is not: it declares the staircase it builds, so on a quiet
+    brief it now DOES carry the note (`test_a_quiet_brief_is_told_the_walls_will_be_staircased`
+    above, and the same note on bodyfit when it leads). The branch is covered on the spec with the
+    stronger fit, which is what the rule is about."""
+    import dataclasses
+
+    from meshpipeline.engines import fitness as fit
+
+    bf = get_spec("bodyfit")
+    fitted = dataclasses.replace(
+        bf, delivered_mesh=dataclasses.replace(bf.delivered_mesh, walls="body-fitted"))
     traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
-    rec = recommend(traits, ["bodyfit", "snappy_multiregion"],
-                    brief=brief_facts(request_txt="please mesh this cold plate",
-                                      coolant_inside=True))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(fit, "_spec", lambda e: fitted if e == "bodyfit" else get_spec(e))
+        rec = fit.recommend(traits, ["bodyfit", "snappy_multiregion"],
+                            brief=brief_facts(request_txt="please mesh this cold plate",
+                                              coolant_inside=True))
     assert rec is not None
     assert "meet the wall in steps" not in (rec.reason or ""), rec.reason
 
