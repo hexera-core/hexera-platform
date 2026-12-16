@@ -282,12 +282,12 @@ def test_the_same_complaint_twice_with_no_gain_gets_no_third_try(tmp_path):
         return ("set_size", {"where": ["all"], "size_mm": mm, "sources": {"size_mm": derived(f"try {mm} mm")}})
     eng = Recorded([
         reply(size(6.0), ("state_plan", {"message": "Blocks at about 3 mm.", "acceptance": [line]}), ("build", {})),
-        reply(decide("deliver")),                                                   # the review fails A1
-        reply(decide("rebuild", "A1 failed"), size(6.0), ("build", {})),            # the same fix again: refused
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")),                                                   # the review fails A1
+        reply(("look_views", {"show": ["iso"]}), decide("rebuild", "A1 failed"), size(6.0), ("build", {})),            # the same fix again: refused
         reply(size(6.5), ("build", {})),                                            # no gain: once
-        reply(decide("rebuild", "A1 still off"), size(7.0), ("build", {})),        # no gain: twice
-        reply(decide("rebuild", "try once more")),                                  # no third try: refused
-        reply(decide("deliver")),
+        reply(("look_views", {"show": ["iso"]}), decide("rebuild", "A1 still off"), size(7.0), ("build", {})),        # no gain: twice
+        reply(("look_views", {"show": ["iso"]}), decide("rebuild", "try once more")),                                  # no third try: refused
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")),
     ], when_empty=reply(("report", {"message": "Delivered the best mesh; A1 is not met: see the note."})))
     s = session(tmp_path, cad, eng, checker_always_fails(), rebuilds=6, checker_sendbacks=6)
     out = asyncio.run(s.turn("blocks about 3 mm"))
@@ -317,10 +317,10 @@ def test_the_final_check_catch_goes_back_to_the_engineer_and_never_ends_the_job(
     eng = Recorded([
         reply(("set_size", {"where": ["all"], "size_mm": 5.0, "sources": {"size_mm": derived("20 mm / 4")}}),
               ("state_plan", {"message": "5 mm everywhere.", "acceptance": [line]}), ("build", {})),
-        reply(decide("deliver")),                                         # the final check catches it: back to us
-        reply(decide("rebuild", "the product's check caught the worst element"),
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")),                                         # the final check catches it: back to us
+        reply(("look_views", {"show": ["iso"]}), decide("rebuild", "the product's check caught the worst element"),
               ("set_optimise", {"method": "netgen", "passes": 2}), ("build", {})),
-        reply(decide("deliver")),
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")),
         reply(("report", {"message": "Done."})),
     ])
     s = session(tmp_path, cad, eng, checker_passes())

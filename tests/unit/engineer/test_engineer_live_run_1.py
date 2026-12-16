@@ -288,7 +288,8 @@ def test_the_prompt_asks_for_the_judgement_live_run_1_missed():
 
 
 @pytest.mark.skipif(not __import__("importlib").util.find_spec("gmsh"), reason="gmsh")
-def test_every_build_comes_back_with_its_picture(tmp_path):
+def test_every_build_is_looked_at_before_it_is_decided(tmp_path):
+    """A (16 Dec): the build asks the engineer to look; the pictures come back from the close-ups it chooses."""
     from tests.unit.engineer import synthetic_parts as SP
     from tests.unit.engineer.recorded import QUALITY, checker_passes, decide, session
 
@@ -297,17 +298,18 @@ def test_every_build_comes_back_with_its_picture(tmp_path):
     eng = Recorded([
         reply(("state_plan", {"message": "Default sizes.", "acceptance": QUALITY})),
         reply(("build", {})),
+        reply(("look_views", {"show": ["iso"]})),
         reply(decide()),
         reply(("report", {"message": "Built it."})),
     ])
     s = session(tmp_path, cad, eng, checker_passes())
     asyncio.run(s.turn("mesh it"))
-    after_build = eng.requests[2][0]
-    tool = [m for m in after_build if m.get("role") == "tool"][-1]
-    assert "judge it by eye" in str(tool["content"])
-    pictures = [c for m in after_build for c in (m.get("content") if isinstance(m.get("content"), list) else [])
+    tool = [m for m in eng.requests[2][0] if m.get("role") == "tool"][-1]
+    assert "judge by eye" in str(tool["content"]) and "look_views" in str(tool["content"])
+    after_look = eng.requests[3][0]
+    pictures = [c for m in after_look for c in (m.get("content") if isinstance(m.get("content"), list) else [])
                 if isinstance(c, dict) and c.get("type") == "image_url"]
-    assert pictures, "the build's picture was not shown to the engineer"
+    assert pictures, "the views the engineer chose were not shown to it"
 
 
 # ------------------------------------------------- C. the part's shape: the engineer sees it, the run end says it in solid words

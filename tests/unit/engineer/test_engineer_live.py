@@ -62,7 +62,7 @@ def _replies(size, quote, plan, *, seen=None):
         if seen is not None:
             seen.append({"decide": result(messages, "decide")})
         return reply(("report", {"message": f"Done: {size:g} mm everywhere."}))
-    return [first, reply(decide("deliver")), report]
+    return [first, reply(("look_views", {"show": ["iso"]}), decide("deliver")), report]
 
 
 @pytest.fixture

@@ -45,7 +45,7 @@ def _first_mesh(plate_mm: float, boxes_mm: float):
                                    "tolerance_pct": 40}, *QUALITY]})),
         reply(("build", {})),
         reply(("look_mesh_sizes", {"where": ["P1", "P2", "P3"]})),
-        reply(decide("deliver")),
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")),
         reply(("report", {"message": "Done: plate 3 mm, boxes 1 mm."})),
     ]
 
@@ -73,7 +73,7 @@ def _boxes_like_plate():
         set_from_measurement,
         reply(("build", {"note": "boxes to the plate's measured size"})),
         reply(("look_picture", {"show": "mesh", "label": "parts"})),
-        reply(decide("deliver")),
+        reply(("look_views", {"show": ["iso"]}), decide("deliver")),
         reply(("report", {"message": "Boxes now match the plate."})),
     ]
 
@@ -130,7 +130,7 @@ def test_a_checker_that_always_complains_still_ends_within_the_caps_and_keeps_th
 
     def rebuild(_messages):
         size = next(sizes)
-        return reply(decide("rebuild", "the checker failed A1"),
+        return reply(("look_views", {"show": ["iso"]}), decide("rebuild", "the checker failed A1"),
                      ("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": derived(f"the last build missed 3 mm, so try {size} mm")}}),
                      ("build", {}))
 
@@ -139,7 +139,7 @@ def test_a_checker_that_always_complains_still_ends_within_the_caps_and_keeps_th
                     ("state_plan", {"message": "Blocks at about 3 mm. Engine: gmsh.", "acceptance": [line]}),
                     ("build", {}))]
     for _ in range(12):
-        script += [reply(decide("deliver")), rebuild]
+        script += [reply(("look_views", {"show": ["iso"]}), decide("deliver")), rebuild]
     eng = Recorded(script, when_empty=reply(("report", {"message": "Best I could do."})))
     s = session(tmp_path, cad, eng, checker_always_fails(), rebuilds=4, checker_sendbacks=2)
     out = asyncio.run(s.turn("blocks about 3 mm"))
