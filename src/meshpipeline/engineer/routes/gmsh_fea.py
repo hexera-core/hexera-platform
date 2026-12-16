@@ -467,6 +467,10 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
                       "the part was meshed from the CAD")
     finally:
         gmsh.model.remove()
+    from meshpipeline.engines.gmsh.abaqus_deck import non_tet
+    if non_tet(mesh):
+        return refuse(f"{base} holds hexahedra, prisms or pyramids and the region tools rework tetrahedra only, so "
+                      "the part was meshed from the CAD; set a size on those faces to refine them in a full rebuild")
     mesh.xyz = np.asarray(mesh.xyz, dtype=float) * 1e-3          # the tools work in metres
     cad = RT.Cad(job["cad"], scale=k * 1e-3)
     try:
@@ -476,18 +480,25 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
                                           "note": f"reworks {c.get('base')}, not {base} (one base per build)"})
                 continue
             w = c.get("where") or {}
-            if w.get("faces"):
-                region = RT.region_from_faces(mesh, [int(str(f)[1:]) for f in w["faces"]])
-                where = ", ".join(map(str, w["faces"]))
-            elif w.get("box"):
-                b = [float(v) * 1e-3 for v in w["box"]]
-                region = RT.region_from_box(mesh, b[:3], b[3:])
-                where = "the box " + ", ".join(f"{float(v):g}" for v in w["box"]) + " mm"
-            else:
-                region = RT.region_from_ball(mesh, [float(v) * 1e-3 for v in w["point"]], float(w["radius_mm"]) * 1e-3)
-                where = (f"{float(w['radius_mm']):g} mm round (" + ", ".join(f"{float(v):g}" for v in w["point"])
-                         + ")")
-            got = RT.apply_tool(mesh, cad, str(c.get("tool")), {**(c.get("args") or {}), "region": region})
+            try:
+                if w.get("faces"):
+                    region = RT.region_from_faces(mesh, [int(str(f)[1:]) for f in w["faces"]])
+                    where = ", ".join(map(str, w["faces"]))
+                elif w.get("box"):
+                    b = [float(v) * 1e-3 for v in w["box"]]
+                    region = RT.region_from_box(mesh, b[:3], b[3:])
+                    where = "the box " + ", ".join(f"{float(v):g}" for v in w["box"]) + " mm"
+                else:
+                    region = RT.region_from_ball(mesh, [float(v) * 1e-3 for v in w["point"]],
+                                                 float(w["radius_mm"]) * 1e-3)
+                    where = (f"{float(w['radius_mm']):g} mm round (" + ", ".join(f"{float(v):g}" for v in w["point"])
+                             + ")")
+                got = RT.apply_tool(mesh, cad, str(c.get("tool")), {**(c.get("args") or {}), "region": region})
+            except Exception as exc:  # noqa: BLE001 - an area the tools cannot rework stays as it was; never fatal
+                result["applied"].append({"id": c.get("id"), "op": "rework", "done": False,
+                                          "note": f"{c.get('tool')} could not rework that area ({type(exc).__name__}: "
+                                                  f"{str(exc)[:160]}); it is as it was in {base}"})
+                continue
             if got.ok:
                 mesh = got.mesh
             n = len(region.elements)

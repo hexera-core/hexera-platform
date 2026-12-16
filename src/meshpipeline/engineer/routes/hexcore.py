@@ -1056,7 +1056,8 @@ def _built_marks(ws: Path, plan: dict[str, Any], applied: list[dict[str, Any]],
         elif mk.get("what") == "size" and mid in built:
             row["note"] += _size_miss(built[mid], plan)
             on = (edges or {}).get(str(mk.get("edge") or ""))
-            if on is not None and "coarser than" in row["note"]:
+            on = on.get("median") if isinstance(on, dict) else on     # facts["edges"][E] is that edge's figures
+            if isinstance(on, (int, float)) and "coarser than" in row["note"]:
                 # the line split as asked, the cells beside it coarser (faces meshed as one: gmsh's compound mesher
                 # does not hold the band next to the curve - v2412 lab, 16 Dec)
                 row["note"] += (f"; the edge itself is split at {float(on):.3g} mm, the cells beside it on the faces "
@@ -1212,7 +1213,10 @@ def _measure(job: dict[str, Any]) -> None:
                         facts["layers"][f] = float(r["median"])
                     if r.get("any_pct") is not None:
                         facts["layer_cover"][f] = float(r["any_pct"])
-        _built_marks(ws, plan, result["applied"], facts.get("edges") or {})
+        try:
+            _built_marks(ws, plan, result["applied"], facts.get("edges") or {})
+        except Exception as exc:  # noqa: BLE001 - the rows' built figures are words; the mesh stands without them
+            result.setdefault("notes", []).append(f"the built sizes at the marks could not be read back ({exc})"[:300])
         if plan.get("_limits"):
             facts["limits"] = _limits_built(ws, plan, q, result["applied"])
         facts["cfd"] = {"wall_cell_mm": round(float(plan["wall_m"]) * 1e3, 5),

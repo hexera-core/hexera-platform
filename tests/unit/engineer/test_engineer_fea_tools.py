@@ -68,6 +68,12 @@ def test_structured_parts_and_faces_only_where_they_can_be(tmp_path):
     res, rows, facts = _build(tmp_path, part, [SIZE, {"id": "C2", "op": "structured", "parts": ["P1"]}])
     assert rows["C2"]["done"] and "P1" in rows["C2"]["note"]
     assert facts["kinds"].get("hexahedra", 0) > 0 and facts["kinds"].get("tetrahedra", 0) > 0
+    # a rework on that mixed mesh: the region tools take tetrahedra only, so it is said and the part meshes again
+    rework = {"id": "C9", "op": "rework", "base": "b1", "tool": "remesh_size", "where": {"faces": ["F1"]},
+              "args": {"size_mm": 2.0, "typed": True}}
+    res, rows, _f = _build(tmp_path, part, [SIZE, {"id": "C2", "op": "structured", "parts": ["P1"]}, rework],
+                           bid="b2")
+    assert not rows["C9"]["done"] and "tetrahedra only" in rows["C9"]["note"]
     plate = tmp_path / "plate"
     plate.mkdir()
     res, _rows, facts = _build(plate, SP.plate_with_holes(plate), [SIZE, {"id": "C2", "op": "structured",
