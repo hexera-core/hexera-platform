@@ -88,8 +88,10 @@ FOLLOWUP_FROM = {
 class Caps:
     """The backstop for a confused model - not the decision. The engineer decides when to stop."""
 
-    rebuilds: int = 4
-    checker_sendbacks: int = 2
+    # NO ARTIFICIAL LIMITS (Areen, 16 Dec): the turn stops on a stall - the same complaint on the same line with no
+    # gain (STUCK_STOP) - and these counts are only a high safety net for a confused model
+    rebuilds: int = 20
+    checker_sendbacks: int = 20
     # no clock on a turn or a build (Areen, 14 Dec): a build is stopped only on a stall (routes/base.run_child)
     stall_s: float = STALL_S
     rounds: int = 60
@@ -938,7 +940,8 @@ class EngineerSession:
         (self.dir / "pictures").mkdir(exist_ok=True)
         for k, spot in enumerate(spots[:max(0, int(a.get("closeups") if a.get("closeups") is not None else 3))]):
             png, info = PIC.closeup(self._ensure_scene(), mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
-                                    label=[t for t in spot["touches"] if t[:1] in ("F", "E")])
+                                    label=[t for t in spot["touches"] if t[:1] in ("F", "E")],
+                                    elements=spot.get("elements"))
             (self.dir / "pictures" / f"{lid}_{k + 1}.png").write_bytes(png)
             pics.append(PIC.data_url(png))
             shown.append({"picture": k + 1, "spot": k + 1, **info})

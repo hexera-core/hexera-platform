@@ -40,10 +40,15 @@ def cluster(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             spots.append({"spot": len(spots) + 1, "at_mm": list(at), "size_mm": size, "count": 1,
                           "worst_shape": r.get("shape"), "touches": list(r.get("touches") or []),
                           "radius_mm": round(max(4.0 * size, 1e-3), 4),
+                          "elements": [{"at_mm": list(at), "size_mm": size,
+                                        **({"corners_mm": r["corners_mm"]} if r.get("corners_mm") else {})}],
                           **({"inside": r["inside"]} if r.get("inside") else {})})
         else:
             home["count"] += 1
             home["touches"] = sorted(set(home["touches"]) | set(r.get("touches") or []))
+            if len(home["elements"]) < 4:
+                home["elements"].append({"at_mm": list(at), "size_mm": size,
+                                         **({"corners_mm": r["corners_mm"]} if r.get("corners_mm") else {})})
     return spots
 
 
@@ -109,17 +114,30 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
         if row is not None:
             out.append({"id": f"S{len(out) + 1}", **row})
     worst = list((f.get("bad_elements") or {}).get("worst") or [])
+    if (f.get("bad_elements") or {}).get("cfd"):
+        # A HEX CORE MESH: its worst cells by checkMesh's measures (no element shape figure there)
+        bad = f["bad_elements"]
+        for key, name, rows in (("non_ortho_deg", "worst non-orthogonality", worst),
+                                ("skewness", "worst skewness", list(bad.get("worst_skewness") or []))):
+            spots_ = cluster([{**r, "shape": r.get(key)} for r in rows])
+            for s in spots_[:PER_KIND]:
+                first = next((r for r in rows if r.get("at_mm") == s["at_mm"]), {})
+                add({"kind": name, "why": f"{s['count']} cell(s) at {name.split(' ', 1)[1]} {_g(s['worst_shape'])}"
+                     + (" degrees" if key == "non_ortho_deg" else "") + f", a {first.get('kind', 'cell')}",
+                     "at_mm": s["at_mm"], "radius_mm": s["radius_mm"], "label": [], "mark": True,
+                     "elements": s["elements"]})
+        worst = []
     inverted = [r for r in worst if float(r.get("shape") if r.get("shape") is not None else 1.0) <= 0.0]
     for s in cluster(inverted)[:PER_KIND]:
         add({"kind": "inverted", "why": f"{s['count']} inverted element(s), shape {_g(s['worst_shape'])}",
              "at_mm": s["at_mm"], "radius_mm": s["radius_mm"], "label": [t for t in s["touches"] if t[:1] in "FE"],
-             "mark": True})
+             "mark": True, "elements": s["elements"]})
     floor = (f.get("bad_elements") or {}).get("floor")
     for s in cluster([r for r in worst if r not in inverted])[:PER_KIND]:
         under = floor is not None and s["worst_shape"] is not None and float(s["worst_shape"]) < float(floor)
         add({"kind": "worst shape", "why": f"worst-shaped element(s): shape {_g(s['worst_shape'])}"
              + (f", under the {floor:g} floor" if under else ""), "at_mm": s["at_mm"], "radius_mm": s["radius_mm"],
-             "label": [t for t in s["touches"] if t[:1] in "FE"], "mark": True})
+             "label": [t for t in s["touches"] if t[:1] in "FE"], "mark": True, "elements": s["elements"]})
     for ln in lines:
         m = ln.get("measure") or {}
         if m.get("what") != "element_size" or ACC.within(ln, measured.get(ln.get("id"))) is not False:
@@ -154,7 +172,10 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
         small, big = (list(j.get("sizes_mm") or [0, 0]) + [0, 0])[:2]
         add({"kind": "growth jump", "why": f"one element {_g(j['ratio'])} times its neighbour's size "
              f"({_g(small)} mm beside {_g(big)} mm)", "at_mm": j["at_mm"],
-             "radius_mm": round(max(8.0 * float(small or 0), 1e-3), 4), "label": [], "mark": True})
+             "radius_mm": round(max(8.0 * float(small or 0), 1e-3), 4), "label": [], "mark": True,
+             "elements": [{"at_mm": p, "size_mm": s, **({"corners_mm": c} if c else {})}
+                          for p, s, c in zip(j.get("pair_mm") or [], (small, big),
+                                             j.get("pair_corners_mm") or [None, None], strict=False)]})
     return out
 
 
@@ -249,7 +270,8 @@ def draw(scene, mesh, items: list[dict[str, Any]]) -> tuple[bytes, list[dict[str
             else:
                 img, info = PIC.closeup_image(scene, mesh, it["at_mm"], radius_mm=it["radius_mm"],
                                               label=it.get("label"), highlight=it.get("highlight"),
-                                              mark=bool(it.get("mark")), width=TILE_W * 2, height=TILE_H * 2)
+                                              mark=bool(it.get("mark")), width=TILE_W * 2, height=TILE_H * 2,
+                                              elements=it.get("elements"))
         except Exception as exc:      # noqa: BLE001 - a view less, never a look less
             captions.append({"kind": it["kind"], "why": it["why"], "not_drawn": type(exc).__name__})
             continue
@@ -261,7 +283,7 @@ def draw(scene, mesh, items: list[dict[str, Any]]) -> tuple[bytes, list[dict[str
         if it.get("at_mm") is not None:
             cap["at_mm"] = [round(float(v), 3) for v in it["at_mm"]]
             cap["radius_mm"] = round(float(it["radius_mm"]), 4)
-        for key in ("colour_scale", "labels_shown", "highlights_hidden", "edges"):
+        for key in ("colour_scale", "labels_shown", "highlights_hidden", "edges", "outlined"):
             if info.get(key):
                 cap[key] = info[key]
         captions.append(cap)

@@ -26,8 +26,17 @@ def _broken(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
-#: the most looks the review takes before its verdict
-LOOKS = 2
+#: NO ARTIFICIAL LIMITS (Areen, 16 Dec): the review looks as often as it needs and stops on a stall - a look it has
+#: already taken, or one that shows nothing new; this count is only a high safety net
+LOOKS = 12
+
+
+def _look_key(show) -> str:
+    """One look, whatever order its views were asked in: the same views asked twice are the same look."""
+    try:
+        return json.dumps(sorted(json.dumps(v, sort_keys=True, default=str) for v in (show or [])))
+    except TypeError:
+        return json.dumps(str(show))
 
 
 async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], measured: dict[str, Any],
@@ -53,9 +62,10 @@ async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], me
         "verdicts": {ln["id"]: bool(ACC.within(ln, measured.get(ln["id"])) is not False) for ln in lines},
         "notes": {}, "broken": [], "measured": measured, "by": "numbers",
         "summary": "The review could not be reached; the measured numbers against their bars stand in."}
-    looks = 0
-    for _attempt in range(2 + LOOKS):
-        tools = TL.CHECKER + ([TL.CHECKER_LOOK] if look is not None and looks < LOOKS else [])
+    looks, seen_looks, stalled, nudged = 0, set(), False, False
+    for _attempt in range(3 + LOOKS):
+        can_look = look is not None and looks < LOOKS and not stalled
+        tools = TL.CHECKER + ([TL.CHECKER_LOOK] if can_look else [])
         try:
             reply = await port(messages, tools)
         except Exception as exc:      # noqa: BLE001 - an unreachable review never ends the run
@@ -64,12 +74,21 @@ async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], me
         if not reply.ok:
             return fallback
         seen = next((c for c in reply.tool_calls if c.name == "look_views"), None)
-        if seen is not None and look is not None and looks < LOOKS:
+        if seen is not None and can_look:
             looks += 1
             try:
                 show = json.loads(seen.arguments or "{}").get("show") or []
             except json.JSONDecodeError:
                 show = []
+            key = _look_key(show)
+            if key in seen_looks or not show:
+                # a stall: the same look again (or nothing asked) - its pictures are above; the verdict now
+                stalled = True
+                messages.append({"role": "assistant", "content": f"(looking at: {json.dumps(show, default=str)})"})
+                messages.append({"role": "user", "content": "You have already looked at exactly that; its pictures "
+                                 "are above. Give the verdict now (verdict tool, one entry per locked line)."})
+                continue
+            seen_looks.add(key)
             try:
                 urls, got = look(show)
             except Exception as exc:      # noqa: BLE001 - a look less, never a review less
@@ -78,10 +97,13 @@ async def judge(port, *, review: dict[str, Any], lines: list[dict[str, Any]], me
             messages.append({"role": "user", "content": [{"type": "text", "text": json.dumps(got, default=str)},
                                                          *[{"type": "image_url", "image_url": {"url": u}}
                                                            for u in urls]]})
+            if not urls:
+                # a look that drew nothing new is a stall too: no more looks, the verdict next
+                stalled = True
             continue
         call = next((c for c in reply.tool_calls if c.name == "verdict"), None)
-        if call is not None and look is not None and looks == 0:
-            looks = LOOKS - 1           # one nudge, then its verdict stands
+        if call is not None and look is not None and looks == 0 and not nudged and not stalled:
+            nudged = True               # one nudge, then its verdict stands
             messages.append({"role": "assistant", "content": reply.assistant_text or "(verdict without a look)"})
             messages.append({"role": "user", "content": "Look at the mesh first (look_views), then the verdict."})
             continue

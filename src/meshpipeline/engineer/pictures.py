@@ -17,7 +17,7 @@ _GLYPHS = {
     "3": [30, 1, 1, 14, 1, 1, 30], "4": [2, 6, 10, 18, 31, 2, 2], "5": [31, 16, 30, 1, 1, 17, 14],
     "6": [6, 8, 16, 30, 17, 17, 14], "7": [31, 1, 2, 4, 8, 8, 8], "8": [14, 17, 17, 14, 17, 17, 14],
     "9": [14, 17, 17, 15, 1, 2, 12], "P": [30, 17, 17, 30, 16, 16, 16], "F": [31, 16, 16, 30, 16, 16, 16],
-    "E": [31, 16, 16, 30, 16, 16, 31], " ": [0] * 7, ".": [0, 0, 0, 0, 0, 12, 12], "-": [0, 0, 0, 31, 0, 0, 0],
+    "E": [31, 16, 16, 30, 16, 16, 31], "m": [0, 0, 26, 21, 21, 21, 21], " ": [0] * 7, ".": [0, 0, 0, 0, 0, 12, 12], "-": [0, 0, 0, 31, 0, 0, 0],
 }
 BG = np.array([250, 250, 248], np.uint8)
 SOLID = np.array([200, 202, 198], float)
@@ -198,6 +198,11 @@ class Canvas:
                                               ).astype(np.uint8)
 
     def text(self, label: str, x: int, y: int, colour=(20, 20, 20), box=(255, 255, 255), scale: int = 2) -> None:
+        # never under the scale strip's corner: a label that would sit there is lifted just above it
+        x0, y0, x1, _y1 = strip_box(self.h, self.w)
+        half_w, half_h = (6 * len(label) + 1) * scale // 2, 9 * scale // 2
+        if x - half_w < x1 and x + half_w > x0 and y + half_h > y0:
+            y = y0 - half_h - 2
         _text(self.img, label, x, y, colour, box, scale)
 
 
@@ -269,25 +274,113 @@ def _outline(cv: Canvas, ids: set[int]) -> bool:
 
 
 MARK = np.array([220, 30, 30], np.uint8)
+#: the offending element(s) outlined in a close-up: the first (the bad one, or the smaller of a jump) magenta, the
+#: next (its neighbour across the jump) orange
+ELEMENT_OUTLINE = (np.array([255, 0, 220], np.uint8), np.array([255, 140, 0], np.uint8))
+#: an element's edges by its corner count (tetrahedron, pyramid, prism, hexahedron)
+ELEMENT_EDGES = {
+    4: [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)],
+    5: [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)],
+    6: [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)],
+    8: [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)],
+}
+#: the scale strip in a picture's corner: its size on the full image (it is halved on the sheet)
+STRIP_W, STRIP_H, STRIP_TEXT = 300, 16, 3
+
+
+def strip_box(h: int, w: int) -> tuple[int, int, int, int]:
+    """The scale strip's corner of a picture (left, top, right, bottom, with its labels and a margin): no label is
+    put there."""
+    top = h - STRIP_H - 12 - 9 * STRIP_TEXT - 6
+    return 0, top - 6, 12 + STRIP_W + 6, h
+
+
+def scale_strip(img: np.ndarray, lo: float, hi: float) -> None:
+    """A thin colour strip in the picture's lower left corner with its two end sizes written at its ends, so a
+    picture reads on its own: every picture has its own scale (Areen, 16 Dec: blue in one tile was 0.11 mm and in
+    another 0.23 mm)."""
+    h, w = img.shape[:2]
+    left, top = 12, h - STRIP_H - 12 - 9 * STRIP_TEXT - 6
+    if top < 0 or left + STRIP_W >= w:
+        return
+    t = np.exp(np.linspace(np.log(lo), np.log(max(hi, lo * 1.0001)), STRIP_W))
+    row = _size_colour(t, lo, max(hi, lo * 1.0001)).astype(np.uint8)
+    img[top - 2:top + STRIP_H + 2, left - 2:left + STRIP_W + 2] = (40, 40, 40)
+    img[top:top + STRIP_H, left:left + STRIP_W] = row[None, :, :]
+    a, b = f"{lo:.3g} mm", f"{hi:.3g} mm"
+    y = top + STRIP_H + 4 + 9 * STRIP_TEXT // 2
+    wa, wb = (6 * len(a) + 1) * STRIP_TEXT, (6 * len(b) + 1) * STRIP_TEXT
+    # _text centres its label on (x, y): the fine end's size under the strip's left end, the coarse end's under its
+    # right end
+    _text(img, a, left + wa // 2, y, scale=STRIP_TEXT)
+    _text(img, b, max(left + wa + wb // 2 + 6, left + STRIP_W - wb // 2), y, scale=STRIP_TEXT)
+
+
+def _outline_elements(cv: Canvas, X: np.ndarray, Ts: np.ndarray, elements: list[dict[str, Any]], tol: float
+                      ) -> list[str]:
+    """Each offending element outlined where it shows: the drawn mesh triangles within about its own size of its
+    centre (a few at most), in ELEMENT_OUTLINE's colour for its place in the list. Says which showed."""
+    cent = X[Ts].mean(axis=1)
+    said: list[str] = []
+    # the first element (the bad one) is drawn last, over its neighbours
+    for k, el in reversed(list(enumerate(elements[:6]))):
+        p = np.asarray(el.get("at_mm") or [0, 0, 0], float)
+        size = max(float(el.get("size_mm") or 0.0), 1e-9)
+        colour = ELEMENT_OUTLINE[min(k, len(ELEMENT_OUTLINE) - 1)]
+        name = "magenta" if k == 0 else "orange"
+        corners = el.get("corners_mm")
+        if corners and len(corners) in ELEMENT_EDGES:
+            # the element itself: its edges drawn over everything, so it shows even under the surface
+            Q = np.asarray(corners, float)
+            ed = np.asarray(ELEMENT_EDGES[len(corners)])
+            cv.lines(Q[ed[:, 0]], Q[ed[:, 1]], np.array([20, 20, 20], np.uint8), 5, np.inf)
+            cv.lines(Q[ed[:, 0]], Q[ed[:, 1]], colour, 3, np.inf)
+            s = cv.project(Q)
+            span = float(np.ptp(s[:, :2], axis=0).max())
+            if span < 24.0:
+                # small on screen: a ring round it too, so it is seen at a glance
+                cx, cy = s[:, 0].mean(), s[:, 1].mean()
+                r = max(14.0, span)
+                t = np.linspace(0.0, 2.0 * np.pi, 360)
+                for dr in (0.0, 1.0, 2.0):
+                    x = np.clip((cx + (r + dr) * np.cos(t)).astype(int), 0, cv.w - 1)
+                    y = np.clip((cy + (r + dr) * np.sin(t)).astype(int), 0, cv.h - 1)
+                    cv.img[y, x] = colour
+            said.insert(0, f"the {size:.3g} mm element drawn in {name} (its edges, over the surface"
+                        + (", ringed" if span < 24.0 else "") + ")")
+            continue
+        d = np.linalg.norm(cent - p, axis=1)
+        pick = np.flatnonzero(d <= 0.8 * size)
+        pick = pick[np.argsort(d[pick])][:4]
+        if not len(pick):
+            said.insert(0, f"the {name} element ({size:.3g} mm) is inside the part: the cross marks the surface over it")
+            continue
+        tri = Ts[pick]
+        P0 = np.vstack([X[tri[:, 0]], X[tri[:, 1]], X[tri[:, 2]]])
+        P1 = np.vstack([X[tri[:, 1]], X[tri[:, 2]], X[tri[:, 0]]])
+        cv.lines(P0, P1, colour, 3, tol)
+        said.insert(0, f"the {size:.3g} mm element outlined in {name}")
+    return said
 
 
 def closeup(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] | None = None,
             width: int = 720, height: int = 540, highlight: list[str] | None = None,
-            mark: bool = True) -> tuple[bytes, dict[str, Any]]:
+            mark: bool = True, elements: list[dict[str, Any]] | None = None) -> tuple[bytes, dict[str, Any]]:
     """A close-up of the mesh round one spot (a bad element's centre): the mesh surface within radius_mm of it,
     coloured by element size with its edges drawn, seen from outside the nearest surface, the spot marked with a red
     cross and the named faces and edges labelled. A spot inside the part shows the surface nearest it."""
     img, info = closeup_image(scene, mesh, at, radius_mm=radius_mm, label=label, width=width, height=height,
-                              highlight=highlight, mark=mark)
+                              highlight=highlight, mark=mark, elements=elements)
     return png(img), info
 
 
 def closeup_image(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] | None = None,
                   width: int = 720, height: int = 540, highlight: list[str] | None = None,
-                  mark: bool = True) -> tuple[np.ndarray, dict[str, Any]]:
-    """closeup's picture as an image array (highlighted faces outlined; the red cross only when mark)."""
+                  mark: bool = True, elements: list[dict[str, Any]] | None = None) -> tuple[np.ndarray, dict[str, Any]]:
+    """closeup's picture as an image array (highlighted faces outlined; the red cross only when mark; the offending
+    `elements` - [{at_mm, size_mm}] - outlined)."""
     cv, info = _closeup_canvas(scene, mesh, at, radius_mm=radius_mm, label=label, width=width, height=height,
-                               mark=mark, highlight=highlight)
+                               mark=mark, highlight=highlight, elements=elements)
     if cv is None:
         return np.tile(BG, (height, width, 1)), info
     return cv.img, info
@@ -295,7 +388,8 @@ def closeup_image(scene, mesh, at: list[float], *, radius_mm: float, label: list
 
 def _closeup_canvas(scene, mesh, at: list[float], *, radius_mm: float, label: list[str] | None = None,
                     width: int = 720, height: int = 540, mark: bool = True,
-                    highlight: list[str] | None = None) -> tuple[Canvas | None, dict[str, Any]]:
+                    highlight: list[str] | None = None,
+                    elements: list[dict[str, Any]] | None = None) -> tuple[Canvas | None, dict[str, Any]]:
     X, T, owner = mesh.MX, mesh.MT, mesh.MF
     p = np.asarray(at, float)
     info: dict[str, Any] = {"at_mm": [round(float(v), 4) for v in p]}
@@ -364,8 +458,12 @@ def _closeup_canvas(scene, mesh, at: list[float], *, radius_mm: float, label: li
                     if 0 <= xx < cv.w and 0 <= yy < cv.h:
                         cv.img[yy, xx] = MARK
         info["mark"] = "the red cross is the spot"
+    if elements:
+        info["outlined"] = _outline_elements(cv, X, Ts, elements, tol)
+    scale_strip(cv.img, lo, hi)
     info.update(view=basis["source"], labels_shown=shown,
-                colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)")
+                colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale); the strip in the "
+                             "corner shows it")
     return cv, info
 
 
@@ -423,6 +521,7 @@ def render_image(scene, basis: dict[str, Any], *, mesh=None, highlight: list[str
     tol = basis["diag"] * 2e-3
     if mesh is not None and len(mesh.MT):
         drawn = _mesh_edges(cv, X, T, tol)
+        scale_strip(cv.img, lo, hi)
         if drawn < 0.999:
             info["edges"] = (f"element edges drawn where elements are at least {EDGE_MIN_PX:g} pixels across "
                              f"({100.0 * drawn:.0f}% of them); elsewhere the colours show the sizes")
@@ -580,6 +679,7 @@ def section(scene, points, cells: list[np.ndarray], *, axis: str = "x", at_mm: f
     e = np.vstack([Fd[:, [0, 1]], Fd[:, [1, 2]], Fd[~q][:, [2, 0]], Fd[q][:, [2, 3]], Fd[q][:, [3, 0]]])
     e = np.unique(np.sort(e, axis=1), axis=0)
     cv.lines(P[e[:, 0]], P[e[:, 1]], LINE, 1, basis["diag"] * 2e-3)
+    scale_strip(cv.img, lo, hi)
     info.update(view=basis["source"],
                 colour_scale=f"deep blue = {lo:.3g} mm elements, yellow = {hi:.3g} mm (log scale)",
                 how="whole elements on the kept side; the faces on the plane are the elements cut through")
