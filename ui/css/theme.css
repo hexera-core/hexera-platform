@@ -1152,6 +1152,8 @@ th,td{border-color:var(--border)}
    shell, parts & joins) and Proceed at the foot, held at the bottom of the panel */
 .gc-stage .fea-panel{padding-bottom:0}
 .fea-head{display:flex;align-items:baseline;gap:10px;min-width:0}
+/* (room for the Settings gear, which floats over the page's top right corner - the FEA tag sat under it, live run 4) */
+body:has(#settings-btn) .fea-head{padding-right:34px}
 .fea-head .fea-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fea-tag{flex:none;margin-left:auto;padding:2px 8px;border:1px solid var(--border);border-radius:var(--r-sm);
   color:var(--text-muted);font:500 var(--fs-xs)/1.4 var(--sans);letter-spacing:.02em;white-space:nowrap}

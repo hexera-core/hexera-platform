@@ -194,6 +194,11 @@ TALK = LOOK + ACT + [REPLY] + [t for t in FLOW if t["function"]["name"] == "ask_
 #: while a run is going: look at the record and answer - nothing set, nothing planned (the run cannot change now)
 TALK_RUNNING = LOOK + [REPLY]
 RUNNING_NAMES = frozenset(t["function"]["name"] for t in TALK_RUNNING)
+#: THE ONE TOOL LIST EVERY TURN SENDS (live run 4, 16 Dec: the tools are the front of the cached prompt, so the list
+#: changing between a talk, a Proceed and a message during a run read nothing back - 0 cached tokens on the first
+#: call after Proceed): every tool, always in this order; what a moment does not allow is refused when called
+#: (session._call), with the reason
+EVERY = ALL + [REPLY]
 
 CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
                  "by; and anything clearly broken the list missed, each with where it is and a number. No wishes.",

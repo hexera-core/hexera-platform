@@ -70,7 +70,9 @@ export function tookWords(from, to) {
    rounds the same way - through four figures - and both say 0.583; half up on those digits, as the chat rounds
    (live run 1, 15 Dec: 1.065 read 1.06 here and 1.07 in the chat - core/format.halfUp) */
 // three significant figures, in plain digits: a figure too small to matter reads 0, never "1.35e-10"
-const three = (v) => {
+/* A NUMBER AS THE PANEL SAYS IT: three significant figures, half up - the viewer's legend says its ends the same way
+   (live run 4, 16 Dec: the legend's 2.97 / 0.04 beside the panel's 2.98 / 0.0352) */
+export const three = (v) => {
   const n = sigHalfUp(Number(Number(v).toPrecision(4)), 3);
   if (!Number.isFinite(n)) return String(v);
   if (Math.abs(n) < 1e-4) return "0";

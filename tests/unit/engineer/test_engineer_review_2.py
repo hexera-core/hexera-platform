@@ -145,7 +145,8 @@ def test_a_message_sent_during_a_run_reaches_the_record_and_the_next_turn_takes_
     eng = Recorded([reply(("reply", {"message": "Noted: finer holes, as you asked during the run."}))])
     n = session(nxt, cad, eng, checker_passes())
     asyncio.run(n.talk("ok, what next?"))
-    first = eng.requests[0][0][-1]["content"]
+    from meshpipeline.contracts.model_inference import is_effort_mark
+    first = [m for m in eng.requests[0][0] if not is_effort_mark(m)][-1]["content"]
     text = first[0]["text"] if isinstance(first, list) else first
     assert "WHILE THE LAST RUN WAS GOING" in text and "also make the holes finer" in text and answer in text
     assert isinstance(first, list) and any(p.get("type") == "image_url" for p in first)   # their picture again
@@ -236,6 +237,7 @@ def test_a_message_sent_before_the_first_build_goes_into_this_mesh(tmp_path):
     assert kept["id"] == "m9" and kept["applied"] == "this build" and kept["taken"]
     assert "make it 8 mm instead" in s.s["said"] and "m9" in s.s["midrun_merged"]
     assert ("user", "make it 8 mm instead") in [(c["role"], c["text"]) for c in s.s["chat"]]
-    # read only while the plan could still change: not once the first build locked it
-    assert len(calls) == 1
+    # read only while the plan could still change - at the turn's start and once more just before the first build
+    # (live run 4) - never once that build locked it
+    assert len(calls) == 2
 

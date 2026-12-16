@@ -14,6 +14,13 @@
 
 Automatic refinement (on unless the engineer switches it off, anywhere): a curved face gets 2 pi r / points_per_circle,
 a thin face half its measured thickness (two elements through it), never finer than a tenth of its part's size.
+
+A GRADED RAMP OWNS THE FACES IT CROSSES (live run 4, 16 Dec: a propeller tip graded smoothly to x=147, then stepped
+0.20 -> 0.12 mm in a straight line at the CAD face seam, because the tip faces carried their own flat size): a size held
+flat over a whole face (automatic refinement, a face's own size, a ramp that starts from a whole face) ends in a line
+at that face's edge wherever a ramp passes through it. So where an explicit ramp (set_graded_size) reaches a face and
+goes at least as fine there as that face's flat size, the flat size is left out and the ramp sizes the face - each
+one said. A flat size finer than every ramp over its face (a hole the user wants finer) stays.
 """
 from __future__ import annotations
 
@@ -29,6 +36,8 @@ AUTO_FLOOR_SHARE = 0.1
 #: the growth rate when the engineer sets none (sizes grow about 1.2-1.5x per element)
 DEFAULT_GROWTH = 1.3
 HUGE = 1.0e9
+#: a ramp from a face this many of its own elements across is flat long enough to show as a line where it ends
+PLATEAU_ROWS = 20
 
 
 def _ref_kind(ref: Any) -> tuple[str, Any]:
@@ -65,6 +74,8 @@ class Sizer:
         self.auto: dict[int, bool] = {}           # face tag -> automatic refinement on/off
         self.ppc = POINTS_PER_CIRCLE
         self.through = THROUGH_THICKNESS
+        self.ramps: list[dict[str, Any]] = []     # the explicit graded ramps, measured before any face size is set
+        self.auto_said_on: set[int] = set()       # faces the engineer switched automatic refinement on by name
 
     # -- small helpers -------------------------------------------------------------------------------------------
     def _done(self, c: dict, done: bool, note: str = "") -> None:
@@ -169,6 +180,77 @@ class Sizer:
     def _grow(self, size: float, around: float) -> float:
         return max(around - size, 0.0) / max(self.growth - 1.0, 1e-6)
 
+    # -- which ramp owns a face ----------------------------------------------------------------------------------
+    def _box(self, dim: int, tag: int) -> tuple[float, ...]:
+        try:
+            return tuple(float(v) for v in self.g.model.getBoundingBox(dim, tag))
+        except Exception:      # noqa: BLE001 - an entity gmsh does not know has no box
+            return ()
+
+    @staticmethod
+    def _to_box(p: Sequence[float], b: Sequence[float]) -> float:
+        return math.sqrt(sum(max(0.0, b[i] - p[i], p[i] - b[i + 3]) ** 2 for i in range(3)))
+
+    def _ramp_spec(self, c: dict) -> dict[str, Any] | None:
+        """An explicit ramp's sources (their boxes) and its sizes, before any field is made."""
+        faces, curves, boxes = set(), set(), []
+        for r in c.get("from") or []:
+            kind, v = _ref_kind(r)
+            if kind == "face" and v in self.face:
+                faces.add(v)
+                boxes.append(self._box(2, v))
+            elif kind == "edge" and v in self.edge:
+                curves.add(v)
+                boxes.append(self._box(1, v))
+            elif kind == "part" and v in self.vols:
+                for s in self.part_faces.get(v, []):
+                    faces.add(s)
+                    boxes.append(self._box(2, s))
+            elif kind == "point":
+                p = [float(x) for x in v["point"]]
+                boxes.append((*p, *p))
+        boxes = [b for b in boxes if len(b) == 6]
+        try:
+            near, far, over = float(c["near_mm"]), float(c["far_mm"]), float(c["over_mm"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not boxes or far <= near or c.get("within"):
+            return None
+        over = max(over, (far - near) / max(self.growth - 1.0, 1e-6))
+        return {"id": str(c.get("id") or ""), "faces": faces, "curves": curves, "boxes": boxes, "near": near,
+                "far": far, "over": over, "from": [str(r) for r in c.get("from") or [] if not isinstance(r, dict)]}
+
+    def _over_face(self, ramp: dict[str, Any], s: int) -> tuple[float, float] | None:
+        """The ramp's finest and coarsest size over face s (box distances), or None where it does not reach."""
+        fb = self._box(2, s)
+        if len(fb) != 6:
+            return None
+        dmin = min(math.sqrt(sum(max(0.0, b[i] - fb[i + 3], fb[i] - b[i + 3]) ** 2 for i in range(3)))
+                   for b in ramp["boxes"])
+        if dmin >= ramp["over"]:
+            return None
+        corners = [(fb[0 + 3 * i], fb[1 + 3 * j], fb[2 + 3 * k]) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+        dmax = max(min(self._to_box(p, b) for b in ramp["boxes"]) for p in corners)
+
+        def at(d: float) -> float:
+            return ramp["near"] + (ramp["far"] - ramp["near"]) * min(d, ramp["over"]) / ramp["over"]
+        return at(dmin), at(dmax)
+
+    def _owner(self, s: int, flat: float, *, but: str = "") -> tuple[dict[str, Any], tuple[float, float]] | None:
+        """The explicit ramp that crosses face s and goes at least as fine there as `flat`, if any: that ramp sizes
+        the face, and a flat size on it would only end in a line at the face's edge."""
+        for ramp in self.ramps:
+            if ramp["id"] == but or s in ramp["faces"]:
+                continue
+            span = self._over_face(ramp, s)
+            if span and span[0] <= flat * 1.0001:
+                return ramp, span
+        return None
+
+    @staticmethod
+    def _ramp_words(ramp: dict[str, Any]) -> str:
+        return f"the ramp from {', '.join(ramp['from'][:6])}{' …' if len(ramp['from']) > 6 else ''}"
+
     # -- the commands --------------------------------------------------------------------------------------------
     def run(self, controls: list[dict[str, Any]]) -> int | None:
         for c in controls:
@@ -188,6 +270,12 @@ class Sizer:
                     self.base[v] = (float(c["size_mm"]), str(c.get("id")))
         for v in self.vols:
             self.auto[v] = True
+        # the explicit ramps first, so a face size knows whether a ramp already runs through its face
+        for c in controls:
+            if c.get("op") == "graded_size":
+                spec = self._ramp_spec(c)
+                if spec:
+                    self.ramps.append(spec)
         face_auto = dict.fromkeys(self.face, True)
         for c in controls:
             op = c.get("op")
@@ -211,6 +299,10 @@ class Sizer:
                     for s in faces:
                         face_auto[s] = on
                         touched += 1
+                        if on and kind == "face":
+                            self.auto_said_on.add(s)
+                        else:
+                            self.auto_said_on.discard(s)
                 self._done(c, touched > 0, f"automatic refinement {'on' if on else 'off'} on {touched} face(s)"
                            if touched else "names no face or part of this model")
         auto_fields = self._automatic(face_auto)
@@ -244,6 +336,13 @@ class Sizer:
                 notes.append(f"{r} is not in this model")
                 continue
             under = self._owner_base(faces=faces, curves=curves)
+            owned = self._owner(v, size) if kind == "face" and size < under else None
+            if owned:
+                ramp, (lo, hi) = owned
+                notes.append(f"{r} at {size:g} mm left to {self._ramp_words(ramp)}, which crosses it at "
+                             f"{lo:.3g}-{hi:.3g} mm (a flat size there would end in a line at its edge)")
+                any_done = True
+                continue
             if size < under:
                 d, *_ = self._distance([r])
                 if d is None:
@@ -266,7 +365,26 @@ class Sizer:
         self._done(c, any_done, "; ".join(notes))
 
     def _graded(self, c: dict) -> None:
-        d, faces, curves, _vols, _ = self._distance(list(c.get("from") or []))
+        src = list(c.get("from") or [])
+        near_asked = float(c.get("near_mm") or 0.0)
+        # a ramp FROM a whole face is flat across that face: where another ramp already runs through that face at
+        # least as fine, this one's flat start is left out there (the same rule as a face's own size)
+        left = []
+        for r in list(src):
+            kind, v = _ref_kind(r)
+            if kind == "face" and v in self.face:
+                # (strictly finer: two ramps of the same size from neighbouring faces keep both)
+                owned = self._owner(v, near_asked * 0.999, but=str(c.get("id") or ""))
+                if owned:
+                    src.remove(r)
+                    left.append(f"{r} (left to {self._ramp_words(owned[0])}, {owned[1][0]:.3g}-{owned[1][1]:.3g} mm "
+                                "there)")
+        if left and not src:
+            self._done(c, True, "every place it starts from is already graded by another ramp: "
+                                + "; ".join(left))
+            return
+        c = {**c, "from": src}
+        d, faces, curves, _vols, _ = self._distance(src)
         if d is None:
             self._done(c, False, "the grading starts from nothing in this model")
             return
@@ -288,9 +406,20 @@ class Sizer:
                                 f"{over:g} mm away, through {', '.join(f'P{v}' for v in within)}")
         else:
             self.finer.append(th)
+            # FLAT ACROSS A LONG FACE: a ramp from a whole face holds `near` over all of it and climbs from its edges,
+            # which shows as a line there - said, with the way out
+            long = [s for s in faces if (b := self._box(2, s)) and len(b) == 6
+                    and math.dist(b[:3], b[3:]) > PLATEAU_ROWS * near]
+            plateau = ""
+            if long:
+                span = max(math.dist(b[:3], b[3:]) for s in long if len(b := self._box(2, s)) == 6)
+                plateau = (f"; it is flat at {near:g} mm across {', '.join(f'F{s}' for s in long[:6])} (up to "
+                           f"{span:.3g} mm) and climbs from their edges, which can show as a line there: to taper "
+                           "toward an end, grade from that end (its end faces, edges or a point)")
             self._done(c, True, f"{near:g} mm at {', '.join(map(str, c.get('from') or []))} growing to {far:g} mm "
                                 f"{over:g} mm away" + (f" (over_mm stretched to {over:.3g} mm: the growth rate "
-                                                       f"{self.growth:g} allows no steeper change)" if stretched else ""))
+                                                       f"{self.growth:g} allows no steeper change)" if stretched else "")
+                                + plateau + (f"; not from {'; '.join(left)}" if left else ""))
 
     def _expression(self, c: dict) -> None:
         m = self.f.add("MathEval")
@@ -312,6 +441,7 @@ class Sizer:
     def _automatic(self, face_auto: dict[int, bool]) -> list[int]:
         fields = []
         self.auto_rows: list[dict[str, Any]] = []
+        self.ramp_owned: dict[str, list[str]] = {}
         for s, on in face_auto.items():
             if not on:
                 continue
@@ -327,11 +457,21 @@ class Sizer:
             size = max(min(want), under * AUTO_FLOOR_SHARE)
             if size >= under * 0.95:
                 continue
+            owned = None if s in self.auto_said_on else self._owner(s, size)
+            if owned:
+                self.ramp_owned.setdefault(owned[0]["id"], []).append(f"F{s}")
+                continue
             d = self.f.add("Distance")
             self.f.setNumbers(d, "SurfacesList", [s])
             self.f.setNumber(d, "Sampling", self._sampling(2, [s], size))
             fields.append(self._threshold(d, size, under, 0.0, self._grow(size, under), True))
             self.auto_rows.append({"face": f"F{s}", "size_mm": round(size, 4)})
+        for rid, owned_faces in self.ramp_owned.items():
+            ramp = next(r for r in self.ramps if r["id"] == rid)
+            self.applied.append({"id": "automatic", "op": "auto_refinement", "done": True, "note": (
+                f"automatic refinement left off {len(owned_faces)} face(s) {self._ramp_words(ramp)} crosses "
+                f"({', '.join(owned_faces[:12])}{' …' if len(owned_faces) > 12 else ''}): the ramp sizes them, so "
+                "no face ends in a line at its edge (switch it on by face name to keep it there)")})
         if self.auto_rows:
             # SAID, so the engineer knows what else sizes its faces (live run 3: a propeller blade's faces each took
             # one size from their own median wall - steps at every face seam the engineer's gradings could not

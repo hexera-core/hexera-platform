@@ -234,7 +234,8 @@ def test_the_change_run_after_a_failed_run_never_says_a_mesh_was_delivered(tmp_p
     change = UN.make("make it 2 mm instead", source=UN.SOURCE_CONSOLE, change_of="jobA")
     state = {"purpose": "structural", "session_id": SID, "user_notes": [first, change]}
     assert asyncio.run(FE.drive(ws, state, job_id="jobB", publish=None, run=_Run()))[0]
-    turn = json.dumps(eng.requests[0][0][-1])
+    from meshpipeline.contracts.model_inference import is_effort_mark
+    turn = json.dumps([m for m in eng.requests[0][0] if not is_effort_mark(m)][-1])
     assert "THE USER WROTE THESE DURING THE LAST RUN" in turn and "make it 2 mm instead" in turn
     assert "handed over" not in turn and "Start from the mesh delivered" not in turn
     assert "none was delivered before it" in turn and "start from scratch" in turn

@@ -1058,6 +1058,7 @@ async def _run_async(req: JobRequest) -> dict:
                     if _change.get("marks"):
                         initial_state["user_notes"] = _MI.fold(req.user_notes, _change["marks"])
         _spec = await asyncio.to_thread(_SPEC.for_run, str(session_id or ""))
+        _engine_row_said = False
         if _spec is not None:
             # NOTE-spec7: the spec moves shell or solid only where the user's words or clicks back it
             _edited = await asyncio.to_thread(_SPEC.treatments_edited, str(session_id or ""))
@@ -1075,6 +1076,7 @@ async def _run_async(req: JobRequest) -> dict:
                 from meshpipeline.application.execution_fence import execution_ownership as _own_e
                 with _own_e(ownership, session_factory=AsyncSessionLocal):
                     await execution_publisher(job_id, "engine_select").anote(_model_engine, op_id="pinned:model")
+                _engine_row_said = True
             else:
                 # AN FEA SOLID IS THE AI MESH ENGINEER'S (engines/fea_driver.driver_for): it picks the mesher and every
                 # setting as it designs, so the engine row says that, never the old route's "Tetrahedral or shell mesh
@@ -1085,6 +1087,7 @@ async def _run_async(req: JobRequest) -> dict:
                     from meshpipeline.application.execution_fence import execution_ownership as _own_e
                     with _own_e(ownership, session_factory=AsyncSessionLocal):
                         await execution_publisher(job_id, "engine_select").anote(_FE.ENGINE_LINE, op_id="pinned:model")
+                    _engine_row_said = True
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
             from meshpipeline.engines import flow_left_out as _FL
@@ -1095,6 +1098,16 @@ async def _run_async(req: JobRequest) -> dict:
                 if _kept is not None:
                     _materialized = _kept
                     initial_state["geometry"] = _kept.to_state()
+
+        if not _engine_row_said:
+            # ...and with no model read for this session too (live run 4, 16 Dec: "Tetrahedral or shell mesh" on the
+            # propeller's run box and every mesh's Details - the replacement was said only when a model was read)
+            from meshpipeline.engines import fea_driver as _FD2
+            from meshpipeline.engines import fea_engineer as _FE2
+            if _FD2.driver_for(initial_state) is _FE2.drive:
+                from meshpipeline.application.execution_fence import execution_ownership as _own_e2
+                with _own_e2(ownership, session_factory=AsyncSessionLocal):
+                    await execution_publisher(job_id, "engine_select").anote(_FE2.ENGINE_LINE, op_id="pinned:model")
 
         initial_state["repair_directives"] = list(req.repair_directives)
         # THE GOAL, EXACTLY AS `repair_directives` TRAVELS. Validated at the request; re-read by

@@ -29,7 +29,40 @@ import json
 from typing import Any
 
 MEASURES = ("element_size", "size_ratio", "size_at", "spread", "element_count", "layer_count", "min_quality",
-            "inverted", "max_non_ortho", "max_skewness", "kind_share", "engine", "growth", "volume_off", "by_eye")
+            "inverted", "max_non_ortho", "max_skewness", "kind_share", "element_order", "engine", "growth",
+            "volume_off", "by_eye")
+
+#: THE KIND AS ASKED, read as the mesh's own kind names (gmsh_facts._KIND) and, when the name says it, an order (live
+#: run 4, 16 Dec: a "tet10" line read 0% of a quadratic tet mesh and its miss reached the user as a checker bug)
+_KIND_WORDS = {"tet": "tetrahedra", "tets": "tetrahedra", "tetra": "tetrahedra", "tetrahedron": "tetrahedra",
+               "tetrahedral": "tetrahedra", "hex": "hexahedra", "hexes": "hexahedra", "hexahedron": "hexahedra",
+               "hexahedral": "hexahedra", "brick": "hexahedra", "bricks": "hexahedra", "prism": "prisms",
+               "wedge": "prisms", "wedges": "prisms", "pyramid": "pyramids"}
+_ORDER_WORDS = {"tet4": ("tetrahedra", 1), "tet10": ("tetrahedra", 2), "c3d4": ("tetrahedra", 1),
+                "c3d10": ("tetrahedra", 2), "hex8": ("hexahedra", 1), "hex20": ("hexahedra", 2),
+                "c3d8": ("hexahedra", 1), "c3d20": ("hexahedra", 2), "hex27": ("hexahedra", 2)}
+
+
+def kind_asked(kind: Any) -> tuple[str, int | None]:
+    """(the mesh's kind name, the order the name asks or None) for a kind as the engineer wrote it: "tet10",
+    "C3D10", "quadratic tetrahedra", "linear tets", "tetrahedra"."""
+    words = str(kind or "").strip().lower().replace("-", " ").replace("_", " ").split()
+    order = None
+    rest = []
+    for w in words:
+        if w in ("quadratic", "second", "order", "2nd", "10", "10node", "parabolic"):
+            order = 2 if w != "order" else order
+        elif w in ("linear", "first", "1st", "4", "4node"):
+            order = 1
+        elif w in ("node", "noded", "element", "elements"):
+            continue
+        else:
+            rest.append(w)
+    name = " ".join(rest)
+    if name.replace(" ", "") in _ORDER_WORDS:
+        k, o = _ORDER_WORDS[name.replace(" ", "")]
+        return k, o
+    return _KIND_WORDS.get(name, name), order
 
 
 def check_line(line: dict[str, Any], exists) -> str:
@@ -117,7 +150,14 @@ def measure(line: dict[str, Any], mesh, engine: str) -> Any:
     if what == "kind_share":
         kinds = mesh.facts.get("kinds") or {}
         total = sum(kinds.values()) or 1
-        return round(100.0 * kinds.get(str(m.get("kind")), 0) / total, 2)
+        kind, order = kind_asked(m.get("kind"))
+        if order is not None and mesh.facts.get("order") is not None and int(mesh.facts["order"]) != order:
+            return 0.0             # (quadratic tets asked of a linear mesh: none of its elements are those)
+        return round(100.0 * kinds.get(kind, 0) / total, 2)
+    if what == "element_order":
+        # 1 linear (tet4), 2 quadratic (tet10): the order the mesh was built at
+        order = mesh.facts.get("order")
+        return int(order) if order is not None else None
     if what == "engine":
         return engine
     if what == "growth":

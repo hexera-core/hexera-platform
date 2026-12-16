@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from meshpipeline.contracts.model_inference import ModelRoundResult, assistant_turn, tool_result_turn
+from meshpipeline.contracts.model_inference import ModelRoundResult, assistant_turn, effort_mark, tool_result_turn
 from meshpipeline.engineer import acceptance as ACC
 from meshpipeline.engineer import catalog as CAT
 from meshpipeline.engineer import checker as CHK
@@ -41,7 +41,11 @@ LIVE_PICTURES = 2
 #: THE PROMPT CACHE NEEDS AN APPEND-ONLY CONVERSATION (Areen, 15 Dec: replies took 1-3 min): the pictures already sent
 #: stay as they were sent - until a turn holds this many, when all but the newest LIVE_PICTURES are put away at once
 #: (one cache rebuild, then append-only again)
-PICTURE_REBASE = 16
+#: ...and while the cache is warm they are never put away below this many (live run 4, 16 Dec: at 16 a delivered
+#: mesh's looks put the old pictures away, so the first reply after every delivery read only the system prompt back
+#: and wrote 21k-124k tokens again): put away instead at the start of a turn the cache has already forgotten
+#: (CACHE_COLD_S after the last call), when it costs nothing
+PICTURE_REBASE = 48
 #: where the pictures of the kept conversation live, one file per picture (the record packs them; session.json names
 #: them), so a conversation brought back is byte-for-byte the one the model last saw
 SAID_PICTURES = "said_pictures"
@@ -128,6 +132,15 @@ def _plain_yes(words: str) -> bool | None:
         return None
 
 
+def _build_effort() -> str:
+    """The effort a build turn (Proceed) runs at, said in the conversation (settings: PLANNER_EFFORT, the route's)."""
+    try:
+        import meshpipeline.settings.providers as provcfg
+        return str(provcfg.PLANNER_EFFORT or "")
+    except Exception:      # noqa: BLE001
+        return ""
+
+
 def _talk_effort() -> str:
     """The effort every engineer turn starts at (settings: ENGINEER_TALK_EFFORT)."""
     try:
@@ -135,6 +148,13 @@ def _talk_effort() -> str:
         return str(provcfg.ENGINEER_TALK_EFFORT or "")
     except Exception:      # noqa: BLE001 - no setting readable: the route's own effort throughout
         return ""
+
+
+def _cache_cold_s() -> float:
+    """How long the model's prompt cache keeps this conversation (the planner route's PLANNER_CACHE_TTL: 1h, or 5 min
+    by the provider's default), with a minute's margin."""
+    from meshpipeline.settings import providers as provcfg
+    return (3600.0 if str(getattr(provcfg, "PLANNER_CACHE_TTL", "") or "") == "1h" else 300.0) + 60.0
 
 
 def _users_own(m: dict[str, Any]) -> bool:
@@ -205,8 +225,15 @@ class EngineerSession:
         self.on_say: Callable[[str], Awaitable[None]] | None = None
         #: the chat's status line (application/engineer_chat): what the tool about to run is doing, in plain words
         self.on_tool: Callable[[str], None] | None = None
+        #: the checked reply, the moment reply accepts it (live run 4, 16 Dec: the reply showed only once the record
+        #: was stored again) - the chat writes and shows it at once; None = read from the turn's outcome at the end
+        self.on_reply: Callable[[str], None] | None = None
         #: the messages the user sent while this run goes (engineer/record.read_midrun), new ones only; the run sets it
         self.inbox: Callable[[], list[dict[str, Any]]] | None = None
+        #: said just before this run's first build (record.mark_building): a message kept from then on goes into the
+        #: next run unless this run's last look claims it (claim_this: record.decide_midrun) - the run sets both
+        self.on_lock: Callable[[], None] | None = None
+        self.claim_this: Callable[[str], bool] | None = None
         #: a change run started for messages sent during the last run: where it begins (FOLLOWUP_FROM's keys)
         self.followup_from = "delivered"
         self._said_upto = 0
@@ -267,11 +294,12 @@ class EngineerSession:
             return {**m, "content": parts}
         return {k: v for k, v in m.items() if k != "provider_replay"}
 
-    def _trim_pictures(self) -> None:
-        # append-only until the pictures pile up (PICTURE_REBASE): then put away at once, down to the newest few
+    def _trim_pictures(self, *, cold: bool = False) -> None:
+        # append-only until the pictures pile up (PICTURE_REBASE): then put away at once, down to the newest few; on a
+        # cold cache (`cold`) whenever there are more than the newest few, since nothing kept is lost then
         held = sum(1 for m in self.live if not _users_own(m) and isinstance(m.get("content"), list)
                    and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"]))
-        if held <= PICTURE_REBASE:
+        if held <= (LIVE_PICTURES if cold else PICTURE_REBASE):
             return
         seen = 0
         for i in range(len(self.live) - 1, -1, -1):
@@ -358,12 +386,13 @@ class EngineerSession:
 
     async def talk(self, words: str, *, picks: list[dict[str, Any]] | None = None,
                    camera: dict[str, Any] | None = None, images: list[dict[str, Any]] | None = None,
-                   running: bool = False) -> TurnOutcome:
+                   running: bool = False, into: str = "") -> TurnOutcome:
         """A chat turn before Proceed (or between runs): the engineer looks, sets the commands it would build with,
         and answers in one reply from the record - never a build. `images`: the pictures the user pasted or
         attached with this message, [{name, mime, data}] (bytes) - the model sees them; the record keeps them.
-        `running`: a run is going - the engineer only looks and answers from the record as it stands."""
-        return await self._turn(words, picks, camera, mode="talk", images=images, running=running)
+        `running`: a run is going - the engineer only looks and answers from the record as it stands. `into`: where
+        that message, already kept, goes - "this" mesh or the "next" run (record.decide_midrun); "" = not known."""
+        return await self._turn(words, picks, camera, mode="talk", images=images, running=running, into=into)
 
     def _keep_pictures(self, picks: list[dict[str, Any]], images: list[dict[str, Any]] | None,
                        camera: dict[str, Any] | None, tag: str = "") -> tuple[list[str], list[str]]:
@@ -402,7 +431,10 @@ class EngineerSession:
         said = []
         for n in notes:
             answer = f" (you answered: \"{n['answer']}\")" if n.get("answer") else ""
-            said.append(f'"{n.get("words") or ""}"' + answer)
+            picked = [f"{p.get('face')}" + (f" (“{p['label']}”)" if p.get("label") else "")
+                      for p in n.get("picks") or [] if isinstance(p, dict) and p.get("face")]
+            said.append(f'"{n.get("words") or ""}"' + (f" (with {', '.join(picked)} picked)" if picked else "")
+                        + answer)
             for name in n.get("pictures") or []:
                 p = self.dir / "pictures" / str(name)
                 mime = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}.get(p.suffix)
@@ -442,21 +474,25 @@ class EngineerSession:
             except Exception:      # noqa: BLE001
                 logger.warning("engineer: a line was not shown live", exc_info=True)
 
-    async def _take_inbox(self) -> None:
+    async def _take_inbox(self) -> int:
         """MESSAGES SENT DURING THIS RUN, before its first build: they go into this mesh - the engineer gets them now,
         while the plan can still change (the checklist locks at the first build), and the user is told so. One that
         comes later waits: this mesh is handed over, then the job's end starts a change run with it
         (application/engineer_followup)."""
         if self.t["mode"] == "talk" or self.t["locked"] or self.t["phase"] != "working":
-            return
+            return 0
         # (a message the record took in as this run began - sent after Proceed - is this run's too)
         notes = [n for n in self.s.get("midrun") or [] if not n.get("taken")]
         try:
-            notes += await asyncio.to_thread(self.inbox) if self.inbox is not None else []
+            new = await asyncio.to_thread(self.inbox) if self.inbox is not None else []
+            if self.claim_this is not None:
+                # (each one claimed for this mesh: one the talk already sent to the next run stays for that run)
+                new = [n for n in new if await asyncio.to_thread(self.claim_this, str(n.get("id") or ""))]
+            notes += new
         except Exception:      # noqa: BLE001 - read again at the next step; nothing is lost (it stays stored)
             logger.warning("engineer: the messages sent during the run were not read", exc_info=True)
         if not notes:
-            return
+            return 0
         self.take_in(notes, "this build")
         said, urls = self._notes_said(notes)
         text = ("THE USER WROTE DURING THIS RUN, before its first build - take it into this mesh now (the plan is not "
@@ -466,6 +502,7 @@ class EngineerSession:
                          if urls else {"role": "user", "content": text})
         quoted = "; ".join(f"“{n.get('words') or ''}”" for n in notes)
         await self.tell(f"Your message is going into this mesh: {quoted}.")
+        return len(notes)
 
     def _midrun_taken_up(self, text: str) -> tuple[str, list[str]]:
         """Messages the user sent while the last run was going that no run took up (one that came as it ended): this
@@ -529,7 +566,7 @@ class EngineerSession:
 
     async def _turn(self, words: str, picks: list[dict[str, Any]] | None, camera: dict[str, Any] | None, *,
                     mode: str, images: list[dict[str, Any]] | None = None, running: bool = False,
-                    notes: list[dict[str, Any]] | None = None) -> TurnOutcome:
+                    notes: list[dict[str, Any]] | None = None, into: str = "") -> TurnOutcome:
         sc = self._ensure_scene()
         self.s["said"].append(words)
         before = self._last_delivered()
@@ -562,10 +599,22 @@ class EngineerSession:
             self.live = [{"role": "system", "content": PR.ENGINEER}, {"role": "user", "content": header}]
         else:
             self.live = [self._loaded(m) for m in self.s["messages"]]
+            if time.time() - float(self.s.get("last_model_at") or 0.0) > _cache_cold_s():
+                self._trim_pictures(cold=True)
         text = PR.turn_text(words, self.t["picks"], camera is not None, before)
         self.t["running"] = running
         more: list[str] = []
-        if self.t["running"]:
+        if self.t["running"] and into in ("this", "next"):
+            # THE MESSAGE IS ALREADY KEPT, and where it goes is decided (live run 4, 16 Dec: "can't change anything
+            # from here yet... if this mesh's first build hasn't started..."): said plainly, in a line
+            where = ("it goes into the mesh being built now: the run reads it before its first build"
+                     if into == "this" else
+                     "this mesh's first build has already started, so this mesh is handed over first and a new run "
+                     "with their change starts right after it")
+            text += (f"\nA RUN IS GOING NOW. Their message is already kept, and {where}. Say exactly that in one short "
+                     "plain sentence, with no 'if', then answer anything else they asked from the record in a line or "
+                     "two. You can set nothing from here; never say anything is done.")
+        elif self.t["running"]:
             text += ("\nA RUN IS GOING NOW. You can set nothing from here: answer with reply from the record as it "
                      "stands, and say plainly that the run is still going. Nothing they ask is lost: a change goes "
                      "into this mesh if its first build has not started yet; otherwise this mesh is handed over first "
@@ -597,6 +646,15 @@ class EngineerSession:
                                                             for u in urls]]})
         else:
             self.live.append({"role": "user", "content": text})
+        # THE TURN'S EFFORT, SAID IN THE CONVERSATION (live run 4, 16 Dec: once raised the effort stayed high, so every
+        # later reply took 20-24 s for one call): a talk turn at the talk effort, a build turn at the route's, as a
+        # mark right after the user's message - a model that takes per-message effort keeps its prompt cache across the
+        # change (protocols/anthropic_request); any other model is sent the per-call effort as before. Only a change
+        # is marked, so a conversation of talks adds nothing.
+        want = _talk_effort() if mode == "talk" else _build_effort()
+        if want and want != self.s.get("effort_mark", ""):
+            self.live.append(effort_mark(want))
+            self.s["effort_mark"] = want
         out = TurnOutcome()
         self._said_upto = 0
         try:
@@ -620,11 +678,10 @@ class EngineerSession:
                     break
                 await self._force_report(out, "rounds")
                 continue
-            # ONE TOOL LIST FOR THE WHOLE TURN: the tools are the front of the prompt the cache keeps, so a list that
-            # changed mid-turn would rebuild everything (a must-report turn is held to report by _call's refusal)
-            if "tools" not in self.t:
-                self.t["tools"] = "running" if self.t.get("running") else "talk" if self.t["mode"] == "talk" else "all"
-            tools = {"running": TL.TALK_RUNNING, "talk": TL.TALK}.get(self.t["tools"], TL.ALL)
+            # ONE TOOL LIST FOR EVERY TURN (live run 4): the tools are the front of the prompt the cache keeps, so a
+            # list that changed between a talk, a build and a run's message rebuilt everything; what this moment does
+            # not allow is refused by _call, with the reason (a must-report turn is held to report the same way)
+            tools = TL.EVERY
             reply = await self._ask_engineer(tools)
             if reply is None:
                 await self._fallback_end(out, "the engineer could not be reached")
@@ -699,6 +756,8 @@ class EngineerSession:
                          seconds=time.monotonic() - t0, job_id=str(getattr(self, "job_id", "") or ""),
                          log_to=self.timings)
             if reply.ok:
+                # (when the model last read this conversation: past the cache's life a turn may put pictures away)
+                self.s["last_model_at"] = time.time()
                 return reply
         return None
 
@@ -1226,14 +1285,17 @@ class EngineerSession:
         wrong = (BND.misses(message, **self._size_range(bid)) + BND.extreme_misses(message, **self._size_range(bid))) \
             if bid else []
         ids = BND.build_ids(message)
+        places = BND.place_ids(message)
         users = self._user_meshes(also=self.t.get("best") if self.t.get("mode") != "talk" else None)
         past = [n for n in BND.mesh_numbers(message) if n > len(users)]
-        if not wrong and not ids and not past:
+        if not wrong and not ids and not past and not places:
             return None, message
         self.t["number_refusals"] = self.t.get("number_refusals", 0) + 1
         if self.t["number_refusals"] > NUMBER_REFUSALS:
-            self.t.setdefault("unchecked_numbers", []).append({"message": message, "bounds": wrong, "ids": ids})
-            return None, BND.without_build_ids(message, {b: f"mesh {n}" for b, n in users.items()})
+            self.t.setdefault("unchecked_numbers", []).append({"message": message, "bounds": wrong, "ids": ids,
+                                                               "places": places})
+            return None, BND.without_place_ids(
+                BND.without_build_ids(message, {b: f"mesh {n}" for b, n in users.items()}))
         why = []
         if past:
             why.append(f"the user has been given {len(users)} mesh(es) in this chat, so there is no mesh "
@@ -1245,6 +1307,9 @@ class EngineerSession:
         if ids:
             why.append(f"the user never sees build ids ({', '.join(ids)}): say the mesh as they know it (its user_mesh "
                        "number in look_record, the one before it, its element count)")
+        if places:
+            why.append(f"the user never sees face, edge or part ids ({', '.join(places)}): say each place in words - "
+                       "what it is and where (\"the tip-side blade edge\", \"the rim of the large hole\")")
         return {"refused": ". ".join(why) + "."}, ""
 
     def _numbers_refused(self, missing: list[str], kind: str) -> dict[str, Any] | None:
@@ -1288,6 +1353,18 @@ class EngineerSession:
             self.t["rebuilds"] += 1
         self.t["rebuild_decided"] = False
         if not self.t["locked"]:
+            # THE LAST LOOK BEFORE THE FIRST BUILD (live run 4, 16 Dec: a message sent 6 s after Proceed missed this
+            # mesh): the run says it is about to build, then reads its messages once more - every message kept before
+            # that mark is in this mesh, and one kept after it is the next run's (record.decide_midrun settles a tie)
+            if self.on_lock is not None:
+                try:
+                    await asyncio.to_thread(self.on_lock)
+                except Exception:      # noqa: BLE001 - the messages are still read below
+                    logger.warning("engineer: the first build was not marked", exc_info=True)
+            if await self._take_inbox():
+                self.t["rebuild_decided"] = bool(self.t["builds"])
+                return {"refused": "the user just sent a message for this mesh (above): set what it asks and say the "
+                                   "plan again with state_plan, then build"}
             self.t["locked"] = ACC.digest(self.t["lines"])
         bid = f"b{self.s['next_build']}"
         self.s["next_build"] += 1
@@ -1470,8 +1547,9 @@ class EngineerSession:
                 return {"refused": f"the same complaint came back with no gain {STUCK_STOP} times in a row on "
                                    f"{', '.join(self._stuck())}: decide deliver, with a plain note"}
             self.t["rebuild_decided"] = True
-            self.t["rebuild_why"] = _short_why(BND.ids_as_words(str(a.get("how_far_off") or a.get("why") or ""),
-                                                                 self.t.get("lines") or []))
+            # (the run box's words: no check-line label or id, numbers as the panel rounds them - live run 4)
+            self.t["rebuild_why"] = _short_why(BND.plain_status(str(a.get("how_far_off") or a.get("why") or ""),
+                                                                self.t.get("lines") or []))
             return {"ok": True, "next": "change the commands, then build"}
         if a.get("action") != "deliver":
             return {"refused": "action is rebuild or deliver"}
@@ -1683,6 +1761,11 @@ class EngineerSession:
         self.t["reply"] = message
         self._say(out, message)
         self.t["phase"] = "done"
+        if self.on_reply is not None:
+            try:
+                self.on_reply("\n\n".join(m for m in out.messages if m.strip()))
+            except Exception:      # noqa: BLE001 - shown at the turn's end instead
+                logger.info("engineer: the reply was not shown early", exc_info=True)
         return {"said": True}, [], True
 
     def _change_waits(self) -> bool:

@@ -52,7 +52,7 @@ def test_two_picks_and_make_these_coarser_reach_the_engineer_and_the_plan_names_
         ids = [p["face"] for p in json.loads(text.split("They picked: ", 1)[1].split("\n", 1)[0])]
         seen["ids"] = ids
         return reply(("set_size", {"where": ids, "size_mm": 4.0, "sources": {"size_mm": derived("coarser: 2x")}}),
-                     ("reply", {"message": f"I'll make {ids[0]} and {ids[1]} coarser, about 4 mm there.",
+                     ("reply", {"message": "I'll make the two holes you picked coarser, about 4 mm there.",
                                 "plan": f"{ids[0]}, {ids[1]} at 4 mm (targets)"}))
     eng = Recorded([answer])
     s = _session(tmp_path, eng)
@@ -68,7 +68,8 @@ def test_two_picks_and_make_these_coarser_reach_the_engineer_and_the_plan_names_
     assert len(images) == 1 and images[0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert "highlighted" in seen["content"][0]["text"]
     # the plan names those two faces
-    assert out.messages == [f"I'll make {want[0]} and {want[1]} coarser, about 4 mm there."]
+    # (the places said in words: the user never sees a face id - live run 4)
+    assert out.messages == ["I'll make the two holes you picked coarser, about 4 mm there."]
     assert s.s["controls"][-1]["where"] == want and want[0] in s.s["card_plan"]
     # the record keeps the picks and the picture with the message
     said = [c for c in s.s["chat"] if c["role"] == "user"][-1]

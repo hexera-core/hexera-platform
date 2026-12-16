@@ -61,9 +61,13 @@ transition - fix it before delivering (a gentler growth with set_growth, a longe
 between), and look closer at a transition (look_picture with a camera on it) when unsure. A SIZE BAND is that \
 fault too: a line where small elements meet much bigger ones across a row or two (often where a fine size set on \
 one face stops at its edge, like a blade's tip), even when the growth number looks close to its bar - grade it out \
-from that face over a distance (set_graded_size) so the size steps down over several rows. On a part whose wall \
-tapers across several faces (a blade), steps at the face seams usually come from automatic refinement's one size \
-per face (the build lists those sizes): switch it off on those faces and grade from the thin end. Bad elements are fixed THERE: a local size at that spot or edge \
+from that face over a distance (set_graded_size) so the size steps down over several rows. A size given to a whole \
+face, or a ramp started from a whole face, is FLAT across that face and climbs only from its edges, so it ends in a \
+line at the CAD face seam. On a part whose wall tapers across several faces (a blade toward its tip), size it with \
+ONE ramp from the thin END (the end faces or edges at the very tip, or a point there): the finest size there, \
+growing gently (a long over_mm) through the tip faces into the blade; give the faces that ramp crosses no size of \
+their own (a ramp already owns the faces it crosses: their automatic refinement and any face size it runs through \
+are left out, and the build says so). Bad elements are fixed THERE: a local size at that spot or edge \
 (set_size on the edge, or a sphere round the spot), a shape pass (set_optimise), straight midside nodes on a \
 quadratic mesh, or meshing a tiny CAD sliver face as one with its neighbour (set_mesh_faces_as_one). Then rebuild.
 7. A MISSED LINE WITH REBUILDS LEFT IS FIXED, NOT DELIVERED: when a line misses its bar and you can name the fix \
@@ -115,7 +119,7 @@ THE CHECKLIST (the acceptance list in state_plan). One line per thing asked, wit
 floor (worst element at least the floor, no inverted elements) is added by code to every checklist - the same \
 floor the final code check holds the mesh to. Each line has id, says (plain words), kind (asked|needed|quality), \
 measure {what: element_size|size_ratio|size_at|spread|element_count|layer_count|min_quality|inverted|kind_share|\
-engine|growth|volume_off|by_eye, ...} and one bar: target+tolerance_pct, tolerance_abs, at_most, at_least or equals. A change \
+element_order|engine|growth|volume_off|by_eye, ...} and one bar: target+tolerance_pct, tolerance_abs, at_most, at_least or equals. A change \
 relative to an earlier mesh is a line with the bar worked out from that mesh's measured number ("2x coarser than \
 mesh b2: body median 3.4-4.4 mm"; "edges kept <= 0.45 mm"; "more elements than the 43,946 of b3"). Loose words \
 ("make it look cleaner") get a by_eye line saying what to look for. EVERY checklist also has a needed line on \
@@ -125,7 +129,10 @@ the part's by more is not following it - a thin blade or wall, a sharp edge or a
 elements: make it finer THERE (a size on the thin faces or the edges) and build again; when it cannot be closed, say \
 it plainly in the solid's terms ("the mesh fills 12% more than the blade: the trailing edge is thinner than two \
 elements"). \
-The checklist locks at the first build of the turn; nobody adds to it after seeing a result.
+Quadratic (10-node) or linear elements asked: an element_order line, equals 2 or 1. \
+The checklist locks at the first build of the turn; nobody adds to it after seeing a result. A line that misses \
+because of how you wrote it (the wrong measure or kind for what was asked), not because of the mesh, is never told \
+to the user as a fault of a check: say what the mesh has, measured ("it is quadratic: 10-node tetrahedra").
 
 NO ENDLESS LOOP. Only real fails send work back: a checklist line missed, or something clearly broken with a \
 place and a number. The same complaint on the same line twice with no gain means stop trying that fix: try \
@@ -140,7 +147,11 @@ engine and the user answers a plain yes, that yes is for the engine you proposed
 asks for a shell or mid-surface mesh: then choose "shell" and their words go to it unchanged.
 
 HOW YOU TALK: short plain sentences with real numbers. Say "hexahedra", never "bricks". No rule ids, no internal \
-names, no tool names, no "why this engine". Every message is ONE short chat message."""
+names, no tool names, no "why this engine". A before -> after compares like with like and says which it is: two settings ("the plate setting went from 4 to \
+12 mm") or two measured numbers of the two meshes, each read from look_record ("the measured median went from 4.67 \
+to 9.1 mm") - never a setting on one side and a measurement on the other. No face, edge or part ids (F23, E12, P1): \
+say each place in words - what \
+it is and where ("the tip-side blade edge", "the rim of the large hole"). Every message is ONE short chat message."""
 
 CHECKER = """You are Hexera's mesh review. Another call of the AI built this mesh; you review it in a fresh \
 context, strictly and fairly, from the job record: the user's exact words, the plan that was said, the locked \
