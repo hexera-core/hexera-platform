@@ -240,11 +240,11 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     105.7412 um median and 13.9922 cells.
 
     SO THE REFUSAL IS A PRICE AND NOT A FIT, and that is the correction. What puts the wall on the
-    CAD is the near-isotropic wall cell, and on the real plate that recipe prices at 9,382,891,093
+    CAD is the near-isotropic wall cell, and on the real plate that recipe prices at 9,382,891,084
     cells through `plan_castellated` on the product's own path - 134.6100x the delivered PLAN's
     69,704,256, 135.3686x the 69,313,632 cells its snap delivered, and 13.3807x the int32 delivery
     ceiling of `plan.INT32_DELIVERY_CEILING_CELLS`, 701,226,715 (13.0929x at the cheapest level,
-    which is 5 at 9,181,056,643). Holding x and the along axis at the delivered values and sweeping
+    which is 5 at 9,181,056,634). Holding x and the along axis at the delivered values and sweeping
     ONLY the depth wall cell, the ceiling falls between 63.0 um (695,261,990 cells, 0.9915x, the
     finest depth cell measured to fit) and 62.0 um (722,794,703, 1.0308x) - 66.0 um reads
     686,956,721 (0.9796x) and 60.0 um 738,610,564 (1.0533x), and the price is NOT monotone in the
@@ -261,8 +261,13 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     49.9999 um along read 0.0278% where 99.9997 um read 2.5550%, and the across axis's own error
     falls from 2.0030 um to 0.0329 um on the SAME 7.5571 um cell, so the "across floor" this file
     used to quote was the along cell. The cheapest wall that lands inside the bar is
-    7.5571 x 36.9875 x 49.9999 um at 1,294,123,869 plate cells, 1.8455x the ceiling, and it is the
-    first arm on this route to pass `gates.gate_position` outright.
+    7.5571 x 36.9875 x 49.9999 um at 1,294,123,869 plate cells, 1.8455x the ceiling, and it passes
+    `gates.gate_position` outright. IT IS THE CHEAPEST ARM THAT DOES AND NOT THE FIRST, which this
+    paragraph said: re-measured 16 December off their own meshes through the `measure.delivered_cell`
+    that is now at HEAD, C4h and B4h pass that same gate outright too - C4h at 0.0027 um
+    area-weighted and 0.0000% of its area beyond the bar, better on both than this arm's 0.0786 um
+    and 0.0284%. Neither is deliverable: C4h prices at 13.0929x this ceiling, and B4h is refused one
+    arm earlier by `refuse_for_resolution` at 3.25 cells across the passage.
 
     So what this engine has no recipe for is a body-fitted wall UNDER THE INTEGER CEILING - measured
     now rather than extrapolated - and saying so before the mesher is the only honest shape left.

@@ -248,7 +248,7 @@ def stages(plan: Plan, *, solid_zone: str,
     interface face at 4.88638927077.
 
     WHAT REFUSES C4h IS THE PRICE. Its wall cell is near-isotropic where the ladder's is 845.4286 um
-    deep, and on the real plate that recipe prices at 9,382,891,093 cells - 134.6100x the delivered
+    deep, and on the real plate that recipe prices at 9,382,891,084 cells - 134.6100x the delivered
     PLAN's 69,704,256, 135.3686x the 69,313,632 cells that run's snap actually delivered, and
     13.3807x the int32 delivery ceiling of 701,226,715, which is a figure from outside this tree:
     nothing in src/, tests/ or docs/ defines it, and the only octree ceiling here is

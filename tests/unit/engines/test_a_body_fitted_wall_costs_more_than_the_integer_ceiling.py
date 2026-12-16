@@ -26,8 +26,9 @@ coolant surface, every one snappy's own castellation at 4 levels, differing only
     the along cell.
 
 SO THE ANSWER IS NO, AND IT IS A PRICE. The cheapest wall measured to land inside the bar at the
-plate's own across cell is 7.5571 x 36.9875 x 49.9999 um - the first arm on this route to pass
-`gates.gate_position` outright, cell read by `measure.delivered_cell` at `rung_median` - and it
+plate's own across cell is 7.5571 x 36.9875 x 49.9999 um - the CHEAPEST arm on this route to pass
+`gates.gate_position` outright at that across cell, cell read by `measure.delivered_cell` at
+`rung_median`; C4h and B4h pass that gate outright too, and both are refused elsewhere - and it
 prices at 1,294,123,869 cells, 1.8455x the ceiling. The dearest cell that FITS the ceiling leaves
 3.1194% of its wall outside the bar. The two sets do not meet.
 
@@ -265,3 +266,65 @@ def test_the_along_refusal_leaves_a_plan_that_is_not_castellated_alone():
                   fine=domain, surface_levels=0, across_axis=0, depth_axis=1)
     assert not ladder.castellated
     assert refuse_for_along_cell(ladder) == ""
+def _plate_plan(arm: str) -> Plan:
+    """The real-plate castellated plan at `arm`'s wall cell, at its cheapest level."""
+    wall, _tail, cells = WALL_POSITION_FRONTIER[arm]
+    levels, _c = _plate_cells(wall)
+    sizing = plan_castellated(RAW_DOMAIN, wall_cell_m=wall, levels=levels)
+    domain = commensurate_domain(RAW_DOMAIN, sizing.axes)
+    plate = plan_castellated(domain, wall_cell_m=wall, levels=levels,
+                             wetted_area_by_band_m2=_rows_for(domain), depth_planes=PLANES)
+    assert plate.total_cells() == cells
+    return plate
+
+
+def _refusal(plan: Plan):
+    """What `preflight.check_plan` - the thing `driver.drive` actually calls - says about a plan.
+
+    Memory is unbounded and the bounds are empty on purpose: this asks which arm of `check_plan`
+    answers, not whether some other arm could. `offaxis_pct` is the customer coolant's own measured
+    share, so the angled-wall arm downstream is reachable and cannot be the reason a test passes.
+    """
+    from meshpipeline.engines.bodyfit import preflight as PF
+    return PF.check_plan(plan, passage_m=CHANNEL_M, available_bytes=1e18, surface_bounds={},
+                         offaxis_pct=18.4205)
+
+
+def test_the_ceiling_refusal_is_what_check_plan_answers_and_not_just_a_function():
+    """THE WIRING, not the function: `check_plan` has to be the thing that says it.
+
+    Both refusals above are tested by calling them directly, and that is a test of arithmetic. The
+    claim they are made for is that a castellated plan MEETS them before a mesher, which only
+    `preflight.check_plan` can keep - and deleting either call from it left this file's other
+    twenty-four tests green, which is how a refusal comes to have a caller on paper and none in the
+    path. Driven on the real plate at G20x04's own wall cell, the cheapest wall measured onto this
+    CAD: 1.8455x the ceiling, so the ceiling arm is the one that must answer.
+    """
+    plate = _plate_plan("G20x04")
+    assert plate.total_cells() > INT32_DELIVERY_CEILING_CELLS
+    refusal = _refusal(plate)
+    assert refusal is not None, "a plan at 1.8455x the int32 ceiling must not reach a mesher"
+    assert refusal.cause == "cell_budget", refusal.cause
+    assert "int32 face addressing" in refusal.builder_text, refusal.builder_text
+    assert f"{INT32_DELIVERY_CEILING_CELLS:,}" in refusal.builder_text
+    # and the facts the customer's own CELL_BUDGET sentence is rendered from travel with it
+    assert refusal.facts["cells"] == plate.total_cells()
+    assert refusal.facts["limit"] == INT32_DELIVERY_CEILING_CELLS
+    assert refusal.facts["x_ceiling"] == pytest.approx(
+        plate.total_cells() / INT32_DELIVERY_CEILING_CELLS, rel=1e-4)
+
+
+def test_the_along_refusal_is_what_check_plan_answers_for_a_plan_that_fits():
+    """The same wiring on the arm the ceiling cannot catch, which is the whole point of the pair.
+
+    Y11 FITS the ceiling at 0.9380x, so `refuse_for_integer_ceiling` returns "" on it and only the
+    along arm is left between this plan and five hours of mesher.
+    """
+    plate = _plate_plan("Y11")
+    assert plate.total_cells() < INT32_DELIVERY_CEILING_CELLS
+    refusal = _refusal(plate)
+    assert refusal is not None
+    assert refusal.cause == "mesh_quality", refusal.cause
+    assert "along the passage, at or coarser than the" in refusal.builder_text, refusal.builder_text
+    assert refusal.facts["along_cell_um"] == pytest.approx(ALONG_CELL_OFF_THE_CAD_M * 1e6, rel=1e-6)
+    assert refusal.facts["across_cell_um"] == pytest.approx(7.5571, abs=1e-4)
