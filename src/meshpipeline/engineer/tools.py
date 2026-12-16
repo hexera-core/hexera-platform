@@ -67,7 +67,8 @@ LOOK = [
            "where": _PLACES,
            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, []),
     _tool("look_bad_elements", "The worst-shaped elements of a built mesh and every one under the product's "
-          "quality floor: each one's shape value (gmsh minSICN, 1 is ideal), kind, size, shortest edge, the part, "
+          "shape limit: each one's shape value (FEA: the scaled Jacobian of its corners; flow: gmsh minSICN; 1 is "
+          "ideal), kind, size, shortest edge, the part, "
           "the CAD faces / edges it touches (or the nearest face and how deep when it is inside), coordinates and "
           "the size of the elements round it; with close-up pictures of the worst spots, faces and edges labelled.",
           {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},

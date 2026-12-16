@@ -31,11 +31,14 @@ class GmshFea:
 
     @staticmethod
     def floor_lines() -> list[dict[str, Any]]:
-        """The product's quality floor for an FEA solid, as checklist lines: the same floor the final code check
-        holds the delivered mesh to (engines/gmsh/gmsh_runner.quality_shortfalls)."""
+        """The product's quality lines for an FEA solid, as checklist lines. THE SHAPE LIMIT (#1130, 16 Dec): the
+        corner scaled Jacobian at least FEA_SCALED_JACOBIAN_LIMIT, the figure the build's facts (gmsh_facts, `fea`),
+        the worst-element list and the panel read. It is a line to work toward and to report: elements under it are
+        "past the limit", never a refusal. Only an invalid (inverted) element fails a mesh
+        (engines/gmsh/gmsh_runner.quality_shortfalls)."""
         from meshpipeline.engineer.gmsh_facts import SHAPE_FLOOR
-        return [{"id": "floor", "says": f"every element's shape at least {SHAPE_FLOOR:g} (gmsh minSICN, 1 is ideal: "
-                                        "the product's quality floor)",
+        return [{"id": "floor", "says": f"every element's scaled Jacobian at least {SHAPE_FLOOR:g} (its corner shape, "
+                                        "1 is ideal)",
                  "measure": {"what": "min_quality"}, "at_least": SHAPE_FLOOR},
                 {"id": "valid", "says": "no inverted elements", "measure": {"what": "inverted"}, "at_most": 0}]
 
@@ -508,7 +511,7 @@ def _rework(gmsh, job: dict[str, Any], out: Path, controls: list[dict[str, Any]]
                                               + ("" if got.ok else "; that area is as it was in " + base)})
         RT.write_msh(mesh, cad, out / "mesh_m.msh", keep_model=True)
         gmsh.model.mesh.affineTransform([1e3, 0, 0, 0, 0, 1e3, 0, 0, 0, 0, 1e3, 0])
-        facts, arrays = GF.mesh_facts(gmsh)
+        facts, arrays = GF.mesh_facts(gmsh, fea=True)
         facts["order"] = 2 if np.asarray(mesh.elements).shape[1] == 10 else 1
         walls = GF.through_wall(scene, facts.get("faces") or {})
         if walls:
@@ -729,7 +732,7 @@ def _build(job: dict[str, Any]) -> None:
                 TINY.curve_midsides(gmsh, merges)
             TINY.fold_in(gmsh, merges)
         _structured_built(gmsh, structured, result["applied"])
-        facts, arrays = GF.mesh_facts(gmsh)
+        facts, arrays = GF.mesh_facts(gmsh, fea=True)
         facts["order"] = order
         walls = GF.through_wall(scene, facts.get("faces") or {})
         if walls:

@@ -140,13 +140,16 @@ def test_after_two_refusals_the_invented_numbers_never_reach_the_user(tmp_path):
 
 
 # ------------------------------------------------------------------------- 4. under the floor: a fix first
-def test_the_gate_lets_an_under_floor_engineer_mesh_out_only_when_its_tries_are_spent():
+def test_the_gate_never_refuses_a_valid_engineer_mesh_past_the_shape_limit():
+    # #1130 (16 Dec): the fix-first rule lives in the engineer's loop (the next test); the delivery gate fails only an
+    # invalid element
     from meshpipeline.engines.gmsh.gmsh_runner import quality_shortfalls
     low = {"min_sicn": 0.05, "quality_bar": "fea"}
     told = {"checked_in_loop": True, "met": False, "note": "one spot at F28: 0.05"}
-    assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": told}})            # nothing spent
+    assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": told}}) == []      # nothing spent
     spent = {**told, "spent": "a fix for the quality floor was tried"}
     assert quality_shortfalls({**low, "fea": {"made_by": "engineer", "floor": spent}}) == []
+    assert quality_shortfalls({**low, "min_sicn": -0.01, "fea": {"made_by": "engineer", "floor": spent}})
 
 
 @gmsh_needed

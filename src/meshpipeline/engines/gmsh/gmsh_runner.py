@@ -17,13 +17,14 @@ from meshpipeline.sandbox.safe_exec import (
 
 logger = logging.getLogger(__name__)
 
-SICN_FLOOR = 0.1   # single source for the gate + criteria threshold (the FEA bar)
+SICN_FLOOR = 0.1   # the gate + criteria threshold of the legacy gmsh solid route (not an FEA plan's or engineer's mesh)
 
 
 def quality_shortfalls(q: dict) -> list[dict]:
     """The bars this mesh misses, by the bar its quality report says it is judged by: a FLOW mesh
     ("cfd") by a near-flat-cell floor and face non-orthogonality (driver.CFD_SICN_FLOOR,
-    driver.CFD_MAX_NON_ORTHO), a solid ("fea", or a report that does not say) by SICN_FLOOR.
+    driver.CFD_MAX_NON_ORTHO), a solid ("fea", or a report that does not say) by SICN_FLOOR - except an FEA plan's
+    or the AI engineer's solid, which fails only on an invalid element (#1130).
     [] when it clears them; each miss is {key, label, measured, op, threshold}."""
     from meshpipeline.engines.gmsh.driver import CFD_MAX_NON_ORTHO, CFD_SICN_FLOOR
     cfd = str(q.get("quality_bar") or "") == "cfd"
@@ -35,16 +36,18 @@ def quality_shortfalls(q: dict) -> list[dict]:
         bad = int(q.get("fea_inverted") or 0)
         return [{"key": "fea_inverted", "label": "folded or flat shell elements", "measured": bad, "op": "==",
                  "threshold": 0}] if bad else []
-    eng = (q.get("fea") or {}).get("floor") if (q.get("fea") or {}).get("made_by") == "engineer" else None
-    if isinstance(eng, dict) and eng.get("checked_in_loop") and not eng.get("met") and str(eng.get("note") or "") \
-            and str(eng.get("spent") or "") and sicn is not None:
-        # A MESH THE ENGINEER DELIVERED UNDER THE FLOOR: it ran this same strict check inside its loop, tried a fix
-        # there or spent its caps (`spent` says which), and told the user what is left, where and by how much (one bad
-        # spot never ends a run). It still fails when it is not valid. Every other engineer mesh is held to the strict
-        # floor below
-        if float(sicn) <= 0.0:
+    if (q.get("fea") or {}).get("made_by") == "engineer" and not cfd:
+        # AN FEA SOLID THE AI ENGINEER DELIVERED (#1130, 16 Dec): only an invalid element fails it - gmsh minSICN not
+        # above 0, or an element the solver measure finds inverted (a 10-node tet invalid when curved included).
+        # Elements past the shape limit (the corner scaled Jacobian under contracts/quality_limits.
+        # FEA_SCALED_JACOBIAN_LIMIT) are counted, shown and worked on in the engineer's loop - never a refusal
+        if sicn is not None and float(sicn) <= 0.0:
             out.append({"key": "min_sicn", "label": "element quality (SICN)", "measured": float(sicn),
                         "op": ">", "threshold": 0.0})
+        bad = int(q.get("fea_inverted") or 0)
+        if bad:
+            out.append({"key": "fea_inverted", "label": "inverted elements", "measured": bad, "op": "==",
+                        "threshold": 0})
         return out
     if (q.get("fea") or {}).get("plan") and sicn is not None:
         # AN FEA PLAN'S MESH fails only when it is not valid (a degenerate element); under the 0.1

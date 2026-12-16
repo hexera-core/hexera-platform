@@ -11,7 +11,8 @@
     element_count  {}                                                            -> elements
     layer_count    {"where": [places]}                                           -> layers on that wall
     layer_coverage {"where": [faces]}                                            -> % of their area with a layer (CFD)
-    min_quality    {"kind": optional "tetrahedra|hexahedra|prisms|pyramids"}    -> gmsh minSICN, worst element (of that kind)
+    min_quality    {"kind": optional "tetrahedra|hexahedra|prisms|pyramids"}    -> the facts' shape figure, worst element
+                   (of that kind): FEA the corner scaled Jacobian (#1130; minSICN on non-tets), CFD gmsh minSICN
     inverted       {}                                                            -> inverted elements
     max_non_ortho  {}                                                            -> OpenFOAM checkMesh, degrees (CFD)
     max_skewness   {}                                                            -> OpenFOAM checkMesh (CFD)
