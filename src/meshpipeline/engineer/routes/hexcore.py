@@ -1423,9 +1423,10 @@ def _limits_planned(plan: dict[str, Any], c: dict[str, Any]) -> str:
         words.append(f"non-orthogonality under {float(n):g} degrees: " + (
             f"the hex core holds every build under checkMesh's {CHECK_NON_ORTHO:g} and mends what is past it"
             if float(n) >= CHECK_NON_ORTHO else
-            f"the hex core has no setting tighter than checkMesh's {CHECK_NON_ORTHO:g}; the nearest is a gentler "
-            "growth (set_quality_limits max_growth) and finer wall cells at the worst spots, so it is measured "
-            "after the build and said"))
+            f"after the build its band mend squares the faces past {float(n):g} by moving band points only (the "
+            "layers, cubes and walls stay); faces joining the layer top straight to the cube join can stay past it, "
+            "and then the closest it reached is said with why (a gentler growth, set_quality_limits max_growth, and "
+            "finer wall cells at those spots are the levers)"))
     s = c.get("max_skewness")
     if s is not None:
         words.append(f"skewness under {float(s):g}: " + (
@@ -1478,7 +1479,37 @@ def _limits_built(ws: Path, plan: dict[str, Any], q: dict[str, Any], applied: li
         if missed:
             row["done"] = False
             row["note"] += "; missed: " + ", ".join(missed)
+    bm = _band_mend_read(ws)
+    if bm is not None and "max_non_ortho" in out:
+        out["max_non_ortho"]["mend"] = {k: bm.get(k) for k in ("changed", "faces_over_before", "faces_over_after",
+                                                                "max_before", "max_after", "points_moved", "why")}
+        if row is not None:
+            row["note"] += "; " + _band_mend_note(bm, float(lim["max_non_ortho"]))
     return out
+
+
+def _band_mend_read(ws: Path) -> dict | None:
+    """The hex core's band mend record (engines/bodyfit/runner.BAND_MEND_FILE), None when it did not run."""
+    try:
+        got = json.loads((ws / "band_mend.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _band_mend_note(bm: dict, limit: float) -> str:
+    """What the band mend did for the asked non-orthogonality, and why any face stays past it."""
+    said = bm.get("words") or ""
+    if not bm.get("changed"):
+        return f"the band mend could not square the faces past {limit:g} degrees ({bm.get('why') or 'no free point'})"
+    left = list(bm.get("left") or [])
+    if left:
+        whys = sorted({str(x.get("why") or "")[:120] for x in left if x.get("why")})
+        said += (f" The closest it reaches is {float(bm.get('max_after') or 0):.1f} degrees: those faces join the "
+                 "layer top straight to the cube join, and their far corners are fixed there, so moving band points "
+                 "cannot square them; getting under needs the layer top or the join moved (a gentler growth, "
+                 "finer wall cells at those spots)" + (f" ({whys[0]})" if whys else "") + ".")
+    return said
 
 
 #: a size held within this share of the ask is as asked

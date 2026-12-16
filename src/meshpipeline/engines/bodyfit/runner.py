@@ -342,13 +342,13 @@ def _check_mended(ws: Path, *, bashrc: str) -> tuple[dict, dict]:
     are (engines/bodyfit/skew_mend) and the mesh checked again. (the check, the mend's record or {})."""
     q = _check(ws, bashrc=bashrc)
     if q.get("fatal") or not int(q.get("skew_faces") or 0):
-        return q, {}
+        return _band_mended(ws, q, {}, bashrc=bashrc)
     from meshpipeline.engines.bodyfit import skew_mend as SM
     skip = SM.gate(int(q.get("skew_faces") or 0), q.get("max_skewness"))
     if skip:
         # many faces, or far past the line: a small move squares few of them (lab: 10-40 min for a few percent) -
         # nothing changed, nothing said beyond the check's own note
-        return q, {"rule": SM.RULE, "changed": False, "skipped": skip}
+        return _band_mended(ws, q, {"rule": SM.RULE, "changed": False, "skipped": skip}, bashrc=bashrc)
     t = time.monotonic()
     rec = SM.mend(ws)
     if rec.get("changed"):
@@ -367,6 +367,48 @@ def _check_mended(ws: Path, *, bashrc: str) -> tuple[dict, dict]:
         SM.drop_backup(ws)
         q = again
     rec["seconds"] = round(time.monotonic() - t, 1)
+    return _band_mended(ws, q, rec, bashrc=bashrc)
+
+
+#: the band mend's record beside the case, for the engineer's limits row (engineer/routes/hexcore._limits_built)
+BAND_MEND_FILE = "band_mend.json"
+
+
+def _band_mended(ws: Path, q: dict, rec: dict, *, bashrc: str) -> tuple[dict, dict]:
+    """LAD-cfd-tmp95: when the plan asks a non-orthogonality limit (the engineer's set_quality_limits max_non_ortho)
+    and a sound mesh is past it, the band faces past it are squared by moving free band points only
+    (engines/bodyfit/band_mend) and the mesh checked again; a check that comes back worse puts the points back.
+    Never raises; the record goes into `rec["band_mend"]` and beside the case."""
+    try:
+        lim = (_spec_of(ws).get("_limits") or {}).get("max_non_ortho")
+        if lim is None or q.get("fatal") or q.get("max_non_ortho") is None or float(q["max_non_ortho"]) <= float(lim):
+            return q, rec
+        from meshpipeline.engines.bodyfit import band_mend as BM
+        pts = ws / "constant" / "polyMesh" / "points"
+        backup = pts.with_name("points.before_band_mend")
+        if pts.exists():
+            shutil.copyfile(pts, backup)
+        bm = BM.mend_non_ortho(ws, float(lim))
+        if bm.get("changed"):
+            shutil.rmtree(ws / "constant" / "polyMesh" / "sets", ignore_errors=True)
+            again = _check(ws, bashrc=bashrc)
+            if again.get("fatal") or int(again.get("failed_checks") or 0) > int(q.get("failed_checks") or 0):
+                logger.warning("bodyfit: the band mend did not pass the check; the mesh as built is kept")
+                shutil.copyfile(backup, pts)
+                shutil.rmtree(ws / "constant" / "polyMesh" / "sets", ignore_errors=True)
+                again = _check(ws, bashrc=bashrc)
+                bm.update(changed=False, undone=True, why="the check came back worse after the mend; put back")
+            else:
+                bm.update(max_non_ortho_checkmesh_before=q.get("max_non_ortho"),
+                          max_non_ortho_checkmesh_after=again.get("max_non_ortho"))
+            q = again
+        backup.unlink(missing_ok=True)
+        bm["words"] = BM.words(bm)
+        (ws / BAND_MEND_FILE).write_text(json.dumps(bm, indent=1, default=float))
+        rec = {**rec, "band_mend": bm}
+    except Exception as exc:  # noqa: BLE001 - the mesh as built stands; the mend is a refinement of it
+        logger.warning("bodyfit: the band mend could not run (%s)", exc)
+        rec = {**rec, "band_mend": {"changed": False, "why": f"{type(exc).__name__}: {exc}"[:300]}}
     return q, rec
 
 
