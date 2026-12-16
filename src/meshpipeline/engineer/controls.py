@@ -76,7 +76,11 @@ def _region_problem(r: dict[str, Any]) -> str:
     if "point" in r:
         ok = isinstance(r["point"], list) and len(r["point"]) == 3 and all(_num(v) is not None for v in r["point"])
         return "" if ok and (_num(r.get("radius_mm")) or 0) > 0 else "a point needs [x, y, z] and radius_mm"
-    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|point}"
+    if "cylinder" in r:
+        ok = isinstance(r["cylinder"], list) and len(r["cylinder"]) == 7 and all(_num(v) is not None
+                                                                                for v in r["cylinder"])
+        return "" if ok and float(r["cylinder"][6]) > 0 else "a cylinder is [x1, y1, z1, x2, y2, z2, radius] in mm"
+    return "a place is a part (P3), a face (F12), an edge (E7), 'all', or a region {box|sphere|cylinder|point}"
 
 
 class Checker:

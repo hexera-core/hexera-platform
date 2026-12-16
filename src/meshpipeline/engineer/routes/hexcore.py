@@ -182,15 +182,21 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                 plan["min_m"] = min(float(plan.get("min_m") or size * m), size * m)
                 done(f"wall cells {size:g} mm on the whole body")
             elif place == "region":
-                box = next(r for r in c["where"] if isinstance(r, dict))
-                if "box" in box:
-                    x0, y0, z0, x1, y1, z1 = (float(v) * m for v in box["box"])
-                    plan["wake_min"] = [min(x0, x1), min(y0, y1), min(z0, z1)]
-                    plan["wake_max"] = [max(x0, x1), max(y0, y1), max(z0, z1)]
-                    plan["wake_m"] = size * m
-                    done(f"cells {size:g} mm in the box (the hex core's refinement box)")
+                # REFINEMENT REGIONS: each box, sphere, cylinder or point-with-radius its own region (cubes at the
+                # level that fits the size, the tetrahedra round them held to it); the planner's wake box stays
+                said = []
+                for r in (x for x in c["where"] if isinstance(x, dict)):
+                    reg = _region_m(r)
+                    if reg is None:
+                        continue
+                    plan.setdefault("regions", []).append({**reg, "m": size * m, "id": cid})
+                    said.append(_region_words(r))
+                if said:
+                    done(f"cells of {size:g} mm in " + "; ".join(said) + " (the cubes there at the level that fits, "
+                         "the tetrahedra round them held to it)")
                 else:
-                    done("the hex core refines a box, not a sphere or a point: give the region as a box", ok=False)
+                    done("no region the hex core can refine was given (a box, sphere, cylinder or point with a "
+                         "radius)", ok=False)
             else:
                 # VER-mark7's face sizing (bodyfit/mark_sizing): the faces get the size, growing back to the wall's
                 # cells at the wall stage's own rate; the cubes follow the finer wall (hexcore_block.fine_classes).
@@ -309,9 +315,27 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                  "curves between them; the built wall says whether gmsh took it")
         elif op == "auto_refinement":
             if not c.get("on", True):
-                plan["curvature_points"] = 0
-                done("the refinement on curved faces is off; the hex core still refines sharp edges and thin "
-                     "walls on its own (no switch for those)", ok=False)
+                what = {str(k) for k in c.get("what") or ("curvature", "sharp_edges", "thin")}
+                off = []
+                if "curvature" in what:
+                    plan["curvature_points"] = 0
+                    off.append("curved faces")
+                if "sharp_edges" in what:
+                    plan["sharp_edges"] = False
+                    off.append("sharp edges")
+                if "thin" in what:
+                    plan["thin_edges"] = False
+                    off.append("thin edges (half their thickness)")
+                part = [r for r in c.get("where") or ["all"] if str(r) != "all"]
+                warn = ""
+                if "thin" in what or "sharp_edges" in what:
+                    # the user's choice wins; the cost is said before the build (a 0.6 mm trailing edge under 5 mm
+                    # cells: checkMesh's non-orthogonality 67 -> 81 degrees on the lab wing)
+                    warn = ("; expect worse cell shapes at thin and sharp edges (cells several times their "
+                            "thickness there)")
+                done(f"the refinement on {', '.join(off)} is off on the whole wall" + warn
+                     + (f" (the hex core switches it for the whole wall, not only {', '.join(map(str, part))}: to "
+                        "keep it elsewhere, size those places instead)" if part else ""), ok=not part)
             else:
                 ppc = c.get("points_per_circle")
                 if ppc:
@@ -381,6 +405,34 @@ def _with_ground(state: dict[str, Any], c: dict[str, Any] | None, dom: dict[str,
     return s
 
 
+def _region_m(r: dict[str, Any]) -> dict[str, Any] | None:
+    """A region in metres, as the hex core's regions take it: box, sphere (a point with a radius is a sphere), or
+    cylinder."""
+    m = 1e-3
+    try:
+        if r.get("box"):
+            return {"box": [float(v) * m for v in r["box"]]}
+        if r.get("sphere"):
+            return {"sphere": [float(v) * m for v in r["sphere"]]}
+        if r.get("point") and r.get("radius_mm"):
+            return {"sphere": [float(v) * m for v in r["point"]] + [float(r["radius_mm"]) * m]}
+        if r.get("cylinder"):
+            return {"cylinder": [float(v) * m for v in r["cylinder"]]}
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _region_words(r: dict[str, Any]) -> str:
+    if r.get("box"):
+        return "the box " + ", ".join(f"{float(v):g}" for v in r["box"]) + " mm"
+    if r.get("sphere"):
+        return f"the sphere of {float(r['sphere'][3]):g} mm round ({', '.join(f'{float(v):g}' for v in r['sphere'][:3])})"
+    if r.get("point"):
+        return f"{float(r['radius_mm']):g} mm round ({', '.join(f'{float(v):g}' for v in r['point'])})"
+    return f"the cylinder of {float(r['cylinder'][6]):g} mm radius"
+
+
 def _edge_ids(scene: dict[str, Any]) -> set[str]:
     return {e["id"] for e in scene.get("edges") or []}
 
@@ -421,22 +473,21 @@ def _layer_groups(plan: dict[str, Any], groups: list[dict[str, Any]], whole: dic
                      "growth": float(plan.get("layer_growth") or 1.2)}
     layered = [g for g in groups if g["count"] > 0] + ([rest] if rest["count"] > 0 else [])
     n = max((g["count"] for g in layered), default=0)
-    lead = max(layered, key=lambda g: (g["count"], g is not rest)) if layered else rest
-    growth = float(lead["growth"])
+    # EACH GROUP ITS OWN GROWTH: the stack is planned from the thickest first layer at the fastest growth asked, so
+    # every group's own column (its count, first layer and growth) fits under it and is re-spaced down to its own top
+    growth = max((float(g["growth"]) for g in layered), default=float(rest["growth"]))
     first = max((g["first_m"] for g in layered), default=float(plan.get("first_m") or 0.0))
     plan.update(layers=n, layer_growth=growth, first_m=first, layers_typed=True,
-                layer_groups=[{"id": g["id"], "faces": g["faces"], "count": g["count"], "first_m": g["first_m"]}
-                              for g in groups],
-                layers_rest=int(rest["count"]), layers_rest_first_m=float(rest["first_m"]))
-    for g in groups:
-        if g["count"] > 0 and abs(float(g["growth"]) - growth) > 1e-9:
-            applied.append({"id": g["id"], "op": "layers", "done": False,
-                            "note": f"the hex core grows one rate on the whole wall: {growth:g}x here, not "
-                                    f"{float(g['growth']):g}x"})
-    said = [f"{g['count']} on {', '.join(g['faces'])}" + (f" (first {g['first_m'] / m:.3g} mm)" if g["count"] else "")
+                layer_groups=[{"id": g["id"], "faces": g["faces"], "count": g["count"], "first_m": g["first_m"],
+                               "growth": float(g["growth"])} for g in groups],
+                layers_rest=int(rest["count"]), layers_rest_first_m=float(rest["first_m"]),
+                layers_rest_growth=float(rest["growth"]))
+    said = [f"{g['count']} on {', '.join(g['faces'])}" + (f" (first {g['first_m'] / m:.3g} mm, growing "
+                                                          f"{float(g['growth']):g})" if g["count"] else "")
             for g in groups]
-    said.append(f"{rest['count']} on the rest of the wall" if rest["count"] else "none on the rest of the wall")
-    plan["layer_words"] = f"layers {'; '.join(said)}, growing {growth:g} (the engineer's layers)"
+    said.append(f"{rest['count']} on the rest of the wall (growing {float(rest['growth']):g})" if rest["count"]
+                else "none on the rest of the wall")
+    plan["layer_words"] = f"layers {'; '.join(said)} (the engineer's layers)"
 
 
 
@@ -728,6 +779,61 @@ def _group_layers(ws: Path, plan: dict[str, Any]) -> list[dict[str, Any]]:
     return list(group_cover(ws, plan).get("layer_group_cover") or [])
 
 
+#: the share of the box's span, measured from the body's box, past which a cell counts as far out
+FAR_SHARE = 0.5
+
+
+#: a region holds its size when at most this share of its cells is coarser than asked (cells straddling its edge)
+REGION_OVER_PCT = 1.0
+
+
+def _air_cells(ws: Path, plan: dict[str, Any]):
+    """THE CELLS IN THE AIR as built: every cell's centre and its cube-equivalent size (the edge of a cube of its
+    volume, mm), and the sizes by where they are - near the body (within two wall cells of its box), in the planner's
+    wake box, far out, and in each refinement region. None when the mesh cannot be read."""
+    import numpy as np
+
+    try:
+        from meshpipeline.engines import cfd_cell_measures as CM
+        mesh = CM.read(ws)
+        if mesh is None:
+            return None
+        V, C = CM.volumes_and_centres(mesh)
+    except Exception:  # noqa: BLE001 - the air's sizes are a measure less; the build stands
+        return None
+    C = np.asarray(C, float) * 1e3
+    Hc = np.cbrt(np.clip(np.asarray(V, float), 0.0, None)) * 1e3
+    from meshpipeline.engineer.gmsh_facts import _stats
+    from meshpipeline.engineer.mesh_facts import MeshFacts
+    m = 1e3
+    bmin, bmax = np.asarray(plan.get("body_min") or [0, 0, 0]) * m, np.asarray(plan.get("body_max") or [0, 0, 0]) * m
+    dmin, dmax = np.asarray(plan.get("domain_min") or bmin / m) * m, np.asarray(plan.get("domain_max") or bmax / m) * m
+    gap = np.maximum(np.maximum(bmin - C, C - bmax), 0.0).max(axis=1)
+    reach = float((np.maximum(bmin - dmin, dmax - bmax)).max())
+    out: dict[str, Any] = {"measure": "cube-equivalent size: the edge of a cube of the cell's volume (mm)",
+                           "all": _stats(Hc), "near_body": _stats(Hc[gap <= 2.0 * float(plan.get("wall_m") or 0) * m]),
+                           "far_out": _stats(Hc[gap >= FAR_SHARE * reach])}
+    if plan.get("wake_min") and plan.get("wake_max"):
+        lo, hi = np.asarray(plan["wake_min"]) * m, np.asarray(plan["wake_max"]) * m
+        out["wake_box"] = _stats(Hc[np.all((C >= lo) & (C <= hi), axis=1)])
+    probe = MeshFacts.__new__(MeshFacts)
+    rows = []
+    for r in plan.get("regions") or []:
+        ref = {k: [float(v) * m for v in r[k]] for k in ("box", "sphere", "cylinder") if r.get(k)}
+        inside = Hc[probe._inside(ref, C)]
+        got = _stats(inside)
+        asked = float(r["m"]) * m
+        # coarser than asked for certain: a cell whose cube-equivalent size alone is past the ask (a tetrahedron's
+        # edge is about twice its cube-equivalent size, so this never calls a cell coarse that is not)
+        over = float((inside > asked).mean() * 100.0) if len(inside) else 0.0
+        rows.append({"id": r.get("id"), **ref, "asked_mm": round(asked, 5), "built": got,
+                     "over_asked_pct": round(over, 2),
+                     "held": bool(len(inside)) and over <= REGION_OVER_PCT})
+    if rows:
+        out["regions"] = rows
+    return C.astype(np.float32), Hc.astype(np.float32), out
+
+
 def _find(rec: Any, key: str) -> Any:
     """The first value under `key` anywhere in a nested report."""
     if isinstance(rec, dict):
@@ -838,6 +944,19 @@ def _measure(job: dict[str, Any]) -> None:
         facts["cfd"] = {"wall_cell_mm": round(float(plan["wall_m"]) * 1e3, 5),
                         "far_cell_mm": round(float(plan["far_m"]) * 1e3, 4),
                         "layer_coverage_pct": q.get("layer_coverage_pct"), "route": (q.get("bodyfit") or {}).get("route")}
+        air = _air_cells(ws, plan)
+        if air is not None:
+            arrays["VC"], arrays["VH"], facts["air"] = air
+            for reg in facts["air"].get("regions") or []:
+                # each region's row says what the air there was built at
+                row = next((r for r in result["applied"] if str(r.get("id")) == str(reg.get("id"))), None)
+                if row is None or not row.get("done") or "built in the air" in str(row.get("note")):
+                    continue
+                b = reg.get("built") or {}
+                row["note"] += (f" - built in the air: {reg['over_asked_pct']:g}% of its "
+                                f"{int(b.get('count') or 0):,} cells coarser than asked"
+                                + ("" if reg.get("held") else f", the largest {float(b.get('max') or 0):.3g} mm "
+                                   "(cube-equivalent); a smaller cell there or a region reaching past it holds more"))
         np.savez_compressed(out / "mesh_facts.npz", **arrays)
         write_json(out / "mesh_facts.json", facts)
         result.update(ok=True, elements=facts["elements"], mesh_path=str(ws / "constant" / "polyMesh"),

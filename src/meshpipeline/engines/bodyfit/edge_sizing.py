@@ -57,6 +57,17 @@ TRI_AREA = 0.433
 EDGE_RATE = 0.3
 
 
+def switched(rows: list[dict], spec) -> list[dict]:
+    """The sharp curves as the plan switches them: none when the sharp-edge refinement is off (spec sharp_edges
+    False), each without its local thickness when the thin-edge refinement is off (thin_edges False: the edge cell
+    is then h / EDGE_DIV, never half the thickness)."""
+    if spec.get("sharp_edges") is False:
+        return []
+    if spec.get("thin_edges") is False:
+        return [{**r, "width": None} for r in rows]
+    return rows
+
+
 def edge_size(h: float, width: float | None, floor: float, scale: float = 1.0) -> float:
     """PLAN-cfd-10: the wall cell at a sharp edge - h / EDGE_DIV, or half the local thickness `width` when that is
     smaller, never under max(floor, h / EDGE_FLOOR_DIV), never over h. ENG-tmp2: `scale` (an edge ask, under 1) makes

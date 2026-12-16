@@ -681,6 +681,10 @@ def measure(case, picked: str, n_asked: int) -> dict | None:
         return None
     out = {"faces": int(len(on)), "median": _median_count(f_on), "full_share": float(f_on["area_with_full_layers"]),
            "any_share": float(f_on["area_with_any_layer"]), "area_m2": float(f_on.get("area_m2") or 0.0)}
+    # the stack as built on the picked faces: first layer, growth (second layer over the first), depth
+    for key, src in (("first_m", "first_layer_m"), ("growth", "growth"), ("stack_m", "stack_m")):
+        if f_on.get(src) is not None:
+            out[key] = float(f_on[src])
     f_rest = per.get("rest")
     if f_rest:
         out.update(rest_median=_median_count(f_rest), rest_any_share=float(f_rest["area_with_any_layer"]))

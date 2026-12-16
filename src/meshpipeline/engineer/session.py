@@ -1069,7 +1069,7 @@ class EngineerSession:
     def _t_set_automatic_refinement(self, a, out):
         c = {"op": "auto_refinement", "on": a.get("on"), "where": a.get("where") or ["all"],
              "sources": a.get("sources") or {}}
-        for key in ("points_per_circle", "elements_through_thickness"):
+        for key in ("points_per_circle", "elements_through_thickness", "what"):
             if a.get(key) is not None:
                 c[key] = a[key]
         return self._add(c)

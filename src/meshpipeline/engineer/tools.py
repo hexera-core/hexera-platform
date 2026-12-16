@@ -123,6 +123,9 @@ ACT = [
           "default). On: curved faces get points_per_circle elements round a full circle (12 unless set), thin "
           "walls elements_through_thickness (2 unless set).",
           {"on": {"type": "boolean"}, "where": _PLACES, "points_per_circle": {"type": "integer"},
+           "what": {"type": "array", "description": "which refinement: curvature (curved faces), sharp_edges, "
+                    "thin (thin edges and walls); all three when left out",
+                    "items": {"type": "string", "enum": ["curvature", "sharp_edges", "thin"]}},
            "elements_through_thickness": {"type": "integer"},
            "sources": {"type": "object", "properties": {"points_per_circle": _SOURCE,
                                                          "elements_through_thickness": _SOURCE}}},

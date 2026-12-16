@@ -91,3 +91,81 @@ def test_the_y_plus_look_uses_the_platforms_flat_plate_estimate():
                                                 "flow": "internal"}, None)
     assert "smooth pipe" in pipe["how"]
     assert "refused" in EngineerSession._t_look_y_plus(fake, {"y_plus": 1, "length_mm": 1000}, None)
+
+
+def test_several_regions_each_refine_the_cubes_and_the_tetrahedra():
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import hexcore_block as HB
+    applied: list = []
+    scene = {"parts": [{"id": "P1"}], "faces": [{"id": "F1", "parts": ["P1"]}], "edges": []}
+    plan = HC.plan_overrides({"wall_m": 0.002, "far_m": 0.128, "min_m": 1e-4, "layers": 0, "first_m": 0.0},
+                             [{"id": "C1", "op": "size", "size_mm": 8.0, "where": [
+                                 {"box": [0, 0, 0, 100, 50, 20]}, {"sphere": [50, 0, 0, 30]},
+                                 {"cylinder": [0, 0, 0, 200, 0, 0, 15]}, {"point": [10, 10, 10], "radius_mm": 5}]}],
+                             scene, applied)
+    assert [list(r)[0] for r in plan["regions"]] == ["box", "sphere", "cylinder", "sphere"]
+    assert all(abs(r["m"] - 0.008) < 1e-12 for r in plan["regions"]) and applied[0]["done"]
+    spec = {**plan, "domain_min": [-1, -1, -1], "domain_max": [2, 1, 1], "growth_rate": 0.3}
+    core = HX.plan_core(spec)
+    assert core["region_levels"] == [4, 4, 4, 4]                           # 128 mm cubes halved 4 times: 8 mm
+    text = HB.castellate_dict(spec, core)
+    assert "searchableSphere" in text and "searchableCylinder" in text and text.count("engineer_region_") == 8
+    gmsh = pytest.importorskip("gmsh")
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import region_fields
+    gmsh.initialize()
+    try:
+        ids = region_fields(gmsh.model.mesh.field, spec, 128.0)
+        assert len(ids) == 4 and gmsh.model.mesh.field.getType(ids[2]) == "Cylinder"
+    finally:
+        gmsh.finalize()
+
+
+def test_a_region_is_measured_in_the_air_cells_when_the_route_gave_them(tmp_path):
+    from meshpipeline.engineer.mesh_facts import MeshFacts
+    (tmp_path / "f.json").write_text(json.dumps({"elements": 4}))
+    np.savez(tmp_path / "f.npz", C=np.zeros((1, 3)), H=np.array([0.5]), O=np.array([1]),
+             VC=np.array([[0, 0, 0], [5, 0, 0], [50, 0, 0], [100, 0, 0]], float), VH=np.array([1.0, 2.0, 8.0, 9.0]))
+    mf = MeshFacts(tmp_path / "f.json")
+    assert mf.size_of({"cylinder": [-1, 0, 0, 10, 0, 0, 2]})["median"] == 1.5
+    assert mf.size_of({"box": [40, -1, -1, 110, 1, 1]})["count"] == 2
+
+
+def test_each_layer_group_keeps_its_own_growth(tmp_path):
+    scene = {"parts": [{"id": "P1"}], "faces": [{"id": "F1", "parts": ["P1"]}, {"id": "F2", "parts": ["P1"]}],
+             "edges": []}
+    applied: list = []
+    plan = HC.plan_overrides({"wall_m": 0.006, "far_m": 0.2, "min_m": 1e-4, "layers": 0, "first_m": 0.0,
+                              "layer_growth": 1.2},
+                             [{"id": "C1", "op": "layers", "where": ["F1"], "count": 5, "first_mm": 0.1, "growth": 1.1},
+                              {"id": "C2", "op": "layers", "where": ["F2"], "count": 3, "first_mm": 0.2,
+                               "growth": 1.3}], scene, applied)
+    assert plan["layer_growth"] == 1.3                                     # the stack holds the fastest asked
+    assert [g["growth"] for g in plan["layer_groups"]] == [1.1, 1.3]
+    assert all(r["done"] for r in applied) and not any("one rate" in r["note"] for r in applied)
+
+
+def test_sharp_edge_and_thin_refinement_switch_off():
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    rows = [{"curve": 1, "deg": 90, "width": 0.6}]
+    assert ES.switched(rows, {"sharp_edges": False}) == []
+    assert ES.switched(rows, {"thin_edges": False})[0]["width"] is None
+    assert ES.switched(rows, {}) == rows
+    applied: list = []
+    plan = HC.plan_overrides({"wall_m": 0.006, "far_m": 0.2, "min_m": 1e-4}, [
+        {"id": "C1", "op": "auto_refinement", "on": False, "what": ["sharp_edges", "thin"]}],
+        {"parts": [], "faces": [], "edges": []}, applied)
+    assert plan["sharp_edges"] is False and plan["thin_edges"] is False and "curvature_points" not in plan
+    assert applied[0]["done"] and "sharp edges, thin edges" in applied[0]["note"]
+
+
+def test_a_group_growing_gentler_than_the_stack_keeps_its_own_first_layer_and_growth():
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    H = PL.stack_heights(0.1, 1.3, 5)                                     # the stack: the fastest group's growth
+    own_top = float(PL.stack_heights(0.1, 1.1, 5)[-1])                    # the gentle group's own stack
+    col = H[None, :] * (own_top / float(H[-1]))                           # scaled down to its top
+    got = PL.respaced(col, np.array([0.1 / float(col[0, 1])]))[0]        # its first layer thicker than scaled
+    dz = np.diff(got)
+    assert abs(dz[0] - 0.1) < 1e-6 and abs(got[-1] - own_top) < 1e-6
+    assert np.allclose(dz[1:] / dz[:-1], 1.1, atol=2e-3)
+    thin = PL.respaced(H[None, :], np.array([0.25]))[0]                   # a thinner first layer still as before
+    assert abs(np.diff(thin)[0] - 0.025) < 1e-9 and thin[-1] <= H[-1] + 1e-9

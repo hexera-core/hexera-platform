@@ -1487,7 +1487,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MinimumCurvePoints", 3)
         # PLAN-cfd-10: finer at the body's sharp edges (trailing edges, tips, corners), growing back to the wall cell
         from meshpipeline.engines.bodyfit import edge_sizing as ES
-        edge_rows = ES.sharp_curves(gmsh, None)
+        edge_rows = ES.switched(ES.sharp_curves(gmsh, None), spec)
         from meshpipeline.engines.bodyfit import plan as P
         rate = float(spec.get("growth_rate") or P.GROWTH_RATE)
         rows, tries, shared_log = edge_rows, 0, []
@@ -1715,6 +1715,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
                 field.setNumber(fb, key, v)
             field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
             fields.append(fb)
+        fields += region_fields(field, spec, hfar)
         fm = field.add("Min")
         field.setNumbers(fm, "FieldsList", fields)
         field.setAsBackgroundMesh(fm)
@@ -1722,7 +1723,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
 
     from meshpipeline.engines.bodyfit.mark_sizing import finest_mm
     size_min = finest_mm(spec, hmin)
-    edge_rows = ES.sharp_curves(gmsh, set(wall))
+    edge_rows = ES.switched(ES.sharp_curves(gmsh, set(wall)), spec)
     fields_for(edge_rows)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
     gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
@@ -2695,12 +2696,15 @@ def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: f
     rest_first = float(spec.get("layers_rest_first_m") or 0.0) * MM or first
     cnt = np.full(len(T), int(spec.get("layers_rest") or 0), dtype=np.int64)
     fst = np.full(len(T), rest_first)
+    # each group's own growth (the engineer's layers per face group); the wall's where a group gives none
+    grw = np.full(len(T), float(spec.get("layers_rest_growth") or growth))
     rows = []
     for g in groups:
         P = _ascii_triangles(Path(ws) / str(g["file"]))
         on = LH.on_picked(tri, P, diag=diag) if P is not None else np.zeros(len(T), dtype=bool)
         cnt[on] = int(g.get("count") or 0)
         fst[on] = float(g.get("first_m") or 0.0) * MM or first
+        grw[on] = float(g.get("growth") or growth)
         rows.append({"id": g.get("id"), "faces": g.get("faces"), "count": int(g.get("count") or 0),
                      "wall_triangles": int(on.sum())})
     cnt = np.clip(cnt, 0, n)
@@ -2709,21 +2713,30 @@ def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: f
         np.maximum.at(node, T[:, k], cnt)
     # a node's first layer is that of its largest-count triangle (sorted by node, then count: the last of each node)
     node_first = np.full(len(V), first)
-    nodes, c3, f3 = T.ravel(), np.repeat(cnt, 3), np.repeat(fst, 3)
+    node_growth = np.full(len(V), growth)
+    nodes, c3, f3, g3 = T.ravel(), np.repeat(cnt, 3), np.repeat(fst, 3), np.repeat(grw, 3)
     o = np.lexsort((c3, nodes))
     last = np.r_[nodes[o][1:] != nodes[o][:-1], True]
     node_first[nodes[o][last]] = f3[o][last]
+    node_growth[nodes[o][last]] = g3[o][last]
     H = PL.stack_heights(first, growth, n)
     scale = np.where(node > 0, H[node] / float(H[-1]), 0.0)
     # the column's own top: its count of layers from its own first layer at the wall's growth, under the stepped
     # column's (H[count], planned from the thickest first); its first layer as a share of the column's once lowered
-    own_top = np.array([PL.stack_heights(float(f), growth, int(k))[-1] if k > 0 else 0.0
-                        for f, k in zip(node_first, node)])
+    tops: dict[tuple[float, float, int], float] = {}
+
+    def own(f: float, g: float, k: int) -> float:
+        key = (f, g, k)
+        if key not in tops:
+            tops[key] = float(PL.stack_heights(f, g, k)[-1]) if k > 0 else 0.0
+        return tops[key]
+    own_top = np.array([own(float(f), float(g), int(k)) for f, g, k in zip(node_first, node_growth, node)])
     top = np.where(node > 0, np.clip(own_top / np.maximum(H[np.clip(node, 0, n)], 1e-300), 0.0, 1.0), 1.0)
-    share = np.where(node > 0, np.clip(node_first / np.maximum(float(H[1]) * top, 1e-300), 0.0, 1.0), 1.0)
+    # B8: over 1 where the group grows gentler than the stack (its own first layer under its own, lower top)
+    share = np.where(node > 0, np.clip(node_first / np.maximum(float(H[1]) * top, 1e-300), 0.0, None), 1.0)
     rec["layer_groups"] = {"rule": RULE_GROUPS, "groups": rows, "rest": int(spec.get("layers_rest") or 0),
                            "bare_nodes": int((node == 0).sum()), "nodes": int(len(V))}
-    return (scale, (share if (share < 1.0 - 1e-9).any() else None), node == 0,
+    return (scale, (share if (np.abs(share - 1.0) > 1e-9).any() else None), node == 0,
             (top if (top < 1.0 - 1e-9).any() else None))
 
 
@@ -2760,6 +2773,10 @@ def group_cover(ws: Path, spec: dict) -> dict:
             row.update(median=int(got["median"]),
                        full_pct=round(100.0 * float(got["full_share"]), 1) if count else None,
                        any_pct=round(100.0 * float(got["any_share"]), 1))
+            if count and got.get("growth") is not None:
+                row.update(first_mm=round(float(got.get("first_m") or 0.0) * 1e3, 4),
+                           growth=round(float(got["growth"]), 3),
+                           stack_mm=round(float(got.get("stack_m") or 0.0) * 1e3, 4))
             if count > 0:
                 a = float(got.get("area_m2") or 0.0)
                 full += a * float(got["full_share"])
@@ -3177,6 +3194,45 @@ def _box_entities(gmsh, ws: Path, pts: np.ndarray, used: np.ndarray) -> dict[str
 FILL_GRADED = True
 
 
+def region_fields(field, spec: dict, hfar: float) -> list[int]:
+    """The engineer's refinement regions as gmsh fields (mm): a Box, a Ball or a Cylinder holding its size inside and
+    the far size outside, so the tetrahedra between the layers and the cubes keep it too."""
+    out = []
+    for r in spec.get("regions") or []:
+        size = float(r.get("m") or 0.0) * MM
+        if size <= 0:
+            continue
+        try:
+            if r.get("box"):
+                b = [float(x) * MM for x in r["box"]]
+                f = field.add("Box")
+                for key, val in zip(("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax"),
+                                    [min(b[0], b[3]), min(b[1], b[4]), min(b[2], b[5]),
+                                     max(b[0], b[3]), max(b[1], b[4]), max(b[2], b[5])], strict=True):
+                    field.setNumber(f, key, val)
+            elif r.get("sphere"):
+                s = [float(x) * MM for x in r["sphere"]]
+                f = field.add("Ball")
+                for key, val in zip(("XCenter", "YCenter", "ZCenter", "Radius"), s, strict=True):
+                    field.setNumber(f, key, val)
+            elif r.get("cylinder"):
+                c = [float(x) * MM for x in r["cylinder"]]
+                f = field.add("Cylinder")
+                mid = [(c[i] + c[i + 3]) / 2 for i in range(3)]
+                half = [(c[i + 3] - c[i]) / 2 for i in range(3)]
+                for key, val in zip(("XCenter", "YCenter", "ZCenter", "XAxis", "YAxis", "ZAxis", "Radius"),
+                                    [*mid, *half, c[6]], strict=True):
+                    field.setNumber(f, key, val)
+            else:
+                continue
+            field.setNumber(f, "VIn", size)
+            field.setNumber(f, "VOut", hfar)
+            out.append(f)
+        except Exception:  # noqa: BLE001 - a region gmsh refuses leaves the fill as planned
+            print(f"[fill] a refinement region gmsh would not take was left out: {r}", flush=True)
+    return out
+
+
 def fill_sizes(gmsh, spec: dict, inner: list[int], rec: dict, *, graded: bool) -> None:
     """The plain fill's sizes (PLAN-cfd-9): the plan's wall cell growing by its growth rate with the distance from
     `inner`, to the far-field size, finer in the near wake; with `graded` (route P, FILL_GRADED) also from the inner
@@ -3200,6 +3256,7 @@ def fill_sizes(gmsh, spec: dict, inner: list[int], rec: dict, *, graded: bool) -
             gmsh.model.mesh.field.setNumber(fb, key, v)
         gmsh.model.mesh.field.setNumber(fb, "Thickness", 0.5 * (wh[spec["flow_axis"]] - wl[spec["flow_axis"]]))
         fields.append(fb)
+    fields += region_fields(gmsh.model.mesh.field, spec, hfar)
     fm = gmsh.model.mesh.field.add("Min")
     gmsh.model.mesh.field.setNumbers(fm, "FieldsList", fields)
     gmsh.model.mesh.field.setAsBackgroundMesh(fm)
