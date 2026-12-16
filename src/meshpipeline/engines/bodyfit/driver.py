@@ -335,12 +335,25 @@ def recipe_for(state, workspace=None, fluid_stl=None) -> tuple[int, bool, str]:
 
     AND IT IS NOT FREE OF CONSEQUENCE, which is the part the customer has to decide. The arm this
     wires - `dicts.BAFFLED_MAX_BOUNDARY_SKEWNESS` with the volume-ratio and face-weight brakes
-    released - is REFUSED by the interface skewness gate, and the refusal is the RANK COUNT's and
-    not the recipe's: at the 8 ranks `native.mesh_ranks` returns (/home/rehaan/cust/rbz/baf) it is
-    seven faces of 35,564 per region at 5.74151166835 (fluid) / 5.73983714137 (solid), and the same
-    plan through the same stages serially (rbz/rser) is four faces of 35,549 at 4.09397225225 /
-    4.12261148536 - arm q10's numbers to all twelve digits. Both are against checkMesh's hard 4.0.
-    That refusal travels; nothing here moves a bar to avoid it.
+    released - is REFUSED, by TWO gates and not one, and `preflight.refuse_for_wall_fit` answers
+    with both of them BEFORE a mesher starts: nothing this function returns `baffled=True` for
+    reaches `runner.write_plan`, so no plate is meshed for 5.00 h to earn the refusal.
+
+    THE RANK COUNT MOVES THE MARGIN, NOT THE VERDICT, and that is a correction: this paragraph said
+    "the refusal is the RANK COUNT's and not the recipe's" and the serial arm refutes it. At the 8
+    ranks `native.mesh_ranks` returns (/home/rehaan/cust/rbz/baf) the interface is seven faces of
+    35,564 per region at 5.74151166835 (fluid) / 5.73983714137 (solid) - 1.4353779x checkMesh's
+    hard 4.0 - and the same plan through the same stages serially (rbz/rser) is four faces of
+    35,549 at 4.09397225225 / 4.12261148536, arm q10's numbers to all twelve digits, which is
+    1.0234931x the same bar and `Failed 1 mesh checks.` on both regions just the same. Serial does
+    not clear it; it clears it by less.
+
+    AND THE GATE THAT DECIDES IS THE ANGLE ONE, 2.18x away where the skew bar is 1.44x away, which
+    is why no setting of this recipe is deliverable: `gates.ANGLE_RETENTION` asks for 80% of the
+    CAD's angled wall and the whole family tops out at 36.6623% (`preflight.BAFFLED_KEPT_BEST`,
+    this arm in the fine box's own depth band; 35.6758% over the whole patch, which is the figure
+    quoted above), while the only arm checkMesh passes keeps 19.1074%. That refusal travels;
+    nothing here moves a bar to avoid it.
 
     `surface_levels_for` IS CALLED WITH ALL THREE ARGUMENTS and that is deliberate: the two-
     condition test is only two-condition if the coolant surface actually reaches it.
@@ -356,9 +369,10 @@ def recipe_for(state, workspace=None, fluid_stl=None) -> tuple[int, bool, str]:
             "the interface faceZone is filled before the snap so snappy baffles it and the snap "
             "attracts the wall onto the CAD. That is the shipped refineMesh lattice with ONE extra "
             "topoSet stage and no extra cell: measured at the same cells, faces and points in and "
-            "out, against castellation's 4.151x. It is refused by the interface skewness gate on "
-            "seven faces of 35,564 per region at the eight ranks this route runs, and that "
-            "refusal is reported rather than avoided"))
+            "out, against castellation's 4.151x. It is refused before any mesher runs, by the "
+            "angle gate on the 36.6623% of the CAD's angled wall it keeps against a floor of 80% "
+            "and by the interface skewness gate on seven faces of 35,564 per region at the eight "
+            "ranks this route runs, and that refusal is reported rather than avoided"))
 
 
 def available_bytes(workspace) -> float:

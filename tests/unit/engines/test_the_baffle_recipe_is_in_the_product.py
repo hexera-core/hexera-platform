@@ -446,3 +446,48 @@ def test_the_released_brakes_are_justified_by_the_skew_and_not_by_a_stall():
             f"cost is the skew count on arm pB, not a stall that arm disproves")
     assert "does not stall" in src, (
         "the refuted mechanism is not marked as refuted, so the next reader meets it as a fact")
+
+
+# ------------------------------------------------- 11. the refusal names BOTH gates ---------
+def test_the_refusal_this_recipe_earns_names_both_gates_and_not_the_rank_count():
+    """`recipe_for` said "the refusal is the RANK COUNT's and not the recipe's". Its own serial arm
+    refutes that, and the gate that actually decides is not the one it named.
+
+    MEASURED 15 Dec 2026 off each arm's own `log.checkMesh.<region>`: at the 8 ranks
+    `native.mesh_ranks` returns (/home/rehaan/cust/rbz/baf) the interface reads 5.74151166835 /
+    5.73983714137, 1.4353779x checkMesh's hard 4.0; SERIALLY (/home/rehaan/cust/rbz/rser) it reads
+    4.09397225225 / 4.12261148536, which is still 1.0234931x the same bar and still `Failed 1 mesh
+    checks.` on both regions. No rank count clears it - serial clears it by less.
+
+    AND THE BAR THAT DECIDES IS `gates.ANGLE_RETENTION`, 80% against the family's best 36.6623%
+    (`preflight.BAFFLED_KEPT_BEST`, the fine box's own depth band, which is the band a real run
+    measures in) and 19.1074% for the only arm checkMesh passes. `preflight.check_plan` refuses a
+    baffled plan on both gates BEFORE a mesher starts, so the `why` this function returns never
+    reaches `runner.write_plan` and no plate is meshed for 5.00 h to earn the refusal.
+    """
+    import inspect
+
+    from meshpipeline.engines.bodyfit import gates as G
+    from meshpipeline.engines.bodyfit import preflight as PF
+
+    src = inspect.getsource(D)
+    assert "THE RANK COUNT MOVES THE MARGIN, NOT THE VERDICT" in src, (
+        "the refuted mechanism is unmarked again - `recipe_for` is back to stating that the "
+        "refusal is the rank count's. The serial arm is refused by the same bar at "
+        "4.09397225225 against 4.0, so the rank count moves the margin and not the verdict")
+    for figure in ("1.0234931x", "1.4353779x", "4.09397225225", "36.6623"):
+        assert figure in src, (
+            f"the two-arm margin no longer carries {figure}, which is what says the recipe and not "
+            f"the rank count is what the gate refuses")
+
+    # the ask's own sentence names the gate that DECIDES, not only the one nearer to passing
+    _, baffled, why = D.recipe_for({"request_txt": "the walls must be body-fitted to the CAD"})
+    assert baffled is True
+    assert "80%" in why and "skewness gate" in why, (
+        "the customer-facing choice names one of the two gates that refuse this recipe and not "
+        "the one that is 2.18x away")
+
+    # and it is refused BEFORE a mesher, which is what makes that sentence a warning and not a bill
+    assert PF.refuse_for_wall_fit(win(True)), "a baffled plan is no longer refused in the preflight"
+    assert not PF.refuse_for_wall_fit(win(False)), "the shipped ladder is not this ask"
+    assert PF.BAFFLED_KEPT_BEST < G.ANGLE_RETENTION
