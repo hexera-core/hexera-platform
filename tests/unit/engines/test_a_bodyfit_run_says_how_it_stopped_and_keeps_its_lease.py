@@ -172,6 +172,16 @@ def test_the_wall_patch_is_read_once_and_handed_to_the_conformality_check(tmp_pa
     assert 'a_patch=_wall.get("patch")' in src, (
         "the patch is read out of the measurement and then not handed to conformality, so the "
         "second parse is still paid for")
+    # AND IT IS RELEASED AGAIN. A `Patch` is 56.000 B a face (measured on this case's own
+    # interface below), so on the delivered plate's 7,928,859 wall faces the handover holds
+    # 444,016,104 B - 423.4 MiB - and `_wall` is a local of `_run_bodyfit_local`, which calls
+    # `review_aids` 120 lines further down. Unreleased, the saved parse is paid back in resident
+    # bytes held through the interior export and the clip's 2,564,845,486 B `pv.read`.
+    assert "_wall.clear()" in src, (
+        "the handed-over patch is never released, so it stays resident through the boundary "
+        "index, the export and the clip")
+    assert got.centre.nbytes + got.normal.nbytes + got.area.nbytes == 56 * len(got), (
+        "a Patch is no longer 56 B a face, so the 423.4 MiB above has to be re-measured")
 
 
 def test_the_two_phases_are_named_once_and_not_borrowed():

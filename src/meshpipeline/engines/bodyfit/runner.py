@@ -971,6 +971,26 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             except Exception as exc:                 # noqa: BLE001 - a measurement, reported as absent
                 logger.warning("bodyfit: the interface could not be measured", exc_info=True)
                 report["conformal"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            finally:
+                # AND THE PATCH IS RELEASED THE MOMENT ITS SECOND READER IS DONE WITH IT.
+                # `_wall` is a local of THIS function and `review_aids` is called from it 120
+                # lines below, so without this the handed-over patch stays referenced through the
+                # boundary index, the coupled case, the review surface, the interior export and
+                # the pyvista clip - at least the 4,447 s between the end of the measurement
+                # phase and the report write on the delivered plate (job 64c5ef27, 08:10:23 to
+                # 09:24:30).
+                #
+                # WHAT IT WEIGHS, measured and not guessed: a `Patch` is 56.000 B a face
+                # (`centre` and `normal` are (n, 3) float64 and `area` is (n,), read off
+                # `runs/unit_cell_100um-8across`'s 374,400-face interface), so over that
+                # delivery's 7,928,859 wall faces it is 444,016,104 B - 423.4 MiB - and the
+                # largest allocation in the pass it would have been held through is the clip's
+                # own `pv.read` of a 2,564,845,486 B interior. Before `patch_out` existed the
+                # second reader's copy was a local of `conformality` and went away when it
+                # returned; keeping the parse has to keep that, or the saving is paid for in
+                # resident bytes on the one route whose peak is already 51,334,800 kB
+                # (`log.foamToVTK`).
+                _wall.clear()
 
         # THE CASE A SOLVER CAN OPEN, written AFTER checkMesh and not before.
         #
