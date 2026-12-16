@@ -522,12 +522,22 @@ def outside_point(plan, fluid_tri) -> tuple[tuple[float, float, float], dict]:
 
 
 def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_m: float,
-                    band, depth_axis: int, across_axis: int, other: str) -> dict:
+                    band, depth_axis: int, across_axis: int, other: str,
+                    patch_out: dict | None = None) -> dict:
     """Everything this route is judged on, read off ONE delivered region.
 
     Which patch is the wetted wall is not guessed: the interface patch `splitMeshRegions` writes is
     `<region>_to_<other>`, and that IS the wall between the coolant and the metal. The other
     patches of the fluid region are its openings and whatever face of the box it reaches.
+
+    `patch_out` IS HOW THE WALL PATCH LEAVES THIS FUNCTION, and it exists because the next
+    measurement in the caller needs the same patch of the same region. `measure.conformality` read
+    `<region>_to_<other>` a second time, and a patch read is a parse of the WHOLE `faces` file:
+    4,174,871,929 B of it on the delivered plate, priced at about 180 s there and measured at
+    10.403 s on the 249 MB two-region case (`conformality`'s own docstring carries the breakdown).
+    The geometry is not published in the report - it is three float arrays over millions of faces -
+    so it goes out through a dict the caller owns rather than through the return value, which IS
+    the report row.
     """
     from meshpipeline.engines.bodyfit import measure as MS
 
@@ -547,6 +557,8 @@ def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_
                       f"not written. Its patches are {sorted(bounds)}")
         return out
     p = MS.patch_geometry(pm, wall)
+    if patch_out is not None:
+        patch_out["patch"] = p
     out["wall_patch"] = wall
     out["wall_faces"] = len(p)
     cell = MS.cell_from_patch_areas(p)
@@ -939,12 +951,20 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         other = solid_zone
         if FLUID_REGION in found:
             report["regions"].setdefault(FLUID_REGION, {})
+            # THE WALL PATCH IS READ ONCE AND MEASURED TWICE. `conformality` read
+            # `fluid_to_solid` again out of the same polyMesh - a second parse of a 4,174,871,929 B
+            # `faces` file on the delivered plate, about 180 s of the measurement phase at this
+            # box's measured 29.95 MB/s - and the two readings were bit-identical by
+            # construction, because it is the same file and the same arithmetic.
+            _wall: dict = {}
             report["regions"][FLUID_REGION].update(_measure_region(
                 ws, FLUID_REGION, plan=plan, fluid_tri=fluid_tri,
                 across_passage_m=float(staged.get("across_passage_m") or 0.0),
-                band=band, depth_axis=plan.depth_axis, across_axis=plan.across_axis, other=other))
+                band=band, depth_axis=plan.depth_axis, across_axis=plan.across_axis, other=other,
+                patch_out=_wall))
             try:
-                report["conformal"] = conformality(ws, FLUID_REGION, other)
+                report["conformal"] = conformality(ws, FLUID_REGION, other,
+                                                   a_patch=_wall.get("patch"))
             except Exception as exc:                 # noqa: BLE001 - a measurement, reported as absent
                 logger.warning("bodyfit: the interface could not be measured", exc_info=True)
                 report["conformal"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}

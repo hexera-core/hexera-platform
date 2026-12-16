@@ -2286,7 +2286,7 @@ def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = Non
 
 
 def conformality(case: Path, region_a: str, region_b: str, *,
-                 rel_tol: float = CONFORMAL_REL_TOL) -> dict:
+                 rel_tol: float = CONFORMAL_REL_TOL, a_patch: Patch | None = None) -> dict:
     """Do two regions SHARE their interface faces, or merely count the same number of them.
 
     Three independent answers, because each one alone is insufficient:
@@ -2310,11 +2310,39 @@ def conformality(case: Path, region_a: str, region_b: str, *,
 
     The alternative to a conformal split, matching two meshes afterwards, was measured on this part
     at +34% / -40% local flux error over 21,708,529 faces and refused.
+
+    `a_patch` IS THE A SIDE ALREADY READ, and handing it over is how the one pipeline caller stops
+    paying for the same parse twice. `runner._measure_region` reads `<a>_to_<b>` with
+    `patch_geometry` a few lines before this is called, and this function then read the very same
+    patch of the very same region AGAIN - so every delivery parsed the coolant's `faces` and
+    `points` twice and the metal's once.
+
+    WHAT ONE PARSE COSTS, measured 2026-12-15 on this box over the real two-region
+    `runs/corintis_straight_baseline_100um-2across` coolant region (249,331,738 B of `faces`,
+    87,455,027 B of `points`, 7,413,200 faces, 2,189,200 of them on the interface):
+
+        read_points     1.719 s   16.5%    50.89 MB/s
+        read_faces      8.325 s   80.0%    29.95 MB/s
+        read_boundary   0.001 s    0.0%
+        face_geometry   0.357 s    3.4%    6.13 M faces/s
+        patch_geometry 10.403 s            peak RSS 3,552 MB
+
+    Four fifths of a patch read is `read_faces` tokenising ASCII in Python - the same share its own
+    docstring measured on 2026-12-02 on a different mesh - and it reads the WHOLE `faces` file to
+    reach one patch's slice of it. That is why this is worth a parameter rather than a comment: on
+    the delivered 69,313,632-cell plate (job 64c5ef27) the coolant's `faces` is 4,174,871,929 B and
+    its `points` 1,995,604,662 B, so at these rates the duplicate read is about 180 s of a
+    1,780 s measurement phase.
     """
     import numpy as np
     case = Path(case)
-    pa = patch_geometry(case / "constant" / region_a / "polyMesh",
-                        f"{region_a}_to_{region_b}")
+    want_a = f"{region_a}_to_{region_b}"
+    # A PATCH UNDER ANOTHER NAME IS READ HERE ANYWAY rather than trusted. This is the measurement
+    # that decides whether the split is conformal (the docstring calls position "the one that
+    # decides"), and measuring the wrong patch quickly is worse than measuring the right one
+    # slowly - so the fast path is taken only when the caller's patch IS this patch.
+    pa = (a_patch if a_patch is not None and getattr(a_patch, "name", None) == want_a
+          else patch_geometry(case / "constant" / region_a / "polyMesh", want_a))
     pb = patch_geometry(case / "constant" / region_b / "polyMesh",
                         f"{region_b}_to_{region_a}")
 

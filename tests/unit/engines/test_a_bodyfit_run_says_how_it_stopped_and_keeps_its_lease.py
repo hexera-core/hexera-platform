@@ -108,6 +108,72 @@ def test_the_boundary_index_runs_inside_a_watch_that_sees_its_sidecars():
     assert any("INDEX_DIRNAME" in w for w in holding), str(holding)
 
 
+def _write_two_region_case(root):
+    """The smallest conformal two-region split: one hex cell written as both regions."""
+    def head(cls: str, obj: str) -> str:
+        return ("FoamFile\n{\n    version 2.0;\n    format ascii;\n"
+                f"    class {cls};\n    location \"constant/polyMesh\"; object {obj};\n}}\n")
+
+    pts = [(0.0, 0.0, 0.0), (1e-3, 0.0, 0.0), (1e-3, 1e-3, 0.0), (0.0, 1e-3, 0.0),
+           (0.0, 0.0, 1e-3), (1e-3, 0.0, 1e-3), (1e-3, 1e-3, 1e-3), (0.0, 1e-3, 1e-3)]
+    body = "\n".join(f"({p[0]:.12g} {p[1]:.12g} {p[2]:.12g})" for p in pts)
+    faces = ["4(0 3 2 1)", "4(4 5 6 7)", "4(0 1 5 4)", "4(2 3 7 6)", "4(1 2 6 5)", "4(0 4 7 3)"]
+    case = root / "case"
+    for a, b in (("fluid", "solid"), ("solid", "fluid")):
+        d = case / "constant" / a / "polyMesh"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "points").write_text(head("vectorField", "points") + f"8\n(\n{body}\n)\n")
+        (d / "faces").write_text(head("faceList", "faces") + "6\n(\n"
+                                 + "\n".join(faces) + "\n)\n")
+        (d / "owner").write_text(head("labelList", "owner") + "6\n(\n"
+                                 + "\n".join(["0"] * 6) + "\n)\n")
+        (d / "boundary").write_text(
+            head("polyBoundaryMesh", "boundary")
+            + f"1\n(\n    {a}_to_{b}\n    {{\n        type wall;\n        nFaces 6;\n"
+              "        startFace 0;\n    }\n)\n")
+    return case
+
+
+def test_the_wall_patch_is_read_once_and_handed_to_the_conformality_check(tmp_path):
+    """THE SAME PATCH OF THE SAME REGION WAS PARSED TWICE, and a patch read is a parse of the
+    WHOLE `faces` file - `patch_geometry` reads all of it to reach one patch's slice.
+
+    On the delivered 69,313,632-cell plate (job 64c5ef27) the coolant's `faces` is 4,174,871,929 B
+    and its `points` 1,995,604,662 B. Measured on this box over the real two-region
+    `runs/corintis_straight_baseline_100um-2across` coolant region, 80.0% of a patch read is
+    `read_faces` tokenising ASCII in Python at 29.95 MB/s and 16.5% is `read_points` at
+    50.89 MB/s, so the plate's duplicate read is about 180 s of a 1,780 s measurement phase - a
+    phase that is itself part of the 6,234.9 s this run spent after its last clocked stage.
+
+    Driven rather than read, because the mechanism is a handover and not a shape."""
+    import numpy as np
+
+    import meshpipeline.engines.bodyfit.measure as M
+
+    case = _write_two_region_case(tmp_path)
+    # one triangle on the cell's own z=0 face, so the wall-position and angle passes have a
+    # surface to measure against rather than None
+    tri = np.array([[(0.0, 0.0, 0.0), (1e-3, 0.0, 0.0), (0.0, 1e-3, 0.0)]])
+    wall: dict = {}
+    row = R._measure_region(case, "fluid", plan=None, fluid_tri=tri, across_passage_m=1.0e-4,
+                            band=None, depth_axis=1, across_axis=0, other="solid",
+                            patch_out=wall)
+    assert row["wall_patch"] == "fluid_to_solid" and row["wall_faces"] == 6
+    got = wall.get("patch")
+    assert got is not None, "the measurement read the wall patch and kept it to itself"
+    assert got.name == "fluid_to_solid" and len(got) == 6
+    # and it IS the patch the conformality check would otherwise have gone and read
+    again = M.patch_geometry(case / "constant" / "fluid" / "polyMesh", "fluid_to_solid")
+    assert (got.centre == again.centre).all() and (got.area == again.area).all()
+
+    # the handover itself, off the source: the behavioural path needs a built two-region delivery
+    src = inspect.getsource(R._run_bodyfit_local)
+    assert "patch_out=_wall" in src, "the runner never asks for the patch it paid to read"
+    assert 'a_patch=_wall.get("patch")' in src, (
+        "the patch is read out of the measurement and then not handed to conformality, so the "
+        "second parse is still paid for")
+
+
 def test_the_two_phases_are_named_once_and_not_borrowed():
     """The engine contract forbids reaching into cfmesh_conjugate, so the phase names are declared
     here. They match its log names on purpose, so an operator reads the same files either way."""

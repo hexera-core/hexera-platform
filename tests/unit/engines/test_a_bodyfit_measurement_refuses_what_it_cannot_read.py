@@ -287,3 +287,66 @@ def test_an_interface_with_no_faces_comes_back_as_a_verdict_and_not_an_exception
     assert conf["conformal"] is False
     assert conf["faces"] == (0, 0)
     assert "do not share one" in conf["why"]
+
+
+# ------------------------------------------- the interface patch is parsed once, not twice
+def _two_region_case(root: Path):
+    """A conformal two-region split: the same cell written as both regions, so the two interface
+    patches carry identical face centres."""
+    case = root / "case"
+    for a, b in (("fluid", "solid"), ("solid", "fluid")):
+        _write_hex(case / "constant" / a / "polyMesh", patch=f"{a}_to_{b}", nfaces=6)
+    return case
+
+
+def _counting_patch_geometry(monkeypatch):
+    """`M.patch_geometry`, wrapped so a test can see WHICH polyMesh was parsed and how often."""
+    real = M.patch_geometry
+    seen: list[str] = []
+
+    def spy(polymesh, patch):
+        seen.append(f"{Path(polymesh).parent.name}/{patch}")
+        return real(polymesh, patch)
+
+    monkeypatch.setattr(M, "patch_geometry", spy)
+    return seen
+
+
+def test_conformality_reads_the_a_side_again_when_nobody_hands_it_over(tmp_path, monkeypatch):
+    """The cost this parameter exists to remove, stated as the behaviour that incurs it."""
+    case = _two_region_case(tmp_path)
+    seen = _counting_patch_geometry(monkeypatch)
+    conf = M.conformality(case, "fluid", "solid")
+    assert conf["conformal"] is True, conf["why"]
+    assert seen == ["fluid/fluid_to_solid", "solid/solid_to_fluid"]
+
+
+def test_an_a_side_handed_over_is_not_parsed_a_second_time_and_answers_the_same(tmp_path,
+                                                                               monkeypatch):
+    """A PATCH READ IS A PARSE OF THE WHOLE `faces` FILE - 4,174,871,929 B on the delivered plate
+    (job 64c5ef27), 80.0% of it `read_faces` tokenising ASCII in Python at a measured 29.95 MB/s.
+    `runner._measure_region` already holds this patch when `conformality` is called, so the second
+    parse bought nothing: same file, same arithmetic, bit-identical arrays.
+
+    The ANSWER has to be the same one, which is what makes this a cut and not a change."""
+    case = _two_region_case(tmp_path)
+    slow = M.conformality(case, "fluid", "solid")
+    p = M.patch_geometry(case / "constant" / "fluid" / "polyMesh", "fluid_to_solid")
+
+    seen = _counting_patch_geometry(monkeypatch)
+    fast = M.conformality(case, "fluid", "solid", a_patch=p)
+    assert seen == ["solid/solid_to_fluid"], "the a side was parsed again anyway"
+    assert fast == slow, "the handed-over patch did not give the same verdict"
+
+
+def test_a_patch_under_another_name_is_read_here_anyway(tmp_path, monkeypatch):
+    """Trusting whatever the caller passed would measure the WRONG patch quickly, and this is the
+    measurement its own docstring calls the one that decides."""
+    case = _two_region_case(tmp_path)
+    wrong = M.patch_geometry(case / "constant" / "solid" / "polyMesh", "solid_to_fluid")
+    assert wrong.name == "solid_to_fluid"
+
+    seen = _counting_patch_geometry(monkeypatch)
+    conf = M.conformality(case, "fluid", "solid", a_patch=wrong)
+    assert seen == ["fluid/fluid_to_solid", "solid/solid_to_fluid"]
+    assert conf["conformal"] is True, conf["why"]
