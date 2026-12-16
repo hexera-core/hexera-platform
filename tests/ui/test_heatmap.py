@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 from conftest import assert_clean
-from tests.foam_fixtures import ROW_SHEAR, ROW_SHEAR_NON_ORTHO_DEG, write_row_of_hexes
+from tests.foam_fixtures import ROW_SHEAR, write_row_of_hexes
 
 pytestmark = pytest.mark.ui
 
@@ -15,9 +16,13 @@ JOB = "heat-job"
 # colour - viewer.js's STOPS[0], _EDGE_HEAT and _EDGE
 CALM = [110, 109, 101]
 HEAT_EDGE = [0.24, 0.23, 0.22]
-PLAIN_EDGE = [0.27, 0.25, 0.22]
+PLAIN_EDGE = [0.11, 0.09, 0.08]
 # the flat grey "Only bad cells" rests every face below 80% of the limit in - viewer.js's NEUTRAL
 NEUTRAL = [84, 87, 92]
+# a shear that puts one face past the product's 70 degree non-orthogonality limit (contracts/quality_limits):
+# the row's default 68.2 degrees is near it, not over
+OVER_SHEAR = 6.0
+OVER_DEG = math.degrees(math.atan(OVER_SHEAR / 2.0))      # 71.6
 
 
 def _payload(tmp_path, shear: float = ROW_SHEAR) -> dict:
@@ -32,7 +37,7 @@ def _payload(tmp_path, shear: float = ROW_SHEAR) -> dict:
     assert surf and "quality_fields" in surf
     surf.update(is_mesh=True, cell_count=3, parts=[],
                 quality={"cells": 3, "faces": 16, "engine": "snappy", "units": "m",
-                         "max_non_ortho": round(ROW_SHEAR_NON_ORTHO_DEG, 1) if shear else 0.0,
+                         "max_non_ortho": round(math.degrees(math.atan(shear / 2.0)), 1) if shear else 0.0,
                          "max_skewness": round(surf["quality_fields"]["metrics"]["skewness"]["max"], 3)})
     return surf
 
@@ -60,7 +65,7 @@ def _open(live, payload: dict, job: str) -> None:
 
 
 def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
-    payload = _payload(tmp_path)
+    payload = _payload(tmp_path, shear=OVER_SHEAR)
     # Only the network is stood in for: the surface and the client config come from here, every
     # other request still leaves the browser. The viewer module itself is the shipped one.
     live.evaluate("""(async () => {
@@ -120,15 +125,17 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
                calm: h.colorOf('inlet', 0), edges: h.edges(), areas: h.areas()}};
     }})()""")
     assert after["active"] == "non_ortho" and after["legend"] is True
-    assert "65.0°" in after["legendText"] and "1 face over" in after["legendText"]
+    assert "70.0°" in after["legendText"] and "1 face past the limit" in after["legendText"]
     assert "Click a face" in after["hint"] and after["onCells"] == 1
     # the colour is the surface's own: nothing is drawn on top of the mesh. The scale's controls are
     # the one that turns it off, "Only bad cells", and the one problem area the sheared cells make
     assert after["extras"] == 0, after
-    assert after["buttons"] == ["x", "v-only", "v-area"], after
+    # (the spread histogram's bars are buttons too, "hb": each goes to its elements - 644c90359)
+    assert [c for c in after["buttons"] if c != "hb"] == ["x", "v-only", "v-area"], after
+    assert "hb" in after["buttons"], after
     assert len(after["areas"]) == 1, after
     area = after["areas"][0]
-    assert area["worst"] == pytest.approx(ROW_SHEAR_NON_ORTHO_DEG, abs=0.1), area
+    assert area["worst"] == pytest.approx(OVER_DEG, abs=0.1), area
     assert area["over"] > 0 and area["near"] == 0 and area["index"] == 0, area
     # the console's original deep-steel calm end, and dark edges so every cell reads under the data
     assert after["calm"] == CALM, after
@@ -144,10 +151,10 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
       const inl = h.probe('inlet', 0);
       return {{out, text, inl}};
     }})()""")
-    assert probe["out"]["values"]["non_ortho"] == pytest.approx(ROW_SHEAR_NON_ORTHO_DEG, abs=0.1)
+    assert probe["out"]["values"]["non_ortho"] == pytest.approx(OVER_DEG, abs=0.1)
     assert probe["out"]["over"] == ["non_ortho"] and probe["out"]["cellFaces"] == 6
     # plain words only: no cell-shape jargon ("6-face hex") and no boundary name or face number
-    assert "over the 65.0° limit" in probe["text"] and "hex" not in probe["text"] and "· face" not in probe["text"]
+    assert "over the 70.0° limit" in probe["text"] and "hex" not in probe["text"] and "· face" not in probe["text"]
     assert "likely:" in probe["text"]
     assert probe["inl"]["values"]["non_ortho"] == pytest.approx(0.0, abs=1e-5)
     assert probe["inl"]["over"] == []
@@ -170,7 +177,7 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
                inlet: h.probe('inlet', 0).values.aspect_ratio}};
     }})()""")
     assert ar["active"] == "aspect_ratio" and "aspect ratio" in ar["text"], ar
-    assert ar["tick"] is False and "none near the 1000.00 bar" in ar["text"], ar
+    assert ar["tick"] is False and "none near the 1000 bar" in ar["text"], ar
     assert ar["inlet"] == pytest.approx(1.0, abs=1e-4)
 
     # the ParaView export button fetches the VTK route with the API headers and hands the file
@@ -432,11 +439,12 @@ def test_an_fea_solid_is_coloured_by_its_own_measures_with_the_same_control(live
     r, g, _b = after["bad"]
     assert r > 120 and g < 60, after
     assert after["good"] != after["bad"]
-    assert "scaled Jacobian" in after["legend"] and "0.20 limit" in after["legend"]
+    # (the limit as the panel says it: three figures, no trailing zero - result_panel.three, live run 4)
+    assert "scaled Jacobian" in after["legend"] and "0.2 limit" in after["legend"]
     assert f"{sj['n_over']} element" in after["legend"] and "under" in after["legend"], after["legend"]
     # the probe says the element's own number, turned back the right way up, and that it is under the limit
     assert after["probe"]["values"]["scaled_jacobian"] == pytest.approx(sj["min"], abs=1e-4)
-    assert "under the 0.20 limit" in after["card"] and "likely" not in after["card"]
+    assert "under the 0.2 limit" in after["card"] and "likely" not in after["card"]
     # Only bad cells greys the good element; another measure recolours
     grey = live.evaluate(f"""(() => {{ {h}.only(true); const g = {h}.colorOf('Face_1', 0);
       {h}.set('min_dihedral'); return {{g, active: {h}.active(), bad: {h}.colorOf('Face_2', 0)}}; }})()""")
