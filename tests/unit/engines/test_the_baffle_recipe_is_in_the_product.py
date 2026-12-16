@@ -312,6 +312,52 @@ def test_the_ask_reaches_the_recipe_and_the_recipe_reaches_the_plan():
         "every customer ask gets the pre-commit staircase")
 
 
+# ------------------------------------------------- 9. the plan's bytes are its identity ------
+def test_a_plan_that_is_not_baffled_renders_the_identity_bytes_it_always_did():
+    """`bodyfit_plan.json` is the case's IDENTITY, not only its instructions.
+
+    `spec.py` lists it in `RunPolicy.required_files`, so its bytes feed
+    `rerun_guard.case_digest` and `native_submission.workspace_digest`. MEASURED on the delivered
+    10 Dec plate's own plan file (3,535 B, which `write_plan` reproduces byte for byte): writing
+    `"baffled": false` on it moves its sha256 from ccc328c0babb2513... to 3cf594517acd62a7..., and
+    the payload digest with it - for a value `plan_from_dict` already defaults to when the key is
+    absent, so the mesher rebuilds the identical Plan either way.
+
+    WHAT A MOVED DIGEST COSTS IS A FINISHED MESH, which is why this is pinned rather than argued.
+    `native_submission` asks `prior_identical_operations` whether an earlier GENERATION already
+    meshed this payload_digest and left the result in the exchange. That row lives in the database,
+    so it outlives the worker, the restart and the deploy; the rerun ledger beside it is
+    in-process and does not. Job 93e92d71 meshed one cold plate twice for 2 h 32 min each because
+    that match failed once already.
+
+    A baffled plan DOES carry the key, because no tree that predates this recipe could have
+    written one, so there is nothing earlier for it to be matched against.
+    """
+    from meshpipeline.engines.bodyfit import spec as S
+
+    class _C:
+        across_passage_m = CHANNEL_M
+        depth_m = DEPTH_M
+        along_pitch_m = ALONG_PITCH_M
+        along_axis = 2
+        facts: dict = {}
+
+        def __init__(self, baffled: bool) -> None:
+            self.plan = win(baffled)
+
+    off = R.plan_to_dict(_C(False))
+    assert "baffled" not in off, (
+        "a plan that is not baffled writes a key no earlier plan had, which moves the payload "
+        "digest of every job in flight across a deploy and stops an earlier generation's finished "
+        "mesh from being matched")
+    assert R.plan_from_dict(off).baffled is False
+    assert R.plan_to_dict(_C(True))["baffled"] is True
+
+    # AND THE LINK IS NOT INCIDENTAL: the plan file is a required member, which is what puts it in
+    # the digest at all. If it ever stops being one, this guard is measuring nothing.
+    assert R.PLAN_NAME in S.SPEC.run_policy.required_files
+
+
 # ------------------------------------------------- 10. the prose names its arm ---------------
 #: WHAT THE ARMS ACTUALLY CAME OUT AT, re-measured 15 Dec 2026 through the product's own
 #: instruments and quoted here as the data these docstrings have to agree with. Cells are nCells

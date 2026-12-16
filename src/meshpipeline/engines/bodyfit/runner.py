@@ -70,7 +70,29 @@ def plan_to_dict(composed) -> dict:
         # delivered staircase: snappy exits 0, reports the same cells in and out, and nothing says
         # the wall never moved. There is deliberately no second payload key for it - see the
         # `castellate` note below, which is what one costs.
-        "baffled": bool(p.baffled),
+        #
+        # AND IT IS OMITTED WHEN IT IS FALSE, because this file is part of the case's IDENTITY and
+        # not only its instructions. `bodyfit_plan.json` is a required file (`spec.py`'s
+        # `RunPolicy.required_files`), so its bytes feed `rerun_guard.case_digest` and
+        # `native_submission.workspace_digest`. MEASURED on the delivered 10 Dec plate's own
+        # `bodyfit_plan.json` (3,535 B, which this writer reproduces byte for byte): adding
+        # `"baffled": false` moves it from sha256 ccc328c0babb2513... to 3cf594517acd62a7..., and
+        # the payload digest with it - for a value `plan_from_dict` below already defaults to when
+        # the key is absent, so the far side rebuilds the identical Plan either way.
+        #
+        # WHAT THAT COSTS IS A FINISHED MESH. `native_submission` asks
+        # `prior_identical_operations` whether an EARLIER GENERATION already meshed this
+        # payload_digest and left the result in the exchange; that row is in the database, so it
+        # outlives the worker, the restart and the deploy that the in-process ledgers do not. Job
+        # 93e92d71 meshed the same cold plate twice for 2 h 32 min each because that match failed
+        # once already. A digest that moves on a deploy is the same failure with a different cause.
+        #
+        # So a plan that is NOT baffled renders the bytes it rendered before this recipe existed,
+        # and a baffled plan - which no earlier tree could have produced, so nothing earlier can be
+        # matched against it - carries the key. The alternative was considered and refused: keeping
+        # the key and accepting the shift buys an explicit `false` that no reader distinguishes
+        # from absence, at the price of unmatchable digests on every job in flight across a deploy.
+        **({"baffled": True} if p.baffled else {}),
         # THE WETTED AREA TRAVELS WITH THE PLAN. A castellated plan is priced off an area and not
         # off a box (`plan.castellated_cells`), the area comes from a CAD pass that cannot run on
         # the mesher's image, and `plan_from_dict` rebuilds the Plan on the far side - so a plan
