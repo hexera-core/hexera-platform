@@ -52,6 +52,49 @@ def _wide(win, k):
     return (lo, lo + (hi - lo) * k)
 CHANNEL = 100.63e-6
 
+#: How far the cell blockMesh delivers may sit from the cell this file ASKED for before the line
+#: below says so. 0.1%, measured: four windows of the same part, same recipe, read against each
+#: axis's own wall error - 0.99% on z cost 13.45 um on the z-normal wall while the x-normal wall
+#: stayed at 1.06 um, and 1.56% on x cost 2.02 um on the x-normal wall while z stayed at 0.63.
+#: A 2% bar - which is what this was - passes the 0.99%. The full table is in
+#: `plan.commensurate_domain`, beside the thing that drives the error to zero.
+GRID_FIT_BAR = 0.001
+
+
+def _refuse_for_grid_fit(plan, *, bar: float = GRID_FIT_BAR) -> str:
+    """Why this plan cannot be described by the cell it asked for, or "" when it can.
+
+    THIS LIVES HERE AND NOT IN `plan.py` ANY MORE. blockMesh takes an integer division count, so
+    the cell it builds is the domain over that count; when the two are far apart the plan's own
+    target is not a description of the mesh, and quoting it is how `13.00 cells across` came to be
+    published for a mesh that delivers 12.00. But the PRODUCT cannot reach that state: every plan
+    in `src/` is built by `geometry.compose`, which runs `plan.commensurate_domain` on a background
+    that does not depend on the domain, so `delivered_m == target_m` exactly - measured through
+    `compose` on 16 Dec 2026 at 0 to 17 significant digits on all three axes, ladder and
+    castellated. `plan.refuse_for_grid_fit` therefore had no caller anywhere in `src/` and is
+    deleted; this file is where the state exists, because THIS WINDOW IS TYPED.
+
+    MEASURED OVER WHAT THIS FILE ACCEPTS, 16 Dec 2026, on the real surface's own along pitch:
+
+        --wide=0.25   x -18.750%, z +0.630%   REFUSED
+        --wide=1      x  +8.333%, z +0.630%   REFUSED
+        --wide=2                 z +0.630%    REFUSED
+        --wide=4                 z +0.630%    REFUSED
+        --wide=100 / 1e6, --plate, --plate --oneblock, --window=36.1,93.8,28.6,78.6   ""
+
+    So an operator's window misses the cell it asked for on four of its own multipliers, which is
+    why the line is still printed here. It is PRINTED and not returned: this file goes on to mesh,
+    because a window that quotes the wrong cell still measures a real snap, and the figure above it
+    says what the mesh will actually have.
+    """
+    bad = [f"{name} asked {t * 1e6:.4f} um and gets {g * 1e6:.4f} um ({e * 100:+.2f}%)"
+           for name, t, g, e in plan.grid_fit() if abs(e) > bar]
+    if not bad:
+        return ""
+    return (f"the domain does not divide onto this background, so the mesh will not have the cell "
+            f"this plan asked for: {'; '.join(bad)}, against a {bar * 100:.0f}% bar. Either move "
+            f"the domain onto a whole number of background cells or quote `delivered_m`")
+
 #: The regions the deliverable is made of. A case that arrives with fewer has not had its
 #: missing gates fail - it has had them silently not run, which scored ROSTER PASS.
 EXPECTED_REGIONS = ("chip", "fluid", "solid")
@@ -532,7 +575,7 @@ def main(argv) -> int:
                                     for n, t, g, e in plan.grid_fit()))
     print("quantised  " + ", ".join("%d cells = %.4f um (%+.3f%%)" % (k, w * 1e6, b * 100)
                                     for k, w, b in plan.width_quantisation(CHANNEL)))
-    why = P.refuse_for_grid_fit(plan)
+    why = _refuse_for_grid_fit(plan)
     print("grid       " + (why[:140] if why else "the domain divides onto this background"))
 
     # THE ZONE RULE IS NOT CHECKED HERE ANY MORE, AND THE CHECK THAT USED TO BE WAS UNFALSIFIABLE.

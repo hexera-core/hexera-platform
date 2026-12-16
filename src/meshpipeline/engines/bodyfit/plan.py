@@ -84,28 +84,6 @@ DEPTH_CELLS = 14
 #: predicts 49.6992 um, so the two agree to 0.9 nanometres.
 ALONG_CELLS_PER_WIDTH = 1.0
 
-#: How far the cell blockMesh delivers may sit from the cell the plan asked for before the plan is
-#: refused rather than quoted. The gap is pure integer rounding - `round(extent / background)` -
-#: so it is small on a real domain and large on a probe window:
-#:
-#:     domain 177.500 mm, background 495.41 um   358.3 divisions -> 358   delivered 0.08% coarse
-#:     domain   0.805 mm, background 495.41 um     1.6 divisions ->   2   delivered 19% FINE
-#:
-#: 0.1%, and that is measured rather than chosen. Four windows of the same part, same recipe:
-#:
-#:     window   x cell error   z cell error   x-normal wall   z-normal wall   widths
-#:     k=4        -0.0002%       -0.0002%        0.75 um         0.63 um      1 pop, CV 0.00%
-#:     k=4.923    -0.0000%       +0.9862%        1.06 um        13.45 um      1 pop, CV 0.00%
-#:     k=5        +1.5622%       -0.0002%        2.02 um         0.63 um      2 pop, CV 3.19%
-#:     k=8        -0.0002%       -0.0002%           (1.80 um area-weighted)   2 pop, CV 2.16%
-#:
-#: EACH AXIS'S WALLS ARE SPOILED BY THAT AXIS'S OWN ERROR, and nothing else. 0.99% on z cost
-#: 13.45 um on the z-normal wall while the x-normal wall stayed at 1.06; 1.56% on x cost 2.02 um
-#: on the x-normal wall while z stayed at 0.63. A 2% bar - which is what this was - passes the
-#: 0.99% that cost 13.45 um, so it was forty times too loose. 0.1% refuses it and admits the
-#: -0.0002% that `commensurate_domain` reaches.
-GRID_FIT_BAR = 0.001
-
 #: Peak resident bytes per output cell. Everything about whether a plan is runnable comes off this
 #: one number, so it is named once and re-measured on each new box rather than carried over - see
 #: `refuse_for_memory`.
@@ -206,9 +184,12 @@ SHELL_CELLS_PER_CUT = 9.695
 #:   IS reproducible, on the LEVEL-0 commensurate domain held fixed across every level, and that is
 #:   a domain no castellated plan is ever built on: `geometry.compose` commensurates the domain PER
 #:   LEVEL, because the background is `wall * 2 ** levels` and differs by 16x between levels 2 and
-#:   5. Priced on the fixed domain, `refuse_for_grid_fit` REFUSES levels 3, 4 and 5 outright - at
+#:   5. Priced on the fixed domain, levels 3, 4 and 5 do not get the cell they ask for at all - at
 #:   level 3 the plan asks for a 6763.4284 um depth cell and gets 6199.8094, at level 5 it asks
-#:   27053.7138 and gets 37198.8565 - so that table prices three meshes this code would not build.
+#:   27053.7138 and gets 37198.8565 - so that table prices three meshes no plan of this code is.
+#:   (Those figures are `Plan.grid_fit`'s, read off the fixed domain. No refusal runs on them:
+#:   `compose` commensurates per level, which is why the state cannot occur on the product's own
+#:   path - see `commensurate_domain`.)
 #:   Level 2 is the one row where the level-0 domain happens to be commensurate with the level's own
 #:   background, and it is exactly the row the two old tables agreed on. Against the product's own
 #:   path, its levels 3, 4 and 5 are 1,540,691 low, 301,850 high and 3,745,639 low.
@@ -1324,6 +1305,33 @@ def commensurate_domain(domain: Box, axes: tuple[Axis, Axis, Axis], *,
     and z grows 32.5 um to 251, which is 0.2% and 0.03% of each dimension. `grow_only` keeps it
     that way - shrinking would clip the part - at the cost of up to one background cell of material
     that is not there, on an outer face.
+
+    AND THIS IS WHAT ENFORCES THE GRID FIT, which used to be stated as a refusal
+    (`refuse_for_grid_fit`, deleted 16 Dec 2026 - it had no caller in `src/`). The background a
+    plan is built on does not depend on its domain: `plan_for_passages` reads the target off the
+    part and `halvings_for_target` sizes the background from `metal_cell_m`, and
+    `plan_castellated` takes `wall_cell * 2 ** levels` - so growing the domain to `n * background`
+    here makes `delivered_m == target_m` EXACTLY, on every axis, and `geometry.compose` runs this
+    on every plan it builds. Measured through `compose` on 16 Dec: the error is 0 to 17 significant
+    digits on all three axes, for the ladder and for a castellated plan, on two parts. Where the
+    domain is SMALLER than one background cell this still holds - `n` floors at 1 and the domain
+    grows to exactly one cell - so `plan_castellated`'s clamp cannot leave a plan quoting a cell it
+    does not get either.
+
+    WHAT AN AXIS THAT MISSES COSTS, and it is that axis's own walls and nothing else. Four windows
+    of the same part, same recipe:
+
+        window   x cell error   z cell error   x-normal wall   z-normal wall   widths
+        k=4        -0.0002%       -0.0002%        0.75 um         0.63 um      1 pop, CV 0.00%
+        k=4.923    -0.0000%       +0.9862%        1.06 um        13.45 um      1 pop, CV 0.00%
+        k=5        +1.5622%       -0.0002%        2.02 um         0.63 um      2 pop, CV 3.19%
+        k=8        -0.0002%       -0.0002%           (1.80 um area-weighted)   2 pop, CV 2.16%
+
+    0.99% on z cost 13.45 um on the z-normal wall while the x-normal wall stayed at 1.06; 1.56% on
+    x cost 2.02 um on the x-normal wall while z stayed at 0.63. The gap itself is pure integer
+    rounding, so it is small on a real domain and large on a probe window - 177.500 mm of domain on
+    a 495.41 um background takes 358 of 358.3 divisions and delivers 0.08% coarse; 0.805 mm takes 2
+    of 1.6 and delivers 19% FINE - and -0.0002% is what this function reaches.
     """
     lo = domain.lo
     ext = domain.extent()
@@ -1442,8 +1450,8 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
 
     The halvings per axis are chosen so the background is a power of two above the target: that way
     the fine box reaches the target to within the domain's own integer division count, which
-    `Plan.grid_fit` reports and `refuse_for_grid_fit` refuses. Choosing the background first and
-    letting the fine cell fall out is how a mesh comes to have a cell nobody asked for.
+    `Plan.grid_fit` reports and `commensurate_domain` drives to zero. Choosing the background first
+    and letting the fine cell fall out is how a mesh comes to have a cell nobody asked for.
     """
     if cells_across < SNAP_FLOOR_CELLS_ACROSS:
         raise ValueError(
@@ -1835,19 +1843,3 @@ def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
         return (f"{got:.2f} cells across a {passage_m * 1e6:.2f} um passage is under the declared "
                 f"floor of {FLOOR_CELLS_ACROSS}")
     return ""
-
-
-def refuse_for_grid_fit(plan: Plan, *, bar: float = GRID_FIT_BAR) -> str:
-    """Why this plan cannot be described by the cell it asked for, or "" when it can.
-
-    blockMesh takes an integer division count, so the cell it builds is the domain over that count.
-    When the two are far apart the plan's own target is not a description of the mesh, and quoting
-    it is how `13.00 cells across` came to be published for a mesh that delivers 12.00.
-    """
-    bad = [f"{name} asked {t * 1e6:.4f} um and gets {g * 1e6:.4f} um ({e * 100:+.2f}%)"
-           for name, t, g, e in plan.grid_fit() if abs(e) > bar]
-    if not bad:
-        return ""
-    return (f"the domain does not divide onto this background, so the mesh will not have the cell "
-            f"this plan asked for: {'; '.join(bad)}, against a {bar * 100:.0f}% bar. Either move "
-            f"the domain onto a whole number of background cells or quote `delivered_m`")

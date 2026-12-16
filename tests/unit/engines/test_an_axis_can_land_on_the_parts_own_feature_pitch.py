@@ -287,7 +287,8 @@ def test_an_along_pitch_the_domain_divides_onto_is_delivered_exactly():
     assert p.delivered_m[2] == pytest.approx(PART_PITCH, rel=1e-12)
     assert "100.000000 um DELIVERED" in next(
         ln for ln in _lattice_lines(p) if ln.startswith("lattice     z"))
-    assert P.refuse_for_grid_fit(p) == "", "and the 0.1% grid-fit bar passes on z"
+    assert p.grid_fit()[2][3] == pytest.approx(0.0, abs=1e-12), (
+        "and the error `Plan.grid_fit` reports on z is zero, which is the whole claim")
 
 
 def test_the_along_pitch_is_the_target_on_the_along_axis_and_only_there():

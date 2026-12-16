@@ -40,7 +40,6 @@ from meshpipeline.engines.bodyfit import native
 from meshpipeline.engines.bodyfit.plan import (
     DEPTH_CELLS,
     FLOOR_CELLS_ACROSS,
-    GRID_FIT_BAR,
     TARGET_CELLS_ACROSS,
     Axis,
     Box,
@@ -48,7 +47,6 @@ from meshpipeline.engines.bodyfit.plan import (
     Refined,
     commensurate_domain,
     plan_for_passages,
-    refuse_for_grid_fit,
 )
 
 CHANNEL = 100.63e-6
@@ -117,20 +115,27 @@ def test_the_plate_delivers_very_nearly_what_it_asked_for_because_the_domain_is_
     assert FLOOR_CELLS_ACROSS <= p.cells_across(CHANNEL) <= 15
 
 
-def test_a_plan_whose_domain_does_not_divide_onto_its_background_is_refused_not_quoted():
-    # The PLATE is refused too, at the 0.1% bar, and that is the point: its y is 0.39% out and
-    # its x 0.08%, and 0.99% on one axis was measured costing 13.45 um on that axis's walls.
-    plate = refuse_for_grid_fit(_plate_plan())
-    assert plate and "y asked" in plate
-    assert refuse_for_grid_fit(plan_for_passages(
-        commensurate_domain(_plate_plan().domain, _plate_plan().axes),
-        _plate_plan().fine, CHANNEL, BAND)) == "", (
-        "and commensurate_domain is what clears it")
-    why = refuse_for_grid_fit(_window_plan())
-    assert why and "will not have the cell this plan asked for" in why
-    assert "delivered_m" in why
-    # and the bar is the one the module declares
-    assert f"{GRID_FIT_BAR * 100:.0f}% bar" in why
+def test_the_plan_quotes_the_error_and_the_commensurate_domain_removes_it():
+    """WHAT REPLACES `refuse_for_grid_fit` HERE, which had no caller in `src/` and is deleted (the
+    product's own path cannot reach the state - see
+    `test_the_grid_the_product_builds_is_the_grid_it_asked_for.py`, which drives `compose`).
+
+    The arithmetic it judged is still read, and it is `Plan.grid_fit`: the as-declared plate is
+    0.39% out on y and 0.08% on x, and 0.99% on one axis was measured costing 13.45 um on that
+    axis's own walls. Moving the domain onto a whole number of background cells takes every axis to
+    zero, which is the only reason nothing in `src/` has to refuse this.
+    """
+    plate = _plate_plan()
+    errs = {name: err for name, _asked, _got, err in plate.grid_fit()}
+    assert errs["y"] == pytest.approx(-0.0039, abs=1e-4)
+    assert errs["x"] == pytest.approx(0.0008, abs=1e-4)
+    moved = plan_for_passages(commensurate_domain(plate.domain, plate.axes), plate.fine,
+                              CHANNEL, BAND)
+    for name, asked, got, err in moved.grid_fit():
+        assert abs(err) <= 2.3e-16, f"axis {name}: {asked!r} -> {got!r} ({err:+.17g})"
+    # and the window the headline came off is 8.33% COARSE on its across axis, which is the
+    # 12.00-against-13.00 this whole file is about
+    assert _window_plan().grid_fit()[0][3] == pytest.approx(0.0833, abs=1e-4)
 
 
 def test_the_across_count_reads_the_across_axis_and_not_the_smallest_cell_anywhere():
@@ -351,14 +356,6 @@ def test_padding_an_already_commensurate_domain_changes_nothing():
     one = (Axis("x", 1e-4, 0), Axis("y", 1e-4, 0), Axis("z", 1e-4, 0))
     p = Plan(domain=dom, axes=one, fine=Box("f", lo, (0.005, 0.005, 0.005)))
     assert commensurate_domain(p.domain, p.axes).hi == pytest.approx(dom.hi)
-
-
-def test_the_grid_fit_bar_refuses_the_error_that_cost_thirteen_microns():
-    """0.99% on z was measured putting the z-normal wall 13.45 um off the CAD while the x-normal
-    wall stayed at 1.06. A 2% bar - which is what this was - passes it."""
-    assert GRID_FIT_BAR < 0.0099, (
-        f"{GRID_FIT_BAR} admits the 0.99% that cost 13.45 um on that axis's walls")
-    assert GRID_FIT_BAR > 2e-6, "and it must admit the -0.0002% that commensurate_domain reaches"
 
 
 # ------------------------------- the block stack, whose depth cell is not the one the plan reports

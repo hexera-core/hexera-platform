@@ -63,7 +63,9 @@ its answer.
 
 What I did: `Plan.delivered_m` is now the only cell size anything may quote, `Plan.describe` prints
 it beside the request with the error, `refuse_for_grid_fit` refuses a plan whose domain does not
-divide onto its background within 2%, and `measure.cell_pitch` reads the cell off the mesh's own
+divide onto its background within 2% (that refusal is deleted as of 16 Dec 2026 - it
+never had a caller in `src/`, and `commensurate_domain` makes the error zero on the path the
+product takes), and `measure.cell_pitch` reads the cell off the mesh's own
 point planes so `gates.gate_across` is fed a measurement and not an assumption.
 
 ## 2. The width bias belongs to the window, not the route

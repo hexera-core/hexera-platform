@@ -59,7 +59,10 @@ it is already in the stack.
 **What the fix bought beyond the interface.** The 20 um had been forcing a 19.978 um blockMesh band
 - one row against a 495.8 um cell, an aspect ratio of 25 - and it was costing the DEPTH AXIS its
 commensurability. With the chip registered, the fin-field plan's y grid fit goes from **-0.58% to
-+0.01%** and `refuse_for_grid_fit` stops saying "the domain does not divide onto this background".
++0.01%** and the operator harness's grid-fit line stops saying "the domain does not divide
+onto this background". (That line was `plan.refuse_for_grid_fit`; it had no caller in `src/`
+and now lives in `devtools/semiconductor/bodyfit_engine_three.py`, where the window is typed.
+The product's own path is exact by construction - see `plan.commensurate_domain`.)
 One placement error was quietly spoiling the third axis.
 
 The refusal text in `plan.refuse_for_depth_planes` used to name this band as a fault in the

@@ -165,14 +165,16 @@ def test_holding_the_domain_at_level_zero_prices_a_mesh_this_code_would_refuse()
     with any other. `geometry.compose` re-commensurates per level for exactly that reason - its
     first pass exists to produce the axes the domain is then moved onto.
 
-    Hold the domain at level 0 and the old figures come back, and so does `refuse_for_grid_fit`:
-    at level 3 the plan asks for a 6763.4284 um depth cell and gets 6199.8094, at level 5 it asks
-    27053.7138 and gets 37198.8565. Level 2 is the single row where the level-0 domain happens to
-    be commensurate with the level's own background - and it is exactly the row the two old tables
-    agreed on, which is why the agreement meant nothing.
-    """
-    from meshpipeline.engines.bodyfit.plan import refuse_for_grid_fit
+    Hold the domain at level 0 and the old figures come back, and so does the cell nobody asked
+    for: at level 3 the plan asks for a 6763.4284 um depth cell and gets 6199.8094, at level 5 it
+    asks 27053.7138 and gets 37198.8565. Level 2 is the single row where the level-0 domain happens
+    to be commensurate with the level's own background - and it is exactly the row the two old
+    tables agreed on, which is why the agreement meant nothing.
 
+    READ OFF `Plan.grid_fit` AND NOT OFF A REFUSAL. `plan.refuse_for_grid_fit` is deleted (it had
+    no caller in `src/`); what keeps the product's own path exact is `commensurate_domain`, and the
+    last row below is that claim, driven at every level.
+    """
     retired = {2: 292_222_205, 3: 287_774_502, 4: 346_142_764, 5: 458_555_879}
     fixed_rows = AREA_ROWS[:-1] + (
         (AREA_ROWS[-1][0], LEVEL_0_DOMAIN.hi[1]) + AREA_ROWS[-1][2:],)
@@ -185,14 +187,19 @@ def test_holding_the_domain_at_level_zero_prices_a_mesh_this_code_would_refuse()
         assert held.total_cells() == old, (
             f"level {levels}: the retired figure is no longer reachable even this way, so this "
             f"test no longer explains where it came from")
-        why = refuse_for_grid_fit(held)
+        missed = [(n, t, g, e) for n, t, g, e in held.grid_fit() if abs(e) > 1e-3]
         if levels == 2:
-            assert not why, "level 2 is the row where the two derivations coincide"
+            assert not missed, "level 2 is the row where the two derivations coincide"
         else:
-            assert why and "does not divide onto this background" in why, (
-                f"level {levels} was supposed to be a plan this code refuses: {why!r}")
-        # and the product's own path fits at every level, including those three
-        assert not refuse_for_grid_fit(_priced(levels)), levels
+            assert missed, (
+                f"level {levels} was supposed to be a plan whose cell is not the one it asked "
+                f"for: {held.grid_fit()}")
+        # and the product's own path is EXACT at every level, including those three, because
+        # `geometry.compose` commensurates per level - that is what replaces the refusal
+        for name, asked, got, err in _priced(levels).grid_fit():
+            assert abs(err) < 1e-15, (
+                f"level {levels}, axis {name}: {asked!r} -> {got!r} ({err:+.17g}) - exact means "
+                f"the integer division count lands on the asked cell, within a float ulp")
 
 
 def test_the_level_is_a_cost_knob_and_not_a_resolution_knob():

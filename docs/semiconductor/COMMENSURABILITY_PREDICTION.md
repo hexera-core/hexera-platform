@@ -209,7 +209,10 @@ had been asked to measure, and every `log.*` beside it.
 **What the guard does not cover is the five exits above it.** `--measure-only` still runs the whole
 plan, and an unreadable surface, `refuse_for_surface_coverage`, `refuse_for_resolution` and
 `refuse_for_memory` each return 1, and a malformed `--window` returns 2, all before a single face
-is read. `refuse_for_grid_fit` is printed and not returned, so it refuses nothing here.
+is read. The grid-fit line is printed and not returned, so it refuses nothing here, and it is
+this file's own `_refuse_for_grid_fit` now: `plan.refuse_for_grid_fit` had no caller in
+`src/` and was deleted on 16 Dec 2026, because `geometry.compose` makes every plan it builds
+exact.
 `refuse_for_depth_planes` used to be a sixth and is DELETED (16 Dec 2026): it had no caller in
 `src/`, and the only arm of this file that reached it, `--plate --nofine`, exited 1 on a fine band
 getting 15 cells of 100.0000 um where 14 of 107.1301 um were asked - finer than asked, which is
