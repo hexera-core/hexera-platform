@@ -241,10 +241,8 @@ ACT = [
            "pairs": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
            "gap_mm": {"type": "number"}, "sources": _sources("gap_mm")}, ["how"]),
     _tool("set_volume_mesher", "FEA on gmsh: the mesher that fills the volume. 'delaunay' (the default), 'hxt' "
-          "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower), 'ftetwild' "
-          "(fTetWild: fills parts the others fail on, such as bad or self-touching CAD; its surface follows the "
-          "CAD within a small envelope).",
-          {"algorithm": {"type": "string", "enum": ["delaunay", "hxt", "frontal", "ftetwild"]}}, ["algorithm"]),
+          "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower).",
+          {"algorithm": {"type": "string", "enum": ["delaunay", "hxt", "frontal"]}}, ["algorithm"]),
     _tool("set_mesh_faces_as_one", "Mesh two or more touching faces as one surface (the CAD is unchanged): a "
           "sliver face between them then no longer forces tiny, badly shaped elements along its edges.",
           {"faces": {"type": "array", "items": {"type": "string"}}}, ["faces"]),
