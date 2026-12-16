@@ -123,7 +123,8 @@ THE CHECKLIST (the acceptance list in state_plan). One line per thing asked, wit
 floor (worst element at least the floor, no inverted elements) is added by code to every checklist - the same \
 floor the final code check holds the mesh to. Each line has id, says (plain words), kind (asked|needed|quality), \
 measure {what: element_size|size_ratio|size_at|spread|element_count|layer_count|layer_coverage|min_quality|inverted|kind_share|\
-element_order|engine|growth|volume_off|by_eye, ...} and one bar: target+tolerance_pct, tolerance_abs, at_most, at_least or equals. A change \
+element_order|engine|growth|volume_off|max_aspect|max_jacobian_ratio|min_dihedral|max_dihedral|through_wall|\
+by_eye, ...} and one bar: target+tolerance_pct, tolerance_abs, at_most, at_least or equals. A change \
 relative to an earlier mesh is a line with the bar worked out from that mesh's measured number ("2x coarser than \
 mesh b2: body median 3.4-4.4 mm"; "edges kept <= 0.45 mm"; "more elements than the 43,946 of b3"). Loose words \
 ("make it look cleaner") get a by_eye line saying what to look for. EVERY checklist also has a needed line on \

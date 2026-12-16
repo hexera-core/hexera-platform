@@ -1115,6 +1115,28 @@ class EngineerSession:
             c["passes"] = a["passes"]
         return self._add(c)
 
+    def _t_rework_region(self, a, out):
+        base = str(a.get("base") or "")
+        if base not in self.s["builds"]:
+            return {"refused": f"there is no build {base!r} (look_builds lists them)"}
+        c: dict[str, Any] = {"op": "rework", "base": base, "tool": a.get("tool"), "where": a.get("where") or {}}
+        if a.get("args"):
+            c["args"] = dict(a["args"])
+        return self._add(c)
+
+    def _t_set_small_features(self, a, out):
+        return self._add({"op": "small_features", "merge": a.get("merge", True), "size": a.get("size", True)})
+
+    def _t_set_structured(self, a, out):
+        c: dict[str, Any] = {"op": "structured"}
+        for key in ("faces", "parts"):
+            if a.get(key):
+                c[key] = list(a[key])
+        return self._add(c)
+
+    def _t_set_volume_mesher(self, a, out):
+        return self._add({"op": "volume_mesher", "algorithm": a.get("algorithm")})
+
     def _t_set_mesh_faces_as_one(self, a, out):
         folded = self._folded(list(a.get("faces") or []))
         if folded:
@@ -1702,8 +1724,8 @@ class EngineerSession:
     def _delivering(self, bid: str) -> dict[str, Any]:
         """What the user gets - the one build the report must describe (its numbers, not another build's)."""
         b = self.s["builds"].get(str(bid)) or {}
-        order = next((int(c.get("order") or 1) for c in reversed(b.get("controls") or [])
-                      if c.get("op") == "elements"), 1)
+        order = next((int(c.get("order") or 2) for c in reversed(b.get("controls") or [])
+                      if c.get("op") == "elements"), 2)
         extra: dict[str, Any] = {"user_mesh": self._user_meshes(also=str(bid)).get(str(bid))}
         moved = self._median_moved(str(bid))
         if moved:

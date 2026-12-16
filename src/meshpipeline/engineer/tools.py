@@ -179,10 +179,47 @@ ACT = [
           ["engine", "meaning"]),
     _tool("set_optimise", "A shape pass on the mesh after it is made: 'netgen' (Netgen's optimiser), 'relocate' "
           "(gmsh node relocation), 'untangle' (frees folded elements), 'gmsh' (gmsh's own), or "
-          "'straight_midsides' (quadratic elements keep their linear shape: no curving onto the CAD). Passes run "
-          "in the order set; each is reported with the worst shape before and after.",
-          {"method": {"type": "string", "enum": ["netgen", "relocate", "untangle", "gmsh", "straight_midsides"]},
+          "'straight_midsides' (quadratic elements keep their linear shape: no curving onto the CAD), 'mmg' "
+          "(MMG3D remeshes the worst regions inside each part, the surface kept), 'mend' (moves and reconnects "
+          "nodes only round the elements past the shape limits; the rest untouched). Passes run in the order set; "
+          "each is reported with the worst shape before and after.",
+          {"method": {"type": "string", "enum": ["netgen", "relocate", "untangle", "gmsh", "straight_midsides",
+                                                 "mmg", "mend"]},
            "passes": {"type": "integer"}}, ["method"]),
+    _tool("set_small_features", "FEA on gmsh: CAD features far smaller than the elements there. merge: a face far "
+          "narrower than the elements (under half a percent of them) is meshed together with a neighbour and a chain "
+          "of tiny edges is meshed through (the CAD is unchanged; its elements are named with the neighbour). size: "
+          "an edge far shorter, or a face far narrower, than the elements beside it gets elements of its own length "
+          "there, so its ends are not pinned inside slivers. Both on by default when set.",
+          {"merge": {"type": "boolean"}, "size": {"type": "boolean"}}, []),
+    _tool("set_structured", "FEA on gmsh: mesh chosen faces (F12...) as structured quadrilaterals, or chosen parts "
+          "(P1...) as structured hexahedra, where their shape allows it (a face with 3-4 corners, a part with 5-6 "
+          "sides); the row says which took it. Elsewhere the mesh stays tetrahedra.",
+          {"faces": {"type": "array", "items": {"type": "string"}},
+           "parts": {"type": "array", "items": {"type": "string"}}}, []),
+    _tool("rework_region", "FEA on gmsh: change ONE area of a built mesh and keep every element outside it exactly "
+          "as it was (the user's mark and 'fix this here'). base: the build to rework. where: faces, a box (mm) or "
+          "a point with radius_mm. tool: remesh_size (a size there: size_mm, or factor x what it has), "
+          "improve_quality (better shapes at the size it has), move_nodes (shapes, or sizes more alike with "
+          "sizes: true, nothing reconnected), smooth_sizes (sizes graded smoothly from the mesh round it), "
+          "n_through_wall (n elements through the wall there), edge_band (bands along an edge: n or size_mm at the "
+          "edge). The next build runs the reworks on the base; each is kept only when that area is better, and "
+          "its row says so. Other commands changed since the base mean the part is meshed again from the CAD.",
+          {"base": {"type": "string"}, "tool": {"type": "string", "enum": ["remesh_size", "improve_quality",
+                                                                           "move_nodes", "smooth_sizes",
+                                                                           "n_through_wall", "edge_band"]},
+           "where": {"type": "object", "properties": {
+               "faces": {"type": "array", "items": {"type": "string"}},
+               "box": {"type": "array", "items": {"type": "number"}},
+               "point": {"type": "array", "items": {"type": "number"}}, "radius_mm": {"type": "number"}}},
+           "args": {"type": "object", "description": "the tool's own settings: size_mm, factor, n, sizes, "
+                                                     "reach_mm, typed (true when size_mm is the user's own)"}},
+          ["base", "tool", "where"]),
+    _tool("set_volume_mesher", "FEA on gmsh: the mesher that fills the volume. 'delaunay' (the default), 'hxt' "
+          "(gmsh's parallel Delaunay: faster on big parts), 'frontal' (often better shapes, slower), 'ftetwild' "
+          "(fTetWild: fills parts the others fail on, such as bad or self-touching CAD; its surface follows the "
+          "CAD within a small envelope).",
+          {"algorithm": {"type": "string", "enum": ["delaunay", "hxt", "frontal", "ftetwild"]}}, ["algorithm"]),
     _tool("set_mesh_faces_as_one", "Mesh two or more touching faces as one surface (the CAD is unchanged): a "
           "sliver face between them then no longer forces tiny, badly shaped elements along its edges.",
           {"faces": {"type": "array", "items": {"type": "string"}}}, ["faces"]),

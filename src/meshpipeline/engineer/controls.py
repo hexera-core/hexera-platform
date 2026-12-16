@@ -22,7 +22,11 @@ from typing import Any
 
 #: the shape passes the engineer can run (engineer/routes/gmsh_fea.OPTIMISERS, plus straight midside nodes on a
 #: quadratic mesh)
-OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides")
+OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides", "mmg", "mend")
+#: the region tools a rework runs (engines/gmsh/fea_region_tools.REGION_TOOLS)
+REWORK_TOOLS = ("remesh_size", "improve_quality", "move_nodes", "smooth_sizes", "n_through_wall", "edge_band")
+#: the volume meshers the FEA route can run (gmsh's own three, and fTetWild for parts the others cannot fill)
+VOLUME_MESHERS = ("delaunay", "hxt", "frontal", "ftetwild")
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)
 #: the far-field box's sides a domain command can set (CFD)
@@ -230,6 +234,28 @@ class Checker:
                 add("method: one of " + ", ".join(OPTIMISE_METHODS))
             if c.get("passes") is not None and (_num(c.get("passes")) or 0) < 1:
                 add("passes: 1 or more")
+        elif op == "rework":
+            if str(c.get("tool") or "") not in REWORK_TOOLS:
+                add("tool: one of " + ", ".join(REWORK_TOOLS))
+            if not str(c.get("base") or "").startswith("b"):
+                add("base: the build whose mesh is reworked (b3...)")
+            w_ = c.get("where") or {}
+            if not (w_.get("faces") or w_.get("box") or (w_.get("point") and w_.get("radius_mm"))):
+                add("where: faces [F12...], a box [x0,y0,z0,x1,y1,z1] mm, or a point [x,y,z] with radius_mm")
+            elif w_.get("faces"):
+                add(self.places(list(w_["faces"]), "where.faces"))
+        elif op == "small_features":
+            if not isinstance(c.get("merge", True), bool) or not isinstance(c.get("size", True), bool):
+                add("merge and size are true or false")
+        elif op == "structured":
+            places = [str(p) for p in (c.get("faces") or []) + (c.get("parts") or [])]
+            if not places:
+                add("faces (F12...) or parts (P1...) to mesh structured")
+            else:
+                add(self.places(places, "faces" if c.get("faces") else "parts"))
+        elif op == "volume_mesher":
+            if str(c.get("algorithm") or "") not in VOLUME_MESHERS:
+                add("algorithm: one of " + ", ".join(VOLUME_MESHERS))
         elif op == "mesh_faces_as_one":
             faces = c.get("faces")
             if not isinstance(faces, list) or len(faces) < 2 or not all(str(f).startswith("F") for f in faces):
