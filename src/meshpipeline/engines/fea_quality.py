@@ -186,6 +186,8 @@ def measure(mesh, set_aside=None) -> dict:
     """The mesh's worst figures and how many elements miss each limit. `mesh`: SolidMesh.
     `set_aside`: gmsh element tags set aside at a cusp (PLAN-fea-10) - left out of the figures and
     the limits, reported on their own; an inverted element is counted wherever it is."""
+    if getattr(mesh, "element_nodes", None) is not None:
+        return _measure_mixed(mesh, set_aside)
     ids = np.asarray(mesh.node_ids)
     index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
     index[ids] = np.arange(len(ids))
@@ -254,6 +256,57 @@ def measure(mesh, set_aside=None) -> dict:
             "over_limit": over, "worst_at_m": where,
             "limits": [{"key": k, "label": lab, "op": op, "limit": lim, "source": src,
                         "measured": figures[k], "elements_over": over[k]} for k, lab, op, lim, src in limits]}
+
+
+def _measure_mixed(mesh, set_aside=None) -> dict:
+    """measure() for a mesh holding hexahedra, prisms or pyramids (abaqus_deck.SolidMesh.element_nodes): the
+    tetrahedra measured exactly as measure() does; every other element by its corner Jacobians
+    (engines/solid_shape.element_measures, Verdict's scaled Jacobian per kind; zero or less is inverted). The worst
+    scaled Jacobian and the inverted count cover every element; the other figures are the tetrahedra's."""
+    from meshpipeline.engines import solid_shape as ss
+    from meshpipeline.engines.gmsh.abaqus_deck import KINDS, SolidMesh, kind_counts
+
+    en = np.asarray(mesh.element_nodes, dtype=np.int64)
+    el = np.asarray(mesh.elements, dtype=np.int64)
+    tw = 10 if np.isin(en, [10, 13, 15, 20]).any() else 4
+    tet = en == tw
+    tags = np.asarray(getattr(mesh, "element_tags", np.zeros(0)), dtype=np.int64)
+    sub = SolidMesh(mesh.node_ids, mesh.xyz, el[tet][:, :tw], np.asarray(mesh.element_volume)[tet], {},
+                    element_tags=tags[tet] if len(tags) == len(el) else np.zeros(0, dtype=np.int64))
+    out = measure(sub, set_aside)
+    ids = np.asarray(mesh.node_ids, dtype=np.int64)
+    index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
+    index[ids] = np.arange(len(ids))
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    card = {"hex": "CHEXA", "wedge": "CPENTA", "pyr": "CPYRAM"}
+    row = next(r for r in out["limits"] if r["key"] == "fea_min_scaled_jacobian")
+    worst, inverted, over, at = math.inf, 0, 0, None
+    for n, kind in KINDS.items():
+        pick = en == n
+        if kind.family == "tet" or not pick.any():
+            continue
+        rows = index[el[pick][:, :kind.corners]]
+        sj = ss.element_measures(xyz, rows, card[kind.family])["scaled_jacobian"]
+        inverted += int(np.count_nonzero(sj <= 0))
+        over += int(np.count_nonzero(sj < row["limit"]))
+        i = int(np.argmin(sj))
+        if float(sj[i]) < worst:
+            worst, at = float(sj[i]), xyz[rows[i]].mean(axis=0)
+    tet_sj = out.get("fea_min_scaled_jacobian")
+    if math.isfinite(worst) and (tet_sj is None or worst < tet_sj):
+        out["fea_min_scaled_jacobian"] = worst
+        out["worst_at_m"]["scaled_jacobian"] = [round(float(c), 6) for c in at]
+    out["fea_inverted"] = int(out["fea_inverted"]) + inverted
+    out["over_limit"]["fea_min_scaled_jacobian"] += over
+    row["measured"] = out["fea_min_scaled_jacobian"]
+    row["elements_over"] = out["over_limit"]["fea_min_scaled_jacobian"]
+    out["elements"] = int(len(el))
+    out["kinds"] = kind_counts(en)
+    out["non_tet"] = {"elements": int(np.count_nonzero(~tet)), "inverted": inverted,
+                      "min_scaled_jacobian": worst if math.isfinite(worst) else None,
+                      "measure": "corner Jacobians (Verdict scaled Jacobian per kind); the other figures are the "
+                                 "tetrahedra's"}
+    return out
 
 
 __all__ = ["LIMITS", "QUADRATIC_SCALED_JACOBIAN", "element_measures", "limits_for", "measure"]

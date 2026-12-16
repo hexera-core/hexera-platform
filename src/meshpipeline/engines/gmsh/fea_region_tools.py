@@ -288,6 +288,10 @@ class _Ix:
     CAD face tags."""
 
     def __init__(self, mesh):
+        if getattr(mesh, "element_nodes", None) is not None:
+            # the region tools rebuild tetrahedra: a mesh with hexahedra, prisms or pyramids is said, not misread
+            raise ValueError("the region tools work on tetrahedral meshes; this mesh holds hexahedra, prisms or "
+                             "pyramids")
         ids = np.asarray(mesh.node_ids, np.int64)
         self.row = np.full(int(ids.max()) + 1, -1, np.int64)
         self.row[ids] = np.arange(len(ids))
@@ -3079,7 +3083,10 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
     triangles on their CAD faces; 6-node triangles for a 10-node mesh), as the route's viewer reads it."""
     import gmsh
 
-    from meshpipeline.engines.gmsh.abaqus_deck import GMSH_TET10_TO_SOLVER
+    from meshpipeline.engines.gmsh.abaqus_deck import GMSH_TET10_TO_SOLVER, non_tet
+    if non_tet(mesh):
+        _write_msh_mixed(mesh, path, keep_model=keep_model)
+        return
     _ensure_gmsh()
     ix = _Ix(mesh)
     gmsh.model.add(f"fea_region_out_{id(mesh)}")
@@ -3120,6 +3127,78 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
         gmsh.model.mesh.addElementsByType(int(t), etype, list(range(nxt, nxt + len(conn))),
                                           ids[conn].ravel().tolist())
         nxt += len(conn)
+    gmsh.model.addPhysicalGroup(3, vols, name="solid")
+    gmsh.model.addPhysicalGroup(2, [int(t) for t in tags], name="free")
+    gmsh.write(str(path))
+    if not keep_model:
+        gmsh.model.remove()
+
+
+def _write_msh_mixed(mesh, path: str | Path, *, keep_model: bool = False) -> None:
+    """write_msh for a mesh holding hexahedra, prisms or pyramids (abaqus_deck.SolidMesh.element_nodes): every kind
+    as gmsh's own element type in gmsh's node order, and the boundary triangles and quadrilaterals on their CAD faces
+    (6-node triangles and 8-node quadrilaterals, on the elements' own midside nodes, for a quadratic mesh)."""
+    import gmsh
+
+    from meshpipeline.engines.gmsh.abaqus_deck import EDGES as KIND_EDGES
+    from meshpipeline.engines.gmsh.abaqus_deck import KINDS
+    _ensure_gmsh()
+    gmsh.model.add(f"fea_region_out_{id(mesh)}")
+    vol = np.asarray(mesh.element_volume)
+    vols = sorted({int(v) for v in vol.tolist()})
+    tags = sorted((mesh.faces or {}).keys())
+    for t in tags:
+        gmsh.model.addDiscreteEntity(2, int(t))
+    for v in vols:
+        gmsh.model.addDiscreteEntity(3, v, [int(t) for t in tags] if len(vols) == 1 else [])
+    ids = np.asarray(mesh.node_ids, np.int64)
+    gmsh.model.mesh.addNodes(3, vols[0], ids.tolist(), np.asarray(mesh.xyz, float).ravel().tolist())
+    el = np.asarray(mesh.elements, np.int64)
+    en = np.asarray(mesh.element_nodes, np.int64)
+    et = np.asarray(mesh.element_tags, np.int64)
+    if len(et) != len(el):
+        et = np.arange(1, len(el) + 1, dtype=np.int64)
+    for v in vols:
+        for n, kind in KINDS.items():
+            m = (vol == v) & (en == n)
+            if m.any():
+                conn = el[m][:, :n][:, np.argsort(np.asarray(kind.gmsh_to_solver))]
+                gmsh.model.mesh.addElementsByType(v, kind.gmsh, et[m].tolist(), conn.ravel().tolist())
+    # the faces' midside nodes are the elements' own: edge (sorted corner pair) -> its midside node
+    quadratic = any(KINDS[n].quadratic for n in np.unique(en).tolist())
+    keys = mids = None
+    big = int(ids.max()) + 1
+    if quadratic:
+        a, b, mm = [], [], []
+        for n, kind in KINDS.items():
+            rows = el[en == n]
+            if kind.quadratic and len(rows):
+                for j, (p, q) in enumerate(KIND_EDGES[kind.family]):
+                    a.append(rows[:, p])
+                    b.append(rows[:, q])
+                    mm.append(rows[:, kind.corners + j])
+        k = _key2(np.concatenate(a), np.concatenate(b), big)
+        keys, first = np.unique(k, return_index=True)
+        mids = np.concatenate(mm)[first]
+    nxt = int(et.max()) + 1 if len(et) else 1
+    for t in tags:
+        r = np.asarray(mesh.faces[t], np.int64)
+        r = r.reshape(len(r), -1)
+        if r.shape[1] < 4:
+            r = np.pad(r, ((0, 0), (0, 4 - r.shape[1])))
+        is_quad = r[:, 3] != 0
+        for quad, nc in ((False, 3), (True, 4)):
+            rows = r[is_quad == quad][:, :nc]
+            if not len(rows):
+                continue
+            if quadratic:
+                ms = np.stack([mids[np.searchsorted(keys, _key2(rows[:, i], rows[:, (i + 1) % nc], big))]
+                               for i in range(nc)], axis=1)
+                conn, etype = np.concatenate([rows, ms], axis=1), (16 if quad else 9)
+            else:
+                conn, etype = rows, (3 if quad else 2)
+            gmsh.model.mesh.addElementsByType(int(t), etype, list(range(nxt, nxt + len(conn))), conn.ravel().tolist())
+            nxt += len(conn)
     gmsh.model.addPhysicalGroup(3, vols, name="solid")
     gmsh.model.addPhysicalGroup(2, [int(t) for t in tags], name="free")
     gmsh.write(str(path))
