@@ -45,7 +45,10 @@ def test_a_wall_function_layer_capped_by_its_wall_cell_is_met_at_the_y_plus_it_b
     ws, ask, written, n, h = _case(tmp_path, 1.6)
     assert n == 1 and written < h
     plan = ask.rows[ask.rid("layers:y_plus")]
-    assert plan["status"] == "nearest" and plan["treatment"] == "functions"
+    # the capped layer (y+ about 48) sits in the band the check meets 50 by, so the plan reads it applied, with why
+    # (wall_moved, a9d44ee57)
+    assert plan["status"] == "applied" and plan["treatment"] == "functions"
+    assert "leave room for no thicker first layer" in plan["built"]
     row = _y_row(CR.report(ws, _q(written, 0.99 * written), "snappy"))
     y = 50.0 * 0.99 * written / h
     assert 45 < y < 50

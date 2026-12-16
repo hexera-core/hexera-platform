@@ -560,8 +560,8 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
             return None
         n = _num_of(f.get("layers"))
         # CFDREQ-905: the shortfall is the mesher's to say - why it built fewer layers there, never another engine to
-        # name (the Windsor body's run told the user to ask for another engine for a stack the mesher had cut itself,
-        # dev 2 Dec); the layer view shows where
+        # name nor fewer layers to ask for (the Windsor body's run told the user to ask for both for a stack the mesher
+        # had cut itself, dev 2 Dec; the 9e55c40b6 merge had kept the fewer-layers line); the layer view shows where
         stack = f"full {int(n)}-layer stack" if n else "full layer stack"
         at = " at the planned height" if str(q.get("layer_coverage_basis") or "") == "height" else ""
         from meshpipeline.engines.cfd_requirements import STACK_KEPT_PCT
@@ -575,8 +575,7 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
                           "Elsewhere the wall has fewer or thinner layers than planned, where the wall's cells or the "
                           "room above them were too small for the whole stack"),
                 **({"more": more} if more else {}),
-                "way_on": "the layer view shows where the stack is thinner; fewer layers or a thicker first layer "
-                          "usually stand on more of the wall - say so in your notes for a new run"}
+                "way_on": "the layer view shows where the stack is thinner"}
     return None
 
 

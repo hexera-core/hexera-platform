@@ -105,7 +105,8 @@ def test_an_accepted_resolved_wall_reads_applied_with_why_not_missed(tmp_path):
          "layer_first_planned_m": written, "layer_area_at_plan_pct": 95.0, "layer_first_cell_m": written,
          "layer_first_vs_plan": 1.0}
     row = _y_row(CR.report(ws, q, "snappy"))
-    assert row["met"] is True and row["delivered"].startswith("a resolved wall")
+    # the plan line in plain words (CFDREQ-tmp22, 46de3b426): "first layer about ... sized for a resolved wall ..."
+    assert row["met"] is True and "sized for a resolved wall" in row["delivered"]
     assert "do not suit this wall" in row["delivered"]
     q.update(layer_area_at_plan_pct=40.0, layer_coverage_pct=40.0)   # resolved layers lost are still a miss
     assert _y_row(CR.report(ws, q, "snappy"))["met"] is False
