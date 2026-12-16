@@ -641,8 +641,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # WHICH SURFACE CARRIES WHICH ZONE, and which material is the one that CONTAINS the others and
     # is therefore made by complement. The coolant is zoned from its own surface; the metal is
     # never a zoned surface, because a surface that contains another cannot carry its own zone -
-    # two nested closed surfaces each claiming `cellZoneInside inside` make every cell of the inner
-    # one a member of both, and OpenFOAM floods `already marked as being in zone` once per cell.
+    # two nested closed surfaces each claiming `cellZoneInside inside` leave the one listed
+    # SECOND with no cells at all, silently and at exit 0 - measured in image 1:bd444ec2fa19,
+    # `zoneOuter size:12802  zoneInner size:0` with the container first against `zoneInner
+    # size:512  zoneOuter size:12290` with it second. There is no `already marked as being in
+    # zone` flood: that line appeared ZERO times on both arms. See `dicts`' trap 5.
     payload["zoned"] = [[FLUID_STL, R.FLUID_REGION]]
     payload["solid_zone"] = R.SOLID_REGION
     # NOT A LITERAL FALSE ANY MORE, AND NO LONGER A CONSTANT ONE EITHER. It was a literal, under a

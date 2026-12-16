@@ -550,9 +550,10 @@ def main(argv) -> int:
     #
     # WHAT THE RULE COSTS IF IT IS EVER BROKEN, measured in image 1:bd444ec2fa19 rather than
     # quoted: two nested boxes through `dicts.snappy` and `dicts.block_mesh` on an 8,000-cell
-    # background give `zoneOuter size:12802  zoneInner size:0` at exit 0 - the CONTAINED material
-    # gets no zone at all - where two disjoint boxes give `zoneLeft size:10272  zoneRight
-    # size:10272`. It is NOT the `findCellZoneInsideWalk ... but already marked as being in zone`
+    # background give `zoneOuter size:12802  zoneInner size:0` at exit 0 WITH THE CONTAINER
+    # LISTED FIRST, and `zoneInner size:512  zoneOuter size:12290` with the pairs swapped - so
+    # what loses its cells is the entry listed SECOND - where two disjoint boxes give
+    # `zoneLeft size:10272  zoneRight size:10272`. It is NOT the `findCellZoneInsideWalk ... but already marked as being in zone`
     # flood the old docstring claimed (zero occurrences), and it is the CONTAINING entry that takes
     # everything, not "the later dict entry". If this file ever grows a third material, or gives
     # the chip its own x/z, the rule becomes live and a refusal has to come back with it.

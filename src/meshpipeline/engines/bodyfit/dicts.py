@@ -36,8 +36,11 @@ that looks like success:
      one". A plate envelope CONTAINS the coolant volume, so a coolant cell is inside both
      surfaces - and MEASURED, image 1:bd444ec2fa19, two nested boxes rendered by `snappy` and
      `block_mesh` onto an 8,000-cell background: `zoneOuter size:12802  zoneInner size:0`, snappy
-     exit 0. The CONTAINED material gets NO zone at all, `splitMeshRegions -cellZonesOnly` then
-     looks for a region that is not there, and the only trace is two lines of a log. DISJOINT
+     exit 0 - WITH THE CONTAINING SURFACE LISTED FIRST. Swap the two pairs and the same case
+     gives `zoneInner size:512  zoneOuter size:12290` (512 + 12290 = 12802): what nesting
+     empties is the entry listed SECOND. When that is the contained material it gets NO zone
+     at all, `splitMeshRegions -cellZonesOnly` then looks for a region that is not there, and
+     the only trace is two lines of a log. DISJOINT
      surfaces are fine and that is measured the same way: `zoneLeft size:10272  zoneRight
      size:10272` on the same background, and the three-region deliverable's two (coolant from y
      21.610 up, chip from 20.130 down) came out as three regions.
@@ -52,8 +55,9 @@ that looks like success:
      (`devtools/semiconductor/bodyfit_engine_three.py`) built both boxes from the same x/z with y
      bands that cannot overlap, so it returned "" for every `--wide` and `--window` that file
      accepts. It also said the failure was a flood of `findCellZoneInsideWalk ... but already
-     marked as being in zone <name>` once per cell and that "the later dict entry wins" - that line
-     appeared ZERO times on the nested arm, and it is the CONTAINING entry that takes everything.
+     marked as being in zone <name>` once per cell - that line appeared ZERO times on either
+     nested arm. "The later dict entry wins" is backwards: the entry listed FIRST takes the
+     overlap and the later one gets only what is left.
 
 And one that is not a trap but a lever worth 2x: `locationInMesh` goes in the SOLID, not the fluid.
 In the fluid the castellation deletes the solid and there is nothing left for a second zone to be
@@ -741,8 +745,12 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     THE RULE IS: NO ZONED SURFACE MAY CONTAIN ANOTHER, and what it costs is measured on the
     dictionary THIS FUNCTION renders - two nested boxes (outer 0.2..0.8, inner 0.4..0.6 m), one
     `refinementSurfaces` entry each, 8,000-cell background from `block_mesh`, image 1:bd444ec2fa19:
-    `zoneOuter size:12802  zoneInner size:0`, exit 0. The CONTAINED material gets no zone at all
-    and `splitMeshRegions -cellZonesOnly` then looks for a region that is not there. The plate
+    `zoneOuter size:12802  zoneInner size:0`, exit 0 - and that is the ORDER, not the
+    containment. The same boxes, background and `locationInMesh` with the two pairs SWAPPED
+    give `zoneInner size:512  zoneOuter size:12290` (512 + 12290 = 12802), both zones
+    populated: the entry listed FIRST takes the overlap. Nesting is silent damage when the
+    CONTAINING surface is listed first, and `splitMeshRegions -cellZonesOnly` then looks for
+    a region that is not there. The plate
     envelope CONTAINS the coolant, which is why the plate is never a zoned surface.
 
     It is NOT "only one surface", and that is measured the same way: `zoneLeft size:10272
