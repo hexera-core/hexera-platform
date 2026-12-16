@@ -868,17 +868,22 @@ of the three changes on each mesh, and the verdict on their mean:
 | ctc05 | 36.1%, lift -0.45%: keep | 0.66, 0.21, 0.48 | 49.8%: refuse | 0.68, 0.57, 0.67 | 36.1% | 0.8% |
 | ctc04 | 39.9%, lift +0.31%: keep | 0.60, 0.16, 0.22 | 55.0%: refuse | 0.72, 0.48, 0.53 | 39.9% | 3.7% |
 | SK08 | 32.6%, drag +1.27%: refuse | 0.59, 1.81, 1.43 | 42.6%: refuse | one, over | nothing | nothing |
-| KFL08 housing | 28.2%: keep | 0.21 alone | 42.1%: keep | 0.08 alone | 42.1%, on one mesh | - |
+| KFL08 housing (*) | 25.6%: keep | 0.21, 0.41, 0.42 | 42.0%: keep | 0.08, 0.20 | 42.0% | - |
 | SHF08 | 33.5%: keep | 0.25, 0.24 | 47.9%: refuse | 0.78 alone | 33.5% | - |
 | ctc03 | 27.8%, lift +0.44%: keep | 0.50, 0.22, 0.60 | 38.1%, lift +1.13%: refuse | one, over | 27.8% | - |
+| holeplate_r4 | 25.7%: keep | 0.05 alone | 38.1%: keep | 0.26, 0.26 | 38.1% | 40.4% |
 
-The three the bench had measured came out as its means said. A check took 18 minutes (KFL08, nothing repeated) to 72
-(ctc04, three rounds).
+(*) run again on ec561581f, where a keep takes two meshes; the first time each of its keeps stood on one.
+Seven of the eight save 28% to 42% in this flow, and two levels hold on two of them. The share saved is the mean over
+the placements too, so it can differ by a few points from the same candidate's on one mesh.
+
+The three the bench had measured came out as its means said. A check took 18 minutes (KFL08 the first time, nothing repeated)
+to 72 (ctc04, three rounds); KFL08 again, three rounds, 61 from the start of its run.
 
 - **SK08 is five times noisier than the parts the noise was measured on**: its three readings stand 0.6% apart (one
   standard deviation). The rule takes a part's own spread where that is more, but one reading has none, and a part like
   it could be kept on a low first one. So **a keep now takes two meshes** (`flow_check.KEEP_PLACEMENTS`); a refusal may
-  stand on one, since a wrong one costs only cells. KFL08's keeps above are from before that, on one mesh each.
+  stand on one, since a wrong one costs only cells. The hole plate's relax1 is from before that, on one mesh.
 - **The package filled KFL08's two plain 5.5 mm mounting holes** (4.3% of its volume each). Fastener holes are kept
   (owner, 13 Dec), but a plain hole in a single part is no fastener's seat by its geometry (`cad/simplify/fasteners`), and
   the CFD package has neither the FEA path's reviewer nor its marks to say so. A customer's run should not remove
