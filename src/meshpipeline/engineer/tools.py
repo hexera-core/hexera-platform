@@ -143,6 +143,13 @@ ACT = [
     _tool("set_elements", "Element shape and order. FEA on gmsh: 'tetrahedra', 'hexahedra' (block-shaped parts), "
           "'hexahedra_by_splitting'; order 1 or 2. CFD shapes come with the engine.",
           {"kind": {"type": "string"}, "order": {"type": "integer"}}, ["kind"]),
+    _tool("set_quality_limits", "Limits the finished mesh must keep (any of them): max_non_ortho (degrees), "
+          "max_skewness, max_aspect_ratio, min_quality (tetrahedra shape value, 1 ideal), max_growth (neighbour "
+          "size ratio). The route sets what its mesher can and says the nearest option for the rest; each limit is "
+          "measured on the built mesh.",
+          {"max_non_ortho": {"type": "number"}, "max_skewness": {"type": "number"},
+           "max_aspect_ratio": {"type": "number"}, "min_quality": {"type": "number"},
+           "max_growth": {"type": "number"}, "sources": _sources("max_non_ortho")}, ["sources"]),
     _tool("set_count_target", "Aim for about this many elements: every size is scaled together to get near it "
           "(never exact). Above about 20 M needs the user's own words.",
           {"elements": {"type": "integer"}, "sources": _sources("elements")}, ["elements", "sources"]),

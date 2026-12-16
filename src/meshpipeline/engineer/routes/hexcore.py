@@ -75,6 +75,27 @@ class HexCore(GmshCfd):
         self.state = plan_state(state)
         self.job_id = str(job_id or "")
 
+    def named(self) -> list[dict[str, Any]]:
+        """THE RUN'S NAMES, AS FACTS: the walls and openings the user approved at intake (their own names, as the
+        delivered case's patches will carry them), each with what it is in the hex core's case."""
+        from meshpipeline.engines.bodyfit.driver import _names
+        from meshpipeline.engines.ground_plane import is_ground
+        patches = [p for p in self.state.get("intake_patches") or [] if isinstance(p, dict) and p.get("name")]
+        n = _names(patches)
+        out = [{"name": n["wall_name"], "is": "the body's wall: every face of the part"},
+               {"name": n["far_name"], "is": "the far field: the box's faces round the body"}]
+        if n.get("inlet_name"):
+            out += [{"name": n["inlet_name"], "is": "the box face the flow enters by"},
+                    {"name": n["outlet_name"], "is": "the box face the flow leaves by"}]
+        for p in patches:
+            name, kind = str(p["name"]), str(p.get("type") or "")
+            if is_ground(name, kind):
+                out.append({"name": name, "is": f"the ground under the body (up is {self.state.get('up_axis') or '+z'})"})
+            elif name not in {r["name"] for r in out}:
+                extra = {k: v for k, v in p.items() if k not in ("name", "type") and v not in (None, "", [])}
+                out.append({"name": name, "is": kind or "a named patch", **extra})
+        return out
+
     def _pass(self, run_dir: Path) -> int:
         f = run_dir / "builds" / "native_passes.txt"
         n = int(f.read_text().strip() or 0) + 1 if f.exists() else 1
@@ -278,16 +299,35 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
             else:
                 done("the hex core grades from the wall or from faces: a region, an edge alone or a size that "
                      "shrinks outward is not graded here", ok=False)
+        elif op == "quality_limits":
+            done(_limits_planned(plan, c), ok=True)
+            plan.setdefault("_limits", {}).update({k: float(c[k]) for k in
+                                                   ("max_non_ortho", "max_skewness", "max_aspect_ratio",
+                                                    "min_quality", "max_growth") if c.get(k) is not None})
+            plan["_limits_id"] = cid
         elif op == "expression_size":
-            done("the hex core takes no formula size: give it as a size on faces or a graded size from the wall",
-                 ok=False)
+            from meshpipeline.engineer.formula import FormulaError, evaluate
+            try:
+                evaluate(str(c.get("expression") or ""), [[0.0, 0.0, 0.0]])
+            except FormulaError as exc:
+                done(f"the formula was not used: {exc}", ok=False)
+            else:
+                plan["_formula"] = {"id": cid, "expression": str(c["expression"]),
+                                    "within": list(c.get("within") or [])}
+                done("the formula, sampled (the hex core takes no formula itself)")
         elif op == "domain":
             far = c.get("far_cell_mm")
             if far:
                 plan["far_m"] = max(float(far) * m, float(plan.get("wall_m") or 0.0))
-            done(_domain_words(plan, c), ok=not (c.get("bottom") and c.get("top") is not None
-                                                  and abs(float(c["bottom"]) - float(c["top"])) > 1e-9
-                                                  and not plan.get("ground")))
+            words, split_ok = _domain_words(plan, c), True
+            if c.get("split_box"):
+                split_ok = bool(plan.get("box_patches"))
+                words += ("; the box is split: " + ", ".join(sorted((plan.get("box_patches") or {}).values()))
+                          if split_ok else "; the box is not split into sides and top: "
+                          + str(plan.get("box_words") or "only a body on the ground gets the wind-tunnel box"))
+            done(words, ok=split_ok and not (c.get("bottom") and c.get("top") is not None
+                                             and abs(float(c["bottom"]) - float(c["top"])) > 1e-9
+                                             and not plan.get("ground")))
         elif op == "ground":
             if not c.get("on", True):
                 done("no ground: the body is in free air" if not plan.get("ground") else
@@ -421,6 +461,47 @@ def _region_m(r: dict[str, Any]) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return None
+
+
+#: above this many cells planned the engineer is told before the build (the CFD cell ceiling: 20 M without asking)
+CELLS_SAY_ABOVE = 20_000_000
+
+
+def region_cells(regions: list[dict[str, Any]]) -> int:
+    """About how many cells the refinement regions hold (each region's volume over its cell size cubed; nested ones
+    counted in full, so an upper bound)."""
+    import math
+
+    n = 0.0
+    for r in regions or []:
+        h = float(r.get("m") or 0.0)
+        if h <= 0:
+            continue
+        if r.get("box"):
+            b = [float(v) for v in r["box"]]
+            vol = abs((b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2]))
+        elif r.get("sphere"):
+            vol = 4.0 / 3.0 * math.pi * float(r["sphere"][3]) ** 3
+        elif r.get("cylinder"):
+            c = [float(v) for v in r["cylinder"]]
+            vol = math.pi * c[6] ** 2 * math.dist(c[:3], c[3:6])
+        else:
+            continue
+        n += vol / h ** 3
+    return int(n)
+
+
+def _regions_estimate(plan: dict[str, Any], result: dict[str, Any]) -> None:
+    """The regions' cells on top of the plan's own estimate, said when the total passes the ceiling."""
+    extra = region_cells(plan.get("regions") or [])
+    if not extra:
+        return
+    est = int(plan.get("estimated_cells") or 0) + extra
+    plan["estimated_cells"], plan["region_cells"] = est, extra
+    if est > CELLS_SAY_ABOVE:
+        result["notes"].append(f"the refinement regions hold about {extra:,} cells (about {est:,} in all, above "
+                               f"{CELLS_SAY_ABOVE // 1_000_000} M): a coarser size in them or a smaller region keeps it "
+                               "lighter")
 
 
 def _region_words(r: dict[str, Any]) -> str:
@@ -657,8 +738,11 @@ def _plan(job: dict[str, Any]) -> None:
         plan = plan_overrides(plan, controls, scene, result["applied"])
         if plan.get("layer_groups"):
             _write_groups(ws, plan, scene, scene_path.with_suffix(".npz"))
-        if plan.get("_face_sizes") or plan.get("_edge_sizes") or plan.get("_as_one"):
+        if plan.get("_formula"):
+            _formula_sizes(plan, scene_path.with_suffix(".npz"), scene, result["applied"])
+        if plan.get("_face_sizes") or plan.get("_edge_sizes") or plan.get("_as_one") or plan.get("_formula_bands"):
             _write_marks(plan, scene_path.with_suffix(".npz"), scene)
+        _regions_estimate(plan, result)
         P.write_spec(ws, plan)
         write_json(out / "plan.json", plan)
         result["notes"].append(P.plan_words(plan))
@@ -741,6 +825,12 @@ def _write_marks(plan: dict[str, Any], scene_npz: Path, scene: dict[str, Any] | 
                 line = np.asarray(fine)
             marks.append({"id": str(s["id"]), "what": "size", "mm": float(s["mm"]), "factor": None, "faces": faces,
                           "edge": e, "pts_m": pts, "line_m": np.round(line, 9).tolist()})
+    for s in plan.pop("_formula_bands", []):
+        # a formula band: its own sampled points hold its size, the faces they lie on carry it (as an edge's band)
+        pts = points(s["faces"])
+        if pts is not None:
+            marks.append({"id": str(s["id"]), "what": "size", "mm": float(s["mm"]), "factor": None,
+                          "faces": s["faces"], "pts_m": pts, "line_m": s["line_m"]})
     for s in plan.pop("_as_one", []):
         pts = points(s["faces"]) if len(s["faces"]) >= 2 else None
         if pts is not None:
@@ -750,6 +840,95 @@ def _write_marks(plan: dict[str, Any], scene_npz: Path, scene: dict[str, Any] | 
         plan[MKS.PLAN_KEY] = marks
         plan["min_m"] = min([float(plan.get("min_m") or 1e9)] + [float(mk["mm"]) * 1e-3 for mk in marks
                                                                  if mk.get("mm")])
+
+
+#: the formula sampled in the air on this many points along each side of the box
+FORMULA_GRID = 24
+#: points kept per wall band (the band's own size holds round each)
+FORMULA_BAND_POINTS = 4000
+
+
+def _formula_sizes(plan: dict[str, Any], scene_npz: Path, scene: dict[str, Any], applied: list[dict]) -> None:
+    """THE FORMULA, SAMPLED - the hex core's honest stand-in for a size formula: on the wall, the formula at each
+    triangle's centre gives the wall cell (its coarsest value there) and bands a half, a quarter... of it held round
+    their own points (marks); in the air, on a grid over the box, each level finer than the far cells becomes one
+    refinement box round the points that ask for it. Between samples the size grades at the hex core's own rate. The
+    row says it is a stand-in and what was sampled."""
+    import math
+
+    import numpy as np
+
+    from meshpipeline.engineer.formula import FormulaError, evaluate
+    f = plan.pop("_formula")
+    row = next((r for r in applied if str(r.get("id")) == str(f["id"])), None)
+    a = np.load(scene_npz)
+    X, T, F = a["X"], a["T"], a["F"]
+    keep = np.ones(len(T), bool)
+    within = [str(w) for w in f.get("within") or [] if str(w).startswith("F")]
+    if within:
+        keep = np.isin(F, [int(w[1:]) for w in within])
+    C = X[T].mean(axis=1)
+    floor = max(float(plan.get("min_m") or 0.0) * 1e3, 1e-3)
+    far = float(plan.get("far_m") or 1.0) * 1e3
+    try:
+        v = np.clip(evaluate(f["expression"], C[keep]), floor, far)
+    except FormulaError as exc:
+        if row:
+            row.update(done=False, note=f"the formula was not used: {exc}")
+        return
+    v = np.where(np.isfinite(v), v, far)
+    words = []
+    if len(v):
+        wall = float(np.percentile(v, 90))
+        if not within:
+            plan["wall_m"] = wall * 1e-3
+        else:
+            wall = float(plan.get("wall_m") or wall * 1e-3) * 1e3
+        # the nearest halving of the wall cell (a band one step finer than asked costs up to 8x its cells: the
+        # wing's 0.5 mm asked was held at 0.28 and the fill reached 10.7 M cells)
+        k = np.round(np.log2(np.maximum(wall / v, 1.0))).astype(int)
+        bands = []
+        for lv in sorted(set(k.tolist()) - {0}):
+            pick = np.flatnonzero(keep)[k == lv]
+            if len(pick) > FORMULA_BAND_POINTS:
+                pick = pick[np.linspace(0, len(pick) - 1, FORMULA_BAND_POINTS).astype(int)]
+            faces = sorted({f"F{int(x)}" for x in F[pick]}, key=lambda s: int(s[1:]))
+            size = wall / 2 ** lv
+            bands.append({"id": f["id"], "mm": size, "faces": faces, "line_m": np.round(C[pick] * 1e-3, 9).tolist()})
+        plan["_formula_bands"] = bands
+        words.append(f"on the wall it runs {float(v.min()):.3g}-{float(v.max()):.3g} mm: wall cells "
+                     f"{wall:.3g} mm" + (f", with {len(bands)} finer bands down to "
+                                          f"{min(b['mm'] for b in bands):.3g} mm held round the points that ask for "
+                                          "them" if bands else ""))
+    lo, hi = np.array(plan.get("domain_min") or [0, 0, 0]) * 1e3, np.array(plan.get("domain_max") or [0, 0, 0]) * 1e3
+    if (hi > lo).all():
+        g = [np.linspace(lo[i], hi[i], FORMULA_GRID) for i in range(3)]
+        P = np.stack(np.meshgrid(*g, indexing="ij"), axis=-1).reshape(-1, 3)
+        try:
+            va = np.clip(evaluate(f["expression"], P), floor, far)
+        except FormulaError:
+            va = np.full(len(P), far)
+        step = (hi - lo) / (FORMULA_GRID - 1)
+        boxes = []
+        for lv in range(1, 12):
+            size = far / 2 ** lv
+            if size < float(plan.get("wall_m") or 0.0) * 1e3 * 0.99:
+                break
+            ask = va <= size * math.sqrt(2.0)
+            if not ask.any():
+                continue
+            b0, b1 = P[ask].min(axis=0) - step / 2, P[ask].max(axis=0) + step / 2
+            boxes.append({"box": [*(np.maximum(b0, lo) * 1e-3).tolist(), *(np.minimum(b1, hi) * 1e-3).tolist()],
+                          "m": size * 1e-3, "id": f["id"]})
+        if boxes:
+            plan["regions"] = [*(plan.get("regions") or []), *boxes]
+            words.append(f"in the air {len(boxes)} refinement boxes, {min(b['m'] for b in boxes) * 1e3:.3g}-"
+                         f"{max(b['m'] for b in boxes) * 1e3:.3g} mm, round the places it asks for finer than the "
+                         f"far cells ({far:.3g} mm)")
+    if row:
+        row["note"] = ("the formula, sampled - the hex core takes no formula itself, so this is a stand-in: "
+                       + "; ".join(words or ["it asked nothing finer than the cells already planned"])
+                       + "; between samples the size grades at the hex core's own rate")
 
 
 def _write_groups(ws: Path, plan: dict[str, Any], scene: dict[str, Any], scene_npz: Path) -> None:
@@ -848,7 +1027,8 @@ def _find(rec: Any, key: str) -> Any:
     return None
 
 
-def _built_marks(ws: Path, plan: dict[str, Any], applied: list[dict[str, Any]]) -> None:
+def _built_marks(ws: Path, plan: dict[str, Any], applied: list[dict[str, Any]],
+                 edges: dict[str, Any] | None = None) -> None:
     """What the wall stage made of the marks, on each command's row: a size, band or group of faces it did not find
     on the wall is said as not done there (the plan only planned it)."""
     try:
@@ -875,6 +1055,83 @@ def _built_marks(ws: Path, plan: dict[str, Any], applied: list[dict[str, Any]]) 
             row["note"] += " - but the wall stage did not find those faces on the wall, so they kept the wall's cells"
         elif mk.get("what") == "size" and mid in built:
             row["note"] += _size_miss(built[mid], plan)
+            on = (edges or {}).get(str(mk.get("edge") or ""))
+            if on is not None and "coarser than" in row["note"]:
+                # the line split as asked, the cells beside it coarser (faces meshed as one: gmsh's compound mesher
+                # does not hold the band next to the curve - v2412 lab, 16 Dec)
+                row["note"] += (f"; the edge itself is split at {float(on):.3g} mm, the cells beside it on the faces "
+                                "are the coarser ones" + (" (those faces are meshed as one: gmsh's compound mesher "
+                                                          "follows the band less closely; meshing them as drawn "
+                                                          "holds it)" if plan.get("_as_one") else ""))
+
+
+#: checkMesh's own lines the hex core is held to and mends to (skew_mend.SKEW_LIMIT; non-orthogonality 70)
+CHECK_NON_ORTHO, CHECK_SKEW = 70.0, 4.0
+
+
+def _limits_planned(plan: dict[str, Any], c: dict[str, Any]) -> str:
+    """What the hex core does for each quality limit asked: set it, or the nearest real option, in words."""
+    words = []
+    g = c.get("max_growth")
+    if g is not None:
+        rate = max(float(g) - 1.0, 0.05)
+        if rate < float(plan.get("growth_rate") or 1.0):
+            plan["growth_rate"] = rate
+            words.append(f"cells grow at most {float(g):g}x from one to the next (the hex core's rate set to "
+                         f"{rate:.3g} mm per mm, which also gives more cells)")
+        else:
+            words.append(f"cells already grow under {float(g):g}x (the hex core's rate {plan.get('growth_rate')})")
+    n = c.get("max_non_ortho")
+    if n is not None:
+        words.append(f"non-orthogonality under {float(n):g} degrees: " + (
+            f"the hex core holds every build under checkMesh's {CHECK_NON_ORTHO:g} and mends what is past it"
+            if float(n) >= CHECK_NON_ORTHO else
+            f"the hex core has no setting tighter than checkMesh's {CHECK_NON_ORTHO:g}; the nearest is a gentler "
+            "growth (set_quality_limits max_growth) and finer wall cells at the worst spots, so it is measured "
+            "after the build and said"))
+    s = c.get("max_skewness")
+    if s is not None:
+        words.append(f"skewness under {float(s):g}: " + (
+            f"the hex core's mend squares faces past checkMesh's {CHECK_SKEW:g}" if float(s) >= CHECK_SKEW else
+            f"its mend squares faces past {CHECK_SKEW:g} and aims at 3 where it moves points, but has no tighter "
+            "setting; measured after the build and said"))
+    if c.get("max_aspect_ratio") is not None:
+        words.append(f"aspect ratio under {float(c['max_aspect_ratio']):g}: the wall layers are thin by design, so "
+                     "the nearest options are fewer or thicker layers (set_layers); measured after the build")
+    if c.get("min_quality") is not None:
+        words.append(f"tetrahedra shape value over {float(c['min_quality']):g}: the hex core's tetrahedra are "
+                     "optimised by gmsh on every build, with no threshold of its own; measured after the build")
+    return "; ".join(words)
+
+
+def _limits_built(ws: Path, plan: dict[str, Any], q: dict[str, Any], applied: list[dict[str, Any]]) -> dict:
+    """Each limit asked, against the built mesh (checkMesh's numbers; the aspect ratio from its log): met or missed
+    with the number, on the command's row (a miss turns the row not done, with the nearest option said there)."""
+    lim = plan.get("_limits") or {}
+    row = next((r for r in applied if str(r.get("id")) == str(plan.get("_limits_id"))), None)
+    got: dict[str, Any] = {"max_non_ortho": q.get("max_non_ortho"), "max_skewness": q.get("max_skewness")}
+    try:
+        import re
+        log = (ws / "log.checkMesh").read_text(errors="replace")
+        m = re.findall(r"Max aspect ratio = ([\d.eE+-]+)", log)
+        got["max_aspect_ratio"] = float(m[-1]) if m else None
+    except OSError:
+        got["max_aspect_ratio"] = None
+    out, missed = {}, []
+    for k, v in lim.items():
+        b = got.get(k)
+        if k in ("max_growth", "min_quality") or b is None:
+            continue
+        ok = float(b) <= float(v)
+        out[k] = {"limit": v, "built": b, "met": ok}
+        if not ok:
+            missed.append(f"{k.replace('max_', 'max ').replace('_', ' ')} {float(b):.4g} (limit {float(v):g})")
+    if row is not None and out:
+        row["note"] += " - built: " + ", ".join(f"{k.replace('_', ' ')} {float(r['built']):.4g}" for k, r in out.items())
+        if missed:
+            row["done"] = False
+            row["note"] += "; missed: " + ", ".join(missed)
+    return out
 
 
 #: a size held within this share of the ask is as asked
@@ -898,6 +1155,21 @@ def _size_miss(m: dict[str, Any], plan: dict[str, Any]) -> str:
                 + " keeps cells finer to follow the shape; switching it off (or fewer points per circle) lets "
                   f"{want:g} mm hold")
     return f" - built {got:.3g} mm there, coarser than the {want:g} mm asked"
+
+
+def downloads(ws: Path) -> dict[str, Any]:
+    """B11: the flow downloads of this build - what was written and what was left out with why, from the export record
+    beside the mesh; with no record yet, the formats the delivery writes (on the mesh machine, after the build)."""
+    from meshpipeline.engines import cfd_exports as CX
+
+    label = {f: lab.split(" - ")[0] for _k, f, lab in CX.EXPORT_ARTIFACTS}
+    try:
+        rec = json.loads((Path(ws) / CX.EXPORTS_FILE).read_text())
+    except (OSError, ValueError):
+        return {"written_on_delivery": [label[f] for f in CX.FILES]}
+    files = rec.get("files") or {}
+    return {"written": [label.get(f, f) for f in files],
+            "left_out": {label.get(f, f): str(why) for f, why in (rec.get("left_out") or {}).items()}}
 
 
 def _measure(job: dict[str, Any]) -> None:
@@ -940,7 +1212,9 @@ def _measure(job: dict[str, Any]) -> None:
                         facts["layers"][f] = float(r["median"])
                     if r.get("any_pct") is not None:
                         facts["layer_cover"][f] = float(r["any_pct"])
-        _built_marks(ws, plan, result["applied"])
+        _built_marks(ws, plan, result["applied"], facts.get("edges") or {})
+        if plan.get("_limits"):
+            facts["limits"] = _limits_built(ws, plan, q, result["applied"])
         facts["cfd"] = {"wall_cell_mm": round(float(plan["wall_m"]) * 1e3, 5),
                         "far_cell_mm": round(float(plan["far_m"]) * 1e3, 4),
                         "layer_coverage_pct": q.get("layer_coverage_pct"), "route": (q.get("bodyfit") or {}).get("route")}
@@ -957,6 +1231,7 @@ def _measure(job: dict[str, Any]) -> None:
                                 f"{int(b.get('count') or 0):,} cells coarser than asked"
                                 + ("" if reg.get("held") else f", the largest {float(b.get('max') or 0):.3g} mm "
                                    "(cube-equivalent); a smaller cell there or a region reaching past it holds more"))
+        facts["downloads"] = downloads(ws)
         np.savez_compressed(out / "mesh_facts.npz", **arrays)
         write_json(out / "mesh_facts.json", facts)
         result.update(ok=True, elements=facts["elements"], mesh_path=str(ws / "constant" / "polyMesh"),

@@ -29,7 +29,7 @@ from meshpipeline.engineer import picture_set as PS
 from meshpipeline.engineer import pictures as PIC
 from meshpipeline.engineer import prompts as PR
 from meshpipeline.engineer import tools as TL
-from meshpipeline.engineer.controls import Checker
+from meshpipeline.engineer.controls import QUALITY_LIMITS, Checker
 from meshpipeline.engineer.mesh_facts import MeshFacts
 from meshpipeline.engineer.ports import timed_checker
 from meshpipeline.engineer.routes.base import STALL_S, BuildResult, write_json
@@ -598,6 +598,10 @@ class EngineerSession:
             header = (f"Job: {self.purpose.upper()} mesh. The part: {json.dumps(sc.summary())}. "
                       f"Engine now: {self.s['engine']} (the default for {self.purpose.upper()}; "
                       "change it with set_engine when the user's meaning calls for another).")
+            named = self._named()
+            if named:
+                header += (" Named in this run (the user's own names; the delivered case carries them as they are): "
+                           + json.dumps(named))
             self.live = [{"role": "system", "content": PR.ENGINEER}, {"role": "user", "content": header}]
         else:
             self.live = [self._loaded(m) for m in self.s["messages"]]
@@ -824,11 +828,23 @@ class EngineerSession:
             return got
         return got, [], False
 
+    def _named(self) -> list[dict[str, Any]]:
+        """The route's named walls and openings (a CFD route that has them), [] otherwise or when it cannot say."""
+        try:
+            route = self._route()
+            return list(route.named()) if hasattr(route, "named") else []
+        except Exception:  # noqa: BLE001 - the names are a fact to show, never a reason to stop
+            return []
+
     # LOOK -------------------------------------------------------------------------------------------------------
     def _t_look_parts(self, a, out):
         basis = self._basis(a.get("camera"))
-        return {"look": self._look_id("look_parts", a), "view": basis["source"],
-                "parts": self._ensure_scene().parts(basis)}
+        got = {"look": self._look_id("look_parts", a), "view": basis["source"],
+               "parts": self._ensure_scene().parts(basis)}
+        named = self._named()
+        if named:
+            got["named"] = named
+        return got
 
     def _t_look_faces_edges(self, a, out):
         basis = self._basis(a.get("camera"))
@@ -1159,6 +1175,13 @@ class EngineerSession:
                 "measured_at": "the first cell's centre" if how.get("at_centre") else "the first cell's full height",
                 "how": f"{'smooth pipe' if physics['flow'] == 'internal' else 'flat plate'} friction at Re "
                        f"{how.get('reynolds'):g} on {a.get('length_mm'):g} mm"}
+
+    def _t_set_quality_limits(self, a, out):
+        c = {"op": "quality_limits", "sources": a.get("sources")}
+        for key in QUALITY_LIMITS:
+            if a.get(key) is not None:
+                c[key] = a[key]
+        return self._add(c)
 
     def _t_set_count_target(self, a, out):
         return self._add({"op": "count_target", "elements": a.get("elements"), "sources": a.get("sources")})

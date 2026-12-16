@@ -26,6 +26,8 @@ OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides
 #: physical limits the model is told and code warns on (never refuses)
 GROWTH_USUAL = (1.05, 1.5)
 #: the far-field box's sides a domain command can set (CFD)
+#: the quality limits the engineer may set (set_quality_limits)
+QUALITY_LIMITS = ("max_non_ortho", "max_skewness", "max_aspect_ratio", "min_quality", "max_growth")
 DOMAIN_SIDES = ("upstream", "downstream", "sides", "top", "bottom")
 AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
 CELLS_NEED_OK = 20_000_000
@@ -147,6 +149,19 @@ class Checker:
                 if rate > 0.5:
                     w.append(f"growing from {near:g} to {far:g} mm over {over:g} mm is a jump of more than about "
                              "1.5x per element; the mesher will smooth it")
+        elif op == "quality_limits":
+            given = [k for k in QUALITY_LIMITS if c.get(k) is not None]
+            if not given:
+                add("quality_limits: give at least one limit (" + ", ".join(QUALITY_LIMITS) + ")")
+            for k in given:
+                try:
+                    v = float(c[k])
+                except (TypeError, ValueError):
+                    add(f"{k}: a number")
+                    continue
+                if v <= 0 or (k == "min_quality" and v > 1) or (k == "max_non_ortho" and v >= 90) or \
+                        (k == "max_growth" and v <= 1):
+                    add(f"{k}: {v:g} is not a limit a mesh can keep")
         elif op == "expression_size":
             if not str(c.get("expression") or "").strip():
                 add("expression: write the size in mm as a gmsh expression of x, y, z (mm)")

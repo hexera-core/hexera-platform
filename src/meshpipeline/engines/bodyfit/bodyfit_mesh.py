@@ -2590,7 +2590,10 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
         plan = g_scale if plan is None else np.minimum(plan, g_scale)
         bare = g_bare if bare is None else (bare | g_bare)
         if g_first is not None:
-            first_at = g_first if first_at is None else np.minimum(first_at, g_first)
+            # a mark's thinner first layer wins where there is one; elsewhere the group's own (over 1 where it grows
+            # gentler than the stack: a plain minimum with the marks' 1s took that away - v2412 lab, 16 Dec)
+            first_at = g_first if first_at is None else np.where(first_at < 1.0 - 1e-9,
+                                                                 np.minimum(first_at, g_first), g_first)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
                      stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),

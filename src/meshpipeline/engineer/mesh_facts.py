@@ -35,7 +35,7 @@ class MeshFacts:
         f = self.facts
         out = {"elements": f.get("elements"), "nodes": f.get("nodes"), "kinds": f.get("kinds"),
                "quality": f.get("quality"), "order": f.get("order"), "size_everywhere_mm": _stats(self.H)}
-        for key in ("layers", "engine", "cfd", "air"):
+        for key in ("layers", "engine", "cfd", "air", "layer_groups", "limits", "downloads"):
             if key in f:
                 out[key] = f[key]
         return out
