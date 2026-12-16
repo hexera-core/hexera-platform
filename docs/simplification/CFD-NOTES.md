@@ -900,7 +900,22 @@ iterations, the forces' mean over the last 500), relax1 against the original on 
 | KP08 housing | -0.49% | +0.77% | 2.75% | +0.38% |
 | ctc05 | -0.15% | +2.54% | 2.66% | +0.44% |
 
-On the two parts whose drag holds still it moves ten times the laminar change and past the budget; on the other two the
-wake swings by more than could be read (the twelve cases after them in that set were not run). One placement each: what
-the placement alone does to a turbulent drag is being measured on the same two parts. Until it is known, a `keep` says
-only that the standard laminar flow does not see the change.
+On the other two the wake swings by more than could be read (the twelve cases after them in that set were not run).
+The two whose drag holds still, again on the other two placements, each beside the original on the same one:
+
+| part | drag, on each placement | mean | one sd | lift/drag, on each | mean |
+|---|---|---|---|---|---|
+| heatsink_8f_tips | +4.97, +3.98, +3.70 | **+4.22%** | 0.66 | -4.60, -1.90, -2.05 | -2.85% |
+| ahmed_25deg | +1.08, +0.12, -0.16 | +0.35% | 0.65 | +0.32, -0.67, -1.21 | -0.52% |
+
+(Lift here is the change over the original's drag.)
+
+- **The heat sink's change is real**: 4.2% with a standard error of 0.4, on a candidate the laminar check keeps on two
+  meshes at 0.3%. The Ahmed body's first reading was mostly its placement. So the laminar check cannot stand for a
+  turbulent run: a `keep` says only that the standard laminar flow does not see the change.
+- **A turbulent reading is five times noisier**: 0.65% in drag from placement to placement on both parts (laminar 0.11%).
+  Three placements leave a standard error of 0.4%, so a 0.5% budget cannot be decided there; a change of 2% can.
+- The original's own drag moves 0.3% from placement to placement, the relaxed one's 0.8 to 0.9%: the coarser edge is
+  also the less repeatable.
+
+Open: how far the original is itself from a finer mesh's drag, and whether the change shrinks at a finer plan.
