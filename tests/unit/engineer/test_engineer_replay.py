@@ -168,19 +168,21 @@ def _engineer(run) -> Recorded:
                      ("build", {}))
 
     look = reply(("look_record", {}))
+    # a mesh is looked at before every decision (Areen, 16 Dec): its worst spot and a whole view
+    views = reply(("look_views", {"show": ["S1", "iso"]}))
     return Recorded([
         reply(("look_faces_edges", {})), first_plan,                       # talk 1
-        look, build1, reply(decide("deliver")), report,                    # Proceed 1
+        look, build1, views, reply(decide("deliver")), report,             # Proceed 1
         look, coarser2,                                                    # talk 2
-        look, build2, reply(decide("deliver")), report,                    # Proceed 2
+        look, build2, views, reply(decide("deliver")), report,             # Proceed 2
         look, which,                                                       # talk 3a
         look, plan3,                                                       # talk 3b
         reply(("look_mesh_sizes", {"build": "delivered", "points": [BODY]})), build3,
-        reply(decide("deliver")), report,                                  # Proceed 3
+        views, reply(decide("deliver")), report,                           # Proceed 3
         ask4,                                                              # talk 4a
         plan4,                                                             # talk 4b
         look, what_plan,                                                   # talk 4c
-        look, build4, reply(decide("deliver")), report,                    # Proceed 4
+        look, build4, views, reply(decide("deliver")), report,             # Proceed 4
     ])
 
 

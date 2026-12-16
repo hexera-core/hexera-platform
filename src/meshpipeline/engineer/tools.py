@@ -74,6 +74,16 @@ LOOK = [
            "count": {"type": "integer", "description": "how many to list (20 unless set)"},
            "closeups": {"type": "integer", "description": "close-up pictures of the worst spots (3 unless set)"}},
           []),
+    _tool("look_views", "Look at a built mesh: the views you choose, drawn as one numbered sheet with a caption per "
+          "view. Each build lists its bad spots (S1, S2 ...: worst shapes, inverted elements, growth jumps, layer "
+          "gaps, thin walls short of elements, places where the size missed the ask). Show the ones you want to see, "
+          "the places the user named, the places this part needs (holes, fillets, sharp edges, tips, trailing edges, "
+          "gaps) and a whole view or two (a whole view of a fine mesh is mostly colour: judge the close-ups).",
+          {"build": {"type": "string", "description": "'latest', 'best', 'delivered' or an id"},
+           "show": {"type": "array", "description": "in order, at most 12: a spot id ('S2'); a face or edge ('F12', "
+                    "'E7'); a whole view ('user', 'opposite', 'front', 'back', 'left', 'right', 'top', 'bottom', "
+                    "'iso', 'iso_back'); or {why, where: [faces / edges] or at_mm: [x, y, z], radius_mm}",
+                    "items": {}}}, ["show"]),
     _tool("look_record", "The job record: every message said in this conversation (both sides, in order), every "
           "mesh built with its settings and measured numbers, which one was delivered at each turn, the locked "
           "checklists, every decision and review verdict. Read it for 'last time', 'the one before', 'what was the "
@@ -200,6 +210,12 @@ RUNNING_NAMES = frozenset(t["function"]["name"] for t in TALK_RUNNING)
 #: call after Proceed): every tool, always in this order; what a moment does not allow is refused when called
 #: (session._call), with the reason
 EVERY = ALL + [REPLY]
+
+#: the review's own look (the same views the engineer can ask for)
+CHECKER_LOOK = _tool("look_views", "Look at the mesh under review: the views you choose, as one numbered sheet - spot "
+                     "ids from the record ('S2'), faces or edges ('F12'), whole views ('user', 'opposite', 'front', "
+                     "'iso', 'iso_back' ...), or {why, where: [faces / edges] or at_mm, radius_mm}; at most 12.",
+                     {"show": {"type": "array", "items": {}}}, ["show"])
 
 CHECKER = [_tool("verdict", "Your verdict on each locked line: pass or fail with the measured number you judged "
                  "by; and anything clearly broken the list missed, each with where it is and a number. No wishes.",

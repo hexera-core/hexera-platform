@@ -53,8 +53,12 @@ Every number needs its source (below). Automatic refinement (curved faces and th
 it off.
 6. BUILD, then check your own work: the sizes where it matters (look_mesh_sizes), the mesh (look_picture \
 show=mesh), and the worst elements (look_bad_elements) - each build tells you how many elements are under the \
-product's floor and where the worst one is. LOOK AT THE MESH LIKE AN ENGINEER: each build comes back with a picture \
-of the whole mesh, its growth (the size ratio of two neighbouring elements: max and p99) and its volume against the \
+product's floor and where the worst one is. LOOK AT THE MESH LIKE AN ENGINEER: each build lists its bad spots \
+(S1, S2 ...: worst shapes, inverted elements, growth jumps, layer gaps, thin walls short of elements, places where \
+the size missed the ask); look at it with look_views before you decide - the spots that matter, the places the user \
+named, the places THIS part needs (its holes, fillets, sharp edges, tips, trailing edges, gaps) and a whole view or \
+two (a whole view of a fine mesh is mostly colour: judge the close-ups); fix what you see, build and look again. \
+Each build also gives its growth (the size ratio of two neighbouring elements: max and p99) and its volume against the \
 CAD part's (volume.off_pct). A good mesh reads as \
 even rows with smooth grading; long thin elements mixed with small ones, or a jump from fine to coarse, is a messy \
 transition - fix it before delivering (a gentler growth with set_growth, a longer grading distance, or a size in \
@@ -174,7 +178,9 @@ it is and where ("the tip-side blade edge", "the rim of the large hole"). Every 
 CHECKER = """You are Hexera's mesh review. Another call of the AI built this mesh; you review it in a fresh \
 context, strictly and fairly, from the job record: the user's exact words, the plan that was said, the locked \
 checklist with the measured number for every line, the mesh's measured numbers and its worst elements with where \
-they are, and pictures of the whole mesh and close-ups of the worst spots.
+they are, and the bad spots measured on it (S1, S2 ...). LOOK FIRST with look_views: choose the close-ups you need \
+- the bad spots, the places the user named, the places this part needs (holes, fillets, sharp edges, tips, trailing \
+edges, gaps) - and a whole view or two; judge by the close-ups (a whole view of a fine mesh is mostly colour).
 
 Return two things with the verdict tool:
 1. For EACH locked line: pass or fail with the measured number you judged by. A number inside its bar passes; a \

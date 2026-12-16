@@ -24,6 +24,7 @@ from meshpipeline.engineer import acceptance as ACC
 from meshpipeline.engineer import catalog as CAT
 from meshpipeline.engineer import checker as CHK
 from meshpipeline.engineer import numbers as NUM
+from meshpipeline.engineer import picture_set as PS
 from meshpipeline.engineer import pictures as PIC
 from meshpipeline.engineer import prompts as PR
 from meshpipeline.engineer import tools as TL
@@ -930,21 +931,53 @@ class EngineerSession:
     @staticmethod
     def _spots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The bad elements in clusters (elements within about three of their sizes of each other), worst first."""
-        spots: list[dict[str, Any]] = []
-        for r in rows:
-            at = r.get("at_mm") or [0, 0, 0]
-            size = float(r.get("size_mm") or 0) or 1.0
-            home = next((s for s in spots if sum((x - y) ** 2 for x, y in zip(s["at_mm"], at, strict=True)) ** 0.5
-                         <= 3.0 * max(size, s["size_mm"])), None)
-            if home is None:
-                spots.append({"spot": len(spots) + 1, "at_mm": list(at), "size_mm": size, "count": 1,
-                              "worst_shape": r.get("shape"), "touches": list(r.get("touches") or []),
-                              "radius_mm": round(max(4.0 * size, 1e-3), 4),
-                              **({"inside": r["inside"]} if r.get("inside") else {})})
-            else:
-                home["count"] += 1
-                home["touches"] = sorted(set(home["touches"]) | set(r.get("touches") or []))
-        return spots
+        return PS.cluster(rows)
+
+    # LOOKING AT A BUILT MESH (Areen, 16 Dec: whole views of a real mesh are mostly grey, so close-ups are what count;
+    # nothing is a fixed shot list - code lists the bad spots it measured, the model chooses what to look at) --------
+    def _candidates(self, bid: str, mesh: MeshFacts | None = None) -> list[dict[str, Any]]:
+        """The bad spots one build's measured facts point at (S1, S2 ...); [] when there is no mesh."""
+        if mesh is None:
+            _b, mesh = self._mesh(bid)
+        if mesh is None:
+            return []
+        try:
+            return PS.spots(self._ensure_scene(), mesh, self.t.get("lines") or [],
+                            (self.s["builds"].get(bid) or {}).get("measured") or {},
+                            fea="cfd" not in str(self.purpose).lower())
+        except Exception:      # noqa: BLE001 - a list less; the build's numbers stand
+            logger.info("engineer: no spot list for %s", bid, exc_info=True)
+            return []
+
+    def _draw_views(self, bid: str, show: list[Any], tag: str) -> tuple[list[str], dict[str, Any]]:
+        """The views asked for on one build, drawn as one numbered sheet: ([data URL], {views, not_found})."""
+        _b, mesh = self._mesh(bid)
+        if mesh is None:
+            return [], {"refused": "no built mesh to look at"}
+        sc = self._ensure_scene()
+        items, unknown = PS.resolve(sc, mesh, list(show or []), self._candidates(bid, mesh), self.t.get("camera"))
+        if not items:
+            return [], {"refused": "nothing to show: give spot ids (S1 ...), faces or edges, points, or whole views",
+                        **({"not_found": unknown} if unknown else {})}
+        sheet, captions, singles = PS.draw(sc, mesh, items)
+        (self.dir / "pictures").mkdir(exist_ok=True)
+        (self.dir / "pictures" / f"{tag}.png").write_bytes(sheet)
+        for k, one in enumerate(singles, start=1):
+            (self.dir / "pictures" / f"{tag}_{k}.png").write_bytes(one)
+        return [PIC.data_url(sheet)], {"views": captions, **({"not_found": unknown} if unknown else {})}
+
+    def _t_look_views(self, a, out):
+        bid, mesh = self._mesh(a.get("build"))
+        if mesh is None:
+            return {"refused": "no built mesh to look at yet"}
+        lid = self._look_id("look_views", a)
+        pics, got = self._draw_views(bid, a.get("show") or [], lid)
+        if not pics:
+            return got
+        self.t.setdefault("looked", []).append(bid)
+        return {"look": lid, "build": bid, **got,
+                "how_to_read": "one sheet of numbered views in the order you asked; each close-up has its own "
+                               "colour scale (deep blue finest, yellow coarsest)"}, pics, False
 
     def _volume_vs_cad(self, facts: dict[str, Any]) -> None:
         """The mesh's volume against the CAD's, put on the mesh's facts (the `volume_off` line reads it): a coarse mesh
@@ -1405,7 +1438,7 @@ class EngineerSession:
         numbers = rec.get("numbers") or {}
         worst = (numbers.get("worst_elements") or [None])[0]
         stuck = [k for k, v in self.t["stuck"].items() if v]
-        pics = self._mesh_picture(bid) if res.ok else []
+        spots = PS.brief(self._candidates(bid)) if res.ok else []
         return {"build": bid, "ok": res.ok, "error": res.error, "engine": self.s["engine"], "seconds": res.seconds,
                 "elements": res.elements, "not_carried_out": [x for x in res.applied if not x.get("done")],
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
@@ -1416,10 +1449,11 @@ class EngineerSession:
                                   "different once, or deliver with a note"} if stuck else {}),
                 "best_so_far": self.t["best"], "seconds_this_turn": round(self._elapsed(), 1),
                 "rebuilds_left": self.caps.rebuilds - self.t["rebuilds"],
-                **({"picture": "the whole new mesh is in the picture: judge it by eye - even rows, smooth grading, "
-                               "no long thin elements beside small ones"} if pics else {}),
-                "next": "check your own work (look_mesh_sizes, look_picture show=mesh, look_bad_elements), "
-                        "then decide"}, pics, False
+                "spots": spots,
+                "next": "LOOK at it before deciding: look_views with the spots you want to see (ids above), the "
+                        "places the user named, the places this part needs (holes, fillets, sharp edges, tips, "
+                        "trailing edges, gaps) and a whole view or two; judge by eye - even rows, smooth grading, no "
+                        "long thin elements beside small ones"}, [], False
 
     def _nearer_plan(self, scores: dict[str, float], measured: dict[str, Any]) -> bool:
         """A rebuild that meets every line the best one meets (no worse anywhere) and comes nearer the user's asked
@@ -1429,21 +1463,6 @@ class EngineerSession:
             return False
         prev = self.s["builds"].get(self.t["best"] or "", {}).get("measured") or {}
         return ACC.nearer_the_ask(self.t["lines"], measured, prev)
-
-    def _mesh_picture(self, bid: str) -> list[str]:
-        """The whole of one built mesh as a picture, from the user's camera (else the default view); [] when it cannot
-        be drawn - the build's numbers stand without it."""
-        try:
-            _b, mesh = self._mesh(bid)
-            if mesh is None:
-                return []
-            png, _info = PIC.render(self._ensure_scene(), self._basis(None), mesh=mesh, label="parts")
-            (self.dir / "pictures").mkdir(exist_ok=True)
-            (self.dir / "pictures" / f"{bid}_mesh.png").write_bytes(png)
-            return [PIC.data_url(png)]
-        except Exception:      # noqa: BLE001 - a picture is a look; the build stands without it
-            logger.info("engineer: no picture of %s", bid, exc_info=True)
-            return []
 
     def _final_misses(self, rec: dict[str, Any], mesh: MeshFacts) -> list[dict[str, Any]]:
         """The product's final code check on this build, with where the worst element is: [] when it passes."""
@@ -1541,6 +1560,12 @@ class EngineerSession:
                                           "same_fix_failed_before", "why")}
         decision.update(after=self.t["builds"][-1], best=self.t["best"], seconds=round(self._elapsed(), 1))
         self.t["decisions"].append(decision)
+        latest = self.t["builds"][-1]
+        if (self.s["builds"].get(latest) or {}).get("ok") and latest not in (self.t.get("looked") or []) \
+                and latest not in (self.t.get("look_asked") or []):
+            self.t.setdefault("look_asked", []).append(latest)
+            return {"refused": f"look at {latest} first (look_views: its bad spots, the places that matter, a whole "
+                               "view) - a mesh is judged by eye too, not by its numbers alone"}
         if a.get("action") == "rebuild":
             if self.t["rebuilds"] >= self.caps.rebuilds:
                 return {"refused": f"no rebuilds left (at most {self.caps.rebuilds}): decide deliver"}
@@ -1671,25 +1696,16 @@ class EngineerSession:
     async def _run_checker(self, bid: str) -> dict[str, Any]:
         b = self.s["builds"][bid]
         _id, mesh = self._mesh(bid)
-        pictures = []
-        if mesh is not None:
-            sc = self._ensure_scene()
-            places = sorted({str(r) for ln in self.t["lines"] for key in ("where", "to")
-                             for r in (ln.get("measure") or {}).get(key) or [] if isinstance(r, str) and r != "all"})
-            for basis in ([view_basis(self.t["camera"], sc.box)] if self.t.get("camera") else []) + \
-                    [view_basis(None, sc.box)]:
-                png, _info = PIC.render(sc, basis, mesh=mesh, highlight=places, label=["parts", *places])
-                pictures.append(PIC.data_url(png))
-            # close-ups of the worst spots
-            for spot in self._spots(list((mesh.facts.get("bad_elements") or {}).get("worst") or [])[:20])[:2]:
-                try:
-                    png, _info = PIC.closeup(sc, mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
-                                             label=[t for t in spot["touches"] if t[:1] in ("F", "E")])
-                    pictures.append(PIC.data_url(png))
-                except Exception:      # noqa: BLE001 - a picture less, never a review less
-                    logger.info("engineer: a close-up for the review was not drawn", exc_info=True)
-        verdict = await CHK.judge(self.checker, review=self._review_input(bid), lines=self.t["lines"],
-                                  measured=b.get("measured") or {}, pictures=pictures)
+        # THE CHECKER CHOOSES ITS OWN PICTURES from the same spot list and the part (Areen, 16 Dec)
+        candidates = PS.brief(self._candidates(bid, mesh)) if mesh is not None else []
+        k = {"n": 0}
+
+        def look(show: list[Any]) -> tuple[list[str], dict[str, Any]]:
+            k["n"] += 1
+            return self._draw_views(bid, show, f"{bid}_review_{k['n']}") if mesh is not None else \
+                ([], {"refused": "no mesh"})
+        verdict = await CHK.judge(self.checker, review={**self._review_input(bid), "spots": candidates},
+                                  lines=self.t["lines"], measured=b.get("measured") or {}, look=look)
         verdict["build"] = bid
         verdict["final_check"] = b.get("final_check") or []
         self.t["checks"].append(verdict)

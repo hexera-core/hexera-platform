@@ -423,7 +423,29 @@ def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
     a, b = O[:-1][same], O[1:][same]
     ratio = np.maximum(H[a], H[b]) / np.maximum(np.minimum(H[a], H[b]), 1e-12)
     return {"max": _r(float(ratio.max()), 3), "p99": _r(float(np.percentile(ratio, 99)), 3),
-            "meaning": "the size ratio of two elements that share a face"}
+            "meaning": "the size ratio of two elements that share a face",
+            "worst_at": _jumps(np.vstack([blk["c"] for blk in blocks]), H, a, b, ratio)}
+
+
+#: WHERE THE GROWTH JUMPS ARE (the picture set's close-ups, Areen 16 Dec): the worst JUMPS_LISTED pairs, each a few of
+#: its element sizes from any other listed
+JUMPS_LISTED = 8
+
+
+def _jumps(C: np.ndarray, H: np.ndarray, a: np.ndarray, b: np.ndarray, ratio: np.ndarray) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for k in np.argsort(-ratio, kind="stable")[:400]:
+        i, j = int(a[k]), int(b[k])
+        at = (C[i] + C[j]) / 2
+        small = float(min(H[i], H[j]))
+        if any(float(np.linalg.norm(at - np.asarray(o["at_mm"]))) <= 6.0 * max(small, o["sizes_mm"][0])
+               for o in out):
+            continue
+        out.append({"at_mm": [_r(float(x)) for x in at], "ratio": _r(float(ratio[k]), 3),
+                    "sizes_mm": [_r(small), _r(float(max(H[i], H[j])))]})
+        if len(out) >= JUMPS_LISTED:
+            break
+    return out
 
 
 def mesh_volume(X: np.ndarray, blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
