@@ -204,6 +204,7 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     own `fluid_to_solid` patch, in its own blockMeshDict's depth band, against the customer surface:
 
         arm   kept      wall vs CAD   cells across   checkMesh (fluid / solid)
+                                    (planned, vs 98.2422 um)
         D4    95.0101%    36.1180 um     13.00        Failed 1 / Failed 1, skew 9.99236280998
         B4    88.4903%     0.2272 um      3.25        Mesh OK / Mesh OK
         C4h   82.8743%     0.0027 um     13.00        Mesh OK / Mesh OK
@@ -223,14 +224,23 @@ def refuse_for_wall_fit(plan: Plan) -> str:
     (7.5571 x 13.2098 x 6.2500 um): 6,876,457 cells in the window, 13.0 cells across, 0.0027 um
     area-weighted from the CAD with 0.000% of the area beyond 5.0 um, 82.8743% retention, and
     `Mesh OK` on BOTH regions with zero interface faces over `INTERFACE_SKEW_BAR`. It clears
-    `gate_position`, `gate_angle`, `gate_check_mesh` and `gate_interface_skew`.
+    `gate_angle`, `gate_check_mesh` and `gate_interface_skew` outright. `gate_position` it clears
+    ONLY with a per-axis cell supplied - `measure.cell_from_patch_areas` refuses on this patch, so
+    as SHIPPED the gate comes back passed=False for want of a bar - and `gate_across` refuses it on
+    the width CV and the mode count whatever cell is supplied. The 13.00 column is the PLANNED
+    count against a declared 98.2422 um passage; the gate's own chord scan on C4h and B6h reads a
+    105.7412 um median and 13.9922 cells.
 
     SO THE REFUSAL IS A PRICE AND NOT A FIT, and that is the correction. What puts the wall on the
     CAD is the near-isotropic wall cell, and on the real plate that recipe prices at 9,382,891,093
-    cells through `plan_castellated` on the product's own path - 134.6100x the delivered 69,704,256
-    and 13.3807x the int32 delivery ceiling. Holding x and the along axis at the delivered values
-    and sweeping ONLY the depth wall cell, the ceiling falls between 66.0 um (686,956,721 cells,
-    0.9796x) and 60.0 um (738,610,564, 1.0533x) - and 66.0 um is 5.0x coarser than the cell C4h
+    cells through `plan_castellated` on the product's own path - 134.6100x the delivered PLAN's
+    69,704,256, 135.3686x the 69,313,632 cells its snap delivered, and 13.3807x the int32 delivery
+    ceiling of 701,226,715, a figure nothing in this tree defines. Holding x and the along axis at
+    the delivered values and sweeping ONLY the depth wall cell, the ceiling falls between 63.0 um
+    (695,261,990 cells, 0.9915x, the finest depth cell measured to fit) and 62.0 um (722,794,703,
+    1.0308x) - 66.0 um reads 686,956,721 (0.9796x) and 60.0 um 738,610,564 (1.0533x), and the price
+    is NOT monotone in the depth cell because the cheapest level flips: 68.0 um costs 658,417,873
+    at levels=4 while 66.0 um costs more at levels=3. 63.0 um is 4.77x coarser than the cell C4h
     needed. Whether a wall built at 66.0 um of depth cell lands inside the 5.0 um tail is NOT
     measured: D4's error/cell ratio extrapolates to about 25 um there, and C4h refutes that
     extrapolation by four orders at its own end, so only an arm can answer it. The gate is right.

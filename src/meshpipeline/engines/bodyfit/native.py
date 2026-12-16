@@ -222,8 +222,12 @@ def stages(plan: Plan, *, solid_zone: str,
         B4    2.73e-15     127.9 s        0     Mesh OK, skew 3.089       Mesh OK, skew 3.956
         B4h   6.66e-19      89.1 s      235     Failed 1, skew 4.203      Failed 1, skew 4.686
         B6    2.73e-15   1,791.7 s 20,991,697   Failed 2, skew 4.427      Mesh OK, skew 3.886
-        B6h   1.04e-20   3,810.2 s      393     Mesh OK, skew 3.873       Failed 1, skew 4.886
-        C4h   1.04e-20   3,873.1 s      383     Mesh OK, skew 3.776       Mesh OK, skew 3.779
+        B6h   1.04e-20   3,195.9 s      393     Mesh OK, skew 3.873       Failed 1, skew 4.886
+        C4h   1.04e-20   2,664.1 s      383     Mesh OK, skew 3.776       Mesh OK, skew 3.779
+
+    The snap column is snappy's own `Finished meshing in`, ONE clock for all five rows. The
+    wrapper's wall clock around the same stage reads 128.4 / 87.5 / 1,795.6 / 3,810.2 / 3,873.1 s,
+    and the B6h and C4h rows used to quote that one, which mixed two clocks in one column.
 
     SO B4's `Mesh OK` WAS BOUGHT BY A BRAKE AND NOT BY THE RECIPE. A floor 4096x too high stops the
     motion solver early: correct it and B4h's wall improves 3.68x (0.2272 to 0.0618 um) and its
@@ -235,13 +239,20 @@ def stages(plan: Plan, *, solid_zone: str,
     near-isotropic wall cell (7.5571 x 13.2098 x 6.2500 um), background 120.9135 x 211.3571 x
     99.9997 um, 6,876,457 cells. `Mesh OK` on both regions, 0 of 1,137,095 interface faces over
     `gates.INTERFACE_SKEW_BAR`, 0.0027 um area-weighted from the CAD with 0.000% of the area beyond
-    5.0 um, 13.0 cells across the passage and 82.8743% of the CAD's angled wall. It clears
-    `gate_position`, `gate_angle`, `gate_check_mesh` and `gate_interface_skew`. B6h is the same
-    wall cell one level up and misses only on ONE solid interface face at 4.88638927077.
+    5.0 um, 13.0 cells across the 98.2422 um passage THE PLAN DECLARES - the gate's own chord scan
+    on this mesh reads a 105.7412 um median and 13.9922 cells - and 82.8743% of the CAD's angled
+    wall. It clears `gate_angle`, `gate_check_mesh` and `gate_interface_skew` outright, and
+    `gate_position` ONLY with a per-axis cell supplied: `measure.cell_from_patch_areas` refuses on
+    this patch, so as SHIPPED `gate_position` comes back passed=False for want of a bar to judge
+    the per-axis error against. B6h is the same wall cell one level up and misses only on ONE solid
+    interface face at 4.88638927077.
 
     WHAT REFUSES C4h IS THE PRICE. Its wall cell is near-isotropic where the ladder's is 845.4286 um
     deep, and on the real plate that recipe prices at 9,382,891,093 cells - 134.6100x the delivered
-    69,704,256 and 13.3807x the int32 delivery ceiling. `preflight.refuse_for_wall_fit` carries the
+    PLAN's 69,704,256, 135.3686x the 69,313,632 cells that run's snap actually delivered, and
+    13.3807x the int32 delivery ceiling of 701,226,715, which is a figure from outside this tree:
+    nothing in src/, tests/ or docs/ defines it, and the only octree ceiling here is
+    `cfmesh_conjugate.budget.octree_ceiling_cells`, 178,956,970 serially. `preflight.refuse_for_wall_fit` carries the
     depth-cell sweep that locates the ceiling. The arms that fit under it are the D4 family, whose
     wall is 36.1180 um off the CAD.
 

@@ -171,14 +171,29 @@ POSITION_TAIL_SHARE = 0.001
 #: 1.0280 - while arm A, the pure staircase, collapses those six onto TWO at exactly 12.0000 and
 #: 13.0000 of its own 7.5571 um cell and reads CV 3.8222%, 0.3483 of the CAD's. So on this part a
 #: LOW CV is the quantisation and a CV near the CAD's is the fidelity, and this arm ranks the
-#: staircase above the body-fitted mesh. The 0.89% was recorded over "619 gaps in the fin field",
-#: a set no clip of either STL reproduces here; it is not refuted, it is unlocated, and a bar whose
-#: justification cannot be found is not a bar to move on a guess. See `CAD_MEASURED_CV`.
+#: staircase above the body-fitted mesh.
+#:
+#: AND THE 0.89% IS LOCATED, which corrects the paragraph above: the "619 gaps in the fin field" at
+#: the head of this module is the DELIVERED MESH's gap set, not the CAD's, so searching the CAD for
+#: a 619-gap clip was the wrong search. What sets the CV is this instrument's OWN ADMISSION WINDOW,
+#: `cells_across(tol_frac=...)`, which the product leaves at the default 0.30. Measured 16 December
+#: on `fluid_fine.stl` at a declared passage of 100.6 um: CV 0.7403% over 299 gaps and ONE mode at
+#: tol_frac 0.02, 0.7979% over 307 and one mode at 0.03, 1.0024% at 0.05, 1.8934% at 0.10, and
+#: 9.3596% with seven modes at the shipped 0.30. A +-30% window about a 98.2422 um passage admits
+#: every gap from 68.77 to 127.71 um, which is about 130 non-channel gaps beside the ~319 real
+#: ones, so the 9.5% is the WINDOW's spread and not the part's. The CAD is unimodal near 0.89%
+#: through this very instrument once the window isolates the channel population. The bar is still
+#: not moved: what needs re-deriving is the admission window, not the number.
 WIDTH_CV_BAR = 0.02
 
 #: WHAT THIS MODULE'S OWN INSTRUMENT READS FOR THE CUSTOMER'S CAD, so the verdict quotes a figure
-#: that can be re-measured instead of one that cannot be found. `measure.cells_across` over the
-#: whole of `corintis_fitted/fluid.stl`, 449 gaps, 7 populations. `gate_across` prints it.
+#: that can be re-measured instead of one that cannot be found. `measure.cells_across` AT ITS
+#: DEFAULT `tol_frac` 0.30 over the whole of `corintis_fitted/fluid_fine.stl`, 449 gaps, 7
+#: populations; `fluid.stl` reads 9.5512% over 448 gaps, and a window that isolates the channel
+#: population reads under 1% (see `WIDTH_CV_BAR`), so this is a reading of the 0.30 window.
+#: `gate_across` prints it - but only on a report that carries a `cell_m`, because
+#: `gate_chain._gate_across` refuses for a missing cell before it calls the gate, and `cell_m` is
+#: null on every body-fitted arm measured so far AND on the 10 Dec delivered plate.
 CAD_MEASURED_CV = 0.095248
 
 #: A width distribution with more than this many populations is quantised, whatever its CV.
