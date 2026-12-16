@@ -234,10 +234,10 @@ def test_only_a_candidate_one_mesh_cannot_decide_is_measured_again_beside_the_or
     assert "placements" not in r["cases"]["relax2"] and not (tmp_path / J.PLACEMENTS).exists()
 
 
-def test_a_check_every_candidate_of_which_is_clear_at_once_is_one_placement_long(tmp_path, fakes, monkeypatch):
+def test_a_check_that_refuses_every_candidate_at_once_is_one_placement_long(tmp_path, fakes, monkeypatch):
     _placed(tmp_path)
     fakes["cells"] = {"relax1": 700, "relax2": 1000}                          # relax2 saves nothing: never solved
-    solved = _drags(monkeypatch, {"orig": [1.0], "relax1": [1.001]})
+    solved = _drags(monkeypatch, {"orig": [1.0], "relax1": [1.02]})
     J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
     assert solved == [("orig", 0), ("relax1", 0)]
 

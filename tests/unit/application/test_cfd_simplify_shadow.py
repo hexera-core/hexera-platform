@@ -268,10 +268,12 @@ def test_a_candidate_measured_on_several_placements_is_judged_on_their_mean_and_
     assert len(j["original"]["placements"]) == 2
 
 
-def test_a_candidate_too_near_the_budget_when_the_check_ended_is_undecided_not_guessed(shadow):
+def test_a_candidate_not_decided_when_the_check_ended_is_undecided_not_guessed(shadow):
     assert _measured([0.020080])["candidates"]["relax1"]["verdict"] == "undecided"     # +0.40% on one mesh of three
     assert _measured([0.020080], most=1)["candidates"]["relax1"]["verdict"] == "keep"  # ...the only one asked for
-    assert _measured([0.020010])["candidates"]["relax1"]["verdict"] == "keep"          # +0.05%: one was enough
+    assert _measured([0.020010])["candidates"]["relax1"]["verdict"] == "undecided"     # +0.05%: a keep takes two
+    assert _measured([0.020010] * 2)["candidates"]["relax1"]["verdict"] == "keep"
+    assert _measured([0.0204])["candidates"]["relax1"]["verdict"] == "refuse"          # +2%: one was enough
 
 
 def test_every_case_is_rendered_again_for_each_further_placement(monkeypatch, tmp_path):

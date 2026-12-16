@@ -40,6 +40,10 @@ TAIL_EVERY = 50
 TAIL_KEEP = 10
 #: how many standard errors clear of the budget a mean change must stand for no further placement to be asked (verdict)
 NOISE_MARGIN = 2.0
+#: the fewest placements a candidate is kept on, however far inside the budget the first reads: some parts are noisier
+#: than the noise measured (SK08's relax1, live: +0.59%, +1.81%, +1.43%), and one reading cannot say which. A refusal
+#: may stand on one: wrong, it costs cells; a keep that is wrong costs the customer's answer
+KEEP_PLACEMENTS = 2
 
 _HEADER = ("FoamFile {{ version 2.0; format ascii; class {cls}; object {obj}; }}\n")
 
@@ -249,7 +253,8 @@ def verdict(changes: Sequence[Mapping[str, float]], budget: float, *, noise: flo
     WHERE THE MESH'S CELLS FALL MOVES THE ANSWER. The same candidate on another placement of the background grid reads a
     change `noise` away (one standard deviation), so what is judged is the MEAN over the placements, and it is decided
     only once it stands NOISE_MARGIN standard errors clear of the budget, on either side - or once `most` placements
-    are in, when the mean alone decides. The noise is taken as what the placements themselves show where that is more.
+    are in, when the mean alone decides. The noise is taken as what the placements themselves show where that is more,
+    and nothing is kept on fewer than KEEP_PLACEMENTS of them, so that they can show it.
 
     `changes` is each quantity's mean; `worst` the largest of them, widened by how far an unconverged solve may be off
     (`uncertain`: uncertainty())."""
@@ -263,10 +268,11 @@ def verdict(changes: Sequence[Mapping[str, float]], budget: float, *, noise: flo
         worst[q] = abs(mean[q]) + math.fsum(float(u.get(q) or 0.0) for u in uncertain) / n
         off[q] = NOISE_MARGIN * max(noise, statistics.stdev(seen) if n > 1 else 0.0) / math.sqrt(n)
     top = max(worst, key=lambda q: worst[q])
-    clear = all(worst[q] + off[q] <= budget for q in worst) or any(worst[q] - off[q] > budget for q in worst)
+    clear = (any(worst[q] - off[q] > budget for q in worst)
+             or (n >= KEEP_PLACEMENTS and all(worst[q] + off[q] <= budget for q in worst)))
     return {"decided": clear or n >= most, "accept": worst[top] <= budget, "worst": worst[top], "quantity": top,
             "changes": mean}
 
 
-__all__ = ["ITERATIONS", "NOISE_MARGIN", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow", "change", "compared",
-           "force_command", "read_flow", "settled", "solve_commands", "uncertainty", "verdict", "write_flow_setup"]
+__all__ = ["ITERATIONS", "KEEP_PLACEMENTS", "NOISE_MARGIN", "STANDARD_RE", "TAIL_EVERY", "TAIL_KEEP", "TestFlow",
+           "change", "compared", "force_command", "read_flow", "settled", "solve_commands", "uncertainty", "verdict", "write_flow_setup"]

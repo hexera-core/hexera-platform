@@ -843,3 +843,59 @@ came from; parts outside the eight have yet to test it. A check that ends before
 placement is rendered with the first by the product's own code and travels as the two dictionaries that differ. The wall
 (7200 s) is unchanged: a round is the original and whichever candidates are still open, so ctc04, the slowest so far at
 some 20 minutes a round, should come to about an hour.
+
+**Relaxing only the sheltered edges: estimated, not built** (16 Dec). Between one level (inside the budget on the four
+parts measured) and two (outside on all four) lies relaxing by one everywhere and by two only where the flow is slow:
+inside holes, pockets and slots. The share of each part's feature-edge length (edges turning more than 30 degrees) lying
+deeper under its convex hull than 2% of its length:
+
+| ctc05 | ctc03 | KP08 | SK08 | ctc04 | KFL08 | SHF08 | heat sink | holeplate_r4 | ahmed_25deg |
+|---|---|---|---|---|---|---|---|---|---|
+| 63% | 51% | 45% | 33% | 26% | 23% | 17% | 2% | 0% | 0% |
+
+The whole second level is worth 11 to 14 points of the original's cells on the four parts, so if cells follow edge length
+the sheltered share of it is worth some 7 points on ctc05, 6 on KP08, 3 on ctc04 and nothing on the heat sink - for a second
+edge file in every case and one more candidate to solve. Not worth it before the candidates there are have proved out
+live. (The hull does not see the gaps between fins as shelter; a better measure would move the heat sink, and not the
+second level's ceiling.)
+
+**The check that measures again, live** (e2c60d936, 16 Dec; external, flow along +x, 1M plan, budget 0.5%). The largest
+of the three changes on each mesh, and the verdict on their mean:
+
+| part | relax1 | on each mesh | relax2 | on each mesh | best kept | before, on one mesh |
+|---|---|---|---|---|---|---|
+| heatsink_8f_tips | 28.8%: keep | 0.29, 0.34 | 39.7%: refuse | 0.45, 0.53, 0.93 | 28.8% | 38.8% |
+| ctc05 | 36.1%, lift -0.45%: keep | 0.66, 0.21, 0.48 | 49.8%: refuse | 0.68, 0.57, 0.67 | 36.1% | 0.8% |
+| ctc04 | 39.9%, lift +0.31%: keep | 0.60, 0.16, 0.22 | 55.0%: refuse | 0.72, 0.48, 0.53 | 39.9% | 3.7% |
+| SK08 | 32.6%, drag +1.27%: refuse | 0.59, 1.81, 1.43 | 42.6%: refuse | one, over | nothing | nothing |
+| KFL08 housing | 28.2%: keep | 0.21 alone | 42.1%: keep | 0.08 alone | 42.1%, on one mesh | - |
+| SHF08 | 33.5%: keep | 0.25, 0.24 | 47.9%: refuse | 0.78 alone | 33.5% | - |
+| ctc03 | 27.8%, lift +0.44%: keep | 0.50, 0.22, 0.60 | 38.1%, lift +1.13%: refuse | one, over | 27.8% | - |
+
+The three the bench had measured came out as its means said. A check took 18 minutes (KFL08, nothing repeated) to 72
+(ctc04, three rounds).
+
+- **SK08 is five times noisier than the parts the noise was measured on**: its three readings stand 0.6% apart (one
+  standard deviation). The rule takes a part's own spread where that is more, but one reading has none, and a part like
+  it could be kept on a low first one. So **a keep now takes two meshes** (`flow_check.KEEP_PLACEMENTS`); a refusal may
+  stand on one, since a wrong one costs only cells. KFL08's keeps above are from before that, on one mesh each.
+- **The package filled KFL08's two plain 5.5 mm mounting holes** (4.3% of its volume each). Fastener holes are kept
+  (owner, 13 Dec), but a plain hole in a single part is no fastener's seat by its geometry (`cad/simplify/fasteners`), and
+  the CFD package has neither the FEA path's reviewer nor its marks to say so. A customer's run should not remove
+  features until something can; relaxing the mesh touches no geometry and is where the cells are.
+
+**One level relaxed in a TURBULENT flow: not what the laminar check says** (bench, 16 Dec; open). The check's own cases,
+meshed the same, solved by simpleFoam with kOmegaSST at Re 100,000 (1% inlet turbulence, wall functions, 2,000
+iterations, the forces' mean over the last 500), relax1 against the original on placement 0:
+
+| part | drag | lift/drag | how far drag still swings | drag, laminar |
+|---|---|---|---|---|
+| heatsink_8f_tips | **+4.97%** | -4.60% | 0.35% | +0.24% |
+| ahmed_25deg | **+1.08%** | +0.32% | 0.27% | +0.06% |
+| KP08 housing | -0.49% | +0.77% | 2.75% | +0.38% |
+| ctc05 | -0.15% | +2.54% | 2.66% | +0.44% |
+
+On the two parts whose drag holds still it moves ten times the laminar change and past the budget; on the other two the
+wake swings by more than could be read (the twelve cases after them in that set were not run). One placement each: what
+the placement alone does to a turbulent drag is being measured on the same two parts. Until it is known, a `keep` says
+only that the standard laminar flow does not see the change.

@@ -396,7 +396,7 @@ INVENTORY: list[Group] = [
         EnvVar("CAD_SIMPLIFY_CFD_NOISE", "0.0013", kind="float", exposure="internal",
                help="one standard deviation of a CFD candidate's flow change from one placement of the mesh to another, as a fraction of the drag"),
         EnvVar("CAD_SIMPLIFY_CFD_PLACEMENTS", "3", kind="int", exposure="internal",
-               help="the most placements of the mesh a CFD candidate too near the budget to tell is measured on (1: one, always)"),
+               help="the most placements of the mesh a CFD candidate is measured on before its mean decides (1: one, always)"),
         EnvVar("CAD_SIMPLIFY_CFD_RELAX", "1,2", kind="str", exposure="internal",
                help="the mesh-level CFD candidates: feature levels below the recommended one, comma separated"),
         EnvVar("CAD_SIMPLIFY_CFD_CHECK_S", "7200", kind="int", exposure="internal",

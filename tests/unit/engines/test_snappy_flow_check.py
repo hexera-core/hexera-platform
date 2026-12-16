@@ -156,7 +156,7 @@ def _rule(seen, most=3):
 
 
 def test_one_mesh_decides_only_what_its_noise_could_not_turn():
-    assert _rule([{"drag": 0.0005}]) == (True, 1) and _rule([{"drag": 0.0092}]) == (False, 1)
+    assert _rule([{"drag": 0.0092}]) == (False, 1)
     assert _rule([{"drag": 0.0045}]) == (None, 1) and _rule([{"drag": 0.0066}]) == (None, 1)
     # ...and every quantity has to be clear of the budget for a keep
     assert _rule([{"drag": 0.0001, "lift/drag": 0.0040}]) == (None, 1)
@@ -167,7 +167,7 @@ def test_one_mesh_decides_only_what_its_noise_could_not_turn():
 
 
 #: drag, lift and side changes (% of the drag) of four live parts one and two feature levels relaxed, on three
-#: placements of the mesh and on the live check's (16 Dec, CFD-NOTES)
+#: placements of the mesh and on the live check's (16 Dec, CFD-NOTES), and SK08 as the live check read it
 MEASURED = {
     ("ctc05", 1, True): [(.44, -.43, .06), (.21, -.06, .02), (.36, -.19, .07), (.43, -.66, -.03)],
     ("ctc05", 2, False): [(.68, -.43, .20), (.56, -.18, .30), (.49, -.32, .08), (.68, -.64, .09)],
@@ -177,6 +177,7 @@ MEASURED = {
     ("heatsink", 2, False): [(.45, .45, -.01), (.67, .35, -.10), (.93, .32, .01), (.45, .42, -.03)],
     ("ctc04", 1, True): [(.34, .52, -.05), (.16, .08, -.03), (.12, .16, -.01), (.34, .60, -.06)],
     ("ctc04", 2, False): [(.54, .57, -.10), (.49, .37, -.09), (.55, .39, -.11), (.55, .72, -.10)],
+    ("sk08", 1, False): [(.59, -.04, .03), (1.81, -.42, .10), (1.43, -.32, -.12)],          # the live check alone
 }
 
 
@@ -186,6 +187,13 @@ def test_a_measured_candidate_gets_one_verdict_whichever_placements_it_was_measu
     seen = [dict(zip(("drag", "lift/drag", "side/drag"), (x / 100 for x in c), strict=True))
             for c in MEASURED[part, level, kept]]
     assert {_rule(list(o))[0] for o in itertools.permutations(seen, 3)} == {kept}
+
+
+def test_nothing_is_kept_on_one_mesh_however_little_it_reads_there():
+    # a part noisier than the noise measured could read near nothing once; asked twice, it shows its own
+    assert _rule([{"drag": 0.0005}]) == (None, 1) and _rule([{"drag": 0.0005}, {"drag": 0.0007}]) == (True, 2)
+    assert _rule([{"drag": 0.0005}, {"drag": 0.0140}]) == (None, 2)
+    assert _rule([{"drag": 0.0005}], most=1) == (True, 1)                    # ...unless one is all there is to be
 
 
 def test_a_candidate_is_set_beside_the_original_on_its_own_placement_and_one_without_either_is_left_out():

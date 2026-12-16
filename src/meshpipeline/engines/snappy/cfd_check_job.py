@@ -16,7 +16,8 @@ kept, whatever its flow does (ctc04's package: 16% more cells).
 AGAIN WHERE ONE MESH CANNOT TELL: the same candidate reads a change a tenth of a point or two different with the mesh's
 cells placed elsewhere, so one near the budget is measured again on another placement of the background grid, the
 reference first on the same one, until their mean is clear of the budget or the placements packed run out
-(flow_check.verdict - the rule the caller judges by). One already clear is never repeated.
+(flow_check.verdict - the rule the caller judges by). One already decided is never repeated: a refusal may be on the
+first mesh, a keep takes two.
 
 The manifest (MANIFEST) names each case, whether it is solved, and its test flow; the result names each case's cells,
 mesh quality and flow, and those of each further placement. The meshes stay behind: only numbers and logs are sent
