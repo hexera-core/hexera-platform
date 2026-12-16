@@ -19,6 +19,10 @@ reference first on the same one, until their mean is clear of the budget or the 
 (flow_check.verdict - the rule the caller judges by). One already decided is never repeated: a refusal may be on the
 first mesh, a keep takes two.
 
+A LEVEL FURTHER IS NOT TRIED PAST ONE REFUSED: a row may name the case it goes further than ("after": two feature
+levels relaxed, after one). Once that is refused this one is too, and is neither meshed nor solved: a coarser mesh that
+happens to agree where the finer did not agrees by luck.
+
 The manifest (MANIFEST) names each case, whether it is solved, and its test flow; the result names each case's cells,
 mesh quality and flow, and those of each further placement. The meshes stay behind: only numbers and logs are sent
 back, and of a further placement only the numbers."""
@@ -32,9 +36,17 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from meshpipeline.engines.snappy.flow_check import TestFlow, compared, read_flow, settled, solve_commands, verdict
+from meshpipeline.engines.snappy.flow_check import (
+    STANDARD_RE,
+    TestFlow,
+    compared,
+    read_flow,
+    settled,
+    solve_commands,
+    verdict,
+)
 
-#: the check's manifest, at the workspace's root: {"cases": [{"name", "solve", "flow", "length_m", "body"}],
+#: the check's manifest, at the workspace's root: {"cases": [{"name", "solve", "flow", "length_m", "body", "re", "after"?}],
 #: "reference"?: {"name", "budget", "noise", "placements"}}
 MANIFEST = "cfd_check.json"
 #: where the cases are, under the workspace
@@ -51,7 +63,7 @@ MIN_START_S = 60.0
 
 def pack(workspace: Path | str, cases: Sequence[Mapping], *, reference: Mapping | None = None) -> Path:
     """Write the manifest for the rendered cases already in `workspace/cases/<name>`: each {"name", "solve"} and, when
-    solved, its test flow ("flow" direction, "length_m", "body" patch). `reference` names the case the
+    solved, its test flow ("flow" direction, "length_m", "body" patch, "re"). `reference` names the case the
     others are judged against and what they are judged by ({"name", "budget", "noise"?}); it is packed first. The cases
     rendered again in `workspace/placements/<n>/<name>` are thinned to what differs. Returns the manifest's path."""
     ws = Path(workspace)
@@ -63,7 +75,9 @@ def pack(workspace: Path | str, cases: Sequence[Mapping], *, reference: Mapping 
         row = {"name": name, "solve": bool(c.get("solve"))}
         if row["solve"]:
             row.update(flow=[float(v) for v in c["flow"]], length_m=float(c["length_m"]),
-                       body=str(c.get("body") or "body"))
+                       body=str(c.get("body") or "body"), re=float(c.get("re") or STANDARD_RE))
+        if c.get("after"):
+            row["after"] = str(c["after"])
         rows.append(row)
     packed: dict = {"cases": rows}
     if reference is not None:
@@ -154,8 +168,32 @@ def _flow(cd: Path, case: Mapping, *, bashrc: str, until: float) -> dict:
     (native._rank_count: memory, not just cores)."""
     from meshpipeline.engines.snappy.native import _rank_count
     tf = TestFlow(flow=tuple(case["flow"]), length_m=float(case["length_m"]),
-                  body=str(case.get("body") or "body"))
+                  body=str(case.get("body") or "body"), re=float(case.get("re") or STANDARD_RE))
     return {**_solve(cd, tf, bashrc=bashrc, until=until, nproc=_rank_count()), "re": tf.re}
+
+
+def _judged(name: str, cases: Mapping[str, dict], reference: Mapping) -> dict | None:
+    """The verdict on a case as far as it has been measured, beside the reference; None when there is none to give."""
+    def flows(n: str) -> list[dict]:
+        case = cases.get(n) or {}
+        return [case.get("flow") or {}, *(p.get("flow") or {} for p in case.get("placements") or [])]
+
+    if not reference or not flows(name)[0].get("ok"):
+        return None
+    changes, uncertain = compared(flows(name), flows(str(reference["name"])))
+    if not changes:
+        return None
+    return verdict(changes, float(reference["budget"]), noise=float(reference["noise"]),
+                   most=int(reference["placements"]), uncertain=uncertain)
+
+
+def _refused(name: str, rows: Mapping[str, Mapping], cases: Mapping[str, dict], reference: Mapping) -> str:
+    """The case `name` goes further than, when that one is already refused (or fell with the one before it)."""
+    before = str((rows.get(name) or {}).get("after") or "")
+    if not before:
+        return ""
+    got = _judged(before, cases, reference)
+    return before if (got and got["decided"] and not got["accept"]) or _refused(before, rows, cases, reference) else ""
 
 
 def _again(ws: Path, n: int, rows: Mapping[str, Mapping], cases: Mapping[str, dict], reference: Mapping, *,
@@ -163,16 +201,13 @@ def _again(ws: Path, n: int, rows: Mapping[str, Mapping], cases: Mapping[str, di
     """PLACEMENT `n`: the candidates one more mesh could still decide, each measured beside the reference on it. Each
     case's numbers are added to its own ("placements"). False when there was none to measure, or no time left."""
     ref = str(reference["name"])
-    budget, noise, most = float(reference["budget"]), float(reference["noise"]), int(reference["placements"])
-
-    def flows(name: str) -> list[dict]:
-        return [cases[name].get("flow") or {}, *(p.get("flow") or {} for p in cases[name].get("placements") or [])]
+    budget = float(reference["budget"])
 
     def open_(name: str) -> bool:
-        if name == ref or not (cases[name].get("flow") or {}).get("ok"):
+        if name == ref or _refused(name, rows, cases, reference):
             return False
-        changes, uncertain = compared(flows(name), flows(ref))
-        return bool(changes) and not verdict(changes, budget, noise=noise, most=most, uncertain=uncertain)["decided"]
+        got = _judged(name, cases, reference)
+        return got is not None and not got["decided"]
 
     names = [name for name in rows if name in cases and open_(name)]
     if not names:
@@ -228,6 +263,10 @@ def run_cfd_check(workspace: Path | str, *, timeout: int, bashrc: str | None = N
         if until - t0 < MIN_START_S:
             rec["why"] = "out of time before it was meshed"
             out["timed_out"] = True
+            continue
+        before = _refused(name, rows, out["cases"], reference)
+        if before:
+            rec["why"] = f"not tried: {before}, which it goes further than, is refused"
             continue
         rec.update(_meshed(cd, bashrc=shell, until=until))
         if rec["why"]:

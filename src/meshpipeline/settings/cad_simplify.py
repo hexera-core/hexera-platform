@@ -75,7 +75,8 @@ CAD_SIMPLIFY_REMOVE_S: float = float(optional_env("CAD_SIMPLIFY_REMOVE_S", "60")
 #: their own, the cells each saves and its flow change recorded beside the run, nothing of it reaching the run or its
 #: customer (owner, 14 Dec: shadow first, the gate and the flow check, built general). Off unless a deployment asks.
 CAD_SIMPLIFY_CFD: str = optional_env("CAD_SIMPLIFY_CFD", "off")
-#: the cells each case of the check is planned at (the product's own refinement at this budget): a 2M pair read the
+#: the fewest cells each case of the check is planned at, and more where the run's own plan is finer on the part than
+#: that (cfd_check_case.run_level_cells) - the product's own refinement at this budget: a 2M pair read the
 #: 8M saving to within a point on seven parts, a 0.5M pair its sign and ranking (CFD-NOTES, 14 Dec). Not below 1M: ctc04's
 #: one-level relaxation was kept at 0.5M and refused at 1M as at 2M (15 Dec)
 CAD_SIMPLIFY_CFD_CHECK_CELLS: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_CELLS", "1000000"))
@@ -87,14 +88,18 @@ CAD_SIMPLIFY_CFD_BUDGET: float = float(optional_env("CAD_SIMPLIFY_CFD_BUDGET", "
 #: five of those eight candidates were kept or refused by where the cells fell. Not every part's: SK08's was 0.6%, so a
 #: part's own placements are believed where they show more, and nothing is kept on one (flow_check.verdict)
 CAD_SIMPLIFY_CFD_NOISE: float = float(optional_env("CAD_SIMPLIFY_CFD_NOISE", "0.0013"))
+#: ...and where the run's flow is turbulent, so solved as one: the drag of the heat sink and the Ahmed body, one level
+#: relaxed, three placements each (CFD-NOTES, 16 Dec: 0.66% and 0.65%)
+CAD_SIMPLIFY_CFD_TURBULENT_NOISE: float = float(optional_env("CAD_SIMPLIFY_CFD_TURBULENT_NOISE", "0.0065"))
 #: ...so a candidate not yet decided is measured again on another placement, beside the original on the same one, up to
 #: this many in all; their mean is judged (1: every verdict on one placement)
 CAD_SIMPLIFY_CFD_PLACEMENTS: int = int(optional_env("CAD_SIMPLIFY_CFD_PLACEMENTS", "3"))
 #: the mesh-level candidates: how many feature levels below the recommended one (one level halved the cells inside the
 #: budget on three parts; two saved three quarters and moved one part's drag 1.06% - CFD-NOTES, 14 Dec)
 CAD_SIMPLIFY_CFD_RELAX: str = optional_env("CAD_SIMPLIFY_CFD_RELAX", "1,2")
-#: the wall of the check's machine, every case meshed and solved inside it
-CAD_SIMPLIFY_CFD_CHECK_S: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_S", "7200"))
+#: the wall of the check's machine, every case meshed and solved inside it: a laminar check took 18 to 72 minutes (16
+#: Dec), and a turbulent solve runs every one of its iterations where a laminar one converges in some 300
+CAD_SIMPLIFY_CFD_CHECK_S: int = int(optional_env("CAD_SIMPLIFY_CFD_CHECK_S", "14400"))
 
 #: THE CFD PACKAGE (cad/simplify/cfd_package): how long its removal may start kernel calls - a CFD mesh at a customer's
 #: scale takes hours, so minutes of removal are cheap beside it, where the FEA attempt's 60 s cannot remove an

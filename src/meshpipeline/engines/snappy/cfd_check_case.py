@@ -13,14 +13,14 @@ candidate and nothing else:
   every case of one check, fixed by the ORIGINAL part's box (a package is a little smaller; its box must not be);
 - a MESH-LEVEL candidate is the original surface with the run's strategy asking for a feature level `feature_offset`
   below the recommended one (render_snappy_case honours it downwards, never under the surface level);
-- the standard test flow (flow_check) over it."""
+- the test flow (flow_check) over it: the standard laminar one, or a turbulent one at the run's Reynolds number."""
 from __future__ import annotations
 
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
-from meshpipeline.engines.snappy.flow_check import TestFlow, write_flow_setup
+from meshpipeline.engines.snappy.flow_check import STANDARD_RE, TestFlow, write_flow_setup
 
 #: the standard box, in part lengths: upstream and across, and downstream
 UPSTREAM_L = 2.0
@@ -53,6 +53,24 @@ def placed_box(box: tuple[Sequence[float], Sequence[float]], analysis: dict, bud
     return [lo[i] + step[i] for i in range(3)], [hi[i] + step[i] for i in range(3)]
 
 
+def run_level_cells(analysis: dict, run_cells: int, least: int) -> int:
+    """THE CHECK IS AS FINE ON THE PART AS THE RUN: the fewest cells, from `least` up, whose plan gives the part the
+    same background cell, surface level and feature level as the run's own plan of `run_cells`. What a budget buys stops
+    at a few million cells on most parts, so this is `least` itself or a few times it. A coarser check is no stand-in: a
+    level relaxed moves the heat sink's turbulent drag 4.2% at the 1M plan and 1.7% at the 4M one its run has
+    (CFD-NOTES, 16 Dec)."""
+    from meshpipeline.cad.analysis import recommend_refinement
+
+    def levels(cells: int) -> tuple:
+        rec = recommend_refinement(analysis, max_cells=cells)
+        return rec["base_cell"], tuple(rec["surface_level"]), rec["feature_level"]
+
+    own, cells = levels(int(run_cells)), int(least)
+    while cells < run_cells and levels(cells) != own:
+        cells *= 2
+    return min(cells, int(run_cells))
+
+
 def longest_axis(bbox_min: Sequence[float], bbox_max: Sequence[float]) -> tuple[float, float, float]:
     """The flow for a part whose run named none: along its longest extent."""
     ext = [float(bbox_max[i]) - float(bbox_min[i]) for i in range(3)]
@@ -62,10 +80,10 @@ def longest_axis(bbox_min: Sequence[float], bbox_max: Sequence[float]) -> tuple[
 
 def render_check_case(surface, workspace: Path | str, *, budget: int, flow: Sequence[float],
                       box: tuple[Sequence[float], Sequence[float]] | None = None, length_m: float | None = None,
-                      feature_offset: int = 0, solve: bool = True) -> dict:
+                      feature_offset: int = 0, solve: bool = True, re: float = STANDARD_RE) -> dict:
     """Render the case for the prepared surface `surface` (a metres PreparedSurface) in `workspace`: the product's
     dictionaries at `budget`, in `box` (the check's, from its original part; the surface's own when None), and the
-    standard test flow along `flow` on a part of `length_m` when `solve`. Returns what was rendered: the levels, the
+    test flow along `flow` at Reynolds `re` on a part of `length_m` when `solve`. Returns what was rendered: the levels, the
     box, the plan's cells."""
     from meshpipeline.cad.analysis import analyze_surface, recommend_refinement
     from meshpipeline.engines.snappy import snappy_runner as R
@@ -88,10 +106,11 @@ def render_check_case(surface, workspace: Path | str, *, budget: int, flow: Sequ
                                    analysis=analysis, recommendation=rec, domain_min=list(dmin),
                                    domain_max=list(dmax), strategy=strategy)
     if solve:
-        write_flow_setup(ws, TestFlow(flow=tuple(float(v) for v in flow), length_m=length))  # type: ignore[arg-type]
+        write_flow_setup(ws, TestFlow(flow=tuple(float(v) for v in flow), length_m=length, re=float(re)))  # type: ignore[arg-type]
     return {"feature_level": summary.get("feature_level"), "surface_level": rec.get("surface_level"),
             "planned_cells": summary.get("max_cells"), "box": [list(dmin), list(dmax)], "length_m": length,
             "feature_offset": int(feature_offset), "bbox": [list(analysis["bbox_min"]), list(analysis["bbox_max"])]}
 
 
-__all__ = ["DOWNSTREAM_L", "UPSTREAM_L", "longest_axis", "placed_box", "render_check_case", "standard_box"]
+__all__ = ["DOWNSTREAM_L", "UPSTREAM_L", "longest_axis", "placed_box", "render_check_case",
+           "run_level_cells", "standard_box"]

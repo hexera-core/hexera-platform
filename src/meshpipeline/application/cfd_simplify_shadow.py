@@ -11,7 +11,8 @@ candidate would save cells inside the flow budget before any run is ever simplif
 2. the candidates: the B-rep package (cad/simplify/cfd_package - every feature a flow mesh may lose, fastener seats
    kept) and the original relaxed one and two feature levels (mesh-level: no geometry touched);
 3. one check on a machine of its own: every case meshed by the product's snappy runner at the check's budget and
-   solved in the standard test flow - the original first, and the candidates only when its flow settled and they save
+   solved in the test flow of the run's own regime (flow_check: turbulent at its Reynolds number, or the standard
+   laminar one) - the original first, and the candidates only when its flow settled and they save
    cells - and one too near the budget to tell measured again on other placements of the mesh
    (engines/snappy/cfd_check_job);
 4. each candidate judged against the original: the cells it saves, and each flow quantity's change against the
@@ -32,9 +33,12 @@ import meshpipeline.settings.cad_simplify as scfg
 
 logger = logging.getLogger(__name__)
 
-#: how often a running check is looked at, and how long it may run before it is given up
+#: how often a running check is looked at, and how long past its own wall it is given up (its machine's start, its
+#: image, its exchange)
 WATCH_EVERY_S = 120
-GIVE_UP_S = 4 * 3600
+GIVE_UP_S = 2 * 3600
+#: the plan of a run that left no record of its own (the snappy renderer's default budget)
+RUN_CELLS = 8_000_000
 #: the case the candidates are judged against
 ORIGINAL = "original"
 PACKAGE = "package"
@@ -51,7 +55,24 @@ def _relax_levels() -> list[int]:
             continue
         if k > 0:
             out.append(k)
-    return out
+    return sorted(set(out))
+
+
+def _noise(re: float | None) -> float:
+    """The check's noise in the regime it is solved in."""
+    from meshpipeline.engines.snappy.flow_check import TURBULENT_FROM
+    return float(scfg.CAD_SIMPLIFY_CFD_TURBULENT_NOISE if re is not None and re >= TURBULENT_FROM
+                 else scfg.CAD_SIMPLIFY_CFD_NOISE)
+
+
+def _planned_cells(final_state: Mapping) -> int | None:
+    """The cells the run's own mesh was planned at (its plan memory, beside its case), or None when it left none."""
+    import json as _json
+    try:
+        plan = _json.loads((Path(str(final_state.get("openfoam_workspace") or "")) / ".last_plan.json").read_text())
+        return int(plan["max_cells"]) or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def unwanted(final_state: Mapping) -> str:
@@ -76,9 +97,16 @@ def flow_direction(flow_axis) -> tuple[float, float, float] | None:
 
 
 def facts_of(job_id: str, final_state: Mapping) -> dict:
-    """What the shadow needs of the run, as JSON (it rides in the queue's arguments)."""
+    """What the shadow needs of the run, as JSON (it rides in the queue's arguments): its part, its flow's direction, and
+    the speed and viscosity its confirmed conditions give (contracts/flow_conditions; None where they give none), the
+    cells its mesh was planned at."""
+    from meshpipeline.contracts import flow_conditions as FC
+    patches = [p for p in final_state.get("intake_patches") or [] if isinstance(p, Mapping)]
+    c = FC.read(str(final_state.get("request_txt") or ""), patches) or {}
     return {"job_id": str(job_id), "geometry": final_state.get("geometry"),
-            "flow_axis": final_state.get("flow_axis"), "engine": final_state.get("engine")}
+            "flow_axis": final_state.get("flow_axis"), "engine": final_state.get("engine"),
+            "speed_ms": c.get("velocity_ms"), "nu_m2s": c.get("nu_m2s"),
+            "cells": _planned_cells(final_state)}
 
 
 def _stage(geometry, dest: Path):
@@ -93,8 +121,15 @@ def build(facts: Mapping, ws: Path) -> dict:
     from meshpipeline.cad.simplify import cfd_package as P
     from meshpipeline.cad.simplify.contracts import FeatureKind
     from meshpipeline.contracts.geometry_source import MaterializedGeometry
-    from meshpipeline.engines.snappy.cfd_check_case import longest_axis, placed_box, render_check_case, standard_box
+    from meshpipeline.engines.snappy.cfd_check_case import (
+        longest_axis,
+        placed_box,
+        render_check_case,
+        run_level_cells,
+        standard_box,
+    )
     from meshpipeline.engines.snappy.cfd_check_job import CASES, PLACEMENTS
+    from meshpipeline.engines.snappy.flow_check import run_reynolds, tested_reynolds
     from meshpipeline.pipeline.simplify_attempt import _derived_source
 
     held = MaterializedGeometry.from_state(facts.get("geometry"))
@@ -102,11 +137,14 @@ def build(facts: Mapping, ws: Path) -> dict:
         raise ValueError("the run's geometry could not be read")
     geometry = materialize(held.ref, held.interpretation, workspace=ws / "geometry", job_id=str(facts["job_id"]))
     original = _stage(geometry, ws / "staged" / "original.stl")
-    budget = int(scfg.CAD_SIMPLIFY_CFD_CHECK_CELLS)
     from meshpipeline.cad.analysis import analyze_surface
     a = analyze_surface(original)
+    budget = run_level_cells(a, int(facts.get("cells") or RUN_CELLS),
+                             int(scfg.CAD_SIMPLIFY_CFD_CHECK_CELLS))
     flow = flow_direction(facts.get("flow_axis")) or longest_axis(a["bbox_min"], a["bbox_max"])
     length = float(a["L"])
+    own = run_reynolds(facts.get("speed_ms"), facts.get("nu_m2s"), length)
+    re = tested_reynolds(own)
     box = standard_box(a["bbox_min"], a["bbox_max"], length, flow)
     most = max(1, int(scfg.CAD_SIMPLIFY_CFD_PLACEMENTS))
     again = {n: placed_box(box, a, budget, n / most) for n in range(1, most)}
@@ -116,10 +154,10 @@ def build(facts: Mapping, ws: Path) -> dict:
 
     def case(name: str, surface, *, feature_offset: int = 0) -> None:
         rendered[name] = render_check_case(surface, ws / CASES / name, budget=budget, flow=flow, box=box,
-                                           length_m=length, feature_offset=feature_offset)
+                                           length_m=length, feature_offset=feature_offset, re=re)
         for n, placed in again.items():
             render_check_case(surface, ws / PLACEMENTS / str(n) / name, budget=budget, flow=flow, box=placed,
-                              length_m=length, feature_offset=feature_offset)
+                              length_m=length, feature_offset=feature_offset, re=re)
 
     case(ORIGINAL, original)
     # THE B-REP CANDIDATES, when the part is a solid the kernel can read (an STL upload has no features to remove):
@@ -149,16 +187,19 @@ def build(facts: Mapping, ws: Path) -> dict:
     else:
         skipped[PACKAGE] = skipped[HOLES] = "the part is not a solid the kernel reads"
     # THE MESH-LEVEL CANDIDATES: the original surface, its feature refinement relaxed
+    before = ""
     for k in _relax_levels():
         name = f"relax{k}"
         try:
             case(name, original, feature_offset=k)
-            candidates[name] = {"kind": "mesh", "feature_offset": k}
+            candidates[name] = {"kind": "mesh", "feature_offset": k, **({"after": before} if before else {})}
+            before = name
         except Exception as exc:  # noqa: BLE001
             skipped[name] = f"{type(exc).__name__}: {str(exc)[:200]}"
-    rows = [{"name": n, "solve": True, "flow": list(flow), "length_m": length} for n in rendered]
+    rows = [{"name": n, "solve": True, "flow": list(flow), "length_m": length, "re": re,
+             **({"after": candidates[n]["after"]} if (candidates.get(n) or {}).get("after") else {})} for n in rendered]
     return {"cases": rows, "candidates": candidates, "skipped": skipped, "rendered": rendered, "flow": list(flow),
-            "length_m": length, "budget": budget, "placements": most}
+            "length_m": length, "budget": budget, "placements": most, "re": re, "run_re": own}
 
 
 def judge(result: Mapping, plan: Mapping) -> dict:
@@ -170,7 +211,7 @@ def judge(result: Mapping, plan: Mapping) -> dict:
     ref = cases.get(ORIGINAL) or {}
     out: dict = {"original": {**{k: ref.get(k) for k in ("ok", "why", "cells", "seconds")}, **_solve_facts(ref)},
                  "candidates": {}}
-    budget, noise = float(scfg.CAD_SIMPLIFY_CFD_BUDGET), float(scfg.CAD_SIMPLIFY_CFD_NOISE)
+    budget, noise = float(scfg.CAD_SIMPLIFY_CFD_BUDGET), _noise(plan.get("re"))
     most = int(plan.get("placements") or 1)
     refs = [ref, *(ref.get("placements") or [])]
     if len(refs) > 1:
@@ -202,6 +243,9 @@ def judge(result: Mapping, plan: Mapping) -> dict:
                 row["changes"], row["worst"], row["quantity"] = v["changes"], v["worst"], v["quantity"]
                 row["verdict"] = ("refuse" if row["cells_saved"] <= 0 else "undecided" if not v["decided"]
                                   else "keep" if v["accept"] else "refuse")
+        if (out["candidates"].get(meta.get("after") or "") or {}).get("verdict") == "refuse":
+            # the one it goes further than is refused, so this is (engines/snappy/cfd_check_job)
+            row["verdict"] = "refuse"
         out["candidates"][name] = row
     out["skipped"] = dict(plan.get("skipped") or {})
     return out
@@ -247,7 +291,7 @@ def start(facts: Mapping) -> str:
                 _record(job_id, {"outcome": "no_candidate", "skipped": plan["skipped"]})
                 return "no candidate"
             pack(ws, plan["cases"], reference={"name": ORIGINAL, "budget": float(scfg.CAD_SIMPLIFY_CFD_BUDGET),
-                                                "noise": float(scfg.CAD_SIMPLIFY_CFD_NOISE)})
+                                                "noise": _noise(plan.get("re"))})
             for d in ("geometry", "staged"):
                 import shutil
                 shutil.rmtree(ws / d, ignore_errors=True)
@@ -264,6 +308,7 @@ def start(facts: Mapping) -> str:
         return "failed"
     meta = {"candidates": plan["candidates"], "skipped": plan["skipped"], "flow": plan["flow"],
             "budget": plan["budget"], "placements": plan.get("placements", 1), "rendered": plan["rendered"],
+            "re": plan.get("re"), "run_re": plan.get("run_re"),
             "started_at": time.time()}
     if not queue.enqueue_watch(job_id=job_id, handle=handle, plan=meta, countdown=WATCH_EVERY_S):
         remote.release(handle, why="its watch could not be queued")
@@ -285,7 +330,7 @@ def watch(job_id: str, handle: dict, plan: dict, *, now: float | None = None) ->
         return "no route"
     try:
         started = plan.get("started_at")
-        if started is not None and now - float(started) > GIVE_UP_S:
+        if started is not None and now - float(started) > int(scfg.CAD_SIMPLIFY_CFD_CHECK_S) + GIVE_UP_S:
             remote.release(handle, why="past the shadow's clock")
             _record(job_id, {"outcome": "out_of_time"})
             return "out of time"
@@ -302,6 +347,7 @@ def watch(job_id: str, handle: dict, plan: dict, *, now: float | None = None) ->
             remote.release(handle, why="collected")
             judged = judge(result, plan)
             _record(job_id, {"outcome": "judged", **judged, "flow": plan.get("flow"), "budget": plan.get("budget"),
+                             "re": plan.get("re"), "run_re": plan.get("run_re"),
                              "machine": handle.get("machine")})
             return "judged"
         remote.release(handle, why=str(seen.get("why") or "it was lost"))

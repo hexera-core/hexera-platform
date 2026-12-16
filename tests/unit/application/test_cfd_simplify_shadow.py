@@ -35,6 +35,15 @@ def test_a_runs_flow_axis_is_a_direction_and_none_when_it_named_none():
     assert S.flow_direction(None) is None and S.flow_direction("up") is None
 
 
+def test_the_shadow_takes_the_runs_speed_and_viscosity_from_its_confirmed_conditions():
+    from meshpipeline.contracts import flow_conditions as FC
+    said = "Mesh the part. " + FC.sentence("air", "20 m/s", "functions", internal=False)
+    facts = S.facts_of("j", {"geometry": {}, "request_txt": said, "intake_patches": None})
+    assert facts["speed_ms"] == 20.0 and facts["nu_m2s"] == FC.NU["air"]
+    silent = S.facts_of("j", {"geometry": {}, "request_txt": "Mesh the part."})
+    assert silent["speed_ms"] is None and silent["nu_m2s"] is None
+
+
 def _flow(drag, lift=0.0, side=0.0):
     return {"ok": True, "drag": drag, "lift": lift, "side": side}
 
@@ -174,7 +183,8 @@ def test_a_lost_or_overdue_check_is_released_and_said_so(shadow, monkeypatch):
     assert S.watch("j1", {"vm": "vm-1"}, {"started_at": 0.0}, now=60.0) == "lost" and lost.released == ["gone"]
     overdue = _Remote("running")
     monkeypatch.setattr(seam, "_remote", overdue)
-    assert S.watch("j1", {"vm": "vm-1"}, {"started_at": 0.0}, now=S.GIVE_UP_S + 1) == "out of time"
+    late = scfg.CAD_SIMPLIFY_CFD_CHECK_S + S.GIVE_UP_S + 1
+    assert S.watch("j1", {"vm": "vm-1"}, {"started_at": 0.0}, now=late) == "out of time"
     assert overdue.released and shadow[-1][1]["outcome"] == "out_of_time"
 
 
@@ -196,11 +206,13 @@ def test_the_shadow_is_queued_after_a_run_only_when_it_delivered_and_is_wanted(m
     assert len(started) == 1
 
 
-def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None, rendered=None):
+def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None, rendered=None, facts=None):
     """build() over a STEP part with the kernel, the staging and the rendering faked: which packages it makes."""
     from meshpipeline.cad.simplify import cfd_package as P
     from meshpipeline.contracts import geometry_source as G
     made: list = []
+    planned_from: list = []
+    tmp_path.mkdir(parents=True, exist_ok=True)
     step = tmp_path / "part.step"
     step.write_text("ISO-10303-21;")
 
@@ -216,9 +228,10 @@ def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None, rendered=None):
     import meshpipeline.engines.snappy.cfd_check_case as C
     monkeypatch.setattr(C, "placed_box", lambda box, a, budget, f: ([v + f for v in box[0]], [v + f for v in box[1]]))
 
-    def render(surface, ws, *, box, **k):
+    monkeypatch.setattr(C, "run_level_cells", lambda analysis, run_cells, least: planned_from.append(run_cells) or least)
+    def render(surface, ws, *, box, re, **k):
         if rendered is not None:
-            rendered.append((ws, box))
+            rendered.append((ws, box, re))
         return {"feature_level": 5}
     monkeypatch.setattr(C, "render_check_case", render)
     import meshpipeline.pipeline.simplify_attempt as SA
@@ -232,7 +245,8 @@ def _built(monkeypatch, tmp_path, whole_kinds, holes_kinds=None, rendered=None):
         return P.CfdPackage(removed=list(got), removed_kinds=dict(got))
     monkeypatch.setattr(P, "build_package", build_package)
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_CFD_RELAX", "")
-    plan = S.build({"job_id": "j1", "geometry": {}, "flow_axis": "+x"}, tmp_path / "ws")
+    plan = S.build({"job_id": "j1", "geometry": {}, "flow_axis": "+x", **(facts or {})}, tmp_path / "ws")
+    assert planned_from == [(facts or {}).get("cells") or S.RUN_CELLS]      # the run's own plan sets the check's
     return plan, made
 
 
@@ -282,7 +296,39 @@ def test_every_case_is_rendered_again_for_each_further_placement(monkeypatch, tm
     plan, _ = _built(monkeypatch, tmp_path, {"hole0": "hole"}, rendered=rendered)
     assert plan["placements"] == 3
     root = tmp_path / "ws"
-    assert [str(p.relative_to(root)) for p, _ in rendered] == [
+    assert [str(p.relative_to(root)) for p, _, _ in rendered] == [
         f"{d}/{n}" for n in ("original", "package") for d in ("cases", "placements/1", "placements/2")]
-    boxes = [b for _, b in rendered]
+    boxes = [b for _, b, _ in rendered]
     assert boxes[:3] == boxes[3:] and len({str(b) for b in boxes}) == 3       # the original's placements, for every case
+
+
+def test_every_case_is_tested_in_the_runs_own_regime_and_the_plan_says_which(monkeypatch, tmp_path):
+    rendered: list = []
+    fast = {"speed_ms": 20.0, "nu_m2s": 1.516e-5, "cells": 12_000_000}
+    plan, _ = _built(monkeypatch, tmp_path / "fast", {"hole0": "hole"}, rendered=rendered, facts=fast)
+    own = plan["run_re"]
+    assert own > 5000 and plan["re"] == own and {c["re"] for c in plan["cases"]} == {own}
+    assert {re for _, _, re in rendered} == {own}
+    plan, _ = _built(monkeypatch, tmp_path / "unsaid", {"hole0": "hole"})
+    assert plan["re"] == 500.0 and plan["run_re"] is None
+
+
+def test_a_level_further_than_a_refused_one_is_refused_with_it(shadow):
+    plan = {"candidates": {"relax1": {"kind": "mesh"}, "relax2": {"kind": "mesh", "after": "relax1"}}, "skipped": {}}
+    cases = {"original": {"ok": True, "cells": 1_000_000, "flow": _flow(0.020)},
+             "relax1": {"ok": True, "cells": 700_000, "flow": _flow(0.0208)},
+             "relax2": {"ok": False, "why": "not tried: relax1, which it goes further than, is refused"}}
+    j = S.judge({"cases": cases}, plan)["candidates"]
+    assert j["relax1"]["verdict"] == j["relax2"]["verdict"] == "refuse"
+
+
+def test_a_turbulent_check_is_judged_by_the_turbulent_noise():
+    assert S._noise(1e5) == scfg.CAD_SIMPLIFY_CFD_TURBULENT_NOISE and S._noise(500.0) == scfg.CAD_SIMPLIFY_CFD_NOISE
+    assert S._noise(None) == scfg.CAD_SIMPLIFY_CFD_NOISE
+
+
+def test_the_shadow_takes_the_cells_the_runs_mesh_was_planned_at(tmp_path):
+    (tmp_path / ".last_plan.json").write_text('{"max_cells": 12000000}')
+    assert S.facts_of("j", {"openfoam_workspace": str(tmp_path)})["cells"] == 12_000_000
+    assert S.facts_of("j", {"openfoam_workspace": str(tmp_path / "gone")})["cells"] is None
+    assert S.facts_of("j", {})["cells"] is None

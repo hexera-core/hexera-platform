@@ -642,7 +642,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (375 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (376 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -722,6 +722,7 @@ Every supported setting (375 entries). `template` settings are the ones `.env.ex
 | `CAD_SIMPLIFY_CFD_PLACEMENTS` | internal | app |  |
 | `CAD_SIMPLIFY_CFD_RELAX` | internal | app |  |
 | `CAD_SIMPLIFY_CFD_REMOVE_S` | internal | app |  |
+| `CAD_SIMPLIFY_CFD_TURBULENT_NOISE` | internal | app |  |
 | `CAD_SIMPLIFY_CHECK_MARKED_S` | internal | app |  |
 | `CAD_SIMPLIFY_CHECK_S` | internal | app |  |
 | `CAD_SIMPLIFY_ENABLED` | template | app |  |

@@ -918,4 +918,30 @@ The two whose drag holds still, again on the other two placements, each beside t
 - The original's own drag moves 0.3% from placement to placement, the relaxed one's 0.8 to 0.9%: the coarser edge is
   also the less repeatable.
 
-Open: how far the original is itself from a finer mesh's drag, and whether the change shrinks at a finer plan.
+**At the mesh the run itself would have** (bench, 16 Dec). The heat sink's plan is one level finer on its faces and its
+edges from 4M cells up than at the check's 1M; the same turbulent cases at 4M, two placements:
+
+| plan | original | relax1 saves | drag, on each placement | mean | drag of the original against the 4M one's |
+|---|---|---|---|---|---|
+| 1M | 1.2M cells | 29% | +4.97, +3.98, +3.70 | +4.22% | +2.9% |
+| 4M | 3.2M cells | 22% | +1.32, +2.10 | **+1.71%** | - |
+
+- **The check read the wrong mesh.** Its 1M plan was taken as a stand-in for the run's (14 Dec, laminar, cells saved); for
+  a turbulent drag it is none. It is now planned at the fewest cells that give the part the run's own background cell,
+  surface level and feature level (`cfd_check_case.run_level_cells`).
+- **What a budget buys stops early**: on the six parts asked (heat sink, Ahmed body, ctc04, ctc05, KP08, SHF08) the plan
+  is the same on the part from 4M cells to 350M, and on five of them from 1M. So the run's own mesh is affordable to
+  check, and a relaxation's change does not shrink with a larger budget alone - only with sizes the customer asks for.
+- The mesh's own error is of the size of what is being judged: going from 1.2M to 3.2M cells moves the drag 2.9%.
+
+**How long a turbulent solve has to run.** The heat sink at 1M again, its forces kept every 50 iterations from the first:
+both cases' drag is steady in the mean from iteration 300, and relax1's change reads +4.6 to +4.8% over any part of 300 to
+2,000. Around that mean the drag swings 0.22% and the lift 1.6 to 1.8% of the drag (one sd) for good, and two readings 50
+iterations apart are unrelated. The Ahmed body starts 17% off and is steady from iteration 400: relax1 reads +1.02 to
++1.09% over any part from there on, its drag swinging 0.12 to 0.16% and its lift 0.5%. So a turbulent solve runs the 1,000
+iterations a laminar one may, its last 12 readings (from 450) are averaged, and how far off that average is counts as noise between placements and not as an allowance on each
+(`flow_check.read_flow`, `sampled`).
+
+**In the check since** (16 Dec): a run is tested in its own regime - k-omega SST at its own Reynolds number, from the fluid
+and the speed its plan states, from Re 5,000 up; the standard laminar flow below that, or when the plan gives none - on
+its own mesh, and a level further is not tried once the one before it is refused. Not yet live on a turbulent run.

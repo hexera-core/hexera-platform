@@ -59,10 +59,11 @@ def fakes(monkeypatch):
 def test_the_manifest_names_each_rendered_case_and_its_test_flow(tmp_path):
     _case(tmp_path, "orig")
     _case(tmp_path, "pkg")
-    J.pack(tmp_path, [{"name": "orig", "solve": True, "flow": (1, 0, 0), "length_m": 0.05},
+    J.pack(tmp_path, [{"name": "orig", "solve": True, "flow": (1, 0, 0), "length_m": 0.05, "re": 1e5},
                       {"name": "pkg", "solve": False}])
     m = json.loads((tmp_path / J.MANIFEST).read_text())
-    assert m["cases"][0] == {"name": "orig", "solve": True, "flow": [1.0, 0.0, 0.0], "length_m": 0.05, "body": "body"}
+    assert m["cases"][0] == {"name": "orig", "solve": True, "flow": [1.0, 0.0, 0.0], "length_m": 0.05, "body": "body",
+                             "re": 1e5}
     assert m["cases"][1] == {"name": "pkg", "solve": False}
     with pytest.raises(FileNotFoundError):
         J.pack(tmp_path, [{"name": "missing"}])
@@ -266,3 +267,19 @@ def test_no_placement_is_started_on_too_little_of_the_shared_wall(tmp_path, fake
     monkeypatch.setattr(J, "_solve", solve)
     r = J.run_cfd_check(tmp_path, timeout=1030, bashrc="/bashrc")
     assert solved == [("orig", 0), ("relax1", 0)] and "placements" not in r["cases"]["relax1"]
+
+
+def test_a_level_further_is_neither_meshed_nor_solved_once_the_one_before_it_is_refused(tmp_path, fakes, monkeypatch):
+    for name in ("orig", "relax1", "relax2"):
+        _case(tmp_path, name, flow=True)
+    row = {"solve": True, "flow": (1, 0, 0), "length_m": 0.05}
+    J.pack(tmp_path, [{"name": "orig", **row}, {"name": "relax1", **row}, {"name": "relax2", **row, "after": "relax1"}],
+           reference={"name": "orig", "budget": 0.005})
+    fakes["cells"] = {"relax1": 700, "relax2": 500}
+    drag = {"orig": 0.02, "relax1": 0.0208, "relax2": 0.02}                  # +4%, and then 0% by luck
+    monkeypatch.setattr(J, "_solve", lambda cd, tf, **k: {
+        "ok": True, "converged": True, "drag": drag[cd.name], "lift": 0.0, "side": 0.0,
+        "spread": {"drag": 0.0, "lift": 0.0, "side": 0.0}})
+    r = J.run_cfd_check(tmp_path, timeout=3600, bashrc="/bashrc")
+    assert fakes["meshed"] == ["orig", "relax1"]
+    assert r["cases"]["relax2"]["why"] == "not tried: relax1, which it goes further than, is refused"

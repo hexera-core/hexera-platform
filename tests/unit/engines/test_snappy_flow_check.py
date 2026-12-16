@@ -30,6 +30,32 @@ def test_the_far_field_is_a_freestream_for_any_flow_direction(tmp_path):
     assert "nu 0.0004" in (tmp_path / "constant" / "transportProperties").read_text()
 
 
+def test_a_turbulent_runs_flow_is_tested_at_its_own_reynolds_number_with_a_wall_at_any_y_plus(tmp_path):
+    # one level relaxed moves the heat sink's laminar drag 0.3% and its turbulent drag 4.2% (CFD-NOTES, 16 Dec)
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.2, re=1e5)
+    F.write_flow_setup(tmp_path, tf)
+    assert tf.turbulent and scan_case_dicts(tmp_path) is None
+    assert "kOmegaSST" in (tmp_path / "constant" / "turbulenceProperties").read_text()
+    assert "nu 2e-06" in (tmp_path / "constant" / "transportProperties").read_text()
+    assert f"purgeWrite {F.TURBULENT_TAIL_KEEP};" in (tmp_path / "system" / "controlDict").read_text()
+    for name in ("k", "omega", "nut"):
+        assert '"body.*"' in (tmp_path / "0.orig" / name).read_text()
+    assert "nutUSpaldingWallFunction" in (tmp_path / "0.orig" / "nut").read_text()
+    laminar = tmp_path / "laminar"
+    F.write_flow_setup(laminar, F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.2))
+    assert "laminar" in (laminar / "constant" / "turbulenceProperties").read_text()
+    assert not (laminar / "0.orig" / "k").exists()
+
+
+def test_the_regime_is_the_runs_own_and_the_standard_one_when_it_is_slow_or_unknown():
+    # 10 m/s of air past a 0.2 m part: Re 132,000
+    own = F.run_reynolds(10.0, 1.516e-5, 0.2)
+    assert own == pytest.approx(131_926, rel=1e-3) and F.tested_reynolds(own) == own
+    assert F.tested_reynolds(F.run_reynolds(0.01, 1.516e-5, 0.2)) == F.STANDARD_RE
+    assert F.run_reynolds(None, 1.516e-5, 0.2) is None and F.run_reynolds(10.0, None, 0.2) is None
+    assert F.tested_reynolds(None) == F.STANDARD_RE
+
+
 def test_lift_and_side_are_across_the_flow_and_lift_as_near_vertical_as_it_can_be():
     lift, side = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=1.0).across()
     assert lift == pytest.approx((0.0, 0.0, 1.0)) and abs(side[1]) == pytest.approx(1.0)
@@ -131,6 +157,17 @@ def test_a_change_inside_the_budget_is_refused_when_an_unsettled_solve_could_put
     assert F.verdict([c], 0.005)["accept"]                  # the change alone fits
     v = F.verdict([c], 0.005, uncertain=[u])                # ...but it may be off by twice itself
     assert not v["accept"] and v["worst"] == pytest.approx(0.006) and v["quantity"] == "drag"
+
+
+def test_a_turbulent_solve_is_so_many_readings_of_one_mean_and_widens_nothing_of_its_own(tmp_path):
+    # the heat sink's drag swings 0.2% and its lift 1.7% of the drag for good, and the mean of a dozen of them does not
+    tf = F.TestFlow(flow=(1.0, 0.0, 0.0), length_m=0.05, re=1e5)
+    _tail(tmp_path, [0.020, 0.022, 0.018, 0.021, 0.019], converged=False)
+    r = F.read_flow(tmp_path, tf)
+    assert r["sampled"] and r["drag"] == pytest.approx(0.020)
+    assert r["spread"]["drag"] == pytest.approx(0.0015811 / math.sqrt(5), rel=1e-3)          # its standard error
+    assert F.settled(r, 0.04) and not F.settled(r, 0.03)
+    assert not any(F.uncertainty(r, r).values())
 
 
 def test_an_original_is_settled_when_it_converged_or_its_tail_moves_less_than_the_budget():

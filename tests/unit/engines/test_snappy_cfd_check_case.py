@@ -81,3 +81,18 @@ def test_a_further_placement_is_the_same_case_with_its_background_grid_moved_a_f
     for i, div in enumerate(int(v) for v in cells.group(1).split()):
         cell = (box[1][i] - box[0][i]) / div
         assert placed[0][i] - box[0][i] == pytest.approx(cell / 3) == placed[1][i] - box[1][i]
+
+
+def test_the_check_is_as_fine_on_the_part_as_the_run_at_the_fewest_cells_that_are(monkeypatch):
+    # the heat sink: surface level 2 under 4M cells and 3 from there on; its check at 1M read 4.2% where its run's
+    # own mesh moves 1.7% (CFD-NOTES, 16 Dec)
+    import meshpipeline.cad.analysis as A
+
+    def plan(analysis, *, max_cells, **k):
+        s = 2 if max_cells < 4_000_000 else 3
+        return {"base_cell": 0.005, "surface_level": (s, s), "feature_level": s + 2}
+    monkeypatch.setattr(A, "recommend_refinement", plan)
+    assert C.run_level_cells({}, 8_000_000, 1_000_000) == 4_000_000
+    assert C.run_level_cells({}, 350_000_000, 1_000_000) == 4_000_000
+    assert C.run_level_cells({}, 2_000_000, 1_000_000) == 1_000_000          # the run's own plan is no finer
+    assert C.run_level_cells({}, 500_000, 1_000_000) == 500_000              # ...nor is the check ever finer than it
