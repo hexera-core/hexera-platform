@@ -1,0 +1,246 @@
+/* Responsibility: The 16 Dec refit Areen approved (design page "Hexera UI design v1", branch ui/design-spec): the
+   render fills the work area with the chat and the result panel as glass over it, each folded away from a quiet
+   double-arrow; no rims, a soft gloss; a hexagon send button; "Colour by" at the foot of the view; the part one colour
+   per part (as ANSA, HyperMesh and Ansys colour by part, never by face) over a near-black studio light.
+   THE BRAND (16 Dec, Areen: "match hexera.ai - black, white, hints of red; clean, new generation"): the site's own
+   tokens - black #050505, cream #E2E0D4, stone #AFAEA2, crimson #E8403D / #D21319 - Geist, and Geist Mono capitals for
+   section labels. THE MIX (16 Dec, Areen: "find a mix of the two"): the brand dresses the frame - black panels, cream
+   ink, mono capital labels, a crimson send - while the work stays an engineer's: plain sentence-case buttons, a
+   graphite viewport light enough to judge cell edges, and no red anywhere but send, because on this screen red means
+   past the limit.
+   The default colour set is Charcoal (Classic CAE, the 14 Dec default, is the menu's second).
+   Boundaries: the LAST sheet (ui/index.html, apps/console legacy-styles.tsx). Every rule here is an override of the
+   sheets before it; nothing else depends on this file, and removing it gives back the page as it was. */
+
+/* ============================== colours ============================== */
+:root{
+  /* ONE PART, ONE COLOUR: the olive grey of the old knuckle view; an assembly, one muted colour per part */
+  --part-body:#8c8874;
+  --part-tint-1:#78866c;  /* sage  */
+  --part-tint-2:#988c6e;  /* sand  */
+  --part-tint-3:#8a7a8e;  /* mauve */
+  --part-tint-4:#708092;  /* slate */
+  --part-tint-5:#9a7664;  /* clay  */
+  --part-tint-6:#808c60;  /* moss  */
+  --part-tint-7:#92807c;  /* rose grey (no red: the picked faces are the theme's red) */
+  --rf-glass:rgba(6,6,6,.60);
+  --rf-glass-panel:rgba(8,8,8,.62);
+  --rf-sheen:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,0) 22%);
+  --rf-rim:rgba(255,255,255,.07);
+  --rf-fill:rgba(255,255,255,.06);
+  --rf-fill-hover:rgba(255,255,255,.10);
+  --rf-stone:linear-gradient(180deg,#f6f4eb,#cfcdc1);
+  --rf-stone-ink:#0a0a0a;
+  --rf-well:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.025));
+  --rf-well-edge:inset 0 1px 0 rgba(255,255,255,.06),0 10px 30px -12px rgba(0,0,0,.7);
+  --rf-pw:clamp(300px,26vw,380px);   /* the result panel's width (workbench.css's column) */
+}
+:root[data-theme="light"]{
+  --rf-glass:rgba(249,248,245,.76);
+  --rf-glass-panel:rgba(249,248,245,.78);
+  --rf-sheen:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,0) 22%);
+  --rf-rim:rgba(40,38,30,.08);
+  --rf-fill:rgba(40,38,30,.06);
+  --rf-fill-hover:rgba(40,38,30,.10);
+  --rf-stone:linear-gradient(180deg,#2a2823,#1a1915);
+  --rf-stone-ink:#f7f6f2;
+  --rf-well:linear-gradient(180deg,#fff,#f6f4ef);
+  --rf-well-edge:inset 0 1px 0 #fff,0 8px 24px -12px rgba(40,38,30,.35),0 0 0 1px rgba(40,38,30,.06);
+}
+/* THE STUDIO LIGHT (the default set): the site's black at the top, a soft neutral lift at the foot - never flat black,
+   never brown - so the part and the glass over it read */
+[data-viewport="charcoal"]{--viewer-canvas-top:#0a0a0a;--viewer-canvas:#3a3935}
+
+/* ============================== the glass work area ============================== */
+/* The mesh fills the whole work area under the top row, as with the chat folded; the chat column and the result panel
+   float over it as glass, so turning or moving the part never hides it behind a slab. Wide windows, a delivered mesh
+   (the intake keeps its own split). */
+@media(min-width:901px){
+  #app.wb:not(.wb-collapsed):not(.intake)>#workbench{grid-column:1/-1;grid-row:2/-1;padding-top:44px}
+  #app.wb:not(.wb-collapsed):not(.intake)>#workbench>.rr-tabs{margin-top:-44px;padding-left:calc(var(--chat-w) + 10px)}
+  #app.wb:not(.wb-collapsed):not(.intake)>#upload-bar{z-index:2}
+  /* the row above the view is the light's own top, not a bar of its own */
+  #app.wb:not(.intake)>#workbench{background:var(--viewer-canvas-top)}
+  #app.wb:not(.wb-collapsed):not(.intake)>#stage,
+  #app.wb:not(.wb-collapsed):not(.intake)>#input-bar{position:relative;z-index:2;border-right:0;
+    background:var(--rf-glass);backdrop-filter:blur(26px) saturate(1.3);-webkit-backdrop-filter:blur(26px) saturate(1.3);
+    box-shadow:inset -1px 0 0 var(--rf-rim)}
+  #app.wb:not(.wb-collapsed):not(.intake)>#stage{background-image:var(--rf-sheen)}
+  #app.wb:not(.wb-collapsed):not(.intake)>#upload-bar{border-right:0;box-shadow:inset -1px 0 0 var(--rf-rim)}
+  /* folded, its edge is drawn the same way, so the bar keeps its width and Upload geometry stays put (test_hide_chat_layout) */
+  #app.wb.wb-collapsed:not(.intake)>#upload-bar{border-right:0;box-shadow:inset -1px 0 0 var(--border)}
+
+  /* the viewer: the canvas under both columns, the panel a floating glass card on it */
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage)>.v-canvas{grid-column:1/-1}
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage)>.v-bar{grid-row:1/3;z-index:6;margin:10px 10px 10px 0;
+    border:0;border-radius:14px;align-self:stretch;
+    background:var(--rf-sheen),var(--rf-glass-panel);backdrop-filter:blur(26px) saturate(1.3);-webkit-backdrop-filter:blur(26px) saturate(1.3);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(255,255,255,.05),0 24px 60px -24px rgba(0,0,0,.85)}
+  :root[data-theme="light"] #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage)>.v-bar{
+    box-shadow:0 18px 40px -20px rgba(40,38,30,.35),0 0 0 1px rgba(40,38,30,.07)}
+  /* the panel folded (shell/refit.js): the canvas keeps the room, nothing else moves */
+  #app.rf-nopanel #workbench .viewer:not(.gc-stage):not(.tm-stage)>.v-bar{display:none}
+
+  /* what sits on the canvas, kept in the open gap between the chat and the panel */
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage){
+    --rf-l:var(--chat-w);--rf-r:calc(var(--rf-pw) + 10px)}
+  #app.wb.wb-collapsed:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage){--rf-l:0px}
+  #app.wb.rf-nopanel:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage){--rf-r:0px}
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .vt{
+    left:calc(var(--rf-l) + (100% - var(--rf-l) - var(--rf-r)) / 2)}
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-hint{left:calc(var(--rf-l) + 12px)}
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-count{right:calc(var(--rf-r) + 12px)}
+  /* the quality legend and a face's numbers: on the canvas, beside the panel, never under it */
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) :is(.v-legend,.v-probe){right:calc(var(--rf-r) + 12px)}
+  #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-legend{bottom:92px;max-height:calc(100% - 196px)}
+}
+
+/* ============================== "Colour by" at the foot of the view ============================== */
+.viewer .v-heatctl{top:auto!important;bottom:12px;left:calc(var(--rf-l,0px) + (100% - var(--rf-l,0px) - var(--rf-r,0px)) / 2)!important}
+/* the hint and the count step up a row so the line has the foot to itself */
+.viewer:has(.v-heatctl) .v-hint,.viewer:has(.v-heatctl) .v-count{bottom:52px}
+
+/* ============================== the fold arrows ============================== */
+/* THE CHAT FOLD: a ghost double-chevron at the right end of the chat's top row (where it was a "Hide chat" chip);
+   folded, the same spot points back in. Its words stay for a screen reader. */
+#upload-bar #wb-toggle{order:9;width:28px;height:28px;padding:0;margin-left:6px;border:0;border-radius:7px;font-size:0;
+  background:transparent;color:var(--text-muted);box-shadow:none;display:grid;place-items:center}
+#upload-bar #wb-toggle[hidden]{display:none}
+#upload-bar #wb-toggle::before{content:"";width:15px;height:15px;background:currentColor;
+  -webkit-mask:var(--rf-dl) center/contain no-repeat;mask:var(--rf-dl) center/contain no-repeat}
+#app.wb-collapsed #upload-bar #wb-toggle::before,#upload-bar #wb-toggle[aria-pressed="true"]::before{
+  -webkit-mask-image:var(--rf-dr);mask-image:var(--rf-dr)}
+#upload-bar #wb-toggle:hover{background:var(--rf-fill-hover);color:var(--text)}
+:root{
+  --rf-dl:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m11 17-5-5 5-5M18 17l-5-5 5-5'/%3E%3C/svg%3E");
+  --rf-dr:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m13 17 5-5-5-5M6 17l5-5-5-5'/%3E%3C/svg%3E");
+}
+/* THE PANEL FOLD (shell/refit.js): the same ghost double-chevron in the panel's top-right corner; folded, a small glass
+   square in the view's top-right corner pointing back in */
+.rf-pfold{display:none}
+@media(min-width:901px){
+  #app.wb:not(.intake) #workbench:has(.viewer:not(.gc-stage):not(.tm-stage)>.v-bar) .rf-pfold{display:grid}
+}
+.rf-pfold{position:absolute;z-index:8;top:58px;right:22px;width:26px;height:26px;padding:0;border:0;border-radius:7px;
+  place-items:center;background:transparent;color:var(--text-muted);cursor:pointer}
+.rf-pfold::before{content:"";width:15px;height:15px;background:currentColor;
+  -webkit-mask:var(--rf-dr) center/contain no-repeat;mask:var(--rf-dr) center/contain no-repeat}
+.rf-pfold:hover{background:var(--rf-fill-hover);color:var(--text)}
+#app.rf-nopanel .rf-pfold{top:56px;right:12px;width:30px;height:30px;color:var(--text);background:var(--rf-glass);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 8px 24px -10px rgba(0,0,0,.8),0 0 0 1px rgba(0,0,0,.35)}
+#app.rf-nopanel .rf-pfold::before{-webkit-mask-image:var(--rf-dl);mask-image:var(--rf-dl)}
+/* the viewer's own layers (toolbar, hint, axes) stay inside it, under the chat's glass */
+#workbench{position:relative}
+#app.wb>#workbench{z-index:0}
+/* the panel's own head keeps clear of the fold */
+@media(min-width:901px){#app.wb:not(.intake) #workbench .viewer>.v-bar>.rp-head{padding-right:44px}}
+
+/* ============================== the chat box: no rim, a soft well, a hexagon send ============================== */
+#input-inner{align-items:flex-end;gap:6px;padding:8px 8px 8px 10px!important;border-radius:16px;
+  background:var(--rf-well);box-shadow:var(--rf-well-edge)}
+#chat-input,#chat-input:hover:not(:disabled),#chat-input:focus,#chat-input:disabled{border:0!important;background:transparent!important;
+  box-shadow:none!important;outline:none;padding:8px 6px;min-height:36px}
+#input-bar{border-top:0!important}
+/* SEND IS A HEXAGON (the mark of a hex mesh), the brand's crimson, a cream arrow inside; dark until there is something to send */
+#send-btn{position:relative;flex:none;width:34px;height:34px!important;min-width:0;padding:0!important;border:0!important;border-radius:0!important;
+  overflow:hidden;white-space:nowrap;color:transparent!important;background:linear-gradient(180deg,#e8403d,#c8121a)!important;opacity:1;
+  clip-path:polygon(50% 0,93.3% 25%,93.3% 75%,50% 100%,6.7% 75%,6.7% 25%);display:grid;place-items:center;
+  filter:drop-shadow(0 2px 4px rgba(0,0,0,.45));transition:transform .12s ease,filter .12s ease}
+/* the word "Send" stays in the button for a screen reader, drawn clear; the arrow is drawn over it */
+#send-btn::before{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;background:#fff6ee;
+  -webkit-mask:var(--rf-up) center/contain no-repeat;mask:var(--rf-up) center/contain no-repeat}
+#send-btn:hover:not(:disabled){transform:translateY(-1px);opacity:1}
+#send-btn:disabled{background:#1c1c1b!important;filter:none}
+#send-btn:disabled::before{background:#6f6e67}
+:root[data-theme="light"] #send-btn:disabled{background:#e2dfd8!important}
+:root[data-theme="light"] #send-btn:disabled::before{background:#9a978f}
+:root{--rf-up:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E")}
+
+/* ============================== no rims, a soft gloss ============================== */
+/* the main button: polished stone */
+#upload-btn,.gc-proceed,.v-btn.primary,.rp-dltrig{border:0!important;background:var(--rf-stone)!important;color:var(--rf-stone-ink)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 6px 16px -8px rgba(0,0,0,.7)}
+/* the quiet buttons and chips: filled, no outline */
+.chip:not(.chip-status),.v-btn:not(.primary),.rp-signoff,.vt button{border-color:transparent!important;background:var(--rf-fill);box-shadow:none}
+.chip:not(.chip-status):hover,.v-btn:not(.primary):hover,.rp-signoff:hover{background:var(--rf-fill-hover)}
+/* the toolbar and the Colour by line: glass with a lit top edge */
+.viewer .vt,.viewer .v-heatctl{border:0!important;background:var(--rf-glass)!important;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 8px 24px -12px rgba(0,0,0,.7),0 0 0 1px rgba(0,0,0,.3)}
+.vt button{background:transparent}
+/* the panel's lines, fainter */
+#workbench .viewer>.v-bar .v-sec,#workbench .viewer>.v-bar>*{border-color:rgba(255,255,255,.05)}
+:root[data-theme="light"] #workbench .viewer>.v-bar .v-sec,:root[data-theme="light"] #workbench .viewer>.v-bar>*{border-color:rgba(40,38,30,.07)}
+
+/* ============================== the brand's type and its hint of red (16 Dec) ============================== */
+/* section labels in the site's Geist Mono capitals (buttons stay plain words: they are read and pressed all day) */
+.im .who,.chip-status{font-family:var(--mono)!important;font-size:10.5px!important;font-weight:500!important;
+  letter-spacing:.14em!important;text-transform:uppercase}
+/* the user's message: a raised dark surface with a fine cream edge (no red: red is for a cell past a limit) */
+.im.user .bub{background:var(--surface-2)!important;box-shadow:inset 0 0 0 1px rgba(226,224,212,.14)}
+:root[data-theme="light"] .im.user .bub{box-shadow:inset 0 0 0 1px rgba(40,38,30,.10)}
+/* the measure the part is coloured by: a cream underline under its word */
+.viewer .v-heatctl a.on{text-decoration:underline;text-decoration-color:var(--text);text-decoration-thickness:1.5px;text-underline-offset:4px}
+
+/* ============================== the result panel, as the approved mock (16 Dec) ============================== */
+#workbench .viewer>.v-bar>.rp-shape,#workbench .viewer>.v-bar>.rp-mesh{padding:16px}
+/* section titles in the mock's sentence case: "Element shape", "Mesh" */
+.v-bar .rp-h{margin:0 0 12px;color:var(--text-faint);font:500 12.5px/1.3 var(--sans);letter-spacing:0;text-transform:none}
+/* "Needs review": the word in amber, the count and the areas under it (the approved mock) */
+.v-bar .rp-verdict.rp-review{align-items:flex-start}
+.v-bar .rp-verdict.rp-review .rp-vm{display:none}
+.v-bar .rp-verdict.rp-review .rp-vt{display:flex;flex-direction:column;gap:6px}
+.v-bar .rp-verdict.rp-review b.v-title{color:var(--warn);font-size:13px;font-weight:500}
+.v-bar .rp-verdict.rp-review .rp-vsub{color:var(--text);font-size:13px;line-height:1.5}
+/* "Download · 9.3 MB": the size beside the word */
+.v-bar .rp-dltrig span{margin-left:0;opacity:.75}
+.v-bar .rp-dltrig span::before{content:"· "}
+.v-bar .rp-dltrig span+.rp-dlcaret{margin-left:auto}
+.rp-card .rc-big{display:flex;align-items:baseline;gap:8px}
+.rp-card .rc-big b{font-size:24px;font-weight:600;letter-spacing:-.01em;color:var(--text);font-variant-numeric:tabular-nums}
+.rp-card .rc-big span{color:var(--text-faint);font-size:12px}
+.rp-card .rc-hist{margin:14px 0 4px}
+.rp-card .rc-bars{position:relative;height:44px}
+.rp-card .hbars{position:absolute;top:0;bottom:0;display:flex;align-items:flex-end;gap:1px}
+.rp-card .hbars.rev{flex-direction:row-reverse}
+.rp-card .hb{flex:1;min-width:0;padding:0;border:0;border-radius:1px 1px 0 0;background:var(--ok);opacity:.8;cursor:pointer}
+.rp-card .hb.near{background:var(--warn);opacity:.9}
+.rp-card .hb.past{background:var(--danger);opacity:1}
+.rp-card .hb:disabled{cursor:default}
+.rp-card .hb:hover:not(:disabled),.rp-card .hb[aria-pressed="true"]{opacity:1;box-shadow:0 0 0 1px var(--text)}
+.rp-card .hl{position:absolute;top:-4px;bottom:0;width:1px;background:var(--text);pointer-events:none}
+.rp-card .rc-axis{display:flex;justify-content:space-between;margin-top:5px;color:var(--text-faint);font-size:11px;font-variant-numeric:tabular-nums}
+.rp-card .hw{margin:6px 0 0;color:var(--text-faint);font-size:11px}
+.rp-card .hw:empty{display:none}
+.rp-card .rc-count{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 4px;font-size:12.5px}
+.rp-card .rc-over{color:var(--danger)}
+.rp-card .rc-none{color:var(--text-faint)}
+.rp-card .v-only{flex:none;height:24px;padding:0 9px;border:0;border-radius:4px;background:var(--rf-fill);color:var(--text);
+  font:500 11px var(--sans);cursor:pointer}
+.rp-card .v-only:hover{background:var(--rf-fill-hover)}
+.rp-card .v-only[aria-pressed="true"]{background:var(--rf-fill-hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.rp-card .v-areas{display:flex;flex-direction:column;margin-top:2px}
+.rp-card .v-area{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:8px;height:32px;padding:0 4px;
+  border:0;border-radius:4px;background:none;color:var(--text);text-align:left;font:inherit;font-size:12.5px;cursor:pointer}
+.rp-card .v-area:hover,.rp-card .v-area[aria-pressed="true"]{background:var(--rf-fill)}
+.rp-card .ar-i{color:var(--text-faint);font-size:11px;font-variant-numeric:tabular-nums}
+.rp-card .ar-p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-card .ar-w{color:var(--text-faint)}
+.rp-card .ar-v{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rp-card .ar-more{margin:6px 0 0 4px;color:var(--text-faint);font-size:11.5px}
+.rp-card .ar-none{margin:10px 0 0;color:var(--text-faint);font-size:12px}
+/* Mesh: a row per figure, the name left, the figure right */
+.v-bar .rp-mesh:not(:has(.rp-keys)){display:none}
+.v-bar .rp-mesh .rp-keys{display:grid!important;grid-template-columns:auto minmax(0,1fr);gap:10px 12px;margin:0}
+.v-bar .rp-mesh .rp-keys>div{display:contents}
+.v-bar .rp-mesh dt{color:var(--text-muted);font-size:12.5px}
+.v-bar .rp-mesh dd{margin:0;text-align:right;color:var(--text);font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums}
+.v-bar .rp-mesh dd small{margin-left:5px;color:var(--text-faint);font-weight:400;font-size:11px}
+/* Check against, under Download and Report */
+.v-bar .v-dl .rp-check{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.v-bar .v-dl .rp-check label{color:var(--text-muted);font-size:12.5px}
+.v-bar .v-dl .rp-checksel{height:28px;border:0!important;border-radius:6px;background-color:var(--rf-fill)!important;color:var(--text)}
+/* the colour key on the canvas: slim, the numbers beside it; its name is the panel's card */
+#workbench .viewer .v-legend.v-key{width:auto;max-height:none;padding:8px 10px;overflow:visible}
+.v-legend.v-key .scale{height:140px;grid-template-columns:auto 8px;margin:0}
+.v-legend.v-key .bar{width:8px}

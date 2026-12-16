@@ -35,7 +35,7 @@ def test_a_model_is_rechecked_on_nastrans_limits_with_true_counts_and_jumps(live
     job = "ca-hex"
     _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
     before = _panel(live, job)
-    assert before["options"] == [["", "Ours"], ["nastran", "Nastran"], ["abaqus", "Abaqus"]], before
+    assert before["options"] == [["", "Hexera limits"], ["nastran", "Nastran"], ["abaqus", "Abaqus"]], before
     assert before["value"] == "" and before["note"] == "", before
     _choose(live, job, "nastran")
     on = _panel(live, job)
@@ -75,7 +75,7 @@ def test_a_clean_pass_with_no_notes_still_offers_check_against(live):
     _open(live, job, surf, {"metrics": {"pass": True}, "files": [], "notes": []})
     assert live.evaluate(f"document.querySelector('#viewer-{job} .rp-notes')") is None   # nothing to note
     seen = live.evaluate(f"""(() => {{ const s = document.querySelector('#viewer-{job} .rp-checksel');
-      return s ? s.getBoundingClientRect().height > 0 && getComputedStyle(s.closest('.rp-lists')).display !== 'none'
+      return s ? s.getBoundingClientRect().height > 0 && getComputedStyle(s.closest('.v-dl')).display !== 'none'
                : null; }})()""")
     assert seen is True, seen
     _choose(live, job, "abaqus")
@@ -91,7 +91,7 @@ def test_the_notes_naming_a_solver_start_there_and_the_report_carries_its_table(
     _open(live, job, surf, {"metrics": {"pass": True}, "files": files, "notes": [],
                             "withNotes": ["From your notes: we solve it in OpenFOAM"]})
     p = _panel(live, job)
-    assert p["options"] == [["", "Ours"], ["openfoam", "OpenFOAM checkMesh"]] and p["value"] == "openfoam", p
+    assert p["options"] == [["", "Hexera limits"], ["openfoam", "OpenFOAM checkMesh"]] and p["value"] == "openfoam", p
     # checkMesh's 70 degrees: the face at 68.2 is within it (the run's 65 counted it); its skewness bar of 4 holds the
     # boundary faces too, where the run's own bar is 20
     keys = [r["key"] for r in p["rows"] if r["tag"] == "BUTTON"]

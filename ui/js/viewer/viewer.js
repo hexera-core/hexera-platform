@@ -163,7 +163,6 @@ export async function openViewer(job,anchorEl,opts){
   box.innerHTML=`<div class="v-bar">
       <div class="v-sec v-head rp-head">
         ${verdictHtml(verdictOf(opts))}
-        <div class="rp-keys-host" id="v-keys-${job}">${keyNumbersHtml(keyNumbers({},opts))}</div>
         <div class="v-row"><span class="v-status" id="v-status-${job}">loading…</span></div>
       </div>
       ${opts.unreviewed?`<div class="v-why">
@@ -171,11 +170,13 @@ export async function openViewer(job,anchorEl,opts){
         again against <i>your</i> standard and delivered.</p>
         <div class="v-why-act"><button class="v-btn primary" id="v-accept-${job}">This is acceptable →</button></div>
         </div>`:''}
+      <div class="v-sec rp-shape" id="v-shape-${job}" hidden></div>
+      <div class="v-sec rp-mesh"><h3 class="rp-h">Mesh</h3><div class="rp-keys-host" id="v-keys-${job}">${keyNumbersHtml(keyNumbers({},opts))}</div></div>
       <div class="v-sec v-dl">${downloadsHtml(job,opts.files||[],{report:signoffHtml(job,opts.files||[],
         // RESULT-5: never while a run is going
-        {live:['pending','queued','running'].includes(getState.jobStatus())})})}</div>
+        {live:['pending','queued','running'].includes(getState.jobStatus())})})}<div class="rp-check-host" id="v-checkh-${job}"></div></div>
       <div class="v-fea" id="v-fea-${job}"></div>
-      <div class="v-sec rp-lists" id="v-lists-${job}"><div class="rp-check-host" id="v-checkh-${job}"></div>
+      <div class="v-sec rp-lists" id="v-lists-${job}">
         <div class="rp-notes-host" id="v-notes-${job}">${notesFor(null)}</div>
         <div class="rp-spots-host" id="v-spots-${job}"></div></div>
       <div class="v-thermal" id="v-thermal-${job}"></div>
@@ -198,7 +199,7 @@ export async function openViewer(job,anchorEl,opts){
       const url=URL.createObjectURL(await r.blob()),d=document.createElement('a');
       d.href=url;d.download=`signoff_${String(job).slice(0,8)}_${k}.html`;document.body.appendChild(d);d.click();d.remove();
       setTimeout(()=>URL.revokeObjectURL(url),10000);}
-    catch(err){a.title="The report with this solver's table isn't available; choose Ours under Limits to download it.";
+    catch(err){a.title="The report with this solver's table isn't available; choose Hexera limits under Check against to download it.";
       console.warn('signoff report',err);}
     finally{delete a.dataset.busy;}},true);
   bindFreshDownloads(box);
@@ -215,7 +216,9 @@ export async function openViewer(job,anchorEl,opts){
     // "Cell type" for CFD) - it carries no count, so it never wears the count's name
     // (the engineer's mesh says what its elements are on its count row: no second row for it)
     const made=surf&&surf.fea&&surf.fea.panel?'':meshLine(surf||{}).replace(/^[\d,]+\s+/,'').replace(/\babout (?=\d)/g,'≈ ');
-    const kl=keyNumbers(surf||{},opts).filter(x=>!x.count);
+    const card=!!(surf&&surf.fea&&surf.quality_fields&&surf.quality_fields.metrics&&surf.quality_fields.metrics.scaled_jacobian);
+    const kl=keyNumbers(surf||{},opts).filter(x=>(!x.count||(surf&&surf.fea))&&!(card&&/^(Worst (scaled Jacobian|element)|Growth)$/.test(x.k)))
+      .map(x=>card&&x.k==='Element sizes'?{...x,k:'Sizes'}:x);
     if(keys)keys.innerHTML=keyNumbersHtml(kl).replace(/<\/dl>$/,'')
       +(made?`${kl.length?'':'<dl class="rp-keys">'}<div class="rp-made"><dt>${surf&&surf.fea?'Element type':'Cell type'}</dt><dd>${esc(made.charAt(0).toUpperCase()+made.slice(1))}</dd></div>`:'')
       +(kl.length||made?'</dl>':'');
@@ -266,7 +269,14 @@ export async function openViewer(job,anchorEl,opts){
       return;}
     drawNotes();
     const head=box.querySelector('.rp-verdict');
-    if(head)head.outerHTML=verdictHtml(verdictOf(opts,fea));
+    // THE HEAD SAYS THE RUN'S OWN COUNT (the approved mock, 16 Dec): elements past the shape limit make a passed mesh
+    // "Needs review", with how many and in how many areas - the same figures as the card under it
+    let v=verdictOf(opts,fea);
+    const sh=((window._vdbg||{})[job+':heat']||{}).shape;const s=sh?sh():null;
+    if(s&&s.n>0&&(v.cls==='pass'||v.cls==='notes'))
+      v={cls:'warn',review:true,head:'Needs review',
+         sub:`${s.n.toLocaleString('en-US')} ${s.noun}${s.n===1?' is':'s are'} past the shape limit, in ${s.areas} area${s.areas===1?'':'s'}.`};
+    if(head)head.outerHTML=verdictHtml(v).replace('class="rp-verdict warn"',v.review?'class="rp-verdict warn rp-review"':'class="rp-verdict warn"');
     const host=document.getElementById('v-spots-'+job),spots=fea.hot_spots||[];
     if(!host||!spots.length)return;
     host.innerHTML=hotSpotsHtml(spots);
@@ -1301,6 +1311,8 @@ function initViewer(job,surf,uiCfg){
       areas.sort((x,y)=>(y.worst-x.worst)||(y.over-x.over)||(y.near-x.near));
       const F=placeFrame(vis);
       out.total=areas.length;
+      // the areas holding elements past the limit, all of them (the list shows SHOW_AREAS): the head's "in N areas"
+      out.past=areas.filter(a=>a.over>0).length;
       out.list=areas.slice(0,SHOW_AREAS).map((a,i)=>{
         const cnt=a.m.length||a.over||1,c=[a.sum[0]/cnt,a.sum[1]/cnt,a.sum[2]/cnt];
         // the place the camera centres: the area's own face nearest its middle, so the focus sits on
@@ -1448,9 +1460,15 @@ function initViewer(job,surf,uiCfg){
       return offUp(v);}
 
     let legend=null,probeEl=null,selArea=-1,onlyBad=false,curRp=null,sel=null,selecting=false;
+    // THE ELEMENT SHAPE CARD (the approved mock, 16 Dec): the panel always shows the element shape (or the measure the
+    // part is coloured by), its worst against its limit, its spread, the count past the limit and the worst areas;
+    // `legend` is that card, in the panel. On the canvas only a slim colour key (`keyEl`), while a measure colours it.
+    const SHAPE=M.scaled_jacobian?'scaled_jacobian':null;
+    let keyEl=null;
     let areaSet={list:[],total:0,offScreen:false},areaSig='';
     function hideProbe(){if(probeEl){probeEl.remove();probeEl=null;}}
     function goArea(i){
+      if(!activeMetric&&SHAPE)setMetric(SHAPE);          // an area of the card, chosen: the part coloured by it
       const a=areaSet.list[i];if(!activeMetric||!a)return Promise.resolve(false);
       selArea=i;markArea();hideProbe();
       const d=areaDist(a);
@@ -1466,40 +1484,45 @@ function initViewer(job,surf,uiCfg){
     function areasHtml(m){
       if(M[m].sizeOnly)return '';
       const S=areaSet;
-      if(!S.list.length)return `<div class="v-areas"><p class="ar-none">`
-        +(S.offScreen?'No problem areas on the parts shown'
-                     :'No problem areas: every cell is well inside the limit')+`</p></div>`;
-      // RESULT-4: with a stored spread an area says how many of the counted elements it holds, in the Notes row's
-      // own words ("1 face past the limit"); when the worker kept only the worst of many, "at least"; faces near the
-      // limit are said without a number - one count on the card
+      if(!S.list.length)return S.offScreen?`<div class="v-areas"><p class="ar-none">No problem areas on the parts shown</p></div>`:'';
+      // RESULT-4: an area's count, in the Notes row's own words, is its tooltip; the row is its number, place and worst
       const SPD=spreadOf(m),capped=!!(SPD&&SPD.past>(SPD.worst||[]).length);
-      const count=SPD?(a=>a.over?`<span class="ar-over">${capped?'at least ':''}${esc(pastWords(a.over,SPD.noun||NOUN,yoursOf(m)))}</span>`
-                                :a.red&&capped?`<span class="ar-over">past the limit</span>`:a.near||a.red?'near the limit':'')
-        :(a=>[a.over?`<span class="ar-over">${a.over.toLocaleString()} ${pastWord(m)} the limit</span>`:'',
+      const count=SPD?(a=>a.over?`${capped?'at least ':''}${pastWords(a.over,SPD.noun||NOUN,yoursOf(m))}`
+                                :a.red&&capped?'past the limit':a.near||a.red?'near the limit':'')
+        :(a=>[a.over?`${a.over.toLocaleString()} ${pastWord(m)} the limit`:'',
               a.near?`${a.near.toLocaleString()} near`+(a.over?'':' the limit'):''].filter(Boolean).join(' · '));
+      // with elements past the limit, the areas holding them, each once (the head's "in 3 areas"); else those near it
+      const pastOnly=S.list.some(a=>a.over>0),rows=pastOnly?S.list.filter(a=>a.over>0):S.list,all=pastOnly?(S.past||0):S.total;
+      // ONE AREA, ONE NAME (the mock: "Spline, mid-length"): rows that would read alike say where along the parts shown
+      // they sit - "near one end", "a third along", "mid-length", "two thirds along", "near the far end"
+      const said=a=>placeLine(a.patch)+'|'+(a.hint||''),seen={};rows.forEach(a=>{seen[said(a)]=(seen[said(a)]||0)+1;});
+      let along=()=> '';
+      if(rows.some(a=>seen[said(a)]>1)){const bb=[Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity];
+        shown().forEach(en=>{const q=en.pd.getBounds();for(let k=0;k<6;k+=2){bb[k]=Math.min(bb[k],q[k]);bb[k+1]=Math.max(bb[k+1],q[k+1]);}});
+        const ax=[0,1,2].sort((i,j)=>(bb[2*j+1]-bb[2*j])-(bb[2*i+1]-bb[2*i]))[0],lo=bb[2*ax],span=(bb[2*ax+1]-lo)||1;
+        const W=['near one end','a third along','mid-length','two thirds along','near the far end'];
+        along=a=>seen[said(a)]>1&&a.centre?W[Math.min(4,Math.max(0,Math.floor((a.centre[ax]-lo)/span*5)))]:'';}
+      // ...and two that still read alike are numbered, the second "(2)": never one name for two places
+      const nm={},kth={};rows.forEach(a=>{const w=said(a)+'|'+along(a);nm[w]=(nm[w]||0)+1;kth[a.index]=nm[w];});
+      const where=a=>[a.hint,along(a)].filter(Boolean).join(', ')+(kth[a.index]>1?` (${kth[a.index]})`:'');
       return `<div class="v-areas" role="group" aria-label="Problem areas">`
-        +`<div class="ar-h"><span class="ar-ht">Problem areas</span>`
-          +`<button class="v-only" type="button" aria-pressed="${onlyBad}" `
-          +`title="Grey out every ${NOUN} ${M[m].low?'above':'below'} ${esc(fmt(m,NEAR*M[m].limit))} (80% of the way to the limit)">Only bad cells</button></div>`
-        +S.list.map(a=>`<button class="v-area" type="button" data-index="${a.index}" aria-pressed="${a.index===selArea}" `
-            +`title="Go to area ${a.index+1}">`
-          +`<span class="ar-i">${a.index+1}</span>`
-          +`<span class="ar-b"><span class="ar-t"><span class="ar-p">${esc(placeLine(a.patch))}</span>`
-            +(a.hint?`<span class="ar-w"> · ${esc(a.hint)}</span>`:'')+`</span>`
-            +`<span class="ar-c">${count(a)}</span></span>`
-          +`<span class="ar-v">${esc(fmtWorst(m,a.worst))}</span></button>`).join('')
-        +(S.total>S.list.length?`<p class="ar-n">The ${S.list.length} worst of ${S.total.toLocaleString()} areas</p>`:'')
+        +rows.map((a,k)=>`<button class="v-area" type="button" data-index="${a.index}" aria-pressed="${a.index===selArea}" `
+            +`title="${esc(['Go to area '+(a.index+1),count(a)].filter(Boolean).join(': '))}">`
+          +`<span class="ar-i">${k+1}</span>`
+          +`<span class="ar-p">${esc(placeLine(a.patch))}${where(a)?`<span class="ar-w"> · ${esc(where(a))}</span>`:''}</span>`
+          +`<span class="ar-v">${esc(three3(m,a.worst))}</span></button>`).join('')
+        +(all>rows.length?`<p class="ar-more">The ${rows.length} worst of ${all.toLocaleString('en-US')} areas</p>`:'')
         +`</div>`;}
     function wireAreas(){if(!legend)return;
       legend.querySelectorAll('.v-area').forEach(b=>{b.onclick=()=>goArea(Number(b.dataset.index));});
-      const ob=legend.querySelector('.v-only');if(ob)ob.onclick=()=>setOnlyBad(!onlyBad);}
+      const ob=legend.querySelector('.v-only');
+      if(ob)ob.onclick=()=>{if(!activeMetric&&SHAPE)setMetric(SHAPE);setOnlyBad(!onlyBad);};}
     // what is on screen changed (a part hidden, shown or isolated; the up axis): the areas follow
-    function refreshAreas(){const m=activeMetric;if(!m)return;
+    function refreshAreas(){const m=activeMetric||SHAPE;if(!m)return;
       const sig=m+'#'+shownSig();if(sig===areaSig)return;
       cancelFly();areaSet=buildAreas(m);areaSig=sig;selArea=-1;
       if(!areaSet.list.length&&onlyBad){onlyBad=false;paintFaces(m,curRp);}
-      const el=legend&&legend.querySelector('.v-areas');
-      if(el){el.outerHTML=areasHtml(m);wireAreas();}
+      drawCard(m);
       rw.render();}
     onPartsPainted=refreshAreas;
     if(upSel)upSel.addEventListener('change',()=>{cancelFly();refreshAreas();});
@@ -1721,7 +1744,7 @@ function initViewer(job,surf,uiCfg){
     /* the part of the canvas (host px) the measure's card leaves free: the larger clear strip beside, above or below
        it, less the tools along the top and the hint along the foot */
     function freeRect(){const W=host.clientWidth||800,H=host.clientHeight||600;let F={x:0,y:0,w:W,h:H};
-      const lg=legend&&legend.getBoundingClientRect(),hr=host.getBoundingClientRect();
+      const lg=keyEl&&keyEl.getBoundingClientRect(),hr=host.getBoundingClientRect();
       if(lg&&lg.width&&lg.height){const L={x:lg.left-hr.left,y:lg.top-hr.top,w:lg.width,h:lg.height},g=8;
         const strips=[{x:0,y:0,w:L.x-g,h:H},{x:L.x+L.w+g,y:0,w:W-L.x-L.w-g,h:H},
                       {x:0,y:0,w:W,h:L.y-g},{x:0,y:L.y+L.h+g,w:W,h:H-L.y-L.h-g}];
@@ -1744,15 +1767,47 @@ function initViewer(job,surf,uiCfg){
         +(last&&s.open_top?`${M[m].low?'at':'from'} ${natFmt(m,s.edges[i])} ${M[m].low?'or under':'and up'}`
                           :`from ${natFmt(m,s.edges[i])} to ${natFmt(m,s.edges[i+1])}`);}
     function histHtml(m){const s=SPREAD(m);if(!s||!Array.isArray(s.counts)||!s.counts.length)return '';
-      const nb=s.counts.length,mx=Math.max(...s.counts)||1;
-      const bars=s.counts.map((c,i)=>{const h=c?Math.max(6,100*Math.sqrt(c/mx)):0,pp=c?100*(s.past_counts[i]||0)/c:0;
-        return `<button type="button" class="hb" data-i="${i}" style="height:${h.toFixed(1)}%"${c?'':' disabled'} aria-pressed="false" `
-          +`title="${esc(binWords(m,s,i))}" aria-label="${esc(binWords(m,s,i))}">`
-          +(pp?`<i style="height:${pp.toFixed(1)}%"></i>`:'')+`</button>`;}).join('');
-      const lim=s.limit_at!=null?`<span class="hl" style="left:${(100*s.limit_at/nb).toFixed(2)}%" aria-hidden="true"></span>`:'';
+      const md=M[m],nb=s.counts.length,mx=Math.max(...s.counts)||1,E=s.edges||[];
       // every element at one value (a mesh of perfect cubes) has no spread to draw: the words alone
-      return `<div class="v-hist" role="group" aria-label="How the ${esc(M[m].label)} is spread">`
-        +(nb>1?`<div class="hbars">${bars}${lim}</div>`:'')+`<p class="hw">${esc(histWords(s,m))}</p></div>`;}
+      if(nb<2||E.length!==nb+1)return `<div class="v-hist rc-hist"><p class="hw">${esc(histWords(s,m))}</p></div>`;
+      const e0=E[0],e1=E[nb],mn=Math.min(e0,e1),mxE=Math.max(e0,e1),limN=flipNat(m,md.limit);
+      const unit01=!!md.low&&md.best===1&&mn>=0&&mxE<=1;
+      const lo=unit01?0:Math.min(mn,limN),hi=unit01?1:Math.max(mxE,limN),span=(hi-lo)||1,pc=x=>100*(x-lo)/span;
+      const band=i=>{const c=flipNat(m,(E[i]+E[i+1])/2);
+        return (s.past_counts&&s.past_counts[i]>0)||c>=md.limit?'past':c>=NEAR*md.limit?'near':'in';};
+      const nat=x=>{const u=md.unit||'';return (u==='°'?x.toFixed(0):String(Number(x.toPrecision(3))))+u;};
+      const bars=s.counts.map((c,i)=>{const h=c?Math.max(8,100*Math.sqrt(c/mx)):0;
+        return `<button type="button" class="hb ${band(i)}" data-i="${i}" style="height:${h.toFixed(1)}%"${c?'':' disabled'} aria-pressed="false" `
+          +`title="${esc(binWords(m,s,i))}" aria-label="${esc(binWords(m,s,i))}"></button>`;}).join('');
+      return `<div class="v-hist rc-hist" role="group" aria-label="How the ${esc(md.label)} is spread">`
+        +`<div class="rc-bars"><div class="hbars${e0>e1?' rev':''}" style="left:${pc(mn).toFixed(2)}%;width:${(pc(mxE)-pc(mn)).toFixed(2)}%">${bars}</div>`
+        +`<span class="hl" style="left:${pc(limN).toFixed(2)}%" aria-hidden="true"></span></div>`
+        +`<div class="rc-axis"><span>${esc(nat(lo))}</span><span>limit ${esc(nat(limN))}</span><span>${esc(nat(hi))}${unit01?' ideal':''}</span></div>`
+        // a pressed bar says what it holds here
+        +`<p class="hw" aria-live="polite"></p></div>`;}
+    // a number to three figures, as the card says its worst ("0.153", "4.2", "171°")
+    const three3=(m,v)=>{const u=M[m].unit||'',x=flip(m,v);return (u==='°'?x.toFixed(1):x.toPrecision(3))+u;};
+    const plain=(m,v)=>{const u=M[m].unit||'',x=flip(m,v);return (u==='°'?x.toFixed(0):String(Number(x.toPrecision(3))))+u;};
+    function drawCard(m){const sh=document.getElementById('v-shape-'+job);
+      if(legend){legend.remove();legend=null;}
+      if(!sh)return;
+      if(!m||!M[m]){sh.hidden=true;return;}
+      const md=M[m],SPD=spreadOf(m);
+      const n=SPD?SPD.past:(md.n_over||0),noun=String((SPD&&SPD.noun)||NOUN);
+      legend=document.createElement('div');legend.className='rp-card';
+      legend.innerHTML=`<h3 class="rp-h">${m===SHAPE&&NOUN==='element'?'Element shape':esc(md.label.charAt(0).toUpperCase()+md.label.slice(1))}</h3>`
+        +(md.sizeOnly?'':`<div class="rc-big"><b>${esc(three3(m,md.max||0))}</b><span>${md.low?'worst':'max'} · limit ${esc(plain(m,md.limit))}</span></div>`)
+        +histHtml(m)
+        // the count in the mock's words ("18 elements under the limit"); the same number as the Notes row and the hint
+        +(md.sizeOnly?'':`<div class="rc-count">`
+          +(n?`<span class="rc-over">${n.toLocaleString('en-US')} ${esc(noun)}${n===1?'':'s'} ${pastWord(m)} ${yoursOf(m)?'your':'the'} limit</span>`
+             :`<span class="rc-none">None ${pastWord(m)} ${yoursOf(m)?'your':'the'} limit</span>`)
+          +(areaSet.list.length?`<button class="v-only" type="button" aria-pressed="${onlyBad}" `
+            +`title="Grey out every ${NOUN} ${md.low?'above':'below'} ${esc(fmt(m,NEAR*md.limit))} (80% of the way to the limit)">Only bad cells</button>`:'')
+          +`</div>`)
+        +areasHtml(m);
+      sh.replaceChildren(legend);sh.hidden=false;
+      wireAreas();wireHist(m);}
     function selectBar(m,i){const s=SPREAD(m);if(!s||!s.counts[i])return false;
       const nb=s.counts.length,a=flipNat(m,s.edges[i]),b=flipNat(m,s.edges[i+1]);
       const inBin=w=>(i===0||w>a)&&(i===nb-1||w<=b);
@@ -1761,7 +1816,7 @@ function initViewer(job,surf,uiCfg){
         if(!legend)return;
         legend.querySelectorAll('.v-hist .hb').forEach(x=>x.setAttribute('aria-pressed',String(on&&Number(x.dataset.i)===i)));
         const hw=legend.querySelector('.v-hist .hw');if(!hw)return;
-        if(!on){hw.textContent=histWords(s,m);return;}
+        if(!on){hw.textContent=legend.querySelector('.hb')?'':histWords(s,m);return;}
         const shown=sel?sel.faces+sel.points:0;
         hw.textContent=words+(shown<s.counts[i]?` · ${shown.toLocaleString('en-US')} shown`:'');});}
     function wireHist(m){if(!legend)return;
@@ -1776,10 +1831,11 @@ function initViewer(job,surf,uiCfg){
       const rp=m?ramp(m):null;curRp=rp;
       paintFaces(m,rp);
       if(sectionRepaint)sectionRepaint();
-      if(legend){legend.remove();legend=null;}
+      if(keyEl){keyEl.remove();keyEl=null;}
       hideProbe();
-      areaSet=m?buildAreas(m):{list:[],total:0,offScreen:false};
-      areaSig=m?m+'#'+shownSig():'';
+      const cm=m||SHAPE;
+      areaSet=cm?buildAreas(cm):{list:[],total:0,offScreen:false};
+      areaSig=cm?cm+'#'+shownSig():'';
       // the edges darken while the faces carry the data, so every cell still reads, and are handed
       // back through the parts panel when it is switched off, so a selected part keeps its
       // selection edge
@@ -1787,35 +1843,20 @@ function initViewer(job,surf,uiCfg){
       if(repaintParts)repaintParts();
       else entries.forEach(en=>{en.actor.getProperty().setEdgeColor(edgeCol[0],edgeCol[1],edgeCol[2]);});
       if(rp){const md=M[m];
-        legend=document.createElement('div');legend.className='v-legend';
-        // an instrument scale: the bar stands upright beside the viewport, the limit is a
-        // tick with its value, the top of the bar is a third past the limit; the problem areas
-        // follow under it
-        legend.innerHTML=`<span class="lg-h"><b>${esc(md.label)}</b>`
-            +`<button class="x" type="button" title="turn colouring off" aria-label="Turn colouring off">✕</button></span>`
-          +`<span class="scale"><span class="ticks">`
+        // the colour key: an instrument scale upright on the canvas, the limit a tick with its value, the top a third
+        // past the limit; its name and numbers are the panel's card
+        keyEl=document.createElement('div');keyEl.className='v-legend v-key';
+        keyEl.setAttribute('aria-label',`Colour key: ${md.label}`);
+        keyEl.innerHTML=`<span class="scale"><span class="ticks">`
             +`<span style="bottom:100%">${esc(fmt(m,rp.hi))}</span>`
-            +(rp.open?'':`<span class="lim" style="bottom:${rp.limitPct}">${esc(fmt(m,md.limit))} limit</span>`)
+            +(rp.open?'':`<span class="lim" style="bottom:${rp.limitPct}">${esc(fmt(m,md.limit))}</span>`)
             // (the foot's figure gives way to a limit sitting on it)
             +(rp.open||rp.limitFrac>0.1?`<span style="bottom:0">${rp.lo||M[m].low?esc(fmt(m,rp.lo)):'0'}</span>`:'')+`</span>`
-          +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`
-          +`<span class="mxv">${md.low?'worst':'max'} ${esc(fmt(m,md.max||0))}</span>`
-          // RESULT-4: the count is the spread's when the measure stores one - the Notes row's number and words
-          // (size has no limit: nothing is past it or near it - S03-11)
-          +(md.sizeOnly?'':spreadOf(m)&&spreadOf(m).past
-             ?`<span class="over">${esc(pastWords(spreadOf(m).past,spreadOf(m).noun||NOUN,yoursOf(m)))}</span>`
-           :spreadOf(m)?(rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`:`<span class="ok">none over</span>`)
-           :md.n_over
-             ?`<span class="over">${md.n_over.toLocaleString()} ${NOUN}${md.n_over!==1?'s':''} ${pastWord(m)}</span>`
-             :rp.open?`<span class="ok">none near the ${esc(fmt(m,md.limit))} bar</span>`
-                     :`<span class="ok">none over</span>`)
-          +histHtml(m)
-          +areasHtml(m);
-        legend.querySelector('.x').onclick=()=>setMetric(null);
-        wireAreas();wireHist(m);
+          +`<span class="bar" style="background:${rp.css}">${rp.open?'':`<i style="bottom:${rp.limitPct}"></i>`}</span></span>`;
         // a press or a scroll on the scale is not the start of an orbit or a zoom
-        shield(legend);
-        host.appendChild(legend);}
+        shield(keyEl);
+        host.appendChild(keyEl);}
+      drawCard(cm);
       if(!pointing()&&!measuring)hintEl.textContent=rp?HEAT_HINT:MOUSE_HINT;
       // the colour bar a snapshot can carry: the same name, stops and limit as the one on screen
       barSpec=rp?{label:M[m].label.replace(/^./,c=>c.toUpperCase()),stops:rp.stops,
@@ -1834,6 +1875,7 @@ function initViewer(job,surf,uiCfg){
         `<a data-metric="${m}" role="button" tabindex="0" aria-pressed="false">${esc(M[m].label)}</a>`).join('');
       ctl.querySelectorAll('a').forEach(a=>{a.onclick=()=>setMetric(a.dataset.metric);});
       shield(ctl);host.appendChild(ctl);}
+    if(SHAPE){areaSet=buildAreas(SHAPE);areaSig=SHAPE+'#'+shownSig();drawCard(SHAPE);}
 
     /* CLICK TO EXPLAIN. A click on a coloured face says what its number is, whether it clears
        the gate's bar, what the cell behind it is, and the likely reason - then offers to mark
@@ -1886,6 +1928,10 @@ function initViewer(job,surf,uiCfg){
     heatTet=()=>{if(!activeMetric||!curRp)return null;const m=activeMetric,md=M[m],rp=curRp;
       return {key:m,color:(v,out,o)=>rp.color(md.low?md.best-v:v,out,o)};};
     window._vdbg[job+':heat']={metrics:avail,set:setMetric,active:()=>activeMetric,
+      // the shape card's count and its areas past the limit, for the panel's head (null with no shape measure)
+      shape:()=>{if(!SHAPE)return null;const SPD=spreadOf(SHAPE),S=buildAreas(SHAPE);
+        return {n:SPD?SPD.past:(M[SHAPE].n_over||0),areas:S.past||0,
+                noun:String((SPD&&SPD.noun)||NOUN)};},
       areas:()=>areaSet.list.map(areaOut),totalAreas:()=>areaSet.total,goArea:i=>goArea(i),
       selected:()=>selArea,only:b=>setOnlyBad(b===undefined?!onlyBad:b),onlyBad:()=>onlyBad,
       flying:()=>!!fly,focal:()=>cam.getFocalPoint().slice(),dist:()=>camDist(),
@@ -1912,9 +1958,9 @@ function initViewer(job,surf,uiCfg){
         (sel.pts||[]).forEach(p=>put(p[0],p[1],p[2]));
         return b[0]<=b[2]?{x0:b[0],y0:b[1],x1:b[2],y1:b[3],W,H}:null;},
       free:()=>freeRect(),
-      cardBox:()=>{if(!legend)return null;const l=legend.getBoundingClientRect(),h=host.getBoundingClientRect();
+      cardBox:()=>{if(!keyEl)return null;const l=keyEl.getBoundingClientRect(),h=host.getBoundingClientRect();
         return {x0:l.left-h.left,y0:l.top-h.top,x1:l.right-h.left,y1:l.bottom-h.top};},
-      last:()=>lastProbe,legend:()=>!!legend,
+      last:()=>lastProbe,legend:()=>!!keyEl,card:()=>!!legend,
       extras:()=>ren.getActors().filter(a=>!entries.some(en=>en.actor===a)
         &&!(chg&&chg.owns(a))).length,
       edges:()=>{const pp=entries[0].actor.getProperty();return {on:!!pp.getEdgeVisibility(),color:pp.getEdgeColor()};},

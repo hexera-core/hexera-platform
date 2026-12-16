@@ -27,14 +27,14 @@ def test_the_cad_stage_has_view_measure_and_snapshot_and_a_mid_tone_part(live):
                material: {H}.material(), bg: {H}.background()}}; }})()""")
     assert seen["tools"] == ["View", "Measure", "Snapshot"], seen
     assert not seen["old"] and not seen["ruler"], seen
-    # the part: the theme's body colour (copper, the pre-processor look of 14 Dec), little ambient, little shine
-    assert seen["css"] == "#b0653a", seen
-    assert seen["material"]["color"] == pytest.approx([0xb0 / 255, 0x65 / 255, 0x3a / 255], abs=1e-3), seen
+    # the part: the theme's body colour (one olive grey per part, the 16 Dec refit), little ambient, little shine
+    assert seen["css"] == "#8c8874", seen
+    assert seen["material"]["color"] == pytest.approx([0x8c / 255, 0x88 / 255, 0x74 / 255], abs=1e-3), seen
     assert seen["material"]["ambient"] == pytest.approx(0.22) and seen["material"]["specular"] == pytest.approx(0.06), seen
-    # the scene is drawn clear over the canvas's own navy-to-slate gradient
+    # the scene is drawn clear over the canvas's own gradient (Charcoal, the default set: near black to a warm foot)
     assert seen["bg"] == [0, 0, 0, 0], seen
     grad = live.evaluate(f"getComputedStyle(document.getElementById('gs-canvas-{sid}')).backgroundImage")
-    assert "linear-gradient" in grad and "rgb(27, 58, 92)" in grad and "rgb(138, 165, 192)" in grad, grad
+    assert "linear-gradient" in grad and "rgb(10, 10, 10)" in grad and "rgb(58, 57, 53)" in grad, grad
 
     # VIEW: the set views turn the camera; the Up select and Fit live in the overlay; Esc closes it
     view = live.evaluate(f"""(() => {{ const h = {H};

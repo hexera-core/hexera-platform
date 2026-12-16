@@ -90,6 +90,7 @@ export function Workbench({
 
       <WorkbenchGuard />
       <Script src="/static/js/main.js" strategy="afterInteractive" type="module" />
+      <Script src="/static/js/shell/refit.js" strategy="afterInteractive" type="module" />
     </>
   );
 }

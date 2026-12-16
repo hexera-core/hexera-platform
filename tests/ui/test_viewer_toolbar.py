@@ -260,8 +260,8 @@ def test_snapshot_saves_the_view_on_the_chosen_background_and_size(live, tmp_pat
     assert (shots["white"]["width"], shots["white"]["height"]) == (2 * w, 2 * h), shots
     assert shots["white"]["corner"] == [255, 255, 255, 255], shots
     assert shots["clear"]["corner"][3] == 0, shots
-    # the scene's own background is the gradient: its top-left corner is the gradient's top (Classic CAE, #1b3a5c)
-    assert shots["scene"]["corner"][:3] == pytest.approx([0x1b, 0x3a, 0x5c], abs=3), shots
+    # the scene's own background is the gradient: its top-left corner is the gradient's top (Charcoal, #0a0a0a)
+    assert shots["scene"]["corner"][:3] == pytest.approx([0x0a, 0x0a, 0x0a], abs=3), shots
     assert shots["scene"]["corner"][3] == 255, shots
     # the canvas is the same size after every picture
     assert live.evaluate(f"{V}.size()") == [w, h]
@@ -289,10 +289,11 @@ def test_the_part_is_a_matte_mid_tone_grey_read_from_the_theme(live, tmp_path):
       return {{body: css.getPropertyValue('--part-body').trim(), canvas: css.getPropertyValue('--viewer-canvas').trim(),
               first: {T}.colourOf('wall'),
               material: {T}.material(), bg: {T}.background()}}; }})()""")
-    assert got["body"] == "#b0653a", got
-    # the wall wears the body colour (copper, 14 Dec), whatever order the patches come in; a soft sheen, little ambient
-    assert got["first"] == pytest.approx([0xb0 / 255, 0x65 / 255, 0x3a / 255], abs=1e-3), got
+    assert got["body"] == "#8c8874", got
+    # the wall wears the body colour (one olive grey per part, 16 Dec refit: as ANSA / HyperMesh colour by part),
+    # whatever order the patches come in; a soft sheen, little ambient
+    assert got["first"] == pytest.approx([0x8c / 255, 0x88 / 255, 0x74 / 255], abs=1e-3), got
     assert got["material"]["ambient"] == pytest.approx(0.20) and got["material"]["specular"] == pytest.approx(0.22), got
-    # the scene is drawn clear over the theme's gradient (Classic CAE, the default set: blue to light steel)
-    assert got["canvas"] == "#8aa5c0" and got["bg"] == [0, 0, 0, 0], got
+    # the scene is drawn clear over the theme's gradient (Charcoal, the default set: near black to a warm foot)
+    assert got["canvas"] == "#3a3935" and got["bg"] == [0, 0, 0, 0], got
     assert_clean(live, "the part's colours")

@@ -14,8 +14,8 @@ export const THEME_EVENT = "hexera:theme";
 const CHOICES = {
   theme: { key: THEME_KEY, label: "Appearance", options: [["dark", "Dark"], ["light", "Light"]] },
   // the first is the default; the colours live in css/tokens.css, one block per set
-  viewport: { key: VIEWPORT_KEY, label: "Colours", options: [["cae", "Classic CAE"], ["softblue", "Soft blue"],
-    ["charcoal", "Charcoal"], ["neutral", "Neutral"], ["studio", "Studio grey"], ["teal", "Deep teal"],
+  viewport: { key: VIEWPORT_KEY, label: "Colours", options: [["charcoal", "Charcoal"], ["cae", "Classic CAE"],
+    ["softblue", "Soft blue"], ["neutral", "Neutral"], ["studio", "Studio grey"], ["teal", "Deep teal"],
     ["blueprint", "Blueprint"], ["slate", "Slate"]] },
 };
 

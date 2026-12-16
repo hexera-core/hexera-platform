@@ -86,8 +86,8 @@ def test_the_result_screen_of_a_shell_run_is_the_shell(live, shell_payload):
                verdict: bar.querySelector('.rp-verdict').innerText.trim(),
                text: document.getElementById('viewer-{job}').innerText}}; }})()""")
     # the count is the viewport's own line (clean screen, 14 Dec); what the mesh is made of is the last row
-    assert got["keys"] == ["Worst Jacobian", "Time", "Element type"], got
-    assert got["vals"][2].startswith("4-node quads"), got
+    assert got["keys"] == ["Elements", "Worst Jacobian", "Time", "Element type"], got   # the mock's Mesh rows
+    assert got["vals"][3].startswith("4-node quads"), got
     assert got["status"].startswith("your delivered FEA mesh · A mid-surface shell: ")
     assert "each element carries its wall thickness in the file" in got["status"]
     assert f"{rec['elements']:,} plate elements" in got["status"]
@@ -113,8 +113,8 @@ def test_a_shell_result_is_coloured_by_the_shells_own_measures(live, shell_paylo
       {h}.set('warp');
       const warp = {h}.colorOf(name, 0);
       {h}.set('skew');
-      const lg = document.querySelector('#viewer-{job} .v-legend');
-      return {{words, before, warp, skew: {h}.colorOf(name, 0), active: {h}.active(), legend: lg && lg.textContent}};
+      const lg = document.querySelector('#v-shape-{job}');
+      return {{words, before, warp, skew: {h}.colorOf(name, 0), active: {h}.active(), legend: lg && lg.textContent.toLowerCase()}};
     }})()''')
     assert got['words'][:3] == ['aspect ratio', 'warp', 'skew'], got
     assert 'Jacobian' in got['words'] and 'smallest corner angle' in got['words']

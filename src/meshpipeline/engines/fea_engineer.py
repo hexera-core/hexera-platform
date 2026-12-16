@@ -184,7 +184,7 @@ def panel_numbers(build: Mapping) -> dict:
     size = dict(n.get("size_mm") or {})
     q = dict(n.get("quality") or {})
     worst = (n.get("worst_elements") or [None])[0] or {}
-    return {"build": build.get("build_id"), "elements": n.get("elements") or build.get("elements"),
+    return {"build": build.get("build_id"), "elements": n.get("elements") or build.get("elements"), "nodes": n.get("nodes"),
             "kinds": n.get("kinds"), "order": n.get("order"),
             "worst_shape": q.get("min"), "under_floor": n.get("under_floor"), "floor": n.get("floor"),
             "worst_where": {k: worst.get(k) for k in ("at_mm", "touches", "part") if worst.get(k)},
@@ -488,7 +488,8 @@ def engineer_results(ws: str | Path) -> dict | None:
         "title": "FEA mesh", "made_by": "engineer", "elements": cells, "element_words": element_words,
         "summary": f"{cells:,} {element_words}, a solid mesh.",
         "typical_size_mm": panel.get("size_median_mm"),
-        "panel": {"elements": cells, "element_words": element_words, "worst_shape": worst, "floor": floor,
+        "panel": {"elements": cells, "nodes": panel.get("nodes"), "element_words": element_words, "worst_shape": worst,
+                  "floor": floor,
                   "under_floor": panel.get("under_floor"), "worst_where": panel.get("worst_where") or {},
                   "size_min_mm": panel.get("size_min_mm"), "size_median_mm": panel.get("size_median_mm"),
                   "size_max_mm": panel.get("size_max_mm"), "growth_max": panel.get("growth_max")},

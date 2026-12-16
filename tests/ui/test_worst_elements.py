@@ -49,8 +49,8 @@ def _counts(live, job: str) -> dict:
     """Every count the card and the panel show for the measure on screen."""
     return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}'), h = window._vdbg['{job}:heat'];
       const t = s => (v.querySelector(s) || {{}}).textContent || '';
-      return {{line: t('.v-legend .over') || t('.v-legend .ok'), areas: h.areas().map(a => a.over),
-               areaWords: [...v.querySelectorAll('.v-legend .ar-c')].map(x => x.textContent),
+      return {{line: t('.rp-card .rc-over') || t('.rp-card .rc-none'), areas: h.areas().map(a => a.over),
+               areaWords: [...v.querySelectorAll('.rp-card .v-area')].map(x => x.title.split(': ').slice(1).join(': ')),
                row: t('.rp-past .rp-cnt'), hint: document.getElementById('v-hint-{job}').textContent}}; }})()""")
 
 
@@ -61,9 +61,9 @@ def _state(live, job: str) -> dict:
       return {{active: h.active(), sel: h.selection(), flying: h.flying(), focal: h.focal(), dist: h.dist(),
                pressed: row ? row.getAttribute('aria-pressed') : null,
                hint: document.getElementById('v-hint-{job}').textContent,
-               hist: [...v.querySelectorAll('.v-legend .v-hist .hb')].length,
-               limit: !!v.querySelector('.v-legend .v-hist .hl'),
-               words: (v.querySelector('.v-legend .v-hist .hw') || {{}}).textContent || '',
+               hist: [...v.querySelectorAll('.rp-card .v-hist .hb')].length,
+               limit: !!v.querySelector('.rp-card .v-hist .hl'),
+               words: (v.querySelector('.rp-card .v-hist .hw') || {{}}).textContent || '',
                rings: v.querySelectorAll('.v-selpts circle').length}}; }})()""")
 
 
@@ -93,7 +93,7 @@ def test_a_row_past_its_limit_counts_and_goes_to_its_elements(live, tmp_path):
     assert dim and max(dim) < 100, dim
     # the histogram under the scale: bars, the limit as one line, and one line of words
     assert 10 <= on["hist"] <= 20 and on["limit"], on
-    assert on["words"] == "1 of 2 faces within the limit", on
+    assert on["words"] == "", on                    # (the card says the count; the words are a pressed bar's)
     # ONE NUMBER: the line under the scale, every problem area, the Notes row, the hint and the chat all say the
     # stored spread's count, in the same words (the areas once counted the drawn faces the bad cells colour: "9")
     from meshpipeline.render.quality_spread import counts_for_chat
@@ -101,7 +101,8 @@ def test_a_row_past_its_limit_counts_and_goes_to_its_elements(live, tmp_path):
     n = live.evaluate("window._vdbg['we-cfd:heat'].spread('non_ortho').past")
     said = _counts(live, job)
     assert n == told == 1 and sum(said["areas"]) == n, (n, told, said)
-    assert said["line"] == said["row"] == "1 face past the limit" and said["hint"].startswith(said["row"]), said
+    # the card in the mock's words ("over the limit"), the row and the hint in theirs ("past"): one count
+    assert said["line"].replace(" under ", " past ").replace(" over ", " past ") == said["row"] == "1 face past the limit" and said["hint"].startswith(said["row"]), said
     assert said["areaWords"] == ["1 face past the limit"], said
     # the jump frames them clear of the card
     _clear_of_card(live, job)
@@ -143,7 +144,7 @@ def test_a_bar_of_the_spread_chooses_its_elements(live, tmp_path):
     # the same bar again: back, and the words are the whole spread's again
     live.evaluate(f"document.querySelector('#viewer-we-bar .v-hist .hb[data-i=\"{last}\"]').click()")
     back = _state(live, "we-bar")
-    assert back["sel"] is None and back["active"] == "non_ortho" and back["words"] == "1 of 2 faces within the limit", back
+    assert back["sel"] is None and back["active"] == "non_ortho" and back["words"] == "", back
     assert_clean(live, "the histogram")
 
 
@@ -291,6 +292,6 @@ def test_a_models_warp_and_geomcheck_rows_count_and_go_to_their_elements(live, m
     live.evaluate(f"window._vdbg['{job}:heat'].set('warp')")
     c = _counts(live, job)
     sp = live.evaluate(f"window._vdbg['{job}:heat'].spread('warp')")
-    assert sp["noun"] == "surface face" and c["line"] == f"{sp['past']:,} surface face{'' if sp['past'] == 1 else 's'} past the limit", c
+    assert sp["noun"] == "surface face" and c["line"].replace(" under ", " past ").replace(" over ", " past ") == f"{sp['past']:,} surface face{'' if sp['past'] == 1 else 's'} past the limit", c
     assert sum(c["areas"]) <= sp["past"] and all("surface face" in w or "near" in w for w in c["areaWords"] if w), c
     assert_clean(live, "a model's warp and GEOMCHECK rows")

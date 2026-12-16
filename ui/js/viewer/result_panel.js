@@ -165,6 +165,8 @@ function engineerNumbers(p = {}, opts = {}) {
   const out = [];
   const n = Number(p.elements || 0);
   if (n > 0) out.push({ k: "Elements", v: n.toLocaleString("en-US"), sub: p.element_words || "", title: n.toLocaleString("en-US") });
+  // the node count, beside the elements (the approved mock, 16 Dec)
+  if (Number(p.nodes) > 0) out.push({ k: "Nodes", v: Number(p.nodes).toLocaleString("en-US") });
   if (typeof p.worst_shape === "number") {
     const under = Number(p.under_floor || 0), floor = three(p.floor || 0.1);
     out.push({ k: "Worst element", v: three(p.worst_shape), title: "gmsh minSICN: 1 is a perfect element",
@@ -522,8 +524,9 @@ export function checkChoiceHtml(job, solvers = [], chosen = "") {
   if (!solvers.length) return "";
   const opt = (v, t) => `<option value="${attr(v)}"${v === chosen ? " selected" : ""}>${esc(t)}</option>`;
   // ONE STATUS LINE (14 Dec): "Limits  Ours ▾" at the right of "Hot spots"; the note goes on the line under it
-  return `<div class="rp-check"><label for="v-check-${attr(job)}">Limits</label>`
-    + `<select id="v-check-${attr(job)}" class="rp-checksel" aria-label="Check against">${opt("", "Ours")}${solvers.map((s) => opt(s.key, s.name)).join("")}</select>`
+  // the approved mock (16 Dec): "Check against  Hexera limits ▾" under Download and Report
+  return `<div class="rp-check"><label for="v-check-${attr(job)}">Check against</label>`
+    + `<select id="v-check-${attr(job)}" class="rp-checksel" aria-label="Check against">${opt("", "Hexera limits")}${solvers.map((s) => opt(s.key, s.name)).join("")}</select>`
     + `</div>`
     + (chosen ? `<p class="rp-checknote">The result stays judged on the run's own limits.</p>` : "");
 }
