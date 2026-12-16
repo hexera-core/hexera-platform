@@ -108,7 +108,8 @@ def test_a_change_run_drops_the_ai_readings_and_says_elsewhere_measured(tmp_path
     UN.record_remark(tmp_path, "I read here as Face_2.", by="builder")
     monkeypatch.setattr(MM, "change_job", lambda plan, ws=None: "job-1")
     monkeypatch.setattr(MM, "previous_mesh", lambda ws, job: "prev")
-    monkeypatch.setattr(MM, "finer_lines", lambda ws, plan, prev: [("fea_finer:r1", "You asked for finer elements at "
+    # 4f4750e1c: finer_lines also takes the pairs the marks measured
+    monkeypatch.setattr(MM, "finer_lines", lambda ws, plan, prev, pairs=None: [("fea_finer:r1", "You asked for finer elements at "
                                                                      "the spot: 7.9 mm before; 2.1 mm now.")])
     monkeypatch.setattr(MM, "whole_line", lambda ws, plan, prev: "")
     monkeypatch.setattr(MM, "elsewhere", lambda ws, plan, prev, faces: {
