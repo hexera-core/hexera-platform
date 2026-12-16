@@ -419,6 +419,26 @@ class Plan:
     #: Empty on every plan the ladder refines, which is every plan shipped before 14 Dec 2026.
     wetted_area_by_band_m2: tuple[tuple[float, float, float, float, float], ...] = field(
         default_factory=tuple)
+    #: Fill the conjugate interface's faceZone BEFORE the snap, so `createZoneBaffles` has faces
+    #: to baffle and the snap attracts them onto the CAD. THIS IS THE OTHER WAY TO BODY-FIT, and
+    #: it is the cheap one: it changes no cell, adds no cell, and needs no level - the ladder
+    #: builds the same lattice it always did and the interface moves off the axes inside it.
+    #:
+    #: WHY IT IS A FIELD ON THE PLAN AND NOT A KWARG BESIDE ONE. `castellate` was a payload literal
+    #: sitting next to a `surface_levels` that could say the opposite, and nothing downstream could
+    #: reconcile the two - see `native.stages`. The recipe a mesh is built with belongs to the plan
+    #: that priced it, so `native.stages` reads this and nothing overrides it.
+    #:
+    #: MEASURED, on the delivered plate's own lattice (/home/rehaan/cust/pcase, 246,624 cells,
+    #: background 483.653977 x bands x 399.998895 um, 6/0/2 halvings, 13.0000 cells across the
+    #: 98.242214 um passage). The control arm and the baffled arm came out at 246,624 cells /
+    #: 766,016 faces / 273,456 points IN AND OUT OF BOTH, splitting 144,938 fluid + 101,686 solid
+    #: either way with a 35,541-face interface, conformal to 1.387779e-17 m, interface area equal
+    #: to 1.95e-16 relative. snappy logged `Created 35541 baffles`. What the baffles buy is the
+    #: only thing the customer asked for: 32.88% of the CAD's off-axis wall area kept at the 10
+    #: degree test, against the staircase's 0.000% and the CAD's own 30.43%, with the median wetted
+    #: face 0.068 um from the CAD against the staircase's 3.057 um.
+    baffled: bool = False
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -454,6 +474,19 @@ class Plan:
                 f"`danglingCellRefine`, no dict control - on a mesh `refineMesh` has left "
                 f"transition cells in, so castellation and the ladder cannot both run. Pick one: "
                 f"`plan_castellated` for the levels, `plan_for_passages` for the ladder")
+        if self.baffled and self.castellated:
+            # THE TWO MECHANISMS ARE ALTERNATIVES AND NOT A STACK. Castellation MAKES the
+            # interface faceZone as it cuts, and snappy baffles that zone itself - which is why
+            # the castellated arms snapped without anything being pre-filled. Filling a zone
+            # beforehand on a mesh hexRef8 is about to split renumbers every face in it, and
+            # nothing has ever been run that way. Each one reaches the wall on its own: the
+            # baffles at zero extra cells on the ladder's lattice, castellation at 4.151x.
+            raise ValueError(
+                f"this plan asks for the pre-snap faceZone AND surface level "
+                f"{self.surface_levels}. Castellation builds the interface faceZone itself as it "
+                f"cuts and baffles that, so a zone filled before it is one hexRef8 renumbers, and "
+                f"no mesh has been built that way. Pick one: `baffled` on the ladder's own "
+                f"lattice costs no cells, `plan_castellated` costs 4.151x and no level")
         for b in (self.fine, *(r.box for r in self.extra)):
             if not b.inside(self.domain):
                 raise ValueError(
@@ -1135,6 +1168,7 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
                       along_pitch_m: float | None = None,
                       background_tolerance: float = BACKGROUND_TOLERANCE,
                       surface_levels: int = 0,
+                      baffled: bool = False,
                       extra: tuple[Refined, ...] = (),
                       depth_planes: tuple[float, ...] = ()) -> Plan:
     """Size a plan from the passage the customer cares about, not from a background cell.
@@ -1208,7 +1242,8 @@ def plan_for_passages(domain: Box, fine: Box, across_passage_m: float, depth_m: 
             f"see `Plan.lattice` for the integer",)
     return Plan(domain=domain, axes=tuple(axes), fine=fine,          # type: ignore[arg-type]
                 depth_planes=tuple(float(p) for p in depth_planes),
-                surface_levels=surface_levels, across_axis=across_axis, depth_axis=depth_axis,
+                surface_levels=surface_levels, baffled=bool(baffled),
+                across_axis=across_axis, depth_axis=depth_axis,
                 extra=tuple(extra), notes=notes)
 
 

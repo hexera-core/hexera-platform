@@ -65,6 +65,12 @@ def plan_to_dict(composed) -> dict:
         "extra": [{"box": {"name": r.box.name, "lo": list(r.box.lo), "hi": list(r.box.hi)},
                    "halvings": list(r.halvings)} for r in p.extra],
         "surface_levels": int(p.surface_levels),
+        # THE RECIPE TRAVELS WITH THE PLAN AND NOT BESIDE IT. A plan that crossed without this
+        # would reach the mesher with its interface faceZone declared and empty, which is the
+        # delivered staircase: snappy exits 0, reports the same cells in and out, and nothing says
+        # the wall never moved. There is deliberately no second payload key for it - see the
+        # `castellate` note below, which is what one costs.
+        "baffled": bool(p.baffled),
         # THE WETTED AREA TRAVELS WITH THE PLAN. A castellated plan is priced off an area and not
         # off a box (`plan.castellated_cells`), the area comes from a CAD pass that cannot run on
         # the mesher's image, and `plan_from_dict` rebuilds the Plan on the far side - so a plan
@@ -91,6 +97,7 @@ def plan_from_dict(d: dict):
                    for a in d["axes"]),
         fine=Box(fine.get("name") or "fine", tuple(fine["lo"]), tuple(fine["hi"])),
         surface_levels=int(d.get("surface_levels") or 0),
+        baffled=bool(d.get("baffled") or False),
         wetted_area_by_band_m2=tuple(
             tuple(float(v) for v in row) for row in (d.get("wetted_area_by_band_m2") or ())),
         across_axis=int(d.get("across_axis") or 0),

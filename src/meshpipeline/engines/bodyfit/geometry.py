@@ -283,7 +283,8 @@ def part_box(rec: dict, fallback: tuple | None = None) -> PL.Box:
 
 def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
             depth_cells: int = PL.DEPTH_CELLS, skin_bounds: tuple | None = None,
-            surface_levels: int = 0, extra: tuple = ()) -> Composed:
+            surface_levels: int = 0, baffled: bool = False,
+            extra: tuple = ()) -> Composed:
     """The plan this part earns, with every number in it read off the part.
 
     TWO PASSES, and the second is not a refinement of the first - it is the only one whose numbers
@@ -340,13 +341,22 @@ def compose(rec: dict, fluid_stl, *, cells_across: int = PL.TARGET_CELLS_ACROSS,
                                      domain=raw_domain)
     facts.update(pitch_facts)
     levels = int(surface_levels or 0)
+    # TWO MECHANISMS, ONE AT A TIME, and the refusal is here because this is where the choice is
+    # made. `Plan.__post_init__` refuses the pair as well - castellation builds the interface
+    # faceZone itself as it cuts, so a zone filled beforehand is one hexRef8 renumbers - but a
+    # caller that asked for both deserves to be told before a two-pass CAD read.
+    if levels > 0 and baffled:
+        raise ValueError(
+            f"compose was asked for surface level {levels} AND the pre-snap faceZone. Each one "
+            f"body-fits this part on its own: the baffles on the ladder's own lattice at no extra "
+            f"cells, castellation at 4.151x the cells and no ladder. Ask for one")
 
     def _ladder(domain: PL.Box, planes: tuple[float, ...]) -> PL.Plan:
         return PL.plan_for_passages(
             domain, fine, across_passage_m, depth_m,
             across_axis=across_axis, depth_axis=depth_axis,
             cells_across=cells_across, depth_cells=depth_cells,
-            along_pitch_m=pitch, extra=tuple(extra),
+            along_pitch_m=pitch, extra=tuple(extra), baffled=bool(baffled),
             depth_planes=planes)
 
     #: The cell the ladder ASKS FOR, per axis - domain-independent, read off the part.

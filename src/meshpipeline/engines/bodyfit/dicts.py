@@ -65,6 +65,34 @@ WRITE_PRECISION = 12
 #: its shortest edge.
 MIN_VOL_SAFETY = 1e-4
 
+#: WHAT A BAFFLED SNAP IS ALLOWED TO DO TO A CELL, and the three numbers that differ from the
+#: shipped set. A snap that moves nothing passes every quality control there is, which is how the
+#: delivered staircase read `Mesh OK` with non-orthogonality exactly 0: the controls are what the
+#: motion solver UNDOES a point displacement against, so on a mesh with no displacement they are
+#: free. Give the snap an interface to attract and they become the thing that decides how far it
+#: gets.
+#:
+#: `maxBoundarySkewness` 1 and not 20. The baffled interface is an INTERNAL face of the root mesh
+#: that snappy holds as a pair of boundary faces while the baffles exist, so this is the control
+#: that sees it. Tightening it is what keeps the attracted faces usable; the shipped 20 lets the
+#: snap drag a face into a shape `checkMesh` then refuses.
+#:
+#: `minVolRatio` and `minFaceWeight` OFF, at -1. Both are brakes on the neighbour-to-neighbour
+#: ratio either side of a face, and at the shipped 0.01 / 0.02 they stop the snap at the first
+#: cell the interface passes through - the arm that keeps them stalls with the wall still on the
+#: lattice. -1 is OpenFOAM's own "do not check" and is what arm q10 was built with.
+#:
+#: MEASURED, arm q10 on the delivered lattice (/home/rehaan/cust/q10): 32.88% of the CAD's
+#: off-axis wall area kept at 10 degrees against the CAD's own 30.43% and the staircase's 0.000%,
+#: the median wetted face 0.068 um from the CAD against 3.057 um, and ZERO extra cells.
+#:
+#: AND IT IS NOT A FREE TRADE: that mesh is REFUSED by the interface skewness gate, on four faces
+#: of 35,541 per region, at 4.09397225225 (fluid) and 4.12261148536 (solid) against checkMesh's
+#: hard 4.0. The refusal is the route's answer to report, not a reason to move the bar.
+BAFFLED_MAX_BOUNDARY_SKEWNESS = 1
+BAFFLED_MIN_VOL_RATIO = -1
+BAFFLED_MIN_FACE_WEIGHT = -1
+
 #: includedAngle for feature extraction. The value the shipped multiregion runner already uses, and
 #: the channel corners are the features that decide a channel's width.
 INCLUDED_ANGLE = 150
@@ -309,6 +337,85 @@ def surface_to_cell_zones(zoned, outside_point, *, want: str,
             + "actions\n(\n" + "".join(acts) + ");\n")
 
 
+#: The dictionary `native.stages` runs BEFORE the snap on a baffled plan, by name, because
+#: `topoSetDict.zones` is a different file that runs AFTER it. The two carry the same cellZone
+#: algebra on purpose - the post-snap pass has to re-read the surface once the cell centres have
+#: moved - and only this one goes on to build the faceZone.
+PRE_SNAP_DICT = "topoSetDict.pre"
+
+#: The faceSet the interface is collected into before it becomes a faceZone. One per zoned
+#: material, suffixed with the zone's name, so two zoned materials cannot overwrite each other's.
+IFACE_SET = "iface"
+
+
+def pre_snap_face_zones(zoned, outside_point, *, want: str,
+                        surface_dir: str = "constant/triSurface") -> str:
+    """Fill the interface faceZone BEFORE snappy runs, which is what makes the snap body-fit.
+
+    THE DELIVERED PLATE LEFT THIS ZONE DECLARED AND EMPTY. `dicts.snappy` writes
+    `faceZone <zone>` under `refinementSurfaces`, so the zone's NAME is in the mesh - and with
+    `castellatedMesh false` nothing ever puts a face in it: `faceLabels List<label> 0()` in the
+    delivered run's own `faceZones`, which is the same header-versus-contents trap
+    `native.cell_zones` warns about. snappy's `createZoneBaffles` then had nothing to convert, so
+    all 15 morph iterations attracted 0 of 0 points and the cells, faces and points came out
+    bit-identical - a 2,328.5 s no-op billed as a body-fitted wall.
+
+    `createZoneBaffles` HAS NO DICT KEY, and that is why this is a topoSet stage and not an entry.
+    Checked against the shipped binary (`strings` over snappyHexMesh and libsnappyHexMesh.so,
+    image 1:bd444ec2fa19): the only symbols are `meshRefinement::createZoneBaffles`,
+    `getZoneBafflePatches` and `mergeZoneBaffles` - C++ methods, no keyword anywhere. The switch
+    is whether the mesh carries a NON-EMPTY faceZone when snappy opens it, so the switch is this
+    dictionary and nothing else.
+
+    THE ALGEBRA, and every action here is load-bearing:
+
+        surfaceToCell -> cellSet <zone>Cells ; setToCellZone <zone>
+        zoneToCell + invert -> cellSet <want>Cells ; setToCellZone <want>
+        faceSet iface_<zone> = cellToFace(<zone>Cells, all), subset cellToFace(<want>Cells, all)
+        faceZoneSet <zone> = setsToFaceZone(faceSet iface_<zone>, cellSet <want>Cells)
+
+    The intersection of the two `cellToFace` sets is exactly the faces with one owner in the fluid
+    and one in the solid, which is the conjugate interface. `setsToFaceZone`'s cellSet is the
+    ORIENTATION and not a filter: a face whose owner lies in it is flipped, so every face of the
+    zone points the same way across the interface and the baffles come back as a conformal pair.
+
+    AND THE CELLS COME BACK UNCHANGED. The baffles are merged again at the end of the snap
+    (`mergeZoneBaffles`), so nothing is added: measured on the delivered lattice at 246,624 cells /
+    766,016 faces / 273,456 points in AND out of both arms, with `Created 35541 baffles` in the
+    baffled one and the split giving 144,938 + 101,686 either way.
+
+    ONE PAIR IS WHAT WAS BUILT. The algebra is per-material and is rendered for as many pairs as
+    it is given, which is what the three-region deliverable would need - but every arm measured
+    here zoned ONE surface, so a two-zone baffled mesh is rendered and not measured.
+
+    The containing material is the COMPLEMENT and never a zoned surface, for the same reason as in
+    `snappy` and `surface_to_cell_zones`: a surface that contains another cannot carry its own
+    zone.
+    """
+    pairs = tuple(zoned)
+    if not pairs or not all(s and z for s, z in pairs):
+        raise ValueError("the pre-snap faceZone needs at least one (surface, zone) pair")
+    if want in {z for _, z in pairs}:
+        raise ValueError(
+            f"the containing material {want!r} is also a zoned surface here. It is made by "
+            f"complement, so zoning it would leave `zoneToCell ... invert` selecting nothing and "
+            f"the faceZone would be empty - the delivered staircase's own shape")
+    # the cellZones first, because the faceZone's orientation set is one of them
+    acts = [surface_to_cell_zones(pairs, outside_point, want=want, surface_dir=surface_dir)
+            .split("actions\n(\n", 1)[1].rsplit(");", 1)[0]]
+    for _surf, zone in pairs:
+        iset = f"{IFACE_SET}_{zone}"
+        acts.append(
+            f"    {{ name {iset}; type faceSet; action new; source cellToFace;\n"
+            f"      set {zone}Cells; option all; }}\n"
+            f"    {{ name {iset}; type faceSet; action subset; source cellToFace;\n"
+            f"      set {want}Cells; option all; }}\n"
+            f"    {{ name {zone}; type faceZoneSet; action new; source setsToFaceZone;\n"
+            f"      faceSet {iset}; cellSet {want}Cells; }}\n")
+    return (HEAD.format(cls="dictionary", loc="system", obj="topoSetDict")
+            + "actions\n(\n" + "".join(acts) + ");\n")
+
+
 def min_vol_for(plan: Plan) -> float:
     """The absolute face-pyramid floor, from the plan's own cell VOLUME. See trap 2.
 
@@ -523,7 +630,7 @@ def add_layers_only(plan: Plan, *, patch: str, layers: int, region: str = "",
 def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
            surface: str = "", zone: str = "",
            zoned: tuple[tuple[str, str], ...] = (),
-           castellate: bool = True,
+           castellate: bool = True, baffled: bool | None = None,
            layers: int = 0, layer_patch: str = "") -> str:
     """The snap. One entry per ZONED SURFACE, and the material that contains them is the complement.
 
@@ -600,6 +707,12 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             f"body-fitted. A plan with a level on its surfaces IS the castellated recipe "
             f"(`Plan.castellated`); pass `castellate=True`, or plan with no level")
     mv = min_vol_for(plan)
+    # THE SNAP CONTROLS ARE THE PLAN'S OWN ANSWER, like `castellate` - see `Plan.baffled`. The
+    # kwarg exists so a harness can render both arms off one plan; the product passes nothing.
+    baf = bool(plan.baffled) if baffled is None else bool(baffled)
+    bskew = BAFFLED_MAX_BOUNDARY_SKEWNESS if baf else 20
+    fweight = BAFFLED_MIN_FACE_WEIGHT if baf else 0.02
+    vratio = BAFFLED_MIN_VOL_RATIO if baf else 0.01
     names = [s.rsplit(".", 1)[0] for s, _ in pairs]
     layer_block = layer_block_for(layer_patch, layers)
     geometry = "".join(f"    {s} {{ type triSurfaceMesh; name {n}; }}\n"
@@ -656,7 +769,7 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             # `minVol` it never needed changing for a 7.74 um cell. Nothing here is a guess.
             "meshQualityControls\n{\n"
             "    maxNonOrtho 75;\n"
-            "    maxBoundarySkewness 20;\n"
+            f"    maxBoundarySkewness {bskew:g};\n"
             "    maxInternalSkewness 4;\n"
             "    maxConcave 80;\n"
             f"    minVol {mv:.3g};\n"
@@ -664,8 +777,8 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             "    minArea -1;\n"
             "    minTwist 0.02;\n"
             "    minDeterminant 0.001;\n"
-            "    minFaceWeight 0.02;\n"
-            "    minVolRatio 0.01;\n"
+            f"    minFaceWeight {fweight:g};\n"
+            f"    minVolRatio {vratio:g};\n"
             "    minTriangleTwist -1;\n"
             "    nSmoothScale 4;\n"
             "    errorReduction 0.75;\n"
@@ -683,7 +796,7 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
             "mergeTolerance 1e-8;\n")
 
 
-def decompose_par(ranks: int) -> str:
+def decompose_par(ranks: int, *, preserve_face_zones: tuple[str, ...] = ()) -> str:
     """The decomposition the MESH stages run under, read by both decomposePar and redistributePar.
 
     `scotch`, which is the OPPOSITE of what the solve needs, and the reason it is safe here is
@@ -708,6 +821,21 @@ def decompose_par(ranks: int) -> str:
     plan that asks for layers, or a tail it does not recognise - the mesh is merged first and the
     tail including the split runs on one core, so the question does not arise there at all.)
 
+    `preserve_face_zones` IS NOT OPTIONAL ON A BAFFLED PLAN AND THE ROUTE IS DEAD IN PARALLEL
+    WITHOUT IT. A faceZone whose faces straddle a processor boundary cannot be baffled: snappy
+    FOAM-FATALs at `meshRefinementBaffles.C:937` with
+
+        Had 2815 baffles to create but encountered 2667 slave faces originating from patcheable
+        faces
+
+    measured at 8 ranks on this part. The constraint tells the decomposer to keep every face of
+    the named zones on one rank, and `redistributePar` then prints `Selecting
+    decompositionConstraint preserveFaceZones` and snappy prints the serial baffle count exactly -
+    `Created 20389 baffles` on the arm that was re-run both ways, and 35,541 on four arms at 8
+    ranks. `native._parallelise` puts it on `redistributePar` and NOT on `decomposePar`, because
+    the ladder's own `decomposePar` runs before the faceZone exists: there is nothing to preserve
+    yet, and the zone is built decomposed in the stage after it.
+
     So the only thing this decomposition has to do is put an equal number of cells on each rank.
 
     It must balance CELLS and not space. The refinement is local to the plan's fine box, so a
@@ -720,6 +848,12 @@ def decompose_par(ranks: int) -> str:
     """
     if int(ranks) < 2:
         raise ValueError(f"a decomposition needs at least 2 subdomains, got {ranks!r}")
+    keep = tuple(str(z) for z in preserve_face_zones)
+    cons = ""
+    if keep:
+        cons = ("constraints\n{\n"
+                f"    faces {{ type preserveFaceZones; zones ({' '.join(keep)}); enabled true; }}\n"
+                "}\n")
     return (HEAD.format(cls="dictionary", loc="system", obj="decomposeParDict") +
             f"numberOfSubdomains {int(ranks)};\n"
-            "method          scotch;\n")
+            "method          scotch;\n" + cons)

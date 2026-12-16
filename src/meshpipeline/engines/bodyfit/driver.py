@@ -297,6 +297,56 @@ def surface_levels_for(state, workspace=None, fluid_stl=None) -> tuple[int, str]
         f"measured to put this part's wall off an axis")
 
 
+def recipe_for(state, workspace=None, fluid_stl=None) -> tuple[int, bool, str]:
+    """WHICH of the two body-fitting recipes this attempt gets: (levels, baffled, why).
+
+    `surface_levels_for` answers whether this attempt has EARNED a body-fitted wall - the brief
+    requires one and the part has an angle to fit - and that question is unchanged. This answers
+    WHICH mechanism delivers it, and the answer is the pre-snap faceZone, not castellation.
+
+    THE TWO ARE BOTH MEASURED AND ONE IS FREE. Castellation reaches the wall by building a finer
+    shell: `CASTELLATED_PLATE_PRICE` puts the plate at 289,315,193 cells at its cheapest level,
+    4.151x the delivered 69,704,256, and `preflight.check_plan` then allows it on exactly one of
+    the six machines `contracts/mesh_machine` can give this route. The baffle recipe reaches the
+    same wall on the lattice the ladder already builds: ONE extra `topoSet` stage before the snap,
+    filling the interface faceZone that every delivered run left declared and empty, and
+    `createZoneBaffles` then has faces to attract. Measured on the delivered plate's own lattice,
+    control arm against baffled arm: 246,624 cells / 766,016 faces / 273,456 points IN AND OUT OF
+    BOTH, 144,938 fluid + 101,686 solid either way, a 35,541-face interface conformal to
+    1.387779e-17 m with its area equal to 1.95e-16 relative. ZERO extra cells, and a wall that
+    keeps 32.88% of the CAD's off-axis area at the 10 degree test where the staircase keeps
+    0.000% - with the median wetted face 0.068 um from the CAD against 3.057 um.
+
+    SO THE LEVELS ARE NOT WHAT A BODY-FITTED ASK BUYS ANY MORE. `BODY_FITTED_SURFACE_LEVELS` and
+    `plan.plan_castellated` stay exactly as they are and stay reachable - a caller that asks
+    `compose` for a level still gets the castellated plan, priced and refused by the same
+    machinery - but the route no longer spends 4.151x the cells on a mechanism the cheaper one
+    already delivers.
+
+    AND IT IS NOT FREE OF CONSEQUENCE, which is the part the customer has to decide. The arm this
+    wires - `dicts.BAFFLED_MAX_BOUNDARY_SKEWNESS` with the volume-ratio and face-weight brakes
+    released - is REFUSED by the interface skewness gate on four faces of 35,541 per region, at
+    4.09397225225 (fluid) and 4.12261148536 (solid) against checkMesh's hard 4.0. That refusal
+    travels; nothing here moves a bar to avoid it.
+
+    `surface_levels_for` IS CALLED WITH ALL THREE ARGUMENTS and that is deliberate: the two-
+    condition test is only two-condition if the coolant surface actually reaches it.
+    """
+    levels, why = surface_levels_for(state, workspace, fluid_stl)
+    if levels <= DEFAULT_SURFACE_LEVELS:
+        return levels, False, why
+    return DEFAULT_SURFACE_LEVELS, True, (
+        why.replace(
+            f"the local refinement is snappy's own castellation at level "
+            f"{BODY_FITTED_SURFACE_LEVELS} and there is no refineMesh ladder - the only recipe "
+            f"measured to put this part's wall off an axis",
+            "the interface faceZone is filled before the snap so snappy baffles it and the snap "
+            "attracts the wall onto the CAD. That is the shipped refineMesh lattice with ONE extra "
+            "topoSet stage and no extra cell: measured at the same cells, faces and points in and "
+            "out, against castellation's 4.151x. It is refused by the interface skewness gate on "
+            "four faces of 35,541 per region, and that refusal is reported rather than avoided"))
+
+
 def available_bytes(workspace) -> float:
     """The memory the plan is priced against: what one run may use of the machine THIS JOB got.
 
@@ -389,13 +439,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             return False, STOP_REVIEWED_CASE_REPEATS, run.outcome(
                 produced_deliverable=False, failure_marker=STOP_REVIEWED_CASE_REPEATS)
 
-    levels, levels_why = surface_levels_for(state, ws, fluid_stl)
-    logger.info("bodyfit: surface_levels=%d - %s - job_id=%s", levels, levels_why, job_id)
+    levels, baffled, levels_why = recipe_for(state, ws, fluid_stl)
+    logger.info("bodyfit: surface_levels=%d baffled=%s - %s - job_id=%s",
+                levels, baffled, levels_why, job_id)
     try:
         composed = await asyncio.to_thread(
             GEO.compose, rec, fluid_stl,
             cells_across=cells_across_for(fidelity),
-            surface_levels=levels,
+            surface_levels=levels, baffled=baffled,
             skin_bounds=skin_bounds(ws))
     except GEO.GeometryUnreadable as exc:
         # THE PART'S OWN GEOMETRY DID NOT SAY WHICH WAY ITS PASSAGES RUN. Refused here, before any
@@ -522,4 +573,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 __all__ = ["BODY_FITTED_SURFACE_LEVELS", "BUILD_FAILED", "DEFAULT_FIDELITY",
            "DEFAULT_SURFACE_LEVELS", "FIDELITY_ACROSS", "FIDELITY_ORDER",
            "GEOMETRY_UNREADABLE", "NO_COOLANT", "NO_SOURCE", "PLAN_REFUSED",
-           "available_bytes", "cells_across_for", "drive", "surface_levels_for"]
+           "available_bytes", "cells_across_for", "drive", "recipe_for",
+           "surface_levels_for"]

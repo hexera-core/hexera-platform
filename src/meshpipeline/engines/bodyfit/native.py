@@ -364,6 +364,30 @@ def stages(plan: Plan, *, solid_zone: str,
               "".join(dicts.feature_extract(s) if i == 0 else
                       dicts.feature_extract(s).split("}\n", 1)[1]
                       for i, (s, _) in enumerate(pairs))),
+    ]
+    # THE FACEZONE GOES IN BEFORE THE SNAP, AND THAT IS THE WHOLE BAFFLE RECIPE. `dicts.snappy`
+    # has always written `faceZone <zone>` under `refinementSurfaces`, so the zone's NAME was in
+    # the delivered mesh and nothing was ever in it - `faceLabels List<label> 0()`. snappy's
+    # `createZoneBaffles` had 0 faces to convert, the snap had 0 of 0 points to attract on all 15
+    # morph iterations, and the cells, faces and points came out bit-identical: the delivered
+    # "body-fitted" plate. Fill the zone here and the same snap, on the same lattice, with no
+    # extra cell anywhere, pulls the interface onto the CAD.
+    #
+    # It goes AFTER `surfaceFeatureExtract` and BEFORE the snap because it reads the mesh and the
+    # surface and writes zones; the extraction reads only the STL, so the order between those two
+    # is free and this is the order the arms were built in.
+    #
+    # The post-snap `zones` stage below STILL RUNS and still re-reads the surface: the cell centres
+    # have moved by then, so the classification this stage makes is not the one the split may use.
+    # The two dictionaries carry the same cellZone algebra on purpose and only this one goes on to
+    # build the faceZone - see `dicts.pre_snap_face_zones`.
+    if plan.baffled:
+        out.append(Stage(
+            "preSnapZones", ("topoSet", "-dict", f"system/{dicts.PRE_SNAP_DICT}"),
+            dicts.PRE_SNAP_DICT,
+            dicts.pre_snap_face_zones(pairs, inside_solid, want=solid_zone),
+            log="log.topoSet.pre"))
+    out += [
         # NO LAYERS IN THIS PASS, AND THAT IS NOT A CHOICE. `layerParameters` matches PATCH and
         # group names only. Asked for `<fluid>_to_<solid>` it found nothing, because the split has
         # not run; asked for the faceZone `fluid` it printed `Cannot find any patch or group names
@@ -425,13 +449,19 @@ def stages(plan: Plan, *, solid_zone: str,
         out.append(Stage(f"checkMesh.{region}",
                          ("checkMesh", "-constant", "-region", region),
                          log=f"log.checkMesh.{region}"))
-    return _parallelise(out, ranks)
+    return _parallelise(out, ranks,
+                       face_zones=tuple(z for _, z in pairs) if plan.baffled else ())
 
 
 
 #: The stage that puts the mesh back together on one core, and the name the runner watches for so
 #: it can drop the decomposed copy before the export stages need the disk.
 RECONSTRUCT_STAGE = "reconstructParMesh"
+
+#: The SECOND decomposition dictionary, the one `redistributePar` reads on a baffled plan. Separate
+#: from `decomposeParDict` because `decomposePar` runs before the faceZone exists and must not
+#: carry a constraint naming a zone that is not there yet - see `_parallelise`.
+PRESERVE_ZONES_DICT = "decomposeParDict.pfz"
 
 #: The split's own stage name. The runner watches for it because of WHAT THE PARALLEL SPLIT LEAVES
 #: BEHIND: `splitMeshRegions` writes each region's `system/<region>` dictionaries beside the mesh it
@@ -460,7 +490,8 @@ def _region_of(st: Stage) -> str:
     return ""
 
 
-def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
+def _parallelise(chain: list[Stage], ranks: int, *,
+                 face_zones: tuple[str, ...] = ()) -> list[Stage]:
     """WHAT RUNS WIDE. Everything from blockMesh to the last `checkMesh` runs under mpirun, and the
     mesh is put back together LAST, once per delivered region.
 
@@ -539,8 +570,31 @@ def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
     for st in chain[1:snap_at + 1]:
         tool = st.argv[0] if st.argv else ""
         if st.name == "snappyHexMesh":
-            out.append(Stage("redistributePar", ("redistributePar", "-overwrite"),
-                             log="log.redistributePar", ranks=ranks))
+            # A BAFFLED PLAN REDISTRIBUTES WITH `preserveFaceZones` OR THE ROUTE IS DEAD AT 8
+            # RANKS. A faceZone face that straddles a processor boundary cannot be baffled, and
+            # snappy does not warn - it FOAM-FATALs at `meshRefinementBaffles.C:937`, "Had 2815
+            # baffles to create but encountered 2667 slave faces originating from patcheable
+            # faces", measured on this part. The constraint goes on THIS stage and not on
+            # `decomposePar` above, because the zone does not exist yet when that one runs: the
+            # ladder is decomposed first, `preSnapZones` builds the zone decomposed, and this is
+            # the first decomposition that has anything to preserve. With it the log prints
+            # `Selecting decompositionConstraint preserveFaceZones` and snappy prints the SERIAL
+            # baffle count, exactly.
+            #
+            # `-decomposeParDict` and a file of its own, rather than overwriting the one
+            # `decomposePar` read: a stage owns one dictionary here, and the two decompositions
+            # genuinely differ.
+            if face_zones:
+                out.append(Stage(
+                    "redistributePar",
+                    ("redistributePar", "-overwrite",
+                     "-decomposeParDict", f"system/{PRESERVE_ZONES_DICT}"),
+                    PRESERVE_ZONES_DICT,
+                    dicts.decompose_par(ranks, preserve_face_zones=face_zones),
+                    log="log.redistributePar", ranks=ranks))
+            else:
+                out.append(Stage("redistributePar", ("redistributePar", "-overwrite"),
+                                 log="log.redistributePar", ranks=ranks))
             out.append(replace(st, ranks=ranks))
         elif tool in ("topoSet", "refineMesh"):
             out.append(replace(st, ranks=ranks))
@@ -586,6 +640,17 @@ def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
 
 
 # --------------------------------------------------------------------- reading the verdicts --
+#: `Created N baffles in = T s`, which is the one line that says the pre-snap faceZone was not
+#: empty. A baffled run that prints `Created 0 baffles` is the delivered staircase again, and
+#: nothing else in this log would say so: the snap still exits 0 and still reports the same cell
+#: count in and out, because that is what a no-op looks like.
+_BAFFLES = re.compile(r"Created (\d+) baffles")
+
+#: The parallel failure this route dies on without `preserveFaceZones`, read so a refusal can name
+#: its own cause instead of a line number. From `meshRefinementBaffles.C:937`.
+_BAFFLE_SPLIT = re.compile(
+    r"Had (\d+) baffles to create but encountered (\d+) slave faces")
+
 _SNAPPED = re.compile(r"Snapped mesh\s*:\s*cells:(\d+)")
 _LAYERED = re.compile(r"Layer mesh\s*:\s*cells:(\d+)")
 #: Always written, by a snap pass and by a layers-only pass alike, which is why the layers-only
@@ -696,7 +761,19 @@ def snappy_verdict(log: str) -> dict:
     layered = _LAYERED.findall(log)
     block = faces_in_error(log)
     detected = _DETECTED.search(log)
+    baf = _BAFFLES.findall(log)
+    split_fatal = _BAFFLE_SPLIT.search(log)
     breakdown = {
+        # HOW MANY FACES THE SNAP HAD TO ATTRACT, which on this route is the difference between a
+        # body-fitted wall and the staircase that was delivered as one. None when the line is
+        # absent (every run before the pre-snap faceZone existed); 0 when the zone was there and
+        # empty, which is the no-op the delivered plate was.
+        "baffles": int(baf[-1]) if baf else None,
+        # THE PARALLEL FAILURE, NAMED. Without `preserveFaceZones` on the redistribution an
+        # interface face lands on a processor boundary and snappy FOAM-FATALs at
+        # `meshRefinementBaffles.C:937`. The pair is (baffles wanted, slave faces met).
+        "baffle_split": (int(split_fatal.group(1)), int(split_fatal.group(2)))
+                        if split_fatal else None,
         "faces_in_error": block["counts"],
         "faces_in_error_unnamed": block["unnamed"],
         "faces_in_error_sum": block["total"],
@@ -706,10 +783,15 @@ def snappy_verdict(log: str) -> dict:
         "illegal_before_snap": int(detected.group(1)) if detected else None,
     }
     if not finals:
+        why = ("the log carries no final 'Finished meshing ...' line, so this stage did not reach "
+               "a verdict. A missing verdict is not a clean one.")
+        if split_fatal:
+            why += (f" It died baffling the interface: {split_fatal.group(1)} baffles wanted and "
+                    f"{split_fatal.group(2)} slave faces met, which is a faceZone face sitting on "
+                    f"a processor boundary. The redistribution needs the `preserveFaceZones` "
+                    f"constraint - see `native.PRESERVE_ZONES_DICT`.")
         return {"finished": False, "illegal": None, "snapped_cells": None, "layer_cells": None,
-                **breakdown,
-                "why": "the log carries no final 'Finished meshing ...' line, so this stage did "
-                       "not reach a verdict. A missing verdict is not a clean one."}
+                **breakdown, "why": why}
     kind, count = finals[-1]
     return {
         "finished": True,
