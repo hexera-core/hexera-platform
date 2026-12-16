@@ -1,11 +1,11 @@
 # Responsibility: Refuse a body-fitted run before the mesher starts, through the shared refusal record, when the plan already decides it will fail.
-# Owns: turning plan.py's three refusals into a PreflightRefusal with the right failure cause.
+# Owns: turning plan.py's three refusals into a PreflightRefusal with the right failure cause, and the WALL FIT refusal, whose bar is a gate's and not the plan's.
 # Boundaries: it refuses; it never changes a plan to make one fit. Deciding the plan is plan.py's, reporting it is pipeline/executor.py's.
-"""The three things about a body-fitted plan that are known before any mesher runs.
+"""The four things about a body-fitted plan that are known before any mesher runs.
 
 Job ac1daa3e meshed a car for 26 minutes, twice, then failed on something readable from the case
-before snappyHexMesh started. All three refusals here are that shape: arithmetic that settles the
-run.
+before snappyHexMesh started. All four refusals here are that shape: arithmetic, or a measurement
+already taken, that settles the run.
 
   PLACEMENT. Is the box we would mesh on the geometry we are meant to mesh. Asked FIRST, because
   the other two are about the mesh and both of them pass on a box of the right size in the wrong
@@ -32,6 +32,12 @@ run.
   for that. Nothing here measures or refuses a plan whose snap cannot finish in the time available,
   and that is the gap this refusal does not cover.
 
+  WALL FIT. Does the recipe this plan was composed with deliver the body-fitted wall it was asked
+  for. `refuse_for_wall_fit` below carries the measurement and the arithmetic; the short of it is
+  that a BAFFLED plan is the engine's answer to "the walls must follow the CAD", and the mesh that
+  recipe builds is refused by two of this engine's own gates - every time, on the same inputs, and
+  five hours into a plate.
+
 WHY THE CAUSE MATTERS AS MUCH AS THE REFUSAL. A memory refusal prices the mesh against a limit of
 OURS - the customer's file is sound, the approved setup is sound, and the number that stopped it is
 a box we did not provision. `CELL_BUDGET` says that. Reaching for `NOT_BUILT` would have the user
@@ -54,6 +60,86 @@ from meshpipeline.engines.bodyfit.plan import (
 
 #: The gate these stand in for, so the classifier and the planner read one key for both.
 REFUSAL_GATE = "bodyfit_plan"
+
+#: WHAT THE BAFFLE RECIPE KEEPS OF THE CAD'S ANGLED WALL, as a share of the CAD's own off-axis area
+#: in the same window - `measure.offaxis_pair` at the 10 degree test, judged by `gates.gate_angle`.
+#: Measured 15 December 2026 by driving the product's own two gates over every arm of the recipe
+#: that exists, on the delivered plate's own lattice in the 246,624-cell window, in the fine box's
+#: own depth band (`system/topoSetDict.fine`, y 21.610178 to 33.446178 mm), which is the band
+#: `runner._measure_region` hands the measurement on a real run:
+#:
+#:     arm                       recipe                             kept      checkMesh  skewness
+#:     /home/rehaan/cust/rbz/ctl the shipped ladder, no baffle        0.0000%  Mesh OK    2.9756
+#:     /home/rehaan/cust/rbz/q025 baffled, maxBoundarySkewness 0.25  19.1074%  Mesh OK    2.9756
+#:     /home/rehaan/cust/rbz/rser baffled, serial                    32.8323%  FAILED     4.0940
+#:     /home/rehaan/cust/rbz/baf  baffled, 8 ranks - WHAT SHIPS      36.6623%  FAILED     5.7415
+#:     /home/rehaan/cust/pB       baffled, both brakes kept          43.0476%  FAILED     9.3681
+#:
+#: THE LADDER IS MONOTONE: every point of angled wall this recipe buys is paid for in interface
+#: skewness, and the whole family tops out at 43.0476% with a skewness 2.34x the bar. So no setting
+#: of it clears `gates.ANGLE_RETENTION`, and the two ends below are the ones worth quoting - the
+#: best it has ever reached, and the best it reaches with the one brake that makes checkMesh say
+#: `Mesh OK` on both regions.
+#:
+#: THE BAND IS NAMED BECAUSE IT MOVES THE FIGURE AND NOT THE VERDICT. Over the whole patch
+#: (`band=None`) the same arms read 35.6758% and 18.6082% - 19 faces outside the band - which is
+#: the 35.68% `driver.recipe_for` and `plan.Plan.baffled` quote. Both readings are under the floor.
+BAFFLED_KEPT_BEST = 0.366623
+BAFFLED_KEPT_CLEAN = 0.191074
+
+#: The interface skewness the arm that keeps the most reads, per region, against
+#: `gates.INTERFACE_SKEW_BAR` - which is checkMesh's own 4.0, so checkMesh refuses it too
+#: (`***Max skewness = 5.74151166835, 7 highly skew faces detected` and `Failed 1 mesh checks.` on
+#: both regions of /home/rehaan/cust/rbz/baf).
+BAFFLED_WORST_SKEW = (5.74151166835, 5.73983714137)
+
+
+def refuse_for_wall_fit(plan: Plan) -> str:
+    """Why a body-fitted ask cannot be delivered by the recipe it reaches, or "" when it can.
+
+    THE DEFECT THIS EXISTS TO STOP, which shipped on 14 December and is what a customer met. A
+    brief that requires a body-fitted wall reaches `driver.recipe_for`, which returns the baffle
+    recipe, and the mesh that recipe builds is refused by TWO of this engine's own gates:
+    `gates.gate_angle` on the angled wall it did not keep, and `gate_check_mesh` /
+    `gates.gate_interface_skew` on the skewness the snap put in the interface. On the plate that is
+    5.00 h of meshing per attempt, every attempt the builder allows, each one deterministic and
+    identical - and then a refusal whose own advice (`contracts/failure_cause._staircase`) is "tell
+    me to use a body-fitted mesh for this part", which is the request that started it.
+
+    IT IS THE RECIPE THAT IS REFUSED AND NOT THE PART, which is why this reads no measurement of
+    the part. `BAFFLED_KEPT_BEST` above is the whole family measured through the product's own
+    gates: the arm that keeps the most angled wall reaches 36.6623% and fails checkMesh at 5.74,
+    the arm that passes checkMesh keeps 19.1074%, and the ladder between them is monotone. No plan
+    built this way is deliverable, and no part-dependent test could change that.
+
+    AND THE 80% FLOOR IS NOT UNREACHABLE - measured, and it is what makes this a refusal of the
+    recipe and not of the gate. snappy's own castellation reaches it on the same surface
+    (/home/rehaan/cust/snapexp): arm D4, castellating to the delivered plate's own wall cell, keeps
+    95.0101% of the CAD's angled wall, and arm B4 keeps 88.4903% with `Mesh OK` on both regions and
+    `Detected 0 illegal faces`. Neither is deliverable either - D4 finishes with 1,908 illegal faces
+    and max skewness 9.99236280998, and B4's 896-cell background puts 3.25 cells across the
+    98.2422 um passage where `FLOOR_CELLS_ACROSS` asks for 12 and `refuse_for_resolution`'s own
+    snap floor asks for 6.46 - but between them they refute "no mesh can pass this gate". The gate
+    is right. This engine has no recipe that reaches it on a mesh it can also deliver, and saying
+    so before the mesher is the only honest shape left.
+
+    A PLAN THAT IS NOT BAFFLED IS NOT THIS ASK and is untouched: the shipped ladder delivers a
+    lattice-aligned wall and `driver.surface_levels_for` says so in the words the customer used.
+    """
+    if not plan.baffled:
+        return ""
+    from meshpipeline.engines.bodyfit.gates import ANGLE_RETENTION, INTERFACE_SKEW_BAR
+
+    return (f"a body-fitted wall was required, and the recipe this route reaches for it - the "
+            f"pre-snap interface faceZone - is measured not to deliver one. The arm that keeps the "
+            f"most angled wall keeps {BAFFLED_KEPT_BEST * 100:.2f}% of the CAD's, where "
+            f"gates.gate_angle requires {ANGLE_RETENTION * 100:.0f}%, and its interface reads "
+            f"{BAFFLED_WORST_SKEW[0]:.6g} and {BAFFLED_WORST_SKEW[1]:.6g} skewness against the "
+            f"{INTERFACE_SKEW_BAR:g} that gates.gate_interface_skew and checkMesh both apply, so "
+            f"checkMesh refuses it as well. The arm that passes checkMesh keeps "
+            f"{BAFFLED_KEPT_CLEAN * 100:.2f}%, further under the floor, and the ladder between "
+            f"them is monotone. This plan would build a mesh this engine refuses, in full, every "
+            f"time, so it is refused here instead of after the mesher")
 
 
 def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_bounds: dict,
@@ -123,6 +209,31 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float, surface_
                  # all. Empty when the caller did not say, which keeps the generic wording.
                  "fidelity": str(fidelity or ""),
                  "coarser_fidelity": str(coarser_fidelity or "")}
+    # WALL FIT LAST, so that every refusal that was already reachable keeps its own words. A plan
+    # that is also misplaced, under-resolved or over memory is told about THAT first: those are
+    # facts about this plan, and this one is a fact about the recipe, which is the same on every
+    # plan built with it. It is only reached by a plan that would otherwise have gone to a mesher.
+    #
+    # MESH_QUALITY AND NOT CELL_BUDGET OR GEOMETRY_REJECTED. Nothing here is a machine we did not
+    # provision and nothing here is a fault in the file: the mesh would be built, and it would be
+    # refused on what its walls and its interface came out as. `facts["wall_fit"]` is what
+    # `contracts/failure_cause._wall_fit` renders from - a sibling of the `staircase` branch, told
+    # to a customer who has already asked for the body-fitted mesh that branch recommends.
+    if not why:
+        from meshpipeline.engines.bodyfit.gates import ANGLE_RETENTION, INTERFACE_SKEW_BAR
+
+        why = refuse_for_wall_fit(plan)
+        cause = FailureCause.MESH_QUALITY.value
+        facts = {"wall_fit": True,
+                 "kept_pct": round(BAFFLED_KEPT_BEST * 100, 4),
+                 "kept_clean_pct": round(BAFFLED_KEPT_CLEAN * 100, 4),
+                 "skew": list(BAFFLED_WORST_SKEW),
+                 # the two bars, read off the gates rather than restated, so a bar that moves
+                 # moves the sentence the customer reads with it
+                 "retention_floor_pct": round(ANGLE_RETENTION * 100, 4),
+                 "skew_bar": INTERFACE_SKEW_BAR,
+                 # a refusal about OUR recipe, never about their file
+                 "ours_not_theirs": True}
     if not why:
         return None
     refusal = PreflightRefusal(gate=REFUSAL_GATE, cause=cause,

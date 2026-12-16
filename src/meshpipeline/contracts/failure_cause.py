@@ -440,9 +440,51 @@ def _staircase(f: Mapping) -> tuple[str, str]:
             "will tell you what it costs before it runs.")
 
 
+def _wall_fit(f: Mapping) -> tuple[str, str]:
+    """A body-fitted wall that was ASKED FOR and that this engine has no recipe to deliver.
+
+    THE SIBLING OF `_staircase` AND THE ANSWER TO IT. `_staircase` tells a customer whose walls came
+    out on the lattice to "tell me to use a body-fitted mesh for this part and I will plan one". On
+    14 December a customer did exactly that, the recommendation flipped to the body-fitted engine on
+    the turn they wrote the words, and the route then built a mesh its own gates refuse - and told
+    them, through the branch below, that their cells were badly shaped. Saying the same thing again
+    to the person who already took the advice is the one sentence that must not be reachable from
+    here, so this branch says what was asked, what the recipe reaches, and what the two choices are.
+
+    NO MESH WAS BUILT, and that is said first: it is the difference between this and every other
+    MESH_QUALITY sentence, and it is the only part of it the customer is being charged nothing for.
+    """
+    kept = _as_number(f.get("kept_pct"))
+    floor = _as_number(f.get("retention_floor_pct"))
+    clean = _as_number(f.get("kept_clean_pct"))
+    skew = [float(s) for s in (f.get("skew") or []) if isinstance(s, (int, float))]
+    bar = _as_number(f.get("skew_bar"))
+    said = ""
+    if kept is not None and floor is not None:
+        said = (f": the way it fits walls to a surface reaches {kept:.0f}% of your part's angled "
+                f"wall where it has to reach {floor:.0f}%")
+        if skew and bar is not None:
+            said += (f", and the mesh it gets there with is one OpenFOAM's own checker refuses - "
+                     f"{max(skew):.2f} skewness against a limit of {bar:g}")
+        if clean is not None:
+            said += (f". Settled down until that checker passes, the same recipe reaches "
+                     f"{clean:.0f}%")
+    return ("No mesh was built, and nothing was spent on one. You asked for walls that follow your "
+            "CAD surface, and this mesher has no setting that delivers them on a mesh it would "
+            "also accept" + said + ".",
+            "Two ways forward, and the choice is yours. I can build the mesh this engine does "
+            "deliver - walls squared onto its own grid, every cell well formed - and tell you "
+            "exactly how far each wall face sits from your surface, so you can judge whether that "
+            "matters for what you are solving. Or, if the wall has to be on the surface, say so and "
+            "I will come back with what a surface-fitted mesh of this part would take and what it "
+            "would cost, before anything runs.")
+
+
 def _quality(f: Mapping) -> tuple[str, str]:
     if f.get("fea"):
         return _fea_quality(f)
+    if f.get("wall_fit"):
+        return _wall_fit(f)
     if f.get("staircase"):
         return _staircase(f)
     unmeasured = [str(u) for u in (f.get("unmeasured") or [])]
