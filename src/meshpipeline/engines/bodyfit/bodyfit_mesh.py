@@ -2585,23 +2585,26 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     grouped = group_layers(ws, spec, V, T, first=first, growth=growth, n=n, rec=rec)
     if grouped is not None:
         # LAYERS ON CHOSEN FACES: each spot its own group's count (a stepped column) and first layer, bare where 0
-        g_scale, g_first, g_bare, g_top = grouped
-        stepped = True
+        # (each column its group's own stack cut at its count, prism_layers.own_heights; a mark's thinner first layer
+        # re-spaces it there as anywhere)
+        g_scale, g_own, g_bare = grouped
+        # CFDREQ-64 amended (16 Dec): counted per spot only where the groups ask different counts (a column steps
+        # down from one group's count to the other's); groups of one count are scaled whole, so the stack tapers to a
+        # bare face by its height over a few wall cells (_ratio_limit) instead of a stair of single-layer steps whose
+        # flat cells reached 78.6 degrees on a gentle group (wing, 0.1 mm at 1.1 beside bare faces)
+        stepped = stepped or len(group_counts(spec, n)) > 1
         plan = g_scale if plan is None else np.minimum(plan, g_scale)
         bare = g_bare if bare is None else (bare | g_bare)
-        if g_first is not None:
-            # a mark's thinner first layer wins where there is one; elsewhere the group's own (over 1 where it grows
-            # gentler than the stack: a plain minimum with the marks' 1s took that away - v2412 lab, 16 Dec)
-            first_at = g_first if first_at is None else np.where(first_at < 1.0 - 1e-9,
-                                                                 np.minimum(first_at, g_first), g_first)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
-                     plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
-                     stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
+                     plan_scale=plan, keep_first=keep is not None and grouped is None,
+                     first_floor=keep if keep is not None else 1.0, stepped=stepped, keep_count=keep_count,
+                     room_cap=room, top_profile=top_profile_of(spec) if grouped is None else None,
                      gap_cache=gap_cache, asked=asked, first_at=first_at,
-                     top_at=g_top if grouped is not None else None)
+                     own=g_own if grouped is not None else None)
     got_said = rec.get("layers_said")
     said: dict = got_said if isinstance(got_said, dict) else {}
-    if FEWER_LAYERS_ON[0] and not stepped and n >= 2 and float(said.get("covered_share", 1.0)) < FEWER_TRY_BELOW:
+    if (FEWER_LAYERS_ON[0] and not stepped and grouped is None and n >= 2
+            and float(said.get("covered_share", 1.0)) < FEWER_TRY_BELOW):
         # LAY-tmp3: the stack missed much of the wall whole (every asked layer or none at a spot): the same wall built
         # again with each spot holding the asked layers it can (fewer, at their asked heights); kept when it covers more
         rec2: dict = {}
@@ -2678,16 +2681,24 @@ def _ascii_triangles(path: Path) -> np.ndarray | None:
     return np.asarray(v, dtype=float).reshape(-1, 3, 3) if v and len(v) % 3 == 0 else None
 
 
+def group_counts(spec: dict, n: int) -> set[int]:
+    """CFDREQ-64: the layer counts the groups (and the rest of the wall) ask, over 0 and at most `n`."""
+    got = {min(int(g.get("count") or 0), n) for g in spec.get("layer_groups") or [] if g.get("file")}
+    got.add(min(int(spec.get("layers_rest") or 0), n))
+    got.discard(0)
+    return got
+
+
 def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int,
-                 rec: dict) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray | None] | None:
-    """CFDREQ-64, LAYERS ON CHOSEN FACES (spec["layer_groups"]: {faces, count, first_m, file}; spec["layers_rest"]
-    on the rest of the wall): per wall node (V in mm) (the stepped column's scale that holds its count, its first
-    layer as a share of the column's, or None when every spot keeps it, bare, the share of the column's height kept
-    or None). A wall triangle takes the group whose faces it lies on (cfd_layers_here.on_picked); a node the largest
-    count of its triangles and that triangle's first layer, so a chosen face is covered to its edges and the stack
-    steps down on the face beside it. The stack is planned from the thickest first layer asked (`first`): a group
-    with a thinner one keeps its column at its own planned height (its count from its first, at the wall's growth),
-    so every group's count, first layer and depth are the ones asked. None with no groups."""
+                 rec: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """CFDREQ-64, LAYERS ON CHOSEN FACES (spec["layer_groups"]: {faces, count, first_m, growth, file};
+    spec["layers_rest"] on the rest of the wall): per wall node (V in mm) (the stepped column's scale that holds its
+    count, (nv, 2) its group's own first layer in mm and growth, bare). A wall triangle takes the group whose faces it
+    lies on (cfd_layers_here.on_picked); a node the largest count of its triangles and that triangle's first layer and
+    growth, so a chosen face is covered to its edges and the stack steps down on the face beside it. The stack is
+    planned from the thickest first layer at the fastest growth asked (`first`, `growth`): each column holds its own
+    group's stack cut at its count (prism_layers.own_heights), so every group's count, first layer and growth are the
+    ones asked, and a column a step lower keeps its full neighbour's levels. None with no groups."""
     from meshpipeline.engines import cfd_layers_here as LH
     from meshpipeline.engines.bodyfit import prism_layers as PL
     groups = [g for g in spec.get("layer_groups") or [] if g.get("file")]
@@ -2724,23 +2735,10 @@ def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: f
     node_growth[nodes[o][last]] = g3[o][last]
     H = PL.stack_heights(first, growth, n)
     scale = np.where(node > 0, H[node] / float(H[-1]), 0.0)
-    # the column's own top: its count of layers from its own first layer at the wall's growth, under the stepped
-    # column's (H[count], planned from the thickest first); its first layer as a share of the column's once lowered
-    tops: dict[tuple[float, float, int], float] = {}
-
-    def own(f: float, g: float, k: int) -> float:
-        key = (f, g, k)
-        if key not in tops:
-            tops[key] = float(PL.stack_heights(f, g, k)[-1]) if k > 0 else 0.0
-        return tops[key]
-    own_top = np.array([own(float(f), float(g), int(k)) for f, g, k in zip(node_first, node_growth, node)])
-    top = np.where(node > 0, np.clip(own_top / np.maximum(H[np.clip(node, 0, n)], 1e-300), 0.0, 1.0), 1.0)
-    # B8: over 1 where the group grows gentler than the stack (its own first layer under its own, lower top)
-    share = np.where(node > 0, np.clip(node_first / np.maximum(float(H[1]) * top, 1e-300), 0.0, None), 1.0)
+    own = np.column_stack([np.where(node > 0, node_first, 0.0), node_growth])
     rec["layer_groups"] = {"rule": RULE_GROUPS, "groups": rows, "rest": int(spec.get("layers_rest") or 0),
-                           "bare_nodes": int((node == 0).sum()), "nodes": int(len(V))}
-    return (scale, (share if (np.abs(share - 1.0) > 1e-9).any() else None), node == 0,
-            (top if (top < 1.0 - 1e-9).any() else None))
+                           "bare_nodes": int((node == 0).sum()), "nodes": int(len(V)), "own_stack_rule": PL.RULE_OWN_STACK}
+    return scale, own, node == 0
 
 
 def group_cover(ws: Path, spec: dict) -> dict:
@@ -2811,7 +2809,8 @@ def group_thin_words(ws: Path, spec: dict) -> tuple[str, list[dict]]:
         if got is None or not len(got[0]):
             continue
         per, _why = census(Path(ws) / "constant" / "polyMesh", n, {"on": got[0]}, planned_first_m=first)
-        bl = built_layers(per, n, planned_stack_m=P.stack_height(first, growth, n))
+        # (the planned depth at the group own growth, not at the stack fastest)
+        bl = built_layers(per, n, planned_stack_m=P.stack_height(first, float(g.get("growth") or growth), n))
         if not bl:
             continue
         faces = ", ".join(str(f) for f in g.get("faces") or [])
