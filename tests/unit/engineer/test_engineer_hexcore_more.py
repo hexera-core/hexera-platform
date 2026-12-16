@@ -45,7 +45,10 @@ def test_quality_limits_set_what_the_hex_core_can_and_are_measured_after(tmp_pat
                              {"parts": [], "faces": [], "edges": []}, applied)
     assert abs(plan["growth_rate"] - 0.2) < 1e-9
     note = applied[0]["note"]
-    assert "no setting tighter than checkMesh's 70" in note and "squares faces past" in note
+    # B10 (d44fe8953): a limit under checkMesh's 70 is worked on by the band mend after the build, and what it
+    # cannot square is said with the closest reached and why
+    assert "band mend squares the faces past 60" in note and "the closest it reached is said with why" in note
+    assert "squares faces past checkMesh's 4" in note
     (tmp_path / "log.checkMesh").write_text("    Max aspect ratio = 41.5 OK.\n")
     rows = HC._limits_built(tmp_path, plan, {"max_non_ortho": 67.1, "max_skewness": 2.5}, applied)
     assert rows["max_non_ortho"]["met"] is False and rows["max_skewness"]["met"] and rows["max_aspect_ratio"]["met"]
