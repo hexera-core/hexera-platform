@@ -121,7 +121,7 @@ def stages(plan: Plan, *, solid_zone: str,
     contains another costs. There is NO check of that rule on this path and none is needed: the
     product's `zoned` is `driver.drive`'s one-element literal, so one surface cannot contain
     another. The citation that used to stand here named `plan.zones_are_separable`, which had no
-    caller in `src/` at all.
+    caller in `src/` at all and is deleted.
 
     The three-region deliverable passes two pairs, which emits one `surfaceFeatureExtract` per
     surface and one `complement` over both zones.

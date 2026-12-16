@@ -194,8 +194,12 @@ def test_the_product_names_exactly_one_zoned_surface():
 
     `plan.zones_are_separable` used to refuse that state and had NO caller in `src/` - the third
     check on this engine found with none - while three product docstrings cited it as "the check".
-    It is deleted from the product and lives in its one caller,
-    `devtools/semiconductor/bodyfit_engine_three.py`, whose boxes an operator types.
+    It is deleted. Moving it to its one caller anywhere
+    (`devtools/semiconductor/bodyfit_engine_three.py`) was tried first and measured: that file
+    builds the coolant box and `chip_box` from the SAME x0/x1/z0/z1 with y bands fixed 1.5 mm apart
+    by constants, so the check returned "" for every `--wide` (0.25 to 1e6) and `--window` (the fin
+    field, the 5 h 50 m window, +-1 m, a 0.2 um slit) it accepts. Unfalsifiable there too, so it is
+    gone rather than re-homed.
 
     What replaces it is this: the product writes ONE pair, so there is no second surface to contain
     or be contained. If this test fails because a second zoned surface was added, the rule is live

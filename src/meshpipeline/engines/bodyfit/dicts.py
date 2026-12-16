@@ -47,12 +47,13 @@ that looks like success:
      `[[fluid.stl, fluid]]` - the only writer of that key in `src/` - and the CONTAINING material
      is never a zoned surface at all: it is the COMPLEMENT, which `topoSet` makes after meshing,
      and `_checked_pairs` raises if its name turns up among the pairs. One zoned surface cannot
-     contain another. `plan.zones_are_separable` used to be cited here as "the check" and had no
-     caller in `src/`; it is now in `devtools/semiconductor/bodyfit_engine_three.py`, whose two
-     boxes an operator types, and whose docstring carries the measurement above. It also used to
-     say the failure was a flood of `findCellZoneInsideWalk ... but already marked as being in
-     zone <name>` once per cell and that "the later dict entry wins" - that line appeared ZERO
-     times on the nested arm, and it is the CONTAINING entry that takes everything.
+     contain another. `plan.zones_are_separable` used to be cited here as "the check" and is
+     DELETED: it had no caller in `src/`, and its one caller anywhere
+     (`devtools/semiconductor/bodyfit_engine_three.py`) built both boxes from the same x/z with y
+     bands that cannot overlap, so it returned "" for every `--wide` and `--window` that file
+     accepts. It also said the failure was a flood of `findCellZoneInsideWalk ... but already
+     marked as being in zone <name>` once per cell and that "the later dict entry wins" - that line
+     appeared ZERO times on the nested arm, and it is the CONTAINING entry that takes everything.
 
 And one that is not a trap but a lever worth 2x: `locationInMesh` goes in the SOLID, not the fluid.
 In the fluid the castellation deletes the solid and there is nothing left for a second zone to be

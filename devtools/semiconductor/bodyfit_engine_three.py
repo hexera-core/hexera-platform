@@ -5,9 +5,9 @@ Nothing in this file writes a dictionary. `plan.plan_for_passages` sizes it, `na
 every stage and renders every dict through `dicts`, and `measure`/`gates` judge the result. If any
 of that has drifted from what was measured, the mesh either does not come out or does not pass.
 
-`zones_are_separable` is the one check that is this file's OWN and not the engine's, and it is
-below rather than in `plan.py` for the reason its docstring gives: the product cannot reach the
-state it refuses, and an operator typing two boxes can.
+THE ZONE-RULE CHECK IS GONE, both from here and from `plan.py`. See the note at its old call site
+in `main` for the measurement: it could not return a refusal for any `--wide` or `--window` this
+file accepts, and nothing in `src/` ever called it.
 
 Run: .venv/bin/python3 -I /home/rehaan/af/engine_three.py [case dir]
 """
@@ -449,59 +449,6 @@ def _stage_ended(log: Path) -> bool | None:
     return bool(re.search(r"^(End|Finished meshing)", t, re.M))
 
 
-def zones_are_separable(boxes, *, tol: float = 0.0) -> str:
-    """Why these TYPED surfaces cannot each carry a cellZone, or "" when they can.
-
-    OPERATOR'S CHECK, AND IT LIVES HERE BECAUSE THIS IS THE ONLY PLACE THE STATE EXISTS. The rule
-    is: NO ZONED SURFACE MAY CONTAIN ANOTHER. It cannot be broken by the product - `driver.drive`
-    cuts ONE surface out of the CAD and writes `zoned` as a one-element literal, and the containing
-    metal is made by `dicts.complement_zone` and never zoned - so this check sat in `plan.py` with
-    no caller in `src/` at all and three product docstrings citing it as "the check". Here the two
-    boxes come from `--window`/`--plate` and `CHIP_BOX`, an operator types them, and one typed
-    around the other is a real typo.
-
-    WHAT NESTING ACTUALLY DOES, measured rather than quoted - two boxes (outer 0.2..0.8, inner
-    0.4..0.6 m), each a closed STL carrying `cellZoneInside inside`, through `dicts.snappy` and
-    `dicts.block_mesh` on an 8,000-cell background, snappyHexMesh in image 1:bd444ec2fa19
-    (OpenFOAM 2412):
-
-        nested    zoneOuter size:12802   zoneInner size:0      exit 0
-        disjoint  zoneLeft  size:10272   zoneRight size:10272  exit 0
-
-    So the damage is real and silent - the inner material gets NO zone, `splitMeshRegions
-    -cellZonesOnly` then has a region that is not there, and snappy exits 0 saying so in two lines
-    of a log nothing reads.
-
-    BUT NOT THE DAMAGE THIS DOCSTRING USED TO CLAIM, and the correction matters because the claim
-    was what made the dead check read as live protection. It said OpenFOAM "floods
-    `findCellZoneInsideWalk ... but already marked as being in zone <name>` once per cell" and that
-    "the last entry silently takes everything". Neither happened: the flood line appeared ZERO
-    times on the nested arm, and it is the CONTAINING entry that takes everything while the
-    contained one comes out empty - the opposite of "the last entry wins". The string is in
-    `libsnappyHexMesh.so` (` but already marked as being in zone `, from
-    `meshRefinement::findCellZoneInsideWalk(const pointField&, ...)`), but the overload that
-    carries it takes `locationsInMesh` POINTS, not surfaces, so it is the warning for two inside
-    points landing in one connected region and has nothing to do with nested surfaces.
-
-    Checked on bounding boxes, which is conservative in the right direction: two boxes that do not
-    overlap cannot nest, and two that do overlap might not actually nest, so this can refuse a
-    layout that would have worked. It refuses before a six-hour run rather than after.
-    """
-    names = sorted(boxes)
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            A, B = boxes[a], boxes[b]
-            a_in_b = all(A.lo[k] >= B.lo[k] - tol and A.hi[k] <= B.hi[k] + tol for k in range(3))
-            b_in_a = all(B.lo[k] >= A.lo[k] - tol and B.hi[k] <= A.hi[k] + tol for k in range(3))
-            if a_in_b or b_in_a:
-                inner, outer = (a, b) if a_in_b else (b, a)
-                return (f"{outer!r} contains {inner!r}, so they cannot each carry a cellZone: "
-                        f"{inner!r} would get NO cells at all - measured zoneInner size:0 against "
-                        f"zoneOuter size:12802 - and the split would then look for a region that "
-                        f"is not there. Make {outer!r} the COMPLEMENT instead")
-    return ""
-
-
 def main(argv) -> int:
     case = Path(argv[1] if len(argv) > 1 else "/home/rehaan/af/eng3")
     k = next((float(a.split("=")[1]) for a in argv if a.startswith("--wide=")), 1.0)
@@ -588,19 +535,27 @@ def main(argv) -> int:
     why = P.refuse_for_grid_fit(plan)
     print("grid       " + (why[:140] if why else "the domain divides onto this background"))
 
-    # THE ZONE RULE, checked before anything runs - and THIS FILE'S OWN check, not the engine's.
-    # These two boxes are the only nesting anywhere on this route: `--window`/`--plate` is typed
-    # and `CHIP_BOX` is a constant beside it, so one typed around the other is a real typo. The
-    # product cannot reach the state at all (one zoned surface, containing material by
-    # complement), which is why the function below is here instead of in `plan.py`.
-    boxes = {
-        "coolant": P.Box("coolant", (x0, BAND_LO, z0), (x1, BAND_HI, z1)),
-        "chip": chip_box,
-    }
-    why = zones_are_separable(boxes)
-    print(f"zone rule  {why or 'the two zoned surfaces are separable'}")
-    if why:
-        return 1
+    # THE ZONE RULE IS NOT CHECKED HERE ANY MORE, AND THE CHECK THAT USED TO BE WAS UNFALSIFIABLE.
+    #
+    # The rule is: no zoned surface may contain another. `plan.zones_are_separable` printed
+    # "zone rule  the two zoned surfaces are separable" on every run of this file, and it was the
+    # only caller it had anywhere - three product docstrings cited it as "the check" and nothing in
+    # `src/` called it. Measured over every x/z this file can produce (`--wide` at 0.25, 1, 4, 100
+    # and 1e6, and `--window` typed at the fin field, the 5 h 50 m window, +-1 m and a 0.2 um slit),
+    # it returns "" in all nine: the coolant box and `chip_box` are built from the SAME x0, x1, z0,
+    # z1, so each is trivially inside the other on those two axes, and their y bands come from
+    # constants that cannot overlap - chip [19.681658, 20.110179] mm against coolant
+    # [21.610178, 23.110000] mm, CHIP_TOP being 1.5 mm below BAND_LO by construction. Neither box
+    # can ever contain the other, so the line said "separable" unconditionally.
+    #
+    # WHAT THE RULE COSTS IF IT IS EVER BROKEN, measured in image 1:bd444ec2fa19 rather than
+    # quoted: two nested boxes through `dicts.snappy` and `dicts.block_mesh` on an 8,000-cell
+    # background give `zoneOuter size:12802  zoneInner size:0` at exit 0 - the CONTAINED material
+    # gets no zone at all - where two disjoint boxes give `zoneLeft size:10272  zoneRight
+    # size:10272`. It is NOT the `findCellZoneInsideWalk ... but already marked as being in zone`
+    # flood the old docstring claimed (zero occurrences), and it is the CONTAINING entry that takes
+    # everything, not "the later dict entry". If this file ever grows a third material, or gives
+    # the chip its own x/z, the rule becomes live and a refusal has to come back with it.
 
     # DOES THE WINDOW CONTAIN THE PART? Nothing above asks. The resolution, grid, zone, depth and
     # memory checks are all about the mesh, and all five passed on a window with the fin field's
