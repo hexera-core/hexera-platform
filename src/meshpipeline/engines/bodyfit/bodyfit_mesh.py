@@ -760,8 +760,12 @@ def brep_shared_curves(gmsh) -> list[int]:
 
 
 def unmeshed_faces(gmsh) -> list[int]:
-    """The surfaces of the model with no triangle (a face gmsh's 2D mesh stopped on)."""
-    return [int(s) for _, s in gmsh.model.getEntities(2) if not len(gmsh.model.mesh.getElementsByType(2, s)[0])]
+    """The surfaces of the model with no triangle (a face gmsh's 2D mesh stopped on); a face meshed as one with
+    another (a compound) holds none of its own and is not bare."""
+    from meshpipeline.engines.bodyfit.mark_sizing import BEFORE, JOINED
+    return [int(s) for _, s in gmsh.model.getEntities(2)
+            if int(s) not in JOINED and not (JOINED and int(s) not in BEFORE)
+            and not len(gmsh.model.mesh.getElementsByType(2, s)[0])]
 
 
 #: LAD-cfd-tmp6: a face the wall mesh stopped on is meshed again once by gmsh's MeshAdapt (another 2D algorithm, which
@@ -1489,10 +1493,12 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         rows, tries, shared_log = edge_rows, 0, []
         from meshpipeline.engines.bodyfit import mark_sizing as MKS
         marked = None
+        joined = None
+        size_min = MKS.finest_mm(spec, hmin)
         while True:
             e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=rate,
                                                  scale=float(spec.get("edge_scale") or 1.0))
-            gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+            gmsh.option.setNumber("Mesh.MeshSizeMin", size_min)
             gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
             if e_ids or SMOOTH_WALL:
                 # PLAN-cfd-10: the edge cells stay at the edges - gmsh's spreading of curve sizes across each face is
@@ -1525,10 +1531,22 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             n_shared, curves = ES.shared_edge_curves(gmsh, T)
             nxt = ES.retry_rows(rows, curves, tries) if n_shared else None
             if nxt is None:
+                if spec.get(MKS.PLAN_KEY) and joined is None:
+                    # the engineer's faces meshed as one: set as gmsh compounds on this wall, and the wall again
+                    joined = MKS.compound(gmsh, spec, per, h, rec)
+                    if joined:
+                        print("[surface] faces set to mesh as one: meshing the wall again", flush=True)
+                        ES.clear_fields(gmsh)
+                        continue
                 if spec.get(MKS.PLAN_KEY) and marked is None:
                     # VER-mark7: the picked faces found on this wall, and the wall meshed again with their sizes
                     marked = _mark_sizes(gmsh, spec, per, h, rec)
                     if marked:
+                        # an edge asked coarser than its own cells: the engine's sharp-edge size there stands down
+                        drop = MKS.curves_on_lines(gmsh, marked)
+                        if drop:
+                            rows = [r for r in rows if int(r.get("curve", -1)) not in drop]
+                            rec["edges_handed_to_marks"] = sorted(drop)
                         print("[surface] the marked faces sized as asked: meshing the wall again", flush=True)
                         ES.clear_fields(gmsh)
                         continue
@@ -1700,13 +1718,15 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         fm = field.add("Min")
         field.setNumbers(fm, "FieldsList", fields)
         field.setAsBackgroundMesh(fm)
-        gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", size_min)
 
+    from meshpipeline.engines.bodyfit.mark_sizing import finest_mm
+    size_min = finest_mm(spec, hmin)
     edge_rows = ES.sharp_curves(gmsh, set(wall))
     fields_for(edge_rows)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
     gmsh.option.setNumber("Mesh.MeshSizeMax", hfar)
-    gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", size_min)
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
     gmsh.option.setNumber("Mesh.Algorithm", 6)
     # repeatable: curves AND surfaces on one thread here - with the distance field the surfaces meshed in parallel
@@ -1724,6 +1744,8 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
             per_[s] = np.vstack(tt).astype(np.int64) if tt else np.zeros((0, 3), np.int64)
         return per_
     rows, tries, shared_log = edge_rows, 0, []
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS
+    marked = joined = None
     while True:
         _mesh_wall(gmsh, spec, rec, wall)
         rec["edges"].update(ES.edge_cells_on(gmsh, rows))
@@ -1731,6 +1753,27 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         n_shared, curves = ES.shared_edge_curves(gmsh, np.vstack(list(per.values())))
         nxt = ES.retry_rows(rows, curves, tries) if n_shared else None
         if nxt is None:
+            on_wall = {s: per[s] for s in wall}
+            if spec.get(MKS.PLAN_KEY) and joined is None:
+                # the engineer's faces meshed as one, on the grounded wall as in free air
+                joined = MKS.compound(gmsh, spec, on_wall, h, rec)
+                if joined:
+                    print("[surface] faces set to mesh as one: meshing the wall again", flush=True)
+                    ES.clear_fields(gmsh)
+                    fields_for(rows)
+                    continue
+            if spec.get(MKS.PLAN_KEY) and marked is None:
+                # VER-mark7 on the grounded wall: the engineer's sizes on faces, edges and spots
+                marked = _mark_sizes(gmsh, spec, on_wall, h, rec)
+                if marked:
+                    drop = MKS.curves_on_lines(gmsh, marked)
+                    if drop:
+                        rows = [r for r in rows if int(r.get("curve", -1)) not in drop]
+                        rec["edges_handed_to_marks"] = sorted(drop)
+                    print("[surface] the marked faces sized as asked: meshing the wall again", flush=True)
+                    ES.clear_fields(gmsh)
+                    fields_for(rows)
+                    continue
             break
         # rulebook 146: the edge cells never cost a wall (edge_sizing.SHARED_RETRIES)
         shared_log.append({"shared_edges": n_shared, "curves": sorted(curves), "sized_curves_next": len(nxt)})
@@ -1743,6 +1786,8 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
     ntag, ncoord, _ = gmsh.model.mesh.getNodes()
     X = np.zeros((int(ntag.max()) + 1, 3))
     X[ntag] = ncoord.reshape(-1, 3)
+    if marked:
+        rec["marks"] = MKS.built(marked, {s: per[s] for s in wall}, X)
     T = np.vstack(list(per.values()))
     e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
     _u, counts = np.unique(e, axis=0, return_counts=True)

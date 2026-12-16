@@ -193,13 +193,24 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                     done("the hex core refines a box, not a sphere or a point: give the region as a box", ok=False)
             else:
                 # VER-mark7's face sizing (bodyfit/mark_sizing): the faces get the size, growing back to the wall's
-                # cells at the wall stage's own rate; the cubes follow the finer wall (hexcore_block.fine_classes)
-                faces = _faces_of(c.get("where") or [], scene)
-                if not faces:
-                    done("the hex core sizes faces, not edges alone: size the faces either side of the edge", ok=False)
+                # cells at the wall stage's own rate; the cubes follow the finer wall (hexcore_block.fine_classes).
+                # An edge gets a band along it: marked on the faces either side, held along the edge's own points
+                where = c.get("where") or []
+                edges = [str(r) for r in where if str(r).startswith("E") and str(r) in _edge_ids(scene)]
+                faces = _faces_of([r for r in where if str(r) not in edges], scene)
+                said = []
+                if faces:
+                    plan.setdefault("_face_sizes", []).append({"id": cid, "faces": faces, "mm": size})
+                    said.append(f"cells of {size:g} mm on {', '.join(faces)}, growing back to the wall's own cells "
+                                "around them")
+                if edges:
+                    plan.setdefault("_edge_sizes", []).append({"id": cid, "edges": edges, "mm": size})
+                    said.append(f"a band of {size:g} mm cells along {', '.join(edges)}, growing back to the cells of "
+                                "the faces either side at the wall's own rate")
+                if not said:
+                    done("no face or edge of the part was named", ok=False)
                     continue
-                plan.setdefault("_face_sizes", []).append({"id": cid, "faces": faces, "mm": size})
-                done(f"cells of {size:g} mm on {', '.join(faces)}, growing back to the wall's own cells around them")
+                done("; ".join(said))
         elif op == "layers":
             place = _wall_place(c.get("where") or [], scene)
             if place == "region":
@@ -264,6 +275,19 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
         elif op == "expression_size":
             done("the hex core takes no formula size: give it as a size on faces or a graded size from the wall",
                  ok=False)
+        elif op == "optimise":
+            method = str(c.get("method") or "")
+            if method == "straight_midsides":
+                done("the hex core's cells are linear (no midside nodes), so they are straight already")
+            else:
+                done(f"the hex core has no {method} pass; its own shape mend runs on every build instead (checkMesh's "
+                     "skewed faces mended where they are by moving the inner points round them, the wall never "
+                     "moved, and cells past the limits rebuilt locally), so this asks nothing more of it", ok=False)
+        elif op == "mesh_faces_as_one":
+            faces = [str(f) for f in c.get("faces") or [] if str(f) in {x["id"] for x in scene["faces"]}]
+            plan.setdefault("_as_one", []).append({"id": cid, "faces": faces})
+            done(f"{', '.join(faces)} meshed as one surface on the wall (gmsh compound): no cells forced along the "
+                 "curves between them; the built wall says whether gmsh took it")
         elif op == "auto_refinement":
             if not c.get("on", True):
                 plan["curvature_points"] = 0
@@ -282,7 +306,18 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
     groups = [g for g in groups if g["faces"]]
     if groups:
         _layer_groups(plan, groups, whole, applied)
+    # EVERY COMMAND GETS A ROW: one the hex core has no setting for is said, never dropped
+    rowed = {r.get("id") for r in applied}
+    for c in controls:
+        if c.get("id") not in rowed and c.get("op") != "engine":
+            applied.append({"id": c.get("id"), "op": c.get("op"), "done": False,
+                            "note": f"the hex core has no setting for {str(c.get('op')).replace('_', ' ')}; nothing "
+                                    "changed for it"})
     return plan
+
+
+def _edge_ids(scene: dict[str, Any]) -> set[str]:
+    return {e["id"] for e in scene.get("edges") or []}
 
 
 def _stack(c: dict[str, Any], plan: dict[str, Any]) -> tuple[int, float, float]:
@@ -396,6 +431,19 @@ def _wall_facts(ws: Path, scene: dict[str, Any], scene_npz: Path, wall: str) -> 
     for p in scene["parts"]:
         tags = [int(str(f["id"])[1:]) for f in scene["faces"] if p["id"] in (f.get("parts") or [])]
         out["parts"][p["id"]] = _stats(H[np.isin(owner_face, tags)])
+    # SIZES ALONG EDGES: the wall faces whose centre lies within their own size of an edge's points, given to the edge
+    L, Lc = (a["L"], a["Lc"]) if "L" in a.files else (np.zeros((0, 3)), np.zeros(0, dtype=np.int64))
+    if len(L):
+        try:
+            from scipy.spatial import cKDTree
+            d, j = cKDTree(L).query(C)
+            on = d <= H
+            for e in scene.get("edges") or []:
+                sel = on & (Lc[j] == int(str(e["id"])[1:]))
+                if sel.any():
+                    out["edges"][e["id"]] = _stats(H[sel])
+        except ImportError:
+            pass
     used = np.unique(np.asarray(tri_rows, dtype=np.int64)) if tri_rows else np.zeros(0, dtype=np.int64)
     remap = np.full(len(P), -1, dtype=np.int64)
     remap[used] = np.arange(len(used))
@@ -460,8 +508,8 @@ def _plan(job: dict[str, Any]) -> None:
         plan = plan_overrides(plan, controls, scene, result["applied"])
         if plan.get("layer_groups"):
             _write_groups(ws, plan, scene, scene_path.with_suffix(".npz"))
-        if plan.get("_face_sizes"):
-            _write_marks(plan, scene_path.with_suffix(".npz"))
+        if plan.get("_face_sizes") or plan.get("_edge_sizes") or plan.get("_as_one"):
+            _write_marks(plan, scene_path.with_suffix(".npz"), scene)
         P.write_spec(ws, plan)
         write_json(out / "plan.json", plan)
         result["notes"].append(P.plan_words(plan))
@@ -486,9 +534,10 @@ def _ascii_stl(path: Path, tris) -> None:
     path.write_text("\n".join(rows) + "\n")
 
 
-def _write_marks(plan: dict[str, Any], scene_npz: Path) -> None:
-    """Sizes on faces as the hex core's face marks (bodyfit/mark_sizing, VER-mark7): points over each face's
-    triangles in metres, in the wall's frame; a later size on a face replaces an earlier one there."""
+def _write_marks(plan: dict[str, Any], scene_npz: Path, scene: dict[str, Any] | None = None) -> None:
+    """Sizes on faces, bands along edges and faces meshed as one, as the hex core's face marks (bodyfit/mark_sizing,
+    VER-mark7): points over each face's triangles in metres, in the wall's frame (an edge's marks: the faces either
+    side, and the edge's own points it is held along); a later size on a face replaces an earlier one there."""
     import math
 
     import numpy as np
@@ -498,6 +547,20 @@ def _write_marks(plan: dict[str, Any], scene_npz: Path) -> None:
     asks = plan.pop("_face_sizes", [])
     a = np.load(scene_npz)
     X, T, F = a["X"] * 1e-3, a["T"], a["F"]
+    L = a["L"] * 1e-3 if "L" in a.files else np.zeros((0, 3))
+    Lc = a["Lc"] if "Lc" in a.files else np.zeros(0, dtype=np.int64)
+
+    def points(faces: list[str]) -> list | None:
+        t = X[T[np.isin(F, [int(str(f)[1:]) for f in faces])]]
+        if not len(t):
+            return None
+        area = float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
+        h = max(math.sqrt(max(area, 1e-30) / MKS.MAX_POINTS) * 1.5, float(plan.get("wall_m") or 0.0) / 8.0, 1e-6)
+        pts = CP._samples(t, h)
+        while len(pts) > MKS.MAX_POINTS:
+            h *= 1.5
+            pts = CP._samples(t, h)
+        return np.round(pts, 9).tolist()
     taken: set[str] = set()
     marks = []
     for s in reversed(asks):
@@ -505,20 +568,39 @@ def _write_marks(plan: dict[str, Any], scene_npz: Path) -> None:
         taken.update(faces)
         if not faces:
             continue
-        t = X[T[np.isin(F, [int(str(f)[1:]) for f in faces])]]
-        if not len(t):
+        pts = points(faces)
+        if pts is None:
             continue
-        area = float(0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
-        h = max(math.sqrt(max(area, 1e-30) / MKS.MAX_POINTS) * 1.5, float(plan.get("wall_m") or 0.0) / 8.0, 1e-6)
-        pts = CP._samples(t, h)
-        while len(pts) > MKS.MAX_POINTS:
-            h *= 1.5
-            pts = CP._samples(t, h)
         marks.append({"id": str(s["id"]), "what": "size", "mm": float(s["mm"]), "factor": None, "faces": faces,
-                      "pts_m": np.round(pts, 9).tolist()})
+                      "pts_m": pts})
+    marks.reverse()
+    beside = {e["id"]: list(e.get("faces") or []) for e in (scene or {}).get("edges") or []}
+    for s in plan.pop("_edge_sizes", []):
+        for e in s["edges"]:
+            line = L[Lc == int(str(e)[1:])]
+            faces = beside.get(e) or []
+            pts = points(faces) if faces else None
+            if not len(line) or pts is None:
+                continue
+            # the edge's points about a fifth of the size apart, so the band follows the whole edge
+            seg = np.linalg.norm(np.diff(line, axis=0), axis=1)
+            if len(seg) and float(seg.max()) > float(s["mm"]) * 1e-3 / 5:
+                fine = [line[0]]
+                for p, q in zip(line[:-1], line[1:], strict=True):
+                    n = max(int(math.ceil(float(np.linalg.norm(q - p)) / (float(s["mm"]) * 1e-3 / 5))), 1)
+                    fine += [p + (q - p) * (k / n) for k in range(1, n + 1)]
+                line = np.asarray(fine)
+            marks.append({"id": str(s["id"]), "what": "size", "mm": float(s["mm"]), "factor": None, "faces": faces,
+                          "edge": e, "pts_m": pts, "line_m": np.round(line, 9).tolist()})
+    for s in plan.pop("_as_one", []):
+        pts = points(s["faces"]) if len(s["faces"]) >= 2 else None
+        if pts is not None:
+            marks.append({"id": str(s["id"]), "what": MKS.AS_ONE, "mm": None, "factor": None, "faces": s["faces"],
+                          "pts_m": pts})
     if marks:
-        plan[MKS.PLAN_KEY] = list(reversed(marks))
-        plan["min_m"] = min([float(plan.get("min_m") or 1e9)] + [float(mk["mm"]) * 1e-3 for mk in marks])
+        plan[MKS.PLAN_KEY] = marks
+        plan["min_m"] = min([float(plan.get("min_m") or 1e9)] + [float(mk["mm"]) * 1e-3 for mk in marks
+                                                                 if mk.get("mm")])
 
 
 def _write_groups(ws: Path, plan: dict[str, Any], scene: dict[str, Any], scene_npz: Path) -> None:
@@ -546,6 +628,72 @@ def _group_layers(ws: Path, plan: dict[str, Any]) -> list[dict[str, Any]]:
     median count, the share of their area with every asked layer and with any layer. The rest of the wall the same."""
     from meshpipeline.engines.bodyfit.bodyfit_mesh import group_cover
     return list(group_cover(ws, plan).get("layer_group_cover") or [])
+
+
+def _find(rec: Any, key: str) -> Any:
+    """The first value under `key` anywhere in a nested report."""
+    if isinstance(rec, dict):
+        if key in rec:
+            return rec[key]
+        rec = list(rec.values())
+    if isinstance(rec, list):
+        for v in rec:
+            got = _find(v, key)
+            if got is not None:
+                return got
+    return None
+
+
+def _built_marks(ws: Path, plan: dict[str, Any], applied: list[dict[str, Any]]) -> None:
+    """What the wall stage made of the marks, on each command's row: a size, band or group of faces it did not find
+    on the wall is said as not done there (the plan only planned it)."""
+    try:
+        from meshpipeline.engines.bodyfit.runner import REPORT_FILE
+        rep = json.loads((ws / REPORT_FILE).read_text())
+    except (OSError, ValueError, ImportError):
+        return
+    found = {str(m.get("id")): m for m in _find(rep, "marks_found") or []}
+    joined = {str(g.get("id")): g for g in _find(rep, "as_one") or []}
+    built = {str(m.get("id")): m for m in (rep.get("surface") or {}).get("marks") or [] if isinstance(m, dict)}
+    for mk in plan.get("marks") or []:
+        mid = str(mk.get("id"))
+        row = next((r for r in applied if str(r.get("id")) == mid), None)
+        if row is None or not row.get("done"):
+            continue
+        if mk.get("what") == "as_one":
+            g = joined.get(mid)
+            if not g or g.get("not_set") or len(g.get("surfaces") or []) < 2:
+                row["done"] = False
+                row["note"] += " - but the wall stage did not set them as one (gmsh found fewer than two of them " \
+                               "on the wall, or refused the group); they were meshed as drawn"
+        elif mid in found and not (found[mid].get("surfaces")):
+            row["done"] = False
+            row["note"] += " - but the wall stage did not find those faces on the wall, so they kept the wall's cells"
+        elif mk.get("what") == "size" and mid in built:
+            row["note"] += _size_miss(built[mid], plan)
+
+
+#: a size held within this share of the ask is as asked
+SIZE_TOLERANCE = 0.25
+
+
+def _size_miss(m: dict[str, Any], plan: dict[str, Any]) -> str:
+    """What the built wall made of one size (VER-mark7's built_mm against target_mm), said when it missed: finer than
+    asked is the curved-face refinement holding the cells to the shape (the engineer can switch it off or lower its
+    points per circle); coarser is said with the number."""
+    try:
+        got, want = float(m["built_mm"]), float(m["target_mm"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    if want <= 0 or abs(got - want) <= SIZE_TOLERANCE * want:
+        return f" (built {got:.3g} mm)"
+    if got < want:
+        pts = plan.get("curvature_points")
+        return (f" - built {got:.3g} mm there, finer than asked: the refinement on curved faces"
+                + (f" ({int(pts)} points per circle)" if pts else "")
+                + " keeps cells finer to follow the shape; switching it off (or fewer points per circle) lets "
+                  f"{want:g} mm hold")
+    return f" - built {got:.3g} mm there, coarser than the {want:g} mm asked"
 
 
 def _measure(job: dict[str, Any]) -> None:
@@ -588,6 +736,7 @@ def _measure(job: dict[str, Any]) -> None:
                         facts["layers"][f] = float(r["median"])
                     if r.get("any_pct") is not None:
                         facts["layer_cover"][f] = float(r["any_pct"])
+        _built_marks(ws, plan, result["applied"])
         facts["cfd"] = {"wall_cell_mm": round(float(plan["wall_m"]) * 1e3, 5),
                         "far_cell_mm": round(float(plan["far_m"]) * 1e3, 4),
                         "layer_coverage_pct": q.get("layer_coverage_pct"), "route": (q.get("bodyfit") or {}).get("route")}
