@@ -115,12 +115,25 @@ def delivered_boundary_types(ws: Path, intake_patches: list) -> dict[str, str]:
             name = str(patch.get("name") or "")
             if not name or INTERFACE_MARK in name:
                 continue
-            role = _OF_TYPE_TO_ROLE.get(str(patch.get("type") or "").strip().lower())
-            if not role:
-                said = declared.get(name, "")
-                role = said if said and said.lower() not in _MESH_EVIDENCED_ROLES else "patch"
-            out.setdefault(name, role)
+            out.setdefault(name, role_of(patch.get("type"), declared.get(name, "")))
     return out
+
+
+def role_of(of_type, declared_role: str = "") -> str:
+    """The role a patch of OpenFOAM type `of_type` is reported under, in the user's words.
+
+    THE ONE PLACE THE TWO VOCABULARIES MEET. `patch_types` - which IS the delivered boundary
+    contract `gates._gate_patch_contract` judges - is in ROLES, and a polyMesh boundary file is in
+    OpenFOAM types. Pulled out of `delivered_boundary_types` so that `staged_case`, which predicts
+    the same map off the case about to be launched rather than off the mesh that came back, maps
+    the types the same way: a launch check that read `patch` as "patch" where the gate reads it as
+    the declared "opening" would refuse at launch exactly the runs the gate passes.
+    """
+    role = _OF_TYPE_TO_ROLE.get(str(of_type or "").strip().lower())
+    if role:
+        return role
+    said = str(declared_role or "")
+    return said if said and said.lower() not in _MESH_EVIDENCED_ROLES else "patch"
 
 
 def empty_patches(ws: Path) -> list[str]:
@@ -371,7 +384,15 @@ def quality_of(ws: Path, report: dict) -> dict:
         "background_cell_m": plan.get("background_cell_m"),
         "levels": plan.get("levels"),
         "cells_across_asked": plan.get("cells_across"),
+        # TWO WIDTHS, BECAUSE THERE ARE TWO PASSAGES AND ONE COUNT. `narrowest_passage_m` is the
+        # part's narrowest; `cells_across_passage_m` is the one `cells_across_asked` is a count
+        # across, which on a two-scale part is the BROAD passage and on this engine's first real
+        # customer differed from the narrowest by 21.5x. Published as a pair so no reader has to
+        # assume they are the same number - which is the assumption that put "10 cells across the
+        # narrowest passage (2112 um wide)" in job 79e1a3e4's verdict.
         "narrowest_passage_m": plan.get("narrowest_m"),
+        "cells_across_passage_m": (float(plan.get("cells_across_passage_m") or 0.0)
+                                   or plan.get("narrowest_m")),
     }
     if expected > 0.0:
         q["coolant_error_pct"] = abs(meshed - expected) / expected * 100.0
@@ -902,8 +923,24 @@ def _resolution_short(plan: dict) -> list[str]:
     asked = int(plan.get("cells_across") or 0)
     if asked <= 0 or asked >= PASSAGE_CELLS_ACROSS:
         return []
+    # THE PASSAGE THE COUNT IS A COUNT ACROSS, which is not always the narrowest one. On a
+    # two-scale part `cells_across` is the count across the BROAD passages and the thin ones are
+    # resolved by the fine surface's own levels instead; this sentence read `narrowest_m` and
+    # called that width the narrowest passage, and until `cells_across_passage_m` existed
+    # `narrowest_m` WAS the broad width because the driver had overwritten it. Job 79e1a3e4's
+    # verdict carried "10 cells across the narrowest passage (2112 um wide)" for a part whose
+    # narrowest passage is 98.2422 um. Both are named now, and only when they differ.
     narrowest = float(plan.get("narrowest_m") or 0.0)
-    where = f" ({narrowest * 1e6:.4g} um wide)" if narrowest > 0 else ""
+    across_m = float(plan.get("cells_across_passage_m") or 0.0) or narrowest
+    two_scale = (narrowest > 0.0 and across_m > 0.0
+                 and abs(across_m - narrowest) > 0.01 * narrowest)
+    where = f" ({across_m * 1e6:.4g} um wide)" if across_m > 0 else ""
+    if two_scale:
+        subject = (f"this part's BROAD passages{where} - its narrowest is "
+                   f"{narrowest * 1e6:.4g} um, resolved by its own refinement band rather than by "
+                   f"this count -")
+    else:
+        subject = f"the narrowest passage{where},"
     # "HAS" WAS THE WRONG VERB. `cells_across` is what the plan ASKED the octree for, and the
     # octree delivers what fits: on a two-scale part the thin passages get the fine surface's
     # levels, not this number, and a cell that straddles a level boundary gets neither. Saying the
@@ -923,7 +960,7 @@ def _resolution_short(plan: dict) -> list[str]:
     # that decides delivery is that error. SAYING BOTH IS NOT AN EXCUSE FOR THE NUMBER: the
     # count is still reported unrounded, the error is still measured, and the error still gates.
     # What changes is that the sentence no longer states a requirement it does not mean.
-    return [f"the plan asked for {asked} cells across the narrowest passage{where}, where the "
+    return [f"the plan asked for {asked} cells across {subject} where the "
             f"flow rule asks for {PASSAGE_CELLS_ACROSS} - a flow-fidelity count, for a pressure "
             f"drop or a coolant temperature rise, and not the bar this delivery is decided on: "
             f"that is the coolant's own measured volume error, because the count does not "

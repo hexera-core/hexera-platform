@@ -71,7 +71,22 @@ def test_the_plan_the_report_publishes_carries_the_fine_surfaces():
     src = inspect.getsource(N)
     i = src.find('"plan": {')
     assert i != -1, "the plan block moved; this test is anchored on it"
-    block = src[i:i + 2600]
+    # THE WHOLE BLOCK, NOT A CHARACTER WINDOW. This read `src[i:i + 2600]`, and the next key added
+    # beside `narrowest_m` - `cells_across_passage_m`, with the comment saying what it is for -
+    # pushed `"fine_surfaces"` past 2,600 characters and failed this test over a change that has
+    # nothing to do with the near-wall reading. The brace scan ends where the dict literal ends, so
+    # the assertion now covers exactly the block it names, however long that block grows.
+    depth, end = 0, len(src)
+    for k in range(src.index("{", i), len(src)):
+        if src[k] == "{":
+            depth += 1
+        elif src[k] == "}":
+            depth -= 1
+            if depth == 0:
+                end = k + 1
+                break
+    assert end < len(src), "the plan block's braces never close, so this read the rest of the file"
+    block = src[i:end]
     assert '"fine_surfaces"' in block, (
         "the published plan block does not carry fine_surfaces, so the near-wall reading falls "
         "back to the coolant's coarser levels")

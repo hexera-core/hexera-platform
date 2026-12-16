@@ -46,6 +46,76 @@ def outer_patch_of(ctx: GateCtx) -> str:
     return str(_q(ctx).get("outer_patch") or "").strip() or OUTER_PATCH
 
 
+def engine_own_patches(*, planned, outer: str) -> set[str]:
+    """The boundary names THIS ENGINE puts on a conjugate mesh whatever the user asked for.
+
+    The block's six faces, the mouths the plan cut, and the one name the part's own outside wears.
+    ONE DEFINITION, because two judges read it: the post-mesh gate below, over the names the mesh
+    DELIVERED, and `staged_case.staged_patch_types`, over the names the staged case is about to
+    write. A launch check that did not know the outside is engine-owned would refuse every shell
+    run in milliseconds, which is worse than the bug it was built for.
+    """
+    from meshpipeline.engines.cfmesh_conjugate.conjugate import BLOCK_FACES
+    own = {str(n).strip() for n in (planned or ()) if str(n).strip()}
+    own.update(BLOCK_FACES)
+    if str(outer or "").strip():
+        own.add(str(outer).strip())
+    return own
+
+
+def patch_contract_verdict(*, intake_patches, patch_types: dict, planned, outer: str,
+                           ) -> tuple[bool, str]:
+    """Approved == carried, for a patch set in the manifest's own vocabulary: (ok, diagnostic).
+
+    THE SAME JUDGEMENT AT TWO MOMENTS, and it is one function for that reason.
+    `_gate_patch_contract` asks it about the mesh that came back; `staged_case.launch_problems`
+    asks it about the case that is about to be launched, so a mismatch of this class is refused in
+    milliseconds instead of after two hours of meshing. Two copies of this rule would be two ways
+    to pass one judge and fail the other, which is a worse product than the bug it was written
+    for: the comparator is `contract.check_contract`, already shared by every engine's post-mesh
+    gate, and the exemption is `engine_own_patches`.
+
+    THE MOUTHS THIS ENGINE CUT ITSELF, engine-owned exactly as the block's six faces are. A
+    mouth is a hole the geometry already has: the engine finds it, names it `mouth_N` by
+    position, and delivers it as an unassigned opening (mouths.port_rows). The user cannot have
+    approved one, because "opening" is not a role intake offers - and on the job this was
+    measured on, the request said in so many words "Do not create inlet or outlet patches".
+
+    READ OFF THE ENGINE'S OWN RECORD OF WHAT IT CUT, never off the delivered type. A cut mouth
+    arrives in the manifest as the bare OpenFOAM type `patch`, indistinguishable from a
+    declared inlet or outlet, so keying on the type would forgive a port the mesh LOST.
+    `quality.port_patches_planned` is the plan's own list of names, so a patch nobody asked for
+    and the engine never planned is still an extra and still refused.
+
+    AND NEVER A NAME THE USER ASKED FOR. The exemption is delivered-side and subtractive, so a
+    declared name could only ever be hidden BY it; keeping every declared name is what makes it
+    unable to lengthen or shorten `missing`. That ordering is ALSO what lets the outer patch wear
+    the user's own word for it (driver._outer_patch_name): their word is in `declared`, so it is
+    kept and matched rather than exempted, and a mesh that LOST it is still refused.
+
+    ...WHICH IS NOT THE SAME AS COVERING THE SHELL'S OWN NAME, and the gate's own comment used to
+    claim it was. When nobody declares a wall, `_outer_patch_name` returns `conjugate.OUTER_PATCH`
+    and the part's outside is delivered as `wall_outer` - a name that is neither a BLOCK_FACE nor
+    a planned mouth, so nothing here removed it and the gate called the outside of the customer's
+    own plate an EXTRA patch they did not ask for.
+
+    MEASURED, job 79e1a3e4 (2026-12-16): the real Corintis cold plate, 7,593.9 s of Celery on an
+    n2-highmem-64. Intake approved mouth_1 -> opening and mouth_2 -> opening; the mesh delivered
+    BOTH, under exactly those names and types, plus `wall_outer -> wall`. Removing `wall_outer`
+    alone makes `check_contract` return True. A correct mesh thrown away over the plate's own
+    outside, for the second time (2b72862e was the first, and was read as a naming problem).
+    """
+    from meshpipeline.engines.contract import check_contract, contract_applicable
+    if not contract_applicable(intake_patches):
+        return True, ""
+    declared = {str(p.get("name") or "").strip() for p in (intake_patches or [])
+                if isinstance(p, dict) and p.get("name")}
+    own = engine_own_patches(planned=planned, outer=outer)
+    kept = {k: v for k, v in (patch_types or {}).items() if k in declared or k not in own}
+    return check_contract(intake_patches=intake_patches, manifest_patches=list(kept.keys()),
+                          manifest_patch_types=kept)
+
+
 def region_properties_names(ws: Path) -> list[str] | None:
     p = ws / "constant" / "regionProperties"
     if not p.exists():
@@ -381,55 +451,21 @@ def _gate_patch_contract(ctx: GateCtx) -> tuple[bool, str]:
     the part is worth less than BOX_WORTH_KEEPING of its own box - which the customer cold plate
     is) the mesher fills the part itself, its exterior is ONE surface, and it arrives under the one
     name `driver._outer_patch_name` chose. This function listed only the six, and this docstring
-    claimed the subtractive filter covered the shell's one as well - it does not, and the comment
-    below has the run that proved it. `outer_patch_of` is now asked, so the exemption follows the
-    name the engine recorded instead of a list that never had it.
+    claimed the subtractive filter covered the shell's one as well - it does not, and
+    `patch_contract_verdict` has the run that proved it. `outer_patch_of` is now asked, so the
+    exemption follows the name the engine recorded instead of a list that never had it.
+
+    THE RULE ITSELF IS NOT HERE, and this function is now only the manifest's reader. It lives in
+    `patch_contract_verdict`, which `staged_case.launch_problems` asks the same question of before
+    the mesher starts: one comparator, two moments, so there is no way to pass one and fail the
+    other.
     """
-    from meshpipeline.engines.cfmesh_conjugate.conjugate import BLOCK_FACES
-    from meshpipeline.engines.contract import check_contract, contract_applicable
-    if not contract_applicable(ctx.intake_patches):
-        return True, ""
     manifest = ctx.manifest_or_load()
     delivered = manifest.get("patch_types", {}) if isinstance(manifest, dict) else {}
     delivered = {k: v for k, v in delivered.items() if isinstance(k, str) and isinstance(v, str)}
-    declared = {str(p.get("name") or "").strip() for p in (ctx.intake_patches or [])
-                if isinstance(p, dict) and p.get("name")}
-    # THE MOUTHS THIS ENGINE CUT ITSELF, engine-owned exactly as the block's six faces are. A
-    # mouth is a hole the geometry already has: the engine finds it, names it `mouth_N` by
-    # position, and delivers it as an unassigned opening (mouths.port_rows). The user cannot have
-    # approved one, because "opening" is not a role intake offers - and on the job this was
-    # measured on, the request said in so many words "Do not create inlet or outlet patches".
-    #
-    # READ OFF THE ENGINE'S OWN RECORD OF WHAT IT CUT, never off the delivered type. A cut mouth
-    # arrives in the manifest as the bare OpenFOAM type `patch`, indistinguishable from a
-    # declared inlet or outlet, so keying on the type would forgive a port the mesh LOST.
-    # `quality.port_patches_planned` is the plan's own list of names, so a patch nobody asked for
-    # and the engine never planned is still an extra and still refused.
-    #
-    # AND NEVER A NAME THE USER ASKED FOR. The exemption is delivered-side and subtractive, so a
-    # declared name could only ever be hidden BY it; keeping every declared name is what makes it
-    # unable to lengthen or shorten `missing`. That ordering is ALSO what lets the outer patch wear
-    # the user's own word for it (driver._outer_patch_name): their word is in `declared`, so it is
-    # kept and matched rather than exempted, and a mesh that LOST it is still refused.
-    #
-    # ...WHICH IS NOT THE SAME AS COVERING THE SHELL'S OWN NAME, and this comment used to claim it
-    # was. When nobody declares a wall, `_outer_patch_name` returns `conjugate.OUTER_PATCH` and the
-    # part's outside is delivered as `wall_outer` - a name that is neither a BLOCK_FACE nor a
-    # planned mouth, so nothing here removed it and the gate called the outside of the customer's
-    # own plate an EXTRA patch they did not ask for.
-    #
-    # MEASURED, job 79e1a3e4 (2026-12-16): the real Corintis cold plate, 7,593.9 s of Celery on an
-    # n2-highmem-64. Intake approved mouth_1 -> opening and mouth_2 -> opening; the mesh delivered
-    # BOTH, under exactly those names and types, plus `wall_outer -> wall`. Removing `wall_outer`
-    # alone makes `check_contract` return True. A correct mesh thrown away over the plate's own
-    # outside, for the second time (2b72862e was the first, and was read as a naming problem).
-    planned = {str(n).strip() for n in (_q(ctx).get("port_patches_planned") or ())
-               if str(n).strip()}
-    engine_own = set(BLOCK_FACES) | planned | {outer_patch_of(ctx)}
-    delivered = {k: v for k, v in delivered.items() if k in declared or k not in engine_own}
-    ok, diag = check_contract(intake_patches=ctx.intake_patches,
-                              manifest_patches=list(delivered.keys()),
-                              manifest_patch_types=delivered)
+    ok, diag = patch_contract_verdict(
+        intake_patches=ctx.intake_patches, patch_types=delivered,
+        planned=_q(ctx).get("port_patches_planned") or (), outer=outer_patch_of(ctx))
     if ok:
         return True, ""
     from meshpipeline.engines.gates import facts_of
@@ -472,5 +508,5 @@ CONJUGATE_GATES: tuple[GateSpec, ...] = (
              cause=FailureCause.CONTRACT_MISMATCH),
 )
 
-__all__ = ["CONJUGATE_GATES", "DECLARED", "meshed_regions", "outer_patch_of",
-           "region_properties_names"]
+__all__ = ["CONJUGATE_GATES", "DECLARED", "engine_own_patches", "meshed_regions",
+           "outer_patch_of", "patch_contract_verdict", "region_properties_names"]

@@ -27,6 +27,7 @@ import json
 import logging
 import mmap
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -63,6 +64,15 @@ class CaseBoundary:
     #: a role whose UNDECLARED patches are not extras (gmsh gathers leftover surfaces into a
     #: `free` default group no one named); a DECLARED patch of that role is checked like any other
     undeclared_ok_roles: frozenset[str] = frozenset()
+    #: THE ENGINE'S OWN JUDGE, when the engine already has one that judges its DELIVERED mesh:
+    #: (approved, this boundary) -> problems. `compare` steps aside for it rather than applying
+    #: its own rules, so the pre-flight and that engine's post-mesh gate cannot disagree - the
+    #: whole point of a pre-flight is to refuse at launch exactly what the gate would refuse at
+    #: the end, and a second opinion about the same patch set is a new way to pass one and fail
+    #: the other. Set for cfmesh_conjugate, whose `patch_types` are ROLES rather than OpenFOAM
+    #: types and whose exemptions (the block's six faces, the mouths it cut, the part's own
+    #: outside) live in the engine.
+    judge: Callable[[list, CaseBoundary], list[str]] | None = None
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -386,12 +396,45 @@ def _vmtk_boundary(ws: Path) -> CaseBoundary | None:
     return CaseBoundary(patches=patches, kind="roles", authored_by=RENDERER)
 
 
-#: How each engine's written case is read. An engine not listed here is not judged (the
-#: multi-region case splits regions after meshing, and its user boundaries cannot be read from
-#: the dicts beforehand).
+def _cfmesh_conjugate_boundary(ws: Path) -> CaseBoundary | None:
+    """The patches the staged conjugate case will deliver, judged by the engine's own gate.
+
+    THIS ENGINE WAS NOT JUDGED HERE AND IT COST 2 h 2 m. The comment this one replaces said a
+    multi-region case "splits regions after meshing, and its user boundaries cannot be read from
+    the dicts beforehand". The split is real; the conclusion is not. The surface cfMesh fills
+    (`plan.BLOCK_STL`) and the plan that renames and cuts its patches (`plan.PLAN_NAME`) are both
+    written by the host before the run - both are in this engine's own
+    `RunPolicy.required_files` - and `staged_case` reads the delivered patch set off them. Job
+    79e1a3e4 meshed the real Corintis cold plate for 7,344.6 s and was then refused by the
+    post-mesh `patch_contract` gate over a name this reader has in milliseconds.
+
+    `kind` and `patches` are in the engine's own vocabulary (roles, interface patches dropped), so
+    `compare` is NOT the comparator: the boundary carries the gate's own judge and `compare` defers
+    to it. The patches are recorded unfiltered - what the case writes, exemptions and all - because
+    that is what a refusal record is for.
+    """
+    from meshpipeline.engines.cfmesh_conjugate import staged_case as SC
+    from meshpipeline.engines.workspace_facts import contract_patches
+
+    # THE SAME DECLARATION TWICE OVER, and that is deliberate: `check` below judges against
+    # `contract_patches(workspace)`, so the prediction's role mapping is given that same list
+    # rather than reading the file again. Two readings of one declaration is how a prediction comes
+    # to map a bare `patch` to "patch" while the verdict compares it against "opening".
+    try:
+        patch_types, planned, outer = SC.staged_patch_types(ws, contract_patches(ws))
+    except SC.StagedCaseUnreadable as exc:
+        raise CaseUnreadable(str(exc)) from exc
+    return CaseBoundary(
+        patches=patch_types, kind="roles", authored_by=RENDERER,
+        judge=lambda declared, case: SC.verdict(patch_types=case.patches, planned=planned,
+                                                outer=outer, intake_patches=declared))
+
+
+#: How each engine's written case is read. An engine not listed here is not judged.
 _READERS = {
     "snappy": _snappy_boundary,
     "cfmesh": _cfmesh_boundary,
+    "cfmesh_conjugate": _cfmesh_conjugate_boundary,
     "gmsh": _gmsh_boundary,
     "vmtk": _vmtk_boundary,
 }
@@ -403,7 +446,8 @@ def _topology(ws: Path) -> str:
 
 
 #: Who writes each covered engine's case - which says whose mistake an unreadable one is.
-_AUTHOR = {"snappy": RENDERER, "cfmesh": RENDERER, "gmsh": BUILDER, "vmtk": RENDERER}
+_AUTHOR = {"snappy": RENDERER, "cfmesh": RENDERER, "cfmesh_conjugate": RENDERER,
+           "gmsh": BUILDER, "vmtk": RENDERER}
 
 
 def read_case_boundary(workspace, engine: str) -> CaseBoundary | None:
@@ -425,6 +469,12 @@ def read_case_boundary(workspace, engine: str) -> CaseBoundary | None:
 
 def compare(declared: list[dict], case: CaseBoundary) -> list[str]:
     """Every way the written case departs from the approved patches, in plain words ([] = none)."""
+    # AN ENGINE THAT ALREADY JUDGES ITS OWN DELIVERED MESH JUDGES ITS OWN CASE, and the rules
+    # below are not applied on top. See `CaseBoundary.judge`: the point of this pre-flight is to
+    # refuse at launch exactly what that engine's gate would refuse at the end, which a second
+    # comparator working from a second vocabulary cannot promise.
+    if case.judge is not None:
+        return list(case.judge(declared, case))
     problems: list[str] = []
     want = {str(p.get("name") or "").strip(): str(p.get("type") or "").strip()
             for p in declared if isinstance(p, dict) and str(p.get("name") or "").strip()}

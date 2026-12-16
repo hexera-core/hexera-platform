@@ -332,9 +332,16 @@ HOME_TURF = (
     # traits of ColdPlateAssembly_CLEAN.step give narrow_vs_volume None. The 3.91 in that
     # run's log is a DIFFERENT quantity: the conjugate planner's own
     # `sizing_basis` - the planned cell against the thin passages - which never reaches
-    # home_turf. The same plan file also records cells_across 10 against a narrowest_m of
+    # home_turf. The same plan file also recorded cells_across 10 against a narrowest_m of
     # 2112 um, so two numbers called "cells across" were measured against two different
     # passages in one run.
+    #
+    # THAT SECOND HALF IS FIXED, and this is where it was first written down. `narrowest_m` is now
+    # the part's narrowest passage on every path and `ConjugatePlan.cells_across_passage_m` is the
+    # one `cells_across` is a count across; the manifest publishes both and the customer's own
+    # sentence names both. Job 79e1a3e4 still told its customer "10 cells across the narrowest
+    # passage (2112 um wide)" for a part whose narrowest passage is 98.2422 um, which is what it
+    # took to act on this note.
     TurfRow("cells_across_at_budget", "<=", 3.0, "weak",
             "The cell budget puts 3 or fewer cells across the narrowest passage. Measured on "
             "eleven cold plates, the coolant's volume error at 2 and 3 cells across runs to 27% "

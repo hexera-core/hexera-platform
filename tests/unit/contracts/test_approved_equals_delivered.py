@@ -679,9 +679,28 @@ def walk(world, sc: Scenario, ws: Path) -> Outcome:
 
     # 5. the engine's own case writer and the native run behind the pre-flight
     if sc.engine not in RUNNERS:
-        # the multi-region case splits regions after meshing; its written case cannot be read
-        # for user boundaries beforehand, and the pre-flight says so rather than guessing
-        assert case_contract.read_case_boundary(ws, sc.engine) is None
+        # NO CASE WRITER FOR THIS ENGINE IN THIS HARNESS, so there is no written case to judge -
+        # and the pre-flight has to say so rather than guess. This branch used to assert
+        # `read_case_boundary(...) is None`, with the comment "the multi-region case splits regions
+        # after meshing; its written case cannot be read for user boundaries beforehand". That was
+        # false, and job 79e1a3e4 paid 7,344.6 s of meshing to prove it: cfmesh_conjugate's surface
+        # (`plan.BLOCK_STL`, whose solid names ARE its patch names) and its plan (the
+        # renameBoundary rows, the mouths, the outer patch) are both written by the host before the
+        # run and both are in its own RunPolicy.required_files. `engines/cfmesh_conjugate/
+        # staged_case` reads them, and
+        # tests/unit/engines/test_a_patch_name_is_refused_before_the_mesher_starts.py drives that
+        # reader on the real staged case of that job.
+        #
+        # What stays true here is the absence: this harness writes no conjugate case, so the
+        # pre-flight is handed a workspace with no plan in it and must REFUSE - which is what the
+        # mesher itself does with the same absence (native._run_conjugate_local, RC_NO_PLAN).
+        if sc.engine in case_contract._READERS:
+            with pytest.raises(case_contract.CaseUnreadable):
+                case_contract.read_case_boundary(ws, sc.engine)
+            problems, case = case_contract.check(ws, sc.engine)
+            assert problems and case is not None and case.authored_by == case_contract.RENDERER
+        else:
+            assert case_contract.read_case_boundary(ws, sc.engine) is None
         return oc
     before = len(world.mesher.runs)
     try:

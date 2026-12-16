@@ -68,6 +68,25 @@ class ConjugatePlan:
     patch_names: dict[str, list[str]] | None = None
     #: Only to say what was asked for, in the report. The cell size above is what is obeyed.
     cells_across: int = 0
+    #: THE WIDTH `cells_across` IS A COUNT ACROSS, which on a two-scale part is NOT `narrowest_m`.
+    #:
+    #: A part with two scales is sized at two cell sizes (budget.plan_two_scales): the thin
+    #: passages get the fine surface's levels and the broad ones get `cells_across` of the
+    #: background. So the plan holds two pairs - a width and a count - and for a long time it held
+    #: only one, under the narrower name. `driver` overwrote `narrowest_m` with the BROAD width so
+    #: that `background_for(narrowest_m, cells_across, levels)` would reproduce the planner's own
+    #: background, and nothing renamed the field: job 79e1a3e4 (the real Corintis cold plate) then
+    #: told the customer "the plan asked for 10 cells across the narrowest passage (2112 um wide)"
+    #: in its verdict while its own `sizing_basis`, in the same plan file, said "3.91 across this
+    #: part's 98.2422 um passages". 2112 um is the broad passage and 98.2422 um is the narrowest -
+    #: the two differ by 21.5x, and `spec.py` had already noticed that "two numbers called 'cells
+    #: across' were measured against two different passages in one run".
+    #:
+    #: `narrowest_m` is now the narrowest passage on every path and this is the width the count
+    #: belongs to. Nothing is derived from this field - the background it used to stand in for is
+    #: passed to `plan_for` explicitly (`background_m`) - so it is a label, which is exactly what
+    #: it was being used as. 0.0 means "the same passage", which is every single-scale part.
+    cells_across_passage_m: float = 0.0
     #: The block the mesh fills, in metres. CARRIED RATHER THAN RE-MEASURED: it is the mesh's own
     #: extent and finalize has to publish it, and the alternative - reading it back off the block
     #: STL or the delivered points - is a second answer to a question the host already settled.
@@ -384,6 +403,7 @@ def ports_from(plan: ConjugatePlan):
 
 def plan_for(*, narrowest_m: float, fluid_volume_m3: float, passages: int,
              solid_lo, solid_hi, fluid_lo, fluid_hi, cells_across: int, levels: int,
+             cells_across_passage_m: float = 0.0,
              patch_names: dict | None = None, lid_m: float = 0.0,
              inlet: str | None = None, outlet: str | None = None,
              no_ports: bool = False,
@@ -437,6 +457,10 @@ def plan_for(*, narrowest_m: float, fluid_volume_m3: float, passages: int,
         # changes; on a pinned plan the broad resolution is a float and 20.99 cells across is
         # better reported as 21 than as 20.
         cells_across=round(cells_across),
+        # THE PASSAGE THAT COUNT BELONGS TO. A single-scale part counts across its narrowest, so
+        # the two are the same number and the caller says nothing; a two-scale part counts across
+        # its BROAD passages and the caller passes that width.
+        cells_across_passage_m=float(cells_across_passage_m or narrowest_m),
         fine_cell_pinned_m=float(fine_cell_pinned_m),
         under_planner_floor=bool(under_planner_floor),
         block_lo=(float(lo[0]), float(lo[1]), float(lo[2])),

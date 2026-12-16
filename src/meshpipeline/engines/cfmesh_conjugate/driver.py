@@ -467,6 +467,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # environment a question whose answer is not there (see plan.ConjugatePlan.fine_cell_pinned_m).
     pinned_cell_m: float = 0.0
     under_planner_floor: bool = False
+    # THE PASSAGE `cells_across` WILL BE A COUNT ACROSS. 0.0 on every single-scale path, where it
+    # is the narrowest passage and `plan_for` says so itself; the two-scale branch below sets it to
+    # the BROAD width, which is what that branch's `cells_across` is counted across.
+    across_passage_m: float = 0.0
     if scales and rec.get("fine_surface") and area > 0.0:
         asked = B.CELLS_ACROSS_BY_FIDELITY.get((fidelity or "").strip().lower(),
                                                B.CELLS_ACROSS_BY_FIDELITY[B.DEFAULT_FIDELITY])
@@ -508,7 +512,16 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             await run.fence("deliver builder outcome")
             return False, TOO_FINE, run.outcome(produced_deliverable=False, exhausted=True,
                                                   failure_marker=TOO_FINE)
-        narrowest = float(scales["broad"]["width_m"])
+        # THE BROAD WIDTH IS A SECOND PASSAGE, NOT A SECOND READING OF THE FIRST, and this line
+        # used to assign it to `narrowest`. The reason it did is real: `cells_across` below is the
+        # count across the BROAD passages, and pairing it with the narrowest width in
+        # `background_for` would have produced a cell 21.5x too fine. But the pairing is no longer
+        # how the background travels - `plan_for` is handed `two["background_m"]` directly, and has
+        # been since the pinned-cell work - so nothing needed the overwrite and the only thing it
+        # still did was rename the part's narrowest passage to something 21.5x wider. Job 79e1a3e4
+        # told the customer "10 cells across the narrowest passage (2112 um wide)" while its own
+        # sizing_basis said "3.91 across this part's 98.2422 um passages".
+        across_passage_m = float(scales["broad"]["width_m"])
         cells_across, levels, estimate, said = (two["broad_across"], two["broad_levels"],
                                                 two["estimate"], two_said)
         fine_surface = {"name": "microchannels", "file": PL.FLUID_FINE_STL,
@@ -637,6 +650,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             fluid_lo=[float(v) for v in rec["bbox_min_m"]],
             fluid_hi=[float(v) for v in rec["bbox_max_m"]],
             cells_across=cells_across, levels=levels,
+            cells_across_passage_m=across_passage_m,
             background_m=(two or {}).get("background_m"),
             fine_cell_pinned_m=pinned_cell_m, under_planner_floor=under_planner_floor)
     except ConjugateError as exc:
@@ -654,6 +668,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             fluid_lo=[float(v) for v in rec["bbox_min_m"]],
             fluid_hi=[float(v) for v in rec["bbox_max_m"]],
             cells_across=cells_across, levels=levels, no_ports=True,
+            cells_across_passage_m=across_passage_m,
             background_m=(two or {}).get("background_m"),
             fine_cell_pinned_m=pinned_cell_m, under_planner_floor=under_planner_floor)
     # WHERE IT RUNS (RUN-1, contracts/mesh_machine). Six engines ask for a bigger machine when a

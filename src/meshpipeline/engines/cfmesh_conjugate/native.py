@@ -2355,6 +2355,14 @@ def _as_dict(report, plan: PL.ConjugatePlan) -> dict:
         "plan": {"background_cell_m": plan.background_cell_m, "levels": plan.levels,
                  "cells_across": plan.cells_across, "volume_tol": plan.volume_tol,
                  "narrowest_m": plan.narrowest_m,
+                 # ...AND THE PASSAGE `cells_across` IS A COUNT ACROSS, which on a two-scale part
+                 # is not that one. `finalize` reads BOTH off this block - `quality_of` publishes
+                 # the pair and `_resolution_short` writes the customer's sentence from it - so a
+                 # key missing here is a sentence that falls back to calling the broad passage the
+                 # narrowest, which is the mislabel this pair exists to end. Blank/0.0 means the
+                 # same passage, which is every single-scale part (`plan_for`).
+                 "cells_across_passage_m": float(
+                     getattr(plan, "cells_across_passage_m", 0.0) or 0.0),
                  "expect_fluid_volume_m3": plan.expect_fluid_volume_m3,
                  "expect_fluid_pieces": plan.expect_fluid_pieces,
                  # WHAT THE PART'S OWN OUTSIDE WAS NAMED, because the gate that judges the
