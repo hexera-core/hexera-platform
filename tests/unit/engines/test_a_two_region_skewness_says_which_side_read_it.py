@@ -154,13 +154,23 @@ def test_an_internal_skew_face_is_still_refused_as_interior_skewness():
 def test_the_interface_bar_is_not_one_notch_looser_than_the_bar_checkmesh_applied():
     """OpenFOAM ships `maxBoundarySkewness 20` beside `maxInternalSkewness 4` and this repo's own
     `render/face_quality.py` already declares both, so there is a standing invitation to set this
-    to 20. It stays equal to checkMesh's own threshold until a conjugate solve measures what an
-    interface face at 4.09 on a mappedWall costs - which has NOT been run."""
+    to 20.
+
+    THE SOLVE THAT WOULD HAVE JUSTIFIED RAISING IT HAS NOW BEEN RUN, AND IT DID NOT. This docstring
+    used to end "which has NOT been run". It was run (`devtools/semiconductor/skew_accuracy.py`) and
+    it found the metric does not rank the damage at all - 9.786 mK or 205.849 mK at the SAME
+    skewness - and that the bar is not conservative either, because the best arm it PASSES costs
+    160.082 mK. Neither finding raises this number: the one quantity that does track the damage
+    inverts the very pair a gate has to get right, which
+    `test_a_conductance_gate_would_invert_the_known_pair.py` holds. So the bar stays equal to
+    checkMesh's own threshold as a CONFORMANCE check - this route never ships a mesh the tool the
+    customer runs calls bad - and not as a bound on the error. It is NOT kept there to keep the
+    160.082 mK mesh out: that mesh reads 3.930852 and is admitted at 4.0 and at 20 alike."""
     assert gates.CHECKMESH_SKEW_BAR == 4.0
     assert gates.INTERFACE_SKEW_BAR == gates.CHECKMESH_SKEW_BAR, (
         "raising the interface bar above checkMesh's own threshold accepts meshes that were "
-        "refused before this constant existed; the measurement that would justify it is named in "
-        "gates.INTERFACE_SKEW_BAR and was not taken")
+        "refused before this constant existed, and the measurement that was taken refutes the "
+        "metric rather than licensing a looser bar - see gates.INTERFACE_SKEW_BAR")
 
 
 # ------------------------------------------------------- both sides, not whichever is worse ----

@@ -316,16 +316,70 @@ CHECKMESH_SKEW_BAR = 4.0
 #: `maxBoundarySkewness 20;`, and `render/face_quality.py` already declares
 #: `INTERNAL_SKEW_LIMIT = 4.0` and `BOUNDARY_SKEW_LIMIT = 20.0`, so the viewer already colours an
 #: interface face against 20 while this gate refuses the mesh for it at 4. THAT IS STILL NOT A
-#: REASON TO MOVE IT, because what the bar is for is predicting a conjugate solve and nothing here
-#: measured that. The 20 is snappy's snap-time tolerance, not a solver finding, and at
+#: REASON TO MOVE IT, and the reason is no longer that nothing measured it: a conjugate solve has
+#: now measured it and found the metric predicts nothing either way, which is the paragraph below.
+#: The 20 is snappy's snap-time tolerance, not a solver finding, and at
 #: `maxBoundarySkewness 20` this route's own frontier produced 13.502 / 15.717 - a mesh I would not
-#: ship. UNMEASURED, and named so the run that measures it can move this number: whether four faces
-#: of 35,541 at 4.09 on a mappedWall cost a conjugate solve anything. It was not run here - the
-#: archived control carries mesh, system and logs but no field directories, so it cannot be
-#: re-solved without inventing its boundary conditions, and q10 has no inlet or outlet to solve
-#: through. Until that run exists this bar equals `CHECKMESH_SKEW_BAR`, so no mesh refused before
-#: this constant existed is accepted after it. What changed is that the refusal now says WHICH
-#: faces, from WHICH side, and what the other side read.
+#: ship.
+#:
+#: THE RUN THIS NOTE WAS WAITING ON HAS NOW BEEN TAKEN, AND IT RETIRES THIS BAR AS A PREDICTOR.
+#: This block used to say "UNMEASURED, and named so the run that measures it can move this number:
+#: whether four faces of 35,541 at 4.09 on a mappedWall cost a conjugate solve anything. It was not
+#: run here". It was run - `devtools/semiconductor/skew_accuracy.py`, on a 12,240-cell conjugate
+#: control against a three-grid Richardson reference (12,240 / 97,920 / 783,360 cells, interface
+#: 1,168 / 4,672 / 18,688 faces, interface area equal to 2.3e-16 relative), peak chip temperature
+#: converging at observed order 0.9890 to 333.38517021278335 K with GCI +-45.884 mK while THE
+#: CONTROL IS ITSELF 144.609 mK SHORT OF IT. Three findings, and all three say this number does not
+#: decide anything:
+#:
+#:   1. THE METRIC DOES NOT RANK THE DAMAGE. At rungs where this metric and OpenFOAM's own
+#:      non-orthogonal correction |k| are identical BY CONSTRUCTION (every over-bar face is in the
+#:      `0.4*|d_n|` floor branch, where skew = 2.5*|k| exactly), driving the SAME skewness two
+#:      different ways moves peak chip temperature by 9.786 mK or 205.849 mK - a factor of 21.0, and
+#:      19.8x at 5.0, 18.8x at 6.2744. A gate cannot bound an error with a quantity the error is not
+#:      a function of.
+#:   2. AT q10's OWN GOVERNING RATIO THE COST IS 9.786 mK: 6.8% of the 144.609 mK the control mesh
+#:      is already wrong by and 0.21x the reference band. SAID AS A SURROGATE AND NOT AS A
+#:      MEASUREMENT OF q10, which cannot be solved - it has no inlet or outlet - so this is the arm
+#:      that matches its governing `L/d_n`, carried across.
+#:   3. AND THE BAR IS NOT CONSERVATIVE. The best PASSING arm (uniform +y 20 um, interface max
+#:      skewness 3.930852, /home/rehaan/cust/acc/pass_dy20) is `Mesh OK` on all three regions with
+#:      ZERO failing checks, and solving it moves peak chip temperature -160.082 mK: 16.4x the arm
+#:      this bar REFUSES, 110.7% of the mesh's own error and 3.5x the reference band.
+#:
+#: SO THIS CONSTANT IS A REPORTED DIAGNOSTIC AND NOT A BOUND, and the refusal below must not claim
+#: otherwise. WHAT IT IS STILL NOT is a licence to raise it, because no replacement survived either:
+#: the one quantity that does track the damage on those arms is the interface's discrete wall
+#: conductance `sum(A_f/d_n_f)` (R2 0.9537 against skewness's 0.6111 through the origin, 0.9607
+#: against 0.7841 with an intercept, damage per unit spanning 2.20x against skewness's 54.59x), and
+#: IT INVERTS THE ONE PAIR A GATE HAS TO GET RIGHT. Of the five forms it can be put in, four put q10
+#: 79.32x, 106.83x, 154.81x and 983.19x FURTHER from its reference than pass_dy20, because q10's
+#: wall is in a different PLACE from the lattice's and that is the whole product. The fifth, the
+#: area-weighted mean standoff, DOES admit q10 and refuse pass_dy20, and was still not shipped: it
+#: is 1.54x of separation against 3.65x of scatter, it reads q10 WORSE than three arms costing
+#: 9.786, 22.817 and 39.892 mK, and the pre-snap reference it needs is destroyed by
+#: `snappyHexMesh -overwrite` on a route that never meshes locally.
+#: AND A SIXTH WAY, which is the one a reader reaches for next and the only one that passes the
+#: acceptance test cleanly: take the conductance change WITH ITS SIGN and refuse increases alone. It
+#: separates all ten points, 39.892 mK admitted against 160.082 mK refused, and it is refused anyway
+#: - 9 of 9 solved points moved the conductance UP, so it admits q10 on a half-line nothing was
+#: solved on, and 80.3% of q10's reading is the staircase's excess wetted area being removed.
+#: `skew_accuracy.conductance_forms` is that measurement and all six forms, and
+#: `test_a_conductance_gate_would_invert_the_known_pair.py` under tests/unit/engines pins the
+#: inversion, the one form that came close, and the sixth.
+#:
+#: SO WHAT THIS BAR IS, AFTER THE MEASUREMENT, IS A CONFORMANCE CHECK AND NOT AN ACCURACY BOUND. It
+#: equals `CHECKMESH_SKEW_BAR` so that this route never ships a mesh the tool the customer runs
+#: calls bad, and no mesh refused before this constant existed is accepted after it. THAT IS THE
+#: WHOLE JUSTIFICATION, and the one it used to give was false: this block used to end "relaxing it
+#: with nothing in its place would admit pass_dy20's 160.082 mK as well". IT WOULD NOT. pass_dy20's
+#: interface reads 3.930852 (`log.checkMesh.solid`, `Mesh OK`, zero failing checks), which is UNDER
+#: 4.0, so this bar admits it at 4.0 and would admit it at 20 - the bar's level is not what lets it
+#: through, and keeping 4.0 keeps nothing out that pass_dy20 shows needs keeping out. The honest
+#: reading of the pair is that this number is uncorrelated with the damage in BOTH directions, and
+#: `test_the_bar_admits_pass_dy20_at_every_level_it_could_be_set_to` holds that.
+#: What this constant changed, and all it changed, is that the refusal says WHICH faces, from WHICH
+#: side, and what the other side read.
 #:
 #: AND AT 4.0 IT SHAPES A MESSAGE RATHER THAN DECIDING ANYTHING - SAID HERE AND NOT ONLY AT THE
 #: COMPARISON. `gate_interface_skew`'s PASS arm for an all-interface region is `worst <=
@@ -1023,9 +1077,14 @@ def gate_interface_skew(region: str, split: dict, *, others=(),
                    f"{why}; all of it is interface, measured by checkMesh's owner-cell-only "
                    f"boundary kernel, and the worst of this region and its {len(far_read)} named "
                    f"far side(s) reads {worst:.6f} against the {INTERFACE_SKEW_BAR:g} interface "
-                   f"bar - which is still the interior number. See gates.INTERFACE_SKEW_BAR for "
-                   f"the 73.8x the two kernels differ by on these faces and for the solve this bar "
-                   f"is waiting on")
+                   f"bar - which is still the interior number. THIS NUMBER IS NOT A BOUND ON THE "
+                   f"ERROR: a conjugate solve against a three-grid reference moved peak chip "
+                   f"temperature by 9.786 mK or 205.849 mK at the SAME skewness depending on how "
+                   f"it was driven, and a mesh reading 3.930852 - under this bar, Mesh OK on every "
+                   f"region - moved it 160.082 mK. What the bar does is keep this route from "
+                   f"accepting anything checkMesh already refused; see gates.INTERFACE_SKEW_BAR "
+                   f"for the 73.8x the two kernels differ by on these faces and for the measured "
+                   f"reason this is a reported diagnostic and not a guarantee")
 
 
 def gate_regions(found, expected) -> Verdict:
