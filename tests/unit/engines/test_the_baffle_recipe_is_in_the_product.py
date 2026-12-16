@@ -34,6 +34,16 @@ faces of 35,564 per region (0.0197%) at 5.741512 (fluid) / 5.739837 (solid) agai
 That is WORSE than the serial scratch arm q10, which refuses at 4.093972 / 4.122611 on 4 faces -
 1.393x the maximum and 1.75x the count, measured on dictionaries this code renders byte-identically
 to q10's. Nothing here moves a bar.
+
+AND THE 1.393x IS THE RANK COUNT, NOT THE RECIPE, which is now measured rather than inferred. The
+same plan through the same stage list at ranks=0 (/home/rehaan/cust/bz/ser, 24 serial stages, snap
+236.46 s against the 8-rank arm's 43.67 s, `Created 35541 baffles`, 246,624 cells / 766,016 faces /
+273,456 points in and out, conformal with interface area equal to 0.0 relative) comes back at
+4.09397225225 (fluid) / 4.12261148536 (solid) on 4 faces - arm q10's numbers to all twelve digits.
+So this code IS q10, and what 8 ranks buys is a 5.41x faster snap for a 1.393x worse interface and
+three more skew faces. The off-axis share moves the other way, 9.9634% serial against 11.1273% at 8
+ranks, so the rank count trades wall quality for wall coverage and the gate sees only one of the
+two.
 """
 from __future__ import annotations
 
