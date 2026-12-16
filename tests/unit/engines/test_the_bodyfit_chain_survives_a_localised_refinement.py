@@ -188,8 +188,9 @@ def test_the_product_names_exactly_one_zoned_surface():
 
     `dicts.snappy` writes one `refinementSurfaces` entry with `cellZoneInside inside` per `zoned`
     pair, and NO ZONED SURFACE MAY CONTAIN ANOTHER: measured in image 1:bd444ec2fa19 on two nested
-    boxes through `snappy` and `block_mesh`, the CONTAINED zone comes out empty and the containing
-    one absorbs it - `zoneOuter size:12802  zoneInner size:0`, snappy exiting 0. Two disjoint boxes
+    boxes through `snappy` and `block_mesh`, the zone listed SECOND comes out empty and the
+    first absorbs it - `zoneOuter size:12802  zoneInner size:0`, snappy exiting 0, against
+    `zoneInner size:512  zoneOuter size:12290` for the same case with the pairs swapped. Two disjoint boxes
     on the same background give `zoneLeft size:10272  zoneRight size:10272`. (Both figures are the
     zones' own sizes off `constant/polyMesh/cellZones`, not the mesh's cell count.)
 
@@ -227,8 +228,21 @@ def test_the_product_names_exactly_one_zoned_surface():
     pairs = assigned[0]
     assert isinstance(pairs, ast.List) and len(pairs.elts) == 1, (
         f"the driver now names {ast.unparse(pairs)} as the plan's zoned surfaces. More than one "
-        f"zoned surface can nest, and nesting silently empties the contained zone "
+        f"zoned surface can nest, and nesting silently empties the zone listed second "
         f"(zoneInner size:0, snappy exit 0) - put the containment refusal back")
+    # AND THE SHAPES THAT ARE NOT AN ASSIGNMENT, because the assignment is not how a second
+    # material would arrive. An OPTIONAL chip reads `payload["zoned"].append([CHIP_STL,
+    # R.CHIP_REGION])` under an `if`, which leaves the literal above one element long: measured on
+    # a copy of driver.py carrying that line, the two asserts above both passed while the product
+    # named two zoned surfaces. `+=` has the same shape and the same hole.
+    grown = [ast.unparse(n) for n in ast.walk(ast.parse(drv))
+             if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and _is_zoned_key(n.func.value))
+             or (isinstance(n, ast.AugAssign) and _is_zoned_key(n.target))]
+    assert not grown, (
+        f"the driver grows the plan's `zoned` list after writing it: {grown}. The list the "
+        f"literal declares is the whole defence of the zone rule, so a second pair added this way "
+        f"reaches `dicts.snappy` with nothing in `src/` measuring whether the two surfaces nest")
 
 
 def test_the_containing_material_may_not_be_a_zoned_surface():
