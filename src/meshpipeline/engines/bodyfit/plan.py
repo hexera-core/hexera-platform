@@ -846,6 +846,15 @@ class Plan:
         always a multiple of `2 ** halvings`. 14 is not a multiple of 4. 16 is more than was asked
         for and therefore fine; what is not fine is reporting 14.
 
+        SO THIS IS THE ONLY DESCRIPTION OF A BANDED DEPTH CELL, and `delivered_m` is not one: on
+        the axis the planes sit on it is the uniform-background figure and no band has it. The
+        difference is always in the SAFE direction - `rows = ceil(extent / background)` leaves
+        `row_m <= background` and the halvings only divide that further, so a band's cell is never
+        coarser than `target_m[depth_axis]`. `refuse_for_depth_planes` used to state the gap as a
+        REFUSAL; it had no caller in `src/`, it fired on every banded plan this route builds
+        (the delivered plate included, on both of its arms), and every state it could reach is one
+        the stack meshes FINER than asked - so it is deleted and this is what reports the stack.
+
         `ROWS ARE ROUNDED UP`, not to nearest, because the background cell is a CEILING: it is the
         coarsest the surrounding metal may be. Rounding to nearest gave the 1,480 um band three
         rows of 493.333 um, which is 23% coarser than the 400 um it was sized for.
@@ -1826,46 +1835,6 @@ def refuse_for_resolution(plan: Plan, passage_m: float) -> str:
         return (f"{got:.2f} cells across a {passage_m * 1e6:.2f} um passage is under the declared "
                 f"floor of {FLOOR_CELLS_ACROSS}")
     return ""
-
-
-def refuse_for_depth_planes(plan: Plan, depth_planes: tuple[float, ...] | None = None, *,
-                            bar: float = GRID_FIT_BAR) -> str:
-    """Why a block stack cannot be described by this plan's depth cell, or "" when it can.
-
-    A stack gives each band a whole number of rows, so the depth cell is per band and
-    `Plan.delivered_m` is the uniform-background figure. This says so in numbers rather than
-    letting the plan report a cell no band has. See `Plan.bands`.
-    """
-    planes = plan.depth_planes if depth_planes is None else depth_planes
-    if not planes:
-        return ""
-    want = plan.target_m[plan.depth_axis]
-    bad = []
-    for b in plan.bands(planes):
-        if b["thin"]:
-            bad.append(
-                "the band %.6f..%.6f mm is only %.3f um, under half a background cell, so it "
-                "forces one row of %.3f um against a %.1f um cell on the other axes - an aspect "
-                "ratio of %.0f. A band this thin is almost always two surfaces that were meant to "
-                "meet and were registered a little apart, so check the registration before the "
-                "CAD: on this part it was a 19.999 um band, and it was OUR placement of the chip "
-                "against the plate and not a fault in the customer's model"
-                % (b["lo"] * 1e3, b["hi"] * 1e3, b["extent_m"] * 1e6, b["row_m"] * 1e6,
-                   plan.delivered_background_m[plan.across_axis] * 1e6,
-                   max(b["row_m"], plan.delivered_background_m[plan.across_axis])
-                   / min(b["row_m"], plan.delivered_background_m[plan.across_axis])))
-    for b in plan.bands(planes):
-        if not b["in_fine"]:
-            continue
-        if abs(b["cell_m"] / want - 1.0) > bar:
-            bad.append(
-                "the fine band gets %d cells of %.4f um through its depth, not the %d of %.4f um "
-                "this plan asked for and reports: a band takes a whole number of rows, so the "
-                "count is always a multiple of 2**%d and %d is not one"
-                % (b["cells"], b["cell_m"] * 1e6,
-                   round(b["extent_m"] / want), want * 1e6,
-                   plan.axes[plan.depth_axis].halvings, round(b["extent_m"] / want)))
-    return "; ".join(bad)
 
 
 def refuse_for_grid_fit(plan: Plan, *, bar: float = GRID_FIT_BAR) -> str:

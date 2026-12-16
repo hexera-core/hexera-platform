@@ -602,8 +602,18 @@ def main(argv) -> int:
             pass
         return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
+    # THE DEPTH-PLANE CHECK IS GONE from this loop and from `plan.py`, and it was refusing the
+    # wrong thing. `plan.refuse_for_depth_planes` had no caller in `src/` either, and what it
+    # fired on is a band the stack meshes FINER than asked: `plan.bands` rounds rows UP, so
+    # `row_m <= background` and a band's cell is never coarser than the target. Measured through
+    # `geometry.compose` on 16 Dec 2026 it returned a refusal for EVERY banded plan the product
+    # builds - the delivered plate on both arms (a 19.978 um band at aspect 25, and the fin band's
+    # 16 cells of 93.750 um where 14 of 107.143 were asked) - so wiring it would have refused the
+    # mesh this route delivered on 10 Dec. Here it was reachable on exactly one arm of this file,
+    # `--plate --nofine`, where it exited 1 on a fine band getting 15 cells of 100.0000 um instead
+    # of 14 of 107.1301: finer again. What the stack delivers per band is printed above by
+    # `plan.describe()`, band by band, with THIN marked.
     for name, fn in (("resolution", lambda: P.refuse_for_resolution(plan, CHANNEL)),
-                     ("depth planes", lambda: P.refuse_for_depth_planes(plan)),
                      ("memory", lambda: P.refuse_for_memory(plan, _available()))):
         w = fn()
         _say(f"{name:<10} {w or 'fits'}")

@@ -48,7 +48,6 @@ from meshpipeline.engines.bodyfit.plan import (
     Refined,
     commensurate_domain,
     plan_for_passages,
-    refuse_for_depth_planes,
     refuse_for_grid_fit,
 )
 
@@ -425,33 +424,52 @@ def test_band_rows_round_up_because_the_background_cell_is_a_ceiling():
                 f"background it was sized for")
 
 
-def test_a_stack_whose_depth_cell_is_not_the_plans_is_refused_with_both_numbers():
-    p = _stacked_plate()
-    assert refuse_for_depth_planes(p, ()) == "", "no planes, no stack, nothing to refuse"
-    why = refuse_for_depth_planes(p, (CHIP_TOP, BAND_LO, BAND_HI))
-    assert "16 cells of 93.7500 um" in why
-    assert "14 of 107.1429 um" in why
-    assert "multiple of 2**2" in why
-
-
-def test_a_band_thinner_than_half_a_cell_is_refused_with_its_aspect_ratio():
-    """A 19.978 um band against a 495.8 um cell on the other axes is an aspect ratio of 25.
-
-    THE REFUSAL USED TO BLAME THE CUSTOMER'S CAD and it was wrong to. That band was the 19.999 um
-    the chip STL overlapped the plate by, and the overlap was OURS: `chip_fit.stl` is a correct
-    model of the ECXML's solid stack - `chip_solder.3.1`'s bottom to `TIM_ASIC.1`'s top, 3.549000
-    mm, agreeing with the file to 0.25 nm at both ends - and the customer's ECXML says nothing
-    about where the chip sits relative to the plate. `devtools/semiconductor/register_chip.py`
-    puts the TIM top exactly on the plate's bottom face and the band stops existing.
-
-    So the refusal still fires on a thin band, because a thin band really does force a row at
-    aspect 25, and it now points at the REGISTRATION first.
+def test_a_stack_meshes_its_bands_finer_than_asked_and_never_coarser():
+    """WHY `refuse_for_depth_planes` IS DELETED RATHER THAN WIRED. It read these same bands and
+    refused the plan when a band's cell was not the target - "16 cells of 93.7500 um, not the 14
+    of 107.1429 um this plan asked for". Measured through `geometry.compose` on 16 Dec 2026 it
+    fired on EVERY banded plan this route builds, the delivered plate included, so wiring it
+    refuses the mesh that shipped on 10 Dec. And every band it can fire on is FINER than asked,
+    which is arithmetic: `rows = ceil(extent / background)` leaves `row_m <= background`, and the
+    halvings only divide that further. A refusal that can only fire on a finer mesh is not one.
     """
     p = _stacked_plate()
-    why = refuse_for_depth_planes(p, (CHIP_TOP, BAND_LO, BAND_HI))
-    assert "aspect ratio of 25" in why
-    assert "check the registration before the CAD" in why
-    assert "OUR placement" in why
-    assert "INTERPENETRATE" not in why, "the customer's model is not at fault here"
+    want = p.target_m[p.depth_axis]
+    bg = p.axes[p.depth_axis].background_m
+    for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)):
+        assert b["row_m"] <= bg + 1e-15
+        if b["in_fine"]:
+            assert b["cell_m"] <= want + 1e-15, (
+                f"the fine band's {b['cell_m'] * 1e6:.4f} um cell is coarser than the "
+                f"{want * 1e6:.4f} um this plan asked for")
+    # the numbers the refusal used to carry are the BANDS' own, which is what remains to read
+    fine = next(b for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)) if b["in_fine"])
+    assert fine["cells"] == 16 and fine["cell_m"] * 1e6 == pytest.approx(93.75, abs=1e-9)
+
+
+def test_a_band_thinner_than_half_a_cell_is_reported_with_its_aspect_ratio():
+    """A 19.978 um band against a 495.8 um cell on the other axes is an aspect ratio of 25.
+
+    THE REFUSAL THAT NAMED IT BLAMED THE CUSTOMER'S CAD and it was wrong to. That band was the
+    19.999 um the chip STL overlapped the plate by, and the overlap was OURS: `chip_fit.stl` is a
+    correct model of the ECXML's solid stack - `chip_solder.3.1`'s bottom to `TIM_ASIC.1`'s top,
+    3.549000 mm, agreeing with the file to 0.25 nm at both ends - and the customer's ECXML says
+    nothing about where the chip sits relative to the plate.
+    `devtools/semiconductor/register_chip.py` puts the TIM top exactly on the plate's bottom face
+    and the band stops existing.
+
+    So the band is REPORTED and not refused: `bands()` marks it `thin`, `describe()` prints it
+    with THIN beside it, and what a cell of that shape does to a mesh is judged on the mesh by
+    checkMesh - the delivered plate carried this band and came back `Mesh OK` on both regions.
+    """
+    p = _stacked_plate()
     thin = [b for b in p.bands((CHIP_TOP, BAND_LO, BAND_HI)) if b["thin"]]
     assert len(thin) == 1 and thin[0]["extent_m"] * 1e6 == pytest.approx(19.978, abs=0.01)
+    assert thin[0]["rows"] == 1, "a band under half a background cell forces one row"
+    across = p.delivered_background_m[p.across_axis]
+    assert across / thin[0]["row_m"] == pytest.approx(25.0, abs=0.5)
+    # and a plan that CARRIES the planes - which is what `geometry.compose` builds - prints it
+    carried = plan_for_passages(p.domain, p.fine, CHANNEL, BAND,
+                                depth_planes=(CHIP_TOP, BAND_LO, BAND_HI))
+    assert "THIN" in "\n".join(carried.describe()), (
+        "the band a reader has to see is in the description")

@@ -46,7 +46,6 @@ from meshpipeline.engines.bodyfit.plan import (
     Box,
     commensurate_domain,
     plan_for_passages,
-    refuse_for_depth_planes,
     refuse_for_memory,
 )
 
@@ -222,13 +221,32 @@ def test_the_native_chain_builds_the_stack_the_plan_carries_without_being_told_t
     assert block.dict_text.count("hex (") == 4
 
 
-def test_refuse_for_depth_planes_reads_the_plans_own_planes():
-    assert refuse_for_depth_planes(_bare()) == "", "no planes, no stack, nothing to refuse"
-    why = refuse_for_depth_planes(_stacked())
-    assert "check the registration before the CAD" in why, (
-        "a band this thin is two surfaces that were meant to meet, and on this part it was our "
-        "own placement of the chip and not the customer's model")
-    assert why == refuse_for_depth_planes(_stacked(), PLANES)
+def test_no_band_is_ever_coarser_than_the_cell_the_plan_asked_for():
+    """WHAT REPLACES `refuse_for_depth_planes`, which had no caller in `src/` and is deleted.
+
+    It read `plan.bands()` and refused a band whose cell is not the plan's target. Every state it
+    could reach is one the stack meshes FINER than asked, which is arithmetic and not luck:
+    `bands` takes `rows = ceil(extent / background)`, so `row_m <= background` and the halvings
+    only divide that further. Driven over the plate's own planes and over a stack with no
+    halvings at all - a refusal that can only fire on a finer mesh is not a refusal.
+    """
+    for p in (_stacked(), plan_for_passages(PLATE, FINE, CHANNEL, BAND, metal_cell_m=CHANNEL,
+                                            depth_planes=PLANES)):
+        want = p.target_m[p.depth_axis]
+        bg = p.axes[p.depth_axis].background_m
+        for b in p.bands():
+            assert b["row_m"] <= bg + 1e-15, (
+                f"a band row of {b['row_m'] * 1e6:.4f} um is coarser than the {bg * 1e6:.4f} um "
+                f"background it was sized for")
+            if b["in_fine"]:
+                assert b["cell_m"] <= want + 1e-15, (
+                    f"the fine band's {b['cell_m'] * 1e6:.4f} um cell is coarser than the "
+                    f"{want * 1e6:.4f} um this plan asked for")
+    # and the figures that used to be the refusal's own words are the BANDS' now, which is where
+    # the stack is described: 16 cells of 93.750 um where 14 of 107.1429 were asked.
+    fine_band = next(b for b in _stacked().bands() if b["in_fine"])
+    assert fine_band["cells"] == 16 and fine_band["cell_m"] * 1e6 == pytest.approx(93.75, abs=1e-9)
+    assert _stacked().target_m[1] * 1e6 == pytest.approx(107.1429, abs=1e-4)
 
 
 # ------------------------------------------------------------- what the customer is shown --

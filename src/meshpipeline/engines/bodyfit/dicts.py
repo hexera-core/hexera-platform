@@ -233,8 +233,15 @@ def block_mesh(plan: Plan, *, patch: str = "domain_box",
     # this mesh is. They used to be computed here with `round` on the uniform cell, which gave
     # the 1,480 um band 3 rows of 493.333 um - 23% coarser than the 400 um it was sized for -
     # while `plan.bands` said 4 of 370.000. `plan.bands` rounds UP, because the background is
-    # the COARSEST the surrounding metal may be, and `plan.refuse_for_depth_planes` reports
-    # what the stack then delivers against what was asked for.
+    # the COARSEST the surrounding metal may be, so a band's row is never coarser than the
+    # background and its cell is never coarser than the target - `rows = ceil(extent / bg)` gives
+    # `row = extent / rows <= bg`, and the halvings only divide that further. What the stack
+    # delivers per band is `plan.bands()`, which is the row below and the only description of this
+    # mesh's depth cell; `Plan.delivered_m` on a banded axis is the uniform-background figure and
+    # no band has it (the plate's four bands are 19.978, 370.000, 93.750 and 423.913 um against a
+    # 107.143 um target). `plan.refuse_for_depth_planes` used to be named here as the thing that
+    # "reports what the stack delivers against what was asked for"; it was never called from
+    # `src/` and is deleted - it could only ever fire on a band the stack meshes FINER than asked.
     counts = [b["rows"] for b in plan.bands(tuple(depth_planes))]
     if sum(counts) != plan.stack_divisions()[depth_axis]:            # pragma: no cover - a guard
         raise ValueError(

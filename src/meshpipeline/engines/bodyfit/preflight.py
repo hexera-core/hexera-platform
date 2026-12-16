@@ -10,9 +10,12 @@ already taken, that settles the run.
   PLACEMENT. Is the box we would mesh on the geometry we are meant to mesh. Asked FIRST, because
   the other two are about the mesh and both of them pass on a box of the right size in the wrong
   place: a domain with the fin field's exact size at an origin 42.03 mm along x from it cleared
-  the resolution check, the grid fit, the zone rule, the depth-plane check and the memory check,
+  every check the operator harness ran over it - the resolution check and the memory check that
+  this file wires, and the grid fit, the zone rule and the depth-plane check that it printed -
   then meshed blank metal for five hours and fifty minutes and delivered a correct 59,058,510-cell
-  mesh of 20.81% of the part. `plan.refuse_for_domain_placement` had no caller anywhere in `src/`
+  mesh of 20.81% of the part. (Of those three, the zone rule and the depth-plane check have since
+  been deleted and the grid fit lives in the harness: none of the three ever had a caller in
+  `src/`, which is the defect this paragraph is really about.) `plan.refuse_for_domain_placement` had no caller anywhere in `src/`
   until this was wired in; `plan.window_inside` and `plan.surface_held` had one reading caller,
   `Plan.coverage`, and nothing that could stop a run.
 

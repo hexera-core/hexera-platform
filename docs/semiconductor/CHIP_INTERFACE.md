@@ -63,7 +63,11 @@ commensurability. With the chip registered, the fin-field plan's y grid fit goes
 One placement error was quietly spoiling the third axis.
 
 The refusal text in `plan.refuse_for_depth_planes` used to name this band as a fault in the
-customer's CAD. It now says to check the registration first, because that is where it was.
+customer's CAD. That refusal is **deleted** (16 Dec 2026): it had no caller in `src/`, it fired on
+every banded plan this route builds - the delivered plate included - and every band it could fire
+on is one the stack meshes FINER than asked, because `plan.bands` rounds rows up. The band itself
+is still reported, by `Plan.bands` (`thin`) and `Plan.describe` (`THIN`), and where it came from is
+recorded here.
 
 ## What this changes
 

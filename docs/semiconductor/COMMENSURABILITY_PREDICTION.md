@@ -206,11 +206,14 @@ The guard starts at the branch and not at the docker call, which is the whole of
 first version wrapped only the stage run, so `rmtree` above it deleted the 59,058,510 cell mesh it
 had been asked to measure, and every `log.*` beside it.
 
-**What the guard does not cover is the six exits above it.** `--measure-only` still runs the whole
-plan, and an unreadable surface, `refuse_for_surface_coverage`, `refuse_for_resolution`,
-`refuse_for_depth_planes` and `refuse_for_memory` each return 1, and a malformed `--window` returns
-2, all before a single face is read. `refuse_for_grid_fit` is printed and not returned, so it
-refuses nothing. `zones_are_separable` used to be a seventh and is DELETED: it could not return a
+**What the guard does not cover is the five exits above it.** `--measure-only` still runs the whole
+plan, and an unreadable surface, `refuse_for_surface_coverage`, `refuse_for_resolution` and
+`refuse_for_memory` each return 1, and a malformed `--window` returns 2, all before a single face
+is read. `refuse_for_grid_fit` is printed and not returned, so it refuses nothing here.
+`refuse_for_depth_planes` used to be a sixth and is DELETED (16 Dec 2026): it had no caller in
+`src/`, and the only arm of this file that reached it, `--plate --nofine`, exited 1 on a fine band
+getting 15 cells of 100.0000 um where 14 of 107.1301 um were asked - finer than asked, which is
+every state it can reach (`plan.bands` rounds rows UP, so `row_m <= background`). `zones_are_separable` used to be a seventh and is DELETED: it could not return a
 refusal for any `--wide` or `--window` this file accepts, because the coolant box and `chip_box`
 share x0/x1/z0/z1 and their y bands come from constants 1.5 mm apart. `refuse_for_memory` is the one that bites:
 `plan.peak_bytes()` x 1.25 is 95.7 x 1.25 = **119.6 GB of MemAvailable**, required to measure a
