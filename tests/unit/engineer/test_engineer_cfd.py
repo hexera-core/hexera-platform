@@ -257,3 +257,153 @@ def test_an_engineer_that_cannot_be_reached_still_hands_over_a_plain_mesh_and_sa
     assert out.delivered and s.s["builds"][out.delivered]["safety"]
     said = " ".join(out.messages)
     assert "Nothing was delivered" not in said and "plain mesh of the whole part" in said
+
+
+# ------------------------------------------------------------------------------- layers on chosen faces (CFDREQ-64)
+_WING_SCENE = {"parts": [{"id": "P1"}], "faces": [{"id": f"F{i}", "parts": ["P1"]} for i in range(1, 6)]}
+
+
+def test_layers_on_chosen_faces_are_groups_with_their_own_count_and_first_layer_and_none_elsewhere():
+    applied: list = []
+    plan = HC.plan_overrides(
+        {"layers": 4, "layer_growth": 1.2, "first_m": 3e-4},
+        [{"id": "C2", "op": "layers", "where": ["F1"], "count": 5, "first_mm": 0.1, "growth": 1.2},
+         {"id": "C3", "op": "layers", "where": ["F3"], "count": 3, "first_mm": 0.2, "growth": 1.3}],
+        _WING_SCENE, applied)
+    assert plan["layers"] == 5 and plan["layer_growth"] == 1.2 and plan["layers_rest"] == 0
+    assert abs(plan["first_m"] - 2e-4) < 1e-12                       # the tallest first layer asked
+    assert [(g["id"], g["faces"], g["count"]) for g in plan["layer_groups"]] == [("C2", ["F1"], 5), ("C3", ["F3"], 3)]
+    assert abs(plan["layer_groups"][0]["first_m"] - 1e-4) < 1e-12
+    # one growth on the whole wall: a group asking another is told so, never silently
+    assert any(a["id"] == "C3" and not a["done"] and "one rate" in a["note"] for a in applied), applied
+    assert "none on the rest of the wall" in plan["layer_words"]
+
+
+def test_a_later_command_on_a_face_replaces_the_earlier_one_and_a_whole_wall_stack_is_the_rest():
+    applied: list = []
+    plan = HC.plan_overrides(
+        {"layers": 0, "first_m": 3e-4},
+        [{"id": "W", "op": "layers", "where": ["all"], "count": 2, "first_mm": 0.3, "growth": 1.2},
+         {"id": "C2", "op": "layers", "where": ["F1", "F3"], "count": 5, "first_mm": 0.1, "growth": 1.2},
+         {"id": "C3", "op": "layers", "where": ["F3"], "count": 0}],
+        _WING_SCENE, applied)
+    assert [(g["id"], g["faces"], g["count"]) for g in plan["layer_groups"]] == [("C2", ["F1"], 5), ("C3", ["F3"], 0)]
+    assert plan["layers_rest"] == 2 and abs(plan["layers_rest_first_m"] - 3e-4) < 1e-12
+    assert plan["layers"] == 5
+
+
+def test_a_part_named_for_layers_means_its_faces_and_an_edge_is_no_wall():
+    scene = {"parts": [{"id": "P1"}, {"id": "P2"}],
+             "faces": [{"id": "F1", "parts": ["P1"]}, {"id": "F2", "parts": ["P1"]}, {"id": "F3", "parts": ["P2"]}]}
+    assert HC._faces_of(["P1"], scene) == ["F1", "F2"]
+    assert HC._faces_of(["F3", "P2", "E4"], scene) == ["F3"]
+    applied: list = []
+    HC.plan_overrides({}, [{"id": "C9", "op": "layers", "where": ["E4"], "count": 3, "first_mm": 0.1}], scene, applied)
+    assert applied and not applied[0]["done"] and "no face" in applied[0]["note"], applied
+
+
+def _cube(size_mm: float = 10.0):
+    import numpy as np
+    s = size_mm
+    V = np.array([[0, 0, 0], [s, 0, 0], [s, s, 0], [0, s, 0], [0, 0, s], [s, 0, s], [s, s, s], [0, s, s]], float)
+    quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    T = np.array([t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))], dtype=np.int64)
+    return V, T
+
+
+def test_each_wall_node_holds_its_groups_count_and_first_layer_and_the_rest_is_bare(tmp_path):
+    import numpy as np
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    V, T = _cube()
+    top = V[T[2:4]] * 1e-3                                    # the top face's two triangles, in metres
+    HC._ascii_stl(tmp_path / "layer_group_1.stl", top.tolist())
+    spec = {"layer_groups": [{"id": "C2", "faces": ["F2"], "count": 3, "first_m": 1e-4, "file": "layer_group_1.stl"}],
+            "layers_rest": 0}
+    rec: dict = {}
+    got = BM.group_layers(tmp_path, spec, V, T, first=0.2, growth=1.2, n=5, rec=rec)
+    assert got is not None
+    scale, share, bare, top = got
+    H = PL.stack_heights(0.2, 1.2, 5)
+    on_top = V[:, 2] > 5.0
+    assert np.allclose(scale[on_top], H[3] / H[-1]) and np.allclose(scale[~on_top], 0.0)
+    assert bare.tolist() == (~on_top).tolist()
+    # 3 layers from 0.1 mm at 1.2: the column kept at half the stack planned from 0.2 mm, its first layer then 0.1 mm
+    assert top is not None and np.allclose(top[on_top], 0.5) and share is None
+    st = PL.LayerStack(V=V, T=T, D=np.zeros_like(V), s=scale, H=H, layered=np.ones(len(T), bool), record={},
+                       stepped=True, top_at=top)
+    col = st.heights(np.flatnonzero(on_top))
+    assert np.allclose(col[:, :4], PL.stack_heights(0.1, 1.2, 3)) and np.allclose(col[:, 4:], col[:, 3:4])
+    assert rec["layer_groups"]["groups"][0]["wall_triangles"] == 2 and rec["layer_groups"]["bare_nodes"] == 4
+    assert BM.group_layers(tmp_path, {}, V, T, first=0.2, growth=1.2, n=5, rec={}) is None
+
+
+def test_the_stack_is_weighed_where_it_was_asked_each_group_against_its_own_count(tmp_path, monkeypatch):
+    from meshpipeline.engines import cfd_layers_here as LH
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    for name in ("g1.stl", "g2.stl", "rest.stl"):
+        (tmp_path / name).write_text("solid g\nendsolid g\n")
+    got = {"g1": {"faces": 100, "median": 5, "full_share": 0.8, "any_share": 1.0, "area_m2": 3.0},
+           "g2": {"faces": 100, "median": 3, "full_share": 0.9, "any_share": 1.0, "area_m2": 1.0},
+           "rest": {"faces": 40, "median": 0, "full_share": 0.3, "any_share": 0.3, "area_m2": 4.0}}
+    asked: list = []
+    monkeypatch.setattr(LH, "measure", lambda case, stem, n: asked.append((stem, n)) or got[stem])
+    spec = {"layer_groups": [{"id": "C2", "faces": ["F1"], "count": 5, "file": "g1.stl"},
+                             {"id": "C3", "faces": ["F3"], "count": 3, "file": "g2.stl"}],
+            "layers_rest": 0, "layers_rest_faces": ["F2"], "layers_rest_file": "rest.stl"}
+    out = BM.group_cover(tmp_path, spec)
+    assert asked == [("g1", 5), ("g2", 3), ("rest", 1)]
+    # the rest asked for none is never counted short of a stack; the groups weigh by their own area
+    assert out["layer_area_full_pct"] == 82.5 and out["layer_area_any_pct"] == 100.0
+    rows = {r["group"]: r for r in out["layer_group_cover"]}
+    assert rows["C2"]["median"] == 5 and rows["C2"]["full_pct"] == 80.0
+    assert rows["rest"]["asked"] == 0 and rows["rest"]["full_pct"] is None and rows["rest"]["any_pct"] == 30.0
+    assert (tmp_path / "constant" / "triSurface" / "g1.stl").is_file()
+    assert BM.group_cover(tmp_path, {}) == {}
+
+
+def test_layer_coverage_reads_the_least_covered_face_named():
+    from meshpipeline.engineer import acceptance as ACC
+    mesh = SimpleNamespace(facts={"layer_cover": {"F1": 100.0, "F3": 92.5}})
+    line = {"id": "A3", "measure": {"what": "layer_coverage", "where": ["F1", "F3"]}, "at_least": 90}
+    assert ACC.measure(line, mesh, "bodyfit") == 92.5
+    assert ACC.measure({**line, "measure": {"what": "layer_coverage", "where": ["F9"]}}, mesh, "bodyfit") is None
+
+
+# ------------------------------------------------- the hex core's own paths for sizes on faces, grading, curvature
+def test_a_size_on_faces_is_a_face_mark_and_an_edge_alone_is_told(tmp_path):
+    import numpy as np
+    applied: list = []
+    plan = HC.plan_overrides(
+        {"wall_m": 0.006, "min_m": 0.003},
+        [{"id": "S1", "op": "size", "where": ["F1", "F3"], "size_mm": 2.0},
+         {"id": "S2", "op": "size", "where": ["F3"], "size_mm": 1.0},
+         {"id": "S3", "op": "size", "where": ["E7"], "size_mm": 1.0}], _WING_SCENE, applied)
+    assert [a["done"] for a in applied] == [True, True, False]
+    V, T = _cube()
+    np.savez(tmp_path / "scene.npz", X=V, T=T, F=np.repeat(np.arange(1, 7), 2))
+    HC._write_marks(plan, tmp_path / "scene.npz")
+    marks = plan["marks"]
+    # a later size on a face replaces the earlier one there; points in metres on the faces
+    assert [(m["id"], m["faces"], m["mm"]) for m in marks] == [("S1", ["F1"], 2.0), ("S2", ["F3"], 1.0)]
+    pts = np.asarray(marks[0]["pts_m"])
+    assert len(pts) > 3 and np.allclose(pts[:, 2], 0.0) and pts.max() <= 0.010 + 1e-9
+    assert abs(plan["min_m"] - 0.001) < 1e-12 and "_face_sizes" not in plan
+
+
+def test_a_graded_size_from_the_wall_is_the_fills_own_grading_and_curved_refinement_can_be_set():
+    applied: list = []
+    plan = HC.plan_overrides(
+        {"wall_m": 0.006, "min_m": 0.003, "far_m": 0.2, "growth_rate": 0.15, "curvature_points": 48},
+        [{"id": "G1", "op": "graded_size", "from": ["all"], "near_mm": 2.0, "far_mm": 50.0, "over_mm": 200.0},
+         {"id": "R1", "op": "auto_refinement", "on": True, "points_per_circle": 24}], _WING_SCENE, applied)
+    assert abs(plan["wall_m"] - 0.002) < 1e-12 and abs(plan["far_m"] - 0.05) < 1e-12
+    assert abs(plan["growth_rate"] - 0.24) < 1e-12 and plan["curvature_points"] == 24
+    assert all(a["done"] for a in applied), applied
+    off: list = []
+    plan = HC.plan_overrides({"curvature_points": 48}, [{"id": "R2", "op": "auto_refinement", "on": False},
+                                                        {"id": "X1", "op": "expression_size", "expression": "1+x"}],
+                             _WING_SCENE, off)
+    assert plan["curvature_points"] == 0
+    assert "sharp edges and thin walls" in off[0]["note"] and not off[1]["done"]

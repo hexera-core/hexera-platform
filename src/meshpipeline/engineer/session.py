@@ -972,7 +972,8 @@ class EngineerSession:
                           (f.get("parts") or {}).items()},
                 "quality": f.get("quality"), "growth": f.get("growth"), "volume": f.get("volume"),
                 "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
-                "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]]}
+                "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]],
+                **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {})}
 
     def _t_look_record(self, a, out):
         want = set(a.get("builds") or [])

@@ -631,6 +631,12 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, 
         entry.update({k: v for k, v in _census(ws, [spec["wall_name"]], int(spec.get("layers") or 0),
                                                spec.get("first_m")).items()
                       if k in ("layer_area_any_pct", "layer_area_full_pct")})
+        if spec.get("layer_groups"):
+            # CFDREQ-64: layers on chosen faces are weighed where they were asked, each against its own count (the
+            # whole wall against the largest count read a 5-on-the-top, 3-on-the-bottom stack as lost)
+            from meshpipeline.engines.bodyfit.bodyfit_mesh import group_cover
+            entry.update({k: v for k, v in group_cover(ws, spec).items()
+                          if k in ("layer_area_any_pct", "layer_area_full_pct")})
     entry["seconds"] = round(time.monotonic() - t0, 1)
     return entry
 
@@ -1074,6 +1080,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         if spec.get("ground"):
             # a body on the ground: gmsh's own layers cannot end on the floor, so routes A and A2 are not run
             a = {"route": "A", "why": "not run on a body on the ground (gmsh's layers cannot end on the floor)"}
+        elif spec.get("layer_groups"):
+            # CFDREQ-64: layers on chosen faces are grown by our own prisms (route P, bodyfit_mesh.group_layers); gmsh's
+            # own layers go on the whole wall alike, so routes A and A2 are not run
+            a = {"route": "A", "why": "not run: layers on chosen faces are grown by our own prisms (route P)"}
         else:
             a = _route(ws, "A", spec, bashrc=bashrc, threads=threads)
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})
@@ -1233,6 +1243,13 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             from meshpipeline.engines.bodyfit.bodyfit_mesh import memory_words
             record["pick"]["memory_words"] = memory_words(mfit)
         q.update(_census(ws, [spec["wall_name"]], n_built, spec.get("first_m")))
+        if spec.get("layer_groups"):
+            # CFDREQ-64: the delivered mesh's stack told where it was asked (the gates and the words read these)
+            from meshpipeline.engines.bodyfit.bodyfit_mesh import group_cover
+            gc = group_cover(ws, spec)
+            q.update(gc)
+            if "layer_area_full_pct" in gc:
+                q["layer_coverage_pct"] = gc["layer_area_full_pct"]
         # CFDREQ-908: what the mesh is made of, by cell kind
         from meshpipeline.engines import cell_census as CC
         q["cell_census"] = CC.census(q)
@@ -1253,6 +1270,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         record["pick"]["no_layer_words"] = bare
         # LAD-cfd-tmp39: a stack built thin over most of the wall is said as a problem to fix, never only as a figure
         thin = P.thin_layers_words(q.get("layer_built"))
+        if spec.get("layer_groups"):
+            # CFDREQ-64: layers on chosen faces are judged per group, on its own faces against its own stack
+            from meshpipeline.engines.bodyfit.bodyfit_mesh import group_thin_words
+            thin, q["layer_built_groups"] = group_thin_words(ws, spec)
         if thin:
             record["pick"]["thin_layers_words"] = thin
         if q.get("layer_y_plus_words"):

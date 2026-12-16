@@ -147,6 +147,9 @@ class LayerStack:
     #: VER-mark10 built: per node the share of its first layer asked there (a thinner first layer at a mark, graded
     #: back to 1 round it: first_scale_at) - the column re-spaced under the same top and count (respaced); None = none
     first_at: np.ndarray | None = None
+    #: CFDREQ-64, LAYERS ON CHOSEN FACES: per node the share of its column's height kept (a group's own planned stack
+    #: under the tallest group's: its count, first layer and growth as asked); None = every column as above
+    top_at: np.ndarray | None = None
 
     @property
     def varied(self) -> bool:
@@ -160,6 +163,12 @@ class LayerStack:
         else:
             s = self.s[np.asarray(nodes, dtype=np.int64)]
             out = stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
+        if self.top_at is not None:
+            t = self.top_at[np.asarray(nodes, dtype=np.int64)]
+            low = np.flatnonzero(t < 1.0 - 1e-9)
+            if len(low):
+                out = out.copy()
+                out[low] = out[low] * np.clip(t[low], 0.0, 1.0)[:, None]
         if self.first_at is not None:
             a = self.first_at[np.asarray(nodes, dtype=np.int64)]
             at = np.flatnonzero(a < 1.0 - 1e-9)
@@ -2203,7 +2212,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
           first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
           room_cap: bool = False, top_profile: dict | None = None, gap_cache=None,
-          asked: int | None = None, first_at=None) -> LayerStack:
+          asked: int | None = None, first_at=None, top_at=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -2340,7 +2349,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
                        table=table, stepped=stepped, profile=profile,
                        # VER-mark10 built: a thinner first layer at a mark (every prism checked with it, as any)
-                       first_at=None if first_at is None else np.asarray(first_at, dtype=float))
+                       first_at=None if first_at is None else np.asarray(first_at, dtype=float),
+                       top_at=None if top_at is None else np.asarray(top_at, dtype=float))
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):

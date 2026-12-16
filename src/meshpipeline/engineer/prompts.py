@@ -118,7 +118,7 @@ THE CHECKLIST (the acceptance list in state_plan). One line per thing asked, wit
 "7 layers" exactly), plus a line with a number for each thing you decided the part needs. The product's quality \
 floor (worst element at least the floor, no inverted elements) is added by code to every checklist - the same \
 floor the final code check holds the mesh to. Each line has id, says (plain words), kind (asked|needed|quality), \
-measure {what: element_size|size_ratio|size_at|spread|element_count|layer_count|min_quality|inverted|kind_share|\
+measure {what: element_size|size_ratio|size_at|spread|element_count|layer_count|layer_coverage|min_quality|inverted|kind_share|\
 element_order|engine|growth|volume_off|by_eye, ...} and one bar: target+tolerance_pct, tolerance_abs, at_most, at_least or equals. A change \
 relative to an earlier mesh is a line with the bar worked out from that mesh's measured number ("2x coarser than \
 mesh b2: body median 3.4-4.4 mm"; "edges kept <= 0.45 mm"; "more elements than the 43,946 of b3"). Loose words \
@@ -151,8 +151,16 @@ prism layers on the body's wall, a thin band of tetrahedra between): settle in t
 as your stated proposal, the fluid and its speed, the wall treatment (wall functions, first cell y+ about 30-100, or \
 a resolved wall, y+ about 1), the flow direction (set_flow), the wall cell size, the layers and a refinement box \
 where the flow needs one (a wake behind the body). Work out the first layer height from y+, the speed, the fluid and \
-the body's length (a flat-plate estimate) and say it as a target. Only the hex core is connected: whole-wall sizes \
-and layers, refinement boxes; a size on single faces is not a hex core setting - say so and do the closest. Up to \
+the body's length (a flat-plate estimate) and say it as a target. Only the hex core is connected. It takes: a wall \
+size, sizes on chosen faces (they grow back to the wall's cells around them), a graded size from the whole wall \
+(near at the wall, far at a distance) or from faces (near on them, growing back at the wall's own rate), refinement \
+boxes, the cells round a circle on curved faces (auto_refinement points_per_circle; off turns only the curved-face \
+refinement off), and layers on the whole wall or on chosen faces - one set_layers per group of faces with its own \
+count and first height (count 0 for "no layers here"); faces no group names get the whole-wall layers when you set \
+them, else none ("layers only on these faces"). One growth rate per wall. Each group's layers are measured on the \
+built mesh (look_record: layer_groups, its median count and the % of its area with a layer): report those numbers. \
+Not on the hex core: formula sizes, sphere or point regions (use a box), polyhedra, a growth per layer group - say \
+so and do the closest. Up to \
 about 20 million cells needs no question. Its gating check is the case's own checkMesh (no fatal fault); \
 non-orthogonality and skewness are said, not gated.
 

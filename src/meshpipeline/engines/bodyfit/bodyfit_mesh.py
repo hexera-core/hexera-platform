@@ -2535,10 +2535,21 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     asked = int(fit_rec.get("layers_asked") or spec.get("layers_asked") or n)
     before = set(rec)
     gap_cache = (ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None
+    first_at = layer_marks_at(spec, V)
+    grouped = group_layers(ws, spec, V, T, first=first, growth=growth, n=n, rec=rec)
+    if grouped is not None:
+        # LAYERS ON CHOSEN FACES: each spot its own group's count (a stepped column) and first layer, bare where 0
+        g_scale, g_first, g_bare, g_top = grouped
+        stepped = True
+        plan = g_scale if plan is None else np.minimum(plan, g_scale)
+        bare = g_bare if bare is None else (bare | g_bare)
+        if g_first is not None:
+            first_at = g_first if first_at is None else np.minimum(first_at, g_first)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
                      stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
-                     gap_cache=gap_cache, asked=asked, first_at=layer_marks_at(spec, V))
+                     gap_cache=gap_cache, asked=asked, first_at=first_at,
+                     top_at=g_top if grouped is not None else None)
     got_said = rec.get("layers_said")
     said: dict = got_said if isinstance(got_said, dict) else {}
     if FEWER_LAYERS_ON[0] and not stepped and n >= 2 and float(said.get("covered_share", 1.0)) < FEWER_TRY_BELOW:
@@ -2603,6 +2614,147 @@ def fewer_note(first: dict, second: dict, took: bool) -> dict:
         out["words"] = ("where the full stack did not fit, fewer layers were kept at their planned heights instead of "
                         f"none: {keep.get('words')}")
     return out
+
+
+#: CFDREQ-64 on the hex core: layers on the faces the engineer chose (engineer/routes/hexcore._layer_groups)
+RULE_GROUPS = "CFDREQ-64"
+
+
+def _ascii_triangles(path: Path) -> np.ndarray | None:
+    try:
+        v = [list(map(float, ln.split()[1:4])) for ln in path.read_text().splitlines()
+             if ln.strip().startswith("vertex")]
+    except OSError:
+        return None
+    return np.asarray(v, dtype=float).reshape(-1, 3, 3) if v and len(v) % 3 == 0 else None
+
+
+def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int,
+                 rec: dict) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray | None] | None:
+    """CFDREQ-64, LAYERS ON CHOSEN FACES (spec["layer_groups"]: {faces, count, first_m, file}; spec["layers_rest"]
+    on the rest of the wall): per wall node (V in mm) (the stepped column's scale that holds its count, its first
+    layer as a share of the column's, or None when every spot keeps it, bare, the share of the column's height kept
+    or None). A wall triangle takes the group whose faces it lies on (cfd_layers_here.on_picked); a node the largest
+    count of its triangles and that triangle's first layer, so a chosen face is covered to its edges and the stack
+    steps down on the face beside it. The stack is planned from the thickest first layer asked (`first`): a group
+    with a thinner one keeps its column at its own planned height (its count from its first, at the wall's growth),
+    so every group's count, first layer and depth are the ones asked. None with no groups."""
+    from meshpipeline.engines import cfd_layers_here as LH
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    groups = [g for g in spec.get("layer_groups") or [] if g.get("file")]
+    if not groups or n <= 0 or not len(T) or first <= 0:
+        return None
+    T = np.asarray(T, dtype=np.int64)
+    tri = np.asarray(V, dtype=float)[T] * 1e-3
+    diag = float(np.ptp(tri.reshape(-1, 3), axis=0).max())
+    rest_first = float(spec.get("layers_rest_first_m") or 0.0) * MM or first
+    cnt = np.full(len(T), int(spec.get("layers_rest") or 0), dtype=np.int64)
+    fst = np.full(len(T), rest_first)
+    rows = []
+    for g in groups:
+        P = _ascii_triangles(Path(ws) / str(g["file"]))
+        on = LH.on_picked(tri, P, diag=diag) if P is not None else np.zeros(len(T), dtype=bool)
+        cnt[on] = int(g.get("count") or 0)
+        fst[on] = float(g.get("first_m") or 0.0) * MM or first
+        rows.append({"id": g.get("id"), "faces": g.get("faces"), "count": int(g.get("count") or 0),
+                     "wall_triangles": int(on.sum())})
+    cnt = np.clip(cnt, 0, n)
+    node = np.zeros(len(V), dtype=np.int64)
+    for k in range(3):
+        np.maximum.at(node, T[:, k], cnt)
+    # a node's first layer is that of its largest-count triangle (sorted by node, then count: the last of each node)
+    node_first = np.full(len(V), first)
+    nodes, c3, f3 = T.ravel(), np.repeat(cnt, 3), np.repeat(fst, 3)
+    o = np.lexsort((c3, nodes))
+    last = np.r_[nodes[o][1:] != nodes[o][:-1], True]
+    node_first[nodes[o][last]] = f3[o][last]
+    H = PL.stack_heights(first, growth, n)
+    scale = np.where(node > 0, H[node] / float(H[-1]), 0.0)
+    # the column's own top: its count of layers from its own first layer at the wall's growth, under the stepped
+    # column's (H[count], planned from the thickest first); its first layer as a share of the column's once lowered
+    own_top = np.array([PL.stack_heights(float(f), growth, int(k))[-1] if k > 0 else 0.0
+                        for f, k in zip(node_first, node)])
+    top = np.where(node > 0, np.clip(own_top / np.maximum(H[np.clip(node, 0, n)], 1e-300), 0.0, 1.0), 1.0)
+    share = np.where(node > 0, np.clip(node_first / np.maximum(float(H[1]) * top, 1e-300), 0.0, 1.0), 1.0)
+    rec["layer_groups"] = {"rule": RULE_GROUPS, "groups": rows, "rest": int(spec.get("layers_rest") or 0),
+                           "bare_nodes": int((node == 0).sum()), "nodes": int(len(V))}
+    return (scale, (share if (share < 1.0 - 1e-9).any() else None), node == 0,
+            (top if (top < 1.0 - 1e-9).any() else None))
+
+
+def group_cover(ws: Path, spec: dict) -> dict:
+    """CFDREQ-64, THE COVER OF LAYERS ON CHOSEN FACES, measured on the built mesh (cfd_layers_here.measure): per group
+    {group, faces, asked, wall_faces, median, full_pct, any_pct}, the rest of the wall the same, and the stack kept
+    where it was asked - layer_area_full_pct / layer_area_any_pct over the groups' own faces, each against its own
+    count (a wall asked for none is never counted short of a stack). {} with no groups."""
+    import shutil
+
+    from meshpipeline.engines import cfd_layers_here as LH
+    groups = [g for g in spec.get("layer_groups") or [] if g.get("file")]
+    if not groups:
+        return {}
+    ws = Path(ws)
+    tri = ws / "constant" / "triSurface"
+    asks = [(g.get("id"), g.get("faces") or [], int(g.get("count") or 0), g["file"]) for g in groups]
+    if spec.get("layers_rest_file"):
+        asks.append(("rest", spec.get("layers_rest_faces") or [], int(spec.get("layers_rest") or 0),
+                     spec["layers_rest_file"]))
+    rows: list[dict] = []
+    full = anyl = area = 0.0
+    for gid, faces, count, name in asks:
+        src = ws / str(name)
+        if not src.is_file() or not faces:
+            continue
+        stem = Path(str(name)).stem
+        tri.mkdir(parents=True, exist_ok=True)
+        if src.resolve() != (tri / f"{stem}.stl").resolve():
+            shutil.copy2(src, tri / f"{stem}.stl")
+        got = LH.measure(ws, stem, max(count, 1)) or {}
+        row = {"group": gid, "faces": list(faces), "asked": count, "wall_faces": got.get("faces")}
+        if "median" in got:
+            row.update(median=int(got["median"]),
+                       full_pct=round(100.0 * float(got["full_share"]), 1) if count else None,
+                       any_pct=round(100.0 * float(got["any_share"]), 1))
+            if count > 0:
+                a = float(got.get("area_m2") or 0.0)
+                full += a * float(got["full_share"])
+                anyl += a * float(got["any_share"])
+                area += a
+        rows.append(row)
+    out: dict = {"layer_group_cover": rows, "layer_cover_basis": "the chosen faces, each against its own count"}
+    if area > 0:
+        out.update(layer_area_full_pct=round(100.0 * full / area, 2), layer_area_any_pct=round(100.0 * anyl / area, 2))
+    return out
+
+
+def group_thin_words(ws: Path, spec: dict) -> tuple[str, list[dict]]:
+    """LAD-cfd-tmp39 on layers on chosen faces: each group's stack judged on its own faces against its own count and
+    planned depth (the whole wall against the tallest stack read a 5-on-the-top, 3-on-the-bottom plan as thin):
+    (the problem sentence naming the faces, or "", the per-group built records)."""
+    from meshpipeline.engines import cfd_layers_here as LH
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.layer_census import built_layers, census
+    words: list[str] = []
+    rows: list[dict] = []
+    growth = float(spec.get("layer_growth") or 1.2)
+    for g in spec.get("layer_groups") or []:
+        n, first = int(g.get("count") or 0), float(g.get("first_m") or 0.0)
+        if n <= 0 or not g.get("file") or first <= 0:
+            continue
+        stem = Path(str(g["file"])).stem
+        got = LH.faces_on(ws, stem)
+        if got is None or not len(got[0]):
+            continue
+        per, _why = census(Path(ws) / "constant" / "polyMesh", n, {"on": got[0]}, planned_first_m=first)
+        bl = built_layers(per, n, planned_stack_m=P.stack_height(first, growth, n))
+        if not bl:
+            continue
+        faces = ", ".join(str(f) for f in g.get("faces") or [])
+        rows.append({"group": g.get("id"), "faces": g.get("faces"), **bl})
+        w = P.thin_layers_words(bl)
+        if w:
+            words.append(w.replace("on this mesh", f"on {faces}").replace("of the wall", f"of {faces}"))
+    return " ".join(words), rows
 
 
 def bare_mask(ws: Path, V: np.ndarray) -> np.ndarray | None:
