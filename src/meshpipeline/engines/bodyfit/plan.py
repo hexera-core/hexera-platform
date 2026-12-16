@@ -432,12 +432,31 @@ class Plan:
     #: MEASURED, on the delivered plate's own lattice (/home/rehaan/cust/pcase, 246,624 cells,
     #: background 483.653977 x bands x 399.998895 um, 6/0/2 halvings, 13.0000 cells across the
     #: 98.242214 um passage). The control arm and the baffled arm came out at 246,624 cells /
-    #: 766,016 faces / 273,456 points IN AND OUT OF BOTH, splitting 144,938 fluid + 101,686 solid
-    #: either way with a 35,541-face interface, conformal to 1.387779e-17 m, interface area equal
-    #: to 1.95e-16 relative. snappy logged `Created 35541 baffles`. What the baffles buy is the
-    #: only thing the customer asked for: 32.88% of the CAD's off-axis wall area kept at the 10
-    #: degree test, against the staircase's 0.000% and the CAD's own 30.43%, with the median wetted
-    #: face 0.068 um from the CAD against the staircase's 3.057 um.
+    #: 766,016 faces / 273,456 points IN AND OUT OF BOTH, and snappy logged `Created 35541
+    #: baffles`.
+    #:
+    #: THE SPLIT IS THE 8-RANK BAFFLED ARM'S AND IS NOT THE CONTROL'S - this said "144,938 fluid +
+    #: 101,686 solid either way with a 35,541-face interface, conformal to 1.387779e-17 m", which
+    #: is the CONTROL's split and the CONTROL's conformality. The arm this field builds at the rank
+    #: count `native.mesh_ranks` returns (/home/rehaan/cust/rbz/baf) splits 144,955 fluid + 101,669
+    #: solid with a 35,564-face interface, conformal to 1.4304896e-17 m with its area equal to
+    #: 1.9594542e-16 relative; the serial arm (rbz/rser) splits 144,950 + 101,674 with 35,549 at
+    #: 1.5122969e-17 m and 0.0; the control (rbz/ctl) is the 144,938 + 101,686 / 35,541 /
+    #: 1.3877788e-17 m / 1.8932158e-16 row. All three sum to 246,624 cells and all three are
+    #: conformal.
+    #:
+    #: WHAT THE BAFFLES BUY is the only thing the customer asked for: 35.68% of the CAD's off-axis
+    #: wall area kept at the 10 degree test - the arm's own 11.1273% off-axis share over the CAD's
+    #: 31.1901% in the same box - against the staircase's 0.0000%.
+    #:
+    #: AND THE WALL IS 2.08x CLOSER TO THE CAD, NOT 45x. This said "the median wetted face 0.068 um
+    #: from the CAD against the staircase's 3.057 um"; `measure.wall_position_error` over the WHOLE
+    #: `fluid_to_solid` patch (band=None, exact point-to-triangle distance to the staged
+    #: `fluid.stl`) reproduces neither, and its median reads the STAIRCASE as the better wall -
+    #: 3.842e-14 m against the baffled arm's 1.116e-13 m - because the axis-parallel majority of
+    #: this patch sits on the CAD whatever the snap does. The figure that moves is the
+    #: area-weighted mean, which is what a conjugate case feels: 8.555 um against the staircase's
+    #: 17.811 um, p95 11.925 um against 39.937 um.
     baffled: bool = False
     notes: tuple[str, ...] = field(default_factory=tuple)
 

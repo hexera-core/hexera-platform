@@ -311,11 +311,21 @@ def recipe_for(state, workspace=None, fluid_stl=None) -> tuple[int, bool, str]:
     same wall on the lattice the ladder already builds: ONE extra `topoSet` stage before the snap,
     filling the interface faceZone that every delivered run left declared and empty, and
     `createZoneBaffles` then has faces to attract. Measured on the delivered plate's own lattice,
-    control arm against baffled arm: 246,624 cells / 766,016 faces / 273,456 points IN AND OUT OF
-    BOTH, 144,938 fluid + 101,686 solid either way, a 35,541-face interface conformal to
-    1.387779e-17 m with its area equal to 1.95e-16 relative. ZERO extra cells, and a wall that
-    keeps 32.88% of the CAD's off-axis area at the 10 degree test where the staircase keeps
-    0.000% - with the median wetted face 0.068 um from the CAD against 3.057 um.
+    control arm against the 8-rank baffled arm this wires: 246,624 cells / 766,016 faces / 273,456
+    points IN AND OUT OF BOTH - ZERO extra cells - and a wall that keeps 35.68% of the CAD's
+    off-axis area at the 10 degree test (11.1273% of the arm's own wetted area off-axis over the
+    CAD's 31.1901% in the same box) where the staircase keeps 0.0000%.
+
+    THE SPLIT AND THE WALL DISTANCE, with the arm each one is from, because this paragraph quoted
+    the control's split as the baffled arm's and quoted a median neither arm has. The baffled arm
+    (/home/rehaan/cust/rbz/baf) splits 144,955 fluid + 101,669 solid with a 35,564-face interface,
+    conformal to 1.4304896e-17 m with its area equal to 1.9594542e-16 relative; the control
+    (rbz/ctl) is 144,938 + 101,686 with 35,541 at 1.3877788e-17 m. And the wall sits 8.555 um from
+    the CAD against the staircase's 17.811 um - 2.08x closer, not 45x - on the area-weighted mean
+    of `measure.wall_position_error` over the whole `fluid_to_solid` patch, p95 11.925 um against
+    39.937 um. The MEDIAN of that patch is sub-nanometre on both arms and favours the staircase
+    (3.842e-14 m against 1.116e-13 m), so it is not the figure to quote: the axis-parallel majority
+    of the patch is on the CAD either way, and what a conjugate case feels is an area integral.
 
     SO THE LEVELS ARE NOT WHAT A BODY-FITTED ASK BUYS ANY MORE. `BODY_FITTED_SURFACE_LEVELS` and
     `plan.plan_castellated` stay exactly as they are and stay reachable - a caller that asks
@@ -325,9 +335,12 @@ def recipe_for(state, workspace=None, fluid_stl=None) -> tuple[int, bool, str]:
 
     AND IT IS NOT FREE OF CONSEQUENCE, which is the part the customer has to decide. The arm this
     wires - `dicts.BAFFLED_MAX_BOUNDARY_SKEWNESS` with the volume-ratio and face-weight brakes
-    released - is REFUSED by the interface skewness gate on four faces of 35,541 per region, at
-    4.09397225225 (fluid) and 4.12261148536 (solid) against checkMesh's hard 4.0. That refusal
-    travels; nothing here moves a bar to avoid it.
+    released - is REFUSED by the interface skewness gate, and the refusal is the RANK COUNT's and
+    not the recipe's: at the 8 ranks `native.mesh_ranks` returns (/home/rehaan/cust/rbz/baf) it is
+    seven faces of 35,564 per region at 5.74151166835 (fluid) / 5.73983714137 (solid), and the same
+    plan through the same stages serially (rbz/rser) is four faces of 35,549 at 4.09397225225 /
+    4.12261148536 - arm q10's numbers to all twelve digits. Both are against checkMesh's hard 4.0.
+    That refusal travels; nothing here moves a bar to avoid it.
 
     `surface_levels_for` IS CALLED WITH ALL THREE ARGUMENTS and that is deliberate: the two-
     condition test is only two-condition if the coolant surface actually reaches it.
@@ -344,7 +357,8 @@ def recipe_for(state, workspace=None, fluid_stl=None) -> tuple[int, bool, str]:
             "attracts the wall onto the CAD. That is the shipped refineMesh lattice with ONE extra "
             "topoSet stage and no extra cell: measured at the same cells, faces and points in and "
             "out, against castellation's 4.151x. It is refused by the interface skewness gate on "
-            "four faces of 35,541 per region, and that refusal is reported rather than avoided"))
+            "seven faces of 35,564 per region at the eight ranks this route runs, and that "
+            "refusal is reported rather than avoided"))
 
 
 def available_bytes(workspace) -> float:

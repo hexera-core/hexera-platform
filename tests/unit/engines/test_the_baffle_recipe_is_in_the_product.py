@@ -246,3 +246,93 @@ def test_a_body_fitted_ask_now_takes_the_recipe_that_costs_no_cells():
                                 D.surface_levels_for({})[1])
     # the castellated recipe stays REACHABLE - the constant and the plan function are untouched
     assert D.BODY_FITTED_SURFACE_LEVELS == 3
+
+
+# ------------------------------------------------- 10. the prose names its arm ---------------
+#: WHAT THE ARMS ACTUALLY CAME OUT AT, re-measured 15 Dec 2026 through the product's own
+#: instruments and quoted here as the data these docstrings have to agree with. Cells are nCells
+#: off `constant/<region>/polyMesh/owner`; the interface, the conformality and the wall position
+#: are `measure.conformality` and `measure.wall_position_error` over the WHOLE `fluid_to_solid`
+#: patch with band=None; the skewness is each arm's own `log.checkMesh.<region>`.
+#:
+#:   arm                         fluid     solid   iface  worst centre   aw mean   p95      median
+#:   rbz/ctl  control, staircase  144,938  101,686  35,541  1.3877788e-17  17.811um 39.937um 3.8e-14
+#:   rbz/baf  8 ranks, this code  144,955  101,669  35,564  1.4304896e-17   8.555um 11.925um 1.1e-13
+#:   rbz/rser serial, this code   144,950  101,674  35,549  1.5122969e-17   8.312um 11.304um 1.6e-13
+#:   q10      serial scratch      144,938  101,686  35,541  1.9002944e-17   8.873um 11.351um 3.6e-13
+#:   pB       both brakes KEPT    144,938  101,686  35,541  1.3877788e-17  12.241um 22.707um 7.1e-10
+#:
+#: THE MEDIAN IS NOT THE FIGURE TO QUOTE and that is the correction these guards exist for: it is
+#: sub-nanometre on every arm and reads the STAIRCASE as the better wall, because the axis-parallel
+#: majority of this patch sits exactly on the CAD whatever the snap does.
+MEASURED_PROSE = (
+    # the wall-position pair, per arm, where each file quotes it
+    ("plan.py", "8.555 um"), ("plan.py", "17.811 um"), ("plan.py", "11.925 um"),
+    ("driver.py", "8.555 um"), ("driver.py", "17.811 um"), ("driver.py", "11.925 um"),
+    ("dicts.py", "8.873 um"), ("dicts.py", "17.811 um"), ("dicts.py", "11.351 um"),
+    # the split, which is the 8-rank arm's and not the control's
+    ("plan.py", "144,955"), ("plan.py", "101,669"), ("plan.py", "35,564"),
+    ("driver.py", "144,955"), ("driver.py", "101,669"), ("driver.py", "35,564"),
+    ("dicts.py", "144,955"), ("dicts.py", "101,669"), ("dicts.py", "35,564"),
+    # and the conformality, which was pB's pair in all three
+    ("plan.py", "1.4304896e-17"), ("driver.py", "1.4304896e-17"), ("dicts.py", "1.4304896e-17"),
+)
+
+
+def test_every_wall_position_and_split_in_the_prose_is_the_arm_the_code_builds():
+    """Three product files stated the CONTROL's split as the baffled arm's, and a wall-position
+    pair that no population of that patch reproduces.
+
+    WHAT WAS THERE: "144,938 fluid + 101,686 solid either way", "a 35,541-face interface",
+    "conformal to 1.387779e-17 m, interface area equal to 1.95e-16 relative" and "the median wetted
+    face 0.068 um from the CAD against the staircase's 3.057 um". The first three are
+    /home/rehaan/cust/rbz/ctl's and pB's readings; the fourth is reproducible on nothing. The test
+    file beside them already carried ctl 35,541 and baf 35,564, so the docstrings contradicted the
+    test in the same directory.
+
+    This reads the SOURCE and not a docstring, because two of the three sites are `#:` field
+    comments, which is where the figure a customer-facing choice cites actually lives.
+    """
+    import inspect
+
+    from meshpipeline.engines.bodyfit import plan as PLN
+
+    src = {"plan.py": inspect.getsource(PLN), "driver.py": inspect.getsource(D),
+           "dicts.py": inspect.getsource(dicts)}
+    for name, figure in MEASURED_PROSE:
+        assert figure in src[name], (
+            f"{name} no longer quotes {figure}, which is what the arm this code builds measured - "
+            f"see MEASURED_PROSE above for the whole table and the instrument")
+
+    # AND THE INSTRUMENT AND POPULATION ARE NAMED WHEREVER THE DISTANCE IS, because the refuted
+    # pair was wrong precisely by being a median of an unnamed population.
+    for name in ("plan.py", "driver.py", "dicts.py"):
+        assert "wall_position_error" in src[name] and "area-weighted" in src[name].lower(), (
+            f"{name} quotes a wall distance without naming the instrument that read it or the "
+            f"fact that it is an area integral, which is how the 45x claim survived")
+
+
+def test_the_released_brakes_are_justified_by_the_skew_and_not_by_a_stall():
+    """`dicts` said the shipped brakes make "the arm that keeps them stalls with the wall still on
+    the lattice". The author's own arm refutes it.
+
+    /home/rehaan/cust/pB IS this recipe with `minVolRatio 0.01` and `minFaceWeight 0.02` KEPT, and
+    it does not stall: the same 15 morph iterations, the same `Created 35541 baffles`, 13.1007% of
+    its wetted area off-axis against q10's 10.5317% - FURTHER off the lattice, not stuck on it -
+    and a median wetted face moved to 7.1e-10 m where q10 sits at 3.6e-13 m.
+
+    What the brakes cost is QUALITY: checkMesh reads max skewness 9.36809678313 (fluid) /
+    9.57719520843 (solid) on 507 / 461 highly skew faces against q10's 4.09397225225 /
+    4.12261148536 on FOUR faces each. The constants are right; the reason given for them was not,
+    and a false mechanism is what gets a constant moved by the next person who tests it.
+    """
+    import inspect
+
+    src = inspect.getsource(dicts)
+    assert (dicts.BAFFLED_MIN_VOL_RATIO, dicts.BAFFLED_MIN_FACE_WEIGHT) == (-1, -1)
+    for figure in ("9.36809678313", "9.57719520843", "507", "461", "13.1007", "10.5317"):
+        assert figure in src, (
+            f"the justification for releasing the brakes no longer carries {figure} - the measured "
+            f"cost is the skew count on arm pB, not a stall that arm disproves")
+    assert "does not stall" in src, (
+        "the refuted mechanism is not marked as refuted, so the next reader meets it as a fact")

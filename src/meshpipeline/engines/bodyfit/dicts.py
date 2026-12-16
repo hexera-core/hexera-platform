@@ -78,17 +78,41 @@ MIN_VOL_SAFETY = 1e-4
 #: snap drag a face into a shape `checkMesh` then refuses.
 #:
 #: `minVolRatio` and `minFaceWeight` OFF, at -1. Both are brakes on the neighbour-to-neighbour
-#: ratio either side of a face, and at the shipped 0.01 / 0.02 they stop the snap at the first
-#: cell the interface passes through - the arm that keeps them stalls with the wall still on the
-#: lattice. -1 is OpenFOAM's own "do not check" and is what arm q10 was built with.
+#: ratio either side of a face, and -1 is OpenFOAM's own "do not check" - what arm q10 was built
+#: with.
+#:
+#: AND THE BRAKES ARE NOT WHAT STOPS THE SNAP, which is a correction: this said "at the shipped
+#: 0.01 / 0.02 they stop the snap at the first cell the interface passes through - the arm that
+#: keeps them stalls with the wall still on the lattice", and the author's own arm refutes it.
+#: /home/rehaan/cust/pB IS this recipe with both brakes KEPT and it does not stall - same 15 morph
+#: iterations, same `Created 35541 baffles`, and it moves the wall FURTHER off the axes than q10
+#: does: 13.1007% of its wetted area off-axis against q10's 10.5317%, with its median wetted face
+#: moved to 7.118e-10 m where q10's sits at 3.634e-13 m.
+#:
+#: WHAT THE BRAKES COST IS QUALITY, and that is the whole justification. checkMesh on pB reads max
+#: skewness 9.36809678313 (fluid) / 9.57719520843 (solid) on 507 / 461 highly skew faces, against
+#: q10's 4.09397225225 / 4.12261148536 on FOUR faces each - 2.29x the maximum and 126x the count.
+#: The released brakes buy a usable interface, not a reachable one.
 #:
 #: MEASURED, arm q10 on the delivered lattice (/home/rehaan/cust/q10): 32.88% of the CAD's
-#: off-axis wall area kept at 10 degrees against the CAD's own 30.43% and the staircase's 0.000%,
-#: the median wetted face 0.068 um from the CAD against 3.057 um, and ZERO extra cells.
+#: off-axis wall area kept at 10 degrees - its own 10.5317% off-axis share over the CAD's 32.0293%
+#: in the same box - against the staircase's 0.0000%, and ZERO extra cells.
 #:
-#: AND IT IS NOT A FREE TRADE: that mesh is REFUSED by the interface skewness gate, on four faces
+#: AND THE WALL IS 2.01x CLOSER TO THE CAD, NOT 45x. This said "the median wetted face 0.068 um
+#: from the CAD against 3.057 um" and neither number is reproducible. Driving
+#: `measure.wall_position_error` over the WHOLE `fluid_to_solid` patch (35,541 faces, band=None,
+#: exact point-to-triangle distance to `constant/triSurface/fluid.stl`) the MEDIAN is sub-
+#: nanometre on both arms - 3.634e-13 m on q10 against the staircase's 3.842e-14 m - and reads the
+#: STAIRCASE as the better wall, because the axis-parallel majority of this patch sits exactly on
+#: the CAD either way. The number that moves is the area-weighted mean, which is what a conjugate
+#: case feels: 8.873 um on q10 against the staircase's 17.811 um, with p95 11.351 um against
+#: 39.937 um and the same 226.080 um maximum on both.
+#:
+#: AND IT IS NOT A FREE TRADE: arm q10 is REFUSED by the interface skewness gate, on four faces
 #: of 35,541 per region, at 4.09397225225 (fluid) and 4.12261148536 (solid) against checkMesh's
-#: hard 4.0. The refusal is the route's answer to report, not a reason to move the bar.
+#: hard 4.0 - and the arm this dictionary builds at the 8 ranks `native.mesh_ranks` returns
+#: (/home/rehaan/cust/rbz/baf) is worse, seven faces of 35,564 at 5.74151166835 / 5.73983714137.
+#: The refusal is the route's answer to report, not a reason to move the bar.
 BAFFLED_MAX_BOUNDARY_SKEWNESS = 1
 BAFFLED_MIN_VOL_RATIO = -1
 BAFFLED_MIN_FACE_WEIGHT = -1
@@ -382,7 +406,21 @@ def pre_snap_face_zones(zoned, outside_point, *, want: str,
     AND THE CELLS COME BACK UNCHANGED. The baffles are merged again at the end of the snap
     (`mergeZoneBaffles`), so nothing is added: measured on the delivered lattice at 246,624 cells /
     766,016 faces / 273,456 points in AND out of both arms, with `Created 35541 baffles` in the
-    baffled one and the split giving 144,938 + 101,686 either way.
+    baffled one.
+
+    THE SPLIT IS NOT THE SAME EITHER WAY, which is a correction: this said "144,938 + 101,686
+    either way", and that is the CONTROL's split quoted as the baffled arm's. The snap moves points
+    before `splitMeshRegions` classifies cells, so the arm THIS CODE BUILDS lands differently -
+    measured on the arms themselves (nCells off `constant/<region>/polyMesh/owner`, interface faces
+    and conformality off `measure.conformality`):
+
+        arm                      fluid     solid    interface   worst centre distance
+        /home/rehaan/cust/rbz/ctl   control  144,938   101,686      35,541   1.3877788e-17 m
+        /home/rehaan/cust/rbz/baf   8 ranks  144,955   101,669      35,564   1.4304896e-17 m
+        /home/rehaan/cust/rbz/rser  serial   144,950   101,674      35,549   1.5122969e-17 m
+
+    Every arm sums to the same 246,624 cells, and every arm is conformal. snappy baffles the
+    PRE-SNAP zone, which is 35,541 faces in all three; the post-snap interface is what differs.
 
     ONE PAIR IS WHAT WAS BUILT. The algebra is per-material and is rendered for as many pairs as
     it is given, which is what the three-region deliverable would need - but every arm measured

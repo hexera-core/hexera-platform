@@ -14,8 +14,11 @@ measured 160.082 mK.
 
 IT STILL CANNOT GATE, and these tests are what stops it being wired as if it could. Four of the five
 forms put q10 79x to 983x FURTHER from its own lattice than pass_dy20, because the body-fitted wall
-is 2.83822% smaller in area than the staircase it replaced and sits 0.068 um from the CAD against
-3.057 um - the lattice and the deliverable discretise DIFFERENT DOMAINS, which is the one confound
+is 2.83822% smaller in area than the staircase it replaced and sits 8.873 um from the CAD against
+17.811 um (`measure.wall_position_error`, area-weighted mean over the whole `fluid_to_solid` patch;
+the "0.068 um against 3.057 um" this used to quote is reproducible on no population of that patch,
+and its median favours the staircase) - the lattice and the deliverable discretise DIFFERENT
+DOMAINS, which is the one confound
 the reference experiment was built to exclude. The fifth ranks the pair right by 1.54x and misorders
 q10 against three arms. A SIXTH, the same quantity taken with its sign rather than as a magnitude,
 separates every point there is and is refused here anyway, because 9 of 9 solved points moved the
