@@ -1,5 +1,5 @@
 # Responsibility: The body-fitted chain renders the recipe that survives a localised refinement, with several zoned surfaces and a background that lands on every measured plane.
-# Owns: dicts.snappy's castellate flag and multi-zone form, dicts.surface_to_cell_zones, dicts.block_mesh's stack, plan.zones_are_separable, and native.stages wiring all of it.
+# Owns: dicts.snappy's castellate flag and multi-zone form, dicts.surface_to_cell_zones, dicts.block_mesh's stack, the one-zoned-surface premise the zone rule rests on, and native.stages wiring all of it.
 # Boundaries: rendering and the rule. Whether a given mesh passes is the gate tests' business.
 """snappy cannot refine a mesh that `refineMesh` has touched, and that decides the whole recipe.
 
@@ -33,12 +33,11 @@ import re
 
 import pytest
 
-from meshpipeline.engines.bodyfit import dicts, native
+from meshpipeline.engines.bodyfit import dicts, driver, native
 from meshpipeline.engines.bodyfit.plan import (
     Box,
     plan_castellated,
     plan_for_passages,
-    zones_are_separable,
 )
 
 MM = 1e-3
@@ -183,29 +182,61 @@ def test_no_surfaces_at_all_is_refused():
         dicts.snappy(_plan(), inside_solid=(0, 0, 0))
 
 
-# ------------------------------------------------------------------------- the zone rule ---
-def test_disjoint_zones_are_separable():
-    boxes = {"coolant": Box("c", (0, BAND_LO, 0), (1e-3, BAND_HI, 1e-3)),
-             "chip": Box("h", (0, 16 * MM, 0), (1e-3, CHIP_TOP, 1e-3))}
-    assert zones_are_separable(boxes) == ""
+# ----------------------------------------------------- the zone rule, enforced by construction ---
+def test_the_product_names_exactly_one_zoned_surface():
+    """THE PREMISE THAT MAKES THE ZONE RULE UNBREAKABLE HERE, pinned on the driver's own source.
+
+    `dicts.snappy` writes one `refinementSurfaces` entry with `cellZoneInside inside` per `zoned`
+    pair, and NO ZONED SURFACE MAY CONTAIN ANOTHER: measured in image 1:bd444ec2fa19 on two nested
+    boxes through `snappy` and `block_mesh`, the contained zone comes out `zoneInner size:0` while
+    `zoneOuter` takes all 12,802 cells, snappy exiting 0. Two disjoint boxes on the same background
+    give `zoneLeft size:10272  zoneRight size:10272`.
+
+    `plan.zones_are_separable` used to refuse that state and had NO caller in `src/` - the third
+    check on this engine found with none - while three product docstrings cited it as "the check".
+    It is deleted from the product and lives in its one caller,
+    `devtools/semiconductor/bodyfit_engine_three.py`, whose boxes an operator types.
+
+    What replaces it is this: the product writes ONE pair, so there is no second surface to contain
+    or be contained. If this test fails because a second zoned surface was added, the rule is live
+    again and a refusal has to come back with it - at `runner._run_bodyfit_local`, which is the
+    only place in `src/` holding both the pairs and the staged STLs to measure them from.
+    """
+    import ast
+    import pathlib
+
+    def _is_zoned_key(target) -> bool:
+        # MATCHED ON THE AST AND NOT ON `ast.unparse` TEXT: unparse normalises the source's
+        # `payload["zoned"]` to single quotes, so a text match on the double-quoted form found
+        # ZERO assignments and the guard passed vacuously on its first run.
+        return (isinstance(target, ast.Subscript)
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == "zoned")
+
+    drv = pathlib.Path(driver.__file__).read_text()
+    assigned = [n.value for n in ast.walk(ast.parse(drv))
+                if isinstance(n, ast.Assign) and any(_is_zoned_key(t) for t in n.targets)]
+    assert len(assigned) == 1, (
+        f"the driver assigns the plan's `zoned` key in {len(assigned)} places, and the zone rule's "
+        f"whole defence is that it assigns one literal pair")
+    pairs = assigned[0]
+    assert isinstance(pairs, ast.List) and len(pairs.elts) == 1, (
+        f"the driver now names {ast.unparse(pairs)} as the plan's zoned surfaces. More than one "
+        f"zoned surface can nest, and nesting silently empties the contained zone "
+        f"(zoneInner size:0, snappy exit 0) - put the containment refusal back")
 
 
-def test_a_zone_that_contains_another_is_refused_with_the_reason():
-    boxes = {"plate": PLATE, "coolant": FIN}
-    why = zones_are_separable(boxes)
-    assert why
-    assert "contains" in why and "COMPLEMENT" in why
-    assert "later dict entry" in why, (
-        "the refusal has to say WHY, because the failure is a flood of warnings and a silent "
-        "takeover rather than an error")
+def test_the_containing_material_may_not_be_a_zoned_surface():
+    """The other half of the construction, and this one IS enforced in the product.
 
+    The material that contains the others is made by `complement_zone`'s `zoneToCell ... invert`,
+    so naming it among the pairs would leave the invert selecting nothing. `_checked_pairs` raises
+    on it, which is why the plate envelope can never become the containing zoned surface the rule
+    is about.
+    """
+    with pytest.raises(ValueError, match="made by"):
+        dicts.pre_snap_zone_names((("coolant.stl", "fluid"), ("plate.stl", "solid")), "solid")
 
-def test_the_rule_is_containment_and_not_overlap():
-    """Two boxes that merely overlap are not nested, and the rule is about nesting. This is the
-    distinction that makes the three-region mesh possible at all."""
-    a = Box("a", (0, 0, 0), (2e-3, 2e-3, 2e-3))
-    b = Box("b", (1e-3, 1e-3, 1e-3), (3e-3, 3e-3, 3e-3))
-    assert zones_are_separable({"a": a, "b": b}) == ""
 
 
 # --------------------------------------------------------------------------- the y stack ---

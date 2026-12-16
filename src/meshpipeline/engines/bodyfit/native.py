@@ -117,7 +117,11 @@ def stages(plan: Plan, *, solid_zone: str,
     `zoned` is a sequence of (surface file, zone name) pairs, one per material that is NOT the
     containing one; `surface` and `fluid_zone` are the one-surface shorthand. `solid_zone` names the
     material that CONTAINS the others and is therefore made by complement, never zoned directly -
-    see `dicts.snappy` for why, and `plan.zones_are_separable` for the check.
+    see `dicts.snappy` for why, and `dicts`' trap 5 for the measurement of what a surface that
+    contains another costs. There is NO check of that rule on this path and none is needed: the
+    product's `zoned` is `driver.drive`'s one-element literal, so one surface cannot contain
+    another. The citation that used to stand here named `plan.zones_are_separable`, which had no
+    caller in `src/` at all.
 
     The three-region deliverable passes two pairs, which emits one `surfaceFeatureExtract` per
     surface and one `complement` over both zones.

@@ -34,14 +34,25 @@ that looks like success:
 
   5. NO ZONED SURFACE MAY CONTAIN ANOTHER in `refinementSurfaces`, which is NOT the rule "only
      one". A plate envelope CONTAINS the coolant volume, so a coolant cell is inside both
-     surfaces, the later dict entry wins, and OpenFOAM floods `findCellZoneInsideWalk ... but
-     already marked as being in zone <name>` once per cell. DISJOINT surfaces are fine and that is
-     measured: `snappy` writes one `refinementSurfaces` entry per `zoned` pair, and the
-     three-region deliverable's two (coolant from y 21.610 up, chip from 20.130 down) produced
-     three regions with the flood line appearing ZERO times. `plan.zones_are_separable` checks the
-     rule from bounding boxes before a run rather than after. The CONTAINING material is the one
-     that is never a zoned surface at all: it is the COMPLEMENT, and `topoSet` makes it after
-     meshing.
+     surfaces - and MEASURED, image 1:bd444ec2fa19, two nested boxes rendered by `snappy` and
+     `block_mesh` onto an 8,000-cell background: `zoneOuter size:12802  zoneInner size:0`, snappy
+     exit 0. The CONTAINED material gets NO zone at all, `splitMeshRegions -cellZonesOnly` then
+     looks for a region that is not there, and the only trace is two lines of a log. DISJOINT
+     surfaces are fine and that is measured the same way: `zoneLeft size:10272  zoneRight
+     size:10272` on the same background, and the three-region deliverable's two (coolant from y
+     21.610 up, chip from 20.130 down) came out as three regions.
+
+     THERE IS NO CHECK OF THIS RULE IN THE PRODUCT, BECAUSE THE PRODUCT CANNOT BREAK IT.
+     `driver.drive` cuts ONE surface out of the CAD and writes `zoned` as the one-element literal
+     `[[fluid.stl, fluid]]` - the only writer of that key in `src/` - and the CONTAINING material
+     is never a zoned surface at all: it is the COMPLEMENT, which `topoSet` makes after meshing,
+     and `_checked_pairs` raises if its name turns up among the pairs. One zoned surface cannot
+     contain another. `plan.zones_are_separable` used to be cited here as "the check" and had no
+     caller in `src/`; it is now in `devtools/semiconductor/bodyfit_engine_three.py`, whose two
+     boxes an operator types, and whose docstring carries the measurement above. It also used to
+     say the failure was a flood of `findCellZoneInsideWalk ... but already marked as being in
+     zone <name>` once per cell and that "the later dict entry wins" - that line appeared ZERO
+     times on the nested arm, and it is the CONTAINING entry that takes everything.
 
 And one that is not a trap but a lever worth 2x: `locationInMesh` goes in the SOLID, not the fluid.
 In the fluid the castellation deletes the solid and there is nothing left for a second zone to be
@@ -726,16 +737,23 @@ def snappy(plan: Plan, *, inside_solid: tuple[float, float, float],
     `zoned` is a sequence of (surface file, zone name) pairs; `surface` and `zone` are the
     one-surface shorthand. The three-region deliverable - plate, coolant, chip - needs two.
 
-    THE RULE IS: NO ZONED SURFACE MAY CONTAIN ANOTHER. Two nested closed surfaces each carrying
-    `cellZoneInside inside` make every cell of the inner one a member of both zones, the later
-    entry wins, and OpenFOAM floods `already marked as being in zone ...` once per cell. The plate
+    THE RULE IS: NO ZONED SURFACE MAY CONTAIN ANOTHER, and what it costs is measured on the
+    dictionary THIS FUNCTION renders - two nested boxes (outer 0.2..0.8, inner 0.4..0.6 m), one
+    `refinementSurfaces` entry each, 8,000-cell background from `block_mesh`, image 1:bd444ec2fa19:
+    `zoneOuter size:12802  zoneInner size:0`, exit 0. The CONTAINED material gets no zone at all
+    and `splitMeshRegions -cellZonesOnly` then looks for a region that is not there. The plate
     envelope CONTAINS the coolant, which is why the plate is never a zoned surface.
 
-    It is NOT "only one surface", and that is measured: coolant and chip are disjoint - coolant
-    from y 21.610 up, chip from 20.130 down - and a two-zone run produced three regions with the
-    flood line appearing **zero** times (fluid 5,824 / chip 3,328 / solid 17,472, two conformal
-    interfaces, 100% hexahedra, Mesh OK). `plan.zones_are_separable` checks the rule from bounding
-    boxes, before a run rather than after.
+    It is NOT "only one surface", and that is measured the same way: `zoneLeft size:10272
+    zoneRight size:10272` for two disjoint boxes on the same background, and on the real part
+    coolant and chip are disjoint - coolant from y 21.610 up, chip from 20.130 down - with a
+    two-zone run producing three regions (fluid 5,824 / chip 3,328 / solid 17,472, two conformal
+    interfaces, 100% hexahedra, Mesh OK).
+
+    NOTHING HERE CHECKS THE RULE, BECAUSE NOTHING HERE CAN BREAK IT. The product's `zoned` is
+    `driver.drive`'s one-element literal and the containing material is the complement, so `pairs`
+    is length 1 on every path in `src/`; see this module's trap 5 for the whole argument and for
+    the two claims about the failure mode that the measurement above refutes.
 
     `inside_solid` is a point in the material that is NOT any named zone, so the castellation keeps
     the whole background and simply marks the inside of each closed surface. Put it in the fluid

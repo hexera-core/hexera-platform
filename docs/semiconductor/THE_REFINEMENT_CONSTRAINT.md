@@ -159,7 +159,7 @@ Which roster a delivery is built on is for the convergence test to settle, and t
 | `Plan.depth_planes` | the planes, as a FIELD of the plan; they used to be a keyword the plan knew nothing about |
 | `dicts.block_mesh` | one block per band, so every measured plane is a block boundary, and it refuses a planes argument that disagrees with the plan it was handed |
 | `Plan.stack_cells` / `uniform_cells` / `stack_divisions` | the stack's count beside the uniform one, and `total_cells` returns the stack's whenever the plan carries planes |
-| `plan.zones_are_separable` | no zoned surface may contain another, checked from bounding boxes |
+| the zone rule - no zoned surface may contain another | NOT checked in the product, because the product cannot break it: `driver.drive` writes `zoned` as a one-element literal and the containing material is `dicts.complement_zone`'s invert. `plan.zones_are_separable` used to be cited as the check and had no caller in `src/`; it now lives in `devtools/semiconductor/bodyfit_engine_three.py`, its only caller. Measured cost of breaking it (image 1:bd444ec2fa19): `zoneOuter size:12802  zoneInner size:0`, snappy exit 0 - NOT the `already marked as being in zone` flood the old docstrings claimed, which appeared zero times |
 | `native.stages(castellate=False)` | the default, because the other one cannot be used with a localised fine box |
 | `tests/unit/engines/test_the_bodyfit_chain_survives_a_localised_refinement.py` | 19 tests over all of it |
 | `tests/unit/engines/test_a_bodyfit_plan_prices_the_mesh_the_chain_will_build.py` | 15 tests over the count and what `refuse_for_memory` reads |
