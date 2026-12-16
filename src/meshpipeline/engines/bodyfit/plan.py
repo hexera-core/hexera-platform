@@ -411,11 +411,13 @@ DELIVERED_ENGINE_SECONDS: float = 13_946.9
 #: shape as the 45.0%-against-44.7% denominator bug `runner` records.
 DELIVERED_SNAP_STAGE_SECONDS: float = 2_328.5
 
-#: The unnamed measurement and index block on that run - the interface measurement, the wall
-#: position against the CAD, the conformality check, the coupled case and the index loop, none of
-#: which writes a stage log. 44.7% of this run's engine clock and 2.7x its snap, and it is not mesh
-#: construction. `runner` carries the derivation.
-DELIVERED_MEASURE_BLOCK_SECONDS: float = 6_234.9
+#: NOT A CONSTANT HERE: the unnamed measurement and index block, 6,234.9 s on that run - the
+#: interface measurement, the wall position against the CAD, the conformality check, the coupled
+#: case and the index loop, none of which writes a stage log. It is 44.7% of this run's engine clock
+#: and 2.7x its snap, and it is not mesh construction, which makes it the one lever on the budget
+#: (see `BODYFIT_NONSNAP_SECONDS` below). `runner` carries the derivation and the block is timed
+#: where it runs; nothing in this module would read a copy of the figure, and a constant nothing
+#: reads is what this whole pass was written to remove.
 
 #: WHAT THE CHAIN SPENDS WITH THE SNAP TAKEN OUT: 11,618.4 s, 3.227 h, 1.6137x the 2 h ceiling
 #: Corintis call the maximum (their target is 1 h, which it is 3.2272x). DERIVED from the two

@@ -85,9 +85,13 @@ def test_the_delivered_ledger_closes_on_its_own_run():
 def test_the_product_carries_the_delivered_runs_own_figures():
     assert plan.DELIVERED_ENGINE_SECONDS == DELIVERED_ENGINE_S
     assert plan.DELIVERED_SNAP_STAGE_SECONDS == DELIVERED_SNAP_STAGE_S
-    assert plan.DELIVERED_MEASURE_BLOCK_SECONDS == DELIVERED_MEASURE_BLOCK_S
     assert plan.DELIVERED_PLATE_CELLS == DELIVERED_CELLS
     assert plan.PLATE_PRE_SNAP_FACEZONE == DELIVERED_INTERFACE_FACES
+    # AND THE MEASUREMENT BLOCK IS DELIBERATELY NOT ONE OF THEM. 6,234.9 s is timed where it runs
+    # (`runner`) and derived here from the closed ledger; a copy in `plan` would be a constant
+    # nothing reads, which is the defect this file's own subject matter is about.
+    assert not hasattr(plan, "DELIVERED_MEASURE_BLOCK_SECONDS"), (
+        "a figure no product code reads does not belong in the planner")
 
 
 def test_the_non_snap_price_is_one_runs_own_subtraction():
@@ -132,7 +136,11 @@ def test_the_block_that_is_not_mesh_construction_is_the_one_that_decides():
     reaches the ceiling. The run's own ledger says one does: 13,946.9 - 6,234.9 = 7,712.0 s is
     1.0711x, 512 s over, and with the snap stage out as well 5,383.5 s is 0.7477x - INSIDE it.
     """
-    without_block = plan.DELIVERED_ENGINE_SECONDS - plan.DELIVERED_MEASURE_BLOCK_SECONDS
+    # the block is DERIVED from the run's own closed ledger, not read from a product constant:
+    # a copy of 6,234.9 in plan.py would be a constant nothing reads
+    block = DELIVERED_REPRODUCIBILITY_S - DELIVERED_STAGE_SUM_S
+    assert abs(block - DELIVERED_MEASURE_BLOCK_S) < 1e-6, block
+    without_block = plan.DELIVERED_ENGINE_SECONDS - block
     assert abs(without_block - 7_712.0) < 1e-6, without_block
     assert abs(without_block / CEILING_S - 1.071111) < 1e-6
     assert 0 < without_block - CEILING_S < 600.0, (
