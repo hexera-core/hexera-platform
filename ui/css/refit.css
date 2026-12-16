@@ -1,8 +1,14 @@
 /* Responsibility: The 16 Dec refit Areen approved (design page "Hexera UI design v1", branch ui/design-spec): the
    render fills the work area with the chat and the result panel as glass over it, each folded away from a quiet
    double-arrow; no rims, a soft gloss; a hexagon send button; "Colour by" at the foot of the view; the part one colour
-   per part (as ANSA, HyperMesh and Ansys colour by part, never by face) over a warm charcoal light.
-   The default colour set is now Charcoal, the warm light (Classic CAE, the 14 Dec default, is the menu's second).
+   per part (as ANSA, HyperMesh and Ansys colour by part, never by face) over a near-black studio light.
+   THE BRAND (16 Dec, Areen: "match hexera.ai - black, white, hints of red; clean, new generation"): the site's own
+   tokens - black #050505, cream #E2E0D4, stone #AFAEA2, crimson #E8403D / #D21319 - Geist, and Geist Mono capitals for
+   section labels. THE MIX (16 Dec, Areen: "find a mix of the two"): the brand dresses the frame - black panels, cream
+   ink, mono capital labels, a crimson send - while the work stays an engineer's: plain sentence-case buttons, a
+   graphite viewport light enough to judge cell edges, and no red anywhere but send, because on this screen red means
+   past the limit.
+   The default colour set is Charcoal (Classic CAE, the 14 Dec default, is the menu's second).
    Boundaries: the LAST sheet (ui/index.html, apps/console legacy-styles.tsx). Every rule here is an override of the
    sheets before it; nothing else depends on this file, and removing it gives back the page as it was. */
 
@@ -17,8 +23,8 @@
   --part-tint-5:#9a7664;  /* clay  */
   --part-tint-6:#808c60;  /* moss  */
   --part-tint-7:#92807c;  /* rose grey (no red: the picked faces are the theme's red) */
-  --rf-glass:rgba(12,11,10,.50);
-  --rf-glass-panel:rgba(14,13,12,.48);
+  --rf-glass:rgba(6,6,6,.60);
+  --rf-glass-panel:rgba(8,8,8,.62);
   --rf-sheen:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,0) 22%);
   --rf-rim:rgba(255,255,255,.07);
   --rf-fill:rgba(255,255,255,.06);
@@ -41,9 +47,9 @@
   --rf-well:linear-gradient(180deg,#fff,#f6f4ef);
   --rf-well-edge:inset 0 1px 0 #fff,0 8px 24px -12px rgba(40,38,30,.35),0 0 0 1px rgba(40,38,30,.06);
 }
-/* THE WARM CHARCOAL LIGHT (the default set now): near black at the top, a warm lift at the foot, brighter than 14 Dec
-   so the glass over it reads */
-[data-viewport="charcoal"]{--viewer-canvas-top:#15120f;--viewer-canvas:#4a4038}
+/* THE STUDIO LIGHT (the default set): the site's black at the top, a soft neutral lift at the foot - never flat black,
+   never brown - so the part and the glass over it read */
+[data-viewport="charcoal"]{--viewer-canvas-top:#0a0a0a;--viewer-canvas:#3a3935}
 
 /* ============================== the glass work area ============================== */
 /* The mesh fills the whole work area under the top row, as with the chat folded; the chat column and the result panel
@@ -61,6 +67,8 @@
     box-shadow:inset -1px 0 0 var(--rf-rim)}
   #app.wb:not(.wb-collapsed):not(.intake)>#stage{background-image:var(--rf-sheen)}
   #app.wb:not(.wb-collapsed):not(.intake)>#upload-bar{border-right:0;box-shadow:inset -1px 0 0 var(--rf-rim)}
+  /* folded, its edge is drawn the same way, so the bar keeps its width and Upload geometry stays put (test_hide_chat_layout) */
+  #app.wb.wb-collapsed:not(.intake)>#upload-bar{border-right:0;box-shadow:inset -1px 0 0 var(--border)}
 
   /* the viewer: the canvas under both columns, the panel a floating glass card on it */
   #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage)>.v-canvas{grid-column:1/-1}
@@ -134,17 +142,17 @@
 #chat-input,#chat-input:hover:not(:disabled),#chat-input:focus,#chat-input:disabled{border:0!important;background:transparent!important;
   box-shadow:none!important;outline:none;padding:8px 6px;min-height:36px}
 #input-bar{border-top:0!important}
-/* SEND IS A HEXAGON (the mark of a hex mesh), polished stone, an up arrow inside; dark until there is something to send */
+/* SEND IS A HEXAGON (the mark of a hex mesh), the brand's crimson, a cream arrow inside; dark until there is something to send */
 #send-btn{position:relative;flex:none;width:34px;height:34px!important;min-width:0;padding:0!important;border:0!important;border-radius:0!important;
-  overflow:hidden;white-space:nowrap;color:transparent!important;background:var(--rf-stone)!important;opacity:1;
+  overflow:hidden;white-space:nowrap;color:transparent!important;background:linear-gradient(180deg,#e8403d,#c8121a)!important;opacity:1;
   clip-path:polygon(50% 0,93.3% 25%,93.3% 75%,50% 100%,6.7% 75%,6.7% 25%);display:grid;place-items:center;
   filter:drop-shadow(0 2px 4px rgba(0,0,0,.45));transition:transform .12s ease,filter .12s ease}
 /* the word "Send" stays in the button for a screen reader, drawn clear; the arrow is drawn over it */
-#send-btn::before{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;background:var(--rf-stone-ink);
+#send-btn::before{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;background:#fff6ee;
   -webkit-mask:var(--rf-up) center/contain no-repeat;mask:var(--rf-up) center/contain no-repeat}
 #send-btn:hover:not(:disabled){transform:translateY(-1px);opacity:1}
-#send-btn:disabled{background:#262523!important;filter:none}
-#send-btn:disabled::before{background:#77756d}
+#send-btn:disabled{background:#1c1c1b!important;filter:none}
+#send-btn:disabled::before{background:#6f6e67}
 :root[data-theme="light"] #send-btn:disabled{background:#e2dfd8!important}
 :root[data-theme="light"] #send-btn:disabled::before{background:#9a978f}
 :root{--rf-up:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E")}
@@ -163,3 +171,64 @@
 /* the panel's lines, fainter */
 #workbench .viewer>.v-bar .v-sec,#workbench .viewer>.v-bar>*{border-color:rgba(255,255,255,.05)}
 :root[data-theme="light"] #workbench .viewer>.v-bar .v-sec,:root[data-theme="light"] #workbench .viewer>.v-bar>*{border-color:rgba(40,38,30,.07)}
+
+/* ============================== the brand's type and its hint of red (16 Dec) ============================== */
+/* section labels in the site's Geist Mono capitals (buttons stay plain words: they are read and pressed all day) */
+.im .who,.v-bar .rp-h,.chip-status{font-family:var(--mono)!important;font-size:10.5px!important;font-weight:500!important;
+  letter-spacing:.14em!important;text-transform:uppercase}
+/* the user's message: a raised dark surface with a fine cream edge (no red: red is for a cell past a limit) */
+.im.user .bub{background:var(--surface-2)!important;box-shadow:inset 0 0 0 1px rgba(226,224,212,.14)}
+:root[data-theme="light"] .im.user .bub{box-shadow:inset 0 0 0 1px rgba(40,38,30,.10)}
+/* the measure the part is coloured by: a cream underline under its word */
+.viewer .v-heatctl a.on{text-decoration:underline;text-decoration-color:var(--text);text-decoration-thickness:1.5px;text-underline-offset:4px}
+
+/* ============================== the result panel, as the approved mock (16 Dec) ============================== */
+#workbench .viewer>.v-bar>.rp-shape,#workbench .viewer>.v-bar>.rp-mesh{padding:16px}
+.v-bar .rp-h{margin:0 0 12px;color:var(--text-faint)}
+.rp-card .rc-big{display:flex;align-items:baseline;gap:8px}
+.rp-card .rc-big b{font-size:24px;font-weight:600;letter-spacing:-.01em;color:var(--text);font-variant-numeric:tabular-nums}
+.rp-card .rc-big span{color:var(--text-faint);font-size:12px}
+.rp-card .rc-hist{margin:14px 0 4px}
+.rp-card .rc-bars{position:relative;height:44px}
+.rp-card .hbars{position:absolute;top:0;bottom:0;display:flex;align-items:flex-end;gap:1px}
+.rp-card .hbars.rev{flex-direction:row-reverse}
+.rp-card .hb{flex:1;min-width:0;padding:0;border:0;border-radius:1px 1px 0 0;background:var(--ok);opacity:.8;cursor:pointer}
+.rp-card .hb.near{background:var(--warn);opacity:.9}
+.rp-card .hb.past{background:var(--danger);opacity:1}
+.rp-card .hb:disabled{cursor:default}
+.rp-card .hb:hover:not(:disabled),.rp-card .hb[aria-pressed="true"]{opacity:1;box-shadow:0 0 0 1px var(--text)}
+.rp-card .hl{position:absolute;top:-4px;bottom:0;width:1px;background:var(--text);pointer-events:none}
+.rp-card .rc-axis{display:flex;justify-content:space-between;margin-top:5px;color:var(--text-faint);font-size:11px;font-variant-numeric:tabular-nums}
+.rp-card .hw{margin:6px 0 0;color:var(--text-faint);font-size:11px}
+.rp-card .hw:empty{display:none}
+.rp-card .rc-count{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 4px;font-size:12.5px}
+.rp-card .rc-over{color:var(--danger)}
+.rp-card .rc-none{color:var(--text-faint)}
+.rp-card .v-only{flex:none;height:24px;padding:0 9px;border:0;border-radius:4px;background:var(--rf-fill);color:var(--text);
+  font:500 11px var(--sans);cursor:pointer}
+.rp-card .v-only:hover{background:var(--rf-fill-hover)}
+.rp-card .v-only[aria-pressed="true"]{background:var(--rf-fill-hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.rp-card .v-areas{display:flex;flex-direction:column;margin-top:2px}
+.rp-card .v-area{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:8px;height:32px;padding:0 4px;
+  border:0;border-radius:4px;background:none;color:var(--text);text-align:left;font:inherit;font-size:12.5px;cursor:pointer}
+.rp-card .v-area:hover,.rp-card .v-area[aria-pressed="true"]{background:var(--rf-fill)}
+.rp-card .ar-i{color:var(--text-faint);font-size:11px;font-variant-numeric:tabular-nums}
+.rp-card .ar-p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-card .ar-w{color:var(--text-faint)}
+.rp-card .ar-v{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rp-card .ar-none{margin:10px 0 0;color:var(--text-faint);font-size:12px}
+/* Mesh: a row per figure, the name left, the figure right */
+.v-bar .rp-mesh:not(:has(.rp-keys)){display:none}
+.v-bar .rp-mesh .rp-keys{display:grid!important;grid-template-columns:auto minmax(0,1fr);gap:10px 12px;margin:0}
+.v-bar .rp-mesh .rp-keys>div{display:contents}
+.v-bar .rp-mesh dt{color:var(--text-muted);font-size:12.5px}
+.v-bar .rp-mesh dd{margin:0;text-align:right;color:var(--text);font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums}
+.v-bar .rp-mesh dd small{margin-left:5px;color:var(--text-faint);font-weight:400;font-size:11px}
+/* Check against, under Download and Report */
+.v-bar .v-dl .rp-check{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.v-bar .v-dl .rp-check label{color:var(--text-muted);font-size:12.5px}
+.v-bar .v-dl .rp-checksel{height:28px;border:0!important;border-radius:6px;background-color:var(--rf-fill)!important;color:var(--text)}
+/* the colour key on the canvas: slim, the numbers beside it; its name is the panel's card */
+#workbench .viewer .v-legend.v-key{width:auto;max-height:none;padding:8px 10px;overflow:visible}
+.v-legend.v-key .scale{height:140px;grid-template-columns:auto 8px;margin:0}
+.v-legend.v-key .bar{width:8px}

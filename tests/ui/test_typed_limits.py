@@ -28,9 +28,10 @@ def _rows(live, job: str) -> dict:
 def _state(live, job: str) -> dict:
     return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}'), h = window._vdbg['{job}:heat'];
       return {{sel: h.selection(), active: h.active(), hint: document.getElementById('v-hint-{job}').textContent,
-               limit: !!v.querySelector('.v-legend .v-hist .hl'),
-               words: (v.querySelector('.v-legend .v-hist .hw') || {{}}).textContent || '',
-               over: (v.querySelector('.v-legend .over') || {{}}).textContent || '',
+               limit: !!v.querySelector('.rp-card .v-hist .hl'),
+               words: (v.querySelector('.rp-card .v-hist .hw') || {{}}).textContent || '',
+               over: (v.querySelector('.rp-card .rc-over') || {{}}).textContent || '',
+               axis: (v.querySelector('.rp-card .rc-axis') || {{}}).textContent || '',
                rings: v.querySelectorAll('.v-selpts circle').length}}; }})()""")
 
 
@@ -74,7 +75,7 @@ def test_a_typed_limit_on_tetrahedra_goes_to_the_elements_past_it(live):
     assert on["hint"] == f"{n_ar} elements past your limit · Esc to go back", on
     assert on["over"] == f"{n_ar} elements past your limit", on
     total = surf["quality_fields"]["asks"]["r1"]["spread"]["n"]
-    assert on["words"] == f"{total - n_ar} of {total} elements within your limit", on
+    assert on["words"] == "" and on["axis"].count("limit") == 1, on
     _clear_of_card(live, job)
     _shot(live, "result4_typed_limit_tets.png")
     # the corner-angle limit: no map colours it - its elements are ringed, framed, counted the same
@@ -124,9 +125,9 @@ def test_a_typed_limit_on_a_flow_mesh_draws_its_own_line_while_chosen(live, tmp_
     sp = a["spread"]
     assert on["active"] == "non_ortho" and on["sel"]["points"] == n and on["limit"], on
     # the scale is graded at the user's limit while the row is chosen: one limit on the scale, the line and the red
-    assert live.evaluate(f"document.querySelector('#viewer-{job} .v-legend .lim').textContent") == "5.0° limit"
+    assert live.evaluate(f"document.querySelector('#viewer-{job} .v-legend .lim').textContent") == "5.0°"
     # the histogram's line and words are the user's 5 degrees while the row is chosen (the map's own bar is the mesher's, 70)
-    assert on["words"] == f"{sp['n'] - n} of {sp['n']} cells within your limit" and on["over"] == cnt, on
+    assert "limit 5°" in on["axis"] and on["over"] == cnt, on
     assert live.evaluate(f"{heat}.spread('non_ortho').past") == n
     assert on["hint"] == f"{cnt} · Esc to go back", on
     _clear_of_card(live, job)

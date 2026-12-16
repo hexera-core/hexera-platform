@@ -22,7 +22,7 @@ POP = "document.getElementById('settings-pop')"
 # the colour sets, in the menu's order: (value, name, viewport top, viewport foot, panel background)
 # (16 Dec refit, css/refit.css: Charcoal first and the default, its warm light brighter at the foot)
 SETS = [
-    ("charcoal", "Charcoal", "#15120f", "#4a4038", "#0c0c0c"),
+    ("charcoal", "Charcoal", "#0a0a0a", "#3a3935", "#0c0c0c"),
     ("cae", "Classic CAE", "#1b3a5c", "#8aa5c0", "#14171b"),
     ("softblue", "Soft blue", "#121a24", "#46586c", "#0c0c0c"),
     ("neutral", "Neutral", "#0c182a", "#32455a", "#0c0c0c"),
@@ -99,10 +99,11 @@ def test_light_sets_the_theme_and_changes_the_tokens(live):
     assert_clean(live, "Light")
 
 
-def test_classic_cae_is_the_default_and_each_set_paints_its_own_colours(live):
+def test_charcoal_is_the_default_and_each_set_paints_its_own_colours(live):
     live.wait_for(GEAR, what="the Settings gear")
     assert live.evaluate("localStorage.getItem('hexera.viewport')") is None
-    assert [_token(live, "--viewer-canvas-top"), _token(live, "--viewer-canvas")] == ["#1b3a5c", "#8aa5c0"]
+    # nothing saved: Charcoal, the studio light of the 16 Dec refit (Classic CAE is the menu's second)
+    assert [_token(live, "--viewer-canvas-top"), _token(live, "--viewer-canvas")] == ["#0a0a0a", "#3a3935"]
     for value, name, top, foot, bg in SETS:
         _choose(live, "viewport", value)
         got = {"attr": live.evaluate("document.documentElement.dataset.viewport"),
@@ -144,8 +145,8 @@ def test_light_keeps_paper_panels_and_its_own_light_viewport(live):
     assert_clean(live, "Light across the colour sets")
 
 
-@pytest.mark.parametrize("saved,worn,top", [("charcoal", "charcoal", "#15120f"), ("neutral", "neutral", "#0c182a"),
-                                            ("ember", "charcoal", "#15120f"), ("cae", "cae", "#1b3a5c")])
+@pytest.mark.parametrize("saved,worn,top", [("charcoal", "charcoal", "#0a0a0a"), ("neutral", "neutral", "#0c182a"),
+                                            ("ember", "charcoal", "#0a0a0a"), ("cae", "cae", "#1b3a5c")])
 def test_an_old_saved_value_still_applies(live, base_url, saved, worn, top):
     live.wait_for(GEAR, what="the Settings gear")
     live.evaluate(f"localStorage.setItem('hexera.viewport', '{saved}')")
@@ -180,8 +181,8 @@ def test_an_open_mesh_view_re_reads_its_backdrop_on_a_change(live, tmp_path):
     live.wait_for(f"window._vdbg['{JOB}'] && window._vdbg['{JOB}'].scene", timeout=30, what="the mesh viewer")
     before = live.evaluate(f"window._vdbg['{JOB}'].scene()")
     assert before["reads"] == 0
-    assert before["top"] == pytest.approx(_hex("#1b3a5c"), abs=2e-3), before
-    assert before["foot"] == pytest.approx(_hex("#8aa5c0"), abs=2e-3), before
+    assert before["top"] == pytest.approx(_hex("#0a0a0a"), abs=2e-3), before      # Charcoal, the default
+    assert before["foot"] == pytest.approx(_hex("#3a3935"), abs=2e-3), before
     _choose(live, "viewport", "teal")
     teal = live.evaluate(f"window._vdbg['{JOB}'].scene()")
     assert teal["reads"] == 1, teal

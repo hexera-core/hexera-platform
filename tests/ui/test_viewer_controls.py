@@ -75,7 +75,7 @@ def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_
     assert up["back"] == pytest.approx([0, 0, 1], abs=1e-6), up
 
     # the "Colour by" line on the canvas switches the heatmap on, shows which one is on, and the
-    # scale's close button turns it off again; it sits clear of the toolbar above and the hint below
+    # same word again turns it off; it sits clear of the toolbar above and the hint below
     chip = live.evaluate(f"""(() => {{
       const ctl = document.getElementById('v-heatctl-{JOB}');
       const c = ctl.querySelector('a[data-metric=non_ortho]');
@@ -84,9 +84,10 @@ def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_
                            !!document.querySelector('#viewer-{JOB} .v-legend')];
       const r = {{text: ctl.textContent, role: c.getAttribute('role'), off: state(),
                   ctlTop: box('#v-heatctl-{JOB}').top, ctlBottom: box('#v-heatctl-{JOB}').bottom,
-                  barBottom: box('#viewer-{JOB} .vt').bottom, hintTop: box('#v-hint-{JOB}').top}};
+                  barBottom: box('#viewer-{JOB} .vt').bottom, hintTop: box('#v-hint-{JOB}').top,
+                  hintBottom: box('#v-hint-{JOB}').bottom}};
       c.click(); r.on = state();
-      document.querySelector('#viewer-{JOB} .v-legend .x').click(); r.closed = state();
+      c.click(); r.closed = state();
       c.click(); r.again = state(); c.click(); r.offAgain = state();
       return r;
     }})()""")
@@ -98,7 +99,8 @@ def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_
     assert chip["role"] == "button" and chip["off"] == [False, "false", False], chip
     assert chip["on"] == [True, "true", True] and chip["closed"] == [False, "false", False], chip
     assert chip["again"] == [True, "true", True] and chip["offAgain"] == [False, "false", False], chip
-    assert chip["ctlTop"] >= chip["barBottom"] + 4 and chip["ctlBottom"] <= chip["hintTop"] - 4, chip
+    # (16 Dec refit: "Colour by" sits at the foot of the view, the hint a row above it)
+    assert chip["ctlTop"] >= chip["barBottom"] + 4 and chip["ctlTop"] >= chip["hintBottom"] + 4, chip
     assert_clean(live, "the viewer's camera controls")
 
 

@@ -122,7 +122,7 @@ def test_every_row_past_a_limit_is_listed_with_its_count_and_goes_to_its_element
     assert said["line"] == said["row"] == words(n) and said["hint"].startswith(said["row"]), said
     assert sum(said["areas"]) == n, said
     of = row["past_of"]
-    assert on["words"] == f"{of - n:,} of {of:,} elements within the limit", on
+    assert on["words"] == "", on                    # (the card says the count; the words are a pressed bar's)
     # RESULT-6: framed whole, clear of the card and of every edge, on this narrow canvas too
     _clear_of_card(live, job)
     _shot(live, "v3fix_jump.png")
@@ -259,7 +259,7 @@ def test_a_mixed_models_rows_count_the_kinds_they_apply_to_and_go_to_them(live, 
         assert st["sel"]["key"] == key and st["sel"]["points"] == n and st["rings"] == _rings(n, st["sel"]["outlined"]), (key, st)
         assert st["hint"].startswith(words(n)) and st["hint"].endswith("Esc to go back"), st
         # the histogram says the same count, of the kinds the measure is read on
-        assert st["words"] == f"{of[key] - n:,} of {of[key]:,} elements within the limit", (key, st["words"])
+        assert st["words"] == "", (key, st["words"])
         said = _counts(live, job)
         assert said["line"] == words(n) and sum(said["areas"]) <= n, (key, said)
         _clear_of_card(live, job)
@@ -312,10 +312,10 @@ def _hint_says_the_rings(st: dict, count: str) -> None:
 def _typed_state(live, job: str) -> dict:
     return live.evaluate(f"""(() => {{ const v = document.getElementById('viewer-{job}'), h = window._vdbg['{job}:heat'];
       return {{sel: h.selection(), active: h.active(), hint: document.getElementById('v-hint-{job}').textContent,
-               line: !!v.querySelector('.v-legend .v-hist .hl'),
+               line: !!v.querySelector('.rp-card .v-hist .hl'),
                lim: (v.querySelector('.v-legend .lim') || {{}}).textContent || '',
-               words: (v.querySelector('.v-legend .v-hist .hw') || {{}}).textContent || '',
-               over: (v.querySelector('.v-legend .over') || {{}}).textContent || '',
+               words: (v.querySelector('.rp-card .v-hist .hw') || {{}}).textContent || '',
+               over: (v.querySelector('.rp-card .rc-over') || {{}}).textContent || '',
                rings: v.querySelectorAll('.v-selpts circle').length}}; }})()""")
 
 
@@ -349,8 +349,8 @@ def test_a_typed_limit_on_a_hex_result_goes_to_every_element_past_it(live, typed
     _hint_says_the_rings(on, cnt)
     assert on["over"] == cnt, on
     # the scale and the histogram's line are the user's 4 while the row is chosen (the result's own line is 5)
-    assert on["line"] and on["lim"].startswith("4") and on["lim"].endswith("limit"), on
-    assert on["words"] == f"{total - n:,} of {total:,} elements within your limit", on
+    assert on["line"] and on["lim"].startswith("4"), on
+    assert on["words"] == "", on
     assert live.evaluate(f"{heat}.spread('{metric}').past") == n
     _clear_of_card(live, job)
     _shot(live, f"batch2_typed_limit_{case}.png")

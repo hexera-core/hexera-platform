@@ -260,8 +260,8 @@ def test_snapshot_saves_the_view_on_the_chosen_background_and_size(live, tmp_pat
     assert (shots["white"]["width"], shots["white"]["height"]) == (2 * w, 2 * h), shots
     assert shots["white"]["corner"] == [255, 255, 255, 255], shots
     assert shots["clear"]["corner"][3] == 0, shots
-    # the scene's own background is the gradient: its top-left corner is the gradient's top (Charcoal, #15120f)
-    assert shots["scene"]["corner"][:3] == pytest.approx([0x15, 0x12, 0x0f], abs=3), shots
+    # the scene's own background is the gradient: its top-left corner is the gradient's top (Charcoal, #0a0a0a)
+    assert shots["scene"]["corner"][:3] == pytest.approx([0x0a, 0x0a, 0x0a], abs=3), shots
     assert shots["scene"]["corner"][3] == 255, shots
     # the canvas is the same size after every picture
     assert live.evaluate(f"{V}.size()") == [w, h]
@@ -295,5 +295,5 @@ def test_the_part_is_a_matte_mid_tone_grey_read_from_the_theme(live, tmp_path):
     assert got["first"] == pytest.approx([0x8c / 255, 0x88 / 255, 0x74 / 255], abs=1e-3), got
     assert got["material"]["ambient"] == pytest.approx(0.20) and got["material"]["specular"] == pytest.approx(0.22), got
     # the scene is drawn clear over the theme's gradient (Charcoal, the default set: near black to a warm foot)
-    assert got["canvas"] == "#4a4038" and got["bg"] == [0, 0, 0, 0], got
+    assert got["canvas"] == "#3a3935" and got["bg"] == [0, 0, 0, 0], got
     assert_clean(live, "the part's colours")

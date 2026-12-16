@@ -111,15 +111,15 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
     assert up["open"] == pytest.approx([0, 0, 1], abs=1e-9), up
     assert up["fit"] == pytest.approx([0, 0, 1], abs=1e-9), up
 
-    # clicking "non-orthogonality" colours the mesh, draws the legend, says the one face over the
-    # bar, and switches the hint to the probe
+    # clicking "non-orthogonality" colours the mesh, draws the colour key on the canvas and the card in the panel,
+    # says the one face over the bar, and switches the hint to the probe
     after = live.evaluate(f"""(() => {{
       document.querySelector('#v-heatctl-{JOB} a[data-metric=non_ortho]').click();
       const h = window._vdbg['{JOB}:heat'];
-      const lg = document.querySelector('#viewer-{JOB} .v-legend');
+      const key = document.querySelector('#viewer-{JOB} .v-legend'), card = document.querySelector('#v-shape-{JOB}');
       return {{active: h.active(), legend: h.legend(), extras: h.extras(),
-               legendText: lg ? lg.textContent : '',
-               buttons: lg ? [...lg.querySelectorAll('button')].map(b => b.className) : [],
+               legendText: (key ? key.textContent : '') + ' ' + (card ? card.textContent : ''),
+               buttons: card ? [...card.querySelectorAll('button:not(.hb)')].map(b => b.className) : [],
                hint: document.getElementById('v-hint-{JOB}').textContent,
                onCells: document.querySelectorAll('#v-heatctl-{JOB} a.on').length,
                calm: h.colorOf('inlet', 0), edges: h.edges(), areas: h.areas()}};
@@ -127,12 +127,10 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
     assert after["active"] == "non_ortho" and after["legend"] is True
     assert "70.0°" in after["legendText"] and "1 face past the limit" in after["legendText"]
     assert "Click a face" in after["hint"] and after["onCells"] == 1
-    # the colour is the surface's own: nothing is drawn on top of the mesh. The scale's controls are
-    # the one that turns it off, "Only bad cells", and the one problem area the sheared cells make
+    # the colour is the surface's own: nothing is drawn on top of the mesh. The card's controls are "Only bad
+    # cells" and the one problem area the sheared cells make (the measure's own word turns the colour off)
     assert after["extras"] == 0, after
-    # (the spread histogram's bars are buttons too, "hb": each goes to its elements - 644c90359)
-    assert [c for c in after["buttons"] if c != "hb"] == ["x", "v-only", "v-area"], after
-    assert "hb" in after["buttons"], after
+    assert after["buttons"] == ["v-only", "v-area"], after
     assert len(after["areas"]) == 1, after
     area = after["areas"][0]
     assert area["worst"] == pytest.approx(OVER_DEG, abs=0.1), area
@@ -171,13 +169,13 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
     ar = live.evaluate(f"""(() => {{
       const h = window._vdbg['{JOB}:heat'];
       h.set(null); h.set('aspect_ratio');
-      const lg = document.querySelector('#viewer-{JOB} .v-legend');
-      return {{active: h.active(), text: lg ? lg.textContent : '',
+      const lg = document.querySelector('#v-shape-{JOB}');
+      return {{active: h.active(), text: lg ? lg.textContent.toLowerCase() : '',
                tick: !!document.querySelector('#viewer-{JOB} .v-legend .lim'),
                inlet: h.probe('inlet', 0).values.aspect_ratio}};
     }})()""")
     assert ar["active"] == "aspect_ratio" and "aspect ratio" in ar["text"], ar
-    assert ar["tick"] is False and "none near the 1000 bar" in ar["text"], ar
+    assert ar["tick"] is False and "none past the limit" in ar["text"], ar
     assert ar["inlet"] == pytest.approx(1.0, abs=1e-4)
 
     # the ParaView export button fetches the VTK route with the API headers and hands the file
@@ -214,17 +212,16 @@ def test_a_mesh_that_passes_reads_calm_with_nothing_drawn_on_it(live, tmp_path):
     state = live.evaluate("""(() => {
       document.querySelector('#v-heatctl-good-job a[data-metric=non_ortho]').click();
       const h = window._vdbg['good-job:heat'];
-      const lg = document.querySelector('#viewer-good-job .v-legend');
+      const lg = document.querySelector('#v-shape-good-job');
       const box = lg.querySelector('.v-areas');
       return {text: lg.textContent, extras: h.extras(), calm: h.colorOf('inlet', 0),
               outlet: h.colorOf('outlet', 0), edges: h.edges(), areas: h.areas(),
               empty: box ? box.textContent : null,
-              buttons: [...lg.querySelectorAll('button')].map(b => b.className)};
+              buttons: [...lg.querySelectorAll('button:not(.hb)')].map(b => b.className)};
     })()""")
-    assert "none over" in state["text"] and state["buttons"] == ["x"], state
-    # no problem areas: one quiet line, no list and no "Only bad cells" switch
-    assert state["areas"] == [], state
-    assert state["empty"].strip() == "No problem areas: every cell is well inside the limit", state
+    assert "None past the limit" in state["text"] and state["buttons"] == [], state
+    # no problem areas: the one quiet line, no list and no "Only bad cells" switch
+    assert state["areas"] == [] and state["empty"] is None, state
     assert state["extras"] == 0, state
     assert state["calm"] == CALM and state["outlet"] == CALM, state
     assert state["edges"]["on"] is True and state["edges"]["color"] == pytest.approx(HEAT_EDGE), state
@@ -283,12 +280,13 @@ def test_problem_areas_gather_the_bad_faces_and_take_the_camera_there(live):
     # the faces over and near the bar are gathered into places, worst first, under the scale
     st = live.evaluate("""(() => {
       const h = window._vdbg['plate-job:heat']; h.set('non_ortho');
-      const box = document.querySelector('#viewer-plate-job .v-legend .v-areas');
+      const card = document.querySelector('#v-shape-plate-job'), box = card.querySelector('.v-areas');
       return {areas: h.areas(), total: h.totalAreas(), extras: h.extras(),
               text: box ? box.textContent : '',
+              titles: [...box.querySelectorAll('button.v-area')].map(b => b.title),
               items: [...box.querySelectorAll('button.v-area')]
                 .map(b => [b.dataset.index, b.getAttribute('aria-pressed')]),
-              only: box.querySelector('button.v-only').getAttribute('aria-pressed')};
+              only: card.querySelector('button.v-only').getAttribute('aria-pressed')};
     })()""")
     areas = st["areas"]
     assert [(a["over"], a["near"]) for a in areas] == [(2, 10), (0, 9)], st
@@ -297,8 +295,9 @@ def test_problem_areas_gather_the_bad_faces_and_take_the_camera_there(live):
     assert areas[0]["centre"] == pytest.approx([11.0, 10.5, 0.0], abs=0.75), st
     assert areas[1]["centre"] == pytest.approx([45.5, 10.5, 0.0], abs=0.75), st
     assert st["total"] == 2 and st["extras"] == 0, st
-    assert "Problem areas" in st["text"] and "2 over the limit · 10 near" in st["text"], st
-    assert "9 near the limit" in st["text"] and "70.0°" in st["text"], st
+    # each row: its number, its place and its worst; its count is the row's tooltip
+    assert st["titles"] == ["Go to area 1: 2 over the limit · 10 near", "Go to area 2: 9 near the limit"], st
+    assert "70.0°" in st["text"] and "60.0°" in st["text"], st
     assert st["items"] == [["0", "false"], ["1", "false"]] and st["only"] == "false", st
 
     # a click on the second area glides the camera there - centred on it, close enough that its
@@ -432,16 +431,16 @@ def test_an_fea_solid_is_coloured_by_its_own_measures_with_the_same_control(live
     sj = payload["quality_fields"]["metrics"]["scaled_jacobian"]
     after = live.evaluate(f"""(() => {{
       {h}.set('scaled_jacobian');
-      const lg = document.querySelector('#viewer-{job} .v-legend');
-      return {{bad: {h}.colorOf('Face_2', 0), good: {h}.colorOf('Face_1', 0), legend: lg && lg.textContent,
+      const lg = document.querySelector('#v-shape-{job}'), key = document.querySelector('#viewer-{job} .v-legend .lim');
+      return {{bad: {h}.colorOf('Face_2', 0), good: {h}.colorOf('Face_1', 0), legend: lg && lg.textContent, tick: key && key.textContent,
                probe: {h}.probe('Face_2', 0), card: document.querySelector('#viewer-{job} .v-probe').textContent}};
     }})()""")
     r, g, _b = after["bad"]
     assert r > 120 and g < 60, after
     assert after["good"] != after["bad"]
-    # (the limit as the panel says it: three figures, no trailing zero - result_panel.three, live run 4)
-    assert "scaled Jacobian" in after["legend"] and "0.2 limit" in after["legend"]
-    assert f"{sj['n_over']} element" in after["legend"] and "under" in after["legend"], after["legend"]
+    # the panel's card: Element shape, the worst against the limit, the count; the key's tick is the limit
+    assert "Element shape" in after["legend"] and "limit 0.2" in after["legend"] and after["tick"] == "0.2", after   # (three figures: result_panel.three)
+    assert f"{sj['n_over']} element" in after["legend"] and ("under" in after["legend"] or "past" in after["legend"]), after["legend"]
     # the probe says the element's own number, turned back the right way up, and that it is under the limit
     assert after["probe"]["values"]["scaled_jacobian"] == pytest.approx(sj["min"], abs=1e-4)
     assert "under the 0.2 limit" in after["card"] and "likely" not in after["card"]
