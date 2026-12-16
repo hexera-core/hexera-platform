@@ -2587,7 +2587,7 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
         # LAYERS ON CHOSEN FACES: each spot its own group's count (a stepped column) and first layer, bare where 0
         # (each column its group's own stack cut at its count, prism_layers.own_heights; a mark's thinner first layer
         # re-spaces it there as anywhere)
-        g_scale, g_own, g_bare = grouped
+        g_scale, g_own, g_bare, g_tri = grouped
         # CFDREQ-64 amended (16 Dec): counted per spot only where the groups ask different counts (a column steps
         # down from one group's count to the other's); groups of one count are scaled whole, so the stack tapers to a
         # bare face by its height over a few wall cells (_ratio_limit) instead of a stair of single-layer steps whose
@@ -2600,7 +2600,10 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
                      first_floor=keep if keep is not None else 1.0, stepped=stepped, keep_count=keep_count,
                      room_cap=room, top_profile=top_profile_of(spec) if grouped is None else None,
                      gap_cache=gap_cache, asked=asked, first_at=first_at,
-                     own=g_own if grouped is not None else None)
+                     own=g_own if grouped is not None else None,
+                     taper_to=g_bare if grouped is not None else None)
+    if grouped is not None:
+        group_taper(spec, stack, g_bare, g_tri, rec)
     got_said = rec.get("layers_said")
     said: dict = got_said if isinstance(got_said, dict) else {}
     if (FEWER_LAYERS_ON[0] and not stepped and grouped is None and n >= 2
@@ -2690,10 +2693,11 @@ def group_counts(spec: dict, n: int) -> set[int]:
 
 
 def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: float, growth: float, n: int,
-                 rec: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+                 rec: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     """CFDREQ-64, LAYERS ON CHOSEN FACES (spec["layer_groups"]: {faces, count, first_m, growth, file};
     spec["layers_rest"] on the rest of the wall): per wall node (V in mm) (the stepped column's scale that holds its
-    count, (nv, 2) its group's own first layer in mm and growth, bare). A wall triangle takes the group whose faces it
+    count, (nv, 2) its group's own first layer in mm and growth, bare), and per wall triangle its group (the index in
+    spec["layer_groups"], -1 for the rest of the wall). A wall triangle takes the group whose faces it
     lies on (cfd_layers_here.on_picked); a node the largest count of its triangles and that triangle's first layer and
     growth, so a chosen face is covered to its edges and the stack steps down on the face beside it. The stack is
     planned from the thickest first layer at the fastest growth asked (`first`, `growth`): each column holds its own
@@ -2713,9 +2717,11 @@ def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: f
     # each group's own growth (the engineer's layers per face group); the wall's where a group gives none
     grw = np.full(len(T), float(spec.get("layers_rest_growth") or growth))
     rows = []
-    for g in groups:
+    tri_group = np.full(len(T), -1, dtype=np.int64)
+    for gi, g in enumerate(groups):
         P = _ascii_triangles(Path(ws) / str(g["file"]))
         on = LH.on_picked(tri, P, diag=diag) if P is not None else np.zeros(len(T), dtype=bool)
+        tri_group[on] = gi
         cnt[on] = int(g.get("count") or 0)
         fst[on] = float(g.get("first_m") or 0.0) * MM or first
         grw[on] = float(g.get("growth") or growth)
@@ -2738,7 +2744,89 @@ def group_layers(ws: Path, spec: dict, V: np.ndarray, T: np.ndarray, *, first: f
     own = np.column_stack([np.where(node > 0, node_first, 0.0), node_growth])
     rec["layer_groups"] = {"rule": RULE_GROUPS, "groups": rows, "rest": int(spec.get("layers_rest") or 0),
                            "bare_nodes": int((node == 0).sum()), "nodes": int(len(V)), "own_stack_rule": PL.RULE_OWN_STACK}
-    return scale, own, node == 0
+    return scale, own, node == 0, tri_group
+
+
+def group_taper(spec: dict, stack, bare: np.ndarray, tri_group: np.ndarray, rec: dict) -> None:
+    """CFDREQ-64 amended, THE TAPER'S FACTS per group (rec["layer_groups"]["groups"] rows, the route reads them):
+    taper_mm - the band's width along the wall from the border (its columns beside the bare faces) to where the
+    group's full stack stands behind it (the farthest such point); first_min_mm / first_max_mm - the thinnest and thickest
+    first layer in that band (the asked first layer when there is no band); border - the groups whose faces it comes
+    down to ({"group", "faces", "count"}). Never raises: the stack is as built."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    try:
+        lg = rec.get("layer_groups")
+        rows = lg.get("groups") if isinstance(lg, dict) else None
+        groups = [g for g in spec.get("layer_groups") or [] if g.get("file")]
+        if not rows or len(rows) != len(groups):
+            return
+        V, T = stack.V, np.asarray(stack.T, dtype=np.int64)
+        tri_group = np.asarray(tri_group, dtype=np.int64)
+        bare = np.asarray(bare, dtype=bool)
+        E = PL._edges(T)
+        d = PL.wall_distance(V, E, bare)
+        live = stack.s > 0
+        line = np.zeros(len(V), bool)
+        line[E[bare[E[:, 0]] & live[E[:, 1]], 1]] = True
+        line[E[bare[E[:, 1]] & live[E[:, 0]], 0]] = True
+        d_line = PL.wall_distance(V, E, line)
+        hz = stack.heights(np.arange(len(V)))
+        counts = [min(int(g.get("count") or 0), stack.n) for g in groups]
+        rest = {"group": "rest", "faces": list(spec.get("layers_rest_faces") or []),
+                "count": int(spec.get("layers_rest") or 0)}
+        # each column's full stack: its group's own (first layer, growth) at its group's count (the largest of its
+        # triangles'), whatever lowered it
+        tri_cnt = np.where(tri_group >= 0, np.asarray(counts, dtype=np.int64)[np.maximum(tri_group, 0)],
+                           min(rest["count"], stack.n))
+        node_cnt = np.zeros(len(V), dtype=np.int64)
+        for k in range(3):
+            np.maximum.at(node_cnt, T[:, k], tri_cnt)
+        full = np.zeros(len(V))
+        own = np.asarray(stack.own, dtype=float) if stack.own is not None else np.zeros((len(V), 2))
+        tops: dict[tuple[float, float, int], float] = {}
+        for i in np.flatnonzero((own[:, 0] > 0) & (node_cnt > 0)):
+            key = (float(own[i, 0]), max(float(own[i, 1]), 1.0), int(node_cnt[i]))
+            if key not in tops:
+                tops[key] = float(PL.stack_heights(*key)[-1])
+            full[i] = tops[key]
+        low = (stack.s > 0) & (hz[:, -1] < full * (1.0 - 1e-3))
+        reach = float(stack.record.get("taper_rise") or PL.TAPER_RISE)
+        for gi, (g, row) in enumerate(zip(groups, rows, strict=True)):
+            mine = np.zeros(len(V), bool)
+            mine[T[tri_group == gi].ravel()] = True
+            # the bare faces this group meets: its nodes' other triangles, of a group (or the rest) with fewer layers
+            near = np.zeros(len(T), bool)
+            near[np.flatnonzero((mine[T]).any(axis=1))] = True
+            others = sorted({int(x) for x in tri_group[near] if int(x) != gi})
+            border = []
+            for o in others:
+                c = rest["count"] if o < 0 else counts[o]
+                if c < counts[gi]:
+                    border.append(rest if o < 0 else {"group": groups[o].get("id"), "faces": groups[o].get("faces"),
+                                                      "count": c})
+            # the band: its columns the taper holds under their full stack (closer to the border than (1 - foot) x
+            # full height / rise, prism_layers.taper_caps) - not the columns other rules lowered elsewhere
+            band = mine & low & np.isfinite(d) & (PL.STEP_FOOT * full + reach * d_line < full * (1.0 - 1e-3))
+            first = float(g.get("first_m") or 0.0) * MM
+            if band.any():
+                f = hz[band, 1]
+                # where the full stack begins behind the band: its full columns next to it, the farthest from the
+                # border (the band's own farthest column when none stands full next to it)
+                nb = np.zeros(len(V), bool)
+                nb[E[band[E[:, 0]], 1]] = True
+                nb[E[band[E[:, 1]], 0]] = True
+                nb &= mine & live & ~low & ~band & np.isfinite(d_line)
+                width = float(d_line[nb].max()) if nb.any() else float(d_line[band].max())
+                row.update(taper_mm=round(width, 3), first_min_mm=round(float(f.min()), 4),
+                           first_max_mm=round(float(f.max()), 4), taper_nodes=int(band.sum()))
+            else:
+                row.update(taper_mm=0.0, first_min_mm=round(first, 4), first_max_mm=round(first, 4), taper_nodes=0)
+            row["border"] = border
+        lg["taper_rule"] = PL.RULE_TAPER
+        lg["taper_rise"] = reach
+        lg["taper_slope_deg"] = round(float(np.degrees(np.arctan(reach))), 2)
+    except Exception as exc:  # noqa: BLE001 - the record only; the stack is as built
+        print(f"[layers] the groups' taper was not recorded ({type(exc).__name__}: {exc})", flush=True)
 
 
 def group_cover(ws: Path, spec: dict) -> dict:

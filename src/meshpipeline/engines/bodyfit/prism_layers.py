@@ -151,6 +151,10 @@ class LayerStack:
     #: count c holds the group's own first c layers (own_heights), so a column lowered by a count at a border keeps the
     #: same levels as its full neighbours (the step cells sit square on them); first 0 = the stack as above
     own: np.ndarray | None = None
+    #: CFDREQ-64 amended: the wall edges the neighbour rules (_ratio_limit) run on when the stack tapers to bare faces
+    #: by the angle (build's `taper_to`: those faces' edges left out, so STEP_FOOT never ramps the stack there); None =
+    #: every wall edge
+    ratio_edges: np.ndarray | None = None
 
     @property
     def varied(self) -> bool:
@@ -586,6 +590,20 @@ def own_heights(H: np.ndarray, s: np.ndarray, planned: np.ndarray, own: np.ndarr
         lev[over] = lev[over] * (cap[over] / np.maximum(lev[over, -1], 1e-300))[:, None]
     out[rows] = lev
     return out
+
+
+def wall_distance(V: np.ndarray, E: np.ndarray, sources: np.ndarray) -> np.ndarray:
+    """(nv,) each wall node's distance along the wall's edges (mm) to the nearest of `sources` (bool per node); inf
+    where none is reached, 0 at a source."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    src = np.flatnonzero(np.asarray(sources, dtype=bool))
+    nv = len(V)
+    if not len(src) or not len(E):
+        return np.full(nv, np.inf)
+    w = np.maximum(np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1), 1e-12)
+    G = coo_matrix((np.r_[w, w], (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), shape=(nv, nv)).tocsr()
+    return np.asarray(dijkstra(G, directed=False, indices=src, min_only=True), dtype=float)
 
 
 def stepped_snap(H: np.ndarray, s: np.ndarray, E: np.ndarray | None = None) -> np.ndarray:
@@ -1257,7 +1275,7 @@ def lower_at(stack: LayerStack, points, rec: dict | None = None) -> int:
     if not len(nodes):
         return 0
     V, T = stack.V, stack.T
-    E = _edges(T)
+    E = stack.ratio_edges if stack.ratio_edges is not None else _edges(T)
     total = float(stack.H[-1])
     ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     ms = MIN_SCALE * float(stack.H[1]) / max(total, 1e-300) if stack.stepped else MIN_SCALE
@@ -2255,12 +2273,54 @@ def room_tops(V, T, *, first: float, growth: float, n: int, floor: tuple[int, fl
     return np.clip(s, 0.0, 1.0) * total
 
 
+#: CFDREQ-64 amended, THE TAPER TO A BARE FACE IS AS SHORT AS THE CELLS LET IT BE (16 Dec): where layers on chosen
+#: faces meet a face asked bare, the column on the border stands at STEP_FOOT of its stack (as beside any bare node)
+#: and the columns behind it rise from there by at most TAPER_RISE x their distance along the wall to the border - the
+#: layer top slopes up at atan(TAPER_RISE) - so the taper is (1 - STEP_FOOT) x stack height / TAPER_RISE long, in as
+#: many wall cells as that takes, and the stack stands full, its first layer the asked one, beyond it. The rise is the
+#: flatness every top cell is held to (FLAT_TOP: a cell's height at most that share of its width), here for the cells
+#: of the slope over one wall cell. Measured on the wing groups case (local OpenFOAM 11; worst non-orthogonality /
+#: worst skewness / faces skewed past 3): no foot, the slope alone at a rise of 2.5 (68 deg) 67.7 / 3.88 / 1,331 -
+#: the full stack leaning over the 90-degree end faces; 0.58 67.4 / 3.70 / 1,406; FLAT_TOP 68.1 / 3.55 / 293; 0.27
+#: 67.0 / 2.93 / 0 over a 3.4 mm band. Before, STEP_FOOT then NEIGHBOUR_RATIO (1.5 a node) made a fixed ramp of about
+#: 5 wall cells - 7.5 mm on the wing's F1/F4 border, its first layer thinner than asked all along it (66.8 / 2.93 / 0)
+RULE_TAPER = "CFDREQ-64"
+TAPER_RISE = FLAT_TOP
+
+
+def taper_caps(V: np.ndarray, E: np.ndarray, s: np.ndarray, tops: np.ndarray, free: np.ndarray,
+               rec: dict | None = None, rise: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """RULE_TAPER: (the scales `s` capped, the columns capped). A column beside a `free` (bare) node stands at most
+    STEP_FOOT of its full top (`tops` is its top at scale s, mm); one behind it at most that plus `rise` (TAPER_RISE)
+    x its distance along the wall to the nearest such border column; s is lowered in proportion (the column's own
+    levels at a lower scale). Recorded: the rise, its angle and the columns capped."""
+    s = np.asarray(s, dtype=float).copy()
+    r = TAPER_RISE if rise is None else float(rise)
+    free = np.asarray(free, dtype=bool)
+    live = s > 0
+    line = np.zeros(len(s), bool)
+    if len(E):
+        f0, f1 = free[E[:, 0]], free[E[:, 1]]
+        line[E[f0 & live[E[:, 1]], 1]] = True
+        line[E[f1 & live[E[:, 0]], 0]] = True
+    d = wall_distance(V, E, line)
+    full = np.where(live, np.asarray(tops, dtype=float) / np.maximum(s, 1e-300), 0.0)
+    allow = STEP_FOOT * full + r * d
+    over = live & np.isfinite(d) & (s * full > allow * (1.0 + 1e-9))
+    s[over] = allow[over] / np.maximum(full[over], 1e-300)
+    if rec is not None:
+        rec.update(taper_rule=RULE_TAPER, taper_rise=float(r), taper_slope_deg=round(float(np.degrees(np.arctan(r))), 2),
+                   taper_foot=float(STEP_FOOT), taper_columns_capped=int(over.sum()),
+                   taper_border_columns=int(line.sum()))
+    return s, over
+
+
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
           first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
           room_cap: bool = False, top_profile: dict | None = None, gap_cache=None,
-          asked: int | None = None, first_at=None, own=None) -> LayerStack:
+          asked: int | None = None, first_at=None, own=None, taper_to=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -2287,7 +2347,9 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     caller builds fewer (`n`, e.g. after a memory fit) - the full-stack share is said against it (RULE_FULL_ASKED);
     None: `n` is the count asked. `first_at` (per node): a thinner first layer's share at the marks (respaced). `own`
     ((nv, 2), CFDREQ-64): each node's group first layer (mm) and growth, its column that stack cut at its count
-    (own_heights); None: the planned stack everywhere."""
+    (own_heights); None: the planned stack everywhere. `taper_to` (bool per node, CFDREQ-64): bare nodes the stack
+    comes down to by its slope alone (taper_caps), as short as TAPER_RISE lets it, not by STEP_FOOT's ramp; None:
+    every bare node as above."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -2374,6 +2436,18 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     s[meet_bare] = 0.0
     s[~visible] = 0.0
     s[s < ms] = 0.0
+    ratio_edges = None
+    if taper_to is not None and n > 0:
+        # CFDREQ-64 amended: the stack comes down to these bare faces over its own slope (taper_caps), its foot on the
+        # border; the taper's edges are left out of the neighbour rules, so NEIGHBOUR_RATIO never stretches it
+        free = np.asarray(taper_to, dtype=bool) & (s <= 0)
+        planned = stepped_heights(H, s) if stepped else scaled_heights(H, s, table)
+        tops = (own_heights(H, s, planned, own, stepped) if own is not None else planned)[:, -1]
+        s, band = taper_caps(V, E, s, tops, free, rec)
+        out = free | band
+        E = E[~(out[E[:, 0]] | out[E[:, 1]])]
+        ratio_edges = E
+        s[s < ms] = 0.0
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     s = _ratio_limit(s, E, ds, stepped)
     s[s < ms] = 0.0
@@ -2401,7 +2475,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
                        # VER-mark10 built: a thinner first layer at a mark (every prism checked with it, as any)
                        first_at=None if first_at is None else np.asarray(first_at, dtype=float),
                        # CFDREQ-64: each group's column its own stack, cut at its count (own_heights)
-                       own=None if own is None else np.asarray(own, dtype=float).reshape(-1, 2))
+                       own=None if own is None else np.asarray(own, dtype=float).reshape(-1, 2),
+                       ratio_edges=ratio_edges)
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
@@ -3057,5 +3132,6 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
 
 
 __all__ = ["LayerStack", "RULE", "RULE_LOCAL_PLAN", "RULE_MEET", "build", "cell_angles", "crossing_triangles",
-           "fill_angles", "first_cells", "local_plan_scale", "stack_heights", "step_bands", "stitch",
+           "fill_angles", "first_cells", "local_plan_scale", "stack_heights", "step_bands", "stitch", "taper_caps",
+           "own_heights", "wall_distance",
            "write_polymesh"]

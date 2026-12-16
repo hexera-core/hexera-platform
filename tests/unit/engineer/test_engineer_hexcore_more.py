@@ -76,3 +76,20 @@ def test_the_builds_downloads_are_facts(tmp_path):
     got = HC.downloads(tmp_path)
     assert got["written"] == ["OpenFOAM case (.zip)", "Ansys Fluent mesh (.msh)"]
     assert got["left_out"] == {"EnSight case (.case)": "foamToEnsight failed"}
+
+
+def test_the_layer_group_row_says_the_taper_width_and_its_first_layer(tmp_path):
+    # the integration session, 16 Dec: the stack reaches full height some way in from a bare border; the row says
+    # how far and how thin the first layer is in that band
+    import json
+    rec = {"P": {"layer_groups": {"groups": [
+        {"id": "C7", "faces": ["F1"], "count": 5, "taper_mm": 1.15, "first_min_mm": 0.015, "first_max_mm": 0.098,
+         "border": [{"group": "rest", "faces": ["F4", "F2"], "count": 0}]}]}}}
+    (tmp_path / "bodyfit_P.json").write_text(json.dumps(rec))
+    rows = [{"group": "C7", "faces": ["F1"], "median": 5}]
+    applied = [{"id": "C7", "note": "5 layers on F1", "done": True}]
+    HC._taper_rows(tmp_path, {"layer_groups": [{"id": "C7", "faces": ["F1"], "first_m": 1e-4}]}, rows, applied)
+    assert rows[0]["taper_mm"] == 1.15
+    assert ("F1: full 0.1 mm stack from 1.15 mm in from its border with F2, F4; first layer 0.015-0.098 mm in that "
+            "band") in applied[0]["note"]
+    assert HC.taper_words({"faces": ["F1"], "taper_mm": 0}, 0.1) == ""

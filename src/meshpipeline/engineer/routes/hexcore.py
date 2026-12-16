@@ -1178,6 +1178,64 @@ def _write_groups(ws: Path, plan: dict[str, Any], scene: dict[str, Any], scene_n
         _ascii_stl(ws / plan["layers_rest_file"], X[T[np.isin(F, rest)]])
 
 
+#: the hex core's route records, the delivered route first (each carries rec["layer_groups"] when groups were built)
+ROUTE_RECORDS = ("bodyfit_P.json", "bodyfit_A2.json", "bodyfit_A.json", "bodyfit_B.json")
+
+
+def _taper_rec(ws: Path) -> list[dict[str, Any]]:
+    """The layer groups' taper facts (engines/bodyfit/bodyfit_mesh.group_taper) from the first route record that has
+    them: per group taper_mm, first_min_mm, first_max_mm, border."""
+    for name in ROUTE_RECORDS:
+        try:
+            rec = json.loads((ws / name).read_text())
+        except (OSError, ValueError):
+            continue
+        stack = [rec]
+        while stack:
+            o = stack.pop()
+            if isinstance(o, dict):
+                lg = o.get("layer_groups")
+                if isinstance(lg, dict) and any("taper_mm" in g for g in lg.get("groups") or []):
+                    return list(lg["groups"])
+                stack.extend(v for v in o.values() if isinstance(v, (dict, list)))
+            elif isinstance(o, list):
+                stack.extend(v for v in o if isinstance(v, (dict, list)))
+    return []
+
+
+def taper_words(g: dict[str, Any], first_mm: float | None) -> str:
+    """One group's taper in plain words (the integration session, 16 Dec: "F1: full 0.1 mm stack from 7.5 mm in from
+    its border with F4; first layer 0.02-0.1 mm in that band"); "" when it has no band."""
+    width = float(g.get("taper_mm") or 0.0)
+    if width <= 0.0:
+        return ""
+    against = sorted({f for b in g.get("border") or [] for f in b.get("faces") or []})
+    first = f"{first_mm:.3g} mm " if first_mm else ""
+    return (f"{', '.join(g.get('faces') or [])}: full {first}stack from {width:.3g} mm in from its border"
+            + (f" with {', '.join(against)}" if against else "")
+            + f"; first layer {float(g.get('first_min_mm') or 0):.2g}-{float(g.get('first_max_mm') or 0):.2g} mm in "
+            "that band (it tapers down to the bare faces so no cell there is past 70 degrees; y+ is lower there)")
+
+
+def _taper_rows(ws: Path, plan: dict[str, Any], rows: list[dict[str, Any]], applied: list[dict[str, Any]]) -> None:
+    """Each layer group's taper onto its facts row and its command's row."""
+    tapers = {str(g.get("id")): g for g in _taper_rec(ws)}
+    if not tapers:
+        return
+    asked = {str(g["id"]): g for g in plan.get("layer_groups") or []}
+    for r in rows:
+        gid = str(r.get("group") or r.get("id"))       # group_cover's rows name it "group"
+        g = tapers.get(gid)
+        if g is None:
+            continue
+        r.update({k: g.get(k) for k in ("taper_mm", "first_min_mm", "first_max_mm", "border")})
+        first = asked.get(gid, {}).get("first_m")
+        said = taper_words(g, float(first) * 1e3 if first else None)
+        row = next((a for a in applied if str(a.get("id")) == gid), None)
+        if said and row is not None and said not in str(row.get("note") or ""):
+            row["note"] = f"{row.get('note') or ''} - {said}".lstrip(" -")
+
+
 def _group_layers(ws: Path, plan: dict[str, Any]) -> list[dict[str, Any]]:
     """THE LAYERS EACH GROUP GOT, measured on the built case (engines/cfd_layers_here.measure): on its faces, the
     median count, the share of their area with every asked layer and with any layer. The rest of the wall the same."""
@@ -1590,6 +1648,10 @@ def _measure(job: dict[str, Any]) -> None:
                         facts["layers"][f] = float(r["median"])
                     if r.get("any_pct") is not None:
                         facts["layer_cover"][f] = float(r["any_pct"])
+            try:
+                _taper_rows(ws, plan, rows, result["applied"])
+            except Exception as exc:  # noqa: BLE001 - the taper's words are words; the mesh stands without them
+                result.setdefault("notes", []).append(f"the layer taper could not be read back ({exc})"[:300])
         try:
             _built_marks(ws, plan, result["applied"], facts.get("edges") or {})
         except Exception as exc:  # noqa: BLE001 - the rows' built figures are words; the mesh stands without them
