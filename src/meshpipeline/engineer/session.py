@@ -88,8 +88,10 @@ FOLLOWUP_FROM = {
 class Caps:
     """The backstop for a confused model - not the decision. The engineer decides when to stop."""
 
-    rebuilds: int = 4
-    checker_sendbacks: int = 2
+    # NO ARTIFICIAL LIMITS (Areen, 16 Dec): the turn stops on a stall - the same complaint on the same line with no
+    # gain (STUCK_STOP) - and these counts are only a high safety net for a confused model
+    rebuilds: int = 20
+    checker_sendbacks: int = 20
     # no clock on a turn or a build (Areen, 14 Dec): a build is stopped only on a stall (routes/base.run_child)
     stall_s: float = STALL_S
     rounds: int = 60
@@ -938,7 +940,8 @@ class EngineerSession:
         (self.dir / "pictures").mkdir(exist_ok=True)
         for k, spot in enumerate(spots[:max(0, int(a.get("closeups") if a.get("closeups") is not None else 3))]):
             png, info = PIC.closeup(self._ensure_scene(), mesh, spot["at_mm"], radius_mm=spot["radius_mm"],
-                                    label=[t for t in spot["touches"] if t[:1] in ("F", "E")])
+                                    label=[t for t in spot["touches"] if t[:1] in ("F", "E")],
+                                    elements=spot.get("elements"))
             (self.dir / "pictures" / f"{lid}_{k + 1}.png").write_bytes(png)
             pics.append(PIC.data_url(png))
             shown.append({"picture": k + 1, "spot": k + 1, **info})
@@ -1023,7 +1026,9 @@ class EngineerSession:
                 "quality": f.get("quality"), "growth": f.get("growth"), "volume": f.get("volume"),
                 "under_floor": bad.get("under_floor"), "floor": bad.get("floor"),
                 "worst_elements": [self._placed(r) for r in list(bad.get("worst") or [])[:5]],
-                **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {})}
+                **({"layer_groups": f["layer_groups"]} if f.get("layer_groups") else {}),
+                # an assembly: every pair of parts that meets, how it is joined, the joints and the open-joint check
+                **({"joints": f["joints"]} if f.get("joints") else {})}
 
     def _t_look_record(self, a, out):
         want = set(a.get("builds") or [])
@@ -1132,6 +1137,25 @@ class EngineerSession:
         for key in ("faces", "parts"):
             if a.get(key):
                 c[key] = list(a[key])
+        return self._add(c)
+
+    def _t_set_exports(self, a, out):
+        return self._add({"op": "exports", "formats": [str(f).lower() for f in a.get("formats") or []]})
+
+    def _t_set_group(self, a, out):
+        c = {"op": "group", "name": a.get("name")}
+        for key in ("faces", "parts"):
+            if a.get(key):
+                c[key] = list(a[key])
+        return self._add(c)
+
+    def _t_set_joints(self, a, out):
+        c: dict[str, Any] = {"op": "joints", "how": a.get("how")}
+        if a.get("pairs"):
+            c["pairs"] = [[str(r) for r in pr] if isinstance(pr, (list, tuple)) else pr for pr in a["pairs"]]
+        if a.get("gap_mm") is not None:
+            c["gap_mm"] = a.get("gap_mm")
+            c["sources"] = a.get("sources") or {}
         return self._add(c)
 
     def _t_set_volume_mesher(self, a, out):
@@ -1520,6 +1544,7 @@ class EngineerSession:
                 "carried_out": [x.get("note") for x in res.applied if x.get("done")], "notes": res.notes,
                 "lines": lines, "under_floor": numbers.get("under_floor"), "worst_element": worst,
                 "growth": numbers.get("growth"), "volume": numbers.get("volume"), "product_check": final or "passes",
+                **({"joints": numbers["joints"]} if numbers.get("joints") else {}),
                 **({"same_complaint_no_gain": stuck,
                     "about_that": "the same line failed again with no gain: stop trying that fix - try something "
                                   "different once, or deliver with a note"} if stuck else {}),

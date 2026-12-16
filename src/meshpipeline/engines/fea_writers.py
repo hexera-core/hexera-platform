@@ -123,6 +123,27 @@ class Prepared:
     faces: list = field(default_factory=list)   # abaqus_deck.FaceSet, Face_1..Face_N
     #: (E,) each element's node count when the mesh holds hexahedra, prisms or pyramids (abaqus_deck.SolidMesh)
     element_nodes: np.ndarray | None = None
+    #: (E,) each element's solid (volume tag), in the numbering above
+    element_volume: np.ndarray | None = None
+
+
+def group_members(prep: Prepared, groups: dict | None) -> tuple[dict[str, list], dict[str, np.ndarray]]:
+    """The engineer's named groups ({name: {"faces": [Face_k...]} or {"volumes": [tag...]}}) on the numbered mesh:
+    (face groups {name: [FaceSet...]}, element groups {name: element numbers}). A group with nothing in it is left
+    out."""
+    by = {f.name: f for f in prep.faces}
+    faces: dict[str, list] = {}
+    elements: dict[str, np.ndarray] = {}
+    for name, g in (groups or {}).items():
+        if g.get("faces"):
+            m = [by[f] for f in g["faces"] if f in by]
+            if m:
+                faces[str(name)] = m
+        elif g.get("volumes") and prep.element_volume is not None:
+            e = np.flatnonzero(np.isin(prep.element_volume, [int(v) for v in g["volumes"]])) + 1
+            if len(e):
+                elements[str(name)] = e
+    return faces, elements
 
 
 def prepare(mesh: SolidMesh) -> Prepared:
@@ -142,7 +163,7 @@ def prepare(mesh: SolidMesh) -> Prepared:
     keep = used[ids]
     o = np.argsort(ids[keep])
     return Prepared(node_ids=ids[keep][o], xyz=np.asarray(mesh.xyz, dtype=float)[keep][o],
-                    elements=elements, faces=fsets, element_nodes=en)
+                    elements=elements, faces=fsets, element_nodes=en, element_volume=vol)
 
 
 #: Nastran's node order from the solver order (abaqus_deck.KINDS), by node count: a quadratic hexahedron or prism
@@ -214,7 +235,7 @@ def _cards(name: str, fields: list) -> list[str]:
 
 
 def write_bdf(path: Path | str, prep: Prepared, *, cad_names: dict[str, str] | None = None,
-              units: str = "m", source: str = "") -> dict:
+              units: str = "m", source: str = "", groups: dict | None = None) -> dict:
     cad_names = cad_names or {}
     per = prep.elements.shape[1]
     en = prep.element_nodes
@@ -249,17 +270,32 @@ def write_bdf(path: Path | str, prep: Prepared, *, cad_names: dict[str, str] | N
         for e, (conn, n) in enumerate(zip(prep.elements.tolist(), en.tolist(), strict=True), start=1):
             lines.extend(_cards(NASTRAN_CARD[KINDS[n].family], [e, 1, *(conn[i] for i in NASTRAN_ORDER[n])]))
     lines.extend(_cards("PSOLID", [1, 1]))
-    for k, f in enumerate(prep.faces, start=1):
-        lines.append(f"$ {f.name}" + (f" ({cad_names[f.name]})" if f.name in cad_names else ""))
-        lines.extend(_cards("SET3", [k, "GRID", *f.nodes.tolist()]))
+    def bsurfs(f) -> list:
         tri = []
         for el, lab in zip(f.elements.tolist(), f.labels.tolist(), strict=True):
             conn = prep.elements[el - 1]
             # three corner grids name the face, a four-sided one too (BSURFS)
             corners = TET_FACE_CORNERS[lab - 1] if en is None else FACES[KINDS[int(en[el - 1])].family][lab - 1][:3]
             tri.extend([el, *conn[list(corners)].tolist()])
+        return tri
+
+    for k, f in enumerate(prep.faces, start=1):
+        lines.append(f"$ {f.name}" + (f" ({cad_names[f.name]})" if f.name in cad_names else ""))
+        lines.extend(_cards("SET3", [k, "GRID", *f.nodes.tolist()]))
         # BSURFS: ID, then (EID, G1, G2, G3) groups starting in field 6 (fields 3-5 blank)
-        lines.extend(_cards("BSURFS", [k, "", "", "", *tri]))
+        lines.extend(_cards("BSURFS", [k, "", "", "", *bsurfs(f)]))
+    # the engineer's named groups: faces as one SET3 + BSURFS, parts as a SET1 of their element numbers
+    face_groups, element_groups = group_members(prep, groups)
+    k = len(prep.faces)
+    for name, members in face_groups.items():
+        k += 1
+        lines.append(f"$ group {name} = " + ", ".join(f.name for f in members))
+        lines.extend(_cards("SET3", [k, "GRID", *np.unique(np.concatenate([f.nodes for f in members])).tolist()]))
+        lines.extend(_cards("BSURFS", [k, "", "", "", *[v for f in members for v in bsurfs(f)]]))
+    for name, els in element_groups.items():
+        k += 1
+        lines.append(f"$ group {name}: its elements (SET1 {k})")
+        lines.extend(_cards("SET1", [k, *els.tolist()]))
     Path(path).write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
     return {"file": Path(path).name, "faces": len(prep.faces), "elements": int(len(prep.elements))}
 
@@ -291,16 +327,16 @@ def unique_ansys_name(raw: str, taken: set[str]) -> str:
         k += 1
 
 
-def _cmblock(name: str, ids: np.ndarray) -> list[str]:
+def _cmblock(name: str, ids: np.ndarray, kind: str = "NODE") -> list[str]:
     ids = np.unique(np.asarray(ids, dtype=np.int64))
-    out = [f"CMBLOCK,{name},NODE,{len(ids):>8d}", "(8i10)"]
+    out = [f"CMBLOCK,{name},{kind},{len(ids):>8d}", "(8i10)"]
     for i in range(0, len(ids), 8):
         out.append("".join(f"{v:>10d}" for v in ids[i:i + 8].tolist()))
     return out
 
 
 def write_cdb(path: Path | str, prep: Prepared, *, cad_names: dict[str, str] | None = None,
-              units: str = "m", source: str = "") -> dict:
+              units: str = "m", source: str = "", groups: dict | None = None) -> dict:
     cad_names = cad_names or {}
     per = prep.elements.shape[1]
     en = prep.element_nodes
@@ -359,17 +395,27 @@ def write_cdb(path: Path | str, prep: Prepared, *, cad_names: dict[str, str] | N
         raw = readable_face_name(cad_names.get(f.name))
         if raw:
             by_cad.setdefault(raw, []).append(f.nodes)
-    for raw, groups in by_cad.items():
+    for raw, members in by_cad.items():
         nm = unique_ansys_name(raw, names_used)
         names_used.add(nm)
-        lines.extend(_cmblock(nm, np.concatenate(groups)))
+        lines.extend(_cmblock(nm, np.concatenate(members)))
+    # the engineer's named groups: faces as a node component, parts as an element component
+    face_groups, element_groups = group_members(prep, groups)
+    for name, fs in face_groups.items():
+        nm = unique_ansys_name(name, names_used)
+        names_used.add(nm)
+        lines.extend(_cmblock(nm, np.concatenate([f.nodes for f in fs])))
+    for name, els in element_groups.items():
+        nm = unique_ansys_name(name, names_used)
+        names_used.add(nm)
+        lines.extend(_cmblock(nm, els, "ELEM"))
     lines.append("FINISH")
     Path(path).write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
     return {"file": Path(path).name, "faces": len(prep.faces), "elements": int(len(prep.elements))}
 
 
 def write_all(workspace, mesh: SolidMesh, *, cad_names: dict[str, str] | None = None, units: str = "m",
-              source: str = "") -> dict:
+              source: str = "", groups: dict | None = None) -> dict:
     """mesh.bdf and mesh.cdb beside the deck (the deck is written by abaqus_deck.write_inp). EACH ON
     ITS OWN: a writer that fails leaves its file out and says why ({"error": ...}); the deck and the
     other file are delivered, and the result screen says that solver's file is not available."""
@@ -377,7 +423,8 @@ def write_all(workspace, mesh: SolidMesh, *, cad_names: dict[str, str] | None = 
     prep = prepare(mesh)
     out: dict = {}
     for solver, name, write in _WRITERS:
-        out[solver] = _write_one(ws, name, write, prep, cad_names=cad_names, units=units, source=source)
+        out[solver] = _write_one(ws, name, write, prep, cad_names=cad_names, units=units, source=source,
+                                 **({"groups": groups} if groups else {}))
     return out
 
 

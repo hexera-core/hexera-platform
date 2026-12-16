@@ -325,15 +325,15 @@ def test_each_wall_node_holds_its_groups_count_and_first_layer_and_the_rest_is_b
     rec: dict = {}
     got = BM.group_layers(tmp_path, spec, V, T, first=0.2, growth=1.2, n=5, rec=rec)
     assert got is not None
-    scale, share, bare, top = got
+    scale, own, bare = got
     H = PL.stack_heights(0.2, 1.2, 5)
     on_top = V[:, 2] > 5.0
     assert np.allclose(scale[on_top], H[3] / H[-1]) and np.allclose(scale[~on_top], 0.0)
     assert bare.tolist() == (~on_top).tolist()
-    # 3 layers from 0.1 mm at 1.2: the column kept at half the stack planned from 0.2 mm, its first layer then 0.1 mm
-    assert top is not None and np.allclose(top[on_top], 0.5) and share is None
+    # 3 layers from 0.1 mm at 1.2 (the wall's growth, the group gives none), under the stack planned from 0.2 mm
+    assert np.allclose(own[on_top], [1e-1, 1.2]) and np.allclose(own[~on_top, 0], 0.0)
     st = PL.LayerStack(V=V, T=T, D=np.zeros_like(V), s=scale, H=H, layered=np.ones(len(T), bool), record={},
-                       stepped=True, top_at=top)
+                       stepped=True, own=own)
     col = st.heights(np.flatnonzero(on_top))
     assert np.allclose(col[:, :4], PL.stack_heights(0.1, 1.2, 3)) and np.allclose(col[:, 4:], col[:, 3:4])
     assert rec["layer_groups"]["groups"][0]["wall_triangles"] == 2 and rec["layer_groups"]["bare_nodes"] == 4

@@ -147,9 +147,10 @@ class LayerStack:
     #: VER-mark10 built: per node the share of its first layer asked there (a thinner first layer at a mark, graded
     #: back to 1 round it: first_scale_at) - the column re-spaced under the same top and count (respaced); None = none
     first_at: np.ndarray | None = None
-    #: CFDREQ-64, LAYERS ON CHOSEN FACES: per node the share of its column's height kept (a group's own planned stack
-    #: under the tallest group's: its count, first layer and growth as asked); None = every column as above
-    top_at: np.ndarray | None = None
+    #: CFDREQ-64, LAYERS ON CHOSEN FACES: (nv, 2) per node its group's own first layer (mm) and growth - a column of
+    #: count c holds the group's own first c layers (own_heights), so a column lowered by a count at a border keeps the
+    #: same levels as its full neighbours (the step cells sit square on them); first 0 = the stack as above
+    own: np.ndarray | None = None
 
     @property
     def varied(self) -> bool:
@@ -163,12 +164,9 @@ class LayerStack:
         else:
             s = self.s[np.asarray(nodes, dtype=np.int64)]
             out = stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
-        if self.top_at is not None:
-            t = self.top_at[np.asarray(nodes, dtype=np.int64)]
-            low = np.flatnonzero(t < 1.0 - 1e-9)
-            if len(low):
-                out = out.copy()
-                out[low] = out[low] * np.clip(t[low], 0.0, 1.0)[:, None]
+        if self.own is not None and self.profile is None and self.table is None:
+            out = own_heights(self.H, self.s[np.asarray(nodes, dtype=np.int64)], out,
+                              self.own[np.asarray(nodes, dtype=np.int64)], self.stepped)
         if self.first_at is not None:
             a = self.first_at[np.asarray(nodes, dtype=np.int64)]
             at = np.flatnonzero(np.abs(a - 1.0) > 1e-9)
@@ -539,6 +537,54 @@ def stepped_heights(H: np.ndarray, s) -> np.ndarray:
     thin = (k == 0) & (h > 0)
     if thin.any():
         out[thin, 1:] = h[thin][:, None]
+    return out
+
+
+#: CFDREQ-64 amended, A GROUP'S COLUMN IS ITS OWN STACK CUT AT ITS COUNT (16 Dec): a column lowered by a count (the
+#: steps down to a bare face or a group with fewer layers) holds its group's own first c layers. Before, every column
+#: was its group's full stack squeezed to the share of the planned column (top_at) and re-spaced to the first layer, so
+#: a count-4 column beside a count-5 one stood 0.418 mm against its neighbour's 4th level at 0.464 (F1, 0.1 mm at 1.1
+#: under a 1.3 stack): the step's tetrahedra lay flat on tilted prisms, 395 faces past 70 degrees (worst 78.8) on F1's
+#: border band, 2 on F3 whose growth is the stack's (local OpenFOAM 11, wing groups case)
+RULE_OWN_STACK = "CFDREQ-64"
+
+
+def own_heights(H: np.ndarray, s: np.ndarray, planned: np.ndarray, own: np.ndarray, stepped: bool) -> np.ndarray:
+    """(len(s), n + 1) the level heights of group columns (RULE_OWN_STACK): `planned` the columns' heights from the
+    planned stack H at scales `s` (stepped_heights / scaled_heights), `own` (len(s), 2) each column's group first layer
+    (mm, 0 = none: kept as planned) and growth. A stepped column of count c holds the group's own levels 0..c, its
+    levels above at its top; a scaled one (not stepped) the group's whole stack at its scale. Never above the planned
+    column's top (a taller own stack is scaled under it); a stepped column thinner than one planned layer is kept."""
+    out = np.asarray(planned, dtype=float).copy()
+    own = np.asarray(own, dtype=float).reshape(-1, 2)
+    s = np.clip(np.atleast_1d(np.asarray(s, dtype=float)), 0.0, 1.0)
+    H = np.asarray(H, dtype=float)
+    n = len(H) - 1
+    if not len(out) or n < 1:
+        return out
+    tot = float(H[-1])
+    live = (own[:, 0] > 0) & (s > 0)
+    if stepped:
+        live &= s * tot >= H[1] * (1.0 - 1e-9)         # a thin one-layer column stays as planned
+        c = stepped_count(H, s)
+    else:
+        c = np.full(len(s), n, dtype=np.int64)
+    rows = np.flatnonzero(live)
+    if not len(rows):
+        return out
+    f, g = own[rows, 0], np.maximum(own[rows, 1], 1.0)
+    j = np.minimum(np.arange(n + 1)[None, :], c[rows][:, None])
+    gm = g - 1.0
+    safe = np.where(np.abs(gm) > 1e-12, gm, 1.0)
+    lev = np.where(np.abs(gm)[:, None] > 1e-12, f[:, None] * (g[:, None] ** j - 1.0) / safe[:, None],
+                   f[:, None] * j)
+    if not stepped:
+        lev = lev * s[rows][:, None]
+    cap = out[rows, -1]
+    over = lev[:, -1] > cap * (1.0 + 1e-9)
+    if over.any():
+        lev[over] = lev[over] * (cap[over] / np.maximum(lev[over, -1], 1e-300))[:, None]
+    out[rows] = lev
     return out
 
 
@@ -2214,7 +2260,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
           first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
           room_cap: bool = False, top_profile: dict | None = None, gap_cache=None,
-          asked: int | None = None, first_at=None, top_at=None) -> LayerStack:
+          asked: int | None = None, first_at=None, own=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -2239,7 +2285,9 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     first height and is re-spaced so its last layer is near TOP_REL of its face's width (TopProfile). `gap_cache`: a
     file the gap rays are kept in for the same wall (LAD-cfd-tmp43). `asked` (LAY-tmp1): the count asked when the
     caller builds fewer (`n`, e.g. after a memory fit) - the full-stack share is said against it (RULE_FULL_ASKED);
-    None: `n` is the count asked."""
+    None: `n` is the count asked. `first_at` (per node): a thinner first layer's share at the marks (respaced). `own`
+    ((nv, 2), CFDREQ-64): each node's group first layer (mm) and growth, its column that stack cut at its count
+    (own_heights); None: the planned stack everywhere."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -2352,7 +2400,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
                        table=table, stepped=stepped, profile=profile,
                        # VER-mark10 built: a thinner first layer at a mark (every prism checked with it, as any)
                        first_at=None if first_at is None else np.asarray(first_at, dtype=float),
-                       top_at=None if top_at is None else np.asarray(top_at, dtype=float))
+                       # CFDREQ-64: each group's column its own stack, cut at its count (own_heights)
+                       own=None if own is None else np.asarray(own, dtype=float).reshape(-1, 2))
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):

@@ -38,6 +38,7 @@ def test_the_stack_words_do_not_send_the_user_to_another_engine():
     from meshpipeline.pipeline.engine_fallback import deliverable_refusal
     c = deliverable_refusal("layer_stack", {}, {"coverage_pct": 62.0, "layers": 10})
     assert c is not None
-    assert "62% of the wall's area" in c["words"]
+    # RESULT-3 (168099657): the one figure the check judges, said with its bar
+    assert "stands on 62% of the wall; the check needs 80%" in c["words"]
     assert "cfMesh" not in c["way_on"] and "engine" not in c["way_on"]
     assert "fewer layers" not in c["way_on"]

@@ -58,6 +58,29 @@ FOLDED_RC = 5
 #: then built 14.5 M tetrahedra in 31 minutes, with broken cells, and lost the pick)
 B_OVER_SOUND = 2.0
 RULE_B_SIZE = "LAD-cfd-tmp10"
+#: CFDREQ-64 on the routes: route B's layers (snappyHexMesh) go on the whole wall alike, so with layers on chosen faces
+#: it is not run once route P (our own prisms, each group its own count, first layer and growth) gave a sound mesh - a
+#: mesh with a few faces past 70 degrees keeps the asked groups over a cleaner one that drops them (v2412 lab, 16 Dec:
+#: P sound with 445 faces past 70, B clean and picked: F1 grew at 1.3 instead of 1.1 and the bare faces got 3 layers).
+#: When P gave no sound mesh, B still runs and, if delivered, the lost groups are said (groups_lost_words).
+RULE_B_GROUPS = "CFDREQ-64"
+
+
+def b_skipped_for_groups(spec: dict, p) -> str:
+    """CFDREQ-64: why route B is not run on layers on chosen faces (route P gave a sound mesh), "" when it may be."""
+    if not spec.get("layer_groups") or not (p and "mesh_ok" in p and not p.get("fatal")):
+        return ""
+    return ("not run: route B puts the layers on the whole wall alike; the layers on your chosen faces are kept by "
+            "route P's mesh")
+
+
+def groups_lost_words(spec: dict, route) -> str:
+    """CFDREQ-64: the plain line when a mesh that cannot hold layers on chosen faces was delivered, or ""."""
+    if not spec.get("layer_groups") or route not in ("A", "A2", "B"):
+        return ""
+    n = int(spec.get("layers") or 0)
+    return (f"The layers on the faces you chose could not be built one group at a time, so this mesh has up to {n} "
+            "layers on the whole wall alike.")
 
 
 def b_oversized(built, wall_triangles: int) -> str:
@@ -319,13 +342,13 @@ def _check_mended(ws: Path, *, bashrc: str) -> tuple[dict, dict]:
     are (engines/bodyfit/skew_mend) and the mesh checked again. (the check, the mend's record or {})."""
     q = _check(ws, bashrc=bashrc)
     if q.get("fatal") or not int(q.get("skew_faces") or 0):
-        return q, {}
+        return _band_mended(ws, q, {}, bashrc=bashrc)
     from meshpipeline.engines.bodyfit import skew_mend as SM
     skip = SM.gate(int(q.get("skew_faces") or 0), q.get("max_skewness"))
     if skip:
         # many faces, or far past the line: a small move squares few of them (lab: 10-40 min for a few percent) -
         # nothing changed, nothing said beyond the check's own note
-        return q, {"rule": SM.RULE, "changed": False, "skipped": skip}
+        return _band_mended(ws, q, {"rule": SM.RULE, "changed": False, "skipped": skip}, bashrc=bashrc)
     t = time.monotonic()
     rec = SM.mend(ws)
     if rec.get("changed"):
@@ -344,6 +367,48 @@ def _check_mended(ws: Path, *, bashrc: str) -> tuple[dict, dict]:
         SM.drop_backup(ws)
         q = again
     rec["seconds"] = round(time.monotonic() - t, 1)
+    return _band_mended(ws, q, rec, bashrc=bashrc)
+
+
+#: the band mend's record beside the case, for the engineer's limits row (engineer/routes/hexcore._limits_built)
+BAND_MEND_FILE = "band_mend.json"
+
+
+def _band_mended(ws: Path, q: dict, rec: dict, *, bashrc: str) -> tuple[dict, dict]:
+    """LAD-cfd-tmp95: when the plan asks a non-orthogonality limit (the engineer's set_quality_limits max_non_ortho)
+    and a sound mesh is past it, the band faces past it are squared by moving free band points only
+    (engines/bodyfit/band_mend) and the mesh checked again; a check that comes back worse puts the points back.
+    Never raises; the record goes into `rec["band_mend"]` and beside the case."""
+    try:
+        lim = (_spec_of(ws).get("_limits") or {}).get("max_non_ortho")
+        if lim is None or q.get("fatal") or q.get("max_non_ortho") is None or float(q["max_non_ortho"]) <= float(lim):
+            return q, rec
+        from meshpipeline.engines.bodyfit import band_mend as BM
+        pts = ws / "constant" / "polyMesh" / "points"
+        backup = pts.with_name("points.before_band_mend")
+        if pts.exists():
+            shutil.copyfile(pts, backup)
+        bm = BM.mend_non_ortho(ws, float(lim))
+        if bm.get("changed"):
+            shutil.rmtree(ws / "constant" / "polyMesh" / "sets", ignore_errors=True)
+            again = _check(ws, bashrc=bashrc)
+            if again.get("fatal") or int(again.get("failed_checks") or 0) > int(q.get("failed_checks") or 0):
+                logger.warning("bodyfit: the band mend did not pass the check; the mesh as built is kept")
+                shutil.copyfile(backup, pts)
+                shutil.rmtree(ws / "constant" / "polyMesh" / "sets", ignore_errors=True)
+                again = _check(ws, bashrc=bashrc)
+                bm.update(changed=False, undone=True, why="the check came back worse after the mend; put back")
+            else:
+                bm.update(max_non_ortho_checkmesh_before=q.get("max_non_ortho"),
+                          max_non_ortho_checkmesh_after=again.get("max_non_ortho"))
+            q = again
+        backup.unlink(missing_ok=True)
+        bm["words"] = BM.words(bm)
+        (ws / BAND_MEND_FILE).write_text(json.dumps(bm, indent=1, default=float))
+        rec = {**rec, "band_mend": bm}
+    except Exception as exc:  # noqa: BLE001 - the mesh as built stands; the mend is a refinement of it
+        logger.warning("bodyfit: the band mend could not run (%s)", exc)
+        rec = {**rec, "band_mend": {"changed": False, "why": f"{type(exc).__name__}: {exc}"[:300]}}
     return q, rec
 
 
@@ -1124,7 +1189,12 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             else:
                 _keep(ws, "A")
             too_big = b_oversized((p, a2, a), int(surf.get("triangles") or 0))
-            if not hxt_fills:
+            for_groups = b_skipped_for_groups(spec, p)
+            if for_groups:
+                b = {"route": "B", "why": for_groups, "rule": RULE_B_GROUPS}
+                record["routes"].append(b)
+                log_lines.append(f"[bodyfit] route B: {for_groups}")
+            elif not hxt_fills:
                 b = {"route": "B", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
                 record["routes"].append(b)
                 log_lines.append(f"[bodyfit] route B: {b['why']}")
@@ -1149,6 +1219,9 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                 _restore(ws, choice)
         built = {"route": choice, "why": why} if choice else None
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
+        lost = groups_lost_words(spec, choice)
+        if lost:
+            record["pick"]["groups_lost_words"] = lost
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
     t_rung: dict | None = None

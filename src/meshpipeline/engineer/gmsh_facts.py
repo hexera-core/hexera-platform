@@ -386,6 +386,8 @@ def bad_elements(gmsh, index: np.ndarray, X: np.ndarray, blocks: list[dict[str, 
             j = int(np.argmin(d))
             row["inside"] = {"nearest_face": f"F{int(ntag[on_face[j]])}", "depth_mm": _r(float(d[j]))}
         if k < 40:
+            # its corners, so a picture can outline the element itself
+            row["corners_mm"] = [[_r7(x) for x in p] for p in pts]
             near = np.linalg.norm(C - C[i], axis=1) <= 3.0 * max(float(H[i]), 1e-12)
             near[i] = False
             if near.any():
@@ -394,7 +396,7 @@ def bad_elements(gmsh, index: np.ndarray, X: np.ndarray, blocks: list[dict[str, 
     return {"floor": floor, "under_floor": under, "listed": len(rows), "worst": rows}
 
 
-def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
+def growth(blocks: list[dict[str, Any]], X: np.ndarray | None = None) -> dict[str, Any] | None:
     """How fast the element size changes between neighbours (elements sharing a face): the largest ratio of the two
     sizes, and the 99th percentile of it."""
     keys, owner = [], []
@@ -422,9 +424,16 @@ def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
         return None
     a, b = O[:-1][same], O[1:][same]
     ratio = np.maximum(H[a], H[b]) / np.maximum(np.minimum(H[a], H[b]), 1e-12)
+    starts = np.cumsum([0] + [len(blk["h"]) for blk in blocks])
+
+    def corners(i: int) -> list[list[float]] | None:
+        bi = int(np.searchsorted(starts, i, side="right") - 1)
+        if X is None:
+            return None
+        return [[_r7(x) for x in p] for p in X[blocks[bi]["conn"][int(i - starts[bi])]]]
     return {"max": _r(float(ratio.max()), 3), "p99": _r(float(np.percentile(ratio, 99)), 3),
             "meaning": "the size ratio of two elements that share a face",
-            "worst_at": _jumps(np.vstack([blk["c"] for blk in blocks]), H, a, b, ratio)}
+            "worst_at": _jumps(np.vstack([blk["c"] for blk in blocks]), H, a, b, ratio, corners)}
 
 
 #: WHERE THE GROWTH JUMPS ARE (the picture set's close-ups, Areen 16 Dec): the worst JUMPS_LISTED pairs, each a few of
@@ -432,7 +441,13 @@ def growth(blocks: list[dict[str, Any]]) -> dict[str, Any] | None:
 JUMPS_LISTED = 8
 
 
-def _jumps(C: np.ndarray, H: np.ndarray, a: np.ndarray, b: np.ndarray, ratio: np.ndarray) -> list[dict[str, Any]]:
+def _r7(v) -> float:
+    """A coordinate kept to 7 figures: a 0.07 mm element 146 mm from the origin needs them (4 figures is 0.1 mm)."""
+    return float(f"{float(v):.7g}")
+
+
+def _jumps(C: np.ndarray, H: np.ndarray, a: np.ndarray, b: np.ndarray, ratio: np.ndarray,
+           corners=None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for k in np.argsort(-ratio, kind="stable")[:400]:
         i, j = int(a[k]), int(b[k])
@@ -441,8 +456,15 @@ def _jumps(C: np.ndarray, H: np.ndarray, a: np.ndarray, b: np.ndarray, ratio: np
         if any(float(np.linalg.norm(at - np.asarray(o["at_mm"]))) <= 6.0 * max(small, o["sizes_mm"][0])
                for o in out):
             continue
+        lo_i, hi_i = (i, j) if H[i] <= H[j] else (j, i)
         out.append({"at_mm": [_r(float(x)) for x in at], "ratio": _r(float(ratio[k]), 3),
-                    "sizes_mm": [_r(small), _r(float(max(H[i], H[j])))]})
+                    "sizes_mm": [_r(small), _r(float(max(H[i], H[j])))],
+                    # the two elements themselves (the smaller first), so a picture can outline them
+                    "pair_mm": [[_r7(x) for x in C[lo_i]], [_r7(x) for x in C[hi_i]]]})
+        if corners is not None:
+            got = [corners(lo_i), corners(hi_i)]
+            if all(got):
+                out[-1]["pair_corners_mm"] = got
         if len(out) >= JUMPS_LISTED:
             break
     return out
@@ -573,7 +595,7 @@ def mesh_facts(gmsh, unit_to_mm: float = 1.0) -> tuple[dict[str, Any], dict[str,
             out["bad_elements"] = bad_elements(gmsh, index, X, blocks)
         except Exception as exc:      # noqa: BLE001 - the list is a LOOK; the mesh stands without it
             out["bad_elements"] = {"error": f"{type(exc).__name__}: {exc}"}
-        g = growth(blocks)
+        g = growth(blocks, X)
         if g is not None:
             out["growth"] = g
     for _d, s in gmsh.model.getEntities(2):

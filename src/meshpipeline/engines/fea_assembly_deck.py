@@ -717,8 +717,28 @@ def _left_out_words(j: Joint) -> str:
     return f" (left out: {', '.join(parts)})" if parts else ""
 
 
+def named_groups(prep: Prepared, groups: dict | None) -> tuple[dict[str, FaceSet], dict[str, list[int]]]:
+    """Named groups ({name: {"faces": [Part_k_Face_j...]} or {"parts": [k...]}}) on the prepared assembly:
+    (face groups {name: one face set over its faces}, part groups {name: part numbers}). A group with nothing in it
+    is left out."""
+    by = {f.name: f for f in prep.faces}
+    have = {int(p["n"]) for p in prep.parts}
+    faces: dict[str, FaceSet] = {}
+    parts: dict[str, list[int]] = {}
+    for name, g in (groups or {}).items():
+        if g.get("faces"):
+            members = [by[n] for n in g["faces"] if n in by]
+            if members:
+                faces[str(name)] = _union(str(name), members)
+        elif g.get("parts"):
+            got = [int(n) for n in g["parts"] if int(n) in have]
+            if got:
+                parts[str(name)] = got
+    return faces, parts
+
+
 def write_inp(path: Path | str, prep: Prepared, *, units: str = "m", source: str = "",
-              connection: str = "bonded") -> dict:
+              connection: str = "bonded", groups: dict | None = None) -> dict:
     per = prep.elements.shape[1]
     etype = {4: "C3D4", 10: "C3D10"}[per]
     contacts = [j for j in prep.joints if j.kind == "contact"]
@@ -770,6 +790,12 @@ def write_inp(path: Path | str, prep: Prepared, *, units: str = "m", source: str
         for j in prep.joints:
             for s in j.sides:
                 _surface(fh, s)
+        # named groups: faces as one *SURFACE + *NSET, parts as an *ELSET of their Part_k sets
+        face_groups, part_groups = named_groups(prep, groups)
+        for fs in face_groups.values():
+            _surface(fh, fs)
+        for name, nums in part_groups.items():
+            fh.write(f"*ELSET, ELSET={name}\n" + ", ".join(f"Part_{n}" for n in nums) + "\n")
         if contacts:
             fh.write(f"*SURFACE INTERACTION, NAME={INTERACTION}\n")
             fh.write("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=HARD\n")
@@ -806,6 +832,7 @@ def write_inp(path: Path | str, prep: Prepared, *, units: str = "m", source: str
                         **({"from_tie": dict(j.left_out)} if j.kind == "bonded" and j.left_out else {})}
                        for j in prep.joints],
             "cad_face_names": {}, "face_aliases": {},
+            **({"groups": sorted([*face_groups, *part_groups])} if face_groups or part_groups else {}),
             # MESH-8: the CAD faces left out as skins of no thickness, each with the face it lies on
             **({"skins_left_out": [dict(s) for s in prep.skins]} if prep.skins else {})}
 
@@ -814,7 +841,8 @@ def write_inp(path: Path | str, prep: Prepared, *, units: str = "m", source: str
 # Nastran
 # #
 
-def write_bdf(path: Path | str, prep: Prepared, *, units: str = "m", source: str = "") -> dict:
+def write_bdf(path: Path | str, prep: Prepared, *, units: str = "m", source: str = "",
+              groups: dict | None = None) -> dict:
     from meshpipeline.engines.fea_writers import _cards, _f16
 
     per = prep.elements.shape[1]
@@ -888,6 +916,22 @@ def write_bdf(path: Path | str, prep: Prepared, *, units: str = "m", source: str
                         f"{1 if j.kind == 'tie' else 0:>8d}{0:>8d}")
             rows.append(f"{'':<8}{'MASTERS':<8}{j.parts[1]:>8d}")
         lines.extend(rows)
+    # named groups: faces as one SET3 + BSURFS, parts as a SET1 of their element numbers (ids after the faces')
+    face_groups, part_groups = named_groups(prep, groups)
+    face_names = {f.name for f in prep.faces}
+    k = len(prep.faces)
+    for name, fs in face_groups.items():
+        k += 1
+        lines.append(f"$ group {name} = " + ", ".join(n for n in (groups or {})[name].get("faces") or []
+                                                      if n in face_names))
+        lines.extend(_cards("SET3", [k, "GRID", *fs.nodes.tolist()]))
+        lines.extend(bsurfs(k, fs))
+    by_n = {int(p["n"]): p for p in prep.parts}
+    for name, nums in part_groups.items():
+        k += 1
+        els = np.concatenate([np.arange(by_n[n]["first"], by_n[n]["last"] + 1) for n in nums])
+        lines.append(f"$ group {name}: its elements (SET1 {k})")
+        lines.extend(_cards("SET1", [k, *els.tolist()]))
     Path(path).write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
     return {"file": Path(path).name, "faces": len(prep.faces), "skins_left_out": len(prep.skins),
             "elements": int(len(prep.elements)),
@@ -915,7 +959,8 @@ def _oriented(conn: np.ndarray, lab: int, xyz_of) -> list[int]:
     return nodes
 
 
-def write_cdb(path: Path | str, prep: Prepared, *, units: str = "m", source: str = "") -> dict:
+def write_cdb(path: Path | str, prep: Prepared, *, units: str = "m", source: str = "",
+              groups: dict | None = None) -> dict:
     from meshpipeline.engines.fea_writers import _cmblock, unique_ansys_name
 
     per = prep.elements.shape[1]
@@ -1013,6 +1058,18 @@ def write_cdb(path: Path | str, prep: Prepared, *, units: str = "m", source: str
                 enm = unique_ansys_name(f"{side.name}_{'CONTA' if s == 0 else 'TARGE'}", taken)
                 taken.add(enm)
                 lines.extend(_elem_cmblock(enm, np.arange(rng[0], rng[1] + 1)))
+    # named groups: faces as a node component, parts as an element component
+    face_groups, part_groups = named_groups(prep, groups)
+    by_n = {int(p["n"]): p for p in prep.parts}
+    for name, fs in face_groups.items():
+        nm = unique_ansys_name(name, taken)
+        taken.add(nm)
+        lines.extend(_cmblock(nm, fs.nodes))
+    for name, nums in part_groups.items():
+        nm = unique_ansys_name(name, taken)
+        taken.add(nm)
+        lines.extend(_elem_cmblock(nm, np.concatenate([np.arange(by_n[n]["first"], by_n[n]["last"] + 1)
+                                                        for n in nums])))
     lines.append("FINISH")
     Path(path).write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
     return {"file": Path(path).name, "faces": len(prep.faces), "skins_left_out": len(prep.skins),
@@ -1176,21 +1233,24 @@ def open_joints(prep: Prepared) -> dict:
     return out
 
 
-def write_all(workspace, prep: Prepared, *, units: str = "m", source: str = "", connection: str = "bonded") -> dict:
+def write_all(workspace, prep: Prepared, *, units: str = "m", source: str = "", connection: str = "bonded",
+              groups: dict | None = None) -> dict:
     """mesh.inp, mesh.bdf and mesh.cdb for the assembly. Returns (the deck's record, exports). The deck
     is the deliverable; EACH solver file is written on its own, and one that fails is left out with
     its reason ({"error": ...}) - a note, never a lost mesh (Areen, 24 Oct: only a broken mesh fails)."""
     ws = Path(workspace)
-    deck = write_inp(ws / "mesh.inp", prep, units=units, source=source, connection=connection)
+    named = {"groups": groups} if groups else {}
+    deck = write_inp(ws / "mesh.inp", prep, units=units, source=source, connection=connection, **named)
     out: dict = {"deck": deck}
     for solver, name, write in (("nastran", "mesh.bdf", write_bdf), ("ansys", "mesh.cdb", write_cdb)):
         try:
-            out[solver] = write(ws / name, prep, units=units, source=source)
+            out[solver] = write(ws / name, prep, units=units, source=source, **named)
         except Exception as exc:  # noqa: BLE001 - a missing solver file is a note
             (ws / name).unlink(missing_ok=True)
             out[solver] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
     return out
 
 
-__all__ = ["DEFAULT_REACH_SHARE", "INTERACTION", "JOINT_ID_BASE", "Joint", "NOT_TESTED", "Prepared", "open_joints", "prepare", "write_all", "write_bdf",
+__all__ = ["DEFAULT_REACH_SHARE", "INTERACTION", "JOINT_ID_BASE", "Joint", "NOT_TESTED", "Prepared", "named_groups",
+           "open_joints", "prepare", "write_all", "write_bdf",
            "write_cdb", "write_inp"]
