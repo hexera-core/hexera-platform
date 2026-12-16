@@ -119,7 +119,7 @@ def test_every_row_past_a_limit_is_listed_with_its_count_and_goes_to_its_element
     assert dim and dim0 and max(dim) < max(dim0), (dim0, dim)     # (a face of an element within the limit)
     # ONE NUMBER, OF ALL THE ELEMENTS: the card, the histogram, every problem area, the row and the hint
     said = _counts(live, job)
-    assert said["line"] == said["row"] == words(n) and said["hint"].startswith(said["row"]), said
+    assert said["line"].replace(" under ", " past ").replace(" over ", " past ") == said["row"] == words(n) and said["hint"].startswith(said["row"]), said
     assert sum(said["areas"]) == n, said
     of = row["past_of"]
     assert on["words"] == "", on                    # (the card says the count; the words are a pressed bar's)
@@ -261,7 +261,7 @@ def test_a_mixed_models_rows_count_the_kinds_they_apply_to_and_go_to_them(live, 
         # the histogram says the same count, of the kinds the measure is read on
         assert st["words"] == "", (key, st["words"])
         said = _counts(live, job)
-        assert said["line"] == words(n) and sum(said["areas"]) <= n, (key, said)
+        assert said["line"].replace(" under ", " past ").replace(" over ", " past ") == words(n) and sum(said["areas"]) <= n, (key, said)
         _clear_of_card(live, job)
         if key == shot:
             _shot(live, "v3fix_mixed_jump.png")
@@ -347,7 +347,7 @@ def test_a_typed_limit_on_a_hex_result_goes_to_every_element_past_it(live, typed
     assert on["active"] == metric and on["sel"]["key"] == key and on["sel"]["points"] == n, on
     assert on["rings"] == _rings(n, on["sel"]["outlined"]), on
     _hint_says_the_rings(on, cnt)
-    assert on["over"] == cnt, on
+    assert on["over"].replace(" under ", " past ").replace(" over ", " past ") == cnt, on
     # the scale and the histogram's line are the user's 4 while the row is chosen (the result's own line is 5)
     assert on["line"] and on["lim"].startswith("4"), on
     assert on["words"] == "", on

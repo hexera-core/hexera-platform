@@ -75,7 +75,8 @@ def test_an_fea_result_is_a_verdict_four_numbers_the_downloads_and_two_folded_li
     assert got["verdict"].startswith("Passed with notes.") and "notes" in got["verdictCls"], got
     # each figure names its measure (S02-12 / S03-13): never "Worst quality"; the count is the viewport's own line
     # (clean screen, 14 Dec: never said twice) and what the mesh is made of is the table's last row
-    assert got["keys"] == ["Worst scaled Jacobian", "Thinnest wall", "Time", "Element type"], got
+    # an FEA mesh's Mesh rows start with its element count (the approved mock, 16 Dec)
+    assert got["keys"] == ["Elements", "Worst scaled Jacobian", "Thinnest wall", "Time", "Element type"], got
     # Everything first, then each file, then the Mesh report
     assert got["downloads"][0] == "Everything" and got["downloads"][1] == "Nastran bulk data (.bdf)", got
     assert "Mesh report" in got["downloads"], got

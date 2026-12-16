@@ -73,7 +73,7 @@ def test_a_typed_limit_on_tetrahedra_goes_to_the_elements_past_it(live):
     # the aspect ratio coloured at the user's 2.7: its line, its count, each element placed
     assert on["active"] == "aspect_ratio" and on["sel"]["points"] == n_ar and on["limit"], on
     assert on["hint"] == f"{n_ar} elements past your limit · Esc to go back", on
-    assert on["over"] == f"{n_ar} elements past your limit", on
+    assert on["over"].replace(" under ", " past ").replace(" over ", " past ") == f"{n_ar} elements past your limit", on
     total = surf["quality_fields"]["asks"]["r1"]["spread"]["n"]
     assert on["words"] == "" and on["axis"].count("limit") == 1, on
     _clear_of_card(live, job)
@@ -127,7 +127,7 @@ def test_a_typed_limit_on_a_flow_mesh_draws_its_own_line_while_chosen(live, tmp_
     # the scale is graded at the user's limit while the row is chosen: one limit on the scale, the line and the red
     assert live.evaluate(f"document.querySelector('#viewer-{job} .v-legend .lim').textContent") == "5.0°"
     # the histogram's line and words are the user's 5 degrees while the row is chosen (the map's own bar is the mesher's, 70)
-    assert "limit 5°" in on["axis"] and on["over"] == cnt, on
+    assert "limit 5°" in on["axis"] and on["over"].replace(" under ", " past ").replace(" over ", " past ") == cnt, on
     assert live.evaluate(f"{heat}.spread('non_ortho').past") == n
     assert on["hint"] == f"{cnt} · Esc to go back", on
     _clear_of_card(live, job)

@@ -101,7 +101,8 @@ def test_a_row_past_its_limit_counts_and_goes_to_its_elements(live, tmp_path):
     n = live.evaluate("window._vdbg['we-cfd:heat'].spread('non_ortho').past")
     said = _counts(live, job)
     assert n == told == 1 and sum(said["areas"]) == n, (n, told, said)
-    assert said["line"] == said["row"] == "1 face past the limit" and said["hint"].startswith(said["row"]), said
+    # the card in the mock's words ("over the limit"), the row and the hint in theirs ("past"): one count
+    assert said["line"].replace(" under ", " past ").replace(" over ", " past ") == said["row"] == "1 face past the limit" and said["hint"].startswith(said["row"]), said
     assert said["areaWords"] == ["1 face past the limit"], said
     # the jump frames them clear of the card
     _clear_of_card(live, job)
@@ -291,6 +292,6 @@ def test_a_models_warp_and_geomcheck_rows_count_and_go_to_their_elements(live, m
     live.evaluate(f"window._vdbg['{job}:heat'].set('warp')")
     c = _counts(live, job)
     sp = live.evaluate(f"window._vdbg['{job}:heat'].spread('warp')")
-    assert sp["noun"] == "surface face" and c["line"] == f"{sp['past']:,} surface face{'' if sp['past'] == 1 else 's'} past the limit", c
+    assert sp["noun"] == "surface face" and c["line"].replace(" under ", " past ").replace(" over ", " past ") == f"{sp['past']:,} surface face{'' if sp['past'] == 1 else 's'} past the limit", c
     assert sum(c["areas"]) <= sp["past"] and all("surface face" in w or "near" in w for w in c["areaWords"] if w), c
     assert_clean(live, "a model's warp and GEOMCHECK rows")

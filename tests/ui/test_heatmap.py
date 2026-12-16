@@ -125,7 +125,7 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
                calm: h.colorOf('inlet', 0), edges: h.edges(), areas: h.areas()}};
     }})()""")
     assert after["active"] == "non_ortho" and after["legend"] is True
-    assert "70.0°" in after["legendText"] and "1 face past the limit" in after["legendText"]
+    assert "70.0°" in after["legendText"] and "1 face over the limit" in after["legendText"]
     assert "Click a face" in after["hint"] and after["onCells"] == 1
     # the colour is the surface's own: nothing is drawn on top of the mesh. The card's controls are "Only bad
     # cells" and the one problem area the sheared cells make (the measure's own word turns the colour off)
@@ -175,7 +175,7 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
                inlet: h.probe('inlet', 0).values.aspect_ratio}};
     }})()""")
     assert ar["active"] == "aspect_ratio" and "aspect ratio" in ar["text"], ar
-    assert ar["tick"] is False and "none past the limit" in ar["text"], ar
+    assert ar["tick"] is False and "none over the limit" in ar["text"], ar
     assert ar["inlet"] == pytest.approx(1.0, abs=1e-4)
 
     # the ParaView export button fetches the VTK route with the API headers and hands the file
@@ -219,7 +219,7 @@ def test_a_mesh_that_passes_reads_calm_with_nothing_drawn_on_it(live, tmp_path):
               empty: box ? box.textContent : null,
               buttons: [...lg.querySelectorAll('button:not(.hb)')].map(b => b.className)};
     })()""")
-    assert "None past the limit" in state["text"] and state["buttons"] == [], state
+    assert "None over the limit" in state["text"] and state["buttons"] == [], state
     # no problem areas: the one quiet line, no list and no "Only bad cells" switch
     assert state["areas"] == [] and state["empty"] is None, state
     assert state["extras"] == 0, state
@@ -295,16 +295,17 @@ def test_problem_areas_gather_the_bad_faces_and_take_the_camera_there(live):
     assert areas[0]["centre"] == pytest.approx([11.0, 10.5, 0.0], abs=0.75), st
     assert areas[1]["centre"] == pytest.approx([45.5, 10.5, 0.0], abs=0.75), st
     assert st["total"] == 2 and st["extras"] == 0, st
-    # each row: its number, its place and its worst; its count is the row's tooltip
-    assert st["titles"] == ["Go to area 1: 2 over the limit · 10 near", "Go to area 2: 9 near the limit"], st
-    assert "70.0°" in st["text"] and "60.0°" in st["text"], st
-    assert st["items"] == [["0", "false"], ["1", "false"]] and st["only"] == "false", st
+    # each row: its number, its place and its worst; its count is the row's tooltip. With an area past the limit the
+    # list holds only those (the head's "in N areas", the approved mock): the near-only area 2 is not a row
+    assert st["titles"] == ["Go to area 1: 2 over the limit · 10 near"], st
+    assert "70.0°" in st["text"] and "60.0°" not in st["text"], st
+    assert st["items"] == [["0", "false"]] and st["only"] == "false", st
 
     # a click on the second area glides the camera there - centred on it, close enough that its
     # cells read as cells - and marks it as the one chosen; nothing is drawn on the mesh
     moving = live.evaluate("""(() => {
-      document.querySelector('#viewer-plate-job button.v-area[data-index="1"]').click();
-      return window._vdbg['plate-job:heat'].flying();
+      const h = window._vdbg['plate-job:heat']; h.goArea(1);
+      return h.flying();
     })()""")
     assert moving is True
     live.wait_for("!window._vdbg['plate-job:heat'].flying()", timeout=10, what="the glide to land")
@@ -314,7 +315,7 @@ def test_problem_areas_gather_the_bad_faces_and_take_the_camera_there(live):
                 .map(b => b.getAttribute('aria-pressed'))}; })()""")
     assert moved["focal"] == pytest.approx(areas[1]["centre"], abs=1e-6), moved
     assert 12 <= moved["px"] <= 20.5, moved
-    assert moved["sel"] == 1 and moved["pressed"] == ["false", "true"] and moved["extras"] == 0, moved
+    assert moved["sel"] == 1 and moved["pressed"] == ["false"] and moved["extras"] == 0, moved
     # the API the demo recorder drives: goArea resolves when the camera has landed
     landed = live.evaluate("window._vdbg['plate-job:heat'].goArea(0)", timeout=15)
     back = live.evaluate("window._vdbg['plate-job:heat'].focal()")
@@ -439,11 +440,11 @@ def test_an_fea_solid_is_coloured_by_its_own_measures_with_the_same_control(live
     assert r > 120 and g < 60, after
     assert after["good"] != after["bad"]
     # the panel's card: Element shape, the worst against the limit, the count; the key's tick is the limit
-    assert "Element shape" in after["legend"] and "limit 0.2" in after["legend"] and after["tick"] == "0.2", after   # (three figures: result_panel.three)
+    assert "Element shape" in after["legend"] and "limit 0.1" in after["legend"] and after["tick"] == "0.1", after   # (three figures: result_panel.three)
     assert f"{sj['n_over']} element" in after["legend"] and ("under" in after["legend"] or "past" in after["legend"]), after["legend"]
     # the probe says the element's own number, turned back the right way up, and that it is under the limit
     assert after["probe"]["values"]["scaled_jacobian"] == pytest.approx(sj["min"], abs=1e-4)
-    assert "under the 0.2 limit" in after["card"] and "likely" not in after["card"]
+    assert "under the 0.1 limit" in after["card"] and "likely" not in after["card"]
     # Only bad cells greys the good element; another measure recolours
     grey = live.evaluate(f"""(() => {{ {h}.only(true); const g = {h}.colorOf('Face_1', 0);
       {h}.set('min_dihedral'); return {{g, active: {h}.active(), bad: {h}.colorOf('Face_2', 0)}}; }})()""")

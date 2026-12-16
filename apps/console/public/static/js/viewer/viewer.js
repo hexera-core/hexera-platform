@@ -217,7 +217,8 @@ export async function openViewer(job,anchorEl,opts){
     // (the engineer's mesh says what its elements are on its count row: no second row for it)
     const made=surf&&surf.fea&&surf.fea.panel?'':meshLine(surf||{}).replace(/^[\d,]+\s+/,'').replace(/\babout (?=\d)/g,'≈ ');
     const card=!!(surf&&surf.fea&&surf.quality_fields&&surf.quality_fields.metrics&&surf.quality_fields.metrics.scaled_jacobian);
-    const kl=keyNumbers(surf||{},opts).filter(x=>(!x.count||(surf&&surf.fea))&&!(card&&/^Worst (scaled Jacobian|element)$/.test(x.k)));
+    const kl=keyNumbers(surf||{},opts).filter(x=>(!x.count||(surf&&surf.fea))&&!(card&&/^(Worst (scaled Jacobian|element)|Growth)$/.test(x.k)))
+      .map(x=>card&&x.k==='Element sizes'?{...x,k:'Sizes'}:x);
     if(keys)keys.innerHTML=keyNumbersHtml(kl).replace(/<\/dl>$/,'')
       +(made?`${kl.length?'':'<dl class="rp-keys">'}<div class="rp-made"><dt>${surf&&surf.fea?'Element type':'Cell type'}</dt><dd>${esc(made.charAt(0).toUpperCase()+made.slice(1))}</dd></div>`:'')
       +(kl.length||made?'</dl>':'');
@@ -268,7 +269,14 @@ export async function openViewer(job,anchorEl,opts){
       return;}
     drawNotes();
     const head=box.querySelector('.rp-verdict');
-    if(head)head.outerHTML=verdictHtml(verdictOf(opts,fea));
+    // THE HEAD SAYS THE RUN'S OWN COUNT (the approved mock, 16 Dec): elements past the shape limit make a passed mesh
+    // "Needs review", with how many and in how many areas - the same figures as the card under it
+    let v=verdictOf(opts,fea);
+    const sh=((window._vdbg||{})[job+':heat']||{}).shape;const s=sh?sh():null;
+    if(s&&s.n>0&&(v.cls==='pass'||v.cls==='notes'))
+      v={cls:'warn',review:true,head:'Needs review',
+         sub:`${s.n.toLocaleString('en-US')} ${s.noun}${s.n===1?' is':'s are'} past the shape limit, in ${s.areas} area${s.areas===1?'':'s'}.`};
+    if(head)head.outerHTML=verdictHtml(v).replace('class="rp-verdict warn"',v.review?'class="rp-verdict warn rp-review"':'class="rp-verdict warn"');
     const host=document.getElementById('v-spots-'+job),spots=fea.hot_spots||[];
     if(!host||!spots.length)return;
     host.innerHTML=hotSpotsHtml(spots);
@@ -1303,6 +1311,8 @@ function initViewer(job,surf,uiCfg){
       areas.sort((x,y)=>(y.worst-x.worst)||(y.over-x.over)||(y.near-x.near));
       const F=placeFrame(vis);
       out.total=areas.length;
+      // the areas holding elements past the limit, all of them (the list shows SHOW_AREAS): the head's "in N areas"
+      out.past=areas.filter(a=>a.over>0).length;
       out.list=areas.slice(0,SHOW_AREAS).map((a,i)=>{
         const cnt=a.m.length||a.over||1,c=[a.sum[0]/cnt,a.sum[1]/cnt,a.sum[2]/cnt];
         // the place the camera centres: the area's own face nearest its middle, so the focus sits on
@@ -1481,12 +1491,27 @@ function initViewer(job,surf,uiCfg){
                                 :a.red&&capped?'past the limit':a.near||a.red?'near the limit':'')
         :(a=>[a.over?`${a.over.toLocaleString()} ${pastWord(m)} the limit`:'',
               a.near?`${a.near.toLocaleString()} near`+(a.over?'':' the limit'):''].filter(Boolean).join(' · '));
+      // with elements past the limit, the areas holding them, each once (the head's "in 3 areas"); else those near it
+      const pastOnly=S.list.some(a=>a.over>0),rows=pastOnly?S.list.filter(a=>a.over>0):S.list,all=pastOnly?(S.past||0):S.total;
+      // ONE AREA, ONE NAME (the mock: "Spline, mid-length"): rows that would read alike say where along the parts shown
+      // they sit - "near one end", "a third along", "mid-length", "two thirds along", "near the far end"
+      const said=a=>placeLine(a.patch)+'|'+(a.hint||''),seen={};rows.forEach(a=>{seen[said(a)]=(seen[said(a)]||0)+1;});
+      let along=()=> '';
+      if(rows.some(a=>seen[said(a)]>1)){const bb=[Infinity,-Infinity,Infinity,-Infinity,Infinity,-Infinity];
+        shown().forEach(en=>{const q=en.pd.getBounds();for(let k=0;k<6;k+=2){bb[k]=Math.min(bb[k],q[k]);bb[k+1]=Math.max(bb[k+1],q[k+1]);}});
+        const ax=[0,1,2].sort((i,j)=>(bb[2*j+1]-bb[2*j])-(bb[2*i+1]-bb[2*i]))[0],lo=bb[2*ax],span=(bb[2*ax+1]-lo)||1;
+        const W=['near one end','a third along','mid-length','two thirds along','near the far end'];
+        along=a=>seen[said(a)]>1&&a.centre?W[Math.min(4,Math.max(0,Math.floor((a.centre[ax]-lo)/span*5)))]:'';}
+      // ...and two that still read alike are numbered, the second "(2)": never one name for two places
+      const nm={},kth={};rows.forEach(a=>{const w=said(a)+'|'+along(a);nm[w]=(nm[w]||0)+1;kth[a.index]=nm[w];});
+      const where=a=>[a.hint,along(a)].filter(Boolean).join(', ')+(kth[a.index]>1?` (${kth[a.index]})`:'');
       return `<div class="v-areas" role="group" aria-label="Problem areas">`
-        +S.list.map(a=>`<button class="v-area" type="button" data-index="${a.index}" aria-pressed="${a.index===selArea}" `
+        +rows.map((a,k)=>`<button class="v-area" type="button" data-index="${a.index}" aria-pressed="${a.index===selArea}" `
             +`title="${esc(['Go to area '+(a.index+1),count(a)].filter(Boolean).join(': '))}">`
-          +`<span class="ar-i">${a.index+1}</span>`
-          +`<span class="ar-p">${esc(placeLine(a.patch))}${a.hint?`<span class="ar-w"> · ${esc(a.hint)}</span>`:''}</span>`
+          +`<span class="ar-i">${k+1}</span>`
+          +`<span class="ar-p">${esc(placeLine(a.patch))}${where(a)?`<span class="ar-w"> · ${esc(where(a))}</span>`:''}</span>`
           +`<span class="ar-v">${esc(three3(m,a.worst))}</span></button>`).join('')
+        +(all>rows.length?`<p class="ar-more">The ${rows.length} worst of ${all.toLocaleString('en-US')} areas</p>`:'')
         +`</div>`;}
     function wireAreas(){if(!legend)return;
       legend.querySelectorAll('.v-area').forEach(b=>{b.onclick=()=>goArea(Number(b.dataset.index));});
@@ -1773,10 +1798,10 @@ function initViewer(job,surf,uiCfg){
       legend.innerHTML=`<h3 class="rp-h">${m===SHAPE&&NOUN==='element'?'Element shape':esc(md.label.charAt(0).toUpperCase()+md.label.slice(1))}</h3>`
         +(md.sizeOnly?'':`<div class="rc-big"><b>${esc(three3(m,md.max||0))}</b><span>${md.low?'worst':'max'} · limit ${esc(plain(m,md.limit))}</span></div>`)
         +histHtml(m)
-        // the count in the Notes row's own words (RESULT-4): the card, the row and the hint say one thing
+        // the count in the mock's words ("18 elements under the limit"); the same number as the Notes row and the hint
         +(md.sizeOnly?'':`<div class="rc-count">`
-          +(n?`<span class="rc-over">${esc(SPD?pastWords(n,noun,yoursOf(m)):`${n.toLocaleString('en-US')} ${noun}${n===1?'':'s'} ${pastWord(m)} ${yoursOf(m)?'your':'the'} limit`)}</span>`
-             :`<span class="rc-none">None past ${yoursOf(m)?'your':'the'} limit</span>`)
+          +(n?`<span class="rc-over">${n.toLocaleString('en-US')} ${esc(noun)}${n===1?'':'s'} ${pastWord(m)} ${yoursOf(m)?'your':'the'} limit</span>`
+             :`<span class="rc-none">None ${pastWord(m)} ${yoursOf(m)?'your':'the'} limit</span>`)
           +(areaSet.list.length?`<button class="v-only" type="button" aria-pressed="${onlyBad}" `
             +`title="Grey out every ${NOUN} ${md.low?'above':'below'} ${esc(fmt(m,NEAR*md.limit))} (80% of the way to the limit)">Only bad cells</button>`:'')
           +`</div>`)
@@ -1903,6 +1928,10 @@ function initViewer(job,surf,uiCfg){
     heatTet=()=>{if(!activeMetric||!curRp)return null;const m=activeMetric,md=M[m],rp=curRp;
       return {key:m,color:(v,out,o)=>rp.color(md.low?md.best-v:v,out,o)};};
     window._vdbg[job+':heat']={metrics:avail,set:setMetric,active:()=>activeMetric,
+      // the shape card's count and its areas past the limit, for the panel's head (null with no shape measure)
+      shape:()=>{if(!SHAPE)return null;const SPD=spreadOf(SHAPE),S=buildAreas(SHAPE);
+        return {n:SPD?SPD.past:(M[SHAPE].n_over||0),areas:S.past||0,
+                noun:String((SPD&&SPD.noun)||NOUN)};},
       areas:()=>areaSet.list.map(areaOut),totalAreas:()=>areaSet.total,goArea:i=>goArea(i),
       selected:()=>selArea,only:b=>setOnlyBad(b===undefined?!onlyBad:b),onlyBad:()=>onlyBad,
       flying:()=>!!fly,focal:()=>cam.getFocalPoint().slice(),dist:()=>camDist(),
