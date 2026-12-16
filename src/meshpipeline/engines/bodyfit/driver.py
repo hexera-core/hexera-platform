@@ -431,6 +431,47 @@ def _refuse_geometry(workspace, why: str) -> None:
     ).write(workspace)
 
 
+def _refuse_plan(workspace, why: str) -> None:
+    """Write the refusal record for a MEASUREMENT THIS ROUTE CANNOT SIZE A PLAN FROM, so a part
+    whose numbers do not make a buildable plan is reported as a refusal and not as a traceback.
+
+    NOT `_refuse_geometry` ABOVE, and the two are not the same thing. `GEOMETRY_UNREADABLE` means
+    the part's own geometry did not say WHICH WAY ITS PASSAGES RUN - `geometry.choose_axes` and
+    `geometry.part_box` raise `GeometryUnreadable` for that, and the customer is told a reading
+    disagreed with another. This one is the opposite shape: every reading came back and the plan
+    built from them is arithmetically impossible - a box with no extent, a fine field outside the
+    part, a depth cell that needs 13 halvings. Rendering the second as the first makes both
+    sentences unreadable, so it keeps `PLAN_REFUSED` - the marker `preflight.check_plan`'s own
+    refusals already end an attempt with, which is exactly what this is: a plan refused before any
+    mesher starts.
+
+    THE GATE IS `preflight.REFUSAL_GATE` FOR THE SAME REASON. This is the plan refusing, so it
+    stands in for the gate every other plan refusal stands in for, and the classifier and the
+    planner read one key for all of them.
+
+    `deterministic` AND `ladder_exhausted` RIDE WITH IT, and here they are not belt and braces -
+    see `retry_can_help`. The cause alone already answers "no retry" (`_NOT_RETRYABLE` holds
+    GEOMETRY_REJECTED), and the facts answer it a second way because this route's retry lever makes
+    these WORSE, not better: `review_caused_retry` climbs `_finer`, a finer fidelity asks for MORE
+    cells across, which is a SMALLER target cell, which is MORE halvings. The 1.0 um coolant film
+    that raises "y: 13 halvings is outside 0..12" at `standard` raises 13 at `max` too. There is no
+    rung to climb.
+    """
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.bodyfit.preflight import REFUSAL_GATE
+    from meshpipeline.engines.preflight import PreflightRefusal
+
+    PreflightRefusal(
+        gate=REFUSAL_GATE, cause=FailureCause.GEOMETRY_REJECTED.value,
+        builder_text=f"[{REFUSAL_GATE.upper()}] {why}",
+        facts={"reason": why, "deterministic": True, "ladder_exhausted": True,
+               # A plan this route cannot size is a statement about the FILE and the numbers read
+               # off it, never about a machine we did not provision - same as every other
+               # GEOMETRY_REJECTED refusal on this route.
+               "ours_not_theirs": False},
+    ).write(workspace)
+
+
 async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublisher,
                 run: BuilderDriverRun, source_path: str = ""):
     from meshpipeline.agents.builder.driver_run import (
@@ -503,6 +544,44 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         await run.fence("deliver builder outcome")
         return False, GEOMETRY_UNREADABLE, run.outcome(
             produced_deliverable=False, exhausted=True, failure_marker=GEOMETRY_UNREADABLE)
+    except ValueError as exc:
+        # THE MEASUREMENT CAME BACK AND THE PLAN IT SIZES IS IMPOSSIBLE. `compose` and everything
+        # under it raise ValueError, this handler used to catch only `GeometryUnreadable`, and the
+        # ones a REAL PART reaches escaped `drive` as a bare traceback - the attempt crashed where
+        # a refusal belongs. Driven through `compose` on a surface this route reads, 16 Dec 2026:
+        #
+        #     what the part measured                      raises                 says
+        #     part bbox flat on y (extraction or skin)    plan.py:581 Box        "box 'domain': y
+        #                                                                        runs 0.0 to 0.0"
+        #     cad/scales fine field flat on z             plan.py:581 Box        "box 'fine': z ..."
+        #     the fine field reaches past the part bbox   plan.py:744 Plan       "box 'fine' ... is
+        #                                                                        not inside"
+        #     scales.fine width_m NaN or negative         plan.py:1458           "across_passage_m
+        #       (the two-scale arm has no positivity                              must be a positive
+        #        guard; the one-scale arm raises                                  finite length"
+        #        GeometryUnreadable above)
+        #     a coolant film 1.0 um thin -> a 71.43 nm    plan.py:558 Axis       "y: 13 halvings is
+        #       depth cell at DEPTH_CELLS                                         outside 0..12"
+        #
+        # AND IT DOES NOT SWALLOW A BUG, which is the thing a bare `except ValueError` usually
+        # does. The rest of that family is PROGRAMMER ERROR - a caller passing a bad literal - and
+        # none of it is reachable from THIS call, because every literal argument here comes from
+        # this driver's own tables: `cells_across_for` returns only `FIDELITY_ACROSS`'s 12/13/15,
+        # all above `plan.SNAP_FLOOR_CELLS_ACROSS` (plan.py:1440); `depth_cells` and `metal_cell_m`
+        # are plan's own constants (1460, 1400, 1402); `choose_axes` returns a permutation of
+        # (0, 1, 2) or raises `GeometryUnreadable` (698, 701, 1446); `geometry.depth_planes` culls
+        # against the SAME domain `_plan` is handed (706); and `recipe_for` pins the level to
+        # `DEFAULT_SURFACE_LEVELS` on BOTH of its returns, so nothing a customer can ask for passes
+        # `surface_levels > 0` and the whole castellated family is unreachable from here (713, 718,
+        # 723, 736, 1542, 1544, 1552, and geometry.py:349's "level AND the pre-snap faceZone").
+        # `logger.exception` keeps the traceback in our own log whatever gets here, so a bug that
+        # does reach it is still visible - it is the CUSTOMER who stops getting a crash.
+        logger.exception("bodyfit: the measurement does not size a plan this route can build - "
+                         "job_id=%s", job_id)
+        _refuse_plan(ws, str(exc))
+        await run.fence("deliver builder outcome")
+        return False, PLAN_REFUSED, run.outcome(
+            produced_deliverable=False, exhausted=True, failure_marker=PLAN_REFUSED)
 
     # WHERE IT RUNS (RUN-1, contracts/mesh_machine): a bigger machine replaces shrinking a mesh
     # to fit. `available_bytes` above READS this decision and nothing was writing one for this
