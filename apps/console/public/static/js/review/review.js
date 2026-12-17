@@ -19,6 +19,7 @@
  * "Leave it" or "Do that" each overwrite the recorded one).
  */
 import { getReview, postReviewDecision, postReviewRun } from "../api/endpoints.js";
+import { reviewEnabled } from "../shell/client_config.js";
 import { getGeometrySkin } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
 import { b64f32, b64u32, loadVtk } from "../viewer/geometry_stage.js";
@@ -460,10 +461,23 @@ export async function openReview(jobId, opts = {}) {
 /** A quiet way into the review beside a finished run's panel: asks whether this run has an
  *  offered review and, if so, draws one line that opens it. Draws nothing otherwise. */
 /* A DEPLOYMENT WITH REVIEW SWITCHED OFF answers every review GET with the same 409; once it has
-   said so, no finished run asks again. */
+   said so, no finished run asks again.
+
+   THE FIRST ONE STILL COST A RED LINE, and that is what `client_config.reviewEnabled()` removes.
+   CAD_REPAIR_REVIEW_ENABLED defaults to false, so on a stock deployment the console asked a
+   delivered, PASSING mesh for its repair review, was refused, and left "Failed to load resource:
+   the server responded with a status of 409 (Conflict)" in the browser console - a request made
+   to be refused. The page already fetches client-config; now it reads it first and does not ask.
+   Observed on job 3e50f7df, 2026-12-13.
+
+   THE LATCH STAYS. The config document is advisory and `reviewEnabled()` answers true whenever it
+   could not be read, so a page that lost the fetch still asks and the 409 is still the real gate -
+   and the latch is still what stops the second finished run asking again. `openParked` had no
+   latch at all and asked on every parked page; it takes the same check now. */
 let reviewDisabled = false;
 export async function offerReview(jobId, anchorEl, opts = {}) {
   if (!anchorEl || reviewDisabled || document.getElementById("rv-offer-" + jobId)) return null;
+  if (!(await reviewEnabled())) { reviewDisabled = true; return null; }
   let review;
   try { review = await getReview(jobId); } catch (e) {
     if (/not enabled/i.test((e && e.message) || "")) reviewDisabled = true;
@@ -481,7 +495,8 @@ export async function offerReview(jobId, anchorEl, opts = {}) {
 
 /** The parked run's page: the count and the promise, with the way into the review. */
 export async function openParked(jobId, anchorEl, opts = {}) {
-  if (!anchorEl) return null;
+  if (!anchorEl || reviewDisabled) return null;
+  if (!(await reviewEnabled())) { reviewDisabled = true; return null; }
   document.getElementById("rv-parked-" + jobId)?.remove();
   let review;
   try { review = await getReview(jobId); } catch { return null; }
