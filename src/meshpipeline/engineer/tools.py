@@ -198,6 +198,12 @@ ACT = [
           {"method": {"type": "string", "enum": ["netgen", "relocate", "untangle", "gmsh", "straight_midsides",
                                                  "mmg", "mend"]},
            "passes": {"type": "integer"}}, ["method"]),
+    _tool("set_unit", "The unit the file's numbers are in, when the user says it in any words (\"it's in inches\", "
+          "\"that's imperial\") or confirms your reading of a file that states none: recorded as theirs, so the "
+          "geometry check, the part you look at, a proposed run and every build read the file in it; the part is read "
+          "again and its new size returned. Never your own guess, and never convert numbers yourself.",
+          {"unit": {"type": "string", "enum": ["mm", "cm", "m", "in"]}, "sources": _sources("unit")},
+          ["unit", "sources"]),
     _tool("set_small_features", "FEA on gmsh: CAD features far smaller than the elements there. merge: a face far "
           "narrower than the elements (under half a percent of them) is meshed together with a neighbour and a chain "
           "of tiny edges is meshed through (the CAD is unchanged; its elements are named with the neighbour). size: "

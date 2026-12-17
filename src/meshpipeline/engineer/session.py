@@ -1179,6 +1179,22 @@ class EngineerSession:
             c["within"] = a["within"]
         return self._add(c)
 
+    async def _t_set_unit(self, a, out):
+        # THE USER'S UNIT (17 Dec): recorded where every reader reads it (application/engineer_part.unit_changer), and
+        # the part read again in it - the scene and the route are the new reading's from here on
+        name = self.s.get("engine")
+        route = self._route()
+        change = getattr(route, "unit_change", None)
+        if change is None:
+            return {"refused": "the unit can't be changed here; between runs, call set_unit in the chat"}
+        got = dict(await asyncio.to_thread(change, str(a.get("unit") or "")))
+        new = got.pop("route", None)
+        if new is not None:
+            self.routes[name if name in self.routes else next(iter(self.routes))] = new
+            self.scene = None
+            got["part"] = self._ensure_scene().summary()
+        return got
+
     def _t_set_expression_size(self, a, out):
         c = {"op": "expression_size", "expression": a.get("expression"), "sources": a.get("sources")}
         if a.get("within"):

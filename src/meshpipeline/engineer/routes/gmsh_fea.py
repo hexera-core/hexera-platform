@@ -403,9 +403,14 @@ def _own_pass(gmsh, c: dict[str, Any], result: dict[str, Any]) -> None:
                 return
             words = f"MMG3D remeshed inside {rec.get('kept', 0)} of {len(vols)} part(s) (kept where it was better)"
         else:
+            from meshpipeline.engineer.gmsh_facts import SHAPE_FLOOR
             from meshpipeline.engines import fea_mend as MEND
 
-            recs = MEND.mend_shapes_model(gmsh, vols)
+            # THE MEND AIMS AT THE FLOOR THE ENGINEER WORKS TO (17 Dec, a 255-face IGES: 25 elements under the corner
+            # scaled Jacobian 0.1 stayed, because the mend aimed only at the aspect and dihedral limits): the corner
+            # scaled Jacobian floor is one of its targets too
+            recs = MEND.mend_shapes_model(gmsh, vols, targets=[
+                {"id": "floor", "figure": "scaled_jacobian", "op": ">=", "target": float(SHAPE_FLOOR)}])
             fixed = sum(int(r.get("mended") or 0) + int(r.get("moved_inside") or 0) + int(r.get("moved_on_cad") or 0)
                         for r in recs)
             words = (f"the local mend changed {fixed:,} node(s) or element(s) round the worst shapes"
