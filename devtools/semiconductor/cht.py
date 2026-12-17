@@ -294,11 +294,37 @@ def _boundary_field(entries: dict[str, str]) -> str:
     return "\n".join(out)
 
 
+#: WHAT EVERY COUPLED SIDE CARRIES BESIDES ITS OWN `kappaMethod`, written out rather than
+#: defaulted, and written ONCE so the sides cannot drift apart.
+#:
+#: `qrNbr` and `qr` name the radiative flux field on each side. There is no radiation model in this
+#: case, so both are `none` - and OpenFOAM agrees: the heated face's
+#: `externalWallHeatFluxTemperature`, which this file did not write `qr` for either, came back as
+#: `qr none` in `runs/unit_cell_100um-4across/processor2/500/solid/T`. The default is what we
+#: want and saying it costs nothing.
+#:
+#: `useImplicit false` IS NOT CONFIRMABLE THE SAME WAY, and the honest note matters more than the
+#: entry. The coupled condition echoes neither it nor `qrNbr` nor even `Tnbr` back into a written
+#: time directory, and the mesh image ships OpenFOAM 2412 as binaries with no source, so the
+#: default cannot be read off a finished run or off the code from here.
+#:
+#: What IS known: `coupledEnergyField` + `useImplicit` destroyed a converged solution on this
+#: project once, and the validated three-region template carries `useImplicit false` on every
+#: coupled side, through this same OpenFOAM 2412, and scored 14 of 14 on the frozen gate with
+#: energy closing to -0.00014%. So `false` is the value every result here was obtained under, and
+#: writing it is safe in both directions: a no-op if the default is already false, and the
+#: known-good mode if it ever is not.
+COUPLED_EXPLICIT = ("        qrNbr           none;\n"
+                    "        qr              none;\n"
+                    "        useImplicit     false;\n")
+
+
 def fluid_T(spec: SolveSpec, patches: list[str]) -> str:
     coupled = ("        type            compressible::turbulentTemperatureRadCoupledMixed;\n"
                "        Tnbr            T;\n"
                "        kappaMethod     fluidThermo;\n"
-               f"        value           uniform {spec.inlet_temperature};\n")
+               + COUPLED_EXPLICIT
+               + f"        value           uniform {spec.inlet_temperature};\n")
     entries: dict[str, str] = {}
     for p in patches:
         if p == spec.inlet:
@@ -386,7 +412,8 @@ def solid_T(spec: SolveSpec, patches: list[str], region: str = SOLID) -> str:
             entries[p] = ("        type            compressible::turbulentTemperatureRadCoupledMixed;\n"
                           "        Tnbr            T;\n"
                           "        kappaMethod     solidThermo;\n"
-                          f"        value           uniform {spec.inlet_temperature};\n")
+                          + COUPLED_EXPLICIT
+                          + f"        value           uniform {spec.inlet_temperature};\n")
         elif heated_here and p == spec.heated_face:
             # A FIXED POWER, and that choice is what makes this a test. Hold the face at a
             # temperature instead and Q_in becomes an output of the mesh, which is the thing being

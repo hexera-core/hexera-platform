@@ -456,3 +456,30 @@ def test_a_run_with_no_watts_is_refused_before_it_solves(cht, tmp_path):
         write_plate(cht, tmp_path, plate_spec(cht, heat_power=0.0))
     assert "WATTS" in str(e.value), str(e.value)
     assert "vacuous" in str(e.value), str(e.value)
+
+
+def test_both_coupled_sides_name_no_radiation_and_no_implicit_coupling(cht):
+    """Every coupled side says there is no radiation and no implicit coupling, and says it the same
+    way on both sides of every interface.
+
+    The entries are the validated template's, and `useImplicit` is the one worth pinning: this
+    project has a converged solution destroyed by `coupledEnergyField` + `useImplicit` on record,
+    and `false` is the mode every result here was obtained under. The sides are asserted IDENTICAL
+    apart from whose thermo computes kappa, because one side gaining an entry the other lacks is
+    this file's whole subject.
+    """
+    spec = plate_spec(cht)
+    p = plate_patches()
+    fluid = block_for(cht.fluid_T(spec, p["fluid"]), "fluid_to_solid")
+    solid = block_for(cht.solid_T(spec, p["solid"], "solid"), "solid_to_fluid")
+    chip = block_for(cht.solid_T(spec, p["chip"], "chip"), "chip_to_solid")
+    for name, block in (("fluid", fluid), ("solid", solid), ("chip", chip)):
+        keys = [ln.split()[0] for ln in block.splitlines() if ln.split()]
+        for want in ("qrNbr", "qr", "useImplicit"):
+            assert want in keys, f"{name} carries no {want}: {keys}"
+        assert "useImplicit     false;" in block, f"{name}: {block}"
+        assert "qr              none;" in block, f"{name}: {block}"
+        assert "qrNbr           none;" in block, f"{name}: {block}"
+    assert fluid.replace("fluidThermo", "_") == solid.replace("solidThermo", "_"), (
+        f"the two sides of the coolant interface have drifted apart:\n{fluid}\n---\n{solid}")
+    assert solid == chip, f"the plate's two interfaces differ:\n{solid}\n---\n{chip}"
