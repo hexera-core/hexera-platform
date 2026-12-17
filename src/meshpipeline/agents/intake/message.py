@@ -1524,6 +1524,38 @@ async def offer_plan_again(session_id, *, session_repo, db_factory) -> bool:
     return True
 
 
+async def engineer_unit_change(session_id, unit, *, session_repo, db_factory) -> dict:
+    """THE UNIT THE USER GAVE THE AI MESH ENGINEER (its set_unit, application/engineer_part): recorded through
+    application/unit_change.change_unit under the session's lock, as a typed "it's in inches" is here
+    (_settle_unit_change) - the confirmed sizes re-read, a run proposed in the old unit withdrawn by this authority.
+    {"change": UnitChange or None} when recorded; {"refused": words} when nothing changed (the file states its own
+    unit, the converter fixed it, or the confirmed sizes could not be re-read)."""
+    from meshpipeline.application.unit_change import FileUnitKept, UnitChangeError, UnitFixed, change_unit
+
+    async with db_factory() as db:
+        locked = await session_repo.get_for_update(db, session_id)
+        if locked is None:
+            return {"refused": "the session was not found: nothing changed"}
+        org = getattr(locked, "organization_id", None)
+        try:
+            change = await change_unit(db, locked, owner_id=str(locked.owner_id),
+                                       organization_id=str(org) if org else "", unit=unit,
+                                       session_repo=session_repo, where="chat")
+        except FileUnitKept as kept:
+            await db.rollback()
+            return {"refused": "the file states its own unit, so its sizes stay: " + kept.reply()}
+        except UnitFixed as fixed:
+            await db.rollback()
+            return {"refused": fixed.reply()}
+        except UnitChangeError as exc:
+            await db.rollback()
+            return {"refused": f"nothing changed: {exc}"}
+        if change is not None and change.gate is not None:
+            await session_repo.set_intake_gate(db, session_id, change.gate)
+        await db.commit()
+    return {"change": change}
+
+
 async def take_back_turn_reply(session_id, texts, *, session_repo, db_factory) -> int:
     """ADDENDUM 1 (an FEA solid): the turn that made the plan is answered by the AI mesh engineer alone, so the old
     intake's reply this turn stored (and its one follow-up) comes out of the conversation again. Only assistant

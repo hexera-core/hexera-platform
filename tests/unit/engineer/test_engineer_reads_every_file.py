@@ -58,12 +58,14 @@ def _check_facts(path: Path, work: Path) -> dict:
     return facts
 
 
-def _talk(tmp_path, monkeypatch, upload, facts, *, purpose="fea", skin=None):
-    """One real talk turn (engineer_chat._talk) on `upload`, the check's facts as stored, a recorded Opus."""
+def _talk(tmp_path, monkeypatch, upload, facts, *, purpose="fea", skin=None, bound=None, said=None):
+    """One real talk turn (engineer_chat._talk) on `upload`, the check's facts as stored, a recorded Opus (`said`: its
+    calls, a reply by default); `bound`: the unit bound to the session ({unit, scale_to_metres, basis}) or None."""
     from meshpipeline.application import engineer_chat as EC
     from meshpipeline.application import engineer_part as EP
     from meshpipeline.engineer import ports
-    eng = Recorded([reply(("reply", {"message": ANSWER}))])
+    eng = Recorded(said or [reply(("reply", {"message": ANSWER}))])
+    monkeypatch.setattr(EP, "bound_unit", bound if callable(bound) else (lambda sid: bound))
     monkeypatch.setattr(ports, "router_engineer", lambda job_id="", user_id="": eng)
     monkeypatch.setattr(ports, "router_checker", lambda job_id="", user_id="": checker_passes())
     monkeypatch.setattr(EP, "_upload", lambda sid, src: str(upload or ""))
@@ -287,6 +289,7 @@ def upload_read(files, tmp_path, monkeypatch):
     monkeypatch.setattr(EP, "_upload", lambda sid, src: str(files["igs"]))
     monkeypatch.setattr(EP, "_stored_check", lambda sid: {"facts": facts})
     monkeypatch.setattr(EP, "_understanding", lambda sid: None)
+    monkeypatch.setattr(EP, "bound_unit", lambda sid: None)
     queued: list[dict] = []
     monkeypatch.setattr(CGK, "_engineer_preread_enqueuer", lambda **kw: queued.append(kw))
     yield SimpleNamespace(store=store, facts=facts, queued=queued, EP=EP)
@@ -408,3 +411,167 @@ def test_a_file_with_no_unit_has_the_checks_guess_said_and_the_users_unit_applie
     assert res.ok, res.error
     assert 200 < res.elements < 20000, res.elements
 
+
+INCH = {"unit": "in", "scale_to_metres": 0.0254, "basis": "user_confirmed"}
+
+
+def _inch_plate(tmp_path):
+    from meshpipeline.contracts.unit_plausibility import infer_unit
+
+    stl = _box_stl(tmp_path / "plate_inches.stl", (100 / 25.4, 40 / 25.4, 10 / 25.4))
+    facts = {**_check_facts(stl, tmp_path / "check"), "unit_assumed": True}
+    guess = infer_unit(100 / 25.4)
+    assert guess is not None
+    facts["unit_inference"] = guess.as_dict()
+    return stl, facts
+
+
+def _size(scene) -> list[float]:
+    return [scene["box_mm"][i + 3] - scene["box_mm"][i] for i in range(3)]
+
+
+def test_the_users_unit_bound_to_the_session_is_the_one_the_engineer_reads_and_builds_in(tmp_path, monkeypatch):
+    """THE UNIT IS PUT RIGHT IN THE CHAT (17 Dec: the panel's unit box goes): an STL drawn in inches is read in the
+    check's millimetres and the guess said; once "inches" is bound to the session (application/unit_change, as the
+    intake does for a typed "it's in inches" on every route), the part kept in the record is read again x 25.4, the
+    unit is the user's and never asked again, and the build is made at that size."""
+    stl, facts = _inch_plate(tmp_path)
+    (_r, *_), first, eng, here = _talk(tmp_path, monkeypatch, stl, facts)
+    assert "say" in first["loaded"]["unit"] and first["loaded"]["scale_to_m"] == pytest.approx(0.001)
+
+    # the same session's next turn, the kept scene in `here`, with inches bound
+    (_r, *_), again, eng, here2 = _talk(tmp_path, monkeypatch, stl, facts, bound=INCH)
+    assert here2 == here
+    assert _size(again) == pytest.approx([100.0, 40.0, 10.0], abs=0.05)
+    assert max(_size(again)) == pytest.approx(max(_size(first)) * 25.4, rel=1e-3)
+    unit = again["loaded"]["unit"]
+    assert unit["in_effect"] == "in" and unit.get("set_by_user") and "say" not in unit
+    assert again["loaded"]["check"]["agrees"], again["loaded"]["check"]     # the check's box, scaled with it
+    route = _route_of(here, stl, PI.in_unit(facts, INCH))
+    res = route.build(here, "b1", [SIZE])
+    assert res.ok, res.error
+    assert 200 < res.elements < 20000, res.elements
+
+
+def test_opus_sets_the_unit_the_user_said_and_the_part_is_read_again(tmp_path, monkeypatch):
+    """A wording the intake's unit words miss ("my model is imperial, inches"): Opus calls set_unit, which records the
+    unit through application/unit_change (stood in for: the database), and the part it looks at next is x 25.4."""
+    from meshpipeline.application import engineer_part as EP
+
+    stl, facts = _inch_plate(tmp_path)
+    bound: dict = {"now": None}
+    recorded: list = []
+
+    async def change(session_id, unit):
+        recorded.append((session_id, unit.value))
+        bound["now"] = INCH
+        return {"changed": True, "from": "mm", "to": "in", "says": "The file is now read in inches."}
+    monkeypatch.setattr(EP, "_change_unit", change)
+    said = [reply(("set_unit", {"unit": "in", "sources": {"unit": {"from": "user", "quote": "imperial, inches"}}})),
+            reply(("look_parts", {})),
+            reply(("reply", {"message": "I've read it in inches: 100 x 40 x 10 mm."}))]
+    (text, *_r), scene, eng, here = _talk(tmp_path, monkeypatch, stl, facts, said=said,
+                                          bound=lambda sid: bound["now"])
+    assert recorded == [("s1", "in")]
+    assert text == "I've read it in inches: 100 x 40 x 10 mm."
+    assert "The file is now read in inches." in json.dumps(eng.requests[1][0])
+    assert _size(scene) == pytest.approx([100.0, 40.0, 10.0], abs=0.05)
+
+
+def test_a_unit_set_with_no_database_changes_nothing_and_says_so(tmp_path, monkeypatch):
+    """The unit cannot be recorded (no database here): nothing changes and Opus is told plainly - the turn goes on."""
+    from meshpipeline.application import engineer_part as EP
+
+    async def broken(session_id, unit):
+        raise ConnectionRefusedError("no database")
+    monkeypatch.setattr(EP, "_change_unit", broken)
+    got = EP.unit_changer(tmp_path, "s1", None, "fea")("in")
+    assert "nothing changed" in got["refused"] and "route" not in got
+    assert "not a unit" in EP.unit_changer(tmp_path, "s1", None, "fea")("furlong")["refused"]
+
+
+def test_an_older_route_stages_the_inch_part_at_25_4_times_its_millimetre_size(tmp_path):
+    """The older routes (internal CFD, shell, thermal) stage the run's surface through cad/staging.prepare_surface, in
+    the unit bound to the job: the intake binds "it's in inches" through change_unit, and the staged part - what every
+    older engine meshes - is x 25.4 against the same file read in millimetres."""
+    import numpy as np
+
+    from meshpipeline.agents.intake import unit_clarification as uc
+    from meshpipeline.cad.staging import prepare_surface
+    from meshpipeline.cad.stl_io import read_stl_triangles
+    from meshpipeline.contracts.geometry_units import LengthUnit
+
+    assert uc.stated_unit("it's in inches") is LengthUnit.inch
+    stl = _box_stl(tmp_path / "plate_inches.stl", (100 / 25.4, 40 / 25.4, 10 / 25.4))
+
+    def staged(unit: str, scale: float) -> list[float]:
+        geometry = SimpleNamespace(
+            path=str(stl), ref=SimpleNamespace(source_id="src", owner_id="u1"),
+            interpretation=SimpleNamespace(interpretation_id=f"i-{unit}", geometry_source_id="src", unit=unit,
+                                           scale_to_metres=scale, basis="user_confirmed", evidence="test"))
+        out = prepare_surface(geometry, tmp_path / unit / "surface.stl")
+        tris = np.asarray(read_stl_triangles(out.path), float).reshape(-1, 3)
+        return list(tris.max(0) - tris.min(0))
+    mm, inch = staged("mm", 0.001), staged("in", 0.0254)
+    assert inch == pytest.approx([0.1, 0.04, 0.01], abs=1e-6)                 # metres: 100 x 40 x 10 mm
+    assert [b / a for a, b in zip(mm, inch, strict=True)] == pytest.approx([25.4] * 3, rel=1e-6)
+
+
+def test_the_engineers_unit_change_is_made_by_the_intake_authority_under_the_lock(monkeypatch):
+    """set_unit records through agents/intake/message.engineer_unit_change: the session's row lock, change_unit, the
+    run proposed in the old unit withdrawn (the gate written by this authority), committed; a change that cannot be
+    made safely rolls back and says nothing changed."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from meshpipeline.agents.intake import message as msg
+    from meshpipeline.application import unit_change as uch
+    from meshpipeline.contracts.geometry_units import LengthUnit
+
+    db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+    @asynccontextmanager
+    async def factory():
+        yield db
+    row = SimpleNamespace(id="s1", owner_id="u1", organization_id=None)
+    repo = SimpleNamespace(get_for_update=AsyncMock(return_value=row), set_intake_gate=AsyncMock())
+    change = SimpleNamespace(gate={"approval": {"status": "invalidated"}}, old_unit="mm", new_unit="in")
+    asked: list = []
+
+    async def made(db_, session, **kw):
+        asked.append((session, kw["unit"], kw["owner_id"], kw["organization_id"]))
+        return change
+    monkeypatch.setattr(uch, "change_unit", made)
+    got = asyncio.run(msg.engineer_unit_change("s1", LengthUnit.inch, session_repo=repo, db_factory=factory))
+    assert got == {"change": change} and asked == [(row, LengthUnit.inch, "u1", "")]
+    repo.get_for_update.assert_awaited_once()
+    repo.set_intake_gate.assert_awaited_once_with(db, "s1", change.gate)
+    db.commit.assert_awaited_once()
+
+    async def unsafe(db_, session, **kw):
+        raise uch.UnitChangeError("the confirmed geometry check could not be read")
+    monkeypatch.setattr(uch, "change_unit", unsafe)
+    got = asyncio.run(msg.engineer_unit_change("s1", LengthUnit.inch, session_repo=repo, db_factory=factory))
+    assert got["refused"].startswith("nothing changed") and db.rollback.await_count == 1
+
+
+def test_the_local_mend_aims_at_the_floor_the_engineer_works_to(monkeypatch):
+    """set_optimise mend works on the elements under the engineer's own floor (the corner scaled Jacobian 0.1 the
+    build's facts and look_bad_elements read), not only on the aspect and dihedral limits: on a 255-face IGES the
+    elements under 0.1 were never its target, so it changed nothing there."""
+    from meshpipeline.engineer.gmsh_facts import SHAPE_FLOOR
+    from meshpipeline.engineer.routes import gmsh_fea as GFEA
+    from meshpipeline.engines import fea_mend as MEND
+
+    asked: list = []
+
+    def mend(gmsh, vols, **kw):
+        asked.append((vols, kw.get("targets")))
+        return [{"mended": 3}]
+    monkeypatch.setattr(MEND, "mend_shapes_model", mend)
+    monkeypatch.setattr(GFEA, "_worst_linear", lambda gmsh: 0.05)
+    fake = SimpleNamespace(model=SimpleNamespace(getEntities=lambda dim: [(3, 1)]))
+    result: dict = {"applied": []}
+    GFEA._own_pass(fake, {"id": "O1", "op": "optimise", "method": "mend"}, result)
+    assert asked == [([1], [{"id": "floor", "figure": "scaled_jacobian", "op": ">=", "target": float(SHAPE_FLOOR)}])]
+    assert result["applied"][0]["done"] and "changed 3" in result["applied"][0]["note"]

@@ -54,6 +54,8 @@ class PartInput:
     solid: dict[str, Any] = field(default_factory=dict)
     #: the check's reading of the unit of a file that states none (unit_reading), or {}
     unit: dict[str, Any] = field(default_factory=dict)
+    #: metres per file unit the part was read in (the check's, or the user's once set: in_unit); None = not known
+    scale_to_m: float | None = None
 
     @property
     def reading(self) -> str:
@@ -71,6 +73,8 @@ class PartInput:
         out.update(self.solid)
         if self.unit:
             out["unit"] = dict(self.unit)
+        if self.scale_to_m:
+            out["scale_to_m"] = float(self.scale_to_m)
         return out
 
 
@@ -207,11 +211,57 @@ def from_upload(upload: str | Path, work: Path, facts: Mapping | None = None) ->
     canonical = canonicalise(Path(upload), work, stem="part")
     box = check_box_mm(facts)
     unit = unit_reading(facts)
+    scale = _scale(facts)
     if canonical.kind is GeometryKind.cad:
         return sewn(PartInput(str(canonical.path), CAD, cad_unit_to_mm(canonical.path, facts),
-                              canonical.source_format, box, list(canonical.notes), unit=unit), work)
+                              canonical.source_format, box, list(canonical.notes), unit=unit, scale_to_m=scale),
+                    work)
     return PartInput(str(surface_stl(canonical, work)), SURFACE, surface_unit_to_mm(facts),
-                     canonical.source_format, box, list(canonical.notes), unit=unit)
+                     canonical.source_format, box, list(canonical.notes), unit=unit, scale_to_m=scale)
+
+
+def _scale(facts: Mapping | None, key: str = "scale_to_m") -> float | None:
+    try:
+        v = float((facts or {}).get(key) or 0.0)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 and math.isfinite(v) else None
+
+
+def in_unit(facts: Mapping | None, bound: Mapping | None) -> dict[str, Any]:
+    """THE UNIT IN FORCE NOW (17 Dec, the unit box leaves the panel: a wrong unit is put right in the chat): the
+    check's facts read in the unit bound to the session (the user's once they set it - application/unit_change; the
+    run is staged in the same one) when it is not the one the check measured in: `scale_to_m` the bound one, the
+    check's box scaled with it, the check's own kept as `check_scale_to_m` (its stored skin is in it). A unit the user
+    set is marked `unit_by_user`, so it is never asked again. `bound`: {unit, scale_to_metres, basis} or None."""
+    f = dict(facts or {})
+    new = _scale(bound, "scale_to_metres")
+    if new is None:
+        return f
+    old = _scale(f)
+    if old is not None and abs(new / old - 1.0) > 1e-9:
+        k = new / old
+        for key in ("bbox_min_m", "bbox_max_m"):
+            try:
+                f[key] = [float(v) * k for v in f[key]]
+            except (KeyError, TypeError, ValueError):
+                pass
+        f["check_scale_to_m"] = old
+    if old is None or abs(new / old - 1.0) > 1e-9:
+        f["scale_to_m"] = new
+    if str((bound or {}).get("basis") or "") == "user_confirmed":
+        f["unit_by_user"] = str((bound or {}).get("unit") or "")
+    return f
+
+
+def _unit_changed(scene: Path, facts: Mapping | None) -> bool:
+    """Whether the kept scene was read in another unit than the one in force now (both known)."""
+    try:
+        loaded = json.loads(scene.read_text(encoding="utf-8")).get("loaded") or {}
+    except (OSError, ValueError):
+        return False
+    then, now = _scale(loaded), _scale(facts)
+    return bool(then and now and abs(now / then - 1.0) > 1e-9)
 
 
 def unit_reading(facts: Mapping | None) -> dict[str, Any]:
@@ -250,6 +300,10 @@ def unit_reading(facts: Mapping | None) -> dict[str, Any]:
     now_mm = max(box[i + 3] - box[i] for i in range(3)) if box else None
     if now_mm is not None:
         out["longest_now_mm"] = round(now_mm, 4)
+    if f.get("unit_by_user"):
+        # (the user gave the unit: it is the one in force, said as theirs and never asked again)
+        out["set_by_user"] = True
+        return out
     if out["confidence"] != "high" or in_effect != unit:
         other = ""
         if out.get("alternative"):
@@ -349,6 +403,11 @@ def ensure_scene(here: Path, upload: str | Path | None, facts: Mapping | None,
     here = Path(here)
     work = here / "part_in"
     scene = here / "scene" / "scene.json"
+    if scene.exists() and _unit_changed(scene, facts):
+        # THE UNIT CHANGED SINCE THE PART WAS READ (a scene kept in the record, or read when the check finished): the
+        # part is read again in the unit in force, so what Opus looks at and builds is the size the run stages
+        logger.info("engineer part: the file's unit changed since the part was read - reading it again")
+        shutil.rmtree(here / "scene", ignore_errors=True)
     if scene.exists():
         return _again(here, upload, facts, make_route), _loaded_part(scene)
     why: list[str] = []
@@ -373,8 +432,10 @@ def ensure_scene(here: Path, upload: str | Path | None, facts: Mapping | None,
             work.mkdir(parents=True, exist_ok=True)
             stl = check_skin(work)
             if stl is not None:
-                got = PartInput(str(stl), CHECK_SKIN, 1000.0, (part.source_format if part else ""),
-                                check_box_mm(facts))
+                # (the check's skin is in metres at the check's unit: scaled to the unit in force)
+                skin_k = (_scale(facts) or 1.0) / (_scale(facts, "check_scale_to_m") or _scale(facts) or 1.0)
+                got = PartInput(str(stl), CHECK_SKIN, 1000.0 * skin_k, (part.source_format if part else ""),
+                                check_box_mm(facts), scale_to_m=_scale(facts))
                 return _scene(here, make_route, got), got
             why.append("check skin: none stored")
         except Exception as exc:      # noqa: BLE001
@@ -423,5 +484,5 @@ def _again(here: Path, upload: str | Path | None, facts: Mapping | None,
 
 
 __all__ = ["AGREE_PCT", "CAD", "CHECK_SKIN", "FACTS", "READINGS", "SKIN", "SURFACE", "PartInput", "agreement",
-           "cad_unit_to_mm", "check_box_mm", "check_digest", "ensure_scene", "facts_scene", "from_upload",
+           "cad_unit_to_mm", "check_box_mm", "check_digest", "ensure_scene", "facts_scene", "from_upload", "in_unit",
            "skin_of", "surface_unit_to_mm"]

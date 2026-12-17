@@ -13,6 +13,7 @@ import shutil
 import tarfile
 import tempfile
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +60,8 @@ def talk_part(here: Path, session_id: str, source: dict | None, purpose: str = "
     guess = ((stored or {}).get("proposal") or {}).get("unit_inference")
     if guess and "unit_inference" not in facts:
         facts["unit_inference"] = guess
+    # THE UNIT IN FORCE NOW: the one bound to the session (the user's, once set in the chat), never only the check's
+    facts = PI.in_unit(facts, bound_unit(session_id))
     if purpose == "cfd":
         # (the talk builds nothing: the run plans each hex core case from the run's staged body and state)
         from meshpipeline.engineer.routes.hexcore import HexCore
@@ -73,6 +76,8 @@ def talk_part(here: Path, session_id: str, source: dict | None, purpose: str = "
     def make_route(part: PI.PartInput) -> Any:
         route = cls(part.path, part.unit_to_mm)
         route.part = part.job()
+        # (set_unit: the user's unit, recorded where the check, the scene, a proposed run and the run all read it)
+        route.unit_change = unit_changer(Path(here), session_id, source, purpose)
         return route
 
     def check_skin(folder: Path) -> Path | None:
@@ -80,6 +85,99 @@ def talk_part(here: Path, session_id: str, source: dict | None, purpose: str = "
     route, _part = PI.ensure_scene(here, upload, facts, make_route, check_skin=check_skin,
                                    understanding=_understanding(session_id))
     return TalkPart(route=route, name=name, check=check, upload=upload)
+
+
+# ------------------------------------------------------------------------------------------ the unit in force
+#: the most a talk turn waits on the database for the session's unit
+UNIT_DB_S = 20.0
+
+
+def _in_own_loop(make: Callable[[], Any], timeout: float = UNIT_DB_S) -> Any:
+    """Run a coroutine on an event loop of its own, in a thread of its own (a talk turn's reading runs in a thread;
+    the pre-read in a worker): the database engine is made and closed on that loop."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(make())).result(timeout=timeout)
+
+
+def bound_unit(session_id: str) -> dict | None:
+    """The unit the session's file is read in now, as the run reads it - {unit, scale_to_metres, basis} of the
+    interpretation bound to the session (the user's once confirmed or changed: application/unit_change) - or None when
+    none is bound or it cannot be read (logged: the check's own unit stands)."""
+    async def read() -> dict | None:
+        from meshpipeline.application.engineer_followup import _own_db
+        from meshpipeline.persistence.repositories.geometry_interpretation_repository import (
+            GeometryInterpretationRepository,
+        )
+        from meshpipeline.persistence.repositories.session_repository import SessionRepository
+
+        async with _own_db() as db:
+            row = await SessionRepository().get_internal(db, uuid.UUID(str(session_id)))
+            iid = getattr(row, "geometry_interpretation_id", None) if row is not None else None
+            if row is None or not iid:
+                return None
+            org = getattr(row, "organization_id", None)
+            got = await GeometryInterpretationRepository().get_for_owner(
+                db, iid, str(row.owner_id), organization_id=str(org) if org else "")
+            if got is None:
+                return None
+            return {"unit": getattr(got.unit, "value", str(got.unit)), "scale_to_metres": float(got.scale_to_metres),
+                    "basis": getattr(got.basis, "value", str(got.basis))}
+    try:
+        return _in_own_loop(read)
+    except Exception:  # noqa: BLE001 - the check's unit stands
+        logger.info("engineer part: the session's unit was not read - the check's stands - session=%s", session_id,
+                    exc_info=True)
+        return None
+
+
+async def _change_unit(session_id: str, unit: Any) -> dict[str, Any]:
+    """Record `unit` as the user's for the session's file: the intake authority's own unit change
+    (agents/intake/message.engineer_unit_change - the session's row lock, application/unit_change.change_unit, a run
+    proposed in the old unit withdrawn), on a database engine of this loop's own. What happened, for Opus to say."""
+    from meshpipeline.agents.intake.message import engineer_unit_change
+    from meshpipeline.application.engineer_followup import _own_db
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+
+    got = await engineer_unit_change(uuid.UUID(str(session_id)), unit, session_repo=SessionRepository(),
+                                     db_factory=_own_db)
+    if "refused" in got:
+        return got
+    change = got.get("change")
+    if change is None:
+        return {"changed": False, "unit": unit.value,
+                "says": f"the file was read in {unit.value} already; it is now recorded as the user's unit"}
+    out: dict[str, Any] = {"changed": True, "from": change.old_unit, "to": change.new_unit, "says": change.reply()}
+    if change.longest_new_m:
+        out["longest_now_mm"] = round(change.longest_new_m * 1000.0, 4)
+    if change.approval_withdrawn:
+        out["proposed_run_withdrawn"] = True
+    return out
+
+
+def unit_changer(here: Path, session_id: str, source: dict | None, purpose: str) -> Callable[[str], dict[str, Any]]:
+    """What the engineer's set_unit calls: the unit recorded as the user's (_change_unit), then the part read again in
+    it into `here` - the result says what changed and carries the new route as "route". Never raises."""
+    def change(unit: str) -> dict[str, Any]:
+        from meshpipeline.contracts.geometry_units import LengthUnit
+        try:
+            want = LengthUnit(str(unit or "").strip())
+        except ValueError:
+            return {"refused": f"'{unit}' is not a unit the file can be read in (mm, cm, m or in)"}
+        try:
+            got = _in_own_loop(lambda: _change_unit(session_id, want))
+        except Exception as exc:  # noqa: BLE001 - nothing changed; said
+            logger.warning("engineer part: the unit was not changed - session=%s", session_id, exc_info=True)
+            return {"refused": f"the unit could not be recorded just now ({type(exc).__name__}): nothing changed"}
+        if got.get("changed"):
+            shutil.rmtree(Path(here) / "scene", ignore_errors=True)
+            got["route"] = talk_part(Path(here), session_id, source, purpose, fresh=True).route
+            logger.info("engineer part: the unit changed %s -> %s and the part was read again - session=%s",
+                        got.get("from"), got.get("to"), session_id)
+        return got
+    return change
 
 
 # ------------------------------------------------------------------------------------------ read at upload
@@ -204,12 +302,12 @@ def take_preread(here: Path, session_id: str, source: dict | None,
             tgz = Path(tmp) / "preread.tar.gz"
             store.download_file(object_key=_preread_keys(session_id)[1], destination=tgz)
             with tarfile.open(tgz, "r:gz") as tar:
-                members = [m for m in tar.getmembers() if m.isfile() and _SCENE_MEMBER.match(m.name)]
+                members = [mem for mem in tar.getmembers() if mem.isfile() and _SCENE_MEMBER.match(mem.name)]
                 (Path(here) / "scene").mkdir(parents=True, exist_ok=True)
-                for m in members:
-                    data = tar.extractfile(m)
+                for mem in members:
+                    data = tar.extractfile(mem)
                     if data is not None:
-                        (Path(here) / m.name).write_bytes(data.read())
+                        (Path(here) / mem.name).write_bytes(data.read())
         return (Path(here) / "scene" / "scene.json").exists()
     except Exception:  # noqa: BLE001 - the turn reads the part itself
         logger.warning("engineer part: the reading made at upload was not taken - session=%s", session_id,
@@ -271,4 +369,5 @@ def _check_skin(stored: dict | None, folder: Path) -> Path | None:
     return out
 
 
-__all__ = ["LOOKING", "TalkPart", "preread", "queue_preread", "take_preread", "talk_part"]
+__all__ = ["LOOKING", "TalkPart", "bound_unit", "preread", "queue_preread", "take_preread", "talk_part",
+           "unit_changer"]
