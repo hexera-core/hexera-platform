@@ -118,11 +118,28 @@ def split(v: np.ndarray, pts: np.ndarray) -> list[np.ndarray]:
     """A face as triangles on its own points, each facing the way the face did."""
     from meshpipeline.engines.bodyfit.hexcore_block import split_face
     if len(v) == 4:
-        # the shorter diagonal: two better triangles on a warped square (a prism side bent round the body)
+        # the shorter diagonal: two better triangles on a warped square (a prism side bent round the body); never
+        # a flat one (a triangle that took a point in the middle of a side: lab Ahmed nose, gmsh stopped on them)
         d02 = np.linalg.norm(pts[v[0]] - pts[v[2]])
         d13 = np.linalg.norm(pts[v[1]] - pts[v[3]])
-        return [v[[0, 1, 2]], v[[0, 2, 3]]] if d02 <= d13 else [v[[0, 1, 3]], v[[1, 2, 3]]]
+        a = [v[[0, 1, 2]], v[[0, 2, 3]]]
+        b = [v[[0, 1, 3]], v[[1, 2, 3]]]
+        first, second = (a, b) if d02 <= d13 else (b, a)
+        return second if _flat(first, pts) and not _flat(second, pts) else first
     return split_face(v, pts)
+
+
+#: a triangle this flat (twice its area over its longest side squared) is a point on a straight side, not a face
+FLAT_TRIANGLE = 1e-6
+
+
+def _flat(tris: list[np.ndarray], pts: np.ndarray) -> bool:
+    for t in tris:
+        x = pts[t]
+        e = max(float(np.dot(x[i] - x[i - 1], x[i] - x[i - 1])) for i in range(3))
+        if e <= 0 or float(np.linalg.norm(np.cross(x[1] - x[0], x[2] - x[0]))) < FLAT_TRIANGLE * e:
+            return True
+    return False
 
 
 def _key(tri: np.ndarray) -> tuple[int, int, int]:
@@ -579,10 +596,11 @@ def write(pm: Path, M: dict) -> None:
 
 
 # ------------------------------------------------------------------------------------------------- the check
-def cell_signatures(m: dict, cells: np.ndarray | None = None,
-                    vol: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+def cell_signatures(m: dict, cells: np.ndarray | None = None, vol: np.ndarray | None = None,
+                    points: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Each cell's sorted point coordinates hashed (one number per cell) and its volume: two cells with the same
-    signature and volume are the same cell."""
+    signature and volume are the same cell. `points` (bool per point): only those points counted (a cell that took
+    a point in the middle of a side still has the same signature over the points it had)."""
     from meshpipeline.engines import cfd_cell_measures as CM
     own, nei, size, verts, P = m["owner"], m["neighbour"], m["size"].astype(np.int64), m["verts"], m["points"]
     ni = len(nei)
@@ -594,6 +612,8 @@ def cell_signatures(m: dict, cells: np.ndarray | None = None,
     npts = np.int64(len(P))
     key = np.unique(c.astype(np.int64) * npts + p)    # each (cell, point) once
     cp0, cp1 = key // npts, key % npts
+    if points is not None:
+        cp0, cp1 = cp0[points[cp1]], cp1[points[cp1]]
     # a hash of each cell's point coordinates, independent of point numbering and order
     xyz = P[cp1]
     h = (np.sin(xyz[:, 0] * 12.9898e3) * 43758.5453 + np.sin(xyz[:, 1] * 78.233e3) * 24634.6345
@@ -726,6 +746,11 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
                 rec["views"] = area_views(m, area, no1, cc)
                 rec["_made"] = (None, area.copy())          # which cells it changed (no cell renumbered)
                 return rec
+            # part 6: the fill redoes the cells that are not cubes (the band, the join) and any cube on a face past
+            # the limit; the cubes it does not need stay as they are
+            area = _shape_area(m, area, layers, no0, limit_deg, patches, rec)
+            if not area.any():
+                return rec
             target = None
         elif tool == "remesh_size":
             have = float(np.median(edge_size(m, np.flatnonzero(area)))) * 1000.0
@@ -744,12 +769,12 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
                 return rec
             if target is not None:
                 rec["target_mm"] = round(target, 4)
+            if (scale is not None and scale < 1.0) or (target is not None and target < have):
+                # LAD-cfd-tmp96 part 6: finer is the hex core made finer there, not a blob of tetrahedra
+                return _refine(m, patches, pm, picked, area, layers, vol, cc, no0, rec, scale, target, limit_deg,
+                               threads)
         else:
             rec["why"] = f"{tool!r} is not a hex core rework tool here (remesh_size, improve_quality)"
-            return rec
-        H = hole(m, area, patches)
-        if not closed(H["tris"]):
-            rec["why"] = "the hole's surface is not closed (the area cuts a cell the reader could not place)"
             return rec
         inner = cc[area] * 1000.0
         inner_size = edge_size(m, np.flatnonzero(area)) * 1000.0
@@ -757,45 +782,8 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
             inner_size = inner_size * float(rec["factor"])
         aim = min(float(limit_deg), max(float(rec["before"]["area_worst_non_ortho"]), TET_FLOOR_DEG))
         rec["aim_non_ortho"] = round(aim, 3)
-        best = None
-        for growth, algo in FILL_TRIES:
-            t1 = time.monotonic()
-            size_at = graded_size(H["tris"], m["points"], target, inner, inner_size, growth=growth)
-            try:
-                F = fill(m["points"], H["tris"], size_at, optimise=True, threads=threads, algorithm=algo)
-                M = stitch(m, patches, area, H, F)
-            except Exception as exc:  # noqa: BLE001 - the other fill is tried; both failing is said
-                rec.setdefault("fills", []).append({"growth": growth, "algorithm": algo,
-                                                    "why": f"{type(exc).__name__}: {exc}"[:200]})
-                continue
-            mm = {"points": M["points"], "verts": M["verts"], "start": M["start"], "size": M["size"],
-                  "owner": M["owner"], "neighbour": M["neighbour"][:M["n_internal"]], "n_cells": M["n_cells"]}
-            new_cells = np.zeros(mm["n_cells"], bool)
-            new_cells[M["kept_cells"]:] = True
-            # the fill's own inner points moved where a face is past the aim (every kept cell pinned)
-            k3 = np.full(mm["n_cells"], HEX, np.int64)
-            k3[new_cells] = TET
-            fnew = _faces_of(mm, new_cells)
-            only3 = np.zeros(len(mm["neighbour"]), bool)
-            only3[fnew] = True
-            v3, c3, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
-            over = int((BM.non_ortho_faces(mm, mm["points"], c3, fnew) > aim).sum())
-            X3, r3 = (BM.mend_points(mm, aim, kind=k3, faces=only3, local=True) if 0 < over <= MEND_FACES_MAX
-                      else (mm["points"], {"changed": False, "points_moved": 0}))
-            if r3.get("changed"):
-                M["points"] = mm["points"] = X3
-                v3, c3, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
-            w = float(BM.non_ortho_faces(mm, mm["points"], c3, fnew).max())
-            rec.setdefault("fills", []).append({"growth": growth, "algorithm": algo, "area_worst_non_ortho": round(w, 3),
-                                                "points_moved": r3.get("points_moved", 0),
-                                                "seconds": round(time.monotonic() - t1, 2)})
-            if best is None or w < best[0]:
-                best = (w, M, mm, v3, c3, ring)
-            ws = [f["area_worst_non_ortho"] for f in rec["fills"] if "area_worst_non_ortho" in f]
-            if w <= aim or (len(rec["fills"]) >= ENOUGH_TRIES and best[0] <= float(limit_deg)) or _stale(ws):
-                break
+        best = _fill_area(m, patches, area, target, inner, inner_size, aim, limit_deg, threads, vol, cc, rec)
         if best is None:
-            rec["why"] = "no fill could fill the hole: " + "; ".join(f["why"] for f in rec["fills"])
             return rec
         _w, M, mm, vol1, cc1, ring = best
         if np.any(vol1[ring] <= 0):
@@ -827,6 +815,459 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
         return rec
     finally:
         rec["seconds"] = round(time.monotonic() - t0, 2)
+
+
+
+def _fill_area(m: dict, patches: list[dict], area: np.ndarray, target, inner: np.ndarray | None,
+               inner_size: np.ndarray | None, aim: float, limit_deg: float, threads: int, vol: np.ndarray,
+               cc: np.ndarray, rec: dict, H: dict | None = None, tries: int | None = None):
+    """The area's hole filled again with tetrahedra, the fills of FILL_TRIES tried in turn (judged on the measured
+    area); returns (worst, stitched mesh, its read form, volumes, centres, the cells measured) of the best, or None
+    with rec["why"] saying why. `vol`, `cc`: m's own. `H`: a hole made beforehand (band_hole; `area` then holds no
+    cell). `tries`: at most this many of FILL_TRIES."""
+    from meshpipeline.engines.bodyfit import band_mend as BM
+    if H is None:
+        H = hole(m, area, patches)
+    if not closed(H["tris"]):
+        rec["why"] = "the hole's surface is not closed (the area cuts a cell the reader could not place)"
+        return None
+    T, P = H["tris"], m["points"]
+    lng = np.max([np.einsum("ij,ij->i", P[T[:, i]] - P[T[:, i - 1]], P[T[:, i]] - P[T[:, i - 1]]) for i in range(3)],
+                 axis=0)
+    twice = np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)
+    if np.any(twice < FLAT_TRIANGLE * lng):
+        # gmsh stops the whole process on a flat triangle: never handed one
+        rec["why"] = f"the hole's surface has {int((twice < FLAT_TRIANGLE * lng).sum())} flat triangles"
+        return None
+    best = None
+    for growth, algo in FILL_TRIES[:tries]:
+        t1 = time.monotonic()
+        size_at = graded_size(H["tris"], m["points"], target, inner, inner_size, growth=growth)
+        try:
+            F = fill(m["points"], H["tris"], size_at, optimise=True, threads=threads, algorithm=algo)
+            M = stitch(m, patches, area, H, F)
+        except Exception as exc:  # noqa: BLE001 - the other fill is tried; both failing is said
+            rec.setdefault("fills", []).append({"growth": growth, "algorithm": algo,
+                                                "why": f"{type(exc).__name__}: {exc}"[:200]})
+            continue
+        mm = {"points": M["points"], "verts": M["verts"], "start": M["start"], "size": M["size"],
+              "owner": M["owner"], "neighbour": M["neighbour"][:M["n_internal"]], "n_cells": M["n_cells"]}
+        new_cells = np.zeros(mm["n_cells"], bool)
+        new_cells[M["kept_cells"]:] = True
+        # the fill's own inner points moved where a face is past the aim (every kept cell pinned)
+        k3 = np.full(mm["n_cells"], HEX, np.int64)
+        k3[new_cells] = TET
+        fnew = _faces_of(mm, new_cells)
+        only3 = np.zeros(len(mm["neighbour"]), bool)
+        only3[fnew] = True
+        v3, c3, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
+        over = int((BM.non_ortho_faces(mm, mm["points"], c3, fnew) > aim).sum())
+        X3, r3 = (BM.mend_points(mm, aim, kind=k3, faces=only3, local=True) if 0 < over <= MEND_FACES_MAX
+                  else (mm["points"], {"changed": False, "points_moved": 0}))
+        if r3.get("changed"):
+            M["points"] = mm["points"] = X3
+            v3, c3, ring = _after(vol, cc, int(M["kept_cells"]), np.flatnonzero(~area), mm, new_cells)
+        w = float(BM.non_ortho_faces(mm, mm["points"], c3, fnew).max())
+        rec.setdefault("fills", []).append({"growth": growth, "algorithm": algo, "area_worst_non_ortho": round(w, 3),
+                                            "points_moved": r3.get("points_moved", 0),
+                                            "seconds": round(time.monotonic() - t1, 2)})
+        if best is None or w < best[0]:
+            best = (w, M, mm, v3, c3, ring)
+        ws = [f["area_worst_non_ortho"] for f in rec["fills"] if "area_worst_non_ortho" in f]
+        if w <= aim or (len(rec["fills"]) >= ENOUGH_TRIES and best[0] <= float(limit_deg)) or _stale(ws):
+            break
+    if best is None:
+        rec["why"] = "no fill could fill the hole: " + "; ".join(f["why"] for f in rec.get("fills") or [])
+    return best
+
+
+# ------------------------------------------------------------------------------------------------- part 6
+#: LAD-cfd-tmp96 part 6 (Areen's look bar, 17 Dec): a finer area of a hex core is its cubes cut into eight
+#: (engines/bodyfit/cube_split.py), graded in from the area's edge at most 2:1 a step, and the band round the wall (its
+#: tetrahedra and the join's cubes) filled again to meet them; at most this many octree steps a rework
+CUBE_STEPS_MAX = 3
+#: the cells measured round an area's edge for the cells past the limit there (rings by shared points, both sides)
+EDGE_RINGS = 2
+#: where the band's fill leaves a face past the aim (a spot its own surface pins: lab missile nose tip, 0.1 mm
+#: tetrahedra where the layers stop, 87.7 degrees in every fill), the band's old cells round it are kept and the rest
+#: filled again, at most this many rounds; KEEP_RINGS rings of old cells round each such spot
+BAND_ROUNDS = 3
+KEEP_RINGS = 2
+
+
+def _cell_worst(m: dict, no: np.ndarray) -> np.ndarray:
+    """Each cell's worst face non-orthogonality (internal faces)."""
+    ni = len(m["neighbour"])
+    w = np.zeros(int(m["n_cells"]))
+    np.maximum.at(w, m["owner"][:ni], no[:ni])
+    np.maximum.at(w, m["neighbour"], no[:ni])
+    return w
+
+
+def edge_measures(m: dict, inside: np.ndarray, size_m: np.ndarray, no: np.ndarray, limit_deg: float) -> dict:
+    """Round the edge of `inside` (bool per cell): the largest size ratio of two cells across it (cube-equivalent
+    sizes) and the cells past `limit_deg` within EDGE_RINGS rings of it."""
+    from meshpipeline.engines.bodyfit import band_mend as BM
+    own, nei = m["owner"], m["neighbour"]
+    ni = len(nei)
+    e = np.flatnonzero(inside[own[:ni]] ^ inside[nei])
+    if not len(e):
+        return {}
+    r = np.maximum(size_m[own[e]] / size_m[nei[e]], size_m[nei[e]] / size_m[own[e]])
+    zone = BM.grow_cells(m, np.unique(np.r_[own[e], nei[e]]), EDGE_RINGS - 1)
+    w = _cell_worst(m, no)[zone]
+    return {"size_ratio_max": round(float(r.max()), 2), "cells_near": int(len(zone)),
+            "past_limit": int((w > float(limit_deg)).sum()), "worst": round(float(w.max()), 2)}
+
+
+def _shape_area(m: dict, area: np.ndarray, layers: np.ndarray, no0: np.ndarray, limit_deg: float,
+                patches: list[dict], rec: dict) -> np.ndarray:
+    """improve_quality's fill area (part 6): the area's cells that are not cubes, and the cubes on a face past the
+    limit; the cubes it does not need are kept."""
+    from meshpipeline.engines.bodyfit import cube_split as CS
+    loose = CS.triangle_cells(m)
+    cand = np.flatnonzero(area & ~loose)
+    B = CS.boxes(m, cand)
+    cube = np.zeros(int(m["n_cells"]), bool)
+    cube[cand[B["ok"]]] = True
+    ni = len(m["neighbour"])
+    hot = np.zeros(int(m["n_cells"]), bool)
+    f = np.flatnonzero(no0[:ni] > float(limit_deg))
+    hot[m["owner"][f]] = True
+    hot[m["neighbour"][f]] = True
+    out = area & (~cube | hot)
+    rec["area"]["cubes_kept"] = int((area & ~out).sum())
+    if out.any():
+        out, reg = regular_area(m, out, layers | ~area, patches)
+        rec["area"]["regular_fill"] = reg
+    if not out.any():
+        rec["why"] = "every cell past the limit there is a cube the fill keeps"
+    rec["area"]["cells_redone"] = int(out.sum())
+    return out
+
+
+def open_band(m: dict, patches: list[dict], band: np.ndarray) -> dict:
+    """m without the band's cells (bool per cell): every face between a kept cell and a band cell becomes a face of
+    one last patch, the band's hole, facing out of the kept cell; the band's own boundary faces (wall, far field) are
+    handed back apart, as (patch index, points), to close the hole. Returns the mesh as cube_split.as_read reads it,
+    with "patches" (the hole last), "closing" and "old_to_new" (-1 for a band cell)."""
+    own, nei, start, size, verts = m["owner"], m["neighbour"], m["start"], m["size"], np.asarray(m["verts"], np.int64)
+    ni = len(nei)
+    keep = ~band
+    nid = np.cumsum(keep) - 1
+    nid[band] = -1
+    out_v: list[np.ndarray] = []
+    out_o: list[int] = []
+    kk = np.flatnonzero(keep[own[:ni]] & keep[nei])
+    for f in kk.tolist():
+        out_v.append(verts[start[f]:start[f] + size[f]])
+        out_o.append(int(nid[own[f]]))
+    out_n = nid[nei[kk]]
+    new_patches = []
+    closing: list[tuple[int, np.ndarray]] = []
+    for pi, pt in enumerate(patches):
+        s0 = len(out_v)
+        for f in range(pt["startFace"], pt["startFace"] + pt["nFaces"]):
+            loop = verts[start[f]:start[f] + size[f]]
+            if keep[own[f]]:
+                out_v.append(loop)
+                out_o.append(int(nid[own[f]]))
+            else:
+                closing.append((pi, loop))
+        new_patches.append({**pt, "startFace": s0, "nFaces": len(out_v) - s0})
+    s0 = len(out_v)
+    for f in np.flatnonzero(keep[own[:ni]] ^ keep[nei]).tolist():
+        loop = verts[start[f]:start[f] + size[f]]
+        if keep[own[f]]:
+            out_v.append(loop)
+            out_o.append(int(nid[own[f]]))
+        else:
+            out_v.append(loop[::-1])
+            out_o.append(int(nid[nei[f]]))
+    new_patches.append({"name": "_band_hole", "type": "patch", "startFace": s0, "nFaces": len(out_v) - s0,
+                        "body": "type patch;"})
+    return _faces_out(m["points"], out_v, out_o, out_n, int(keep.sum()), new_patches,
+                      closing=closing, old_to_new=nid)
+
+
+def _faces_out(P: np.ndarray, out_v: list, out_o: list, out_n, n_cells: int, patches: list[dict], **extra) -> dict:
+    sz = np.array([len(v) for v in out_v], np.int64)
+    return {"points": P, "verts": np.concatenate(out_v).astype(np.int64), "start": np.r_[0, np.cumsum(sz)[:-1]],
+            "size": sz, "owner": np.asarray(out_o, np.int64), "neighbour": np.asarray(out_n, np.int64),
+            "n_cells": int(n_cells), "n_internal": len(out_n), "patches": patches, **extra}
+
+
+#: a side of a box in order round it, as (u, v) places of its 3 x 3 lattice (u = axis + 1, v = axis + 2)
+_RING = ((0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+
+
+def square_up(mA: dict) -> int:
+    """The join's cubes made whole again on the band's hole (its last patch): where every face on one side of a
+    box is a face of the hole, they become one face round that side (its corners and the hanging points on its
+    edges), so the cube can be cut. Changes mA in place; returns how many cubes were squared up."""
+    from meshpipeline.engines.bodyfit import cube_split as CS
+    hp = mA["patches"][-1]
+    s0, nh = int(hp["startFace"]), int(hp["nFaces"])
+    start, size, verts, own = mA["start"], mA["size"], mA["verts"], mA["owner"]
+    hole_f = np.arange(s0, s0 + nh)
+    tri = hole_f[size[hole_f] == 3]
+    cells = np.unique(own[tri])
+    if not len(cells):
+        return 0
+    B = CS.boxes(CS.as_read(mA), cells, triangles=True)
+    cf, cs = CS._cell_faces(CS.as_read(mA))
+    is_hole = np.zeros(len(own), bool)
+    is_hole[hole_f] = True
+    drop = np.zeros(len(own), bool)
+    add: list[tuple[int, np.ndarray]] = []
+    done = 0
+    for i, c in enumerate(cells.tolist()):
+        if not B["ok"][i]:
+            continue
+        L = B["lattice"][i]
+        code = {int(L[a, b, d]): (a, b, d) for a, b, d in zip(*np.nonzero(L >= 0), strict=True)}
+        fs = cf[cs[c]:cs[c + 1]]
+        sides: dict[tuple[int, int], list[int]] = {}
+        for f in fs.tolist():
+            cl = np.array([code[int(x)] for x in verts[start[f]:start[f] + size[f]].tolist()])
+            ax = next(k for k in range(3) if np.all(cl[:, k] == cl[0, k]) and cl[0, k] != 1)
+            sides.setdefault((ax, int(cl[0, ax])), []).append(f)
+        changed = False
+        for (ax, val), group in sides.items():
+            if not all(is_hole[f] for f in group) or all(size[f] >= 4 for f in group):
+                continue
+            u, v = (ax + 1) % 3, (ax + 2) % 3
+            ring = []
+            for cu, cv in _RING:
+                q = [0, 0, 0]
+                q[ax], q[u], q[v] = val, cu, cv
+                if L[q[0], q[1], q[2]] >= 0:
+                    ring.append(int(L[q[0], q[1], q[2]]))
+            loop = np.asarray(ring, np.int64)
+            drop[group] = True
+            add.append((c, loop if val == 2 else loop[::-1]))
+            changed = True
+        done += int(changed)
+    if not add:
+        return 0
+    keep_f = np.flatnonzero(~drop)
+    out_v = [verts[start[f]:start[f] + size[f]] for f in keep_f.tolist()]
+    out_o = own[keep_f].tolist()
+    for c, loop in add:
+        out_v.append(loop)
+        out_o.append(c)
+    patches = [dict(pt) for pt in mA["patches"]]
+    patches[-1]["nFaces"] = int(nh - drop.sum() + len(add))
+    M = _faces_out(mA["points"], out_v, out_o, mA["neighbour"], mA["n_cells"], patches)
+    for k in ("verts", "start", "size", "owner", "patches"):
+        mA[k] = M[k]
+    return done
+
+
+def band_hole(mB: dict) -> dict:
+    """The band's hole of a mesh opened by open_band (its last patch, then the closing faces), as hole() gives one:
+    its triangles and where each came from."""
+    hp = mB["patches"][-1]
+    P, start, size, verts, own = mB["points"], mB["start"], mB["size"], mB["verts"], mB["owner"]
+    tris: list[np.ndarray] = []
+    src: list[tuple[str, int, int]] = []
+    for f in range(int(hp["startFace"]), int(hp["startFace"]) + int(hp["nFaces"])):
+        for tr in split(np.asarray(verts[start[f]:start[f] + size[f]], np.int64), P):
+            tris.append(tr)
+            src.append(("in", int(own[f]), 0))
+    for pi, loop in mB.get("closing") or []:
+        for tr in split(np.asarray(loop, np.int64), P):
+            tris.append(tr)
+            src.append(("patch", int(pi), 0))
+    return {"tris": np.asarray(tris, np.int64).reshape(-1, 3), "src": src}
+
+
+def _refine(m: dict, patches: list[dict], pm: Path, picked: np.ndarray, area: np.ndarray, layers: np.ndarray,
+            vol: np.ndarray, cc: np.ndarray, no0: np.ndarray, rec: dict, scale: float | None, target: float | None,
+            limit_deg: float, threads: int, open_it: bool = True, keep: np.ndarray | None = None,
+            rounds: int = 0) -> dict:
+    """remesh_size finer (part 6). The area's band (its tetrahedra, between the layer top and the cubes) comes out
+    first and the join's cubes are made whole again; then every cube in the area is cut into eight as the octree
+    would (cube_split: graded in from the area's edge, 2:1); then the band's own space is filled again, its size
+    from its edges (the finer cubes, the layer top). The layers and every cell outside the area keep every point.
+    When the band cannot be filled, the cubes are cut with the band left in place. Writes the mesh when done."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    from meshpipeline.engines.bodyfit import band_mend as BM
+    from meshpipeline.engines.bodyfit import cube_split as CS
+    n, nP = int(m["n_cells"]), len(m["points"])
+    h0 = np.cbrt(np.abs(vol))
+    frozen = ~area | layers
+    rest = np.flatnonzero(area & ~layers)
+    Bt = CS.boxes(m, rest, triangles=True)
+    boxlike = np.zeros(n, bool)
+    boxlike[rest[Bt["ok"]]] = True
+    band = area & ~layers & ~boxlike if open_it else np.zeros(n, bool)
+    if keep is not None:
+        band &= ~keep
+    if band.any():
+        # a band cell on a square (or longer) face of a kept cell stays: that face cut into triangles would change
+        # the kept cell's volume where it is bent (a layer cell's side round the body); and the band is made
+        # regular (where it touches itself only along an edge or at a point, the cells round there join or leave it)
+        ni = len(m["neighbour"])
+        o, nb = m["owner"][:ni], m["neighbour"]
+        fixed = ~band
+        stayed, regb = 0, {"rounds": 0, "cells_added": 0, "cells_dropped": 0}
+        for _ in range(3):
+            sq = np.flatnonzero((m["size"][:ni] >= 4) & ((band[o] & frozen[nb]) | (frozen[o] & band[nb])))
+            stay = np.unique(np.r_[o[sq], nb[sq]])
+            stay = stay[band[stay]]
+            band[stay] = False
+            fixed[stay] = True
+            stayed += int(len(stay))
+            band, r = regular_area(m, band, fixed, patches)
+            for k in regb:
+                regb[k] += int(r[k])
+            if not len(stay) and not r["cells_added"]:
+                break
+        rec["band"] = {"cells": int(band.sum()), "stayed_on_square_faces": stayed, "regular": regb,
+                       "kept_at_pinned_spots": int(keep.sum()) if keep is not None else 0}
+    edge0 = edge_measures(m, area, h0, no0, limit_deg)
+    # 1. the band out, the join's cubes whole again
+    if band.any():
+        A = open_band(m, patches, band)
+        rec["band"]["cubes_squared_up"] = square_up(A)
+        oA = A["old_to_new"]
+    else:
+        A = {**m, "patches": patches, "n_internal": len(m["neighbour"])}
+        oA = np.arange(n)
+    mA, pA = CS.as_read(A), A["patches"]
+    nA = int(mA["n_cells"])
+    areaA, frozenA, hA = np.zeros(nA, bool), np.zeros(nA, bool), np.zeros(nA)
+    kA = oA >= 0
+    areaA[oA[kA]], frozenA[oA[kA]], hA[oA[kA]] = area[kA], frozen[kA], h0[kA]
+    # 2. the cubes cut
+    loose = CS.triangle_cells(mA)
+    cand = np.flatnonzero(areaA & ~loose & ~frozenA)
+    B = CS.boxes(mA, cand)
+    cube = np.zeros(nA, bool)
+    cube[cand[B["ok"]]] = True
+    if scale is not None:
+        want = np.full(nA, int(round(np.log2(1.0 / float(scale)))), np.int64)
+    else:
+        want = np.round(np.log2(np.maximum(hA * 1000.0, 1e-12) / float(target))).astype(np.int64)
+    want = np.clip(want, 0, CUBE_STEPS_MAX)
+    lvl = CS.plan_levels(mA, areaA, frozenA, want, hA, cube, loose, rim=True)
+    rec["cubes"] = {"in_area": int(cube.sum()), "cut": int((lvl > 0).sum()),
+                    "by_steps": np.bincount(lvl[cube], minlength=CUBE_STEPS_MAX + 1).tolist(),
+                    "steps_asked": int(want[cube].max(initial=0))}
+    if not (lvl > 0).any() and not band.any():
+        rec["why"] = ("no cube there can be made finer without changing a cell outside the area (each step is 2:1 "
+                      "from the cells round it)")
+        return rec
+    oB, made = np.arange(nA), np.zeros(nA, bool)
+    cur = A
+    if (lvl > 0).any():
+        cur = CS.split(mA, pA, lvl, hA)
+        oB, made = cur["old_to_new"], cur["new_cells"]
+        cur["closing"] = A.get("closing")
+    o2n = np.where(kA, oB[np.maximum(oA, 0)], -1)
+    pof = np.arange(nP)
+    how = ["cubes cut finer"] if (lvl > 0).any() else []
+    # 3. the band's space filled again
+    if band.any():
+        mB = CS.as_read(cur)
+        H = band_hole(cur)
+        volB, ccB = CM.volumes_and_centres(mB)
+        aim = min(float(limit_deg), max(float(rec["before"]["area_worst_non_ortho"]), TET_FLOOR_DEG))
+        rec["aim_non_ortho"] = round(aim, 3)
+        sub: dict[str, Any] = {}
+        # the band's old sizes inside it: graded only from its edges, the fill came out finer than the cubes beside
+        # it (lab missile nose: 1.7 mm tetrahedra against 5.9 mm cubes, 3.6x)
+        bidx = np.flatnonzero(band)
+        sizes = edge_size(m, bidx) * 1000.0
+        best = None
+        # the first try only while a spot the fill pins can still be kept; every try when none came out at all
+        for tries in ((1, None) if rounds < BAND_ROUNDS else (None,)):
+            best = _fill_area(mB, cur["patches"][:-1], np.zeros(int(mB["n_cells"]), bool), None, cc[bidx] * 1000.0,
+                              sizes, aim, limit_deg, threads, volB, ccB, sub, H=H, tries=tries)
+            if best is not None:
+                break
+        rec["band"]["fills"] = sub.get("fills")
+        if best is None:
+            # the band left as it was, the cubes beside it cut all the same
+            rec["band"]["why"] = sub.get("why")
+            rec2 = {k: v for k, v in rec.items() if k not in ("band", "cubes")}
+            out = _refine(m, patches, pm, picked, area, layers, vol, cc, no0, rec2, scale, target, limit_deg,
+                          threads, open_it=False, rounds=rounds)
+            out["band"] = rec["band"]
+            rec.clear()
+            rec.update(out)
+            return rec
+        if best[0] > aim and rounds < BAND_ROUNDS:
+            # the spots the fill could not get under the aim: the band's old cells round them kept, the rest again
+            _w, _M, mmB, _v, cB, _r = best
+            newB = np.zeros(int(mmB["n_cells"]), bool)
+            newB[int(_M["kept_cells"]):] = True
+            fB = _faces_of(mmB, newB)
+            badf = fB[BM.non_ortho_faces(mmB, mmB["points"], cB, fB) > aim]
+            cells = np.unique(np.r_[mmB["owner"][badf], mmB["neighbour"][badf]])
+            cells = cells[newB[cells]]
+            from scipy.spatial import cKDTree
+            bidx = np.flatnonzero(band)
+            _d, j = cKDTree(cc[bidx]).query(cB[cells], k=1)
+            grow = BM.grow_cells(m, np.unique(bidx[j]), KEEP_RINGS)
+            k2 = np.zeros(n, bool) if keep is None else keep.copy()
+            k2[grow[band[grow]]] = True
+            rec2 = {k: v for k, v in rec.items() if k not in ("band", "cubes", "aim_non_ortho")}
+            out = _refine(m, patches, pm, picked, area, layers, vol, cc, no0, rec2, scale, target, limit_deg,
+                          threads, keep=k2, rounds=rounds + 1)
+            out.setdefault("band", {})["rounds"] = rounds + 1
+            rec.clear()
+            rec.update(out)
+            return rec
+        M2 = best[1]
+        made2 = np.ones(int(M2["n_cells"]), bool)
+        made2[:int(M2["kept_cells"])] = made
+        made = made2
+        pof = M2["point_of_old"][:nP]
+        cur = M2
+        how.append("band filled again")
+    mm = CS.as_read(cur)
+    # 4. the checks: every kept cell the same cell, every kept point the same number; the area no worse
+    kept = np.flatnonzero(frozen)
+    vol_f, cc_f = CM.volumes_and_centres(mm)
+    okp = pof >= 0
+    had = np.zeros(len(mm["points"]), bool)
+    had[pof[okp]] = True
+    s0, v0 = cell_signatures(m, kept, vol)
+    s1, v1 = cell_signatures(mm, o2n[kept], vol_f, points=had)
+    same = (np.isclose(s0, s1, rtol=0, atol=1e-9 * np.maximum(1.0, np.abs(s0)))
+            & np.isclose(v0, v1, rtol=1e-9, atol=1e-30) & (o2n[kept] >= 0))
+    s2, _v = cell_signatures(mm, o2n[kept], vol_f)
+    rec["outside"] = {"kept_cells_before": int(len(kept)), "kept_cells_after": int(len(kept)),
+                      "cells_changed_outside": int((~same).sum()),
+                      "kept_points_identical": bool(np.array_equal(m["points"][okp], mm["points"][pof[okp]])),
+                      # kept cells beside a cut cube: a point in the middle of a side they share, nothing else
+                      "kept_with_a_side_point": int((same & ~np.isclose(s0, s2, rtol=0,
+                                                                         atol=1e-9 * np.maximum(1.0, np.abs(s0)))).sum())}
+    if rec["outside"]["cells_changed_outside"] or not rec["outside"]["kept_points_identical"]:
+        rec["why"] = "a cell outside the area changed: not written"
+        return rec
+    if np.any(vol_f <= 0):
+        rec["why"] = "a cell came out turned inside out: not written"
+        return rec
+    redone = made.copy()
+    redone[o2n[area & (o2n >= 0)]] = True                 # the area's cells kept with new hanging points
+    no_f = BM.face_non_ortho(mm, mm["points"], cc_f)
+    touch = _faces_of(mm, redone)
+    rec["after"] = {"cells": int(mm["n_cells"]), "area_cells": int(made.sum()),
+                    "area_worst_non_ortho": round(float(no_f[touch].max()), 3),
+                    "worst_non_ortho": round(float(no_f.max()), 3),
+                    "area_size_mm": round(float(np.median(np.cbrt(np.abs(vol_f[made])))) * 1000.0, 4)}
+    rec["edge"] = {"before": edge0, "after": edge_measures(mm, made, np.cbrt(np.abs(vol_f)), no_f, limit_deg)}
+    if _worse(rec, limit_deg):
+        return rec
+    rec["area"]["cells_redone"] = int((o2n < 0).sum())
+    rec["views"] = area_views(mm, made, no_f, cc_f)
+    write(pm, cur)
+    rec["_made"] = (o2n < 0, made)                         # old cells taken out, new cells (kept ones come first)
+    rec.update(ok=True, changed=True, how=", ".join(how))
+    return rec
 
 
 def _after(vol: np.ndarray, cc: np.ndarray, nk: int, kept: np.ndarray, mm: dict,
@@ -1750,6 +2191,18 @@ def rework_words(c: dict, rec: dict, base: str) -> str:
              f"{float(b.get('area_worst_non_ortho') or 0):.1f} -> {float(a.get('area_worst_non_ortho') or 0):.1f} "
              f"degrees; the {int(o.get('kept_cells_after') or 0):,} cells outside are exactly as they were "
              f"({float(rec.get('seconds') or 0):.0f} s)")
+    cubes = rec.get("cubes") or {}
+    if int(cubes.get("cut") or 0):
+        steps = [int(x) for x in cubes.get("by_steps") or []]
+        most = max((k for k, n in enumerate(steps) if n), default=1)
+        words += (f"; {int(cubes['cut']):,} cubes cut into eight"
+                  + (f" (up to {most} times, finest at the middle)" if most > 1 else "")
+                  + ", 2:1 to the cubes round them like the base build")
+        if (rec.get("band") or {}).get("fills"):
+            words += "; the thin band of tetrahedra by the wall filled again to meet them"
+        side = int((rec.get("outside") or {}).get("kept_with_a_side_point") or 0)
+        if side:
+            words += f"; {side:,} cells outside took a point in the middle of a side they share (same shape and volume)"
     lay = (rec.get("layers") or {}).get("built")
     if lay:
         words += (f"; {int(lay.get('border_nodes_kept') or 0)} wall points at the edge keep their old stack, the "

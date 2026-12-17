@@ -136,14 +136,13 @@ def test_tmp96_a_box_of_cubes_redone_finer_keeps_every_cube_outside(tmp_path):
     after = _valid(tmp_path)
     assert all(after[k] for k in ("positive", "closed", "pointing", "upper", "unique_faces")), after
     assert after["volume"] == pytest.approx(before["volume"], rel=1e-9)
-    assert rec["area"]["cells_redone"] == 27                       # the 3 x 3 x 3 cubes whose centres are inside
+    # the 3 x 3 x 3 cubes whose centres are inside, each cut into eight (2:1 to the cubes round them, which take a
+    # point in the middle of the sides they share and keep their shape), no tetrahedra
+    assert rec["cubes"]["cut"] == 27
     o = rec["outside"]
-    assert o["cells_changed_outside"] == 0 and o["kept_points_identical"] and o["kept_cells_after"] == 512 - 27
-    assert rec["after"]["area_cells"] > 27 * 5                     # 5 mm tetrahedra in 10 mm cubes
-    m = CM.read(tmp_path)
-    kind = CM.kind_of_cells(m)
-    # the cubes round the hole are polyhedra now (their square face on the hole split in two), the rest still cubes
-    assert int((kind == LR.POLY).sum()) > 0 and int((kind == LR.HEX).sum()) + int((kind == LR.POLY).sum()) == 485
+    assert o["cells_changed_outside"] == 0 and o["kept_points_identical"] and o["kept_with_a_side_point"] > 0
+    kind = CM.kind_of_cells(CM.read(tmp_path))
+    assert int((kind == LR.TET).sum()) == 0 and after["cells"] == 512 + 7 * 27
 
 
 def test_tmp96_the_layers_stay_when_the_fill_round_them_is_redone(tmp_path):
@@ -182,9 +181,11 @@ def test_tmp96_a_rework_that_cannot_finish_leaves_the_mesh_as_it_was(tmp_path, m
     def broken(*a, **k):
         raise RuntimeError("the fill stopped")
 
+    from meshpipeline.engines.bodyfit import cube_split as CS
     monkeypatch.setattr(LR, "fill", broken)
+    monkeypatch.setattr(CS, "split", broken)
     rec = LR.rework(tmp_path, {"box": [15, 15, 15, 45, 45, 45]}, "remesh_size", {"size_mm": 5.0})
-    assert not rec["ok"] and not rec["changed"] and "fill" in rec["why"]
+    assert not rec["ok"] and not rec["changed"] and "fill stopped" in rec["why"]
     assert _hash(tmp_path) == h0
 
 
