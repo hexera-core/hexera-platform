@@ -167,12 +167,12 @@ def test_a_scout_no_worker_ever_picked_up_reads_as_such_once_the_time_box_fails_
     assert view["can_retry"] is True and view["advice"].startswith("Try again")
 
 
-def test_a_naming_that_failed_keeps_the_picture_and_says_to_name_it_by_hand():
+def test_a_naming_that_failed_keeps_the_picture_and_goes_on_with_the_measured_openings():
     stored = {"status": "failed", "written_at": T0 + 300, "step": "naming", "retry": "naming",
               "reason": "the naming step did not answer", "timed_out": True, "seconds": 20.0}
     view = _view(stored, {"requested_at": T0 + 200}, _scout_record("pictures", DONE_STEPS), now=T0 + 400)
     assert view["current"] == "Naming what it sees took too long." and view["reason"] == ""
-    assert "name the openings on it yourself" in view["advice"]
+    assert "goes on with the openings as measured" in view["advice"] and "Proceed" not in view["advice"]
     assert _states(view)["pictures"] == "done" and _states(view)["naming"] == "failed"
 
 
@@ -371,7 +371,8 @@ def test_an_fea_measurement_running_long_and_failing_is_said_in_fea_words():
               "reason": "the naming step did not answer", "timed_out": True, "seconds": 20.0}
     failed = _view(stored, asked, rec, now=T0 + 400)
     assert failed["current"] == "Measuring the walls and hot spots took too long."
-    assert failed["advice"].startswith("The part is drawn: check its size and unit") and _no_cfd_words(failed) == []
+    assert failed["advice"].startswith("The part is drawn and goes on as measured") and _no_cfd_words(failed) == []
+    assert "Proceed" not in failed["advice"]
 
 
 def test_a_stored_fea_measurement_marks_the_check_as_fea_without_the_words():

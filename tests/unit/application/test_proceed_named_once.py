@@ -19,7 +19,7 @@ def _proceed_words() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for f in UI.rglob("*.js"):
         s = f.read_text(encoding="utf-8")
-        said = re.findall(r'class="gc-proceed"[^>]*>([^<]+)</button>', s)
+        said = re.findall(r'class="gc-proceed[^"]*"[^>]*>([^<]+)</button>', s)
         # the text a button gets back after "Confirming…" when the confirm failed
         said += [m for m in re.findall(r"""btn\.textContent\s*=\s*["']([^"']+)["']""", s) if "proceed" in m.lower()]
         if said:
@@ -32,6 +32,8 @@ def test_every_confirm_button_reads_proceed():
     assert words, "no confirm button found"
     wrong = {f: w for f, w in words.items() if any(x != "Proceed" for x in w)}
     assert not wrong, wrong
+    # INFO-ONLY (17 Dec): the one Proceed is the chat's plan bar - no panel holds one
+    assert set(words) == {"render/stage.js"}, words
 
 
 def test_the_chat_names_the_same_button():

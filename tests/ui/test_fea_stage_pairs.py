@@ -1,4 +1,4 @@
-# Responsibility: Verify an FEA assembly's stage lists every pair of parts (PLAN-fea-19/20) with what was measured and a type to pick: each pair follows the whole-assembly answer and the small-gap switch until the user sets it, a pair the user set keeps their choice, an overlap says which part keeps its full shape and lets the user pick the other, and the confirmation carries every pair as it was left.
+# Responsibility: Verify an FEA assembly's stage lists every pair of parts (PLAN-fea-19/20) with what was measured and how the rule joins it - read-only (INFO-ONLY, 17 Dec: a pair joined another way is said in the chat) - an overlap says which part keeps its full shape, and the part goes on by itself with no pair answer in it (the server keeps the rule's).
 # Boundaries: the skin is built through the worker's own code from a tube made here; the FEA view is the server's own (application/fea_check.assembly_view) over an assembly record written here. Only the network is stood in for.
 from __future__ import annotations
 
@@ -37,49 +37,31 @@ def _check() -> dict:
 
 
 def _rows(live, sid: str) -> list:
-    # by pair key: the small gaps sit under their own switch, apart from the other joins
+    # by pair key: the small gaps sit under their own line, apart from the other joins
     return sorted(live.evaluate(f"""[...document.querySelectorAll('#gstage-{sid} .fea-pair')].map((r) => [
-      r.dataset.key, r.querySelector('.fea-pair-type').value, r.querySelector('.fea-pair-what').textContent.trim(),
+      r.dataset.key, r.querySelector('.fea-pair-type').textContent.trim(), r.querySelector('.fea-pair-what').textContent.trim(),
       r.querySelector('.fea-pair-why').textContent.trim(),
-      r.querySelector('.fea-pair-keep') ? r.querySelector('.fea-pair-keep').value : null])"""))
+      r.querySelector('.fea-pair-keep') ? r.querySelector('.fea-pair-keep').textContent.trim() : null])"""))
 
 
-def _set(live, sid: str, selector: str, value) -> None:
-    live.evaluate(f"""(() => {{
-      const el = document.querySelector('#gstage-{sid} {selector}');
-      if (el.type === 'checkbox' || el.type === 'radio') el.checked = {str(bool(value)).lower()};
-      else el.value = {value!r};
-      el.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
-
-
-def test_every_pair_is_listed_set_one_by_one_and_confirmed(live):
+def test_every_pair_is_listed_read_only_and_the_part_goes_on_with_the_rules_joins(live):
     sid = "feapairs"
-    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check())
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(), go=True)
     rows = _rows(live, sid)
     assert [r[0] for r in rows] == ["Part_1|Part_2", "Part_1|Part_3", "Part_2|Part_4"]
-    assert [r[1] for r in rows] == ["bonded", "bonded", "bonded"]
+    assert [r[1] for r in rows] == ["Bonded", "Bonded", "Bonded"], rows
     assert "touch over 400 mm²" in rows[0][2] and "sit 0.2 mm apart" in rows[1][2]
     assert "pass into each other (18% of the smaller part, about 0.9 mm deep)" in rows[2][2]
     # the smaller body keeps its full shape where they pass into each other
-    assert rows[2][4] == "Part_4"
-    # the user sets one pair; the whole-assembly answer then moves only the others
-    _set(live, sid, '.fea-pair[data-key="Part_1|Part_2"] .fea-pair-type', "off")
-    _set(live, sid, 'input[name="fea-connection"][value="contact"]', True)
-    rows = _rows(live, sid)
-    assert [r[1] for r in rows] == ["off", "contact", "contact"]
-    assert rows[0][3] == "Set by you for this pair." and "Contact, the answer for the whole assembly" in rows[1][3]
-    # the small-gap switch off: the small-gap pair is Off, said why
-    _set(live, sid, 'input[name="fea-gap-joins"]', False)
-    rows = _rows(live, sid)
-    assert rows[1][1] == "off" and "switched off" in rows[1][3]
-    # the other part keeps the overlap, as the user says
-    _set(live, sid, '.fea-pair[data-key="Part_2|Part_4"] .fea-pair-keep', "Part_2")
-    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
-    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
+    assert rows[2][4] == "Pin keeps its full shape where they overlap.", rows[2]
+    # nothing to pick: no type select, no keep select, no small-gap switch, no whole-assembly radio
+    controls = live.evaluate(f"""[...document.querySelectorAll('#gstage-{sid} .fea-panel :is(input, select, textarea, '
+      + 'button:not([aria-expanded]))')].map((e) => e.className || e.tagName)""")
+    assert controls == [], controls
+    # it goes on by itself; the joins are the rule's, so none is sent (the server fills them from its own check)
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the part to go on by itself")
     body = live.evaluate(f"window.__confirmed['{sid}']")
-    assert body["fea_connection"] == "contact" and body["fea_gap_joins"] is False
-    assert body["fea_pairs"] == {"Part_1|Part_2": {"type": "off"}, "Part_1|Part_3": {"type": "off"},
-                                 "Part_2|Part_4": {"type": "contact", "keep": "Part_2"}}
+    assert "fea_pairs" not in body and "fea_connection" not in body and "fea_gap_joins" not in body, body
     assert_clean(live, "an FEA assembly's pair list")
 
 
@@ -123,7 +105,7 @@ def test_the_assembly_panel_is_folded_named_for_its_file_and_lists_each_gap_once
                  !w.querySelector(':scope > .fea-sec-body').closest('[hidden]')]),
                partsFold: root.querySelector('.fea-parts-fold > .fea-fold-body').hidden,
                head: sec.querySelector('.fea-sec-sum').textContent,
-               seg: [...sec.querySelectorAll('.fea-sec-head input[name="fea-connection"]')].map((r) => [r.value, r.checked]),
+               conn: (sec.querySelector('.fea-conn-said') || {{}}).textContent || '',
                gapRows: [...root.querySelectorAll('.fea-gap-rows .fea-pair')].map((r) => r.dataset.key),
                joinRows: [...root.querySelectorAll('.fea-itfs:not(.fea-gap-rows) .fea-pair')].map((r) => r.dataset.key),
                gapLists: root.querySelectorAll('.fea-gap-list').length,
@@ -132,24 +114,24 @@ def test_the_assembly_panel_is_folded_named_for_its_file_and_lists_each_gap_once
                  .filter((e) => e.textContent.includes('Boss')).length, fuseNote: text.includes('across a small gap'),
                timeNote: text.includes('not all measured'), clean: root.querySelector('.fea-clean').textContent.trim(),
                cleanBtn: !!root.querySelector('.fea-clean-btn'),
-               hint: root.querySelector('.gc-unit-hint').dataset.sure,
+               doubt: !!root.querySelector('.gc-unit-hint[data-check], .gc-unit-other'),
                reachShown: [...root.querySelectorAll('.fea-pair-reach')].filter((r) => !r.closest('[hidden]')).length,
                question: !!root.querySelector('.fea-q')}}; }})()""")
     # THE TITLE IS THE FILE'S, never the first body's; the purpose beside it
     assert s["title"] == "frame assembly" and "Bolt M8x35" not in s["title"] and s["tag"] == "FEA"
-    # THE JOINS ALWAYS SHOWN, no toggle, its header one line: how many parts and joins, and the one answer as a
-    # switch; only the extra (the parts list) folds
+    # THE JOINS ALWAYS SHOWN, no toggle, its header one line: how many parts and joins, and the rule's answer said
+    # under it (never a pick); only the extra (the parts list) folds
     assert s["folds"] == [[True, True]] and s["partsFold"]
-    assert s["head"] == "4 parts · 3 joins" and s["seg"] == [["bonded", True], ["contact", False]]
-    # THE SMALL GAPS LISTED ONCE: the gap pair under its one switch, the others apart; no second list, and the
+    assert s["head"] == "4 parts · 3 joins" and s["conn"].startswith("Bonded"), s
+    # THE SMALL GAPS LISTED ONCE: the gap pair under its one line, the others apart; no second list, and the
     # fuse's note that says the same gaps again is left out (the note about timing stays, folded)
     assert s["gapRows"] == ["Part_1|Part_3"] and s["joinRows"] == ["Part_1|Part_2", "Part_2|Part_4"]
-    assert s["gapLists"] == 0 and s["gapBoxes"] == 1 and not s["fuseNote"] and s["timeNote"]
+    assert s["gapLists"] == 0 and s["gapBoxes"] == 0 and not s["fuseNote"] and s["timeNote"]
     assert s["bossMentions"] == 2                       # its one gap row (its line and that row), no other line
     # the clean check in one line; the reach tucked behind each pair; no question paragraph
     assert s["clean"] == "✓Clean" and not s["cleanBtn"] and s["reachShown"] == 0 and not s["question"]
-    # a unit the file states needs no line under the box
-    assert s["hint"] == "1"
+    # a unit the file states needs no doubt said
+    assert s["doubt"] is False
     # a join's mark clicked on the part opens the fold and lights its row; its line opens what is behind it
     got = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{sid}');
@@ -180,9 +162,10 @@ def test_an_assembly_measured_later_lands_as_its_own_fold_and_keeps_what_was_ope
     s = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{sid}');
       const asm = root.querySelector('.fea-assembly');
-      return [!!asm.closest('.fea-facts'), asm.nextElementSibling.classList.contains('gc-actions'),
+      const next = asm.nextElementSibling;
+      return [!!asm.closest('.fea-facts'), ['fea-plan', 'fea-blocked', 'fea-end'].some((c) => next.classList.contains(c)),
               root.querySelectorAll('.fea-pair').length]; }})()""")
-    assert s == [False, True, 3]                     # after the key facts, before Proceed - never among the facts
+    assert s == [False, True, 3]                     # after the key facts, at the panel's end - never among the facts
     # opened, it stays open when a later view says more
     live.evaluate(f"document.querySelector('#gstage-{sid} .fea-parts-fold > .fea-fold-btn').click()")
     more = json.loads(json.dumps(full))

@@ -39,7 +39,8 @@ def test_the_marks_are_stripped_in_the_conversation_and_plain_text_is_untouched(
 def test_the_hold_follows_what_the_poll_saw(live):
     # a drawing reply that arrives after the poll already knows the outcome installs the hold
     # that matches: none once the check gave up or was confirmed, the stage's once the stage is
-    # open, the drawing hold otherwise; and Proceed (releaseHold) opens the box again
+    # open, the drawing hold otherwise; and Proceed (releaseHold) opens the box again. INFO-ONLY (17 Dec): no panel
+    # holds the box - a thermal model's neither
     out = live.evaluate("""(async () => {
       const c = await import('/static/js/shell/composer.js');
       c.mountComposer();
@@ -56,7 +57,6 @@ def test_the_hold_follows_what_the_poll_saw(live):
       return r;
     })()""", timeout=60)
     # RENDER FIRST (Areen, 10 Dec): the chat stays open while the part is drawn and while the route's screen is up
-    for k in ("drawing", "released", "over", "done", "ready", "afterProceed"):
+    for k in ("drawing", "released", "over", "done", "ready", "thermal", "afterProceed"):
         assert out[k]["disabled"] is False and out[k]["held"] is False, (k, out)
-    # only a thermal model's own panel (an ECXML file) still holds the box until it is answered
-    assert out["thermal"]["disabled"] is True and out["thermal"]["placeholder"] == "Finish on the panel →"
+        assert out[k]["placeholder"] != "Finish on the panel →", (k, out)

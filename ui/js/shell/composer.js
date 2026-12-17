@@ -16,6 +16,7 @@ import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupp
   from "./intake_formats.js";
 import { get as getState, isTerminal, set as setState } from "../core/state.js";
 import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
+import { goesOnLater } from "../render/geometry_form.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
 import { sayDoing } from "../render/thinking.js";
@@ -40,8 +41,6 @@ let deps = {
   supportedCopy() {},
   // the geometry check's labelled picture and proposal, with the confirm action to call
   geometryCheck() {},
-  // the card that stands in when the stage cannot draw, following the check in place
-  geometryCard() {},
   // the check's live line in the conversation (render/check_progress.js), fed by the poll
   checkProgress() {},
   // the buttons under an application question (what the mesh is for, an FEA part's analysis
@@ -385,7 +384,8 @@ async function pickUpAfterConfirm(sessionId, since) {
 
 /* THE CHAT STAYS OPEN (render first, Areen 10 Dec; it used to close from "drawing your part" until Proceed). The
    server keeps a message typed while the part is checked (application/geometry_hold) and the route's screen goes on
-   by itself, so nothing typed can run the intake past it. Only a thermal model's own panel still holds the box. */
+   by itself, so nothing typed can run the intake past it. INFO-ONLY (Areen, 17 Dec): no panel holds the box - a
+   thermal model's included - since every panel is information only and the chat is the one place to type. */
 const DRAWING_PREFIX = "GEOMETRY CHECK (drawing your part):";
 let _holdTimer = null, _held = false;
 // what the poll last saw of the check, so a chat reply that arrives late installs the hold that
@@ -393,26 +393,18 @@ let _holdTimer = null, _held = false;
 let _checkState = null;
 // what the stage waits on: the openings of a part, or the detail level of a thermal model
 let _checkMode = "";
-/* WHILE THE STAGE IS UP, EVERY SETTING IS MADE ON IT (Areen, 2026-11-13): the box is closed and points
-   at the panel for as long as the stage waits on Proceed - no clock lets it go, so the chat and the
-   stage never ask the same thing at once */
-const STAGE_HINT = "Finish on the panel →";
-function stageWait() { return STAGE_HINT; }
 let _stageOpen = false;
+// the last refusal of the confirm said in the chat, so a stage trying again says it once
+let _refusalSaid = "";
 // the open stage, so a flow the user says in the chat (the flow-kind question's buttons) reaches its form
 let _stage = null;
 let _holdMs = 0;
-/* D1: how long a words-opened flow screen waits on the naming before it shows its Proceed (the measured part is
-   enough to go on; the model's names are an improvement, not a gate) */
+/* D1: how long a words-opened flow screen waits on the naming before it goes on by itself with the measured part
+   (the model's names are an improvement, not a gate) */
 export const NAMING_GRACE_MS = 45 * 1000;
 let _namingGraceMs = NAMING_GRACE_MS;
 /* support hook for the ui tier: a short grace (null: back to NAMING_GRACE_MS) */
 export function setNamingGrace(ms) { _namingGraceMs = ms == null ? NAMING_GRACE_MS : ms; }
-function holdInput(placeholder, ms) {
-  _held = true; disableInput(); setPlaceholder(placeholder);
-  _holdMs = ms;
-  clearTimeout(_holdTimer); _holdTimer = ms ? setTimeout(releaseHold, ms) : null;
-}
 /* a hold whose check is still at work (its worker beating) is not let go on the clock: each live
    poll starts its wait again, so a big file is not released into the chat mid-drawing */
 function keepHolding() {
@@ -421,9 +413,8 @@ function keepHolding() {
 }
 export function holdForDrawing() {
   if (_checkState === "done" || _checkState === "over") return enableInput();
-  if (_stageOpen) return holdInput(stageWait(), 0);
   // RENDER FIRST (Areen, 10 Dec): the chat stays open the whole time - while the part is drawn and while the route's
-  // screen is up; only a thermal model's own panel (above) holds it
+  // screen is up (INFO-ONLY: no panel holds it)
   if (_held) return releaseHold();
   return enableInput();
 }
@@ -435,10 +426,9 @@ export function releaseHold() {
 export function isHeld() { return _held; }
 /* support hook for the ui tier: what the poll has seen and whether the box is held */
 export function holdState() { return { held: _held, check: _checkState, stage: _stageOpen }; }
-/** The stage opened (true) or went (false): while it is up the box stays closed, pointing at it. */
+/** The stage opened (true) or went (false). The box stays open either way (INFO-ONLY). */
 export function noteStageOpen(open) {
   _stageOpen = !!open;
-  if (_stageOpen) holdInput(stageWait(), 0);
 }
 export function noteCheckState(s) { _checkState = s; }
 
@@ -459,22 +449,22 @@ export async function watchGeometryCheck(sessionId) {
   // open stage's (the purpose settled, or changed, after it opened) re-opens it as that one, so an
   // FEA part never keeps the flow form, its far field and its stickers (shared dev, 3 Nov)
   // ("view": RENDER FIRST - nothing said yet, the part alone with the chat open beside it)
-  const kindOf = (d) => (d.thermal ? "thermal" : d.fea ? "fea" : d.route ? "flow" : "view");
-  // RENDER FIRST (Areen, 10 Dec): the route's own screen (FEA, internal or external CFD) asks nothing - it goes on by
-  // itself with its defaults (viewer/geometry_stage goOnByItself) and the chat stays open; only a thermal model's
-  // own panel (an ECXML file) still holds the box until it is answered
-  const routed = (d) => (d.thermal ? d : { ...d, go: true });
-  const holds = () => stageKind === "thermal";
+  const kindOf = (d) => (d.thermal ? "thermal" : d.fea || d.route === "fea" ? "fea" : d.route ? "flow" : "view");
+  // RENDER FIRST (Areen, 10 Dec) + INFO-ONLY (Areen, 17 Dec): every route's own screen (FEA, internal or external
+  // CFD, a thermal model) is the part and one read-only panel - the same screen however the timing fell; it goes on
+  // by itself with what the check measured (viewer/geometry_stage autoGo) and the chat stays open; the chat's words
+  // change anything, and its plan bar is the one Proceed
+  const holds = () => false;
   // a flow screen goes on once the part is named and the chat has nothing waiting on the user (through or around)
-  // D1 (the yacht, 11 Dec: "Naming what it sees" for 9 min, no Proceed): past NAMING_GRACE_MS of naming its Proceed
-  // shows, so he can go on now with the measured part; the screen still goes on by itself when the naming lands
+  // D1 (the yacht, 11 Dec: "Naming what it sees" for 9 min): past NAMING_GRACE_MS of naming it goes on by itself
+  // with the measured part; the model's names, when they land later, reach it as an amendment
   let namingSince = 0;
   const pace = (d) => {
     if (!stage || stageKind !== "flow" || !stage.hold || !d) return;
     if (d.status !== "ready" || d.named === false) {
-      stage.hold("naming");
       if (d.status === "scouted" && !namingSince) namingSince = Date.now();
-      if (namingSince && Date.now() - namingSince > _namingGraceMs && stage.showProceed) stage.showProceed();
+      if (namingSince && Date.now() - namingSince > _namingGraceMs) stage.goOn();
+      else stage.hold("naming");
     }
     else if (d.ask && d.ask.reply) stage.hold("ask");
     else stage.goOn();
@@ -523,7 +513,16 @@ export async function watchGeometryCheck(sessionId) {
       // limit, 503 after 300 s, with the confirmation already kept): the check says so, and the way on is that of a
       // turn that came back empty - never an error on a panel that has already gone
       const held = body && body.amend ? null : await landedConfirmation(sessionId);
-      if (!held) { clear(); throw e; }
+      if (!held) {
+        clear();
+        // INFO-ONLY: a refusal that does not clear by itself is a question for the user, and the chat is where it is
+        // asked - said once per wording (the stage sends the same facts again only after the chat's words moved them)
+        const why = (e && e.message) || "";
+        if (!(body && body.amend) && why && !goesOnLater(why) && why !== _refusalSaid) {
+          _refusalSaid = why; deps.chat("assistant", why);
+        }
+        throw e;
+      }
       reply = { ok: true, message: held.message || "", next: null };
     }
     clear();
@@ -597,6 +596,12 @@ export async function watchGeometryCheck(sessionId) {
       // VIEW-2: so is one whose plan is still sizing - it goes on by itself, and the plan lands after Proceed: told it,
       // the stage puts its Sizes switch on the part (12 Dec, V2 live: the watch stopped here and the switch never came)
       if (stage && stage.awaitsShell) { safeUpdate(stage, d); shellSig = shellSigOf(d); confirmedSeen = awaitsAfter(); }
+      // THE NAMES CAN LAND AFTER THE PART WENT ON (past the naming's grace, D1): a flow screen is told the named check
+      // once it is in and sends the names on as an amendment (geometry_stage update); until then the watch waits
+      if (stage && stageKind === "flow" && !confirmedSeen) {
+        if (d.status === "scouted" || d.named === false) { await new Promise((r) => setTimeout(r, CHECK_POLL_MS)); continue; }
+        if (d.status === "ready") safeUpdate(stage, d);
+      }
       if (!confirmedSeen) return;
       await new Promise((r) => setTimeout(r, CHECK_POLL_MS));
       continue;
@@ -604,7 +609,7 @@ export async function watchGeometryCheck(sessionId) {
     if (stage && d && d.skin && (d.thermal || d.route) && kindOf(d) !== stageKind) {
       try { stage.release(); } catch (e) { console.warn("geometry stage: release failed", e); }
       stageKind = kindOf(d);
-      stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn);
+      stage = _stage = await deps.geometryCheck(sessionId, d, confirmFn, retryFn);
       if (stage === null) stageFailed = true;
       noteStageOpen(!!stage && holds()); pace(d);
     }
@@ -643,7 +648,6 @@ export async function watchGeometryCheck(sessionId) {
       }
       _checkState = "over"; _stageOpen = false;
       releaseHold();
-      if (stageFailed) deps.geometryCard(d);     // the card keeps the part; Proceed follows the unit
     } else if (status === "failed" && stage) {
       // the naming gave up after the stage opened: the code's labels stand, the user proceeds -
       // or runs the naming again from the stage, so the watch goes on
@@ -656,13 +660,12 @@ export async function watchGeometryCheck(sessionId) {
       // file says it all by itself, so it opens at once.
       if (d.skin && !stage && !stageFailed && (d.thermal || d.route)) {
         stageKind = kindOf(d);
-        stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn);   // null: cannot draw
-        if (stage === null) stageFailed = true;                               // the card stands in
+        stage = _stage = await deps.geometryCheck(sessionId, d, confirmFn, retryFn);   // null: cannot draw
+        if (stage === null) stageFailed = true;
         // the part is on the stage (a preview while a big file is still measured): a thermal panel holds the box
         else { noteStageOpen(holds()); pace(d); }
       }
       if (stage) { safeUpdate(stage, d); pace(d); }   // the banner: waiting on the chat, the unit, or the naming
-      else if (stageFailed) deps.geometryCard(d);   // the card's Proceed follows the unit, in place
     } else if (status === "ready" && d.named !== false && (!stage || stageKind === "view") && !stageFailed
                && !(d.thermal || d.route)) {
       // NAMED BEFORE THE PURPOSE WAS SAID: the stage waits for the user's words, as it does on a scouted check. It
@@ -678,12 +681,11 @@ export async function watchGeometryCheck(sessionId) {
         // THE SHELL CHECK LANDS AFTER THE CHECK IS READY (it starts with the FEA naming): the stage is told
         // only when the shell view moves, never the whole check on every poll
         followShell(d);
-        if (!stage && stageFailed) deps.geometryCard(d);   // the card follows a changed analysis too
       } else if (!readySeen || !waitingFull) {
         _checkState = "ready";
         if (stage) safeUpdate(stage, d);
         else if (!readySeen) {
-          stageKind = kindOf(d); stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn); }
+          stageKind = kindOf(d); stage = _stage = await deps.geometryCheck(sessionId, d, confirmFn, retryFn); }
         if (stage) { noteStageOpen(holds()); pace(d); }
         else if (isHeld()) releaseHold();
       }

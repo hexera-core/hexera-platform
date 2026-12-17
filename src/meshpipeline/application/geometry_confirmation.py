@@ -992,10 +992,10 @@ PREVIEW_HOLD_S = 60.0
 #: held at most; the hold is counted from when the preview was first stored (`preview_at`), never from the check's
 #: latest write (a naming landed on the preview, the size choice stored on it: each rewrite restarted the minute)
 RULE_HOLD_WORDS = "CHAT-N8"
-STILL_MEASURING = ("Still measuring your part: its openings and the clean check are not in yet. Press Proceed again "
-                   "in {s} s at most - it goes on then, with or without them.")
-STILL_MEASURING_FEA = ("Still measuring your part: its walls and the clean check are not in yet. Press Proceed again "
-                       "in {s} s at most - it goes on then, with or without them.")
+STILL_MEASURING = ("Still measuring your part: its openings and the clean check are not in yet. It goes on by itself "
+                   "in {s} s at most, with or without them.")
+STILL_MEASURING_FEA = ("Still measuring your part: its walls and the clean check are not in yet. It goes on by itself "
+                       "in {s} s at most, with or without them.")
 
 
 def preview_hold(stored_check: dict | None, now: float, *, fea: bool = False) -> str:
@@ -1020,11 +1020,10 @@ def preview_hold(stored_check: dict | None, now: float, *, fea: bool = False) ->
 
 FLOW_SAID_RULE = "FLOW-said"
 SAID_INSIDE_STILL_MEASURING = ("You said the fluid flows inside the part, and its open ends are still being found. "
-                               "Wait a moment for them to show, then press Proceed - or pick \"around the part\" "
-                               "again once they show if you meant the flow outside it.")
-SAID_INSIDE_NO_ENDS = ("You said the fluid flows inside the part, but its open ends were not found. Mark the two "
-                       "ends as inlet and outlet on the part, or pick \"around the part\" to mesh the flow outside "
-                       "it instead.")
+                               "It goes on by itself once they show - say \"around the part\" if you meant the "
+                               "flow outside it.")
+SAID_INSIDE_NO_ENDS = ("You said the fluid flows inside the part, but its open ends were not found. Tell me where "
+                       "the fluid goes in and out, or say \"around the part\" to mesh the flow outside it instead.")
 
 
 def _user_words(messages) -> str:

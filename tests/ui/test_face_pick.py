@@ -88,10 +88,8 @@ def _state(live) -> dict:
 def test_a_click_on_the_settled_part_picks_the_face(live):
     sid = "facepick"
     _open(live, sid)
-    # THE PANEL IS OPEN: a click on the part is what it always was - no face asked for, nothing on screen
-    _click(live, sid)
-    s = _state(live)
-    assert s["asked"] == 0 and s["chat"] == [] and s["lit"] == 0
+    # INFO-ONLY (17 Dec): the part goes on by itself the moment it is in - there is no Proceed to wait for - and once
+    # it is settled beside the conversation a plain click on it is a face pick
     _proceed(live, sid)
     live.wait_for(f"document.getElementById('gstage-{sid}').classList.contains('iv-plain')", timeout=10,
                   what="the stage to settle")

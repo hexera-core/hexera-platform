@@ -1,17 +1,16 @@
-// Responsibility: Build the FEA part check - the "Your part" panel beside the part: a header (the part's or
-// file's name and a purpose tag), a few key facts (size, the unit box, how many parts, the clean check in one
-// line, the thinnest wall), then sections that are always shown: the hot spots the mesh is refined at (shown
-// only: version 1 refines them all automatically), the shell (only when the user's words asked for one) and,
-// for an ASSEMBLY, its joins - the one Bonded / Contact answer in the section's header, each pair with its own
-// type to pick (PLAN-fea-19/20), and the small-gap switch once with its gaps listed once. Only the extra detail
-// folds: each hot-spot type's list, a pair's reach and which part keeps an overlap, the parts list, the notes,
-// what is not in the shell. Proceed sits at the foot. It also reads the answer back out of the panel.
-// Boundaries: markup and a reading of it. No fluid, no openings, no flow axis and no stickers: an FEA part is
-// meshed as itself. It fetches nothing and starts no run; the stage and the card both use it, and confirming
-// is the callback they were handed.
-import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
+// Responsibility: Build the FEA part check - the "Your part" panel beside the part, READ ONLY (Areen, 17 Dec: "This
+// panel should just show that general information. It shouldn't have a proceed button or anything."): a header (the
+// part's or file's name and a purpose tag), a few key facts (size, the unit it was read in, how many parts, the clean
+// check in one line, the thinnest wall), then sections that are always shown: the hot spots the mesh is refined at,
+// the shell (only when the user's words asked for one) and, for an ASSEMBLY, its joins - how the parts are joined by
+// the rule, each pair's type and the small gaps listed once. Only the extra detail folds. No Proceed, no input, no
+// picker, no switch: every decision is said in the chat, and the chat's plan bar holds the one Proceed. It also builds
+// the body the part's confirmation sends - the part as measured, every answer left to the server's rule.
+// Boundaries: markup and the body. No fluid, no openings, no flow axis and no stickers: an FEA part is meshed as
+// itself. It fetches nothing and starts no run; the stage and the card both use it, and confirming is the callback
+// they were handed.
 import { esc, realName } from "../core/format.js";
-import { bindUnit, shown, unitBoxHtml, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
+import { bindUnit, shown, unitFactHtml, unitOf } from "./geometry_form.js";
 
 /* LENGTHS AS PEOPLE READ THEM: a part under about a metre in a file drawn in metres is shown in
    millimetres ("36.5 mm", not "0.0365 m"); the unit box still says the file's own unit. The served
@@ -177,130 +176,54 @@ function pairKind(r) {
   return "touch";
 }
 
-/** The type a pair takes by rule under the stage's answers (the server's `defaults`, by
+/** The type a pair takes by rule under the assembly's answers (the server's `defaults`, by
  *  "bonded|on" = Bonded with small gaps joined, ...). */
 export function pairDefault(r, conn, gapOn) {
   const k = `${conn === "contact" ? "contact" : "bonded"}|${gapOn === false ? "off" : "on"}`;
   return ((r.defaults || {})[k]) || r.type || "bonded";
 }
 
-/** One pair's row: its tag, its two parts, what was measured in a word, its type to pick; behind the row
- *  (a click opens it) what was measured in full, the reason, which part keeps an overlap and the reach. */
+/** A pair's type in the panel's own word ("Bonded"), from the server's list of types. */
+const typeWord = (key, types) => ((types || []).find((t) => t.key === key) || {}).label || String(key || "");
+
+/** One pair's row: its tag, its two parts, what was measured in a word, how it is joined; behind the row (a click
+ *  opens it) what was measured in full, the reason, which part keeps an overlap and the reach. Read only: a pair the
+ *  user wants joined another way is said in the chat. */
 function pairRowHtml(r, tag, label, types, k0) {
   const [a, b] = r.parts || ["?", "?"];
   const name = (id) => label[id] || id;
-  const opts = types.map((t) => `<option value="${attr(t.key)}"${t.key === r.type ? " selected" : ""}>${esc(t.label)}</option>`).join("");
-  const keep = r.keep ? `<select class="fea-pair-keep" data-key="${attr(r.key)}" aria-label="${attr(`Which part keeps its full shape where ${a} and ${b} overlap`)}">
-        ${[a, b].map((p) => `<option value="${attr(p)}"${p === r.keep ? " selected" : ""}>${esc(name(p))} keeps its shape</option>`).join("")}</select>` : "";
-  // THE WAY ON FROM AN OPEN PAIR (PLAN-fea-21): a reach of the user's own, for a bonded pair; blank keeps the
-  // measured reach (a small gap) or the solver's default (parts that touch)
-  const reach = `<label class="fea-pair-reach-l"${r.type === "bonded" ? "" : " hidden"}>reach <input class="fea-pair-reach" type="number" min="0" step="any" data-key="${attr(r.key)}" aria-label="${attr(`Reach for ${a} and ${b}, in mm`)}" title="${attr(r.reach_mm != null ? `Blank: the measured reach, ${n3(r.reach_mm)} mm` : "Blank: the solver's own default")}" placeholder="${attr(r.reach_mm != null ? n3(r.reach_mm) : "auto")}"${r.type === "bonded" ? "" : " hidden"}> mm</label>`;
-  return `<li class="fea-spot-row fea-itf-row fea-pair ${attr(r.kind || "touching")}" data-spot="${attr(tag)}" data-key="${attr(r.key)}" data-fold="pair:${attr(r.key)}"
-      data-defaults="${attr(JSON.stringify(r.defaults || {}))}" data-whys="${attr(JSON.stringify(r.why || {}))}">
+  const type = pairDefault(r, k0.split("|")[0], k0.split("|")[1] !== "off");
+  const keep = r.keep ? `<span class="fea-pair-keep">${esc(name(r.keep))} keeps its full shape where they overlap.</span>` : "";
+  const reach = type === "bonded" && r.reach_mm != null ? `<span class="fea-pair-reach">Joined across up to ${esc(n3(r.reach_mm))} mm.</span>` : "";
+  return `<li class="fea-spot-row fea-itf-row fea-pair ${attr(r.kind || "touching")}" data-spot="${attr(tag)}" data-key="${attr(r.key)}" data-fold="pair:${attr(r.key)}">
       <div class="fea-pair-line"><span class="fea-spot-id">${esc(tag)}</span>
         <span class="fea-pair-name" title="${attr(`${name(a)} and ${name(b)}`)}">${esc(name(a))} – ${esc(name(b))}</span>
         <span class="fea-pair-kind">${esc(pairKind(r))}</span>
-        <select class="fea-pair-type" data-key="${attr(r.key)}" aria-label="${attr(`How ${a} and ${b} are joined`)}">${opts}</select>
+        <span class="fea-pair-type">${esc(typeWord(type, types))}</span>
         <button type="button" class="fea-fold-btn fea-pair-btn" aria-expanded="false" aria-label="${attr(`More about ${tag}`)}">${CHEV}</button></div>
       <div class="fea-pair-more fea-fold-body" hidden>
         <span class="fea-pair-what">${esc(name(a))} and ${esc(name(b))} ${esc(pairMeasured(r))}</span>
         <span class="fea-pair-why">${esc(((r.why || {})[k0]) || "")}</span>
-        ${r.keep_why ? `<span class="fea-pair-why fea-keep-why">${esc(r.keep_why)}</span>` : ""}
-        <span class="fea-pair-set">${keep}${reach}</span></div></li>`;
-}
-
-/** Show a pair's reach box only while it is bonded. */
-function showReach(row, bonded) {
-  row.querySelectorAll(".fea-pair-reach, .fea-pair-reach-l").forEach((el) => { el.hidden = !bonded; });
-}
-
-/** THE STAGE'S ANSWERS CHANGED (the whole-assembly question or the small-gap switch): every pair the
- *  user has not set follows the rule again, its reason with it. */
-export function followPairDefaults(root) {
-  const conn = (root.querySelector('input[name="fea-connection"]:checked') || {}).value || "bonded";
-  const gapBox = root.querySelector('input[name="fea-gap-joins"]');
-  const gapOn = gapBox ? !!gapBox.checked : true;
-  const k = `${conn === "contact" ? "contact" : "bonded"}|${gapOn ? "on" : "off"}`;
-  root.querySelectorAll(".fea-pair").forEach((row) => {
-    const sel = row.querySelector(".fea-pair-type");
-    if (!sel) return;
-    let defaults = {}, whys = {};
-    try { defaults = JSON.parse(row.dataset.defaults || "{}"); whys = JSON.parse(row.dataset.whys || "{}"); } catch (e) { /* the row keeps its value */ }
-    if (sel.dataset.touched !== "1" && defaults[k]) sel.value = defaults[k];
-    const why = row.querySelector(".fea-pair-why");
-    if (why) why.textContent = sel.dataset.touched === "1" ? "Set by you for this pair." : (whys[k] || "");
-    showReach(row, sel.value === "bonded");
-  });
-  // the line under the answer says what it means
-  const said = root.querySelector(".fea-conn-said");
-  const opt = root.querySelector('input[name="fea-connection"]:checked');
-  if (said && opt) said.textContent = opt.dataset.words || "";
-}
-
-/** The pairs as the user left them: {key: {type, keep?, reach_mm?}} (the server keeps only the
- *  ones that differ from the rule). */
-export function readPairs(root) {
-  const out = {};
-  root.querySelectorAll(".fea-pair").forEach((row) => {
-    const key = row.dataset.key;
-    const sel = row.querySelector(".fea-pair-type");
-    if (!key || !sel) return;
-    const r = { type: sel.value };
-    const keep = row.querySelector(".fea-pair-keep");
-    if (keep) r.keep = keep.value;
-    const reach = row.querySelector(".fea-pair-reach");
-    const mm = reach && !reach.hidden && reach.value !== "" ? Number(reach.value) : NaN;
-    if (Number.isFinite(mm) && mm > 0) r.reach_mm = mm;
-    out[key] = r;
-  });
-  return out;
+        ${keep}${r.keep_why ? `<span class="fea-pair-why fea-keep-why">${esc(r.keep_why)}</span>` : ""}
+        ${reach}</div></li>`;
 }
 
 /** AN ASSEMBLY MEASURED AFTER THE PANEL WAS DRAWN (the stage opened while the check was still
- *  measuring): its parts and interfaces are drawn in place, the answer already picked kept. True
+ *  measuring): its parts and interfaces are drawn in place, the folds that were open kept open. True
  *  when they changed. */
 export function followAssembly(root, a) {
   if (!a) return false;
   const box = root.querySelector(".fea-assembly");
   if (box && box.dataset.sig === assemblySig(a)) return false;
-  const picked = root.querySelector('input[name="fea-connection"]:checked');
-  const gapBox = root.querySelector('input[name="fea-gap-joins"]');
-  const gapOn = gapBox ? gapBox.checked : null;
   const folds = openFolds(root);
-  // THE PAIRS THE USER SET are kept too, by pair key
-  const set = {};
-  root.querySelectorAll(".fea-pair").forEach((row) => {
-    const sel = row.querySelector(".fea-pair-type");
-    const keep = row.querySelector(".fea-pair-keep");
-    const reach = row.querySelector(".fea-pair-reach");
-    set[row.dataset.key] = { type: sel && sel.dataset.touched === "1" ? sel.value : null,
-      keep: keep && keep.dataset.touched === "1" ? keep.value : null, reach: reach ? reach.value : "" };
-  });
   const html = assemblyHtml(a);
   if (box) box.outerHTML = html;
   else {
-    const before = root.querySelector(".fea-blocked") || root.querySelector(".gc-actions");
+    const before = root.querySelector(".fea-plan") || root.querySelector(".fea-blocked") || root.querySelector(".fea-end");
     if (!before) return false;
     before.insertAdjacentHTML("beforebegin", html);
   }
-  if (picked) {
-    const again = root.querySelector(`input[name="fea-connection"][value="${picked.value}"]`);
-    if (again) again.checked = true;
-  }
-  const gapAgain = root.querySelector('input[name="fea-gap-joins"]');
-  if (gapAgain && gapOn !== null) gapAgain.checked = gapOn;
-  root.querySelectorAll(".fea-pair").forEach((row) => {
-    const was = set[row.dataset.key];
-    if (!was) return;
-    const sel = row.querySelector(".fea-pair-type");
-    if (sel && was.type) { sel.value = was.type; sel.dataset.touched = "1"; }
-    const keep = row.querySelector(".fea-pair-keep");
-    if (keep && was.keep) { keep.value = was.keep; keep.dataset.touched = "1"; }
-    const reach = row.querySelector(".fea-pair-reach");
-    if (reach && was.reach) reach.value = was.reach;
-  });
   reopen(root, folds);
-  followPairDefaults(root);
   return true;
 }
 
@@ -332,8 +255,9 @@ export function assemblyHtml(a) {
   const joins = joinRows || itfRows;
   const joinsHtml = joins ? `<div class="fea-sub-h">Joins <span class="fea-spot-n">${nJoins - gaps.length}</span></div>
       <ul class="fea-spots fea-itfs" aria-label="Where the parts touch">${joins}</ul>` : "";
+  // the small gaps as the rule leaves them: joined (welds and threads the CAD leaves out) unless the rule says not
   const gapHtml = gaps.length ? `<div class="fea-gaps">
-      <label class="fea-gap-opt fea-sub-h" title="${attr(a.gap_question || "")}"><input type="checkbox" name="fea-gap-joins"${a.gap_default === false ? "" : " checked"}> Join small gaps <span class="fea-spot-n">${gaps.length}</span> <span class="fea-muted">welds and threads the CAD leaves out</span></label>
+      <div class="fea-gap-opt fea-sub-h" title="${attr(a.gap_question || "")}">${a.gap_default === false ? "Small gaps, left open" : "Small gaps, joined"} <span class="fea-spot-n">${gaps.length}</span> <span class="fea-muted">welds and threads the CAD leaves out</span></div>
       <ul class="fea-spots fea-itfs fea-gap-rows" aria-label="Small gaps">${gapList}</ul></div>` : "";
   // NOT MEASURED YET is not "nothing touches" (the stage can open before the measurement lands)
   const none = joins || gaps.length ? ""
@@ -346,17 +270,16 @@ export function assemblyHtml(a) {
   const notesHtml = notes.length ? `<div class="fea-notes" data-fold="asm-notes">
       <button type="button" class="fea-fold-btn fea-sub-h fea-notes-btn" aria-expanded="false">${CHEV}Notes <span class="fea-spot-n">${notes.length}</span></button>
       <div class="fea-fold-body" hidden>${notes.map((n) => `<div class="fea-line fea-muted">${esc(n)}</div>`).join("")}</div></div>` : "";
+  // HOW THE PARTS ARE JOINED, by the rule: one line under the header, never a pick (a change is said in the chat, and
+  // the server takes it from there)
   const dflt = a.default || "bonded";
-  const optsList = a.options || [];
-  const seg = optsList.length ? `<div class="fea-conn fea-seg" role="radiogroup" aria-label="${attr(a.question || "How are the parts connected?")}">${optsList.map((o) =>
-    `<label class="fea-conn-opt" title="${attr(o.words)}"><input type="radio" name="fea-connection" value="${attr(o.key)}" data-words="${attr(`${o.label}: ${o.words}.`)}"${o.key === dflt ? " checked" : ""}><span>${esc(o.label)}</span></label>`).join("")}</div>` : "";
-  const picked = optsList.find((o) => o.key === dflt);
+  const picked = (a.options || []).find((o) => o.key === dflt);
   const head = `<span class="fea-sec-t">Parts &amp; joins</span><span class="fea-sec-sum">${esc(plural(nParts || parseInt(a.summary, 10) || 0, "part"))} · ${esc(plural(nJoins, "join"))}</span>`;
   const body = `${picked ? `<div class="fea-line fea-muted fea-conn-said">${esc(`${picked.label}: ${picked.words}.`)}</div>` : ""}
       ${joinsHtml}${gapHtml}${none}${free}
       ${subFoldHtml("asm-parts", `Parts <span class="fea-spot-n">${nParts}</span>`, `<ul class="fea-parts" aria-label="The parts of the assembly">${parts}</ul>`, "fea-parts-fold")}
       ${notesHtml}`;
-  return `<div class="fea-assembly" data-sig="${attr(assemblySig(a))}">${secHtml(head, body, { aside: seg, cls: "fea-sec-asm" })}</div>`;
+  return `<div class="fea-assembly" data-sig="${attr(assemblySig(a))}">${secHtml(head, body, { cls: "fea-sec-asm" })}</div>`;
 }
 
 /* PLAN-fea-22: THE SIZE CHOICE. The check sizes the mesh once the part is shown: while it does, the
@@ -368,10 +291,10 @@ const offersSig = (pl) => ((pl && pl.offers) || []).map((o) => `${o.id}:${o.take
 const planSig = (pl) => (pl ? `${pl.state}/${(pl.options || []).length}/${pl.recommended || ""}/${pl.words || ""}/${offersSig(pl)}` : "none");
 
 /* PLAN-fea-46: OFFERS TO MESH OVER SMALL FEATURES, WITH THEIR COST - one quiet line under "Mesh size" for the biggest
-   ("14 fillets under 1 mm cost about 40% of the elements. Mesh them at the size around them?") and one small button
-   that sends the user's own ask for them (a note with their faces picked); keeping them fine is doing nothing. Taken,
-   the line says so with Undo. More than one: "and 1 more" opens the rest. Lengths as the panel says them. */
-export const OFFER_USE = "Use the coarser size";
+   ("14 fillets under 1 mm cost about 40% of the elements. Say so in the chat to mesh them at the size around them.").
+   Information only (Areen, 17 Dec): the user takes an offer by saying it in the chat, never by a button here; keeping
+   them fine is doing nothing. Taken (by words), the line says so. More than one: "and 1 more" opens the rest. Lengths
+   as the panel says them. */
 /* What the user gives up, said with every offer: the stress at those features reads less exactly (FIX B, 12 Dec). */
 export const offerTradeOff = (n) => `Stress at ${n === 1 ? "it" : "them"} will read less exact.`;
 /** Taken: the size its faces really get - the size around them, or finer where their elements would not build valid
@@ -385,11 +308,11 @@ export function offerTakenText(o, p) {
 function oneOfferHtml(o, p) {
   const n = Number(o.count) || 0;
   if (o.taken) {
-    return `<div class="fea-offer fea-offer-taken" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(offerTakenText(o, p))}</span> <button type="button" class="fea-offer-undo">Undo</button></div>`;
+    return `<div class="fea-offer fea-offer-taken" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(offerTakenText(o, p))}</span></div>`;
   }
   const line = `${lengthsIn(o.words, p)} ${n === 1 ? "costs" : "cost"} about ${Number(o.saving_pct) || 0}% of the elements. `
-    + `Mesh ${n === 1 ? "it" : "them"} at the size around ${n === 1 ? "it" : "them"}? ${offerTradeOff(n)}`;
-  return `<div class="fea-offer" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(line)}</span> <button type="button" class="v-btn v-quiet fea-offer-use">${OFFER_USE}</button></div>`;
+    + `Say so in the chat to mesh ${n === 1 ? "it" : "them"} at the size around ${n === 1 ? "it" : "them"}. ${offerTradeOff(n)}`;
+  return `<div class="fea-offer" data-offer="${attr(o.id)}"><span class="fea-offer-line">${esc(line)}</span></div>`;
 }
 export function offerHtml(pl, p) {
   const offers = (pl && pl.state === "sized" && pl.offers) || [];
@@ -400,40 +323,19 @@ export function offerHtml(pl, p) {
     : ""}</div>`;
 }
 
-/** The offers' button, Undo and hover (PLAN-fea-46), once per panel. `getPlan()`: the plan as it stands; `h`: {take(o)
- *  -> the note's id, undo(o), light(faces | null)}. The line is redrawn from the answer, never guessed. */
+/** The offers' "and N more" and hover (PLAN-fea-46), once per panel. `getPlan()`: the plan as it stands; `h`:
+ *  {light(faces | null)} - pointing at an offer lights its faces on the part. */
 export function bindOffers(root, getPlan, p, h) {
   const offerOf = (el) => {
     const box = el && el.closest ? el.closest(".fea-offer") : null;
     const pl = getPlan();
     return box ? { box, o: ((pl && pl.offers) || []).find((x) => x.id === box.dataset.offer) } : null;
   };
-  root.addEventListener("click", async (ev) => {
+  root.addEventListener("click", (ev) => {
     const more = ev.target.closest && ev.target.closest(".fea-offer-more");
-    if (more) {
-      const rest = more.nextElementSibling;
-      if (rest) { rest.hidden = false; more.hidden = true; more.setAttribute("aria-expanded", "true"); }
-      return;
-    }
-    const btn = ev.target.closest && ev.target.closest(".fea-offer-use,.fea-offer-undo");
-    const got = btn ? offerOf(btn) : null;
-    if (!got || !got.o) return;
-    btn.disabled = true;
-    try {
-      if (btn.classList.contains("fea-offer-use")) got.o.taken = (await h.take(got.o)) || "taken";
-      else { await h.undo(got.o); got.o.taken = ""; }
-    } catch (e) {
-      btn.disabled = false;
-      console.warn("offer not sent:", e && e.message);
-      return;
-    }
-    const open = !!root.querySelector(".fea-offer-rest:not([hidden])");
-    if (!followPlan(root, getPlan(), p)) {
-      const box = root.querySelector(".fea-plan");
-      if (box) delete box.dataset.offers;   // the same ids, a new state: drawn again
-      followOffers(root, getPlan(), p);
-    }
-    if (open) { const rest = root.querySelector(".fea-offer-rest"), m = root.querySelector(".fea-offer-more"); if (rest) rest.hidden = false; if (m) m.hidden = true; }
+    if (!more) return;
+    const rest = more.nextElementSibling;
+    if (rest) { rest.hidden = false; more.hidden = true; more.setAttribute("aria-expanded", "true"); }
   });
   root.addEventListener("pointerover", (ev) => {
     const got = offerOf(ev.target);
@@ -451,10 +353,15 @@ export function planHtml(pl, p = null) {
   if (pl.state !== "sized" || !pl.choice) {
     return `<div class="fea-plan" data-sig="${esc(planSig(pl))}">${head}<div class="rc-v fea-plan-words">${esc(pl.words || "")}</div></div>${offerHtml(pl, p)}${pl.why && pl.state === "sized" ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
   }
-  const opts = (pl.options || []).map((o) => `<label class="fea-plan-opt"><input type="radio" name="fea-plan" value="${esc(o.key)}"${o.recommended ? " checked" : ""}> <b>${esc(o.label)}</b>${o.recommended ? ' <span class="fea-plan-rec">recommended</span>' : ""} <span class="fea-plan-words">${esc(o.words)}</span>${(o.short || []).length ? `<ul class="fea-plan-short">${o.short.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}</label>`).join("");
-  return `<div class="fea-plan" data-sig="${esc(planSig(pl))}">${head}<div class="rc-v">${esc(pl.question || "Which mesh?")}</div></div>
-      <div class="fea-plan-opts" role="radiogroup" aria-label="${esc(pl.question || "Which mesh?")}">${opts}</div>
-      ${offerHtml(pl, p)}${pl.why ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
+  // TWO MESHES TO CHOOSE FROM (PLAN-fea-22): the one the evidence recommends, said as information - the other is
+  // there to ask for in the chat, never a radio here (Areen, 17 Dec)
+  const rec = (pl.options || []).find((o) => o.recommended) || (pl.options || [])[0];
+  const other = (pl.options || []).filter((o) => o !== rec);
+  const short = rec && (rec.short || []).length ? `<ul class="fea-plan-short">${rec.short.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+  const said = rec ? `<b>${esc(rec.label)}</b> <span class="fea-plan-rec">recommended</span> <span class="fea-plan-words">${esc(rec.words)}</span>${short}` : esc(pl.words || "");
+  const alt = other.length ? `<div class="gc-note fea-plan-alt">${esc(`Also possible: ${other.map((o) => `${o.label}, ${o.words}`).join("; ")}. Say so in the chat to use it.`)}</div>` : "";
+  return `<div class="fea-plan" data-sig="${esc(planSig(pl))}">${head}<div class="rc-v">${said}</div></div>
+      ${alt}${offerHtml(pl, p)}${pl.why ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
 }
 
 /* WORD-tmp2: A "SIZING..." LINE NEVER OUTLIVES ITS STEP (S03-18, S05-05: "Sizing the mesh... You can go on" stood on a
@@ -502,25 +409,20 @@ export function dropPlan(root) {
   return true;
 }
 
-/** The size choice landing after the panel was drawn (the check sizes the mesh once the part is shown):
- *  drawn in place, a pick already made kept. True when it changed. */
+/** The size line landing after the panel was drawn (the check sizes the mesh once the part is shown): drawn in
+ *  place. True when it changed. */
 export function followPlan(root, pl, p = null) {
   if (!pl) return false;
   const box = root.querySelector(".fea-plan");
   if (box && box.dataset.sig === planSig(pl)) return false;
-  // a line settled at Proceed stays settled: the run sizes the mesh itself (settlePlan)
+  // a line settled when the part went on stays settled: the run sizes the mesh itself (settlePlan)
   if (box && box.dataset.sig === SETTLED) return false;
-  const picked = root.querySelector('input[name="fea-plan"]:checked');
   const html = planHtml(pl, p);
   if (box) box.outerHTML = html;
   else {
     const after = root.querySelector(".fea-assembly") || root.querySelector(".fea-measure");
     if (!after) return false;
     after.insertAdjacentHTML("afterend", html);
-  }
-  if (picked) {
-    const again = root.querySelector(`input[name="fea-plan"][value="${picked.value}"]`);
-    if (again) again.checked = true;
   }
   return true;
 }
@@ -676,26 +578,27 @@ export function followClean(root, f) {
   if (clean && clean.dataset.sig !== cleanSig(f)) { clean.outerHTML = cleanHtml(f); moved = true; }
   const notes = root.querySelector(".fea-file-notes");
   if (notes && notes.dataset.sig !== notesSig(f)) { notes.outerHTML = fileNotesHtml(f); moved = true; }
-  // A STOP THE FULL READING FOUND (a surface, not a closed solid): said, Proceed off, the way on
-  const btn = root.querySelector(".gc-proceed"), hint = root.querySelector(".gc-hint");
-  const blocked = f.single_part_only || "";
+  // A STOP THE FULL READING FOUND (a surface, not a closed solid): said with the way on - the part does not go on
+  // (feaHolds); SURF-18: a file still being read as a surface waits, and the line says why
+  const said = blockedText(f), end = root.querySelector(".fea-end");
   let box = root.querySelector(".fea-blocked");
-  if (blocked && !box) {
-    const acts = root.querySelector(".gc-actions");
-    if (acts) acts.insertAdjacentHTML("beforebegin", `<div class="fea-blocked" role="alert">${esc(blocked)}</div>`);
+  if (said && !box && end) {
+    end.insertAdjacentHTML("beforebegin", `<div class="fea-blocked" role="alert"></div>`);
     box = root.querySelector(".fea-blocked");
-    moved = true;
-  } else if (box && !blocked) { box.remove(); moved = true; }
-  else if (box && box.textContent !== blocked) { box.textContent = blocked; moved = true; }
-  // SURF-18: A FILE STILL BEING READ AS A SURFACE waits - Proceed off, the hint says why, no stop drawn
-  const waiting = f.waiting || "";
-  if (btn && btn.textContent !== "Confirming…") btn.disabled = !!blocked || !!waiting;
-  if (hint && blocked) hint.textContent = f.way_out || "Upload a single part to go on.";
-  else if (hint && waiting) hint.textContent = waiting;
-  else if (hint && hint.dataset.waited) hint.textContent = "Right part, right unit?";
-  if (hint) { if (waiting) hint.dataset.waited = "1"; else delete hint.dataset.waited; }
+  }
+  if (box && !said) { box.remove(); moved = true; }
+  else if (box && box.textContent !== said) { box.textContent = said; box.classList.toggle("fea-waiting", !f.single_part_only); moved = true; }
   return moved;
 }
+
+/** What the panel says when the part cannot go on yet: a stop with its way on, or a surface still being read. */
+function blockedText(f) {
+  if (f.single_part_only) return `${f.single_part_only} ${f.way_out || "Upload a single part to go on."}`.trim();
+  return String(f.waiting || "");
+}
+
+/** Whether the FEA part waits before it goes on by itself: a stop the check found, or a file still being read. */
+export const feaHolds = (f) => !!((f && f.single_part_only) || (f && f.waiting));
 
 /* ======================================================================================
  * SHSTAGE-2..4: A SHELL, ONLY WHEN THE USER ASKED FOR ONE IN WORDS.
@@ -747,17 +650,16 @@ export function shellMarks(s) {
 /** One string for what a shell view shows: a later view that says more is drawn again. */
 const meshAsSig = (s) => `${s.state}/${s.mesh_as || ""}/${(s.not_shelled || []).length}/${s.reason || ""}/${s.overlay ? 1 : 0}/${(s.elements || {}).value || ""}`;
 
-/** SHSTAGE-8: A SHELL'S ELEMENTS, the shell line's one choice - "Elements: Quads | Triangles", drawn as the stage's
- *  other two-way choices are. It starts where the server says (the notes or settings when either named an element
- *  kind, else Quads); the user's click is the last word for this run. `e` is the shell view's `elements`; nothing
- *  without it (a solid, or a shell that cannot be made). */
+/** SHSTAGE-8: A SHELL'S ELEMENTS, said on the shell line - "Elements Quads" - as the server starts them (the notes or
+ *  settings when either named an element kind, else Quads). Information only (Areen, 17 Dec): another kind is asked
+ *  for in the chat. `e` is the shell view's `elements`; nothing without it (a solid, or a shell that cannot be made). */
 export function elementsHtml(e) {
   const opts = (e && e.options) || [];
   if (!opts.length) return "";
   const v = e.value || opts[0].key;
+  const o = opts.find((x) => x.key === v) || opts[0];
   const from = e.from && e.from !== "default" && e.from_words ? ` (${e.from_words})` : "";
-  return `<div class="fea-el" data-start="${attr(v)}" data-confirm="${attr(JSON.stringify(e.confirm || {}))}"><span class="fea-el-k" aria-hidden="true">Elements</span><div class="fea-seg fea-el-seg" role="radiogroup" aria-label="${attr(e.question || "Elements")}">${opts.map((o) =>
-    `<label class="fea-conn-opt" title="${attr(`${o.words || o.label}${o.key === v ? from : ""}`)}"><input type="radio" name="fea-shell-elements" value="${attr(o.key)}"${o.key === v ? " checked" : ""}><span>${esc(o.label)}</span></label>`).join("")}</div></div>`;
+  return `<div class="fea-el" title="${attr(`${o.words || o.label}${from}`)}"><span class="fea-el-k">Elements</span><span class="fea-el-v">${esc(o.label)}</span></div>`;
 }
 
 /** Whether the choice draws the mid-surface: a shell (or a shell + solid confirmed before it left the stage). */
@@ -825,7 +727,8 @@ export function followMeshAs(root, s, changed) {
   let box = root.querySelector(".fea-meshas");
   const folds = openFolds(root);
   if (!box) {
-    const at = root.querySelector(".fea-assembly") || root.querySelector(".fea-blocked") || root.querySelector(".gc-actions");
+    const at = root.querySelector(".fea-assembly") || root.querySelector(".fea-plan") || root.querySelector(".fea-blocked")
+      || root.querySelector(".fea-end");
     if (!at) return false;
     at.insertAdjacentHTML("beforebegin", meshAsHtml(s));
     box = root.querySelector(".fea-meshas");
@@ -835,11 +738,6 @@ export function followMeshAs(root, s, changed) {
     box.innerHTML = meshAsBody(s);
     reopen(box, folds);
   }
-  // SHSTAGE-8: the element kind the user clicked stays theirs when the shell line is drawn again
-  const form = root.querySelector(".fea-form") || root;
-  const mine = form.dataset ? form.dataset.shellElements : "";
-  const again = mine ? root.querySelector(`input[name="fea-shell-elements"][value="${mine}"]`) : null;
-  if (again) again.checked = true;
   const tag = root.querySelector(".fea-tag");
   if (tag) tag.textContent = purposeTag(s);
   if (changed) changed(effectiveMeshAs(s));
@@ -860,16 +758,18 @@ function titleOf(f, p) {
   return realName(p.part) || file || "Your part";
 }
 
-/** The panel's body for one check: `f` is the server's `fea` view, `p` the proposal (size, unit). */
+
+/** The panel's body for one check: `f` is the server's `fea` view, `p` the proposal (size, unit). Read only: facts,
+ *  and a stop or a wait said in words. Nothing on it to press. */
 export function feaPanelHtml(f, p) {
-  const blocked = f.single_part_only || "";
+  const said = blockedText(f);
   const title = titleOf(f, p);
   return `<div class="v-row v-titlerow fea-head"><b class="v-title fea-title" title="${attr(title)}">${esc(title)}</b>
       <span class="fea-tag" title="Every face is kept as a named group, so you set the supports, loads and materials in your own solver.">${esc(purposeTag(f.shell))}</span></div>
     <div class="gc-form fea-form">
       <div class="fea-facts">
         <div class="rc-row"><div class="rc-k">Size</div><div class="rc-v fea-size">${sizeHtml(p)}</div></div>
-        <div class="rc-row fea-unit-row"><div class="rc-k">Unit</div><div class="rc-v">${unitBoxHtml(p)}</div></div>
+        <div class="rc-row fea-unit-row"><div class="rc-k">Unit</div><div class="rc-v">${unitFactHtml(p)}</div></div>
         <div class="rc-row"><div class="rc-k">Parts</div><div class="rc-v fea-bodies">${esc(bodiesHtml(f))}</div></div>
         <div class="rc-row fea-clean-row"><div class="rc-k">Check</div><div class="rc-v">${cleanHtml(f)}</div></div>
         ${fileNotesHtml(f)}
@@ -878,124 +778,51 @@ export function feaPanelHtml(f, p) {
       ${meshAsHtml(f.shell)}
       ${assemblyHtml(f.assembly)}
       ${planHtml(f.plan, p)}
-      ${repairChoiceHtml(p)}
-      ${blocked ? `<div class="fea-blocked" role="alert">${esc(blocked)}</div>` : ""}
-      <div class="gc-actions fea-foot"><button class="gc-proceed" type="button"${blocked || f.waiting ? " disabled" : ""} title="${attr(f.question || "Is this your part and are the units right?")}">Proceed</button>
-        <span class="gc-hint"${f.waiting && !blocked ? ' data-waited="1"' : ""}>${blocked ? esc(f.way_out || "Upload a single part to go on.") : f.waiting ? esc(f.waiting) : "Right part, right unit?"}</span></div>
+      ${said ? `<div class="fea-blocked${f.single_part_only ? "" : " fea-waiting"}" role="alert">${esc(said)}</div>` : ""}
+      <div class="fea-end" hidden></div>
     </div>`;
 }
 
-/** What the user confirmed: the unit they say the file is in, and the numbers it was read under.
- *  The server sets everything else for an FEA part (a solid body, its bodies and clean check). */
+/** The body the part's confirmation sends: the part as measured - its name, size, the unit it was read in and the
+ *  scale - and which way is up. Every answer the panel once held (joins, gaps, the mesh size, a shell's elements, the
+ *  repair choice) is left out: the server takes its own rule for each, and the user's words in the chat change it. */
 export function readFeaForm(root, p) {
   const body = { part: p.part || "", size_mm: p.size_mm || null, unit: unitOf(p),
                  scale_to_m: p.scale_to_m == null ? null : Number(p.scale_to_m) };
-  const conn = root.querySelector ? root.querySelector('input[name="fea-connection"]:checked') : null;
-  if (conn) body.fea_connection = conn.value;
-  const gapBox = root.querySelector ? root.querySelector('input[name="fea-gap-joins"]') : null;
-  if (gapBox) body.fea_gap_joins = !!gapBox.checked;
-  // PLAN-fea-19/20: each pair as it is set (the server keeps the ones that differ from the rule)
-  if (root.querySelector && root.querySelector(".fea-pair")) body.fea_pairs = readPairs(root);
-  const plan = root.querySelector ? root.querySelector('input[name="fea-plan"]:checked') : null;
-  if (plan) body.fea_plan = plan.value;
-  // SHSTAGE-8: a shell's elements as shown (the server keeps it only when it differs from where it started); a
-  // flip still waiting on its question is not the user's yet
-  const elements = root.querySelector ? root.querySelector('input[name="fea-shell-elements"]:checked') : null;
-  const asking = root.querySelector ? root.querySelector(".fea-el-ask") : null;
-  const elBox = root.querySelector ? root.querySelector(".fea-el") : null;
-  if (elements) body.fea_shell_elements = asking && elBox ? elBox.dataset.start : elements.value;
-  const upSel = root.closest ? root.closest(".gc-stage")?.querySelector(".v-up select") : null;
+  const upSel = root && root.closest ? root.closest(".gc-stage")?.querySelector(".v-up select") : null;
   const up = (upSel && upSel.value) || p.up_axis;
   if (up) body.up_axis = up;
-  Object.assign(body, readRepairChoice(root));
   return body;
 }
 
-/** SHSTAGE-8: A FLIP OF THE ELEMENTS AWAY FROM THE USER'S SETTINGS OR NOTES ASKS FIRST, in one short line under the
- *  shell line ("Your settings say Quads. Use Triangles for this run?"): Yes keeps the click for this run, No puts the
- *  switch back. A flip back to where it started, or one the server sends no question for, is taken at once. */
-function askElements(form, input) {
-  const box = form.querySelector(".fea-el");
-  const old = form.querySelector(".fea-el-ask");
-  if (old) old.remove();
-  if (!box) return;
-  let ask = {};
-  try { ask = JSON.parse(box.dataset.confirm || "{}"); } catch (e) { ask = {}; }
-  const start = box.dataset.start || "";
-  const question = input.value !== start ? ask[input.value] : "";
-  if (!question) { form.dataset.shellElements = input.value; return; }
-  const body = form.querySelector(".fea-sec-shell .fea-sec-body");
-  if (!body) { form.dataset.shellElements = input.value; return; }
-  body.insertAdjacentHTML("afterbegin", `<div class="fea-line fea-el-ask" role="alertdialog" aria-label="${attr(question)}"><span>${esc(question)}</span>
-      <button type="button" class="v-btn fea-el-yes">Yes</button><button type="button" class="v-btn v-quiet fea-el-no">No</button></div>`);
-  const line = body.querySelector(".fea-el-ask");
-  line.querySelector(".fea-el-yes").onclick = () => { form.dataset.shellElements = input.value; line.remove(); };
-  line.querySelector(".fea-el-no").onclick = () => {
-    const back = form.querySelector(`input[name="fea-shell-elements"][value="${start}"]`);
-    if (back) back.checked = true;
-    delete form.dataset.shellElements;
-    line.remove();
-  };
-}
-
-/** Wire the panel: the folds open on a click, the unit box follows every size shown, and Proceed confirms -
- *  after the unit is picked when the size makes it doubtful. `done()` runs once the server has the answer. */
+/** Wire the panel: the folds open on a click, the unit and sizes follow the unit in force. Returns `{goOn}`: sends the
+ *  part's confirmation (the measured part, `readFeaForm`) - called by the stage when the part goes on by itself, never
+ *  by a button - and runs `done()` once the server holds it; it throws when the server refused it. */
 export function bindFeaPanel(root, f, p, { confirm, done }) {
   bindUnit(root, p);
   const form = root.querySelector(".fea-form") || root;
-  // THE FOLDS, one listener for the form, so a fold drawn again later opens too: a fold's button, or a pair's
-  // line anywhere but its own controls
+  // THE FOLDS, one listener for the form, so a fold drawn again later opens too: a fold's button, or a pair's line
   form.addEventListener("click", (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
     let btn = t.closest(".fea-fold-btn");
     if (!btn) {
       const line = t.closest(".fea-pair-line");
-      if (line && !t.closest("select,input,label")) btn = line.querySelector(".fea-fold-btn");
+      if (line) btn = line.querySelector(".fea-fold-btn");
     }
     if (!btn || !form.contains(btn)) return;
     const w = btn.closest("[data-fold]");
     if (w) setFold(w, !w.classList.contains("open"));
   });
-  // THE PAIRS (PLAN-fea-19/20), one listener for the form, so a list drawn again later is wired too: a
-  // pair the user sets is theirs; the whole-assembly answer and the small-gap switch move the rest
-  form.addEventListener("change", (e) => {
-    const t = e.target;
-    if (!t || !t.classList) return;
-    if (t.classList.contains("fea-pair-type") || t.classList.contains("fea-pair-keep")) {
-      t.dataset.touched = "1";
-      const row = t.closest(".fea-pair");
-      if (row && t.classList.contains("fea-pair-keep")) {
-        const why = row.querySelector(".fea-keep-why");
-        if (why) why.textContent = `${t.value} keeps its full shape there (set by you).`;
-      }
-      followPairDefaults(form);
-    } else if (t.name === "fea-connection" || t.name === "fea-gap-joins") {
-      followPairDefaults(form);
-    } else if (t.name === "fea-shell-elements") {
-      askElements(form, t);
-    }
-  });
-  const btn = form.querySelector(".gc-proceed"), hint = form.querySelector(".gc-hint");
-  if (!btn) return;
-  btn.onclick = async () => {
-    if (f.single_part_only || btn.disabled) return;
-    if (unitChoiceNeeded(p)) {
-      hint.textContent = unitChoiceHint(p);
-      const pick = form.querySelector(".gc-pick"); if (pick) pick.focus();
-      return;
-    }
-    btn.disabled = true; btn.textContent = "Confirming…";
-    try {
+  let sent = false;
+  return {
+    goOn: async () => {
+      if (sent) return;
       await confirm(readFeaForm(form, p), "");
-      form.querySelectorAll("input,select,button:not(.fea-fold-btn)").forEach((el) => { el.disabled = true; });
+      sent = true;
       settlePlan(form);
-      const acts = form.querySelector(".gc-actions");
-      if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed. Next: what you will analyze.</span>';
       if (done) done();
-    } catch (e) {
-      btn.disabled = false; btn.textContent = "Proceed";
-      hint.textContent = "Could not confirm: " + ((e && e.message) || "try again");
-    }
+    },
+    sent: () => sent,
   };
 }

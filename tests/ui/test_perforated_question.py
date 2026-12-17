@@ -1,7 +1,6 @@
-# Responsibility: Verify INS-23's question on the stage: a part read as a perforated plate shows "This looks like a
-# perforated plate: ... Flow goes through the holes?" with its three answers; "No, each hole is its own passage"
-# swaps the openings for the holes (rows and pins), "Yes" brings the plate's two sides back, "No, the flow goes
-# around it" turns the flow to around the part - and Proceed sends what was answered.
+# Responsibility: Verify INS-23's reading on the stage: a part read as a perforated plate shows what it was read as -
+# the plate's two sides as the openings, the check's question beside it with "Say otherwise in the chat" - read-only
+# (INFO-ONLY, 17 Dec: no answer to pick on the panel), and it goes on by itself with what was read.
 # Boundaries: the page the user is served, with its own composer and stage; only the network is stood in for (the
 # check, the skin).
 from __future__ import annotations
@@ -43,7 +42,7 @@ def _check() -> dict:
                          "unit": "mm", "unit_basis": "file_declared", "scale_to_m": 0.001}}
 
 
-def test_the_perforated_question_swaps_the_openings_and_proceed_sends_the_answer(live):
+def test_the_perforated_reading_is_shown_and_goes_on_by_itself(live):
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__;
       window.__confirmed = null;
@@ -65,32 +64,20 @@ def test_the_perforated_question_swaps_the_openings_and_proceed_sends_the_answer
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}']", timeout=90, what="the geometry stage to open")
     read = f"""(() => {{
       const root = document.getElementById('gstage-{SESSION}');
-      return {{question: (root.querySelector('.gc-perf .gc-note') || {{}}).textContent,
-               answers: [...root.querySelectorAll('.gc-perf label')].map(l => l.textContent.trim()),
+      return {{text: (root.querySelector('.gc-perf') || {{}}).textContent || '',
+               answers: root.querySelectorAll('.gc-perf input, .gc-perf label, .gc-perf button').length,
                rows: root.querySelectorAll('.gc-table tbody tr').length,
-               pins: window._vdbg['gstage:{SESSION}'].pins(), flow: root.querySelector('.gc-flow').value}};
+               pins: window._vdbg['gstage:{SESSION}'].pins(), flow: root.querySelector('.gc-flow-v').dataset.flow}};
     }})()"""
-    live.wait_for(f"document.querySelector('#gstage-{SESSION} .gc-perf')", timeout=30, what="the perforated question")
-    assert live.evaluate(read) == {"question": QUESTION, "answers": ANSWERS, "rows": 2, "pins": 2, "flow": "internal"}
+    live.wait_for(f"document.querySelector('#gstage-{SESSION} .gc-perf')", timeout=30, what="the perforated reading")
+    got = live.evaluate(read)
+    assert QUESTION in got["text"] and "Say otherwise in the chat" in got["text"] and got["text"].startswith("HolesYes"), got
+    assert {k: got[k] for k in ("answers", "rows", "pins", "flow")} == {"answers": 0, "rows": 2, "pins": 2,
+                                                                        "flow": "internal"}, got
 
-    pick = "(() => {{ document.querySelector('#gstage-{s} .gc-perf-a[value=\"{k}\"]').click(); }})()"
-    live.evaluate(pick.format(s=SESSION, k=1))
-    live.wait_for(f"document.querySelectorAll('#gstage-{SESSION} .gc-table tbody tr').length === 4", timeout=30,
-                  what="the holes as the openings")
-    assert live.evaluate(read)["pins"] == 4
-    live.evaluate(pick.format(s=SESSION, k=0))
-    live.wait_for(f"document.querySelectorAll('#gstage-{SESSION} .gc-table tbody tr').length === 2", timeout=30,
-                  what="the plate's two sides back")
-    live.evaluate(pick.format(s=SESSION, k=2))
-    live.wait_for(f"document.querySelector('#gstage-{SESSION} .gc-flow').value === 'external'", timeout=30,
-                  what="the flow around the part")
-    live.evaluate(pick.format(s=SESSION, k=0))
-    live.wait_for(f"document.querySelector('#gstage-{SESSION} .gc-flow').value === 'internal'", timeout=30,
-                  what="the flow through the part again")
-
-    live.evaluate(f"""(() => {{ document.querySelector('#gstage-{SESSION} .gc-proceed').click(); }})()""")
-    live.wait_for("window.__confirmed !== null", timeout=30, what="the confirmation to be sent")
+    # nothing to press: it goes on by itself with the plate's two sides
+    live.wait_for("window.__confirmed !== null", timeout=30, what="the facts to go on by themselves")
     body = live.evaluate("window.__confirmed")
     assert body["flow"] == "internal"
     assert sorted(o["name"] for o in body["openings"]) == ["inlet", "outlet"], body["openings"]
-    assert_clean(live, "the perforated question on the stage")
+    assert_clean(live, "the perforated reading on the stage")

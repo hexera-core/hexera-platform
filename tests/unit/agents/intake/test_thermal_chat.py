@@ -88,9 +88,11 @@ def test_the_files_own_names_are_its_words_not_ours():
 def test_the_holding_line_is_the_models_own_headline(view):
     line = gh.hold_reply(True, view["headline"])
     assert line == (f"{gh.DRAWING_MARK} Set-top box, vented: a Flotherm thermal model with 8 parts, 8.7 W in "
-                    "total and 35 °C room air. Check the parts beside this chat and press Mesh this model.")
+                    "total and 35 °C room air. The parts are beside this chat; it goes on by itself - tell me here if anything "
+                    "should change.")
     for said in (line, gh.hold_reply(True, ""), gh.wait_reply(True)):
-        assert said.startswith(gh.DRAWING_MARK) and "Mesh this model" in said
+        assert said.startswith(gh.DRAWING_MARK) and ("goes on by itself" in said or "go on by itself" in said)
+        assert "Mesh this model" not in said and "Proceed" not in said
         assert forbidden_words(said) == [] and "opening" not in said.replace("opening your", "")
     # the generic flow keeps its own lines
     assert gh.hold_reply(False, view["headline"]) == gh.HOLD_REPLY

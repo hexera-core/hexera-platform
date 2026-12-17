@@ -47,7 +47,8 @@ def test_the_users_words_are_every_user_message_so_far():
 
 def test_the_holding_line_is_marked_so_the_intake_never_reads_it_as_declared():
     assert HOLD_REPLY.startswith(DRAWING_MARK)
-    assert "Proceed" in HOLD_REPLY
+    # INFO-ONLY (17 Dec): the screen goes on by itself, so the line names no button
+    assert "Proceed" not in HOLD_REPLY and "goes on by itself" in HOLD_REPLY
     assert CONTINUE_TEXT.lower().startswith("i confirmed the geometry check")
 
 

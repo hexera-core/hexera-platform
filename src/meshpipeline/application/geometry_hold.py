@@ -19,7 +19,7 @@ DRAWING_MARK = "GEOMETRY CHECK (drawing your part):"
 #: size and clean check). D6 (dev, 11 Dec): a screen opened by the user's words goes on by itself - its Proceed is
 #: hidden unless something needs their OK - so the line never tells them to press it. The words are
 #: purpose_map.FEA_HOLD's.
-HOLD_REPLY = f"{DRAWING_MARK} checking your part. It goes on by itself once the check is done; if anything needs your OK, it will show on the right."
+HOLD_REPLY = f"{DRAWING_MARK} checking your part. It goes on by itself once the check is done; anything I need from you, I'll ask here."
 #: What the conversation says to a message sent while the part is still being drawn: the same step,
 #: in the same words.
 WAIT_REPLY = HOLD_REPLY
@@ -27,15 +27,15 @@ WAIT_REPLY = HOLD_REPLY
 #: check_mode "thermal"). Nothing on its panel is an opening to check: the file names every part,
 #: its power and the room air, so the line says what the file is and what to press. The model's
 #: own headline (application/thermal_view.headline) leads once the check has read the file.
-THERMAL_HOLD_REPLY = f"{DRAWING_MARK} {{headline}} Check the parts beside this chat and press Mesh this model."
+THERMAL_HOLD_REPLY = f"{DRAWING_MARK} {{headline}} The parts are beside this chat; it goes on by itself - tell me here if anything should change."
 #: ...before the check has read the file: there is no headline yet to give.
 THERMAL_OPENING_REPLY = (
-    f"{DRAWING_MARK} opening your thermal model now. It will appear beside this chat: "
-    "check the parts there and press Mesh this model."
+    f"{DRAWING_MARK} opening your thermal model now. It will appear beside this chat and goes on "
+    "by itself - tell me here if anything should change."
 )
 THERMAL_WAIT_REPLY = (
     f"{DRAWING_MARK} still opening your thermal model - it will appear beside this chat in a "
-    "moment. Check the parts there and press Mesh this model; I'll carry on from that."
+    "moment and go on by itself; I'll carry on from that."
 )
 #: What the confirm sends as the user's turn so the intake picks up where the hold left it.
 CONTINUE_TEXT = "I confirmed the geometry check. Go on."

@@ -141,13 +141,10 @@ export function holdIntake(box, release) {
 /** The held viewer, or null. */
 export function intakeBox() { return held && held.box.isConnected ? held.box : null; }
 
-/** The check answered: the stage's panel goes, the part stays where it is, alone in the viewer - unless the stage
- *  was opened by the user's words, where the panel stays as the information tab (what we found, no questions). */
+/** The check answered: the part stays where it is, its one read-only panel beside it (17 Dec: the same screen
+ *  before and after - nothing appears or goes when the facts are sent on). */
 export function settleIntake(box) {
-  if (!box) return;
-  const panel = box.querySelector(".v-bar");
-  if (panel && !box.classList.contains("info-tab")) panel.hidden = true;
-  box.classList.add("iv-plain");
+  if (box) box.classList.add("iv-plain");
 }
 
 /** Where the parts model is drawn: a host laid over the held viewer's model (the same place on the page), or a

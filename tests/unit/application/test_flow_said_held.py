@@ -34,7 +34,8 @@ def test_a_preview_left_standing_holds_nothing_and_words_that_say_nothing_hold_n
 def test_a_hollow_pipe_said_inside_with_its_ends_unknown_asks_for_them_plainly():
     assert GC.said_flow_held("internal", [], MEASURED, SAID) == GC.SAID_INSIDE_NO_ENDS
     assert GC.said_flow_held("internal", ENDS, MEASURED, SAID) == ""
-    assert "inlet and outlet" in GC.SAID_INSIDE_NO_ENDS and "around the part" in GC.SAID_INSIDE_NO_ENDS
+    assert "goes in and out" in GC.SAID_INSIDE_NO_ENDS and "around the part" in GC.SAID_INSIDE_NO_ENDS
+    assert "Proceed" not in GC.SAID_INSIDE_NO_ENDS
 
 
 def _facts(has_inside: bool) -> dict:

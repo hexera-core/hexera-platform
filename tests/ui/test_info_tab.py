@@ -2,10 +2,10 @@
 # simulation you're doing"): a route's screen opened by the user's words still goes on by itself and asks nothing, but
 # its right-hand panel stays as a read-only tab - an FEA part's thinnest wall, hot spots (folds that light their marks)
 # and an assembly's joins; a flow part's openings with their roles and sizes - with "Your model" at its top in the same
-# column, and no Proceed, no repair question, no radio or select that answers anything. A flow part's tab stays
-# editable (Areen, 11 Dec: "can u still remove stuff, add openings, etc?"): a line opens as its editor, Remove and
-# "Add an opening" work, and a change made after the screen went on is sent again as an amendment. A hole that is not
-# an opening has no line and no sticker ("if its not an opening it shudnt be marked").
+# column, and no Proceed, no repair question, no radio or select that answers anything. INFO-ONLY (Areen, 17 Dec): a
+# flow part's tab is read-only too - a line pointed at lights its sticker, and a change the chat's words make (the
+# served proposal moving) is sent again as an amendment. A hole that is not an opening has no line and no sticker
+# ("if its not an opening it shudnt be marked").
 # Boundaries: the shipped stage in a real browser; the skins are built through the worker's own code from shapes made
 # here, the FEA views are the server's shape. Only the network is stood in for.
 from __future__ import annotations
@@ -50,7 +50,8 @@ def _open(live, sid: str, skin: dict, check: dict, view: dict | None = None, ove
       const C = await import('/static/js/shell/composer.js');
       C.enableInput();
       const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
-      await openGeometryStage('__S__', {...CHECK, go: true},
+      window.__stages = window.__stages || {};
+      window.__stages['__S__'] = await openGeometryStage('__S__', {...CHECK, go: true},
         async (body) => { window.__confirmed['__S__'] = body; return {message: 'ok'}; },
         {anchorEl: document.getElementById('stage')});
     })()""".replace("__SKIN__", json.dumps(skin)).replace("__CHECK__", json.dumps(check))
@@ -70,8 +71,8 @@ def _tab(live, sid: str) -> dict:
       const seen = (el) => !!el && el.offsetParent !== null && el.getBoundingClientRect().width > 0
         && getComputedStyle(el).opacity !== '0';
       const r = panel.getBoundingClientRect(), c = root.querySelector('.v-canvas').getBoundingClientRect();
-      const answers = [...panel.querySelectorAll('input, select, textarea, button.gc-proceed, .rc-choice')]
-        .filter((el) => !el.closest('.ms-card') && seen(el)).map((el) => el.className || el.tagName);
+      const answers = [...panel.querySelectorAll('input, select, textarea, button:not([aria-expanded]), .rc-choice, '
+        + '[role=radio], [role=switch], [role=checkbox]')].filter((el) => seen(el)).map((el) => el.className || el.tagName);
       return {{shown: seen(panel), width: r.width, beside: r.left >= c.right - 1, text: panel.innerText,
                answers, chatOpen: !document.getElementById('chat-input').disabled,
                canvasCard: !!root.querySelector('.v-canvas .ms-card')}};
@@ -147,7 +148,7 @@ def test_an_assembly_shows_its_joins_and_small_gaps_with_nothing_to_pick(live):
     assert t["shown"] and t["answers"] == [] and t["chatOpen"], t
     for q in NO_QUESTION:
         assert q not in t["text"], (q, t["text"])
-    assert "Parts & joins" in t["text"] and "Join small gaps" in t["text"], t
+    assert "Parts & joins" in t["text"] and "Small gaps, joined" in t["text"], t
     pairs = live.evaluate(f"""[...document.querySelectorAll('#gstage-{sid} .fea-pair')].map((r) =>
       [r.querySelector('.fea-pair-name').textContent, r.querySelector('.fea-pair-kind').textContent, r.offsetParent !== null])""")
     assert len(pairs) == 3 and all(p[2] for p in pairs), pairs
@@ -172,8 +173,8 @@ def test_a_shell_shows_what_it_leaves_out_and_its_elements_with_no_switch(live):
     for q in NO_QUESTION:
         assert q not in t["text"], (q, t["text"])
     assert "Shell" in t["text"] and "Quads" in t["text"] and "Triangles" not in t["text"], t["text"]
-    # the legend is in the tab, so its copy over the part stays away
-    assert not live.evaluate(f"document.querySelector('#gstage-{sid} .iv-shell-note').offsetParent"), t
+    # the legend is in the tab: nothing is laid over the part
+    assert live.evaluate(f"document.querySelectorAll('#gstage-{sid} .gc-canvas > :is(.iv-shell-note, .iv-offers, .ms-card)').length") == 0, t
     live.evaluate(f"""document.querySelector('#gstage-{sid} .fea-shell-list .fea-fold-btn').click()""")
     _shot(live, "e_fea_shell.png")
     assert_clean(live, "the shell information tab")
@@ -212,77 +213,58 @@ def _last_amend(live, sid: str, n: int) -> dict:
     return live.evaluate(f"window.__amended['{sid}'][{n - 1}]")
 
 
-def test_an_internal_flow_tab_is_editable_and_marks_no_hole_that_is_not_an_opening(live):
+def test_an_internal_flow_tab_is_read_only_and_marks_no_hole_that_is_not_an_opening(live):
     sid = "infotab-duct"
     _size(live, 1440, 900)
     _open(live, sid, _duct_skin(), _holes_check())
     t = _tab(live, sid)
-    assert t["shown"] and t["chatOpen"], t
-    # editable, but nothing that is a question: no Proceed, no repair choice
-    assert not [a for a in t["answers"] if "gc-proceed" in a or "rc-choice" in a], t["answers"]
+    assert t["shown"] and t["chatOpen"] and t["answers"] == [], t
     for q in NO_QUESTION:
         assert q not in t["text"], (q, t["text"])
     assert "through the part" in t["text"], t["text"]
     # TWO OPENINGS SHOWN, the two holes that are not openings neither listed nor marked - one quiet line for them
     st = _flow_state(live, sid)
     assert st["lines"] == ["1", "2"] and st["count"] == "2", st
-    assert st["note"] == "2 other holes are treated as closed. Add an opening to change one.", st
+    assert st["note"] == "2 other holes are treated as closed. Say in the chat if one is an opening.", st
     assert st["pins"] == {"1": True, "2": True, "3": False, "4": False}, st
-    # the role list offers inlet and outlet only
-    offered = live.evaluate(f"""[...document.querySelectorAll('#gstage-{sid} tr[data-id="1"] .gc-role option')]
-      .filter((o) => getComputedStyle(o).display !== 'none').map((o) => o.value)""")
-    assert offered == ["inlet", "outlet"], offered
     # ...and they still reach the confirmation as the check read them (the server keeps them out of the mesh's patches)
     assert [o["role"] for o in live.evaluate(f"window.__confirmed['{sid}'].openings")] == \
         ["inlet", "outlet", "not_an_opening", "not_an_opening"]
     _shot(live, "f1_two_openings_two_holes_not_marked.png")
 
-    # A LINE CLICKED OPENS AS ITS EDITOR: its sticker lights, Remove shows beside it alone
+    # A LINE POINTED AT lights its sticker - and that is all: nothing to edit, no Remove
     live.evaluate(f"document.querySelector('#gstage-{sid} tr[data-id=\"2\"] .gc-pos').click()")
     st = _flow_state(live, sid)
-    assert st["sel"] == ["2"] and st["removeSeen"] == ["2"], st
+    assert st["sel"] == ["2"] and st["removeSeen"] == [], st
     assert live.evaluate(f"[...document.querySelectorAll('#gstage-{sid} .gc-pin.sel')].map((p) => p.textContent)") \
         == ['2 2" outlet']
-    # a name typed after the screen went on is SENT AGAIN, as an amendment, and the tab says it was kept
-    live.evaluate(f"""(() => {{ const i = document.querySelector('#gstage-{sid} tr[data-id="2"] .gc-name');
-      i.value = 'exhaust'; i.dispatchEvent(new Event('input', {{bubbles: true}})); i.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
+
+    # THE CHAT RENAMED OPENING 2 ("call the outlet exhaust"): the served proposal carries it, the tab and the sticker
+    # follow, and it is SENT AGAIN as an amendment - the tab says it was kept
+    renamed = _holes_check()
+    renamed["proposal"]["openings"][1]["name"] = "exhaust"
+    live.evaluate(f"window.__stages['{sid}'].update({json.dumps(renamed)})")
     body = _last_amend(live, sid, 1)
     assert body["amend"] is True and body["openings"][1]["name"] == "exhaust", body
     assert _flow_state(live, sid)["saved"] == "Change saved. The mesh will use it."
-    _shot(live, "f2_editor_open.png")
+    _shot(live, "f2_renamed_in_the_chat.png")
 
-    # REMOVE: the line and the sticker go at once; the hole is sent as not an opening
-    live.evaluate(f"document.querySelector('#gstage-{sid} tr[data-id=\"2\"] .gc-x').click()")
+    # THE CHAT SAID OPENING 2 IS NO OPENING: its line and sticker go; the hole is sent as not an opening
+    closed = json.loads(json.dumps(renamed))
+    closed["proposal"]["openings"][1]["role"] = "not_an_opening"
+    live.evaluate(f"window.__stages['{sid}'].update({json.dumps(closed)})")
     st = _flow_state(live, sid)
-    assert st["lines"] == ["1"] and st["count"] == "1" and st["pins"]["2"] is False and st["sel"] == [], st
-    assert st["note"] == "3 other holes are treated as closed. Add an opening to change one.", st
+    assert st["lines"] == ["1"] and st["count"] == "1" and st["pins"]["2"] is False, st
+    assert st["note"] == "3 other holes are treated as closed. Say in the chat if one is an opening.", st
     body = _last_amend(live, sid, 2)
     assert [o["role"] for o in body["openings"]] == ["inlet", "not_an_opening", "not_an_opening", "not_an_opening"], body
-    _shot(live, "f3_after_remove.png")
-
-    # THE WAY BACK: "Add an opening", then the hole's rim clicked (the stand-in part has no real hole, so three
-    # clicks trace it): THAT opening comes back - its own number, an outlet - never a second one on top of it
-    added = live.evaluate(f"""(() => {{
-      const h = window._vdbg['gstage:{sid}'], root = document.getElementById('gstage-{sid}');
-      root.querySelector('.gc-add').click();
-      let a = null;
-      for (const [x, y] of [[0.33, 0.25], [0.3, 0.28], [0.27, 0.25]])
-        a = h.addAt({{origin: [x, y, 1.0], dir: [0, 0, -1]}});
-      return {{id: a && a.id, ids: h.openings(), adding: h.adding(),
-               role: root.querySelector('tr[data-id="3"] .gc-role').value}};
-    }})()""")
-    assert added == {"id": 3, "ids": [1, 2, 3, 4], "adding": False, "role": "outlet"}, added
-    st = _flow_state(live, sid)
-    assert st["lines"] == ["1", "3"] and st["count"] == "2" and st["pins"]["3"] is True and st["sel"] == ["3"], st
-    assert st["note"] == "2 other holes are treated as closed. Add an opening to change one.", st
-    body = _last_amend(live, sid, 3)
-    assert [o["role"] for o in body["openings"]] == ["inlet", "not_an_opening", "outlet", "not_an_opening"], body
-    _shot(live, "f4_after_add_on_a_hidden_hole.png")
+    _shot(live, "f3_closed_in_the_chat.png")
 
     # ONCE THE RUN HAS STARTED the server refuses a change, and the tab says so in plain words - never silent
-    live.evaluate(f"""(() => {{ window.__ran = {{'{sid}': true}};
-      const i = document.querySelector('#gstage-{sid} tr[data-id="1"] .gc-name');
-      i.value = 'feed'; i.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
+    live.evaluate(f"window.__ran = {{'{sid}': true}}")
+    fed = json.loads(json.dumps(closed))
+    fed["proposal"]["openings"][0]["name"] = "feed"
+    live.evaluate(f"window.__stages['{sid}'].update({json.dumps(fed)})")
     live.wait_for(f"document.querySelector('#gstage-{sid} .gc-amend').textContent.includes('already started')",
                   timeout=10, what="the refused change to be said")
     assert _flow_state(live, sid)["saved"] == ("The run has already started, so this change was not used. "
@@ -312,24 +294,27 @@ def test_an_internal_flow_tab_is_editable_and_marks_no_hole_that_is_not_an_openi
     assert_clean(live, "the flow information tab")
 
 
-def test_an_external_flow_tab_keeps_its_far_field_editable_and_sends_the_change(live):
+def test_an_external_flow_tab_shows_its_far_field_and_sends_the_chats_change(live):
     from test_geometry_form_edits import _check as _car_check
 
     sid = "infotab-car"
     _size(live, 1440, 900)
     _open(live, sid, _duct_skin(), _car_check())
     t = _tab(live, sid)
-    assert t["shown"] and t["chatOpen"], t
-    assert not [a for a in t["answers"] if "gc-proceed" in a or "rc-choice" in a], t["answers"]
+    assert t["shown"] and t["chatOpen"] and t["answers"] == [], t
     for q in NO_QUESTION:
         assert q not in t["text"], (q, t["text"])
-    seen = live.evaluate(f"""['.gc-axis', '.gc-ref', '.gc-ext-upstream', '.gc-ext-downstream', '.gc-ground']
+    seen = live.evaluate(f"""['.gc-axis-v', '.gc-ref-v', '.gc-extents']
       .map((c) => !!document.querySelector('#gstage-{sid} ' + c)?.offsetParent)""")
-    assert seen == [True] * 5, seen
+    assert seen == [True] * 3, seen
+    assert "On the ground" in t["text"], t["text"]
     assert live.evaluate(f"window.__confirmed['{sid}'].extents.upstream") == 5
-    live.evaluate(f"""(() => {{ const i = document.querySelector('#gstage-{sid} .gc-ext-upstream');
-      i.value = '8'; i.dispatchEvent(new Event('input', {{bubbles: true}})); i.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
+    # the chat asked for more room ahead: the served proposal carries it, the tab follows, and it is sent again
+    more = _car_check()
+    more["proposal"]["extents"] = {**more["proposal"]["extents"], "upstream": 8}
+    live.evaluate(f"window.__stages['{sid}'].update({json.dumps(more)})")
     body = _last_amend(live, sid, 1)
     assert body["amend"] is True and body["extents"]["upstream"] == 8 and body["flow"] == "external", body
-    _shot(live, "g_external_far_field_edited.png")
+    assert "ahead 8" in live.evaluate(f"document.querySelector('#gstage-{sid} .gc-extents').textContent")
+    _shot(live, "g_external_far_field_from_the_chat.png")
     assert_clean(live, "the external flow tab")

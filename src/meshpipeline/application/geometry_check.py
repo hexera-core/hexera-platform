@@ -662,7 +662,8 @@ def kept_preview(record: dict, reason: str) -> dict:
     check said to run again at the mesh. Pure: a copy, the record given is not touched."""
     out = json.loads(json.dumps(jsonable(record)))
     said = (f"The full check did not finish ({_plain(reason)}): the part is shown from its quick "
-            "drawing. Check its size and unit and press Proceed - it is measured again when it is meshed.")
+            "drawing and goes on with it - tell me here if its size or unit is wrong. It is measured again when "
+            "it is meshed.")
     for holder in (out.setdefault("facts", {}), out.setdefault("proposal", {})):
         notes = holder.setdefault("notes", [])
         if said not in notes:

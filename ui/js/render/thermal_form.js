@@ -1,21 +1,19 @@
 // Responsibility: Build the "Thermal model" panel an ECXML upload gets instead of the geometry check's
 // form - the model and who wrote it, the totals, the air box in one line, the parts as the file
 // groups them, the fans, vents, heat sources, probes and materials with the file's own numbers,
-// warnings only when there are any, and the one choice left: the detail level - and read that
-// choice back as the body the confirm sends.
-// Owns: the panel's markup, its collapsible groups, search and sort, the selected and hovered part
-// as the list shows them, and the detail level picked.
-// Boundaries: markup and a reading of it. It fetches nothing, draws no scene and judges nothing:
-// every number is the check's `thermal` block (application/thermal_view.py), shown in mm, degC
-// and W. Picking a part is a callback; the 3D stage (viewer/geometry_stage.js) and the card both
-// use it so the user answers one panel.
+// and warnings only when there are any - a READ-ONLY card (INFO-ONLY, Areen 17 Dec): the detail
+// level and everything else are said in the chat, and the confirm the stage sends on its own
+// carries no choice.
+// Owns: the panel's markup, its collapsible groups, and the selected and hovered part as the list
+// shows them.
+// Boundaries: markup. It fetches nothing, draws no scene and judges nothing: every number is the
+// check's `thermal` block (application/thermal_view.py), shown in mm, degC and W. Pointing at a
+// part is a callback; the 3D stage (viewer/geometry_stage.js) and the card both use it.
 import { esc } from "../core/format.js";
 
 const attr = (v) => esc(v).replace(/"/g, "&quot;");
 
-/** The detail levels in the order offered, with the words the panel uses for each. */
-export const LEVELS = [["draft", "Quick look"], ["standard", "Standard"], ["max", "Fine"]];
-/** Above this many parts the groups start folded and the list gets a search box. */
+/** Above this many parts the groups start folded. */
 export const FOLD_ABOVE = 40;
 /** Rows a group shows before "Show more". */
 export const PAGE_ROWS = 200;
@@ -132,13 +130,13 @@ function groupHtml(g, folded, byPower, maxW) {
   const power = g.rows.reduce((s, r) => s + (r.left_out ? 0 : (r.power_W || 0)), 0);
   const shown = rows.slice(0, PAGE_ROWS).map((r) => rowHtml(r, maxW)).join("");
   const more = rows.length > PAGE_ROWS
-    ? `<button class="tm-more" type="button" data-more="${attr(g.key)}">Show ${rows.length - PAGE_ROWS} more</button>` : "";
+    ? `<button class="tm-more" type="button" aria-expanded="false" data-more="${attr(g.key)}">Show ${rows.length - PAGE_ROWS} more</button>` : "";
   if (!g.key) return `<div class="tm-group tm-root" data-group="">${shown}${more}</div>`;
   return `<div class="tm-group${folded ? " folded" : ""}" data-group="${attr(g.key)}">
       <div class="tm-gh"><button class="tm-fold" type="button" aria-expanded="${folded ? "false" : "true"}">
         <span class="tm-caret" aria-hidden="true"></span><span class="tm-gl">${esc(g.label)}</span>
         <span class="tm-gc num">${plural(g.rows.length, "part")}${power ? ` · ${esc(watts(power))}` : ""}</span>
-      </button><button class="tm-only" type="button" title="Show only these parts in the view">Show only</button></div>
+      </button></div>
       <div class="tm-rows">${shown}${more}</div>
     </div>`;
 }
@@ -193,52 +191,9 @@ function materialWords(m) {
   return bits.join(" · ");
 }
 
-/* ---------------------------------------------------------------------------- the detail level */
-/** One detail level's line under its name: the cells and time it was sized at, or its limits. */
-export function levelWords(row) {
-  if (!row) return "";
-  if (row.fits === false) return row.estimate || "too fine for this level";
-  if (row.est_cells) {
-    let s = `${cells(row.est_cells)} cells · ${duration(row.est_seconds)}`;
-    const short = Number(row.thin_layers_short_count || (row.thin_layers_short || []).length || 0);
-    if (short) s += ` · ${plural(short, "layer")} short`;
-    const rules = Number(row.rules_short_count || 0);
-    if (rules) s += ` · ${plural(rules, "spot")} coarser than asked`;
-    return s;
-  }
-  return `up to ${cells(row.max_cells)} cells · ${row.estimate || "sized when the mesh runs"}`;
-}
-
-/** What the chosen level promises, in one line under the choice. */
-export function levelPromise(row, label) {
-  if (!row) return "";
-  const across = Number(row.min_cells_across || 1);
-  const gap = Number(row.gap_cells || 0);
-  const gaps = gap ? ` and ${gap} across every air gap` : "";
-  const aim = `${label}: up to ${cells(row.max_cells)} cells, aiming for ${plural(across, "cell")} through every layer${gaps}`;
-  if (row.fits === false) return `${aim}. ${sentenceOf(row.estimate || "This model needs more cells than that")}`;
-  const short = Number(row.thin_layers_short_count || (row.thin_layers_short || []).length || 0);
-  if (short) return `${aim}; ${plural(short, "thin layer")} ${short === 1 ? "gets" : "get"} fewer.`;
-  // the check sized it and every layer gets its cells: the promise is the check's own result
-  const rules = Number(row.rules_short_count || 0);
-  if (row.est_cells && rules) return `${aim}; ${plural(rules, "spot")} ${rules === 1 ? "gets" : "get"} fewer.`;
-  // the counts were measured off the laid-out grid: the promise is the check's own result
-  if (row.est_cells && row.rules_measured !== false) return `${label}: up to ${cells(row.max_cells)} cells, at least ${plural(across, "cell")} through every layer${gaps}.`;
-  return `${aim}.`;
-}
 function sentenceOf(text) {
   const t = String(text || "").trim().replace(/\.+$/, "");
   return t ? t.charAt(0).toUpperCase() + t.slice(1) + "." : "";
-}
-
-function detailHtml(t, chosen) {
-  const det = t.detail || {};
-  return `<div class="tm-levels" role="radiogroup" aria-label="Detail level">${LEVELS.map(([key, label]) => {
-    const row = det[key] || {}, on = key === chosen, bad = row.fits === false;
-    return `<button class="tm-level${on ? " on" : ""}${bad ? " bad" : ""}" type="button" role="radio" aria-checked="${on}" data-level="${key}">
-        <b>${esc(row.label || label)}</b><span class="num">${esc(levelWords(row))}</span></button>`;
-  }).join("")}</div>
-    <p class="tm-promise">${esc(levelPromise(det[chosen], (det[chosen] || {}).label || chosen))}</p>`;
 }
 
 /* -------------------------------------------------------------------------------- the panel */
@@ -247,11 +202,9 @@ function tile(value, label, sub) {
 }
 
 /** The whole panel's markup for a `thermal` block. `opts.level` is the detail level shown chosen. */
-export function thermalPanelHtml(t, opts) {
+export function thermalPanelHtml(t) {
   t = t || {};
-  const o = opts || {};
   const tot = t.totals || {}, amb = t.ambient, dom = t.domain || {};
-  const level = o.level || (t.detail || {}).default || "standard";
   const nParts = (t.tree || []).length;
   const state = { folded: nParts > FOLD_ABOVE, byPower: false };
   const from = [t.producer ? `from ${t.producer}` : "", "JEDEC ECXML"].filter(Boolean).join(" · ");
@@ -273,7 +226,7 @@ export function thermalPanelHtml(t, opts) {
   const warns = (t.warnings || []).map((w) => {
     const regions = new Map((t.tree || []).filter((r) => r.region).map((r) => [r.name, r.region]));
     const chips = (w.parts || []).filter((n) => regions.has(n)).slice(0, 6)
-      .map((n) => `<button class="tm-chip" type="button" data-region="${attr(regions.get(n))}">${esc(n)}</button>`).join("");
+      .map((n) => `<span class="tm-chip" data-region="${attr(regions.get(n))}" title="point at it on the model">${esc(n)}</span>`).join("");
     return `<li class="tm-warn ${w.level === "info" ? "info" : "warn"}"><span class="tm-mark" aria-hidden="true"></span>
         <div><p>${esc(w.text)}</p>${chips ? `<div class="tm-chips">${chips}</div>` : ""}</div></li>`;
   });
@@ -288,51 +241,34 @@ export function thermalPanelHtml(t, opts) {
     ${warns.length ? `<section class="tm-sec tm-warns"><ul>${warns.join("")}</ul></section>` : ""}
     <section class="tm-sec"><h3 class="tm-h">Air around the model</h3><p class="tm-air">${esc(dom.summary || "")}</p></section>
     <section class="tm-sec tm-parts">
-      <h3 class="tm-h">Parts<span class="tm-n num">${nParts}</span>
-        <span class="tm-sort" role="group" aria-label="Order"><button type="button" class="on" data-sort="file">File order</button><button type="button" data-sort="power">Power</button></span></h3>
-      ${nParts > FOLD_ABOVE ? `<input class="tm-search" type="search" placeholder="Find a part or material" aria-label="Find a part or material">` : ""}
+      <h3 class="tm-h">Parts<span class="tm-n num">${nParts}</span></h3>
       <div class="tm-cols" aria-hidden="true"><span></span><span>Part</span><span>Material</span><span class="r">Power</span><span class="r">Size, mm</span><span class="r">Thinnest</span></div>
       <div class="tm-tree">${partsHtml(t, state)}</div>
-      <p class="tm-empty" hidden>No part matches.</p>
       ${shownNote}
     </section>
     ${listSection("Fans", fans)}${listSection("Vents", vents)}${listSection("Flow resistances", res)}
     ${listSection("Heat sources", sources)}${listSection("Probes", probes)}${listSection("Materials", mats)}
     ${report ? `<section class="tm-sec">${report}</section>` : ""}
-    <div class="tm-foot">
-      <h3 class="tm-h">Detail level</h3>
-      <div class="tm-detail">${detailHtml(t, level)}</div>
-      <div class="tm-go"><button class="tm-mesh" type="button">Mesh this model</button><span class="tm-hint" aria-live="polite"></span></div>
-    </div>`;
+    <p class="tm-hint" aria-live="polite"></p>`;
 }
 
-/** The body the confirm sends for a thermal model: the detail level, and no openings. The server
- *  knows it is a thermal model from its own stored check and fills the rest. */
-export function thermalConfirmBody(level) {
-  return { detail: LEVELS.some(([key]) => key === level) ? level : "standard", openings: [] };
+/** The body the confirm sends for a thermal model: no openings, and no detail level - the run takes the one the
+ *  chat's words set, else its own. The server knows it is a thermal model from its own stored check and fills the
+ *  rest. */
+export function thermalConfirmBody() {
+  return { openings: [] };
 }
 
 /** Wire a drawn panel. `cb.select(region|null)` and `cb.hover(region|null)` tell the stage which
  *  part the list points at; `cb.probe(name|null)` which probe; `cb.confirm(body)` sends the
- *  answer (resolving when the server holds it). Returns the panel's controls. */
+ *  facts (resolving when the server holds them). Returns the panel's hooks; `goOn()` sends. */
 export function bindThermalPanel(root, t, cb) {
   cb = cb || {};
   t = t || {};
-  let level = (t.detail || {}).default || "standard", selected = null, byPower = false;
-  const tree = root.querySelector(".tm-tree");
+  let selected = null;
+  const byPower = false;
   const rowsOf = (region) => [...root.querySelectorAll(".tm-row[data-region]")].filter((r) => r.dataset.region === region);
 
-  function redrawTree() {
-    const folded = new Set([...root.querySelectorAll(".tm-group.folded")].map((g) => g.dataset.group));
-    const shown = (root.querySelector(".tm-group.sel") || {}).dataset;
-    tree.innerHTML = partsHtml(t, { folded: false, byPower });
-    tree.querySelectorAll(".tm-group").forEach((g) => {
-      if (folded.has(g.dataset.group)) fold(g, true);
-      if (shown && g.dataset.group === shown.group) g.classList.add("sel");
-    });
-    if (!Array.isArray(selected)) mark(selected);
-    filter((root.querySelector(".tm-search") || {}).value || "");
-  }
   function fold(g, on) {
     g.classList.toggle("folded", on);
     const h = g.querySelector(".tm-fold"); if (h) h.setAttribute("aria-expanded", on ? "false" : "true");
@@ -362,35 +298,7 @@ export function bindThermalPanel(root, t, cb) {
     mark(next);
     if (cb.select) cb.select(next);
   }
-  function filter(q) {
-    const s = String(q || "").trim().toLowerCase();
-    // a search reads every part, not only the first page of each group: the rest are drawn first
-    if (s) root.querySelectorAll(".tm-more").forEach((m) => m.click());
-    let any = false;
-    root.querySelectorAll(".tm-group").forEach((g) => {
-      let hits = 0;
-      g.querySelectorAll(".tm-row").forEach((r) => {
-        const hit = !s || r.textContent.toLowerCase().includes(s);
-        r.hidden = !hit; if (hit) hits++;
-      });
-      g.hidden = s ? hits === 0 : false;
-      if (s && hits) fold(g, false);
-      if (hits) any = true;
-    });
-    const empty = root.querySelector(".tm-empty"); if (empty) empty.hidden = !s || any;
-  }
-
   root.addEventListener("click", (e) => {
-    const only = e.target.closest(".tm-only");
-    if (only) {
-      // a whole group shown at once: 400 solder balls are one click, not 400
-      const g = only.closest(".tm-group"), was = g.classList.contains("sel");
-      const regions = (t.tree || []).filter((r) => r.region && (r.path || []).join(" / ") === g.dataset.group).map((r) => r.region);
-      mark(null);
-      if (!was) { g.classList.add("sel"); selected = regions; }
-      if (cb.select) cb.select(was ? null : regions);
-      return;
-    }
     const gh = e.target.closest(".tm-fold");
     if (gh) { const g = gh.closest(".tm-group"); fold(g, !g.classList.contains("folded")); return; }
     const more = e.target.closest(".tm-more");
@@ -400,24 +308,10 @@ export function bindThermalPanel(root, t, cb) {
       const rows = byPower ? g.rows.slice().sort((a, b) => (b.power_W || 0) - (a.power_W || 0)) : g.rows;
       more.insertAdjacentHTML("beforebegin", rows.slice(PAGE_ROWS).map((r) => rowHtml(r, maxW)).join(""));
       more.remove();
-      filter((root.querySelector(".tm-search") || {}).value || "");   // new rows follow the search
       return;
     }
     const row = e.target.closest(".tm-row[data-region], .tm-chip[data-region]");
     if (row) { choose(row.dataset.region); return; }
-    const sort = e.target.closest(".tm-sort button");
-    if (sort) {
-      byPower = sort.dataset.sort === "power";
-      root.querySelectorAll(".tm-sort button").forEach((b) => b.classList.toggle("on", b === sort));
-      redrawTree();
-      return;
-    }
-    const lv = e.target.closest(".tm-level");
-    if (lv) {
-      level = lv.dataset.level;
-      root.querySelector(".tm-detail").innerHTML = detailHtml(t, level);
-      return;
-    }
     const pr = e.target.closest(".tm-item[data-probe]");
     if (pr && cb.probe) cb.probe(pr.dataset.probe);
   });
@@ -441,30 +335,22 @@ export function bindThermalPanel(root, t, cb) {
     if (cb.hover) cb.hover(region);
   });
   root.addEventListener("pointerleave", () => { if (hovered !== null) { hovered = null; if (cb.hover) cb.hover(null); } });
-  const search = root.querySelector(".tm-search");
-  if (search) search.addEventListener("input", () => filter(search.value));
-
-  const btn = root.querySelector(".tm-mesh"), hint = root.querySelector(".tm-hint");
-  btn.onclick = async () => {
-    btn.disabled = true; btn.textContent = "Sending…"; hint.textContent = "";
-    try {
-      await cb.confirm(thermalConfirmBody(level));
-      btn.textContent = "Sent";
-      root.classList.add("tm-sent");
-    } catch (e) {
-      btn.disabled = false; btn.textContent = "Mesh this model";
-      hint.textContent = "Could not send: " + ((e && e.message) || "try again");
-    }
-  };
+  const hint = root.querySelector(".tm-hint");
+  let sent = false;
   return {
+    goOn: async () => {
+      if (sent) return;
+      await cb.confirm(thermalConfirmBody());
+      sent = true;
+      root.classList.add("tm-sent");
+    },
+    say: (text) => { if (hint) hint.textContent = text || ""; },
     select: mark,
     hover: (region) => {
       root.querySelectorAll(".tm-row.hov").forEach((r) => r.classList.remove("hov"));
       if (region) rowsOf(region).forEach((r) => r.classList.add("hov"));
     },
-    level: () => level,
-    setLevel: (lv) => { level = lv; root.querySelector(".tm-detail").innerHTML = detailHtml(t, level); },
-    body: () => thermalConfirmBody(level),
+    body: () => thermalConfirmBody(),
     selected: () => (Array.isArray(selected) ? null : selected),
   };
 }

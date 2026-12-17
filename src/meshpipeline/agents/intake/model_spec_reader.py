@@ -686,7 +686,7 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                     done.append(f"SPC on one central node, {via.upper()} to the bolts of "
                                 f"{_place_words(place, B, spec)}")
                     if both:
-                        done.append("(you gave two ways: the RBE2 one is set - switch to each bolt on the panel)")
+                        done.append("(you gave two ways: the RBE2 one is set - say \"at each bolt\" to switch)")
                 else:
                     spec["constraints"] = [{"kind": "spc", "at": f"bolts_of:{place}", "dofs": "123456", "via": None}]
                     done.append(f"SPC at each bolt of {_place_words(place, B, spec)}")
