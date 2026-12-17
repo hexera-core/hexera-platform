@@ -1700,6 +1700,10 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .gc-unit-hint,.gc-stage .gc-unit-hint{display:inline;margin:0 0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-unit-hint[data-check="1"]{color:var(--warn)}
 .gc-unit-hint:empty{display:none}
+.gc-unit-fact .gc-unit-hint{display:block;margin:2px 0 0}
+.gc-unit-size{color:var(--text)}
+.tm-unit{margin:2px 0 8px;color:var(--text-muted);font-size:var(--fs-sm)}
+.tm-unit .gc-unit-hint{display:inline;margin-left:8px}
 .gc-guess.gc-muted{color:var(--text-faint)}
 .gc-extents{display:flex;flex-wrap:nowrap;gap:8px}
 .gc-extents label{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px;font-size:var(--fs-xs)}

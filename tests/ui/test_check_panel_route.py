@@ -196,7 +196,7 @@ def test_the_flow_panel_is_clean_keeps_its_setup_and_has_no_proceed(live):
         assert k in out["keys"], (k, out["keys"])
     assert out["extents"] == "upstream 5 · downstream 10 · lateral 5 · vertical 5", out
     assert out["axis"] == "+x" and out["axisTag"] == "check", out
-    assert out["unit"] == "metres" and out["unitHint"] == "file says metres", out
+    assert out["unit"] == "metres" and out["unitHint"] == "stated by the file", out
     assert out["repair"] is False and out["hint"] == "", out
     for gone in ("what Hexera sees", "Air flows along", "In free air", "Which way does the air flow",
                  "The flow is proposed", "Turn the part", "a guess - check it", "the part would be",

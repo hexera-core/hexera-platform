@@ -1766,6 +1766,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   /* GOING ON BY ITSELF (INFO-ONLY): the measured part is sent the moment nothing holds it - a part only one body of
      which can be meshed, or a file still being read as a surface, says why on the panel and waits on the chat */
   const panelLine = panel.querySelector(".fea-end");
+  let unitSent = null;
+  box.flushChanges = async () => { if (unitSent) await unitSent; };
   // answered already (a reload after the part went on): nothing is sent again
   const go = d.confirmed ? null : autoGo(box, {
     ready: () => (feaHolds(f) ? null : ""),
@@ -1779,7 +1781,15 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     // a unit settled in the chat reaches the panel; nothing else moves
     update: (d2) => {
       const q = (d2 && d2.proposal) || {};
+      const unitWas = p.unit;
       followUnit(panel, p, q.unit, q.unit_basis);
+      // A UNIT THE CHAT CHANGED AFTER THE PART WENT ON ("it's in inches"): sent again as an amendment, sizes re-read
+      // in it, so the run meshes it in that unit; the chat's next message waits for it (intake_view.flushIntake)
+      if (p.unit !== unitWas && (closed || (d2 && d2.confirmed) || d.confirmed)) {
+        const body = readFeaForm(panel.querySelector(".fea-form") || panel, p);
+        unitSent = Promise.resolve((opts.amend || amendGeometryCheck)(sessionId, body))
+          .catch((e) => console.warn("FEA stage: the unit was not sent", e && e.message));
+      }
       if (scene && d2 && d2.preview !== "running") scene.loadHealth();   // VIEW-1: stored with the full reading
       // THE MEASUREMENT CAN LAND AFTER THE STAGE OPENED (the check was still naming): its lines and
       // tags are drawn then

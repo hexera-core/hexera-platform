@@ -333,6 +333,61 @@ def test_cfd_external_direction_far_field_and_ground_set_on_the_panel_reach_the_
     assert_clean(live, "the external-flow set-up")
 
 
+def _stl_no_units() -> tuple[dict, dict]:
+    """An STL - no units in it - read for FEA: the unit is a guess (millimetres) and the panel must say so."""
+    from test_fea_stage_mesh_as import _check
+    from test_geometry_stage_open_ends import R_IN, R_OUT, _skin, _tube
+    check = _check(None)
+    check["unit_needed"] = True
+    check["proposal"].update({"part": "bracket", "file_name": "bracket.stl", "size_mm": [120.0, 60.0, 38.0],
+                              "unit": "mm", "unit_basis": "assumed", "scale_to_m": 0.001})
+    return _skin(_tube(R_OUT, R_IN)), check
+
+
+def _unit_line(live, sid: str) -> str:
+    return live.evaluate(f"(document.querySelector('#gstage-{sid} .gc-panel .gc-unit-fact') || {{}}).textContent || ''")
+
+
+def test_an_stl_with_no_units_says_the_unit_is_guessed_and_the_chats_inches_change_the_sizes_and_the_run(live):
+    """Units as a fact (17 Dec): the panel says the unit it read the part in and the size in it, and that the unit was
+    guessed because the file has none. "it's in inches" in the chat changes the unit and the sizes on the panel, and
+    the answer the run gets, before the chat's Proceed starts it."""
+    sid = "info-stl-units"
+    _size(live)
+    skin, check = _stl_no_units()
+    _watch(live, sid, skin, check)
+    live.wait_for("window.__confirms.length >= 1", timeout=40, what="the part to go on by itself")
+    line = _unit_line(live, sid)
+    assert line.startswith("Read as millimetres · 120 × 60 × 38 mm") and "guessed: the file has no units" in line, line
+    _one_panel(live, sid)
+    # THE CHAT: "it's in inches" - the server records the unit from the words (Opus reads them) and the check says so
+    live.evaluate(f"""(() => {{
+      const c = JSON.parse(JSON.stringify(window.__check));
+      Object.assign(c.proposal, {{unit: 'in', unit_basis: 'user_confirmed'}});
+      window.__check = c;
+      document.getElementById('chat-input').value = "it's in inches";
+      document.getElementById('send-btn').disabled = false;
+      document.getElementById('send-btn').click();
+    }})()""")
+    live.wait_for(f"(document.querySelector('#gstage-{sid} .gc-unit-v') || {{}}).textContent === 'inches'", timeout=20,
+                  what="the panel to read the part in inches")
+    line = _unit_line(live, sid)
+    assert line.startswith("Read as inches · 120 × 60 × 38 in (3.05 × 1.52 × 0.965 m)") and "as you said" in line, line
+    assert "guessed" not in line, line
+    live.wait_for("window.__order.includes('amend')", timeout=20, what="the new unit to be sent on")
+    live.wait_for("!!document.querySelector('#plan-bar .rc-go') && !document.querySelector('#plan-bar .rc-go').hidden",
+                  timeout=30, what="the plan bar's Proceed")
+    live.evaluate("document.querySelector('#plan-bar .rc-go').click()")
+    live.wait_for(f"window.__started === 'job-{sid}'", timeout=30, what="the run to start")
+    order = live.evaluate("window.__order")
+    assert order[0] == "confirm" and order.count("confirm") == 1 and order[-1] == "chat", order
+    assert order.index("amend") < len(order) - 1, order                 # the unit went before the Proceed
+    first, last = live.evaluate("window.__confirms[0]"), live.evaluate("window.__confirms[window.__confirms.length - 1]")
+    assert first["unit"] == "mm" and last["unit"] == "in" and last["amend"] is True, (first, last)
+    assert live.evaluate("window.__sent")[-1] == "Proceed", live.evaluate("window.__sent")
+    assert_clean(live, "the STL's guessed unit and the chat's inches")
+
+
 def _shell() -> tuple[dict, dict]:
     from test_fea_stage_mesh_as import _check, _ready
     from test_fea_stage_shell_elements import _with

@@ -236,6 +236,7 @@ export function thermalPanelHtml(t) {
   return `<div class="tm-head">
       <div class="tm-eyebrow">Thermal model<span>${esc(from)}</span></div>
       <h2 class="tm-title">${esc(t.title || "the thermal model")}</h2>
+      <p class="tm-unit">Read as millimetres<span class="gc-unit-hint">set by the file</span></p>
       <div class="tm-strip">${strip}</div>
     </div>
     ${warns.length ? `<section class="tm-sec tm-warns"><ul>${warns.join("")}</ul></section>` : ""}

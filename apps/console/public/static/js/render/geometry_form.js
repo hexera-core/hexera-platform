@@ -183,11 +183,12 @@ export function unitChoiceNeeded(p) {
 export function unitHint(p) {
   // ONE SHORT TAG, never a sentence: the part's size in words is in the panel's header, and the two
   // readings to pick from are buttons beside the box
+  // UNITS AS A FACT (17 Dec): on whose word the unit is - the file's, the user's, or a guess (said as one)
   if (p.unit_fixed) return "set by the file";
-  if (unitChoiceNeeded(p)) return "pick one";
-  if (p.unit_basis === "file_declared") return `file says ${UNIT_WORDS[unitOf(p)]}`;
-  if (p.unit_basis === "user_confirmed" || p.unit_basis === "chosen") return "";
-  return "check";
+  if (unitChoiceNeeded(p)) return "guessed: the size makes it doubtful";
+  if (p.unit_basis === "file_declared") return "stated by the file";
+  if (p.unit_basis === "user_confirmed" || p.unit_basis === "chosen") return "as you said";
+  return "guessed: the file has no units";
 }
 /** Whether the unit hint asks the user to look (a guessed or doubtful unit). */
 const unitNeedsLook = (p) => !p.unit_fixed && (unitChoiceNeeded(p)
@@ -229,8 +230,14 @@ export function unitFactHtml(p) {
   const other = unitChoiceNeeded(p)
     ? `<span class="gc-unit-other">${esc(readingOf(p, unitOf(p)))} long, or ${esc(readingOf(p, s.unit))} if the file is in ${esc(UNIT_WORDS[s.unit])}: say so in the chat</span>`
     : "";
-  return `<span class="gc-unit-fact"><span class="gc-unit-v">${esc(UNIT_WORDS[unitOf(p)])}</span>${
-    hint && !unitChoiceNeeded(p) ? ` <span class="gc-unit-hint"${unitNeedsLook(p) ? ' data-check="1"' : ""}>${esc(hint)}</span>` : ""}${other}</span>`;
+  // "Read as millimetres · 120 × 60 × 38 mm": the unit in force and the part's size read in it (inches add the metric
+  // size), then on whose word - a guess said as one. A word in the chat changes it, sizes and all, before the run.
+  const dims = (p.size_mm || []).map((v) => Number(v));
+  const read = dims.length === 3 && dims.every((v) => Number.isFinite(v))
+    ? `${dims.map((v) => fmt3(raw(v, p))).join(" × ")} ${unitOf(p)}${unitOf(p) === "in" && sizeWords(p) ? ` (${sizeWords(p)})` : ""}` : "";
+  return `<span class="gc-unit-fact">Read as <span class="gc-unit-v">${esc(UNIT_WORDS[unitOf(p)])}</span>${
+    read ? ` · <span class="gc-unit-size">${esc(read)}</span>` : ""}${
+    hint ? `<span class="gc-unit-hint"${unitNeedsLook(p) ? ' data-check="1"' : ""}>${esc(hint)}</span>` : ""}${other}</span>`;
 }
 
 /** One row of the openings table. An opening the user added off any measured face has no size
@@ -408,7 +415,9 @@ export function bindUnit(root, p) { showUnit(root, p); }
 
 /** A unit settled elsewhere - the chat - reaches the panel. */
 export function followUnit(root, p, unit, basis) {
-  if (!unit || !SCALE[unit] || p.unit_fixed || unit === p.unit) return;
+  if (!unit || !SCALE[unit] || p.unit_fixed) return;
+  // the same unit, now on the user's word, is said so ("as you said" where it read "guessed")
+  if (unit === p.unit && (!basis || basis === p.unit_basis)) return;
   p.unit = unit; p.unit_basis = basis || "user_confirmed";
   showUnit(root, p);
 }

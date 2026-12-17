@@ -222,13 +222,13 @@ def test_a_file_with_no_unit_says_what_was_assumed_and_the_chat_settles_it(live)
     # say another; the unit row carries one short tag; every size wears that unit
     waiting = _look(live, sid)
     assert "unit" in waiting["info"] and "chat" in waiting["info"] and not [c for c in waiting["controls"] if "proceed" in c or "rc-go" in c], waiting
-    assert waiting["unit"] == "millimetres" and waiting["hint"] == "check" and waiting["symbols"] == ["mm"], waiting
+    assert waiting["unit"] == "millimetres" and waiting["hint"] == "guessed: the file has no units" and waiting["symbols"] == ["mm"], waiting
     assert "1 × 0.5 × 0.5 m" in waiting["lead"], waiting
     # the chat settles it (centimetres): every size follows, and so does the length in words
     settled = dict(_check("scouted"), proposal=dict(_check("scouted")["proposal"], unit="cm", unit_basis="user_confirmed"))
     live.evaluate(f"window.__stages['{sid}'].update({json.dumps(settled)})")
     chosen = _look(live, sid)
-    assert chosen["unit"] == "centimetres" and chosen["hint"] == "" and chosen["symbols"] == ["cm"], chosen
+    assert chosen["unit"] == "centimetres" and chosen["hint"] == "as you said" and chosen["symbols"] == ["cm"], chosen
     assert "unit" not in chosen["info"] and "1 × 0.5 × 0.5 m" not in chosen["lead"], chosen
     # THE NAMING NEVER ANSWERED: the line says so (the chat's live line offers it again), the measured names stand
     failed = dict(_check("scouted"), status="failed", reason="the naming step did not answer", retry="naming")
@@ -247,7 +247,7 @@ def test_a_unit_settled_in_the_chat_reaches_the_panel(live):
     settled = dict(_check("scouted"), proposal=dict(_check("scouted")["proposal"], unit="in", unit_basis="user_confirmed"))
     live.evaluate(f"window.__stages['{sid}'].update({json.dumps(settled)})")
     followed = _look(live, sid)
-    assert followed["unit"] == "inches" and followed["symbols"] == ["in"] and followed["hint"] == "", followed
+    assert followed["unit"] == "inches" and followed["symbols"] == ["in"] and followed["hint"] == "as you said", followed
     # THE NAMING RE-READ THE FACTS in metres and served them a thousand times larger: the stage
     # keeps the scout's own numbers (its scene was drawn from them), the unit row says metres,
     # and every size reads right - "400 m across", not 0.4 - with the model's names taken

@@ -17,7 +17,7 @@ import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupp
 import { get as getState, isTerminal, set as setState } from "../core/state.js";
 import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import { goesOnLater } from "../render/geometry_form.js";
-import { flushIntake } from "../viewer/intake_view.js";
+import { flushIntake, intakeBox } from "../viewer/intake_view.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
 import { sayDoing } from "../render/thinking.js";
@@ -440,6 +440,17 @@ function safeUpdate(stage, d) {
   try { stage.update(d); } catch (e) { console.warn("geometry stage: update failed", e); }
 }
 
+/** WORDS AFTER THE PART WENT ON ("it's in inches"): the watch is quiet once the part is answered, so after each reply
+ *  the part's open screen is told the check as it now stands - its unit and sizes follow, and the stage sends the
+ *  change on. Nothing is drawn or opened here. */
+function followCheckAfterWords(sessionId) {
+  const stage = _stage;
+  if (!stage || !intakeBox()) return;
+  getGeometryCheck(sessionId).then((c) => {
+    if (c && stage === _stage && getState.sessionId() === sessionId) safeUpdate(stage, c);
+  }).catch(() => { /* the next message tries again */ });
+}
+
 /** Exported for the ui tier only (it drives the watch over a stood-in network); the upload starts it. */
 export async function watchGeometryCheck(sessionId) {
   // THE STAGE OPENS AS SOON AS THE PART IS MEASURED, with the measuring step's own labels under
@@ -794,6 +805,7 @@ async function sendText(txt, { again = false, extra = null } = {}) {
     if (!startsRun(d) && (!d.reply_later || (d.engineer_reply && d.reply))) deps.chat("assistant", d.reply);
     deps.choices(d.choices || [], sendText);
     deps.brief(d.brief);
+    followCheckAfterWords(sessionId);
     // NOTE-spec1: the words go into "Your model" on the part; its one question, when it has one, is asked here once
     if (!d.done) modelAfterWords(sessionId).then((ask) => { if (ask && getState.sessionId() === sessionId) deps.chat("assistant", ask); });
     // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
