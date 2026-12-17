@@ -561,6 +561,12 @@ def _run_scout(session_id: str, owner_id: str, source: dict, interpretation: dic
         remember_scout(session_id, owner_id, {**{k: v for k, v in stored.items() if k not in _STAMPED_KEYS},
                                               EARLY_FACES: early}, interpretation)
     if stored.get("status") == STATUS_SCOUTED and not stored.get("preview"):
+        # THE ENGINEER READS THE PART NOW (17 Dec): queued before the look below, so a question asked once the check is
+        # shown is answered without the part's first reading (application/engineer_part.queue_preread; never fatal)
+        from meshpipeline.application.engineer_part import queue_preread
+
+        queue_preread(session_id, owner_id, source)
+    if stored.get("status") == STATUS_SCOUTED and not stored.get("preview"):
         # CHAT-llm9: THE PART, AS SEEN - after the record is stored, so the stage never waits on it; a re-upload of the
         # same bytes reuses the earlier look with no call. Never fatal (application/part_seen).
         from meshpipeline.application import part_seen

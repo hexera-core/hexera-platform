@@ -203,6 +203,24 @@ def engineer_talk(**kwargs) -> dict:
         return run_talk(**kwargs)
 
 
+@celery_app.task(
+    name="worker.tasks.engineer_preread",
+    bind=False,
+    max_retries=0,
+    acks_late=True,
+    # the part's first reading (a 255-face IGES: about 100 s on a busy worker) and the store besides
+    soft_time_limit=600,
+    time_limit=660,
+)
+def engineer_preread(**kwargs) -> dict:
+    # THE ENGINEER READS THE PART WHEN THE CHECK FINISHES (17 Dec): the scene a talk turn needs, kept beside the record,
+    # so the first question is not answered after the part's first reading. The geometry queue, as the talk turn.
+    from meshpipeline.adapters.pipeline_execution.geometry_running import running
+    from meshpipeline.application.engineer_part import preread
+    with running(_task_id(engineer_preread, f"engineer-preread-{kwargs.get('session_id', '')}")):
+        return preread(**kwargs)
+
+
 def _sizing_limits() -> tuple[int, int]:
     from meshpipeline.application.geometry_check import SIZING_MARGIN_S
     from meshpipeline.engines.fea_plan_options import BUDGET_S

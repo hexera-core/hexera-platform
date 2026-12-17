@@ -163,6 +163,25 @@ def mm_factor(scene_diag_mm: float, metre_diag: float) -> float:
     return 10.0 ** round(math.log10(ratio))
 
 
+def surface_route(here: Path, step: Path, metre_diag: float, make_route) -> Any:
+    """THE NEXT BEST READING OF A STAGED SOLID (17 Dec, "local fix, never fatal"): gmsh could not read its exact faces,
+    so its own triangle surface (engineer/part_input.skin_of: the product's CAD reader) is read instead, in the run's
+    millimetres, and the scene says so in a line. Raises when that cannot be read either."""
+    import numpy as np
+
+    from meshpipeline.engineer import part_input as PI
+    from meshpipeline.engineer.gmsh_facts import surface_triangles
+
+    skin = PI.skin_of(PI.PartInput(str(step)), here / "part_in")
+    pts = surface_triangles(skin.path).reshape(-1, 3)
+    k = mm_factor(float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))), metre_diag)
+    route = make_route(Path(skin.path), k)
+    route.part = PI.PartInput(skin.path, PI.SKIN, k).job()
+    shutil.rmtree(here / "scene", ignore_errors=True)
+    route.scene(here)
+    return route
+
+
 # ----------------------------------------------------------------------------------------------------- delivery
 def final_check(rec: Mapping, facts: Mapping) -> list[dict]:
     """The product's final code check on a built mesh, run inside the engineer's loop (#1130, 16 Dec), on the build's
@@ -559,6 +578,13 @@ class EngineerJob:
         from meshpipeline.engines import fea_driver as FD
         return FD.staged_solid(ws)
 
+    def prepare(self, ws: Path) -> dict[str, Any]:
+        """MESH-1 on the staged solid before the engineer reads it, as engines/fea_driver.drive does (17 Dec: a
+        SolidWorks IGES is loose faces - the engineer's run read them with no solid and could fill nothing): the
+        scene's facts say what it found (engineer/part_input.faces_to_solid)."""
+        from meshpipeline.engineer.part_input import faces_to_solid
+        return faces_to_solid(ws)
+
     def to_metres(self, ws: Path) -> float:
         """The staged file's unit in metres (the FEA solid is staged in metres)."""
         return 1.0
@@ -606,12 +632,16 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
         return False, (outcome.terminal_value or kind.failure_marker), outcome
 
     ws = Path(workspace)
+    solid = await asyncio.to_thread(kind.prepare, ws) if kind.staged(ws) is not None else {}
     step = kind.staged(ws)
     if step is None:
         return await _stop(kind.no_part, "no staged part")
 
     def make_route(cad: Path, k: float) -> Any:
-        return kind.route(cad, k, ws=ws, state=state, job_id=str(job_id or ""))
+        route = kind.route(cad, k, ws=ws, state=state, job_id=str(job_id or ""))
+        if solid and hasattr(route, "part"):
+            route.part = {**(route.part or {}), **solid}
+        return route
     here = ws / ENGINEER_DIR
     parent = change_job_of(state)
     sid = str((state or {}).get("session_id") or "")
@@ -659,8 +689,14 @@ async def drive_with(workspace, state, *, job_id: str, publish, run, source_path
                 if renamed:
                     _rename_commands(here, renamed)
             read_again = {"file": "staged", "sha256": sha}
-    except Exception as exc:  # noqa: BLE001
-        return await _stop(kind.unreadable, f"the part was not read: {exc}")
+    except Exception as exc:  # noqa: BLE001 - LOCAL FIX, NEVER FATAL: the staged solid's own surface, said
+        logger.warning("%s engineer: the staged solid was not read (%s) - reading its surface - job_id=%s",
+                       kind.purpose, str(exc)[-300:], job_id)
+        try:
+            route = await asyncio.to_thread(surface_route, here, step, metre_diag, make_route)
+            read_again = {"file": "staged", "sha256": sha}
+        except Exception as again:  # noqa: BLE001
+            return await _stop(kind.unreadable, f"the part was not read: {exc}; nor its surface: {again}")
 
     session = EngineerSession(here, purpose=kind.purpose, routes={kind.route_name: route},
                               engineer=router_engineer(job_id, user), checker=router_checker(job_id, user),

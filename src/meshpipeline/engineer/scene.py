@@ -198,9 +198,12 @@ class Scene:
 
     def what(self, refs: list[str]) -> list[dict[str, Any]]:
         """What each named face or edge IS, from the part's facts: its kind and its own size (a 1.5 mm radius cylinder,
-        a 40 mm long line). The place a worst element is said at comes from here, never a guess (live run 1)."""
+        a 40 mm long line), and how thin the wall behind a face is (17 Dec, Areen: "why doesn't Opus see the squashed
+        elements and fix them?" - slivers in a 1.4 mm wall beside 3 mm holes, the wall never said). The place a worst
+        element is said at comes from here, never a guess (live run 1)."""
         rows = {r["id"]: r for r in [*self.facts["faces"], *self.facts["edges"]]}
-        keep = ("id", "kind", "radius_mm", "area_mm2", "length_mm", "centre_mm", "middle_mm", "parts", "neighbours")
+        keep = ("id", "kind", "radius_mm", "area_mm2", "length_mm", "thickness_mm", "centre_mm", "middle_mm", "parts",
+                "neighbours")
         return [{k: rows[r][k] for k in keep if rows[r].get(k) not in (None, [])} for r in refs or () if r in rows]
 
     def describe_pick(self, pick: dict[str, Any]) -> dict[str, Any]:
@@ -219,8 +222,26 @@ class Scene:
 
     def summary(self) -> dict[str, Any]:
         f = self.facts
-        return {"parts": len(f["parts"]), "faces": len(f["faces"]), "edges": len(f["edges"]),
-                "box_mm": f["box_mm"], "diag_mm": f["diag_mm"], "bonded": f.get("loaded", {}).get("bonded")}
+        out = {"parts": len(f["parts"]), "faces": len(f["faces"]), "edges": len(f["edges"]),
+               "box_mm": f["box_mm"], "diag_mm": f["diag_mm"], "bonded": f.get("loaded", {}).get("bonded")}
+        # HOW THE PART WAS READ (17 Dec): any reading but the exact CAD one says so in one plain line, a size that
+        # differs from the geometry check's is said, and a part read from the check's facts alone carries them
+        loaded = f.get("loaded") or {}
+        if loaded.get("reading"):
+            out["reading"] = loaded["reading"]
+        if (loaded.get("check") or {}).get("says"):
+            out["size_against_check"] = loaded["check"]["says"]
+        if loaded.get("check_facts"):
+            out["check_measured"] = loaded["check_facts"]
+        if loaded.get("faces_open"):
+            out["faces_open"] = loaded["faces_open"]
+        if loaded.get("unit"):
+            # A FILE THAT STATES NO UNIT (17 Dec): the check's guess, how sure it is and the other reading
+            out["unit"] = loaded["unit"]
+        if loaded.get("solid_from_faces"):
+            out["solid_from_faces"] = (f"the file holds faces only (no solid); {loaded['solid_from_faces']} solid(s) "
+                                       "made from the faces that close, as the run reads it")
+        return out
 
 
 def angle_deg(a: list[float], b: list[float]) -> float:

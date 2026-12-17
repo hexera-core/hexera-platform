@@ -95,6 +95,28 @@ def enqueue_engineer_talk(**kwargs: Any) -> bool:
     return True
 
 
+EngineerPrereadEnqueuer = Callable[..., Any]
+"""Starts the engineer's reading of a checked part (application/engineer_part.preread): enqueue_engineer_preread(
+session_id=..., owner_id=..., source=..., sha=...)."""
+
+_engineer_preread_enqueuer: EngineerPrereadEnqueuer | None = None
+
+
+def set_engineer_preread_enqueuer(enqueuer: EngineerPrereadEnqueuer | None) -> None:
+    global _engineer_preread_enqueuer
+    _engineer_preread_enqueuer = enqueuer
+
+
+def enqueue_engineer_preread(**kwargs: Any) -> bool:
+    """Hand the checked part to the geometry worker for the engineer's first reading (a minute or two on a big part,
+    never on a request). False when nothing is configured to run it: the first talk turn reads the part itself."""
+    if _engineer_preread_enqueuer is None:
+        logger.info("engineer reading not configured - skipping enqueue for session=%s", kwargs.get("session_id"))
+        return False
+    _engineer_preread_enqueuer(**kwargs)
+    return True
+
+
 ShellCheckEnqueuer = Callable[..., Any]
 """Starts one shell check (SHSTAGE-2): enqueue_shell_check(session_id=..., owner_id=..., interpretation=...)."""
 

@@ -81,6 +81,13 @@ def _enqueue_engineer_talk(**kwargs) -> None:
                               task_id=f"engineer-talk-{kwargs.get('session_id', '')}-{kwargs.get('key', '')}")
 
 
+def _enqueue_engineer_preread(**kwargs) -> None:
+    from meshpipeline.adapters.pipeline_execution.celery import engineer_preread
+    # one task per session and upload: the same part checked again is read again under the same id
+    engineer_preread.apply_async(kwargs=kwargs, task_id=f"engineer-preread-{kwargs.get('session_id', '')}-"
+                                                        f"{str(kwargs.get('sha') or '')[:12]}")
+
+
 def _enqueue_shell_check(**kwargs) -> None:
     from meshpipeline.adapters.pipeline_execution.celery import shell_check_geometry
     from meshpipeline.application.shell_check import SHELL_CHECK_LIMIT_S
@@ -189,6 +196,7 @@ def install_adapters() -> None:
     geometry_check.set_part_words_enqueuer(_enqueue_part_words)
     geometry_check.set_shell_check_enqueuer(_enqueue_shell_check)
     geometry_check.set_engineer_talk_enqueuer(_enqueue_engineer_talk)
+    geometry_check.set_engineer_preread_enqueuer(_enqueue_engineer_preread)
     # TIME-21: a big FEA sizing on a VM of its own (the big-machine route), and the watch that brings it back
     from meshpipeline.adapters.mesh_execution.fea_sizing_vm import VmSizing
     from meshpipeline.contracts import fea_sizing_remote

@@ -442,6 +442,10 @@ class Sizer:
         fields = []
         self.auto_rows: list[dict[str, Any]] = []
         self.ramp_owned: dict[str, list[str]] = {}
+        # ONE FIELD PER SIZE, NOT PER FACE (17 Dec, a 255-face SolidWorks IGES: a Distance field for each of ~200
+        # faces, every one asked at every point gmsh sized, meshed 101 edges in 529 s and never finished; the faces
+        # that take the same size from the same ceiling share one field, which sizes them exactly the same)
+        groups: dict[tuple[float, float], list[int]] = {}
         for s, on in face_auto.items():
             if not on:
                 continue
@@ -461,11 +465,13 @@ class Sizer:
             if owned:
                 self.ramp_owned.setdefault(owned[0]["id"], []).append(f"F{s}")
                 continue
-            d = self.f.add("Distance")
-            self.f.setNumbers(d, "SurfacesList", [s])
-            self.f.setNumber(d, "Sampling", self._sampling(2, [s], size))
-            fields.append(self._threshold(d, size, under, 0.0, self._grow(size, under), True))
+            groups.setdefault((size, under), []).append(s)
             self.auto_rows.append({"face": f"F{s}", "size_mm": round(size, 4)})
+        for (size, under), faces in groups.items():
+            d = self.f.add("Distance")
+            self.f.setNumbers(d, "SurfacesList", faces)
+            self.f.setNumber(d, "Sampling", self._sampling(2, faces, size))
+            fields.append(self._threshold(d, size, under, 0.0, self._grow(size, under), True))
         for rid, owned_faces in self.ramp_owned.items():
             ramp = next(r for r in self.ramps if r["id"] == rid)
             self.applied.append({"id": "automatic", "op": "auto_refinement", "done": True, "note": (

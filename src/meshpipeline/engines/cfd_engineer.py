@@ -163,6 +163,10 @@ class CfdJob(EngineerJob):
     def staged(self, ws: Path) -> Path | None:
         return staged_cad(ws)
 
+    def prepare(self, ws: Path) -> dict:
+        # (the hex core sews loose faces in its own CAD import: engines/bodyfit/bodyfit_mesh._import_cad)
+        return {}
+
     def to_metres(self, ws: Path) -> float:
         return staged_to_metres(ws)
 
