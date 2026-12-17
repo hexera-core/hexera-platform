@@ -17,7 +17,6 @@ the reply or the first tool's input), writing (to the end of the call).
 """
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -32,8 +31,37 @@ PACE_S = 0.25
 MAX_LINES = 12
 LINE_CHARS = 140
 
-_BOLD = re.compile(r"\*\*(.+?)\*\*")
-_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+def _paragraphs(text: str) -> list[str]:
+    """Opus's own text in paragraphs: runs of lines between blank ones."""
+    out: list[str] = []
+    cur: list[str] = []
+    for line in text.split("\n"):
+        if line.strip():
+            cur.append(line)
+        elif cur:
+            out.append("\n".join(cur).strip())
+            cur = []
+    if cur:
+        out.append("\n".join(cur).strip())
+    return out
+
+
+def _heading(p: str) -> str | None:
+    """The bold heading a paragraph opens with ("**Reading the question**"), or None."""
+    if not p.startswith("**"):
+        return None
+    end = p.find("**", 3)
+    return p[2:end] if end > 0 and "\n" not in p[2:end] else None
+
+
+def _first_sentence(p: str) -> str:
+    """Up to the first full stop, question or exclamation mark followed by a space; else the whole paragraph."""
+    flat = p.replace("\n", " ")
+    for i, ch in enumerate(flat[:-1]):
+        if ch in ".!?" and flat[i + 1].isspace():
+            return flat[:i + 1]
+    return flat
 
 
 def thinking_lines(summary: str) -> list[str]:
@@ -41,7 +69,7 @@ def thinking_lines(summary: str) -> list[str]:
     under it), or else each paragraph's first sentence. A paragraph still being written (no blank line after it yet)
     is not a line until it ends."""
     text = str(summary or "").replace("\r", "")
-    paras = [p.strip() for p in re.split(r"\n\s*\n", text)]
+    paras = _paragraphs(text)
     if paras and not text.endswith("\n\n"):
         paras = paras[:-1]
     out: list[str] = []
@@ -49,12 +77,12 @@ def thinking_lines(summary: str) -> list[str]:
     for p in paras:
         if not p:
             continue
-        m = _BOLD.match(p)
-        if not m and headed:
+        head = _heading(p)
+        if head is None and headed:
             headed = False                  # the paragraph its heading already said
             continue
-        headed = bool(m)
-        line = m.group(1) if m else _SENTENCE.split(p.replace("\n", " "), maxsplit=1)[0]
+        headed = head is not None
+        line = head if head is not None else _first_sentence(p)
         line = " ".join(line.replace("*", "").split()).strip(" :")
         if line:
             out.append(line if len(line) <= LINE_CHARS else line[:LINE_CHARS - 1].rstrip() + "…")
