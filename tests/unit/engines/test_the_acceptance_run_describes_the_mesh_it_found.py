@@ -2,7 +2,7 @@
 
 The driver's whole job is to hand `cht.py` a correct description of a mesh it did not build. Every
 failure pinned here produces a description that LOOKS right: a region that is not a region, a
-material nobody chose, or a flux aimed at a region the mesh does not have.
+material nobody chose, or the heat aimed at a region the mesh does not have.
 
 bodyfit_solve.py lives in devtools/ and is not importable as a package, so it is loaded by path.
 """
@@ -37,7 +37,9 @@ class Args:
     heated_region = "chip"
     heated_face = "domain_box"
     velocity = 1.0
-    flux = 1.0e6
+    #: WATTS, not W/m2: the condition is `mode power`. 2.028 W is the control's own figure, which
+    #: ACCEPTANCE.md measured going in through the die's face.
+    power = 2.028
     iterations = 200
     cores = 8
     write_every = 0

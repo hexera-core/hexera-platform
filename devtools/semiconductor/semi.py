@@ -459,7 +459,7 @@ def solve_workspace(ws: Path, a) -> int:
     cores = a.cores if a.cores > 0 else min(8, os.cpu_count() or 1)
     spec = cht.SolveSpec(
         inlet=a.inlet or meta["inlet"], outlet=a.outlet or meta["outlet"],
-        heated_face=a.heated_face, inlet_velocity=a.velocity, heat_flux=a.flux,
+        heated_face=a.heated_face, inlet_velocity=a.velocity, heat_power=a.power,
         iterations=a.iterations, cores=cores)
 
     print(f"{chr(10)}solve         chtMultiRegionSimpleFoam on {spec.cores} core(s), at most "
@@ -468,7 +468,7 @@ def solve_workspace(ws: Path, a) -> int:
           f"mu {spec.coolant.mu}, k {spec.coolant.kappa} (Pr {spec.coolant.prandtl:.1f})")
     print(f"metal         {spec.metal.name}: k {spec.metal.kappa} W/m/K")
     print(f"driving       {spec.inlet_velocity} m/s in at {spec.inlet}, "
-          f"{spec.heat_flux / 1e4:.0f} W/cm2 into {spec.heated_face}, "
+          f"{spec.heat_power:.6g} W into {spec.heated_face}, "
           f"coolant in at {spec.inlet_temperature} K")
     # NOT on --reuse. Re-judging a finished run must not touch the run: write_case rewrites the
     # controlDict and every field in 0/, which is needless mutation of the thing being read and
@@ -604,7 +604,7 @@ def solve_workspace(ws: Path, a) -> int:
         "exit": rc, "seconds": round(took, 1), "cores": spec.cores,
         "stage_seconds": stage_seconds,
         "inlet": spec.inlet, "outlet": spec.outlet, "heated_face": spec.heated_face,
-        "velocity": spec.inlet_velocity, "heat_flux": spec.heat_flux,
+        "velocity": spec.inlet_velocity, "heat_power": spec.heat_power,
         "residuals": {k: list(v) for k, v in rep.residuals.items()},
         "t_min": rep.t_min, "t_max": rep.t_max,
         "t_ever_min": rep.t_ever_min, "t_ever_max": rep.t_ever_max,
@@ -639,6 +639,11 @@ def cmd_sweep(a) -> int:
     much coolant volume the mesh loses, and then whether the solve on it still closes its energy
     balance. The second half is the one nobody usually does, and it is the one that matters, because
     heat crosses AREA and the staircase inflates area while it eats volume.
+
+    AND EVERY RUNG IS NOW GIVEN THE SAME WATTS, which is what makes the rungs comparable at all.
+    `--power` imposes Q; `--flux` imposed q and let Q be q times each rung's own staircased heated
+    area, so the coarse rung was handed less heat than the fine one and the coolant's rise differed
+    for two reasons at once. What the sweep varies is the mesh.
     """
     part = pick(a.cad, a.part)
     rows = []
@@ -997,8 +1002,11 @@ def _add_solve_args(sp) -> None:
                     help="a CAP, not a target: the run stops when its residuals are met, and "
                          "reaching this number instead means it never converged")
     sp.add_argument("--velocity", type=float, default=1.0, metavar="M_S")
-    sp.add_argument("--flux", type=float, default=1.0e6, metavar="W_M2",
-                    help="heat into the heated face; 1e6 W/m2 is 100 W/cm2")
+    sp.add_argument("--power", type=float, required=True, metavar="WATTS",
+                    help="heat into the heated face, in WATTS, imposed as mode power. Not W/m2: "
+                         "a flux makes Q the mesh's own area times q, so two resolutions of one "
+                         "part are handed different heat and the coolant's expected rise is not a "
+                         "target either can be scored against")
     sp.add_argument("--heated-face", default="zmin",
                     help="the chip side of the block, where the watts go in")
     sp.add_argument("--chunk", type=int, default=250, metavar="N",

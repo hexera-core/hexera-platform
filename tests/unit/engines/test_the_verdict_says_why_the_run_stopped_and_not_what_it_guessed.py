@@ -46,9 +46,15 @@ def cht():
     return _load()
 
 
+#: The plate's heat, in WATTS: 100 W/cm2 over the 2.540349e-3 m2 face the mesh gave it, which is
+#: the 2540.3 W the real solve was measured at. The same run, stated the way `mode power` takes it.
+_PLATE_WATTS = 2540.349
+
+
 def _spec(cht, iterations=200):
     return cht.SolveSpec(inlet="inlet", outlet="outlet", heated_face="domain_box",
-                         heated_region="chip", inlet_axis="zmin", iterations=iterations)
+                         heated_region="chip", inlet_axis="zmin", iterations=iterations,
+                         heat_power=_PLATE_WATTS)
 
 
 # --------------------------------------------------------------- logs
@@ -213,8 +219,10 @@ def test_a_sub_inlet_temperature_on_a_converged_field_keeps_the_original_wording
 # --------------------------------------------------------------- both arms name the dependency
 def _readings(ws: Path, cht, spec, *, q_scale=1.0):
     """A workspace whose four heat readings agree, which is what drives the PASSING arm."""
+    # The area the mesh gave the heated face. `heatedArea` still reports it; Q_in no longer
+    # contains it, because the condition imposes the watts.
     area = 2.540349e-3
-    q_in = spec.heat_flux * area
+    q_in = spec.heat_power
     mdot = 0.014178998
     d_t = q_in / (mdot * spec.coolant.cp)
 

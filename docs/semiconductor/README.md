@@ -36,7 +36,7 @@ wins is whichever stopped at the later iteration. `--help` on any subcommand is 
 | `--cores N` | MPI ranks for the solve. Does not change the mesher, which does not scale |
 | `--iterations N` | a CAP, not a target. Reaching it means the run never converged |
 | `--chunk N` | iterations between convergence checks |
-| `--velocity M_S`, `--flux W_M2`, `--heated-face F` | what drives the solve |
+| `--velocity M_S`, `--power WATTS`, `--heated-face F` | what drives the solve. The heat is a POWER, and required: a flux makes it the mesh's own heated area times q, so two resolutions of one part are handed different watts |
 | `--reuse` | re-judge the solve already in a workspace without running it again |
 | `--fresh` | delete the workspace first |
 

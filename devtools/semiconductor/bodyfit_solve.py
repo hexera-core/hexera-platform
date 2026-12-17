@@ -241,7 +241,7 @@ def build_spec(found: dict[str, list[str]], a):
     return cht.SolveSpec(
         inlet="inlet", outlet="outlet", inlet_axis=a.inlet_axis,
         heated_face=a.heated_face, heated_region=a.heated_region,
-        inlet_velocity=a.velocity, heat_flux=a.flux, iterations=a.iterations,
+        inlet_velocity=a.velocity, heat_power=a.power, iterations=a.iterations,
         cores=a.cores, solids=solids,
         region_patches=tuple((r, tuple(found[r])) for r in sorted(found)))
 
@@ -309,7 +309,10 @@ def main(argv: list[str]) -> int:
     p.add_argument("--heated-face", default="domain_box",
                    help="the patch of --heated-region the watts go in through")
     p.add_argument("--velocity", type=float, default=1.0, help="m/s at the inlet")
-    p.add_argument("--flux", type=float, default=1.0e6, help="W/m2 on the heated face")
+    p.add_argument("--power", type=float, required=True, metavar="WATTS",
+                   help="heat into the heated face, in WATTS, imposed as mode power. Not W/m2: a "
+                        "flux makes Q the mesh's own area times q, so two meshes of one part are "
+                        "handed different heat")
     p.add_argument("--iterations", type=int, default=200)
     p.add_argument("--chunk", type=int, default=50)
     p.add_argument("--cores", type=int, default=0, help="0 means all but two")
@@ -399,7 +402,7 @@ def main(argv: list[str]) -> int:
     for s in spec.solid_regions:
         print(f"{s.name:<14}{s.metal.name}: k {s.metal.kappa} W/m/K, rho {s.metal.rho}")
     print(f"driving       {spec.inlet_velocity} m/s in at {spec.inlet} on {spec.inlet_axis}, "
-          f"{spec.heat_flux / 1e4:.0f} W/cm2 into {spec.heated_region}/{spec.heated_face}, "
+          f"{spec.heat_power:.6g} W into {spec.heated_region}/{spec.heated_face}, "
           f"coolant in at {spec.inlet_temperature} K")
     print(f"solving       {cht.SOLVER} on {spec.cores} core(s), at most {spec.iterations} "
           f"iterations in chunks of {a.chunk}")
@@ -529,7 +532,7 @@ def main(argv: list[str]) -> int:
         "sizes": mesh_sizes(run, list(found)),
         "materials": {s.name: s.metal.name for s in spec.solid_regions},
         "inlet_axis": spec.inlet_axis, "velocity": spec.inlet_velocity,
-        "flux": spec.heat_flux, "heated": f"{spec.heated_region}/{spec.heated_face}",
+        "power": spec.heat_power, "heated": f"{spec.heated_region}/{spec.heated_face}",
         "iterations_run": rep.iterations_run, "converged": rep.converged,
         "unmet": [[k, last, t] for k, last, t in rep.unmet],
         "t_min": rep.t_min, "t_max": rep.t_max,

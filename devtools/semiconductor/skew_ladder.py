@@ -86,15 +86,26 @@ def read_regions(case: Path) -> dict[str, list[str]]:
     return found
 
 
+#: The control's heat, in watts, as ACCEPTANCE.md measured it going in through the die's face.
+CONTROL_WATTS = 2.028
+
+
 def spec_for(found: dict[str, list[str]], iterations: int, cores: int) -> cht.SolveSpec:
-    """The control's own driving, from ACCEPTANCE.md: 1.0 m/s in at `inlet` on zmin, 100 W/cm2
-    into `chip/domain_box`, coolant in at 300 K."""
+    """The control's own driving, from ACCEPTANCE.md: 1.0 m/s in at `inlet` on zmin, 2.028 W
+    into `chip/domain_box`, coolant in at 300 K.
+
+    THE WATTS ARE THE SAME RUN, stated the way `mode power` takes it. ACCEPTANCE.md records the
+    control at 100 W/cm2 and the heat it measured going in through the die's face at **2.028 W**,
+    so that is this number: 1e6 W/m2 over the 2.028e-6 m2 that mesh gave the face. Fixing it as
+    watts is the point of the ladder - every rung now receives the same heat, where a flux gave
+    each rung its own staircased area times q and so a different Q to be scored against.
+    """
     solids = tuple(cht.Solid(r, MATERIALS[r])
                    for r in sorted(r for r in found if r != cht.FLUID))
     return cht.SolveSpec(
         inlet="inlet", outlet="outlet", inlet_axis="zmin",
         heated_face="domain_box", heated_region="chip",
-        inlet_velocity=1.0, heat_flux=1.0e6, iterations=iterations, cores=cores,
+        inlet_velocity=1.0, heat_power=CONTROL_WATTS, iterations=iterations, cores=cores,
         solids=solids, region_patches=tuple((r, tuple(found[r])) for r in sorted(found)))
 
 

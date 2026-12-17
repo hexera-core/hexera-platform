@@ -13,14 +13,23 @@ So this is an INSTRUMENT, not a feature. It lives in devtools and nothing in `sr
 exists to answer one question - did the mesh hold up - and the answer is only worth having because
 it is independent of everything the mesher's own checks assert.
 
-WHAT MAKES IT A TEST RATHER THAN A DEMO. Heat is put in at a known rate: a fixed flux q on a named
-face, so Q_in is q times that patch's area and nothing else. At steady state the same watts have to
-leave through the coolant, and three independent readings of that number have to agree:
+WHAT MAKES IT A TEST RATHER THAN A DEMO. Heat is put in at a known rate: a fixed POWER in watts
+on a named face, so Q_in is exactly the number that was asked for, whatever area the mesh gave that
+face. At steady state the same watts have to leave through the coolant, and three independent
+readings of that number have to agree:
 
-    Q_in            q x area of the heated face        from the boundary condition
+    Q_in            the watts asked for                from the boundary condition
     Q_solid         integrated flux, solid side        from the solid's interface patch
     Q_fluid         integrated flux, fluid side        from the fluid's interface patch
     Q_coolant       mdot x Cp x (T_out - T_in)         from the mass flux and bulk temperatures
+
+WATTS RATHER THAN W/m2, which is the difference between a target and a coincidence. The heat was
+imposed as a flux until 2026-12-17, and `mode flux` makes Q_in the mesh's OWN heated area times q -
+so two resolutions of one part are handed different amounts of heat and `dT = Q/(mdot*Cp)` is not a
+number either of them can be scored against. The staircasing that does it is measured below, on the
+inlet: at 2 cells across, 37.9% of the inlet area went away. The heated face staircases the same
+way. Under `mode power` OpenFOAM divides Q by the patch area itself, so the watts in are the watts
+asked for and `heatedArea` is a diagnostic rather than a factor in the answer.
 
 Q_solid against Q_fluid tests the COUPLING: a conformal interface that is not actually transferring
 what it says it is shows up as a gap here and nowhere else. Q_in against Q_solid tests whether the
@@ -184,7 +193,19 @@ class SolveSpec:
     #: converges.
     heated_region: str = SOLID
     inlet_velocity: float = 1.0          # m/s
-    heat_flux: float = 1.0e6             # W/m2, which is 100 W/cm2
+    #: THE HEAT IN, IN WATTS, imposed as `mode power` on `heated_face`.
+    #:
+    #: This was `heat_flux`, in W/m2, until 2026-12-17. A flux makes Q_in the mesh's own area times
+    #: q, so the same part at two resolutions is given two different amounts of heat and the
+    #: coolant's expected rise is not a fixed target. The watts are now the input and the area is
+    #: an output.
+    #:
+    #: THERE IS NO SAFE DEFAULT the way 1e6 W/m2 was one. A flux is a property of the duty and
+    #: carries across parts; the same watts on a different face is a different flux, so a
+    #: defaulted power silently heats one part correctly and another by an arbitrary amount.
+    #: `write_case` refuses 0 rather than solving it, and a caller still passing `heat_flux` fails
+    #: on the keyword instead of quietly getting this default.
+    heat_power: float = 0.0              # W
     inlet_temperature: float = 300.0     # K
     iterations: int = 200
     coolant: Coolant = field(default_factory=Coolant)
@@ -367,14 +388,25 @@ def solid_T(spec: SolveSpec, patches: list[str], region: str = SOLID) -> str:
                           "        kappaMethod     solidThermo;\n"
                           f"        value           uniform {spec.inlet_temperature};\n")
         elif heated_here and p == spec.heated_face:
-            # A FIXED FLUX, not a fixed temperature, and that choice is what makes this a test.
-            # Q_in is then q times this patch's area and nothing else, so it can be compared with
-            # what comes out. Hold the face at a temperature instead and Q_in becomes an output of
-            # the mesh, which is the thing being measured: there is nothing left to check against.
+            # A FIXED POWER, and that choice is what makes this a test. Hold the face at a
+            # temperature instead and Q_in becomes an output of the mesh, which is the thing being
+            # measured: there is nothing left to check against.
+            #
+            # AND WATTS RATHER THAN A FLUX. `mode flux` imposes q and lets Q_in be q times whatever
+            # area the mesh gave this face, so every mesh in a ladder is handed a different amount
+            # of heat and `dT = Q/(mdot*Cp)` is not a target any of them can be scored against. The
+            # heated face staircases exactly as the inlet does, and the inlet's staircasing is
+            # measured in this file's header: 37.9% of the area gone at 2 cells across. `mode
+            # power` has OpenFOAM divide Q by the patch area itself, so the watts in are the watts
+            # asked for on every mesh, and `heatedArea` below reports what flux that came out as.
             entries[p] = ("        type            externalWallHeatFluxTemperature;\n"
-                          "        mode            flux;\n"
-                          f"        q               uniform {spec.heat_flux};\n"
+                          "        mode            power;\n"
+                          f"        Q               {spec.heat_power:.10g};\n"
                           "        kappaMethod     solidThermo;\n"
+                          # Written out rather than defaulted, which is what the validated template
+                          # carries: there is no radiation model in this case, and an absent `qr`
+                          # is only equivalent to `none` by default.
+                          "        qr              none;\n"
                           f"        value           uniform {spec.inlet_temperature};\n")
         else:
             entries[p] = "        type            zeroGradient;\n"
@@ -607,7 +639,7 @@ def fv_solution(region: str) -> str:
         # WHAT THE SOLID T MATRIX IS, WHICH IS WHY NO CONDITION NUMBER IS QUOTED. `solid_T` above
         # writes `compressible::turbulentTemperatureRadCoupledMixed` on every interface patch,
         # which is a MIXED condition, and every other solid T boundary this file writes is Neumann:
-        # `externalWallHeatFluxTemperature` in `mode flux` on the heated face, and `zeroGradient`
+        # `externalWallHeatFluxTemperature` in `mode power` on the heated face, and `zeroGradient`
         # on everything else. There is no `fixedValue` anywhere in `solid_T`, and `chip` goes
         # through the same function. So the temperature LEVEL is pinned only by the Robin part of
         # the interface condition, the system is nearly singular, and its smallest eigenvalue is
@@ -707,7 +739,8 @@ FN_HEAT_FLUID = "heatFluid"
 FN_HEAT_SOLID = "heatSolid"
 #: The area of the heated face, read off the mesh. `wallHeatFlux` reports WALL patches only, and
 #: the engine leaves the outer boundary as `domain_box` of type `patch`, so the die's heated face
-#: is never in that table. The flux is fixed, so q times this area is Q_in exactly.
+#: is never in that table. A DIAGNOSTIC, not a factor in Q_in: the condition imposes watts, so Q_in
+#: is the number that was asked for and this says what flux the mesh spread it over (Q / this).
 FN_HEATED_AREA = "heatedArea"
 
 
@@ -1069,6 +1102,16 @@ def write_case(workspace: Path, spec: SolveSpec, fluid_patches: list[str],
                 "the spec's region_patches and the patch lists passed to write_case disagree: "
                 f"passed {mine}, spec has {theirs}. The fields would be written from one and the "
                 "heat objects from the other.")
+    # ZERO WATTS IN IS A VACUOUS RUN, not a failed one, and it is refused here for the same
+    # reason a heated face with no faces on it is: every energy comparison would be against zero
+    # and would pass. `heat_power` is deliberately undefaulted (see SolveSpec), so this is also
+    # what a caller that has not been moved off `heat_flux` lands on.
+    if spec.heat_power <= 0:
+        raise SolveError(
+            f"the heat into {spec.heated_region}/{spec.heated_face} is {spec.heat_power} W, so "
+            "there is nothing to put in and every energy comparison would be vacuous rather than "
+            "failed. This run is driven in WATTS, not W/m2: `mode power` makes Q exactly what was "
+            "asked for whatever area the mesh gave that face.")
     heated_patches = by_region.get(spec.heated_region, [])
     for role, face, present in (("inlet", spec.inlet, fluid_patches),
                                 ("outlet", spec.outlet, fluid_patches),
@@ -1412,7 +1455,8 @@ class SolveReport:
     #: plate, read from each side. None on a two-region part, which has no such interface.
     q_chip_side: float | None = None
     q_plate_side: float | None = None
-    #: The heated face's area, and whether Q_in came from the condition rather than the solver.
+    #: The heated face's area, which the imposed power is spread over, and whether Q_in came from
+    #: the condition rather than the solver.
     heated_area: float | None = None
     q_in_from_condition: bool = False
     problems: list[str] = field(default_factory=list)
@@ -1594,12 +1638,16 @@ def collect(workspace: Path, spec: SolveSpec, log_text: str, *,
     # which skips every comparison against Q_in and leaves the verdict with nothing behind it.
     r.q_in = heat_through(ws, heat_function(spec.heated_region), spec.heated_face)
     r.heated_area = dat_value(ws, FN_HEATED_AREA, "Area")
-    if r.q_in is None and r.heated_area:
+    if r.q_in is None:
         # FROM THE CONDITION. `wallHeatFlux` reports wall patches only and the heated face is of
-        # type `patch`, so it is not in that table at all. The flux is fixed, so this is exact -
-        # and it is the number that was ASKED FOR, which is the right thing to compare the four
-        # the solver produced against.
-        r.q_in = spec.heat_flux * r.heated_area
+        # type `patch`, so it is not in that table at all. The condition imposes a POWER, so this
+        # is the number that was ASKED FOR, exactly, with no area in it - which is the right thing
+        # to compare the four the solver produced against.
+        #
+        # AND IT NO LONGER NEEDS THE AREA READING. This was `heat_flux * heated_area` under
+        # `and r.heated_area`, so a run whose `heatedArea` object had not written left Q_in None,
+        # which skips every comparison against it and leaves the verdict with nothing behind it.
+        r.q_in = spec.heat_power
         r.q_in_from_condition = True
     extra = [x.name for x in spec.solid_regions if x.name != SOLID]
     if extra:

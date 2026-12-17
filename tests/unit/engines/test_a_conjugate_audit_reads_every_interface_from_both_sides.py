@@ -75,6 +75,9 @@ def plate_spec(cht, **kw):
         "inlet": "inlet", "outlet": "outlet",
         "heated_face": "domain_box", "heated_region": "chip",
         "inlet_axis": "xmin",
+        # The plate's heat in WATTS: 100 W/cm2 over the 2.540349e-3 m2 face the mesh gave it, which
+        # is the 2540.3 W the real solve was measured at. The condition imposes the watts now.
+        "heat_power": 2540.349,
         "solids": (cht.Solid("solid", cht.COPPER), cht.Solid("chip", cht.SILICON)),
         "region_patches": tuple((r, tuple(v)) for r, v in p.items()),
     }
@@ -235,13 +238,13 @@ def test_the_heated_face_area_is_asked_for(cht):
 
 def test_q_in_comes_from_the_condition_when_the_solver_will_not_report_it(cht, tmp_path,
                                                                          monkeypatch):
-    spec = plate_spec(cht, heat_flux=2.0e6)
+    spec = plate_spec(cht, heat_power=3.0)
     monkeypatch.setattr(cht, "heat_through", lambda *a, **k: None)
     monkeypatch.setattr(cht, "dat_value",
                         lambda ws, fn, col, **k: 1.5e-6 if col == "Area" else None)
     monkeypatch.setattr(cht, "read_log", lambda t: (0, {}, None, None, None, None))
     r = cht.collect(tmp_path, spec, "")
-    # the flux is FIXED, so q times the area is exact
+    # the POWER is what was asked for, so Q_in is exact and the area is only reported alongside it
     assert r.heated_area == pytest.approx(1.5e-6)
     assert r.q_in == pytest.approx(3.0)
     assert r.q_in_from_condition is True
@@ -260,16 +263,22 @@ def test_a_reported_q_in_is_preferred_over_the_condition(cht, tmp_path, monkeypa
     assert r.q_in_from_condition is False
 
 
-def test_no_area_and_no_reading_leaves_q_in_missing_rather_than_guessed(cht, tmp_path,
-                                                                       monkeypatch):
+def test_no_reading_keeps_the_reference_and_still_says_nothing_was_compared(cht, tmp_path,
+                                                                           monkeypatch):
+    # WAS `..._leaves_q_in_missing_rather_than_guessed`, and under a flux that was right: Q_in was
+    # `heat_flux * heated_area`, so with neither the solver nor the area reporting there was
+    # nothing to put there but a guess. A POWER is known without any measurement, so the reference
+    # now survives a run that reported nothing. What must not change is the verdict: the
+    # comparisons were never made, and a comparison that could not be made is not one that passed.
     spec = plate_spec(cht)
     monkeypatch.setattr(cht, "heat_through", lambda *a, **k: None)
     monkeypatch.setattr(cht, "dat_value", lambda *a, **k: None)
     monkeypatch.setattr(cht, "read_log", lambda t: (0, {}, None, None, None, None))
     r = cht.collect(tmp_path, spec, "")
-    assert r.q_in is None
-    assert r.q_in_from_condition is False
-    # and that has to stay a problem, because a missing reference makes every comparison vacuous
+    assert r.q_in == pytest.approx(2540.349), "the watts asked for are the reference"
+    assert r.q_in_from_condition is True
+    assert r.heated_area is None
+    # and the comparison is still unmade, because the other three readings are the ones missing
     assert any("could not be compared" in p for p in r.problems)
 
 
@@ -330,7 +339,8 @@ def test_two_sources_of_truth_for_the_patches_is_refused(cht, tmp_path):
 def _unit_cell(cht, tmp_path):
     fluid = ["xmin", "xmax", "fluid_to_solid"]
     solid = ["zmin", "solid_to_fluid"]
-    spec = cht.SolveSpec(inlet="xmin", outlet="xmax", heated_face="zmin")
+    # 6.5 W is unit_cell_100um's own figure, from cht.py's header.
+    spec = cht.SolveSpec(inlet="xmin", outlet="xmax", heated_face="zmin", heat_power=6.5)
     written = cht.write_case(tmp_path, spec, fluid, solid,
                              faces={"xmin": 10, "xmax": 10, "zmin": 40,
                                     "fluid_to_solid": 80, "solid_to_fluid": 80})
@@ -401,3 +411,48 @@ def test_a_unit_cell_inlet_still_needs_no_axis(cht):
     assert spec.inlet_axis == ""
     block = block_for(cht.fluid_U(spec, ["xmin", "xmax"]), "xmin")
     assert "(1.0 0.0 0.0)" in block
+
+
+# #
+# the heat goes in as WATTS, and the area is an output
+# #
+def test_the_heated_face_is_given_a_power_and_not_a_flux(cht):
+    """`mode flux` imposes q and lets Q_in be q times whatever area the mesh gave the face, so one
+    part at two resolutions is handed two different amounts of heat and the coolant's expected rise
+    is not a target either can be scored against. The validated three-region template imposes watts
+    for exactly this reason, and `heatedArea` reports what flux the watts came out as."""
+    spec = plate_spec(cht, heat_power=2.028)
+    block = block_for(cht.solid_T(spec, plate_patches()["chip"], "chip"), "domain_box")
+    assert "externalWallHeatFluxTemperature" in block, block
+    assert "mode            power;" in block, block
+    assert "mode            flux" not in block, block
+    keys = [ln.split()[0] for ln in block.splitlines() if ln.split()]
+    assert "Q" in keys, keys
+    assert "q" not in keys, f"a flux entry is still written: {keys}"
+    q_line = next(ln for ln in block.splitlines() if ln.split() and ln.split()[0] == "Q")
+    assert q_line.split()[1] == "2.028;", q_line
+
+
+def test_the_power_is_the_watts_asked_for_whatever_area_the_mesh_gave_the_face(
+        cht, tmp_path, monkeypatch):
+    """Q_in was `heat_flux * heated_area` under `and r.heated_area`, so it needed the area reading
+    and came back None without one - which skips every comparison against Q_in and leaves the
+    verdict with nothing behind it. A power has no area in it at all."""
+    spec = plate_spec(cht, heat_power=3.0)
+    monkeypatch.setattr(cht, "heat_through", lambda *a, **k: None)
+    monkeypatch.setattr(cht, "dat_value", lambda ws, fn, col, **k: None)
+    monkeypatch.setattr(cht, "read_log", lambda t: (0, {}, None, None, None, None))
+    r = cht.collect(tmp_path, spec, "")
+    assert r.heated_area is None, "this arm only means something with no area reading"
+    assert r.q_in == pytest.approx(3.0)
+    assert r.q_in_from_condition is True
+
+
+def test_a_run_with_no_watts_is_refused_before_it_solves(cht, tmp_path):
+    """A power has no safe default the way 1e6 W/m2 had one, so an unset one is refused rather
+    than solved: zero watts in makes every energy comparison vacuous rather than failed. This is
+    also where a caller still thinking in W/m2 lands."""
+    with pytest.raises(cht.SolveError) as e:
+        write_plate(cht, tmp_path, plate_spec(cht, heat_power=0.0))
+    assert "WATTS" in str(e.value), str(e.value)
+    assert "vacuous" in str(e.value), str(e.value)

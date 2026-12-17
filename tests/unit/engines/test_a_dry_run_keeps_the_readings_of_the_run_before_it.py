@@ -154,7 +154,10 @@ def finished_run(tmp_path):
 
 
 def dry(bs, run):
-    return bs.main(["bodyfit_solve", str(run), "--dry", "--inlet-axis=zmin", "--cores=1"])
+    # `--power` is required and in watts: the heated face's condition is `mode power`, so a flux
+    # is no longer something this driver can be handed.
+    return bs.main(["bodyfit_solve", str(run), "--dry", "--inlet-axis=zmin", "--cores=1",
+                    "--power=2.028"])
 
 
 # #
@@ -216,7 +219,8 @@ def _first_foam(bs, monkeypatch, run, argv_extra=()):
         return 1, 0.0
 
     monkeypatch.setattr(bs, "foam", fake_foam)
-    rc = bs.main(["bodyfit_solve", str(run), "--inlet-axis=zmin", "--cores=1", *argv_extra])
+    rc = bs.main(["bodyfit_solve", str(run), "--inlet-axis=zmin", "--cores=1", "--power=2.028",
+                  *argv_extra])
     return rc, seen
 
 
