@@ -529,12 +529,39 @@ def fv_solution(region: str) -> str:
                 # No residualControl: this solver does not read one (see RESIDUAL_TARGETS).
                 "}\n\n"
                 "relaxationFactors\n{\n    fields    { p_rgh 0.7; }\n"
-                # h at 0.7 rather than the 0.3 a tutorial would use. These channels are hundreds
-                # of cells long, so the energy field has to be carried the length of the part;
-                # at 0.3 that took thousands of iterations and the run was stopped before the
-                # coolant had warmed up at all, which reads as a failed energy balance and is
-                # nothing of the kind.
-                "    equations { U 0.5; h 0.7; }\n}\n")
+                # NO ENERGY RELAXATION, AND A FACTOR OF 1 IS NOT ABSENCE. This line carried an `h`
+                # entry at 0.7, and that entry is the November conjugate imbalance, sitting inside
+                # the instrument that exists to find it. `fvMatrix::relax()` forces diagonal
+                # dominance with `D[celli] = max(mag(D[celli]), sumOff[celli])` BEFORE `D /= alpha`
+                # and then adds `(D - D0)*psi` to the source, so every cell whose off-diagonal sum
+                # exceeds its diagonal is fed a spurious watt whatever number sits beside the key.
+                # That is a function of SKEWNESS, not of cell count: a perfect-hex control closes
+                # at any size, and the delivered plate carries 323,240 skewed faces with 323,159 of
+                # them on `fluid_to_solid`. Measured single variable on one 121,500-cell mesh:
+                # with the key, -21.45% energy imbalance; without it, +0.002%.
+                #
+                # THE LOOKUP IS THE GATE, which is why only absence is safe. `relax()` calls
+                # `relax(coeff)` only `if (psi_.mesh().relaxEquation(name, relaxCoeff))`, and the
+                # name is `psi_.select(isFinalIteration())` - so `hFinal` has to be absent too, and
+                # a `".*"` or `default` entry matches `h` as surely as writing it does.
+                #
+                # WHAT THE OLD COMMENT HERE HAD RIGHT, and it is still true: these channels are
+                # hundreds of cells long, so the energy field has to be carried the length of the
+                # part, and a run stopped before the coolant has warmed up at all reads as a failed
+                # energy balance and is nothing of the kind. Under-relaxation was the wrong remedy
+                # for it. With `rhoConst`, `const` transport and a steady solver the enthalpy
+                # equation is LINEAR at fixed phi, so relaxing it buys no stability and only
+                # injects the term above. Run more outer iterations instead.
+                #
+                # `U 0.5` STAYS. The momentum equation is genuinely non-linear, nothing here
+                # measured it, and the validated three-region template - 14 of 14 on the frozen
+                # acceptance gate, energy closing to -0.00014% at a slope of -1.1e-09 percentage
+                # points per iteration - carries exactly `U 0.5` on the coolant and an empty block
+                # on every solid. The shipped engine writes the same empty block
+                # (`engines/cfmesh_conjugate/solver_case.py`), and
+                # `tests/unit/engines/test_no_shipped_case_relaxes_the_energy_equation.py` now
+                # holds this file to it too.
+                "    equations { U 0.5; }\n}\n")
     elif region == SOLID:
         # THE PLATE SOLID'S ENERGY EQUATION, and why it is multigrid too.
         #
@@ -650,7 +677,12 @@ def fv_solution(region: str) -> str:
                 "        nPreSweeps      1;\n        nPostSweeps     2;\n"
                 "    }\n}\n\n"
                 "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n}\n\n"
-                "relaxationFactors { equations { h 1.0; } }\n")
+                # EMPTY, not the `h 1.0` this carried. A factor of 1 looks like a decision not to
+                # relax and is not one: the call is made on a MATCH, and it forces diagonal
+                # dominance before it divides. The measurement and the mechanism are in the fluid
+                # branch above; the solid is where the fix-up bites hardest, because its 231,602
+                # polyhedra are exactly the cells whose off-diagonal sum can exceed their diagonal.
+                "relaxationFactors { equations { } }\n")
     else:
         # EVERY OTHER SOLID REGION, which on the plate case is `chip`, KEEPS DIC-PCG. Unchanged
         # from before the solid block above became multigrid, deliberately: the cited log has this
@@ -661,7 +693,10 @@ def fv_solution(region: str) -> str:
                 "        preconditioner  DIC;\n        tolerance       1e-10;\n"
                 "        relTol          0.01;\n    }\n}\n\n"
                 "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n}\n\n"
-                "relaxationFactors { equations { h 1.0; } }\n")
+                # Empty here for the same reason, and this branch is why the reason is written out
+                # three times: the case writer calls `fv_solution` for EVERY solid region, so a key
+                # left behind in one branch reaches a region nobody was thinking about.
+                "relaxationFactors { equations { } }\n")
     return _head("dictionary", "fvSolution", f"system/{region}") + body
 
 

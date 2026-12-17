@@ -30,7 +30,9 @@ No matching entry, no call, no fix-up, no source. And `psi_.select(isFinalIterat
 """
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -158,3 +160,113 @@ def test_no_engine_writes_an_energy_relaxation_without_saying_why():
         "these write a relaxation entry that OpenFOAM would look up for the energy equation: "
         f"{unexpected}. If one of them genuinely has no energy field, add it to `allowed` with "
         "the reason; otherwise remove the entry, because presence is the defect.")
+
+
+# #
+# THE INSTRUMENT A MESH IS JUDGED BY WRITES THE SAME DICTIONARIES, BY HAND.
+#
+# `devtools/semiconductor/cht.py` solves a conjugate case on a finished mesh and reports whether
+# four independent readings of the same watts agree. Nothing in `src/` imports it, which is
+# deliberate and is also why the scan above never saw it: it carried an `h` entry at 0.7 on the
+# coolant and at 1.0 on every solid, which is the defect those readings exist to find, sitting
+# inside the instrument that looks for it. The consequence is not a wrong mesh, it is a wrong
+# VERDICT on a right one - a -21.45% imbalance reads as a mesh that failed, and the mesh may be
+# perfect.
+# #
+
+#: The harness, loaded from its path. It is deliberately standalone - stdlib imports only, nothing
+#: from `src/` - so it loads without putting `devtools` on sys.path and without a package marker.
+HARNESS = Path(__file__).resolve().parents[3] / "devtools" / "semiconductor" / "cht.py"
+
+
+def _load_harness():
+    spec = importlib.util.spec_from_file_location("hexera_devtools_cht_under_test", HARNESS)
+    assert spec and spec.loader, f"{HARNESS} is not importable as a module"
+    module = importlib.util.module_from_spec(spec)
+    # REGISTERED BEFORE IT IS EXECUTED, and not as a nicety. `cht.py` carries `@dataclass` under
+    # `from __future__ import annotations`, so `dataclasses` resolves each annotation by looking
+    # the class's own module up in `sys.modules`; an unregistered module makes that lookup None
+    # and the decorator raises AttributeError before the first line of the harness runs.
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return module
+
+
+@pytest.fixture()
+def harness_fv_solution() -> dict[str, str]:
+    """Every `fvSolution` the harness can write, one per branch of `fv_solution`.
+
+    Three branches, three regions: the coolant, the plate solid (multigrid) and every further
+    solid (the die, DIC-PCG). The case writer calls this for `system/fvSolution`,
+    `system/fluid/fvSolution` and `system/<r>/fvSolution` of every solid region in the spec, so
+    these three texts are all of the fvSolution dictionaries it can produce.
+    """
+    cht = _load_harness()
+    regions = (cht.FLUID, cht.SOLID, cht.CHIP)
+    assert len(set(regions)) == 3, f"the harness no longer has three region names: {regions}"
+    return {r: cht.fv_solution(r) for r in regions}
+
+
+def test_the_mesh_judging_harness_relaxes_no_energy_equation(harness_fv_solution):
+    for region, text in harness_fv_solution.items():
+        keys = _equations_keys(text)
+        guilty = {k: _matches_energy(k) for k in keys if _matches_energy(k)}
+        assert not guilty, (
+            f"the harness relaxes the energy equation in system/{region}/fvSolution through "
+            f"{guilty}, so the imbalance it reports is partly its own relaxation and not the "
+            "mesh. Presence is the defect whatever number sits beside the key: relax() forces "
+            "diagonal dominance before it divides by alpha and feeds the difference to the source")
+
+
+def test_the_harness_keeps_the_relaxation_the_validated_template_keeps(harness_fv_solution):
+    """Removing the energy key is not removing the block, and the difference is measurable.
+
+    The validated three-region template scored 14 of 14 on the frozen acceptance gate carrying
+    `fields` with `p_rgh 0.7` and `U 0.5` on the coolant, and an empty block on every solid.
+    Momentum is genuinely non-linear and no arm here measured it, so a fix that emptied the whole
+    block would change an unmeasured thing at the same time as the measured one.
+    """
+    fluid = harness_fv_solution["fluid"]
+    assert _equations_keys(fluid) == ["U"], f"the coolant's relaxation is now: {fluid}"
+    assert "p_rgh 0.7" in fluid, "the pressure field relaxation went with it"
+    for region in ("solid", "chip"):
+        assert _equations_keys(harness_fv_solution[region]) == [], (
+            f"system/{region}/fvSolution names an equation: {harness_fv_solution[region]}")
+
+
+def test_no_default_entry_in_the_harness_either(harness_fv_solution):
+    """A `default` entry applies to every equation, energy included, and is not a regex, so the
+    matcher above would not catch it."""
+    for region, text in harness_fv_solution.items():
+        at = text.find("relaxationFactors")
+        assert at >= 0, f"system/{region}/fvSolution writes no relaxationFactors block at all"
+        assert "default" not in _braced(text, at + len("relaxationFactors")), region
+
+
+def test_no_devtools_case_writer_relaxes_the_energy_equation_either():
+    """The durable guard, so the next harness cannot bring it back.
+
+    Every `relaxationFactors` literal under `devtools/` is read as source text, the same way the
+    engines/ scan above reads `src/`. A harness written by hand gets no exemption here: what it
+    prints is what a delivered mesh is accepted or refused on.
+    """
+    root = Path(__file__).resolve().parents[3] / "devtools"
+    assert root.is_dir(), root
+    found: dict[str, list[str]] = {}
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "relaxationFactors" not in text:
+            continue
+        # the sources write these as python string literals, so unescape the inner quotes
+        keys = _equations_keys(text.replace('\\"', '"'))
+        guilty = [k for k in keys if _matches_energy(k)]
+        if guilty:
+            found[str(path.relative_to(root))] = guilty
+    assert not found, (
+        "these devtools writers put a relaxation entry where OpenFOAM would look one up for the "
+        f"energy equation: {found}. Remove the entry rather than setting it to 1 - the call is "
+        "made on a MATCH, and it forces diagonal dominance before it divides.")
