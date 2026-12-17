@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
 import time
@@ -18,12 +19,23 @@ from meshpipeline.engineer.routes.gmsh_cfd import GmshCfd
 
 MODULE = "meshpipeline.engineer.routes.hexcore"
 #: what the hex core planner reads of the run's state (engines/bodyfit/driver.plan_case, ground_of, may_wrap): the
-#: openings and ground the user marked, the up axis, the flow's kind, the fidelity, the user's words
-PLAN_STATE = ("intake_patches", "up_axis", "flow_topology", "effective_mesh_fidelity", "request_txt", "user_notes",
-              "notes")
+#: openings and ground the user marked, the up axis, the flow's kind - never the user's words or a fidelity pick read
+#: from them (the audit, 16 Dec: those are the engineer's to read, and reach a build only as its commands)
+PLAN_STATE = ("intake_patches", "up_axis", "flow_topology")
 #: the run's own outputs in a staged workspace - never copied into a build's case (each build writes its own)
 NOT_INPUTS = ("mesh_quality.json", "bodyfit_spec.json", "bodyfit_report.json", "bodyfit_outcome.json",
               ".native_pass", "result.json")
+#: THE ENGINEER'S COMMANDS ONLY (the audit, 16 Dec; Areen: Opus governs, nothing hard-coded): a build's case carries no
+#: reading of the user's words - not their text (the hex core's driver read the box margins, the wait words and the
+#: layer count from it), not the old reader's requirements (wall size, growth, layers, count aim, a "wake" size) - and
+#: its run state none of the words or the fidelity pick. What the engineer did not set is the mesher's own default,
+#: told to the engineer before it decides (mesher_defaults, look_engines)
+#: the hex core's layer builders the engineer may start with (set_layers builder): gmsh's layers grown on the whole
+#: wall (route A), or our own prisms built cell by cell, stepped where there is no room (route P). "auto" (or none):
+#: the mesher's own order. Whichever starts, the rest of the ladder follows when it gives no clean mesh
+LAYER_BUILDERS = {"grown_on_wall": "A", "cell_by_cell": "P"}
+WORDS_FILES = ("request.txt", "mesh_requirements.json", "cfd_requirements_plan.json")
+WORDS_STATE = ("request_txt", "user_notes", "notes", "effective_mesh_fidelity")
 #: a native pass number of the engineer's own, far above the platform driver's (1, 2, ...): each build is its own run
 #: on the mesh machine (application/native_submission: the pass joins the run's identity)
 PASS_BASE = 1000
@@ -74,6 +86,10 @@ class HexCore(GmshCfd):
         self.base = str(base or "")
         self.state = plan_state(state)
         self.job_id = str(job_id or "")
+
+    def defaults(self, scene) -> dict[str, Any]:
+        """What this mesher does with anything left unset (mesher_defaults)."""
+        return mesher_defaults(list(getattr(scene, "box", None) or []))
 
     def named(self) -> list[dict[str, Any]]:
         """THE RUN'S NAMES, AS FACTS: the walls and openings the user approved at intake (their own names, as the
@@ -255,11 +271,15 @@ def plan_overrides(plan: dict[str, Any], controls: list[dict[str, Any]], scene: 
                 done(f"{n} layers on {', '.join(faces)}" + (f", first layer {first / m:.3g} mm" if n else ""))
                 continue
             whole = {"count": n, "first_m": first, "growth": g}
+            builder = str(c.get("builder") or "")
+            if builder in LAYER_BUILDERS:
+                plan["layer_route"] = LAYER_BUILDERS[builder]
             plan["layers"], plan["layer_growth"], plan["layers_typed"] = n, g, True
             plan["first_m"] = first
             plan["layer_words"] = (f"{n} layers growing {g:g}, the first {first / m:.3g} mm high (the engineer's "
                                    "layers)")
-            done(f"{n} layers on the whole wall, growing {g:g}x, first layer {first / m:.3g} mm")
+            done(f"{n} layers on the whole wall, growing {g:g}x, first layer {first / m:.3g} mm"
+                 + (f", {builder.replace('_', ' ')} first" if builder in LAYER_BUILDERS else ""))
         elif op == "flow":
             done(f"the flow runs along {c.get('direction')} (the far-field box is laid along it)")
         elif op == "growth":
@@ -875,6 +895,21 @@ def _wall_facts(ws: Path, scene: dict[str, Any], scene_npz: Path, wall: str) -> 
     return out, arrays
 
 
+def commands_only(ws: Path, state: dict[str, Any] | None) -> dict[str, Any]:
+    """A build's case and run state with no reading of the user's words left in them (WORDS_FILES, WORDS_STATE, the
+    far-field request's typed extents): the build takes the engineer's commands and the mesher's defaults only."""
+    for name in WORDS_FILES:
+        (ws / name).unlink(missing_ok=True)
+    ffp = ws / "far_field_request.json"
+    try:
+        ff = json.loads(ffp.read_text()) if ffp.exists() else None
+    except ValueError:
+        ff = None
+    if isinstance(ff, dict) and ff.pop("requested_extents", None) is not None:
+        ffp.write_text(json.dumps(ff))
+    return {k: v for k, v in dict(state or {}).items() if k not in WORDS_STATE}
+
+
 def _from_base(base: Path, ws: Path) -> bool:
     """The run's staged inputs copied into this build's case (files only; the run's own outputs left behind)."""
     if not base.is_dir():
@@ -906,7 +941,7 @@ def _plan(job: dict[str, Any]) -> None:
         base = str(job.get("base") or "")
         if not (base and _from_base(Path(base), ws)):
             _stage(job, ws, scene_path.with_suffix(".npz"))
-        state = dict(job.get("state") or {})
+        state = commands_only(ws, job.get("state"))
         flow = next((str(c["direction"]) for c in reversed(controls) if c.get("op") == "flow"), "")
         if flow:      # the hex core reads a declared flow axis from the far-field request, beside what the run set
             ffp = ws / "far_field_request.json"
@@ -1324,7 +1359,8 @@ def _air_cells(ws: Path, plan: dict[str, Any]):
         # edge is about twice its cube-equivalent size, so this never calls a cell coarse that is not)
         over = float((inside > asked).mean() * 100.0) if len(inside) else 0.0
         row = {"id": r.get("id"), **ref, "asked_mm": round(asked, 5), "built": got,
-               "over_asked_pct": round(over, 2), "held": bool(len(inside)) and over <= REGION_OVER_PCT}
+               "over_asked_pct": round(over, 2), "over_asked_cells": int((inside > asked).sum()),
+               "held": bool(len(inside)) and over <= REGION_OVER_PCT}
         cube = region_cube_mm(plan, asked)
         if cube is not None:
             row["cube_mm"] = round(cube, 5)
@@ -1381,15 +1417,94 @@ def _bad_cells(mesh: dict, C, Hc) -> dict[str, Any]:
             "worst_non_ortho": worst_no, "worst_skewness": rows(sk, no, "skewness", "non_ortho_deg")}
 
 
+#: THE LAYER TOP IS CLOSED BY THE STACK (16 Dec lab; the missile: 5.3x with 5 layers at 1.2, 3.9x with 5 at 1.3 at the
+#: same cells, 3.7x with 7 at 1.2 at +8% cells - on v2412 that one put 6 faces past 70 degrees at the nose): the first air cell stands on the layer top's own triangle, so
+#: finer air cells over it barely move it (the Ahmed body: 9.0 -> 9.04 mm with the band's cells on the top 2.6 times
+#: finer, at more cells) - a last layer nearer that cell does. The stack the record gives aims at our own floor: the
+#: last layer at least L3_FLOOR (0.30) of the first air cell, a jump of at most 1 / 0.30 = 3.3x
+LAYER_TOP_AIM_JUMP = 1.0 / 0.30
+
+
+def mesher_defaults(box_mm: list[float] | None) -> dict[str, Any]:
+    """What the hex core does with anything the engineer leaves unset (engines/bodyfit/plan, far_field), with the
+    numbers for this body where its size gives them - told to the engineer BEFORE it decides (look_engines)."""
+    from meshpipeline.engines import far_field as FF
+    from meshpipeline.engines.bodyfit import plan as P
+    ext = None
+    if box_mm and len(box_mm) == 6:
+        ext = max(float(box_mm[i + 3]) - float(box_mm[i]) for i in range(3))
+    wall = max(ext / P.WALL_DIVISIONS, ext / P.MIN_WALL_DIVISIONS) if ext else None
+    n, first, g = P.default_stack(wall * 1e-3) if wall else (P.DEFAULT_LAYERS, None, P.DEFAULT_GROWTH)
+    mm = (lambda v: round(float(v), 4)) if ext else (lambda v: None)
+    return {
+        "wall_cell_mm": {"value": mm(wall) if wall else None, "rule": f"the body's largest extent over "
+                         f"{P.WALL_DIVISIONS:g} (finer, to four times its narrowest width, on a thin body; never under "
+                         f"its extent over {P.MIN_WALL_DIVISIONS:g})"},
+        "growth_into_the_air": {"value": P.GROWTH_RATE, "rule": "cells grow by this share of their distance from the "
+                                "wall, to the far cell"},
+        "far_cell": {"rule": f"{P.FAR_RULERS:g} of the body's length along the flow (or the box's span over "
+                     f"{P.FAR_SPAN_DIVISIONS:g}, when larger)"},
+        "box_body_lengths": dict(FF.DEFAULT_MARGINS, words="upstream, downstream, to the sides and up, in body "
+                                 "lengths (a body flat across the flow: half these)"),
+        "wake": {"rule": f"a box from the body's back to {P.WAKE_RULERS:g} body lengths behind it, cells the larger "
+                 f"of twice the wall cell and the body length over {P.WAKE_CELLS_PER_RULER:g}"},
+        "layers": {"count": n, "growth": g, "first_mm": mm(first * 1e3) if first else None,
+                   "rule": f"{n} layers growing {g:g}, the last {P.LAST_LAYER_REL:g} of the wall cell"},
+        "curved_faces": {"points_per_circle": P.CURVATURE_POINTS},
+        "cells_without_asking": P.cell_aim(),
+        "layer_routes": {"order": list(P.ROUTE_ORDER), "words": dict(P.ROUTE_WORDS),
+                         "rule": "the layer builders are tried in this order and the best mesh kept; snappyHexMesh's "
+                                 "layers are the last resort. Which one built a mesh is in its record (route)"},
+        "shape_mend": "a few badly shaped cells are mended in place after the fill (always on)",
+    }
+
+
+def layer_top_fix(plan: dict[str, Any], median: float, warn: float, *, cells: int | None = None,
+                  prisms: int | None = None) -> dict[str, Any]:
+    """For a measured layer-top jump over our aim (LAYER_TOP_AIM_JUMP): whether it is past the product's `warn` too,
+    and the stacks that would bring it to the aim - the cell over the stack stays, so the last layer must grow by
+    median / aim - as the plan's count at a faster growth, or more layers at the plan's growth (with the cells that
+    adds, from the prisms per layer). {} when the jump is within the aim or the plan has no stack."""
+    n, g, first = int(plan.get("layers") or 0), float(plan.get("layer_growth") or 1.2), float(plan.get("first_m") or 0)
+    aim = LAYER_TOP_AIM_JUMP
+    if median <= aim or n <= 0 or first <= 0:
+        return {}
+    last = first * g ** (n - 1)
+    need = last * median / aim
+    out: dict[str, Any] = {"aim": round(aim, 2), "past_the_warning": median > warn,
+                           "last_layer_mm": round(last * 1e3, 4), "last_layer_needed_mm": round(need * 1e3, 4)}
+    if g > 1.0001:
+        out["layers_needed"] = 1 + math.ceil(math.log(need / first) / math.log(g))
+        if cells and prisms:
+            out["layers_needed_adds_cells_pct"] = round(100.0 * prisms / n * (out["layers_needed"] - n) / cells, 1)
+    if n > 1:
+        out["growth_needed"] = round((need / first) ** (1.0 / (n - 1)), 3)
+    ways = []
+    if "growth_needed" in out:
+        ways.append(f"{n} layers growing {out['growth_needed']:g} (no more cells)")
+    if "layers_needed" in out:
+        cost = (f", about +{out['layers_needed_adds_cells_pct']:g}% cells" if "layers_needed_adds_cells_pct" in out
+                else ", more cells")
+        ways.append(f"about {out['layers_needed']} layers growing {g:g}{cost} (a taller stack at sharp corners and "
+                    "tips)")
+    out["closes_it"] = (f"a last layer of about {need * 1e3:.3g} mm (now {last * 1e3:.3g} mm): " + ", or ".join(ways)
+                        + " - the air cell over the stack stays as it is")
+    return out
+
+
 def region_built_words(reg: dict[str, Any]) -> str:
     """A region's air as built, in words for the AI and the user: the largest cell inside against the ask, where the
     coarser ones sit, and the cube the hex core could build there when its halving steps miss the ask."""
     b = reg.get("built") or {}
     asked = float(reg.get("asked_mm") or 0.0)
     big = float(b.get("max") or 0.0)
+    pct = float(reg.get("over_asked_pct") or 0.0)
+    # a few coarser cells read "<0.01%", never "0%" beside a largest cell past the ask (the Ahmed body, 16 Dec: 21.7 mm
+    # against 20 mm asked, "0% coarser")
+    share = "<0.01" if pct == 0 and (int(reg.get("over_asked_cells") or 0) > 0 or (asked and big > asked)) \
+        else f"{pct:g}"
     words = (f"built in the air: the largest cell inside is {big:.3g} mm against {asked:.3g} mm asked "
-             f"(cube-equivalent), {reg.get('over_asked_pct', 0):g}% of its {int(b.get('count') or 0):,} cells "
-             "coarser than asked")
+             f"(cube-equivalent), {share}% of its {int(b.get('count') or 0):,} cells coarser than asked")
     if reg.get("over_at_edge_pct") is not None and float(reg.get("over_asked_pct") or 0) > 0:
         e = float(reg["over_at_edge_pct"])
         words += (f"; {e:g}% of those sit at its edges (within one asked cell of its boundary, cut from the coarser "
@@ -1629,7 +1744,7 @@ def _measure(job: dict[str, Any]) -> None:
         facts["quality"] = {"metric": "OpenFOAM checkMesh (wall sizes measured on the wall faces)",
                             "min": None, "inverted": len(q.get("fatal") or []),
                             "max_non_ortho": q.get("max_non_ortho"), "max_skewness": q.get("max_skewness"),
-                            "mesh_ok": bool(q.get("mesh_ok"))}
+                            "past_limit_faces": q.get("severe_non_ortho_faces"), "mesh_ok": bool(q.get("mesh_ok"))}
         built = (q.get("layer_built") or {}).get("median_built")
         if built is None:
             built = q.get("layers_mean")
@@ -1661,6 +1776,16 @@ def _measure(job: dict[str, Any]) -> None:
         facts["cfd"] = {"wall_cell_mm": round(float(plan["wall_m"]) * 1e3, 5),
                         "far_cell_mm": round(float(plan["far_m"]) * 1e3, 4),
                         "layer_coverage_pct": q.get("layer_coverage_pct"), "route": (q.get("bodyfit") or {}).get("route")}
+        jump = q.get("layer_to_core_jump") or {}
+        if jump.get("median") is not None:
+            # the step from the last layer to the air over it (layer_census.core_jump: the cell over each whole stack,
+            # by height), with the stack that closes it
+            facts["cfd"]["layer_top_jump"] = {
+                "median": jump.get("median"), "p95": jump.get("p95"), "warn_above": jump.get("warn_above"),
+                "measure": "the air cell just over each whole stack, its height over the last layer's (middle value "
+                           "over the wall)",
+                **layer_top_fix(plan, float(jump["median"]), float(jump.get("warn_above") or 5.0),
+                                cells=q.get("cells"), prisms=q.get("prisms"))}
         air = _air_cells(ws, plan)
         if air is not None:
             arrays["VC"], arrays["VH"], facts["air"] = air
@@ -1702,6 +1827,10 @@ def main(argv: list[str]) -> int:
     if verb == "scene":
         from meshpipeline.engineer.routes.gmsh_fea import _scene
         _scene(job)
+        return 0
+    if verb == "fine":
+        from meshpipeline.engineer.routes.gmsh_fea import _fine
+        _fine(job)
         return 0
     return 2
 

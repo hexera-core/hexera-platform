@@ -1149,6 +1149,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             # CFDREQ-64: layers on chosen faces are grown by our own prisms (route P, bodyfit_mesh.group_layers); gmsh's
             # own layers go on the whole wall alike, so routes A and A2 are not run
             a = {"route": "A", "why": "not run: layers on chosen faces are grown by our own prisms (route P)"}
+        elif spec.get("layer_route") == "P" and int(spec.get("layers") or 0) > 0:
+            # the engineer chose the layers built cell by cell (the audit, 16 Dec): route A is not run; the ladder
+            # after P (A2 needs A's mesh, so B) stays as the backstop
+            a = {"route": "A", "why": "not run: the engineer chose the layers built cell by cell (route P)"}
         else:
             a = _route(ws, "A", spec, bashrc=bashrc, threads=threads)
         record["routes"].append({k: v for k, v in a.items() if k != "quality"})

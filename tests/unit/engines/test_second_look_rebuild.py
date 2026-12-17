@@ -27,7 +27,7 @@ def test_each_mark_on_the_part_is_one_finer_ask_against_the_delivered_mesh():
     (e,) = req["local"]
     assert e["what"] == "finer" and e["faces"] == ["Face_2"] and e["change_of"] == PARENT and e["marked"] == 1
     assert e["finding"] == ("the second look found nothing past a limit there (worst aspect ratio there 3.2, limit 20; "
-                            "worst scaled Jacobian there 0.64, limit 0.01)")
+                            "worst scaled Jacobian there 0.64, limit 0.1)")
     # the user's own requirements stay as they were
     own = {"local": [{"id": "r1", "what": "size", "mm": 2.0, "faces": ["Face_9"]}], "sizes": {"global_mm": 3.0}}
     both = MS.with_marks(own, _state())
@@ -203,7 +203,7 @@ def test_a_marked_spot_with_no_words_is_made_finer_there_and_told(bracket):
     # the face as the face picker says it, never its id (10 Dec)
     assert row["words"] == ("From your marks: spot 1, on the flat face - the second look found nothing past a limit "
                             "there (worst aspect ratio there 3.2, limit 20; worst scaled Jacobian there 0.64, "
-                            "limit 0.01); the last mesh had about 1.5 mm there, this one has about "
+                            "limit 0.1); the last mesh had about 1.5 mm there, this one has about "
                             "0.75 mm.")
     # nothing else of the first run's plan changes
     now = {z["id"]: float(z["size_m"]) for z in plan["zones"]}

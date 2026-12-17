@@ -223,10 +223,14 @@ def takes_driver(attempt: BuilderAttempt, state) -> bool:
 async def _read_flow_requirements(attempt: BuilderAttempt, state, *, job_id: str, publish) -> None:
     """The flow route's reading of the notes (engines/cfd_requirements.read_for_attempt), for every CFD engine.
     Never fails an attempt (but a fenced worker's stale publish)."""
+    from meshpipeline.engines import cfd_engineer as CE
     from meshpipeline.engines import cfd_requirements as CR
     try:
         ws = getattr(attempt, "workspace", None)
         if ws is None or attempt.engine not in CR.ENGINES or not CR.flow_run(ws, state):
+            return
+        if CE.engineer_reads_words(str(attempt.engine or ""), state):
+            # THE ENGINEER READS THE WORDS (Areen, 16 Dec: Opus governs): no second reading of them under its run
             return
         await CR.read_for_attempt(ws, state, job_id=job_id, publish=publish, engine=str(attempt.engine or ""))
     except StaleExecutionPublish:

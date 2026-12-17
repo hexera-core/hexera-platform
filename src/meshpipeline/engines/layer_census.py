@@ -203,18 +203,60 @@ def _steps(values: np.ndarray, weights: np.ndarray, k: int) -> list:
 WALK_BLOCK = 1 << 16
 
 
-def _far_face(owner, cstart, cf_face, geo, cells, centres, n0):
+def _far_face(owner, cstart, cf_face, geo, cells, centres, n0, entered=None):
     """One step out from the wall: for each cell (entered through the face centred at `centres`, the wall's outward
     normal `n0`), its face farthest in from that face - (face, height, how parallel it is to the wall, its centre).
+    With `entered` (the face ids walked in through), a layer cell's OPPOSITE face - the one face that shares no corner
+    with the face entered (a prism's other triangle, a hexahedron's far quad) - is taken instead (OPPOSITE_FACE).
     RUN-17: WALK_BLOCK cells at a time (one step over 651 k wall faces held 2.2 GB of temporaries)."""
     if len(cells) <= WALK_BLOCK:
-        return _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0)
+        return _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0, entered)
     parts = [_far_face_block(owner, cstart, cf_face, geo, cells[i:i + WALK_BLOCK], centres[i:i + WALK_BLOCK],
-                             n0[i:i + WALK_BLOCK]) for i in range(0, len(cells), WALK_BLOCK)]
+                             n0[i:i + WALK_BLOCK], None if entered is None else entered[i:i + WALK_BLOCK])
+             for i in range(0, len(cells), WALK_BLOCK)]
     return tuple(np.concatenate([p[k] for p in parts]) for k in range(4))
 
 
-def _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0):
+#: THE STACK WALKED THROUGH ITS OWN CELLS (16 Dec): the step out of a cell of at most OPPOSITE_MAX_FACES faces, each of at
+#: most OPPOSITE_MAX_CORNERS corners, goes through the one face that shares no corner with the face it came in by - not the
+#: face whose centre stands farthest from it. On a tall prism leaning off its face the farthest centre can be a side
+#: face, and the walk left the stack there: the wing's 36 trailing-edge corner faces read 5-7 of 8 layers on v2412
+#: with all 8 prisms standing on each (16 Dec, lab)
+OPPOSITE_FACE = True
+OPPOSITE_MAX_FACES, OPPOSITE_MAX_CORNERS = 6, 4
+#: ...and a triangular prism left through its other triangle is a layer cell however tall against its wall face's width
+#: and however its top leans (FLAT_RATIO and PARALLEL_COS are for cells of the fill): the missile's nose cone, v2412
+#: 16 Dec - 2,958 faces 0.45-0.64 mm wide under a 1.6 mm stack read 1-4 of 5 layers with all 5 prisms on each; 7 more
+#: at the cone-body kink stopped on a leaning top
+PRISM_ANY_HEIGHT = True
+
+
+def _opposite(geo, faces: np.ndarray, valid: np.ndarray, entered: np.ndarray) -> np.ndarray:
+    """Per row, the slot of the one valid face sharing no corner with `entered` (rows with any other count: -1). Only
+    rows of at most OPPOSITE_MAX_FACES faces of at most OPPOSITE_MAX_CORNERS corners are looked at."""
+    n, kmax = faces.shape
+    out = np.full(n, -1, dtype=np.int64)
+    if kmax > OPPOSITE_MAX_FACES:
+        return out
+    k = OPPOSITE_MAX_CORNERS
+    sz = (geo.offs[faces + 1] - geo.offs[faces]) * valid
+    se = geo.offs[entered + 1] - geo.offs[entered]
+    rows = np.flatnonzero((sz.max(axis=1) <= k) & (se <= k))
+    if not len(rows):
+        return out
+    f, e, v = faces[rows], entered[rows], valid[rows]
+    ar = np.arange(k)
+    cf = np.where(ar[None, None, :] < sz[rows][:, :, None],
+                  geo.dat[np.minimum(geo.offs[f][:, :, None] + ar, len(geo.dat) - 1)], -1)
+    ce = np.where(ar[None, :] < se[rows][:, None], geo.dat[np.minimum(geo.offs[e][:, None] + ar, len(geo.dat) - 1)], -2)
+    shared = (cf[:, :, :, None] == ce[:, None, None, :]).any(axis=(2, 3))
+    free = v & ~shared & (f != e[:, None])
+    one = free.sum(axis=1) == 1
+    out[rows[one]] = np.argmax(free[one], axis=1)
+    return out
+
+
+def _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0, entered=None):
     cnt = cstart[cells + 1] - cstart[cells]
     kmax = int(cnt.max())
     slot = cstart[cells][:, None] + np.arange(kmax)[None, :]
@@ -226,6 +268,9 @@ def _far_face_block(owner, cstart, cf_face, geo, cells, centres, n0):
     d = np.einsum("ijk,ik->ij", ufc[inv] - centres[:, None, :], -n0)
     d = np.where(valid, d, -np.inf)
     j = np.argmax(d, axis=1)
+    if OPPOSITE_FACE and entered is not None:
+        opp = _opposite(geo, faces, valid, np.asarray(entered, dtype=np.int64))
+        j = np.where(opp >= 0, opp, j)
     rows = np.arange(len(cells))
     nj = ufa[inv[rows, j]]
     nj = nj / np.maximum(np.linalg.norm(nj, axis=1), 1e-300)[:, None]
@@ -399,6 +444,7 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
         first_cell = np.zeros(nf)                             # the wall's own first cell, layer or not
         first_par = np.zeros(nf)                              # how parallel its far face is to the wall
         cur_cell = owner[wall].copy()
+        cur_f = wall.astype(np.int64).copy()                  # the face entered through
         cur_c = wc.copy()                                     # centre of the face entered through
         prev_h = np.full(nf, np.inf)
         alive = np.ones(nf, dtype=bool)
@@ -409,7 +455,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             if not alive.any():
                 break
             idx = np.flatnonzero(alive)
-            best_f, h, par, far_c = _far_face(owner, cstart, cf_face, geo, cur_cell[idx], cur_c[idx], n0[idx])
+            best_f, h, par, far_c = _far_face(owner, cstart, cf_face, geo, cur_cell[idx], cur_c[idx], n0[idx],
+                                              cur_f[idx])
             rows = np.arange(len(idx))
             if step == 0:
                 first_cell[idx] = np.maximum(h, 0.0)
@@ -420,7 +467,14 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 c_now = cur_cell[idx]
                 layer = (h > 0) & (c_now >= rng[0]) & (c_now < rng[0] + rng[1])
             else:
-                layer = ((h > 0) & (h < FLAT_RATIO * width[idx]) & (par > PARALLEL_COS)
+                # A PRISM WALKED TRIANGLE TO TRIANGLE IS A LAYER CELL however tall against its wall face, and however its
+                # top leans where the wall bends (PRISM_ANY_HEIGHT):
+                # no fill makes triangular prisms, only the extrusion does
+                c_now = cur_cell[idx]
+                prism = PRISM_ANY_HEIGHT & ((cstart[c_now + 1] - cstart[c_now]) == 5) & (best_f != cur_f[idx]) \
+                    & ((geo.offs[cur_f[idx] + 1] - geo.offs[cur_f[idx]]) == 3) \
+                    & ((geo.offs[best_f + 1] - geo.offs[best_f]) == 3)
+                layer = ((h > 0) & (((h < FLAT_RATIO * width[idx]) & (par > PARALLEL_COS)) | prism)
                          & (h <= GROWTH_MAX * prev_h[idx]))
             # CFDREQ-910: a whole stack (every layer asked) ends where the walk meets a cell that is no layer: its height
             # over the last layer's is the jump the fill starts with
@@ -436,6 +490,7 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             bf = best_f[go]
             o, nb = owner[bf], neigh[bf]
             cur_cell[nxt] = np.where(o == cur_cell[nxt], nb, o)
+            cur_f[nxt] = bf
             cur_c[nxt] = far_c[rows[go]]
         capped = np.minimum(count, n_layers)
         if per_face is not None:

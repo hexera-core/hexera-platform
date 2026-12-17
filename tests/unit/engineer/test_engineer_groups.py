@@ -53,6 +53,7 @@ def test_named_face_and_part_groups_reach_every_solver_file(tmp_path):
     assert len(ids) == n_p2
     unv = (tmp_path / "mesh.unv").read_text()
     assert fig["fea"]["exports"]["unv"]["file"] == "mesh.unv" and "fixed_end" in unv and "  2412" in unv
+    assert "\nsteel\n" in unv                    # the part group too (a volume group added for the .unv only)
     cdb = (tmp_path / "mesh.cdb").read_text()
     assert re.search(r"CMBLOCK,FIXED_END,NODE", cdb) and re.search(rf"CMBLOCK,STEEL,ELEM,\s*{n_p2}\b", cdb)
 

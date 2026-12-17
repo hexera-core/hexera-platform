@@ -238,21 +238,22 @@ def test_seven_layers_on_the_whole_wing_wall_with_an_engine_chosen_by_meaning(tm
     assert b["engine"] == "gmsh_cfd" and b["scores"]["A1"] == 0 and b["measured"]["A1"] >= 7
 
 
-def test_a_plain_yes_binds_to_the_engine_that_was_proposed(tmp_path):
-    pytest.importorskip("meshpipeline.agents.intake.consent")      # the platform's own yes reader
+def test_the_engineer_is_reminded_of_its_proposal_and_judges_the_yes_itself(tmp_path):
+    # the audit, 16 Dec: no word list reads the user's "yes" - the proposal comes back with the choice and the model
+    # judges the reply (here it corrects itself to what was agreed)
     cad = SP.two_blocks(tmp_path)
     eng = Recorded([
         reply(("ask_user", {"question": "I'd use gmsh only here: tetrahedra with prism layers. OK?",
                             "proposed_engine": "gmsh_cfd"})),
-        reply(("set_engine", {"engine": "snappy", "meaning": "the model's own idea"})),
+        reply(("set_engine", {"engine": "bodyfit", "meaning": "the model's own idea"})),
         reply(("set_engine", {"engine": "gmsh_cfd", "as_asked": True, "meaning": "they said yes to it"}),
               ("ask_user", {"question": "Any layers?"})),
     ])
     s = _cfd_session(tmp_path, cad, eng)
     asyncio.run(s.turn("mesh the air around this"))
     asyncio.run(s.turn("yes"))
-    refused = [m for m in eng.requests[2][0] if m.get("role") == "tool"][-1]["content"]
-    assert "binds to gmsh_cfd" in refused
+    told = [m for m in eng.requests[2][0] if m.get("role") == "tool"][-1]["content"]
+    assert "refused" not in told and "you_proposed" in told and "gmsh_cfd" in told
     assert s.s["engine"] == "gmsh_cfd"
 
 

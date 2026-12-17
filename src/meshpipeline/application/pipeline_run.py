@@ -948,12 +948,9 @@ async def _run_async(req: JobRequest) -> dict:
         # EXTERNAL CFD ON THE AI MESH ENGINEER (engines/cfd_engineer): its route is the hex core, so the run starts
         # there unless the user named another engine themself (then the user's engine meshes, as before)
         from meshpipeline.engines import cfd_engineer as _CE
-        if (_CE.applies({"purpose": str(purpose or "")}) and _CE.cad_upload(req.geometry_source)
-                and _engine_src0 not in ("user_direct", "dispute")):
-            if _asked_engine != "bodyfit":
-                logger.info("cfd engineer: the run starts on the hex core (was %r) - job_id=%s", _asked_engine,
-                            job_id)
-            _asked_engine, _engine_why = "bodyfit", _CE.ENGINE_LINE
+        _start = _CE.start_engine(str(purpose or ""), req.geometry_source, _asked_engine, _engine_src0)
+        if _start is not None:
+            _asked_engine, _engine_why = _start
         _pinned_engine = await pin_selected_engine(initial_state, _asked_engine, jlog=jlog,
                                                    publish=_announce_engine)
 

@@ -156,6 +156,7 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
             gaps.append((float(pct), str(face), f"{face}: {_g(pct)}% of it has a layer"))
     for _pct, face, why in sorted(gaps)[:PER_KIND]:
         add(_face_view(scene, mesh, "layer gap", face, why))
+    add(_layer_top_spot(scene, f))
     if fea:
         thin = []
         for row in scene.facts.get("faces") or []:
@@ -177,6 +178,34 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
                           for p, s, c in zip(j.get("pair_mm") or [], (small, big),
                                              j.get("pair_corners_mm") or [None, None], strict=False)]})
     return out
+
+
+def _layer_top_spot(scene, f: dict[str, Any]) -> dict[str, Any] | None:
+    """A flow build whose air cells over the layers jump past the product's warning (facts cfd.layer_top_jump): a spot
+    drawn as a cut through the largest wall face, a few wall cells across, so the layers and the air over them show."""
+    cfd = f.get("cfd") or {}
+    jump = cfd.get("layer_top_jump") or {}
+    med, warn = jump.get("median"), jump.get("warn_above")
+    if med is None or warn is None or float(med) <= float(warn):
+        return None
+    faces = [r for r in scene.facts.get("faces") or [] if r.get("area_mm2")]
+    if not faces or not len(getattr(scene, "T", [])):
+        return None
+    big = max(faces, key=lambda r: float(r["area_mm2"]))
+    tag = int(str(big["id"])[1:])
+    tris = np.flatnonzero(np.asarray(scene.F) == tag)
+    if not len(tris):
+        return None
+    cen = np.asarray(scene.X)[np.asarray(scene.T)[tris]].mean(axis=1)
+    at = cen[int(np.argmin(np.linalg.norm(cen - np.asarray(big.get("centre_mm") or cen.mean(axis=0)), axis=1)))]
+    k = int(np.argmin(np.abs(np.asarray(big.get("outward_normal") or [0.0, 0.0, 1.0], float))))
+    r = max(4.0 * float(cfd.get("wall_cell_mm") or 0.0), scene.diag / 200.0)
+    return {"kind": "layer top jump",
+            "why": f"the air cells just over the layers are about {_g(med)} times the last layer's height (middle "
+                   f"value), past the {_g(warn)} the product warns at",
+            "at_mm": [round(float(v), 4) for v in at], "radius_mm": round(r, 4), "label": [big["id"]], "mark": False,
+            "cut": {"axis": "xyz"[k], "at_mm": round(float(at[k]), 4), "centre_mm": [round(float(v), 4) for v in at],
+                    "radius_mm": round(r, 4)}}
 
 
 def brief(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -211,7 +240,10 @@ def resolve(scene, mesh, show: list[Any], candidates: list[dict[str, Any]],
     unknown: list[str] = []
     for s in show[:MAX_VIEWS]:
         if isinstance(s, str):
-            if s in by_id:
+            if s in by_id and isinstance(by_id[s].get("cut"), dict):
+                # a spot seen through the flow mesh (the layer top): drawn as its cut
+                items.append({"kind": "cut", "why": f"{s}: {by_id[s]['why']}", "cut": dict(by_id[s]["cut"])})
+            elif s in by_id:
                 items.append(dict(by_id[s]))
             elif s in NAMED_VIEWS or s in ("user", "opposite", "overall"):
                 items.append(whole(scene, s, camera))
@@ -222,6 +254,10 @@ def resolve(scene, mesh, show: list[Any], candidates: list[dict[str, Any]],
         if not isinstance(s, dict):
             continue
         why = str(s.get("why") or "a chosen view")
+        if isinstance(s.get("cut"), dict):
+            # a cut through a flow mesh (cfd_cut): a plane across x, y or z through at_mm or a point, framed by radius_mm
+            items.append({"kind": "cut", "why": why, "cut": dict(s["cut"])})
+            continue
         where = [r for r in s.get("where") or [] if isinstance(r, str) and r[:1] in "FE"]
         if s.get("at_mm") is not None:
             items.append({"kind": "chosen", "why": why, "at_mm": list(s["at_mm"]),
@@ -257,14 +293,21 @@ def _half(img: np.ndarray) -> np.ndarray:
     return ((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2] + 2) // 4).astype(np.uint8)
 
 
-def draw(scene, mesh, items: list[dict[str, Any]]) -> tuple[bytes, list[dict[str, Any]], list[bytes]]:
-    """The views as one numbered sheet (COLUMNS across), their captions, and each view on its own at full size."""
+def draw(scene, mesh, items: list[dict[str, Any]], cut=None) -> tuple[bytes, list[dict[str, Any]], list[bytes]]:
+    """The views as one numbered sheet (COLUMNS across), their captions, and each view on its own at full size. `cut`
+    draws a cut view (cfd_cut.Cutter of a flow mesh); without one a cut is said not drawn, with the way to ask."""
     tiles: list[np.ndarray] = []
     captions: list[dict[str, Any]] = []
     singles: list[bytes] = []
     for it in items:
+        if it["kind"] == "cut" and cut is None:
+            captions.append({"kind": "cut", "why": it["why"], "not_drawn": "a cut is drawn through a flow mesh; on an "
+                             "FEA mesh ask look_picture with a section"})
+            continue
         try:
-            if it["kind"] == "whole":
+            if it["kind"] == "cut":
+                img, info = cut(it["cut"], width=TILE_W * 2, height=TILE_H * 2)
+            elif it["kind"] == "whole":
                 img, info = PIC.render_image(scene, it["basis"], mesh=mesh, label="parts",
                                              width=TILE_W * 2, height=TILE_H * 2)
             else:
@@ -283,7 +326,8 @@ def draw(scene, mesh, items: list[dict[str, Any]]) -> tuple[bytes, list[dict[str
         if it.get("at_mm") is not None:
             cap["at_mm"] = [round(float(v), 3) for v in it["at_mm"]]
             cap["radius_mm"] = round(float(it["radius_mm"]), 4)
-        for key in ("colour_scale", "labels_shown", "highlights_hidden", "edges", "outlined"):
+        for key in ("colour_scale", "labels_shown", "highlights_hidden", "edges", "outlined", "cut", "cells_cut",
+                    "layer_cells_cut", "past_limit", "how", "cad_line", "note"):
             if info.get(key):
                 cap[key] = info[key]
         captions.append(cap)
