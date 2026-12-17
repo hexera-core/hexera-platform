@@ -67,12 +67,13 @@ def test_the_perforated_reading_is_shown_and_goes_on_by_itself(live):
       return {{text: (root.querySelector('.gc-perf') || {{}}).textContent || '',
                answers: root.querySelectorAll('.gc-perf input, .gc-perf label, .gc-perf button').length,
                rows: root.querySelectorAll('.gc-table tbody tr').length,
-               pins: window._vdbg['gstage:{SESSION}'].pins(), flow: root.querySelector('.gc-flow-v').dataset.flow}};
+               pins: window._vdbg['gstage:{SESSION}'].pins(), flow: root.querySelector('.gc-flow').value}};
     }})()"""
     live.wait_for(f"document.querySelector('#gstage-{SESSION} .gc-perf')", timeout=30, what="the perforated reading")
     got = live.evaluate(read)
-    assert QUESTION in got["text"] and "Say otherwise in the chat" in got["text"] and got["text"].startswith("HolesYes"), got
-    assert {k: got[k] for k in ("answers", "rows", "pins", "flow")} == {"answers": 0, "rows": 2, "pins": 2,
+    # the question with its three answers, as before (the information tab keeps it out of sight; the chat asks it)
+    assert QUESTION in got["text"] and all(a in got["text"] for a in ANSWERS), got
+    assert {k: got[k] for k in ("answers", "rows", "pins", "flow")} == {"answers": 6, "rows": 2, "pins": 2,
                                                                         "flow": "internal"}, got
 
     # nothing to press: it goes on by itself with the plate's two sides

@@ -9,6 +9,11 @@
 # ONE PANEL (Areen, 17 Dec: "I don't want to see any code that will come up and show anything else"): after upload the
 # right side is the part and ONE read-only panel - no second card, no box on the part, no card in the chat standing in
 # for it - and the same part shows the same panel however the check and the words fall in time.
+# THE CFD SET-UP STAYS (Areen, 17 Dec, correcting the above): an internal flow's openings - each one's name, its role
+# (inlet / outlet), adding one by a sticker on the part, removing one - and an external flow's direction, far field and
+# ground stay the user's to change on the panel, and every change reaches the run without any panel Proceed: it is sent
+# as an amendment, and the chat's Proceed waits for one still on its way. What goes is the panel's Proceed / confirm,
+# the old duplicate screens, and the controls that only asked "is this right?" (the FEA unit box, the repair choice).
 # Boundaries: the page's own wiring (shell/composer.js watchGeometryCheck, viewer/geometry_stage.js, render/stage.js);
 # the checks are the server's shapes, built here or through the server's own code. Only the network is stood in for.
 from __future__ import annotations
@@ -56,14 +61,15 @@ def _watch(live, sid: str, skin: dict, check: dict, *, plan: dict | None = None,
       const SKIN = __SKIN__, CHECK = __CHECK__, PLAN = __PLAN__, VIEW = __VIEW__;
       const json = (x) => Promise.resolve(new Response(JSON.stringify(x),
         {status: 200, headers: {'Content-Type': 'application/json'}}));
-      window.__confirms = []; window.__sent = []; window.__started = null; window.__check = CHECK;
+      window.__confirms = []; window.__sent = []; window.__order = []; window.__started = null; window.__check = CHECK;
       const real = window.fetch.bind(window);
       window.fetch = (u, o) => {
         const s = String(u);
         if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
         if (s.includes('/geometry/__S__/check/model')) return json(VIEW || {status: 'waiting'});
         if (s.includes('/geometry/__S__/check/confirm')) {
-          window.__confirms.push(JSON.parse(o.body));
+          const b = JSON.parse(o.body);
+          window.__confirms.push(b); window.__order.push(b.amend ? 'amend' : 'confirm');
           return json({ok: true, message: '', next: {session_id: '__S__', reply: PLAN.proceed_ask, brief: PLAN}});
         }
         if (s.endsWith('/geometry/__S__/check')) {
@@ -71,7 +77,7 @@ def _watch(live, sid: str, skin: dict, check: dict, *, plan: dict | None = None,
           return json(window.__confirms.length ? {...d, confirmed: {}} : d);
         }
         if (s.includes('/api/v1/chat/message')) {
-          window.__sent.push(JSON.parse(o.body).content);
+          window.__sent.push(JSON.parse(o.body).content); window.__order.push('chat');
           return json({session_id: '__S__', reply: '', done: true, job_id: 'job-__S__'});
         }
         return real(u, o);
@@ -100,7 +106,11 @@ def _panel(live, sid: str) -> dict:
         + '[role=radiogroup], [role=switch], [role=checkbox], .rc-choice, .gc-proceed, .tm-mesh')]
         .filter((el) => !fold(el)).map((el) => (el.tagName + '.' + (el.className || '')).trim());
       const seen = panel.offsetParent !== null && panel.getBoundingClientRect().width > 0;
-      return {{shown: seen, text: panel.innerText, controls}};
+      // a Proceed or a confirm in the panel, shown or not
+      const proceeds = [...panel.querySelectorAll('button, .gc-proceed, .rc-go, [role=button]')]
+        .filter((b) => /gc-proceed|rc-go/.test(b.className || '') || /proceed|confirm|mesh this model/i.test(b.textContent || ''))
+        .map((b) => (b.tagName + '.' + (b.className || '')).trim());
+      return {{shown: seen, text: panel.innerText, controls, proceeds}};
     }})()""")
 
 
@@ -121,11 +131,21 @@ def _right_side(live, sid: str) -> dict:
     }})()""")
 
 
-def _one_panel(live, sid: str) -> None:
+#: a flow part's set-up on the panel, every one of them the user's to change (Areen, 17 Dec)
+INTERNAL_SETUP = (".gc-name", ".gc-role", ".gc-add", ".gc-x")
+EXTERNAL_SETUP = (".gc-axis", ".gc-ref", ".gc-ext-upstream", ".gc-ext-downstream", ".gc-ext-lateral", ".gc-ext-vertical",
+                  ".gc-ground")
+
+
+def _one_panel(live, sid: str, cfd: bool = False) -> None:
+    """One panel beside the part, nothing else; no Proceed or confirm in it; read-only unless it is a flow part's."""
     rs = _right_side(live, sid)
     assert len(rs["panels"]) == 1 and "gc-panel" in rs["panels"][0], rs
     assert rs["others"] == [] and rs["viewers"] == [f"gstage-{sid}"], rs
-    assert _panel(live, sid)["controls"] == [], _panel(live, sid)
+    p = _panel(live, sid)
+    assert p["proceeds"] == [], p
+    if not cfd:
+        assert p["controls"] == [], p
 
 
 def _proceeds(live) -> list:
@@ -135,19 +155,22 @@ def _proceeds(live) -> list:
       .map((b) => (b.closest('#plan-bar') ? 'plan-bar' : b.closest('.gc-panel') ? 'panel' : 'elsewhere'))""")
 
 
-def _goes_on_and_the_chat_proceeds(live, sid: str) -> dict:
+def _goes_on_and_the_chat_proceeds(live, sid: str, cfd: bool = False) -> dict:
     """The check goes on by itself (one confirm, nothing pressed), the plan bar's Proceed is the only Proceed, and a
-    press on it sends "Proceed" in the chat, which starts the run."""
+    press on it sends "Proceed" in the chat, which starts the run. Returns the answer the server holds then: the
+    confirm with every amendment after it laid over."""
     live.wait_for("window.__confirms.length >= 1", timeout=40, what="the check to go on by itself")
     live.wait_for("!!document.querySelector('#plan-bar .rc-go') && !document.querySelector('#plan-bar .rc-go').hidden",
                   timeout=30, what="the plan bar's Proceed")
     assert _proceeds(live) == ["plan-bar"], _proceeds(live)
-    _one_panel(live, sid)            # gone on: still the one panel, nothing new beside it
+    _one_panel(live, sid, cfd)       # gone on: still the one panel, nothing new beside it
     live.evaluate("document.querySelector('#plan-bar .rc-go').click()")
     live.wait_for(f"window.__started === 'job-{sid}'", timeout=30, what="the run to start")
     assert live.evaluate("window.__sent") == ["Proceed"]
-    assert live.evaluate("window.__confirms.length") == 1
-    return live.evaluate("window.__confirms[0]")
+    order = live.evaluate("window.__order")
+    # one confirm, by itself; every amendment before the chat's Proceed, none after it
+    assert order.count("confirm") == 1 and order[0] == "confirm" and order[-1] == "chat", order
+    return live.evaluate("window.__confirms[window.__confirms.length - 1]")
 
 
 # ---- the routes ----------------------------------------------------------------------------------------------------
@@ -188,18 +211,19 @@ def _external() -> tuple[dict, dict]:
     return _skin(), {**_check(), "route": "cfd"}
 
 
-def test_cfd_external_the_panel_shows_the_flow_and_far_field_with_no_control(live):
+def test_cfd_external_the_panel_shows_the_flow_and_its_setup_with_no_proceed(live):
     sid = "info-ext"
     _size(live)
     skin, check = _external()
     _watch(live, sid, skin, check, plan={**PLAN, "purpose": "cfd"})
     _shot(live, "cfd_external.png")
-    _one_panel(live, sid)
+    _one_panel(live, sid, cfd=True)
     p = _panel(live, sid)
-    assert p["shown"] and p["controls"] == [], p
-    for fact in ("Flow", "around the part", "Flow along", "+x", "Far field", "On the ground"):
+    assert p["shown"] and p["proceeds"] == [], p
+    for fact in ("Flow", "Flow along", "Far field", "On the ground"):
         assert fact.lower() in p["text"].lower(), (fact, p["text"])
-    body = _goes_on_and_the_chat_proceeds(live, sid)
+    assert _setup(live, sid, EXTERNAL_SETUP) == [], "the external set-up is on the panel"
+    body = _goes_on_and_the_chat_proceeds(live, sid, cfd=True)
     # what the check measured, exactly as served: the axis, the length along it, the far field and the ground
     assert body["flow"] == "external" and body["flow_axis"] == "+x" and body["grounded"] is True, body
     assert body["reference_length_mm"] == 4200.6, body
@@ -212,26 +236,101 @@ def _internal() -> tuple[dict, dict]:
     return _skin(), {**_check(), "named": True, "route": "cfd"}
 
 
-def test_cfd_internal_the_panel_lists_the_openings_with_no_control(live):
+def test_cfd_internal_the_panel_lists_the_openings_with_their_setup_and_no_proceed(live):
     sid = "info-int"
     _size(live)
     skin, check = _internal()
     _watch(live, sid, skin, check, plan={**PLAN, "purpose": "cfd"})
     _shot(live, "cfd_internal.png")
-    _one_panel(live, sid)
+    _one_panel(live, sid, cfd=True)
     p = _panel(live, sid)
-    assert p["shown"] and p["controls"] == [], p
-    for fact in ("through the part", "Openings", "inlet", '2" outlet', "outlet"):
+    assert p["shown"] and p["proceeds"] == [], p
+    for fact in ("Openings", "Add an opening"):
         assert fact.lower() in p["text"].lower(), (fact, p["text"])
+    assert _setup(live, sid, INTERNAL_SETUP) == [], "the openings' set-up is on the panel"
+    assert live.evaluate(f"[...document.querySelectorAll('#gstage-{sid} .gc-name')].map((i) => i.value)") == ["inlet", '2" outlet']
     # a line pointed at still lights its sticker on the part
     live.evaluate(f"""document.querySelector('#gstage-{sid} .gc-table tr[data-id="2"]')
       .dispatchEvent(new MouseEvent('click', {{bubbles: true}}))""")
     assert live.evaluate(f"document.querySelector('#gstage-{sid} .gc-table tr[data-id=\"2\"]').classList.contains('sel')")
-    body = _goes_on_and_the_chat_proceeds(live, sid)
+    body = _goes_on_and_the_chat_proceeds(live, sid, cfd=True)
     ports = [(o["id"], o["name"], o["role"]) for o in body["openings"]]
     assert ports == [(1, "inlet", "inlet"), (2, '2" outlet', "outlet")], body
     assert body["flow"] == "internal" and body["input_kind"] == "body-surface", body
     assert_clean(live, "the internal-flow panel")
+
+
+def _setup(live, sid: str, controls: tuple) -> list:
+    """The set-up controls missing from the panel (the panel's own, enabled)."""
+    return live.evaluate(f"""{json.dumps(list(controls))}.filter((c) => {{
+      const el = document.querySelector('#gstage-{sid} .gc-panel ' + c); return !el || el.disabled; }})""")
+
+
+def _set(live, sid: str, css: str, value) -> None:
+    """Set a panel control as a person does: the value, then its input and change."""
+    live.evaluate(f"""(() => {{
+      const el = document.querySelector('#gstage-{sid} .gc-panel {css}');
+      if (el.type === 'checkbox') el.checked = {json.dumps(value)}; else el.value = {json.dumps(value)};
+      el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}}));
+    }})()""")
+
+
+def test_cfd_internal_names_roles_and_openings_set_on_the_panel_reach_the_run(live):
+    """Areen, 17 Dec: rename an opening, set inlet / outlet, add an opening by a sticker on the part, remove one - then
+    the chat's Proceed: the run gets those names and roles. No Proceed on the panel; the changes go as amendments."""
+    sid = "info-int-set"
+    _size(live)
+    skin, check = _internal()
+    _watch(live, sid, skin, check, plan={**PLAN, "purpose": "cfd"})
+    live.wait_for("window.__confirms.length >= 1", timeout=40, what="the check to go on by itself")
+    row = lambda i: f'.gc-table tr[data-id="{i}"]'
+    # RENAME opening 1, and FLIP its role to outlet
+    _set(live, sid, f"{row(1)} .gc-name", "feed")
+    _set(live, sid, f"{row(1)} .gc-role", "outlet")
+    # ADD an opening: the panel's "Add an opening", then a click on the part (the box's top face, mid-length)
+    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-add').click()")
+    assert live.evaluate(f"window._vdbg['gstage:{sid}'].adding()") is True
+    # a flat face has no hole to snap to: three clicks round the mouth trace it
+    added = live.evaluate(f"""(() => {{ const h = window._vdbg['gstage:{sid}']; let a = null;
+      for (const [x, y] of [[0.53, 0.25], [0.5, 0.28], [0.47, 0.25]]) a = h.addAt({{origin: [x, y, 1.0], dir: [0, 0, -1]}});
+      return a && {{id: a.id}}; }})()""")
+    assert added and added["id"] == 3, added
+    live.wait_for(f"!!document.querySelector('#gstage-{sid} {row(3)}')", timeout=10, what="the added opening's row")
+    assert live.evaluate(f"!!document.querySelector('#gstage-{sid} .gc-sticker, #gstage-{sid} .gs-pin, #gstage-{sid} [class*=pin]')")
+    _set(live, sid, f"{row(3)} .gc-name", "side inlet")
+    _set(live, sid, f"{row(3)} .gc-role", "inlet")
+    if live.evaluate(f"!!document.querySelector('#gstage-{sid} {row(3)} .gc-dia')"):
+        _set(live, sid, f"{row(3)} .gc-dia", "50")
+    # REMOVE opening 2: its line clicked, then its Remove
+    live.evaluate(f"""(() => {{ const tr = document.querySelector('#gstage-{sid} {row(2)}');
+      tr.dispatchEvent(new MouseEvent('click', {{bubbles: true}})); tr.querySelector('.gc-x').click(); }})()""")
+    assert live.evaluate(f"document.querySelector('#gstage-{sid} {row(2)}').hidden") is True
+    body = _goes_on_and_the_chat_proceeds(live, sid, cfd=True)
+    ports = {o["id"]: (o["name"], o["role"]) for o in body["openings"]}
+    assert ports[1] == ("feed", "outlet") and ports[2][1] == "not_an_opening" and ports[3] == ("side inlet", "inlet"), body
+    assert body["amend"] is True and body["flow"] == "internal", body
+    assert "amend" in live.evaluate("window.__order"), live.evaluate("window.__order")
+    assert_clean(live, "the internal-flow set-up")
+
+
+def test_cfd_external_direction_far_field_and_ground_set_on_the_panel_reach_the_run(live):
+    """Areen, 17 Dec: change the flow direction, the far field and the ground on the panel - then the chat's Proceed:
+    the run gets them. The reference length follows the direction (the part's length along it)."""
+    sid = "info-ext-set"
+    _size(live)
+    skin, check = _external()
+    _watch(live, sid, skin, check, plan={**PLAN, "purpose": "cfd"})
+    live.wait_for("window.__confirms.length >= 1", timeout=40, what="the check to go on by itself")
+    _set(live, sid, ".gc-axis", "+y")
+    _set(live, sid, ".gc-ext-upstream", "8")
+    _set(live, sid, ".gc-ext-vertical", "6")
+    _set(live, sid, ".gc-ground", False)
+    body = _goes_on_and_the_chat_proceeds(live, sid, cfd=True)
+    assert body["amend"] is True and body["flow"] == "external", body
+    assert body["flow_axis"] == "+y" and body["grounded"] is False, body
+    assert body["extents"] == {"upstream": 8, "downstream": 10, "lateral": 5, "vertical": 6}, body
+    assert body["reference_length_mm"] == 1800.0, body          # the car's width: its length along +y
+    assert_clean(live, "the external-flow set-up")
 
 
 def _shell() -> tuple[dict, dict]:
@@ -365,7 +464,7 @@ def test_a_naming_that_never_lands_still_goes_on_by_itself_past_its_grace(live):
         assert live.evaluate("window.__confirms.length") == 0       # within the grace: the names are worth a wait
         live.wait_for("window.__confirms.length === 1", timeout=30, what="the screen to go on past the grace")
         assert live.evaluate("window.__confirms[0].unit") == "m"
-        assert _panel(live, sid)["controls"] == []
+        assert _panel(live, sid)["proceeds"] == []
         assert_clean(live, "a naming that never lands")
     finally:
         live.evaluate("(async () => { const c = await import('/static/js/shell/composer.js'); c.setNamingGrace(null); })()")
@@ -382,7 +481,7 @@ def test_a_doubtful_unit_goes_on_by_itself_and_says_the_other_reading_as_informa
                              unit_suggestion={"unit": "m", "sizes": {"mm": "300 mm", "m": "300 m"}})
     _watch(live, sid, _skin(_tube(R_OUT, R_IN)), check)
     p = _panel(live, sid)
-    assert p["controls"] == [] and "300 m" in p["text"], p
+    assert p["proceeds"] == [] and "300 m" in p["text"], p
     live.wait_for("window.__confirms.length === 1", timeout=30, what="the part to go on with its unit")
     assert live.evaluate("window.__confirms[0].unit") == "mm"
     assert_clean(live, "a doubtful unit")
@@ -410,3 +509,10 @@ def test_no_panel_markup_holds_a_proceed_or_a_confirm_button():
                 if _PROCEED_MARKUP.search(code) or _OLD_SCREENS.search(code):
                     hits.append(f"{f.relative_to(REPO)}:{n}: {line.strip()[:120]}")
     assert hits == [], "a Proceed outside the chat, or an old screen, is still in the code:\n" + "\n".join(hits)
+    # ...and the CFD set-up is still there (Areen, 17 Dec): the openings' name, role, add and remove, and the external
+    # flow's direction, reference length, far field and ground - in the panel's markup and in the page served
+    for root in (REPO / "ui" / "js", REPO / "apps" / "console" / "public" / "static" / "js"):
+        form = (root / "render" / "geometry_form.js").read_text(encoding="utf-8")
+        for mark in ('class="gc-name"', '"gc-role"', 'class="gc-add', 'class="gc-x"', '"gc-sel gc-axis"', 'class="gc-num gc-ref"',
+                     'gc-ext-${k}', 'class="gc-ground"'):
+            assert mark in form, (root, mark)

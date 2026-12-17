@@ -21,7 +21,7 @@ def test_the_stage_keeps_what_the_chat_said_when_the_models_labels_land(live):
       window.__stage.preset({{input_kind: 'fluid-domain', flow: 'internal'}});
       window.__stage.update({json.dumps(named)});           // the model's labels land
       const root = document.getElementById('gstage-{SESSION}');
-      return {{flow: root.querySelector('.gc-flow-v').dataset.flow, ext: root.querySelector('.gc-ext').hidden}};
+      return {{flow: root.querySelector('.gc-flow').value, ext: root.querySelector('.gc-ext').hidden}};
     }})()""")
     assert kept == {"flow": "internal", "ext": True}, kept
     live.wait_for("window.__confirmed !== null", timeout=30, what="the facts to be sent on by themselves")

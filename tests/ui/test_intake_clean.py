@@ -184,7 +184,7 @@ def test_the_chat_stays_open_beside_the_stage_and_a_doubtful_unit_is_said_not_as
       const root = document.getElementById('gstage-{session}');
       return {{autoGo: root.classList.contains('info-tab'), unit: root.querySelector('.gc-unit-v').textContent,
                other: (root.querySelector('.gc-unit-other') || {{}}).textContent || '',
-               controls: root.querySelectorAll('.gc-panel :is(input, select, textarea, button:not([aria-expanded]))').length}};
+               controls: root.querySelectorAll('.gc-panel :is(.gc-proceed, .rc-go, .gc-unit, .gc-pick)').length}};
     }})()""")
     assert info["autoGo"] is True and info["unit"] == "millimetres" and info["controls"] == 0, info
     assert "inches" in info["other"] and "say so in the chat" in info["other"], info

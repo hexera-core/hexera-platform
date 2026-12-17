@@ -1,9 +1,10 @@
 // Responsibility: Build the geometry-check panel - what the file is, which way the fluid goes, and
-// one row per numbered opening - as a READ-ONLY information card, and the confirm body the stage
-// sends on its own from what the check measured.
-// Boundaries: markup and a body. It fetches nothing, draws no scene, and decides nothing about what
-// is right. INFO-ONLY (Areen, 17 Dec): the panel holds no control - every decision is made in the chat,
-// whose words reach the proposal through the intake; the body is built from the proposal, never the DOM.
+// one editable row per numbered opening - and read the answer back out of it.
+// Boundaries: markup and a reading of it. It fetches nothing, draws no scene, and decides nothing
+// about what is right. Areen, 17 Dec: the panel has NO Proceed or confirm - the stage sends the facts
+// on its own and every later change as an amendment; the chat's plan bar is the only Proceed. The CFD
+// set-up stays the user's to change here: opening names, roles, add/remove, the flow direction, the
+// far field and the ground. The unit is a fact; the chat changes it.
 import { esc, realName } from "../core/format.js";
 
 /* the two prefixes the conversation carries for the intake's sake; people see the words after them */
@@ -156,6 +157,9 @@ export const UNITS = [["mm", "millimetres"], ["cm", "centimetres"], ["m", "metre
 const SCALE = { mm: 0.001, cm: 0.01, m: 1.0, in: 0.0254 };
 const raw = (v, p) => v * (0.001 / ((p && p.scale_to_m) || 0.001));
 function fmt3(v) { const a = Math.abs(v); return a >= 100 ? String(Math.round(v)) : a === 0 ? "0" : String(Number(v.toPrecision(3))); }
+// a length typed in the file's units, back in the reading's millimetres
+const typed = (v, p) => v * (((p && p.scale_to_m) || 0.001) / 0.001);
+const exact = (v) => String(Number(v.toFixed(6)));
 export const shown = (v, p) => (v == null || isNaN(v)) ? "?" : fmt3(raw(v, p));
 export const unitOf = (p) => (p && SCALE[p.unit] ? p.unit : "mm");
 const sym = (p) => `<span class="gc-u">${unitOf(p)}</span>`;
@@ -214,6 +218,11 @@ export const attr = (v) => esc(v).replace(/"/g, "&quot;");
 /** THE UNIT AS A FACT: the unit in effect, on whose word, and - when the part's size makes it doubtful - the
  *  other reading as information ("or 300 m long, if the file is in metres"). The run goes on with the unit in
  *  effect; a word in the chat changes it. */
+function sel(cls, opts, cur, disabled) {
+  return `<select class="${cls}"${disabled ? " disabled" : ""}>${opts.map(([v, l]) =>
+    `<option value="${v}"${cur === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+}
+
 export function unitFactHtml(p) {
   const hint = unitHint(p);
   const s = p.unit_suggestion || {};
@@ -224,21 +233,21 @@ export function unitFactHtml(p) {
     hint && !unitChoiceNeeded(p) ? ` <span class="gc-unit-hint"${unitNeedsLook(p) ? ' data-check="1"' : ""}>${esc(hint)}</span>` : ""}${other}</span>`;
 }
 
-const ROLE_SHOWN = Object.fromEntries(ROLES);
-/** One row of the openings table, read-only: its number, name, role, size, place and how sure the check is.
- *  The role rides on the row (`data-role`) for the scene's stickers. */
+/** One row of the openings table. An opening the user added off any measured face has no size
+ *  yet: its size cell is a box to type the diameter into. */
 export function rowHtml(o, p) {
   const id = Number(o.id);
-  const size = o.shape === "unknown" || (!(o.diameter_mm > 0) && !(o.width_mm > 0))
-    ? `<span class="gc-muted">size not measured</span>`
+  const size = o.shape === "unknown"
+    ? `<input class="gc-num gc-dia" type="number" min="0" step="any" placeholder="${unitOf(p)} across" aria-label="diameter of opening ${id}">`
     : o.shape === "circle" ? `${esc(shown(o.diameter_mm, p))} ${sym(p)} across` : `${esc(shown(o.width_mm, p))} x ${esc(shown(o.height_mm, p))} ${sym(p)}`;
   const at = (o.centroid_mm || []).map((v) => shown(v, p)).join(", ");
   // NOT AN OPENING IS NOT SHOWN (Areen, 11 Dec): its row stays, hidden, so the confirm still sends it as it was
-  return `<tr data-id="${id}" data-role="${attr(o.role || "")}"${o.added ? ' data-added="1"' : ""}${o.role === CLOSED ? " hidden" : ""}><td class="gc-n" title="opening ${id}"><span class="gc-badge">${id}</span></td>
-      <td class="gc-name-v">${esc(o.name || `opening ${id}`)}</td>
-      <td class="gc-role-v">${esc(ROLE_SHOWN[o.role] || o.role || "")}${o.role_reason && o.role_reason.guess ? `<span class="gc-guess" title="${attr(o.role_reason.reason || "")}">a guess</span>` : ""}</td>
+  return `<tr data-id="${id}"${o.added ? ' data-added="1"' : ""}${o.role === CLOSED ? " hidden" : ""}><td class="gc-n" title="opening ${id}"><span class="gc-badge">${id}</span></td>
+      <td><input class="gc-name" value="${attr(o.name || "")}" maxlength="40" aria-label="name of opening ${id}"></td>
+      <td>${sel("gc-role", ROLES, o.role)}${o.role_reason && o.role_reason.guess ? `<span class="gc-guess" title="${attr(o.role_reason.reason || "")}">a guess - check it</span>` : ""}</td>
       <td class="gc-dim">${size}</td><td class="gc-dim gc-pos">(${esc(at)}) ${sym(p)}</td>
-      <td class="gc-conf" title="how sure the check is">${o.added ? "you" : Math.round((o.confidence || 0) * 100) + "%"}</td></tr>`;
+      <td class="gc-conf" title="how sure the check is">${o.added ? "you" : Math.round((o.confidence || 0) * 100) + "%"}</td>
+      <td class="gc-del"><button class="gc-x" type="button" title="remove this opening" aria-label="remove opening ${id}"><span class="gc-x-i" aria-hidden="true">×</span><span class="gc-x-w">Remove</span></button></td></tr>`;
 }
 
 /* A HOLE THAT IS NOT AN OPENING IS NOT MARKED (Areen, 11 Dec: "if its not an opening it shudnt be marked"). An
@@ -246,7 +255,7 @@ export function rowHtml(o, p) {
    form, hidden, so the confirm sends it as before - and "Add an opening" on that hole brings it back. */
 export const CLOSED = "not_an_opening";
 const closedWords = (n, none) => (none ? `No openings yet: ${n} hole${n === 1 ? " is" : "s are"} treated as closed.`
-  : `${n} other hole${n === 1 ? " is" : "s are"} treated as closed.`) + " Say in the chat if one is an opening.";
+  : `${n} other hole${n === 1 ? " is" : "s are"} treated as closed.`) + " Add an opening to change one.";
 
 /** Hide the rows that are not openings, and say how many are shown and how many holes are treated as closed. Call
  *  after the form is drawn and whenever a role or a row changes. Returns the number of openings shown. */
@@ -254,7 +263,7 @@ export function followOpenings(root) {
   const trs = [...root.querySelectorAll(".gc-table tbody tr")];
   let n = 0;
   trs.forEach((tr) => {
-    const off = tr.dataset.role === CLOSED;
+    const off = (tr.querySelector(".gc-role") || {}).value === CLOSED;
     if (tr.hidden !== off) tr.hidden = off;
     if (!off) n += 1;
   });
@@ -270,12 +279,12 @@ export function followOpenings(root) {
 
 /** The openings table's header row - one copy, for the form and for the first opening added. */
 export function tableHead() {
-  return `<thead><tr><th>#</th><th>Name</th><th>Role</th><th>Size</th><th class="gc-pos">Position</th><th>Sure</th></tr></thead>`;
+  return `<thead><tr><th>#</th><th>Name</th><th>Role</th><th>Size</th><th class="gc-pos">Position</th><th>Sure</th><th></th></tr></thead>`;
 }
 
-/** THE LEAKS (INS-8): the gaps the check found in the surface, each with its width and place, and the size up to
- *  which every one is closed - for the mesh only, never in the file. The check's own size stands; the chat changes
- *  it ("leave the leaks open", "close leaks up to 3 mm"). */
+/** THE LEAKS (INS-8): the gaps the check found in the surface, each with its width and place, and
+ *  the one switch that closes every one up to the size beside it - for the mesh only, never in the
+ *  file. On by default at the check's own size; the user can switch it off or change the size. */
 export function leaksHtml(p) {
   const lk = p && p.leaks;
   if (!lk || !Number(lk.found)) return "";
@@ -285,9 +294,18 @@ export function leaksHtml(p) {
   const more = Number(lk.found) > shown.length ? `; and ${Number(lk.found) - shown.length} more` : "";
   const n = Number(lk.found);
   return `<div class="rc-row gc-leaks"><div class="rc-k">Leaks</div><div class="rc-v">
-      closed up to ${esc(fmt3(raw(num(lk.close_up_to_mm, 0), p)))} ${sym(p)}
+      <label><input class="gc-leak-on" type="checkbox" checked> close every leak up to</label>
+      <input class="gc-num gc-leak-size" type="number" min="0" step="any" value="${exact(raw(num(lk.close_up_to_mm, 0), p))}" aria-label="the widest leak to close"> ${sym(p)}
       <div class="gc-note">${esc(`${n} leak${n === 1 ? "" : "s"} in the surface: ${rows}${more}. They are closed for the mesh only; your file is not changed.`)}</div>
     </div></div>`;
+}
+
+/** The leak size the form holds, in the reading's millimetres: 0 when switched off, undefined when
+ *  the check found no leaks (the server then takes nothing). */
+export function readLeaks(root, p) {
+  const on = root.querySelector(".gc-leak-on"), size = root.querySelector(".gc-leak-size");
+  if (!on || !size) return undefined;
+  return on.checked ? Math.max(0, typed(num(size.value, 0), p)) : 0;
 }
 
 /** A PERFORATED PLATE OR A GRILLE (INS-23): the check proposes the plate's two sides (or one lid over the
@@ -296,8 +314,10 @@ export function leaksHtml(p) {
 export function perforatedHtml(p) {
   const pf = p && p.perforated;
   if (!pf || !pf.question) return "";
-  const k = Number(p.perforated_answer || 0), a = (pf.answers || [])[k];
-  return `<div class="rc-row gc-perf"><div class="rc-k">Holes</div><div class="rc-v">${a ? esc(a) : ""}<div class="gc-note">${esc(pf.question)} Say otherwise in the chat.</div></div></div>`;
+  const k = Number(p.perforated_answer || 0);
+  const opts = (pf.answers || []).map((a, i) =>
+    `<label><input class="gc-perf-a" type="radio" name="gc-perf" value="${i}"${i === k ? " checked" : ""}> ${esc(a)}</label>`).join(" ");
+  return `<div class="rc-row gc-perf"><div class="rc-k">Holes</div><div class="rc-v"><div class="gc-note">${esc(pf.question)}</div>${opts}</div></div>`;
 }
 
 /** A FILE READ AS THE AIR AROUND A PART (AIR-tmp4): the line that says so, the question when the reading is not
@@ -305,15 +325,14 @@ export function perforatedHtml(p) {
 export function airRegionHtml(p) {
   const a = p && p.air_region;
   if (!a || !a.line) return "";
-  const first = (a.answers || [])[0];
-  return `<div class="rc-row gc-air"><div class="rc-k">Air region</div><div class="rc-v">${first ? esc(first) : ""}<div class="gc-note">${esc(a.line)}${a.question ? " Say otherwise in the chat." : ""}</div></div></div>`;
+  const opts = (a.answers || []).map((t, i) =>
+    `<label><input class="gc-air-a" type="radio" name="gc-air" value="${i}"${i === 0 ? " checked" : ""}> ${esc(t)}</label>`).join(" ");
+  const ask = a.question ? `<div class="gc-ask">${esc(a.question)}</div>` : "";
+  return `<div class="rc-row gc-air"><div class="rc-k">Air region</div><div class="rc-v">${ask}<div class="gc-note">${esc(a.line)}</div>${opts}</div></div>`;
 }
 
-const AXIS_WORDS = Object.fromEntries(AXES);
-const FLOW_SHOWN = { internal: "through the part", external: "around the part" };
-/** The panel for one proposal, read-only: what the file is, its unit, which way the fluid goes, the openings
- *  table or the far field, the notes - and one live line where the stage says what it is doing. Every opening
- *  row carries its id so the scene can find it again. */
+/** The form for one proposal: the kind and flow selects, the openings table, the notes, and the
+ *  one action. Every row carries its opening id so the reader can find it again. */
 export function formHtml(p) {
   const rows = (p.openings || []).map((o) => rowHtml(o, p)).join("");
   const closed = (p.openings || []).filter((o) => o.role === CLOSED).length;
@@ -322,23 +341,23 @@ export function formHtml(p) {
   const notes = (p.notes || []).filter((n) => !String(n).startsWith(DIRECTION_NOTE_LEAD))
     .map((n) => `<div class="gc-note">${esc(n)}</div>`).join("");
   const ext = p.extents || {};
-  const row = (k, v, cls = "") => `<div class="rc-row${cls ? " " + cls : ""}"><div class="rc-k">${k}</div><div class="rc-v">${v}</div></div>`;
-  const kind = (kindWords(p).find(([k]) => k === p.input_kind) || [null, p.input_kind || ""])[1];
-  // A BODY IN A FLOW: which way the fluid travels, the part's length along it, how far the far field reaches in
-  // those lengths, and whether it stands on the ground. Shown only when the flow is around the part; the
-  // openings table only when it is through. A short "check" tag only where the user may want to look.
+  const row = (k, v) => `<div class="rc-row"><div class="rc-k">${k}</div><div class="rc-v">${v}</div></div>`;
+  // A BODY IN A FLOW: which way the fluid travels, the part's length along it, how far the far
+  // field reaches in those lengths, and whether it stands on the ground. Shown only when the
+  // flow is around the part; the openings table only when it is through. One label and one
+  // control a row; a short "check" tag only where the user must look.
   const external = `<div class="gc-ext"${p.flow === "external" ? "" : " hidden"}>
       ${setupHtml(p)}
-      ${row("Flow along", `<span class="gc-axis-v">${esc(AXIS_WORDS[p.flow_axis] || "not sure")}</span>${p.flow_axis_guessed || p.flow_axis_check ? tag("check") : ""}`)}
-      ${row("Ref. length", `<span class="gc-ref-v">${p.reference_length_mm == null ? "?" : esc(fmt3(raw(num(p.reference_length_mm, 0), p)))}</span> ${sym(p)}`)}
-      ${row(`<span title="in part lengths">Far field</span>`, `<span class="gc-extents">${EXTENTS.map(([k]) =>
-        `${esc(SHORT_EXTENT[k])} ${esc(String(num(ext[k], 5)))}`).join(" · ")}</span> ${tag("part lengths", "gc-muted")}`)}
-      ${row("On the ground", p.grounded ? "yes" : "no")}
+      ${row("Flow along", `${sel("gc-sel gc-axis", AXES, p.flow_axis || "unknown")}${p.flow_axis_guessed || p.flow_axis_check ? tag("check") : ""}`)}
+      ${row("Ref. length", `<input class="gc-num gc-ref" type="number" min="0" step="any" value="${p.reference_length_mm == null ? 0 : exact(raw(num(p.reference_length_mm, 0), p))}" aria-label="reference length along the flow"> ${sym(p)}`)}
+      <div class="rc-row"><div class="rc-k" title="in part lengths">Far field</div><div class="rc-v gc-extents">${EXTENTS.map(([k, l]) =>
+        `<label>${esc(SHORT_EXTENT[k])}<input class="gc-num gc-ext-${k}" data-k="${k}" type="number" min="0.5" step="0.5" value="${num(ext[k], 5)}" aria-label="${attr(l)}, in part lengths"></label>`).join("")}</div></div>
+      ${row("On the ground", `<input class="gc-ground" type="checkbox"${p.grounded ? " checked" : ""} aria-label="the part stands on the ground">`)}
       ${p.yaw_deg != null && !isNaN(p.yaw_deg) ? row("Yaw", `${esc(String(Number(p.yaw_deg)))}° ${tag("set in your solver", "gc-muted")}`) : ""}
     </div>`;
-  return `${row("File", esc(kind))}
+  return `${row("File", sel("gc-sel gc-kind", kindWords(p), p.input_kind))}
     ${row("Unit", unitFactHtml(p))}
-    ${row("Flow", `<span class="gc-flow-v" data-flow="${attr(p.flow || "")}">${esc(FLOW_SHOWN[p.flow] || "")}</span>`)}
+    ${row("Flow", sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow))}
     ${perforatedHtml(p)}
     ${airRegionHtml(p)}
     <div class="gc-int"${p.flow === "external" ? " hidden" : ""}>
@@ -348,8 +367,9 @@ export function formHtml(p) {
     ${rows ? `<div class="fea-sub-h gc-open-h">Openings <span class="fea-spot-n gc-open-n">${shownOpenings}</span></div>
       <table class="gc-table">${tableHead()}<tbody>${rows}</tbody></table>
       <div class="gc-closed-note"${closed ? "" : " hidden"}>${closed ? esc(closedWords(closed, !shownOpenings)) : ""}</div>`
-           : `<div class="gc-note">No openings found. Say in the chat if the fluid flows through this part, and where.</div>`}
+           : `<div class="gc-note">No openings found. Add one below if the fluid flows through this part.</div>`}
     ${p.fitting_note ? `<div class="gc-note gc-fitting">${esc(p.fitting_note)}</div>` : ""}
+    <div class="gc-tools"><button class="gc-add v-btn" type="button">Add an opening</button><span class="gc-tools-hint">then click the part where it is</span></div>
     ${leaksHtml(p)}
     </div>
     ${external}
@@ -357,13 +377,20 @@ export function formHtml(p) {
     <div class="gc-hint" aria-live="polite"></div>`;
 }
 
-/** Show the part of the panel that applies to the flow in effect. Call after the panel is drawn. */
+/** What the user confirmed, read from a rendered form: the body the confirm endpoint takes. A
+ *  flow around the part has no openings whatever the table says. */
+/** Show the part of the form that applies to the chosen flow, and keep it so as the user
+ *  changes the select. Call once after the form is in the document. */
 export function applyFlow(root) {
-  const el = root.querySelector(".gc-flow-v");
-  if (!el) return;
-  const ext = el.dataset.flow === "external";
-  root.querySelectorAll(".gc-int").forEach((x) => { x.hidden = ext; });
-  root.querySelectorAll(".gc-ext").forEach((x) => { x.hidden = !ext; });
+  const flowSel = root.querySelector(".gc-flow");
+  if (!flowSel) return;
+  const show = () => {
+    const ext = flowSel.value === "external";
+    root.querySelectorAll(".gc-int").forEach((el) => { el.hidden = ext; });
+    root.querySelectorAll(".gc-ext").forEach((el) => { el.hidden = !ext; });
+  };
+  flowSel.addEventListener("change", show);
+  show();
 }
 
 /** Keep every size on the panel in step with the unit in effect, and say what the part then is. */
@@ -412,6 +439,20 @@ export function extentAlong(p, axis) {
    types a length of their own, which is theirs from then on (a blank box follows again). A turn
    along the same line (+x to -x) is the same length and leaves the box as it stands. */
 
+/** Turn the form to a flow axis as the select does: the axis is the user's, and an untyped
+ *  reference length becomes the part's length along it. */
+export function followAxis(root, p, axis) {
+  const axisEl = root.querySelector(".gc-axis"), refEl = root.querySelector(".gc-ref");
+  if (axisEl && axisEl.value !== axis) axisEl.value = axis;
+  const was = String(p.flow_axis || "");
+  p.flow_axis = axis; p.flow_axis_guessed = false; p.flow_axis_touched = true;
+  if (p.reference_length_typed || was.slice(-1) === String(axis).slice(-1)) return;
+  const along = extentAlong(p, axis);
+  if (along === null) return;                  // "not sure" keeps the length that stands
+  p.reference_length_mm = along;
+  if (refEl) refEl.value = exact(raw(along, p));
+}
+
 /* THE SET-UP IS THE FORM ITSELF (SETUP-5, cleaned 5 Dec). The server's plain lines ("Air flows along
    ...", "In free air", "Far field: ...") and its direction question only repeated the rows below them -
    "Flow along" with its "check" tag, the far-field boxes, the ground box - so the panel draws neither.
@@ -422,51 +463,116 @@ export function setupHtml(p) {
   return ask ? `<div class="gc-ask">${esc(p.setup_question)}</div>` : "";
 }
 
-/** The external-flow answers as the proposal holds them now (the check's, or what the chat's words set). */
-export function readExternal(_root, p) {
-  const ext = {}, e = (p && p.extents) || {};
-  // a margin below half a body length is no far field at all; a blank one keeps the default
-  EXTENTS.forEach(([k]) => { ext[k] = Math.max(0.5, num(e[k], 5)); });
-  const axis = (p && p.flow_axis) || "unknown";
-  const ref = num(p && p.reference_length_mm, 0);
-  return { flow_axis: axis,
-           // a missing length is the part's length along the flow, never no length at all
-           reference_length_mm: ref > 0 ? ref : extentAlong(p, axis),
-           reference_length_typed: !!(p && p.reference_length_typed),
-           extents: ext, grounded: !!(p && p.grounded) };
+function bindSetup(root) {
+  // CHECK-2: the roles question is answered by setting a role in the table
+  root.addEventListener("change", (e) => {
+    if (!e.target.classList || !e.target.classList.contains("gc-role")) return;
+    const q = root.querySelector(".gc-roles-ask"); if (q) q.hidden = true;
+  });
 }
 
-/** The confirm body, from the proposal - what the check measured, with what the chat's words set laid over it.
- *  The check's leak size and air-region reading stand (left out, the server takes them); the stage's Up control
- *  is a view setting and travels when it is there. */
+/** Keep the reference length in step with the axis select, and mark it the user's once they
+ *  type one. Call once after the form is in the document. */
+export function bindAxis(root, p) {
+  const axisEl = root.querySelector(".gc-axis"), refEl = root.querySelector(".gc-ref");
+  if (axisEl) axisEl.addEventListener("change", () => followAxis(root, p, axisEl.value));
+  bindSetup(root);
+  if (!refEl) return;
+  refEl.addEventListener("input", () => {
+    const v = num(refEl.value, 0);
+    p.reference_length_typed = v > 0;
+    if (v > 0) p.reference_length_mm = typed(v, p);
+  });
+  // a box left blank is the part's length along the flow again, shown as soon as the user leaves it
+  refEl.addEventListener("change", () => {
+    if (num(refEl.value, 0) > 0) return;
+    const along = extentAlong(p, axisEl ? axisEl.value : p.flow_axis);
+    if (along === null) return;
+    p.reference_length_mm = along;
+    refEl.value = exact(raw(along, p));
+  });
+}
+
+/** The external-flow answers as the form holds them now; the reference length typed in the
+ *  file's units, read back in the reading's millimetres. */
+export function readExternal(root, p) {
+  const ext = {};
+  // a margin below half a body length is no far field at all; a blank box keeps the default
+  root.querySelectorAll(".gc-extents input[data-k]").forEach((el) => { ext[el.dataset.k] = Math.max(0.5, num(el.value, 5)); });
+  const axisEl = root.querySelector(".gc-axis"), refEl = root.querySelector(".gc-ref"), gEl = root.querySelector(".gc-ground");
+  const axis = axisEl ? axisEl.value : "unknown", ref = refEl ? num(refEl.value, 0) : 0;
+  // AIR-tmp4: the answer to "the air around a part?" - the first answer keeps the reading, the second meshes the file as is
+  const airEl = root.querySelector(".gc-air-a:checked");
+  return { flow_axis: axis, air_region: airEl ? airEl.value === "0" : undefined,
+           // a blank box is the part's length along the flow, never no length at all
+           reference_length_mm: ref > 0 ? typed(ref, p) : extentAlong(p, axis),
+           // the server corrects a length left behind by a turned axis, never one the user typed
+           reference_length_typed: !!(p && p.reference_length_typed),
+           extents: ext, grounded: !!(gEl && gEl.checked) };
+}
+
 export function readForm(root, p) {
-  const flow = p.flow === "external" ? "external" : "internal";
-  const openings = flow === "external" ? [] : (p.openings || []).map((o) => {
-    const id = Number(o.id);
-    const body = { id, name: String(o.name || "").trim() || `opening_${id}`, role: o.role || CLOSED,
-                   centroid_mm: o.centroid_mm || null };
+  const flow = root.querySelector(".gc-flow").value;
+  const openings = flow === "external" ? [] : [...root.querySelectorAll("tbody tr")].map((tr) => {
+    const id = Number(tr.dataset.id), o = (p.openings || []).find((x) => x.id === id) || {};
+    const body = { id, name: tr.querySelector(".gc-name").value.trim() || o.name || `opening_${id}`,
+                   role: tr.querySelector(".gc-role").value, centroid_mm: o.centroid_mm || null };
     // which way the mouth faces, out of the part - measured, never typed - when it is known
     if (Array.isArray(o.normal) && o.normal.length === 3 && o.normal.every((v) => Number.isFinite(Number(v)))) {
       body.normal = o.normal.map(Number);
     }
-    if (o.shape === "circle") body.diameter_mm = o.diameter_mm;
+    const dia = tr.querySelector(".gc-dia");
+    if (dia) { const v = num(dia.value, 0); if (v > 0) body.diameter_mm = typed(v, p); }    // typed in the file's units
+    else if (o.shape === "circle") body.diameter_mm = o.diameter_mm;
     else { body.width_mm = o.width_mm; body.height_mm = o.height_mm; body.diameter_mm = o.diameter_mm; }
-    // AN ANNULUS, as the check measured it: the centre body standing in the bore, and the area the flow crosses
+    // AN ANNULUS, as the check measured it: the centre body standing in the bore, and the area the
+    // flow crosses round it - sent back so the declaration is the ring, not the whole bore. The
+    // area is the measured one only while the bore is the measured one too.
     if (Number(o.inner_diameter_mm) > 0) body.inner_diameter_mm = Number(o.inner_diameter_mm);
-    if (Number(o.flow_area_mm2) > 0) body.flow_area_mm2 = Number(o.flow_area_mm2);
+    const sameBore = !(body.diameter_mm > 0 && o.diameter_mm > 0)
+      || Math.abs(body.diameter_mm - o.diameter_mm) <= 0.01 * o.diameter_mm;
+    if (Number(o.flow_area_mm2) > 0 && sameBore) body.flow_area_mm2 = Number(o.flow_area_mm2);
     return body;
   });
-  const body = { input_kind: p.input_kind || KIND[0][0], flow, part: p.part || "",
+  const body = { input_kind: root.querySelector(".gc-kind").value, flow, part: p.part || "",
                  openings, seed_point_mm: p.seed_point_mm || null, size_mm: p.size_mm || null,
-                 // the scale the numbers were read under and the unit in effect, for the server to record the
-                 // unit and re-read every length in it
+                 // the scale the numbers were read under and the unit the user says the file is
+                 // in, for the server to record the unit and re-read every length in it
                  scale_to_m: p.scale_to_m == null ? null : Number(p.scale_to_m), unit: unitOf(p) };
   if (flow === "external") Object.assign(body, readExternal(root, p));
+  else { const leaks = readLeaks(root, p); if (leaks !== undefined) body.close_leaks_mm = leaks; }
   // WHICH WAY IS UP: the stage's Up control where it has one, else what the check proposed
-  const upSel = root && root.closest ? root.closest(".gc-stage")?.querySelector(".v-up select") : null;
+  const upSel = root.closest ? root.closest(".gc-stage")?.querySelector(".v-up select") : null;
   const up = (upSel && upSel.value) || p.up_axis;
   if (up) body.up_axis = up;
   return body;
+}
+
+/* WHAT THE FORM WAS DRAWN WITH. The model's names land while the user may already be editing, and
+   the form is drawn again from the proposal: a select or a box the user changed went back to the
+   check's value, and Proceed then confirmed the check's far field, not theirs. `noteDrawn` keeps
+   what a fresh form shows; `changedAnswers` says which answers the user has changed since, as
+   proposal fields a re-draw can keep. Names, roles, the unit, the flow axis and a typed reference
+   length are kept by their own rules where the form is re-drawn. */
+function formAnswers(root) {
+  const v = (s) => { const el = root.querySelector(s); return el ? el.value : undefined; };
+  const extents = {};
+  root.querySelectorAll(".gc-extents input[data-k]").forEach((el) => { extents[el.dataset.k] = el.value; });
+  const g = root.querySelector(".gc-ground");
+  return { input_kind: v(".gc-kind"), flow: v(".gc-flow"), extents, grounded: g ? g.checked : undefined };
+}
+export function noteDrawn(root) { if (root) root._drawn = formAnswers(root); }
+export function changedAnswers(root) {
+  const was = root && root._drawn;
+  if (!was) return {};
+  const now = formAnswers(root), out = {};
+  if (now.input_kind !== was.input_kind) out.input_kind = now.input_kind;
+  if (now.flow !== was.flow) out.flow = now.flow;
+  if (Object.keys(now.extents).some((k) => now.extents[k] !== was.extents[k])) {
+    out.extents = Object.fromEntries(Object.entries(now.extents).map(([k, x]) => [k, Math.max(0.5, num(x, 5))]));
+  }
+  if (now.grounded !== was.grounded) out.grounded = now.grounded;
+  return out;
 }
 
 /** Mark a panel whose facts were sent on. */

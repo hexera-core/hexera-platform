@@ -141,6 +141,14 @@ export function holdIntake(box, release) {
 /** The held viewer, or null. */
 export function intakeBox() { return held && held.box.isConnected ? held.box : null; }
 
+/** A CHANGE ON THE PANEL STILL ON ITS WAY (an opening renamed, a role set, the far field changed a moment ago) goes
+ *  before the next message: the chat's Proceed then starts the run with it. The stage sets `box.flushChanges`. */
+export async function flushIntake() {
+  const box = intakeBox();
+  if (!box || typeof box.flushChanges !== "function") return;
+  try { await box.flushChanges(); } catch (e) { console.warn("intake viewer: a change could not be sent", e); }
+}
+
 /** The check answered: the part stays where it is, its one read-only panel beside it (17 Dec: the same screen
  *  before and after - nothing appears or goes when the facts are sent on). */
 export function settleIntake(box) {

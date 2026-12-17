@@ -1742,12 +1742,15 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-nums li{font-variant-numeric:tabular-nums}
 
 /* ------------------------------------------------------ the information tab ---- */
-/* INFO_TAB (Areen, 10-11 Dec) + INFO-ONLY (Areen, 17 Dec): the route's screen opened by the user's words keeps its
-   panel as a read-only card - what we found on the part - while it goes on by itself and after. It holds no control;
-   the check's own asks and "check" tags are said in the chat, not here. */
-.gc-stage.info-tab :is(.gc-ask,.gc-guess,.fea-pair-type){display:none}
-/* a flow part's openings as a quiet list: no table head, no "sure" column; a line pointed at (or its sticker) is lit */
-.gc-open-h{display:none}
+/* INFO_TAB (Areen, 10-11 Dec; 17 Dec): the route's screen keeps its panel as a tab - what we found on the part - while
+   it goes on by itself and after. No Proceed and no question in it (the check's asks and "check" tags are said in the
+   chat); a flow part's set-up stays the user's to change in place - opening names, roles, add/remove, the flow
+   direction, the far field, the ground - and FEA, shell and thermal panels are read-only. */
+.gc-stage.info-tab :is(.gc-tip,.gc-ask,.gc-perf,.gc-guess,.fea-pair-type){display:none}
+/* a flow part's form as a quiet list: no table head, no "sure" column; a value looks like text until pointed at,
+   and the line clicked (or its sticker) opens as its editor - its boxes drawn, and Remove beside it */
+.gc-open-h,.gc-x-w{display:none}
+.gc-role option[value="not_an_opening"]{display:none}
 .gc-closed-note[hidden],.gc-table tr[hidden],.gc-amend[hidden]{display:none}
 .gc-closed-note{margin:4px 0 2px;line-height:1.5;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-info:empty{display:none}
@@ -1756,8 +1759,19 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .gc-stage.info-tab .gc-table :is(thead,.gc-conf){display:none}
 .gc-stage.info-tab .gc-table td{padding:3px 4px;border:0}
 .gc-stage.info-tab .gc-table tbody tr{cursor:pointer}
-.gc-stage.info-tab .gc-table tbody tr:hover td,
-.gc-stage.info-tab .gc-table tbody tr.sel td{background:var(--hover)}
+.gc-stage.info-tab .gc-table tbody tr:hover td{background:var(--hover)}
+.gc-stage.info-tab .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num){height:28px;
+  border-color:transparent;background-color:transparent}
+.gc-stage.info-tab .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num):is(:hover,:focus),
+.gc-stage.info-tab .gc-table tr.sel :is(.gc-role,.gc-name,.gc-num){border-color:var(--border);
+  background-color:var(--surface-1)}
+.gc-stage.info-tab .gc-table tr:not(.sel) .gc-x{visibility:hidden}
+.gc-stage.info-tab .gc-x .gc-x-i{display:none}
+.gc-stage.info-tab .gc-x .gc-x-w{display:inline;font-size:var(--fs-sm)}
+.gc-stage.info-tab .gc-tools{padding-top:4px}
+.gc-stage.info-tab .gc-tools .gc-add:not(.armed){height:26px;padding:0 8px;border-color:transparent;
+  background:none;color:var(--text-muted)}
+.gc-stage.info-tab .gc-tools .gc-add:not(.armed):hover{border-color:var(--border);color:var(--text)}
 /* the read-only facts: a value is text; the unit's other reading, when the size makes it doubtful, one muted line */
 .gc-unit-other{display:block;margin-top:2px;color:var(--text-faint);font-size:var(--fs-sm);line-height:1.45}
 .gc-hint:empty{display:none}

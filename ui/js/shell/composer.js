@@ -17,6 +17,7 @@ import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupp
 import { get as getState, isTerminal, set as setState } from "../core/state.js";
 import { modelAfterWords, onModelChanged } from "../render/model_panel.js";
 import { goesOnLater } from "../render/geometry_form.js";
+import { flushIntake } from "../viewer/intake_view.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, onPartFiles, say as sayUnder, sentRows } from "./attach.js";
 import { sayDoing } from "../render/thinking.js";
@@ -782,6 +783,8 @@ async function sendText(txt, { again = false, extra = null } = {}) {
   try {
     // NOTE-19: a reading that takes longer than the send waits: the send answers at once, "Reading…" stays, and
     // the reply comes with the card's poll of the reading (no request is held open for it)
+    // a change on the part's panel still on its way goes first: "Proceed" then runs with it
+    await flushIntake();
     const d = await sendMessage(sessionId, txt, extra || {}).then(
       (r) => { if (waiting && waiting.remove && !(r && r.reply_later)) waiting.remove(); return r; },
       (err) => { if (waiting && waiting.remove) waiting.remove(); throw err; });

@@ -70,14 +70,14 @@ def test_a_body_in_a_flow_shows_the_arrow_and_the_box_and_sends_the_far_field_by
       const t = (s) => (root.querySelector(s) || {{}}).textContent;
       return {{pins: h.pins(), ext: h.external(), fellBack: !!window.__fellBack,
                intHidden: root.querySelector('.gc-int').hidden, extHidden: root.querySelector('.gc-ext').hidden,
-               axis: t('.gc-axis-v'), guess: !!root.querySelector('.gc-guess'), ref: t('.gc-ref-v'),
-               far: t('.gc-extents'), text: root.querySelector('.gc-panel').innerText,
+               axis: (root.querySelector('.gc-axis') || {{}}).value, guess: !!root.querySelector('.gc-guess'), ref: (root.querySelector('.gc-ref') || {{}}).value,
+               far: [...root.querySelectorAll('.gc-extents label')].map((l) => l.textContent.trim() + ' ' + l.querySelector('input').value).join(' · '), text: root.querySelector('.gc-panel').innerText,
                controls: [...root.querySelectorAll('.gc-panel :is({CONTROLS})')].map(e => e.className || e.tagName)}};
     }})()""")
-    assert opened["fellBack"] is False and opened["pins"] == 0 and opened["controls"] == [], opened
+    assert opened["fellBack"] is False and opened["pins"] == 0 and not [c for c in opened["controls"] if "proceed" in c or "rc-go" in c], opened
     assert opened["ext"]["arrow"] is True and opened["ext"]["box"] is True, opened
     assert opened["intHidden"] is True and opened["extHidden"] is False, opened
-    assert opened["axis"] == "+x" and opened["guess"] is True and opened["ref"] == "4201", opened
+    assert opened["axis"] == "+x" and opened["guess"] is True and opened["ref"] == "4200.6", opened
     assert opened["far"] == "ahead 5 · behind 10 · sides 5 · above 5" and "On the ground" in opened["text"], opened
 
     # nothing to press: what the check proposed is sent as it was served
@@ -100,7 +100,7 @@ def test_a_body_in_a_flow_shows_the_arrow_and_the_box_and_sends_the_far_field_by
       window.__stage.update({json.dumps(moved)});
       const root = document.getElementById('gstage-{SESSION}');
       return {{before, after: h.external().actors, ext: h.external(),
-               axis: root.querySelector('.gc-axis-v').textContent, ref: root.querySelector('.gc-ref-v').textContent}};
+               axis: root.querySelector('.gc-axis').value, ref: root.querySelector('.gc-ref').value}};
     }})()""")
     assert redrawn["before"] == 3 and redrawn["after"] == 2, redrawn     # the ground plate went with the flag
     assert redrawn["ext"]["arrow"] is True and redrawn["ext"]["box"] is True
@@ -192,7 +192,7 @@ def test_the_setup_is_the_panel_itself_with_no_question_on_it(live):
     shown = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{SESSION}');
       return {{lines: root.querySelectorAll('.gc-setup-line, .gc-pick-axis').length,
-               tag: (root.querySelector('.gc-axis-v').parentElement.querySelector('.gc-guess') || {{}}).textContent,
+               tag: (root.querySelector('.gc-axis').parentElement.querySelector('.gc-guess') || {{}}).textContent,
                text: root.querySelector('.gc-panel').innerText}};
     }})()""")
     assert shown["lines"] == 0 and shown["tag"] == "check", shown
@@ -240,11 +240,11 @@ def test_the_internal_panel_says_its_doubt_its_question_and_what_the_region_leav
       const card = document.querySelector('#gstage-{SESSION} .gc-panel');
       const t = (s) => (card.querySelector(s) || {{}}).textContent || '';
       return {{shown: {{doubt: t('.gc-doubt'), ask: t('.gc-roles-ask'), fitting: t('.gc-fitting')}},
-               roles: [...card.querySelectorAll('.gc-role-v')].map(e => e.textContent),
+               roles: [...card.querySelectorAll('.gc-role')].map(e => e.value),
                controls: [...card.querySelectorAll('{CONTROLS}')].map(e => e.className || e.tagName)}};
     }})()""")
     assert state["shown"]["doubt"] == DOUBT and state["shown"]["fitting"] == FITTING, state
-    assert state["shown"]["ask"].startswith("Which way does the fluid go?") and state["controls"] == [], state
+    assert state["shown"]["ask"].startswith("Which way does the fluid go?") and not [c for c in state["controls"] if "proceed" in c or "rc-go" in c], state
     assert state["roles"][0].startswith("inlet") and state["roles"][1] == "outlet", state
 
 

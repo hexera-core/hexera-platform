@@ -170,7 +170,7 @@ def test_an_open_flow_stage_turns_into_the_fea_stage_when_the_user_says_fea(live
     assert_clean(live, "the flow stage turned to FEA")
 
 
-def test_the_flow_panel_is_clean_and_read_only(live):
+def test_the_flow_panel_is_clean_keeps_its_setup_and_has_no_proceed(live):
     sid = "panel-clean"
     _watch(live, sid, ["flow"], direct=True)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the geometry stage to open")
@@ -183,18 +183,18 @@ def test_the_flow_panel_is_clean_and_read_only(live):
                controls: [...panel.querySelectorAll('input,select,textarea,button:not([aria-expanded]),[role=radio],[role=switch]')]
                  .map(e => e.className || e.tagName),
                keys: [...panel.querySelectorAll('.rc-k')].map(k => k.textContent.trim()).filter(Boolean),
-               extents: t('.gc-extents'), axis: t('.gc-axis-v'),
-               axisTag: (panel.querySelector('.gc-axis-v').parentElement.querySelector('.gc-guess') || {{}}).textContent,
+               extents: [...panel.querySelectorAll('.gc-extents input')].map((i) => i.dataset.k + ' ' + i.value).join(' · '), axis: (root.querySelector('.gc-axis') || {{}}).value,
+               axisTag: (panel.querySelector('.gc-axis').parentElement.querySelector('.gc-guess') || {{}}).textContent,
                unit: t('.gc-unit-v'), unitHint: t('.gc-unit-hint'),
                repair: !!panel.querySelector('.rc-choice'), hint: t('.gc-hint')}};
     }})()""")
     assert out["title"] == "Geometry check", out
     assert out["file"] == "abc_00000007_b33a_step_000.step", out
     assert out["size"] == "182 × 182 × 25 mm", out
-    assert out["controls"] == [], out
+    assert not [c for c in out["controls"] if "proceed" in c or "rc-go" in c], out
     for k in ("File", "Unit", "Flow", "Flow along", "Ref. length", "Far field", "On the ground"):
         assert k in out["keys"], (k, out["keys"])
-    assert out["extents"] == "ahead 5 · behind 10 · sides 5 · above 5", out
+    assert out["extents"] == "upstream 5 · downstream 10 · lateral 5 · vertical 5", out
     assert out["axis"] == "+x" and out["axisTag"] == "check", out
     assert out["unit"] == "metres" and out["unitHint"] == "file says metres", out
     assert out["repair"] is False and out["hint"] == "", out

@@ -88,7 +88,7 @@ def _look(live, sid: str) -> dict:
       const panel = root.querySelector('.gc-panel');
       return {{naming: window.__stages['{sid}'].isNaming(), info: root.querySelector('.gc-info').textContent.trim(),
                controls: [...panel.querySelectorAll('{CONTROLS}')].map(e => e.className || e.tagName),
-               names: [...root.querySelectorAll('.gc-table tbody tr:not([hidden]) .gc-name-v')].map(e => e.textContent),
+               names: [...root.querySelectorAll('.gc-table tbody tr:not([hidden]) .gc-name')].map(e => e.value),
                unit: (root.querySelector('.gc-unit-v') || {{}}).textContent,
                hint: (root.querySelector('.gc-unit-hint') || {{textContent: ''}}).textContent,
                symbols: [...new Set([...root.querySelectorAll('.gc-u')].map(e => e.textContent))],
@@ -110,7 +110,7 @@ def test_the_stage_opens_while_naming_then_takes_the_models_labels_and_goes_on_b
     assert naming["fellBack"] is False and naming["pins"] == 2, naming
     assert naming["edges"] == 12 and naming["smooth"] is True and naming["bare"] is True, naming
     seen = _look(live, SESSION)
-    assert seen["naming"] is False and seen["controls"] == [] and seen["names"] == ["inlet", "outlet"], seen
+    assert seen["naming"] is False and not [c for c in seen["controls"] if "proceed" in c or "rc-go" in c] and seen["names"] == ["inlet", "outlet"], seen
     assert seen["confirmed"] is None, seen
     # the axes overlay: three lines with their letters, and from the opening view Z runs up the screen
     ax = naming["axes"]
@@ -156,7 +156,7 @@ def test_the_stage_opens_while_naming_then_takes_the_models_labels_and_goes_on_b
     live.evaluate(f"window.__stages['{SESSION}'].update({json.dumps(_check('ready'))})")
     ready = _look(live, SESSION)
     assert ready["naming"] is False and ready["names"] == ["water_in", "air_out"], ready
-    assert ready["lead"].startswith("test duct") and ready["controls"] == [] and ready["info"] == "", ready
+    assert ready["lead"].startswith("test duct") and not [c for c in ready["controls"] if "proceed" in c or "rc-go" in c] and ready["info"] == "", ready
     pins = live.evaluate(f"""[...document.querySelectorAll('#gstage-{SESSION} .gc-pin')].map(p => p.textContent).sort()""")
     assert pins == ["1 water_in (inlet)", "2 air_out (outlet)"], pins
     # a line pointed at in the table lights its sticker - pointing is all the panel does
@@ -189,7 +189,7 @@ def test_when_the_naming_gives_up_the_measured_labels_go_on_by_themselves(live):
     _open(live, sid, _check("scouted", naming_requested=True))
     live.evaluate(f"window.__stages['{sid}'].update({{status: 'failed', named: false, reason: 'the model timed out'}})")
     state = _look(live, sid)
-    assert state["naming"] is False and state["controls"] == [] and state["names"] == ["inlet", "outlet"], state
+    assert state["naming"] is False and not [c for c in state["controls"] if "proceed" in c or "rc-go" in c] and state["names"] == ["inlet", "outlet"], state
     assert "gave up" in state["info"] and "the model timed out" in state["info"], state
     # nothing waits on the user: the measured names are sent
     live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the measured names to be sent on")
@@ -208,7 +208,8 @@ def test_a_part_with_no_openings_says_so_and_points_at_the_chat(live):
       return {{note: (root.querySelector('.gc-int .gc-note') || {{}}).textContent, add: !!root.querySelector('.gc-add'),
                rows: root.querySelectorAll('.gc-table tbody tr').length}};
     }})()""")
-    assert state["add"] is False and state["rows"] == 0 and "Say in the chat" in state["note"], state
+    # the way to add one stays on the panel (Areen, 17 Dec: the CFD set-up stays)
+    assert state["add"] is True and state["rows"] == 0 and "Add one below" in state["note"], state
     live.evaluate(f"window.__stages['{sid}'].release()")
     assert_clean(live, "the geometry stage with no openings")
 
@@ -220,7 +221,7 @@ def test_a_file_with_no_unit_says_what_was_assumed_and_the_chat_settles_it(live)
     # THE UNIT: the file does not say it - the info line says millimetres are assumed and that the chat is where to
     # say another; the unit row carries one short tag; every size wears that unit
     waiting = _look(live, sid)
-    assert "unit" in waiting["info"] and "chat" in waiting["info"] and waiting["controls"] == [], waiting
+    assert "unit" in waiting["info"] and "chat" in waiting["info"] and not [c for c in waiting["controls"] if "proceed" in c or "rc-go" in c], waiting
     assert waiting["unit"] == "millimetres" and waiting["hint"] == "check" and waiting["symbols"] == ["mm"], waiting
     assert "1 × 0.5 × 0.5 m" in waiting["lead"], waiting
     # the chat settles it (centimetres): every size follows, and so does the length in words
@@ -233,7 +234,7 @@ def test_a_file_with_no_unit_says_what_was_assumed_and_the_chat_settles_it(live)
     failed = dict(_check("scouted"), status="failed", reason="the naming step did not answer", retry="naming")
     live.evaluate(f"window.__stages['{sid}'].update({json.dumps(failed)})")
     gave_up = _look(live, sid)
-    assert "did not answer" in gave_up["info"] and gave_up["controls"] == [], gave_up
+    assert "did not answer" in gave_up["info"] and not [c for c in gave_up["controls"] if "proceed" in c or "rc-go" in c], gave_up
     live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the facts to be sent on")
     assert live.evaluate(f"window.__confirmed['{sid}'].unit") == "cm"
     live.evaluate(f"window.__stages['{sid}'].release()")
@@ -258,7 +259,7 @@ def test_a_unit_settled_in_the_chat_reaches_the_panel(live):
       const root = document.getElementById('gstage-{sid}');
       return {{unit: root.querySelector('.gc-unit-v').textContent,
                sizes: [...root.querySelectorAll('.gc-table tbody tr .gc-dim:not(.gc-pos)')].map(e => e.textContent.trim()),
-               names: [...root.querySelectorAll('.gc-name-v')].map(e => e.textContent), lead: root.querySelector('.gc-lead').textContent}};
+               names: [...root.querySelectorAll('.gc-name')].map(e => e.value), lead: root.querySelector('.gc-lead').textContent}};
     }})()""")
     assert reread["unit"] == "metres", reread
     assert reread["sizes"] == ["400 m across", "400 m across"] and "1 × 0.5 × 0.5 km" in reread["lead"], reread
@@ -272,7 +273,7 @@ def test_a_naming_that_never_comes_goes_on_with_the_measured_names(live):
     _open(live, sid, _check("scouted", naming_requested=True), extra=", stallMs: 400")
     live.wait_for(f"window.__stages['{sid}'].isNaming() === false", timeout=30, what="the stall to be said")
     opened = _look(live, sid)
-    assert "longer than usual" in opened["info"] and opened["controls"] == [], opened
+    assert "longer than usual" in opened["info"] and not [c for c in opened["controls"] if "proceed" in c or "rc-go" in c], opened
     # past the stall nothing waits: the measured names are sent
     live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the measured names to be sent on")
     assert [o["name"] for o in live.evaluate(f"window.__confirmed['{sid}'].openings")] == ["inlet", "outlet"]

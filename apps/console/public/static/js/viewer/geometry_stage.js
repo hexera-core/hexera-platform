@@ -20,8 +20,8 @@
  */
 import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface, getThickness } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { applyFlow, bindUnit, CLOSED, extentAlong, followOpenings, followSuggestion,
-  followUnit, formHtml, goesOnLater, markConfirmed, readExternal, readForm, rowHtml, shown, sizeWords, tableHead, unitOf } from "../render/geometry_form.js";
+import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, extentAlong, followOpenings, followSuggestion,
+  followUnit, formHtml, goesOnLater, noteDrawn, markConfirmed, readExternal, readForm, rowHtml, shown, sizeWords, tableHead, unitOf } from "../render/geometry_form.js";
 import { bindFeaPanel, bindMeasure, bindOffers, dropPlan, effectiveMeshAs, feaHolds, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followOffers, followPlan, readFeaForm, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
@@ -181,12 +181,13 @@ function bindStageTools(box, sessionId, s) {
   return tb;
 }
 
-/** The panel's header: the file as it was uploaded (the part's name when the server has no file name) and its
- *  size in one sensible unit. */
+/** The panel's header: the file as it was uploaded (the part's name when the server has no file name), its size
+ *  in one sensible unit, and - only when the part carries stickers - one short muted hint. */
 function leadHtml(p) {
+  const tip = (p.openings || []).length ? `<p class="gc-tip">Click a sticker on the part to edit it.</p>` : "";
   const size = sizeWords(p);
   return `<div class="gc-part"><b class="gc-file">${esc(p.file || p.part || "the part")}</b>`
-    + `${size ? `<span class="gc-size">${esc(size)}</span>` : ""}</div>`;
+    + `${size ? `<span class="gc-size">${esc(size)}</span>` : ""}</div>${tip}`;
 }
 
 /* THE PART IS DRAWN WHEN IT CAN BE (Areen, 17 Dec: same part, same route, same panel - every time). The panel and its
@@ -267,10 +268,10 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   const redraw = () => {
     panel.querySelector(".gc-lead").innerHTML = leadHtml(p);
     form.innerHTML = formHtml(p);
-    applyFlow(form); bindUnit(panel, p);
+    applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindPerforated();
     if (scene) scene.rebind();
   };
-  applyFlow(form); bindUnit(panel, p);
+  applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form);
   /* THE INFO LINE says what is happening, in plain words and never a question: whether the file said its unit,
      whether the openings are still being named, whether the part is still measured - the answers are the chat's. */
   let naming = false, stalled = false, failedWhy = "", unitNeeded = !!d.unit_needed;
@@ -309,6 +310,8 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   }
   async function amend() {
     if (!box.isConnected || saved === null) return;
+    const blank = [...form.querySelectorAll(".gc-table tbody tr:not([hidden]) .gc-dia")].find((i) => !(Number(i.value) > 0));
+    if (blank) { sayAmend(`Type how many ${unitOf(p)} across opening ${blank.closest("tr").dataset.id} is to keep it.`, "warn"); return; }
     const body = readForm(form, p), text = JSON.stringify(body);
     if (text === saved) return;
     sayAmend("Saving your change…", "busy");
@@ -323,8 +326,12 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
         : `Not saved: ${why || "try again"}`, "warn");
     }
   }
-  // an opening the scene moved (its support hooks) is a change to the answer, as the chat's words are
+  // A CHANGE ON THE PANEL (a name, a role, an opening added or removed, the flow direction, the far field, the ground)
+  // is sent as an amendment a moment later, as the chat's words are: no Proceed here - the chat's plan bar is the one
   form.addEventListener("change", queueAmend);
+  form.addEventListener("input", queueAmend);
+  // the chat's next message (its Proceed above all) waits for a change still on its way (intake_view.flushIntake)
+  box.flushChanges = async () => { clearTimeout(amendTimer); amendTimer = null; await amend(); };
   // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while the line says so and
   // the measured names are used. The model's names still fill the rows when they do arrive.
   function noteAsked(d1) {
@@ -341,6 +348,35 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
 
   let scene = null;
   await drawWhenAble(box, sessionId, (surf) => { scene = initScene(sessionId, box, surf, p); }, "part", opts.drawAgainMs);
+
+  /* A PERFORATED PLATE OR A GRILLE (INS-23): the three answers to "Flow goes through the holes?". Yes keeps the
+     plate's two sides (or the grille's one lid) as the openings; "each hole is its own passage" brings back the
+     openings as read hole by hole; "around it" turns the flow to around the part. The pins follow the rows. */
+  function bindPerforated() {
+    const pf = p.perforated;
+    if (!pf) return;
+    if (!plateOpenings) plateOpenings = (p.openings || []).map((o) => ({ ...o }));
+    form.querySelectorAll(".gc-perf-a").forEach((r) => { r.onchange = () => {
+      const k = Number(r.value);
+      p.perforated_answer = k;
+      const flowSel = form.querySelector(".gc-flow");
+      if (k === 2) {
+        if (flowSel) { flowSel.value = "external"; flowSel.dispatchEvent(new Event("change", { bubbles: true })); }
+        return;
+      }
+      const want = (k === 1 ? pf.holes_openings || [] : plateOpenings).map((o) => ({ ...o }));
+      p.flow = "internal";
+      if (p.user_set && "flow" in p.user_set) p.user_set.flow = "internal";
+      p.openings = [];
+      form.innerHTML = formHtml(p);
+      if (scene) scene.rebind();               // the pins of the openings swapped out go first
+      p.openings = want;
+      redraw();
+      queueAmend();
+    }; });
+  }
+  let plateOpenings = null;
+  bindPerforated();
 
   /* GOING ON BY ITSELF (INFO-ONLY): the facts are sent the moment nothing is still to come - not the part still being
      measured (the preview, at most HOLD_MS), not the naming the chat waits on, not the chat's one open question.
@@ -387,7 +423,11 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
         const incoming = back === 1 ? p2 : Object.fromEntries(Object.entries(p2)
           .filter(([k]) => !/^(scale_to_m|unit|unit_basis|unit_assumed)$/.test(k))
           .map(([k, v]) => [k, atScale(k, v, back)]));
-        Object.assign(p, incoming, p.user_set || {});
+        const answered = {};
+        if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false, flow_axis_touched: true });
+        if (p.reference_length_typed) Object.assign(answered, { reference_length_mm: p.reference_length_mm, reference_length_typed: true });
+        p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
+        Object.assign(p, incoming, answered, p.user_set);
         redraw();
       } else {
         if (p2.faces) p.faces = p2.faces;
@@ -407,8 +447,12 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       failedWhy = "";
       // keep the code's measurements, take the model's words - IN PLACE: the scene holds the same object
       const byId = new Map((p2.openings || []).map((o) => [o.id, o]));
+      // a row the user already changed keeps the user's words
+      const typedRows = new Map([...form.querySelectorAll(".gc-table tbody tr")].map((tr) => [Number(tr.dataset.id),
+        { name: (tr.querySelector(".gc-name") || {}).value, role: (tr.querySelector(".gc-role") || {}).value }]));
       const merged = (p.openings || []).map((o) => {
-        const m = byId.get(o.id);
+        const m = byId.get(o.id), u = typedRows.get(Number(o.id));
+        if (u && u.name !== undefined && (u.name !== (o.name || "") || u.role !== o.role)) return { ...o, name: u.name, role: u.role };
         return m ? { ...o, name: m.name, role: m.role, confidence: m.confidence } : o; });
       // THE STAGE KEEPS THE SCOUT'S OWN NUMBERS. A naming that re-read the facts in the confirmed unit serves them
       // re-read, but the scene and its skin were drawn from the scout's reading, so every length here stays in it:
@@ -417,7 +461,12 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       const mine = p.scale_to_m || 0.001, theirs = p2.scale_to_m || mine;    // a missing scale is the display's default
       const rescaled = Math.abs(theirs - mine) > 1e-12;
       const words = rescaled ? Object.fromEntries(Object.entries(p2).filter(([k]) => !/_mm$|_m$|^faces$|^holes$/.test(k))) : p2;
-      Object.assign(p, words, { openings: merged }, p.user_set || {});
+      const answered = {};
+      if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false });
+      if (p.reference_length_typed) answered.reference_length_mm = p.reference_length_mm;
+      // ...and every other answer the user changed on the panel - the kind, the flow, the far field, the ground
+      p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
+      Object.assign(p, words, { openings: merged }, answered, p.user_set);
       if (p.flow_axis_touched && !p.reference_length_typed) {
         const along = extentAlong(p, p.flow_axis); if (along !== null) p.reference_length_mm = along;
       }
@@ -440,7 +489,13 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     if (s2.input_kind && s2.input_kind !== p.input_kind) set.input_kind = s2.input_kind;
     if ((s2.flow === "internal" || s2.flow === "external") && s2.flow !== p.flow) set.flow = s2.flow;
     if (Object.keys(set).length) {
-      p.user_set = { ...(p.user_set || {}), ...set };
+      // the names and roles typed on the panel outlive the re-draw
+      form.querySelectorAll(".gc-table tbody tr").forEach((tr) => {
+        const o = (p.openings || []).find((x) => Number(x.id) === Number(tr.dataset.id)); if (!o) return;
+        const n = tr.querySelector(".gc-name"), r = tr.querySelector(".gc-role");
+        if (n) o.name = n.value; if (r) o.role = r.value;
+      });
+      p.user_set = { ...(p.user_set || {}), ...changedAnswers(form), ...set };
       Object.assign(p, set);
       redraw(); if (scene) scene.refresh();
       if (saved !== null) queueAmend();
@@ -654,14 +709,10 @@ function initScene(sessionId, box, surf, p) {
     const pn = { id: o.id, o: { id: o.id, c, n }, el };
     // a hole that is not an opening has no sticker (Areen, 11 Dec), and a body in a flow has none at all
     marks.add({ id: "o:" + o.id, el, at: () => pn.o.c, normal: () => pn.o.n,
-      hidden: () => p.flow === "external" || roleOf(o.id) === CLOSED });
+      hidden: () => (form.querySelector(".gc-flow") || {}).value === "external" || roleOf(o.id) === CLOSED });
     pins.push(pn);
   }
-  // INFO-ONLY: the role is the proposal's (the check's, or what the chat's words set), carried on its row
-  function roleOf(id) {
-    const o = (p.openings || []).find((x) => Number(x.id) === Number(id));
-    return (o && o.role) || (form.querySelector(`.gc-table tr[data-id="${Number(id)}"]`) || { dataset: {} }).dataset.role || "";
-  }
+  function roleOf(id) { return (form.querySelector(`.gc-table tr[data-id="${Number(id)}"] .gc-role`) || {}).value || ""; }
   function removePin(id) {
     const k = pins.findIndex((pn) => pn.id === id); if (k < 0) return;
     marks.remove("o:" + id); pins.splice(k, 1);
@@ -670,19 +721,24 @@ function initScene(sessionId, box, surf, p) {
   }
   function rows() { return [...form.querySelectorAll(".gc-table tbody tr")]; }
   /* WHICH IS WHICH ON THE PICTURE (CHECK-2): every sticker says its opening's name and, when the name does not
-     say it, its role - "2 outlet_1", "3 feed (inlet)" - and follows the proposal as the chat's words change it */
+     say it, its role - "2 outlet_1", "3 feed (inlet)" - and follows the table as the user renames or flips it */
   function labelPins() {
-    pins.forEach((pn) => {
-      const o = (p.openings || []).find((x) => Number(x.id) === pn.id); if (!o) return;
-      pn.el.textContent = pinText(pn.id, o.name || "", o.role || "");
+    rows().forEach((tr) => {
+      const pn = pins.find((x) => x.id === Number(tr.dataset.id)); if (!pn) return;
+      const name = tr.querySelector(".gc-name"), role = tr.querySelector(".gc-role");
+      pn.el.textContent = pinText(pn.id, name ? name.value : "", role ? role.value : "");
     });
   }
+  // a role set to "not an opening" (the keyboard can still reach it) is a Remove: its line and sticker go
+  const followRows = () => { followOpenings(form); if (sel != null && roleOf(sel) === CLOSED) select(sel); marks.bump(); rw.render(); };
+  form.addEventListener("input", labelPins);
+  form.addEventListener("change", (e) => { labelPins(); if (e.target && e.target.classList && e.target.classList.contains("gc-role")) followRows(); });
   function select(id) {
     sel = sel === id ? null : id;
     pins.forEach((pn) => pn.el.classList.toggle("sel", pn.id === sel));
     marks.select(sel == null ? null : "o:" + sel);
     rows().forEach((tr) => { const on = Number(tr.dataset.id) === sel; tr.classList.toggle("sel", on);
-      if (on) tr.scrollIntoView({ block: "nearest" }); });
+      if (on) { tr.scrollIntoView({ block: "nearest" }); const inp = tr.querySelector(".gc-name"); if (inp && !inp.disabled) inp.focus({ preventScroll: true }); } });
     rw.render();
   }
   /* AN FEA PART'S MARKS (the server's fea.measure, FEA build step 3, with the assembly's joins and the
@@ -804,6 +860,7 @@ function initScene(sessionId, box, surf, p) {
     addMode = on;
     endTrace();
     if (on && measuring) setMeasure(false);
+    const b = form.querySelector(".gc-add"); if (b) { b.classList.toggle("armed", on); b.textContent = on ? "Click the part…" : "Add an opening"; }
     host.style.cursor = on ? "crosshair" : "";
     hint(on ? "click the spot on the part where the opening is (dragging still turns it)" : (said || ADD_HINT));
     if (on) setTimeout(clicksNow, 30);               // read the skin while the user aims, not on the click
@@ -856,7 +913,7 @@ function initScene(sessionId, box, surf, p) {
   function addAt(ray) {
     const idx = clicksNow();
     if (trace) return traceAt(snapAt({ ...idx, holes: [] }, ray).hit, ray.origin);
-    const fluid = p.input_kind === "fluid-domain";
+    const fluid = (form.querySelector(".gc-kind") || {}).value === "fluid-domain";
     const s = snapAt(fluid ? { ...idx, holes: [] } : idx, ray);
     if (s.through) return done(addHole(s.through), "Snapped to the hole there.");
     if (!s.hit) return null;
@@ -969,8 +1026,8 @@ function initScene(sessionId, box, surf, p) {
     return best;
   }
   function revive(q) {
-    const tr = form.querySelector(`.gc-table tr[data-id="${Number(q.id)}"]`);
-    if (tr) { tr.dataset.role = "outlet"; const cell = tr.querySelector(".gc-role-v"); if (cell) cell.textContent = "outlet"; }
+    const role = form.querySelector(`.gc-table tr[data-id="${Number(q.id)}"] .gc-role`);
+    if (role) role.value = "outlet";
     q.role = "outlet";
     followOpenings(form); labelPins(); marks.bump();
     if (sel !== Number(q.id)) select(Number(q.id));
@@ -983,8 +1040,7 @@ function initScene(sessionId, box, surf, p) {
   function remove(id) {
     const tr = form.querySelector(`.gc-table tr[data-id="${id}"]`);
     if (tr && !tr.dataset.added) {
-      tr.dataset.role = CLOSED;
-      const o = (p.openings || []).find((x) => Number(x.id) === Number(id)); if (o) o.role = CLOSED;
+      const role = tr.querySelector(".gc-role"); if (role) role.value = CLOSED;
       if (sel === Number(id)) select(Number(id));
       followOpenings(form); marks.bump(); rw.render();
       edited();
@@ -1138,16 +1194,18 @@ function initScene(sessionId, box, surf, p) {
   function rebind() {
     rows().forEach((tr) => {
       const n = tr.querySelector(".gc-n"); if (n) { n.title = "click to look into this opening"; n.onclick = () => look(Number(tr.dataset.id)); }
+      const x = tr.querySelector(".gc-x"); if (x) x.onclick = () => remove(Number(tr.dataset.id));
       if (!tr.dataset.bound) {
         tr.dataset.bound = "1";
         tr.addEventListener("focusin", () => { const id = Number(tr.dataset.id); if (sel !== id) select(id); });
-        // a line clicked anywhere lights its sticker
+        // a line clicked anywhere opens it (its editor, in the information tab) and lights its sticker
         tr.addEventListener("click", (e) => {
-          if (e.target.closest && e.target.closest(".gc-n")) return;
+          if (e.target.closest && e.target.closest(".gc-n,.gc-x")) return;
           const id = Number(tr.dataset.id); if (sel !== id) select(id);
         });
       }
     });
+    const addBtn = form.querySelector(".gc-add"); if (addBtn) addBtn.onclick = () => setAddMode(!addMode);
     // pins follow the rows: a row without a pin gets one, a pin without a row goes
     const ids = new Set(rows().map((tr) => Number(tr.dataset.id)));
     pins.slice().forEach((pn) => { if (!ids.has(pn.id)) removePin(pn.id); });
@@ -1179,7 +1237,8 @@ function initScene(sessionId, box, surf, p) {
   }
   function refreshExternal() {
     clearDecor();
-    const external = p.flow === "external";
+    const flowSel = form.querySelector(".gc-flow");
+    const external = !!flowSel && flowSel.value === "external";
     marks.bump();                       // an external case hides the stickers (their `hidden`)
     if (!external) { reframe(partBounds.slice()); rw.render(); return; }
     const ex = readExternal(form, p);
@@ -1208,6 +1267,8 @@ function initScene(sessionId, box, surf, p) {
     }
     rw.render();
   }
+  panel.addEventListener("change", (ev) => { if (ev.target.closest(".gc-flow,.gc-axis,.gc-ground,.gc-ext")) refreshExternal(); });
+  panel.addEventListener("input", (ev) => { if (ev.target.closest(".gc-ref,.gc-extents")) refreshExternal(); });
   refreshExternal();
 
   /* THE AXES - bottom right, the X, Y and Z of the part turning with it, so the user always
@@ -1562,9 +1623,8 @@ function initScene(sessionId, box, surf, p) {
  * ====================================================================================== */
 /* RENDER FIRST (Areen, 10 Dec): THE PART THE MOMENT IT LANDS. Before the user has said anything the part is drawn
    alone - no form, no Proceed, nothing asked - and a click on it picks a face at once, so "this one solid, the rest a
-   shell" can be the very first thing said. Nothing sits on it (17 Dec: no card beside the one panel). Once the words
-   settle what the mesh is for, the watch opens the stage for that (composer.watchGeometryCheck) in this one viewer's
-   place, with its one panel. */
+   shell" can be the very first thing said. "Your model" sits on it as the words are read. Once the words settle what
+   the mesh is for, the watch opens the stage for that (composer.watchGeometryCheck) in this one viewer's place. */
 export async function openPartView(sessionId, d, opts) {
   opts = opts || {};
   const p = { ...(d.proposal || {}), openings: [], hot_spots: [] };
