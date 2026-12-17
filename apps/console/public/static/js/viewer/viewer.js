@@ -1034,16 +1034,7 @@ function initViewer(job,surf,uiCfg){
           +`</div>`;
       }
       const rend=p.renderable,s=st[p.id];
-      /* WHY THIS ONE IS NOT DRAWN, in the backend's own words. A part can be un-renderable for
-         two unrelated reasons and the sentence below only ever covered one of them: a boundary
-         the case declares and the payload has no geometry for. A poor-cell set too big for any
-         budget HAS geometry - on the delivered plate 1,339,131 concave cells whose surface is
-         6,834,655 polygons - and was being listed with a sentence saying it ships none, or, before
-         it was listed at all, not being listed. `not_drawn` says which it is, so it replaces that
-         sentence rather than sitting in the table under it. */
-      const why=(p.meta&&p.meta.not_drawn)?String(p.meta.not_drawn):'';
-      const rows=Object.entries(p.meta||{})
-        .filter(([k])=>k!=='name'&&k!=='role'&&k!=='not_drawn')
+      const rows=Object.entries(p.meta||{}).filter(([k])=>k!=='name'&&k!=='role')
         .filter(([,v])=>v!==null&&v!==undefined)
         .map(([k,v])=>`<div class="ins-cell"><dt class="ins-k">${esc(k.replace(/_/g,' '))}</dt>`
           +`<dd class="ins-v">${esc(Array.isArray(v)?v.join(', ')
@@ -1065,9 +1056,8 @@ function initViewer(job,surf,uiCfg){
             <input type="range" data-a="op" min="10" max="100" value="${Math.round(s.opacity*100)}">
             <span>${Math.round(s.opacity*100)}%</span></label>
         </div>`
-        :`<div class="ins-no">${why?esc(why)
-            :`This entity is declared by the case but ships no surface
-            geometry in the viewer payload, so it is inspect-only here.`}</div>`}`;
+        :`<div class="ins-no">This entity is declared by the case but ships no surface
+            geometry in the viewer payload, so it is inspect-only here.</div>`}`;
     }
 
     // the inspector is re-rendered on every paint, so its controls are re-bound
