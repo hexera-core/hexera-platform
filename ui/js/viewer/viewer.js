@@ -476,13 +476,31 @@ function initViewer(job,surf,uiCfg){
   // screen with a margin for the canvas's real shape (scene/fit.js): resetCamera fitted the part's
   // sphere to the view's height, so a long pipe or a tall canvas ran off the sides (live walk 3 Dec).
   // The clamp is held off while the camera is set: a half-set camera is clamped against itself.
+  // THE GAP THE USER SEES (refit, 16 Dec): the canvas runs under the glass chat and result panels, so a fit frames the
+  // part in the gap between them, in any pane shape - never under a panel. [left, right] insets in CSS pixels; [0, 0]
+  // when nothing lies over the canvas (an embedding page, panels beside the canvas, both folded away)
+  const vbox=document.getElementById('viewer-'+job);
+  function seenInset(){const c=host.getBoundingClientRect();if(!(c.width>0&&c.height>0))return [0,0];
+    const over=el=>{if(!el||el.hidden)return null;const b=el.getBoundingClientRect();
+      return b.width>0&&b.height>0&&b.bottom>c.top+1&&b.top<c.bottom-1&&getComputedStyle(el).visibility!=='hidden'?b:null;};
+    const chat=over(document.getElementById('stage')),bar=over(vbox&&vbox.querySelector(':scope>.v-bar'));
+    let l=c.left,r=c.right;
+    if(chat&&chat.left<=c.left+1&&chat.right>l)l=Math.min(chat.right,c.right);
+    if(bar&&bar.right>=c.right-24&&bar.left<r)r=Math.max(bar.left,c.left);
+    return r-l<0.25*c.width?[0,0]:[l-c.left,c.right-r];}
+  // the drawing-surface size of that gap (the canvas's own size is apiRW.getSize())
+  const seenSize=()=>{const s=apiRW.getSize(),W=host.clientWidth||1,[il,ir]=seenInset();
+    return [Math.round(s[0]*(W-il-ir)/W),s[1]];};
   function frameCam(all){
-    cam.setWindowCenter(0,0);          // a fit frames in the middle of the canvas (a jump may have moved it aside)
+    // a fit frames in the middle of the gap (a jump may have moved the centre aside): the view's centre is shifted
+    // by the panels' difference, in vtk's window units (2 across the canvas)
+    const [il,ir]=seenInset(),W=host.clientWidth||1;
+    cam.setWindowCenter((ir-il)/W,0);
     const pb=all?null:partBounds();
     if(fitAllBtn)fitAllBtn.hidden=!(all||pb);
     const was=_clamping;_clamping=true;
     try{const b=pb||ren.computeVisiblePropBounds();
-      const d=validBounds(b)?fitBounds(cam,b,canvas.aspect()):0;
+      const d=validBounds(b)?fitBounds(cam,b,canvas.aspect()*(W-il-ir)/W):0;
       if(!d)ren.resetCamera();
       const f=cam.getFocalPoint(),q=cam.getPosition();
       _fitDist=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||1;}
@@ -895,6 +913,11 @@ function initViewer(job,surf,uiCfg){
   // only now is the camera envelope live (`fit` runs clampCam, which reads _fitDist): from here
   // a size change re-frames the part until the user first presses on the canvas
   canvas.fit=fit;
+  // folding the chat or the result panel opens or closes the gap with no resize: re-fit until the user takes the camera
+  if(window.MutationObserver){const app=document.getElementById('app');let was=seenInset().join();
+    if(app){const mo=new MutationObserver(()=>{if(canvas.disposed()){mo.disconnect();return;}
+        const now=seenInset().join();if(now===was)return;was=now;if(!canvas.touched)requestAnimationFrame(()=>{if(!canvas.disposed())fit();});});
+      mo.observe(app,{attributes:true,attributeFilter:['class']});}}
   cam.onModified(clampCam);
   frameCam();clampCam();         // opening view = the fit, against the canvas's real drawing size
   // A REVISED MESH OPENS WHERE THE LAST ONE WAS LOOKED AT: the same camera, kept from then on
@@ -1035,7 +1058,7 @@ function initViewer(job,surf,uiCfg){
     gridPx:()=>{const f=cam.getFocalPoint(),q=cam.getPosition();
       const d=Math.hypot(q[0]-f[0],q[1]-f[1],q[2]-f[2])||1e-12;
       return stats?stats.typ*(apiRW.getSize()[1]/(2*Math.tan(cam.getViewAngle()*Math.PI/360)))/d:null;},
-    fitDist:()=>_fitDist,stats:stats,diag:diag,size:()=>apiRW.getSize(),
+    fitDist:()=>_fitDist,stats:stats,diag:diag,size:()=>apiRW.getSize(),seen:()=>seenSize(),
     colours:()=>Object.fromEntries(entries.map(e=>[e.patch,e.actor.getProperty().getColor().map(c=>+c.toFixed(3))])),
     markers:()=>chg?chg.count():0,up:()=>cam.getViewUp().slice(),
     upAxis:()=>upSel?upSel.value:'+z',setUp:axis=>setUp(axis),

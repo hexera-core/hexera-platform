@@ -107,7 +107,7 @@ def _open_viewer(live, job: str, payload: dict) -> None:
 
 def _viewer_cam(live, job: str) -> dict:
     return live.evaluate(f"""(() => {{ const d = window._vdbg['{job}'], v = d.view();
-      return {{focal: v.focal, position: v.position, up: d.up(), size: d.size(), angle: 30}}; }})()""")
+      return {{focal: v.focal, position: v.position, up: d.up(), size: (d.seen ? d.seen() : d.size()), angle: 30}}; }})()""")
 
 
 @pytest.mark.parametrize("pane", list(PANES))
@@ -246,6 +246,10 @@ def test_each_part_is_one_colour_and_parts_differ(live):
     _open_viewer(live, "colour-cfd", cfd)
     col = live.evaluate("window._vdbg['colour-cfd'].colours()")
     assert len({tuple(c) for c in col.values()}) == 3, col
-    # the wall is the body: copper, though it came last
-    assert col["wall"] == pytest.approx([0xb0 / 255, 0x65 / 255, 0x3a / 255], abs=2e-3), col
+    # the wall is the body, though it came last: the theme's part colour (--part-body; olive grey #8c8874 in the
+    # brand mix Areen kept on 16 Dec, copper before it) - read from the theme, never written here
+    body = live.evaluate("""(() => { const h = getComputedStyle(document.documentElement)
+      .getPropertyValue('--part-body').trim().replace('#', '');
+      return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255); })()""")
+    assert col["wall"] == pytest.approx(body, abs=2e-3), (col, body)
     assert_clean(live, "parts coloured one colour each")

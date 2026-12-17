@@ -57,7 +57,7 @@ def _open(live, payload: dict, width: str = "") -> None:
 
 def _camera(live) -> dict:
     return live.evaluate(f"""(() => {{ const d = window._vdbg['{JOB}'], v = d.view();
-      return {{dist: d.dist(), focal: v.focal, position: v.position, up: d.up(), size: d.size(),
+      return {{dist: d.dist(), focal: v.focal, position: v.position, up: d.up(), size: (d.seen ? d.seen() : d.size()),
                fitAll: !document.getElementById('v-fitall-{JOB}').hidden}}; }})()""")
 
 

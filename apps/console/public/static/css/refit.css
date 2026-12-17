@@ -87,7 +87,10 @@
   #app.wb.wb-collapsed:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage){--rf-l:0px}
   #app.wb.rf-nopanel:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage){--rf-r:0px}
   #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .vt{
-    left:calc(var(--rf-l) + (100% - var(--rf-l) - var(--rf-r)) / 2)}
+    left:calc(var(--rf-l) + (100% - var(--rf-l) - var(--rf-r)) / 2);
+    /* a gap narrower than the toolbar (a small window with both panels open): it wraps to two rows inside the gap,
+       never under the glass */
+    max-width:calc(100% - var(--rf-l) - var(--rf-r) - 16px);flex-wrap:wrap;justify-content:center;row-gap:2px}
   #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-hint{left:calc(var(--rf-l) + 12px)}
   #app.wb:not(.intake) #workbench .viewer:not(.gc-stage):not(.tm-stage) .v-count{right:calc(var(--rf-r) + 12px)}
   /* the quality legend and a face's numbers: on the canvas, beside the panel, never under it */
