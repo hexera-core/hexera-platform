@@ -260,6 +260,10 @@ class EngineerSession:
         #: the checked reply, the moment reply accepts it (live run 4, 16 Dec: the reply showed only once the record
         #: was stored again) - the chat writes and shows it at once; None = read from the turn's outcome at the end
         self.on_reply: Callable[[str], None] | None = None
+        #: THE CHAT, LIVE (Areen, 17 Dec): what a talk turn's model call is writing, as it streams - the engineer's own
+        #: thinking lines and its reply word by word (engineer/live.py); None = nothing streams, the checked reply shows
+        self.on_live: Callable[[dict[str, Any]], None] | None = None
+        self._live: Any = None
         #: the messages the user sent while this run goes (engineer/record.read_midrun), new ones only; the run sets it
         self.inbox: Callable[[], list[dict[str, Any]]] | None = None
         #: said just before this run's first build (record.mark_building): a message kept from then on goes into the
@@ -640,8 +644,10 @@ class EngineerSession:
             shown, urls = [], []
             self.take_in(notes, "next build")
         else:
+            t_pics = time.monotonic()
             shown, urls = self._keep_pictures(self.t["picks"], images, camera,
                                               tag=f"run{int(time.time() * 1000)}" if running else "")
+            self.t["pictures_s"] = round(time.monotonic() - t_pics, 2)
             self._chat("user", words, picks=self.t["picks"], mode=mode, pictures=shown, during_run=running)
         if not self.s["messages"]:
             header = (f"Job: {self.purpose.upper()} mesh. The part: {json.dumps(sc.summary())}. "
@@ -712,10 +718,17 @@ class EngineerSession:
             self.s["effort_mark"] = want
         out = TurnOutcome()
         self._said_upto = 0
+        self._live = None
+        if mode == "talk" and self.on_live is not None:
+            from meshpipeline.engineer.live import LiveReply
+            self._live = LiveReply(self.on_live, lambda: self._allowed_numbers("reply"))
+        t_turn = time.monotonic()
         try:
             await self._run(out)
             await self._flush(out)
         finally:
+            if self._live is not None:
+                self._keep_phases(time.monotonic() - t_turn)
             self.s["turns"].append({k: v for k, v in self.t.items() if k not in ("started",)})
             self.save()
         out.record = self.s["turns"][-1]
@@ -794,7 +807,24 @@ class EngineerSession:
             except Exception:      # noqa: BLE001
                 logger.warning("engineer: a line was not shown live", exc_info=True)
 
+    def _keep_phases(self, total_s: float) -> None:
+        """WHERE A TALK TURN'S TIME WENT (Areen, 17 Dec), by phase: each model call's wait for its first output, its
+        thinking, its writing and the tools it asked for; the pictures kept from the message; the numbers check."""
+        from meshpipeline.engineer.ports import keep_row
+        try:
+            calls = self._live.phases()
+            keep_row({"role": "talk_phases", "total_s": round(total_s, 2), "calls": calls,
+                      "wait_s": round(sum(c["wait_s"] for c in calls), 2),
+                      "think_s": round(sum(c["think_s"] for c in calls), 2),
+                      "write_s": round(sum(c["write_s"] for c in calls), 2),
+                      "tools_s": round(sum(c.get("tools_s", 0.0) for c in calls), 2),
+                      "pictures_s": self.t.get("pictures_s"), "check_s": self.t.get("check_s"),
+                      "thought_s": self._live.thought_s, "corrected": bool(self.t.get("corrected"))}, self.timings)
+        except Exception:      # noqa: BLE001 - a timing line never costs the turn
+            logger.info("engineer: the talk phases were not kept", exc_info=True)
+
     async def _ask_engineer(self, tools: list[dict[str, Any]]) -> ModelRoundResult | None:
+        from meshpipeline.contracts import live_reply
         from meshpipeline.engineer.ports import log_call, takes_effort
         effort = str(self.t.get("effort") or "")
         extra = {"effort": effort} if effort and takes_effort(self.engineer) else {}
@@ -802,11 +832,14 @@ class EngineerSession:
             t0 = time.monotonic()
             reply = None
             try:
-                reply = await self.engineer(self.live, tools, **extra)
+                with live_reply.watching(self._live):
+                    reply = await self.engineer(self.live, tools, **extra)
             except Exception:      # noqa: BLE001 - retried once, then the run ends with the best mesh
                 logger.warning("engineer: the model call failed", exc_info=True)
                 continue
             finally:
+                if self._live is not None:
+                    self._live.ended()
                 log_call("engineer", effort=effort or "route", rounds=self.t.get("rounds", 0), reply=reply,
                          seconds=time.monotonic() - t0, job_id=str(getattr(self, "job_id", "") or ""),
                          log_to=self.timings)
@@ -2008,7 +2041,9 @@ class EngineerSession:
             return {"refused": "write the reply"}
         plan = str(a.get("plan") or "").strip()
         expect = _expect(a)
+        t_check = time.monotonic()
         missing = NUM.unknown(message + ("\n" + plan if plan else ""), self._allowed_numbers("reply", expect))
+        self.t["check_s"] = round(float(self.t.get("check_s") or 0.0) + time.monotonic() - t_check, 3)
         if missing:
             refused = self._numbers_refused(missing, "reply")
             if refused:
@@ -2033,6 +2068,10 @@ class EngineerSession:
             # that differ from the delivered mesh's are a change waiting to be built
             self.s["plan_to_build"] = self._change_waits()
         self.t["reply"] = message
+        # CORRECTED (Areen, 17 Dec): the words that streamed are not the words kept - the page replaces the bubble with
+        # the checked reply and says so
+        if self._live is not None:
+            self.t["corrected"] = self._live.differs(message)
         self._say(out, message)
         self.t["phase"] = "done"
         if self.on_reply is not None:

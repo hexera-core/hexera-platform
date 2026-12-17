@@ -242,7 +242,9 @@ async def collect(session_id, key: str, *, session_repo, db_factory) -> dict:
     from meshpipeline.agents.intake import message as msg
     await msg.keep_reply_once(session_id, reply, key=key, by="mesh_engineer", session_repo=session_repo,
                               db_factory=db_factory)
-    return {"status": "done" if status == "done" else "failed", "reply": reply, "plan": str(got.get("plan") or "")}
+    return {"status": "done" if status == "done" else "failed", "reply": reply, "plan": str(got.get("plan") or ""),
+            # (the words that streamed were not the words kept: the page replaces the bubble and says so)
+            **({"corrected": True} if got.get("corrected") else {})}
 
 
 # ------------------------------------------------------------------------------------------------ the worker side
@@ -386,13 +388,15 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
             # (the console waits on this message's run: engineer_chat.followup)
             row["note"] = str(kept["id"])
 
-        def shown(reply: str, plan: str, proceed: bool) -> None:
+        def shown(reply: str, plan: str, proceed: bool, corrected: bool = False) -> None:
             # THE CHECKED REPLY AT ONCE (live run 4, 16 Dec): written and pushed the moment the engineer's reply passed
             # its checks - the record is stored after, and the turn's end writes the same row again
             if not reply:
                 return
             row.update(status="done", reply=reply, plan=plan if not running else "",
                        proceed=bool(proceed) and not running)
+            if corrected:
+                row["corrected"] = True
             current = owed(str(session_id)) or {}
             if current.get("key") in (None, key):
                 _write_owed(str(session_id), {**row, "plan": row.get("plan") or current.get("plan") or ""})
@@ -409,6 +413,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
         reply, plan, note, proceed = asyncio.run(_talk(here, session_id=str(session_id), owner_id=owner_id, text=text,
                                               faces=list(faces or []), source=source, images=pictures,
                                               running=running, on_tool=doing, into=into, on_reply=shown,
+                                              on_live=lambda p: chat_push.publish_live(str(session_id), key, p),
                                               purpose=purpose))
         if reply:
             row.update(status="done", reply=reply, plan=plan if not running else "",
@@ -450,7 +455,7 @@ def run_talk(*, session_id: str, owner_id: str, key: str, text: str, faces: list
 async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces: list,
                 source: dict | None, images: list | None = None,
                 running: bool = False, on_tool=None, into: str = "",
-                on_reply=None, purpose: str = "fea") -> tuple[str, str, dict | None, bool]:
+                on_reply=None, purpose: str = "fea", on_live=None) -> tuple[str, str, dict | None, bool]:
     from meshpipeline.application.geometry_materializer import session_upload_path
     from meshpipeline.contracts.geometry_source import GeometrySourceRef
     from meshpipeline.engineer.ports import router_checker, router_engineer
@@ -480,10 +485,11 @@ async def _talk(here: Path, *, session_id: str, owner_id: str, text: str, faces:
                               engineer=router_engineer(session_id, owner_id),
                               checker=router_checker(session_id, owner_id), final_check=check)
     session.on_tool = on_tool
+    session.on_live = on_live
     if on_reply is not None:
         # (the reply with what the plan card shows, as the turn's end would write it)
         session.on_reply = lambda text: on_reply(text, str(session.s.get("card_plan") or ""),
-                                                 bool(session.s.get("plan_to_build")))
+                                                 bool(session.s.get("plan_to_build")), bool(session.t.get("corrected")))
     if not session.s.get("scene_from") and step:
         session.s["scene_from"] = {"file": "upload", "sha256": FE._sha256(step)}
     words = text.strip() or FIRST_ASK

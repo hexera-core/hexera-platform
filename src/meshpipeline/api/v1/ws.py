@@ -165,8 +165,9 @@ async def issue_chat_ticket(body: _ChatTicketIn, owner_id: str = Depends(owner_d
 
 @router.websocket("/chat/{session_id}/stream")
 async def chat_stream(websocket: WebSocket, session_id: str):
-    """ONE CONVERSATION'S CHAT PUSHES, live (contracts/chat_push): {key, status, doing}. Ticket only; nothing is
-    replayed (the page's poll catches up whatever it missed) and no reply text is sent."""
+    """ONE CONVERSATION'S CHAT PUSHES, live (contracts/chat_push): {key, status, doing}, and while a talk reply is
+    written {key, status: live, text, plan, lines, thought_s}. Ticket only; nothing is replayed (the page's poll
+    catches up whatever it missed, and the checked reply always replaces what streamed)."""
     if not _UUID_RE.match(session_id):
         await websocket.close(code=1008, reason="Invalid session_id format")
         return
@@ -198,7 +199,7 @@ async def chat_stream(websocket: WebSocket, session_id: str):
                 data = json.loads(got)
             except (json.JSONDecodeError, TypeError):
                 continue
-            if isinstance(data, dict) and set(data) <= {"key", "status", "doing"}:
+            if isinstance(data, dict) and set(data) <= chat_push.FIELDS:
                 await websocket.send_text(json.dumps(data))
         await websocket.close(code=1012, reason="resume")
     except WebSocketDisconnect:

@@ -81,6 +81,14 @@ PLANNER_EFFORT: str = _effort("PLANNER_EFFORT", optional_env("PLANNER_EFFORT", "
 #: this route, and its user looks at a mesh for minutes between replies (live run 3, 15 Dec). Read by anthropic only.
 _PLANNER_CACHE_TTL = optional_env("PLANNER_CACHE_TTL", "1h").strip()
 PLANNER_CACHE_TTL: str = _PLANNER_CACHE_TTL if _PLANNER_CACHE_TTL in ("1h", "5m", "") else "1h"
+#: THE ENGINEER'S THINKING, SHOWN AS IT GOES (Areen, 17 Dec: the chat should feel like Claude): the planner route (the AI
+#: mesh engineer) gets its thinking back as readable summaries, which the chat shows as live grey lines. "omitted"
+#: turns that off. Display changes only what comes back, never what is thought or billed.
+ENGINEER_THINKING_DISPLAY: str = optional_env("ENGINEER_THINKING_DISPLAY", "summarized").strip().lower()
+if ENGINEER_THINKING_DISPLAY not in ("omitted", "summarized"):
+    raise ConfigurationError(
+        "ENGINEER_THINKING_DISPLAY must be 'omitted' or 'summarized', got "
+        f"{ENGINEER_THINKING_DISPLAY!r}")
 #: THE ENGINEER'S TALK EFFORT (Areen, 15 Dec: replies took 1-3 min): a session starts here; the moment the engineer
 #: calls a planning, building or judging tool (engineer/session.HEAVY_TOOLS) the rest of the SESSION runs at its route's
 #: own effort (PLANNER_EFFORT) - never lowered again, since an effort change empties the prompt cache (live run 3).

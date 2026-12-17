@@ -107,14 +107,17 @@ def max_tokens_for(spec: SamplingSpec) -> int:
     return min(MAX_OUTPUT_TOKENS, spec.max_tokens + max(0, provcfg.ANTHROPIC_THINKING_HEADROOM_TOKENS))
 
 
-def thinking_config() -> dict[str, Any]:
+def thinking_config(spec: SamplingSpec | None = None) -> dict[str, Any]:
     # THINKING. Adaptive is the only form claude-opus-5-5 accepts; `display` decides whether its
     # text comes back. `drop_block` is the documented way to get ONE behaviour when a replayed
     # thinking block fails the conversation check: with the field unset the API "might or might
     # not" 400. The product's loops append, so the check should always pass; drop_block is the
     # guard for the history edits that are not append-only (a recovered/compacted builder history
     # carries no thinking at all, so it never trips this).
-    return {"type": "adaptive", "display": provcfg.ANTHROPIC_THINKING_DISPLAY,
+    # A role may ask for its own display (the mesh engineer's chat shows its thinking summary live).
+    display = (spec.thinking_display if spec is not None and spec.thinking_display
+               else provcfg.ANTHROPIC_THINKING_DISPLAY)
+    return {"type": "adaptive", "display": display,
             "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
 
 
@@ -401,7 +404,7 @@ def build_request(target: RouteTarget, conversation: Conversation, *,
         "model": target.model,
         "max_tokens": max_tokens_for(spec),
         "messages": messages,
-        "thinking": thinking_config(),
+        "thinking": thinking_config(spec),
         "output_config": {"effort": effort_for(spec)},
         # Automatic caching: one moving breakpoint on the conversation tail, so each agent turn
         # reads everything the previous turn wrote.

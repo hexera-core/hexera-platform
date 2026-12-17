@@ -279,6 +279,7 @@ INVENTORY: list[Group] = [
         EnvVar("ANTHROPIC_BASE_URL", "https://api.anthropic.com", help="override only to reach a proxy in front of the Claude API"),
         EnvVar("ANTHROPIC_FALLBACKS", "default", help="what happens when Claude declines a request on safety grounds: default (the API answers it on the model Anthropic recommends for that kind of refusal, in the same call) or off (the refusal fails the round)"),
         EnvVar("ANTHROPIC_THINKING_DISPLAY", "omitted", exposure="internal", help="omitted (Claude's thinking comes back empty) or summarized (readable summaries feed the live reasoning trace, and also ride in the agents' kept conversation, because thinking must be sent back unchanged)"),
+        EnvVar("ENGINEER_THINKING_DISPLAY", "summarized", exposure="internal", help="the AI mesh engineer's (planner route) thinking: summarized (readable summaries the chat shows live as grey lines) or omitted"),
         EnvVar("ANTHROPIC_THINKING_HEADROOM_TOKENS", "16000", kind="int", exposure="internal", help="tokens added to a role's output ceiling on a Claude call, because thinking cannot be turned off and counts against that ceiling; the repair proposer's hard ceiling is never raised"),
         EnvVar("INTAKE_EFFORT", "low", help="how hard Claude thinks for intake: low, medium, high, xhigh or max; read only when intake is served by anthropic"),
         EnvVar("CHAT_EFFORT", "", help="the same for the chat writer (the words the user reads); blank is INTAKE_EFFORT"),

@@ -49,6 +49,9 @@ class SamplingSpec:
     #: no protocol may add headroom to it. False = the ceiling sizes the reply, and a protocol whose
     #: thinking counts against it (anthropic) may add room for that thinking.
     hard_max_tokens: bool = False
+    #: whether this role's thinking comes back as readable summaries ("summarized") or empty ("omitted"); "" = the
+    #: provider's setting for every role. Only the anthropic protocol reads it.
+    thinking_display: str = ""
 
 
 def spec_for(role: str) -> SamplingSpec:
@@ -69,7 +72,8 @@ def spec_for(role: str) -> SamplingSpec:
         return SamplingSpec(max_tokens=pcfg.PLANNER_MAX_TOKENS,
                             temperature=pcfg.PLANNER_TEMPERATURE,
                             top_p=pcfg.PLANNER_TOP_P, min_p=pcfg.PLANNER_MIN_P, stream=True,
-                            effort=provcfg.PLANNER_EFFORT, cache_ttl=provcfg.PLANNER_CACHE_TTL)
+                            effort=provcfg.PLANNER_EFFORT, cache_ttl=provcfg.PLANNER_CACHE_TTL,
+                            thinking_display=provcfg.ENGINEER_THINKING_DISPLAY)
     if role == "visual_reviewer":
         # temperature 0.7 / top_p 0.8 / top_k 20 are Qwen's OWN recommended parameters for the
         # Thinking variant, not tuning this project arrived at. Changing them needs a source.

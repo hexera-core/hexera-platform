@@ -204,3 +204,21 @@
 .att-file{text-decoration:none;cursor:pointer;padding:0 10px}
 .att-img:hover,.att-file:hover{border-color:var(--border-strong)}
 .att-gone{opacity:.5;pointer-events:none}
+
+/* A REPLY AS IT IS WRITTEN (render/live_reply.js; Areen, 17 Dec): the engineer's own thinking lines in grey, a small
+   mark each, a thin rule at the left; once the answer starts they fold under "Thought for N s" and the answer follows */
+.lv-think{margin:0 0 8px}
+.lv-lines{border-left:1px solid var(--border-strong);padding:2px 0 2px 12px;display:flex;flex-direction:column;gap:4px}
+.lv-line{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.5;color:var(--text-faint);animation:lv-in .25s ease-out}
+@keyframes lv-in{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+.lv-mark{width:11px;height:11px;flex:none;margin-top:4px}
+.lv-mark polygon{fill:none;stroke:var(--stone-muted);stroke-width:1.1;stroke-linejoin:round}
+.lv-fold>summary{cursor:pointer;list-style:none;font-size:12.5px;color:var(--text-faint);display:inline-flex;align-items:center;gap:6px;user-select:none}
+.lv-fold>summary::-webkit-details-marker{display:none}
+.lv-fold>summary::after{content:"";width:6px;height:6px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(-45deg);transition:transform .15s ease}
+.lv-fold[open]>summary::after{transform:rotate(45deg)}
+.lv-fold>summary:hover{color:var(--text-muted)}
+.lv-fold[open]>.lv-lines{margin-top:6px}
+.lv-fold.lv-empty>summary::after{display:none}
+.im.assistant>.lv-fold{margin:0 0 8px}
+.lv-corrected{margin-top:4px;font-size:11.5px;color:var(--text-faint);letter-spacing:.02em}
