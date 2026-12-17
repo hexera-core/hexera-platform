@@ -34,6 +34,30 @@ def applies(state: Mapping | None) -> bool:
     return ENABLED and (purpose == "external_cfd" or (purpose in ("", "cfd") and flow == "external"))
 
 
+#: the engine the engineer's external CFD route builds with (engines/bodyfit)
+ROUTE_ENGINE = "bodyfit"
+
+
+def engineer_reads_words(engine: str, state: Mapping | None) -> bool:
+    """The engineer runs this attempt and reads the user's words itself: the platform's notes reader stays out of it
+    (the audit, 16 Dec)."""
+    return engine == ROUTE_ENGINE and applies(state)
+
+
+def start_engine(purpose: str, geometry_source: Any, asked: str, engine_source: str) -> tuple[str, str] | None:
+    """The engine an external CFD run on the engineer starts on: (engine, the line said), or None to keep `asked`.
+    The engineer's route is the hex core, so the run starts there unless the user named another engine themself
+    (engine_source user_direct or dispute: their engine meshes, as before). Policy kept here, beside the route, never
+    as an engine-name test in the application."""
+    if not (applies({"purpose": str(purpose or "")}) and cad_upload(geometry_source)):
+        return None
+    if engine_source in ("user_direct", "dispute"):
+        return None
+    if asked != ROUTE_ENGINE:
+        logger.info("cfd engineer: the run starts on the hex core (was %r)", asked)
+    return ROUTE_ENGINE, ENGINE_LINE
+
+
 def cad_upload(ref: Any) -> bool:
     """The uploaded file is CAD (the engineer reads its faces): its suffix hint, else its file name's suffix. A
     triangle file, or anything unknown, is not - those keep the platform's own route."""

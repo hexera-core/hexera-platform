@@ -126,18 +126,6 @@ def _short_why(text: Any) -> str:
     return BND.short_reason(str(text or ""))
 
 
-def _plain_yes(words: str) -> bool | None:
-    """The intake's one consent reader (kept guard: a plain yes binds to what was proposed). None when unavailable."""
-    try:
-        from meshpipeline.agents.intake import consent
-    except Exception:      # noqa: BLE001 - the guard is skipped, never the turn
-        return None
-    try:
-        return bool(consent.is_yes(words))
-    except Exception:      # noqa: BLE001
-        return None
-
-
 def _build_effort() -> str:
     """The effort a build turn (Proceed) runs at, said in the conversation (settings: PLANNER_EFFORT, the route's)."""
     try:
@@ -178,6 +166,44 @@ def _expect(a: dict[str, Any]) -> list[int] | None:
     except (TypeError, ValueError):
         return None
     return [low, high] if 0 < low <= high else None
+
+
+#: NEVER WORSE (16 Dec): the mesh's own health a rebuild may not lose against the best mesh so far, whatever it gains on
+#: the lines - checkMesh's Mesh OK, inverted elements, faces past 70 degrees, skewness over SKEW_LIMIT (OpenFOAM's 4)
+SKEW_LIMIT = 4.0
+SKEW_EPS = 0.05
+
+
+def _health(facts: dict[str, Any]) -> dict[str, float]:
+    """A build's health figures (lower is better), from its measured quality."""
+    q = facts.get("quality") or {}
+    out: dict[str, float] = {}
+    if q.get("mesh_ok") is not None:
+        out["checkmesh_fails"] = 0.0 if q["mesh_ok"] else 1.0
+    if q.get("inverted") is not None:
+        out["inverted"] = float(q["inverted"])
+    if q.get("past_limit_faces") is not None:
+        out["faces_past_70_deg"] = float(q["past_limit_faces"])
+    if q.get("max_skewness") is not None:
+        out["skewness_over_4"] = round(max(0.0, float(q["max_skewness"]) - SKEW_LIMIT), 4)
+    return out
+
+
+def _health_worse(new: dict[str, float], old: dict[str, float]) -> list[str]:
+    """The health figures `new` loses against `old`, as plain "what: old -> new"."""
+    out = []
+    for k, v in new.items():
+        if k in old and v > old[k] + (SKEW_EPS if k == "skewness_over_4" else 1e-9):
+            out.append(f"{k.replace('_', ' ')}: {old[k]:g} -> {v:g}")
+    return out
+
+
+def _jump_miss(facts: dict[str, Any]) -> float | None:
+    """The layer-top jump past the product's warning, as a share of it (0 = within); None when not measured."""
+    j = (facts.get("cfd") or {}).get("layer_top_jump") or {}
+    if j.get("median") is None or not j.get("warn_above"):
+        return None
+    return round(max(0.0, float(j["median"]) - float(j["warn_above"])) / float(j["warn_above"]), 4)
 
 
 def _check_miss(misses: list[dict[str, Any]]) -> float:
@@ -939,9 +965,18 @@ class EngineerSession:
                 "checker_sendbacks_left": self.caps.checker_sendbacks - self.t["sendbacks"]}
 
     def _t_look_engines(self, a, out):
-        return {"look": self._look_id("look_engines", a), "now": self.s["engine"],
-                "engines": [{**e, "connected": e["engine"] in self.routes or e["engine"] == "shell"}
-                            for e in CAT.describe(self.purpose)]}
+        rows = []
+        for e in CAT.describe(self.purpose):
+            row = {**e, "connected": e["engine"] in self.routes or e["engine"] == "shell"}
+            route = self.routes.get(e["engine"])
+            if route is not None and hasattr(route, "defaults"):
+                # WHAT IT DOES WITH ANYTHING LEFT UNSET (the audit, 16 Dec): known before deciding, never a hidden rule
+                try:
+                    row["defaults_when_unset"] = route.defaults(self._ensure_scene())
+                except Exception:      # noqa: BLE001 - the row stands without them
+                    logger.info("engineer: the defaults of %s could not be read", e["engine"], exc_info=True)
+            rows.append(row)
+        return {"look": self._look_id("look_engines", a), "now": self.s["engine"], "engines": rows}
 
     def _placed(self, row: dict[str, Any]) -> dict[str, Any]:
         """A worst element with WHAT it touches (or the face nearest it, inside the part): the CAD face's or edge's kind
@@ -1127,7 +1162,7 @@ class EngineerSession:
 
     def _t_set_layers(self, a, out):
         c = {"op": "layers", "where": a.get("where"), "count": a.get("count"), "sources": a.get("sources") or {}}
-        for key in ("first_mm", "growth", "total_mm"):
+        for key in ("first_mm", "growth", "total_mm", "builder"):
             if a.get(key) is not None:
                 c[key] = a[key]
         return self._add(c)
@@ -1264,10 +1299,9 @@ class EngineerSession:
 
     def _t_set_engine(self, a, out):
         name = str(a.get("engine") or "")
+        # CONSENT IS YOURS TO READ (the audit, 16 Dec): no word list decides whether the user agreed to what you
+        # proposed - the proposal is given back with the choice, and you judge their reply
         proposed = self.t.get("proposed_engine")
-        if proposed and name != proposed and _plain_yes(self.t["words"]):
-            return {"refused": f"the user answered a plain yes to the engine you proposed ({proposed}); that yes "
-                               f"binds to {proposed}"}
         routes = set(self.routes) | {"shell"}
         ok, why = CAT.check_choice(name, self.purpose, routes)
         if not ok:
@@ -1276,7 +1310,11 @@ class EngineerSession:
         self.s["engine_as_asked"] = bool(a.get("as_asked"))
         self.s["proposed_engine"] = None
         self.t["engine_meaning"] = str(a.get("meaning") or "")
-        return {"engine": name, "plan_line": CAT.line(name, bool(a.get("as_asked")))}
+        out_ = {"engine": name, "plan_line": CAT.line(name, bool(a.get("as_asked")))}
+        if proposed and proposed != name:
+            out_["you_proposed"] = (f"{proposed}, last turn - if the user's reply agreed to that, it is {proposed} "
+                                    "they agreed to")
+        return out_
 
     def _t_remove_commands(self, a, out):
         ids = set(a.get("ids") or [])
@@ -1487,6 +1525,24 @@ class EngineerSession:
                            "checklist or commands, or say it in words.",
                 "numbers_not_found": missing}
 
+    def _keep_or_undo(self, bid: str, rec: dict[str, Any], scores: dict[str, float],
+                      measured: dict[str, Any]) -> bool:
+        """NEVER WORSE (16 Dec): the build becomes the best only when it gains (a failed line, nearer the plan, or
+        healthier and no worse on any line) and is no worse than the best on the mesh's own health (rec["health"]:
+        checkMesh, inverted, faces past 70, skew). A rebuild worse on health is not kept, whatever it gains, and says
+        why (rec["not_kept"]). One rule for every kind of build. True when it became the best."""
+        best_health = (self.s["builds"].get(self.t["best"] or "") or {}).get("health") or {}
+        worse = _health_worse(rec.get("health") or {}, best_health) if self.t["best"] else []
+        healthier = bool(self.t["best"]) and not worse and bool(_health_worse(best_health, rec.get("health") or {})) \
+            and not any(v > (self.t["best_scores"] or {}).get(k, 0.0) + 0.02 for k, v in scores.items())
+        if self.t["best"] is None or ((ACC.better(scores, self.t["best_scores"])
+                                       or self._nearer_plan(scores, measured) or healthier) and not worse):
+            self.t["best"], self.t["best_scores"] = bid, scores
+            return True
+        if worse:
+            rec["not_kept"] = {"kept": self.t["best"], "worse_on": worse}
+        return False
+
     async def _t_build(self, a, out):
         if not self.t["echo"]:
             return {"refused": "say the plan first (state_plan): the user reads it before the run"}
@@ -1567,9 +1623,12 @@ class EngineerSession:
             rec["final_check"] = final
             # the product's own check is a line too: a build it catches is never the best over one it passes
             scores["product_check"] = _check_miss(final)
-            if self.t["best"] is None or ACC.better(scores, self.t["best_scores"]) or self._nearer_plan(scores,
-                                                                                                         measured):
-                self.t["best"], self.t["best_scores"] = bid, scores
+            jump = _jump_miss(mesh.facts)
+            if jump is not None:
+                # the air over the layers is scored like a line: a rebuild that eases it gains
+                scores["layer_top_jump"] = rec["jump_score"] = jump
+            rec["health"] = _health(mesh.facts)
+            self._keep_or_undo(bid, rec, scores, measured)
         self.s["builds"][bid] = rec
         self.t["builds"].append(bid)
         self._track_complaints(bid)
@@ -1586,6 +1645,11 @@ class EngineerSession:
                 "lines": lines, "under_floor": numbers.get("under_floor"), "worst_element": worst,
                 "growth": numbers.get("growth"), "volume": numbers.get("volume"), "product_check": final or "passes",
                 **({"joints": numbers["joints"]} if numbers.get("joints") else {}),
+                **({"not_kept": f"this rebuild is worse than {rec['not_kept']['kept']} on the mesh's own health ("
+                                + "; ".join(rec["not_kept"]["worse_on"]) + f"), so {rec['not_kept']['kept']} stays the "
+                                "best: a fix never makes the mesh worse. Try the other way to the same goal once (another "
+                                "option the record gives, another lever), then deliver the better and say which you kept "
+                                "and why"} if rec.get("not_kept") else {}),
                 **({"same_complaint_no_gain": stuck,
                     "about_that": "the same line failed again with no gain: stop trying that fix - try something "
                                   "different once, or deliver with a note"} if stuck else {}),
@@ -1677,10 +1741,10 @@ class EngineerSession:
         place = ", ".join(where.get("touches") or []) or (where.get("inside") or {}).get("nearest_face") or ""
         # #1130: an inverted / invalid element is a fail; one past the shape limit (corner scaled Jacobian 0.1) is
         # worked on first and said, never a refusal of its own
-        what = str(m.get("what") or "")
-        head = ("Invalid elements" if "invalid" in what or "inverted" in what
-                else "Past the shape limit (scaled Jacobian 0.1)")
-        return (f"{head}: {m.get('under_floor') or 'some'} element(s), worst {m.get('measured')}"
+        what = str(m.get("what") or "a quality check")
+        # each catch by its own name (the route writes it: FEA's shape limit, CFD's checkMesh faults)
+        count = f"{m['under_floor']} element(s), " if m.get("under_floor") else ""
+        return (f"{what[:1].upper()}{what[1:]}: {count}measured {m.get('measured')}"
                 + (f" at {place}" if place else "") + ".")
 
     def _unnamed_floor(self, message: str, bid: str | None) -> list[str]:
@@ -1887,7 +1951,8 @@ class EngineerSession:
         b["review"] = {k: verdict.get(k) for k in ("verdicts", "notes", "broken", "summary", "by")}
         b["verdicts"] = verdict["verdicts"]
         b["scores"] = {**ACC.scores(self.t["lines"], b.get("measured") or {}, verdict["verdicts"]),
-                       "product_check": _check_miss(b.get("final_check") or [])}
+                       "product_check": _check_miss(b.get("final_check") or []),
+                       **({"layer_top_jump": b["jump_score"]} if b.get("jump_score") is not None else {})}
         if bid == self.t["best"]:
             self.t["best_scores"] = b["scores"]
         # a reopened run picks the best afresh now the checker has spoken on this build
@@ -2094,7 +2159,9 @@ class EngineerSession:
             v = (b.get("measured") or {}).get(ln["id"])
             ok = (b.get("verdicts") or {}).get(ln["id"], ACC.within(ln, v))
             (met if ok is not False else missed).append(f"{ln.get('says')} ({v if v is not None else 'not measured'})")
-        words = [f"Delivered: {b.get('elements', 0):,} elements, engine {b.get('engine')}."]
+        n = b.get("elements") or (b.get("numbers") or {}).get("elements") or (b.get("numbers") or {}).get("cells")
+        words = [f"Delivered: {int(n):,} {'cells' if self.purpose == 'cfd' else 'elements'}, engine "
+                 f"{b.get('engine')}." if n else f"Delivered: a mesh from engine {b.get('engine')}."]
         if b.get("safety"):
             words.append("The meshes asked for did not build, so this is a plain mesh of the whole part.")
         if met:

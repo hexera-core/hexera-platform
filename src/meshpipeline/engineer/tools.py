@@ -128,8 +128,9 @@ ACT = [
           {"expression": {"type": "string"}, "within": {"type": "array", "items": {"type": "string"}},
            "sources": _sources("expression")}, ["expression", "sources"]),
     _tool("set_automatic_refinement", "Switch the mesher's automatic refinement on or off on places ('all' by "
-          "default). On: curved faces get points_per_circle elements round a full circle (12 unless set), thin "
-          "walls elements_through_thickness (2 unless set).",
+          "default). On: curved faces get points_per_circle elements round a full circle, thin walls "
+          "elements_through_thickness - each the engine's own default unless set (look_engines: "
+          "defaults_when_unset).",
           {"on": {"type": "boolean"}, "where": _PLACES, "points_per_circle": {"type": "integer"},
            "what": {"type": "array", "description": "which refinement: curvature (curved faces), sharp_edges, "
                     "thin (thin edges and walls); all three when left out",
@@ -143,6 +144,9 @@ ACT = [
           "each with its own count and first height; faces no group names get the whole-wall layers, else none.",
           {"where": _PLACES, "count": {"type": "integer"}, "first_mm": {"type": "number"},
            "growth": {"type": "number"}, "total_mm": {"type": "number"},
+           "builder": {"type": "string", "enum": ["auto", "grown_on_wall", "cell_by_cell"],
+                       "description": "hex core, whole wall: which layer builder starts (look_engines: "
+                                      "layer_routes); the others follow if it gives no clean mesh"},
            "sources": {"type": "object", "properties": dict.fromkeys(("count", "first_mm", "growth", "total_mm"),
                                                                        _SOURCE)}},
           ["where", "count"]),

@@ -113,6 +113,79 @@ def _string_list(node: ast.AST) -> bool:
         isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
 
 
+#: the platform's readers of the user's words (word lists and patterns) - the engineer reads meaning itself
+_WORD_READERS = {"consent", "is_yes", "stated_layers", "says_to_wait", "extents_in_text", "read_request_txt",
+                 "margins_from", "read_for_attempt", "requirements_for", "Ask", "notes_reader", "intent_terms"}
+_SRC = ENGINEER.parent
+
+
+def _outside_imports(tree: ast.AST) -> dict[str, str]:
+    """name bound in this file -> the meshpipeline module (outside the engineer package) it came from."""
+    got: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("meshpipeline.") \
+                and not node.module.startswith("meshpipeline.engineer"):
+            for a in node.names:
+                got[a.asname or a.name] = f"{node.module}.{a.name}"
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.startswith("meshpipeline.") and not a.name.startswith("meshpipeline.engineer"):
+                    got[a.asname or a.name.split(".")[-1]] = a.name
+    return got
+
+
+#: what carries the USER's words in engineer code (the turn's words, the request, the notes) - narrower than
+#: _mentions_words, which also catches the engineer's own lines and the meshes "users" were given
+_USERS_WORDS = {"request_txt", "user_notes", "user_words", "said", "notes"}
+
+
+def _carries_users_words(node: ast.AST) -> bool:
+    return any((isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant) and n.slice.value in ("words", *_USERS_WORDS))
+               or (isinstance(n, ast.Name) and n.id in _USERS_WORDS)
+               or (isinstance(n, ast.Attribute) and n.attr in _USERS_WORDS)
+               for n in ast.walk(node))
+
+
+def _uses_patterns(dotted: str) -> bool:
+    """The outside module (or the module a name was imported from) imports a pattern matcher."""
+    parts = dotted.split(".")
+    for cut in (len(parts), len(parts) - 1):
+        f = _SRC.joinpath(*parts[1:cut]).with_suffix(".py")
+        if f.is_file():
+            t = ast.parse(f.read_text(encoding="utf-8"))
+            return any(isinstance(n, (ast.Import, ast.ImportFrom)) and any(
+                x in ("re", "regex", "fnmatch") for x in [a.name for a in n.names] + [getattr(n, "module", None)] if x)
+                for n in ast.walk(t))
+    return False
+
+
+def test_no_engineer_code_calls_a_word_reader_from_outside_the_engineer_folder():
+    """The audit of 16 Dec: a word list imported from elsewhere (the intake's yes reader) is still a word list. No
+    engineer code may import one of the platform's word readers, or hand the user's words to an outside function from
+    a module that matches patterns."""
+    found = []
+    beside = [ENGINEER.parent / "application" / "engineer_chat.py", ENGINEER.parent / "engines" / "fea_engineer.py"]
+    for path in [*sorted(ENGINEER.rglob("*.py")), *beside]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(ENGINEER).as_posix() if ENGINEER in path.parents else path.name
+        outside = _outside_imports(tree)
+        for name, dotted in outside.items():
+            if name in _WORD_READERS or dotted.rsplit(".", 1)[-1] in _WORD_READERS:
+                found.append(f"{rel}: imports the word reader {dotted}")
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            root = f.id if isinstance(f, ast.Name) else (f.value.id if isinstance(f, ast.Attribute)
+                                                         and isinstance(f.value, ast.Name) else None)
+            if root not in outside:
+                continue
+            if any(_carries_users_words(arg) for arg in [*node.args, *[k.value for k in node.keywords]]) \
+                    and _uses_patterns(outside[root]):
+                found.append(f"{rel}:{node.lineno} hands the user's words to {outside[root]} (a pattern matcher)")
+    assert not found, "\n".join(found)
+
+
 def test_no_engineer_code_reads_the_users_words_with_word_lists_or_patterns():
     """The model reads meaning; code only checks that a quoted number is in the user's words (quote_found) and asks
     the platform's own yes reader whether a reply is a plain yes. Nothing else may match the user's words."""

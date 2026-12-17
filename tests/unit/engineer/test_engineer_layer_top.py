@@ -54,12 +54,18 @@ def test_a_cell_with_no_single_opposite_face_keeps_the_farthest_one():
 def test_a_jump_past_the_warning_comes_with_the_stack_that_closes_it():
     # the Ahmed body, local lab 16 Dec: 5 layers growing 1.2 from 0.5 mm (last 1.04 mm), the jump 5.4 against 5
     plan = {"layers": 5, "layer_growth": 1.2, "first_m": 5e-4}
-    fix = layer_top_fix(plan, 5.4, 5.0)
+    fix = layer_top_fix(plan, 5.4, 5.0, cells=556295, prisms=179530)
+    assert fix["past_the_warning"] and fix["aim"] == 3.33
     assert abs(fix["last_layer_mm"] - 1.0368) < 1e-3
-    assert abs(fix["last_layer_needed_mm"] - 1.0368 * 5.4 / 4.0) < 1e-3       # aimed at 0.8 of the warning
-    assert fix["layers_needed"] == 7 and abs(fix["growth_needed"] - 1.293) < 2e-3
-    assert fix["closes_it"].index("5 layers growing 1.293 (no more cells)") < fix["closes_it"].index("about 7 layers growing 1.2")
-    assert layer_top_fix(plan, 4.0, 5.0) == {}                                  # within the warning: nothing
+    assert abs(fix["last_layer_needed_mm"] - 1.0368 * 5.4 * 0.30) < 1e-3       # aimed at our floor: 1 / 0.30
+    assert fix["layers_needed"] == 8 and abs(fix["growth_needed"] - 1.354) < 2e-3
+    assert fix["layers_needed_adds_cells_pct"] == 19.4                         # 3 more layers of 35,906 prisms
+    words = fix["closes_it"]
+    assert words.index("5 layers growing 1.354 (no more cells)") < words.index("about 8 layers growing 1.2, about +19.4%")
+    # eased under the warning but over the aim (the missile's 3.9x): still said, with what closes it
+    eased = layer_top_fix({"layers": 5, "layer_growth": 1.3, "first_m": 2e-4}, 3.9, 5.0)
+    assert not eased["past_the_warning"] and eased["layers_needed"] == 6
+    assert layer_top_fix(plan, 3.3, 5.0) == {}                                  # within the aim: nothing
     assert layer_top_fix({**plan, "layers": 0}, 9.0, 5.0) == {}                 # no stack: nothing to grow
 
 
@@ -157,3 +163,21 @@ def test_a_build_of_the_delivered_commands_is_refused_and_the_mesh_looked_at():
     got = asyncio.run(s._t_build({}, None))
     assert "same mesh" in got["refused"] and "'delivered'" in got["refused"]
     assert s.t["best"] == "b3" and s.t["unchanged"]
+
+
+def test_a_rebuild_worse_on_the_mesh_health_is_found_whatever_it_gains():
+    from meshpipeline.engineer.session import _health, _health_worse, _jump_miss
+    # the missile on v2412, 16 Dec: 5 layers at 1.2, then the record's 7 at 1.2
+    before = {"quality": {"mesh_ok": True, "inverted": 0, "past_limit_faces": 0, "max_skewness": 3.20},
+              "cfd": {"layer_top_jump": {"median": 5.5, "warn_above": 5.0}}}
+    after = {"quality": {"mesh_ok": True, "inverted": 0, "past_limit_faces": 6, "max_skewness": 3.27},
+             "cfd": {"layer_top_jump": {"median": 3.5, "warn_above": 5.0}}}
+    assert _jump_miss(before) == 0.1 and _jump_miss(after) == 0.0            # it gains on the jump...
+    assert _health_worse(_health(after), _health(before)) == ["faces past 70 deg: 0 -> 6"]     # ...and loses here
+    assert _health_worse(_health(before), _health(after)) == []
+    # skewness counts only past OpenFOAM's 4, and a hair over is drift, not worse
+    a = _health({"quality": {"max_skewness": 4.30}})
+    assert _health_worse(a, _health({"quality": {"max_skewness": 4.27}})) == []
+    assert _health_worse(a, _health({"quality": {"max_skewness": 3.9}})) == ["skewness over 4: 0 -> 0.3"]
+    assert _health_worse(_health({"quality": {"mesh_ok": False}}), _health({"quality": {"mesh_ok": True}})) \
+        == ["checkmesh fails: 0 -> 1"]

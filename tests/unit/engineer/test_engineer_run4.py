@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("gmsh")
 
-from tests.unit.engineer.recorded import QUALITY, checker_passes, decide, session, user  # noqa: E402
+from tests.unit.engineer.recorded import QUALITY, checker_passes, decide, derived, session, user  # noqa: E402
 from tests.unit.engineer.test_engineer_speed import PNG, _anthropic, _claude, _grows, _Sent  # noqa: E402
 
 from meshpipeline.engineer.ports import reply  # noqa: E402
@@ -33,7 +33,9 @@ def _plan(size):
 
 
 def _build_turn(size, looks):
-    return [reply(("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": user(f"{size:g} mm")}}),
+    # (a size the build turn derives - a quote must be in the user's words; with no change the build is refused)
+    how = derived(f"finer than before: {size:g} mm, about a quarter of the smallest hole")
+    return [reply(("set_size", {"where": ["all"], "size_mm": size, "sources": {"size_mm": how}}),
                   _plan(size)),
             reply(("build", {})),
             *[reply(("look_picture", {"show": "mesh", "label": f"look {i}"})) for i in range(looks)],

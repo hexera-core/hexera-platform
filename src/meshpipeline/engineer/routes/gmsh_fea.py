@@ -42,6 +42,17 @@ class GmshFea:
                  "measure": {"what": "min_quality"}, "at_least": SHAPE_FLOOR},
                 {"id": "valid", "says": "no inverted elements", "measure": {"what": "inverted"}, "at_most": 0}]
 
+    def defaults(self, scene) -> dict[str, Any]:
+        """What gmsh does with anything left unset, told to the engineer before it decides."""
+        from meshpipeline.engineer import gmsh_sizes as GS
+        return {"element_order": {"value": DEFAULT_ORDER, "words": "quadratic (10-node tetrahedra) unless set "
+                                  "linear"},
+                "automatic_refinement": {"on": True, "points_per_circle": GS.POINTS_PER_CIRCLE,
+                                         "elements_through_thickness": GS.THROUGH_THICKNESS},
+                "volume_mesher": "hxt",
+                "shape_pass": "none unless set (set_optimise: netgen, relocate, untangle, gmsh, mmg); the build "
+                              "says the worst linear shape before any pass"}
+
     def scene(self, run_dir: Path) -> Path:
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(run_dir / "scene")}
         write_json(run_dir / "scene" / "job.json", job)
@@ -125,8 +136,8 @@ def _elements(gmsh, controls: list[dict[str, Any]], applied: list[dict[str, Any]
     return order
 
 
-#: a linear mesh with an element under this shape (minSICN) gets Netgen's optimiser - only then, since it also
-#: moves sizes away from the ones asked for (the product's own FEA floor: engines/gmsh/driver.SICN_FLOOR)
+#: a linear mesh with an element under this shape (minSICN) is said with the shape pass that can lift it - run only
+#: when the engineer asks (it moves sizes away from the ones asked; the product's own FEA floor: engines/gmsh/driver.SICN_FLOOR)
 SLIVER_FLOOR = 0.1
 
 
@@ -135,22 +146,6 @@ def _worst_tet4(gmsh) -> float | None:
     if not len(tags):
         return None
     return float(min(gmsh.model.mesh.getElementQualities(list(tags), "minSICN")))
-
-
-def _mend_slivers(gmsh, result: dict[str, Any]) -> None:
-    """Badly shaped tetrahedra (under SLIVER_FLOOR) get Netgen's optimiser; kept only when the worst one is better."""
-    worst = _worst_tet4(gmsh)
-    if worst is None or worst >= SLIVER_FLOOR:
-        return
-    try:
-        gmsh.model.mesh.optimize("Netgen")
-    except Exception as exc:      # noqa: BLE001 - the mesh as it was
-        result["notes"].append(f"the shape pass did not run: {exc}")
-        return
-    after = _worst_tet4(gmsh)
-    result["notes"].append(f"worst element shape {worst:.3g} was improved by gmsh's Netgen pass to {after:.3g}"
-                           if after is not None and after > worst else
-                           f"worst element shape {worst:.3g}; gmsh's Netgen pass could not improve it")
 
 
 #: the engineer's shape passes (op "optimise"), by the name it gives them -> gmsh's own optimiser and what it does
@@ -695,7 +690,13 @@ def _build(job: dict[str, Any]) -> None:
                                               f"(asked {target:,}; counts are never exact)"})
             result["size_factor"] = round(best_f, 4)
         if not filled:
-            _mend_slivers(gmsh, result)
+            # NO SHAPE PASS UNASKED (the audit, 16 Dec): the worst linear shape is said; a pass is the engineer's
+            worst = _worst_tet4(gmsh)
+            if worst is not None:
+                result["worst_linear_shape"] = round(worst, 4)
+                if worst < SLIVER_FLOOR:
+                    result["notes"].append(f"worst element shape {worst:.3g} before any shape pass (set_optimise "
+                                           "netgen can lift it, moving nodes off the sizes asked)")
             _optimise(gmsh, controls, result)
         if filled:
             pass                 # fTetWild wrote its elements at the order asked
