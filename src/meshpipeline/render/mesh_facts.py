@@ -489,6 +489,7 @@ def _region_rows(q: dict) -> list[dict]:
 def parts(manifest: dict | None, *, rendered: tuple[str, ...] = (),
           enclosing: tuple[str, ...] = (), list_drawn: bool = False,
           poor: tuple[str, ...] = (), coincident: dict[str, str] | None = None,
+          poor_omitted: tuple[dict[str, Any], ...] = (),
           ) -> list[dict[str, Any]]:
     """The mesh parts the viewer lists. `rendered` names the surfaces the payload draws;
     `enclosing` those of them the engine says wrap everything else (they open hidden, like an
@@ -503,6 +504,14 @@ def parts(manifest: dict | None, *, rendered: tuple[str, ...] = (),
     `encloses_domain` because the two want different things once the part is shown: an enclosing
     wall comes back as a shell you can see through, where the far side of an interface is the
     surface a reader asked for and comes back solid.
+
+    `poor_omitted` ARE THE SETS THAT COULD NOT BE DRAWN, and they are listed exactly because they
+    could not be. A panel that names twelve sets and says nothing about the thirteenth tells a
+    reader their mesh has twelve problems; on job 79e1a3e4 the one left out was the largest of
+    them by a factor of six. Each record names the set, what it counts, how many members it truly
+    has - the MEMBER count from the manifest, never the size of the surface, which on that plate
+    were 1,339,131 cells and 6,834,655 faces - and why there is no picture. They are listed
+    un-renderable, which is what they are: a row with a number and a reason and no geometry.
     """
     man: dict = manifest or {}
     rendered_set = set(rendered)
@@ -673,5 +682,36 @@ def parts(manifest: dict | None, *, rendered: tuple[str, ...] = (),
             out.append(_part(f"{BOUNDARY}:{n}", n, BOUNDARY, "surface",
                              visibility=HIDDEN if (encloses or far) else VISIBLE,
                              renderable=True, metadata=dmeta))
+
+    # THE SETS WITH NO PICTURE. Listed under the same kind as the ones that drew, so they appear
+    # in the roster's own "Poor-quality cells" group and a reader counting the mesh's problems
+    # counts all of them, and listed LAST within it so the twelve a click can show come first.
+    for rec in poor_omitted:
+        if not isinstance(rec, dict):
+            continue
+        name = str(rec.get("name") or "").strip()
+        if not name or any(p["metadata"].get("name") == name for p in out):
+            continue
+        ometa: dict[str, Any] = {"name": name}
+        members = _as_int(rec.get("members"))
+        counts = str(rec.get("counts") or "").strip()
+        if members is not None and counts in ("cells", "faces"):
+            # UNDER THE KEY THE ROSTER PRINTS, and only ever the TRUE member count. The chip shows
+            # `faces` or `cells` and a reader reads it as the size of the set, so the size of the
+            # SURFACE that could not be drawn goes under a key of its own below - on the plate
+            # those two numbers are 1,339,131 and 6,834,655 and putting the second one here would
+            # publish a drawn-geometry figure as a count of bad cells.
+            ometa[counts] = members
+        sf = _as_int(rec.get("surface_faces"))
+        if sf is not None:
+            ometa["surface_faces"] = sf
+        bz = _as_int(rec.get("bytes"))
+        if bz:
+            ometa["bytes"] = bz
+        reason = str(rec.get("reason") or "").strip()
+        if reason:
+            ometa["not_drawn"] = reason
+        out.append(_part(f"{POOR_CELLS}:{name}", name, POOR_CELLS, "quality.poor_cell_sets",
+                         renderable=False, metadata=ometa))
 
     return out

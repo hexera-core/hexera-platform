@@ -115,7 +115,7 @@ def test_they_go_in_after_the_budget_so_they_are_never_merged():
     """The whole point. Merged, the highlight would be a blur in roughly the right place."""
     src = inspect.getsource(V.conjugate_viewer)
     at_budget = src.index("fit_to_budget(raw)")
-    at_poor = src.index("_poor_surfaces(ws)")
+    at_poor = src.index("_poor_surfaces(ws")
     assert at_poor > at_budget, "a merged highlight is not a highlight"
 
 
@@ -124,3 +124,139 @@ def test_a_poor_set_is_not_handed_to_the_heatmap():
     heard of it and there is nothing to colour: it already IS the highlight."""
     src = inspect.getsource(V._paint)
     assert "POOR_TYPE" in src
+
+
+# ---------------------------------------------------------------------------------------------
+# AND THE SET THAT CANNOT BE DRAWN AT ALL.
+#
+# Job 79e1a3e4, the two-region cold plate, measured 2026-12-16 in the worker image: thirteen sets
+# were written and twelve reached the payload. The thirteenth is the coolant's concave cells -
+# 1,339,131 of them, more than six times every other set on the plate put together - and its own
+# surface is 6,834,655 polygons over 6,937,667 points in a 293,946,010-byte file. Nothing draws
+# that: 17.1x this module's budget, 3.6x the whole-page polygon figure that was browser-verified
+# in settings/viewer_limits, 628.8 MB of VRAM at the 92 B a polygon measured there.
+#
+# So it is not drawn, and that is the right answer. What was NOT right is that the panel said
+# nothing: twelve sets listed and no sign that a thirteenth existed. A reader counting their
+# mesh's problems off that panel counted the small ones.
+# ---------------------------------------------------------------------------------------------
+
+#: The first lines of the real set, byte for byte, from job 79e1a3e4's workspace. OpenFOAM's own
+#: writer: single quotes, and the two counts side by side.
+REAL_HEADER = (
+    b"<?xml version='1.0'?>\n<!-- concaveCells -->\n"
+    b"<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
+    b"  <PolyData>\n    <Piece NumberOfPoints='6937667' NumberOfPolys='6834655'>\n")
+
+
+def _manifest(tmp_path, region="fluid", **counts):
+    """A delivered manifest saying how many members each of a region's sets has."""
+    import json
+
+    (tmp_path / "mesh_manifest.json").write_text(json.dumps(
+        {"quality": {"regions": [{"name": region, "cells": 87_199_253, **counts}]}}))
+
+
+def test_how_big_a_set_is_comes_out_of_both_writers_headers(tmp_path):
+    """Read off the Piece tag, and the two writers that produce these files do not agree on its
+    shape: OpenFOAM puts the two counts side by side in single quotes, VTK puts three other
+    counts between them in double quotes. A pattern written against either one alone reads every
+    file from the other as unreadable - and every file any test makes is VTK's."""
+    real = tmp_path / "concaveCells.vtp"
+    real.write_bytes(REAL_HEADER)
+    assert V._header_polys(real) == 6_834_655, "OpenFOAM's own header"
+    assert V._header_polys(_set_file(tmp_path, "fluid", "skewFaces")) == SLAB_POLYS, "VTK's"
+    assert V._header_polys(tmp_path / "absent.vtp") is None
+    (tmp_path / "legacy.vtk").write_text("# vtk DataFile Version 2.0\n")
+    assert V._header_polys(tmp_path / "legacy.vtk") is None, (
+        "a file that cannot say how big it is must say so, not say small")
+
+
+def test_a_set_too_big_to_draw_is_named_with_its_true_size(tmp_path, monkeypatch):
+    """The defect, in one assertion: the record that lets the roster list the thirteenth set."""
+    monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
+    _set_file(tmp_path, "fluid", "concaveCells")
+    _manifest(tmp_path, concave_cells=1_339_131)
+    drawable, omitted = V._poor_rows(tmp_path)
+    assert drawable == [], "a set over the budget is not drawn"
+    assert [r["name"] for r in omitted] == ["fluid/concaveCells"]
+    rec = omitted[0]
+    assert (rec["counts"], rec["members"]) == ("cells", 1_339_131)
+    assert rec["surface_faces"] == SLAB_POLYS
+    assert rec["bytes"] > 0
+    assert "1,339,131 cells" in rec["reason"]
+    assert "not drawn" in rec["reason"]
+    assert V._poor_surfaces(tmp_path) == [], "and it is still not handed to the renderer"
+
+
+def test_the_true_size_is_the_members_and_not_the_surface(tmp_path, monkeypatch):
+    """THE TRAP THIS PROJECT HAS ALREADY PAID FOR ONCE. A set's file is the BOUNDARY of the cells
+    that failed, so its polygon count is not how many of them there are - on the real plate
+    1,339,131 cells came out as 6,834,655 faces. The number beside an undrawn set has to be the
+    member count, and only the manifest holds it."""
+    monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
+    _set_file(tmp_path, "fluid", "concaveCells")
+    _manifest(tmp_path, concave_cells=7)
+    rec = V._poor_rows(tmp_path)[1][0]
+    assert rec["members"] == 7, "the manifest's count, not the file's"
+    assert rec["surface_faces"] == SLAB_POLYS != rec["members"]
+    assert "7 cells" in rec["reason"]
+
+
+def test_a_set_whose_count_nothing_published_says_so_rather_than_inventing_one(tmp_path,
+                                                                              monkeypatch):
+    """`nonOrthoFaces` has no per-region count in the manifest - nothing writes one. A set of
+    those that could not be drawn is still listed, with no member count, and says as much."""
+    monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
+    _set_file(tmp_path, "solid", "nonOrthoFaces")
+    _manifest(tmp_path, region="solid", concave_cells=4)
+    rec = V._poor_rows(tmp_path)[1][0]
+    assert "members" not in rec and "counts" not in rec
+    assert "the manifest records" in rec["reason"]
+    assert rec["surface_faces"] == SLAB_POLYS
+
+
+def test_the_rank_prefix_does_not_hide_the_count(tmp_path, monkeypatch):
+    """A parallel checkMesh writes one file per rank and collect_poor_sets keeps the rank in the
+    name, so the count is looked up by the set's own name and not by the file's."""
+    monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
+    _set_file(tmp_path, "fluid", "processor3_concaveCells")
+    _manifest(tmp_path, concave_cells=1_339_131)
+    rec = V._poor_rows(tmp_path)[1][0]
+    assert rec["set"] == "concaveCells"
+    assert rec["members"] == 1_339_131
+
+
+def test_the_size_is_decided_before_the_file_is_ever_opened(tmp_path, monkeypatch):
+    """WHAT THIS SAVES, measured in the worker image on the real 293,946,010-byte set: 1.29 s and
+    219 MB of resident memory for `pyvista.read`, and 210.2 MB of numpy copies on top of it, all
+    of it thrown away. The decision used to be made after every byte of that."""
+    import pyvista as pv
+
+    monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
+    _set_file(tmp_path, "fluid", "concaveCells")
+    _manifest(tmp_path, concave_cells=1_339_131)
+
+    def _never(*a, **k):
+        raise AssertionError("the set was parsed to find out how big it is")
+
+    monkeypatch.setattr(pv, "read", _never)
+    assert V._poor_rows(tmp_path)[1][0]["surface_faces"] == SLAB_POLYS
+
+
+def test_a_file_whose_header_cannot_be_read_is_still_said_out_loud(tmp_path, monkeypatch):
+    """The backstop. A set whose size the header does not state is measured on the parsed mesh,
+    and if THAT is over the budget it is dropped - but named, with the one number there is. Said
+    under `surface_faces`, because the surface is all that was counted and it is not the set's
+    member count."""
+    monkeypatch.setattr(V, "POOR_MAX_TRIANGLES", SLAB_POLYS - 1)
+    f = _set_file(tmp_path, "fluid", "concaveCells")
+    monkeypatch.setattr(V, "_header_polys", lambda p: None)
+    drawable, omitted = V._poor_rows(tmp_path)
+    assert [r["name"] for r in drawable] == ["concaveCells"] and omitted == []
+    assert V._poor_surfaces(tmp_path, rows=drawable, omitted=omitted) == []
+    assert [r["name"] for r in omitted] == ["fluid/concaveCells"], (
+        "a set dropped by the backstop is a set the roster never mentions")
+    assert omitted[0]["surface_faces"] == SLAB_POLYS
+    assert "members" not in omitted[0]
+    assert f.exists()

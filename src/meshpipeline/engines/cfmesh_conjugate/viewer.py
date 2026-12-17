@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from meshpipeline.engines.cfmesh_conjugate.conjugate import (
@@ -20,6 +21,21 @@ POOR_TYPE = "poorQuality"
 #: a mesh worth delivering they are small by definition - 28,132 cells out of 102.6 million on the
 #: first customer plate, 4 on a deliberately bad 4-cell test case. A set big enough to break the
 #: budget is a mesh with nothing worth highlighting, because the highlight would be the mesh.
+#:
+#: WHERE THE FIGURE COMES FROM, because the paragraph above is an argument and not a measurement.
+#: It is `skin_mesh.STAGE_MAX_TRIANGLES`, the budget the tessellated INPUT skin has used since it
+#: was written, borrowed for a set it was never measured on. The measurements that DO exist are
+#: in settings/viewer_limits: VRAM binds at about 92 B per drawn POLYGON, and 1,904,636 polygons
+#: on one actor was verified in a real browser. Against those, this number is not wrong - it is
+#: simply not the thing that was measured.
+#:
+#: AND IT IS NOT WHAT KEPT THE LARGEST DEFECT IN A DELIVERED MESH OFF THE SCREEN. Job
+#: 79e1a3e4, the two-region cold plate, measured 2026-12-16: the coolant's concave cells are a
+#: set of 1,339,131 cells whose own surface is 6,834,655 polygons over 6,937,667 points - 17.1x
+#: this budget, 3.6x the whole-page polygon figure that was browser-verified, 628.8 MB of VRAM at
+#: 92 B a polygon and 280.3 MiB of base64 on the wire for ONE overlay, against the ~24 MB the
+#: whole delivered mesh packs to. No budget admits that, so the set is not drawn - but it is
+#: NAMED, with its true size and the reason, in the part roster. See `_poor_rows`.
 POOR_MAX_TRIANGLES = 400_000
 
 #: A coupling is ONE surface with two sides - measured at 93,600 faces on each side of the unit
@@ -272,11 +288,19 @@ def conjugate_viewer(workspace, *, roles: dict, units: str,
     # face_quality.MAX_FACES_FOR_FIELDS - 40 M faces, against this plate's 200 M. The sets are
     # the one answer that holds at any size: OpenFOAM wrote them in the container, on the mesh
     # itself, and a few thousand faces draw exactly whatever the rest of the mesh had to give up.
-    raw += _poor_surfaces(ws)
+    # AND THE SETS THAT CANNOT BE DRAWN TRAVEL BESIDE THEM. A set too big for any budget is still
+    # the mesh's largest quality finding - on job 79e1a3e4 it is 1,339,131 concave cells in the
+    # coolant, more than six times every other set on the plate put together - so it is carried as
+    # a record and listed in the roster with its true size. Dropping it left a reader a panel of
+    # twelve sets with no way to tell that a thirteenth existed.
+    drawable, poor_omitted = _poor_rows(ws)
+    raw += _poor_surfaces(ws, rows=drawable, omitted=poor_omitted)
 
     resp = polymesh_response(raw, cell_stats or None, merged_roles, units, reduced=reduced,
                              exact=exact_note)
     if resp:
+        if poor_omitted:
+            resp["poor_omitted"] = poor_omitted
         # THE COLOURS ARE PER FACE AND THE HOTSPOTS ARE NOT, and that is the whole difference.
         # Once cells have been merged for drawing, one drawn face stands for several delivered
         # ones and a colour on it was measured on none of them - so the arrays go. A hotspot is a
@@ -297,7 +321,134 @@ def conjugate_viewer(workspace, *, roles: dict, units: str,
     return resp
 
 
-def _poor_surfaces(ws: Path) -> list[dict]:
+#: HOW MANY POLYGONS A SET'S FILE SAYS IT HOLDS, out of the `<Piece>` tag on line 5 of it - so how
+#: big a set is can be known for a 4 KB read instead of a parse. Measured on job 79e1a3e4's
+#: 293,946,010-byte coolant set, in the worker image: the header read is 0.0003 s, `pyvista.read`
+#: of the same file is 1.29 s and 219 MB of resident memory, and the two numpy copies the surface
+#: is built from are another 210.2 MB thrown straight away. That read is what this pattern skips.
+#:
+#: IT MATCHES THE ATTRIBUTE, NOT A PAIR OF THEM, because the two writers that produce these files
+#: do not agree on the order. OpenFOAM's own writer puts the counts side by side in single quotes
+#: - `<Piece NumberOfPoints='6937667' NumberOfPolys='6834655'>` on the real set - and VTK's puts
+#: three other counts between them in double quotes: `<Piece NumberOfPoints="18" NumberOfVerts="0"
+#: NumberOfLines="0" NumberOfStrips="0" NumberOfPolys="16">`. A pattern written against the first
+#: shape alone read every pyvista-written file as unreadable, which is every file any test makes.
+_PIECE_POLYS = re.compile(rb"""<Piece\b[^>]*?NumberOfPolys=['"](\d+)['"]""", re.S)
+
+
+def _header_polys(path: Path) -> int | None:
+    """How many polygons this set's file says it holds, or None when the file cannot say.
+
+    A legacy `.vtk` set carries no such tag, and neither does a truncated or unreadable one, so
+    None means "ask the reader" and never "it is small": `_poor_surfaces` keeps the same test
+    against the parsed mesh as a backstop.
+    """
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return None
+    m = _PIECE_POLYS.search(head)
+    return int(m.group(1)) if m else None
+
+
+#: WHAT EACH SET COUNTS, and the manifest key that holds the TRUE number of them. The file is a
+#: SURFACE - the boundary of the cells that failed - so its own polygon count is not the size of
+#: the set: the coolant's 1,339,131 concave cells come out as 6,834,655 faces. Any number shown
+#: beside an undrawn set has to be the member count, which only the manifest has.
+#:
+#: GREPPED, NOT GUESSED. Every key here is written per region by both paths that produce a
+#: manifest for this engine - finalize.quality_of (the `rows.append` block) and native.py's
+#: report serialiser - and read by render/mesh_facts as a published metric. A set whose count is
+#: not published is listed with its surface size and no member count rather than with a number
+#: nothing wrote.
+_SET_MEMBERS: dict[str, tuple[str, str]] = {
+    "concaveCells": ("cells", "concave_cells"),
+    "underdeterminedCells": ("cells", "small_determinant_cells"),
+    "skewFaces": ("faces", "skew_faces"),
+    "lowWeightFaces": ("faces", "low_weight_faces"),
+    "lowVolRatioFaces": ("faces", "low_vol_ratio_faces"),
+    "lowQualityTetFaces": ("faces", "low_quality_tet_faces"),
+}
+
+
+def _set_stem(stem: str) -> str:
+    """The set's own name, with the rank prefix `collect_poor_sets` adds in parallel taken off."""
+    head, _, tail = stem.partition("_")
+    if tail and head.startswith("processor") and head[9:].isdigit():
+        return tail
+    return stem
+
+
+def _true_members(man: dict, region: str, stem: str) -> tuple[str, int] | None:
+    """(what the set counts, how many there are) from the delivered manifest, or None."""
+    counts = _SET_MEMBERS.get(_set_stem(stem))
+    if not counts:
+        return None
+    what, key = counts
+    q = man.get("quality") if isinstance(man.get("quality"), dict) else {}
+    for row in (q.get("regions") or ()):
+        if isinstance(row, dict) and str(row.get("name") or "") == region:
+            v = row.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return what, int(v)
+    return None
+
+
+def _poor_rows(ws: Path) -> tuple[list[dict], list[dict]]:
+    """Which poor-cell sets are drawable and which are not, decided off the FILE HEADER.
+
+    THE DECISION MOVED IN FRONT OF THE READ. It used to be made on the parsed mesh, after
+    `pyvista.read` and after both numpy copies - so the one set that could not be drawn was the
+    one the renderer paid the most to look at: 1.51 s and 728 MB of peak RSS on job 79e1a3e4,
+    all of it discarded (measured in the worker image, 2026-12-16).
+
+    THE SECOND RETURN IS THE POINT. An undrawn set used to be a log line and nothing else: the
+    payload carried 12 of this plate's 13 sets and the roster listed 12, so the single largest
+    quality finding in the delivered mesh - 1,339,131 concave cells in the coolant, against
+    82,041 low-weight faces and 205,214 underdetermined cells that both drew - was the only one a
+    reader could not see and the only one the panel did not mention. These rows carry the set's
+    name, its TRUE member count from the manifest, the size of the surface that could not be
+    drawn, and why, so `render.mesh_facts.parts` can list it beside the twelve that drew.
+    """
+    import json
+
+    from meshpipeline.engines.cfmesh_conjugate.foam_exec import poor_sets
+
+    man: dict = {}
+    drawable: list[dict] = []
+    omitted: list[dict] = []
+    for row in poor_sets(ws):
+        path = ws / str(row.get("path") or "")
+        polys = _header_polys(path)
+        if polys is None or polys <= POOR_MAX_TRIANGLES:
+            drawable.append(row)
+            continue
+        if not man:
+            try:
+                man = json.loads((ws / "mesh_manifest.json").read_text())
+            except Exception:              # noqa: BLE001 - a missing count is said as missing
+                man = {"quality": {}}
+        region, stem = path.parent.name, str(row.get("name") or path.stem)
+        rec: dict = {"name": f"{region}/{stem}", "region": region, "set": _set_stem(stem),
+                     "surface_faces": int(polys), "bytes": int(row.get("bytes") or 0)}
+        members = _true_members(man, region, stem)
+        if members:
+            rec["counts"], rec["members"] = members
+        size = (f"{rec['members']:,} {rec['counts']}" if members
+                else "more members than the manifest records")
+        rec["reason"] = (
+            f"{size}: their surface is {polys:,} polygons, past the {POOR_MAX_TRIANGLES:,} a "
+            "highlight may draw, so this set is counted and not drawn")
+        omitted.append(rec)
+        logger.info("conjugate viewer: %s is %s polygons by its own header, past %s - not drawn, "
+                    "listed as %s", rec["name"], format(polys, ","),
+                    format(POOR_MAX_TRIANGLES, ","), size)
+    return drawable, omitted
+
+
+def _poor_surfaces(ws: Path, rows: list[dict] | None = None,
+                   omitted: list[dict] | None = None) -> list[dict]:
     """Every poor-cell set checkMesh kept, as its own drawable surface.
 
     `checkMesh -writeSets vtk` writes one file per set it filled, at
@@ -309,12 +460,19 @@ def _poor_surfaces(ws: Path) -> list[dict]:
 
     EMPTY ON A GOOD MESH, which is the common case and not a defect: a set holds the cells that
     failed a check, so a mesh that passes writes no files and this returns nothing.
+
+    `rows` ARE THE DRAWABLE SETS AND NOTHING ELSE. `_poor_rows` sorts them by the file's own
+    header before anything is parsed; called without them this asks it, so a caller that only
+    wants the drawable half still gets it. The size test below stays as a backstop for a file
+    whose header could not be read, and for one whose header is a lie.
+
+    `omitted` IS APPENDED TO, when a caller passes the list `_poor_rows` gave it. That is how the
+    backstop stays honest: a set dropped here would otherwise be a set the roster never mentions,
+    which is the whole defect this pair of returns exists to end.
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.foam_exec import poor_sets
-
-    rows = poor_sets(ws)
+    rows = _poor_rows(ws)[0] if rows is None else rows
     if not rows:
         return []
     try:
@@ -343,8 +501,21 @@ def _poor_surfaces(ws: Path) -> list[dict]:
         if not mesh.n_cells or not mesh.n_points:
             continue
         if mesh.n_cells > POOR_MAX_TRIANGLES:
+            # THE BACKSTOP, not the decision. `_poor_rows` has already made it off the header, so
+            # reaching here means the file could not say how big it was - a legacy .vtk, or a
+            # header that disagrees with its own contents. It is still said out loud: the count
+            # here is the SURFACE's, which is not the set's member count, so the record carries it
+            # under `surface_faces` where nothing can print it as one.
+            stem = str(row.get("name") or path.stem)
             logger.info("conjugate viewer: %s/%s is %d faces, past %d - not drawn",
-                        region, row.get("name"), mesh.n_cells, POOR_MAX_TRIANGLES)
+                        region, stem, mesh.n_cells, POOR_MAX_TRIANGLES)
+            if omitted is not None:
+                omitted.append({
+                    "name": f"{region}/{stem}", "region": region, "set": _set_stem(stem),
+                    "surface_faces": int(mesh.n_cells), "bytes": int(row.get("bytes") or 0),
+                    "reason": (f"its surface is {mesh.n_cells:,} polygons, past the "
+                               f"{POOR_MAX_TRIANGLES:,} a highlight may draw, so this set is not "
+                               "drawn; its file does not state how many members it holds")})
             continue
         out.append({
             # the set's own name, under its region, so the two regions' sets stay apart exactly

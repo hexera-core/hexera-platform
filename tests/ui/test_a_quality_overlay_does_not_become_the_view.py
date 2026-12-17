@@ -196,6 +196,85 @@ def test_nothing_is_removed_from_the_roster(live):
     assert by_id["poorCells:fluid/nonOrthoFaces"]["hidden"] is False
 
 
+#: What the backend sends for a set it could not draw at all, as `cfmesh_conjugate.viewer`
+#: measured it on job 79e1a3e4: 1,339,131 concave cells in the coolant whose own surface is
+#: 6,834,655 polygons in a 293,946,010-byte file. No budget in this product admits that - at the
+#: 92 B per drawn polygon measured in settings/viewer_limits it is 628.8 MB of VRAM for one
+#: overlay - so there is no picture of the largest quality finding in the delivered mesh, and the
+#: panel has to carry it instead.
+UNDRAWN = {
+    "id": "poorCells:fluid/concaveCells", "label": "fluid/concaveCells", "kind": "poorCells",
+    "selectable": True, "renderable": False, "default_visibility": "visible",
+    "metadata": {"name": "fluid/concaveCells", "cells": 1_339_131,
+                 "surface_faces": 6_834_655, "bytes": 293_946_010,
+                 "not_drawn": ("1,339,131 cells: their surface is 6,834,655 polygons, past the "
+                               "400,000 a highlight may draw, so this set is counted and not "
+                               "drawn")},
+}
+
+
+def _with_undrawn() -> dict:
+    surf = _payload()
+    surf["parts"].append(dict(UNDRAWN))
+    return surf
+
+
+def test_the_set_with_no_picture_is_in_the_roster_with_its_true_size(live):
+    """The customer must not be silently short a set. Twelve of this plate's thirteen drew and the
+    thirteenth - the biggest of them by six times - was in neither the payload nor the panel."""
+    _open(live, _with_undrawn())
+    chips = live.evaluate(
+        f"""[...document.querySelectorAll('#v-bnd-chips-{JOB} .v-bnd-chip')]
+            .map(c => ({{id: c.dataset.p, meta: c.classList.contains('meta'),
+                        text: c.textContent.replace(/\\s+/g, ' ').trim()}}))""")
+    by_id = {c["id"]: c for c in chips}
+    assert "poorCells:fluid/concaveCells" in by_id, "the thirteenth set is not in the roster"
+    chip = by_id["poorCells:fluid/concaveCells"]
+    assert "1,339,131" in chip["text"], (
+        f"the roster does not say how big the set it cannot draw is: {chip['text']!r}")
+    assert "6,834,655" not in chip["text"], (
+        "that is the size of a surface, and beside a set a reader reads it as a count of bad "
+        f"cells: {chip['text']!r}")
+    assert chip["meta"] is True, "a part with nothing to draw is marked as one"
+    assert_clean(live, "the viewer with a set it could not draw")
+
+
+def test_the_panel_says_why_there_is_no_picture_of_it(live):
+    """And not the sentence for the other kind of un-renderable part. A declared boundary the
+    payload ships no geometry for IS inspect-only; a set of 1,339,131 cells has geometry and it
+    is too big to draw, which is a different thing to be told."""
+    _open(live, _with_undrawn())
+    live.evaluate(
+        f"""document.querySelector('#v-bnd-chips-{JOB} [data-p="poorCells:fluid/concaveCells"]')
+              .click()""")
+    said = live.evaluate(
+        f"""(document.getElementById('v-bnd-note-{JOB}')||{{}}).textContent
+              .replace(/\\s+/g, ' ').trim()""")
+    assert "past the 400,000 a highlight may draw" in said, said
+    assert "1,339,131 cells" in said, said
+    assert "ships no surface" not in said, (
+        f"the panel tells a reader the set has no geometry, which is false: {said}")
+    # the surface's own size is still there to be read, under a name that is not a member count
+    assert "surface faces" in said and "6,834,655" in said, said
+
+
+def test_a_declared_part_with_no_geometry_still_gets_its_own_sentence(live):
+    """The other half of the branch, so the new wording cannot quietly replace the old one."""
+    surf = _with_undrawn()
+    surf["parts"].append({"id": "boundary:inlet", "label": "inlet", "kind": "boundary",
+                          "selectable": True, "renderable": False,
+                          "default_visibility": "visible",
+                          "metadata": {"name": "inlet", "faces": 1_234}})
+    _open(live, surf)
+    live.evaluate(
+        f"""document.querySelector('#v-bnd-chips-{JOB} [data-p="boundary:inlet"]').click()""")
+    said = live.evaluate(
+        f"""(document.getElementById('v-bnd-note-{JOB}')||{{}}).textContent
+              .replace(/\\s+/g, ' ').trim()""")
+    assert "ships no surface" in said, said
+    assert "highlight may draw" not in said, said
+
+
 def test_a_page_whose_only_surfaces_are_overlays_still_draws_them(live):
     """The share test alone would empty this viewport, because anything is more than 2% of
     nothing. A payload that draws only poor-cell sets is not a page whose overlays are covering
