@@ -19,7 +19,7 @@ export function mdBlock(raw){if(!raw)return'';const lines=String(raw).split('\n'
     if(l.trim()===''){out+='<br>';continue;}out+=mdInline(l)+'<br>';}
   if(inTbl)out+='</table>';if(inUl)out+='</ul>';
   return out.replace(/(<br>){3,}/g,'<br><br>').replace(/<br>$/,'');}
-export function fmtBytes(b){if(!b)return'-';if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';return(b/1048576).toFixed(1)+' MB';}
+export function fmtBytes(b){if(!b)return'-';if(b<1024)return b+' B';const u=['KB','MB','GB','TB'];let v=b/1024,i=0;while(v>=1024&&i<u.length-1){v/=1024;i++;}return v.toFixed(1)+' '+u[i];}
 
 
 export function fmtDur(ms){const t=Math.max(0,Math.round(ms/1000));
