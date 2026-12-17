@@ -61,6 +61,10 @@ def _fake_mmg(tmp_path: Path, body: str) -> str:
 
 
 def _box_model(gmsh, size=0.4):
+    # a fresh gmsh: one left open by an earlier test would take this box into its own model (the integration run,
+    # 16 Dec: 1,210 tetrahedra where the box has 95)
+    if gmsh.isInitialized():
+        gmsh.finalize()
     gmsh.initialize(interruptible=False)
     gmsh.option.setNumber("General.Terminal", 0)
     gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
