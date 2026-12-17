@@ -315,6 +315,8 @@ def test_tmp96_a_builds_reworks_run_in_a_row_and_say_each_with_its_numbers(tmp_p
     assert {v["rework"] for v in got["views"]} == {"c7"} and len(got["views"]) == 4
     assert "kept ones" in got["views"][3]["what"] and got["views"][3]["radius_mm"] < got["views"][0]["radius_mm"]
     assert np.load(tmp_path / LR.MADE_FILE).max() == 1                    # the cells c7 made, for the edge picture
+    tm = json.loads((tmp_path / "mesh_timing.json").read_text())                  # this build's own clock
+    assert set(tm["rework_s"]) == {"c7", "c8"} and tm["total_s"] >= tm["rework_s"]["c7"]
     assert len(calls) == 2                       # the base (on a copy), after the rework that changed the mesh
     q = json.loads((tmp_path / "mesh_quality.json").read_text())
     assert q["bodyfit"]["reworked"]["base"] == "b1" and q["layers_mean"] == 3.0
@@ -376,3 +378,20 @@ def test_tmp96_a_hole_in_two_parts_is_filled_part_by_part():
     F = LR.fill(P, T, lambda x: np.full(len(x), 2.0))
     vol = np.abs(LR._tet_volume(np.vstack([P * 1000.0, F["points_mm"]]), F["tets"])).sum()
     assert vol == pytest.approx(10 * 10 * 2 - 4 * 4 * 1, rel=1e-6)
+
+
+def test_tmp96_a_size_factor_halves_each_spot_and_keeps_the_grading():
+    """factor 0.5 on an area whose cells were 1 mm by the wall and 4 mm out: 0.5 mm and 2 mm, not one size for all."""
+    L = 200.0
+    P = np.array([[-L, -L, -L], [L, -L, -L], [L, L, -L], [-L, L, -L],
+                  [-L, -L, L], [L, -L, L], [L, L, L], [-L, L, L]]) / 1000.0
+    quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    T = np.array([t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])
+    inner = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]])
+    size_at = LR.graded_size(T, P, None, inner, np.array([1.0, 4.0]) * 0.5)
+    assert size_at(inner) == pytest.approx([0.5, 2.0], rel=1e-6)
+    words = LR.rework_words({"tool": "remesh_size", "where": {"point": [0, 0, 0], "radius_mm": 9},
+                             "args": {"factor": 0.5}},
+                            {"changed": False, "ok": True, "why": "nothing to change", "factor": 0.5,
+                             "median_mm": {"had": 2.0, "asked": 1.0}}, "b1")
+    assert words.startswith("cells 0.5x the size they had (middle size 2 -> 1 mm)")

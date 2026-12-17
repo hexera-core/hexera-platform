@@ -729,14 +729,21 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
             target = None
         elif tool == "remesh_size":
             have = float(np.median(edge_size(m, np.flatnonzero(area)))) * 1000.0
+            scale = None
             if args.get("size_mm"):
                 target = float(args["size_mm"])
             elif args.get("factor"):
-                target = have * float(args["factor"])
+                # each spot `factor` x the size it had, so the area keeps its grading (one size for the whole area
+                # made a blob: lab missile nose, 9,326 cells -> 294,000 at half the median, 6 mm cells at 1.2 mm)
+                scale = float(args["factor"])
+                target = None
+                rec["factor"] = scale
+                rec["median_mm"] = {"had": round(have, 4), "asked": round(have * scale, 4)}
             else:
                 rec["why"] = "remesh_size needs size_mm or factor"
                 return rec
-            rec["target_mm"] = round(target, 4)
+            if target is not None:
+                rec["target_mm"] = round(target, 4)
         else:
             rec["why"] = f"{tool!r} is not a hex core rework tool here (remesh_size, improve_quality)"
             return rec
@@ -746,6 +753,8 @@ def rework(case_dir, where: dict, tool: str, args: dict | None = None, *, wall_p
             return rec
         inner = cc[area] * 1000.0
         inner_size = edge_size(m, np.flatnonzero(area)) * 1000.0
+        if tool == "remesh_size" and target is None:
+            inner_size = inner_size * float(rec["factor"])
         aim = min(float(limit_deg), max(float(rec["before"]["area_worst_non_ortho"]), TET_FLOOR_DEG))
         rec["aim_non_ortho"] = round(aim, 3)
         best = None
@@ -1695,6 +1704,11 @@ def _where_words(where: dict) -> str:
 
 def _tool_words(tool: str, rec: dict, args: dict) -> str:
     if tool == "remesh_size":
+        if rec.get("factor") or (args.get("factor") and not args.get("size_mm")):
+            f = float(rec.get("factor") or args["factor"])
+            md = rec.get("median_mm") or {}
+            return (f"cells {f:g}x the size they had" + (f" (middle size {md['had']:g} -> {md['asked']:g} mm)"
+                                                          if md else ""))
         t = rec.get("target_mm") or args.get("size_mm")
         return f"cells of {float(t):g} mm" if t else "a new size"
     if tool == "improve_quality":
@@ -1909,6 +1923,10 @@ def run_reworks(workspace, *, bashrc: str) -> dict:
     record["rework"] = {"base": base, "rows": rows, "seconds": round(time.monotonic() - t0, 1)}
     record["built"] = {"route": "rework", "cells": q.get("cells")}
     (ws / R.REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    # this build's own clock (the copied case carried the base build's)
+    (ws / R.TIMING_FILE).write_text(json.dumps({
+        "rework_s": {str(r["id"]): (r.get("record") or {}).get("seconds") for r in rows},
+        "total_s": round(time.monotonic() - t0, 1)}))
     out = describe_native_result(returncode=0, args=[R.MODULE], stage="bodyfit",
                                  output="\n".join(r["note"] for r in rows))
     out.update(quality=q, bodyfit=record, timing={"total_s": round(time.monotonic() - t0, 1)})
