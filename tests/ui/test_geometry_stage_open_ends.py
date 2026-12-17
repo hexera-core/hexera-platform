@@ -1,4 +1,5 @@
-# Responsibility: Verify "Add an opening" lands on the hole the user clicks near - the check's own
+# Responsibility: Verify an opening added at a click (INFO-ONLY, 17 Dec: no button arms it on the panel any more; the
+# stage's own hook does, as the chat will) lands on the hole the user clicks near - the check's own
 # holes (cad/open_ends, the definition the upload's stickers share): a click into the hole of a
 # thin-walled tube snaps to its open rim, a click into a thick-walled tube's hole - or on the end
 # face around it, or on the wall just beside it - snaps to the inner loop, and the snapped centre,
@@ -75,30 +76,32 @@ def _check(faces: list | None = None, holes: list | None = None, kind: str = "bo
         "openings": [], "faces": faces or [], "holes": holes or []}}
 
 
-def _open(live, sid: str, skin: dict, check: dict) -> None:
+def _open(live, sid: str, skin: dict, check: dict, go: bool = False) -> None:
+    check = {**check, "go": go}
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__;
       const real = window.fetch.bind(window);
       window.fetch = (u, o) => String(u).includes('/geometry/__S__/check/skin')
         ? Promise.resolve(new Response(JSON.stringify(SKIN), {status: 200, headers: {'Content-Type': 'application/json'}}))
         : real(u, o);
-      window.__confirmed = window.__confirmed || {};
+      window.__confirmed = window.__confirmed || {}; window.__amended = window.__amended || {};
       const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
       window.__stages = window.__stages || {};
       window.__stages['__S__'] = await openGeometryStage('__S__', CHECK,
         async (body) => { window.__confirmed['__S__'] = body; return {message: 'ok'}; },
-        {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }});
+        {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }, amendMs: 50,
+         amend: async (_s, body) => { (window.__amended['__S__'] = window.__amended['__S__'] || []).push(body); return {ok: true}; }});
     })()""".replace("__SKIN__", json.dumps(skin)).replace("__CHECK__", json.dumps(check)).replace("__S__", sid),
         timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the geometry stage to initialise")
 
 
 def _click(live, sid: str, origin, toward) -> dict:
-    """Click along the ray from `origin` toward a point, as a click there does (the add button
-    armed); the opening it added, if any, its row, and where the stage stands after."""
+    """Click along the ray from `origin` toward a point, as a click there does (adding armed); the
+    opening it added, if any, its row, and where the stage stands after."""
     return live.evaluate(f"""(() => {{
       const h = window._vdbg['gstage:{sid}'], root = document.getElementById('gstage-{sid}');
-      if (!h.adding()) root.querySelector('.gc-add').click();
+      if (!h.adding()) h.arm(true);
       const o = {json.dumps(list(origin))}, t = {json.dumps(list(toward))};
       const a = h.addAt({{origin: o, dir: [t[0] - o[0], t[1] - o[1], t[2] - o[2]]}});
       const tr = a && root.querySelector('tr[data-id="' + a.id + '"]');
@@ -106,7 +109,7 @@ def _click(live, sid: str, origin, toward) -> dict:
                d: a && a.diameter_mm, at: a && a.centroid_mm, n: a && a.normal,
                size: tr ? tr.querySelector('.gc-dim').textContent.trim() : null,
                box: tr ? !!tr.querySelector('.gc-dia') : null, sure: tr ? tr.querySelector('.gc-conf').textContent.trim() : null,
-               hint: root.querySelector('.gc-tools-hint').textContent, tracing: h.tracing(), adding: h.adding(),
+               tracing: h.tracing(), adding: h.adding(),
                rows: root.querySelectorAll('.gc-table tbody tr').length}};
     }})()""")
 
@@ -128,7 +131,7 @@ def test_a_click_into_a_thin_walled_tubes_open_end_snaps_to_the_rim(live):
     assert abs(o["d"] - _equivalent_mm(R_OUT)) <= 0.05, o
     assert _near(o["n"], [-1.0, 0.0, 0.0], 1e-4), o                       # out of the part
     assert o["size"].startswith("99.9") and o["box"] is False and o["sure"] == "you", o
-    assert "hole" in o["hint"] and o["adding"] is False, o
+    assert o["adding"] is False, o
     far = _click(live, sid, (ox + LENGTH + 0.2, oy, oz - 0.1), (ox + LENGTH - 0.03, oy, oz + 0.01))
     assert far["end"] is True and _near(far["at"], [(ox + LENGTH) * 1000, oy * 1000, oz * 1000], 0.05), far
     assert _near(far["n"], [1.0, 0.0, 0.0], 1e-4), far
@@ -139,7 +142,8 @@ def test_a_click_into_a_thin_walled_tubes_open_end_snaps_to_the_rim(live):
 def test_a_thick_walled_tube_snaps_to_the_inner_loop_and_proceeds_with_it(live):
     sid = "open-thick"
     tris = _tube(R_OUT, R_IN)
-    _open(live, sid, _skin(tris), _check(holes=_holes(tris)))
+    _open(live, sid, _skin(tris), _check(holes=_holes(tris)), go=True)
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the facts to go on by themselves")
     ox, oy, oz = ORIGIN
     inner_mm = _equivalent_mm(R_IN)
     end0 = [ox * 1000, oy * 1000, oz * 1000]
@@ -155,23 +159,23 @@ def test_a_thick_walled_tube_snaps_to_the_inner_loop_and_proceeds_with_it(live):
     # right there - the nearest hole
     beside = _click(live, sid, (ox + 0.005, oy, oz + 0.4), (ox + 0.005, oy, oz + R_OUT))
     assert beside["end"] is True and abs(beside["d"] - inner_mm) <= 0.05 and _near(beside["at"], end0, 0.05), beside
-    # nothing at all along the ray: nothing happens, and the button stays armed
+    # nothing at all along the ray: nothing happens, and adding stays armed
     nothing = _click(live, sid, (ox + 0.15, oy + 0.3, oz + 0.4), (ox + 0.15, oy + 0.3, oz))
     assert nothing["added"] is False and nothing["tracing"] is None and nothing["adding"] is True, nothing
-    live.evaluate(f"document.getElementById('gstage-{sid}').querySelector('.gc-add').click()")
+    live.evaluate(f"window._vdbg['gstage:{sid}'].arm(false)")
 
-    # PROCEED: the snapped opening reaches the confirmation with its centre, size and direction
+    # SENT: the snapped opening reaches the server with its centre, size and direction (the facts went on by
+    # themselves when the stage opened, so the change goes as an amendment)
     live.evaluate(f"""(() => {{
-      const root = document.getElementById('gstage-{sid}');
-      root.querySelector('tr[data-id="{rim["id"]}"] .gc-x').click();
-      root.querySelector('tr[data-id="{beside["id"]}"] .gc-x').click();
-      root.querySelector('tr[data-id="{into["id"]}"] .gc-role').value = 'inlet';
-      root.querySelector('.gc-proceed').click();
+      const h = window._vdbg['gstage:{sid}'];
+      h.remove({rim["id"]}); h.remove({beside["id"]});
     }})()""")
-    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
-    body = live.evaluate(f"window.__confirmed['{sid}']")
+    live.wait_for(f"(window.__amended['{sid}'] || []).length && "
+                  f"window.__amended['{sid}'][window.__amended['{sid}'].length - 1].openings.length === 1",
+                  timeout=30, what="the change to be sent")
+    body = live.evaluate(f"window.__amended['{sid}'][window.__amended['{sid}'].length - 1]")
     (sent,) = body["openings"]
-    assert sent["role"] == "inlet" and abs(sent["diameter_mm"] - inner_mm) <= 0.05, sent
+    assert sent["role"] == "outlet" and abs(sent["diameter_mm"] - inner_mm) <= 0.05, sent
     assert _near(sent["centroid_mm"], end0, 0.05) and _near(sent["normal"], [-1.0, 0.0, 0.0], 1e-4), sent
     assert_clean(live, "the stage snapping to a thick wall's end")
 
@@ -190,17 +194,16 @@ def test_with_no_hole_there_the_stage_asks_for_its_edge_and_places_the_circle(li
 
     first = _click(live, sid, *on_face(10))
     assert first["added"] is False and first["tracing"] == 1 and first["rows"] == 0, first
-    assert "Couldn't find a hole here: click 2 more points around its edge" in first["hint"], first
     second = _click(live, sid, *on_face(130))
-    assert second["added"] is False and second["tracing"] == 2 and "1 more point" in second["hint"], second
+    assert second["added"] is False and second["tracing"] == 2, second
     third = _click(live, sid, *on_face(250))
     assert third["added"] is True and third["traced"] is True and third["shape"] == "circle", third
     assert abs(third["d"] - 82.0) < 0.2 and _near(third["at"], [ox * 1000, oy * 1000, oz * 1000], 0.2), third
     assert _near(third["n"], [-1.0, 0.0, 0.0], 1e-3), third             # toward the camera: out of the part
-    assert third["tracing"] is None and third["adding"] is False and "circle" in third["hint"], third
+    assert third["tracing"] is None and third["adding"] is False, third
     assert third["box"] is False and third["sure"] == "you", third
 
-    # ESC CANCELS a trace half way: no sticker, the button disarmed, the dots gone
+    # ESC CANCELS a trace half way: no sticker, adding disarmed, the dots gone
     _click(live, sid, *on_face(40))
     live.press("Escape", vk=27)
     after = live.evaluate(f"""(() => {{ const h = window._vdbg['gstage:{sid}'];
@@ -242,7 +245,7 @@ def test_a_real_click_on_the_canvas_into_the_hole_snaps_through_the_camera(live)
       const cam = h.cam();
       cam.setFocalPoint({ox + 0.05}, {oy}, {oz}); cam.setPosition({ox - 0.25}, {oy}, {oz + 0.12}); cam.setViewUp(0, 0, 1);
       h.render();
-      root.querySelector('.gc-add').click();
+      h.arm(true);
       const r = host.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
       return {{x, y, ray: h.rayAt(x, y), onCanvas: host.contains(document.elementFromPoint(x, y))}};
     }})()""")
@@ -257,7 +260,7 @@ def test_a_real_click_on_the_canvas_into_the_hole_snaps_through_the_camera(live)
     live.wait_for(f"window._vdbg['gstage:{sid}'].openings().length === 1", timeout=10, what="the click to add an opening")
     out = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{sid}'), tr = root.querySelector('.gc-table tbody tr');
-      return {{armed: root.querySelector('.gc-add').classList.contains('armed'),
+      return {{armed: window._vdbg['gstage:{sid}'].adding(),
                size: tr.querySelector('.gc-dim').textContent.trim(), sure: tr.querySelector('.gc-conf').textContent.trim()}};
     }})()""")
     assert out["armed"] is False, out

@@ -101,7 +101,7 @@ async def test_a_typed_flow_kind_answer_is_said_back_before_the_stage_line(monke
     out = world.answers[-1]
     assert out.stage_flow["flow"] == "internal"
     assert out.reply == f"{gh.DRAWING_MARK} Okay, flow through the part. Checking your part. It goes on by itself once the check " \
-                        "is done; if anything needs your OK, it will show on the right."
+                        "is done; anything I need from you, I'll ask here."
     assert flow.steps(world.session.messages)[-1] == flow.STAGE
 
 

@@ -1,7 +1,8 @@
 # Responsibility: Verify on the FEA stage in a real browser that a CAD file with no solid, while it is still being read
-# as a surface (SURF-18), shows no stop and no way out: Proceed is off, the hint beside it says the file is being read
-# as a surface and that this takes a few minutes, and the shell fold says it is reading the surface (never "you can
-# proceed now"). When the reading lands the same panel follows in place: Proceed on, the hint back, the surface line.
+# as a surface (SURF-18), shows no stop and no way out: it waits (nothing is sent), one quiet line says the file is
+# being read as a surface and that this takes a few minutes, and the shell fold says it is reading the surface (never
+# "you can proceed now"). When the reading lands the same panel follows in place, the line goes, the surface line
+# shows, and the part goes on by itself (INFO-ONLY, 17 Dec: nothing to press).
 # Boundaries: the views are the server's shapes, built here from application/surface_check's own words; the skin is
 # the mesh-as test's tube. Only the network is stood in for.
 from __future__ import annotations
@@ -40,30 +41,26 @@ def _check(pending: bool) -> dict:
 
 def _seen(live, sid: str) -> dict:
     return live.evaluate(f"""(() => {{
-      const root = document.getElementById('gstage-{sid}');
-      return {{blocked: !!root.querySelector('.fea-blocked'), off: root.querySelector('.gc-proceed').disabled,
-               hint: root.querySelector('.gc-hint').textContent,
+      const root = document.getElementById('gstage-{sid}'), b = root.querySelector('.fea-blocked');
+      return {{waiting: b ? b.classList.contains('fea-waiting') : null, line: b ? b.textContent : '',
+               proceed: !!root.querySelector('.gc-proceed'), sent: !!(window.__confirmed || {{}})['{sid}'],
                sum: (root.querySelector('.fea-sec-shell .fea-sec-sum') || {{}}).textContent || '',
                panel: root.querySelector('.fea-panel').textContent}}; }})()""")
 
 
 def test_a_surface_still_being_read_waits_with_no_dead_end(live):
     sid = "feasurfwait"
-    _open(live, sid, _check(True))
+    _open(live, sid, _check(True), go=True)
     s = _seen(live, sid)
-    assert not s["blocked"] and s["off"]
-    assert s["hint"] == surface_check.PENDING_WORDS
+    assert s["waiting"] is True and s["line"] == surface_check.PENDING_WORDS, s
+    assert not s["proceed"] and not s["sent"], s
     assert s["sum"].strip() == "reading the surface…"
-    # No dead end: nothing tells the user to wait for "coming" work, proceed early or upload again. The
-    # repair-choice box "Mesh my file as uploaded (skip CAD repair)" (#597) is a choice, not an instruction to upload.
-    panel = s["panel"].replace("Mesh my file as uploaded (skip CAD repair)", "")
+    # No dead end: nothing tells the user to wait for "coming" work, proceed early or upload again
+    panel = s["panel"]
     assert "coming" not in panel and "proceed now" not in panel and "upload" not in panel.lower()
-    # the reading lands: the same panel follows in place
+    # the reading lands: the same panel follows in place, and the part goes on by itself
     live.evaluate(f"window.__stages['{sid}'].update({json.dumps(_check(False))})")
-    live.wait_for(f"!document.querySelector('#gstage-{sid} .gc-proceed').disabled", timeout=20,
-                  what="Proceed to open once the surface is read")
-    s = _seen(live, sid)
-    assert not s["blocked"] and s["hint"] == "Right part, right unit?"
-    assert "It is meshed as a shell" in s["panel"]
     assert _proceed(live, sid) is not None
+    s = _seen(live, sid)
+    assert s["waiting"] is None and "It is meshed as a shell" in s["panel"], s
     assert_clean(live, "a surface stage that waited for its reading")

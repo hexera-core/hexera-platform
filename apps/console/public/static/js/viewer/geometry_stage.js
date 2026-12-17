@@ -1,30 +1,28 @@
 // Responsibility: Show the geometry check as a stage the user can orient in - the part in 3D drawn
-// the way a CAD viewer draws it, a numbered sticker on every opening, and the panel beside it
-// where names and roles are confirmed, stickers added or removed. A whole thermal model (an ECXML
+// the way a CAD viewer draws it, a numbered sticker on every opening, and the panel beside it: a
+// read-only card of what the check found (INFO-ONLY, Areen 17 Dec). A whole thermal model (an ECXML
 // upload) gets its own mode instead: the parts in the colours of the panel's list, picked from
 // either side, the case seen through, the file's air box as faint lines - and no stickers.
 // Owns: its vtk.js scene (the skin, its edges, the lights), which marks are shown on it (the marks
 // themselves are drawn by scene/marks.js), the naming state of the panel, the measuring ruler, and the takeover of the
 // workbench while the check is open.
 // Boundaries: it decides nothing about the geometry - positions, sizes and proposals arrive from
-// the check, the holes an added opening snaps to among them - and it starts no run; confirming
-// is the callback it was handed.
+// the check - and it starts no run: it sends the measured facts on by itself (the callback it was
+// handed), and the chat's plan bar is the one Proceed. Every decision is made in the chat.
 
 /* THE GEOMETRY STAGE.
  *
- * The stage opens the moment the part is measured, with the measuring step's own labels under a
- * banner that says what is happening, and fills in the model's labels when they arrive - the
- * user is already turning the part while the model thinks, and can fix the labels and proceed
- * without waiting for it. Proceeding settles the stage: its panel goes, the part stays beside the
- * conversation for the rest of the intake (the notes' parts are drawn on it), and the conversation
- * carries on where it was. The stage goes when the run starts (viewer/intake_view.js).
+ * The stage opens the moment the part is measured, with the measuring step's own labels, and fills
+ * in the model's labels when they arrive - the user is already turning the part while the model
+ * thinks. Its panel only says what was found; once the facts are in, the stage sends them on by
+ * itself and the chat's plan carries the one Proceed. The part stays beside the conversation for
+ * the rest of the intake, and goes when the run starts (viewer/intake_view.js).
  */
-import { addNote, amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface, getThickness, removeNote } from "../api/endpoints.js";
+import { amendGeometryCheck, getEdgeHealth, getGeometrySkin, getPlanSizes, getShellSurface, getThickness } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
-import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, editsLine, extentAlong, followOpenings, followSuggestion,
-  followUnit, formHtml, markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
-  unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
-import { bindFeaPanel, bindMeasure, bindOffers, dropPlan, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followOffers, followPlan, offerHtml, settlePlan, interfaceMarks,
+import { applyFlow, bindAxis, bindUnit, changedAnswers, CLOSED, extentAlong, followOpenings, followSuggestion,
+  followUnit, formHtml, goesOnLater, noteDrawn, markConfirmed, readExternal, readForm, rowHtml, shown, sizeWords, tableHead, unitOf } from "../render/geometry_form.js";
+import { bindFeaPanel, bindMeasure, bindOffers, dropPlan, effectiveMeshAs, feaHolds, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followOffers, followPlan, readFeaForm, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
 import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
@@ -58,10 +56,9 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    small flat marks of a fixed size on screen (scene/marks.js, styled in theme.css), in the page's
    stone ink, the chosen one in the product's crimson. The two theme colours are read when a stage
    opens; the values here are only the fallback. */
-/* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
+/* VER-hold: the stage waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
 export const HOLD_MS = 60 * 1000;
-export const HOLD_WORDS = "Still measuring your part: its openings and the clean check. Proceed opens when they land, or in a minute at most.";
-export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
+export const HOLD_WORDS = "Still measuring your part: its openings and the clean check. It goes on when they land, or in a minute at most.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
 // the top of the viewport gradient (near-black charcoal), the same backdrop as the delivered mesh (14 Dec)
@@ -187,18 +184,54 @@ function bindStageTools(box, sessionId, s) {
 /** The panel's header: the file as it was uploaded (the part's name when the server has no file name), its size
  *  in one sensible unit, and - only when the part carries stickers - one short muted hint. */
 function leadHtml(p) {
-  const size = sizeWords(p);
   const tip = (p.openings || []).length ? `<p class="gc-tip">Click a sticker on the part to edit it.</p>` : "";
+  const size = sizeWords(p);
   return `<div class="gc-part"><b class="gc-file">${esc(p.file || p.part || "the part")}</b>`
     + `${size ? `<span class="gc-size">${esc(size)}</span>` : ""}</div>${tip}`;
+}
+
+/* THE PART IS DRAWN WHEN IT CAN BE (Areen, 17 Dec: same part, same route, same panel - every time). The panel and its
+   going-on never wait on the picture, and nothing else stands in for it: a skin not stored yet, or a slow load, is
+   tried again a few times with a quiet line on the canvas; a part that cannot be drawn here at all says so there, its
+   facts beside it as always. `draw(surf)` builds the scene. Resolves after the first try. */
+const DRAW_AGAIN_MS = [3000, 6000, 12000, 24000, 48000];
+async function drawWhenAble(box, sessionId, draw, what = "part", again = DRAW_AGAIN_MS) {
+  const sayLoad = (text) => {
+    const el = document.getElementById("gs-load-" + sessionId);
+    if (el) el.innerHTML = `<div>${esc(text)}</div>`;
+  };
+  let tries = 0;
+  const attempt = async () => {
+    if (!box.isConnected) return;
+    let surf = null;
+    try {
+      await loadVtk();
+      surf = await getGeometrySkin(sessionId);
+    } catch (e) {
+      console.warn(`the ${what} is not drawn yet:`, e && e.message);
+      if (!box.isConnected) return;
+      if (tries >= again.length) { sayLoad(`The ${what} could not be drawn here. Its facts are beside it.`); return; }
+      sayLoad(`Drawing the ${what}…`);
+      setTimeout(attempt, again[tries++]);
+      return;
+    }
+    if (!box.isConnected) return;
+    try {
+      draw(surf);
+      document.getElementById("gs-load-" + sessionId)?.remove();
+    } catch (e) {
+      console.warn(`the ${what} could not be drawn:`, e && e.message);
+      sayLoad(`The ${what} could not be drawn here. Its facts are beside it.`);
+    }
+  };
+  await attempt();
 }
 
 /** Open the check as a stage. `d` is the check the API served (its `proposal` is what is shown;
  *  `named: false` opens the stage with the measuring step's labels under a banner that says what
  *  is happening, and `update` brings the model's when they arrive), `confirm(body)` records the
  *  answer, `opts.retry(step)` runs a step of the check again and resolves to the check as it then
- *  stands. `opts.fallback()` is called instead when the stage cannot be drawn - no skin, no
- *  WebGL - so the user still gets the card. */
+ *  stands. Every route opens the same way: the part (drawn when it can be) and one read-only panel beside it. */
 export async function openGeometryStage(sessionId, d, confirm, opts) {
   opts = opts || {};
   // A WHOLE THERMAL MODEL (an ECXML upload) is shown as the file's own model, not as a part with
@@ -206,19 +239,16 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   if (d && d.thermal) return openThermalStage(sessionId, d, confirm, opts);
   // AN FEA PART (the user's words said structural) is shown as itself: its size, unit, bodies and
   // clean check - no flow form, no openings, no stickers
-  if (d && d.fea) return openFeaStage(sessionId, d, confirm, opts);
+  if (d && (d.fea || d.route === "fea")) return openFeaStage(sessionId, d, confirm, opts);
   // RENDER FIRST: nothing said yet - the part alone, ready to be clicked on, the chat open beside it
   if (d && d.view) return openPartView(sessionId, d, opts);
   const p = d.proposal || {};
-  // what the check proposed, kept apart from the form the user edits: Proceed says back what changed
-  let served = servedProposal(null, p);
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  // opened by the user's words: the panel is the information tab (what we found, no questions) - see INFO_TAB
-  const box = document.createElement("div"); box.className = "viewer gc-stage" + (d.go ? " auto-go info-tab" : ""); box.id = id;
+  // the panel is the information tab - what we found, no questions (INFO_TAB, INFO-ONLY): one layout, every time
+  const box = document.createElement("div"); box.className = "viewer gc-stage info-tab"; box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel">
       <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
-      <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
       <div class="gc-lead">${leadHtml(p)}</div>
       <div class="gc-info" role="status"></div>
       <div class="gc-form">${formHtml(p)}</div>
@@ -229,71 +259,46 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
     </div>`;
   const taken = takeOver(box, opts.anchorEl);
-  // THE INTAKE'S ONE VIEWER: the stage stays, settled, after Proceed, until the run starts (intake_view.js)
-  const stopAll = () => { clearTimeout(stallTimer); if (scene) scene.stop(); taken(); };
+  // THE INTAKE'S ONE VIEWER: the stage stays, settled, once the facts are sent on, until the run starts (intake_view.js)
+  const stopAll = () => { clearTimeout(stallTimer); clearTimeout(holdTimer); if (scene) scene.stop(); taken(); };
   holdIntake(box, stopAll);
   const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
   const panel = box.querySelector(".gc-panel");
   const form = panel.querySelector(".gc-form");
+  const redraw = () => {
+    panel.querySelector(".gc-lead").innerHTML = leadHtml(p);
+    form.innerHTML = formHtml(p);
+    applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindPerforated();
+    if (scene) scene.rebind();
+  };
   applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form);
-  const banner = panel.querySelector(".gc-banner");
-  /* THE FORM IS NEVER LOCKED. The user can fix the measuring step's labels and proceed at any
-     point; the banner says what is happening around them - whether the file said its unit (a
-     triangle file carries none; the unit box beside the sizes is where to say, or the chat),
-     whether the model was asked to name the openings, whether it answered, or gave up - and
-     what to do about it. */
-  let naming = false, stalled = false, unitNeeded = !!d.unit_needed, shown = "";
+  /* THE INFO LINE says what is happening, in plain words and never a question: whether the file said its unit,
+     whether the openings are still being named, whether the part is still measured - the answers are the chat's. */
+  let naming = false, stalled = false, failedWhy = "", unitNeeded = !!d.unit_needed;
   // the stage opened on the quick preview of a big file: the full reading is still to land
-  let previewShown = d.preview === "running", holdTimer = null;
+  let previewShown = d.preview === "running", holdOver = false, holdTimer = null;
   const STALL_MS = opts.stallMs || 3 * 60 * 1000;
-  let askedAt = null, stallTimer = null;
-  function showBanner(text, cls, retryStep) {
-    banner.hidden = !text; banner.className = "gc-banner" + (cls ? " " + cls : "");
-    banner.querySelector(".gc-banner-text").textContent = text || "";
-    const act = banner.querySelector(".gc-banner-act"); act.innerHTML = "";
-    if (text && retryStep && opts.retry) {
-      // THE WAY ON when the naming gave up: run it again from here, over the same facts
-      const b = document.createElement("button"); b.type = "button"; b.className = "gc-retry"; b.textContent = "Try again";
-      b.onclick = () => {
-        b.disabled = true; b.textContent = "Starting…";
-        Promise.resolve(opts.retry(retryStep))
-          .then((d3) => { askedAt = null; stalled = false; shown = ""; update(d3); })
-          .catch((e) => { showBanner("Could not run it again: " + ((e && e.message) || "try later"), "warn", retryStep); });
-      };
-      act.appendChild(b);
-    }
-  }
-  function stateBanner() {
-    if (unitNeeded) return ["The file does not say its unit: check the size and pick the unit below. The names are the measuring step's own - fix them and proceed.", ""];
-    if (naming) return ["Naming the openings… turn the part meanwhile, or fix the names and proceed now.", "busy"];
-    if (stalled) return ["The naming is taking longer than usual. These names are the measuring step's own: fix them and proceed, or wait.", "warn"];
-    return ["These names are the measuring step's own: fix them here and proceed.", ""];
-  }
-  function showState() {
-    const key = ["scouted", naming, stalled, unitNeeded].join("|");
-    if (key === shown) return;                 // the poll repeating a state changes nothing
-    shown = key;
-    const [text, cls] = stateBanner();
-    showBanner(text, cls);
-    form.classList.toggle("gc-naming", naming);
-    drawInfo();
-  }
-  /* INFO_TAB: the information tab is the form itself, its questions out of sight (theme.css) and every value still
-     the user's to change. The banner is a question's place, so the tab says only that the naming is at work. */
+  let askedAt = null, stallTimer = null, said = "", go = null;
   const info = panel.querySelector(".gc-info");
   function drawInfo() {
     if (!info) return;
-    const html = naming && box.classList.contains("info-tab")
-      ? `<span class="gc-spin" aria-hidden="true"></span> Naming the openings…` : "";
-    if (info.innerHTML !== html) info.innerHTML = html;
+    const line = said ? esc(said)
+      : naming ? `<span class="gc-spin" aria-hidden="true"></span> Naming the openings…`
+      : previewShown && !holdOver ? esc(HOLD_WORDS)
+      : stalled ? "The naming is taking longer than usual: the measured names below are used."
+      : failedWhy ? esc(`The naming step gave up${failedWhy === "-" ? "" : ` (${failedWhy})`}: the measured names below are used.`)
+      : unitNeeded ? esc(`The file does not say its unit: ${unitOf(p) === "mm" ? "millimetres" : unitOf(p)} assumed. Say the unit in the chat if it is another.`)
+      : "";
+    if (info.innerHTML !== line) info.innerHTML = line;
   }
+  function say(text) { said = text || ""; drawInfo(); }
   drawInfo();
-  /* AN EDIT AFTER THE SCREEN WENT ON (Areen, 11 Dec: "can u still remove stuff, add openings, etc?"). Before Proceed
-     an edit is simply on the form, and Proceed (pressed by itself or by the user) sends it. After it, each change is
-     sent again as an amendment a moment later - the server replaces the answer it holds, in place, with no chat turn -
-     and one quiet line under the tab says it was kept. Once the run has started the server refuses it, and the line
-     says the change was not used. */
-  let saved = null, amendTimer = null;            // the answer the server holds (JSON), once confirmed
+  if (previewShown) holdTimer = setTimeout(() => { holdOver = true; drawInfo(); }, opts.holdMs || HOLD_MS);
+  /* WORDS AFTER THE FACTS WENT ON (the chat changes a flow, a unit, an opening after the stage sent them): the answer
+     is sent again as an amendment - the server replaces the answer it holds, in place, with no chat turn - and one
+     quiet line under the panel says it was kept. Once the run has started the server refuses it, and the line says
+     the change was not used. */
+  let saved = null, amendTimer = null;            // the answer the server holds (JSON), once sent
   const amendLine = panel.querySelector(".gc-amend");
   function sayAmend(text, state) {
     amendLine.hidden = !text; amendLine.textContent = text || ""; amendLine.dataset.state = state || "";
@@ -321,31 +326,28 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
         : `Not saved: ${why || "try again"}`, "warn");
     }
   }
+  // A CHANGE ON THE PANEL (a name, a role, an opening added or removed, the flow direction, the far field, the ground)
+  // is sent as an amendment a moment later, as the chat's words are: no Proceed here - the chat's plan bar is the one
   form.addEventListener("change", queueAmend);
-  // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while
-  // the banner says so and stops waiting. The model's names still fill any row the user has
-  // not touched when they do arrive.
+  form.addEventListener("input", queueAmend);
+  // the chat's next message (its Proceed above all) waits for a change still on its way (intake_view.flushIntake)
+  box.flushChanges = async () => { clearTimeout(amendTimer); amendTimer = null; await amend(); };
+  // A NAMING THAT NEVER COMES: once the model was asked, if nothing has arrived after a while the line says so and
+  // the measured names are used. The model's names still fill the rows when they do arrive.
   function noteAsked(d1) {
     if (!(d1 && d1.naming_requested) || askedAt !== null) return;
     askedAt = Date.now();
     clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => { if (!naming) return; naming = false; stalled = true; showState(); }, STALL_MS);
+    stallTimer = setTimeout(() => {
+      if (!naming) return;
+      naming = false; stalled = true; drawInfo();
+      if (box.dataset.wait === "naming") { delete box.dataset.wait; if (go) go.kick(); }   // the measured names go on
+    }, STALL_MS);
   }
-  if (d.named === false) { naming = !!d.naming_requested; noteAsked(d); showState(); }
+  if (d.named === false) { naming = !!d.naming_requested; noteAsked(d); drawInfo(); }
 
   let scene = null;
-  try {
-    await loadVtk();
-    const surf = await getGeometrySkin(sessionId);
-    scene = initScene(sessionId, box, surf, p);
-    document.getElementById("gs-load-" + sessionId)?.remove();
-  } catch (e) {
-    // the stage is a better way to answer the same form, never the only way
-    console.warn("geometry stage unavailable, showing the card instead:", e && e.message);
-    release();
-    if (opts.fallback) opts.fallback();
-    return null;
-  }
+  await drawWhenAble(box, sessionId, (surf) => { scene = initScene(sessionId, box, surf, p); }, "part", opts.drawAgainMs);
 
   /* A PERFORATED PLATE OR A GRILLE (INS-23): the three answers to "Flow goes through the holes?". Yes keeps the
      plate's two sides (or the grille's one lid) as the openings; "each hole is its own passage" brings back the
@@ -369,109 +371,64 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       form.innerHTML = formHtml(p);
       if (scene) scene.rebind();               // the pins of the openings swapped out go first
       p.openings = want;
-      form.innerHTML = formHtml(p);
-      applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindProceed(); bindPerforated();
-      if (scene) scene.rebind();
+      redraw();
+      queueAmend();
     }; });
   }
   let plateOpenings = null;
   bindPerforated();
 
-  function bindProceed() {
-    const btn = form.querySelector(".gc-proceed"), hint = form.querySelector(".gc-hint");
-    // VER-hold: WHILE THE PART IS STILL MEASURED, Proceed waits - the preview's "solid body, flow around it, no
-    // openings" is nobody's answer (case 6, 10 Dec: "flow inside this pipe elbow" declared as flow around it). It
-    // opens when the full reading lands, or after HOLD_MS with the line saying what is not known yet.
-    if (previewShown && !holdTimer) {
-      btn.disabled = true; hint.textContent = HOLD_WORDS;
-      holdTimer = setTimeout(() => {
-        if (!previewShown) return;
-        btn.disabled = false; hint.textContent = HOLD_LATE_WORDS;
-      }, opts.holdMs || HOLD_MS);
-    }
-    btn.onclick = async () => {
-      // an opening placed off any measured face has no size until the user types one; the
-      // confirm never receives a mouth of no size
-      const blank = [...form.querySelectorAll("tr:not([hidden]) .gc-dia")].find((i) => !(Number(i.value) > 0));
-      if (blank) {
-        const tr = blank.closest("tr");
-        hint.textContent = `Opening ${tr ? tr.dataset.id : ""} needs a size first: type how many mm across.`;
-        blank.focus();
-        return;
-      }
-      // THE UNIT IS PICKED, NOT PASSED: when the part's size makes the unit in effect doubtful
-      // ("117 mm" for a wind turbine blade) Proceed never takes either reading in silence
-      if (unitChoiceNeeded(p)) {
-        hint.textContent = unitChoiceHint(p);
-        const pick = form.querySelector(".gc-unit") || form.querySelector(".gc-pick"); if (pick) pick.focus();
-        return;
-      }
-      const body = readForm(form, p);
-      btn.disabled = true; btn.textContent = "Confirming…";
-      try {
-        await confirm(body, editsLine(served, body, p));     // the chat says back what the user changed
-        if (box.classList.contains("info-tab")) {
-          // the tab stays editable: what is changed from now on is sent as an amendment (amend, above) - and a
-          // change made while this confirm was on its way goes at once
-          saved = JSON.stringify(body);
-          const acts = form.querySelector(".gc-actions"); if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed</span>';
-          if (JSON.stringify(readForm(form, p)) !== saved) queueAmend();
-        } else markConfirmed(form);
-        settleIntake(box);               // the form goes; the part stays beside the conversation
-      } catch (e) {
-        btn.disabled = false; btn.textContent = "Proceed";
-        hint.textContent = "Could not confirm: " + ((e && e.message) || "try again");
-      }
-    };
-  }
-  bindProceed();
+  /* GOING ON BY ITSELF (INFO-ONLY): the facts are sent the moment nothing is still to come - not the part still being
+     measured (the preview, at most HOLD_MS), not the naming the chat waits on, not the chat's one open question.
+     Nothing here waits on a button: there is none. */
+  // a part still being named waits for the names (or the chat's grace, composer NAMING_GRACE_MS) before it goes on
+  if (!d.confirmed && (d.status !== "ready" || d.named === false) && d.status !== "failed") box.dataset.wait = "naming";
+  // answered already (a reload after the facts went on): nothing is sent again
+  go = d.confirmed ? null : autoGo(box, {
+    ready: () => ((previewShown && !holdOver) || box.dataset.wait ? null : ""),
+    body: () => readForm(form, p),
+    send: async (body) => {
+      await confirm(body, "");
+      saved = JSON.stringify(body);
+      markConfirmed(form);
+      settleIntake(box);               // the part stays beside the conversation
+      if (JSON.stringify(readForm(form, p)) !== saved) queueAmend();   // words that landed while it was on its way
+    },
+    say,
+  });
 
-  /** The check moved on. Scouted: only the banner and Proceed follow it. Ready: the form is
-   *  re-drawn from the model's proposal and the banner goes. Failed: the naming gave up, or
-   *  never answered - the measuring step's labels stand, and the naming can be run again from
-   *  here. Positions and sizes are the code's and do not move; the stickers stay where they are. */
+  /** The check moved on. Scouted: only the info line follows it. Ready: the panel is re-drawn from the model's
+   *  proposal. Failed: the naming gave up, or never answered - the measuring step's labels stand (the chat's live
+   *  line offers the naming again). Positions and sizes are the code's and do not move. */
   function update(d2) {
     if (!d2) return;
     if (scene && d2.preview !== "running") scene.loadHealth();    // VIEW-1: stored with the full reading
     unitNeeded = !!d2.unit_needed;
     const q = d2.proposal || {};
-    if (d2.proposal) served = servedProposal(served, d2.proposal);
-    followUnit(panel, p, q.unit, q.unit_basis);      // a unit settled in the chat reaches an untouched box
+    followUnit(panel, p, q.unit, q.unit_basis);      // a unit settled in the chat reaches the panel
     followSuggestion(panel, p, q.unit_suggestion);   // the other reading, as the server now sees it
     if ((d2.status === "scouted" || d2.status === "ready") && previewShown && d2.preview !== "running"
         && !d2.named_on_preview) {
-      // THE FULL READING LANDED on a stage opened on the quick preview of a big file: its openings,
-      // flat faces and holes come in - unless the user already set openings of their own, which
-      // stand; what they changed on the form stays either way
+      // THE FULL READING LANDED on a stage opened on the quick preview of a big file: its openings, flat faces and
+      // holes come in - unless openings already stand, which stay
       previewShown = false;
-      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
-      { const b = form.querySelector(".gc-proceed"), h = form.querySelector(".gc-hint");
-        if (b && b.textContent === "Proceed") b.disabled = false;
-        if (h && (h.textContent === HOLD_WORDS || h.textContent === HOLD_LATE_WORDS)) h.textContent = ""; }
+      clearTimeout(holdTimer); holdTimer = null;
       const p2 = d2.proposal || {};
       if (!(p.openings || []).length) {
-        // the poll may meet the full reading already named (ready): it comes in the same way, and
-        // the ready re-draw below then takes the model's words onto these openings
-        const chosen = p.unit_touched ? { unit: p.unit, unit_basis: p.unit_basis, unit_touched: true } : {};
-        // the flow axis the user turned and the reference length they typed outlive it, as on the
-        // ready re-draw
-        const answered = {};
-        if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false, flow_axis_touched: true });
-        if (p.reference_length_typed) Object.assign(answered, { reference_length_mm: p.reference_length_mm, reference_length_typed: true });
-        p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
-        // THE SKIN WAS DRAWN AT THE PREVIEW'S SCALE: a naming that re-read the part in another unit
-        // serves lengths at the new one, so they are read back at the drawing's (the server re-reads
-        // the form from `scale_to_m` on confirm, as for every length on this stage)
+        // THE SKIN WAS DRAWN AT THE PREVIEW'S SCALE: a naming that re-read the part in another unit serves lengths
+        // at the new one, so they are read back at the drawing's (the server re-reads every length from
+        // `scale_to_m` on confirm, as for every length on this stage)
         const mine = p.scale_to_m || 0.001, theirs = p2.scale_to_m || mine;
         const back = Math.abs(theirs - mine) > 1e-12 ? mine / theirs : 1;
         const incoming = back === 1 ? p2 : Object.fromEntries(Object.entries(p2)
           .filter(([k]) => !/^(scale_to_m|unit|unit_basis|unit_assumed)$/.test(k))
           .map(([k, v]) => [k, atScale(k, v, back)]));
-        Object.assign(p, incoming, chosen, answered, p.user_set);
-        panel.querySelector(".gc-lead").innerHTML = leadHtml(p);
-        form.innerHTML = formHtml(p);
-        applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindProceed(); bindPerforated(); scene.rebind();
-        shown = "";
+        const answered = {};
+        if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false, flow_axis_touched: true });
+        if (p.reference_length_typed) Object.assign(answered, { reference_length_mm: p.reference_length_mm, reference_length_typed: true });
+        p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
+        Object.assign(p, incoming, answered, p.user_set);
+        redraw();
       } else {
         if (p2.faces) p.faces = p2.faces;
         if (p2.holes) p.holes = p2.holes;
@@ -480,87 +437,78 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     if (d2.status === "scouted") {
       if (d2.naming_requested && !stalled) naming = true;
       noteAsked(d2);
-      showState();
+      drawInfo();
       return;
     }
     clearTimeout(stallTimer);
     naming = false; stalled = false;
-    form.classList.remove("gc-naming");
     const p2 = d2.proposal || {};
-    const failed = d2.status === "failed";
-    if (!failed) {
-      // keep the code's measurements, take the model's words - IN PLACE: the scene holds the
-      // same object, and what the user adds or removes there is what Proceed reads. A row the
-      // user already changed (after a stall opened the form) keeps the user's words.
+    if (d2.status !== "failed") {
+      failedWhy = "";
+      // keep the code's measurements, take the model's words - IN PLACE: the scene holds the same object
       const byId = new Map((p2.openings || []).map((o) => [o.id, o]));
-      const typed = new Map([...form.querySelectorAll(".gc-table tbody tr")].map((tr) => [Number(tr.dataset.id),
+      // a row the user already changed keeps the user's words
+      const typedRows = new Map([...form.querySelectorAll(".gc-table tbody tr")].map((tr) => [Number(tr.dataset.id),
         { name: (tr.querySelector(".gc-name") || {}).value, role: (tr.querySelector(".gc-role") || {}).value }]));
       const merged = (p.openings || []).map((o) => {
-        const m = byId.get(o.id), u = typed.get(Number(o.id));
+        const m = byId.get(o.id), u = typedRows.get(Number(o.id));
         if (u && u.name !== undefined && (u.name !== (o.name || "") || u.role !== o.role)) return { ...o, name: u.name, role: u.role };
         return m ? { ...o, name: m.name, role: m.role, confidence: m.confidence } : o; });
-      // THE STAGE KEEPS THE SCOUT'S OWN NUMBERS. A naming that re-read the facts in the confirmed
-      // unit serves them re-read, but the scene and its skin were drawn from the scout's reading,
-      // so every length here stays in it: the unit box says which unit that is, and the server
-      // re-reads the form from `scale_to_m` when it is confirmed. Only the words move.
+      // THE STAGE KEEPS THE SCOUT'S OWN NUMBERS. A naming that re-read the facts in the confirmed unit serves them
+      // re-read, but the scene and its skin were drawn from the scout's reading, so every length here stays in it:
+      // the unit row says which unit that is, and the server re-reads every length from `scale_to_m`. Only the
+      // words move.
       const mine = p.scale_to_m || 0.001, theirs = p2.scale_to_m || mine;    // a missing scale is the display's default
       const rescaled = Math.abs(theirs - mine) > 1e-12;
       const words = rescaled ? Object.fromEntries(Object.entries(p2).filter(([k]) => !/_mm$|_m$|^faces$|^holes$/.test(k))) : p2;
-      // a unit the user set in the box outlives the re-draw; a served one fills an untouched box
-      const chosen = p.unit_touched ? { unit: p.unit, unit_basis: p.unit_basis, unit_touched: true } : {};
-      // so do the flow axis the user turned and the reference length they typed; an untyped
-      // length is the part's length along the axis that stands
       const answered = {};
       if (p.flow_axis_touched) Object.assign(answered, { flow_axis: p.flow_axis, flow_axis_guessed: false });
       if (p.reference_length_typed) answered.reference_length_mm = p.reference_length_mm;
-      // ...and so does every other answer the user changed on the form - the kind, the flow, the
-      // far-field box, the ground - which the re-draw used to put back to the check's values
+      // ...and every other answer the user changed on the panel - the kind, the flow, the far field, the ground
       p.user_set = { ...(p.user_set || {}), ...changedAnswers(form) };
-      Object.assign(p, words, { openings: merged }, chosen, answered, p.user_set);
+      Object.assign(p, words, { openings: merged }, answered, p.user_set);
       if (p.flow_axis_touched && !p.reference_length_typed) {
         const along = extentAlong(p, p.flow_axis); if (along !== null) p.reference_length_mm = along;
       }
-      panel.querySelector(".gc-lead").innerHTML = leadHtml(p);
-      form.innerHTML = formHtml(p);
-      applyFlow(form); bindUnit(panel, p); bindAxis(form, p); noteDrawn(form); bindProceed(); bindPerforated(); scene.rebind();
-      shown = "ready"; showBanner("");
+      redraw();
     } else {
-      const key = "failed|" + (d2.reason || "");
-      if (key !== shown) {
-        shown = key;
-        showBanner("The naming step gave up" + (d2.reason ? " (" + d2.reason + ")" : "")
-          + ". The names below are the measuring step's own: fix them and proceed"
-          + (d2.retry && opts.retry ? ", or try the naming again." : "."), "warn", d2.retry);
-      }
+      failedWhy = d2.reason || "-";
+      if (box.dataset.wait === "naming") delete box.dataset.wait;   // the naming gave up: the measured names go on
     }
     drawInfo();
-    scene.refresh();
+    if (scene) scene.refresh();
+    if (saved !== null) queueAmend();
+    if (go) go.kick();
   }
 
-  /** THE FLOW THE USER SAID IN THE CHAT (the flow-kind question's buttons): "The fluid flows" and "The file is"
-   *  take it, as if the user had picked them, so Proceed confirms what they answered. */
-  function preset(said) {
-    const pick = (cls, v) => {
-      const el = form.querySelector(cls);
-      if (!el || !v || el.value === v || ![...el.options].some((o) => o.value === v)) return;
-      el.value = v; el.dispatchEvent(new Event("change", { bubbles: true }));
-    };
-    pick(".gc-kind", (said || {}).input_kind);
-    pick(".gc-flow", (said || {}).flow);
+  /** THE FLOW THE USER SAID IN THE CHAT (the flow-kind question's buttons, or their words): the proposal takes it,
+   *  the panel is drawn again, and the facts go on with it - or, already sent, go again as an amendment. */
+  function preset(saidNow) {
+    const s2 = saidNow || {};
+    const set = {};
+    if (s2.input_kind && s2.input_kind !== p.input_kind) set.input_kind = s2.input_kind;
+    if ((s2.flow === "internal" || s2.flow === "external") && s2.flow !== p.flow) set.flow = s2.flow;
+    if (Object.keys(set).length) {
+      // the names and roles typed on the panel outlive the re-draw
+      form.querySelectorAll(".gc-table tbody tr").forEach((tr) => {
+        const o = (p.openings || []).find((x) => Number(x.id) === Number(tr.dataset.id)); if (!o) return;
+        const n = tr.querySelector(".gc-name"), r = tr.querySelector(".gc-role");
+        if (n) o.name = n.value; if (r) o.role = r.value;
+      });
+      p.user_set = { ...(p.user_set || {}), ...changedAnswers(form), ...set };
+      Object.assign(p, set);
+      redraw(); if (scene) scene.refresh();
+      if (saved !== null) queueAmend();
+    }
     box.dataset.answered = "1"; delete box.dataset.wait;   // answered in the chat: the screen goes on by itself
+    if (go) go.kick();
   }
 
-  if (d.go) goOnByItself(box);
   return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming,
-    // RENDER FIRST: the screen goes on by itself only once the part is named ("naming") and the chat has its answer
-    // to the one question asked there ("ask"; answered, `preset` lets it go)
+    // RENDER FIRST: the screen goes on by itself once the part is named ("naming") and the chat has its answer to the
+    // one question asked there ("ask"; answered, `preset` lets it go)
     hold: (why) => { if (!(why === "ask" && box.dataset.answered)) box.dataset.wait = why; },
-    goOn: () => { if (box.dataset.wait === "naming") delete box.dataset.wait; },
-    // D1 (the yacht, 11 Dec: 9 min of naming with no Proceed): a naming that runs long never keeps the screen from
-    // the user - the panel shows, with its Proceed, on the measured part; the names land on it when they come
-    // D1-ui: Proceed SHOWN for the user to go on now with the measured part; the screen still goes on by itself
-    // when the naming lands (auto-go and the naming wait stay)
-    showProceed: () => { box.classList.add("go-shown"); } };
+    goOn: () => { if (box.dataset.wait === "naming") delete box.dataset.wait; if (go) go.kick(); } };
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */
@@ -1568,7 +1516,7 @@ function initScene(sessionId, box, surf, p) {
   window._vdbg["gstage:" + sessionId] = {
     pins: () => pins.length, spots: () => spots.map((s) => s.id), selected: () => sel,
     shell: () => ({ actors: shellActors.length, shown: shellOn && shellActors.length > 0 }), select, look, diag, add, addAt, rayAt, remove, iso,
-    tracing: () => (trace ? trace.length : null), adding: () => addMode,
+    tracing: () => (trace ? trace.length : null), adding: () => addMode, arm: (on) => setAddMode(!!on),
     measuring: () => measuring, measured: () => measuredNow(), measureAt, screenOf,
     openings: () => (p.openings || []).map((o) => Number(o.id)),
     external: () => ({ arrow: decor.length >= 1, box: decor.length >= 2, actors: decor.length,
@@ -1688,27 +1636,15 @@ export async function openPartView(sessionId, d, opts) {
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
-      <aside class="ms-card" aria-label="Your model" hidden></aside>
     </div>`;
   let scene = null;
   const taken = takeOver(box, opts.anchorEl);
-  mountModelCard(sessionId, box.querySelector(".ms-card"));
   const stopAll = () => { if (scene) scene.stop(); taken(); };
   holdIntake(box, stopAll);
   const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
   // settled from the start: a plain click on the part is a face pick (face_pick.ready)
   settleIntake(box);
-  try {
-    await loadVtk();
-    const surf = await getGeometrySkin(sessionId);
-    if (!box.isConnected) return null;
-    scene = initScene(sessionId, box, surf, p);
-    document.getElementById("gs-load-" + sessionId)?.remove();
-  } catch (e) {
-    console.warn("part view unavailable:", e && e.message);
-    release();
-    return null;
-  }
+  await drawWhenAble(box, sessionId, (surf) => { scene = initScene(sessionId, box, surf, p); }, "part", opts.drawAgainMs);
   return {
     release, settle: () => settleIntake(box), awaitsShell: () => false,
     // VIEW-1: the part drawn before the check landed asks for its Health once the full reading is stored
@@ -1717,31 +1653,45 @@ export async function openPartView(sessionId, d, opts) {
   };
 }
 
-/* RENDER FIRST (Areen, 10 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING. Opened by the user's words (`d.go`), its
-   questions stay out of sight and its defaults go on by themselves the moment Proceed would take them - repair + mesh,
-   the measured unit, the proposed openings - and the chat changes any of them ("mesh as uploaded", "repair only"). The
-   full panel shows only when Proceed stops on what only the user can answer (a doubtful unit, an opening with no size)
-   or the confirm fails; it waits while the chat asks the one thing it needs (`dataset.wait`).
-   INFO_TAB (Areen, 10 Dec: "shouldn't it still sort of show this once it knows the simulation you're doing"): the
-   panel itself stays, as an information tab - what we found on the part (thinnest wall, hot spots, joins; a flow
-   part's openings, far field and the check's notes), with every answer control hidden (workbench.css, theme.css). */
-function goOnByItself(box) {
-  const after = (btn) => {
-    if (!box.isConnected || box.classList.contains("iv-plain")) return;
-    if (btn.textContent !== "Proceed") { setTimeout(() => after(btn), 400); return; }
-    box.classList.remove("auto-go");     // stopped short: the one answer it needs is on the panel, shown
-  };
-  const tick = () => {
-    if (!box.isConnected || box.classList.contains("iv-plain") || !box.classList.contains("auto-go")) return;
-    const btn = box.querySelector(".gc-proceed");
-    if (!btn || btn.disabled || box.dataset.wait || btn.textContent !== "Proceed") { setTimeout(tick, 600); return; }
-    // a question the reading could not settle on its own (the holes of a perforated plate, or its sides, as the
-    // openings) is the user's: shown, and Proceed is theirs
-    if (box.querySelector(".gc-perf")) { box.classList.remove("auto-go"); return; }
-    btn.click();
-    setTimeout(() => after(btn), 400);
-  };
-  setTimeout(tick, 0);
+/* RENDER FIRST (Areen, 10 Dec) + INFO-ONLY (Areen, 17 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING AND HAS NO BUTTON TO
+   PRESS. Opened once the words say what the mesh is for, it sends what the check measured - the measured unit, the proposed
+   openings, the recommended plan - the moment `ready()` says nothing is still to come ("" ready; null: something is,
+   which the info line shows). The chat's plan bar is then the one Proceed,
+   and the chat's words change anything ("it's in metres", "flow around it", "use the finer mesh").
+   A refusal that clears by itself (still measuring) is sent again a little later; any other is the chat's - said
+   there by the composer - and the same facts are not sent again until the proposal has moved (the user's words).
+   It never waits on a button and holds no timer keyed on one: only on the data. */
+const TRY_AGAIN_MS = [1500, 3000, 6000, 10000, 15000];
+function autoGo(box, { ready, body, send, say }) {
+  let busy = false, done = false, refused = null, tries = 0, timer = null;
+  const later = (ms) => { if (!timer && !done) timer = setTimeout(tick, ms); };
+  async function tick() {
+    timer = null;
+    if (done || busy || !box.isConnected || box.classList.contains("iv-plain")) return;
+    if (ready() !== "") { later(500); return; }
+    const b = body(), key = JSON.stringify(b);
+    if (refused !== null && key === refused) { later(800); return; }
+    busy = true;
+    try {
+      await send(b);
+      done = true; say("");
+    } catch (e) {
+      const why = (e && e.message) || "";
+      busy = false;
+      if (goesOnLater(why)) {
+        say(/still measuring/i.test(why) ? HOLD_WORDS : "Sending the facts on again in a moment…");
+        later(TRY_AGAIN_MS[Math.min(tries++, TRY_AGAIN_MS.length - 1)]);
+        return;
+      }
+      refused = key; tries = 0;
+      say("Waiting on your answer in the chat.");
+      later(800);
+      return;
+    }
+    busy = false;
+  }
+  later(0);
+  return { done: () => done, kick: () => { if (!done && !busy) { clearTimeout(timer); timer = null; later(0); } } };
 }
 
 async function openFeaStage(sessionId, d, confirm, opts) {
@@ -1752,25 +1702,20 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   const p = { ...(d.proposal || {}), openings: [], hot_spots: marks() };
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage" + (d.go ? " auto-go info-tab" : "");
+  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage info-tab";
   box.id = id;
-  /* INFO_TAB: opened by the user's words, the panel is the one right-hand column - what we found on the part (short:
-     its facts, the hot spots and joins folded by type) first, then "Your model" (what you told us, what we propose),
-     which grows with every message - so the card no longer floats over the part beside a second box, and a long
-     reading never pushes the part's facts out of sight */
-  const card = `<aside class="ms-card" aria-label="Your model" hidden></aside>`;
-  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}${d.go ? card : ""}</div>
+  /* ONE PANEL (17 Dec): the one right-hand column - what we found on the part (short: its facts, the hot spots and
+     joins folded by type) first, then "Your model" (what you told us, what we propose) as a section of the same
+     panel, read-only, growing with every message. Nothing else sits on the part or beside it. */
+  box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}<section class="ms-card" aria-label="Your model" hidden></section></div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
-      <div class="iv-shell-note" role="status" hidden></div>
-      <div class="iv-offers" hidden></div>
-      ${d.go ? "" : card}
     </div>`;
   let scene = null, closed = false;
   // THE INTAKE'S ONE VIEWER: answered, the panel goes and the part stays until the run starts
   const taken = takeOver(box, opts.anchorEl);
-  // NOTE-spec1: "Your model" sits on the part, beside the panel and after it - the words said after Proceed land here
+  // NOTE-spec1: "Your model", the panel's last section - the words said after the part went on land here
   mountModelCard(sessionId, box.querySelector(".ms-card"));
   const stopAll = () => { if (scene) scene.stop(); taken(); };
   holdIntake(box, stopAll);
@@ -1780,19 +1725,10 @@ async function openFeaStage(sessionId, d, confirm, opts) {
      asked for a shell (the server's view says "shell"; a plain solid has no view and draws nothing). THE CHECK
      TAKES MINUTES and the user may have pressed Proceed long before: the part stays in this one viewer until
      the run starts, so the surface is drawn there whenever it lands - by the choice SETTLED at Proceed (the
-     confirmation's fea_mesh_as). With the panel gone, its legend (or a line saying the surface is still being
-     made) sits on the part. */
+     confirmation's fea_mesh_as). Its legend is the panel's shell section. */
   let overlay = null, fetching = false, missed = false, settledAs = "";
   const effective = () => (closed && settledAs ? settledAs : effectiveMeshAs(f.shell));
-  const note = box.querySelector(".iv-shell-note");
-  function drawNote() {
-    const s = f.shell || {}, on = closed && showsShell(effective());
-    const html = !on ? "" : overlay && scene ? shellLegendHtml(s)
-      : s.state === "measuring" ? "Making the mid-surface…" : "";
-    if (note.innerHTML !== html) note.innerHTML = html;
-    note.hidden = !html;
-  }
-  const meshAsChanged = () => { if (scene) scene.showShell(showsShell(effective())); drawNote(); };
+  const meshAsChanged = () => { if (scene) scene.showShell(showsShell(effective())); };
   async function loadOverlay() {
     const s = f.shell;
     if (overlay || fetching || !s || s.state !== "ready" || !s.overlay) return;
@@ -1802,49 +1738,18 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     if (overlay && scene && box.isConnected) { scene.setShell(overlay, s.scale); meshAsChanged(); }
   }
   /* PLAN-fea-47: ANSWERED BEFORE THE OFFERS LANDED, THEY ARE STILL SHOWN UNTIL THE RUN STARTS - under the settled size
-     line where the panel stays (opened by the user's words), else in one small card on the part, the panel gone.
-     The stage goes when the run starts, and the offers with it. */
-  const offersBox = box.querySelector(".iv-offers");
-  function drawOffers() {
-    if (!closed) return false;
-    let moved = followOffers(panel, f.plan, p);
-    const own = !box.classList.contains("info-tab") && !!offerHtml(f.plan, p);
-    if (own && !offersBox.firstChild) {
-      offersBox.innerHTML = `<div class="fea-plan" data-sig="settled"><div class="iv-offers-h">Before the run starts</div></div>`;
-    }
-    if (own) moved = followOffers(offersBox, f.plan, p) || moved;
-    if (offersBox.hidden === own) { offersBox.hidden = !own; moved = true; }
-    return moved;
-  }
-  bindFeaPanel(panel, f, p, {
+     line of the one panel. The stage goes when the run starts, and the offers with it. */
+  const drawOffers = () => (closed ? followOffers(panel, f.plan, p) : false);
+  const fea = bindFeaPanel(panel, f, p, {
     confirm: (body, edits) => confirm(body, edits),
-    done: () => { closed = true; settleIntake(box); drawNote(); drawOffers(); refreshModel(sessionId, { read: true }); },
+    done: () => { closed = true; settleIntake(box); drawOffers(); refreshModel(sessionId, { read: true }); },
   });
-  // PLAN-fea-46: AN OFFER PRESSED IS THE USER'S OWN ASK - its words with its faces picked, kept as a note through the
-  // notes box (the card, its cost line and the run take it from there); Undo takes that note back. The card is
-  // redrawn from the answer and the model re-reads the words, as for any note.
-  const notesMoved = (r) => {
-    if (r && r.brief) window.dispatchEvent(new CustomEvent("hexera:brief", { detail: r.brief }));
-    refreshModel(sessionId, { read: true });
-  };
-  const offerHooks = {
-    take: async (o) => {
-      const r = await addNote(sessionId, o.ask, { faces: (o.faces || []).map((id) => ({ id, label: "" })) });
-      notesMoved(r);
-      const mine = ((r && r.user_notes) || []).filter((n) => n.text === o.ask);
-      return mine.length ? mine[mine.length - 1].id : "";
-    },
-    undo: async (o) => { notesMoved(await removeNote(sessionId, o.taken)); },
-    light: (faces) => { if (scene && scene.lightFaces) scene.lightFaces(faces); },
-  };
+  // PLAN-fea-46: an offer is information on the panel - said in the chat, it is the user's own ask; pointed at, its
+  // faces light on the part
+  const offerHooks = { light: (faces) => { if (scene && scene.lightFaces) scene.lightFaces(faces); } };
   bindOffers(panel, () => f.plan, p, offerHooks);
-  bindOffers(offersBox, () => f.plan, p, offerHooks);
-  try {
-    await loadVtk();
-    const surf = await getGeometrySkin(sessionId);
-    if (!box.isConnected) return null;   // the run started while the part loaded: nothing left to draw
+  await drawWhenAble(box, sessionId, (surf) => {
     scene = initScene(sessionId, box, surf, p);
-    document.getElementById("gs-load-" + sessionId)?.remove();
     loadOverlay();
     // VIEW-2: a plan already made when the stage opens can be shown on the part at once
     if (f.plan && f.plan.state !== "sizing") scene.loadSizes();
@@ -1857,20 +1762,34 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       if (scene && scene.pointAt) scene.pointAt(d.at_mm || null, d.name || "", d.boxes_mm || []);
     };
     window.addEventListener("hexera:model-hover", onHover);
-  } catch (e) {
-    console.warn("FEA stage unavailable, showing the card instead:", e && e.message);
-    release();
-    if (closed) return null;
-    if (opts.fallback) opts.fallback();
-    return null;
-  }
-  if (d.go) goOnByItself(box);
+  }, "part", opts.drawAgainMs);
+  /* GOING ON BY ITSELF (INFO-ONLY): the measured part is sent the moment nothing holds it - a part only one body of
+     which can be meshed, or a file still being read as a surface, says why on the panel and waits on the chat */
+  const panelLine = panel.querySelector(".fea-end");
+  let unitSent = null;
+  box.flushChanges = async () => { if (unitSent) await unitSent; };
+  // answered already (a reload after the part went on): nothing is sent again
+  const go = d.confirmed ? null : autoGo(box, {
+    ready: () => (feaHolds(f) ? null : ""),
+    // the body is the panel's own (readFeaForm), read again as it is sent; a refused one goes again once it moved
+    body: () => readFeaForm(panel.querySelector(".fea-form") || panel, p),
+    send: () => fea.goOn(),
+    say: (text) => { if (panelLine) { panelLine.textContent = text || ""; panelLine.hidden = !text; } },
+  });
   return {
     release, settle: () => settleIntake(box),
-    // a unit settled in the chat reaches an untouched box; nothing else moves
+    // a unit settled in the chat reaches the panel; nothing else moves
     update: (d2) => {
       const q = (d2 && d2.proposal) || {};
+      const unitWas = p.unit;
       followUnit(panel, p, q.unit, q.unit_basis);
+      // A UNIT THE CHAT CHANGED AFTER THE PART WENT ON ("it's in inches"): sent again as an amendment, sizes re-read
+      // in it, so the run meshes it in that unit; the chat's next message waits for it (intake_view.flushIntake)
+      if (p.unit !== unitWas && (closed || (d2 && d2.confirmed) || d.confirmed)) {
+        const body = readFeaForm(panel.querySelector(".fea-form") || panel, p);
+        unitSent = Promise.resolve((opts.amend || amendGeometryCheck)(sessionId, body))
+          .catch((e) => console.warn("FEA stage: the unit was not sent", e && e.message));
+      }
       if (scene && d2 && d2.preview !== "running") scene.loadHealth();   // VIEW-1: stored with the full reading
       // THE MEASUREMENT CAN LAND AFTER THE STAGE OPENED (the check was still naming): its lines and
       // tags are drawn then
@@ -1909,6 +1828,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       if (movedS) { loadOverlay(); meshAsChanged(); } else if (settledAs !== was) meshAsChanged();
       // NOTE-spec1: the card waits on the parts' measurement (or a newer reading of the words): read once it lands
       if (modelWaits(sessionId)) refreshModel(sessionId, { read: true });
+      if (go) go.kick();
     },
     isNaming: () => false,
     /** Whether the watch should go on once the check itself is done: a shell asked for, its check still at work (or
@@ -1940,8 +1860,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
  * where the fans and vents sit, so there is nothing here to name, no openings, no flow arrow and
  * no far-field box. The parts are drawn in the colours the panel's list wears; clicking a row (or
  * a part) lights that part and fades the rest, hovering says what it is, the case can be seen
- * through, and the air box the file sets is drawn as faint lines. The one answer is the detail
- * level, sent with "Mesh this model".
+ * through, and the air box the file sets is drawn as faint lines. Nothing is asked here: the model
+ * goes on by itself (INFO-ONLY), and the detail level is the chat's to say.
  * ====================================================================================== */
 const AIRBOX = [0.686, 0.682, 0.635], OUTLINE = [0.886, 0.173, 0.173];
 const FADED = 0.12, XRAY = 0.18;
@@ -1950,7 +1870,7 @@ async function openThermalStage(sessionId, d, confirm, opts) {
   const t = d.thermal || {};
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage tm-stage"; box.id = id;
+  const box = document.createElement("div"); box.className = "viewer gc-stage tm-stage info-tab"; box.id = id;
   const hasCase = (t.tree || []).some((r) => r.kind === "enclosure" && r.region);
   box.innerHTML = `<div class="v-bar gc-panel tm-panel">${thermalPanelHtml(t)}</div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
@@ -1974,27 +1894,19 @@ async function openThermalStage(sessionId, d, confirm, opts) {
     confirm: async (body) => {
       await confirm(body, "");
       closed = true;
-      settleIntake(box);                 // the panel goes; the model stays beside the conversation
+      settleIntake(box);                 // the model stays beside the conversation
     },
   });
-  try {
-    await loadVtk();
-    const surf = await getGeometrySkin(sessionId);
-    if (!box.isConnected) return null;   // the run started while the model loaded: nothing left to draw
-    scene = initThermalScene(sessionId, box, surf, t, panel);
-    document.getElementById("gs-load-" + sessionId)?.remove();
-  } catch (e) {
-    // the panel works without the picture: the card carries it instead
-    release();
-    if (closed) return null;             // confirmed already: no card for a model that is done
-    console.warn("thermal stage unavailable, showing the card instead:", e && e.message);
-    if (opts.fallback) opts.fallback();
-    return null;
-  }
+
+  await drawWhenAble(box, sessionId, (surf) => { scene = initThermalScene(sessionId, box, surf, t, panel); }, "model",
+    opts.drawAgainMs);
+  // GOING ON BY ITSELF (INFO-ONLY): the file says it all - the model is sent the moment the stage is up (answered
+  // already, a reload: nothing is sent again)
+  const go = d.confirmed ? null : autoGo(box, { ready: () => "", body: () => panel.body(), send: () => panel.goOn(), say: panel.say });
   return {
     release, settle: () => settleIntake(box),
     // the file's model does not move while the page waits: nothing to follow
-    update: () => {},
+    update: () => { if (go) go.kick(); },
     isNaming: () => false,
   };
 }

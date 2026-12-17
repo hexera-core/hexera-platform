@@ -1,7 +1,7 @@
 # Responsibility: Verify the geometry stage's ruler: with the toolbar's Measure open, two clicks on the part draw
 # a line with the distance in the file's unit; a click within a few pixels of a hole's edge lands
 # on the edge, so a bore's width across is two clicks; a third click starts again; Esc ends it;
-# and nothing of it reaches the confirmation.
+# and nothing of it reaches what the part sends on.
 # Boundaries: the skin and the holes are built through the worker's own code from a tube made
 # here; the clicks are the browser's own mouse, through the camera. Only the network is stood in for.
 from __future__ import annotations
@@ -64,7 +64,9 @@ def test_two_clicks_measure_the_part_and_a_holes_edge_pulls_the_click_onto_it(li
     assert live.evaluate(f"document.getElementById('gs-{sid}-vt-measure').getAttribute('aria-expanded')") == "false"
     assert live.evaluate(f"window._vdbg['gstage:{sid}'].tools.current()") is None
     assert not live.evaluate(f"!!document.querySelector('#gstage-{sid} .gc-measure')")
-    assert live.evaluate(f"(window.__confirmed || {{}})['{sid}'] || null") is None
+    # the part goes on by itself (INFO-ONLY): what it sent carries nothing of the ruler
+    sent = live.evaluate(f"(window.__confirmed || {{}})['{sid}'] || null") or {}
+    assert not any(k in sent for k in ("measure", "ruler", "distance_mm", "points")), sent
     live.evaluate(f"window.__stages['{sid}'].release()")
     assert centre
     assert_clean(live, "measuring on the geometry stage")

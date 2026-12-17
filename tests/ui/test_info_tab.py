@@ -2,7 +2,7 @@
 # simulation you're doing"): a route's screen opened by the user's words still goes on by itself and asks nothing, but
 # its right-hand panel stays as a read-only tab - an FEA part's thinnest wall, hot spots (folds that light their marks)
 # and an assembly's joins; a flow part's openings with their roles and sizes - with "Your model" at its top in the same
-# column, and no Proceed, no repair question, no radio or select that answers anything. A flow part's tab stays
+# column, and no Proceed, no repair question, no radio or select that answers anything (17 Dec). A flow part's tab stays
 # editable (Areen, 11 Dec: "can u still remove stuff, add openings, etc?"): a line opens as its editor, Remove and
 # "Add an opening" work, and a change made after the screen went on is sent again as an amendment. A hole that is not
 # an opening has no line and no sticker ("if its not an opening it shudnt be marked").
@@ -147,7 +147,7 @@ def test_an_assembly_shows_its_joins_and_small_gaps_with_nothing_to_pick(live):
     assert t["shown"] and t["answers"] == [] and t["chatOpen"], t
     for q in NO_QUESTION:
         assert q not in t["text"], (q, t["text"])
-    assert "Parts & joins" in t["text"] and "Join small gaps" in t["text"], t
+    assert "Parts & joins" in t["text"] and "Small gaps, joined" in t["text"], t
     pairs = live.evaluate(f"""[...document.querySelectorAll('#gstage-{sid} .fea-pair')].map((r) =>
       [r.querySelector('.fea-pair-name').textContent, r.querySelector('.fea-pair-kind').textContent, r.offsetParent !== null])""")
     assert len(pairs) == 3 and all(p[2] for p in pairs), pairs
@@ -172,8 +172,8 @@ def test_a_shell_shows_what_it_leaves_out_and_its_elements_with_no_switch(live):
     for q in NO_QUESTION:
         assert q not in t["text"], (q, t["text"])
     assert "Shell" in t["text"] and "Quads" in t["text"] and "Triangles" not in t["text"], t["text"]
-    # the legend is in the tab, so its copy over the part stays away
-    assert not live.evaluate(f"document.querySelector('#gstage-{sid} .iv-shell-note').offsetParent"), t
+    # the legend is in the tab: nothing is laid over the part
+    assert live.evaluate(f"document.querySelectorAll('#gstage-{sid} .gc-canvas > :is(.iv-shell-note, .iv-offers, .ms-card)').length") == 0, t
     live.evaluate(f"""document.querySelector('#gstage-{sid} .fea-shell-list .fea-fold-btn').click()""")
     _shot(live, "e_fea_shell.png")
     assert_clean(live, "the shell information tab")

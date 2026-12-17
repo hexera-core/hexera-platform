@@ -19,9 +19,10 @@ a correction to a plan that stands):
                   "Is the flow through the inside or around the outside?" with two buttons, asked
                   beside the open stage. The answer sets the stage's "The fluid flows" before
                   Proceed, and the stage line follows (purpose -> stage -> flow_kind -> stage -> ...)
-`stage`           "Checking your part. It goes on by itself once the check is done; if anything needs your OK, it will show on the right." The panel shows the
-                  part, its unit and (internal flow) its openings; the chat box is closed while it is up.
-`confirmed`       the short "Confirmed: <part>" card the panel's Proceed leaves in the chat
+`stage`           "Checking your part. It goes on by itself once the check is done; anything I need from you, I'll ask here."
+                  The read-only panel shows the part, its unit and (internal flow) its openings; the chat box
+                  stays open - every decision is made in the chat (INFO-ONLY, 17 Dec).
+`confirmed`       the short "Confirmed: <part>" card the stage leaves in the chat when it goes on by itself
 `analysis`        FEA: "What will you analyze?" with its buttons
 `flow_conditions` CFD, asked AFTER the plan (CFDREQ-37, rulebook 122): the plan is built on the proposal - what
                   flows, how fast, the wall treatment - and one more message says what it assumed, with

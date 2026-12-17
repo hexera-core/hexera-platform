@@ -1,8 +1,10 @@
-// Responsibility: Build the geometry-check form - what the file is, which way the fluid goes, and
-// one editable row per numbered opening - and read the user's answer back out of it.
+// Responsibility: Build the geometry-check panel - what the file is, which way the fluid goes, and
+// one editable row per numbered opening - and read the answer back out of it.
 // Boundaries: markup and a reading of it. It fetches nothing, draws no scene, and decides nothing
-// about what is right; the card and the 3D stage both use it so the user answers one form.
-import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
+// about what is right. Areen, 17 Dec: the panel has NO Proceed or confirm - the stage sends the facts
+// on its own and every later change as an amendment; the chat's plan bar is the only Proceed. The CFD
+// set-up stays the user's to change here: opening names, roles, add/remove, the flow direction, the
+// far field and the ground. The unit is a fact; the chat changes it.
 import { esc, realName } from "../core/format.js";
 
 /* the two prefixes the conversation carries for the intake's sake; people see the words after them */
@@ -154,11 +156,9 @@ const num = (v, d) => (v == null || v === "" || isNaN(v)) ? d : Number(v);
 export const UNITS = [["mm", "millimetres"], ["cm", "centimetres"], ["m", "metres"], ["in", "inches"]];
 const SCALE = { mm: 0.001, cm: 0.01, m: 1.0, in: 0.0254 };
 const raw = (v, p) => v * (0.001 / ((p && p.scale_to_m) || 0.001));
-// a number the user types is in the file's own units; the server takes lengths in the reading's
-// millimetres, so it goes back through the same scale
-const typed = (v, p) => v * (((p && p.scale_to_m) || 0.001) / 0.001);
 function fmt3(v) { const a = Math.abs(v); return a >= 100 ? String(Math.round(v)) : a === 0 ? "0" : String(Number(v.toPrecision(3))); }
-// a box the user may leave as it is holds the exact value, not a rounded reading of it
+// a length typed in the file's units, back in the reading's millimetres
+const typed = (v, p) => v * (((p && p.scale_to_m) || 0.001) / 0.001);
 const exact = (v) => String(Number(v.toFixed(6)));
 export const shown = (v, p) => (v == null || isNaN(v)) ? "?" : fmt3(raw(v, p));
 export const unitOf = (p) => (p && SCALE[p.unit] ? p.unit : "mm");
@@ -183,11 +183,12 @@ export function unitChoiceNeeded(p) {
 export function unitHint(p) {
   // ONE SHORT TAG, never a sentence: the part's size in words is in the panel's header, and the two
   // readings to pick from are buttons beside the box
+  // UNITS AS A FACT (17 Dec): on whose word the unit is - the file's, the user's, or a guess (said as one)
   if (p.unit_fixed) return "set by the file";
-  if (unitChoiceNeeded(p)) return "pick one";
-  if (p.unit_basis === "file_declared") return `file says ${UNIT_WORDS[unitOf(p)]}`;
-  if (p.unit_basis === "user_confirmed" || p.unit_basis === "chosen") return "";
-  return "check";
+  if (unitChoiceNeeded(p)) return "guessed: the size makes it doubtful";
+  if (p.unit_basis === "file_declared") return "stated by the file";
+  if (p.unit_basis === "user_confirmed" || p.unit_basis === "chosen") return "as you said";
+  return "guessed: the file has no units";
 }
 /** Whether the unit hint asks the user to look (a guessed or doubtful unit). */
 const unitNeedsLook = (p) => !p.unit_fixed && (unitChoiceNeeded(p)
@@ -211,37 +212,32 @@ function readingOf(p, unit) {
   const longest = Math.max(0, ...(p.size_mm || []).map((v) => raw(v, p)));
   return lengthWords(longest * (SCALE[unit] || 0));
 }
-/** The two readings as buttons, shown while the choice is open: pressing one sets the box. */
-function pickHtml(p) {
-  const longest = Math.max(0, ...(p.size_mm || []).map((v) => raw(v, p)));
-  const s = p.unit_suggestion || {};
-  if (!(longest > 0) || !SCALE[s.unit]) return `<span class="gc-unit-pick" hidden></span>`;
-  const btn = (u) => `<button class="gc-pick v-btn" type="button" data-unit="${u}">${esc(readingOf(p, u))} (${esc(UNIT_WORDS[u])})</button>`;
-  return `<span class="gc-unit-pick"${unitChoiceNeeded(p) ? "" : " hidden"}>${btn(unitOf(p))}${btn(s.unit)}</span>`;
-}
-/** What Proceed says when the unit is still open. */
-export function unitChoiceHint(p) {
-  const s = p.unit_suggestion || {};
-  return `Pick the file's unit first: is the part ${readingOf(p, unitOf(p))} or ${readingOf(p, s.unit)} long?`;
-}
 /* a name lands inside a double-quoted attribute; `esc` covers text, this covers the quote too,
    so a model-given label like 2" inlet neither ends the value early nor smuggles markup in */
 export const attr = (v) => esc(v).replace(/"/g, "&quot;");
 
+/** THE UNIT AS A FACT: the unit in effect, on whose word, and - when the part's size makes it doubtful - the
+ *  other reading as information ("or 300 m long, if the file is in metres"). The run goes on with the unit in
+ *  effect; a word in the chat changes it. */
 function sel(cls, opts, cur, disabled) {
   return `<select class="${cls}"${disabled ? " disabled" : ""}>${opts.map(([v, l]) =>
     `<option value="${v}"${cur === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
 }
 
-/** The unit box: the dropdown, the two readings to pick from while the size makes the unit
- *  doubtful, and the hint. `bindUnit` keeps it live; the FEA stage shows the same box. */
-export function unitBoxHtml(p) {
-  // WHILE THE UNIT IS OPEN the box shows no unit at all: a box that showed millimetres took the user's
-  // pick of millimetres for no pick (the select fires no change), and Proceed then did nothing
-  // (Camaro STL, 2026-11-12)
-  const box = unitChoiceNeeded(p) ? sel("gc-sel gc-unit", [["", "pick the unit…"], ...UNITS], "", p.unit_fixed)
-    : sel("gc-sel gc-unit", UNITS, unitOf(p), p.unit_fixed);
-  return `${box}${pickHtml(p)}<span class="gc-unit-hint"${unitNeedsLook(p) ? ' data-check="1"' : ""}>${esc(unitHint(p))}</span>`;
+export function unitFactHtml(p) {
+  const hint = unitHint(p);
+  const s = p.unit_suggestion || {};
+  const other = unitChoiceNeeded(p)
+    ? `<span class="gc-unit-other">${esc(readingOf(p, unitOf(p)))} long, or ${esc(readingOf(p, s.unit))} if the file is in ${esc(UNIT_WORDS[s.unit])}: say so in the chat</span>`
+    : "";
+  // "Read as millimetres · 120 × 60 × 38 mm": the unit in force and the part's size read in it (inches add the metric
+  // size), then on whose word - a guess said as one. A word in the chat changes it, sizes and all, before the run.
+  const dims = (p.size_mm || []).map((v) => Number(v));
+  const read = dims.length === 3 && dims.every((v) => Number.isFinite(v))
+    ? `${dims.map((v) => fmt3(raw(v, p))).join(" × ")} ${unitOf(p)}${unitOf(p) === "in" && sizeWords(p) ? ` (${sizeWords(p)})` : ""}` : "";
+  return `<span class="gc-unit-fact">Read as <span class="gc-unit-v">${esc(UNIT_WORDS[unitOf(p)])}</span>${
+    read ? ` · <span class="gc-unit-size">${esc(read)}</span>` : ""}${
+    hint ? `<span class="gc-unit-hint"${unitNeedsLook(p) ? ' data-check="1"' : ""}>${esc(hint)}</span>` : ""}${other}</span>`;
 }
 
 /** One row of the openings table. An opening the user added off any measured face has no size
@@ -367,7 +363,7 @@ export function formHtml(p) {
       ${p.yaw_deg != null && !isNaN(p.yaw_deg) ? row("Yaw", `${esc(String(Number(p.yaw_deg)))}° ${tag("set in your solver", "gc-muted")}`) : ""}
     </div>`;
   return `${row("File", sel("gc-sel gc-kind", kindWords(p), p.input_kind))}
-    ${row("Unit", unitBoxHtml(p))}
+    ${row("Unit", unitFactHtml(p))}
     ${row("Flow", sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow))}
     ${perforatedHtml(p)}
     ${airRegionHtml(p)}
@@ -385,9 +381,7 @@ export function formHtml(p) {
     </div>
     ${external}
     ${notes}
-    ${repairChoiceHtml(p)}
-    <div class="gc-actions"><button class="gc-proceed" type="button">Proceed</button>
-      <span class="gc-hint" aria-live="polite"></span></div>`;
+    <div class="gc-hint" aria-live="polite"></div>`;
 }
 
 /** What the user confirmed, read from a rendered form: the body the confirm endpoint takes. A
@@ -406,67 +400,25 @@ export function applyFlow(root) {
   show();
 }
 
-/** Keep the unit the user chooses in step everywhere a size is shown, and say what the part
- *  then is. Call once after the form is in the document; `p.unit` follows the box. */
+/** Keep every size on the panel in step with the unit in effect, and say what the part then is. */
 function showUnit(root, p) {
-  // the box shows "pick the unit…" exactly while the unit is open, and the unit once it is not
-  const unitSel = root.querySelector(".gc-unit");
-  if (unitSel && !unitSel.disabled) {
-    const blank = unitSel.querySelector('option[value=""]');
-    if (unitChoiceNeeded(p) && !blank) {
-      unitSel.insertAdjacentHTML("afterbegin", `<option value="">pick the unit…</option>`);
-      unitSel.value = "";
-    } else if (!unitChoiceNeeded(p) && blank) {
-      blank.remove(); unitSel.value = unitOf(p);
-    }
-  }
   root.querySelectorAll(".gc-u").forEach((el) => { el.textContent = unitOf(p); });
-  root.querySelectorAll(".gc-dia").forEach((el) => { el.placeholder = `${unitOf(p)} across`; });
-  const hint = root.querySelector(".gc-unit-hint");
-  if (hint) {
-    hint.textContent = unitHint(p);
-    // a unit the file states (or the user settled) needs no line under the box where the panel hides it (the FEA
-    // panel): only a guessed or doubtful unit keeps its hint
-    const sure = !unitChoiceNeeded(p) && (p.unit_fixed || ["file_declared", "user_confirmed", "chosen"].includes(p.unit_basis));
-    hint.dataset.sure = sure ? "1" : "";
-    hint.dataset.check = unitNeedsLook(p) ? "1" : "";
-  }
-  // the header's size in words follows the unit: the same numbers, read in the unit now chosen
+  root.querySelectorAll(".gc-unit-fact").forEach((el) => {
+    const box = document.createElement("span"); box.innerHTML = unitFactHtml(p);
+    if (box.firstElementChild && el.outerHTML !== box.innerHTML) el.replaceWith(box.firstElementChild);
+  });
+  // the header's size in words follows the unit: the same numbers, read in the unit now in effect
   root.querySelectorAll(".gc-size").forEach((el) => { el.textContent = sizeWords(p); });
-  const pick = root.querySelector(".gc-unit-pick");
-  if (pick) {
-    const html = pickHtml(p), box = document.createElement("span"); box.innerHTML = html;
-    const fresh = box.firstElementChild;
-    if (fresh) { pick.replaceWith(fresh); bindPick(root, p, fresh); }
-  }
 }
-function bindPick(root, p, pick) {
-  (pick || root.querySelector(".gc-unit-pick"))?.querySelectorAll(".gc-pick").forEach((b) => {
-    b.onclick = () => {
-      p.unit = b.dataset.unit; p.unit_basis = "chosen"; p.unit_touched = true;
-      const unitSel = root.querySelector(".gc-unit");
-      if (unitSel) { unitSel.querySelector('option[value=""]')?.remove(); unitSel.value = p.unit; }
-      showUnit(root, p);
-    };
-  });
-}
-export function bindUnit(root, p) {
-  const unitSel = root.querySelector(".gc-unit");
-  if (!unitSel) return;
-  unitSel.addEventListener("change", () => {
-    if (!SCALE[unitSel.value]) return;
-    p.unit = unitSel.value; p.unit_basis = "chosen"; p.unit_touched = true; showUnit(root, p);
-  });
-  bindPick(root, p);
-  showUnit(root, p);
-}
+/** Draw the unit as it stands. Call once after the panel is in the document. */
+export function bindUnit(root, p) { showUnit(root, p); }
 
-/** A unit settled elsewhere - the chat - reaches a form the user has not set themselves. */
+/** A unit settled elsewhere - the chat - reaches the panel. */
 export function followUnit(root, p, unit, basis) {
-  if (!unit || !SCALE[unit] || p.unit_fixed || p.unit_touched || unit === p.unit) return;
+  if (!unit || !SCALE[unit] || p.unit_fixed) return;
+  // the same unit, now on the user's word, is said so ("as you said" where it read "guessed")
+  if (unit === p.unit && (!basis || basis === p.unit_basis)) return;
   p.unit = unit; p.unit_basis = basis || "user_confirmed";
-  const unitSel = root.querySelector(".gc-unit");
-  if (unitSel) { unitSel.querySelector('option[value=""]')?.remove(); unitSel.value = unit; }
   showUnit(root, p);
 }
 
@@ -602,8 +554,6 @@ export function readForm(root, p) {
   const upSel = root.closest ? root.closest(".gc-stage")?.querySelector(".v-up select") : null;
   const up = (upSel && upSel.value) || p.up_axis;
   if (up) body.up_axis = up;
-  // REPAIR + MESH, REPAIR ONLY OR MESH ONLY, and whether larger repairs skip the review: the run's own choice
-  Object.assign(body, readRepairChoice(root));
   return body;
 }
 
@@ -618,9 +568,7 @@ function formAnswers(root) {
   const extents = {};
   root.querySelectorAll(".gc-extents input[data-k]").forEach((el) => { extents[el.dataset.k] = el.value; });
   const g = root.querySelector(".gc-ground");
-  const rc = readRepairChoice(root);
-  return { input_kind: v(".gc-kind"), flow: v(".gc-flow"), extents, grounded: g ? g.checked : undefined,
-           repair_goal: rc.repair_goal, repair_auto_accept: rc.repair_auto_accept };
+  return { input_kind: v(".gc-kind"), flow: v(".gc-flow"), extents, grounded: g ? g.checked : undefined };
 }
 export function noteDrawn(root) { if (root) root._drawn = formAnswers(root); }
 export function changedAnswers(root) {
@@ -633,73 +581,18 @@ export function changedAnswers(root) {
     out.extents = Object.fromEntries(Object.entries(now.extents).map(([k, x]) => [k, Math.max(0.5, num(x, 5))]));
   }
   if (now.grounded !== was.grounded) out.grounded = now.grounded;
-  // the repair choice a re-draw must keep: what the user picked, not what the check proposed
-  if (now.repair_goal !== was.repair_goal) out.repair_goal = now.repair_goal;
-  if (now.repair_auto_accept !== was.repair_auto_accept) out.repair_auto_accept = now.repair_auto_accept;
   return out;
 }
 
-/** The check's proposal as the server now serves it, laid over what it served before: what the
- *  user's answers are compared with. Openings join by id, so the naming's words meet the scout's
- *  measurements. Never holds anything the user typed. */
-export function servedProposal(before, next) {
-  const a = before || {}, b = next ? JSON.parse(JSON.stringify(next)) : {};
-  const byId = new Map((a.openings || []).map((o) => [Number(o.id), o]));
-  (b.openings || []).forEach((o) => byId.set(Number(o.id), { ...(byId.get(Number(o.id)) || {}), ...o }));
-  return { ...a, ...b, openings: [...byId.values()] };
-}
-
-/* WHAT THE USER CHANGED, SAID BACK. Every answer on the form travels with Proceed and the server
-   records it, but the chat only showed the whole declaration afterwards, so an edit read like the
-   check's own proposal and nothing said "got it". This is the one line that does: each change
-   against what the check proposed, in plain words. "" when nothing was changed. */
-const KIND_WORDS = { "body-surface": "a hollow wall", "fluid-domain": "the fluid volume", "solid-body": "a solid body",
-                     "solid-assembly": "an assembly of solid parts" };
-const FLOW_WORDS = { internal: "through the part", external: "around the part" };
-const ROLE_WORDS = { inlet: "an inlet", outlet: "an outlet", not_an_opening: "not an opening" };
-const MAX_EDITS = 6;
-export function editsLine(served, body, p) {
-  const s = served || {}, out = [];
-  const kindWas = s.input_kind || KIND[0][0], flowWas = s.flow || "internal";
-  if (body.input_kind && body.input_kind !== kindWas) {
-    out.push(`the file is ${KIND_WORDS[body.input_kind] || body.input_kind} (was ${KIND_WORDS[kindWas] || kindWas})`);
-  }
-  if (body.flow && body.flow !== flowWas) out.push(`the fluid flows ${FLOW_WORDS[body.flow]} (was ${FLOW_WORDS[flowWas]})`);
-  if (body.unit && body.unit !== unitOf(s)) out.push(`the file is in ${UNIT_WORDS[body.unit]} (was ${UNIT_WORDS[unitOf(s)]})`);
-  if (body.flow === "external") {
-    const axisWas = s.flow_axis || "unknown";
-    if (body.flow_axis && body.flow_axis !== axisWas) {
-      const said = (a) => (a === "unknown" ? "not sure" : a);
-      out.push(`the fluid travels along ${said(body.flow_axis)}` + (axisWas === "unknown" ? "" : ` (was ${axisWas})`));
-    }
-    if (body.reference_length_typed && body.reference_length_mm > 0) {
-      out.push(`reference length ${shown(body.reference_length_mm, p)} ${unitOf(p)}`);
-    }
-    const far = EXTENTS.filter(([k]) => body.extents && num(body.extents[k], 5) !== num((s.extents || {})[k], 5))
-      .map(([k, l]) => `${num(body.extents[k], 5)} ${l} (was ${num((s.extents || {})[k], 5)})`);
-    if (far.length) out.push(`far field, in part lengths: ${far.join(", ")}`);
-    if (!!body.grounded !== !!s.grounded) out.push(body.grounded ? "the part stands on the ground" : "the part is not on the ground");
-  } else {
-    const was = new Map((s.openings || []).map((o) => [Number(o.id), o]));
-    const kept = new Set();
-    (body.openings || []).forEach((o) => {
-      const id = Number(o.id), w = was.get(id);
-      kept.add(id);
-      if (!w) { out.push(`opening ${id} added as ${o.name} (${ROLE_WORDS[o.role] || o.role})`); return; }
-      if (o.name !== (w.name || `opening_${id}`)) out.push(`opening ${id} named ${o.name}`);
-      if (o.role !== w.role) out.push(`opening ${id} is ${ROLE_WORDS[o.role] || o.role} (was ${ROLE_WORDS[w.role] || w.role || "unset"})`);
-    });
-    was.forEach((_w, id) => { if (!kept.has(id)) out.push(`opening ${id} removed`); });
-  }
-  if (body.up_axis && body.up_axis !== (s.up_axis || "+z")) out.push(`up is ${body.up_axis} (was ${s.up_axis || "+z"})`);
-  if (!out.length) return "";
-  const listed = out.slice(0, MAX_EDITS), more = out.length - listed.length;
-  return "Changed on the picture: " + listed.join("; ") + (more ? `; and ${more} more` : "") + ".";
-}
-
-/** Lock a form after it was accepted, and say so where the action was. */
+/** Mark a panel whose facts were sent on. */
 export function markConfirmed(root) {
-  root.querySelectorAll("input,select").forEach((el) => { el.disabled = true; });
-  const acts = root.querySelector(".gc-actions");
-  if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed</span>';
+  root.dataset.confirmed = "1";          // nothing more is said here: the chat says the facts went on, the panel stays
+}
+
+/** A refusal of the confirm that clears by itself - the part still measured, its open ends still being found, the
+ *  network gone a moment: the stage sends the same facts again a little later, and nothing is said in the chat. Any
+ *  other refusal is a question for the user, said in the chat; their words there move the proposal on. */
+export function goesOnLater(message) {
+  return /still measuring|still being found|failed to fetch|networkerror|load failed|timed? ?out|\b50[234]\b/i
+    .test(String(message == null ? "" : message));
 }

@@ -1,6 +1,6 @@
-# Responsibility: Verify D1-ui - a words-opened flow screen whose naming runs past its grace SHOWS Proceed (he can go on
-# now with the measured part) while still going on by itself when the naming lands; and a press during the naming
-# confirms once, with no second confirm when the naming lands.
+# Responsibility: Verify D1-ui with INFO-ONLY (17 Dec): a words-opened flow screen whose naming runs past its grace
+# goes on by itself with the measured part - there is no Proceed on it to show - and the names, when they land, reach
+# the server as an amendment, never a second confirm.
 # Boundaries: the page's own wiring (shell/composer.js watchGeometryCheck, viewer/geometry_stage.js); only the network
 # is stood in for, and the grace is shortened through the composer's ui hook.
 from __future__ import annotations
@@ -52,7 +52,9 @@ def _open(live, session: str) -> None:
         const s = String(u);
         if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
         if (s.includes('/geometry/__S__/check/confirm')) {
-          window.__confirms += 1; window.__confirmed = JSON.parse(o.body);
+          const body = JSON.parse(o.body);
+          if (body.amend) { (window.__amends = window.__amends || []).push(body); return json({ok: true, amended: true}); }
+          window.__confirms += 1; window.__confirmed = body;
           return json({ok: true, message: __DECL__, continued_with: 'I confirmed the geometry check. Go on.',
                        next: {session_id: '__S__', reply: 'What speed is the boat going?', choices: []}});
         }
@@ -77,9 +79,9 @@ def _open(live, session: str) -> None:
 
 def _screen(live, session: str) -> dict:
     return live.evaluate(f"""(() => {{
-      const box = document.getElementById('gstage-{session}'), acts = box && box.querySelector('.gc-actions');
-      return {{autoGo: !!box && box.classList.contains('auto-go'), shown: !!box && box.classList.contains('go-shown'),
-               visible: !!acts && getComputedStyle(acts).display !== 'none', confirms: window.__confirms}};
+      const box = document.getElementById('gstage-{session}');
+      return {{autoGo: !!box && box.classList.contains('info-tab'),
+               proceed: !!box && !!box.querySelector('.gc-proceed, .gc-actions'), confirms: window.__confirms}};
     }})()""")
 
 
@@ -87,40 +89,24 @@ def _reset(live) -> None:
     live.evaluate("(async () => { const c = await import('/static/js/shell/composer.js'); c.setNamingGrace(null); })()")
 
 
-def test_a_long_naming_shows_proceed_and_the_screen_still_goes_on_by_itself_when_it_lands(live):
+def test_a_long_naming_goes_on_by_itself_and_the_names_land_as_an_amendment(live):
     session = "grace-auto"
     _open(live, session)
     try:
-        # within the grace: the panel asks nothing (Proceed hidden), and nothing is confirmed on the measured part
+        # within the grace: nothing to press and nothing confirmed on the measured part
         first = _screen(live, session)
-        assert first["autoGo"] is True and first["confirms"] == 0, first
-        # past the grace, the naming still running: Proceed SHOWS, and the screen still means to go on by itself
-        live.wait_for(f"document.getElementById('gstage-{session}').classList.contains('go-shown')", timeout=20,
-                      what="Proceed to show past the grace")
-        past = _screen(live, session)
-        assert past["visible"] is True and past["autoGo"] is True and past["confirms"] == 0, past
-        # the naming lands: the screen confirms by itself, once
-        live.evaluate("window.__named = true")
-        live.wait_for("window.__confirms >= 1", timeout=30, what="the screen to confirm by itself")
-        time.sleep(7)
-        assert live.evaluate("window.__confirms") == 1
+        assert first == {"autoGo": True, "proceed": False, "confirms": 0}, first
+        # past the grace, the naming still running: it goes on by itself, once, with the measured part
+        live.wait_for("window.__confirms >= 1", timeout=30, what="the screen to go on by itself past the grace")
         assert live.evaluate("window.__confirmed.unit") == "m"
-        assert_clean(live, "a naming past its grace, then landing")
-    finally:
-        _reset(live)
-
-
-def test_a_press_during_the_naming_confirms_once_and_the_naming_landing_adds_no_second_confirm(live):
-    session = "grace-press"
-    _open(live, session)
-    try:
-        live.wait_for(f"document.getElementById('gstage-{session}').classList.contains('go-shown')", timeout=20,
-                      what="Proceed to show past the grace")
-        live.evaluate(f"document.querySelector('#gstage-{session} .gc-proceed').click()")
-        live.wait_for("window.__confirms === 1", timeout=30, what="the press to confirm at once")
+        assert live.evaluate("window.__confirmed.part") == ""
+        # the naming lands: its names go as an amendment, never a second confirm
         live.evaluate("window.__named = true")
-        time.sleep(7)           # two polls past the naming
+        live.wait_for("(window.__amends || []).some((b) => b.part === 'hull')", timeout=30,
+                      what="the names to be sent as an amendment")
+        time.sleep(5)           # two polls past the naming
         assert live.evaluate("window.__confirms") == 1
-        assert_clean(live, "a press during the naming")
+        assert _screen(live, session)["proceed"] is False
+        assert_clean(live, "a naming past its grace, then landing")
     finally:
         _reset(live)

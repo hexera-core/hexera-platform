@@ -324,12 +324,10 @@ configureComposer({
   onJobStarted: (id) => attachJob(id),
   // a change asked in the chat: its run's mesh takes the old one's place (what changed is told in the chat)
   onChangeStarted: (from, id, { sessionId } = {}) => adoptChange(from, id, { sessionId }),
-  // THE GEOMETRY CHECK TAKES THE STAGE, the way a delivered mesh does: the part in 3D with its
-  // stickers, the form beside it. When the stage cannot open, the same form arrives as a card.
+  // THE GEOMETRY CHECK TAKES THE STAGE, the way a delivered mesh does: the part in 3D and ONE read-only panel
+  // beside it (17 Dec) - the same screen every time; nothing else stands in for it
   geometryCheck: (sessionId, d, confirm, retry) => openGeometryStage(sessionId, d, confirm,
-    { anchorEl: Stage.col(), retry, fallback: () => { Stage.geometryCheck(d, confirm); } }),
-  // the card, when it stands in for the stage, follows the check in place
-  geometryCard: (d) => Stage.geometryCheckUpdate(d),
+    { anchorEl: Stage.col(), retry }),
   // the check's live line, in the conversation while the part is checked
   checkProgress: (p, opts) => CheckProgress.show(Stage.col(), p, opts),
 });

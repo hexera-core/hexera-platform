@@ -155,10 +155,9 @@ def test_a_briefs_rows_show_grouped_weighed_and_quoted(live, case):
     live.evaluate(f"""document.querySelector('{row}').classList.add('lit')""")
     assert live.evaluate(f"""!!document.querySelector('{row} .ms-quote').offsetParent""")
     _shot(live, f"general/{case}.png")
-    # removing a row sends its brief id
-    live.evaluate(f"""document.querySelector('#gstage-{sid} .ms-req[data-row="{first['id']}"] .ms-x').click()""")
-    live.wait_for("window.__edits.length === 1", timeout=10, what="the removal")
-    assert live.evaluate("window.__edits[0]")[0]["path"] == f"brief.{first['brief']}"
+    # read-only (INFO-ONLY, 17 Dec): no row is removed on the card - a change is said in the chat
+    assert live.evaluate(f"document.querySelectorAll('#gstage-{sid} .ms-card :is(button, input, select, .ms-x)').length") == 0
+    assert live.evaluate("window.__edits") == []
     card = _card(live, sid)
     assert card["visible"]
     assert_clean(live, f"the {case} brief's card")

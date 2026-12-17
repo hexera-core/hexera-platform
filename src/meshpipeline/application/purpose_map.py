@@ -540,7 +540,7 @@ def choices_for(reply: str) -> list[dict]:
 
 #: THE HOLD LINE an FEA part is checked under (after the drawing mark, which the intake never
 #: reads as declared and the console holds the chat box on).
-FEA_HOLD = "checking your part. It goes on by itself once the check is done; if anything needs your OK, it will show on the right."
+FEA_HOLD = "checking your part. It goes on by itself once the check is done; anything I need from you, I'll ask here."
 #: Said with the hold for heat in a solid part, which version 1 does not mesh as its own kind yet.
 HEAT_IN_SOLID_NOTE = ("Heat moving through a solid part is coming soon. For now I'll mesh it as for "
                       "static stress: the same solid mesh, with every face named.")

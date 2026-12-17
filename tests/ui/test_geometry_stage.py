@@ -1,6 +1,7 @@
 # Responsibility: Verify the geometry check opens as a 3D stage in a real browser - the part with a
-# pin on every opening, a pin click selecting its row, and proceeding confirming the edited form,
-# the part staying beside the conversation (the intake's one viewer) until the run starts.
+# pin on every opening, a pin click selecting its row, a name the chat changed following on the
+# sticker, the facts going on by themselves (INFO-ONLY, 17 Dec: nothing to press), and the part
+# staying beside the conversation (the intake's one viewer), its facts beside it, until the run starts.
 # Boundaries: the skin payload is the one the worker stores; only the network is stood in for.
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ def _check() -> dict:
         ]}}
 
 
-def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live):
+def test_the_check_opens_as_a_stage_and_goes_on_by_itself(live):
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__;
       const real = window.fetch.bind(window);
@@ -50,10 +51,11 @@ def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live
       };
       window.__confirmed = null;
       const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
-      await openGeometryStage('__S__', CHECK,
+      window.__stage = await openGeometryStage('__S__', CHECK,
         async (body) => { window.__confirmed = body; return {message: 'ok'}; },
-        {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }});
-    })()""".replace("__SKIN__", json.dumps(_skin())).replace("__CHECK__", json.dumps(_check()))
+        {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; },
+         amend: async () => ({ok: true})});
+    })()""".replace("__SKIN__", json.dumps(_skin())).replace("__CHECK__", json.dumps({**_check(), "go": True}))
        .replace("__S__", SESSION), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{SESSION}']", timeout=90,
                   what="the geometry stage to initialise")
@@ -72,14 +74,14 @@ def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live
     assert opened["wb"] is True and opened["inWorkbench"] is True, opened
     assert opened["selected"] is None
     # CHECK-2: which is which on the picture - each sticker says its name, and its role when the name does not;
-    # a rename follows on the sticker
+    # a name the chat changed (the served proposal moving) follows on the sticker
+    fed = _check(); fed["proposal"]["openings"][0]["name"] = "feed"
     labels = live.evaluate(f"""(() => {{
       const pins = () => [...document.querySelectorAll('#gstage-{SESSION} .gc-pin')].map(p => p.textContent).sort();
       const before = pins();
-      const inp = document.querySelector('#gstage-{SESSION} tr[data-id="1"] .gc-name');
-      inp.value = 'feed'; inp.dispatchEvent(new Event('input', {{bubbles: true}}));
+      window.__stage.update({json.dumps(fed)});
       const after = pins();
-      inp.value = 'inlet'; inp.dispatchEvent(new Event('input', {{bubbles: true}}));
+      window.__stage.update({json.dumps(_check())});
       return {{before, after}};
     }})()""")
     assert labels == {"before": ["1 inlet", '2 2" outlet'], "after": ["1 feed (inlet)", '2 2" outlet']}, labels
@@ -97,13 +99,7 @@ def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live
     assert picked["afterLook"] == 1, picked
     assert picked["visible"] >= 1
 
-    # rename opening 1 and proceed: the confirm body carries the edit, and the page is handed back
-    live.evaluate(f"""(() => {{
-      const root = document.getElementById('gstage-{SESSION}');
-      const inp = root.querySelector('tr[data-id="1"] .gc-name'); inp.value = 'water_in';
-      root.querySelector('tr[data-id="2"] .gc-role').value = 'outlet';
-      root.querySelector('.gc-proceed').click();
-    }})()""")
+    # nothing to press: the facts went on by themselves, and the page is handed back
     live.wait_for("window.__confirmed !== null", timeout=30, what="the confirmation to be sent")
     live.wait_for(f"document.getElementById('gstage-{SESSION}').classList.contains('iv-plain')", timeout=10,
                   what="the stage to settle")
@@ -112,8 +108,8 @@ def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live
       panel: !document.querySelector('#gstage-{SESSION} .gc-panel').hidden,
       split: document.getElementById('app').classList.contains('intake'),
       wb: document.getElementById('app').classList.contains('wb')}}))()""")
-    # THE INTAKE'S ONE VIEWER: the form goes, the part stays beside the conversation until the run starts
-    assert kept == {"kept": True, "panel": False, "split": True, "wb": True}, kept
+    # THE INTAKE'S ONE VIEWER: the part stays beside the conversation until the run starts, its facts beside it
+    assert kept == {"kept": True, "panel": True, "split": True, "wb": True}, kept
     done = live.evaluate(f"""(async () => {{
       const {{ endIntake }} = await import('/static/js/viewer/intake_view.js');
       endIntake();
@@ -124,14 +120,17 @@ def test_the_check_opens_as_a_stage_and_proceeding_confirms_the_edited_form(live
     }})()""")
     body = done["body"]
     assert body["input_kind"] == "body-surface" and body["flow"] == "internal"
-    assert [o["name"] for o in body["openings"]] == ["water_in", '2" outlet']
+    assert [o["name"] for o in body["openings"]] == ["inlet", '2" outlet']
     assert body["openings"][0]["diameter_mm"] == 400.0 and body["openings"][0]["centroid_mm"] == [0.0, 250.0, 250.0]
     assert body["seed_point_mm"] == [500.0, 250.0, 250.0]
     assert done["gone"] is True and done["wb"] is False and done["hook"] is False, done
     assert_clean(live, "the geometry stage")
 
 
-def test_a_check_without_a_skin_falls_back_to_the_card(live):
+def test_a_check_without_a_skin_keeps_the_same_screen_and_says_the_part_is_not_drawn(live):
+    """17 Dec (one panel, the same screen every time): a part whose drawing cannot be had is never swapped for another
+    screen - no card in the chat stands in. The stage stays, its one panel beside the canvas, and the canvas says the
+    part could not be drawn; the facts still go on by themselves."""
     live.evaluate("""(async () => {
       const CHECK = __CHECK__;
       const real = window.fetch.bind(window);
@@ -139,15 +138,18 @@ def test_a_check_without_a_skin_falls_back_to_the_card(live):
         ? Promise.resolve(new Response(JSON.stringify({detail: 'No skin'}),
             {status: 404, headers: {'Content-Type': 'application/json'}}))
         : real(u, o);
-      window.__fellBack2 = false;
+      window.__bareSent = null;
       const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
-      const r = await openGeometryStage('__S__-bare', CHECK, async () => ({}),
-        {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack2 = true; }});
-      window.__stageResult = r;
+      window.__stageResult = await openGeometryStage('__S__-bare', CHECK,
+        async (body) => { window.__bareSent = body; return {message: 'ok'}; },
+        {anchorEl: document.getElementById('stage'), drawAgainMs: [50, 50]});
     })()""".replace("__CHECK__", json.dumps(_check())).replace("__S__", SESSION), timeout=60)
-    live.wait_for("window.__fellBack2 === true", timeout=60, what="the stage to fall back to the card")
+    live.wait_for(f"/could not be drawn/.test((document.getElementById('gs-load-{SESSION}-bare') || {{}}).textContent || '')",
+                  timeout=30, what="the canvas to say the part is not drawn")
     state = live.evaluate(f"""(() => ({{
-      result: window.__stageResult,
-      gone: !document.getElementById('gstage-{SESSION}-bare'),
-      wb: document.getElementById('app').classList.contains('wb')}}))()""")
-    assert state["result"] is None and state["gone"] is True and state["wb"] is False, state
+      result: !!window.__stageResult,
+      stage: !!document.getElementById('gstage-{SESSION}-bare'),
+      panel: !!document.querySelector('#gstage-{SESSION}-bare .gc-panel'),
+      cards: document.querySelectorAll('.gc-card, .fea-card, .tm-card, .req-card').length}}))()""")
+    assert state == {"result": True, "stage": True, "panel": True, "cards": 0}, state
+    live.wait_for("window.__bareSent !== null", timeout=30, what="the facts to go on without the picture")

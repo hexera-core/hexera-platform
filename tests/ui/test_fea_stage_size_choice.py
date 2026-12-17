@@ -1,7 +1,8 @@
-# Responsibility: Verify PLAN-fea-22's size choice on an FEA part's stage: while the check sizes the mesh the panel says so
-# and Proceed stays on; once sized with a choice, the full-rules and the quicker mesh are shown with their size, machine
-# and time, the recommended one preselected and marked, the quicker one's shortfalls listed; the pick the user makes is
-# the one the confirmation carries; with nothing to choose there is no radio, only the size.
+# Responsibility: Verify PLAN-fea-22's size choice on an FEA part's stage, read-only (INFO-ONLY, 17 Dec): while the check
+# sizes the mesh the panel says so and the part still goes on by itself; once sized with a choice, the recommended mesh
+# is shown with its size, machine, time and shortfalls, and the other is one line to ask for in the chat - no radio;
+# the part goes on with no pick of the panel's (the server keeps the recommended one); with nothing to choose, only the
+# size.
 # Boundaries: the skin is built through the worker's own code from a tube made here; the FEA view is the server's own
 # (application/fea_check.plan_view) over a plan record written here. Only the network is stood in for.
 from __future__ import annotations
@@ -37,14 +38,11 @@ def _plan(live, sid: str) -> dict:
     return live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{sid}');
       const box = root.querySelector('.fea-plan');
-      const radios = [...root.querySelectorAll('input[name="fea-plan"]')];
-      const proceed = root.querySelector('.gc-proceed');
       return {{box: !!box, text: box ? box.textContent.replace(/\\s+/g, ' ').trim() : '',
-               radios: radios.map((r) => [r.value, r.checked]),
-               rec: [...root.querySelectorAll('.fea-plan-opt')].filter((o) => o.querySelector('.fea-plan-rec'))
-                      .map((o) => o.querySelector('input').value),
-               short: [...root.querySelectorAll('.fea-plan-short li')].map((li) => li.textContent.trim()),
-               proceed: proceed ? !proceed.disabled : null}};
+               radios: root.querySelectorAll('.fea-panel input, .fea-panel select').length,
+               rec: [...root.querySelectorAll('.fea-plan .fea-plan-rec')].map((r) => r.previousElementSibling.textContent),
+               alt: (root.querySelector('.fea-plan-alt') || {{}}).textContent || '',
+               short: [...root.querySelectorAll('.fea-plan-short li')].map((li) => li.textContent.trim())}};
     }})()""")
 
 
@@ -54,38 +52,31 @@ def _line(p: dict) -> str:
     return p["text"].removeprefix("Mesh size").strip()
 
 
-def test_the_quicker_mesh_is_offered_recommended_and_the_pick_is_confirmed(live):
+def test_the_quicker_mesh_is_shown_recommended_and_the_other_is_for_the_chat(live):
     sid = "feasize"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check({
         "sized": True, "choice": True, "recommended": "quicker", "full": FULL, "quicker": QUICKER,
-        "why": "The quicker mesh coarsens only rounds kept for their shape."}))
+        "why": "The quicker mesh coarsens only rounds kept for their shape."}), go=True)
     p = _plan(live, sid)
-    assert p["box"] and p["radios"] == [["full", False], ["quicker", True]]
-    assert p["rec"] == ["quicker"]
-    assert "5.4 million elements" in p["text"] and "a 64 GiB machine" in p["text"]
+    assert p["box"] and p["radios"] == 0, p
+    assert len(p["rec"]) == 1 and "Full" not in p["rec"][0], p
     assert "3.4 million elements" in p["text"] and "the standard machine" in p["text"]
     assert "19 zones made coarser" in p["text"] and "A retry can take longer." in p["text"]
     assert p["short"] == ["19 rounds kept for their shape, coarsened"]
-    assert p["proceed"] is True
-    # the user takes the full-rules mesh instead: the confirmation carries their pick
-    live.evaluate(f"""(() => {{ const r = document.querySelector('#gstage-{sid} input[name="fea-plan"][value="full"]');
-      r.checked = true; r.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
-    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
-    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
-    assert live.evaluate(f"window.__confirmed['{sid}']")["fea_plan"] == "full"
+    # the full-rules mesh is there to ask for in the chat, with its size and machine
+    assert p["alt"].startswith("Also possible:") and p["alt"].endswith("Say so in the chat to use it."), p
+    assert "5.4 million elements" in p["alt"] and "a 64 GiB machine" in p["alt"], p
+    # it goes on by itself with no pick of the panel's: the server keeps the recommended mesh
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the part to go on by itself")
+    assert "fea_plan" not in live.evaluate(f"window.__confirmed['{sid}']")
     assert_clean(live, "an FEA part's size choice")
 
 
-def test_while_sizing_the_panel_says_so_and_proceed_stays_on(live):
-    sid = "feasizing"
-    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check({"sizing": True}))
-    p = _plan(live, sid)
-    assert p["box"] and p["radios"] == [] and "Sizing the mesh" in p["text"]
-    assert p["proceed"] is True
-    # WORD-tmp2: while the panel is open and the mesh is being sized, the watch goes on (the sizes replace the line)
-    assert live.evaluate(f"window.__stages['{sid}'].awaitsPlan()") is True
-    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
-    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
+def test_while_sizing_the_panel_says_so_and_the_part_still_goes_on(live):
+    # every screen goes on by itself now (17 Dec, one panel): a part still being sized goes on at once, with no pick
+    sid = "feasizinggo"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check({"sizing": True}), go=True)
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the part to go on while it is sized")
     assert "fea_plan" not in live.evaluate(f"window.__confirmed['{sid}']")
     # WORD-tmp2: the "Sizing..." line never outlives the step it names: once confirmed it says what the run does,
     # and a later poll that still reads "sizing" (the stage told the confirmed check) does not draw it back
@@ -99,7 +90,7 @@ def test_while_sizing_the_panel_says_so_and_proceed_stays_on(live):
     assert_clean(live, "an FEA part being sized")
 
 
-def test_a_reload_after_proceed_never_shows_sizing_for_good(live):
+def test_a_reload_after_it_went_on_never_shows_sizing_for_good(live):
     sid = "feasizedreload"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), {**_check({"sizing": True}), "confirmed": {"unit": "mm"}})
     # the page is reopened on a check answered while the mesh was still being sized: the composer tells the stage the
@@ -108,7 +99,7 @@ def test_a_reload_after_proceed_never_shows_sizing_for_good(live):
     p = _plan(live, sid)
     assert "Sizing" not in p["text"], p["text"]
     assert _line(p) == "The run sizes the mesh when it starts: the sizes you set, and our rules for the rest."
-    assert_clean(live, "an FEA part reloaded after Proceed")
+    assert_clean(live, "an FEA part reloaded after it went on")
 
 
 def test_nothing_to_choose_shows_the_size_only(live):
@@ -117,7 +108,7 @@ def test_nothing_to_choose_shows_the_size_only(live):
         "sized": True, "choice": False, "recommended": "full", "why": "",
         "full": {"elements": 180_000, "standard": True, "minutes": 6, "usual_minutes": 3}}))
     p = _plan(live, sid)
-    assert p["box"] and p["radios"] == []
+    assert p["box"] and p["radios"] == 0
     # ONE PLAIN LINE (s06, 3 Dec): the count and the time - no machine named when it is the standard one, no note
     # under it, no "A retry can take longer." said twice
     assert _line(p) == "About 180,000 elements, usually about 3 minutes, up to 6 minutes.", p["text"]

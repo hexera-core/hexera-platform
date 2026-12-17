@@ -2,10 +2,10 @@
 # on the FEA stage the "Your model" card shows the user's requirements as ROWS grouped by what they are about (the
 # whole model, the bolt circle, all parts, one body, several bodies), each with its status (as asked, the next best
 # and why, not possible yet and why) and where it came from (said, set by you, proposed); proposed defaults, each
-# part's own controls and the deck's lines sit under one "More" fold. Every change goes to the server as paths and
-# values: a group of bodies' treatment, a support switched to each bolt, an analysis removed. A row pointed at marks
-# its place on the part; a face picked on the part lights its body's rows. The card stays after Proceed. Nothing said:
-# no rows, the bodies under More.
+# part's own settings and the deck's lines sit under one "More" fold. Read-only (INFO-ONLY, 17 Dec): every value is
+# words, nothing on the card edits the model - a change is said in the chat. A row pointed at marks its place on the
+# part; a face picked on the part lights its body's rows. The card stays once the part has gone on by itself, and the
+# words are read again then. Nothing said: no rows, the bodies under More.
 # Boundaries: the part is six plates of a box made here as triangles; the card's view is the server's own
 # (contracts/model_spec.view over the rules' reading of the prospect's words, verbatim). Only the network is stood in
 # for: an edit is recorded and the same view answered.
@@ -104,11 +104,12 @@ def _card(live, sid: str) -> dict:
         rows: [...g.querySelectorAll('.ms-req')].map((r) => ({{
           id: r.dataset.row, what: r.querySelector('.ms-what').title || r.querySelector('.ms-what').textContent, tag: r.querySelector('.ms-tag').textContent,
           why: (r.querySelector('.ms-why') || {{}}).textContent || '', lit: r.classList.contains('lit'),
-          ctl: (r.querySelector('.ms-ctl') || {{}}).value || ''}}))}}));
+          ctl: (r.querySelector('.ms-val') || {{}}).textContent || ''}}))}}));
       const more = c.querySelector('details.ms-more');
       return {{hidden: c.hidden, text: c.textContent, groups, moreOpen: more.open,
                more: more.textContent, moreHead: more.querySelector('summary').textContent,
                visible: c.getBoundingClientRect().width > 200, bodies: c.querySelectorAll('.ms-body').length,
+               controls: c.querySelectorAll('input, select, textarea, button, .ms-x, .ms-way').length,
                marks: [...document.querySelectorAll('#gstage-{sid} .ms-here')].map((m) => m.textContent),
                markShown: [...document.querySelectorAll('#gstage-{sid} .ms-here .vm-l')]
                  .map((m) => m.getBoundingClientRect().width > 20)}}; }})()""")
@@ -135,7 +136,7 @@ def test_the_chat_box_is_shut_until_a_part_is_uploaded(live):
     _shot(live, "01_home_box_shut.png")
 
 
-def test_the_card_groups_the_requirements_and_sends_each_edit(live):
+def test_the_card_groups_the_requirements_read_only_and_points_at_the_part(live):
     sid = "msat"
     _open(live, sid, _view())
     c = _card(live, sid)
@@ -148,7 +149,7 @@ def test_the_card_groups_the_requirements_and_sends_each_edit(live):
                                              "First 20 modes", "Gravity 1 g in X, Y, Z, 3 subcases"]
     assert all(r["tag"] == "said" for r in model[:4])
     hexed = _row(c, "3D solid, hex (swept hexahedra)")
-    assert not hexed["why"] and hexed["ctl"] == "solid_hex"            # swept by the model route (NOTE-spec4)
+    assert not hexed["why"] and hexed["ctl"] == "Solid (hex)"          # swept by the model route (NOTE-spec4)
     mass = _row(c, "Also add non-structural mass of 2 kg")
     assert mass["why"].startswith("Not possible yet:")                  # shown, never hidden, never faked
     assert "Held (all 6 DOF) at one centre node" in c["text"]
@@ -163,24 +164,8 @@ def test_the_card_groups_the_requirements_and_sends_each_edit(live):
         _shot(live, "02b_more_fold.png")
         live.evaluate(f"""(() => {{ const c = document.querySelector('#gstage-{sid} .ms-card');
           c.querySelector('details.ms-more').open = false; c.scrollTop = 0; }})()""")
-    # the five shell plates made solid in one change
-    shells = _row(c, "Shell (mid-surface)")
-    live.evaluate(f"""(() => {{ const s = document.querySelector('#gstage-{sid} [data-row="{shells['id']}"] .ms-ctl');
-      s.value = 'solid'; s.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
-    live.wait_for("window.__edits.length === 1", timeout=10, what="the treatment edit")
-    e = live.evaluate("window.__edits[0]")
-    assert [x["path"] for x in e] == [f"bodies.Part_{k}.treatment" for k in range(2, 7)]
-    assert {x["value"] for x in e} == {"solid"}
-    # the support switched to each bolt
-    live.evaluate(f"document.querySelector('#gstage-{sid} .ms-way[data-way=\"bolts\"]').click()")
-    live.wait_for("window.__edits.length === 2", timeout=10, what="the support edit")
-    (e,) = live.evaluate("window.__edits[1]")
-    assert e["path"] == "constraints" and e["value"][0]["at"] == "bolts_of:Feature_7" and e["value"][0]["via"] is None
-    # static analysis removed
-    static = _row(c, "Static analysis")
-    live.evaluate(f"document.querySelector('#gstage-{sid} [data-row=\"{static['id']}\"] .ms-x').click()")
-    live.wait_for("window.__edits.length === 3", timeout=10, what="the analysis removed")
-    assert live.evaluate("window.__edits[2]") == [{"path": "analysis", "value": ["modal"]}]
+    # nothing on the card edits the model: no select, no remove, no switch - a change is said in the chat
+    assert c["controls"] == 0 and "Say in the chat to change any line." in c["text"], c["controls"]
     # a row pointed at marks its place on the part
     live.evaluate(f"""document.querySelector('#gstage-{sid} [data-row="{hexed['id']}"]')
       .dispatchEvent(new MouseEvent('mouseover', {{bubbles: true}}))""")
@@ -197,18 +182,24 @@ def test_the_card_groups_the_requirements_and_sends_each_edit(live):
     live.evaluate("window.dispatchEvent(new CustomEvent('hexera:face-picked', {detail: {id: 'Part_3_Face_2'}}))")
     lit = {r["what"] for g in _card(live, sid)["groups"] for r in g["rows"] if r["lit"]}
     assert {"Aluminium", "Shell (mid-surface)", "1st-order elements"} <= lit and "3D solid, hex (swept hexahedra)" not in lit
-    # Proceed: the panel goes, the card stays (words said after it land there) and the words are read again
-    reads = live.evaluate("window.__reads")
-    live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
-    live.wait_for(f"window.__confirmed['{sid}']", timeout=20, what="the confirmation")
-    live.wait_for(f"window.__reads > {reads}", timeout=10, what="the words read after Proceed")
-    assert _card(live, sid)["visible"]
-    _shot(live, "04_after_proceed.png")
+    assert live.evaluate("window.__edits") == []
     assert_clean(live, "the model card")
+
+
+def test_the_card_stays_once_the_part_goes_on_by_itself(live):
+    # nothing to press: the part goes on by itself, the card stays (words said after it land there) and the words are
+    # read again
+    sid = "msatgo"
+    _open(live, sid, _view(), check={**_check(), "go": True})
+    live.wait_for(f"window.__confirmed['{sid}']", timeout=20, what="the part to go on by itself")
+    live.wait_for("window.__reads > 0", timeout=10, what="the words read once it went on")
+    assert _card(live, sid)["visible"]
+    _shot(live, "04_after_going_on.png")
+    assert_clean(live, "the model card after going on")
 
 
 def test_nothing_said_shows_no_rows(live):
     sid = "mquiet"
     _open(live, sid, _view(said=False))
     c = _card(live, sid)
-    assert c["groups"] == [] and "Say what it is for" in c["text"] and c["bodies"] == 6
+    assert c["groups"] == [] and "Say in the chat what it is for" in c["text"] and c["bodies"] == 6

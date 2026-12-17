@@ -57,7 +57,7 @@ def test_proceed_on_the_preview_is_held_for_any_part_until_the_reading_lands_or_
 def test_the_stage_invites_no_proceed_while_the_part_is_still_measured():
     from meshpipeline.application import geometry_progress as GP
     for line in (GP.PREVIEW_NOTE, GP.PREVIEW_NOTE_FEA):
-        assert "Proceed now" not in line and "still being measured" in line
+        assert "Proceed" not in line and "proceed" not in line and "still being measured" in line
 
 
 @pytest.mark.parametrize("status", ["not_done", "partly"])

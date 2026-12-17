@@ -83,60 +83,29 @@ def _network() -> str:
 
 # ---------------------------------------------------------------- the choice ----
 
-def test_the_geometry_check_offers_three_choices_with_repair_and_mesh_first(live):
+def test_the_geometry_check_asks_nothing_about_repair_and_sends_no_repair_answer(live):
+    # INFO-ONLY (Areen, 17 Dec): the panels hold no "What should we do with your CAD?" - repair + mesh is the server's
+    # default, and "repair only" or "mesh as uploaded" said in the chat change it (agents/intake/approval.repair_goal_for);
+    # neither panel sends a repair answer of its own, even when the chat already made one
     out = live.evaluate("""(async () => {
       const { formHtml, readForm } = await import('/static/js/render/geometry_form.js');
-      const host = document.createElement('div'); document.body.appendChild(host);
-      host.innerHTML = formHtml({flow:'internal', input_kind:'fluid-domain', openings:[]});
-      const opts = [...host.querySelectorAll('.rc-opt')].map(l => ({
-        label: l.querySelector('b').textContent, help: l.querySelector('.rc-opt-h').textContent,
-        checked: l.querySelector('input').checked, named: !!l.getAttribute('for')}));
-      const first = readForm(host, {});
-      const asIs = host.querySelector('.rc-asis-box');
-      const asIsLabel = asIs.closest('label').textContent.includes('Mesh my file as uploaded (skip CAD repair)');
-      const asIsStart = asIs.checked;
-      asIs.click();
-      const auto = host.querySelector('.rc-auto-box');
-      const meshOnly = {body: readForm(host, {}), autoDisabled: auto.disabled,
-                        radiosDisabled: [...host.querySelectorAll('.rc-opt input')].every(r => r.disabled)};
-      asIs.click();
-      host.querySelector('.rc-opt input[value="standalone"]').click();
-      auto.click();
-      const repairOnly = readForm(host, {});
-      const legend = host.querySelector('.rc-choice legend').textContent;
-      host.remove();
-      return {opts, first, meshOnly, repairOnly, legend, asIsLabel, asIsStart};
-    })()""")
-    assert [o["label"] for o in out["opts"]] == ["Repair + mesh", "Repair CAD only"]
-    assert [o["checked"] for o in out["opts"]] == [True, False], "Repair + mesh is not the default"
-    # "Mesh only" is the box: off by default, with one line of help
-    assert out["asIsLabel"] is True and not out["asIsStart"]
-    assert all(o["help"] and o["named"] for o in out["opts"]), "every option has one line of help and a label"
-    assert out["legend"] == "What should we do with your CAD?"
-    assert out["first"]["repair_goal"] == "meshing" and out["first"]["repair_auto_accept"] is False
-    # Mesh only repairs nothing, so there is nothing to accept
-    assert out["meshOnly"]["body"]["repair_goal"] == "off" and out["meshOnly"]["autoDisabled"] is True
-    assert out["meshOnly"]["radiosDisabled"] is True
-    assert out["repairOnly"] == {**out["repairOnly"], "repair_goal": "standalone", "repair_auto_accept": True}
-
-
-def test_a_choice_the_chat_made_is_shown_on_the_form(live):
-    out = live.evaluate("""(async () => {
-      const { formHtml } = await import('/static/js/render/geometry_form.js');
       const { feaPanelHtml, readFeaForm } = await import('/static/js/render/fea_form.js');
       const host = document.createElement('div'); document.body.appendChild(host);
-      host.innerHTML = formHtml({flow:'internal', openings:[], repair_goal:'standalone', repair_goal_source:'chat'});
-      const cfd = {checked: host.querySelector('.rc-opt input:checked').value,
-                   said: (host.querySelector('.rc-said') || {}).textContent || ''};
+      host.innerHTML = formHtml({flow:'internal', input_kind:'fluid-domain', openings:[], repair_goal:'standalone',
+                                 repair_goal_source:'chat', repair_auto_accept_allowed:true});
+      const cfd = {choice: host.querySelectorAll('.rc-choice, .rc-opt, .rc-asis-box, .rc-auto-box').length,
+                   text: host.textContent, body: readForm(host, {flow:'internal', openings:[], repair_goal:'standalone'})};
       host.innerHTML = feaPanelHtml({}, {repair_goal:'off'});
-      const fea = {checked: host.querySelector('.rc-asis-box').checked ? 'off' : '', body: readFeaForm(host, {})};
+      const fea = {choice: host.querySelectorAll('.rc-choice, .rc-opt, .rc-asis-box, .rc-auto-box').length,
+                   text: host.textContent, body: readFeaForm(host, {repair_goal:'off'})};
       host.remove();
       return {cfd, fea};
     })()""")
-    assert out["cfd"]["checked"] == "standalone"
-    assert "Set from your message" in out["cfd"]["said"]
-    # the FEA form carries the same choice and sends it
-    assert out["fea"]["checked"] == "off" and out["fea"]["body"]["repair_goal"] == "off"
+    for side in ("cfd", "fea"):
+        got = out[side]
+        assert got["choice"] == 0, (side, got)
+        assert "What should we do with your CAD?" not in got["text"] and "skip CAD repair" not in got["text"], side
+        assert "repair_goal" not in got["body"] and "repair_auto_accept" not in got["body"], (side, got["body"])
 
 
 # ------------------------------------------------------------------ the lane ----
@@ -629,7 +598,7 @@ def _hits(text: str, terms: list[str]) -> list[str]:
 
 
 #: the customer's repair surfaces: every string they hold is held to the whole rule
-REPAIR_SURFACES = ["ui/js/render/repair.js", "ui/js/render/repair_choice.js", "ui/js/viewer/repair_view.js",
+REPAIR_SURFACES = ["ui/js/render/repair.js", "ui/js/viewer/repair_view.js",
                    "apps/console/src/app/_components/repair-settings.ts",
                    "apps/console/src/app/_components/repair-settings-view.tsx"]
 #: identifiers a code string may hold as a key or selector, never as words shown (class names, data keys)
@@ -750,27 +719,6 @@ def test_the_lane_bar_is_neutral_not_the_error_red(live):
       return {bar: getComputedStyle(bar).backgroundColor, accent};
     })()""")
     assert out["bar"] != out["accent"], "the running repair bar is drawn in the accent red"
-
-
-def test_a_run_may_skip_review_only_when_the_organisation_allows_it(live):
-    out = live.evaluate("""(async () => {
-      const { formHtml, readForm } = await import('/static/js/render/geometry_form.js');
-      const host = document.createElement('div'); document.body.appendChild(host);
-      host.innerHTML = formHtml({flow:'internal', openings:[], repair_auto_accept_allowed:false, repair_auto_accept:true});
-      const box = host.querySelector('.rc-auto-box');
-      const locked = {disabled: box.disabled, checked: box.checked, help: host.querySelector('.rc-auto .rc-opt-h').textContent};
-      host.querySelector('.rc-opt input[value="standalone"]').click();
-      locked.afterPick = box.disabled;
-      locked.body = readForm(host, {});
-      host.innerHTML = formHtml({flow:'internal', openings:[], repair_auto_accept_allowed:true});
-      const open = {disabled: host.querySelector('.rc-auto-box').disabled};
-      host.remove();
-      return {locked, open};
-    })()""")
-    assert out["locked"]["disabled"] and not out["locked"]["checked"] and out["locked"]["afterPick"]
-    assert "An admin can change this" in out["locked"]["help"]
-    assert out["locked"]["body"]["repair_auto_accept"] is False
-    assert out["open"]["disabled"] is False
 
 
 def test_a_repair_only_run_waiting_for_a_worker_says_so_on_its_lane(live):

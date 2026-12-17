@@ -61,7 +61,7 @@ def _watch(live, sid: str, *, health, view_first: bool = False, sizing: dict | N
       const st = await import('/static/js/core/state.js');
       // the stage as the console opens it; its Proceed stands in for the server's confirm (the next /check says so)
       c.configureComposer({
-        notice: {show() {}, clear() {}}, chat() {}, checkProgress() {}, geometryCard() {},
+        notice: {show() {}, clear() {}}, chat() {}, checkProgress() {},
         geometryCheck: async (sid, d) => (window.__stage = await openGeometryStage(sid, d,
           async () => { window.__confirmed = true; return {message: 'ok'}; },
           {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }})),

@@ -1,13 +1,14 @@
 // Responsibility: The "Your model" card on the FEA part's viewer (NOTE-spec1, NOTE-spec5): every requirement the user
 // gave - said in words, clicked on the part or the card - and every default we propose, as ROWS grouped by what they
 // are about (the whole model, a hole group, a body, several bodies, a face). Each row says what will be done, whether
-// it is done as asked, the next best way (and why) or not possible yet (and why), and where it came from; most rows
-// can be changed or removed in place (NOTE-spec3). Key rows first; proposed defaults, each part's own controls and the
-// deck's lines under one "More" fold. Hovering a row points at its place on the part.
-// Owns: the card's markup, its edits (sent to the server as paths and values) and the one card per session.
-// Boundaries: reads and edits through api/endpoints only; it decides nothing - the server builds the rows from the
-// spec and checks every edit, and the card draws what it answers. Plain words, no tool names.
-import { editModelSpec, getModelSpec, readModelSpec } from "../api/endpoints.js";
+// it is done as asked, the next best way (and why) or not possible yet (and why), and where it came from. READ-ONLY
+// (INFO-ONLY, Areen 17 Dec): every line is changed by saying so in the chat, never in place. Key rows first; proposed
+// defaults, each part's settings and the deck's lines under one "More" fold. Hovering a row points at its place on
+// the part.
+// Owns: the card's markup and the one card per session.
+// Boundaries: reads through api/endpoints only; it decides nothing - the server builds the rows from the spec, and
+// the card draws what it answers. Plain words, no tool names.
+import { getModelSpec, readModelSpec } from "../api/endpoints.js";
 import { esc, plainName } from "../core/format.js";
 
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
@@ -19,37 +20,31 @@ export const MATERIALS = [["", "Material"], ["aluminium", "Aluminium"], ["steel"
   ["plastic", "Plastic"]];
 export const ORDERS = [["", "Order"], ["1", "1st"], ["2", "2nd"]];
 const SHELL_KINDS = [["quads", "Quad shells"], ["triangles", "Triangle shells"]];
-const EMPTY_HEAD = "Say what it is for, or set each part under More.";
+const EMPTY_HEAD = "Say in the chat what it is for, or how to mesh each part.";
 const SOURCE = { said: "said", clicked: "set by you", proposed: "proposed" };
 // NOTE-spec6 / P3 (11 Dec): an ask the user insisted on reads "said" like the rest - a red "stressed" beside it read
 // as an error; how much it weighs only decides which of two rows wins (contracts/model_spec.fold)
 const WEIGHT = { stressed: "said", stated: "said", passing: "in passing" };
 const STATUS = { next_best: "Next best", not_possible: "Not possible yet" };
 
-function options(list, value) {
+/** A value as its words: the list's label for it, else the value itself ("" for none). */
+function labelOf(list, value) {
   const v = value == null ? "" : String(value);
-  const known = list.some(([k]) => k === v);
-  const own = known ? "" : `<option value="${attr(v)}" selected>${esc(v)}</option>`;
-  return own + list.map(([k, l]) => `<option value="${attr(k)}"${k === v ? " selected" : ""}>${esc(l)}</option>`).join("");
+  return v === "" ? "" : ((list.find(([k]) => k === v) || [null, v])[1]);
 }
 
-/** The control that changes one row in place, by what the row sets. */
+/** What one row sets, as read-only words, by what the row sets. */
 function controlHtml(r) {
   const e = r.edit;
   if (!e) return "";
-  const lab = `${r.target.name}: ${r.what}`;
-  const sel = (list, v) => `<select class="ms-ctl gc-sel" aria-label="${attr(lab)}">${options(list, v)}</select>`;
-  const num = (v) => `<input class="ms-ctl gc-num ms-num" type="number" min="0" step="0.1" inputmode="decimal"
-      value="${v == null ? "" : attr(v)}" aria-label="${attr(lab + " (mm)")}">`;
+  const val = (t) => (t ? `<span class="ms-val">${esc(t)}</span>` : "");
   switch (e.kind) {
-    case "treatment": return sel(TREATMENTS.slice(1), e.value);
-    case "material": return sel(MATERIALS.slice(1), e.value);
-    case "order": return sel(ORDERS.slice(1), e.value);
-    case "shell_elements": return sel(SHELL_KINDS, e.value);
-    case "thickness": case "size": return num(e.value);
-    case "ways": return `<span class="ms-seg" role="radiogroup" aria-label="How it is held">
-        <button type="button" class="ms-way${e.now === "centre" ? " on" : ""}" data-way="centre" aria-pressed="${e.now === "centre"}">One centre node</button>
-        <button type="button" class="ms-way${e.now === "bolts" ? " on" : ""}" data-way="bolts" aria-pressed="${e.now === "bolts"}">At each bolt</button></span>`;
+    case "treatment": return val(labelOf(TREATMENTS, e.value));
+    case "material": return val(labelOf(MATERIALS.slice(1), e.value));
+    case "order": return val(labelOf(ORDERS.slice(1), e.value));
+    case "shell_elements": return val(labelOf(SHELL_KINDS, e.value));
+    case "thickness": case "size": return e.value == null || e.value === "" ? "" : val(`${e.value} mm`);
+    case "ways": return val(e.now === "bolts" ? "Held at each bolt" : e.now === "centre" ? "Held at one centre node" : "");
     default: return "";
   }
 }
@@ -57,13 +52,12 @@ function controlHtml(r) {
 function rowHtml(r) {
   const st = STATUS[r.status];
   const why = st ? `<div class="ms-why"><b>${esc(st)}:</b> ${esc(r.why || "")}</div>` : "";
-  const x = r.remove ? `<button type="button" class="ms-x" aria-label="Remove: ${attr(r.what)}" title="Remove">×</button>` : "";
   const ctl = controlHtml(r), kind = r.edit && r.edit.kind;
   // a choice is the row itself (its value shown in the box); a number sits beside the words; the two ways go below
   const inline = ctl && kind !== "ways";
   // (a row read from the user's words keeps their point as its words, the control beside it)
   const words = inline && !r.quote && !["thickness", "size", "order"].includes(kind)
-    ? `<span class="ms-what ms-what-ctl" title="${attr(r.what)}">${ctl}</span>`
+    ? `<span class="ms-what ms-what-ctl" title="${attr(r.what)}">${ctl.replace('class="ms-val"', 'class="ms-val ms-val-row"')}</span>`
     : `<span class="ms-what">${esc(r.what)}</span>${inline ? ctl : ""}`;
   // NOTE-spec6: a row read from what the user gave says how much they weighed it, and shows their words on hover
   const tag = r.weight && r.source === "said" ? WEIGHT[r.weight] || "said" : SOURCE[r.source] || "";
@@ -71,7 +65,7 @@ function rowHtml(r) {
   const tip = r.quote ? ` title="${attr(`“${r.quote}”${r.from ? ` — ${r.from}` : ""}`)}"` : "";
   const noted = r.status === "noted" ? `<span class="ms-noted">noted</span>` : "";
   return `<div class="ms-req ms-st-${attr(r.status)} ms-src-${attr(r.source)}${r.weight ? ` ms-w-${attr(r.weight)}` : ""}" data-row="${attr(r.id)}"${tip}>
-      <div class="ms-line">${words}${noted}<span class="ms-tag">${esc(tag)}</span>${x}</div>
+      <div class="ms-line">${words}${noted}<span class="ms-tag">${esc(tag)}</span></div>
       ${ctl && !inline ? `<div class="ms-ctls">${ctl}</div>` : ""}${why}${quote}</div>`;
 }
 
@@ -91,17 +85,13 @@ function groupsHtml(rows) {
 
 function bodyHtml(b, _i, all) {
   const t = b.treatment || "";
-  const label = (k) => attr(`${b.name || b.id}: ${k}`);
+  const bits = [labelOf(TREATMENTS, t) || "Auto"];
+  if (t !== "leave_out" && b.material) bits.push(labelOf(MATERIALS.slice(1), b.material));
+  if (t === "shell" && b.thickness_mm != null && b.thickness_mm !== "") bits.push(`${b.thickness_mm} mm wall`);
+  if (t !== "leave_out" && b.element_order) bits.push(`${labelOf(ORDERS.slice(1), String(b.element_order))} order`);
   return `<div class="ms-body" data-id="${attr(b.id)}">
       <div class="ms-name" title="${attr(b.id)}">${esc(plainName(b.name || b.id, { alone: !all || all.length === 1 }))}</div>
-      <div class="ms-ctrls">
-        <select class="ms-in gc-sel" data-k="treatment" aria-label="${label("mesh as")}">${options(TREATMENTS, t)}</select>
-        ${t === "leave_out" ? "" : `<select class="ms-in gc-sel" data-k="material" aria-label="${label("material")}">${options(MATERIALS, b.material)}</select>`}
-        ${t === "shell" ? `<label class="ms-wall"><input class="ms-in gc-num" data-k="thickness_mm" type="number" min="0" step="0.1"
-            inputmode="decimal" placeholder="wall" title="Wall thickness, mm" value="${b.thickness_mm == null ? "" : attr(b.thickness_mm)}"
-            aria-label="${label("wall thickness in mm")}"></label>` : ""}
-        ${t === "leave_out" ? "" : `<select class="ms-in gc-sel" data-k="element_order" aria-label="${label("element order")}">${options(ORDERS, b.element_order)}</select>`}
-      </div></div>`;
+      <div class="ms-ctrls ms-said">${esc(bits.join(" · "))}</div></div>`;
 }
 
 /** The card's markup for the server's view `v` ("" when there is nothing to show). */
@@ -110,8 +100,8 @@ export function modelCardHtml(v) {
   const rows = v.rows || [];
   const key = rows.filter((r) => r.key_row), more = rows.filter((r) => !r.key_row);
   const told = rows.some((r) => r.quote);
-  const head = told ? "What you told us, and what we propose. Change any line."
-    : v.said_anything ? "What you asked, and what we propose. Change any line." : EMPTY_HEAD;
+  const head = told ? "What you told us, and what we propose. Say in the chat to change any line."
+    : v.said_anything ? "What you asked, and what we propose. Say in the chat to change any line." : EMPTY_HEAD;
   const passing = more.filter((r) => r.source !== "proposed"), proposed = more.filter((r) => r.source === "proposed");
   const parts = (v.bodies || []).length ? `<div class="ms-sub2">Each part</div><div class="ms-bodies">${v.bodies.map(bodyHtml).join("")}</div>` : "";
   const deck = (v.deck || []).length ? `<div class="ms-sub2">The solver file</div>
@@ -158,29 +148,10 @@ let changed = () => {};
 export function onModelChanged(fn) { changed = typeof fn === "function" ? fn : () => {}; }
 function tell(sessionId) { try { changed(sessionId); } catch (e) { console.warn("your model: the plan was not told", e && e.message); } }
 
-async function send(sessionId, edits) {
-  const c = cards.get(sessionId);
-  if (!c || !edits.length) return;
-  const err = c.el.querySelector(".ms-err");
-  try {
-    c.view = await editModelSpec(sessionId, edits);
-    draw(c);
-    tell(sessionId);
-  } catch (e) {
-    if (err) { err.hidden = false; err.textContent = (e && e.message) || "That change was not kept. Try again."; }
-  }
-}
-
 const rowOf = (c, el) => {
   const box = el && el.closest ? el.closest("[data-row]") : null;
   return box && c.view ? (c.view.rows || []).find((r) => r.id === box.dataset.row) : null;
 };
-
-function valueOf(kind, raw) {
-  if (raw === "") return null;
-  if (kind === "thickness" || kind === "size" || kind === "order") return Number(raw);
-  return raw;
-}
 
 /** NOTE-spec1: a row pointed at says where it is: the stage marks that place on the part. */
 function point(r) {
@@ -190,37 +161,6 @@ function point(r) {
 }
 
 function bind(sessionId, el) {
-  el.addEventListener("change", (e) => {
-    const t = e.target, c = cards.get(sessionId);
-    if (!t || !t.classList || !c) return;
-    if (t.classList.contains("ms-ctl")) {
-      const r = rowOf(c, t);
-      if (!r || !r.edit) return;
-      const value = valueOf(r.edit.kind, t.value);
-      if ((r.edit.kind === "thickness" || r.edit.kind === "size") && value != null && !(value > 0)) return;
-      send(sessionId, (r.edit.paths || []).map((path) => ({ path, value })));
-      return;
-    }
-    if (!t.classList.contains("ms-in")) return;
-    const row = t.closest(".ms-body");
-    if (!row) return;
-    const k = t.dataset.k;
-    let value = t.value === "" ? null : t.value;
-    if (k === "thickness_mm" || k === "element_order") value = value == null ? null : Number(value);
-    if (k === "thickness_mm" && value != null && !(value > 0)) return;
-    send(sessionId, [{ path: `bodies.${row.dataset.id}.${k}`, value }]);
-  });
-  el.addEventListener("click", (e) => {
-    const t = e.target && e.target.closest ? e.target.closest("button") : null;
-    const c = cards.get(sessionId);
-    if (!t || !c || !c.view) return;
-    const r = rowOf(c, t);
-    if (!r) return;
-    if (t.classList.contains("ms-x") && r.remove) send(sessionId, r.remove.edits || []);
-    else if (t.dataset.way && r.edit && r.edit.kind === "ways" && r.edit.now !== t.dataset.way) {
-      send(sessionId, [{ path: "constraints", value: r.edit[t.dataset.way] }]);
-    }
-  });
   el.addEventListener("mouseover", (e) => {
     const c = cards.get(sessionId);
     const r = c ? rowOf(c, e.target) : null;

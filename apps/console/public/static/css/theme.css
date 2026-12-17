@@ -871,8 +871,6 @@ th,td{border-color:var(--border)}
 .gc-num{width:64px;padding:0 8px;font-variant-numeric:tabular-nums}
 .gc-ref{width:96px}
 .gc-unit-hint{margin-top:5px;color:var(--text-faint);font-size:var(--fs-sm);line-height:1.45}
-.gc-unit-pick{margin-left:8px}
-.gc-pick{height:28px;font-size:var(--fs-sm)}
 .gc-guess{margin-left:8px;color:var(--warn);font-size:var(--fs-sm)}
 /* the set-up in two plain lines, each with where it came from, and one question when unsure */
 .gc-setup{margin:2px 0 10px;font-size:var(--fs-md);line-height:1.5}
@@ -903,12 +901,6 @@ th,td{border-color:var(--border)}
 .gc-table .gc-dim,.gc-table .gc-conf{color:var(--text-muted);font-size:var(--fs-sm);
   font-variant-numeric:tabular-nums;white-space:nowrap}
 .gc-table .gc-conf{color:var(--text-faint)}
-.gc-x{border-radius:var(--r-sm);color:var(--text-faint)}
-.gc-x:hover{background:var(--hover);color:var(--danger)}
-.gc-tools{gap:10px;padding:10px 0 2px}
-.gc-tools .gc-add,.gc-tools .gc-measure{height:30px;font-size:var(--fs-sm)}
-.gc-tools .gc-add.armed,.gc-tools .gc-measure.armed{border-color:var(--border-bright);background:var(--selected);color:var(--text-bright)}
-.gc-tools-hint{color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-note{padding:0;margin-top:10px;color:var(--text-faint);font-size:var(--fs-sm);line-height:1.55}
 .gc-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;margin-top:14px;padding:16px 0 0;
   border-top:1px solid var(--divider)}
@@ -918,11 +910,6 @@ th,td{border-color:var(--border)}
 .gc-done{color:var(--ok);font-size:var(--fs-md);font-weight:600}
 
 /* the same form as a card, when the stage cannot open */
-.gc-card{padding-bottom:4px}
-.gc-card .gc-table{width:calc(100% - 32px);margin:6px 16px 2px}
-.gc-card .gc-note{padding:0 16px}
-.gc-card .gc-actions{padding:14px 16px 6px}
-.gc-card .gc-int>.gc-note{padding:6px 16px}
 .gc-overview{display:block;width:100%;max-width:640px;margin:8px auto 4px;border:1px solid var(--border);
   border-radius:var(--r-md);background:#fff;cursor:zoom-in}
 .gc-thumbs{display:flex;flex-wrap:wrap;gap:6px;padding:4px 16px 8px}
@@ -1132,8 +1119,6 @@ th,td{border-color:var(--border)}
 }
 
 /* the panel as a card, when the stage cannot draw */
-.tm-card{padding:0;overflow:hidden}
-.tm-card .tm-foot{position:static;box-shadow:none}
 
 /* ------------------------------------------------------- question buttons ---- */
 /* the buttons under an application question (what the mesh is for, an FEA part's analysis type):
@@ -1182,7 +1167,6 @@ body:has(#settings-btn) .fea-head{padding-right:34px}
 .fea-clean-more[hidden]{display:none}
 .fea-blocked{margin:2px 0;padding:10px 12px;border:1px solid var(--warn);border-radius:var(--r-md);
   color:var(--text);font-size:var(--fs-sm);line-height:1.5}
-.fea-card{padding:0 16px 12px}
 /* a fold: one line with a chevron, a title, a count and a short summary; its body opens under it */
 .fea-chev{flex:none;display:inline-block;width:6px;height:6px;border-right:1.5px solid var(--text-faint);
   border-bottom:1.5px solid var(--text-faint);transform:rotate(-45deg);transition:transform .15s;margin:0 3px 0 1px}
@@ -1591,8 +1575,6 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 
 /* ------------------------------------------------------------ CAD repair ---- */
 /* THE CHOICE in the geometry check (render/repair_choice.js): the form's own rows and hint type, three options */
-.rc-choice{margin:14px 0 0;padding:14px 0 0;border:0;border-top:1px solid var(--divider);min-width:0}
-.rc-choice>legend{float:left;width:100%;padding:0;margin-bottom:8px;color:var(--text);font:600 var(--fs-md)/1.3 var(--sans)}
 .rc-said{clear:both;margin:0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 .rc-opts{clear:both;display:flex;flex-direction:column;gap:6px}
 .rc-opt,.rc-auto,.rc-asis{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--divider);
@@ -1714,11 +1696,14 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 /* one label and one control a row; short tags, never sentences; the file name as uploaded */
 .gc-lead b.gc-file::first-letter{text-transform:none}
 .gc-file{overflow-wrap:anywhere}
-.gc-tip{margin:4px 0 0;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-stage .rc-k{width:96px}
 .gc-unit-hint,.gc-stage .gc-unit-hint{display:inline;margin:0 0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-unit-hint[data-check="1"]{color:var(--warn)}
 .gc-unit-hint:empty{display:none}
+.gc-unit-fact .gc-unit-hint{display:block;margin:2px 0 0}
+.gc-unit-size{color:var(--text)}
+.tm-unit{margin:2px 0 8px;color:var(--text-muted);font-size:var(--fs-sm)}
+.tm-unit .gc-unit-hint{display:inline;margin-left:8px}
 .gc-guess.gc-muted{color:var(--text-faint)}
 .gc-extents{display:flex;flex-wrap:nowrap;gap:8px}
 .gc-extents label{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px;font-size:var(--fs-xs)}
@@ -1735,7 +1720,6 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rc-auto{padding:8px 12px;border-radius:var(--r-md,8px)}
 .rc-said{margin:0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 @media (prefers-reduced-motion:reduce){.rc-opt{transition:none}}
-.gc-stage .rc-choice>legend.rc-k{width:100%}
 
 /* THE ONE FORMAT (core/run_format.js, 6 Dec): every running section carries exactly one bar and one caption, the same
    on every route - a filling bar when the count and its total are known, a moving bar ("Still ...") when they are not.
@@ -1762,49 +1746,48 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rr-nums li{font-variant-numeric:tabular-nums}
 
 /* ------------------------------------------------------ the information tab ---- */
-/* INFO_TAB (Areen, 10-11 Dec): the route's screen opened by the user's words keeps its panel as a tab - what we found
-   on the part - while it goes on by itself and after. Every QUESTION goes (Proceed and its hint, the repair choice, the
-   banner, the asks); a flow part's values stay the user's to change in place; an FEA part's answers go, folds stay. */
-.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.gc-banner,.gc-tip,.gc-actions,.rc-choice,.gc-ask,.gc-perf,.gc-guess,
-  .fea-unit-row,.fea-conn,.fea-pair-type,.fea-pair-set,.fea-el-ask,.fea-gap-opt input,.fea-plan-opts input){display:none}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) :is(.fea-plan-opt,.fea-el .fea-conn-opt):not(:has(input:checked)){display:none}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-plan:has(.fea-plan-opts)>.rc-row .rc-v{display:none}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-gap-opt{cursor:default}
-/* D1-ui: a naming past its grace shows Proceed (and only Proceed) - the screen still goes on by itself after it */
-.gc-stage.info-tab.auto-go.go-shown .gc-actions{display:flex}
-/* the shell's legend is in the tab's Shell section: its quiet copy over the part is for a panel that has gone */
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .iv-shell-note{display:none}
+/* INFO_TAB (Areen, 10-11 Dec; 17 Dec): the route's screen keeps its panel as a tab - what we found on the part - while
+   it goes on by itself and after. No Proceed and no question in it (the check's asks and "check" tags are said in the
+   chat); a flow part's set-up stays the user's to change in place - opening names, roles, add/remove, the flow
+   direction, the far field, the ground - and FEA, shell and thermal panels are read-only. */
+.gc-stage.info-tab :is(.gc-tip,.gc-ask,.gc-perf,.gc-guess,.fea-pair-type){display:none}
 /* a flow part's form as a quiet list: no table head, no "sure" column; a value looks like text until pointed at,
    and the line clicked (or its sticker) opens as its editor - its boxes drawn, and Remove beside it */
 .gc-open-h,.gc-x-w{display:none}
-.gc-closed-note[hidden],.gc-table tr[hidden],.gc-amend[hidden]{display:none}
 .gc-role option[value="not_an_opening"]{display:none}
+.gc-closed-note[hidden],.gc-table tr[hidden],.gc-amend[hidden]{display:none}
 .gc-closed-note{margin:4px 0 2px;line-height:1.5;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-info:empty{display:none}
 .gc-info{display:flex;align-items:center;gap:8px;color:var(--text-faint);font-size:var(--fs-sm)}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-open-h{display:flex;margin-top:4px}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table :is(thead,.gc-conf){display:none}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table td{padding:3px 4px;border:0}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tbody tr{cursor:pointer}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tbody tr:hover td{background:var(--hover)}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num){height:28px;
+.gc-stage.info-tab .gc-open-h{display:flex;margin-top:4px}
+.gc-stage.info-tab .gc-table :is(thead,.gc-conf){display:none}
+.gc-stage.info-tab .gc-table td{padding:3px 4px;border:0}
+.gc-stage.info-tab .gc-table tbody tr{cursor:pointer}
+.gc-stage.info-tab .gc-table tbody tr:hover td{background:var(--hover)}
+.gc-stage.info-tab .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num){height:28px;
   border-color:transparent;background-color:transparent}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num):is(:hover,:focus),
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tr.sel :is(.gc-role,.gc-name,.gc-num){border-color:var(--border);
+.gc-stage.info-tab .gc-form :is(.gc-sel,.gc-role,.gc-name,.gc-num):is(:hover,:focus),
+.gc-stage.info-tab .gc-table tr.sel :is(.gc-role,.gc-name,.gc-num){border-color:var(--border);
   background-color:var(--surface-1)}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-table tr:not(.sel) .gc-x{visibility:hidden}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-x .gc-x-i{display:none}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-x .gc-x-w{display:inline;font-size:var(--fs-sm)}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools{padding-top:4px}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools .gc-add:not(.armed){height:26px;padding:0 8px;border-color:transparent;
+.gc-stage.info-tab .gc-table tr:not(.sel) .gc-x{visibility:hidden}
+.gc-stage.info-tab .gc-x .gc-x-i{display:none}
+.gc-stage.info-tab .gc-x .gc-x-w{display:inline;font-size:var(--fs-sm)}
+.gc-stage.info-tab .gc-tools{padding-top:4px}
+.gc-stage.info-tab .gc-tools .gc-add:not(.armed){height:26px;padding:0 8px;border-color:transparent;
   background:none;color:var(--text-muted)}
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .gc-tools .gc-add:not(.armed):hover{border-color:var(--border);color:var(--text)}
+.gc-stage.info-tab .gc-tools .gc-add:not(.armed):hover{border-color:var(--border);color:var(--text)}
+/* the read-only facts: a value is text; the unit's other reading, when the size makes it doubtful, one muted line */
+.gc-unit-other{display:block;margin-top:2px;color:var(--text-faint);font-size:var(--fs-sm);line-height:1.45}
+.gc-hint:empty{display:none}
+.gc-hint{margin-top:8px;color:var(--text-faint);font-size:var(--fs-sm)}
+.ms-val{color:var(--text)}
+.ms-said{color:var(--text-muted);font-size:var(--fs-sm)}
 /* one quiet line under the tab: a change made after the screen went on is kept (or why it was not) */
 .gc-amend{color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-amend[data-state="ok"]{color:var(--ok)}
 .gc-amend[data-state="warn"]{color:var(--warn)}
 /* "Your model" under what we found, in the same column rather than floating over the part */
-.gc-stage.info-tab:is(.auto-go,.iv-plain) .fea-form{flex:none}
+.gc-stage.info-tab .fea-form{flex:none}
 .gc-panel>.ms-card{position:static;z-index:auto;flex:none;width:auto;max-height:none;overflow:visible;padding:14px 0 20px;
   border:0;border-top:1px solid var(--divider);border-radius:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none}
 .gc-panel>.ms-card .ms-ctrls{flex-wrap:wrap}

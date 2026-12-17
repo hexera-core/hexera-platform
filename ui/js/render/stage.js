@@ -21,14 +21,7 @@ import { prettyText } from "../core/engineering_text.js";
 import { attemptsLabel, reasoningHeader } from "../core/events.js";
 // the run box's four rows and which backend stage feeds which: the one table, for every route
 import { DESIGNS_IN, ROWS, ROW_KEYS, STAGE_ROW, engineWords, rowDef, rowFor, startsBuild } from "../core/run_rows.js";
-import { applyFlow, bindAxis, bindUnit, displayText, followAxis, followSuggestion, followUnit, formHtml, markConfirmed,
-  readForm, shown, sizeWords, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
-// the card keeps the user's answers through a re-draw and says back what they changed
-import { changedAnswers, editsLine, noteDrawn, servedProposal } from "./geometry_form.js";
-// a thermal model (an ECXML upload) has its own panel, card or stage alike
-import { bindThermalPanel, thermalPanelHtml } from "./thermal_form.js";
-// an FEA part has its own panel too: its size, unit, bodies and clean check, and no flow form
-import { bindFeaPanel, dropPlan, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan } from "./fea_form.js";
+import { displayText } from "./geometry_form.js";
 // the run box's live line: what the running row is doing now, in plain words
 import { createRunProgress } from "./run_progress.js";
 // THE ONE FORMAT: the five build steps, the one caption under the one bar, each section's fixed facts
@@ -698,117 +691,6 @@ export const Stage = {
     cv.onmousemove=(e)=>{const id=at(e);cv.title=id?name(id):'';cv.style.cursor=id&&this._pmOpen!=null?'pointer':'';};
     cv.onclick=(e)=>{e.stopPropagation();this._pmClick(at(e));};},
 
-  /* THE GEOMETRY CHECK AS A CARD: the fallback when the 3D stage cannot open (no skin stored,
-     no WebGL). The hero is the solid angled view - the translucent overview is drawn for the
-     vision model, not for people - and the form is the same one the stage shows. One card per
-     session, replaced if the check is shown again. */
-  geometryCheck(d,confirm){
-    // the card follows the analysis the user chose: geometryCheckUpdate re-draws it as another kind
-    this._gcConfirm=confirm;this._gcKind=d&&d.thermal?'thermal':d&&d.fea?'fea':'flow';
-    if(d&&d.thermal)return this.thermalCheck(d,confirm);
-    if(d&&d.fea)return this.feaCheck(d,confirm);
-    const p=d.proposal||{},pics=d.pictures||[];
-    // what the check proposed, kept apart from the card the user edits: Proceed says back what changed
-    this._gcServed=servedProposal(null,p);
-    // WHAT WAS TYPED ON THE CARD BEFORE outlives its re-draw (the model's labels arriving): a
-    // name or role the user set, a typed diameter, the kind, the flow, the far-field box, the
-    // ground, the unit box - read before the new form is built, so it is drawn with the user's
-    // answers. Only what the user CHANGED is carried: an answer they left as drawn takes the
-    // model's word, where it used to put the measuring step's back over it.
-    const was=this._gcEl&&!this._gcEl.querySelector('.gc-done')?this._gcTyped(this._gcEl,this._gcP):null;
-    if(was&&was.unit){p.unit=was.unit;p.unit_basis='chosen';p.unit_touched=true;}
-    if(was&&Object.keys(was.answers).length){p.user_set=was.answers;Object.assign(p,was.answers);}
-    const hero=pics.find(x=>x.name==='iso')||pics.find(x=>x.name!=='overview')||pics[0];
-    const thumbs=pics.filter(x=>x!==hero&&x.name!=='overview').slice(0,8).map(x=>
-      `<img class="gc-thumb" src="${x.url}" alt="${esc(x.name)}" title="${esc(x.name)}" loading="lazy">`).join('');
-    // the file as uploaded and its size in one sensible unit (the unit box below keeps the size in step)
-    const size=sizeWords(p);
-    const html=`<div class="who">Geometry check</div>
-      <div class="req-card gc-card">
-        <div class="rc-h"><span class="gc-file">${esc(p.file||p.part||'the part')}</span>${size?` · <span class="gc-size">${esc(size)}</span>`:''}</div>
-        ${hero?`<img class="gc-overview" src="${hero.url}" alt="the part, with a numbered sticker on each opening" title="click to enlarge">`:''}
-        ${thumbs?`<div class="gc-thumbs">${thumbs}</div>`:''}
-        ${formHtml(p)}
-      </div>`;
-    this.clearEmpty();
-    const was0=this._gcEl;
-    const g=document.createElement('div');g.className='im assistant';g.innerHTML=html;
-    this._gcPut(was0,g);this._gcEl=g;this._gcP=p;
-    if(was)this._gcRestore(g,was,p);
-    applyFlow(g);bindUnit(g,p);bindAxis(g,p);noteDrawn(g);
-    g.querySelectorAll('.gc-overview,.gc-thumb').forEach(im=>{im.onclick=()=>openLightbox(im.src);});
-    const btn=g.querySelector('.gc-proceed');
-    btn.onclick=async()=>{
-      // the unit is picked, never passed, while the size makes it doubtful
-      if(unitChoiceNeeded(p)){g.querySelector('.gc-hint').textContent=unitChoiceHint(p);return;}
-      const body=readForm(g,p);
-      btn.disabled=true;btn.textContent='Confirming…';
-      try{
-        await confirm(body,editsLine(this._gcServed,body,p));     // the chat says back what the user changed
-        markConfirmed(g);
-        g.querySelector('.gc-card').classList.add('ok');
-      }catch(e){
-        btn.disabled=false;btn.textContent='Proceed';
-        g.querySelector('.gc-hint').textContent='Could not confirm: '+(e&&e.message||'try again');
-      }
-      this.scrollBottom();};
-    this.scrollBottom();},
-
-  _gcTyped(g,p){
-    const v=(sel)=>{const el=g.querySelector(sel);return el?el.value:undefined;};
-    const rows={};
-    g.querySelectorAll('.gc-table tbody tr').forEach(tr=>{const id=Number(tr.dataset.id),o=((p&&p.openings)||[]).find(x=>Number(x.id)===id)||{};
-      const name=(tr.querySelector('.gc-name')||{}).value,role=(tr.querySelector('.gc-role')||{}).value,dia=(tr.querySelector('.gc-dia')||{}).value;
-      // each field on its own: a row whose role was changed keeps the model's name when it lands
-      const r={};if(name!==undefined&&name!==(o.name||''))r.name=name;if(role!==undefined&&role!==o.role)r.role=role;if(dia)r.dia=dia;
-      if(Object.keys(r).length)rows[id]=r;});
-    // the kind, the flow, the far field and the ground: only those the user changed, on top of
-    // what they changed before an earlier re-draw
-    return {answers:{...((p&&p.user_set)||{}),...changedAnswers(g)},unit:p&&p.unit_touched?p.unit:undefined,rows,
-            // the flow axis the user turned, and a reference length they typed (as typed, in the file's units)
-            axis:p&&p.flow_axis_touched?p.flow_axis:undefined,ref:p&&p.reference_length_typed?v('.gc-ref'):undefined};},
-  _gcRestore(g,was,p){
-    const set=(sel,val)=>{const el=g.querySelector(sel);if(el&&val!==undefined)el.value=val;};
-    if(was.ref!==undefined){set('.gc-ref',was.ref);p.reference_length_typed=true;}
-    if(was.axis)followAxis(g,p,was.axis);        // an untyped reference length follows the user's axis
-    Object.entries(was.rows).forEach(([id,r])=>{const tr=g.querySelector(`.gc-table tr[data-id="${id}"]`);if(!tr)return;
-      const name=tr.querySelector('.gc-name'),role=tr.querySelector('.gc-role'),dia=tr.querySelector('.gc-dia');
-      if(name&&r.name!==undefined)name.value=r.name;if(role&&r.role!==undefined)role.value=r.role;if(dia&&r.dia)dia.value=r.dia;});},
-
-  /* THE CARD FOLLOWS THE CHECK IN PLACE: a unit settled in the chat reaches its unit box when the
-     user has not set it themselves. The card is never drawn again for that, so what the user
-     typed on it stays. A confirmed card is left as it is. */
-  /* A THERMAL MODEL AS A CARD: the same panel the stage shows, without the picture - the parts,
-     the file's numbers, the detail level and "Mesh this model". */
-  /* IN TIME ORDER: a re-drawn part card (the model's labels arriving, a unit changed) takes the
-     old card's place in the conversation; only a first card is added at the foot. Areen, 13 Dec:
-     nothing in the chat may jump down past what was said after it. */
-  _gcPut(old,g){if(old&&old.isConnected&&old.parentNode===this.col())old.replaceWith(g);else this.col().appendChild(g);},
-  thermalCheck(d,confirm){
-    this.clearEmpty();
-    const was0=this._gcEl;
-    const g=document.createElement('div');g.className='im assistant';
-    g.innerHTML=`<div class="who">Thermal model · what Hexera read from the file</div>
-      <div class="req-card tm-card">${thermalPanelHtml(d.thermal)}</div>`;
-    this._gcPut(was0,g);this._gcEl=g;this._gcP=null;
-    bindThermalPanel(g.querySelector('.tm-card'),d.thermal,{confirm:async(body)=>{
-      await confirm(body,'');g.querySelector('.tm-card').classList.add('ok');this.scrollBottom();}});
-    this.scrollBottom();},
-
-  /* AN FEA PART AS A CARD: the same panel the FEA stage shows, without the picture - the size, the
-     unit box, the bodies, the clean check and the one question. No flow form, no stickers. */
-  feaCheck(d,confirm){
-    this.clearEmpty();
-    const was0=this._gcEl;
-    const p={...(d.proposal||{}),openings:[]};
-    const g=document.createElement('div');g.className='im assistant';
-    g.innerHTML=`<div class="who">Your part · for structural analysis</div>
-      <div class="req-card fea-card">${feaPanelHtml(d.fea||{},p)}</div>`;
-    this._gcPut(was0,g);this._gcEl=g;this._gcP=p;
-    bindFeaPanel(g.querySelector('.fea-card'),d.fea||{},p,{confirm:(body,edits)=>confirm(body,edits),
-      done:()=>{g.querySelector('.fea-card').classList.add('ok');this.scrollBottom();}});
-    this.scrollBottom();},
-
   /* THE BUTTONS UNDER AN APPLICATION QUESTION (application/purpose_map): what the mesh is for when
      the words did not say, and an FEA part's analysis type. A click sends the button's words as the
      user's own answer. A "coming soon" choice is greyed but still clickable: the part is then
@@ -828,24 +710,6 @@ export const Stage = {
       b.classList.add('picked');g.classList.add('done');this._qcEl=null;
       if(pick)pick(c.send||c.label);}));
     this.col().appendChild(g);this._qcEl=g;this.scrollBottom();},
-
-  geometryCheckUpdate(d){
-    const g=this._gcEl,p=this._gcP;if(!g||!p||g.querySelector('.gc-done'))return;
-    // AN FEA PART NEVER KEEPS THE FLOW CARD: a check served for another analysis re-draws the card
-    if(d&&(d.route||d.thermal)&&this._gcConfirm&&(d.thermal?'thermal':d.fea?'fea':'flow')!==this._gcKind)
-      return this.geometryCheck(d,this._gcConfirm);
-    const q=(d&&d.proposal)||{};
-    if(d&&d.proposal)this._gcServed=servedProposal(this._gcServed,d.proposal);
-    followUnit(g,p,q.unit,q.unit_basis);followSuggestion(g,p,q.unit_suggestion);
-    // an FEA part's measurement, when it lands after the card was drawn
-    // the bodies, the clean check and the parts' joints follow too, each on its own
-    const fol=(fn)=>{try{fn();}catch(e){console.warn('FEA card: not redrawn',e);}};
-    if(d&&d.fea){fol(()=>followClean(g,d.fea));if(d.fea.assembly)fol(()=>followAssembly(g,d.fea.assembly));}
-    if(d&&d.fea&&d.fea.measure)fol(()=>followMeasure(g,d.fea.measure,p,null));
-    // SHSTAGE-2: the shell check lands minutes later; "Mesh as" follows in place, the pick kept
-    if(d&&d.fea&&d.fea.plan)fol(()=>followPlan(g,d.fea.plan));
-    else if(d&&d.fea&&d.fea.plan===null)fol(()=>dropPlan(g));
-    if(d&&d.fea&&d.fea.shell)fol(()=>followMeshAs(g,d.fea.shell));},
 
   /* THE RUN BOX: a header (what the run is doing, its one total time, Cancel) and FOUR ROWS - choosing the
      engine, designing the mesh, creating it, reviewing it - the same four for every route (core/run_rows.js

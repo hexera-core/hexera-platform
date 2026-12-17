@@ -62,11 +62,11 @@ SHEET_WORDS = ("Reading the surface for a shell mesh…", "Read the surface for 
 #: What the line says while the part is shown but still being measured, and once its full
 #: reading did not finish and the quick drawing stands.
 PREVIEW_NOTE = ("Your part is shown beside this chat. It is still being measured - its openings and the clean "
-                "check follow in a few seconds, then you can proceed.")
+                "check follow in a few seconds, then it goes on by itself.")
 PREVIEW_NOTE_FEA = ("Your part is shown beside this chat. It is still being measured - its size, unit and "
-                    "clean check follow in a few seconds, then you can proceed.")
-KEPT_NOTE = ("The full check did not finish, so the part is shown from a quick drawing - check its size "
-             "and unit and press Proceed.")
+                    "clean check follow in a few seconds, then it goes on by itself.")
+KEPT_NOTE = ("The full check did not finish, so the part is shown from a quick drawing and goes on with it - "
+             "tell me here if its size or unit is wrong.")
 #: CHAT-new4: the line while the part is drawn and the check waits for the user's answer - what to do, no promise
 #: RENDER FIRST (10 Dec): the part is on screen and nothing is asked - the line says it is there to click and talk about
 WAITING_PICTURE = "Your part is ready - click on it or tell me what you need"
@@ -406,10 +406,10 @@ def _advice(step: str, suffix: str, timed_out: bool, can_retry: bool, fea: bool 
     """What to do about a failed step, in one or two short sentences."""
     s = (suffix or "").lower()
     if step == NAMING and fea:
-        return ("The part is drawn: check its size and unit and press Proceed - the walls and hot spots "
-                "are measured again when it is meshed" + (", or try again." if can_retry else "."))
+        return ("The part is drawn and goes on as measured - the walls and hot spots are measured again when "
+                "it is meshed. Tell me here if its size or unit is wrong" + (", or try again." if can_retry else "."))
     if step == NAMING:
-        return ("The picture is ready: name the openings on it yourself and press Proceed"
+        return ("The picture is ready and goes on with the openings as measured. Tell me here if one is wrong"
                 + (", or try again." if can_retry else "."))
     if not can_retry:
         return "Carry on in the chat - I'll ask about the part there."

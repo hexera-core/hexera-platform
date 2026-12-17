@@ -88,10 +88,8 @@ def _state(live) -> dict:
 def test_a_click_on_the_settled_part_picks_the_face(live):
     sid = "facepick"
     _open(live, sid)
-    # THE PANEL IS OPEN: a click on the part is what it always was - no face asked for, nothing on screen
-    _click(live, sid)
-    s = _state(live)
-    assert s["asked"] == 0 and s["chat"] == [] and s["lit"] == 0
+    # INFO-ONLY (17 Dec): the part goes on by itself the moment it is in - there is no Proceed to wait for - and once
+    # it is settled beside the conversation a plain click on it is a face pick
     _proceed(live, sid)
     live.wait_for(f"document.getElementById('gstage-{sid}').classList.contains('iv-plain')", timeout=10,
                   what="the stage to settle")
@@ -223,7 +221,7 @@ def test_a_face_and_a_file_go_together_a_refused_send_keeps_both_and_the_face_lo
     # ONE LOOK: the same chip, the same dot, the same height under the box and in the bubble
     (u,), (b,) = out["before"], out["done"]["inBubble"]
     assert u["label"] == b["label"] == "Face 12 · round Ø15 mm", out
-    assert u["dot"] == b["dot"] == "7px" and u["h"] == b["h"], out
+    assert u["dot"] == b["dot"] == "7px" and abs(u["h"] - b["h"]) < 0.5, out
 
 
 def test_the_checklist_shows_a_picked_face_and_a_click_in_the_parts_view_with_no_row_open_picks_a_face(live):

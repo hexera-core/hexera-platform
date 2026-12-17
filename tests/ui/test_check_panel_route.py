@@ -1,6 +1,6 @@
 # Responsibility: Verify the geometry check opens on the stage of the analysis the user said - an FEA job never shows
-# the flow form (fluid, far field, flow direction) - and that the cleaned-up flow panel keeps every control while it
-# drops the summary lines, the direction question and the long notes.
+# the flow form (fluid, far field, flow direction) - and that the cleaned-up flow panel is read-only (INFO-ONLY,
+# 17 Dec): every fact as text, no control, and none of the summary lines, the direction question or the long notes.
 # Boundaries: the page the user is served, with its own composer and stage; only the network is stood in for.
 from __future__ import annotations
 
@@ -170,39 +170,37 @@ def test_an_open_flow_stage_turns_into_the_fea_stage_when_the_user_says_fea(live
     assert_clean(live, "the flow stage turned to FEA")
 
 
-def test_the_flow_panel_is_clean_and_keeps_every_control(live):
+def test_the_flow_panel_is_clean_keeps_its_setup_and_has_no_proceed(live):
     sid = "panel-clean"
     _watch(live, sid, ["flow"], direct=True)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the geometry stage to open")
     out = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{sid}');
       const panel = root.querySelector('.gc-panel');
+      const t = (s) => (panel.querySelector(s) || {{}}).textContent;
       return {{title: panel.querySelector('.v-titlerow').textContent.trim(),
-               file: panel.querySelector('.gc-file').textContent, size: panel.querySelector('.gc-size').textContent,
-               text: panel.innerText,
-               controls: ['.gc-kind', '.gc-unit', '.gc-flow', '.gc-axis', '.gc-ref', '.gc-ground', '.gc-proceed']
-                 .filter(s => !panel.querySelector(s)),
-               extents: [...panel.querySelectorAll('.gc-extents input[data-k]')].map(i => i.dataset.k),
-               extentLabels: [...panel.querySelectorAll('.gc-extents label')].map(l => l.textContent.trim()),
+               file: t('.gc-file'), size: t('.gc-size'), text: panel.innerText,
+               controls: [...panel.querySelectorAll('input,select,textarea,button:not([aria-expanded]),[role=radio],[role=switch]')]
+                 .map(e => e.className || e.tagName),
+               keys: [...panel.querySelectorAll('.rc-k')].map(k => k.textContent.trim()).filter(Boolean),
+               extents: [...panel.querySelectorAll('.gc-extents input')].map((i) => i.dataset.k + ' ' + i.value).join(' · '), axis: (root.querySelector('.gc-axis') || {{}}).value,
                axisTag: (panel.querySelector('.gc-axis').parentElement.querySelector('.gc-guess') || {{}}).textContent,
-               unitHint: panel.querySelector('.gc-unit-hint').textContent,
-               repair: [...panel.querySelectorAll('.rc-choice input[type=radio]')].length,
-               asIs: !!panel.querySelector('.rc-choice .rc-asis-box'),
-               auto:!!panel.querySelector('.rc-auto'), hint: panel.querySelector('.gc-hint').textContent}};
+               unit: t('.gc-unit-v'), unitHint: t('.gc-unit-hint'),
+               repair: !!panel.querySelector('.rc-choice'), hint: t('.gc-hint')}};
     }})()""")
     assert out["title"] == "Geometry check", out
     assert out["file"] == "abc_00000007_b33a_step_000.step", out
     assert out["size"] == "182 × 182 × 25 mm", out
-    assert out["controls"] == [], out
-    assert out["extents"] == ["upstream", "downstream", "lateral", "vertical"], out
-    assert out["extentLabels"] == ["ahead", "behind", "sides", "above"], out
-    assert out["axisTag"] == "check", out
-    assert out["unitHint"] == "file says metres", out
-    # two repair cards plus main's "mesh my file as uploaded" box (#597), which is the old third card
-    assert out["repair"] == 2 and out["asIs"] and out["hint"] == "", out
+    assert not [c for c in out["controls"] if "proceed" in c or "rc-go" in c], out
+    for k in ("File", "Unit", "Flow", "Flow along", "Ref. length", "Far field", "On the ground"):
+        assert k in out["keys"], (k, out["keys"])
+    assert out["extents"] == "upstream 5 · downstream 10 · lateral 5 · vertical 5", out
+    assert out["axis"] == "+x" and out["axisTag"] == "check", out
+    assert out["unit"] == "metres" and out["unitHint"] == "stated by the file", out
+    assert out["repair"] is False and out["hint"] == "", out
     for gone in ("what Hexera sees", "Air flows along", "In free air", "Which way does the air flow",
                  "The flow is proposed", "Turn the part", "a guess - check it", "the part would be",
-                 "(skip review)", " m length"):
+                 "(skip review)", " m length", "Proceed"):
         assert gone not in out["text"], (gone, out["text"])
     assert_clean(live, "the cleaned check panel")
 
