@@ -384,10 +384,12 @@ def _why_left(m: dict, reg: Region, f: int, X: np.ndarray, cc: np.ndarray, bits:
                     else "; ") + _blocked_words(blocked)), n_free, len(corners) - n_free, best
 
 
-def mend_points(m: dict, limit: float, *, kind: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+def mend_points(m: dict, limit: float, *, kind: np.ndarray | None = None,
+                faces: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """The mesh's points with its internal faces past `limit` degrees squared where they can be by moving free band
-    points, and the record. `m` as cfd_cell_measures.read gives it. Raises on a mesh it cannot measure or when the
-    whole-mesh check after the mend fails (mend_non_ortho turns that into the record's "why", nothing written)."""
+    points, and the record. `m` as cfd_cell_measures.read gives it. `faces` (bool per internal face): only these are
+    worked on (a local rework's area; every face still guards the moves). Raises on a mesh it cannot measure or when
+    the whole-mesh check after the mend fails (mend_non_ortho turns that into the record's "why", nothing written)."""
     from meshpipeline.engines import cfd_cell_measures as CM
     from meshpipeline.engines.bodyfit.skew_mend import Patch
     X = np.array(m["points"], float, copy=True)
@@ -395,7 +397,7 @@ def mend_points(m: dict, limit: float, *, kind: np.ndarray | None = None) -> tup
     vol0, cc0 = CM.volumes_and_centres(m)
     cc = cc0.copy()
     no = face_non_ortho(m, X, cc)
-    bad = np.flatnonzero(no > limit)
+    bad = np.flatnonzero((no > limit) if faces is None else (no > limit) & np.asarray(faces, bool)[:len(no)])
     rec: dict = {"faces_over_before": int(len(bad)), "max_before": round(float(no.max()) if len(no) else 0.0, 4),
                  "changed": False, "points_moved": 0}
     if not len(bad):
