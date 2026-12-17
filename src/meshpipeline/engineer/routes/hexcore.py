@@ -125,7 +125,6 @@ class HexCore(GmshCfd):
         job = {"cad": self.cad, "unit_to_mm": self.k, "out": str(out), "controls": controls,
                "scene": str(run_dir / "scene" / "scene.json"), "threads": self.threads, "base": self.base,
                "state": self.state}
-        write_json(out / "job.json", job)
         t0 = time.monotonic()
 
         def failed(why: str) -> BuildResult:
@@ -133,13 +132,20 @@ class HexCore(GmshCfd):
             return BuildResult(build_id=build_id, ok=False, seconds=round(time.monotonic() - t0, 1), engine=self.name,
                                applied=list(res.get("applied") or []), notes=list(res.get("notes") or []), error=why)
 
-        code, _s, tail = run_child(self.module, ["plan", str(out / "job.json")], stall_s=stall_s,
-                                   log=out / "plan.log", watch=out)
-        res = _result(out)
-        if code != 0 or not res.get("planned"):
-            return failed(str(res.get("error") or (
-                "it made no progress for a long stretch, so it was stopped" if code == STALLED
-                else f"the hex core could not plan the case (exit {code}): {tail}")))
+        # LAD-cfd-tmp96: reworks run on their base build's mesh, every cell outside their areas kept; when the base
+        # cannot be reworked the part is meshed from the CAD as usual and each rework's row says why
+        refused = rework_case(run_dir, out, controls) if any(c.get("op") == "rework" for c in controls) else None
+        if refused:
+            job["rework_refused"] = refused
+        write_json(out / "job.json", job)
+        if refused is None or refused:
+            code, _s, tail = run_child(self.module, ["plan", str(out / "job.json")], stall_s=stall_s,
+                                       log=out / "plan.log", watch=out)
+            res = _result(out)
+            if code != 0 or not res.get("planned"):
+                return failed(str(res.get("error") or (
+                    "it made no progress for a long stretch, so it was stopped" if code == STALLED
+                    else f"the hex core could not plan the case (exit {code}): {tail}")))
         try:
             ran = run_case(out / "case", job_id=self.job_id, pass_no=self._pass(run_dir))
         except Exception as exc:  # noqa: BLE001 - one bad build is reported, never fatal to the run
@@ -150,6 +156,8 @@ class HexCore(GmshCfd):
         if int(ran.get("rc", 1)) != 0 or not (out / "case" / "mesh_quality.json").exists():
             said = _not_built_words(ran)
             return failed(said)
+        if refused == "":
+            rework_rows(out)
         code, _s, tail = run_child(self.module, ["measure", str(out / "job.json")], stall_s=stall_s,
                                    log=out / "measure.log", watch=out)
         res = _result(out)
@@ -157,6 +165,90 @@ class HexCore(GmshCfd):
         if code != 0 and r.ok:
             r.ok, r.error = False, f"the mesh was built but could not be measured (exit {code}): {tail}"
         return r
+
+
+def rework_case(run_dir: Path, out: Path, controls: list[dict[str, Any]]) -> str:
+    """A build that reworks areas of its base build's mesh: the base's case copied into this build with the reworks
+    to run (engines/bodyfit/local_rework.REWORK_FILE, faces turned into points spread over them). '' when the case is
+    ready (the mesh machine runs the reworks, never a new mesh); else why not, and the part is meshed from the CAD."""
+    import numpy as np
+
+    from meshpipeline.engineer.routes.gmsh_fea import _plain
+    from meshpipeline.engines.bodyfit import local_rework as LRW
+    reworks = [c for c in controls if c.get("op") == "rework"]
+    base = str(reworks[-1].get("base") or "")
+    bdir = run_dir / "builds" / base
+    try:
+        base_job = json.loads((bdir / "job.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"there is no build {base} to rework, so the part was meshed from the CAD"
+    if _plain(base_job.get("controls") or []) != _plain(controls):
+        return (f"the commands changed since {base}, so the part was meshed again from the CAD; mark the area again "
+                "on this mesh to rework it")
+    if not (bdir / "case" / "constant" / "polyMesh" / "owner").is_file() or not (bdir / "plan.json").is_file():
+        return f"{base} left no mesh to rework, so the part was meshed from the CAD"
+    ws = out / "case"
+    shutil.rmtree(ws, ignore_errors=True)
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(bdir / "case", ws, ignore=shutil.ignore_patterns(
+        "log.*", "*.log", "_bodyfit_ceiling", "_rework_keep", LRW.REWORK_FILE, LRW.RESULTS_FILE))
+    shutil.copy2(bdir / "plan.json", out / "plan.json")
+    plan = json.loads((out / "plan.json").read_text())
+    wall_mm = float(plan.get("wall_m") or 0.0) * 1e3
+    a = np.load(Path(base_job.get("scene") or run_dir / "scene" / "scene.json").with_suffix(".npz"))
+    X, T, F = a["X"], a["T"], a["F"]
+    rows: list[dict[str, Any]] = []
+    todo: list[dict[str, Any]] = []
+    for c in reworks:
+        if str(c.get("base")) != base:
+            rows.append({"id": c.get("id"), "op": "rework", "done": False,
+                         "note": f"reworks {c.get('base')}, not {base} (one base per build)"})
+            continue
+        item = {k: c.get(k) for k in ("id", "tool", "where", "args")}
+        faces = list((c.get("where") or {}).get("faces") or [])
+        if faces:
+            from meshpipeline.engines import cfd_picked as CP
+            t = X[T[np.isin(F, [int(str(f)[1:]) for f in faces])]]
+            if not len(t):
+                rows.append({"id": c.get("id"), "op": "rework", "done": False,
+                             "note": f"{', '.join(map(str, faces))}: no such faces on the part; nothing changed"})
+                continue
+            h = max(wall_mm / 2.0, 1e-3)
+            pts = CP._samples(t, h)
+            while len(pts) > 20000:
+                h *= 1.5
+                pts = CP._samples(t, h)
+            item["wall_points_mm"] = np.round(pts, 6).tolist()
+            item["reach_mm"] = float((c.get("args") or {}).get("reach_mm") or 2.0 * max(wall_mm, 1e-3))
+        todo.append(item)
+    # the area may come out worse only up to the user's own non-orthogonality limit where they set one, else 65
+    # degrees (the rework's own, under checkMesh's 70); never worse than it was past that
+    lim = next((float(c["max_non_ortho"]) for c in reversed(controls) if c.get("op") == "quality_limits"
+                and c.get("max_non_ortho") is not None), 65.0)
+    write_json(ws / LRW.REWORK_FILE, {"base": base, "reworks": todo, "limit_deg": lim})
+    write_json(out / "result.json", {"ok": False, "planned": True, "engine": "bodyfit", "applied": rows,
+                                     "notes": [f"the reworks run on {base}'s mesh; every cell outside their areas "
+                                               "stays as it was"], "error": "", "reworked": base})
+    return ""
+
+
+def rework_rows(out: Path) -> None:
+    """Each rework's row from the mesh machine's record, into this build's result (the measure step keeps them)."""
+    from meshpipeline.engines.bodyfit import local_rework as LRW
+    try:
+        got = json.loads((out / "case" / LRW.RESULTS_FILE).read_text())
+    except (OSError, ValueError):
+        got = {}
+    res = _result(out)
+    res.setdefault("applied", [])
+    rows = got.get("rows") or []
+    res["applied"] += [{k: r.get(k) for k in ("id", "op", "done", "note")} for r in rows]
+    if not rows:
+        res["applied"].append({"id": None, "op": "rework", "done": False,
+                               "note": "the mesh machine sent back no record of the reworks; the mesh is the base's"})
+    res["rework_views"] = got.get("views") or []
+    res["rework_records"] = [r.get("record") for r in rows]
+    write_json(out / "result.json", res)
 
 
 def _result(out: Path) -> dict[str, Any]:
@@ -933,6 +1025,9 @@ def _plan(job: dict[str, Any]) -> None:
     scene = json.loads(scene_path.read_text(encoding="utf-8"))
     result: dict[str, Any] = {"ok": False, "planned": False, "engine": "bodyfit", "applied": [], "notes": [],
                               "error": ""}
+    if job.get("rework_refused"):
+        result["applied"] += [{"id": c.get("id"), "op": "rework", "done": False, "note": str(job["rework_refused"])}
+                              for c in controls if c.get("op") == "rework"]
     try:
         from meshpipeline.engines.bodyfit import plan as P
         from meshpipeline.engines.bodyfit.driver import GroundUnusable, plan_case
@@ -1803,6 +1898,10 @@ def _measure(job: dict[str, Any]) -> None:
                 if row is None or not row.get("done") or "built in the air" in str(row.get("note")):
                     continue
                 row["note"] += " - " + region_built_words(reg)
+        if result.get("rework_views"):
+            # each redone area's views (its whole and its edge), for the look (picture_set.spots lists them first)
+            facts["reworked_areas"] = list(result["rework_views"])
+            facts["reworked"] = {"base": result.get("reworked"), "records": result.get("rework_records") or []}
         facts["downloads"] = downloads(ws)
         np.savez_compressed(out / "mesh_facts.npz", **arrays)
         write_json(out / "mesh_facts.json", facts)

@@ -24,7 +24,7 @@ from typing import Any
 #: quadratic mesh)
 OPTIMISE_METHODS = ("netgen", "relocate", "untangle", "gmsh", "straight_midsides", "mmg", "mend")
 #: the region tools a rework runs (engines/gmsh/fea_region_tools.REGION_TOOLS)
-REWORK_TOOLS = ("remesh_size", "improve_quality", "move_nodes", "smooth_sizes", "n_through_wall", "edge_band")
+REWORK_TOOLS = ("remesh_size", "improve_quality", "move_nodes", "smooth_sizes", "n_through_wall", "edge_band", "layers")
 #: the volume meshers the engineer is offered (gmsh's own three). fTetWild stays out for now (Areen, 16 Dec): the
 #: route still runs it (routes/gmsh_fea), it is not offered or accepted as a command
 VOLUME_MESHERS = ("delaunay", "hxt", "frontal")

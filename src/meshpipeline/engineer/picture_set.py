@@ -113,6 +113,12 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
     def add(row: dict[str, Any] | None) -> None:
         if row is not None:
             out.append({"id": f"S{len(out) + 1}", **row})
+    for v in f.get("reworked_areas") or []:
+        # A REDONE AREA (LAD-cfd-tmp96): the whole area and its edge, where the new cells meet the kept ones - drawn
+        # as a cut through the flow mesh, so the layers and the cells running on across it show
+        add({"kind": "reworked area", "why": f"{v.get('what')} ({v.get('tool')}, rework {v.get('rework')})",
+             "at_mm": v["at_mm"], "radius_mm": v["radius_mm"], "label": [], "mark": False,
+             "cut": _cut_through(scene, v["at_mm"], float(v["radius_mm"]))})
     worst = list((f.get("bad_elements") or {}).get("worst") or [])
     if (f.get("bad_elements") or {}).get("cfd"):
         # A HEX CORE MESH: its worst cells by checkMesh's measures (no element shape figure there)
@@ -178,6 +184,22 @@ def spots(scene, mesh, lines: list[dict[str, Any]], measured: dict[str, Any], *,
                           for p, s, c in zip(j.get("pair_mm") or [], (small, big),
                                              j.get("pair_corners_mm") or [None, None], strict=False)]})
     return out
+
+
+def _cut_through(scene, at: list[float], r: float) -> dict[str, Any]:
+    """A cut through a point, its plane across the axis the nearest wall faces least, so the wall's normal lies in it
+    and the layers show in profile (z when the part is far)."""
+    k = 2
+    T = np.asarray(getattr(scene, "T", []) if scene is not None else [])
+    if len(T):
+        X = np.asarray(scene.X, float)
+        cen = X[T].mean(axis=1)
+        i = int(np.argmin(np.linalg.norm(cen - np.asarray(at, float), axis=1)))
+        if float(np.linalg.norm(cen[i] - np.asarray(at, float))) <= 2.0 * r:
+            n = np.cross(X[T[i, 1]] - X[T[i, 0]], X[T[i, 2]] - X[T[i, 0]])
+            k = int(np.argmin(np.abs(n)))
+    return {"axis": "xyz"[k], "at_mm": round(float(at[k]), 4), "centre_mm": [round(float(v), 4) for v in at],
+            "radius_mm": round(float(r), 4)}
 
 
 def _layer_top_spot(scene, f: dict[str, Any]) -> dict[str, Any] | None:

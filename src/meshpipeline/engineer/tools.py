@@ -209,23 +209,30 @@ ACT = [
           "sides); the row says which took it. Elsewhere the mesh stays tetrahedra.",
           {"faces": {"type": "array", "items": {"type": "string"}},
            "parts": {"type": "array", "items": {"type": "string"}}}, []),
-    _tool("rework_region", "FEA on gmsh: change ONE area of a built mesh and keep every element outside it exactly "
-          "as it was (the user's mark and 'fix this here'). base: the build to rework. where: faces, a box (mm) or "
-          "a point with radius_mm. tool: remesh_size (a size there: size_mm, or factor x what it has), "
+    _tool("rework_region", "Change ONE area of a built mesh and keep every element outside it exactly as it was "
+          "(the user's mark and 'fix this here'). base: the build to rework. where: faces, a box (mm) or a point "
+          "with radius_mm. FEA on gmsh, tool: remesh_size (a size there: size_mm, or factor x what it has), "
           "improve_quality (better shapes at the size it has), move_nodes (shapes, or sizes more alike with "
           "sizes: true, nothing reconnected), smooth_sizes (sizes graded smoothly from the mesh round it), "
           "n_through_wall (n elements through the wall there), edge_band (bands along an edge: n or size_mm at the "
-          "edge). The next build runs the reworks on the base; each is kept only when that area is better, and "
-          "its row says so. Other commands changed since the base mean the part is meshed again from the CAD.",
+          "edge). Hex core CFD, tool: remesh_size (the cells there cut out and filled again at size_mm, or factor x "
+          "what they have; the wall layers there stay), improve_quality (better cell shapes at the size it has: "
+          "points moved, else filled again), layers (the wall layers there grown again: n, first_mm, growth - one "
+          "left out keeps what the area has; the stacks at the area's edge stay as they are and the new stack eases "
+          "into them, so the layers run on unbroken). The next build runs the reworks on the base; each is kept "
+          "only when checkMesh finds no new error and the area is no worse past the quality limit, and its row says "
+          "so with the numbers. Other commands changed since the base mean the part is meshed again from the CAD.",
           {"base": {"type": "string"}, "tool": {"type": "string", "enum": ["remesh_size", "improve_quality",
                                                                            "move_nodes", "smooth_sizes",
-                                                                           "n_through_wall", "edge_band"]},
+                                                                           "n_through_wall", "edge_band",
+                                                                           "layers"]},
            "where": {"type": "object", "properties": {
                "faces": {"type": "array", "items": {"type": "string"}},
                "box": {"type": "array", "items": {"type": "number"}},
                "point": {"type": "array", "items": {"type": "number"}}, "radius_mm": {"type": "number"}}},
            "args": {"type": "object", "description": "the tool's own settings: size_mm, factor, n, sizes, "
-                                                     "reach_mm, typed (true when size_mm is the user's own)"}},
+                                                     "first_mm, growth, reach_mm (how far off the faces the area "
+                                                     "goes), typed (true when size_mm is the user's own)"}},
           ["base", "tool", "where"]),
     _tool("set_exports", "FEA: extra solver files beside the ones always written (Abaqus/CalculiX .inp, Nastran "
           ".bdf, Ansys .cdb, gmsh .msh): 'unv' (I-DEAS universal: Salome, Code_Aster, FEMAP, NX). LS-DYNA .k, MED "
